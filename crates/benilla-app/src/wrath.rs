@@ -13331,6 +13331,9 @@ fn wrath_apply_world(world: &mut World) {
         let transport_seed = (kind == EntityKind::GameObject)
             .then(|| wrath_transport_seed(remote, &fields))
             .flatten();
+        let lift_leg = (kind == EntityKind::GameObject && fields.gameobject_type_id() == 11)
+            .then(|| remote.raw_fields.as_ref().and_then(wrath_lift_leg))
+            .flatten();
         let mut existing = index.0.get(guid).copied();
         if let Some(entity) = existing {
             if world
@@ -13349,6 +13352,9 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, entity, remote.rider);
+                }
+                if let Some(leg) = lift_leg {
+                    sync_wrath_lift_leg(world, entity, leg);
                 }
                 let old = world
                     .get::<ObjectStore>(entity)
@@ -13797,6 +13803,9 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, id, remote.rider);
+                }
+                if let Some(leg) = lift_leg {
+                    sync_wrath_lift_leg(world, id, leg);
                 }
             }
         }
@@ -14401,6 +14410,31 @@ fn wrath_transport_seed(remote: &WrathEntity, fields: &ObjectFields) -> Option<W
     Some(WrathTransportSeed { progress_ms, lift })
 }
 
+/// A type-11 lift's leg from its raw words: `GO_STATE_READY` (1) in `GAMEOBJECT_BYTES_1`'s low
+/// byte, and the share of the leg run in `GAMEOBJECT_DYNAMIC`'s high half, where AzerothCore
+/// writes -1 for a finished leg (`GameObject.cpp:2805-2817`). `None` when either word is absent.
+fn wrath_lift_leg(raw: &crate::wrath_inventory::WrathFieldWindow) -> Option<(bool, Option<u16>)> {
+    let ready = (raw.get(17)? & 0xff) == 1;
+    let share = (raw.get(14)? >> 16) as u16;
+    Some((ready, (share != u16::MAX).then_some(share)))
+}
+
+/// Anchor a called lift's leg for [`crate::transport`]'s tick. The digest re-delivers the same
+/// words until the server's next values update, so only a changed leg re-anchors its instant.
+fn sync_wrath_lift_leg(world: &mut World, entity: Entity, (ready, share): (bool, Option<u16>)) {
+    if world
+        .get::<crate::transport::LiftLeg>(entity)
+        .is_some_and(|held| held.ready == ready && held.share == share)
+    {
+        return;
+    }
+    world.entity_mut(entity).insert(crate::transport::LiftLeg {
+        ready,
+        share,
+        at: Instant::now(),
+    });
+}
+
 /// Seat a unit on its transport for [`crate::transport`]'s rider composition, which carries a
 /// passenger through the boat's pose every frame (the server relays a standing passenger's
 /// position only when it moves), or unseat it once its movement leaves the transport. Our own
@@ -14447,9 +14481,9 @@ fn wrath_gameobject_placement(world_rotation: Option<[f32; 4]>, go_type: i32) ->
 /// `GAMEOBJECT_PARENTROTATION` (10..13) as a quaternion, absent words reading 0; `None` when the
 /// server sent none of them.
 fn wrath_parent_rotation(raw: &crate::wrath_inventory::WrathFieldWindow) -> Option<[f32; 4]> {
-    (10u16..14).any(|i| raw.is_delivered(i)).then(|| {
-        std::array::from_fn(|i| f32::from_bits(raw.get(10 + i as u16).unwrap_or(0)))
-    })
+    (10u16..14)
+        .any(|i| raw.is_delivered(i))
+        .then(|| std::array::from_fn(|i| f32::from_bits(raw.get(10 + i as u16).unwrap_or(0))))
 }
 
 /// Anchor a transport for [`crate::transport`]'s arm and tick. A digest re-delivers the same

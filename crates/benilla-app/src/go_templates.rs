@@ -45,6 +45,16 @@ pub struct GoTemplate {
 }
 
 impl GoTemplate {
+    /// TRANSPORT (type 11) `data[0]`, `pauseAtTime` (AzerothCore `GameObjectData.h:187`): the ms
+    /// into its period a called lift waits at; 0 for a lift that cycles nonstop and any other type.
+    pub(crate) fn lift_pause_ms(&self) -> u32 {
+        if self.type_id == 11 {
+            self.data[0].max(0) as u32
+        } else {
+            0
+        }
+    }
+
     /// `0x5f8150(0x621b00(type, id))` for the object `go` of this template: the data column its
     /// own `GAMEOBJECT_TYPE_ID` names `id` by (`[go+0x110]+0x3c`, as `0x5f5900`, `0x5f5970` and
     /// `0x5f59a0` read it), 0 for a type without one (`0x5f8150` refuses the −1 as past 23).

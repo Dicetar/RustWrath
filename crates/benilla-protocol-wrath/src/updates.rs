@@ -494,6 +494,7 @@ mod tests {
         }
         p.extend(0x77u32.to_le_bytes()); // low guid
         p.extend(123_456u32.to_le_bytes()); // path progress
+
         // `GameObject::UpdatePackedRotation` of a tilted, turned quaternion with negative w.
         let q = [0.1f32, -0.2, 0.6, -0.768_115];
         let sign = if q[3] >= 0.0 { 1 } else { -1 };

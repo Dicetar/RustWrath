@@ -102,6 +102,39 @@ pub struct TransportAnchor {
     pub(crate) at: Instant,
 }
 
+/// A called lift's current leg (12340), as AzerothCore drives one with a `pauseAtTime`
+/// (`StaticTransport::Update`, `Transport.cpp:878-905`): `GO_STATE_READY` runs from the pause to
+/// the period's end and waits at the start, any other state runs from the start and waits at the
+/// pause. The server reports the leg's share run in `GAMEOBJECT_DYNAMIC`'s high half
+/// (`GameObject.cpp:2805-2817`), `None` for a finished leg (its -1), on the create and on every
+/// later values update, such as the state change a call makes. `at` is the instant it arrived.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub(crate) struct LiftLeg {
+    pub(crate) ready: bool,
+    pub(crate) share: Option<u16>,
+    pub(crate) at: Instant,
+}
+
+impl LiftLeg {
+    /// The cycle position on this leg after `elapsed_ms`, for a lift of `period_ms` that waits at
+    /// `pause_ms`; `None` when the lift has no usable pause and cycles on its anchor instead.
+    pub(crate) fn cycle_ms(&self, pause_ms: u32, period_ms: u32, elapsed_ms: u64) -> Option<u32> {
+        if pause_ms == 0 || pause_ms >= period_ms {
+            return None;
+        }
+        let share = self.share.map_or(1.0, |s| f64::from(s) / 65535.0);
+        let (from, to) = if self.ready {
+            (pause_ms, period_ms)
+        } else {
+            (0, pause_ms)
+        };
+        let start = f64::from(from) + share * f64::from(to - from);
+        let at = (start as u64 + elapsed_ms).min(u64::from(to)) as u32;
+        // The ready leg's end is the period, which wraps to the start the lift waits at.
+        Some(if at >= period_ms { 0 } else { at })
+    }
+}
+
 /// A pending type-11 lift, captured off the create block: its keyframe path is keyed by the
 /// template entry, which `OBJECT_FIELD_ENTRY` carries, so no template query is needed.
 #[derive(Component)]
@@ -211,6 +244,8 @@ enum Drive {
 struct Lift {
     frames: Arc<Vec<ElevatorKeyframe>>,
     period_ms: u32,
+    /// The template's `pauseAtTime` for a called lift with a [`LiftLeg`]; 0 cycles nonstop.
+    pause_ms: u32,
     base_pos: [f32; 3],
     quat: [f32; 4],
     /// Constant rendered heading (wire orientation, WoW radians).
@@ -237,6 +272,17 @@ impl Transport {
     pub fn cycle_ms(&self, anchor: &TransportAnchor) -> u32 {
         let progress = u64::from(anchor.progress_ms) + anchor.at.elapsed().as_millis() as u64;
         (progress % u64::from(self.period_ms().max(1))) as u32
+    }
+
+    /// The live cycle position of a called lift on its [`LiftLeg`]; `None` for anything that
+    /// cycles on its anchor.
+    fn leg_cycle_ms(&self, leg: &LiftLeg) -> Option<u32> {
+        match &self.drive {
+            Drive::Lift(l) => {
+                leg.cycle_ms(l.pause_ms, l.period_ms, leg.at.elapsed().as_millis() as u64)
+            }
+            Drive::Taxi(_) => None,
+        }
     }
 
     /// Whether any leg of the cycle lies on `map_id`, the cross-map worldport's spare predicate. A
@@ -321,7 +367,13 @@ fn arm_transports(
     templates: Res<GameObjectTemplates>,
     // A re-created lift is already armed but carries a fresh seed, so it re-enters to consume it.
     pending: Query<
-        (Entity, &Guid, Option<&ElevatorSeed>, Option<&ObjectStore>),
+        (
+            Entity,
+            &Guid,
+            Option<&ElevatorSeed>,
+            Option<&ObjectStore>,
+            Has<LiftLeg>,
+        ),
         (
             With<TransportAnchor>,
             Or<(Without<Transport>, With<ElevatorSeed>)>,
@@ -331,7 +383,7 @@ fn arm_transports(
     if pending.is_empty() {
         return;
     }
-    for (entity, guid, seed, store) in &pending {
+    for (entity, guid, seed, store, called) in &pending {
         // The lift arm.
         if let Some(seed) = seed {
             let Timetables {
@@ -361,6 +413,16 @@ fn arm_transports(
                 .or_insert_with(|| Arc::new(frames.to_vec()))
                 .clone();
             let period_ms = elevator_period_ms(&frames);
+            // A lift reporting its leg waits for its template, whose pause decides whether it
+            // is called or cycles; one without a leg (1.12) cycles as before.
+            let pause_ms = if called {
+                let Some(t) = store.and_then(|s| templates.of(&s.0)) else {
+                    continue; // template answer not in yet: next frame
+                };
+                t.lift_pause_ms()
+            } else {
+                0
+            };
             // No rotation on the wire: the pure-yaw quat, the encoding 1.12 spawn rows use.
             let quat = seed.quat.unwrap_or_else(|| {
                 let (s, c) = (seed.yaw * 0.5).sin_cos();
@@ -374,6 +436,7 @@ fn arm_transports(
                 Transport::new(Drive::Lift(Lift {
                     frames,
                     period_ms,
+                    pause_ms,
                     base_pos: seed.base_pos,
                     quat,
                     yaw: seed.yaw,
@@ -444,7 +507,7 @@ fn tick_transports(
         &mut Visibility,
         Option<&mut Position>,
         Option<&mut Rotation>,
-        (Has<TransportVolume>, Option<&ObjectStore>),
+        (Has<TransportVolume>, Option<&ObjectStore>, Option<&LiftLeg>),
     )>,
 ) {
     let Some(current_map) = current_map else {
@@ -460,7 +523,7 @@ fn tick_transports(
         mut visibility,
         position,
         rotation,
-        (loaded, store),
+        (loaded, store, lift_leg),
     ) in &mut transports
     {
         // A fresh clock is a new object's: the ship kept across a worldport, re-anchored by its
@@ -470,7 +533,9 @@ fn tick_transports(
             transport.leg = None;
             transport.anim = None;
         }
-        let cycle = transport.cycle_ms(&anchor);
+        let cycle = lift_leg
+            .and_then(|leg| transport.leg_cycle_ms(leg))
+            .unwrap_or_else(|| transport.cycle_ms(&anchor));
         let sample = transport.sample(cycle, current_map.0);
         if sample.moving() != transport.was_moving {
             transport.was_moving = sample.moving();
@@ -783,6 +848,7 @@ impl Transport {
                 },
             ]),
             period_ms: 1000,
+            pause_ms: 0,
             base_pos: [0.0; 3],
             quat: [0.0, 0.0, 0.0, 1.0],
             yaw: 0.0,
@@ -1021,6 +1087,36 @@ mod tests {
         assert_eq!(left, []);
     }
 
+    /// A called lift runs its leg from the reported share and waits at the leg's end: the pause
+    /// when not ready, the start once the ready leg wraps the period; a finished leg (-1) sits at
+    /// its end, and a lift with no pause has no leg clock (`StaticTransport::Update`).
+    #[test]
+    fn a_called_lift_waits_at_the_end_of_its_leg() {
+        let leg = |ready, share| LiftLeg {
+            ready,
+            share,
+            at: Instant::now(),
+        };
+        // Going up: half of a 4 s leg run, 1 s on, then held at the pause.
+        assert_eq!(
+            leg(false, Some(32_768)).cycle_ms(4_000, 10_000, 1_000),
+            Some(3_000)
+        );
+        assert_eq!(
+            leg(false, Some(32_768)).cycle_ms(4_000, 10_000, 9_000),
+            Some(4_000)
+        );
+        assert_eq!(leg(false, None).cycle_ms(4_000, 10_000, 0), Some(4_000));
+        // Coming back: from the pause toward the period, wrapping to the start it waits at.
+        assert_eq!(
+            leg(true, Some(0)).cycle_ms(4_000, 10_000, 2_000),
+            Some(6_000)
+        );
+        assert_eq!(leg(true, Some(0)).cycle_ms(4_000, 10_000, 60_000), Some(0));
+        assert_eq!(leg(true, None).cycle_ms(4_000, 10_000, 0), Some(0));
+        assert_eq!(leg(true, Some(0)).cycle_ms(0, 10_000, 0), None);
+    }
+
     /// A two-frame pause path at `base_pos`.
     fn parked_lift() -> Lift {
         Lift {
@@ -1035,6 +1131,7 @@ mod tests {
                 },
             ]),
             period_ms: 1000,
+            pause_ms: 0,
             base_pos: [10.0, 20.0, 30.0],
             quat: [0.0, 0.0, 0.0, 1.0],
             yaw: 0.5,
