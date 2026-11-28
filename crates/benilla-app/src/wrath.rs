@@ -1235,6 +1235,9 @@ pub struct WrathEntity {
     /// A transport GameObject's path clock from its create (`UPDATEFLAG_TRANSPORT`), the anchor
     /// the shared transport tick animates a boat, zeppelin or lift from; read once at spawn.
     pub transport_progress: Option<u32>,
+    /// A GameObject's world rotation from its create (`UPDATEFLAG_ROTATION`), the placement the
+    /// 1.12 rotation fields carry; `GAMEOBJECT_PARENTROTATION` is only the transport path rotation.
+    pub world_rotation: Option<[f32; 4]>,
     pub generation: u32,
     /// The player's raw Wrath field window, needed where 1.12 and 3.3.5 pack different field
     /// indices (quest log, inventory, coinage), with the server's delivered mask. Only a player
@@ -12292,9 +12295,17 @@ fn push_player_unit_fields(
 
 /// Project a 3.3.5 `GameObject` (`0..GAMEOBJECT_END` = `0..18`) and its movement position into the
 /// 1.12 `FIELD_GAMEOBJECT_*` descriptor (`0..26`). Only delivered dwords are copied.
+///
+/// The 1.12 rotation words (10..13) are the placement the shared spawn reads
+/// (`net::motion::gameobject_rotation`). 12340 carries the placement in the create's packed world
+/// rotation; its `GAMEOBJECT_PARENTROTATION` at the same indices is the transport path rotation,
+/// identity on every ordinary object (`GameObject.cpp:312-319`, `QuaternionData` defaults to
+/// `w = 1`), which would turn every door, chest and mailbox to yaw 0. The parent words stand in
+/// only when a create carried no world rotation.
 fn push_gameobject_fields(
     raw: Option<&crate::wrath_inventory::WrathFieldWindow>,
     position: Option<benilla_protocol_wrath::updates::PositionSnapshot>,
+    world_rotation: Option<[f32; 4]>,
     pairs: &mut Vec<(u16, u32)>,
 ) {
     if let Some(raw) = raw {
@@ -12303,10 +12314,6 @@ fn push_gameobject_fields(
             (7, 7),       // OBJECT_FIELD_CREATED_BY high -> FIELD_GAMEOBJECT_CREATED_BY high
             (8, 8),       // GAMEOBJECT_DISPLAYID -> FIELD_GAMEOBJECT_DISPLAYID
             (9, 9),       // GAMEOBJECT_FLAGS -> FIELD_GAMEOBJECT_FLAGS
-            (10, 10),     // GAMEOBJECT_PARENTROTATION[0] -> FIELD_GAMEOBJECT_ROTATION[0]
-            (11, 11),     // GAMEOBJECT_PARENTROTATION[1] -> FIELD_GAMEOBJECT_ROTATION[1]
-            (12, 12),     // GAMEOBJECT_PARENTROTATION[2] -> FIELD_GAMEOBJECT_ROTATION[2]
-            (13, 13),     // GAMEOBJECT_PARENTROTATION[3] -> FIELD_GAMEOBJECT_ROTATION[3]
             (15, 20),     // GAMEOBJECT_FACTION -> FIELD_GAMEOBJECT_FACTION
             (16, 22),     // GAMEOBJECT_LEVEL -> FIELD_GAMEOBJECT_LEVEL
         ] {
@@ -12314,6 +12321,21 @@ fn push_gameobject_fields(
                 pairs.push((dst, value));
             }
         }
+        if world_rotation.is_none() {
+            // GAMEOBJECT_PARENTROTATION[0..4] -> FIELD_GAMEOBJECT_ROTATION[0..4]
+            for i in 10u16..14 {
+                if let Some(value) = raw.get(i) {
+                    pairs.push((i, value));
+                }
+            }
+        }
+    }
+    if let Some(quat) = world_rotation {
+        for (i, c) in quat.into_iter().enumerate() {
+            pairs.push((10 + i as u16, c.to_bits()));
+        }
+    }
+    if let Some(raw) = raw {
         // GAMEOBJECT_DYNAMIC (14, low u16 dynamic flags; high u16 path progress unmapped in 1.12)
         // -> FIELD_GAMEOBJECT_DYN_FLAGS (19)
         if let Some(dyn_val) = raw.get(14) {
@@ -13116,7 +13138,12 @@ fn wrath_apply_world(world: &mut World) {
             }
         }
         if kind == EntityKind::GameObject {
-            push_gameobject_fields(remote.raw_fields.as_ref(), remote.position, &mut pairs);
+            push_gameobject_fields(
+                remote.raw_fields.as_ref(),
+                remote.position,
+                remote.world_rotation,
+                &mut pairs,
+            );
         }
         if kind == EntityKind::DynamicObject {
             push_dynamicobject_fields(remote.raw_fields.as_ref(), remote.position, &mut pairs);
@@ -13289,9 +13316,12 @@ fn wrath_apply_world(world: &mut World) {
                 crate::death::net::note_corpse(*guid, kind, &fields, &me, &mut death);
             }
         }
+        let world_rotation = (kind == EntityKind::GameObject)
+            .then(|| wrath_gameobject_placement(remote.world_rotation, fields.gameobject_type_id()))
+            .flatten();
         let transform = remote.position.map(|p| Transform {
             translation: wow_to_bevy([p.x, p.y, p.z]),
-            rotation: Quat::from_rotation_y(p.o),
+            rotation: world_rotation.unwrap_or_else(|| Quat::from_rotation_y(p.o)),
             ..default()
         });
         let transport_seed = (kind == EntityKind::GameObject)
@@ -14337,8 +14367,9 @@ type WrathLiftSeed = (u32, [f32; 3], f32, Option<[f32; 4]>);
 /// The seed of one GameObject create, or `None` for an object that is no transport or whose
 /// create carried no clock. The lift's offsets rotate through `GAMEOBJECT_PARENTROTATION`, which
 /// AzerothCore uses as the path rotation (`StaticTransport::RelocateToProgress`,
-/// `Transport.cpp:930-936`) and the field map places in the 1.12 rotation words, and are based at
-/// the create's stationary position (`:939`).
+/// `Transport.cpp:930-936`), read from the raw Wrath words because the 1.12 rotation words carry
+/// the world rotation (the lift's yaw, `Transport.cpp:769`), and are based at the create's
+/// stationary position (`:939`).
 fn wrath_transport_seed(remote: &WrathEntity, fields: &ObjectFields) -> Option<WrathTransportSeed> {
     let progress_ms = remote.transport_progress?;
     let go_type = fields.gameobject_type_id();
@@ -14349,10 +14380,34 @@ fn wrath_transport_seed(remote: &WrathEntity, fields: &ObjectFields) -> Option<W
         .then(|| {
             let entry = fields.object_entry()?;
             let p = remote.position?;
-            Some((entry, [p.x, p.y, p.z], p.o, fields.gameobject_rotation()))
+            let path_rotation = remote
+                .raw_fields
+                .as_ref()
+                .and_then(wrath_parent_rotation)
+                .or_else(|| fields.gameobject_rotation());
+            Some((entry, [p.x, p.y, p.z], p.o, path_rotation))
         })
         .flatten();
     Some(WrathTransportSeed { progress_ms, lift })
+}
+
+/// A GameObject's placement from its create's world rotation, tilt included, as the reference's
+/// render matrix and collision use the quaternion and never the facing (`0x5f7910`). `None` keeps
+/// the facing yaw: no rotation was sent, or it is degenerate, or the object is a type-15 boat,
+/// whose world rotation AzerothCore leaves at identity (`Transport.cpp:102`) and whose pose the
+/// path tick writes.
+fn wrath_gameobject_placement(world_rotation: Option<[f32; 4]>, go_type: i32) -> Option<Quat> {
+    let q = world_rotation.filter(|_| go_type != 15)?;
+    (q.iter().map(|c| c * c).sum::<f32>() > 0.5)
+        .then(|| benilla_assets::coords::wow_rotation_to_bevy(q))
+}
+
+/// `GAMEOBJECT_PARENTROTATION` (10..13) as a quaternion, absent words reading 0; `None` when the
+/// server sent none of them.
+fn wrath_parent_rotation(raw: &crate::wrath_inventory::WrathFieldWindow) -> Option<[f32; 4]> {
+    (10u16..14).any(|i| raw.is_delivered(i)).then(|| {
+        std::array::from_fn(|i| f32::from_bits(raw.get(10 + i as u16).unwrap_or(0)))
+    })
 }
 
 /// Anchor a transport for [`crate::transport`]'s arm and tick. A digest re-delivers the same
@@ -17325,6 +17380,7 @@ fn build_digest(session: &SessionState) -> WorldDigest {
                     .and_then(|m| m.create_spline.clone()),
                 attack_target: entry.movement.as_ref().and_then(|m| m.attack_target),
                 transport_progress: entry.movement.as_ref().and_then(|m| m.transport_progress),
+                world_rotation: entry.movement.as_ref().and_then(|m| m.world_rotation),
                 generation: entry.generation,
                 player_fields: (entry.type_id == benilla_protocol_wrath::updates::type_id::PLAYER)
                     .then(|| {
@@ -18480,6 +18536,7 @@ mod command_tap_tests {
                 create_spline: None,
                 attack_target: None,
                 transport_progress: None,
+                world_rotation: None,
                 generation: 1,
                 player_fields: None,
                 item_fields: None,
@@ -18795,6 +18852,26 @@ mod command_tap_tests {
         assert_eq!(
             seed.lift,
             Some((20_655, [1595.0, 240.0, -52.0], 1.5, Some(quat)))
+        );
+        // Placement takes the world rotation, tilt included, except on a boat or a zero quat.
+        let tilt = [0.2f32, 0.0, 0.0, 0.979_796];
+        assert_eq!(
+            wrath_gameobject_placement(Some(tilt), 3),
+            Some(benilla_assets::coords::wow_rotation_to_bevy(tilt))
+        );
+        assert_eq!(wrath_gameobject_placement(Some(tilt), 15), None);
+        assert_eq!(wrath_gameobject_placement(Some([0.0; 4]), 3), None);
+        assert_eq!(wrath_gameobject_placement(None, 3), None);
+        // The 1.12 words hold the world rotation; the path rotation is the raw parent words.
+        let mut raw = vec![0u32; 18];
+        raw[12] = 0.6f32.to_bits();
+        raw[13] = 0.8f32.to_bits();
+        let mut with_parent = remote.clone();
+        with_parent.raw_fields = Some(crate::wrath_inventory::WrathFieldWindow::from_dense(raw));
+        let seed_from_parent = wrath_transport_seed(&with_parent, &lift_fields(11)).unwrap();
+        assert_eq!(
+            seed_from_parent.lift.and_then(|l| l.3),
+            Some([0.0, 0.0, 0.6, 0.8])
         );
 
         let mut world = World::new();

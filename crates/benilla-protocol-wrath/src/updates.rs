@@ -160,6 +160,23 @@ pub struct MovementSnapshot {
     /// client), the anchor from which a boat, zeppelin or lift is animated locally; `None`
     /// when the block carried no transport flag. Only a create sends it.
     pub transport_progress: Option<u32>,
+    /// A GameObject's world rotation (`UPDATEFLAG_ROTATION`, `Object.cpp:470`) as the unit
+    /// quaternion `[x, y, z, w]`: the placement AzerothCore keeps in `WorldRotation` from the
+    /// spawn row's `rotation0..3`. `GAMEOBJECT_PARENTROTATION` is the transport path rotation
+    /// (`GameObject::SetTransportPathRotation`), identity on an ordinary object, so this is the
+    /// only carrier of a door's, chest's or mailbox's facing and tilt. Only a create sends it.
+    pub world_rotation: Option<[f32; 4]>,
+}
+
+/// Unpack `GameObject::UpdatePackedRotation` (`GameObject.cpp:2232`): x in the top 22 bits
+/// scaled by 2^21, y and z in 21 bits each scaled by 2^20, all signed and negated with `w`'s
+/// sign, so the dropped `w` is the non-negative root that makes the quaternion unit.
+pub fn unpack_world_rotation(packed: i64) -> [f32; 4] {
+    let x = (packed >> 42) as f32 / (1 << 21) as f32;
+    let y = ((packed << 22) >> 43) as f32 / (1 << 20) as f32;
+    let z = ((packed << 43) >> 43) as f32 / (1 << 20) as f32;
+    let w = (1.0 - (x * x + y * y + z * z)).max(0.0).sqrt();
+    [x, y, z, w]
 }
 
 impl MovementSnapshot {
@@ -191,6 +208,7 @@ pub fn movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         create_spline: None,
         attack_target: None,
         transport_progress: None,
+        world_rotation: None,
     };
     if flags & update_flags::LIVING != 0 {
         // `Unit::BuildMovementPacket`
@@ -294,7 +312,7 @@ pub fn movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         r.f32()?; // vehicle orientation
     }
     if flags & update_flags::ROTATION != 0 {
-        r.i64()?; // packed world rotation
+        snap.world_rotation = Some(unpack_world_rotation(r.i64()?));
     }
     Ok(snap)
 }
@@ -329,6 +347,7 @@ pub fn standalone_movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         create_spline: None,
         attack_target: None,
         transport_progress: None,
+        world_rotation: None,
     };
     let (x, y, z, o) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
     snap.position = Some(PositionSnapshot { x, y, z, o });
@@ -453,10 +472,10 @@ mod tests {
     }
 
     /// A transport GameObject's create, as `Transport::Create` flags it (`Transport.cpp:36`,
-    /// `:685`): the path clock is kept for the local animation, and every later field still
-    /// lines up.
+    /// `:685`): the path clock is kept for the local animation, the packed world rotation unpacks
+    /// to the same orientation (sign-flipped to a non-negative `w`), and every field lines up.
     #[test]
-    fn a_transport_create_keeps_its_path_clock() {
+    fn a_transport_create_keeps_its_path_clock_and_world_rotation() {
         let flags = update_flags::TRANSPORT
             | update_flags::LOWGUID
             | update_flags::STATIONARY_POSITION
@@ -467,11 +486,21 @@ mod tests {
         }
         p.extend(0x77u32.to_le_bytes()); // low guid
         p.extend(123_456u32.to_le_bytes()); // path progress
-        p.extend(0x0123_4567_89ab_cdefi64.to_le_bytes()); // packed rotation
+        // `GameObject::UpdatePackedRotation` of a tilted, turned quaternion with negative w.
+        let q = [0.1f32, -0.2, 0.6, -0.768_115];
+        let sign = if q[3] >= 0.0 { 1 } else { -1 };
+        let x = i64::from((q[0] * (1 << 21) as f32) as i32 * sign) & ((1 << 22) - 1);
+        let y = i64::from((q[1] * (1 << 20) as f32) as i32 * sign) & ((1 << 21) - 1);
+        let z = i64::from((q[2] * (1 << 20) as f32) as i32 * sign) & ((1 << 21) - 1);
+        p.extend((z | (y << 21) | (x << 42)).to_le_bytes()); // packed rotation
         let mut r = Reader::new(&p);
         let snap = movement_block(&mut r).unwrap();
         assert!(r.done());
         assert_eq!(snap.transport_progress, Some(123_456));
+        let got = snap.world_rotation.expect("the packed world rotation");
+        for (g, want) in got.iter().zip([-q[0], -q[1], -q[2], -q[3]]) {
+            assert!((g - want).abs() < 1.0e-5, "{got:?}");
+        }
         assert_eq!(snap.position.map(|p| p.x), Some(1544.2));
 
         // Any other object's block carries no clock.

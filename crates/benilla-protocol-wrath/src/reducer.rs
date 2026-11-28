@@ -132,7 +132,11 @@ pub struct ObjectEntry {
 }
 
 impl ObjectEntry {
-    fn apply_movement(&mut self, snapshot: MovementSnapshot) -> bool {
+    fn apply_movement(&mut self, mut snapshot: MovementSnapshot) -> bool {
+        // A GameObject's world rotation is set at spawn; a block without it keeps the one held.
+        if snapshot.world_rotation.is_none() {
+            snapshot.world_rotation = self.movement.as_ref().and_then(|m| m.world_rotation);
+        }
         let mut changed = self
             .movement
             .as_ref()
@@ -580,6 +584,7 @@ impl WorldState {
                     create_spline: None,
                     attack_target: None,
                     transport_progress: None,
+                    world_rotation: None,
                 });
                 true
             }
