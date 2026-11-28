@@ -358,8 +358,11 @@ pub(super) fn apply_server_moves(
             let mut yaw = yaw;
             // 0x618b30: our create on a transport puts the mover in its frame, the deck-local
             // position and facing of the status's transport block (`0x7c6900`), boarded
-            // (`0x618970`), never the login pose, which vmangos sends deck-local too.
-            if let Some(seat) = self_seat.filter(|_| first) {
+            // (`0x618970`), never the login pose, which vmangos sends deck-local too. A world
+            // entry seats too: the Wrath session enters each world, login or map change aboard a
+            // boat, as a reseat over a stale world rather than a first take.
+            let entering_world = first || player.world_stale;
+            if let Some(seat) = self_seat.filter(|_| entering_world) {
                 let local = wow_to_bevy(seat.local_pos);
                 let boat_yaw = seat.deck.rotation.to_euler(EulerRot::YXZ).0;
                 player.pos = seat.deck.translation + seat.deck.rotation * local;

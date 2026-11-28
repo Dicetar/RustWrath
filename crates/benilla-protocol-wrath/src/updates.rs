@@ -166,6 +166,9 @@ pub struct MovementSnapshot {
     /// (`GameObject::SetTransportPathRotation`), identity on an ordinary object, so this is the
     /// only carrier of a door's, chest's or mailbox's facing and tilt. Only a create sends it.
     pub world_rotation: Option<[f32; 4]>,
+    /// The mover's pose in its transport's frame (`MovementInfo` transport block: x, y, z, o),
+    /// the seat a passenger is carried at while the boat moves; `None` off a transport.
+    pub transport_offset: Option<[f32; 4]>,
 }
 
 /// Unpack `GameObject::UpdatePackedRotation` (`GameObject.cpp:2232`): x in the top 22 bits
@@ -209,6 +212,7 @@ pub fn movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         attack_target: None,
         transport_progress: None,
         world_rotation: None,
+        transport_offset: None,
     };
     if flags & update_flags::LIVING != 0 {
         // `Unit::BuildMovementPacket`
@@ -218,7 +222,9 @@ pub fn movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         let (x, y, z, o) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
         snap.position = Some(PositionSnapshot { x, y, z, o });
         if snap.move_flags & move_flags::ON_TRANSPORT != 0 {
-            snap.transport = Some(read_transport(r, snap.extra_flags)?);
+            let (guid, seat, offset) = read_transport(r, snap.extra_flags)?;
+            snap.transport = Some((guid, seat));
+            snap.transport_offset = Some(offset);
         }
         if has_pitch(snap.move_flags, snap.extra_flags) {
             r.f32()?; // pitch
@@ -317,17 +323,15 @@ pub fn movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
     Ok(snap)
 }
 
-fn read_transport(r: &mut Reader, extra_flags: u16) -> Result<(u64, i8)> {
+fn read_transport(r: &mut Reader, extra_flags: u16) -> Result<(u64, i8, [f32; 4])> {
     let guid = r.packed_guid()?;
-    for _ in 0..4 {
-        r.f32()?; // offsets x y z o
-    }
+    let offset = [r.f32()?, r.f32()?, r.f32()?, r.f32()?]; // x y z o in the transport's frame
     r.u32()?; // transport time
     let seat = r.u8()? as i8;
     if extra_flags & MOVE2_INTERPOLATED != 0 {
         r.u32()?; // time2
     }
-    Ok((guid, seat))
+    Ok((guid, seat, offset))
 }
 
 /// Parse a standalone movement payload — the `Unit::BuildMovementPacket` shape used by
@@ -348,11 +352,14 @@ pub fn standalone_movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
         attack_target: None,
         transport_progress: None,
         world_rotation: None,
+        transport_offset: None,
     };
     let (x, y, z, o) = (r.f32()?, r.f32()?, r.f32()?, r.f32()?);
     snap.position = Some(PositionSnapshot { x, y, z, o });
     if snap.move_flags & move_flags::ON_TRANSPORT != 0 {
-        snap.transport = Some(read_transport(r, snap.extra_flags)?);
+        let (guid, seat, offset) = read_transport(r, snap.extra_flags)?;
+        snap.transport = Some((guid, seat));
+        snap.transport_offset = Some(offset);
     }
     if has_pitch(snap.move_flags, snap.extra_flags) {
         r.f32()?;
@@ -468,6 +475,7 @@ mod tests {
             assert!(r.done(), "extra {extra:#x}");
             assert_eq!(snap.speeds, Some(speeds), "extra {extra:#x}");
             assert_eq!(snap.transport, Some((0x42, 2)));
+            assert_eq!(snap.transport_offset, Some([0.1, 0.2, 0.3, 0.0]));
         }
     }
 

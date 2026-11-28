@@ -132,6 +132,11 @@ pub struct ObjectEntry {
 }
 
 impl ObjectEntry {
+    /// The transport this unit rides and its seat, from its last living movement block.
+    pub fn transport(&self) -> Option<(u64, i8)> {
+        self.transport
+    }
+
     fn apply_movement(&mut self, mut snapshot: MovementSnapshot) -> bool {
         // A GameObject's world rotation is set at spawn; a block without it keeps the one held.
         if snapshot.world_rotation.is_none() {
@@ -585,6 +590,7 @@ impl WorldState {
                     attack_target: None,
                     transport_progress: None,
                     world_rotation: None,
+                    transport_offset: None,
                 });
                 true
             }

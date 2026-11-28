@@ -1238,6 +1238,10 @@ pub struct WrathEntity {
     /// A GameObject's world rotation from its create (`UPDATEFLAG_ROTATION`), the placement the
     /// 1.12 rotation fields carry; `GAMEOBJECT_PARENTROTATION` is only the transport path rotation.
     pub world_rotation: Option<[f32; 4]>,
+    /// A unit's transport and its pose in that transport's frame (`MovementInfo` transport
+    /// block), the seat [`crate::transport`]'s rider composition carries it at, and the create
+    /// tail our own login or map change aboard a boat is seated from; `None` off a transport.
+    pub rider: Option<(u64, [f32; 4])>,
     pub generation: u32,
     /// The player's raw Wrath field window, needed where 1.12 and 3.3.5 pack different field
     /// indices (quest log, inventory, coinage), with the server's delivered mask. Only a player
@@ -13343,6 +13347,9 @@ fn wrath_apply_world(world: &mut World) {
                 if let Some(seed) = transport_seed {
                     arm_wrath_transport(world, entity, seed);
                 }
+                if matches!(kind, EntityKind::Unit | EntityKind::Player) {
+                    sync_wrath_rider(world, entity, remote.rider);
+                }
                 let old = world
                     .get::<ObjectStore>(entity)
                     .map(|store| store.0.clone());
@@ -13787,6 +13794,9 @@ fn wrath_apply_world(world: &mut World) {
                 index.0.insert(*guid, id);
                 if let Some(seed) = transport_seed {
                     arm_wrath_transport(world, id, seed);
+                }
+                if matches!(kind, EntityKind::Unit | EntityKind::Player) {
+                    sync_wrath_rider(world, id, remote.rider);
                 }
             }
         }
@@ -14389,6 +14399,38 @@ fn wrath_transport_seed(remote: &WrathEntity, fields: &ObjectFields) -> Option<W
         })
         .flatten();
     Some(WrathTransportSeed { progress_ms, lift })
+}
+
+/// Seat a unit on its transport for [`crate::transport`]'s rider composition, which carries a
+/// passenger through the boat's pose every frame (the server relays a standing passenger's
+/// position only when it moves), or unseat it once its movement leaves the transport. Our own
+/// body's tail is what [`crate::player`]'s take-control seats us from at login and after a
+/// map change aboard; the composition itself skips the body we steer.
+fn sync_wrath_rider(world: &mut World, entity: Entity, rider: Option<(u64, [f32; 4])>) {
+    let next = rider.map(|(guid, [x, y, z, o])| crate::transport::TransportRider {
+        transport_guid: guid,
+        local_pos: [x, y, z],
+        local_orientation: o,
+    });
+    let held = world.get::<crate::transport::TransportRider>(entity);
+    match next {
+        Some(next) => {
+            let same = held.is_some_and(|h| {
+                h.transport_guid == next.transport_guid
+                    && h.local_pos == next.local_pos
+                    && h.local_orientation == next.local_orientation
+            });
+            if !same {
+                world.entity_mut(entity).insert(next);
+            }
+        }
+        None if held.is_some() => {
+            world
+                .entity_mut(entity)
+                .remove::<crate::transport::TransportRider>();
+        }
+        None => {}
+    }
 }
 
 /// A GameObject's placement from its create's world rotation, tilt included, as the reference's
@@ -17381,6 +17423,10 @@ fn build_digest(session: &SessionState) -> WorldDigest {
                 attack_target: entry.movement.as_ref().and_then(|m| m.attack_target),
                 transport_progress: entry.movement.as_ref().and_then(|m| m.transport_progress),
                 world_rotation: entry.movement.as_ref().and_then(|m| m.world_rotation),
+                rider: entry
+                    .transport()
+                    .zip(entry.movement.as_ref().and_then(|m| m.transport_offset))
+                    .map(|((guid, _seat), offset)| (guid, offset)),
                 generation: entry.generation,
                 player_fields: (entry.type_id == benilla_protocol_wrath::updates::type_id::PLAYER)
                     .then(|| {
@@ -18537,6 +18583,7 @@ mod command_tap_tests {
                 attack_target: None,
                 transport_progress: None,
                 world_rotation: None,
+                rider: None,
                 generation: 1,
                 player_fields: None,
                 item_fields: None,
