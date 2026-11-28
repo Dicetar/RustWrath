@@ -1,10 +1,10 @@
 # Nightly: candidate identity in the interaction snapshot
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/diagnostics-candidate-identity
 Issue: none
-Next: carry the launcher package/profile/addon identity into the flight-recorder header and collector report
+Next: read the single CI run; no Cargo, client, server or game data was run
 
 Base: `origin/main` `229634af4` (latest main at admission).
 Basis: the owner's 2026-11-28 private-alpha assessment asks for one identifiable package: executable
@@ -30,8 +30,30 @@ comparable across candidates.
 - `collect-diagnostics.ps1` prints the new identity fields in its report header.
 - A focused Rust unit test covers valid values and rejection of oversized/invalid ones.
 
+## Changed
+
+- `tools/launch-client.ps1` exports the already-computed package version, package-manifest
+  SHA-256, asset-manifest SHA-256, addon mode and addons path to the client. The values are set
+  after the release-set identity is known and before `Start-Process`; no credentials or
+  endpoints are exported.
+- `crates/benilla-app/src/quest_trace.rs` adds a bounded, validated `CandidateIdentity` to the
+  recorder source and writes `package_version`, `package_manifest_sha256`,
+  `asset_manifest_sha256`, `addon_mode` and `addons_path` into the snapshot header.
+  Malformed, empty or oversized values become null.
+- `tools/collect-diagnostics.ps1` prints those fields in the flight-recorder summary.
+- `docs/launching.md` and the resident-diagnostics RFC name the new header fields.
+
+## Verification
+
+- `rustfmt --edition 2021 --check crates/benilla-app/src/quest_trace.rs`: clean.
+- Static parser: `launch-client.ps1` and `collect-diagnostics.ps1` parse with 0 errors.
+- Focused Rust tests added: `the_snapshot_names_the_launched_candidate` and
+  `candidate_identity_rejects_malformed_values`. They were not run locally; CI compiles and
+  runs the `benilla-app` tests because this push changes that crate.
+- No Cargo, client, server or game data locally. CI is the build/test authority.
+- CI: not run yet. The branch's single code push is the final push for this task.
+
 ## Boundaries
 
-No gameplay path changes. No Cargo, client, server or game data locally; CI is the build/test
-authority. The launcher file is shared with the separate release-recovery guard branch; this
-change is confined to the environment block before `Start-Process`.
+No gameplay path changes. The launcher file is shared with the separate release-recovery guard
+branch; this change is confined to the environment block before `Start-Process`.

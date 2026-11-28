@@ -1524,6 +1524,82 @@ fn same_physical_click(press: &UiDispatchToken, release: &UiDispatchToken) -> bo
     EdgeKey::from_token(release).pairs_with(&EdgeKey::from_token(press))
 }
 
+/// Launcher-owned candidate identity copied into the interaction snapshot.
+///
+/// `launch.txt` already records these values, but a tester can send the in-game snapshot
+/// without it. The values are validated and bounded here: a malformed or oversized value is
+/// omitted rather than copied into a diagnostic report.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, Default)]
+struct CandidateIdentity {
+    package_version: Option<String>,
+    package_manifest_sha256: Option<String>,
+    asset_manifest_sha256: Option<String>,
+    addon_mode: Option<String>,
+    addons_path: Option<String>,
+}
+
+#[cfg(feature = "dev")]
+fn identity_token(key: &str, max: usize) -> Option<String> {
+    let value = std::env::var(key).ok()?;
+    let value = value.trim();
+    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+#[cfg(feature = "dev")]
+fn identity_version(key: &str) -> Option<String> {
+    let value = identity_token(key, 80)?;
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_-+./".contains(&b))
+        .then_some(value)
+}
+
+#[cfg(feature = "dev")]
+fn identity_mode(key: &str) -> Option<String> {
+    let value = identity_token(key, 64)?;
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        .then_some(value)
+}
+
+#[cfg(feature = "dev")]
+fn identity_hash(key: &str) -> Option<String> {
+    let value = std::env::var(key).ok()?;
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(value.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "dev")]
+fn identity_path(key: &str) -> Option<String> {
+    let value = identity_token(key, 512)?;
+    (!value.eq_ignore_ascii_case("none")).then_some(value)
+}
+
+#[cfg(feature = "dev")]
+impl CandidateIdentity {
+    fn from_env() -> Self {
+        Self {
+            package_version: identity_version("RUSTWRATH_PACKAGE_VERSION"),
+            package_manifest_sha256: identity_hash("RUSTWRATH_PACKAGE_MANIFEST_SHA256"),
+            asset_manifest_sha256: identity_hash("RUSTWRATH_ASSET_MANIFEST_SHA256"),
+            addon_mode: identity_mode("RUSTWRATH_ADDON_MODE"),
+            addons_path: identity_path("RUSTWRATH_ADDONS_PATH"),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Ingress {
     events: Sender<Event>,
@@ -1553,6 +1629,8 @@ struct Ingress {
     run_id: String,
     #[cfg(feature = "dev")]
     asset_profile: Option<String>,
+    #[cfg(feature = "dev")]
+    candidate: CandidateIdentity,
     #[cfg(feature = "dev")]
     export_gate: Mutex<ExportStatus>,
     #[cfg(feature = "dev")]
@@ -7361,6 +7439,11 @@ impl History {
         let npc_aliases_assigned = self.source.npc_alias_count();
         let run_id = self.source.0.run_id.clone();
         let asset_profile = self.source.0.asset_profile.clone();
+        let package_version = self.source.0.candidate.package_version.clone();
+        let package_manifest_sha256 = self.source.0.candidate.package_manifest_sha256.clone();
+        let asset_manifest_sha256 = self.source.0.candidate.asset_manifest_sha256.clone();
+        let addon_mode = self.source.0.candidate.addon_mode.clone();
+        let addons_path = self.source.0.candidate.addons_path.clone();
         let action_summaries = self.action_summaries();
         let panel_correlations = self.panel_correlations();
         let slot_correlations = self.slot_correlations();
@@ -7401,6 +7484,11 @@ impl History {
             "build_dirty_state": "unknown",
             "executable_file_sha1": serde_json::Value::Null,
             "asset_profile_requested": asset_profile,
+            "package_version": package_version,
+            "package_manifest_sha256": package_manifest_sha256,
+            "asset_manifest_sha256": asset_manifest_sha256,
+            "addon_mode": addon_mode,
+            "addons_path": addons_path,
             "cargo_profile": if build.profile.is_empty() { None } else { Some(build.profile) },
             "received": received,
             "first_retained_sequence": first_sequence,
@@ -7596,6 +7684,8 @@ pub(crate) fn new_pair() -> (Source, History) {
         } else {
             Some("stock-discovery".into())
         },
+        #[cfg(feature = "dev")]
+        candidate: CandidateIdentity::from_env(),
         #[cfg(feature = "dev")]
         export_gate: Mutex::new(ExportStatus::Idle),
         #[cfg(feature = "dev")]
@@ -9945,5 +10035,67 @@ mod export_gate_tests {
         let free = ExportWriter::acquire(&source.0, None)
             .expect("the failed spawn released the gate deterministically");
         drop(free);
+    }
+
+    #[test]
+    fn the_snapshot_names_the_launched_candidate() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_home, _home_guard) = pins_home("candidate-identity");
+        let version = "candidate-1".to_owned();
+        let package_hash = "a".repeat(64);
+        let asset_hash = "b".repeat(64);
+        let package_hash_upper = package_hash.to_uppercase();
+        let asset_hash_upper = asset_hash.to_uppercase();
+        let addons_path = "C:\\WoW\\Interface\\AddOns".to_owned();
+        let _version = EnvGuard::set("RUSTWRATH_PACKAGE_VERSION", &version);
+        let _package = EnvGuard::set("RUSTWRATH_PACKAGE_MANIFEST_SHA256", &package_hash);
+        let _asset = EnvGuard::set("RUSTWRATH_ASSET_MANIFEST_SHA256", &asset_hash);
+        let _mode = EnvGuard::set("RUSTWRATH_ADDON_MODE", "installed-explicit");
+        let _path = EnvGuard::set("RUSTWRATH_ADDONS_PATH", &addons_path);
+
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(Some((1, 1)), Some(7), Stage::QuestSlotAdded);
+        drain_all(&mut history);
+        let path = history
+            .export_sync(Default::default(), "test")
+            .expect("the candidate identity snapshot writes");
+        let (header, _) = read_snapshot(&path);
+
+        assert_eq!(header["package_version"], "candidate-1");
+        assert_eq!(
+            header["package_manifest_sha256"].as_str(),
+            Some(package_hash_upper.as_str())
+        );
+        assert_eq!(
+            header["asset_manifest_sha256"].as_str(),
+            Some(asset_hash_upper.as_str())
+        );
+        assert_eq!(header["addon_mode"], "installed-explicit");
+        assert_eq!(header["addons_path"], "C:\\WoW\\Interface\\AddOns");
+    }
+
+    #[test]
+    fn candidate_identity_rejects_malformed_values() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let oversized = "v".repeat(81);
+        let short_hash = "a".repeat(63);
+        let huge_path = "p".repeat(513);
+        let _version = EnvGuard::set("RUSTWRATH_PACKAGE_VERSION", &oversized);
+        let _package = EnvGuard::set("RUSTWRATH_PACKAGE_MANIFEST_SHA256", &short_hash);
+        let _asset = EnvGuard::set("RUSTWRATH_ASSET_MANIFEST_SHA256", "not-a-hash");
+        let _mode = EnvGuard::set("RUSTWRATH_ADDON_MODE", "installed/explicit");
+        let _path = EnvGuard::set("RUSTWRATH_ADDONS_PATH", &huge_path);
+
+        let identity = CandidateIdentity::from_env();
+        assert!(identity.package_version.is_none());
+        assert!(identity.package_manifest_sha256.is_none());
+        assert!(identity.asset_manifest_sha256.is_none());
+        assert!(identity.addon_mode.is_none());
+        assert!(identity.addons_path.is_none());
     }
 }
