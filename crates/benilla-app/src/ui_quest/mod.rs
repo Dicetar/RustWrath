@@ -22,6 +22,7 @@ pub(crate) struct QuestTitles(pub(crate) benilla_formats::QuestTitleNames);
 pub(crate) fn seed_title_count(world: &World, script: &mut benilla_ui::script::UiScript) {
     if let Some(titles) = world.get_resource::<QuestTitles>() {
         script.set_title_count(titles.0.max_id().saturating_add(1));
+        script.set_title_names(titles.0.rows());
     }
 }
 
