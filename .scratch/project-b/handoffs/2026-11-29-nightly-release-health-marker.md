@@ -1,10 +1,10 @@
 # Nightly: release-set startup health marker
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/release-health-marker
 Issue: none
-Next: add a tested startup-log marker check and make process-alive-only health explicit
+Next: read the single CI run; no Cargo, client, server or game data was run
 
 Base: `origin/main` `2f66b9717` (latest main at admission).
 Basis: the owner's 2026-11-28 private-alpha assessment names the default release-set health
@@ -31,9 +31,29 @@ so the manual recovery path cannot distinguish "started" from "reached the login
 - `release-set.tests.ps1` covers a marker in stdout, a marker in stderr, a missing marker and a
   missing log directory.
 
+## Changed
+
+- `release-set.ps1`: `Test-ReleaseStartupMarker` reads `stdout.log` and `stderr.log` with
+  shared read access and looks for `ui_script: stock glue up` or `ui_script: in-game UI up`.
+- `launch-client.ps1`: `-WaitForStartupMarker` is release-set only, conflicts with
+  `-HealthPredicate` and `-SkipHealthCheck`, and installs the marker predicate. The launch
+  record gains `health_check_mode`. A process-alive-only launch warns that it is not a login or
+  world check.
+- `release-set.tests.ps1`: stdout, stderr, unrelated text and missing-directory cases.
+- The assembly guide documents the opt-in marker and the meaning of `health_check=running`.
+
+## Verification
+
+- Static parser: `release-set.ps1`, `launch-client.ps1` and `release-set.tests.ps1` parse
+  with 0 errors.
+- `tools/release-set.tests.ps1`: **64 passed, 0 failed**, including the four startup-marker
+  cases. The default health check remains process-alive; this slice does not change it.
+- No Cargo, client, server or game data. The test harness writes only under
+  `F:\AI\tmp\opencode`. CI compiles the workspace but does not execute PowerShell tests.
+- CI: not run yet. The branch's single code push is the final push for this task.
+
 ## Boundaries
 
-No Cargo, client, server or game data. The focused PowerShell test writes under
-`F:\AI\tmp\opencode`; CI compiles the workspace but does not execute PowerShell tests.
 The selector-change guard and this slice touch different parts of the same launcher/library and
-are intended to merge together.
+are intended to merge together. Automatic updates, crash recovery redesign and package assembly
+remain out of scope.

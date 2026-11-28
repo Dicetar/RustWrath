@@ -1068,6 +1068,41 @@ function Activate-ReleaseSet {
     } | ForEach-Object { $_.PSObject.TypeNames.Insert(0, 'RustWrath.ReleaseSetActivationResult'); $_ }
 }
 
+function Test-ReleaseStartupMarker {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$RunDir,
+        [string[]]$Marker = @('ui_script: stock glue up', 'ui_script: in-game UI up')
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RunDir) -or !(Test-Path -LiteralPath $RunDir -PathType Container)) {
+        return $false
+    }
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    foreach ($name in @('stdout.log', 'stderr.log')) {
+        $path = Join-Path $RunDir $name
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $stream = $null
+        $reader = $null
+        try {
+            $stream = New-Object System.IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8, $true)
+            $text = $reader.ReadToEnd()
+        } catch {
+            continue
+        } finally {
+            if ($null -ne $reader) { $reader.Dispose() }
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        foreach ($needle in @($Marker)) {
+            if (![string]::IsNullOrEmpty($needle) -and $text.IndexOf($needle, [StringComparison]::Ordinal) -ge 0) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
 function Recover-ReleaseSet {
     [CmdletBinding()]
     param(
