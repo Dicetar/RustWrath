@@ -4,7 +4,7 @@ Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/diagnostics-candidate-identity
 Issue: none
-Next: read the single CI run; no Cargo, client, server or game data was run
+Next: the integrator can land; no Cargo, client, server or game data was run
 
 Base: `origin/main` `229634af4` (latest main at admission).
 Basis: the owner's 2026-11-28 private-alpha assessment asks for one identifiable package: executable
@@ -51,7 +51,8 @@ comparable across candidates.
   `candidate_identity_rejects_malformed_values`. They were not run locally; CI compiles and
   runs the `benilla-app` tests because this push changes that crate.
 - No Cargo, client, server or game data locally. CI is the build/test authority.
-- CI: not run yet. The branch's single code push is the final push for this task.
+- CI 46190800098 (push `bb7b32fcf`): **success**, `gates` 25m18s and `windows` 27m0s.
+  `changed` selected `benilla-app` on both jobs, so the new focused tests actually ran.
 
 ## Boundaries
 
