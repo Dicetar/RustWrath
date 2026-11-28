@@ -3434,8 +3434,14 @@ mod tests {
             sex: 3,
             ..Default::default()
         });
-        assert_eq!(s.eval::<String>("return GetTitleName(1)").unwrap(), "Lady Firna");
-        assert_eq!(s.eval::<String>("return GetTitleName(2)").unwrap(), "Master Firna");
+        assert_eq!(
+            s.eval::<String>("return GetTitleName(1)").unwrap(),
+            "Lady Firna"
+        );
+        assert_eq!(
+            s.eval::<String>("return GetTitleName(2)").unwrap(),
+            "Master Firna"
+        );
         assert!(s.eval::<bool>("return GetTitleName(99) == nil").unwrap());
         assert_eq!(s.eval::<u32>("return GetNumTitles()").unwrap(), 193);
         s.set_known_languages(vec!["Common".into(), "Dwarvish".into()]);
