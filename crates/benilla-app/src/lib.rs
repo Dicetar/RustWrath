@@ -120,7 +120,7 @@ mod transport;
 mod tutorial;
 mod ui_action;
 mod ui_auction;
-mod ui_aura;
+pub(crate) mod ui_aura;
 mod ui_bank;
 mod ui_battlefield;
 mod ui_battlefield_positions;

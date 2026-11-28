@@ -4153,6 +4153,7 @@ mod tests {
                 duration: 0.0,
                 expiration,
                 cancelable: false,
+                raid_listed: false,
                 stealable: None,
                 consolidate: None,
             }
@@ -4285,6 +4286,7 @@ mod tests {
                 duration: 0.0,
                 expiration: None,
                 cancelable: false,
+                raid_listed: false,
                 stealable: None,
                 consolidate: None,
             }
