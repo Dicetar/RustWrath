@@ -77,35 +77,53 @@ Focused cases (4): `updates::tests::a_transport_create_keeps_its_path_clock`,
 
 | Area | Production path | Disposition | Play it affects |
 |---|---|---|---|
-| 1. Ground movement, server agreement | shared streamer → tap (`wrath_move_packet`, 1.12↔12340 flag remap `wrath_move_flags`); forced speeds/modes/knockback/control as `SessionEvent`s; near teleport now through the shared snap | implemented; runtime evidence needed. Self-addressed server `MSG_MOVE_*` are dropped on Wrath (partial) | every character, every map |
-| 2. Geometry and streaming | shared terrain/WMO/doodad colliders, settle hold on login, teleport and worldport | implemented, shared with 1.12; runtime evidence needed. GameObject world rotation is yaw-only on Wrath (partial) | slopes, stairs, interiors, doorways, bridges |
+| 1. Ground movement, server agreement | shared streamer → tap (`wrath_move_packet`, 1.12↔12340 flag remap `wrath_move_flags`); forced speeds/modes/knockback/control as `SessionEvent`s; near teleport now through the shared snap | implemented; runtime evidence needed | every character, every map |
+| 2. Geometry and streaming | shared terrain/WMO/doodad colliders, settle hold on login, teleport and worldport | implemented, shared with 1.12; gameobjects now placed by their full world rotation; runtime evidence needed | slopes, stairs, interiors, doorways, bridges |
 | 3. Water, flight, mode changes | shared swim and liquid; mount speed by forced speed | water implemented; **flight unsupported** (`SMSG_MOVE_SET_CAN_FLY`/gravity decoded, not applied, not acked: `wrath.rs` `wrath_move_mode`) | swimming everywhere; every flying mount and flight form |
-| 4. Moving frames, control | `transport.rs` tick, `player/ride.rs` board by support; possession and client control in `wire_in` | transports **were unsupported, now armed** (runtime pending); state-paused lifts unsupported; transport time 0; vehicles partial | lifts, boats, zeppelins, trams, vehicles |
-| 5. Map transitions | session `NEW_WORLD` → `Loading` → ack; app `WorldTransfer` teardown, `Player` reset, re-seize, settle | implemented; near teleport and stale-move defects fixed; cross-map ride re-boards only by standing on the deck (runtime) | hearth, portals, dungeon entry/exit, zeppelin and boat crossings |
+| 4. Moving frames, control | `transport.rs` tick, `player/ride.rs` board by support; possession and client control in `wire_in` | transports **were unsupported, now armed**; called lifts held at their stops; passengers carried on the deck (runtime pending); vehicles partial | lifts, boats, zeppelins, trams, vehicles |
+| 5. Map transitions | session `NEW_WORLD` → `Loading` → ack; app `WorldTransfer` teardown, `Player` reset, re-seize, settle | implemented; near teleport, stale-move and crossing-seat defects fixed (runtime) | hearth, portals, dungeon entry/exit, zeppelin and boat crossings |
 | 6. Interaction after movement | range from the `SelfPlayer` transform (`target/cursor_mode.rs`, `ui_session/latch.rs`) | implemented; depends on fixes 1 and 2 for teleports and decks; runtime evidence needed | NPCs, objects, corpses after stops, on decks, inside buildings |
+
+## Second pass (2026-11-29): `1208cab69`, `64eab2a82`, `d8ebe614b`
+
+Rechecked each ranked defect against AzerothCore; two were not defects.
+
+- **Passengers and the crossing seat** (`64eab2a82`, was item 3). The Wrath decoder dropped the
+  `MovementInfo` transport block's deck pose (`updates.rs` `read_transport`), so no unit ever got a
+  `TransportRider`: a passenger standing still, whom AzerothCore relays only when it moves, was
+  left in the water as the boat moved on, and our own body had no tail to be seated from. The
+  offset now rides `MovementSnapshot::transport_offset` → `WrathEntity::rider` →
+  `sync_wrath_rider`. Take-control (`wire_in.rs`) seats on a world entry as well as a first take,
+  since Wrath enters every world, login or a crossing aboard, as a reseat (`player.world_stale`).
+- **Called lifts** (`d8ebe614b`, was item 2). `StaticTransport::Update` (`Transport.cpp:878-905`)
+  holds a lift with `pauseAtTime` at the pause (state not READY) or at the start (READY), and
+  sends the leg's share in `GAMEOBJECT_DYNAMIC`'s high half (`GameObject.cpp:2805-2817`). Wrath
+  records it as `transport::LiftLeg`; the shared tick runs such a lift on its leg once
+  `GoTemplate::lift_pause_ms` (type 11 `data[0]`) is known. 1.12 lifts carry no leg.
+- **Gameobject tilt** (`1208cab69`, was item 5). The packed world rotation is decoded
+  (`updates::unpack_world_rotation`, the inverse of `GameObject::UpdatePackedRotation`) and places
+  every non-boat gameobject (`wrath_gameobject_placement`); a lift's path rotation still comes from
+  the raw `GAMEOBJECT_PARENTROTATION` words (`wrath_parent_rotation`).
+- **Not defects.** Self-addressed relays (was item 4): AzerothCore sends a mover its own heartbeat
+  only for a charmed unit (`Unit.cpp:8038`) and one Lich King script, so dropping them is right.
+  The boarded seat (was item 6) is already written as 0xFF, "no seat", which is AzerothCore's
+  default; only the transport time is 0, and the server does not validate it.
+
+Focused cases this pass: one new (`transport::tests::a_called_lift_waits_at_the_end_of_its_leg`);
+assertions added to `a_transport_create_keeps_its_path_clock_and_world_rotation` (renamed), the
+updates transport-flag case, and `a_wrath_transport_create_arms_the_shared_tick`.
 
 ## Remaining defects, in priority order
 
-1. **Flight.** No flight controller; the shared flag word is 1.12's, where `0x02000000` is
-   `ON_TRANSPORT`, so it cannot hold 12340's `FLYING` (`0x02000000`) or `CAN_FLY`
-   (`0x01000000`). Start: `wrath.rs` `wrath_move_flags` and `wrath_move_mode`,
-   `creature_anim/select.rs` `move_flags`, `player/mover.rs`. Visible: a flying mount runs on
-   the ground; the server keeps can-fly.
-2. **State-paused lifts.** `transport.rs` `Drive::Lift` cycles continuously; AzerothCore's
-   `StaticTransport::Update` holds a lift with `pauseAtTime` at its stop until the GO state
-   changes. Start: `transport.rs` `Lift`, GO state from `GAMEOBJECT_BYTES_1`. Visible: a
-   button-called lift keeps moving client-side.
-3. **Cross-map ride.** On a worldport Wrath resets `Player` and re-seizes with `first` false, so
-   `wire_in`'s create seat (`self_seat.filter(|_| first)`) never seats the rider; boarding resumes
-   only if the deck's collider is there when gravity returns. Start: `wire_in.rs` seize,
-   `wrath.rs` `!entered` block.
-4. **Self-addressed server moves.** The session's relay branch skips our own guid, so no
-   `SelfMoveMessage` is produced on Wrath. Start: `benilla-protocol-wrath/src/session.rs`
-   relayed-movement arm, `net/objects.rs` self move.
-5. **GameObject world rotation.** `UPDATEFLAG_ROTATION`'s packed quaternion is read and dropped;
-   Wrath places a GameObject by yaw. Start: `updates.rs` rotation read, `wrath.rs` spawn
-   transform.
-6. Transport time and seat are written as 0 in boarded moves (relay only on AzerothCore).
+1. **Flight** (deferred to the nightly backlog: the alpha route never flies). No flight controller;
+   the shared flag word is 1.12's, where `0x02000000` is `ON_TRANSPORT`, so it cannot hold
+   12340's `FLYING` (`0x02000000`) or `CAN_FLY` (`0x01000000`); `SMSG_MOVE_SET_CAN_FLY` is neither
+   applied nor acked. The shared word has `0x0080_0000` and `0x0100_0000` free for app-internal
+   can-fly/flying bits that `wrath_move_flags` would remap. GM flight's uncapped `swim_step`
+   (`swim.rs`, `levitating`) is the 3D integrator to reuse. Start: `wrath.rs` `wrath_move_mode` and
+   the `MoveModeAck` arm, `player/state.rs` `MoveModes`, `player/swim.rs`, `wrath_speed_kind`
+   (flight speeds). Visible: a flying mount runs on the ground.
+2. Vehicles partial (seat ack, vehicle UI); out of the alpha route.
 
 ## Runtime matrix (owner-driven; recorder and `WOW_MOVE_TRACE_TAGS=ride` on)
 
@@ -114,7 +132,9 @@ Focused cases (4): `updates::tests::a_transport_create_keeps_its_path_clock`,
 | Outdoor terrain (Elwynn road and hill) | run, strafe, jump down a slope, stop | the streamer's edges and fall land against the server: no rubber-band after stopping |
 | Same-map teleport while moving | as a mage hold W and Blink; or die and release to a same-map graveyard while holding W | snapped and stays at the destination (fixed) vs snap-back to the old spot (ack ordering) vs frozen (ack missing) |
 | City lift (Undercity, Ruins of Lordaeron) | ride the lift down and up | car moves in step with the server (armed) vs frozen (anchor missing) vs drifting (clock or rotation wrong); rider stays aboard |
-| Moving transport (Menethil–Theramore boat; Orgrimmar–Undercity zeppelin) | board at the dock, ride, cross the map seam | boat path on time, `ride` trace shows the deck, arrival on the far map aboard or re-boarded vs dropped into the sea (item 3) |
+| Called lift (any type-11 lift whose template has a `pauseAtTime`; find one with `SELECT entry,name FROM gameobject_template WHERE type=11 AND Data0>0`) | stand at the bottom, call it, ride | car waits at its stop until called (leg clock) vs cycling regardless (no template pause) |
+| Tilted gameobject (a leaning sign, cart or fence) | look at it | drawn at its spawn tilt vs standing upright |
+| Moving transport (Menethil–Theramore boat; Orgrimmar–Undercity zeppelin) | board at the dock, ride, cross the map seam | boat path on time, `ride` trace shows the deck, a standing passenger stays on the deck, arrival on the far map aboard vs dropped into the sea |
 | Dungeon entrance (Deadmines portal) | walk in, walk out while holding W | loads, first move on the new map, no snap to the old map's pose (stale-move fix) |
 | Open water and a flying area | swim, dive, surface; mount a flying mount in Northrend | swim edges; flight unsupported, visibly ground-bound |
 
