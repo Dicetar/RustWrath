@@ -1573,7 +1573,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                                 .get(index)
                                 .cloned()
                                 .and_then(|v| lua.coerce_string(v).ok().flatten())
-                                .map(|s| s.into_owned())
+                                .map(|s| s.to_string_lossy().into_owned())
                                 .unwrap_or_default()
                         };
                         (text(0), text(9))
