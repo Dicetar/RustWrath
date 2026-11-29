@@ -33,8 +33,15 @@ into the client, and `CMSG_LFG_PARTY_LOCK_INFO_REQUEST` (`0x371`) was never sent
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI compiles the protocol/app/UI crates and
-  runs their tests.
+- No Cargo, client, server or game data run locally.
+- CI 46303047439 (first push 4a2f6d745): **failed** E0596 — `model_mut` needs a mutable binding
+  in `set_wrath_lfg_party_lock`; fixed in 648314af0.
+- CI 46303611080 (main 648314af0): **success**; `request_lfd_party_lock_info_queues_and_throttles`
+  ran in `gates` and `windows`.
+- The protocol-wrath unit test is compiled but the changed-package selection did not execute
+  that test binary. Added `crates/benilla-app/tests/lfg_party_info.rs` to route the synthetic
+  packet through `decode_server`; CI 46305116002 (main 6597c1c9e): **success**, and
+  `smsg_lfg_party_info_reaches_the_app_event` ran in `gates` and `windows`.
 
 ## Boundaries
 

@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `e0d72d68f`.
+been assembled or launched. `origin/main` at this record: `6597c1c9e`.
 
 ## Gates still open
 
@@ -61,6 +61,9 @@ been assembled or launched. `origin/main` at this record: `e0d72d68f`.
 - `IsBattlefieldArena` now answers `1.0`/`nil` from the listed map's `Map.dbc`
   `InstanceType == 4` (the battlemaster map carries the same type as its `BattlemasterList`
   row), instead of the false stub.
+- `RequestLFDPartyLockInfo` now sends the scoped `CMSG_LFG_PARTY_LOCK_INFO_REQUEST` with the
+  reference throttle; `SMSG_LFG_PARTY_INFO` decodes into `WrathWorldView::lfg_party_lock` and
+  the UI LFG state. `GetLFDLockInfo` remains a follow-up getter.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -77,6 +80,8 @@ These make the owner run diagnosable. They do not prove it.
   ran in `gates`, `player-tests` and `windows`.
 - CI `46296283639` on `81da6fa74` (`HasLFGRestrictions`): **success**, `gates` and `windows`.
 - CI `46299780605` on `e0d72d68f` (`IsBattlefieldArena`): **success**, `gates` and `windows`.
+- CI `46303611080` on `648314af0` (LFG party lock request/native): **success**.
+- CI `46305116002` on `6597c1c9e` (LFG party-info decode integration): **success**.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
