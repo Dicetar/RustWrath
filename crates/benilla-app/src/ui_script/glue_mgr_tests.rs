@@ -2378,6 +2378,16 @@ fn the_realmlist_button_writes_realmlist() {
             .unwrap();
     }
     app.update();
+    // The custom layer's `TEXT(OKAY)`/`TEXT(CANCEL)` resolved at load; a nil helper would
+    // leave the stock dialog's two labels as nil.
+    assert_eq!(
+        vm(&app)
+            .eval::<(String, String)>(
+                r#"local t = GlueDialogTypes["BENILLA_REALMLIST"] return type(t.button1), type(t.button2)"#
+            )
+            .unwrap(),
+        ("string".to_string(), "string".to_string())
+    );
     // The readout follows the host's global on the frame's `OnUpdate`.
     app.world_mut()
         .non_send_resource_mut::<UiScript>()
