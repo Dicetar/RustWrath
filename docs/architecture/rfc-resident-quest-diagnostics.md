@@ -115,8 +115,10 @@ must not be treated as a correlated user intent or an authoritative result. Sock
 are recorded without their free-form messages.
 The observer samples mixer presence and voice-pressure counters, and receives five-second
 mix-health summaries from the existing audio owner. It also observes movement queue
-pressure and applied local corrections, world-camera/animated-rig counts, and one-second
-summaries of real-time frame intervals. Retained frame windows whose slowest frame exceeds
+pressure and applied local corrections, world-camera/animated-rig counts, one-second
+summaries of real-time frame intervals, and the bounded translated-reply queue's
+depth/peak/capacity, coalesced, dropped, overflow and delivered counters (coalesced to at
+most one row per second, with a first overflow emitted immediately). Retained frame windows whose slowest frame exceeds
 100 ms name the most recent action or UI-input row before the window; the attribution is a lead,
 not proof that the action caused the stall. These are internal signals. They do not establish
 that audio was audible, movement felt correct, pixels were rendered correctly, or the GPU met
@@ -142,7 +144,8 @@ matches when a restore event was lost. Trust policy and memory isolation are not
 
 Retained rows are classified into `action`, `health`, `protocol`, `ui_input` and
 `unclassified` independent of their diagnostic vector. Periodic health rows (frame, asset,
-scene, replica, movement pressure, audio, UI frame visibility) are capped at 256 of the 1024
+scene, replica, movement pressure, session reply queue, audio, UI frame visibility) are
+capped at 256 of the 1024
 retained rows and reclaimed before action/protocol evidence while retained health exceeds
 a 64-row reserve. High-volume UI pointer rows (`UiPress`/`UiClick`) are capped at 256 rows
 with a 32-row reserve and reclaimed separately, so a long click-heavy session cannot

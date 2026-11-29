@@ -653,6 +653,7 @@ if ($snapshotHeader) {
         @{ Name = 'Cast Correlations'; Prop = 'cast_correlations'; IsIncident = $false },
         @{ Name = 'Loot & Vendor Correlations'; Prop = 'loot_vendor_correlations'; IsIncident = $false },
         @{ Name = 'Session Transitions'; Prop = 'session_transition_summaries'; IsIncident = $false },
+        @{ Name = 'Session Reply Queue'; Prop = 'session_reply_health'; IsIncident = $false },
         @{ Name = 'Frame Stalls'; Prop = 'frame_stalls'; IsIncident = $false },
         @{ Name = 'Hotpatch Attempts'; Prop = 'hotpatch_attempts'; IsIncident = $false }
     )) {

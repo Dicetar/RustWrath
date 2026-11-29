@@ -287,6 +287,19 @@ pub(crate) enum Stage {
         max_us: u64,
         window_ms: u64,
     },
+    /// Bounded translated-reply delivery health. `depth`/`peak` are the current and highest
+    /// queue lengths, `capacity` the hard cap; `dropped` counts stale-scope pruning and
+    /// backlog clears, `overflowed` counts cap hits, and `delivered` is the applied total.
+    SessionReplyHealth {
+        depth: u32,
+        peak: u32,
+        capacity: u32,
+        coalesced: u64,
+        dropped: u64,
+        overflowed: u64,
+        closed_pushes: u64,
+        delivered: u64,
+    },
     AssetFailure {
         family: AssetFamily,
         cause: AssetFailure,
@@ -523,6 +536,7 @@ pub(crate) fn evidence_class_for_stage(stage: &Stage) -> EvidenceClass {
         | Stage::MovementPressure { .. }
         | Stage::SceneSummary { .. }
         | Stage::FrameWindow { .. }
+        | Stage::SessionReplyHealth { .. }
         | Stage::AssetFailure { .. }
         | Stage::AssetWindow { .. }
         | Stage::UiFrame { .. } => EvidenceClass::Health,
@@ -1269,6 +1283,7 @@ pub(crate) const DIAGNOSTIC_VECTOR_NAMES: &[&str] = &[
     "frame_intervals",
     "asset_load_failure_categories",
     "hotpatch",
+    "session_reply_queue",
     "unclassified",
 ];
 
@@ -1379,6 +1394,11 @@ const ASSET_HEARTBEAT_SECS: f64 = 30.0;
 /// Frame intervals are aggregated over five seconds; mean/max are preserved for the window.
 const FRAME_WINDOW_SECS: f64 = 5.0;
 
+/// Reply-queue counters move at frame cadence; a burst keeps its depth/peak through at most one
+/// health row per second, and a slow heartbeat keeps a denominator for a quiet queue.
+const SESSION_REPLY_HEALTH_WINDOW_SECS: f64 = 1.0;
+const SESSION_REPLY_HEALTH_HEARTBEAT_SECS: f64 = 30.0;
+
 /// Replica revision changes are coalesced to the latest revision at most once per five seconds.
 const REPLICA_WINDOW_SECS: f64 = 5.0;
 
@@ -1401,8 +1421,9 @@ pub(crate) fn diagnostic_vector_index(name: &str) -> usize {
         "frame_intervals" => 13,
         "asset_load_failure_categories" => 14,
         "hotpatch" => 15,
-        "unclassified" => 16,
-        _ => 16,
+        "session_reply_queue" => 16,
+        "unclassified" => 17,
+        _ => 17,
     }
 }
 
@@ -2035,6 +2056,7 @@ pub(crate) fn vector_for_stage(stage: &Stage) -> Option<&'static str> {
         }
         Stage::SceneSummary { .. } => Some("scene_camera_and_rig_counts"),
         Stage::FrameWindow { .. } => Some("frame_intervals"),
+        Stage::SessionReplyHealth { .. } => Some("session_reply_queue"),
         Stage::AssetFailure { .. } | Stage::AssetEventsLost { .. } | Stage::AssetWindow { .. } => {
             Some("asset_load_failure_categories")
         }
@@ -3046,6 +3068,7 @@ pub struct InspectorSnapshot {
     pub movement: Vec<String>,
     pub movement_corrections: Vec<String>,
     pub frame_stalls: Vec<String>,
+    pub session_replies: Vec<String>,
     pub audio: Vec<String>,
     pub assets: Vec<String>,
     pub hotpatch: Vec<String>,
@@ -5318,6 +5341,7 @@ impl History {
                 movement: cap(self.movement_pressure(), 8),
                 movement_corrections: cap(self.movement_correction_attribution(), 8),
                 frame_stalls: cap(self.frame_stalls(), 8),
+                session_replies: cap(self.session_reply_health(), 8),
                 audio: cap(self.audio_output_health(), 8),
                 assets: cap(self.asset_window_summary(), 8),
                 hotpatch: {
@@ -6965,6 +6989,34 @@ impl History {
         out
     }
 
+    /// Recent translated-reply queue health rows (bounded).
+    ///
+    /// `overflowed > 0` means the bounded delivery queue hit its cap (the session was ending).
+    /// A rising `dropped` with a flat `overflowed` is stale-scope pruning or a terminal backlog
+    /// clear, not transport overload; `peak` shows how deep the burst actually got.
+    pub(crate) fn session_reply_health(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|(seq, event)| match event.stage {
+                Stage::SessionReplyHealth {
+                    depth,
+                    peak,
+                    capacity,
+                    coalesced,
+                    dropped,
+                    overflowed,
+                    closed_pushes,
+                    delivered,
+                } => Some(format!(
+                    "#{seq} session reply queue: depth={depth}/{capacity} peak={peak} coalesced={coalesced} dropped={dropped} overflowed={overflowed} closed_pushes={closed_pushes} delivered={delivered}"
+                )),
+                _ => None,
+            })
+            .take(8)
+            .collect()
+    }
+
     /// Recent audio output health windows (bounded). `cycles == 0` means no stream, not health.
     pub(crate) fn audio_output_health(&self) -> Vec<String> {
         self.entries
@@ -7534,6 +7586,7 @@ impl History {
         let movement = self.movement_pressure();
         let movement_corrections = self.movement_correction_attribution();
         let frame_stalls = self.frame_stalls();
+        let session_replies = self.session_reply_health();
         let audio = self.audio_output_health();
         let assets = self.asset_window_summary();
         #[cfg(feature = "hotpatch")]
@@ -7601,6 +7654,7 @@ impl History {
             "movement_pressure": movement,
             "movement_correction_attribution": movement_corrections,
             "frame_stalls": frame_stalls,
+            "session_reply_health": session_replies,
             "audio_output_health": audio,
             "asset_window_summaries": assets,
             "hotpatch_attempts": hotpatch,
@@ -7806,6 +7860,7 @@ pub(crate) fn install(app: &mut App) {
                 poll_movement,
                 poll_scene,
                 poll_frame_time,
+                poll_session_replies,
                 poll_asset_failures,
                 drain,
             )
@@ -8030,6 +8085,55 @@ fn poll_frame_time(
             ..Default::default()
         };
     }
+}
+
+/// Record the bounded translated-reply queue's depth, peak, stale/overflow drops and delivered
+/// total. Counter changes are coalesced to at most one row per second; a first overflow is
+/// emitted immediately because it is the session-ending edge the tester's run must show.
+fn poll_session_replies(
+    source: Res<Source>,
+    control: Option<Res<crate::wrath::WrathControl>>,
+    view: Option<Res<crate::wrath::WrathWorldView>>,
+    time: Res<Time<bevy::time::Real>>,
+    mut last: Local<Option<crate::wrath::SessionReplyStats>>,
+    mut last_emit: Local<f64>,
+) {
+    let Some(control) = control else {
+        return;
+    };
+    let stats = control.reply_health();
+    // Before a session has drained the queue every counter is zero: no queue exists yet, which
+    // is not delivery health.
+    if last.is_none() && stats == crate::wrath::SessionReplyStats::default() {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let changed = last.map_or(true, |previous| previous != stats);
+    let overflowed = last.is_some_and(|previous| stats.overflowed > previous.overflowed);
+    let emit = if changed {
+        now - *last_emit >= SESSION_REPLY_HEALTH_WINDOW_SECS || overflowed
+    } else {
+        now - *last_emit >= SESSION_REPLY_HEALTH_HEARTBEAT_SECS
+    };
+    if !emit {
+        return;
+    }
+    source.observe(
+        view.as_ref().map(|v| (v.session_epoch, v.world_generation)),
+        None,
+        Stage::SessionReplyHealth {
+            depth: stats.depth.min(u32::MAX as usize) as u32,
+            peak: stats.peak.min(u32::MAX as usize) as u32,
+            capacity: crate::wrath::WRATH_SESSION_REPLY_CAP.min(u32::MAX as usize) as u32,
+            coalesced: stats.coalesced,
+            dropped: stats.dropped,
+            overflowed: stats.overflowed,
+            closed_pushes: stats.closed_pushes,
+            delivered: stats.delivered,
+        },
+    );
+    *last = Some(stats);
+    *last_emit = now;
 }
 
 fn poll_scene(
@@ -10160,6 +10264,106 @@ mod export_gate_tests {
             "{}",
             stalls[0]
         );
+    }
+
+    #[test]
+    fn session_reply_health_summarizes_the_queue_newest_first() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 12,
+                peak: 40,
+                capacity: 4096,
+                coalesced: 3,
+                dropped: 2,
+                overflowed: 0,
+                closed_pushes: 0,
+                delivered: 900,
+            },
+        );
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 0,
+                peak: 40,
+                capacity: 4096,
+                coalesced: 3,
+                dropped: 2,
+                overflowed: 1,
+                closed_pushes: 0,
+                delivered: 4097,
+            },
+        );
+        drain_all(&mut history);
+
+        let rows = history.session_reply_health();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("overflowed=1"), "{}", rows[0]);
+        assert!(rows[0].contains("depth=0/4096"), "{}", rows[0]);
+        assert!(rows[1].contains("depth=12/4096"), "{}", rows[1]);
+        assert!(rows[1].contains("peak=40"), "{}", rows[1]);
+        assert!(rows[1].contains("delivered=900"), "{}", rows[1]);
+    }
+
+    #[test]
+    fn session_reply_health_is_a_bounded_health_vector() {
+        let stage = Stage::SessionReplyHealth {
+            depth: 1,
+            peak: 1,
+            capacity: 4096,
+            coalesced: 0,
+            dropped: 0,
+            overflowed: 0,
+            closed_pushes: 0,
+            delivered: 1,
+        };
+        assert_eq!(evidence_class_for_stage(&stage), EvidenceClass::Health);
+        assert_eq!(vector_for_stage(&stage), Some("session_reply_queue"));
+        assert_eq!(diagnostic_vector_index("session_reply_queue"), 16);
+        assert_eq!(diagnostic_vector_index("unclassified"), 17);
+    }
+
+    #[test]
+    fn the_snapshot_exports_session_reply_health() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_home, _home_guard) = pins_home("session-reply-health");
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 4,
+                peak: 9,
+                capacity: 4096,
+                coalesced: 1,
+                dropped: 0,
+                overflowed: 0,
+                closed_pushes: 0,
+                delivered: 120,
+            },
+        );
+        drain_all(&mut history);
+        let path = history
+            .export_sync(Default::default(), "test")
+            .expect("the session reply health snapshot writes");
+        let (header, _) = read_snapshot(&path);
+        let rows = header["session_reply_health"]
+            .as_array()
+            .expect("the header carries the reply queue rows");
+        assert_eq!(rows.len(), 1);
+        let row = rows[0].as_str().expect("a formatted row");
+        assert!(row.contains("depth=4/4096"), "{row}");
+        assert!(row.contains("delivered=120"), "{row}");
     }
 
     #[test]
