@@ -569,17 +569,37 @@ mod tests {
     }
 
     /// `TEXT(key)` is the stock GlueXML helper the realmlist layer calls before the stock
-    /// `GlueParent.lua` would define it: a named global wins, otherwise the key itself.
+    /// `GlueParent.lua` would define it: a named global wins, otherwise the key itself. The
+    /// custom layer loads on both glue targets, so the helper is installed on both.
     #[test]
     fn glue_text_resolves_a_global_and_falls_back_to_the_key() {
-        let mut s = UiScript::glue_with_target(crate::script::UiTarget::Wrath335).unwrap();
-        s.run(r#"OKAY = "OK"; NAMED = "Named""#).unwrap();
-        assert_eq!(s.eval::<String>("return TEXT(OKAY)").unwrap(), "OK");
-        assert_eq!(s.eval::<String>("return TEXT(NAMED)").unwrap(), "Named");
-        assert_eq!(
-            s.eval::<String>("return TEXT('MISSING_KEY')").unwrap(),
-            "MISSING_KEY"
-        );
+        for (kind, mut s) in [
+            (
+                "wrath",
+                UiScript::glue_with_target(crate::script::UiTarget::Wrath335).unwrap(),
+            ),
+            (
+                "vanilla",
+                UiScript::glue_with_target(crate::script::UiTarget::Vanilla112).unwrap(),
+            ),
+        ] {
+            s.run(r#"OKAY = "OK"; NAMED = "Named""#).unwrap();
+            assert_eq!(
+                s.eval::<String>("return TEXT(OKAY)").unwrap(),
+                "OK",
+                "{kind}"
+            );
+            assert_eq!(
+                s.eval::<String>("return TEXT(NAMED)").unwrap(),
+                "Named",
+                "{kind}"
+            );
+            assert_eq!(
+                s.eval::<String>("return TEXT('MISSING_KEY')").unwrap(),
+                "MISSING_KEY",
+                "{kind}"
+            );
+        }
     }
 
     /// Never nil: addons index with it at file scope, and a nil index errors far from the cause.

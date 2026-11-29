@@ -121,27 +121,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
         super::client::install_get_text(lua)?;
-        // `TEXT(key)`: the stock GlueXML helper the custom realmlist layer uses in its inline
-        // script. That layer loads before `GlueParent.lua` defines it, so the login dialog's
-        // `TEXT(OKAY)`/`TEXT(CANCEL)` raised on a nil global. Resolve the named global and fall
-        // back to the key, as the stock helper does; a stock definition loaded later may replace
-        // this one. Only the glue VM needs it, so the in-game global surface is unchanged.
-        lua.load(
-            r#"
-            if TEXT == nil then
-                function TEXT(key)
-                    local value = _G[key]
-                    if value ~= nil then
-                        return value
-                    end
-                    return key
-                end
-            end
-            "#,
-        )
-        .exec()?;
         super::wrath_natives::install_multiclass(lua)?;
     }
+    // `TEXT(key)`: the stock GlueXML helper the custom realmlist layer uses in its inline
+    // script. That layer loads on every glue target and before `GlueParent.lua` defines it, so
+    // the login dialog's `TEXT(OKAY)`/`TEXT(CANCEL)` raised on a nil global. Resolve the named
+    // global and fall back to the key, as the stock helper does; a stock definition loaded later
+    // may replace this one. Only the glue VM needs it, so the in-game surface is unchanged.
+    lua.load(
+        r#"
+        if TEXT == nil then
+            function TEXT(key)
+                local value = _G[key]
+                if value ~= nil then
+                    return value
+                end
+                return key
+            end
+        end
+        "#,
+    )
+    .exec()?;
     g.set(
         "GetScreenWidth",
         lua.create_function(|lua, ()| {
