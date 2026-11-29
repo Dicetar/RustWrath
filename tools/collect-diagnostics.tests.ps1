@@ -121,6 +121,29 @@ try {
         $data = Get-Content -LiteralPath ([IO.Path]::ChangeExtension($report, '.json')) -Raw | ConvertFrom-Json
         Assert-True ($data.flightRecorderSnapshotPredatesRun) 'the JSON marks the stale fallback snapshot'
 
+        # Relog continuity reads the retained rows: the last end and the post-end journal/item rows.
+        $freshSnapshot = Join-Path $snapDir 'interaction-fresh.jsonl'
+        $header = '{"schema":"rustwrath.interaction-diagnostics.v1","version":1,"run_id":"fresh","protocol_mode":"wrath_12340","build_git_sha":"test","received":5,"evicted":0,"dropped":0,"upstream_gap_events":0}'
+        $rows = @(
+            '[1,{"version":1,"elapsed_ms":100,"stage":{"SessionPhase":{"phase":"InWorld","attempt":null,"map_id":0}}}]',
+            '[2,{"version":1,"elapsed_ms":200,"stage":{"SessionEnded":{"kind":"Lost"}}}]',
+            '[3,{"version":1,"elapsed_ms":300,"stage":{"LoginMilestone":{"attempt":null,"milestone":"WorldAuthenticated"}}}]',
+            '[4,{"version":1,"elapsed_ms":400,"stage":"JournalProjection"}]',
+            '[5,{"version":1,"elapsed_ms":500,"stage":{"ItemPushResult":{"item_id":123,"count":1}}}]'
+        )
+        New-TestTextFile -Path $freshSnapshot -Text (($header + [Environment]::NewLine) + ($rows -join [Environment]::NewLine) + [Environment]::NewLine)
+        $report = Join-Path $outDir 'packaged-relog.md'
+        & (Join-Path $package 'tools\collect-diagnostics.ps1') -OutFile $report | Out-Null
+        $text = Get-Content -LiteralPath $report -Raw
+        Assert-True ($text.Contains('Relog / Reconnect Evidence')) 'the report has a relog evidence section'
+        Assert-True ($text.Contains('last session end: seq=2')) 'the relog section names the last end'
+        Assert-True ($text.Contains('kind=Lost')) 'the relog section names the end kind'
+        Assert-True ($text.Contains('journal projections=1')) 'the relog section counts journal projections'
+        Assert-True ($text.Contains('item pushes=1')) 'the relog section counts item pushes'
+        Assert-True ($text.Contains('recorded rows only')) 'the relog section states the evidence limit'
+        $data = Get-Content -LiteralPath ([IO.Path]::ChangeExtension($report, '.json')) -Raw | ConvertFrom-Json
+        Assert-True (@($data.relogEvidence).Count -gt 0) 'the JSON carries the relog evidence'
+
         # -StateHome wins over BENILLA_HOME (the same precedence launch-client.ps1 documents).
         $override = Join-Path $testRoot 'custom-state'
         $null = New-Run -StateRoot $override -Stamp '20260102-000000-000' -Line 'WARN custom state line'

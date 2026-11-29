@@ -167,8 +167,9 @@ absolute path:
 ```
 
 To identify the candidate, include the candidate directory name, `release-manifest.json` (or
-its SHA-256 from `launch.txt`), `launch.txt`, the first `benilla build ...` line in
-`stdout.log`, `latest-diagnostics.md` and `latest-tickets.md`. The in-game snapshot header
+its SHA-256 from `launch.txt`), the candidate receipt printed by assembly (or its
+`-ReceiptPath` file), `launch.txt`, the first `benilla build ...` line in `stdout.log`,
+`latest-diagnostics.md` and `latest-tickets.md`. The in-game snapshot header
 also carries `package_version`, `package_manifest_sha256`, `asset_manifest_sha256`,
 `addon_mode` and `addons_path` when the client was started through this launcher. For UI or
 addon evidence, include a directory listing of the AddOns folder and the relevant TOC versions.

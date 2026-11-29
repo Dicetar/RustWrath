@@ -44,6 +44,11 @@ been assembled or launched. `origin/main` at this record: `e2aef9dc6`.
   beside the run instead of into the immutable candidate; the launcher's exit watcher already
   inherited `BENILLA_HOME`. It prints the resolved root and marks a snapshot that predates the
   run as stale instead of silently attributing it.
+- Assembly prints a copy-ready candidate receipt (version, manifest SHA-256, six file hashes,
+  tester/collector commands); `-ReceiptPath` writes it outside the candidate.
+- The collector reads retained snapshot rows for a `Relog / Reconnect Evidence` section: the
+  last session end, then the post-end login/journal/quest/item/reward/loot rows, explicitly as
+  recorded evidence rather than a passed reconnect.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -67,17 +72,16 @@ into the player feature set.
 
 ## Next agent-doable queue
 
-1. **Reconnect continuity evidence** — trace the persisted-state re-read on relog: what is
-   re-requested, what is retained, and which transition the recorder names when the world
-   re-entry is incomplete. Fix only a source defect found there. The source review found no
-   login/roster/session defect to change; this is now an evidence question.
-2. **Candidate identity receipt/tester command** — generate the exact tester command and
-   package identity receipt from the assembled package so the owner can distribute it without
-   editing docs.
-3. **First broken transition from the owner package run** — once the run exists, fix only that
-   transition.
-4. **Named-alpha-addon workflows** — once the owner fixes the set, exercise its main workflows;
+1. **First broken transition from the owner package run** — once the run exists, fix only that
+   transition. The package receipt and relog-row evidence are now in the tools.
+2. **Route evidence summary** — one honest checklist in the collector that names which contract
+   steps have recorded rows and which do not, without claiming a passed route.
+3. **Named-alpha-addon workflows** — once the owner fixes the set, exercise its main workflows;
    broad compatibility remains P2.
+
+The reconnect source review found no login/roster/session defect to change. The remaining
+reconnect question is runtime: the owner must compare the visible quest log, bags and reward
+after a relog; the collector now lays out the recorded post-end rows.
 
 ## Stop conditions
 

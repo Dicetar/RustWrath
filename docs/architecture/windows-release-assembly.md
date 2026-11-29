@@ -8,8 +8,11 @@ No game archives, addon files, credentials, server data or player settings are i
 `tools/assemble-windows-release.ps1` accepts an already built binary, an absolute destination
 that does not exist and a version label. It copies the binary, launcher, collector, launcher
 shortcut and both asset-profile manifests (`base.mpqlist` and `wm-hd.mpqlist`), verifies each
-copy against its source, then writes a versioned SHA-256 inventory. It never overwrites an
-existing candidate or deletes an incomplete one. The caller must select the correct binary and
+copy against its source, then writes a versioned SHA-256 inventory. It also prints a copy-ready
+candidate receipt: the version, manifest SHA-256, every file hash, and the tester/collector
+commands. `-ReceiptPath <absolute path outside the candidate>` writes the same receipt to a file;
+a path inside the candidate is refused so the six-file inventory stays exact. It never overwrites
+an existing candidate, receipt or deletes an incomplete one. The caller must select the correct binary and
 inspect and approve any distribution inputs.
 
 When a release manifest exists, `tools/launch-client.ps1` selects `bin/benilla.exe`, checks the
