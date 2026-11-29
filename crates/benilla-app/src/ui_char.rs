@@ -409,14 +409,14 @@ fn combat_stats(
             .and_then(|r| {
                 r.0.get(benilla_protocol_wrath::fields::PLAYER_RANGED_CRIT_PERCENTAGE)
             })
-            .map_or(0.0, |w| f32::from_bits(w)),
+            .map_or(0.0, f32::from_bits),
         spell_crit_percent: std::array::from_fn(|school| {
             raw.and_then(|r| {
                 r.0.get(
                     benilla_protocol_wrath::fields::PLAYER_SPELL_CRIT_PERCENTAGE1 + school as u16,
                 )
             })
-            .map_or(0.0, |w| f32::from_bits(w))
+            .map_or(0.0, f32::from_bits)
         }),
         // The three at that school (`0x518a77`, `0x518ac0`, `0x518b0e`).
         ranged_bonus_pos: f.player_mod_damage_done_pos(ranged_school).unwrap_or(0),
