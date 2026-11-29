@@ -15,7 +15,10 @@ diagnostics branches and reply-queue health).
 `%LOCALAPPDATA%\RustWrath\benilla-config` (or the launch's absolute `-StateHome`). The shipped
 collector defaulted to `<candidate>/benilla-config`, so a tester who did not first set
 `BENILLA_HOME` by hand got "No launcher logs directory found" from the immutable candidate
-instead of the run they just played. The launch guide carried that manual workaround.
+instead of the run they just played. The launcher's own exit watcher runs the collector with
+`-RunDir` but still derives the report path from that wrong root, so the automatic
+`latest-diagnostics.md`/tickets could not be written into the candidate and the failure was
+hidden by the watcher's discarded output. The launch guide carried the manual workaround.
 
 ## Change
 
