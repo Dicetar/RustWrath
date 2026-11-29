@@ -18,19 +18,20 @@ report still shows the error; no fix has landed since.
 
 ## Change
 
-- `install_get_text` now installs `TEXT` if it is not already defined: it returns the named
-  global when one exists, otherwise the key itself. `TEXT(OKAY)` sees the already-localized
-  `"OK"`, finds no global named `OK`, and returns `"OK"` unchanged; `TEXT("MISSING")` returns
-  `"MISSING"` instead of nil.
-- The helper is installed in both the in-game and glue VMs, beside `GetText`. A stock
-  `TEXT` loaded later is not replaced at install time; the guard leaves an existing definition
-  alone.
+- The Wrath glue VM installs `TEXT` after `GetText` if it is not already defined: it returns
+  the named global when one exists, otherwise the key itself. `TEXT(OKAY)` sees the
+  already-localized `"OK"`, finds no global named `OK`, and returns `"OK"` unchanged;
+  `TEXT("MISSING")` returns `"MISSING"` instead of nil.
+- Only the glue VM installs it, because only the custom realmlist layer needs it; the in-game
+  global surface and its parity golden are unchanged. A stock `TEXT` loaded later is not
+  replaced at install time; the guard leaves an existing definition alone.
 - The login layer keeps using `TEXT`; no XML text or behavior changes.
 
 ## Evidence
 
-- `crates/benilla-ui/src/script/client.rs` test `text_resolves_a_global_and_falls_back_to_the_key`
-  covers a named global, a missing key and the glue VM.
+- `crates/benilla-ui/src/script/client.rs` test
+  `glue_text_resolves_a_global_and_falls_back_to_the_key` covers a named global, a missing key
+  and the Wrath glue VM.
 - No Cargo, client, server or game data run locally. CI compiles and runs the `benilla-ui` tests.
 
 ## Boundaries
