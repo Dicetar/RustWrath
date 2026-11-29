@@ -796,6 +796,8 @@ pub const SMSG_BREAK_TARGET: u16 = 0x152;
 
 /// `Unit::SendSpellOrDamageImmune` (`Unit.cpp:7070`): caster, target, spell, debug flag.
 pub const SMSG_SPELLORDAMAGE_IMMUNE: u16 = 0x263;
+/// `Unit::SendProcResist` (`Unit.cpp:7060`), the same body.
+pub const SMSG_PROCRESIST: u16 = 0x260;
 
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;

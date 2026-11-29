@@ -3026,8 +3026,9 @@ pub struct SpellMissTarget {
     pub miss_type: u8,
 }
 
-/// `SMSG_SPELLORDAMAGE_IMMUNE`: full caster and target guids, the spell, a debug byte.
-fn read_spell_immune(body: &[u8]) -> Result<ServerEvent> {
+/// `SMSG_SPELLORDAMAGE_IMMUNE` and `SMSG_PROCRESIST` share a body (`Unit.cpp:7060-7075`): full
+/// caster and target guids, the spell, a debug byte; logged as a miss of `miss_type`.
+fn read_spell_immune(body: &[u8], miss_type: u8) -> Result<ServerEvent> {
     let mut r = Reader::new(body);
     let caster = r.u64()?;
     let target = r.u64()?;
@@ -3036,15 +3037,14 @@ fn read_spell_immune(body: &[u8]) -> Result<ServerEvent> {
     Ok(ServerEvent::SpellMiss {
         caster,
         spell_id,
-        misses: vec![SpellMissTarget {
-            target,
-            miss_type: SPELL_MISS_IMMUNE,
-        }],
+        misses: vec![SpellMissTarget { target, miss_type }],
     })
 }
 
 /// `SPELL_MISS_IMMUNE` (`SharedDefines.h`), the reason the immune packet logs.
 const SPELL_MISS_IMMUNE: u8 = 7;
+/// `SPELL_MISS_RESIST`, the proc-resist packet's reason.
+const SPELL_MISS_RESIST: u8 = 2;
 
 /// One periodic aura tick, shaped by its aura type (`Unit::SendPeriodicAuraLog`, 12340
 /// `UnitCombatLog_C.cpp:2627`). The tick fields keep the reference's wire order and values so
@@ -3494,7 +3494,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
         // `Packet_SMSG_SPELLORDAMAGE_IMMUNE` (`Player_C.cpp:3577`) logs it as a spell miss
         // with reason 7, `IMMUNE`.
-        SMSG_SPELLORDAMAGE_IMMUNE => read_spell_immune(body),
+        SMSG_SPELLORDAMAGE_IMMUNE => read_spell_immune(body, SPELL_MISS_IMMUNE),
+        // `Packet_SMSG_PROCRESIST` (`UnitCombatLog_C.cpp:1095`) logs a proc resist, reason 2.
+        SMSG_PROCRESIST => read_spell_immune(body, SPELL_MISS_RESIST),
         SMSG_BREAK_TARGET => Reader::new(body)
             .packed_guid()
             .map(|guid| ServerEvent::BreakTarget { guid }),
