@@ -3096,7 +3096,9 @@ mod tests {
     /// `HasLFGRestrictions` reads the group type's `0x04` bit through the feed's push.
     #[test]
     fn the_lfg_restricted_group_bit_reaches_the_native() {
-        let mut app = app();
+        // The native is 3.3.5-only; the default party test VM is the 1.12 target.
+        let mut app =
+            app_with(UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap());
         seat_self(&mut app);
         let list = |app: &mut App, group_type: u8| {
             app.world_mut().resource_mut::<GroupState>().apply_list(
