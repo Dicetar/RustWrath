@@ -31,6 +31,11 @@ not from the Dungeon Finder queue.
 - `rustfmt --edition 2021 --check` on the four files: clean.
 - No Cargo, client, server or game data run locally. CI compiles and runs the `benilla-ui` and
   `benilla-app` tests.
+- CI 46294609547 (first push ae9b464d9): **failed**; the app-level test used the default party
+  harness, which builds the 1.12 VM where `HasLFGRestrictions` is absent by design. Fixed in
+  81da6fa74 by building the test app with `UiScript::with_target(Wrath335)`.
+- CI 46296283639 (main 81da6fa74): **success**, `gates` and `windows`; the UI getter and the
+  app-level feed test both ran.
 
 ## Boundaries
 

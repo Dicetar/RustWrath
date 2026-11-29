@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `a2512ba1d`.
+been assembled or launched. `origin/main` at this record: `81da6fa74`.
 
 ## Gates still open
 
@@ -55,6 +55,9 @@ been assembled or launched. `origin/main` at this record: `a2512ba1d`.
 - The glue VM now defines the stock `TEXT` helper before the custom realmlist layer loads,
   fixing the login dialog's `attempt to call global 'TEXT' (a nil value)`. It is installed on
   both glue targets (the custom layer loads on both) and stays out of the in-game surface.
+- `HasLFGRestrictions` now reads `CGPartyInfo::m_lfgRestricted` — the group type's `0x04` bit —
+  through the party feed, instead of the false stub. The `PARTY_LFG_RESTRICTED` event edge is
+  still a follow-up.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -69,6 +72,7 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46290138046` on `43b64d21f` (glue `TEXT` on both targets): **success**.
 - CI `46291718315` on `a2512ba1d` (realmlist dialog-label regression): **success**; the test
   ran in `gates`, `player-tests` and `windows`.
+- CI `46296283639` on `81da6fa74` (`HasLFGRestrictions`): **success**, `gates` and `windows`.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
