@@ -92,9 +92,12 @@ mod wrath_rune_calendar_feed;
 /// The UI feed that turns a decoded `SMSG_PARTYKILLLOG` into the stock combat-log event.
 use crate::ui_script::wrath_combat_log_feed;
 
-/// Bounded lifecycle queue depth: lifetimes of interest are short (one world transfer is one
-/// event); 16 gives many frames of headroom at one-event-per-transfer rates.
-pub const WRATH_EVENT_CAPACITY: usize = 16;
+/// Bounded feed queue depth. It began as the lifecycle queue (one world transfer is one event),
+/// but every caster's cast, damage and heal row in range now shares it with the gossip menu,
+/// vendor list, LFG proposal and phase edges, so a frame stall beside a fight must not fill it:
+/// 256 frames' worth at a busy fight's rate, and [`WrathFeed::push_event`] evicts a combat row
+/// before anything else.
+pub const WRATH_EVENT_CAPACITY: usize = 256;
 /// Native cast/channel/item-text queue depth. Separate from the lifecycle queue so game traffic
 /// cannot evict a terminal lifecycle edge.
 pub const WRATH_NATIVE_EVENT_CAPACITY: usize = 64;
@@ -574,6 +577,38 @@ pub type WrathOutbox = Arc<Mutex<VecDeque<WrathOutbound>>>;
 #[derive(Resource)]
 pub struct WrathInput(pub WrathOutbox);
 
+impl WrathFeedEvent {
+    /// A combat-log row: one swing, cast edge, damage, heal, energize, periodic, dispel, kill,
+    /// enchant, environmental or shield line, which a full queue gives up first.
+    fn is_combat_row(&self) -> bool {
+        matches!(
+            self,
+            WrathFeedEvent::AttackerState { .. }
+                | WrathFeedEvent::SpellDamage { .. }
+                | WrathFeedEvent::SpellMiss { .. }
+                | WrathFeedEvent::SpellHeal { .. }
+                | WrathFeedEvent::SpellEnergize { .. }
+                | WrathFeedEvent::SpellCastStart { .. }
+                | WrathFeedEvent::SpellCastSuccess { .. }
+                | WrathFeedEvent::SpellCastFailed { .. }
+                | WrathFeedEvent::SpellPeriodicDamage { .. }
+                | WrathFeedEvent::SpellPeriodicMiss { .. }
+                | WrathFeedEvent::SpellPeriodicHeal { .. }
+                | WrathFeedEvent::SpellPeriodicEnergize { .. }
+                | WrathFeedEvent::SpellPeriodicDrain { .. }
+                | WrathFeedEvent::SpellExecuteLog { .. }
+                | WrathFeedEvent::SpellDispelLog { .. }
+                | WrathFeedEvent::SpellDispelFailed { .. }
+                | WrathFeedEvent::PartyKillLog { .. }
+                | WrathFeedEvent::SpellInstakill { .. }
+                | WrathFeedEvent::EnchantApplied { .. }
+                | WrathFeedEvent::EnchantRemoved { .. }
+                | WrathFeedEvent::EnvironmentalDamage { .. }
+                | WrathFeedEvent::DamageShield { .. }
+        )
+    }
+}
+
 /// What the IO thread publishes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WrathFeedEvent {
@@ -968,7 +1003,17 @@ impl WrathFeed {
     fn push_event(&self, event: WrathFeedEvent) {
         if let Ok(mut queue) = self.events.lock() {
             if queue.len() >= WRATH_EVENT_CAPACITY {
-                queue.pop_front(); // oldest dropped; the newest state always follows
+                // A combat-log row is the cheapest loss (its view counts it); a gossip menu, a
+                // vendor list or a phase edge is what the player is waiting on. With no row
+                // queued, the oldest goes; the newest state always follows.
+                match queue.iter().position(WrathFeedEvent::is_combat_row) {
+                    Some(index) => {
+                        queue.remove(index);
+                    }
+                    None => {
+                        queue.pop_front();
+                    }
+                }
             }
             queue.push_back(event);
         }
