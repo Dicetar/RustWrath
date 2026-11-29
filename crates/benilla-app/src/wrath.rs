@@ -14643,30 +14643,39 @@ fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>
     }
 }
 
+/// The seat the digest last applied, so only a change in what the movement blocks deliver
+/// touches the unit's seat.
+#[derive(Component, Clone, Copy, PartialEq)]
+struct WrathAppliedRider(Option<(u64, [f32; 4])>);
+
 /// Seat a unit on its transport for [`crate::transport`]'s rider composition, which carries a
 /// passenger through the boat's pose every frame (the server relays a standing passenger's
 /// position only when it moves), or unseat it once its movement leaves the transport. Our own
 /// body's tail is what [`crate::player`]'s take-control seats us from at login and after a
 /// map change aboard; the composition itself skips the body we steer.
+///
+/// Applied once per change: a server path also seats units (`SMSG_MONSTER_MOVE_TRANSPORT`, a
+/// deck patrol or a vehicle seat) with no movement block behind it, and a re-digest of the
+/// unchanged block must not strip that seat.
 fn sync_wrath_rider(world: &mut World, entity: Entity, rider: Option<(u64, [f32; 4])>) {
-    let next = rider.map(|(guid, [x, y, z, o])| crate::transport::TransportRider {
-        transport_guid: guid,
-        local_pos: [x, y, z],
-        local_orientation: o,
-    });
-    let held = world.get::<crate::transport::TransportRider>(entity);
-    match next {
-        Some(next) => {
-            let same = held.is_some_and(|h| {
-                h.transport_guid == next.transport_guid
-                    && h.local_pos == next.local_pos
-                    && h.local_orientation == next.local_orientation
-            });
-            if !same {
-                world.entity_mut(entity).insert(next);
-            }
+    let stamp = WrathAppliedRider(rider);
+    let before = world.get::<WrathAppliedRider>(entity).copied();
+    if before == Some(stamp) {
+        return;
+    }
+    world.entity_mut(entity).insert(stamp);
+    match rider {
+        Some((guid, [x, y, z, o])) => {
+            world
+                .entity_mut(entity)
+                .insert(crate::transport::TransportRider {
+                    transport_guid: guid,
+                    local_pos: [x, y, z],
+                    local_orientation: o,
+                });
         }
-        None if held.is_some() => {
+        // Only a seat a block delivered is the block's to take away.
+        None if before.is_some_and(|b| b.0.is_some()) => {
             world
                 .entity_mut(entity)
                 .remove::<crate::transport::TransportRider>();
@@ -19303,6 +19312,27 @@ mod command_tap_tests {
         let anchor = world.get::<crate::transport::TransportAnchor>(e).unwrap();
         assert_eq!(anchor.progress_ms, 9_000);
         assert!(world.get::<crate::transport::ElevatorSeed>(e).is_some());
+    }
+
+    /// A seat the server's path installed survives a re-digest of a block with no transport,
+    /// and a block's own seat is taken away when the block leaves the deck.
+    #[test]
+    fn a_wrath_digest_only_takes_back_the_seat_it_gave() {
+        use crate::transport::TransportRider;
+        let mut world = World::new();
+        let e = world.spawn_empty().id();
+        sync_wrath_rider(&mut world, e, None);
+        world.entity_mut(e).insert(TransportRider {
+            transport_guid: 9,
+            local_pos: [1.0, 2.0, 3.0],
+            local_orientation: 0.5,
+        });
+        sync_wrath_rider(&mut world, e, None);
+        assert!(world.get::<TransportRider>(e).is_some(), "the path's seat");
+        sync_wrath_rider(&mut world, e, Some((7, [0.0; 4])));
+        assert_eq!(world.get::<TransportRider>(e).unwrap().transport_guid, 7);
+        sync_wrath_rider(&mut world, e, None);
+        assert!(world.get::<TransportRider>(e).is_none(), "the block's seat");
     }
 
     /// A create's speeds are installed once per delivered block: re-digesting the same block must
