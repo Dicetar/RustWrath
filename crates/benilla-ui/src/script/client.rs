@@ -297,7 +297,8 @@ pub(super) fn install_get_text(lua: &Lua) -> mlua::Result<()> {
             }
             lua.create_string("")
         })?,
-    )
+    )?;
+    Ok(())
 }
 
 /// `FrameScript_GetPluralIndex` (`0x00817d10`) under the rule start-up seats from the locale index
@@ -564,6 +565,20 @@ mod tests {
         assert_eq!(
             text(&glue, r#"GetText("RACE_INFO_HUMAN", 2)"#),
             "Human lore"
+        );
+    }
+
+    /// `TEXT(key)` is the stock GlueXML helper the realmlist layer calls before the stock
+    /// `GlueParent.lua` would define it: a named global wins, otherwise the key itself.
+    #[test]
+    fn glue_text_resolves_a_global_and_falls_back_to_the_key() {
+        let mut s = UiScript::glue_with_target(crate::script::UiTarget::Wrath335).unwrap();
+        s.run(r#"OKAY = "OK"; NAMED = "Named""#).unwrap();
+        assert_eq!(s.eval::<String>("return TEXT(OKAY)").unwrap(), "OK");
+        assert_eq!(s.eval::<String>("return TEXT(NAMED)").unwrap(), "Named");
+        assert_eq!(
+            s.eval::<String>("return TEXT('MISSING_KEY')").unwrap(),
+            "MISSING_KEY"
         );
     }
 
