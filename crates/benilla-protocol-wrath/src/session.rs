@@ -894,6 +894,15 @@ pub(crate) fn is_relayed_movement_opcode(op: u16) -> bool {
             | 0x359
             | 0x35A
             | 0x3A7
+            // The mode relays `HandleMoveFlagChangeOpcode` and the collision ack send observers
+            // (`MiscHandler.cpp:1540-1554`, `MovementHandler.cpp:701-707`): hover, feather fall,
+            // water walk, can-fly, gravity and collision height, each a `MovementInfo`.
+            | 0x0F7
+            | 0x2B0
+            | 0x2B1
+            | 0x3AD
+            | 0x4D2
+            | 0x518
     )
 }
 
