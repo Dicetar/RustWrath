@@ -11,6 +11,8 @@ param(
     [string]$ConfigRoot = '',
     [int]$HealthCheckSeconds = 15,
     [switch]$SkipHealthCheck,
+    # Release-set startup health: require the client's own glue-interface marker in the run log.
+    [switch]$WaitForStartupMarker,
     [scriptblock]$HealthPredicate = $null,
     [switch]$WithMulticlass,
     [string]$MulticlassGluePath = 'D:\Projects\wow\server\wm-project\client_extensions\multiclass\multiclass_glue.lua',
@@ -105,6 +107,21 @@ if ($releaseRequested) {
     }
 }
 
+if ($WaitForStartupMarker) {
+    if (!$releaseContext) {
+        throw '-WaitForStartupMarker requires a release set (-ReleaseRoot or -UseReleaseSet).'
+    }
+    if ($SkipHealthCheck) {
+        throw 'Choose -WaitForStartupMarker or -SkipHealthCheck, not both.'
+    }
+    if ($null -ne $HealthPredicate) {
+        throw 'Choose -WaitForStartupMarker or -HealthPredicate, not both.'
+    }
+    $HealthPredicate = {
+        param($context)
+        Test-ReleaseStartupMarker -RunDir $context.RunDir
+    }
+}
 $isRelease = Test-Path -LiteralPath (Join-Path $repo 'release-manifest.json') -PathType Leaf
 if ($isRelease -and $releaseRequested) { throw 'Choose an assembled release or a release set, not both' }
 if (!$isRelease -and
@@ -368,7 +385,7 @@ if ($WithMulticlass) {
 
 # A normal player launch never inherits the probe's identity, commands or stop deadline.
 foreach ($entry in @(Get-ChildItem Env: | Where-Object {
-    $_.Name -like 'WOW_*' -or $_.Name -like 'WM_*'
+    $_.Name -like 'WOW_*' -or $_.Name -like 'WM_*' -or $_.Name -like 'RUSTWRATH_*'
 })) {
     Remove-Item -LiteralPath "Env:$($entry.Name)"
 }
@@ -502,18 +519,25 @@ if ($LiveCode) {
         --log-to-file (Join-Path $run 'dx.log')
     exit $LASTEXITCODE
 }
-$client = Start-Process -FilePath $binary -WorkingDirectory $workingDirectory -PassThru `
-    -RedirectStandardOutput (Join-Path $run 'stdout.log') `
-    -RedirectStandardError (Join-Path $run 'stderr.log')
 if ($releaseContext) {
     $packageVersion = $releaseContext.VersionId
     $packageManifestSha256 = $releaseContext.ManifestSha256
 }
+$addonsRecord = if ($addonsPath) { $addonsPath } else { 'none' }
+# The in-game interaction snapshot carries the same candidate identity as launch.txt. Values are
+# overwritten for every launch; the client validates and bounds them before writing the header.
+$env:RUSTWRATH_PACKAGE_VERSION = $packageVersion
+$env:RUSTWRATH_PACKAGE_MANIFEST_SHA256 = $packageManifestSha256
+$env:RUSTWRATH_ASSET_MANIFEST_SHA256 = $assetManifestSha256
+$env:RUSTWRATH_ADDON_MODE = $addonMode
+$env:RUSTWRATH_ADDONS_PATH = $addonsRecord
+$client = Start-Process -FilePath $binary -WorkingDirectory $workingDirectory -PassThru `
+    -RedirectStandardOutput (Join-Path $run 'stdout.log') `
+    -RedirectStandardError (Join-Path $run 'stderr.log')
 $launchMode = if ($releaseContext) { 'release-set' } elseif ($isRelease) { 'assembled-release' } else { 'checkout' }
 $uiMode = if ($StockUi) { 'stock' } else { 'rustwrath-layer' }
 $worldRecord = if ($WorldServer) { $WorldServer } else { 'realm-advertised' }
 $worldOverride = if ($WorldServer) { '1' } else { '0' }
-$addonsRecord = if ($addonsPath) { $addonsPath } else { 'none' }
 $launchLines = @(
     "mode=$launchMode",
     "started_utc=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))",
@@ -567,11 +591,21 @@ if (Test-Path -LiteralPath $collector) {
 }
 
 if ($releaseContext) {
+    $healthMode = if ($null -ne $HealthPredicate) { 'predicate' } else { 'process-alive' }
     if ($SkipHealthCheck) {
-        Add-Content -LiteralPath $launchLog -Value 'health_check=skipped'
+        Add-Content -LiteralPath $launchLog -Value @(
+            'health_check=skipped',
+            'health_check_mode=skipped'
+        )
     } elseif ($HealthCheckSeconds -le 0) {
-        Add-Content -LiteralPath $launchLog -Value 'health_check=disabled'
+        Add-Content -LiteralPath $launchLog -Value @(
+            'health_check=disabled',
+            'health_check_mode=disabled'
+        )
     } else {
+        if ($healthMode -eq 'process-alive') {
+            Write-Warning 'Startup health check without -WaitForStartupMarker or -HealthPredicate only proves the process stayed alive; it is not a login or world check.'
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds($HealthCheckSeconds)
         $healthy = $false
         $lastPredicateError = $null
@@ -617,13 +651,18 @@ if ($releaseContext) {
                 Stop-Process -Id $healthProcess.Id -Force -ErrorAction SilentlyContinue
                 $healthStatus = "$healthStatus-stopped"
             }
-            Add-Content -LiteralPath $launchLog -Value "health_check=$healthStatus"
+            Add-Content -LiteralPath $launchLog -Value @(
+                "health_check=$healthStatus",
+                "health_check_mode=$healthMode"
+            )
             if ($lastPredicateError) {
                 Add-Content -LiteralPath $launchLog -Value "health_predicate_error=$lastPredicateError"
             }
 
             try {
-                $recovery = Recover-ReleaseSet -ReleaseRoot $releaseContext.Root -Reason "startup-health:$healthStatus"
+                $recovery = Recover-ReleaseSet -ReleaseRoot $releaseContext.Root -Reason "startup-health:$healthStatus" `
+                    -ExpectedVersionId $releaseContext.VersionId `
+                    -ExpectedManifestSha256 $releaseContext.ManifestSha256
                 Add-Content -LiteralPath $launchLog -Value @(
                     'recovery_status=ok',
                     "recovery_already_applied=$($recovery.AlreadyRecovered)",
@@ -642,7 +681,10 @@ if ($releaseContext) {
             throw "Release '$($releaseContext.VersionId)' failed startup health check ($healthStatus). The selector was rolled back; no second client was started."
         }
 
-        Add-Content -LiteralPath $launchLog -Value "health_check=$healthStatus"
+        Add-Content -LiteralPath $launchLog -Value @(
+            "health_check=$healthStatus",
+            "health_check_mode=$healthMode"
+        )
     }
 }
 

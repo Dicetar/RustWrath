@@ -287,6 +287,19 @@ pub(crate) enum Stage {
         max_us: u64,
         window_ms: u64,
     },
+    /// Bounded translated-reply delivery health. `depth`/`peak` are the current and highest
+    /// queue lengths, `capacity` the hard cap; `dropped` counts stale-scope pruning and
+    /// backlog clears, `overflowed` counts cap hits, and `delivered` is the applied total.
+    SessionReplyHealth {
+        depth: u32,
+        peak: u32,
+        capacity: u32,
+        coalesced: u64,
+        dropped: u64,
+        overflowed: u64,
+        closed_pushes: u64,
+        delivered: u64,
+    },
     AssetFailure {
         family: AssetFamily,
         cause: AssetFailure,
@@ -523,6 +536,7 @@ pub(crate) fn evidence_class_for_stage(stage: &Stage) -> EvidenceClass {
         | Stage::MovementPressure { .. }
         | Stage::SceneSummary { .. }
         | Stage::FrameWindow { .. }
+        | Stage::SessionReplyHealth { .. }
         | Stage::AssetFailure { .. }
         | Stage::AssetWindow { .. }
         | Stage::UiFrame { .. } => EvidenceClass::Health,
@@ -1269,6 +1283,7 @@ pub(crate) const DIAGNOSTIC_VECTOR_NAMES: &[&str] = &[
     "frame_intervals",
     "asset_load_failure_categories",
     "hotpatch",
+    "session_reply_queue",
     "unclassified",
 ];
 
@@ -1379,6 +1394,11 @@ const ASSET_HEARTBEAT_SECS: f64 = 30.0;
 /// Frame intervals are aggregated over five seconds; mean/max are preserved for the window.
 const FRAME_WINDOW_SECS: f64 = 5.0;
 
+/// Reply-queue counters move at frame cadence; a burst keeps its depth/peak through at most one
+/// health row per second, and a slow heartbeat keeps a denominator for a quiet queue.
+const SESSION_REPLY_HEALTH_WINDOW_SECS: f64 = 1.0;
+const SESSION_REPLY_HEALTH_HEARTBEAT_SECS: f64 = 30.0;
+
 /// Replica revision changes are coalesced to the latest revision at most once per five seconds.
 const REPLICA_WINDOW_SECS: f64 = 5.0;
 
@@ -1401,8 +1421,9 @@ pub(crate) fn diagnostic_vector_index(name: &str) -> usize {
         "frame_intervals" => 13,
         "asset_load_failure_categories" => 14,
         "hotpatch" => 15,
-        "unclassified" => 16,
-        _ => 16,
+        "session_reply_queue" => 16,
+        "unclassified" => 17,
+        _ => 17,
     }
 }
 
@@ -1524,6 +1545,82 @@ fn same_physical_click(press: &UiDispatchToken, release: &UiDispatchToken) -> bo
     EdgeKey::from_token(release).pairs_with(&EdgeKey::from_token(press))
 }
 
+/// Launcher-owned candidate identity copied into the interaction snapshot.
+///
+/// `launch.txt` already records these values, but a tester can send the in-game snapshot
+/// without it. The values are validated and bounded here: a malformed or oversized value is
+/// omitted rather than copied into a diagnostic report.
+#[cfg(feature = "dev")]
+#[derive(Debug, Clone, Default)]
+struct CandidateIdentity {
+    package_version: Option<String>,
+    package_manifest_sha256: Option<String>,
+    asset_manifest_sha256: Option<String>,
+    addon_mode: Option<String>,
+    addons_path: Option<String>,
+}
+
+#[cfg(feature = "dev")]
+fn identity_token(key: &str, max: usize) -> Option<String> {
+    let value = std::env::var(key).ok()?;
+    let value = value.trim();
+    if value.is_empty() || value.len() > max || value.chars().any(char::is_control) {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+#[cfg(feature = "dev")]
+fn identity_version(key: &str) -> Option<String> {
+    let value = identity_token(key, 80)?;
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_-+./".contains(&b))
+        .then_some(value)
+}
+
+#[cfg(feature = "dev")]
+fn identity_mode(key: &str) -> Option<String> {
+    let value = identity_token(key, 64)?;
+    value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        .then_some(value)
+}
+
+#[cfg(feature = "dev")]
+fn identity_hash(key: &str) -> Option<String> {
+    let value = std::env::var(key).ok()?;
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(value.to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "dev")]
+fn identity_path(key: &str) -> Option<String> {
+    let value = identity_token(key, 512)?;
+    (!value.eq_ignore_ascii_case("none")).then_some(value)
+}
+
+#[cfg(feature = "dev")]
+impl CandidateIdentity {
+    fn from_env() -> Self {
+        Self {
+            package_version: identity_version("RUSTWRATH_PACKAGE_VERSION"),
+            package_manifest_sha256: identity_hash("RUSTWRATH_PACKAGE_MANIFEST_SHA256"),
+            asset_manifest_sha256: identity_hash("RUSTWRATH_ASSET_MANIFEST_SHA256"),
+            addon_mode: identity_mode("RUSTWRATH_ADDON_MODE"),
+            addons_path: identity_path("RUSTWRATH_ADDONS_PATH"),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Ingress {
     events: Sender<Event>,
@@ -1553,6 +1650,8 @@ struct Ingress {
     run_id: String,
     #[cfg(feature = "dev")]
     asset_profile: Option<String>,
+    #[cfg(feature = "dev")]
+    candidate: CandidateIdentity,
     #[cfg(feature = "dev")]
     export_gate: Mutex<ExportStatus>,
     #[cfg(feature = "dev")]
@@ -1957,6 +2056,7 @@ pub(crate) fn vector_for_stage(stage: &Stage) -> Option<&'static str> {
         }
         Stage::SceneSummary { .. } => Some("scene_camera_and_rig_counts"),
         Stage::FrameWindow { .. } => Some("frame_intervals"),
+        Stage::SessionReplyHealth { .. } => Some("session_reply_queue"),
         Stage::AssetFailure { .. } | Stage::AssetEventsLost { .. } | Stage::AssetWindow { .. } => {
             Some("asset_load_failure_categories")
         }
@@ -2967,6 +3067,8 @@ pub struct InspectorSnapshot {
     pub session: Vec<String>,
     pub movement: Vec<String>,
     pub movement_corrections: Vec<String>,
+    pub frame_stalls: Vec<String>,
+    pub session_replies: Vec<String>,
     pub audio: Vec<String>,
     pub assets: Vec<String>,
     pub hotpatch: Vec<String>,
@@ -4731,6 +4833,23 @@ fn script_error_attachment(
 }
 
 #[cfg(feature = "dev")]
+fn frame_stall_action(stage: &Stage) -> String {
+    let label = match stage {
+        Stage::UiClick { .. } => "UI click".to_owned(),
+        Stage::UiPress { .. } => "UI press".to_owned(),
+        Stage::Cast { spell_id, edge, .. } => format!("cast {spell_id:?} {edge:?}"),
+        Stage::QuestSlotAdded => "quest slot added".to_owned(),
+        Stage::QuestSlotRemoved => "quest slot removed".to_owned(),
+        Stage::LootSlotRemoved { item_id, .. } => format!("loot row removed {item_id:?}"),
+        Stage::ItemPushResult { item_id, count } => format!("item push {item_id} x{count}"),
+        Stage::RewardItemPushed { item_id, count } => format!("reward push {item_id} x{count}"),
+        Stage::QuestItemHeld { item_id, count } => format!("quest item {item_id} held {count}"),
+        _ => format!("{stage:?}"),
+    };
+    label.chars().take(160).collect()
+}
+
+#[cfg(feature = "dev")]
 impl History {
     /// A time-window association is a lead, not proof that a press caused a script error.
     ///
@@ -5221,6 +5340,8 @@ impl History {
                 session: cap(self.session_transition_summaries(), 8),
                 movement: cap(self.movement_pressure(), 8),
                 movement_corrections: cap(self.movement_correction_attribution(), 8),
+                frame_stalls: cap(self.frame_stalls(), 8),
+                session_replies: cap(self.session_reply_health(), 8),
                 audio: cap(self.audio_output_health(), 8),
                 assets: cap(self.asset_window_summary(), 8),
                 hotpatch: {
@@ -6812,6 +6933,90 @@ impl History {
             .collect()
     }
 
+    /// Bounded attribution of retained frame windows that contain a visible stall.
+    ///
+    /// A stall is a window whose slowest frame exceeded 100 ms. The summary names the most recent
+    /// retained action or UI-input row before that window and how far before it was, so a tester's
+    /// "the screen froze" report can be tied to the click, quest, loot or cast that preceded it.
+    /// This is attribution, not proof of causality; the frame may have stalled for an unrelated
+    /// asset, driver or server reason.
+    pub(crate) fn frame_stalls(&self) -> Vec<String> {
+        let mut last_action: Option<(u64, String)> = None;
+        let mut out = Vec::new();
+        for (seq, event) in self.entries.iter() {
+            if matches!(
+                evidence_class_for_stage(&event.stage),
+                EvidenceClass::Action | EvidenceClass::UiInput
+            ) {
+                last_action = Some((event.elapsed_ms, frame_stall_action(&event.stage)));
+            }
+            let Stage::FrameWindow {
+                frames,
+                mean_us,
+                max_us,
+                window_ms,
+            } = event.stage
+            else {
+                continue;
+            };
+            if max_us < 100_000 {
+                continue;
+            }
+            let action = match &last_action {
+                Some((at, label)) if event.elapsed_ms >= *at && event.elapsed_ms - *at <= 2_000 => {
+                    format!(
+                        "nearest action {} ms before: {label}",
+                        event.elapsed_ms - *at
+                    )
+                }
+                Some((at, label)) => {
+                    format!(
+                        "last action {} ms before: {label}",
+                        event.elapsed_ms.saturating_sub(*at)
+                    )
+                }
+                None => "no retained action before the window".to_owned(),
+            };
+            out.push(format!(
+                "#{seq} frame stall: max {:.1} ms in {window_ms} ms/{frames} frames (mean {:.1} ms); {action}",
+                max_us as f64 / 1000.0,
+                mean_us as f64 / 1000.0,
+            ));
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Recent translated-reply queue health rows (bounded).
+    ///
+    /// `overflowed > 0` means the bounded delivery queue hit its cap (the session was ending).
+    /// A rising `dropped` with a flat `overflowed` is stale-scope pruning or a terminal backlog
+    /// clear, not transport overload; `peak` shows how deep the burst actually got.
+    pub(crate) fn session_reply_health(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|(seq, event)| match event.stage {
+                Stage::SessionReplyHealth {
+                    depth,
+                    peak,
+                    capacity,
+                    coalesced,
+                    dropped,
+                    overflowed,
+                    closed_pushes,
+                    delivered,
+                } => Some(format!(
+                    "#{seq} session reply queue: depth={depth}/{capacity} peak={peak} coalesced={coalesced} dropped={dropped} overflowed={overflowed} closed_pushes={closed_pushes} delivered={delivered}"
+                )),
+                _ => None,
+            })
+            .take(8)
+            .collect()
+    }
+
     /// Recent audio output health windows (bounded). `cycles == 0` means no stream, not health.
     pub(crate) fn audio_output_health(&self) -> Vec<String> {
         self.entries
@@ -7361,6 +7566,11 @@ impl History {
         let npc_aliases_assigned = self.source.npc_alias_count();
         let run_id = self.source.0.run_id.clone();
         let asset_profile = self.source.0.asset_profile.clone();
+        let package_version = self.source.0.candidate.package_version.clone();
+        let package_manifest_sha256 = self.source.0.candidate.package_manifest_sha256.clone();
+        let asset_manifest_sha256 = self.source.0.candidate.asset_manifest_sha256.clone();
+        let addon_mode = self.source.0.candidate.addon_mode.clone();
+        let addons_path = self.source.0.candidate.addons_path.clone();
         let action_summaries = self.action_summaries();
         let panel_correlations = self.panel_correlations();
         let slot_correlations = self.slot_correlations();
@@ -7375,6 +7585,8 @@ impl History {
         let session = self.session_transition_summaries();
         let movement = self.movement_pressure();
         let movement_corrections = self.movement_correction_attribution();
+        let frame_stalls = self.frame_stalls();
+        let session_replies = self.session_reply_health();
         let audio = self.audio_output_health();
         let assets = self.asset_window_summary();
         #[cfg(feature = "hotpatch")]
@@ -7401,6 +7613,11 @@ impl History {
             "build_dirty_state": "unknown",
             "executable_file_sha1": serde_json::Value::Null,
             "asset_profile_requested": asset_profile,
+            "package_version": package_version,
+            "package_manifest_sha256": package_manifest_sha256,
+            "asset_manifest_sha256": asset_manifest_sha256,
+            "addon_mode": addon_mode,
+            "addons_path": addons_path,
             "cargo_profile": if build.profile.is_empty() { None } else { Some(build.profile) },
             "received": received,
             "first_retained_sequence": first_sequence,
@@ -7436,6 +7653,8 @@ impl History {
             "session_transition_summaries": session,
             "movement_pressure": movement,
             "movement_correction_attribution": movement_corrections,
+            "frame_stalls": frame_stalls,
+            "session_reply_health": session_replies,
             "audio_output_health": audio,
             "asset_window_summaries": assets,
             "hotpatch_attempts": hotpatch,
@@ -7597,6 +7816,8 @@ pub(crate) fn new_pair() -> (Source, History) {
             Some("stock-discovery".into())
         },
         #[cfg(feature = "dev")]
+        candidate: CandidateIdentity::from_env(),
+        #[cfg(feature = "dev")]
         export_gate: Mutex::new(ExportStatus::Idle),
         #[cfg(feature = "dev")]
         export_finished: Condvar::new(),
@@ -7639,6 +7860,7 @@ pub(crate) fn install(app: &mut App) {
                 poll_movement,
                 poll_scene,
                 poll_frame_time,
+                poll_session_replies,
                 poll_asset_failures,
                 drain,
             )
@@ -7863,6 +8085,55 @@ fn poll_frame_time(
             ..Default::default()
         };
     }
+}
+
+/// Record the bounded translated-reply queue's depth, peak, stale/overflow drops and delivered
+/// total. Counter changes are coalesced to at most one row per second; a first overflow is
+/// emitted immediately because it is the session-ending edge the tester's run must show.
+fn poll_session_replies(
+    source: Res<Source>,
+    control: Option<Res<crate::wrath::WrathControl>>,
+    view: Option<Res<crate::wrath::WrathWorldView>>,
+    time: Res<Time<bevy::time::Real>>,
+    mut last: Local<Option<crate::wrath::SessionReplyStats>>,
+    mut last_emit: Local<f64>,
+) {
+    let Some(control) = control else {
+        return;
+    };
+    let stats = control.reply_health();
+    // Before a session has drained the queue every counter is zero: no queue exists yet, which
+    // is not delivery health.
+    if last.is_none() && stats == crate::wrath::SessionReplyStats::default() {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let changed = last.map_or(true, |previous| previous != stats);
+    let overflowed = last.is_some_and(|previous| stats.overflowed > previous.overflowed);
+    let emit = if changed {
+        now - *last_emit >= SESSION_REPLY_HEALTH_WINDOW_SECS || overflowed
+    } else {
+        now - *last_emit >= SESSION_REPLY_HEALTH_HEARTBEAT_SECS
+    };
+    if !emit {
+        return;
+    }
+    source.observe(
+        view.as_ref().map(|v| (v.session_epoch, v.world_generation)),
+        None,
+        Stage::SessionReplyHealth {
+            depth: stats.depth.min(u32::MAX as usize) as u32,
+            peak: stats.peak.min(u32::MAX as usize) as u32,
+            capacity: crate::wrath::WRATH_SESSION_REPLY_CAP.min(u32::MAX as usize) as u32,
+            coalesced: stats.coalesced,
+            dropped: stats.dropped,
+            overflowed: stats.overflowed,
+            closed_pushes: stats.closed_pushes,
+            delivered: stats.delivered,
+        },
+    );
+    *last = Some(stats);
+    *last_emit = now;
 }
 
 fn poll_scene(
@@ -9926,6 +10197,176 @@ mod export_gate_tests {
     }
 
     #[test]
+    fn frame_stalls_name_the_preceding_action() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(Some((1, 1)), Some(7), Stage::QuestSlotAdded);
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 60,
+                mean_us: 20_000,
+                max_us: 180_000,
+                window_ms: 1_000,
+            },
+        );
+        drain_all(&mut history);
+
+        let stalls = history.frame_stalls();
+        assert_eq!(stalls.len(), 1);
+        assert!(stalls[0].contains("180.0"), "{}", stalls[0]);
+        assert!(stalls[0].contains("quest slot added"), "{}", stalls[0]);
+        assert!(stalls[0].contains("ms before"), "{}", stalls[0]);
+    }
+
+    #[test]
+    fn frame_stalls_ignore_normal_windows_and_name_a_missing_action() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 60,
+                mean_us: 12_000,
+                max_us: 50_000,
+                window_ms: 1_000,
+            },
+        );
+        drain_all(&mut history);
+        assert!(
+            history.frame_stalls().is_empty(),
+            "a normal window is not a stall"
+        );
+
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 30,
+                mean_us: 40_000,
+                max_us: 150_000,
+                window_ms: 500,
+            },
+        );
+        drain_all(&mut history);
+        let stalls = history.frame_stalls();
+        assert_eq!(stalls.len(), 1);
+        assert!(
+            stalls[0].contains("no retained action before the window"),
+            "{}",
+            stalls[0]
+        );
+    }
+
+    #[test]
+    fn session_reply_health_summarizes_the_queue_newest_first() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 12,
+                peak: 40,
+                capacity: 4096,
+                coalesced: 3,
+                dropped: 2,
+                overflowed: 0,
+                closed_pushes: 0,
+                delivered: 900,
+            },
+        );
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 0,
+                peak: 40,
+                capacity: 4096,
+                coalesced: 3,
+                dropped: 2,
+                overflowed: 1,
+                closed_pushes: 0,
+                delivered: 4097,
+            },
+        );
+        drain_all(&mut history);
+
+        let rows = history.session_reply_health();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].contains("overflowed=1"), "{}", rows[0]);
+        assert!(rows[0].contains("depth=0/4096"), "{}", rows[0]);
+        assert!(rows[1].contains("depth=12/4096"), "{}", rows[1]);
+        assert!(rows[1].contains("peak=40"), "{}", rows[1]);
+        assert!(rows[1].contains("delivered=900"), "{}", rows[1]);
+    }
+
+    #[test]
+    fn session_reply_health_is_a_bounded_health_vector() {
+        let stage = Stage::SessionReplyHealth {
+            depth: 1,
+            peak: 1,
+            capacity: 4096,
+            coalesced: 0,
+            dropped: 0,
+            overflowed: 0,
+            closed_pushes: 0,
+            delivered: 1,
+        };
+        assert_eq!(evidence_class_for_stage(&stage), EvidenceClass::Health);
+        assert_eq!(vector_for_stage(&stage), Some("session_reply_queue"));
+        assert_eq!(diagnostic_vector_index("session_reply_queue"), 16);
+        assert_eq!(diagnostic_vector_index("unclassified"), 17);
+    }
+
+    #[test]
+    fn the_snapshot_exports_session_reply_health() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_home, _home_guard) = pins_home("session-reply-health");
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::SessionReplyHealth {
+                depth: 4,
+                peak: 9,
+                capacity: 4096,
+                coalesced: 1,
+                dropped: 0,
+                overflowed: 0,
+                closed_pushes: 0,
+                delivered: 120,
+            },
+        );
+        drain_all(&mut history);
+        let path = history
+            .export_sync(Default::default(), "test")
+            .expect("the session reply health snapshot writes");
+        let (header, _) = read_snapshot(&path);
+        let rows = header["session_reply_health"]
+            .as_array()
+            .expect("the header carries the reply queue rows");
+        assert_eq!(rows.len(), 1);
+        let row = rows[0].as_str().expect("a formatted row");
+        assert!(row.contains("depth=4/4096"), "{row}");
+        assert!(row.contains("delivered=120"), "{row}");
+    }
+
+    #[test]
     fn a_failed_writer_spawn_releases_the_gate_without_a_success() {
         let _l = ENV_LOCK
             .lock()
@@ -9945,5 +10386,67 @@ mod export_gate_tests {
         let free = ExportWriter::acquire(&source.0, None)
             .expect("the failed spawn released the gate deterministically");
         drop(free);
+    }
+
+    #[test]
+    fn the_snapshot_names_the_launched_candidate() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_home, _home_guard) = pins_home("candidate-identity");
+        let version = "candidate-1".to_owned();
+        let package_hash = "a".repeat(64);
+        let asset_hash = "b".repeat(64);
+        let package_hash_upper = package_hash.to_uppercase();
+        let asset_hash_upper = asset_hash.to_uppercase();
+        let addons_path = "C:\\WoW\\Interface\\AddOns".to_owned();
+        let _version = EnvGuard::set("RUSTWRATH_PACKAGE_VERSION", &version);
+        let _package = EnvGuard::set("RUSTWRATH_PACKAGE_MANIFEST_SHA256", &package_hash);
+        let _asset = EnvGuard::set("RUSTWRATH_ASSET_MANIFEST_SHA256", &asset_hash);
+        let _mode = EnvGuard::set("RUSTWRATH_ADDON_MODE", "installed-explicit");
+        let _path = EnvGuard::set("RUSTWRATH_ADDONS_PATH", &addons_path);
+
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(Some((1, 1)), Some(7), Stage::QuestSlotAdded);
+        drain_all(&mut history);
+        let path = history
+            .export_sync(Default::default(), "test")
+            .expect("the candidate identity snapshot writes");
+        let (header, _) = read_snapshot(&path);
+
+        assert_eq!(header["package_version"], "candidate-1");
+        assert_eq!(
+            header["package_manifest_sha256"].as_str(),
+            Some(package_hash_upper.as_str())
+        );
+        assert_eq!(
+            header["asset_manifest_sha256"].as_str(),
+            Some(asset_hash_upper.as_str())
+        );
+        assert_eq!(header["addon_mode"], "installed-explicit");
+        assert_eq!(header["addons_path"], "C:\\WoW\\Interface\\AddOns");
+    }
+
+    #[test]
+    fn candidate_identity_rejects_malformed_values() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let oversized = "v".repeat(81);
+        let short_hash = "a".repeat(63);
+        let huge_path = "p".repeat(513);
+        let _version = EnvGuard::set("RUSTWRATH_PACKAGE_VERSION", &oversized);
+        let _package = EnvGuard::set("RUSTWRATH_PACKAGE_MANIFEST_SHA256", &short_hash);
+        let _asset = EnvGuard::set("RUSTWRATH_ASSET_MANIFEST_SHA256", "not-a-hash");
+        let _mode = EnvGuard::set("RUSTWRATH_ADDON_MODE", "installed/explicit");
+        let _path = EnvGuard::set("RUSTWRATH_ADDONS_PATH", &huge_path);
+
+        let identity = CandidateIdentity::from_env();
+        assert!(identity.package_version.is_none());
+        assert!(identity.package_manifest_sha256.is_none());
+        assert!(identity.asset_manifest_sha256.is_none());
+        assert!(identity.addon_mode.is_none());
+        assert!(identity.addons_path.is_none());
     }
 }

@@ -1912,6 +1912,14 @@ fn retire_outbound_deliveries(
 }
 
 impl WrathControl {
+    /// Current bounded reply-queue counters for the diagnostics poll.
+    ///
+    /// The queue itself is per worker; these are the counters copied by the last Net drain, so a
+    /// report can show a burst's depth/peak and the delivered total after the frame recovered.
+    pub(crate) fn reply_health(&self) -> SessionReplyStats {
+        self.reply_stats
+    }
+
     pub(crate) fn account_expansion(&self) -> u8 {
         self.feed
             .as_ref()

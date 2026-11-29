@@ -115,8 +115,12 @@ must not be treated as a correlated user intent or an authoritative result. Sock
 are recorded without their free-form messages.
 The observer samples mixer presence and voice-pressure counters, and receives five-second
 mix-health summaries from the existing audio owner. It also observes movement queue
-pressure and applied local corrections, world-camera/animated-rig counts, and one-second
-summaries of real-time frame intervals. These are internal signals. They do not establish
+pressure and applied local corrections, world-camera/animated-rig counts, one-second
+summaries of real-time frame intervals, and the bounded translated-reply queue's
+depth/peak/capacity, coalesced, dropped, overflow and delivered counters (coalesced to at
+most one row per second, with a first overflow emitted immediately). Retained frame windows whose slowest frame exceeds
+100 ms name the most recent action or UI-input row before the window; the attribution is a lead,
+not proof that the action caused the stall. These are internal signals. They do not establish
 that audio was audible, movement felt correct, pixels were rendered correctly, or the GPU met
 a budget.
 
@@ -125,7 +129,7 @@ counts, without retaining paths or free-form loader errors. It covers failures s
 Bevy's untyped asset-failure message. Synchronous readers and renderer/GPU failures require
 their own owner-specific instrumentation.
 
-The debug panel can save a bounded allowlisted JSONL snapshot on a background thread in the local Logs/InteractionDiagnostics directory. The snapshot identifies pending ingress and lost events. It includes the build's stamped Git SHA and Cargo profile when available, a sanitized requested asset-profile name captured at recorder installation, and a SHA-1 hash of the executable file read during export. The hash identifies the file on disk at export time, which could have been replaced since process start. Dirty source state and effective asset profile remain unknown. Existing snapshots are never intentionally overwritten.
+The debug panel can save a bounded allowlisted JSONL snapshot on a background thread in the local Logs/InteractionDiagnostics directory. The snapshot identifies pending ingress and lost events. It includes the build's stamped Git SHA and Cargo profile when available, a sanitized requested asset-profile name captured at recorder installation, and a SHA-1 hash of the executable file read during export. The hash identifies the file on disk at export time, which could have been replaced since process start. A launch through `tools/launch-client.ps1` also supplies the package version, package-manifest SHA-256, asset-manifest SHA-256, effective addon mode and addons path; the client bounds and validates them, and an absent or malformed value is null. Dirty source state and the effective archive precedence beyond the requested profile remain unknown. Existing snapshots are never intentionally overwritten.
 
 The inspector summarizes the most recent local action boundary and displays refusal reasons. Raw 64-bit NPC GUIDs are mapped to bounded run-local numeric aliases (`npc_alias`) so raw GUIDs never enter the recorder ring or exported snapshots. Slot additions, observed panels (`GreetingPanel`, `DetailPanel`, `ProgressPanel`, `RewardPanel`, `GossipMenu`) and explicit quest-ID failure events are matched by quest, NPC alias, scope and a provisional 30-second observation window. Server refusals lacking a quest ID (`SMSG_QUESTLOG_FULL`, `SMSG_QUESTGIVER_QUEST_INVALID`) are heuristically matched against eligible written quest actions in the same scope and NPC alias within the window. Asynchronous quest template landings (`SMSG_QUEST_QUERY_RESPONSE`) also emit `JournalProjection` and `JournalRowInModel` observations so first-time uncached quest accepts complete projection evaluation. On Lua `/reload`, projections from an older VM generation are marked superseded until a fresh projection occurs in the new VM. On disconnect or world transfer, open interactions in the retired scope are closed as `LocalRefusal` (if not yet written) or `WriteUnconfirmed` with `Unverified` confidence (if already written to the socket).
 
@@ -140,7 +144,8 @@ matches when a restore event was lost. Trust policy and memory isolation are not
 
 Retained rows are classified into `action`, `health`, `protocol`, `ui_input` and
 `unclassified` independent of their diagnostic vector. Periodic health rows (frame, asset,
-scene, replica, movement pressure, audio, UI frame visibility) are capped at 256 of the 1024
+scene, replica, movement pressure, session reply queue, audio, UI frame visibility) are
+capped at 256 of the 1024
 retained rows and reclaimed before action/protocol evidence while retained health exceeds
 a 64-row reserve. High-volume UI pointer rows (`UiPress`/`UiClick`) are capped at 256 rows
 with a 32-row reserve and reclaimed separately, so a long click-heavy session cannot

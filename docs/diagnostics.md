@@ -90,6 +90,11 @@ and otherwise only as a 30-second zero-value heartbeat, so a healthy asset vecto
 denominator without flooding the ring. Frame intervals are aggregated over five seconds and
 carry the measured `window_ms`; replica revision changes are coalesced to the latest revision
 at most once per five seconds.
+The bounded translated-reply queue reports `depth/peak/capacity`, `coalesced`, `dropped`,
+`overflowed`, `closed_pushes` and `delivered`. Counter movement is coalesced to at most one
+row per second, and a first overflow is emitted immediately. A rising `dropped` with a flat
+`overflowed` is stale-scope pruning or a terminal backlog clear, not transport overload;
+`overflowed > 0` means the session was ending because delivery could not keep up.
 Scene, movement, audio and script observations remain change-driven. The retention summary
 reports the retained sequence range, capacity, global loss counters, nonzero per-vector
 evictions, and the cadence of these producers; zero retained observations is never proof
@@ -104,8 +109,8 @@ The inspector uses a cached, bounded snapshot refreshed at most once per 250 ms 
 material ring change; it does not rescan the retained ring on every egui pass.
 The snapshot and export also carry bounded cast/channel chains, loot/vendor/equipment
 correlations, quest/UI dispatch correlations, login/world/reload transitions, movement
-pressure and corrections, audio output health, asset failure windows, and hotpatch
-attempts. These summaries are evidence pointers; they do not claim visible pixels,
+pressure and corrections, session reply-queue health, audio output health, asset failure
+windows, and hotpatch attempts. These summaries are evidence pointers; they do not claim visible pixels,
 audibility, movement feel, or a successful server outcome without the corresponding
 authoritative observation.
 
@@ -142,7 +147,7 @@ diagnostic vector that owns it. The mapping is explicit in
 | Class | Stages | Intent |
 |---|---|---|
 | action | intent, guard, admission, encoded, outbox, delivery, outbound; cast; quest panel/slot/journal/turn-in; inventory, loot, vendor and equipment; session, world, login and hotpatch transitions; loss annotations; script errors, load errors and warnings; reducer/gameplay rejections; socket failures | protected action evidence |
-| health | frame window, asset failure/window, scene summary, replica revision, movement pressure, audio mixer/health, UI frame visibility | periodic, reclaimed first |
+| health | frame window, asset failure/window, scene summary, replica revision, movement pressure, session reply-queue health, audio mixer/health, UI frame visibility | periodic, reclaimed first |
 | protocol | packet receipt, reducer acceptance, gameplay decode | protected decode-adjacent evidence |
 | ui_input | `UiPress`/`UiClick` pointer traffic | bounded UI input; reclaimed before core evidence is touched |
 | unclassified | fallback only | counted, never inferred from a vector |

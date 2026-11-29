@@ -620,6 +620,25 @@ foreach ($domain in $domains.Keys) {
 if ($snapshotHeader) {
     [void]$report.AppendLine('## In-Game Flight Recorder Summary (InteractionDiagnostics)')
     [void]$report.AppendLine("- **Schema:** ``$($snapshotHeader.schema)`` v$($snapshotHeader.version) | **Mode:** ``$($snapshotHeader.protocol_mode)`` | **Build SHA:** ``$($snapshotHeader.build_git_sha)``")
+    $candidateParts = @()
+    if ($snapshotHeader.PSObject.Properties['package_version'] -and $snapshotHeader.package_version) {
+        $candidateParts += "package ``$($snapshotHeader.package_version)``"
+    }
+    if ($snapshotHeader.PSObject.Properties['package_manifest_sha256'] -and $snapshotHeader.package_manifest_sha256) {
+        $candidateParts += "package manifest ``$($snapshotHeader.package_manifest_sha256)``"
+    }
+    if ($snapshotHeader.PSObject.Properties['asset_manifest_sha256'] -and $snapshotHeader.asset_manifest_sha256) {
+        $candidateParts += "asset manifest ``$($snapshotHeader.asset_manifest_sha256)``"
+    }
+    if ($snapshotHeader.PSObject.Properties['addon_mode'] -and $snapshotHeader.addon_mode) {
+        $candidateParts += "addons ``$($snapshotHeader.addon_mode)``"
+    }
+    if ($snapshotHeader.PSObject.Properties['addons_path'] -and $snapshotHeader.addons_path) {
+        $candidateParts += "addon path ``$($snapshotHeader.addons_path)``"
+    }
+    if ($candidateParts.Count -gt 0) {
+        [void]$report.AppendLine("- **Candidate:** " + ($candidateParts -join ' | '))
+    }
     [void]$report.AppendLine("- **Events:** received=$($snapshotHeader.received), evicted=$($snapshotHeader.evicted), dropped=$($snapshotHeader.dropped), upstream_gaps=$($snapshotHeader.upstream_gap_events)")
     [void]$report.AppendLine()
     foreach ($sectionProp in @(
@@ -634,6 +653,8 @@ if ($snapshotHeader) {
         @{ Name = 'Cast Correlations'; Prop = 'cast_correlations'; IsIncident = $false },
         @{ Name = 'Loot & Vendor Correlations'; Prop = 'loot_vendor_correlations'; IsIncident = $false },
         @{ Name = 'Session Transitions'; Prop = 'session_transition_summaries'; IsIncident = $false },
+        @{ Name = 'Session Reply Queue'; Prop = 'session_reply_health'; IsIncident = $false },
+        @{ Name = 'Frame Stalls'; Prop = 'frame_stalls'; IsIncident = $false },
         @{ Name = 'Hotpatch Attempts'; Prop = 'hotpatch_attempts'; IsIncident = $false }
     )) {
         $propName = $sectionProp.Prop
