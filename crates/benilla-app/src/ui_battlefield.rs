@@ -146,8 +146,8 @@ fn slot_view(
 ) -> BattlefieldQueueSlot {
     let ms = |d: std::time::Duration| d.as_millis().min(u128::from(u32::MAX)) as u32;
     let map_id = slot.map_or(0, |(s, _)| s.map_id);
-    // team_size/rated (slots 6/7) have no source on the 1.12-shaped BattlefieldStatus wire, so they
-    // stay at the empty shape (0, nil) here; do not invent arena-queue values.
+    // The legacy packet has no arena metadata; Wrath translation carries the decoded queue word
+    // through these fields without fabricating values for donor sessions.
     let mut view = BattlefieldQueueSlot {
         map_id,
         map_name: catalog.and_then(|c| c.name(map_id)).map(str::to_string),
@@ -157,6 +157,9 @@ fn slot_view(
         return view;
     };
     view.status = status.status;
+    view.team_size = status.team_size;
+    view.rated = status.rated;
+    view.is_arena = status.is_arena;
     view.instance_id = status.instance_id;
     if let Some(row) = catalog.and_then(|c| c.battleground(map_id)) {
         (view.min_level, view.max_level) = row.bracket_levels(status.bracket);
@@ -541,6 +544,9 @@ mod tests {
             bracket: 1,
             instance_id: 7,
             status,
+            team_size: 0,
+            rated: false,
+            is_arena: false,
             time_ms: None,
             in_progress: None,
             queued: None,

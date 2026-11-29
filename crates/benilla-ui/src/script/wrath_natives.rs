@@ -1443,16 +1443,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `IsBattlefieldArena()` (`ArenaFrame.lua:11`): the active queue slot's decoded Wrath
+    // arena flag. Empty or non-active slots answer false without recording an unsupported native.
     lua.globals().set(
         "IsBattlefieldArena",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "IsBattlefieldArena",
-                    "arena match state is not projected in Battlefield/PVPBattleground yet",
-                );
-            Ok(false)
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model
+                .battlefield_slots
+                .iter()
+                .any(|slot| slot.status == 3 && slot.is_arena))
         })?,
     )?;
     lua.globals().set(
@@ -6063,6 +6063,7 @@ mod focus_tests {
                     status: 3,
                     team_size: 2,
                     rated: true,
+                    is_arena: true,
                     ..Default::default()
                 },
                 Default::default(),
@@ -6075,5 +6076,32 @@ mod focus_tests {
                 .unwrap(),
             (true, true)
         );
+        assert!(s.eval::<bool>("return IsBattlefieldArena()").unwrap());
+        s.set_battlefield_queue(
+            [
+                BattlefieldQueueSlot {
+                    status: 1,
+                    is_arena: true,
+                    ..Default::default()
+                },
+                BattlefieldQueueSlot::default(),
+                BattlefieldQueueSlot::default(),
+            ],
+            0,
+        );
+        assert!(!s.eval::<bool>("return IsBattlefieldArena()").unwrap());
+        s.set_battlefield_queue(
+            [
+                BattlefieldQueueSlot {
+                    status: 3,
+                    is_arena: true,
+                    ..Default::default()
+                },
+                BattlefieldQueueSlot::default(),
+                BattlefieldQueueSlot::default(),
+            ],
+            0,
+        );
+        assert!(s.eval::<bool>("return IsBattlefieldArena()").unwrap());
     }
 }

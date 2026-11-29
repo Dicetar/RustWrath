@@ -16,6 +16,12 @@ pub struct BattlefieldStatus {
     /// The instance id (`+0x10`), `GetBattlefieldStatus`'s third value.
     pub instance_id: u32,
     pub status: u32,
+    /// Wrath arena team size from the queue word; zero for the legacy battlefield packet.
+    pub team_size: u32,
+    /// Wrath rated-arena flag; false for the legacy battlefield packet.
+    pub rated: bool,
+    /// Whether the queue word identifies an arena rather than a battleground.
+    pub is_arena: bool,
     /// Status 2: the port deadline in ms from now (`+0x14`, `GetBattlefieldPortExpiration`).
     pub time_ms: Option<u32>,
     /// Status 3: the expiry delta (`[0xb6ebb8] = now + Δ₁`, `GetBattlefieldInstanceExpiration`)
@@ -36,6 +42,9 @@ pub(super) fn read_battlefield_status(r: &mut impl Read) -> io::Result<Battlefie
             bracket: 0,
             instance_id: 0,
             status: 0,
+            team_size: 0,
+            rated: false,
+            is_arena: false,
             time_ms: None,
             in_progress: None,
             queued: None,
@@ -65,6 +74,9 @@ pub(super) fn read_battlefield_status(r: &mut impl Read) -> io::Result<Battlefie
         bracket,
         instance_id,
         status,
+        team_size: 0,
+        rated: false,
+        is_arena: false,
         time_ms,
         in_progress,
         queued,
