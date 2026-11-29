@@ -132,7 +132,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         r#"
         if TEXT == nil then
             function TEXT(key)
-                local value = _G[key]
+                local value = getfenv(0)[key]
                 if value ~= nil then
                     return value
                 end

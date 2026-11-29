@@ -206,6 +206,7 @@ const BEYOND_GLUE_1_12: &[&str] = &[
     "StopAllSFX",
     "StopGlueAmbience",
     "TerminationWithoutNoticeAccepted",
+    "TEXT",
     "TokenEntered",
 ];
 
