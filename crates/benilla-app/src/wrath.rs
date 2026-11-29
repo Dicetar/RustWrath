@@ -1242,6 +1242,10 @@ pub struct WrathEntity {
     /// block), the seat [`crate::transport`]'s rider composition carries it at, and the create
     /// tail our own login or map change aboard a boat is seated from; `None` off a transport.
     pub rider: Option<(u64, [f32; 4])>,
+    /// The nine `LIVING` speeds of the last create or movement block, in wire order (walk, run,
+    /// run back, swim, swim back, flight, flight back, turn rate, pitch rate;
+    /// `Object.cpp:349-357`): a mount, sprint or slow the unit already carries.
+    pub speeds: Option<[f32; 9]>,
     pub generation: u32,
     /// The player's raw Wrath field window, needed where 1.12 and 3.3.5 pack different field
     /// indices (quest log, inventory, coinage), with the server's delivered mask. Only a player
@@ -13352,6 +13356,7 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, entity, remote.rider);
+                    sync_wrath_speeds(world, entity, remote.speeds);
                 }
                 if let Some(leg) = lift_leg {
                     sync_wrath_lift_leg(world, entity, leg);
@@ -13803,6 +13808,7 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, id, remote.rider);
+                    sync_wrath_speeds(world, id, remote.speeds);
                 }
                 if let Some(leg) = lift_leg {
                     sync_wrath_lift_leg(world, id, leg);
@@ -14433,6 +14439,43 @@ fn sync_wrath_lift_leg(world: &mut World, entity: Entity, (ready, share): (bool,
         share,
         at: Instant::now(),
     });
+}
+
+/// The speeds a Wrath movement block last delivered to this entity, so a later digest of the same
+/// block (any field update re-digests it) cannot undo a `SMSG_FORCE_*_SPEED_CHANGE` applied since.
+#[derive(Component, Clone, Copy, PartialEq)]
+struct WrathAppliedSpeeds([f32; 9]);
+
+/// The shared mover's six speeds from the nine Wrath `LIVING` speeds; flight, flight back and
+/// pitch rate (slots 5, 6 and 8) have no shared slot.
+fn wrath_move_speeds(s: [f32; 9]) -> MoveSpeeds {
+    MoveSpeeds {
+        walk: s[0],
+        run: s[1],
+        run_back: s[2],
+        swim: s[3],
+        swim_back: s[4],
+        turn_rate: s[7],
+    }
+}
+
+/// Install a unit's create or movement-block speeds as its [`UnitSpeeds`], once per delivered
+/// block. The 1.12 spawn does the same from its `LIVING` block (`net/objects.rs`); the Wrath spawn
+/// used the stock set, so a unit created mounted, sprinting or slowed, our own body after a map
+/// change while mounted included, moved and was predicted at 7 yd/s until its next forced change.
+/// The digest runs ahead of the frame's gameplay events, so a forced change on the wire after the
+/// create still lands last.
+fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>) {
+    let Some(speeds) = speeds else {
+        return;
+    };
+    let stamp = WrathAppliedSpeeds(speeds);
+    if world.get::<WrathAppliedSpeeds>(entity) == Some(&stamp) {
+        return;
+    }
+    world
+        .entity_mut(entity)
+        .insert((UnitSpeeds(wrath_move_speeds(speeds)), stamp));
 }
 
 /// Seat a unit on its transport for [`crate::transport`]'s rider composition, which carries a
@@ -17461,6 +17504,7 @@ fn build_digest(session: &SessionState) -> WorldDigest {
                     .transport()
                     .zip(entry.movement.as_ref().and_then(|m| m.transport_offset))
                     .map(|((guid, _seat), offset)| (guid, offset)),
+                speeds: entry.movement.as_ref().and_then(|m| m.speeds),
                 generation: entry.generation,
                 player_fields: (entry.type_id == benilla_protocol_wrath::updates::type_id::PLAYER)
                     .then(|| {
@@ -18618,6 +18662,7 @@ mod command_tap_tests {
                 transport_progress: None,
                 world_rotation: None,
                 rider: None,
+                speeds: None,
                 generation: 1,
                 player_fields: None,
                 item_fields: None,
@@ -18984,6 +19029,28 @@ mod command_tap_tests {
         let anchor = world.get::<crate::transport::TransportAnchor>(e).unwrap();
         assert_eq!(anchor.progress_ms, 9_000);
         assert!(world.get::<crate::transport::ElevatorSeed>(e).is_some());
+    }
+
+    /// A create's speeds are installed once per delivered block: re-digesting the same block must
+    /// not undo a forced change applied since, and a new block replaces the set.
+    #[test]
+    fn a_wrath_create_installs_its_speeds_once_per_block() {
+        let pi = std::f32::consts::PI;
+        let mounted = [2.5f32, 14.0, 4.5, 4.722_222, 2.5, 7.0, 4.5, pi, pi];
+        let mut world = World::new();
+        let e = world.spawn(UnitSpeeds(default_speeds())).id();
+        sync_wrath_speeds(&mut world, e, Some(mounted));
+        assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 14.0);
+        assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.turn_rate, pi);
+        world.get_mut::<UnitSpeeds>(e).unwrap().0.run = 7.0; // a forced dismount change
+        sync_wrath_speeds(&mut world, e, Some(mounted));
+        assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 7.0);
+        sync_wrath_speeds(&mut world, e, None);
+        assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 7.0);
+        let mut sprinting = mounted;
+        sprinting[1] = 9.8;
+        sync_wrath_speeds(&mut world, e, Some(sprinting));
+        assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 9.8);
     }
 
     /// The opcode numbers are AzerothCore's `Opcodes.h`, written out so the table is checked
