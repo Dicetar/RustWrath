@@ -34,6 +34,11 @@ layer is enabled, so a 1.12 glue run still evaluates `TEXT(OKAY)` with a nil glo
 - `rustfmt --edition 2021 --check crates/benilla-ui/src/script/client.rs
   crates/benilla-ui/src/script/glue.rs`: clean.
 - No Cargo, client, server or game data run locally. CI compiles and runs the `benilla-ui` tests.
+- CI 46289056186 (first push 220ea38fe): **failed**; the 1.12 glue VM has no `_G`, and the glue
+  surface golden did not list the new function. Fixed in 43b64d21f: the helper reads
+  `getfenv(0)` (the environment both targets expose) and `TEXT` joined the
+  `BEYOND_GLUE_1_12` list.
+- CI 46290138046 (main 43b64d21f): **success**, `gates` and `windows`.
 
 ## Boundaries
 
