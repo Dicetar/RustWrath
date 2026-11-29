@@ -31,8 +31,11 @@ Base: `origin/main` `4aa2555bd039ff3c778e8eb18e1cb37e8d303f0f` (code `81da6fa74`
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the four files: clean.
-- No Cargo, client, server or game data run locally. CI compiles and runs the `benilla-ui` and
-  `benilla-app` tests.
+- No Cargo, client, server or game data run locally.
+- CI 46299780605 (main e0d72d68f): **success**, `gates` and `windows`. Both focused tests ran:
+  `script::battlefield_queue::tests::is_battlefield_arena_reads_the_listed_map_type` and
+  `ui_battlefield::tests::the_list_view_resolves_the_listed_map_or_map_zero` (the latter with
+  Nagrand Arena 559).
 
 ## Boundaries
 

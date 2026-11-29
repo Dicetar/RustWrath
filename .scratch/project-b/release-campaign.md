@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `81da6fa74`.
+been assembled or launched. `origin/main` at this record: `e0d72d68f`.
 
 ## Gates still open
 
@@ -58,6 +58,9 @@ been assembled or launched. `origin/main` at this record: `81da6fa74`.
 - `HasLFGRestrictions` now reads `CGPartyInfo::m_lfgRestricted` — the group type's `0x04` bit —
   through the party feed, instead of the false stub. The `PARTY_LFG_RESTRICTED` event edge is
   still a follow-up.
+- `IsBattlefieldArena` now answers `1.0`/`nil` from the listed map's `Map.dbc`
+  `InstanceType == 4` (the battlemaster map carries the same type as its `BattlemasterList`
+  row), instead of the false stub.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -73,6 +76,7 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46291718315` on `a2512ba1d` (realmlist dialog-label regression): **success**; the test
   ran in `gates`, `player-tests` and `windows`.
 - CI `46296283639` on `81da6fa74` (`HasLFGRestrictions`): **success**, `gates` and `windows`.
+- CI `46299780605` on `e0d72d68f` (`IsBattlefieldArena`): **success**, `gates` and `windows`.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
