@@ -45,6 +45,7 @@ was the path that failed. The launch guide carried that manual environment-varia
 - `collect-diagnostics.ps1` and its test parse with 0 errors.
 - No Cargo, client, server or game data run. CI selection treats this as a root-only change,
   so it compiles the workspace but runs no package tests.
+- CI 46260176394 (main e2aef9dc6, includes this change): **success**, `gates` and `windows`.
 
 ## Boundaries
 

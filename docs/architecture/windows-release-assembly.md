@@ -47,6 +47,13 @@ so that convenience is a hotpatch-enabled build, not the `--no-default-features`
 The owner must choose whether that is acceptable for the alpha; do not describe it as a
 player-only build.
 
+The in-game InteractionDiagnostics snapshot, its JSONL export and the candidate identity header
+are also compiled only with `dev`. A `--no-default-features` player build still writes
+stdout/stderr and `launch.txt`, so the collector produces a log-only report, but it has no
+action, loot, quest or frame snapshot. A diagnostic-capable alpha candidate therefore needs the
+`dev` build (the `-BuildRelease` hotpatch build), or the recorder must first be compiled into
+the player feature set.
+
 Run the resulting `Launch RustWrath.cmd` interactively for a same-machine package. It uses the
 local endpoint defaults. For a second machine with a remote realm, use the exact PowerShell
 command in [the launch guide](../launching.md#private-alpha-on-a-second-windows-machine); the

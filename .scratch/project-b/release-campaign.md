@@ -14,11 +14,13 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 ## Current verdict
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
-~60% for the private alpha. Source-ready branches do not change that.
+~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
+been assembled or launched. `origin/main` at this record: `e2aef9dc6`.
 
 ## Gates still open
 
-- Assemble one candidate with a deliberate build choice.
+- Assemble one candidate with a deliberate build choice (the diagnostic-capable build
+  needs the `dev` feature; see the warning below).
 - First launch on a second Windows machine.
 - Login/realm/roster/world entry on that package.
 - Full Northshire route, combat, quest, loot to bag, turn-in/reward.
@@ -44,6 +46,24 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
   run as stale instead of silently attributing it.
 
 These make the owner run diagnosable. They do not prove it.
+
+## Verification
+
+- CI `46260176394` on `e2aef9dc6`: **success**; `gates` and `windows` both completed. The
+  gates job ran fmt, workspace clippy, the changed-package tests, doc-links, message-catalog,
+  reference, pass-span-lint, player-clippy, player-tests and live-code-check.
+- `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
+- `tools/collect-diagnostics.tests.ps1`: **15 passed, 0 failed** (tools-only; not a CI job).
+- No Cargo, client, server, game data or package run was performed by this campaign.
+
+## Build-profile warning
+
+The in-game InteractionDiagnostics snapshot, its JSONL export and the candidate identity fields
+are compiled only with the `dev` feature. A `--no-default-features` player build still writes
+stdout/stderr and `launch.txt`, so the collector produces a log-only report, but it has no
+action/loot/frame snapshot. `-BuildRelease` uses `--features hotpatch`, which enables `dev`;
+the owner must choose that diagnostic-capable build for the alpha, or first compile the recorder
+into the player feature set.
 
 ## Next agent-doable queue
 

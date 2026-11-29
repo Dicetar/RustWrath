@@ -37,6 +37,7 @@ scope it adopted.
   crates/benilla-app/src/quest_trace.rs`: clean.
 - No Cargo, client, server or game data locally. CI compiles the workspace and runs the
   `benilla-app` tests because this push changes that crate.
+- CI 46260176394 (main e2aef9dc6, includes this change): **success**, `gates` and `windows`.
 
 ## Boundaries
 
