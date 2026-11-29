@@ -173,7 +173,10 @@ its SHA-256 from `launch.txt`), the candidate receipt printed by assembly (or it
 also carries `package_version`, `package_manifest_sha256`, `asset_manifest_sha256`,
 `addon_mode` and `addons_path` when the client was started through this launcher. For UI or
 addon evidence, include a directory listing of the AddOns folder and the relevant TOC versions.
-Review and redact account names and endpoints before posting a report publicly.
+The report opens with a route-evidence index and, when a session end is retained, a relog
+section. Both are recorded-row indexes, not a passed route; the tester still confirms the visible
+quest log, bags, reward and post-relog state. Review and redact account names and endpoints before
+posting a report publicly.
 
 The launcher refuses a changed release file, a missing `release-manifest.json`, and an
 effective data root that does not contain every archive named by the selected profile. It names

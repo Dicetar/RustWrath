@@ -123,7 +123,7 @@ try {
 
         # Relog continuity reads the retained rows: the last end and the post-end journal/item rows.
         $freshSnapshot = Join-Path $snapDir 'interaction-fresh.jsonl'
-        $header = '{"schema":"rustwrath.interaction-diagnostics.v1","version":1,"run_id":"fresh","protocol_mode":"wrath_12340","build_git_sha":"test","received":5,"evicted":0,"dropped":0,"upstream_gap_events":0}'
+        $header = '{"schema":"rustwrath.interaction-diagnostics.v1","version":1,"run_id":"fresh","protocol_mode":"wrath_12340","build_git_sha":"test","received":5,"evicted":0,"dropped":0,"upstream_gap_events":0,"session_transition_summaries":["#1 session InWorld"],"frame_stalls":["#2 frame stall: max 150 ms"],"session_reply_health":["#3 session reply queue: depth=0/4096 peak=10 coalesced=0 dropped=0 overflowed=1 closed_pushes=0 delivered=5"]}'
         $rows = @(
             '[1,{"version":1,"elapsed_ms":100,"stage":{"SessionPhase":{"phase":"InWorld","attempt":null,"map_id":0}}}]',
             '[2,{"version":1,"elapsed_ms":200,"stage":{"SessionEnded":{"kind":"Lost"}}}]',
@@ -141,6 +141,13 @@ try {
         Assert-True ($text.Contains('journal projections=1')) 'the relog section counts journal projections'
         Assert-True ($text.Contains('item pushes=1')) 'the relog section counts item pushes'
         Assert-True ($text.Contains('recorded rows only')) 'the relog section states the evidence limit'
+        Assert-True ($text.Contains('## Private-alpha route evidence')) 'the report has the route evidence index'
+        Assert-True ($text.Contains('| Candidate identity | no |')) 'the route index names a missing candidate identity'
+        Assert-True ($text.Contains('| Login / roster / world | 1 |')) 'the route index counts session transitions'
+        Assert-True ($text.Contains('| Reconnect | yes |')) 'the route index names the retained relog end'
+        Assert-True ($text.Contains('| Frame stalls | 1 |')) 'the route index counts frame stalls'
+        Assert-True ($text.Contains('| Reply-queue overflow | yes |')) 'the route index reads the reply overflow'
+        Assert-True ($text.Contains('not a passed route')) 'the route index states the evidence limit'
         $data = Get-Content -LiteralPath ([IO.Path]::ChangeExtension($report, '.json')) -Raw | ConvertFrom-Json
         Assert-True (@($data.relogEvidence).Count -gt 0) 'the JSON carries the relog evidence'
 
