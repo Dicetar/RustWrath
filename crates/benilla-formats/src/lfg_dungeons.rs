@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{i32_at, loc_str, parse, u32_at};
+use crate::dbc::{i32_at, loc_str, parse, str_at, u32_at};
 use crate::Chain;
 
 const LFG_DUNGEONS: &str = "DBFilesClient\\LFGDungeons.dbc";
@@ -91,7 +91,7 @@ pub fn load_lfg_dungeons(chain: &mut Chain) -> Result<Vec<LfgDungeon>> {
                 id: u32_at(r, 0)?,
                 name: loc_str(&rs, r, 1, locale).unwrap_or_default(),
                 texture: texture_col
-                    .and_then(|col| loc_str(&rs, r, col, 0))
+                    .and_then(|col| str_at(&rs, r, col))
                     .unwrap_or_default(),
                 min_level: u32_at(r, min_col)?,
                 max_level: u32_at(r, max_col)?,
