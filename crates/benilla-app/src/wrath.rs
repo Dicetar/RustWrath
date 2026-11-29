@@ -253,10 +253,14 @@ enum ObservationKey {
     PlayedTime,
     GossipMenu(u64),
     Vendor(u64),
+    /// An observed mover's relayed pose: under a backlog only its newest matters, and a crowd's
+    /// relays must never fill the reliable queue whose overflow ends the session.
+    Relay(u64),
 }
 
 fn observation_key(event: &SessionEvent) -> Option<ObservationKey> {
     match event {
+        SessionEvent::UnitMove { guid, .. } => Some(ObservationKey::Relay(*guid)),
         SessionEvent::ServerUnixTime { .. } => Some(ObservationKey::ServerClock),
         SessionEvent::PlayedTime { .. } => Some(ObservationKey::PlayedTime),
         SessionEvent::GossipMenu { npc, .. } => Some(ObservationKey::GossipMenu(*npc)),
