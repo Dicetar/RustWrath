@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `495404725`.
+been assembled or launched. `origin/main` at this record: `92abaf000`.
 
 ## Gates still open
 
@@ -75,8 +75,12 @@ been assembled or launched. `origin/main` at this record: `495404725`.
   state; `GetLFGCompletionReward` answers the nine completion values and
   `GetLFGCompletionRewardItem` the 1-based item icon/quantity, with the dungeon id and
   `TextureFilename` now carried by the `LFGDungeons.dbc` rows. Reward item quantities in both
-  reward packets are `u32`, matching the server writers. The reference's
-  `LFG_COMPLETION_REWARD` frame-script event is not fired yet.
+  reward packets are `u32`, matching the server writers.
+- `LFG_COMPLETION_REWARD` now fires from the rune/calendar feed once per decoded
+  `SMSG_LFG_PLAYER_REWARD`, with a scope+serial `Local` so an unchanged packet is not
+  re-signalled. One frame delivers at most eight signals for a burst; the handlers read the latest
+  row. The other reference LFG signals (`LFG_LOCK_INFO_RECEIVED`, `LFG_UPDATE_RANDOM_INFO`)
+  remain unfired.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -106,6 +110,11 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46319025677` on `495404725` (the texture-read fix): **success**, `gates` and `windows`;
   the changed-package selection ran only the `benilla-formats` tests, while workspace clippy
   compiled the new UI/protocol/app test targets.
+- CI `46321731174` on `640faece9` (LFG completion event): **failed** the `private_interfaces`
+  lint on the feed's `Local` type.
+- CI `46322333215` on `92abaf000` (the visibility fix): **success**, `gates` and `windows`;
+  `benilla-app` was the changed package and the three focused tests ran in `gates`,
+  `player-tests` and `windows`.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).

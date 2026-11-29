@@ -32,8 +32,15 @@ frame never opened from the packet.
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-app` tests for this
-  changed crate.
+- No Cargo, client, server or game data run locally.
+- CI 46321731174 (first push 640faece9): **failed** the `private_interfaces` lint — `feed` is
+  reachable at `pub(in crate::wrath)`, so its `Local<LfgRewardDelivered>` type must share that
+  visibility.
+- CI 46322333215 (main 92abaf000): **success**, `gates` and `windows`; the changed package was
+  `benilla-app` and the three focused tests ran in `gates`, `player-tests` and `windows`:
+  `wrath::tests::lfg_reward_serial_counts_packets_and_clears_with_the_scope`,
+  `wrath::wrath_rune_calendar_feed::tests::completion_rewards_signal_once_per_packet`,
+  `wrath::wrath_rune_calendar_feed::tests::completion_rewards_wait_for_the_world`.
 
 ## Boundaries
 
