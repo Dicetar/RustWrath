@@ -49,6 +49,9 @@ been assembled or launched. `origin/main` at this record: `e2aef9dc6`.
 - The collector reads retained snapshot rows for a `Relog / Reconnect Evidence` section: the
   last session end, then the post-end login/journal/quest/item/reward/loot rows, explicitly as
   recorded evidence rather than a passed reconnect.
+- The report opens with a `Private-alpha route evidence` index: candidate identity, session,
+  quest/journal, loot, turn-in, reconnect, frame stalls and reply overflow, each as a recorded-row
+  count or retained-row flag, with an explicit "not a passed route" limit.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -58,7 +61,8 @@ These make the owner run diagnosable. They do not prove it.
   gates job ran fmt, workspace clippy, the changed-package tests, doc-links, message-catalog,
   reference, pass-span-lint, player-clippy, player-tests and live-code-check.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
-- `tools/collect-diagnostics.tests.ps1`: **15 passed, 0 failed** (tools-only; not a CI job).
+- `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
+- `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
 - No Cargo, client, server, game data or package run was performed by this campaign.
 
 ## Build-profile warning
@@ -73,15 +77,17 @@ into the player feature set.
 ## Next agent-doable queue
 
 1. **First broken transition from the owner package run** — once the run exists, fix only that
-   transition. The package receipt and relog-row evidence are now in the tools.
-2. **Route evidence summary** — one honest checklist in the collector that names which contract
-   steps have recorded rows and which do not, without claiming a passed route.
-3. **Named-alpha-addon workflows** — once the owner fixes the set, exercise its main workflows;
+   transition. The package receipt, relog-row evidence and route index are now in the tools.
+2. **Named-alpha-addon workflows** — once the owner fixes the set, exercise its main workflows;
    broad compatibility remains P2.
 
 The reconnect source review found no login/roster/session defect to change. The remaining
 reconnect question is runtime: the owner must compare the visible quest log, bags and reward
 after a relog; the collector now lays out the recorded post-end rows.
+
+Every remaining **release gate** needs the owner: a build choice, a package, a second Windows
+machine, credentials, the live client/server and the visible route. No source-only branch can
+close them.
 
 ## Stop conditions
 

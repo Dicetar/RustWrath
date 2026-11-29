@@ -729,6 +729,41 @@ foreach ($domain in $domains.Keys) {
 [void]$report.AppendLine()
 
 if ($snapshotHeader) {
+    # A compact index of the contract steps. It counts recorded rows, never a pass/fail verdict:
+    # an empty section can be a quiet run, an evicted row or an uninstrumented path.
+    $headerCount = {
+        param($name)
+        if ($snapshotHeader.PSObject.Properties[$name]) { return @($snapshotHeader.$name).Count }
+        return 0
+    }
+    $hasIdentity = [bool]($snapshotHeader.PSObject.Properties['package_version'] -and $snapshotHeader.package_version)
+    $transitionRows = & $headerCount 'session_transition_summaries'
+    $questRows = (& $headerCount 'slot_correlations') + (& $headerCount 'quest_ui_correlations')
+    $lootRows = & $headerCount 'loot_vendor_correlations'
+    $turnInRows = & $headerCount 'turn_in_correlations'
+    $frameStalls = & $headerCount 'frame_stalls'
+    $replyOverflow = $false
+    if ($snapshotHeader.PSObject.Properties['session_reply_health']) {
+        foreach ($row in @($snapshotHeader.session_reply_health)) {
+            if ([string]$row -match 'overflowed=([1-9][0-9]*)') { $replyOverflow = $true; break }
+        }
+    }
+    $hasRelog = ($relogEvidence.Count -gt 0 -and [string]$relogEvidence[0] -like 'last session end:*')
+    [void]$report.AppendLine('## Private-alpha route evidence (recorded, not verified)')
+    [void]$report.AppendLine()
+    [void]$report.AppendLine('| Contract step | Recorded | Reading |')
+    [void]$report.AppendLine('| --- | ---: | --- |')
+    [void]$report.AppendLine("| Candidate identity | $(if ($hasIdentity) { 'yes' } else { 'no' }) | version/manifest/addons in this snapshot |")
+    [void]$report.AppendLine("| Login / roster / world | $transitionRows | session transition rows to read |")
+    [void]$report.AppendLine("| Quest accept / journal | $questRows | slot and quest-UI correlation rows |")
+    [void]$report.AppendLine("| Loot to bag | $lootRows | loot/vendor correlation rows |")
+    [void]$report.AppendLine("| Turn-in / reward | $turnInRows | turn-in correlation rows |")
+    [void]$report.AppendLine("| Reconnect | $(if ($hasRelog) { 'yes' } else { 'no' }) | last session end plus post-end rows |")
+    [void]$report.AppendLine("| Frame stalls | $frameStalls | slowest-frame windows above 100 ms |")
+    [void]$report.AppendLine("| Reply-queue overflow | $(if ($replyOverflow) { 'yes' } else { 'no' }) | overflowed > 0 in retained rows |")
+    [void]$report.AppendLine()
+    [void]$report.AppendLine('Recorded rows are evidence pointers, not a passed route. The tester must still confirm the visible quest log, bags, reward and post-relog state.')
+    [void]$report.AppendLine()
     [void]$report.AppendLine('## In-Game Flight Recorder Summary (InteractionDiagnostics)')
     [void]$report.AppendLine("- **Schema:** ``$($snapshotHeader.schema)`` v$($snapshotHeader.version) | **Mode:** ``$($snapshotHeader.protocol_mode)`` | **Build SHA:** ``$($snapshotHeader.build_git_sha)``")
     $candidateParts = @()

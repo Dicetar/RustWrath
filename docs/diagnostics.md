@@ -13,6 +13,11 @@ From an assembled candidate it uses the same state root as the launcher,
 `-StateHome <absolute path>` selects the launcher's custom state root. Use `-RunDir` to select
 a specific run and `-OutFile` to keep a separate report.
 
+The report opens with a `Private-alpha route evidence` index: candidate identity, session
+transitions, quest accept/journal, loot, turn-in/reward, reconnect, frame stalls and reply-queue
+overflow, each as a recorded-row count or a retained-row flag. It is an index, not a verdict; a
+zero row can be a quiet run, an evicted row or an uninstrumented path.
+
 When the flight-recorder snapshot retains a `SessionEnded` row, the report also carries a
 `Relog / Reconnect Evidence` section. It names the last end and the first/count of the post-end
 login, session-phase, world-transfer, journal-projection, journal-row, quest-slot, item-push,

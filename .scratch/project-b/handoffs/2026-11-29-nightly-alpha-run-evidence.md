@@ -60,6 +60,7 @@ The first owner run needs two things the tools did not produce:
 - `scripts/doc-links.py`: clean.
 - No Cargo, client, server, game data or package assembly was run beyond the test's synthetic
   files under `F:\AI\tmp\opencode`.
+- CI 46265440681 (main 39920ad54): **success**, `gates` and `windows`.
 
 ## Boundaries
 
