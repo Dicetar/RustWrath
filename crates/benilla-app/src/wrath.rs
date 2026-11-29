@@ -263,7 +263,12 @@ enum ObservationKey {
 
 fn observation_key(event: &SessionEvent) -> Option<ObservationKey> {
     match event {
-        SessionEvent::UnitMove { guid, .. } => Some(ObservationKey::Relay(*guid)),
+        // A teleport or root relay says something a later pose does not repeat: kept.
+        SessionEvent::UnitMove {
+            guid,
+            verb: benilla_protocol::RelayVerb::Pose | benilla_protocol::RelayVerb::Heartbeat,
+            ..
+        } => Some(ObservationKey::Relay(*guid)),
         SessionEvent::ServerUnixTime { .. } => Some(ObservationKey::ServerClock),
         SessionEvent::PlayedTime { .. } => Some(ObservationKey::PlayedTime),
         SessionEvent::GossipMenu { npc, .. } => Some(ObservationKey::GossipMenu(*npc)),
@@ -385,7 +390,18 @@ impl SessionReplies {
             SessionClass::Terminal => self.push_terminal(event),
             SessionClass::Observation => {
                 if let Some(key) = observation_key(&event.event) {
-                    if let Some(slot) = self
+                    // A relay goes to the back: in its old place the newer pose would apply
+                    // ahead of a server move queued between the two.
+                    if matches!(key, ObservationKey::Relay(_)) {
+                        if let Some(index) = self
+                            .fifo
+                            .iter()
+                            .position(|queued| observation_key(&queued.event) == Some(key))
+                        {
+                            self.fifo.remove(index);
+                            self.coalesced += 1;
+                        }
+                    } else if let Some(slot) = self
                         .fifo
                         .iter_mut()
                         .find(|queued| observation_key(&queued.event) == Some(key))
@@ -19994,6 +20010,27 @@ mod reply_queue_tests {
         assert_eq!(
             session_class(&SessionEvent::ServerUnixTime { unix_time: 0 }),
             SessionClass::Observation
+        );
+        // An observed mover's pose relays coalesce; a teleport relay never does.
+        let relay = |verb| SessionEvent::UnitMove {
+            guid: 7,
+            position: [0.0; 3],
+            orientation: 0.0,
+            flags: 0,
+            pitch: 0.0,
+            time: 0,
+            verb,
+            fall_time: 0,
+            jump: None,
+            transport: None,
+        };
+        assert_eq!(
+            session_class(&relay(benilla_protocol::RelayVerb::Heartbeat)),
+            SessionClass::Observation
+        );
+        assert_eq!(
+            session_class(&relay(benilla_protocol::RelayVerb::Teleport)),
+            SessionClass::Reply
         );
         // Inventory replies are ordered outcomes, never coalesced.
         assert_eq!(
