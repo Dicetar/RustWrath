@@ -2,15 +2,48 @@
 //! owner of the decoded wire facts; this feed copies them into the VM once per frame and drains
 //! `OpenCalendar()` into the shared command tap. Nothing here predicts a rune or invents a date.
 
+use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
-use benilla_ui::script::{ScriptValue, UiTarget, WrathTotemSlot};
+use benilla_ui::script::{
+    ScriptValue, UiTarget, WrathLfgCompletionReward, WrathLfgRewardItem, WrathTotemSlot,
+};
 use bevy::prelude::*;
 
 use crate::net::{ClientCommand, NetCommands};
 use crate::script_calls::VmWith;
 use crate::ui_action::Spells;
 use crate::ui_script::UiClock;
-use crate::wrath::{WrathVehicleSeats, WrathWorldView};
+use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_REWARD_EVENT_CAPACITY};
+
+/// The last `SMSG_LFG_PLAYER_REWARD` generation this feed signalled, keyed by scope.
+#[derive(Default)]
+struct LfgRewardDelivered {
+    scope: (u64, u64),
+    serial: u64,
+}
+
+/// `SMSG_LFG_PLAYER_REWARD` as the VM's completion-reward row.
+fn completion_reward(reward: &LfgPlayerReward) -> WrathLfgCompletionReward {
+    WrathLfgCompletionReward {
+        random_slot: reward.random_slot,
+        actual_slot: reward.actual_slot,
+        first: reward.first,
+        strangers: reward.strangers,
+        base_money: reward.base_money,
+        base_xp: reward.base_xp,
+        variable_money: reward.variable_money,
+        variable_xp: reward.variable_xp,
+        items: reward
+            .items
+            .iter()
+            .map(|item| WrathLfgRewardItem {
+                item_id: item.item_id,
+                display_id: item.display_id,
+                quantity: item.quantity,
+            })
+            .collect(),
+    }
+}
 
 #[allow(clippy::type_complexity)]
 pub(crate) fn feed(
@@ -21,8 +54,9 @@ pub(crate) fn feed(
         Option<Res<'static, WrathVehicleSeats>>,
         Option<Res<'static, Spells>>,
     )>,
+    mut delivered: Local<LfgRewardDelivered>,
 ) {
-    vm.turn(|script, (world, clock, net, seats, spells)| {
+    vm.feed(|script, (world, clock, net, seats, spells), fires| {
         let Some(script) = script else {
             return;
         };
@@ -261,28 +295,24 @@ pub(crate) fn feed(
                     .collect()
             });
         script.set_wrath_lfg_player_dungeons(player_dungeons);
-        let completion_reward = world.lfg_player_reward.as_ref().map(|r| {
-            benilla_ui::script::WrathLfgCompletionReward {
-                random_slot: r.random_slot,
-                actual_slot: r.actual_slot,
-                first: r.first,
-                strangers: r.strangers,
-                base_money: r.base_money,
-                base_xp: r.base_xp,
-                variable_money: r.variable_money,
-                variable_xp: r.variable_xp,
-                items: r
-                    .items
-                    .iter()
-                    .map(|i| benilla_ui::script::WrathLfgRewardItem {
-                        item_id: i.item_id,
-                        display_id: i.display_id,
-                        quantity: i.quantity,
-                    })
-                    .collect(),
+        script.set_wrath_lfg_completion_reward(
+            world.lfg_player_reward.as_ref().map(completion_reward),
+        );
+        // One stock signal per `SMSG_LFG_PLAYER_REWARD` packet. The signals run after this turn,
+        // so a burst reads the latest row; the serial still preserves one signal per packet.
+        let scope = (world.session_epoch, world.world_generation);
+        if delivered.scope != scope || world.lfg_reward_serial < delivered.serial {
+            delivered.scope = scope;
+            delivered.serial = 0;
+        }
+        let pending = world.lfg_reward_serial.saturating_sub(delivered.serial);
+        if pending > 0 {
+            let count = pending.min(WRATH_LFG_REWARD_EVENT_CAPACITY as u64);
+            for _ in 0..count {
+                fires.post("LFG_COMPLETION_REWARD", Vec::new());
             }
-        });
-        script.set_wrath_lfg_completion_reward(completion_reward);
+            delivered.serial = world.lfg_reward_serial;
+        }
 
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();
@@ -468,4 +498,145 @@ pub(crate) fn feed(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerRewardItem;
+    use benilla_ui::script::{LfgDungeon, UiScript};
+    use bevy::prelude::{App, MinimalPlugins};
+
+    fn dungeon(id: u32, name: &str) -> LfgDungeon {
+        LfgDungeon {
+            id,
+            name: name.to_string(),
+            texture: format!("Interface\\LFGFrame\\LFGIcon-{name}"),
+            min_level: 15,
+            max_level: 28,
+            kind: 1,
+            side: -1,
+        }
+    }
+
+    fn reward(actual_slot: u32, money: u32) -> LfgPlayerReward {
+        LfgPlayerReward {
+            random_slot: 0x0100_00F1,
+            actual_slot,
+            first: true,
+            strangers: 1,
+            base_money: money,
+            base_xp: 10,
+            variable_money: 0,
+            variable_xp: 0,
+            items: vec![LfgPlayerRewardItem {
+                item_id: 1,
+                display_id: 2,
+                quantity: 3,
+            }],
+        }
+    }
+
+    fn script() -> UiScript {
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script.set_lfg_dungeons(vec![
+            dungeon(0xF1, "Deadmines"),
+            dungeon(0xF2, "Wailing Caverns"),
+        ]);
+        script
+            .run(
+                r#"
+                SEEN = 0
+                MONEY = {}
+                local listener = CreateFrame("Frame", "WrathLfgCompletionRewardTest")
+                listener:SetScript("OnEvent", function(_, event)
+                    SEEN = SEEN + 1
+                    MONEY[SEEN] = select(4, GetLFGCompletionReward())
+                end)
+                listener:RegisterEvent("LFG_COMPLETION_REWARD")
+                "#,
+            )
+            .unwrap();
+        script
+    }
+
+    fn test_app(world: WrathWorldView, script: UiScript) -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(world)
+            .insert_resource(UiClock {
+                ui_now: 100.0,
+                ..Default::default()
+            })
+            .insert_non_send_resource(script)
+            .add_systems(Update, feed);
+        app
+    }
+
+    /// Each completion packet signals the stock event once; a burst within one frame reads the
+    /// latest row. A second frame without a new packet signals nothing.
+    #[test]
+    fn completion_rewards_signal_once_per_packet() {
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        world.lfg_player_reward = Some(reward(0x0100_00F2, 222));
+        world.lfg_reward_serial = 2;
+
+        let mut app = test_app(world, script());
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 2);
+            assert_eq!(
+                script.eval::<i64>("return MONEY[1]").unwrap(),
+                222,
+                "a one-frame burst still signals once per packet, reading the latest row"
+            );
+            assert_eq!(script.eval::<i64>("return MONEY[2]").unwrap(), 222);
+        }
+
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script.eval::<i64>("return SEEN").unwrap(),
+            2,
+            "an unchanged serial is not re-signalled"
+        );
+
+        let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+        world.lfg_player_reward = Some(reward(0x0100_00F1, 333));
+        world.lfg_reward_serial = 3;
+        drop(world);
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 3);
+        assert_eq!(script.eval::<i64>("return MONEY[3]").unwrap(), 333);
+    }
+
+    /// A packet that lands before the UI is in world waits; the first in-world frame signals it.
+    #[test]
+    fn completion_rewards_wait_for_the_world() {
+        let mut world = WrathWorldView::default();
+        world.player_guid = 0x11;
+        world.lfg_player_reward = Some(reward(0x0100_00F1, 111));
+        world.lfg_reward_serial = 1;
+
+        let mut app = test_app(world, script());
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 0);
+        }
+
+        let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+        world.phase = Some(Phase::InWorld);
+        drop(world);
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 1);
+        assert_eq!(script.eval::<i64>("return MONEY[1]").unwrap(), 111);
+    }
 }

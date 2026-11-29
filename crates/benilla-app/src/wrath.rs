@@ -108,6 +108,10 @@ pub const WRATH_DRAIN_LIMIT: usize = 64;
 /// Pending `SMSG_PARTYKILLLOG` rows kept for the UI feed. A burst larger than this drops the
 /// oldest rows and reports the loss through `WrathWorldView::party_kill_dropped`.
 pub const PARTY_KILL_CAPACITY: usize = 32;
+/// Most `LFG_COMPLETION_REWARD` signals one UI frame delivers for a burst of
+/// `SMSG_LFG_PLAYER_REWARD` packets; beyond this the burst delivers this many signals, all
+/// reading the latest row.
+pub const WRATH_LFG_REWARD_EVENT_CAPACITY: usize = 8;
 /// Pending `SMSG_ATTACKERSTATEUPDATE` rows kept for the UI feed. Melee swings arrive far more
 /// often than kills; this is a reviewed bound, not a measurement. Overflow drops the oldest row
 /// and reports the loss through `WrathWorldView::swing_dropped`.
@@ -3075,6 +3079,9 @@ pub struct WrathWorldView {
     pub lfg_player_info: Option<gameplay::wrath_systems::LfgPlayerInfo>,
     /// The last decoded `SMSG_LFG_PLAYER_REWARD` in this scope: the completion rewards.
     pub lfg_player_reward: Option<gameplay::wrath_systems::LfgPlayerReward>,
+    /// Monotonic count of `SMSG_LFG_PLAYER_REWARD` packets applied in this scope; the UI feed
+    /// signals `LFG_COMPLETION_REWARD` once per increment.
+    pub lfg_reward_serial: u64,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
     pub next_cast_count: u8,
 }
@@ -3203,6 +3210,7 @@ impl Default for WrathWorldView {
             lfg_party_lock: None,
             lfg_player_info: None,
             lfg_player_reward: None,
+            lfg_reward_serial: 0,
             next_cast_count: 1,
             empty: (),
         }
@@ -3414,6 +3422,13 @@ impl WrathWorldView {
             revision: self.party_kill_revision,
             received_at,
         });
+    }
+
+    /// Adopt one decoded `SMSG_LFG_PLAYER_REWARD`. The row is a replaceable snapshot; the serial
+    /// is the UI feed's one-shot `LFG_COMPLETION_REWARD` counter.
+    fn apply_lfg_player_reward(&mut self, reward: gameplay::wrath_systems::LfgPlayerReward) {
+        self.lfg_reward_serial = self.lfg_reward_serial.saturating_add(1);
+        self.lfg_player_reward = Some(reward);
     }
 
     /// Adopt one decoded swing. A swing is an ordered event, never a replaceable snapshot: the
@@ -4000,6 +4015,7 @@ impl WrathWorldView {
         self.lfg_party_lock = None;
         self.lfg_player_info = None;
         self.lfg_player_reward = None;
+        self.lfg_reward_serial = 0;
     }
 }
 
@@ -11446,7 +11462,7 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
-                    view.lfg_player_reward = Some(reward);
+                    view.apply_lfg_player_reward(reward);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -18770,6 +18786,32 @@ mod tests {
 
         view.clear_rune_calendar();
         assert!(view.runes.is_empty());
+    }
+
+    /// `SMSG_LFG_PLAYER_REWARD` bumps the UI feed's one-shot serial and replaces the snapshot;
+    /// a scope reset zeroes both so a later reward signals again.
+    #[test]
+    fn lfg_reward_serial_counts_packets_and_clears_with_the_scope() {
+        use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
+
+        let reward = |money: u32| LfgPlayerReward {
+            actual_slot: 1,
+            base_money: money,
+            ..Default::default()
+        };
+        let mut view = WrathWorldView::default();
+        assert_eq!(view.lfg_reward_serial, 0);
+        view.apply_lfg_player_reward(reward(10));
+        view.apply_lfg_player_reward(reward(20));
+        assert_eq!(view.lfg_reward_serial, 2);
+        assert_eq!(
+            view.lfg_player_reward.as_ref().map(|r| r.base_money),
+            Some(20)
+        );
+
+        view.clear_rune_calendar();
+        assert_eq!(view.lfg_reward_serial, 0);
+        assert!(view.lfg_player_reward.is_none());
     }
 
     #[test]
