@@ -215,6 +215,27 @@ above come from the existing matrix. WM `MulticlassProtocol.h`/`MulticlassTransp
 re-read; the addon-side expectations were read directly. The `patch-z.mpq` WMBridge copy was not
 hashed or extracted. No Cargo, rustc, client, server or database command was run.
 
+## 2026-11-29 current-checkpoint reconciliation
+
+The historical rows above remain dated audit evidence. The current branch has since closed several
+rows that those entries still describe as missing or unsupported. This checkpoint is the current
+source identity for those behaviors; runtime and receiver acceptance remain separate.
+
+| Area | Current source status | Evidence |
+|---|---|---|
+| WM_Multiclass WMC1 request/poll contract (U4/D02) | SOURCE-OBSERVED + focused contract tests | `crates/benilla-ui/src/script/wrath_natives.rs` queues validated six-argument requests and returns one bounded hex reply or nil; `wrath_multiclass_request_matches_installed_addon_contract` |
+| Secure handler load surface (U1/D06) | SOURCE-OBSERVED + focused tests | `crates/benilla-ui/src/script/secure.rs` admits the secure templates, validates and stores state drivers, and bounds `WrapScript`; execution is intentionally non-executing and live Bartender loading remains open |
+| Tracked achievements | SOURCE-OBSERVED + focused tests | `crates/benilla-ui/src/script/achievements.rs` owns `tracked` IDs and implements `GetTrackedAchievements`, `GetNumTrackedAchievements`, `IsTrackedAchievement`, `AddTrackedAchievement`, and `RemoveTrackedAchievement` |
+| Wrath combat-log producers | SOURCE-OBSERVED + focused tests | `crates/benilla-app/src/ui_script/wrath_combat_log_feed.rs` feeds party kills, swings, spell damage/misses, heals, energize, periodic, execute, dispel and related rows; `CombatLogState` retains and filters unfiltered tuples |
+| Player/target aura `RAID` filtering | SOURCE-OBSERVED + focused test | `crates/benilla-app/src/ui_aura.rs` owns `RaidFilter`; `crates/benilla-app/src/ui_script/wrath_queries.rs` projects the verdict; `crates/benilla-ui/src/script/wrath_aura.rs` accepts and applies `RAID` |
+| Wrath title names | SOURCE-OBSERVED + focused tests | `QuestTitleNames` and the `GetTitleName` projection use localized male/female `CharTitles.dbc` formats with opposite-gender fallback and missing-ID nil behavior |
+
+The remaining source gap explicitly identified by the current code is `GetArenaTeam`: its empty
+shape is intentional until arena-team roster packets and a state owner exist. It is deferred as a
+separate protocol/state-owner slice, not counted as an already-working feature. Live checks for
+Bartender loading, combat-log stock-frame rendering, aura frames, and all reconnect/session
+scenarios remain UNKNOWN until an authorized owner run.
+
 
 
 ## 2026-11-20 stock-area inventory (OpenCode swarm)
