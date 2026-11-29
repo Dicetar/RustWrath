@@ -33,6 +33,7 @@ report still shows the error; no fix has landed since.
   `glue_text_resolves_a_global_and_falls_back_to_the_key` covers a named global, a missing key
   and the Wrath glue VM.
 - No Cargo, client, server or game data run locally. CI compiles and runs the `benilla-ui` tests.
+- CI 46271685776 (main b14b2614d): **success**, `gates` and `windows`.
 
 ## Boundaries
 

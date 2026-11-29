@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `9e064de5f`.
+been assembled or launched. `origin/main` at this record: `b14b2614d`.
 
 ## Gates still open
 
@@ -52,6 +52,9 @@ been assembled or launched. `origin/main` at this record: `9e064de5f`.
 - The report opens with a `Private-alpha route evidence` index: candidate identity, session,
   quest/journal, loot, turn-in, reconnect, frame stalls and reply overflow, each as a recorded-row
   count or retained-row flag, with an explicit "not a passed route" limit.
+- The Wrath glue VM now defines the stock `TEXT` helper before the custom realmlist layer loads,
+  fixing the login dialog's `attempt to call global 'TEXT' (a nil value)`. It is glue-only, so the
+  in-game parity surface is unchanged.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -62,6 +65,7 @@ These make the owner run diagnosable. They do not prove it.
   reference, pass-span-lint, player-clippy, player-tests and live-code-check.
 - CI `46265440681` on `39920ad54` (candidate receipt + relog rows): **success**.
 - CI `46266508353` on `9e064de5f` (route index + the transport-seat fix): **success**.
+- CI `46271685776` on `b14b2614d` (glue `TEXT` helper): **success**.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
