@@ -514,6 +514,10 @@ pub struct Player {
     pub(super) flight_since: f32,
     /// The server's flight speeds (forward, back; yd/s), or `None` for the stock pair.
     pub(crate) flight_speeds: Option<(f32, f32)>,
+    /// The collision height the server last ordered (`SMSG_MOVE_SET_COLLISION_HGT`, a mount's or
+    /// the dismounted body's), which outranks the display's for the swim depth lines; `None`
+    /// until one arrives.
+    pub(crate) server_collision_height: Option<f32>,
     /// A `CMSG_MOVE_SET_FLY` the flight edge owes the wire this frame.
     pub(super) flight_send: bool,
     /// Our body's collision height, of which every swim depth line is a fraction. The component's

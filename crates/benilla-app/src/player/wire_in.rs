@@ -421,6 +421,10 @@ pub(super) fn apply_server_moves(
         match ack.kind {
             SpeedKind::Flight => player.flight_speeds = Some((ack.speed, back)),
             SpeedKind::FlightBack => player.flight_speeds = Some((fwd, ack.speed)),
+            // 12340 stores the order's height as the mover's (`CMovement+0xb4`).
+            SpeedKind::CollisionHeight if ack.speed > 0.0 => {
+                player.server_collision_height = Some(ack.speed);
+            }
             _ => {}
         }
     }

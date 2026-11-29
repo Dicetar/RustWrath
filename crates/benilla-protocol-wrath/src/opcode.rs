@@ -785,6 +785,11 @@ pub const MSG_MOVE_SET_FLIGHT_SPEED: u16 = 0x37E;
 pub const MSG_MOVE_SET_FLIGHT_BACK_SPEED: u16 = 0x380;
 pub const MSG_MOVE_SET_PITCH_RATE: u16 = 0x45B;
 
+/// A mount's collision height for our mover (`Unit::Mount`/`Dismount`, `Unit.cpp:10749-10774`)
+/// and its ack, which `HandleForceSpeedChangeAck` takes with a speed ack's body.
+pub const SMSG_MOVE_SET_COLLISION_HGT: u16 = 0x516;
+pub const CMSG_MOVE_SET_COLLISION_HGT_ACK: u16 = 0x517;
+
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
 pub const CMSG_QUERY_INSPECT_ACHIEVEMENTS: u32 = 0x46B;

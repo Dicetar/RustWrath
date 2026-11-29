@@ -473,7 +473,12 @@ fn mirror_mover_collision_height(
     mut player: ResMut<Player>,
     mover: Query<&crate::entities::CollisionHeight, With<Embodied>>,
 ) {
-    if let Ok(&h) = mover.single() {
+    // A server-ordered height (a mount's) outranks the display's, as the order overwrites the
+    // mover's own (`CMovement+0xb4`).
+    let ordered = player
+        .server_collision_height
+        .map(crate::entities::CollisionHeight);
+    if let Some(h) = ordered.or_else(|| mover.single().ok().copied()) {
         if player.collision_height != h {
             player.collision_height = h;
         }

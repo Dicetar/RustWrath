@@ -86,6 +86,9 @@ pub enum SpeedKind {
     /// never sends; the shared [`crate::MoveSpeeds`] has no slot, so the mover keeps them itself.
     Flight,
     FlightBack,
+    /// 12340's `SMSG_MOVE_SET_COLLISION_HGT`: the mover's collision height (yd) on a mount or
+    /// dismount, ordered and acked as a speed is; no 1.12 producer.
+    CollisionHeight,
 }
 
 /// The 12340 flight acks (`Opcodes.h:906-908`): 1.12 has no flight, so no 1.12 session ever
@@ -94,6 +97,8 @@ const CMSG_FORCE_FLIGHT_SPEED_CHANGE_ACK: u16 = 0x0382;
 const CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK: u16 = 0x0384;
 /// The 12340 can-fly ack (`Opcodes.h:867`), likewise never sent on a 1.12 session.
 const CMSG_MOVE_SET_CAN_FLY_ACK: u16 = 0x0345;
+/// The 12340 collision-height ack (`Opcodes.h`), likewise never sent on a 1.12 session.
+const CMSG_MOVE_SET_COLLISION_HGT_ACK: u16 = 0x0517;
 
 impl SpeedKind {
     /// The `CMSG_FORCE_*_SPEED_CHANGE_ACK` opcode answering this kind's SMSG.
@@ -108,6 +113,7 @@ impl SpeedKind {
             SpeedKind::TurnRate => opcode::CMSG_FORCE_TURN_RATE_CHANGE_ACK,
             SpeedKind::Flight => CMSG_FORCE_FLIGHT_SPEED_CHANGE_ACK,
             SpeedKind::FlightBack => CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK,
+            SpeedKind::CollisionHeight => CMSG_MOVE_SET_COLLISION_HGT_ACK,
         }
     }
 }

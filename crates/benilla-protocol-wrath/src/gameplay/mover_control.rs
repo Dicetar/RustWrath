@@ -21,6 +21,9 @@ pub enum SpeedKind {
     Flight,
     FlightBack,
     PitchRate,
+    /// `SMSG_MOVE_SET_COLLISION_HGT`: not a speed, but a mounted or dismounted collision height
+    /// with a speed order's body and ack (`HandleForceSpeedChangeAck`).
+    CollisionHeight,
 }
 
 /// A mode the server orders on the unit we control; each order is `packed guid, u32 counter`
@@ -91,6 +94,7 @@ fn forced_speed_kind(opcode: u16) -> Option<SpeedKind> {
         SMSG_FORCE_FLIGHT_SPEED_CHANGE => SpeedKind::Flight,
         SMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE => SpeedKind::FlightBack,
         SMSG_FORCE_PITCH_RATE_CHANGE => SpeedKind::PitchRate,
+        SMSG_MOVE_SET_COLLISION_HGT => SpeedKind::CollisionHeight,
         _ => return None,
     })
 }

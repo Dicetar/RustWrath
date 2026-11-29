@@ -6933,6 +6933,7 @@ fn wrath_speed_kind(kind: gameplay::SpeedKind) -> Option<benilla_protocol::messa
         Wrath::TurnRate => Shared::TurnRate,
         Wrath::Flight => Shared::Flight,
         Wrath::FlightBack => Shared::FlightBack,
+        Wrath::CollisionHeight => Shared::CollisionHeight,
         Wrath::PitchRate => return None,
     })
 }
@@ -9386,6 +9387,9 @@ fn wrath_tap_commands(
                     SpeedKind::FlightBack => u32::from(
                         benilla_protocol_wrath::opcode::CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK,
                     ),
+                    SpeedKind::CollisionHeight => {
+                        u32::from(benilla_protocol_wrath::opcode::CMSG_MOVE_SET_COLLISION_HGT_ACK)
+                    }
                 };
                 Some((
                     opcode,

@@ -1086,6 +1086,8 @@ fn set_speed(
         // ([`crate::player::Player::flight_speeds`], from the ack message), and an observed flyer
         // is driven by its relayed positions.
         SpeedKind::Flight | SpeedKind::FlightBack => {}
+        // Not a speed: our mover takes it ([`crate::player::Player::server_collision_height`]).
+        SpeedKind::CollisionHeight => {}
     }
     true
 }
