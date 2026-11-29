@@ -35,6 +35,8 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 - New `session_reply_queue` health rows: depth/peak/capacity, coalesced, dropped, overflowed,
   closed pushes and delivered, coalesced to one row per second plus a 30-second heartbeat, and
   attributed to the queue's own adopted scope.
+- Achievements lane/handler-kind guard repair — restores the guard baseline that the
+  cancelled pre-integration main run never reported.
 - `collect-diagnostics.ps1` now reads a packaged run from `%LOCALAPPDATA%\RustWrath\benilla-config`
   (or `-StateHome`), so the documented manual fallback writes `latest-diagnostics.md`/tickets
   beside the run instead of into the immutable candidate; the launcher's exit watcher already
