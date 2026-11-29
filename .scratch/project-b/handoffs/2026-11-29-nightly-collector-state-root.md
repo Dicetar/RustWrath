@@ -16,9 +16,9 @@ diagnostics branches and reply-queue health).
 collector defaulted to `<candidate>/benilla-config`, so a tester who did not first set
 `BENILLA_HOME` by hand got "No launcher logs directory found" from the immutable candidate
 instead of the run they just played. The launcher's own exit watcher runs the collector with
-`-RunDir` but still derives the report path from that wrong root, so the automatic
+`-RunDir` but still derived the report path from that wrong root, so the automatic
 `latest-diagnostics.md`/tickets could not be written into the candidate and the failure was
-hidden by the watcher's discarded output. The launch guide carried the manual workaround.
+hidden by the watcher's discarded output. The launch guide carried that manual workaround.
 
 ## Change
 
@@ -38,11 +38,11 @@ hidden by the watcher's discarded output. The launch guide carried the manual wo
 
 ## Verification
 
-- `tools/collect-diagnostics.tests.ps1`: **14 passed, 0 failed**, covering the packaged
-  LocalAppData default, `-StateHome` over `BENILLA_HOME`, the checkout default, the absent
-  `LOCALAPPDATA` refusal, the relative-path refusal, a fresh snapshot not marked stale and a
-  stale fallback snapshot warned in both the report and JSON. The test writes only under
-  `F:\AI\tmp\opencode` and removes its root.
+- `tools/collect-diagnostics.tests.ps1`: **15 passed, 0 failed**, covering the packaged
+  LocalAppData default, the launcher's `-RunDir`-only exit-watcher call, `-StateHome` over
+  `BENILLA_HOME`, the checkout default, the absent `LOCALAPPDATA` refusal, the relative-path
+  refusal, a fresh snapshot not marked stale and a stale fallback snapshot warned in both the
+  report and JSON. The test writes only under `F:\AI\tmp\opencode` and removes its root.
 - `collect-diagnostics.ps1` and its test parse with 0 errors.
 - No Cargo, client, server or game data run. CI selection treats this as a root-only change,
   so it compiles the workspace but runs no package tests.

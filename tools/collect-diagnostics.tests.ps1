@@ -102,6 +102,13 @@ try {
         Assert-Equal $state $data.stateRoot 'packaged JSON carries the resolved state root'
         Assert-True (-not $data.flightRecorderSnapshotPredatesRun) 'a snapshot written after the run is not marked stale'
 
+        # The launcher's exit watcher passes -RunDir and no -OutFile. The default report must land
+        # beside that run in the resolved state root, not inside the immutable candidate.
+        $autoReport = Join-Path $state 'Logs\Launcher\latest-diagnostics.md'
+        if (Test-Path -LiteralPath $autoReport) { Remove-Item -LiteralPath $autoReport -Force }
+        & (Join-Path $package 'tools\collect-diagnostics.ps1') -RunDir (Join-Path $state 'Logs\Launcher\20260101-000000-000') | Out-Null
+        Assert-True (Test-Path -LiteralPath $autoReport) 'a -RunDir invocation without -OutFile writes beside the run'
+
         # A fallback snapshot from an earlier launch is named as stale, not silently attributed.
         $snapDir = Join-Path $state 'Logs\InteractionDiagnostics'
         $oldSnapshot = Join-Path $snapDir 'interaction-old.jsonl'
