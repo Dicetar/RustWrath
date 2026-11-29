@@ -1587,6 +1587,48 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
+    // `GetLFGDungeonRewardLink(dungeonID, lootIndex)` (`Script_GetLFGDungeonRewardLink`,
+    // `0x557D60`): one item hyperlink for the 1-based reward row. The link comes from the UI's
+    // `GetItemInfo`; a missing row, item or item record answers no values.
+    lua.globals().set(
+        "GetLFGDungeonRewardLink",
+        lua.create_function(|lua, (dungeon, loot): (Value, Value)| {
+            let usage = "Usage: GetLFGDungeonRewardLink(dungeonID, lootIndex)";
+            let dungeon = crate::script::binding_abi::number_arg(lua, dungeon, usage)?;
+            let loot = crate::script::binding_abi::number_arg(lua, loot, usage)?;
+            if loot < 1 {
+                return Ok(MultiValue::new());
+            }
+            let item_id = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(entry) = model
+                    .wrath_lfg
+                    .player_dungeons
+                    .iter()
+                    .find(|d| (d.slot & 0x00FF_FFFF) == (dungeon as u32 & 0x00FF_FFFF))
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let Some(item) = entry.items.get(loot as usize - 1) else {
+                    return Ok(MultiValue::new());
+                };
+                item.item_id
+            };
+            let Some(get_item) = lua.globals().get::<Option<mlua::Function>>("GetItemInfo")? else {
+                return Ok(MultiValue::new());
+            };
+            let values: MultiValue = get_item.call(item_id)?;
+            let Some(Value::String(link)) = values.get(1).cloned() else {
+                return Ok(MultiValue::new());
+            };
+            if link.to_string_lossy().is_empty() {
+                return Ok(MultiValue::new());
+            }
+            let mut out = MultiValue::new();
+            out.push_back(Value::String(link));
+            Ok(out)
+        })?,
+    )?;
     // `IsBattlefieldArena` (`Script_IsBattlefieldArena`, `0x54BAE0`): the listed
     // battlemaster map's `InstanceType == 4` (arena), 1.0 or nil. `Map.dbc` carries the same
     // type as the reference's `BattlemasterList` row.
@@ -5883,7 +5925,17 @@ mod tests {
             .eval::<Option<String>>("return GetLFGDungeonRewardInfo(0xF0, 2)")
             .unwrap()
             .is_none());
+        let link = s
+            .eval::<String>("return GetLFGDungeonRewardLink(0xF0, 1)")
+            .unwrap();
+        assert!(link.contains("|Hitem:1234:"), "{link}");
+        assert!(link.contains("[Reward]"), "{link}");
+        assert!(s
+            .eval::<Option<String>>("return GetLFGDungeonRewardLink(0xF0, 2)")
+            .unwrap()
+            .is_none());
         assert!(s.run("GetLFGDungeonRewards('x')").is_err());
+        assert!(s.run("GetLFGDungeonRewardLink('x', 1)").is_err());
     }
 
     /// `RequestLFDPlayerLockInfo` queues the bodyless request with the same throttle.
