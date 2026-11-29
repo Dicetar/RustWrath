@@ -790,6 +790,10 @@ pub const MSG_MOVE_SET_PITCH_RATE: u16 = 0x45B;
 pub const SMSG_MOVE_SET_COLLISION_HGT: u16 = 0x516;
 pub const CMSG_MOVE_SET_COLLISION_HGT_ACK: u16 = 0x517;
 
+/// `Unit::SendClearTarget` (`Unit.cpp:16457`): a unit leaving its observers' selection
+/// (Vanish, a vehicle boarding).
+pub const SMSG_BREAK_TARGET: u16 = 0x152;
+
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
 pub const CMSG_QUERY_INSPECT_ACHIEVEMENTS: u32 = 0x46B;

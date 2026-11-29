@@ -2139,6 +2139,10 @@ pub enum ServerEvent {
         id: u32,
         criteria: bool,
     },
+    /// `SMSG_BREAK_TARGET`: `guid` leaves the selection of whoever has it selected.
+    BreakTarget {
+        guid: u64,
+    },
     /// An observed player's relayed move (`MSG_MOVE_*`, about 2 Hz while moving): `opcode` is the
     /// relay's verb, `movement` the mover's whole `MovementInfo`.
     RelayedMove {
@@ -3468,6 +3472,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_SET_FACTION_STANDING => read_set_faction_standing(body),
         SMSG_PET_CAST_FAILED => read_pet_cast_failed(body),
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
+        SMSG_BREAK_TARGET => Reader::new(body)
+            .packed_guid()
+            .map(|guid| ServerEvent::BreakTarget { guid }),
         SMSG_ALL_ACHIEVEMENT_DATA => {
             achievements::read_all_achievement_data(body).map(ServerEvent::AchievementData)
         }

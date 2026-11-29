@@ -5201,6 +5201,9 @@ fn translate_gameplay(
                 rank_bar: 0,
             },
         )],
+        // `CGGameUI::BreakTarget` (`GameUI.cpp:6457`) through the guid-scoped deselect the 1.12
+        // `SMSG_CLEAR_TARGET` uses. Deviation: its raid-member-or-pet exemption is not applied.
+        WrathGameplayEvent::BreakTarget { guid } => vec![SessionEvent::ClearTarget { guid }],
         WrathGameplayEvent::AchievementData(data) => vec![SessionEvent::AchievementList {
             inspected: data.inspected,
             earned: data
