@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `e46f0838f`.
+been assembled or launched. `origin/main` at this record: `adc1887cc`.
 
 ## Gates still open
 
@@ -68,6 +68,9 @@ been assembled or launched. `origin/main` at this record: `e46f0838f`.
   reference throttle; `SMSG_LFG_PLAYER_INFO` decodes the reward rows and the player lock block
   into `WrathWorldView::lfg_player_info` / `WrathLfgState.player_lock`, and
   `GetLFDLockInfo(..., 1)` answers from it once a reply is valid.
+- `GetLFGDungeonRewards` and `GetLFGDungeonRewardInfo` read the projected player reward rows;
+  the LFG DBC's type/flags gate is not in the UI model, and the reward-info icon comes from
+  `GetItemInfo`.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -89,6 +92,8 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46307817558` on `9ab834625` (`GetLFDLockInfo`): **success**, `gates` and `windows`.
 - CI `46309835724` on `e46f0838f` (LFG player lock request/decode): **success**, `gates` and
   `windows`; all four focused tests ran.
+- CI `46314485660` on `adc1887cc` (LFG dungeon rewards): **success**, `gates` and `windows`; the
+  focused reward test ran.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).

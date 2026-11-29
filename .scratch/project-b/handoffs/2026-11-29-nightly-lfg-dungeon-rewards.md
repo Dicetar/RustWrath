@@ -30,7 +30,13 @@ Base: `origin/main` `0fa7f20d6cdc053fcfdbc37cd7af9ad86c4d3762` (code `e46f0838f`
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui` tests.
+- No Cargo, client, server or game data run locally.
+- CI 46313374121 (first push 01cc44741): **failed** E0599 — `coerce_string` returns
+  `LuaString`, not `Cow<str>`, so `.into_owned()` did not exist.
+- CI 46313937521 (fix e6c37aa61): **failed** E0599 on `String` — this mlua's
+  `to_string_lossy()` already returns `String`.
+- CI 46314485660 (main adc1887cc): **success**, `gates` and `windows`; the focused test ran:
+  `script::wrath_natives::tests::lfg_dungeon_rewards_read_the_player_rows ... ok`.
 
 ## Boundaries
 
