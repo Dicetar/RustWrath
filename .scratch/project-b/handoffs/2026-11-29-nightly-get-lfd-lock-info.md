@@ -29,7 +29,9 @@ dungeon lock reason.
 ## Verification
 
 - `rustfmt --edition 2021 --check crates/benilla-ui/src/script/wrath_natives.rs`: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui` tests.
+- No Cargo, client, server or game data run locally.
+- CI 46307817558 (main 9ab834625): **success**, `gates` and `windows`; the focused test ran:
+  `script::wrath_natives::tests::get_lfd_lock_info_reads_party_rows_and_names ... ok`.
 
 ## Boundaries
 
