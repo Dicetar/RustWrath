@@ -1203,6 +1203,26 @@ pub enum SessionEvent {
     DuelCountdown { seconds: u32 },
     /// Another player's honor stats (`MSG_INSPECT_HONOR_STATS`); a refused ask gets no reply.
     InspectHonorStats(InspectHonorStats),
+    /// 12340's earned list and criteria progress (`SMSG_ALL_ACHIEVEMENT_DATA`, ours at login, or
+    /// `SMSG_RESPOND_INSPECT_ACHIEVEMENTS`, `inspected`'s). Each date is `(month, day, year)`,
+    /// zero-based and since 2000 as the wire packs it; counters are the criteria's own units.
+    /// 1.12 has no achievements and never produces it.
+    AchievementList {
+        inspected: Option<u64>,
+        earned: Vec<(u32, (i32, i32, i32))>,
+        criteria: Vec<(u32, u64)>,
+    },
+    /// `SMSG_ACHIEVEMENT_EARNED`: `guid` (anyone in say range) earned `id` on `date`.
+    AchievementEarned {
+        guid: u64,
+        id: u32,
+        date: (i32, i32, i32),
+    },
+    /// `SMSG_CRITERIA_UPDATE`: one of our criteria counters moved.
+    CriteriaUpdate { id: u32, counter: u64 },
+    /// `SMSG_ACHIEVEMENT_DELETED` (`criteria: false`) or `SMSG_CRITERIA_DELETED` (`true`): the
+    /// server's reset took the row away.
+    AchievementDeleted { id: u32, criteria: bool },
     /// A kill paid out honor (`SMSG_PVP_CREDIT`); a dishonorable kill's `honor` is negative.
     PvpCredit(PvpCredit),
     /// A breath or fatigue bar started or restated (`SMSG_START_MIRROR_TIMER`): with no update

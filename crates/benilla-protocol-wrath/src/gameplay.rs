@@ -13,6 +13,7 @@ use anyhow::Result;
 
 use crate::cast_failure;
 
+pub mod achievements;
 pub mod economy;
 pub mod equipment_set;
 mod movement;
@@ -2126,6 +2127,18 @@ fn read_inspect_honor(body: &[u8]) -> Result<InspectHonor> {
 pub enum ServerEvent {
     InspectHonor(InspectHonor),
     MonsterMove(MonsterMove),
+    /// `SMSG_ALL_ACHIEVEMENT_DATA` (ours) or `SMSG_RESPOND_INSPECT_ACHIEVEMENTS` (an inspected
+    /// character's): the earned list and criteria progress.
+    AchievementData(achievements::AchievementData),
+    /// `SMSG_ACHIEVEMENT_EARNED`, for anyone in say range.
+    AchievementEarned(achievements::AchievementEarned),
+    /// `SMSG_CRITERIA_UPDATE`: one of our criteria counters.
+    CriteriaUpdate(achievements::CriteriaProgress),
+    /// `SMSG_ACHIEVEMENT_DELETED` (`criteria: false`) or `SMSG_CRITERIA_DELETED` (`true`).
+    AchievementDeleted {
+        id: u32,
+        criteria: bool,
+    },
     /// An observed player's relayed move (`MSG_MOVE_*`, about 2 Hz while moving): `opcode` is the
     /// relay's verb, `movement` the mover's whole `MovementInfo`.
     RelayedMove {
@@ -3455,6 +3468,26 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_SET_FACTION_STANDING => read_set_faction_standing(body),
         SMSG_PET_CAST_FAILED => read_pet_cast_failed(body),
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
+        SMSG_ALL_ACHIEVEMENT_DATA => {
+            achievements::read_all_achievement_data(body).map(ServerEvent::AchievementData)
+        }
+        SMSG_RESPOND_INSPECT_ACHIEVEMENTS => {
+            achievements::read_inspect_achievements(body).map(ServerEvent::AchievementData)
+        }
+        SMSG_ACHIEVEMENT_EARNED => {
+            achievements::read_achievement_earned(body).map(ServerEvent::AchievementEarned)
+        }
+        SMSG_CRITERIA_UPDATE => {
+            achievements::read_criteria_update(body).map(ServerEvent::CriteriaUpdate)
+        }
+        SMSG_ACHIEVEMENT_DELETED => {
+            achievements::read_deleted(body).map(|id| ServerEvent::AchievementDeleted {
+                id,
+                criteria: false,
+            })
+        }
+        SMSG_CRITERIA_DELETED => achievements::read_deleted(body)
+            .map(|id| ServerEvent::AchievementDeleted { id, criteria: true }),
         // An observer's near-teleport (`Unit.cpp:16198`, never sent to the mover) has a relay's
         // body; its verb is the one relay the client never smooths toward.
         op if op == MSG_MOVE_TELEPORT || crate::session::is_relayed_movement_opcode(op) => {

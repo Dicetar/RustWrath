@@ -241,6 +241,66 @@ impl super::UiScript {
     pub fn set_completed_quests(&mut self, ids: Vec<u32>) {
         self.model_mut().achievements.completed_quests = ids.into_iter().collect();
     }
+
+    /// Replace our earned list (in the server's order), criteria counters and recent criteria
+    /// whole, as `Packet_SMSG_ALL_ACHIEVEMENT_DATA` (`AchievementInfo.cpp:300`) rebuilds them.
+    pub fn replace_achievement_progress(
+        &mut self,
+        earned: &[(u32, (i32, i32, i32))],
+        criteria: &[(u32, u32)],
+        recent: &[u32],
+    ) {
+        let mut model = self.model_mut();
+        let state = &mut model.achievements;
+        state.completed.clear();
+        state.completed_order.clear();
+        for &(id, date) in earned {
+            if state.completed.insert(id, date).is_none() {
+                state.completed_order.push(id);
+            }
+        }
+        state.criteria = criteria.iter().copied().collect();
+        state.recent_criteria = recent.to_vec();
+    }
+
+    /// Drop one criteria row (`Packet_SMSG_CRITERIA_DELETED`); whether it was held.
+    pub fn remove_achievement_criteria(&mut self, id: u32) -> bool {
+        self.model_mut().achievements.criteria.remove(&id).is_some()
+    }
+
+    /// Stop tracking `id`, as an earned achievement leaves the tracker
+    /// (`Packet_SMSG_ACHIEVEMENT_EARNED` calls `RemoveTrackedAchievement`).
+    pub fn untrack_achievement(&mut self, id: u32) {
+        self.model_mut()
+            .achievements
+            .tracked
+            .retain(|tracked| *tracked != id);
+    }
+
+    /// The tracked achievements a criteria row advances: its own achievement, or one that shares
+    /// that achievement's criteria (`Packet_SMSG_CRITERIA_UPDATE`'s tracker walk,
+    /// `AchievementInfo.cpp:727-735`), for `TRACKED_ACHIEVEMENT_UPDATE`.
+    pub fn tracked_achievements_for_criteria(&self, criteria_id: u32) -> Vec<u32> {
+        let model = self.model_mut();
+        let state = &model.achievements;
+        let Some(catalog) = state.catalog.as_ref() else {
+            return Vec::new();
+        };
+        let Some(owner) = catalog.criteria(criteria_id).map(|row| row.achievement_id) else {
+            return Vec::new();
+        };
+        state
+            .tracked
+            .iter()
+            .copied()
+            .filter(|&tracked| {
+                tracked == owner
+                    || catalog
+                        .achievement(tracked)
+                        .is_some_and(|row| row.shares_criteria == owner as i32)
+            })
+            .collect()
+    }
 }
 
 fn catalog(lua: &Lua) -> Option<Arc<AchievementCatalog>> {

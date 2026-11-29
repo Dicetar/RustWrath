@@ -5197,6 +5197,32 @@ fn translate_gameplay(
                 rank_bar: 0,
             },
         )],
+        WrathGameplayEvent::AchievementData(data) => vec![SessionEvent::AchievementList {
+            inspected: data.inspected,
+            earned: data
+                .earned
+                .iter()
+                .map(|(id, date)| (*id, date.month_day_year()))
+                .collect(),
+            criteria: data
+                .criteria
+                .iter()
+                .map(|row| (row.criteria_id, row.counter))
+                .collect(),
+        }],
+        WrathGameplayEvent::AchievementEarned(earned) => vec![SessionEvent::AchievementEarned {
+            guid: earned.guid,
+            id: earned.achievement_id,
+            date: earned.date.month_day_year(),
+        }],
+        WrathGameplayEvent::CriteriaUpdate(row) => vec![SessionEvent::CriteriaUpdate {
+            id: row.criteria_id,
+            // A timed criteria still running reads 0 (`SendCriteriaUpdate`'s flag 1).
+            counter: if row.flags & 1 != 0 { 0 } else { row.counter },
+        }],
+        WrathGameplayEvent::AchievementDeleted { id, criteria } => {
+            vec![SessionEvent::AchievementDeleted { id, criteria }]
+        }
         WrathGameplayEvent::RelayedMove {
             opcode,
             movement: m,

@@ -2,10 +2,10 @@
 //! `Achievement_Criteria.dbc` and `Achievement_Category.dbc` projected into the UI script's
 //! tables once per client.
 //!
-//! The earned set, criteria counters and the tracker are the session feed's, not this module's:
-//! the server is the only authority on what a character has done. Until the packet slice lands
-//! the catalog alone answers the stock FrameXML's read paths - category lists, names, points,
-//! criteria text and links - with nothing marked earned.
+//! The earned set and criteria counters are the server's: [`AchievementProgress`] holds what the
+//! 12340 session reported (`SMSG_ALL_ACHIEVEMENT_DATA` at login, `SMSG_ACHIEVEMENT_EARNED`,
+//! `SMSG_CRITERIA_UPDATE` and the deletes) and [`feed_progress`] copies it into the VM with the
+//! events `AchievementInfo.cpp`'s packet handlers signal. The tracker is the VM's own.
 
 use std::sync::Arc;
 
@@ -110,12 +110,239 @@ fn feed_achievements(
     });
 }
 
+/// How many recently moved criteria `GetLatestUpdatedStats` can name.
+const RECENT_CRITERIA: usize = 5;
+
+/// One change the session reported since the feed last ran, for the event it owes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ProgressOp {
+    /// The whole list arrived: `CRITERIA_UPDATE`, then `RECEIVED_ACHIEVEMENT_LIST`.
+    List,
+    Earned(u32, (i32, i32, i32)),
+    Criteria(u32, u32),
+    Deleted(u32),
+    CriteriaDeleted(u32),
+}
+
+/// Our achievement progress as the session reported it: the earned rows in the server's order,
+/// the criteria counters, the recently moved criteria (newest first), and the changes the VM has
+/// not been told about. A VM that comes up later (a UI reload) is filled from the rows whole.
+#[derive(Resource, Default)]
+pub(crate) struct AchievementProgress {
+    earned: Vec<(u32, (i32, i32, i32))>,
+    criteria: std::collections::BTreeMap<u32, u32>,
+    recent: Vec<u32>,
+    ops: Vec<ProgressOp>,
+}
+
+impl AchievementProgress {
+    fn apply(&mut self, ev: &benilla_protocol::SessionEvent, self_guid: Option<u64>) {
+        use benilla_protocol::SessionEvent as E;
+        match ev {
+            // An inspected character's list is the comparison surface's, which sends no query
+            // yet; only our own replaces the rows.
+            E::AchievementList {
+                inspected: None,
+                earned,
+                criteria,
+            } => {
+                self.earned.clone_from(earned);
+                self.criteria = criteria
+                    .iter()
+                    .map(|&(id, counter)| (id, clamp_counter(counter)))
+                    .collect();
+                self.recent.clear();
+                self.ops.push(ProgressOp::List);
+            }
+            // Anyone in say range is announced; only ours is recorded (`0x5B3020`).
+            E::AchievementEarned { guid, id, date } if Some(*guid) == self_guid => {
+                if !self.earned.iter().any(|(held, _)| held == id) {
+                    self.earned.push((*id, *date));
+                }
+                self.ops.push(ProgressOp::Earned(*id, *date));
+            }
+            E::CriteriaUpdate { id, counter } => {
+                let counter = clamp_counter(*counter);
+                self.criteria.insert(*id, counter);
+                self.recent.retain(|held| held != id);
+                self.recent.insert(0, *id);
+                self.recent.truncate(RECENT_CRITERIA);
+                self.ops.push(ProgressOp::Criteria(*id, counter));
+            }
+            E::AchievementDeleted {
+                id,
+                criteria: false,
+            } => {
+                self.earned.retain(|(held, _)| held != id);
+                self.ops.push(ProgressOp::Deleted(*id));
+            }
+            E::AchievementDeleted { id, criteria: true } => {
+                self.criteria.remove(id);
+                self.recent.retain(|held| held != id);
+                self.ops.push(ProgressOp::CriteriaDeleted(*id));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The wire counter is a 64-bit packed value; the getters answer a 32-bit count.
+fn clamp_counter(counter: u64) -> u32 {
+    u32::try_from(counter).unwrap_or(u32::MAX)
+}
+
+fn on_progress(
+    In(ev): In<benilla_protocol::SessionEvent>,
+    self_guid: Res<crate::net::SelfGuid>,
+    mut progress: ResMut<AchievementProgress>,
+) {
+    progress.apply(&ev, self_guid.0);
+}
+
+/// Copy the progress into the VM and signal what changed, as the reference's handlers do
+/// (`AchievementInfo.cpp`): the list `CRITERIA_UPDATE` and `RECEIVED_ACHIEVEMENT_LIST`, an
+/// earned or deleted achievement `ACHIEVEMENT_EARNED(id)`, a criteria `CRITERIA_UPDATE` and a
+/// `TRACKED_ACHIEVEMENT_UPDATE(id)` for each tracked achievement it advances. A fresh VM is
+/// filled whole first and is told only of what arrives after.
+fn feed_progress(
+    mut vm: crate::script_calls::VmWith<Option<ResMut<'static, AchievementProgress>>>,
+    mut synced: Local<crate::ui_script::VmMemo<bool>>,
+) {
+    use benilla_ui::script::ScriptValue;
+    vm.feed(|script, progress, fires| {
+        let Some(mut progress) = progress else {
+            return;
+        };
+        let ops = std::mem::take(&mut progress.ops);
+        let Some(script) = script else {
+            return;
+        };
+        let criteria: Vec<(u32, u32)> = progress.criteria.iter().map(|(&id, &n)| (id, n)).collect();
+        if !std::mem::replace(synced.get(script), true) {
+            script.replace_achievement_progress(&progress.earned, &criteria, &progress.recent);
+        }
+        for op in ops {
+            match op {
+                ProgressOp::List => {
+                    script.replace_achievement_progress(
+                        &progress.earned,
+                        &criteria,
+                        &progress.recent,
+                    );
+                    fires.post("CRITERIA_UPDATE", Vec::new());
+                    fires.post("RECEIVED_ACHIEVEMENT_LIST", Vec::new());
+                }
+                ProgressOp::Earned(id, date) => {
+                    script.set_achievement_completed(id, Some(date));
+                    script.untrack_achievement(id);
+                    fires.post("ACHIEVEMENT_EARNED", vec![ScriptValue::Int(i64::from(id))]);
+                }
+                ProgressOp::Criteria(id, counter) => {
+                    script.set_achievement_criteria(id, counter);
+                    script.set_achievement_recent_criteria(progress.recent.clone());
+                    fires.post("CRITERIA_UPDATE", Vec::new());
+                    for tracked in script.tracked_achievements_for_criteria(id) {
+                        fires.post(
+                            "TRACKED_ACHIEVEMENT_UPDATE",
+                            vec![ScriptValue::Int(i64::from(tracked))],
+                        );
+                    }
+                }
+                ProgressOp::Deleted(id) => {
+                    script.set_achievement_completed(id, None);
+                    fires.post("ACHIEVEMENT_EARNED", vec![ScriptValue::Int(i64::from(id))]);
+                }
+                ProgressOp::CriteriaDeleted(id) => {
+                    if script.remove_achievement_criteria(id) {
+                        fires.post("CRITERIA_UPDATE", Vec::new());
+                    }
+                }
+            }
+        }
+    });
+}
+
 pub(crate) struct AchievementsPlugin;
 
 impl Plugin for AchievementsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, load_achievements.after(AssetSet::Open))
-            .add_systems(Update, feed_achievements.after(crate::ui_script::UiInput));
+        use crate::net::NetHandlerApp;
+        use benilla_protocol::SessionEventKind as K;
+        app.init_resource::<AchievementProgress>()
+            .net_handler(K::AchievementList, on_progress)
+            .net_handler(K::AchievementEarned, on_progress)
+            .net_handler(K::CriteriaUpdate, on_progress)
+            .net_handler(K::AchievementDeleted, on_progress)
+            .add_systems(Startup, load_achievements.after(AssetSet::Open))
+            .add_systems(Update, feed_achievements.after(crate::ui_script::UiInput))
+            // Before the input pass, as the reference signals a packet's events ahead of
+            // `OnUpdate`; the catalog seat runs after it, and nothing here needs the catalog
+            // before a tracker that only a seated catalog can fill.
+            .add_systems(Update, feed_progress.in_set(crate::ui_script::UiFeed));
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    use benilla_protocol::SessionEvent as E;
+
+    /// Our list replaces the rows; someone else's earned packet records nothing; a criteria
+    /// update lands newest first; each change leaves the op its event needs.
+    #[test]
+    fn progress_keeps_our_rows_and_the_ops_the_events_need() {
+        let mut p = AchievementProgress::default();
+        p.apply(
+            &E::AchievementList {
+                inspected: None,
+                earned: vec![(6, (10, 27, 26))],
+                criteria: vec![(111, 5), (112, u64::MAX)],
+            },
+            Some(0x22),
+        );
+        p.apply(
+            &E::AchievementEarned {
+                guid: 0x99,
+                id: 7,
+                date: (10, 28, 26),
+            },
+            Some(0x22),
+        );
+        p.apply(
+            &E::AchievementEarned {
+                guid: 0x22,
+                id: 8,
+                date: (10, 28, 26),
+            },
+            Some(0x22),
+        );
+        p.apply(
+            &E::CriteriaUpdate {
+                id: 113,
+                counter: 1,
+            },
+            Some(0x22),
+        );
+        p.apply(
+            &E::CriteriaUpdate {
+                id: 111,
+                counter: 6,
+            },
+            Some(0x22),
+        );
+        assert_eq!(p.earned, vec![(6, (10, 27, 26)), (8, (10, 28, 26))]);
+        assert_eq!(p.criteria.get(&112), Some(&u32::MAX));
+        assert_eq!(p.criteria.get(&111), Some(&6));
+        assert_eq!(p.recent, vec![111, 113]);
+        assert_eq!(
+            p.ops,
+            vec![
+                ProgressOp::List,
+                ProgressOp::Earned(8, (10, 28, 26)),
+                ProgressOp::Criteria(113, 1),
+                ProgressOp::Criteria(111, 6),
+            ]
+        );
     }
 }
 

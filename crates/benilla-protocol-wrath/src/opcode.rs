@@ -773,6 +773,14 @@ pub const CMSG_SAVE_EQUIPMENT_SET: u32 = 0x4BD;
 pub const CMSG_EQUIPMENT_SET_USE: u32 = 0x4D5;
 pub const SMSG_USE_EQUIPMENT_SET_RESULT: u16 = 0x4D6;
 
+/// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
+pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
+pub const SMSG_CRITERIA_UPDATE: u16 = 0x46A;
+pub const SMSG_RESPOND_INSPECT_ACHIEVEMENTS: u16 = 0x46C;
+pub const SMSG_ALL_ACHIEVEMENT_DATA: u16 = 0x47D;
+pub const SMSG_CRITERIA_DELETED: u16 = 0x49E;
+pub const SMSG_ACHIEVEMENT_DELETED: u16 = 0x49F;
+
 #[cfg(test)]
 mod tests {
     use super::*;
