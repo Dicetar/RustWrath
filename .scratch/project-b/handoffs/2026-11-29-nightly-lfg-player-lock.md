@@ -34,8 +34,12 @@ not decoded, and `GetLFDLockInfo(dungeonID, 1)` could not answer the player's ow
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI compiles the protocol/app/UI crates and
-  runs their tests.
+- No Cargo, client, server or game data run locally.
+- CI 46309835724 (main e46f0838f): **success**, `gates` and `windows`. All four focused tests
+  ran in both jobs: `lfg_player_info_reads_rewards_and_the_player_lock_block`,
+  `smsg_lfg_player_info_reaches_the_app_event`,
+  `get_lfd_lock_info_reads_party_rows_and_names` and
+  `request_lfd_player_lock_info_queues_and_throttles`.
 
 ## Boundaries
 
