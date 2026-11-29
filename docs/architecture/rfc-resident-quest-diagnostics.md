@@ -116,7 +116,9 @@ are recorded without their free-form messages.
 The observer samples mixer presence and voice-pressure counters, and receives five-second
 mix-health summaries from the existing audio owner. It also observes movement queue
 pressure and applied local corrections, world-camera/animated-rig counts, and one-second
-summaries of real-time frame intervals. These are internal signals. They do not establish
+summaries of real-time frame intervals. Retained frame windows whose slowest frame exceeds
+100 ms name the most recent action or UI-input row before the window; the attribution is a lead,
+not proof that the action caused the stall. These are internal signals. They do not establish
 that audio was audible, movement felt correct, pixels were rendered correctly, or the GPU met
 a budget.
 

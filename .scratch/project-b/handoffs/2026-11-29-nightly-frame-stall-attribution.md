@@ -1,10 +1,10 @@
 # Nightly: frame-stall attribution
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/frame-stall-attribution
 Issue: none
-Next: add a bounded frame-stall summary that names the last action or UI input before the window
+Next: read the single CI run; no Cargo, client, server or game data was run
 
 Base: `origin/main` `2f66b9717` (latest main at admission).
 Basis: the owner's 2026-11-28 assessment rates performance/session resilience at 50-65% P1 and
@@ -29,7 +29,26 @@ loot click" or "the frame after the quest accept".
 - A focused Rust test covers a stall with a preceding quest action, a below-threshold window and
   the no-action case.
 
+## Changed
+
+- `quest_trace.rs`: a bounded `frame_stalls` summary scans retained `FrameWindow` rows with a
+  slowest frame at or above 100 ms and names the most recent retained `Action`/`UiInput` row
+  before the window, with its elapsed-time distance. It is capped at eight lines, added to the
+  inspector snapshot and exported as `frame_stalls` in the JSON header.
+- `collect-diagnostics.ps1` prints a `Frame Stalls` section.
+- The resident-diagnostics RFC states the 100 ms threshold and that attribution is a lead, not
+  proof of causality.
+- Focused tests cover a stall after a quest action, a normal window and a stall with no retained
+  action.
+
+## Verification
+
+- `rustfmt --edition 2021 --check crates/benilla-app/src/quest_trace.rs`: clean.
+- Static parser: `collect-diagnostics.ps1` parses with 0 errors.
+- No Cargo, client, server or game data locally. CI compiles the workspace and runs the
+  `benilla-app` tests because this push changes that crate.
+- CI: not run yet. The branch's single code push is the final push for this task.
+
 ## Boundaries
 
 No gameplay path changes, no new packets, no runtime thresholds asserted as product budgets.
-No Cargo, client, server or game data locally; CI is the build/test authority.

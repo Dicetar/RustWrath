@@ -2967,6 +2967,7 @@ pub struct InspectorSnapshot {
     pub session: Vec<String>,
     pub movement: Vec<String>,
     pub movement_corrections: Vec<String>,
+    pub frame_stalls: Vec<String>,
     pub audio: Vec<String>,
     pub assets: Vec<String>,
     pub hotpatch: Vec<String>,
@@ -4731,6 +4732,23 @@ fn script_error_attachment(
 }
 
 #[cfg(feature = "dev")]
+fn frame_stall_action(stage: &Stage) -> String {
+    let label = match stage {
+        Stage::UiClick { .. } => "UI click".to_owned(),
+        Stage::UiPress { .. } => "UI press".to_owned(),
+        Stage::Cast { spell_id, edge, .. } => format!("cast {spell_id:?} {edge:?}"),
+        Stage::QuestSlotAdded => "quest slot added".to_owned(),
+        Stage::QuestSlotRemoved => "quest slot removed".to_owned(),
+        Stage::LootSlotRemoved { item_id, .. } => format!("loot row removed {item_id:?}"),
+        Stage::ItemPushResult { item_id, count } => format!("item push {item_id} x{count}"),
+        Stage::RewardItemPushed { item_id, count } => format!("reward push {item_id} x{count}"),
+        Stage::QuestItemHeld { item_id, count } => format!("quest item {item_id} held {count}"),
+        _ => format!("{stage:?}"),
+    };
+    label.chars().take(160).collect()
+}
+
+#[cfg(feature = "dev")]
 impl History {
     /// A time-window association is a lead, not proof that a press caused a script error.
     ///
@@ -5221,6 +5239,7 @@ impl History {
                 session: cap(self.session_transition_summaries(), 8),
                 movement: cap(self.movement_pressure(), 8),
                 movement_corrections: cap(self.movement_correction_attribution(), 8),
+                frame_stalls: cap(self.frame_stalls(), 8),
                 audio: cap(self.audio_output_health(), 8),
                 assets: cap(self.asset_window_summary(), 8),
                 hotpatch: {
@@ -6812,6 +6831,62 @@ impl History {
             .collect()
     }
 
+    /// Bounded attribution of retained frame windows that contain a visible stall.
+    ///
+    /// A stall is a window whose slowest frame exceeded 100 ms. The summary names the most recent
+    /// retained action or UI-input row before that window and how far before it was, so a tester's
+    /// "the screen froze" report can be tied to the click, quest, loot or cast that preceded it.
+    /// This is attribution, not proof of causality; the frame may have stalled for an unrelated
+    /// asset, driver or server reason.
+    pub(crate) fn frame_stalls(&self) -> Vec<String> {
+        let mut last_action: Option<(u64, String)> = None;
+        let mut out = Vec::new();
+        for (seq, event) in self.entries.iter() {
+            if matches!(
+                evidence_class_for_stage(&event.stage),
+                EvidenceClass::Action | EvidenceClass::UiInput
+            ) {
+                last_action = Some((event.elapsed_ms, frame_stall_action(&event.stage)));
+            }
+            let Stage::FrameWindow {
+                frames,
+                mean_us,
+                max_us,
+                window_ms,
+            } = event.stage
+            else {
+                continue;
+            };
+            if max_us < 100_000 {
+                continue;
+            }
+            let action = match &last_action {
+                Some((at, label)) if event.elapsed_ms >= *at && event.elapsed_ms - *at <= 2_000 => {
+                    format!(
+                        "nearest action {} ms before: {label}",
+                        event.elapsed_ms - *at
+                    )
+                }
+                Some((at, label)) => {
+                    format!(
+                        "last action {} ms before: {label}",
+                        event.elapsed_ms.saturating_sub(*at)
+                    )
+                }
+                None => "no retained action before the window".to_owned(),
+            };
+            out.push(format!(
+                "#{seq} frame stall: max {:.1} ms in {window_ms} ms/{frames} frames (mean {:.1} ms); {action}",
+                max_us as f64 / 1000.0,
+                mean_us as f64 / 1000.0,
+            ));
+            if out.len() >= 8 {
+                break;
+            }
+        }
+        out
+    }
+
     /// Recent audio output health windows (bounded). `cycles == 0` means no stream, not health.
     pub(crate) fn audio_output_health(&self) -> Vec<String> {
         self.entries
@@ -7375,6 +7450,7 @@ impl History {
         let session = self.session_transition_summaries();
         let movement = self.movement_pressure();
         let movement_corrections = self.movement_correction_attribution();
+        let frame_stalls = self.frame_stalls();
         let audio = self.audio_output_health();
         let assets = self.asset_window_summary();
         #[cfg(feature = "hotpatch")]
@@ -7436,6 +7512,7 @@ impl History {
             "session_transition_summaries": session,
             "movement_pressure": movement,
             "movement_correction_attribution": movement_corrections,
+            "frame_stalls": frame_stalls,
             "audio_output_health": audio,
             "asset_window_summaries": assets,
             "hotpatch_attempts": hotpatch,
@@ -9923,6 +10000,76 @@ mod export_gate_tests {
         let free =
             ExportWriter::acquire(&source.0, None).expect("the gate is free after both writers");
         drop(free);
+    }
+
+    #[test]
+    fn frame_stalls_name_the_preceding_action() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(Some((1, 1)), Some(7), Stage::QuestSlotAdded);
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 60,
+                mean_us: 20_000,
+                max_us: 180_000,
+                window_ms: 1_000,
+            },
+        );
+        drain_all(&mut history);
+
+        let stalls = history.frame_stalls();
+        assert_eq!(stalls.len(), 1);
+        assert!(stalls[0].contains("180.0"), "{}", stalls[0]);
+        assert!(stalls[0].contains("quest slot added"), "{}", stalls[0]);
+        assert!(stalls[0].contains("ms before"), "{}", stalls[0]);
+    }
+
+    #[test]
+    fn frame_stalls_ignore_normal_windows_and_name_a_missing_action() {
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (source, history) = new_pair();
+        let mut history = history;
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 60,
+                mean_us: 12_000,
+                max_us: 50_000,
+                window_ms: 1_000,
+            },
+        );
+        drain_all(&mut history);
+        assert!(
+            history.frame_stalls().is_empty(),
+            "a normal window is not a stall"
+        );
+
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::FrameWindow {
+                frames: 30,
+                mean_us: 40_000,
+                max_us: 150_000,
+                window_ms: 500,
+            },
+        );
+        drain_all(&mut history);
+        let stalls = history.frame_stalls();
+        assert_eq!(stalls.len(), 1);
+        assert!(
+            stalls[0].contains("no retained action before the window"),
+            "{}",
+            stalls[0]
+        );
     }
 
     #[test]
