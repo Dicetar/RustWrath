@@ -11,6 +11,8 @@ param(
     [string]$ConfigRoot = '',
     [int]$HealthCheckSeconds = 15,
     [switch]$SkipHealthCheck,
+    # Release-set startup health: require the client's own glue-interface marker in the run log.
+    [switch]$WaitForStartupMarker,
     [scriptblock]$HealthPredicate = $null,
     [switch]$WithMulticlass,
     [string]$MulticlassGluePath = 'D:\Projects\wow\server\wm-project\client_extensions\multiclass\multiclass_glue.lua',
@@ -105,6 +107,21 @@ if ($releaseRequested) {
     }
 }
 
+if ($WaitForStartupMarker) {
+    if (!$releaseContext) {
+        throw '-WaitForStartupMarker requires a release set (-ReleaseRoot or -UseReleaseSet).'
+    }
+    if ($SkipHealthCheck) {
+        throw 'Choose -WaitForStartupMarker or -SkipHealthCheck, not both.'
+    }
+    if ($null -ne $HealthPredicate) {
+        throw 'Choose -WaitForStartupMarker or -HealthPredicate, not both.'
+    }
+    $HealthPredicate = {
+        param($context)
+        Test-ReleaseStartupMarker -RunDir $context.RunDir
+    }
+}
 $isRelease = Test-Path -LiteralPath (Join-Path $repo 'release-manifest.json') -PathType Leaf
 if ($isRelease -and $releaseRequested) { throw 'Choose an assembled release or a release set, not both' }
 if (!$isRelease -and
@@ -567,11 +584,21 @@ if (Test-Path -LiteralPath $collector) {
 }
 
 if ($releaseContext) {
+    $healthMode = if ($null -ne $HealthPredicate) { 'predicate' } else { 'process-alive' }
     if ($SkipHealthCheck) {
-        Add-Content -LiteralPath $launchLog -Value 'health_check=skipped'
+        Add-Content -LiteralPath $launchLog -Value @(
+            'health_check=skipped',
+            'health_check_mode=skipped'
+        )
     } elseif ($HealthCheckSeconds -le 0) {
-        Add-Content -LiteralPath $launchLog -Value 'health_check=disabled'
+        Add-Content -LiteralPath $launchLog -Value @(
+            'health_check=disabled',
+            'health_check_mode=disabled'
+        )
     } else {
+        if ($healthMode -eq 'process-alive') {
+            Write-Warning 'Startup health check without -WaitForStartupMarker or -HealthPredicate only proves the process stayed alive; it is not a login or world check.'
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds($HealthCheckSeconds)
         $healthy = $false
         $lastPredicateError = $null
@@ -617,7 +644,10 @@ if ($releaseContext) {
                 Stop-Process -Id $healthProcess.Id -Force -ErrorAction SilentlyContinue
                 $healthStatus = "$healthStatus-stopped"
             }
-            Add-Content -LiteralPath $launchLog -Value "health_check=$healthStatus"
+            Add-Content -LiteralPath $launchLog -Value @(
+                "health_check=$healthStatus",
+                "health_check_mode=$healthMode"
+            )
             if ($lastPredicateError) {
                 Add-Content -LiteralPath $launchLog -Value "health_predicate_error=$lastPredicateError"
             }
@@ -644,7 +674,10 @@ if ($releaseContext) {
             throw "Release '$($releaseContext.VersionId)' failed startup health check ($healthStatus). The selector was rolled back; no second client was started."
         }
 
-        Add-Content -LiteralPath $launchLog -Value "health_check=$healthStatus"
+        Add-Content -LiteralPath $launchLog -Value @(
+            "health_check=$healthStatus",
+            "health_check_mode=$healthMode"
+        )
     }
 }
 

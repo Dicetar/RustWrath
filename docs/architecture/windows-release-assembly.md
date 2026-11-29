@@ -57,7 +57,13 @@ the server. Each version must be retained separately by the operator.
 Failure before manifest completion leaves an incomplete, unselected directory. The launcher
 also refuses a package-shaped directory that has `tools/launch-client.ps1` and no `Cargo.toml`
 but no `release-manifest.json`, so a tester does not mistake an interrupted assembly for a
-candidate. A missing or modified listed file makes a manifest-bearing release refuse launch; the
+candidate.
+
+The separate release-set path (`-ReleaseRoot` or `-UseReleaseSet`) defaults to a process-alive
+startup check. Pass `-WaitForStartupMarker` to require the client's own
+`ui_script: stock glue up` or `ui_script: in-game UI up` line in the run log before startup is
+considered healthy. Without a predicate, `health_check=running` only proves the process stayed
+alive; it is not login or world acceptance. A missing or modified listed file makes a manifest-bearing release refuse launch; the
 previous version and user data are not touched. The Data preflight checks archive presence only;
 it does not validate MPQ contents, and it cannot prove the archives are the ones a server
 expects. This source does

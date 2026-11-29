@@ -313,6 +313,20 @@ try {
     $schemaTest = Test-ReleaseSet -ReleaseRoot $schemaRoot -VersionId 's1'
     Assert-True (!$schemaTest.IsValid) 'unknown manifest schema version is rejected'
     Assert-Equal 'UnsupportedSchemaVersion' $schemaTest.Code 'unknown schema reports UnsupportedSchemaVersion'
+
+    # Release startup marker.
+    $markerRoot = Join-Path $testRoot 'startup-marker'
+    New-Item -ItemType Directory -Path $markerRoot -Force | Out-Null
+    Assert-True (!(Test-ReleaseStartupMarker -RunDir $markerRoot)) 'no logs do not prove startup'
+    New-TestTextFile -Path (Join-Path $markerRoot 'stdout.log') -Text 'ui_script: stock glue up in 12 ms'
+    Assert-True (Test-ReleaseStartupMarker -RunDir $markerRoot) 'stdout startup marker proves startup'
+    Remove-Item -LiteralPath (Join-Path $markerRoot 'stdout.log') -Force
+    New-TestTextFile -Path (Join-Path $markerRoot 'stderr.log') -Text 'ui_script: in-game UI up in 20 ms'
+    Assert-True (Test-ReleaseStartupMarker -RunDir $markerRoot) 'stderr startup marker proves startup'
+    New-TestTextFile -Path (Join-Path $markerRoot 'stdout.log') -Text 'benilla build 0.2.0'
+    New-TestTextFile -Path (Join-Path $markerRoot 'stderr.log') -Text 'starting'
+    Assert-True (!(Test-ReleaseStartupMarker -RunDir $markerRoot)) 'unrelated log text does not prove startup'
+    Assert-True (!(Test-ReleaseStartupMarker -RunDir (Join-Path $testRoot 'missing-marker-dir'))) 'missing run directory does not prove startup'
 }
 finally {
     if (Test-Path -LiteralPath $testRoot) {
