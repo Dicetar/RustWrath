@@ -390,10 +390,10 @@ pub use minimap::{
 pub(crate) use model::Model;
 pub use model::{
     FontProbe, MacroIconSource, TextureProbe, TextureSizeFn, TextureSizeProbe, WorldLocFn,
-    WorldLocProjector, WrathBattlegroundType, WrathLfgPartyLock, WrathLfgPlayerDungeon,
-    WrathLfgProposalMemberState, WrathLfgProposalState, WrathLfgQueueStatusState,
-    WrathLfgRewardItem, WrathLfgState, WrathMirrorTimerSlot, WrathScopedCommand, WrathTotemSlot,
-    WrathWorldPvpQueueSlot,
+    WorldLocProjector, WrathBattlegroundType, WrathLfgCompletionReward, WrathLfgPartyLock,
+    WrathLfgPlayerDungeon, WrathLfgProposalMemberState, WrathLfgProposalState,
+    WrathLfgQueueStatusState, WrathLfgRewardItem, WrathLfgState, WrathMirrorTimerSlot,
+    WrathScopedCommand, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 pub use model::{WrathCurrencyRow, WrathCurrencyState};
 pub use party::{

@@ -283,6 +283,23 @@ fn calendar_date(zone_time: u32) -> (i64, i64, i64, i64) {
     )
 }
 
+/// `GetItemInfo`'s name and icon for an item the UI has cached; both empty when it has not.
+fn cached_item_text(lua: &Lua, item_id: u32) -> mlua::Result<(String, String)> {
+    let Some(get_item) = lua.globals().get::<Option<mlua::Function>>("GetItemInfo")? else {
+        return Ok((String::new(), String::new()));
+    };
+    let values: MultiValue = get_item.call(item_id)?;
+    let text = |index: usize| {
+        values
+            .get(index)
+            .cloned()
+            .and_then(|v| lua.coerce_string(v).ok().flatten())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default()
+    };
+    Ok((text(0), text(9)))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `IsStereoVideoAvailable` (`VideoOptionsPanels.lua:571`): the stereo-3D path needs glasses
     // driver hardware the real client probes for at boot; benilla has no stereo renderer, so the
@@ -1626,6 +1643,83 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let mut out = MultiValue::new();
             out.push_back(Value::String(link));
+            Ok(out)
+        })?,
+    )?;
+    // `GetLFGCompletionReward()` (`Script_GetLFGCompletionReward`, `0x557E40`): the completed
+    // dungeon's name, type, texture, money/XP ranges, stranger count and item count from
+    // `SMSG_LFG_PLAYER_REWARD`. A zero actual slot or an unknown dungeon answers no values.
+    lua.globals().set(
+        "GetLFGCompletionReward",
+        lua.create_function(|lua, ()| {
+            let (name, kind, texture, money, variable_money, xp, variable_xp, strangers, count) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(reward) = model.wrath_lfg.completion_reward.as_ref() else {
+                    return Ok(MultiValue::new());
+                };
+                if reward.actual_slot == 0 {
+                    return Ok(MultiValue::new());
+                }
+                let Some(dungeon) = model
+                    .lfg_dungeons
+                    .iter()
+                    .find(|d| d.id == (reward.actual_slot & 0x00FF_FFFF))
+                else {
+                    return Ok(MultiValue::new());
+                };
+                (
+                    dungeon.name.clone(),
+                    dungeon.kind,
+                    dungeon.texture.clone(),
+                    reward.base_money,
+                    reward.variable_money,
+                    reward.base_xp,
+                    reward.variable_xp,
+                    reward.strangers,
+                    reward.items.len(),
+                )
+            };
+            let mut out = MultiValue::new();
+            out.push_back(Value::String(lua.create_string(&name)?));
+            out.push_back(Value::Number(f64::from(kind)));
+            out.push_back(Value::String(lua.create_string(&texture)?));
+            out.push_back(Value::Number(f64::from(money)));
+            out.push_back(Value::Number(f64::from(variable_money)));
+            out.push_back(Value::Number(f64::from(xp)));
+            out.push_back(Value::Number(f64::from(variable_xp)));
+            out.push_back(Value::Number(f64::from(strangers)));
+            out.push_back(Value::Number(count as f64));
+            Ok(out)
+        })?,
+    )?;
+    // `GetLFGCompletionRewardItem(index)` (`Script_GetLFGCompletionRewardItem`, `0x557F70`):
+    // the 1-based completion item's icon and quantity. The icon comes from the UI's
+    // `GetItemInfo` path; a missing row or item answers no values.
+    lua.globals().set(
+        "GetLFGCompletionRewardItem",
+        lua.create_function(|lua, index: Value| {
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GetLFGCompletionRewardItem(index)",
+            )?;
+            if index < 1 {
+                return Ok(MultiValue::new());
+            }
+            let item = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(reward) = model.wrath_lfg.completion_reward.as_ref() else {
+                    return Ok(MultiValue::new());
+                };
+                let Some(item) = reward.items.get(index as usize - 1) else {
+                    return Ok(MultiValue::new());
+                };
+                item.clone()
+            };
+            let (_, texture) = cached_item_text(lua, item.item_id)?;
+            let mut out = MultiValue::new();
+            out.push_back(Value::String(lua.create_string(&texture)?));
+            out.push_back(Value::Number(f64::from(item.quantity)));
             Ok(out)
         })?,
     )?;
@@ -3484,6 +3578,17 @@ impl super::UiScript {
         let mut model = self.model_mut();
         if model.wrath_lfg.player_dungeons != dungeons {
             model.wrath_lfg.player_dungeons = dungeons;
+        }
+    }
+
+    /// Replace the completion reward rows from `SMSG_LFG_PLAYER_REWARD`.
+    pub fn set_wrath_lfg_completion_reward(
+        &mut self,
+        reward: Option<super::model::WrathLfgCompletionReward>,
+    ) {
+        let mut model = self.model_mut();
+        if model.wrath_lfg.completion_reward != reward {
+            model.wrath_lfg.completion_reward = reward;
         }
     }
 
@@ -5936,6 +6041,72 @@ mod tests {
             .is_none());
         assert!(s.run("GetLFGDungeonRewards('x')").is_err());
         assert!(s.run("GetLFGDungeonRewardLink('x', 1)").is_err());
+    }
+
+    /// The completion rows answer `GetLFGCompletionReward` with the listed dungeon and
+    /// `GetLFGCompletionRewardItem` with the item icon and quantity.
+    #[test]
+    fn lfg_completion_reward_reads_the_reward_rows() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_item_template(
+            1234,
+            crate::script::ItemTemplateView {
+                name: "Reward".to_string(),
+                icon: Some("Interface\\Icons\\INV_Misc".to_string()),
+                ..Default::default()
+            },
+        );
+        s.set_lfg_dungeons(vec![crate::script::LfgDungeon {
+            id: 0xF1,
+            name: "Deadmines".to_string(),
+            texture: "Interface\\LFGFrame\\LFGIcon-Deadmines".to_string(),
+            min_level: 15,
+            max_level: 28,
+            kind: 1,
+            side: -1,
+        }]);
+        s.set_wrath_lfg_completion_reward(Some(crate::script::WrathLfgCompletionReward {
+            random_slot: 0x0100_00F0,
+            actual_slot: 0x0200_00F1,
+            first: true,
+            strangers: 3,
+            base_money: 1000,
+            base_xp: 2000,
+            variable_money: 300,
+            variable_xp: 400,
+            items: vec![crate::script::WrathLfgRewardItem {
+                item_id: 1234,
+                display_id: 5678,
+                quantity: 2,
+            }],
+        }));
+        assert_eq!(
+            s.eval::<(String, i64, String, i64, i64, i64, i64, i64, i64)>(
+                "return GetLFGCompletionReward()"
+            )
+            .unwrap(),
+            (
+                "Deadmines".to_string(),
+                1,
+                "Interface\\LFGFrame\\LFGIcon-Deadmines".to_string(),
+                1000,
+                300,
+                2000,
+                400,
+                3,
+                1
+            )
+        );
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetLFGCompletionRewardItem(1)")
+                .unwrap(),
+            ("Interface\\Icons\\INV_Misc".to_string(), 2)
+        );
+        assert!(s
+            .eval::<Option<String>>("return GetLFGCompletionRewardItem(2)")
+            .unwrap()
+            .is_none());
+        assert!(s.run("GetLFGCompletionRewardItem('x')").is_err());
     }
 
     /// `RequestLFDPlayerLockInfo` queues the bodyless request with the same throttle.

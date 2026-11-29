@@ -2,8 +2,9 @@
 //! `0x84c170`) that the 1.12 interface never calls. `SetLookingForGroup` and `GetLookingForGroup`
 //! are [`super::social`]'s.
 //!
-//! The client keeps its result list (50 records, `0xbc6fd8`) from opcode `0x1ff`, which benilla
-//! does not handle, so that list is empty. The dungeon lists are built: `LFGDungeons.dbc` grouped
+//! The 1.12 client keeps its result list (50 records, `0xbc6fd8`) from opcode `0x1ff`, which
+//! benilla does not handle as that list; the Wrath opcode `0x1ff` is `SMSG_LFG_PLAYER_REWARD`
+//! and feeds the completion-reward getters instead, so the result list stays empty. The dungeon lists are built: `LFGDungeons.dbc` grouped
 //! by type (`0x4e7c70`, pushed by the app as [`LfgDungeon`]), counted for the player's level and
 //! side (`0x4e89c0`) and sorted so the rows that fit the level come first (`0x4e8b20`); the quest
 //! list (type 3) is the quest log's ids, cached titles first (`0x4e8be0`, `0x4e8c80`). A type's
@@ -22,7 +23,11 @@ const LFG_TYPES: [&str; 5] = ["Dungeon", "Raid", "Quest", "Zone", "Battleground"
 /// One `LFGDungeons.dbc` row, in file order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LfgDungeon {
+    /// The DBC id; a completed reward's slot is matched by its low 24 bits.
+    pub id: u32,
     pub name: String,
+    /// `TextureFilename`, the completion frame's dungeon art.
+    pub texture: String,
     pub min_level: u32,
     pub max_level: u32,
     /// The list it joins, 0 to 5.
@@ -277,7 +282,9 @@ mod tests {
 
     fn dungeon(name: &str, min: u32, max: u32, kind: u32, side: i32) -> crate::script::LfgDungeon {
         crate::script::LfgDungeon {
+            id: 0,
             name: name.into(),
+            texture: String::new(),
             min_level: min,
             max_level: max,
             kind,

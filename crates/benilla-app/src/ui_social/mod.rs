@@ -893,7 +893,9 @@ fn load_lfg_dungeons(mut commands: Commands, assets: Option<Res<benilla_assets::
         Ok(rows) => commands.insert_resource(LfgDungeonsRes(
             rows.into_iter()
                 .map(|r| benilla_ui::script::LfgDungeon {
+                    id: r.id,
                     name: r.name,
+                    texture: r.texture,
                     min_level: r.min_level,
                     max_level: r.max_level,
                     kind: r.kind,

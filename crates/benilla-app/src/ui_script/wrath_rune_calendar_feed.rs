@@ -261,6 +261,28 @@ pub(crate) fn feed(
                     .collect()
             });
         script.set_wrath_lfg_player_dungeons(player_dungeons);
+        let completion_reward = world.lfg_player_reward.as_ref().map(|r| {
+            benilla_ui::script::WrathLfgCompletionReward {
+                random_slot: r.random_slot,
+                actual_slot: r.actual_slot,
+                first: r.first,
+                strangers: r.strangers,
+                base_money: r.base_money,
+                base_xp: r.base_xp,
+                variable_money: r.variable_money,
+                variable_xp: r.variable_xp,
+                items: r
+                    .items
+                    .iter()
+                    .map(|i| benilla_ui::script::WrathLfgRewardItem {
+                        item_id: i.item_id,
+                        display_id: i.display_id,
+                        quantity: i.quantity,
+                    })
+                    .collect(),
+            }
+        });
+        script.set_wrath_lfg_completion_reward(completion_reward);
 
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();

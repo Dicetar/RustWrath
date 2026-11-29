@@ -343,12 +343,13 @@ pub fn read_lfg_party_info(body: &[u8]) -> Result<Vec<LfgPartyLock>> {
     Ok(party_lock)
 }
 
-/// One reward row inside `SMSG_LFG_PLAYER_INFO`: `u32 item, u32 display, u8 quantity`.
+/// One reward row inside `SMSG_LFG_PLAYER_INFO` and `SMSG_LFG_PLAYER_REWARD`:
+/// `u32 item, u32 display, u32 quantity`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LfgPlayerRewardItem {
     pub item_id: u32,
     pub display_id: u32,
-    pub quantity: u8,
+    pub quantity: u32,
 }
 
 /// One dungeon row inside `SMSG_LFG_PLAYER_INFO`: the slot, completion flag, money/XP ranges
@@ -397,7 +398,7 @@ pub fn read_lfg_player_info(body: &[u8]) -> Result<LfgPlayerInfo> {
             items.push(LfgPlayerRewardItem {
                 item_id: r.u32()?,
                 display_id: r.u32()?,
-                quantity: r.u8()?,
+                quantity: r.u32()?,
             });
         }
         dungeons.push(LfgPlayerDungeon {
@@ -413,6 +414,59 @@ pub fn read_lfg_player_info(body: &[u8]) -> Result<LfgPlayerInfo> {
     let locks = read_blacklist(&mut r)?;
     finish(&r)?;
     Ok(LfgPlayerInfo { dungeons, locks })
+}
+
+/// `SMSG_LFG_PLAYER_REWARD` (`LFGInfo.cpp:737-785`): `u32 random_slot, u32 actual_slot,
+/// u8 first, u32 strangers, u32 base_money, u32 base_xp, u32 variable_money, u32 variable_xp,
+/// u8 item_count, (u32 item, u32 display, u32 quantity)[..]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgPlayerReward {
+    pub random_slot: u32,
+    pub actual_slot: u32,
+    pub first: bool,
+    pub strangers: u32,
+    pub base_money: u32,
+    pub base_xp: u32,
+    pub variable_money: u32,
+    pub variable_xp: u32,
+    pub items: Vec<LfgPlayerRewardItem>,
+}
+
+pub fn read_lfg_player_reward(body: &[u8]) -> Result<LfgPlayerReward> {
+    let mut r = Reader::new(body);
+    let random_slot = r.u32()?;
+    let actual_slot = r.u32()?;
+    let first = r.u8()? != 0;
+    let strangers = r.u32()?;
+    let base_money = r.u32()?;
+    let base_xp = r.u32()?;
+    let variable_money = r.u32()?;
+    let variable_xp = r.u32()?;
+    let item_count = bounded(
+        usize::from(r.u8()?),
+        MAX_LFG_REWARD_ITEMS,
+        "LFG completion reward item count",
+    )?;
+    let mut items = Vec::with_capacity(item_count);
+    for _ in 0..item_count {
+        items.push(LfgPlayerRewardItem {
+            item_id: r.u32()?,
+            display_id: r.u32()?,
+            quantity: r.u32()?,
+        });
+    }
+    finish(&r)?;
+    Ok(LfgPlayerReward {
+        random_slot,
+        actual_slot,
+        first,
+        strangers,
+        base_money,
+        base_xp,
+        variable_money,
+        variable_xp,
+        items,
+    })
 }
 
 /// `SMSG_LFG_QUEUE_STATUS` (`SendLfgQueueStatus`, `LFGHandler.cpp:452-469`; client
@@ -1844,7 +1898,7 @@ mod tests {
         body.push(1); // one reward item
         body.extend_from_slice(&u32b(1234));
         body.extend_from_slice(&u32b(5678));
-        body.push(2); // quantity
+        body.extend_from_slice(&u32b(2)); // quantity
         body.extend_from_slice(&u32b(2)); // two player locks
         body.extend_from_slice(&u32b(0x0100_00F0));
         body.extend_from_slice(&u32b(6));
@@ -1878,6 +1932,44 @@ mod tests {
         );
         assert_prefixes_rejected(|b| read_lfg_player_info(b).map(|_| ()), &body);
         assert_trailing_rejected(|b| read_lfg_player_info(b).map(|_| ()), &body);
+    }
+
+    #[test]
+    fn lfg_player_reward_reads_the_completion_rows() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&u32b(0x0100_00F0)); // random slot
+        body.extend_from_slice(&u32b(0x0200_00F1)); // actual slot
+        body.push(1); // first
+        body.extend_from_slice(&u32b(3)); // strangers
+        body.extend_from_slice(&u32b(1000)); // base money
+        body.extend_from_slice(&u32b(2000)); // base xp
+        body.extend_from_slice(&u32b(300)); // variable money
+        body.extend_from_slice(&u32b(400)); // variable xp
+        body.push(1); // one reward item
+        body.extend_from_slice(&u32b(1234));
+        body.extend_from_slice(&u32b(5678));
+        body.extend_from_slice(&u32b(2)); // quantity
+
+        assert_eq!(
+            read_lfg_player_reward(&body).unwrap(),
+            LfgPlayerReward {
+                random_slot: 0x0100_00F0,
+                actual_slot: 0x0200_00F1,
+                first: true,
+                strangers: 3,
+                base_money: 1000,
+                base_xp: 2000,
+                variable_money: 300,
+                variable_xp: 400,
+                items: vec![LfgPlayerRewardItem {
+                    item_id: 1234,
+                    display_id: 5678,
+                    quantity: 2,
+                }],
+            }
+        );
+        assert_prefixes_rejected(|b| read_lfg_player_reward(b).map(|_| ()), &body);
+        assert_trailing_rejected(|b| read_lfg_player_reward(b).map(|_| ()), &body);
     }
 
     #[test]

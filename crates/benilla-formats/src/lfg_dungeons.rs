@@ -16,6 +16,8 @@ pub struct LfgDungeon {
     pub id: u32,
     /// The name, in the locale's column.
     pub name: String,
+    /// `TextureFilename`, empty in a pre-Wrath schema without the column.
+    pub texture: String,
     /// `+0x28` and `+0x2c`: the player levels the row is offered to.
     pub min_level: u32,
     pub max_level: u32,
@@ -80,6 +82,7 @@ pub fn load_lfg_dungeons(chain: &mut Chain) -> Result<Vec<LfgDungeon>> {
     } else {
         (10, 11, 12, 13)
     };
+    let texture_col = wrath_335.then_some(28);
     Ok(rs
         .records()
         .iter()
@@ -87,6 +90,9 @@ pub fn load_lfg_dungeons(chain: &mut Chain) -> Result<Vec<LfgDungeon>> {
             Some(LfgDungeon {
                 id: u32_at(r, 0)?,
                 name: loc_str(&rs, r, 1, locale).unwrap_or_default(),
+                texture: texture_col
+                    .and_then(|col| loc_str(&rs, r, col, 0))
+                    .unwrap_or_default(),
                 min_level: u32_at(r, min_col)?,
                 max_level: u32_at(r, max_col)?,
                 kind: u32_at(r, kind_col)?,

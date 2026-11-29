@@ -195,7 +195,9 @@ fn the_lfg_verbs_send_inside_their_call() {
     {
         let mut script = w.app.world_mut().non_send_resource_mut::<UiScript>();
         script.set_lfg_dungeons(vec![benilla_ui::script::LfgDungeon {
+            id: 0,
             name: "Deadmines".into(),
+            texture: String::new(),
             min_level: 15,
             max_level: 28,
             kind: 1,
