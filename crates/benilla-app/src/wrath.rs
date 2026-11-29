@@ -904,6 +904,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_LFG_PARTY_INFO`: each party member's locked dungeon slots and reasons.
+    LfgPartyInfo {
+        party_lock: Vec<gameplay::wrath_systems::LfgPartyLock>,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_SPELL_INSTAKILL_LOG`: instakill event. One bounded row per packet.
     SpellInstakill {
         caster: u64,
@@ -3051,6 +3057,8 @@ pub struct WrathWorldView {
     pub lfg_update_party: Option<gameplay::wrath_systems::LfgUpdateParty>,
     /// The last decoded `SMSG_LFG_PROPOSAL_UPDATE` in this scope.
     pub lfg_proposal: Option<gameplay::wrath_systems::LfgProposalUpdate>,
+    /// The last decoded `SMSG_LFG_PARTY_INFO` in this scope: each member's locked dungeons.
+    pub lfg_party_lock: Option<Vec<gameplay::wrath_systems::LfgPartyLock>>,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
     pub next_cast_count: u8,
 }
@@ -3176,6 +3184,7 @@ impl Default for WrathWorldView {
             lfg_update_player: None,
             lfg_update_party: None,
             lfg_proposal: None,
+            lfg_party_lock: None,
             next_cast_count: 1,
             empty: (),
         }
@@ -3970,6 +3979,7 @@ impl WrathWorldView {
         self.lfg_update_player = None;
         self.lfg_update_party = None;
         self.lfg_proposal = None;
+        self.lfg_party_lock = None;
     }
 }
 
@@ -6782,6 +6792,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgUpdatePlayer(_)
         | WrathGameplayEvent::LfgUpdateParty(_)
         | WrathGameplayEvent::LfgProposalUpdate(_)
+        | WrathGameplayEvent::LfgPartyInfo(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -8302,6 +8313,22 @@ fn wrath_tap_commands(
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_LFG_SET_ROLES,
                         gameplay::wrath_systems::encode_lfg_set_roles(roles),
+                    ))
+                }
+            }
+            ClientCommand::LfgPartyLockInfo {
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_PARTY_LOCK_INFO_REQUEST,
+                        Vec::new(),
                     ))
                 }
             }
@@ -11340,6 +11367,20 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.lfg_proposal = Some(proposal);
+                }
+            }
+            WrathFeedEvent::LfgPartyInfo {
+                party_lock,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.lfg_party_lock = Some(party_lock);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -16890,6 +16931,13 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::LfgProposalUpdate(proposal)) => {
                             feed.push_event(WrathFeedEvent::LfgProposalUpdate {
                                 proposal: *proposal,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::LfgPartyInfo(party_lock)) => {
+                            feed.push_event(WrathFeedEvent::LfgPartyInfo {
+                                party_lock: *party_lock,
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

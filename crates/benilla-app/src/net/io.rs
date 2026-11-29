@@ -1963,6 +1963,7 @@ pub(super) fn writer_loop(
                         | ClientCommand::LfgProposalResult { .. }
                         | ClientCommand::SetLfgComment { .. }
                         | ClientCommand::LfgSetRoles { .. }
+                        | ClientCommand::LfgPartyLockInfo { .. }
                         | ClientCommand::VehicleExit { .. }
                         | ClientCommand::VehiclePrevSeat { .. }
                         | ClientCommand::VehicleNextSeat { .. }

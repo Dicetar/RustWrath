@@ -221,6 +221,15 @@ pub(crate) fn feed(
             queue_status,
             proposal,
         );
+        let party_lock = world.lfg_party_lock.as_ref().map_or_else(Vec::new, |rows| {
+            rows.iter()
+                .map(|m| benilla_ui::script::WrathLfgPartyLock {
+                    guid: m.guid,
+                    locks: m.locks.clone(),
+                })
+                .collect()
+        });
+        script.set_wrath_lfg_party_lock(party_lock);
 
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();
@@ -315,6 +324,17 @@ pub(crate) fn feed(
                 {
                     let _ = net.0.send(ClientCommand::LfgSetRoles {
                         roles,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgPartyLockInfo {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgPartyLockInfo {
                         session_epoch,
                         world_generation,
                     });

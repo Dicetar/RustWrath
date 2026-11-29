@@ -1428,16 +1428,34 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(model.party_lfg_restricted)
         })?,
     )?;
+    // `RequestLFDPartyLockInfo` (`Script_RequestLFDPartyLockInfo`, `0x556A50`): throttle to
+    // two sends per ten seconds, then queue `CMSG_LFG_PARTY_LOCK_INFO_REQUEST`. The reply is
+    // `SMSG_LFG_PARTY_INFO`, stored on `wrath_lfg.party_lock`.
     lua.globals().set(
         "RequestLFDPartyLockInfo",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "RequestLFDPartyLockInfo",
-                    "CMSG_LFG_GET_PARTY_LOCK / SMSG_LFG_PARTY_INFO is not wired yet",
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.lfg_party_lock_requests = model.lfg_party_lock_requests.saturating_add(1);
+            if model.lfg_party_lock_requests > 2 {
+                if model.now - model.lfg_party_lock_request_at >= 10.0 {
+                    model.lfg_party_lock_request_at = model.now;
+                    model.lfg_party_lock_requests = 0;
+                } else {
+                    return Ok(false);
+                }
+            }
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(false);
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::LfgPartyLockInfo {
+                        session_epoch,
+                        world_generation,
+                    },
                 );
-            Ok(())
+            }
+            Ok(true)
         })?,
     )?;
     // `IsBattlefieldArena` (`Script_IsBattlefieldArena`, `0x54BAE0`): the listed
@@ -3251,6 +3269,14 @@ impl super::UiScript {
         model.wrath_lfg.last_join_result = last_join_result;
         model.wrath_lfg.queue_status = queue_status;
         model.wrath_lfg.proposal = proposal;
+    }
+
+    /// Replace the party lock rows from `SMSG_LFG_PARTY_INFO`.
+    pub fn set_wrath_lfg_party_lock(&mut self, party_lock: Vec<super::model::WrathLfgPartyLock>) {
+        let model = self.model_mut();
+        if model.wrath_lfg.party_lock != party_lock {
+            model.wrath_lfg.party_lock = party_lock;
+        }
     }
 
     /// Set the replicated vehicle transport GUID for the local player.
@@ -5531,6 +5557,29 @@ mod tests {
         // The achievement getters are answered from the DBC catalog now, so a VM without
         // one is the honest false, not an unsupported-native warning.
         assert!(!warns.iter().any(|w| w.contains("CanShowAchievementUI")));
+    }
+
+    /// `RequestLFDPartyLockInfo` queues the bodyless request, throttled to two per ten seconds.
+    #[test]
+    fn request_lfd_party_lock_info_queues_and_throttles() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(1, 1);
+        s.set_now(0.0);
+        assert!(s.eval::<bool>("return RequestLFDPartyLockInfo()").unwrap());
+        assert!(s.eval::<bool>("return RequestLFDPartyLockInfo()").unwrap());
+        assert!(!s.eval::<bool>("return RequestLFDPartyLockInfo()").unwrap());
+        let commands = s.take_wrath_scoped_commands();
+        assert_eq!(commands.len(), 2);
+        assert!(commands.iter().all(|c| matches!(
+            c,
+            crate::script::WrathScopedCommand::LfgPartyLockInfo {
+                session_epoch: 1,
+                world_generation: 1
+            }
+        )));
+        // After ten seconds the throttle re-opens.
+        s.set_now(11.0);
+        assert!(s.eval::<bool>("return RequestLFDPartyLockInfo()").unwrap());
     }
 
     /// `HasLFGRestrictions` is `CGPartyInfo::m_lfgRestricted`, the group type's `0x04` bit.

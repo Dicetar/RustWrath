@@ -164,6 +164,14 @@ pub struct WrathLfgProposalState {
     pub players: Vec<WrathLfgProposalMemberState>,
 }
 
+/// One party member's locked Dungeon Finder slots from `SMSG_LFG_PARTY_INFO`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgPartyLock {
+    pub guid: u64,
+    /// `(dungeon slot, lock reason)` rows.
+    pub locks: Vec<(u32, u32)>,
+}
+
 /// The 3.3.5a Dungeon Finder state held on [`Model`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathLfgState {
@@ -180,6 +188,8 @@ pub struct WrathLfgState {
     pub last_join_result: Option<(u32, u32)>,
     pub queue_status: Option<WrathLfgQueueStatusState>,
     pub proposal: Option<WrathLfgProposalState>,
+    /// `SMSG_LFG_PARTY_INFO`'s member lock rows, empty until a reply arrives.
+    pub party_lock: Vec<WrathLfgPartyLock>,
 }
 
 /// One row in the stock 3.3.5 currency display list.
@@ -298,6 +308,11 @@ pub enum WrathScopedCommand {
     },
     LfgSetRoles {
         roles: u8,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_LFG_PARTY_LOCK_INFO_REQUEST`, scoped to the active Wrath world generation.
+    LfgPartyLockInfo {
         session_epoch: u64,
         world_generation: u64,
     },
@@ -831,6 +846,9 @@ pub(crate) struct Model {
     pub(crate) calendar_fetches: std::collections::VecDeque<(u64, u64)>,
     /// 3.3.5a Dungeon Finder state and outbound scoped LFG/vehicle command queue.
     pub(crate) wrath_lfg: WrathLfgState,
+    /// `RequestLFDPartyLockInfo`'s three-in-ten-seconds throttle state.
+    pub(crate) lfg_party_lock_requests: u32,
+    pub(crate) lfg_party_lock_request_at: f64,
     pub(crate) wrath_currency: WrathCurrencyState,
     pub(crate) wrath_currency_expanded: HashMap<u32, bool>,
     pub(crate) wrath_scoped_commands: std::collections::VecDeque<WrathScopedCommand>,
@@ -2016,6 +2034,8 @@ impl Model {
             wrath_scope: None,
             calendar_fetches: std::collections::VecDeque::new(),
             wrath_lfg: WrathLfgState::default(),
+            lfg_party_lock_requests: 0,
+            lfg_party_lock_request_at: 0.0,
             wrath_currency: WrathCurrencyState::default(),
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),

@@ -279,6 +279,29 @@ pub struct LfgJoinResult {
     pub party_lock: Vec<LfgPartyLock>,
 }
 
+fn read_party_lock_block(r: &mut Reader<'_>, allow_empty: bool) -> Result<Vec<LfgPartyLock>> {
+    let members = bounded(
+        usize::from(r.u8()?),
+        MAX_LFG_PARTY_MEMBERS,
+        "LFG party lock count",
+    )?;
+    if members == 0 && !allow_empty {
+        // The join-result writer only emits the block when the lock map is non-empty.
+        return Err(DecodeError::invalid_value("empty LFG party lock block").into());
+    }
+    let mut party_lock = Vec::with_capacity(members);
+    for _ in 0..members {
+        let guid = r.u64()?;
+        let lock_count = bounded(r.u32()? as usize, MAX_LFG_LOCKS, "LFG dungeon lock count")?;
+        let mut locks = Vec::with_capacity(lock_count);
+        for _ in 0..lock_count {
+            locks.push((r.u32()?, r.u32()?));
+        }
+        party_lock.push(LfgPartyLock { guid, locks });
+    }
+    Ok(party_lock)
+}
+
 pub fn read_lfg_join_result(body: &[u8]) -> Result<LfgJoinResult> {
     let mut r = Reader::new(body);
     let result = r.u32()?;
@@ -288,25 +311,7 @@ pub fn read_lfg_join_result(body: &[u8]) -> Result<LfgJoinResult> {
         if result != LFG_JOIN_PARTY_NOT_MEET_REQS {
             return Err(DecodeError::trailing(r.remaining()).into());
         }
-        let members = bounded(
-            usize::from(r.u8()?),
-            MAX_LFG_PARTY_MEMBERS,
-            "LFG party lock count",
-        )?;
-        if members == 0 {
-            // The writer only emits the block when the lock map is non-empty.
-            return Err(DecodeError::invalid_value("empty LFG party lock block").into());
-        }
-        party_lock.reserve(members);
-        for _ in 0..members {
-            let guid = r.u64()?;
-            let lock_count = bounded(r.u32()? as usize, MAX_LFG_LOCKS, "LFG dungeon lock count")?;
-            let mut locks = Vec::with_capacity(lock_count);
-            for _ in 0..lock_count {
-                locks.push((r.u32()?, r.u32()?));
-            }
-            party_lock.push(LfgPartyLock { guid, locks });
-        }
+        party_lock = read_party_lock_block(&mut r, false)?;
     }
     finish(&r)?;
     Ok(LfgJoinResult {
@@ -314,6 +319,18 @@ pub fn read_lfg_join_result(body: &[u8]) -> Result<LfgJoinResult> {
         state,
         party_lock,
     })
+}
+
+/// `SMSG_LFG_PARTY_INFO` (`LFGHandler.cpp` `SendLfgPartyInfo`; client `ParsePartyInfo`,
+/// `LFGInfo.cpp:683-695`): a `u8` member count, then each member's `u64 guid` and the
+/// `ParseBlackList` block — `u32 lock_count, (u32 dungeon_slot, u32 lock_reason)[..]`. A
+/// zero-member list is valid; `SMSG_LFG_JOIN_RESULT`'s optional tail is the only non-empty
+/// producer.
+pub fn read_lfg_party_info(body: &[u8]) -> Result<Vec<LfgPartyLock>> {
+    let mut r = Reader::new(body);
+    let party_lock = read_party_lock_block(&mut r, true)?;
+    finish(&r)?;
+    Ok(party_lock)
 }
 
 /// `SMSG_LFG_QUEUE_STATUS` (`SendLfgQueueStatus`, `LFGHandler.cpp:452-469`; client
@@ -1702,6 +1719,35 @@ mod tests {
         );
         assert_prefixes_rejected_from(|b| read_lfg_join_result(b).map(|_| ()), &body, 8);
         assert_trailing_rejected(|b| read_lfg_join_result(b).map(|_| ()), &body);
+    }
+
+    #[test]
+    fn lfg_party_info_reads_each_member_and_an_empty_group() {
+        let mut body = vec![2];
+        body.extend_from_slice(&u64b(0x0102_0304_0506_0708));
+        body.extend_from_slice(&u32b(1));
+        body.extend_from_slice(&u32b(0x0000_00F0));
+        body.extend_from_slice(&u32b(2));
+        body.extend_from_slice(&u64b(0x1112_1314_1516_1718));
+        body.extend_from_slice(&u32b(0));
+        assert_eq!(
+            read_lfg_party_info(&body).unwrap(),
+            vec![
+                LfgPartyLock {
+                    guid: 0x0102_0304_0506_0708,
+                    locks: vec![(0x0000_00F0, 2)],
+                },
+                LfgPartyLock {
+                    guid: 0x1112_1314_1516_1718,
+                    locks: Vec::new(),
+                },
+            ]
+        );
+        assert_eq!(read_lfg_party_info(&[0]).unwrap(), Vec::new());
+        assert_prefixes_rejected(|b| read_lfg_party_info(b).map(|_| ()), &body);
+        assert_trailing_rejected(|b| read_lfg_party_info(b).map(|_| ()), &body);
+        let error = read_lfg_party_info(&[6]).unwrap_err();
+        assert_eq!(classify_decode_failure(&error), DecodeFailure::InvalidCount);
     }
 
     #[test]
