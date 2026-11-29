@@ -134,6 +134,7 @@ fn list_view(
         bracket_max,
         info,
         group_queue: row.is_some_and(|r| r.group_queue != 0),
+        is_arena: catalog.is_some_and(|c| c.instance_type(map_id) == Some(4)),
     }
 }
 
@@ -646,6 +647,7 @@ mod tests {
             Some("Eastern Kingdoms")
         );
         assert_eq!((v.bracket_min, v.bracket_max), (0, 0));
+        assert!(!v.is_arena, "Eastern Kingdoms is not an arena");
         state.apply_list(BattlefieldList {
             battlemaster: 0x10,
             map_id: 529,
@@ -655,12 +657,23 @@ mod tests {
         let v = list_view(&state, Some(&catalog), Some("Alliance"));
         assert_eq!(v.instances, vec![4, 9]);
         assert_eq!((v.bracket_min, v.bracket_max), (40, 49));
+        assert!(!v.is_arena, "Arathi Basin is a battleground");
         let info = v.info.expect("Arathi Basin's row");
         assert_eq!(info.name, "Arathi Basin");
         assert!(info
             .description
             .as_deref()
             .is_some_and(|d| d.starts_with("The Arathi Basin")));
+        // Nagrand Arena (559) is a Map.dbc row with InstanceType 4; the arena list has no
+        // battleground columns, but its type still answers IsBattlefieldArena.
+        state.apply_list(BattlefieldList {
+            battlemaster: 0x10,
+            map_id: 559,
+            bracket: 0,
+            instances: vec![],
+        });
+        let v = list_view(&state, Some(&catalog), Some("Alliance"));
+        assert!(v.is_arena, "Nagrand Arena's row is InstanceType 4");
         assert_eq!(
             (info.min_level, info.max_level, info.field_16),
             (20, 60, -1)

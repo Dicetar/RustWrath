@@ -67,6 +67,10 @@ pub struct BattlefieldListView {
     pub info: Option<BattlefieldMapInfo>,
     /// The map row's group-queue flag, `[row+0xa0]`.
     pub group_queue: bool,
+    /// Whether the listed map's `Map.dbc` `InstanceType` is 4 (arena). The reference's
+    /// `IsBattlefieldArena` reads the `BattlemasterList` row's `m_instanceType`; the
+    /// battlemaster's map carries the same type, and `Map.dbc` is the catalog the app holds.
+    pub is_arena: bool,
 }
 
 /// The reference's 1-based gate (`dec; cmp; jae`), unsigned: 0 and negatives fail as too large.
@@ -444,7 +448,29 @@ mod tests {
                 field_18: 0.0,
             }),
             group_queue: true,
+            is_arena: false,
         }
+    }
+
+    /// `IsBattlefieldArena` is the listed map's `InstanceType == 4`: 1.0, else nil.
+    #[test]
+    fn is_battlefield_arena_reads_the_listed_map_type() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_battlefield_list(BattlefieldListView {
+            is_arena: true,
+            ..list(&[7])
+        });
+        assert_eq!(
+            s.eval::<Option<f64>>("return IsBattlefieldArena()")
+                .unwrap(),
+            Some(1.0)
+        );
+        s.set_battlefield_list(list(&[7]));
+        assert_eq!(
+            s.eval::<Option<f64>>("return IsBattlefieldArena()")
+                .unwrap(),
+            None
+        );
     }
 
     fn slot(map_id: u32, status: u32, instance: u32) -> BattlefieldQueueSlot {

@@ -1440,16 +1440,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `IsBattlefieldArena` (`Script_IsBattlefieldArena`, `0x54BAE0`): the listed
+    // battlemaster map's `InstanceType == 4` (arena), 1.0 or nil. `Map.dbc` carries the same
+    // type as the reference's `BattlemasterList` row.
     lua.globals().set(
         "IsBattlefieldArena",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "IsBattlefieldArena",
-                    "arena match state is not projected in Battlefield/PVPBattleground yet",
-                );
-            Ok(false)
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.battlefield_list.is_arena.then_some(1.0))
         })?,
     )?;
     lua.globals().set(
