@@ -42,6 +42,8 @@ the same events.
 - The two failing tests are the ones this change targets; CI compiles and runs the
   `benilla-app` suite because the crate changes.
 - No Cargo, client, server or game data locally.
+- CI 46260176394 (main e2aef9dc6): **success**, `gates` and `windows`. Another agent landed an
+equivalent repair; the merge kept this branch's match and one lane row.
 
 ## Boundaries
 

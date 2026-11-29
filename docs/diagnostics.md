@@ -12,6 +12,12 @@ From an assembled candidate it uses the same state root as the launcher,
 `%LOCALAPPDATA%\RustWrath\benilla-config`, instead of looking inside the immutable candidate;
 `-StateHome <absolute path>` selects the launcher's custom state root. Use `-RunDir` to select
 a specific run and `-OutFile` to keep a separate report.
+
+When the flight-recorder snapshot retains a `SessionEnded` row, the report also carries a
+`Relog / Reconnect Evidence` section. It names the last end and the first/count of the post-end
+login, session-phase, world-transfer, journal-projection, journal-row, quest-slot, item-push,
+reward-push and loot-row events. This is recorded evidence, not a passed reconnect: a live
+reconnect must still show the same quest log, bags and reward.
 Each subsystem finding includes occurrence count and first/last log file and line.
 One finding can belong to multiple subsystems; category totals are not additive.
 

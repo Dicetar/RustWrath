@@ -31,6 +31,91 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# A unit stage serializes as a string; a struct/tuple stage as a one-property object. The
+# collector reads only the stage name and the few bounded fields it needs.
+function Get-SnapshotStageName($Stage) {
+    if ($null -eq $Stage) { return $null }
+    if ($Stage -is [string]) { return $Stage }
+    foreach ($prop in $Stage.PSObject.Properties) { return $prop.Name }
+    return $null
+}
+
+# Relog continuity from the retained rows, not a verdict: the last session end, and what the
+# client recorded after it. A reconnect with no post-end journal/item rows is missing evidence,
+# not proof that nothing was re-read.
+function Get-RelogEvidence {
+    param([string]$Path, [System.IO.FileShare]$ShareMode)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return @() }
+    $rows = New-Object System.Collections.Generic.List[object]
+    $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $ShareMode)
+    $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+    try {
+        [void]$sr.ReadLine()
+        while ($null -ne ($line = $sr.ReadLine())) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            try { $row = $line | ConvertFrom-Json } catch { continue }
+            if ($null -eq $row) { continue }
+            $items = @($row)
+            if ($items.Count -lt 2) { continue }
+            $rows.Add($items)
+            if ($rows.Count -ge 2048) { break }
+        }
+    } finally {
+        $sr.Dispose()
+        $fs.Dispose()
+    }
+    if ($rows.Count -eq 0) { return @('No snapshot rows are readable.') }
+
+    $lastEnd = $null
+    foreach ($row in $rows) {
+        $event = $row[1]
+        if ((Get-SnapshotStageName $event.stage) -ne 'SessionEnded') { continue }
+        $kind = 'unknown'
+        if ($event.stage.SessionEnded -and $event.stage.SessionEnded.kind) {
+            $kind = [string]$event.stage.SessionEnded.kind
+        }
+        $lastEnd = [pscustomobject]@{
+            Seq = [int64]$row[0]
+            Elapsed = [int64]$event.elapsed_ms
+            Kind = $kind
+        }
+    }
+    if ($null -eq $lastEnd) {
+        return @('No SessionEnded row is retained; a reconnect cannot be identified from this snapshot.')
+    }
+
+    $tracked = @(
+        'LoginMilestone', 'SessionPhase', 'WorldTransfer', 'JournalProjection',
+        'JournalRowInModel', 'QuestSlotAdded', 'QuestSlotProgressed', 'ItemPushResult',
+        'RewardItemPushed', 'LootSlotRemoved'
+    )
+    $counts = @{}
+    $firsts = @{}
+    foreach ($name in $tracked) { $counts[$name] = 0 }
+    foreach ($row in $rows) {
+        if ([int64]$row[0] -le $lastEnd.Seq) { continue }
+        $name = Get-SnapshotStageName $row[1].stage
+        if ($null -eq $name -or -not $counts.ContainsKey($name)) { continue }
+        $counts[$name] = $counts[$name] + 1
+        if (-not $firsts.ContainsKey($name)) { $firsts[$name] = [int64]$row[0] }
+    }
+
+    $out = New-Object System.Collections.Generic.List[string]
+    $out.Add(("last session end: seq={0} elapsed={1}ms kind={2}" -f $lastEnd.Seq, $lastEnd.Elapsed, $lastEnd.Kind))
+    $out.Add(("after it: login milestones={0}, session phases={1}, world transfers={2}, journal projections={3}, journal rows={4}, quest slots added={5}, quest slots progressed={6}, item pushes={7}, reward pushes={8}, loot rows removed={9}" -f $counts['LoginMilestone'], $counts['SessionPhase'], $counts['WorldTransfer'], $counts['JournalProjection'], $counts['JournalRowInModel'], $counts['QuestSlotAdded'], $counts['QuestSlotProgressed'], $counts['ItemPushResult'], $counts['RewardItemPushed'], $counts['LootSlotRemoved']))
+    $firstParts = @()
+    foreach ($name in $tracked) {
+        if ($firsts.ContainsKey($name)) { $firstParts += "$name #$($firsts[$name])" }
+    }
+    if ($firstParts.Count -gt 0) {
+        $out.Add('first post-end rows: ' + ($firstParts -join ', '))
+    } else {
+        $out.Add('no post-end rows are retained; the reconnect is missing or its rows were evicted.')
+    }
+    $out.Add('recorded rows only; the tester must still compare the visible quest log, bags and reward.')
+    return @($out)
+}
+
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $isPackage = Test-Path -LiteralPath (Join-Path $repoRoot 'release-manifest.json') -PathType Leaf
 if (![string]::IsNullOrWhiteSpace($StateHome)) {
@@ -134,6 +219,8 @@ if (Test-Path -LiteralPath $interactionRoot) {
         }
     }
 }
+
+$relogEvidence = @(Get-RelogEvidence -Path $snapshotPath -ShareMode $shareMode)
 
 if ($lines.Count -eq 0 -and -not $snapshotHeader) {
     throw "No log lines or flight-recorder snapshots found in $RunDir"
@@ -665,6 +752,13 @@ if ($snapshotHeader) {
     }
     [void]$report.AppendLine("- **Events:** received=$($snapshotHeader.received), evicted=$($snapshotHeader.evicted), dropped=$($snapshotHeader.dropped), upstream_gaps=$($snapshotHeader.upstream_gap_events)")
     [void]$report.AppendLine()
+    if ($relogEvidence.Count -gt 0) {
+        [void]$report.AppendLine('### Flight Recorder: Relog / Reconnect Evidence')
+        foreach ($item in $relogEvidence) {
+            [void]$report.AppendLine("- ``$item``")
+        }
+        [void]$report.AppendLine()
+    }
     foreach ($sectionProp in @(
         @{ Name = 'Recorded Incidents'; Prop = 'incidents'; IsIncident = $true },
         @{ Name = 'Action Summaries'; Prop = 'action_summaries'; IsIncident = $false },
@@ -742,6 +836,7 @@ $jsonPath = [System.IO.Path]::ChangeExtension($OutFile, '.json')
     runDirectory           = $RunDir
     flightRecorderSnapshot = $snapshotPath
     flightRecorderSnapshotPredatesRun = $snapshotStale
+    relogEvidence          = @($relogEvidence)
     generated              = (Get-Date -Format o)
     scannedLines           = $lines.Count
     readyTickets           = @($readyTickets.ToArray())

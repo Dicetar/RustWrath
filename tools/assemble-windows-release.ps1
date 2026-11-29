@@ -6,13 +6,31 @@ param(
     [Parameter(Mandatory = $false)][string]$Binary = '',
     [Parameter(Mandatory = $true)][string]$Destination,
     [Parameter(Mandatory = $true)][string]$Version,
-    [switch]$BuildRelease
+    [switch]$BuildRelease,
+    # Optional absolute path outside the candidate: the copy-ready identity receipt and tester
+    # command. Printed to the console when omitted.
+    [string]$ReceiptPath = ''
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $sourceRoot = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$') { throw 'Invalid version label' }
 if (![IO.Path]::IsPathRooted($Destination)) { throw 'Destination must be an absolute path' }
+$destinationPath = [IO.Path]::GetFullPath($Destination).TrimEnd([char[]]@('\', '/'))
+if (![string]::IsNullOrWhiteSpace($ReceiptPath)) {
+    if (![IO.Path]::IsPathRooted($ReceiptPath)) { throw 'ReceiptPath must be an absolute path' }
+    $ReceiptPath = [IO.Path]::GetFullPath($ReceiptPath)
+    $receiptCompare = $ReceiptPath.TrimEnd([char[]]@('\', '/'))
+    if ($receiptCompare.Equals($destinationPath, [StringComparison]::OrdinalIgnoreCase) -or
+        $receiptCompare.StartsWith($destinationPath + '\', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'ReceiptPath must be outside the candidate directory'
+    }
+    $receiptParent = Split-Path -Parent $ReceiptPath
+    if ($receiptParent -and !(Test-Path -LiteralPath $receiptParent -PathType Container)) {
+        throw "Receipt directory missing: $receiptParent"
+    }
+    if (Test-Path -LiteralPath $ReceiptPath) { throw "Receipt already exists: $ReceiptPath" }
+}
 if ($BuildRelease) {
     if (Get-Process benilla,cargo,rustc -ErrorAction SilentlyContinue) {
         throw 'Close the running client or wait for the active build before building a release candidate.'
@@ -46,7 +64,6 @@ if ($BuildRelease) {
 }
 if ([string]::IsNullOrWhiteSpace($Binary)) { throw 'Supply -Binary or -BuildRelease' }
 if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Binary missing: $Binary" }
-$destinationPath = [IO.Path]::GetFullPath($Destination)
 if (Test-Path -LiteralPath $destinationPath) { throw "Destination already exists: $destinationPath" }
 $parent = Split-Path -Parent $destinationPath
 if (!(Test-Path -LiteralPath $parent -PathType Container)) { throw "Destination parent missing: $parent" }
@@ -77,6 +94,38 @@ foreach ($entry in $sources) {
     $files += [ordered]@{ path = $entry.path; sha256 = $targetHash }
 }
 $manifest = [ordered]@{ format = 1; version = $Version; files = $files }
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $destinationPath 'release-manifest.json') -Encoding UTF8
-Write-Host "Assembled candidate $Version at $destinationPath"
+$manifestPath = Join-Path $destinationPath 'release-manifest.json'
+$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+$manifestSha256 = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+
+# The receipt is the copy-ready identity and tester handoff. It is printed always; an explicit
+# -ReceiptPath also writes it outside the immutable candidate (a seventh file would violate the
+# six-file manifest inventory).
+$receiptLines = @(
+    'RustWrath candidate receipt',
+    "version=$Version",
+    "directory=$destinationPath",
+    "manifest_sha256=$manifestSha256",
+    'files:'
+)
+foreach ($file in $files) {
+    $receiptLines += "  $($file.path)  $($file.sha256)"
+}
+$receiptLines += @(
+    'tester:',
+    "  Set-Location '$destinationPath'",
+    "  & .\tools\launch-client.ps1 -DataPath '<game Data folder>' -AssetProfile wm-hd -WithAddons `$true -AuthServer '<auth-host:port>' -WorldServer ''",
+    'collect:',
+    '  & .\tools\collect-diagnostics.ps1',
+    '',
+    'The manifest detects accidental changes, not authenticity. Enter credentials only in the game window.',
+    'The in-game snapshot needs the dev feature; a --no-default-features player build is log-only.'
+)
+$receipt = ($receiptLines -join [Environment]::NewLine) + [Environment]::NewLine
+Write-Host ''
+Write-Host $receipt
+if (![string]::IsNullOrWhiteSpace($ReceiptPath)) {
+    [IO.File]::WriteAllText($ReceiptPath, $receipt, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "Receipt written to $ReceiptPath"
+}
 Write-Host 'The manifest detects accidental changes; it is not a signature or trusted update channel.'

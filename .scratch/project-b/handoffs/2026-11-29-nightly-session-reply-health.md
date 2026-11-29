@@ -51,7 +51,10 @@ deep the queue got, how much was dropped or whether it overflowed.
 - `collect-diagnostics.ps1` parses with 0 errors.
 - No Cargo, client, server or game data run locally. CI compiles the workspace and runs the
   `benilla-app` tests because this push changes that crate.
-- CI pending on the integration push.
+- CI 46256898949 (push 21267ab82): gates failed on two pre-existing achievements guard
+tests (the previous main run was cancelled before reporting them); the windows job continued.
+- CI 46260176394 (main e2aef9dc6, includes this change): **success**, `gates` and `windows`.
+  The one player-clippy finding on the poll's `map_or` was fixed in e2aef9dc6.
 
 ## Boundaries
 
