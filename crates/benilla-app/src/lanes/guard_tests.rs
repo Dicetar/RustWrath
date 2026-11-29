@@ -93,6 +93,12 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
     ),
     (
         Row::Queue,
+        "::achievements::AchievementProgress",
+        "the earned and criteria rows the four achievement handlers push, which `feed_progress` \
+         seats into the VM before the next input pass",
+    ),
+    (
+        Row::Queue,
         "::player::net::SkinnedFeed",
         "the skinned state",
     ),
