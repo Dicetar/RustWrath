@@ -36,9 +36,10 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
   closed pushes and delivered, coalesced to one row per second plus a 30-second heartbeat, and
   attributed to the queue's own adopted scope.
 - `collect-diagnostics.ps1` now reads a packaged run from `%LOCALAPPDATA%\RustWrath\benilla-config`
-  (or `-StateHome`), so both the manual run and the launcher's automatic exit watcher write
-  `latest-diagnostics.md`/tickets beside the run; it prints the resolved root and marks a
-  snapshot that predates the run as stale instead of silently attributing it.
+  (or `-StateHome`), so the documented manual fallback writes `latest-diagnostics.md`/tickets
+  beside the run instead of into the immutable candidate; the launcher's exit watcher already
+  inherited `BENILLA_HOME`. It prints the resolved root and marks a snapshot that predates the
+  run as stale instead of silently attributing it.
 
 These make the owner run diagnosable. They do not prove it.
 
