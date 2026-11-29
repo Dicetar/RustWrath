@@ -20,7 +20,9 @@ effective data root (the supplied Data folder, or the workstation shadow when
 `-WithAddons $false` selects it) before starting the binary. It sets `BENILLA_HOME` to
 `%LOCALAPPDATA%\RustWrath\benilla-config`, or the absolute `-StateHome` path, before starting the
 binary, and runs the client from that state root rather than from the immutable candidate
-directory. Launcher and diagnostic collector logs use the same directory. The ordinary checkout
+directory. Launcher and diagnostic collector logs use the same directory; the shipped collector
+resolves it automatically from `release-manifest.json` (or an absolute `-StateHome`), prints the
+resolved root in its report, and does not need a manually set `BENILLA_HOME`. The ordinary checkout
 path continues to use `target/debug/benilla.exe` and the previous defaults.
 
 The launch record (`launch.txt` in the run directory) now carries the mode, candidate directory,

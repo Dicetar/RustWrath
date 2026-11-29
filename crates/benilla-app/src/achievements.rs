@@ -219,15 +219,16 @@ fn on_progress(
     self_guid: Res<crate::net::SelfGuid>,
     mut progress: ResMut<AchievementProgress>,
 ) {
-    use benilla_protocol::SessionEvent;
-    if matches!(
-        ev,
-        SessionEvent::AchievementList { .. }
-            | SessionEvent::AchievementEarned { .. }
-            | SessionEvent::CriteriaUpdate { .. }
-            | SessionEvent::AchievementDeleted { .. }
-    ) {
-        progress.apply(&ev, self_guid.0);
+    // One system serves four kinds; name each so the handler census can check the registration
+    // against the body, and keep every other event out of the achievement rows.
+    match &ev {
+        benilla_protocol::SessionEvent::AchievementList { .. }
+        | benilla_protocol::SessionEvent::AchievementEarned { .. }
+        | benilla_protocol::SessionEvent::CriteriaUpdate { .. }
+        | benilla_protocol::SessionEvent::AchievementDeleted { .. } => {
+            progress.apply(&ev, self_guid.0);
+        }
+        _ => {}
     }
 }
 

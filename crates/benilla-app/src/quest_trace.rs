@@ -8119,7 +8119,9 @@ fn poll_session_replies(
         return;
     }
     source.observe(
-        view.as_ref().map(|v| (v.session_epoch, v.world_generation)),
+        stats
+            .scope
+            .or_else(|| view.as_ref().map(|v| (v.session_epoch, v.world_generation))),
         None,
         Stage::SessionReplyHealth {
             depth: stats.depth.min(u32::MAX as usize) as u32,

@@ -57,11 +57,6 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
     ),
     (
         Row::Queue,
-        "::achievements::AchievementProgress",
-        "the achievement changes the handlers queue for the VM feed",
-    ),
-    (
-        Row::Queue,
         "Messages<benilla_app::tutorial::TutorialEvent>",
         "the tutorial events",
     ),
@@ -95,6 +90,12 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
         Row::Queue,
         "::net::PlayedTimeAnswer",
         "the played-time answer",
+    ),
+    (
+        Row::Queue,
+        "::achievements::AchievementProgress",
+        "the earned and criteria rows the four achievement handlers push, which `feed_progress` \
+         seats into the VM before the next input pass",
     ),
     (
         Row::Queue,
