@@ -3026,6 +3026,26 @@ pub struct SpellMissTarget {
     pub miss_type: u8,
 }
 
+/// `SMSG_SPELLORDAMAGE_IMMUNE`: full caster and target guids, the spell, a debug byte.
+fn read_spell_immune(body: &[u8]) -> Result<ServerEvent> {
+    let mut r = Reader::new(body);
+    let caster = r.u64()?;
+    let target = r.u64()?;
+    let spell_id = r.u32()?;
+    let _debug = r.u8()?;
+    Ok(ServerEvent::SpellMiss {
+        caster,
+        spell_id,
+        misses: vec![SpellMissTarget {
+            target,
+            miss_type: SPELL_MISS_IMMUNE,
+        }],
+    })
+}
+
+/// `SPELL_MISS_IMMUNE` (`SharedDefines.h`), the reason the immune packet logs.
+const SPELL_MISS_IMMUNE: u8 = 7;
+
 /// One periodic aura tick, shaped by its aura type (`Unit::SendPeriodicAuraLog`, 12340
 /// `UnitCombatLog_C.cpp:2627`). The tick fields keep the reference's wire order and values so
 /// the combat-log feed can post the 12340 subevents without inventing offsets.
@@ -3472,6 +3492,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_SET_FACTION_STANDING => read_set_faction_standing(body),
         SMSG_PET_CAST_FAILED => read_pet_cast_failed(body),
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
+        // `Packet_SMSG_SPELLORDAMAGE_IMMUNE` (`Player_C.cpp:3577`) logs it as a spell miss
+        // with reason 7, `IMMUNE`.
+        SMSG_SPELLORDAMAGE_IMMUNE => read_spell_immune(body),
         SMSG_BREAK_TARGET => Reader::new(body)
             .packed_guid()
             .map(|guid| ServerEvent::BreakTarget { guid }),

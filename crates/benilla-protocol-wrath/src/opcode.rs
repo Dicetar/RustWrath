@@ -794,6 +794,9 @@ pub const CMSG_MOVE_SET_COLLISION_HGT_ACK: u16 = 0x517;
 /// (Vanish, a vehicle boarding).
 pub const SMSG_BREAK_TARGET: u16 = 0x152;
 
+/// `Unit::SendSpellOrDamageImmune` (`Unit.cpp:7070`): caster, target, spell, debug flag.
+pub const SMSG_SPELLORDAMAGE_IMMUNE: u16 = 0x263;
+
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
 pub const CMSG_QUERY_INSPECT_ACHIEVEMENTS: u32 = 0x46B;
