@@ -3273,7 +3273,7 @@ impl super::UiScript {
 
     /// Replace the party lock rows from `SMSG_LFG_PARTY_INFO`.
     pub fn set_wrath_lfg_party_lock(&mut self, party_lock: Vec<super::model::WrathLfgPartyLock>) {
-        let model = self.model_mut();
+        let mut model = self.model_mut();
         if model.wrath_lfg.party_lock != party_lock {
             model.wrath_lfg.party_lock = party_lock;
         }
