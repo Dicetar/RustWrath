@@ -235,6 +235,32 @@ pub(crate) fn feed(
             .as_ref()
             .map(|info| info.locks.clone());
         script.set_wrath_lfg_player_lock(player_lock);
+        let player_dungeons = world
+            .lfg_player_info
+            .as_ref()
+            .map_or_else(Vec::new, |info| {
+                info.dungeons
+                    .iter()
+                    .map(|d| benilla_ui::script::WrathLfgPlayerDungeon {
+                        slot: d.slot,
+                        reward_done: d.reward_done,
+                        base_money: d.base_money,
+                        base_xp: d.base_xp,
+                        variable_money: d.variable_money,
+                        variable_xp: d.variable_xp,
+                        items: d
+                            .items
+                            .iter()
+                            .map(|i| benilla_ui::script::WrathLfgRewardItem {
+                                item_id: i.item_id,
+                                display_id: i.display_id,
+                                quantity: i.quantity,
+                            })
+                            .collect(),
+                    })
+                    .collect()
+            });
+        script.set_wrath_lfg_player_dungeons(player_dungeons);
 
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();

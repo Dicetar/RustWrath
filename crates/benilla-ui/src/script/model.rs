@@ -172,6 +172,26 @@ pub struct WrathLfgPartyLock {
     pub locks: Vec<(u32, u32)>,
 }
 
+/// One reward item inside a `SMSG_LFG_PLAYER_INFO` dungeon row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgRewardItem {
+    pub item_id: u32,
+    pub display_id: u32,
+    pub quantity: u8,
+}
+
+/// One dungeon row inside `SMSG_LFG_PLAYER_INFO`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgPlayerDungeon {
+    pub slot: u32,
+    pub reward_done: bool,
+    pub base_money: u32,
+    pub base_xp: u32,
+    pub variable_money: u32,
+    pub variable_xp: u32,
+    pub items: Vec<WrathLfgRewardItem>,
+}
+
 /// The 3.3.5a Dungeon Finder state held on [`Model`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathLfgState {
@@ -192,6 +212,8 @@ pub struct WrathLfgState {
     pub party_lock: Vec<WrathLfgPartyLock>,
     /// `SMSG_LFG_PLAYER_INFO`'s player lock rows, empty until a reply arrives.
     pub player_lock: Vec<(u32, u32)>,
+    /// `SMSG_LFG_PLAYER_INFO`'s per-dungeon reward rows.
+    pub player_dungeons: Vec<WrathLfgPlayerDungeon>,
     /// Whether a `SMSG_LFG_PLAYER_INFO` reply has landed; the reference's `m_valid`.
     pub player_lock_valid: bool,
 }

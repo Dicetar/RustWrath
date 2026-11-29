@@ -1503,6 +1503,90 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
+    // `GetLFGDungeonRewards(dungeonID)` (`Script_GetLFGDungeonRewards`, `0x557AA0`): the
+    // decoded player reward row's completion flag, money/XP ranges and reward-item count. A
+    // missing row answers the reference's all-zero six values.
+    lua.globals().set(
+        "GetLFGDungeonRewards",
+        lua.create_function(|lua, dungeon: Value| {
+            let dungeon = crate::script::binding_abi::number_arg(
+                lua,
+                dungeon,
+                "Usage: GetLFGDungeonRewards(dungeonID)",
+            )?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let entry = model
+                .wrath_lfg
+                .player_dungeons
+                .iter()
+                .find(|d| (d.slot & 0x00FF_FFFF) == (dungeon as u32 & 0x00FF_FFFF));
+            let mut out = MultiValue::new();
+            if let Some(d) = entry {
+                out.push_back(Value::Boolean(d.reward_done));
+                out.push_back(Value::Number(f64::from(d.base_money)));
+                out.push_back(Value::Number(f64::from(d.variable_money)));
+                out.push_back(Value::Number(f64::from(d.base_xp)));
+                out.push_back(Value::Number(f64::from(d.variable_xp)));
+                out.push_back(Value::Number(d.items.len() as f64));
+            } else {
+                out.push_back(Value::Boolean(false));
+                for _ in 0..5 {
+                    out.push_back(Value::Number(0.0));
+                }
+            }
+            Ok(out)
+        })?,
+    )?;
+    // `GetLFGDungeonRewardInfo(dungeonID, lootIndex)` (`Script_GetLFGDungeonRewardInfo`,
+    // `0x557BE0`): the 1-based reward row's name, icon and quantity. The item metadata comes from
+    // the UI's `GetItemInfo` path; a missing row or item answers no values.
+    lua.globals().set(
+        "GetLFGDungeonRewardInfo",
+        lua.create_function(|lua, (dungeon, loot): (Value, Value)| {
+            let usage = "Usage: GetLFGDungeonRewardInfo(dungeonID, lootIndex)";
+            let dungeon = crate::script::binding_abi::number_arg(lua, dungeon, usage)?;
+            let loot = crate::script::binding_abi::number_arg(lua, loot, usage)?;
+            if loot < 1 {
+                return Ok(MultiValue::new());
+            }
+            let (item_id, quantity) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(entry) = model
+                    .wrath_lfg
+                    .player_dungeons
+                    .iter()
+                    .find(|d| (d.slot & 0x00FF_FFFF) == (dungeon as u32 & 0x00FF_FFFF))
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let Some(item) = entry.items.get(loot as usize - 1) else {
+                    return Ok(MultiValue::new());
+                };
+                (item.item_id, item.quantity)
+            };
+            let (name, texture) =
+                match lua.globals().get::<Option<mlua::Function>>("GetItemInfo")? {
+                    Some(get_item) => {
+                        let values: MultiValue = get_item.call(item_id)?;
+                        let text = |index: usize| {
+                            values
+                                .get(index)
+                                .cloned()
+                                .and_then(|v| lua.coerce_string(v).ok().flatten())
+                                .map(|s| s.into_owned())
+                                .unwrap_or_default()
+                        };
+                        (text(0), text(9))
+                    }
+                    None => (String::new(), String::new()),
+                };
+            let mut out = MultiValue::new();
+            out.push_back(Value::String(lua.create_string(&name)?));
+            out.push_back(Value::String(lua.create_string(&texture)?));
+            out.push_back(Value::Number(f64::from(quantity)));
+            Ok(out)
+        })?,
+    )?;
     // `IsBattlefieldArena` (`Script_IsBattlefieldArena`, `0x54BAE0`): the listed
     // battlemaster map's `InstanceType == 4` (arena), 1.0 or nil. `Map.dbc` carries the same
     // type as the reference's `BattlemasterList` row.
@@ -3347,6 +3431,17 @@ impl super::UiScript {
         let mut model = self.model_mut();
         if model.wrath_lfg.party_lock != party_lock {
             model.wrath_lfg.party_lock = party_lock;
+        }
+    }
+
+    /// Replace the player's own per-dungeon reward rows from `SMSG_LFG_PLAYER_INFO`.
+    pub fn set_wrath_lfg_player_dungeons(
+        &mut self,
+        dungeons: Vec<super::model::WrathLfgPlayerDungeon>,
+    ) {
+        let mut model = self.model_mut();
+        if model.wrath_lfg.player_dungeons != dungeons {
+            model.wrath_lfg.player_dungeons = dungeons;
         }
     }
 
@@ -5735,6 +5830,60 @@ mod tests {
                 .unwrap(),
             ("Unknown".to_string(), 0)
         );
+    }
+
+    /// The player reward rows answer `GetLFGDungeonRewards` and, through `GetItemInfo`,
+    /// `GetLFGDungeonRewardInfo`.
+    #[test]
+    fn lfg_dungeon_rewards_read_the_player_rows() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_item_template(
+            1234,
+            crate::script::ItemTemplateView {
+                name: "Reward".to_string(),
+                icon: Some("Interface\\Icons\\INV_Misc".to_string()),
+                ..Default::default()
+            },
+        );
+        s.set_wrath_lfg_player_lock(Some(vec![(0xF0, 6)]));
+        s.set_wrath_lfg_player_dungeons(vec![crate::script::WrathLfgPlayerDungeon {
+            slot: 0x0100_00F0,
+            reward_done: true,
+            base_money: 1000,
+            base_xp: 2000,
+            variable_money: 300,
+            variable_xp: 400,
+            items: vec![crate::script::WrathLfgRewardItem {
+                item_id: 1234,
+                display_id: 5678,
+                quantity: 2,
+            }],
+        }]);
+        assert_eq!(
+            s.eval::<(bool, i64, i64, i64, i64, i64)>("return GetLFGDungeonRewards(0xF0)")
+                .unwrap(),
+            (true, 1000, 300, 2000, 400, 1)
+        );
+        assert_eq!(
+            s.eval::<(bool, i64, i64, i64, i64, i64)>("return GetLFGDungeonRewards(0xEE)")
+                .unwrap(),
+            (false, 0, 0, 0, 0, 0),
+            "a missing row answers the reference's zeros"
+        );
+        assert_eq!(
+            s.eval::<(String, String, i64)>("return GetLFGDungeonRewardInfo(0xF0, 1)")
+                .unwrap(),
+            (
+                "Reward".to_string(),
+                "Interface\\Icons\\INV_Misc".to_string(),
+                2
+            )
+        );
+        assert!(s
+            .eval::<Option<String>>("return GetLFGDungeonRewardInfo(0xF0, 2)")
+            .unwrap()
+            .is_none());
+        assert!(s.run("GetLFGDungeonRewards('x')").is_err());
     }
 
     /// `RequestLFDPlayerLockInfo` queues the bodyless request with the same throttle.
