@@ -180,9 +180,10 @@ pub fn strafe_body_offset(flags: u32) -> f32 {
 
 /// The swim body pitch for every mover with a reported pitch (`0x60a110` to `0x710620`): the
 /// reference's `Rz(facing)·Ry(2π − pitch)` is `Ry(yaw)·Rx(pitch)` here, nose up positive, and
-/// only SWIMMING with forward or back pitches (`CMovement+0x40 & 3` at `0x60857d`).
+/// only SWIMMING with forward or back pitches (`CMovement+0x40 & 3` at `0x60857d`). A flyer
+/// pitches the same way (12340 hands `FLYING` to the same smoothed swim matrix, `Unit_C.cpp:1235`).
 pub fn swim_body_rotation(yaw: f32, flags: u32, pitch: f32) -> Quat {
-    if flags & move_flags::SWIMMING != 0
+    if flags & (move_flags::SWIMMING | move_flags::FLYING) != 0
         && flags & (move_flags::FORWARD | move_flags::BACKWARD) != 0
     {
         Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch)
@@ -851,9 +852,16 @@ pub(crate) fn unify(
     }
     let granted = modes.map_or(0, |m| m.0);
     if let Some(r) = remote {
+        // A flyer animates as a swimmer: 12340's `ChooseMovementAnim` (`Unit_C.cpp:7903`)
+        // picks the swim family for `SWIMMING | FLYING`, which a flying mount's model answers.
+        let flying_as_swim = if r.flags & move_flags::FLYING != 0 {
+            move_flags::SWIMMING
+        } else {
+            0
+        };
         return MovementState {
             speed: r.speed,
-            flags: r.flags | granted,
+            flags: r.flags | granted | flying_as_swim,
             vertical_speed: r.vertical_velocity,
             flying,
             ..default()

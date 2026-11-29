@@ -936,7 +936,13 @@ pub(super) fn control(
             move_flags_now = merge_movement_flags(move_flags_now, &correction);
         }
         let move_flags_now = flight::wire_flags(&player, move_flags_now);
-        let pose_flags = flight::wire_flags(&player, pose_flags);
+        // The pose keeps the swim mover's `SWIMMING`: 12340 animates a flyer with the swim family
+        // (`ChooseMovementAnim`, `Unit_C.cpp:7903`), which a flying mount's model answers.
+        let pose_flags = if player.flying {
+            pose_flags | move_flags::FLYING
+        } else {
+            pose_flags
+        };
         let anim_flags = gait::drive_body_heading(
             &mut player,
             pose_flags,
