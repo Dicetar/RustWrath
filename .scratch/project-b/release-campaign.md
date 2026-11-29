@@ -33,7 +33,11 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 - `fix/diagnostics-candidate-identity` — package/manifest/addon identity in the recorder header.
 - `fix/frame-stall-attribution` — frame stalls name the preceding action/UI input.
 - New `session_reply_queue` health rows: depth/peak/capacity, coalesced, dropped, overflowed,
-  closed pushes and delivered, coalesced to one row per second plus a 30-second heartbeat.
+  closed pushes and delivered, coalesced to one row per second plus a 30-second heartbeat, and
+  attributed to the queue's own adopted scope.
+- `collect-diagnostics.ps1` now reads a packaged run from `%LOCALAPPDATA%\RustWrath\benilla-config`
+  (or `-StateHome`), prints the resolved root, and marks a snapshot that predates the run as
+  stale instead of silently attributing it.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -41,12 +45,13 @@ These make the owner run diagnosable. They do not prove it.
 
 1. **Reconnect continuity evidence** — trace the persisted-state re-read on relog: what is
    re-requested, what is retained, and which transition the recorder names when the world
-   re-entry is incomplete. Fix only a source defect found there.
-2. **First broken transition from the owner package run** — once the run exists, fix only that
-   transition.
-3. **Candidate identity receipt/tester command** — generate the exact tester command and
+   re-entry is incomplete. Fix only a source defect found there. The source review found no
+   login/roster/session defect to change; this is now an evidence question.
+2. **Candidate identity receipt/tester command** — generate the exact tester command and
    package identity receipt from the assembled package so the owner can distribute it without
    editing docs.
+3. **First broken transition from the owner package run** — once the run exists, fix only that
+   transition.
 4. **Named-alpha-addon workflows** — once the owner fixes the set, exercise its main workflows;
    broad compatibility remains P2.
 
