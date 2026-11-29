@@ -385,7 +385,7 @@ if ($WithMulticlass) {
 
 # A normal player launch never inherits the probe's identity, commands or stop deadline.
 foreach ($entry in @(Get-ChildItem Env: | Where-Object {
-    $_.Name -like 'WOW_*' -or $_.Name -like 'WM_*'
+    $_.Name -like 'WOW_*' -or $_.Name -like 'WM_*' -or $_.Name -like 'RUSTWRATH_*'
 })) {
     Remove-Item -LiteralPath "Env:$($entry.Name)"
 }
@@ -519,18 +519,25 @@ if ($LiveCode) {
         --log-to-file (Join-Path $run 'dx.log')
     exit $LASTEXITCODE
 }
-$client = Start-Process -FilePath $binary -WorkingDirectory $workingDirectory -PassThru `
-    -RedirectStandardOutput (Join-Path $run 'stdout.log') `
-    -RedirectStandardError (Join-Path $run 'stderr.log')
 if ($releaseContext) {
     $packageVersion = $releaseContext.VersionId
     $packageManifestSha256 = $releaseContext.ManifestSha256
 }
+$addonsRecord = if ($addonsPath) { $addonsPath } else { 'none' }
+# The in-game interaction snapshot carries the same candidate identity as launch.txt. Values are
+# overwritten for every launch; the client validates and bounds them before writing the header.
+$env:RUSTWRATH_PACKAGE_VERSION = $packageVersion
+$env:RUSTWRATH_PACKAGE_MANIFEST_SHA256 = $packageManifestSha256
+$env:RUSTWRATH_ASSET_MANIFEST_SHA256 = $assetManifestSha256
+$env:RUSTWRATH_ADDON_MODE = $addonMode
+$env:RUSTWRATH_ADDONS_PATH = $addonsRecord
+$client = Start-Process -FilePath $binary -WorkingDirectory $workingDirectory -PassThru `
+    -RedirectStandardOutput (Join-Path $run 'stdout.log') `
+    -RedirectStandardError (Join-Path $run 'stderr.log')
 $launchMode = if ($releaseContext) { 'release-set' } elseif ($isRelease) { 'assembled-release' } else { 'checkout' }
 $uiMode = if ($StockUi) { 'stock' } else { 'rustwrath-layer' }
 $worldRecord = if ($WorldServer) { $WorldServer } else { 'realm-advertised' }
 $worldOverride = if ($WorldServer) { '1' } else { '0' }
-$addonsRecord = if ($addonsPath) { $addonsPath } else { 'none' }
 $launchLines = @(
     "mode=$launchMode",
     "started_utc=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))",

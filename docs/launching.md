@@ -165,9 +165,11 @@ $env:BENILLA_HOME = "$env:LOCALAPPDATA\RustWrath\benilla-config"
 
 To identify the candidate, include the candidate directory name, `release-manifest.json` (or
 its SHA-256 from `launch.txt`), `launch.txt`, the first `benilla build ...` line in
-`stdout.log`, `latest-diagnostics.md` and `latest-tickets.md`. For UI or addon evidence,
-include a directory listing of the AddOns folder and the relevant TOC versions. Review and
-redact account names and endpoints before posting a report publicly.
+`stdout.log`, `latest-diagnostics.md` and `latest-tickets.md`. The in-game snapshot header
+also carries `package_version`, `package_manifest_sha256`, `asset_manifest_sha256`,
+`addon_mode` and `addons_path` when the client was started through this launcher. For UI or
+addon evidence, include a directory listing of the AddOns folder and the relevant TOC versions.
+Review and redact account names and endpoints before posting a report publicly.
 
 The launcher refuses a changed release file, a missing `release-manifest.json`, and an
 effective data root that does not contain every archive named by the selected profile. It names
