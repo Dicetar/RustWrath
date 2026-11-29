@@ -364,7 +364,7 @@ fn record_inputs<'a>(
 /// `0x534fec`): a buff the player could cast (`0x4b3870`), a debuff the player can dispel
 /// (`0x4b3920`). Built off the player's and the pet's books.
 #[derive(Default)]
-struct RaidFilter {
+pub(crate) struct RaidFilter {
     /// The player's known spells, the bits at `[0xb710fc]` that every learn sets (`0x4b2603`).
     known: std::collections::HashSet<u32>,
     /// The pet's book, `0xb6f098`, which `0x4b3870` scans when the player does not know the spell
@@ -377,8 +377,7 @@ struct RaidFilter {
 }
 
 impl RaidFilter {
-    #[cfg(test)]
-    fn build<'a>(
+    pub(crate) fn build<'a>(
         known: impl Iterator<Item = &'a u32>,
         pet_book: impl Iterator<Item = u32>,
         catalog: Option<&SpellCatalog>,
@@ -412,7 +411,7 @@ impl RaidFilter {
     }
 
     /// The verdict on the aura in `slot`: the buff test on the first 32, the debuff test after.
-    fn keeps(&self, catalog: Option<&SpellCatalog>, slot: u8, spell_id: u32) -> bool {
+    pub(crate) fn keeps(&self, catalog: Option<&SpellCatalog>, slot: u8, spell_id: u32) -> bool {
         let Some(d) = catalog.and_then(|c| c.get(spell_id)) else {
             // Both tests read the row, which the walks require first (`0x519669`, `0x4b38ca`).
             return false;

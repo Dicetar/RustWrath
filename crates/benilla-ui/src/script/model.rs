@@ -779,6 +779,8 @@ pub(crate) struct Model {
     pub(crate) language_table: Vec<(u32, String)>,
     /// `g_charTitlesDB.m_maxID + 1`, the `GetNumTitles` answer; 0 when CharTitles.dbc is absent.
     pub(crate) title_count: u32,
+    /// Localized CharTitles formats, `(id, male, female)`, for `GetTitleName`.
+    pub(crate) title_names: Vec<(u32, String, String)>,
     pub(crate) zone_channel_catalog: Vec<super::channel::ZoneChannelRow>,
     /// The recruitment auto-join latch `[0x843608]`: 0 `STANDARD`, 1 `AUTO` (`0x49ea70` maps any
     /// other word to 1). Boots at 1, as the reference writes `AUTO` for an untouched option.
@@ -1987,6 +1989,7 @@ impl Model {
             known_languages: Vec::new(),
             language_table: Vec::new(),
             title_count: 0,
+            title_names: Vec::new(),
             zone_channel_catalog: Vec::new(),
             guild_recruitment_mode: 1,
             guild_recruitment_cascade: false,

@@ -21,6 +21,7 @@ pub struct WrathAuraView {
     pub duration: f64,
     pub expiration: Option<f64>,
     pub cancelable: bool,
+    pub raid_listed: bool,
     pub stealable: Option<bool>,
     pub consolidate: Option<bool>,
 }
@@ -30,6 +31,7 @@ struct Filter {
     helpful: bool,
     player: bool,
     cancelable: Option<bool>,
+    raid: bool,
 }
 
 impl Filter {
@@ -54,15 +56,20 @@ impl Filter {
                 "PLAYER" => filter.player = true,
                 "CANCELABLE" => filter.cancelable = Some(true),
                 "NOT_CANCELABLE" => filter.cancelable = Some(false),
-                "RAID" => {
-                    return Err(mlua::Error::runtime(
-                        "Wrath RAID aura filtering requires the native raid policy",
-                    ))
-                }
+                "RAID" => filter.raid = true,
                 _ => return Err(mlua::Error::runtime(format!("Invalid aura filter: {word}"))),
             }
         }
         Ok(filter)
+    }
+
+    fn keeps(&self, aura: &WrathAuraView, player: u64) -> bool {
+        aura.helpful == Some(self.helpful)
+            && (!self.player || aura.caster == Some(player))
+            && self
+                .cancelable
+                .is_none_or(|cancelable| aura.cancelable == cancelable)
+            && (!self.raid || aura.raid_listed)
     }
 }
 
@@ -126,13 +133,7 @@ fn find(
     let Some(auras) = host::with_host(lua, |host| host.unit_auras(guid)).flatten() else {
         return Ok(None);
     };
-    let mut listed = auras.into_iter().filter(|aura| {
-        aura.helpful == Some(filter.helpful)
-            && (!filter.player || aura.caster == Some(player))
-            && filter
-                .cancelable
-                .is_none_or(|cancelable| aura.cancelable == cancelable)
-    });
+    let mut listed = auras.into_iter().filter(|aura| filter.keeps(aura, player));
     let found = if let Some(index) = index {
         if !index.is_finite() || index < 1.0 || index > 255.0 {
             None
@@ -201,6 +202,53 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn aura(raid_listed: bool) -> WrathAuraView {
+        WrathAuraView {
+            slot: 0,
+            spell_id: 1,
+            name: "Test".into(),
+            rank: None,
+            icon: None,
+            count: 1,
+            level: 1,
+            dispel: None,
+            helpful: Some(true),
+            caster: Some(7),
+            duration: 0.0,
+            expiration: Some(0.0),
+            cancelable: false,
+            raid_listed,
+            stealable: None,
+            consolidate: None,
+        }
+    }
+
+    #[test]
+    fn raid_filter_is_accepted_and_keeps_only_raid_listed_auras() {
+        let lua = Lua::new();
+        let filter = Filter::parse(
+            &lua,
+            Value::String(lua.create_string("HELPFUL|RAID").unwrap()),
+            None,
+        )
+        .unwrap();
+
+        assert!(filter.keeps(&aura(true), 7));
+        assert!(!filter.keeps(&aura(false), 7));
+        assert!(Filter::parse(
+            &lua,
+            Value::String(lua.create_string("HELPFUL").unwrap()),
+            None,
+        )
+        .unwrap()
+        .keeps(&aura(false), 7));
+    }
 }
 
 pub(super) fn install_tooltip_methods(lua: &Lua, methods: &Table) -> mlua::Result<()> {

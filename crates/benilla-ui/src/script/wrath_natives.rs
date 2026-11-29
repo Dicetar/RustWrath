@@ -413,10 +413,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     // `GetNumTitles()` / `GetCurrentTitle()` / `IsTitleKnown()` / `GetTitleName()`
     // (`GameUI_Scripts.cpp:2563`, `:2970`, `:2986`). `GetNumTitles` is the CharTitles.dbc
-    // record-id ceiling, not the number this character knows; the app seeds the ceiling from the
-    // loaded table. The known mask and chosen id come from the 3.3.5 player descriptor, and
-    // `GetTitleName` needs the localized CharTitles name table, which is not projected yet: a
-    // known title is reported known but its name is nil rather than invented.
+    // record-id ceiling, not the number this character knows; the app seeds the ceiling and
+    // localized name formats from the loaded table. The known mask and chosen id come from the
+    // 3.3.5 player descriptor.
     lua.globals().set(
         "GetNumTitles",
         lua.create_function(|lua, ()| {
@@ -455,11 +454,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetTitleName",
         lua.create_function(|lua, mask: Value| {
-            crate::script::binding_abi::number_arg(lua, mask, "Usage: GetTitleName(titleMaskID)")?;
-            // The CharTitles name table is app-side (`QuestTitleNames`); only the quest-text
-            // path consumes it today. Nil is the reference's own no-record answer, never a
-            // fabricated title.
-            Ok(mlua::Value::Nil)
+            let mask = crate::script::binding_abi::number_arg(
+                lua,
+                mask,
+                "Usage: GetTitleName(titleMaskID)",
+            )? as u32;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let record = model.title_names.iter().find(|(id, _, _)| *id == mask);
+            let Some((_, male, female)) = record else {
+                return Ok(Value::Nil);
+            };
+            let player = &model.player_record;
+            let format = if player.sex == 3 { female } else { male };
+            let format = (!format.is_empty()).then_some(format).or_else(|| {
+                let other = if player.sex == 3 { male } else { female };
+                (!other.is_empty()).then_some(other)
+            });
+            let Some(format) = format else {
+                return Ok(Value::Nil);
+            };
+            let mut name = String::new();
+            let mut chars = format.chars();
+            while let Some(ch) = chars.next() {
+                if ch != '%' {
+                    name.push(ch);
+                    continue;
+                }
+                match chars.next() {
+                    Some('s') => name.push_str(&player.name),
+                    Some('%') => name.push('%'),
+                    Some(other) => {
+                        name.push('%');
+                        name.push(other);
+                    }
+                    None => name.push('%'),
+                }
+            }
+            Ok(Value::String(lua.create_string(&name)?))
         })?,
     )?;
     // `GetNumLanguages()` (`ChatFrame_Scripts.cpp:644`) vs the 1.12 spelling
@@ -2946,6 +2977,11 @@ impl super::UiScript {
         self.model_mut().title_count = count;
     }
 
+    /// Seed the localized male/female CharTitles formats used by `GetTitleName`.
+    pub fn set_title_names(&mut self, names: Vec<(u32, String, String)>) {
+        self.model_mut().title_names = names;
+    }
+
     /// Drain queued `MulticlassRequest(operation, serial, guid, choice, tokenLow, tokenHigh)`
     /// entries as `(op, serial, character_guid, arg0, arg1)`: the caller's serial is preserved and
     /// `character_guid` packs the wire's `guid u32` in the low word and `choice u8` in the high
@@ -3389,6 +3425,24 @@ mod tests {
         s.set_now(600.0);
         assert_eq!(s.eval::<f64>("return GetPVPTimer()").unwrap(), 999.0);
         s.set_title_count(193);
+        s.set_title_names(vec![
+            (1, "Lord %s".into(), "Lady %s".into()),
+            (2, "Master %s".into(), String::new()),
+        ]);
+        s.set_player_record(crate::script::PlayerRecord {
+            name: "Firna".into(),
+            sex: 3,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.eval::<String>("return GetTitleName(1)").unwrap(),
+            "Lady Firna"
+        );
+        assert_eq!(
+            s.eval::<String>("return GetTitleName(2)").unwrap(),
+            "Master Firna"
+        );
+        assert!(s.eval::<bool>("return GetTitleName(99) == nil").unwrap());
         assert_eq!(s.eval::<u32>("return GetNumTitles()").unwrap(), 193);
         s.set_known_languages(vec!["Common".into(), "Dwarvish".into()]);
         assert_eq!(s.eval::<u32>("return GetNumLanguages()").unwrap(), 2);
@@ -4099,6 +4153,7 @@ mod tests {
                 duration: 0.0,
                 expiration,
                 cancelable: false,
+                raid_listed: false,
                 stealable: None,
                 consolidate: None,
             }
@@ -4231,6 +4286,7 @@ mod tests {
                 duration: 0.0,
                 expiration: None,
                 cancelable: false,
+                raid_listed: false,
                 stealable: None,
                 consolidate: None,
             }

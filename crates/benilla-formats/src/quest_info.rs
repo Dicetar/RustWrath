@@ -8,7 +8,7 @@
 //! other reader, the `PLAYER_QUEST_LOG` watcher (`0x5dde6b`, `0x5ddf02`), fires tutorial 40 when an
 //! Elite quest is accepted.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::Result;
 use benilla_dbc::{FieldType, Schema, SchemaField};
@@ -115,6 +115,25 @@ impl QuestTitleNames {
             }
         }
         Some(output)
+    }
+
+    /// Return the localized male and female formats for projection into the UI VM.
+    pub fn rows(&self) -> Vec<(u32, String, String)> {
+        let ids: BTreeSet<u32> = self
+            .male
+            .keys()
+            .chain(self.female.keys())
+            .copied()
+            .collect();
+        ids.into_iter()
+            .map(|id| {
+                (
+                    id,
+                    self.male.get(&id).cloned().unwrap_or_default(),
+                    self.female.get(&id).cloned().unwrap_or_default(),
+                )
+            })
+            .collect()
     }
 }
 

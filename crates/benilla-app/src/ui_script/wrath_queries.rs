@@ -103,7 +103,18 @@ impl SpellQueries<'_, '_> {
             .entities
             .get(&guid)
             .filter(|unit| unit.auras_observed)?;
-        let catalog = &self.spells.as_deref()?.catalog;
+        let spells = self.spells.as_deref()?;
+        let catalog = &spells.catalog;
+        let raid = crate::ui_aura::RaidFilter::build(
+            self.known.iter().flat_map(|known| known.spells.iter()),
+            self.pet
+                .iter()
+                .filter(|pet| pet.has_bar())
+                .flat_map(|pet| pet.spells.spells.iter())
+                .map(|entry| entry.action())
+                .filter(|&id| catalog.get(id).is_some_and(|spell| spell.in_pet_book())),
+            Some(catalog),
+        );
         let mut result = Vec::new();
         for aura in world.auras(guid) {
             let Some(spell) = catalog.get(aura.spell_id) else {
@@ -156,6 +167,7 @@ impl SpellQueries<'_, '_> {
                 },
                 expiration,
                 cancelable: helpful == Some(true) && spell.attributes & (0x8000_0000 | 0x40) == 0,
+                raid_listed: raid.keeps(Some(catalog), aura.slot, aura.spell_id),
                 stealable: None,
                 consolidate: None,
             });
