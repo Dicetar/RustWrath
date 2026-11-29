@@ -17548,6 +17548,16 @@ fn is_shared_12340_server_opcode(opcode: u16) -> bool {
         | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x2CC | 0x2FA | 0x321
         // Movement force speeds, modes, splines, knockback, control & mount results
         | 0x0DE | 0x0DF | 0x0E4 | 0x0E8 | 0x0EA | 0x0EF
+        // An observer's time skip (packed guid, u32; `MovementHandler.cpp:901`), which the
+        // relay chain the Wrath relays now drive reads
+        | 0x319
+        // GameObject custom/despawn animation (the fishing bobber's splash), the fishing
+        // results, a GameObject's page text, gossip POI, zone under attack, honor credit,
+        // item duration, minimap ping and feign-death resist: AzerothCore writes the 1.12
+        // bodies (`GameObject.cpp:2139`, `Object.cpp:2133`, `GossipDef.cpp:261`,
+        // `Player.cpp:6304`, `Item.cpp:1081`, `TotemAI.cpp:134`)
+        | 0x0B3 | 0x215 | 0x1C8 | 0x1C9 | 0x1DF | 0x224 | 0x254 | 0x28C | 0x1EA | 0x1D5
+        | 0x2B4
         | 0x13A | 0x13C | 0x159 | 0x16E | 0x16F | 0x172
         | 0x2DA | 0x2F2 | 0x2F3 | 0x2F4 | 0x2F5
         | 0x2FD..=0x302 | 0x304..=0x30D
