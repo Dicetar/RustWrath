@@ -17,7 +17,7 @@ use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_REWARD_EVENT_CAP
 
 /// The last `SMSG_LFG_PLAYER_REWARD` generation this feed signalled, keyed by scope.
 #[derive(Default)]
-struct LfgRewardDelivered {
+pub(crate) struct LfgRewardDelivered {
     scope: (u64, u64),
     serial: u64,
 }
