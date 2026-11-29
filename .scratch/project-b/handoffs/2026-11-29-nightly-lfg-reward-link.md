@@ -27,7 +27,9 @@ reward item's hyperlink.
 ## Verification
 
 - `rustfmt --edition 2021 --check crates/benilla-ui/src/script/wrath_natives.rs`: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui` tests.
+- No Cargo, client, server or game data run locally.
+- CI 46316167706 (main 4bd517ed3): **success**, `gates` and `windows`; the focused test ran:
+  `script::wrath_natives::tests::lfg_dungeon_rewards_read_the_player_rows ... ok`.
 
 ## Boundaries
 
