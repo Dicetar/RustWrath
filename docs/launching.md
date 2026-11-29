@@ -156,11 +156,14 @@ The launcher records the candidate identity in `launch.txt` in the newest run di
 `%LOCALAPPDATA%\RustWrath\benilla-config\Logs\Launcher`. A normal close waits for
 `latest-diagnostics.md` and `latest-tickets.md` in that Launcher folder. Copy the run
 directory and both reports before launching again: only three launch generations are retained. If the reports
-are missing, run the collector against the same state root:
+are missing, run the collector against the same state root. From the candidate it defaults to
+`%LOCALAPPDATA%\RustWrath\benilla-config`; if the launch used `-StateHome`, pass the same
+absolute path:
 
 ```powershell
-$env:BENILLA_HOME = "$env:LOCALAPPDATA\RustWrath\benilla-config"
 & 'C:\RustWrath\candidate-1\tools\collect-diagnostics.ps1'
+# custom state root:
+& 'C:\RustWrath\candidate-1\tools\collect-diagnostics.ps1' -StateHome 'D:\RustWrath\state'
 ```
 
 To identify the candidate, include the candidate directory name, `release-manifest.json` (or
