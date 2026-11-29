@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `4bd517ed3`.
+been assembled or launched. `origin/main` at this record: `495404725`.
 
 ## Gates still open
 
@@ -71,6 +71,12 @@ been assembled or launched. `origin/main` at this record: `4bd517ed3`.
 - `GetLFGDungeonRewards`, `GetLFGDungeonRewardInfo` and `GetLFGDungeonRewardLink` read the
   projected player reward rows; the LFG DBC's type/flags gate is not in the UI model, and the
   reward metadata/hyperlink come from `GetItemInfo`.
+- `SMSG_LFG_PLAYER_REWARD` now decodes into `WrathWorldView::lfg_player_reward` and the UI LFG
+  state; `GetLFGCompletionReward` answers the nine completion values and
+  `GetLFGCompletionRewardItem` the 1-based item icon/quantity, with the dungeon id and
+  `TextureFilename` now carried by the `LFGDungeons.dbc` rows. Reward item quantities in both
+  reward packets are `u32`, matching the server writers. The reference's
+  `LFG_COMPLETION_REWARD` frame-script event is not fired yet.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -95,6 +101,11 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46314485660` on `adc1887cc` (LFG dungeon rewards): **success**, `gates` and `windows`; the
   focused reward test ran.
 - CI `46316167706` on `4bd517ed3` (LFG reward hyperlink): **success**, `gates` and `windows`.
+- CI `46318468681` on `fd85157af` (LFG completion reward): **failed** E0308 in
+  `benilla-formats` — `loc_str` takes a `Locale`, and `TextureFilename` is a plain string.
+- CI `46319025677` on `495404725` (the texture-read fix): **success**, `gates` and `windows`;
+  the changed-package selection ran only the `benilla-formats` tests, while workspace clippy
+  compiled the new UI/protocol/app test targets.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).

@@ -39,8 +39,13 @@ player-info reward item quantity was also decoded as a `u8`, while the 12340 ser
 ## Verification
 
 - `rustfmt --edition 2021` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui`,
-  `benilla-protocol-wrath` and app tests.
+- No Cargo, client, server or game data run locally.
+- CI 46318468681 (first push fd85157af): **failed** E0308 in `benilla-formats` —
+  `loc_str` takes a `Locale`, and `TextureFilename` is a plain string column.
+- CI 46319025677 (main 495404725): **success**, `gates` and `windows`. The changed-package
+  selection ran only `benilla-formats` (`lfg_dungeons::tests::the_shipped_table_is_sixty_seven_rows_in_type_runs ... ok`);
+  workspace clippy (`--all-targets`) compiled the new UI, protocol and app test targets, which
+  were not executed in this run because the fix commit touched only `benilla-formats`.
 
 ## Boundaries
 
