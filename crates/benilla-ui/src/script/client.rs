@@ -297,7 +297,26 @@ pub(super) fn install_get_text(lua: &Lua) -> mlua::Result<()> {
             }
             lua.create_string("")
         })?,
+    )?;
+    // `TEXT(key)`: the stock GlueXML helper the realmlist layer uses in its inline script.
+    // The custom layer loads before the stock `GlueParent.lua` defines it, so the login
+    // dialog's `TEXT(OKAY)`/`TEXT(CANCEL)` raised on a nil global. Resolve the named global and
+    // fall back to the key, as the stock helper does; a stock definition loaded later may
+    // replace this one. `TEXT(OKAY)` sees the already-localized "OK" and returns it unchanged.
+    lua.load(
+        r#"
+        if TEXT == nil then
+            function TEXT(key)
+                local value = _G[key]
+                if value ~= nil then
+                    return value
+                end
+                return key
+            end
+        end
+        "#,
     )
+    .exec()
 }
 
 /// `FrameScript_GetPluralIndex` (`0x00817d10`) under the rule start-up seats from the locale index
@@ -565,6 +584,24 @@ mod tests {
             text(&glue, r#"GetText("RACE_INFO_HUMAN", 2)"#),
             "Human lore"
         );
+    }
+
+    /// `TEXT(key)` is the stock GlueXML helper the realmlist layer calls before the stock
+    /// `GlueParent.lua` would define it: a named global wins, otherwise the key itself.
+    #[test]
+    fn text_resolves_a_global_and_falls_back_to_the_key() {
+        let mut s = UiScript::new().unwrap();
+        s.run(r#"OKAY = "OK"; NAMED = "Named""#).unwrap();
+        assert_eq!(s.eval::<String>("return TEXT(OKAY)").unwrap(), "OK");
+        assert_eq!(s.eval::<String>("return TEXT(NAMED)").unwrap(), "Named");
+        assert_eq!(
+            s.eval::<String>("return TEXT('MISSING_KEY')").unwrap(),
+            "MISSING_KEY"
+        );
+        // The glue VM is the one that loads the custom realmlist layer; the helper is there too.
+        let glue = UiScript::glue_with_target(crate::script::UiTarget::Wrath335).unwrap();
+        glue.run(r#"OKAY = "OK""#).unwrap();
+        assert_eq!(glue.eval::<String>("return TEXT(OKAY)").unwrap(), "OK");
     }
 
     /// Never nil: addons index with it at file scope, and a nil index errors far from the cause.
