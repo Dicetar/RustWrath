@@ -127,6 +127,9 @@ pub enum InspectCall {
     /// `RequestInspectHonorData()` past its two flags (`0x4c80a6`, `0x4c80b6`): with a target,
     /// `MSG_INSPECT_HONOR_STATS` for it (`0x4c8112`).
     Honor,
+    /// `SetAchievementComparisonUnit(unit)` (`0x5B1AB0`): `CMSG_QUERY_INSPECT_ACHIEVEMENTS` for
+    /// the resolved guid, sent inside the call.
+    Achievements(u64),
 }
 
 /// The reach of the unit `token` names, through the resolver (`0x515970`, which both verbs call via

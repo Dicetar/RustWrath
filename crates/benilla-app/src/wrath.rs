@@ -8685,6 +8685,11 @@ fn wrath_tap_commands(
                 benilla_protocol_wrath::opcode::MSG_INSPECT_HONOR_STATS,
                 gameplay::encode_guid_only(target),
             )),
+            // `Script_SetAchievementComparisonUnit` (`0x5B1AB0`) writes the packed guid.
+            ClientCommand::QueryInspectAchievements { target } => Some((
+                benilla_protocol_wrath::opcode::CMSG_QUERY_INSPECT_ACHIEVEMENTS,
+                enc_pack_guid(target),
+            )),
             ClientCommand::UnlearnSkill { skill_id } => Some((
                 benilla_protocol_wrath::opcode::CMSG_UNLEARN_SKILL,
                 skill_id.to_le_bytes().to_vec(),

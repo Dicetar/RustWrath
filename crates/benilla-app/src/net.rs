@@ -2026,6 +2026,12 @@ pub enum ClientCommand {
     InspectHonorStats {
         target: u64,
     },
+    /// 12340's `CMSG_QUERY_INSPECT_ACHIEVEMENTS` (`HandleQueryInspectAchievements`): `target`'s
+    /// earned list for the comparison tab, answered with `SMSG_RESPOND_INSPECT_ACHIEVEMENTS`
+    /// when it is in inspect range. No 1.12 opcode.
+    QueryInspectAchievements {
+        target: u64,
+    },
     // ── Player trade ──
     /// `CMSG_INITIATE_TRADE`: a refusal answers us; success sends the target `BEGIN_TRADE`.
     InitiateTrade {

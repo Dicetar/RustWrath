@@ -272,6 +272,12 @@ impl InspectSteps<'_, '_> {
                 }
                 None => debug!("honor: inspect-honor request with no resolvable target — not sent"),
             },
+            InspectCall::Achievements(guid) => {
+                let _ = self
+                    .net
+                    .0
+                    .send(ClientCommand::QueryInspectAchievements { target: guid });
+            }
         }
     }
 

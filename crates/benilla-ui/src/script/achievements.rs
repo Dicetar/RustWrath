@@ -263,6 +263,26 @@ impl super::UiScript {
         state.recent_criteria = recent.to_vec();
     }
 
+    /// Replace the inspected character's earned list and criteria whole, as
+    /// `Packet_SMSG_RESPOND_INSPECT_ACHIEVEMENTS` (`0x5B34A0`) fills them.
+    pub fn replace_achievement_inspection(
+        &mut self,
+        earned: &[(u32, (i32, i32, i32))],
+        criteria: &[(u32, u32)],
+    ) {
+        let mut model = self.model_mut();
+        let state = &mut model.achievements;
+        state.inspect_completed.clear();
+        state.inspect_order.clear();
+        for &(id, date) in earned {
+            if state.inspect_completed.insert(id, date).is_none() {
+                state.inspect_order.push(id);
+            }
+        }
+        state.inspect_criteria = criteria.iter().copied().collect();
+        state.inspect_recent.clear();
+    }
+
     /// Drop one criteria row (`Packet_SMSG_CRITERIA_DELETED`); whether it was held.
     pub fn remove_achievement_criteria(&mut self, id: u32) -> bool {
         self.model_mut().achievements.criteria.remove(&id).is_some()
@@ -1090,9 +1110,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // The comparison surface (`SetAchievementComparisonUnit`, `0x5B1AB0`): the client resolves
-    // the token, remembers it and sends `CMSG_QUERY_INSPECT_ACHIEVEMENTS`. This host remembers
-    // the target and answers from the inspected sets the feed fills; until it does, the
-    // comparison is empty.
+    // the token, remembers it and sends `CMSG_QUERY_INSPECT_ACHIEVEMENTS`. The host sends the
+    // query; the inspected sets the reply fills answer the comparison, empty until it does.
     g.set(
         "SetAchievementComparisonUnit",
         lua.create_function(|lua, token: Value| {
@@ -1114,6 +1133,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .expect("model app_data")
                 .achievements
                 .inspect_unit = Some(guid);
+            super::calls::submit(
+                lua,
+                super::ScriptCall::Inspect(super::InspectCall::Achievements(guid)),
+            )?;
             Ok(true)
         })?,
     )?;

@@ -775,6 +775,7 @@ pub const SMSG_USE_EQUIPMENT_SET_RESULT: u16 = 0x4D6;
 
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
+pub const CMSG_QUERY_INSPECT_ACHIEVEMENTS: u32 = 0x46B;
 pub const SMSG_CRITERIA_UPDATE: u16 = 0x46A;
 pub const SMSG_RESPOND_INSPECT_ACHIEVEMENTS: u16 = 0x46C;
 pub const SMSG_ALL_ACHIEVEMENT_DATA: u16 = 0x47D;

@@ -122,6 +122,8 @@ enum ProgressOp {
     Criteria(u32, u32),
     Deleted(u32),
     CriteriaDeleted(u32),
+    /// An inspected character's list arrived: `INSPECT_ACHIEVEMENT_READY`.
+    Inspected,
 }
 
 /// Our achievement progress as the session reported it: the earned rows in the server's order,
@@ -132,15 +134,36 @@ pub(crate) struct AchievementProgress {
     earned: Vec<(u32, (i32, i32, i32))>,
     criteria: std::collections::BTreeMap<u32, u32>,
     recent: Vec<u32>,
+    /// The last inspected character's earned rows and criteria, for the comparison tab.
+    inspected: Option<InspectedProgress>,
     ops: Vec<ProgressOp>,
+}
+
+/// One `SMSG_RESPOND_INSPECT_ACHIEVEMENTS`'s rows.
+struct InspectedProgress {
+    earned: Vec<(u32, (i32, i32, i32))>,
+    criteria: Vec<(u32, u32)>,
 }
 
 impl AchievementProgress {
     fn apply(&mut self, ev: &benilla_protocol::SessionEvent, self_guid: Option<u64>) {
         use benilla_protocol::SessionEvent as E;
         match ev {
-            // An inspected character's list is the comparison surface's, which sends no query
-            // yet; only our own replaces the rows.
+            // An inspected character's list fills the comparison surface only.
+            E::AchievementList {
+                inspected: Some(_),
+                earned,
+                criteria,
+            } => {
+                self.inspected = Some(InspectedProgress {
+                    earned: earned.clone(),
+                    criteria: criteria
+                        .iter()
+                        .map(|&(id, counter)| (id, clamp_counter(counter)))
+                        .collect(),
+                });
+                self.ops.push(ProgressOp::Inspected);
+            }
             E::AchievementList {
                 inspected: None,
                 earned,
@@ -256,6 +279,13 @@ fn feed_progress(
                     if script.remove_achievement_criteria(id) {
                         fires.post("CRITERIA_UPDATE", Vec::new());
                     }
+                }
+                ProgressOp::Inspected => {
+                    if let Some(inspected) = progress.inspected.as_ref() {
+                        script
+                            .replace_achievement_inspection(&inspected.earned, &inspected.criteria);
+                    }
+                    fires.post("INSPECT_ACHIEVEMENT_READY", Vec::new());
                 }
             }
         }
