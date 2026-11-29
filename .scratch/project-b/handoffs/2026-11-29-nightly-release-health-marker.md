@@ -4,7 +4,7 @@ Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/release-health-marker
 Issue: none
-Next: read the single CI run; no Cargo, client, server or game data was run
+Next: the integrator can land; no Cargo, client, server or game data was run
 
 Base: `origin/main` `2f66b9717` (latest main at admission).
 Basis: the owner's 2026-11-28 private-alpha assessment names the default release-set health
@@ -50,7 +50,8 @@ so the manual recovery path cannot distinguish "started" from "reached the login
   cases. The default health check remains process-alive; this slice does not change it.
 - No Cargo, client, server or game data. The test harness writes only under
   `F:\AI\tmp\opencode`. CI compiles the workspace but does not execute PowerShell tests.
-- CI: not run yet. The branch's single code push is the final push for this task.
+- CI 46203347000 (push `3daae22ea`): **success**, `gates` 8m47s and `windows` 4m34s.
+  The push changed only PowerShell and docs, so `changed` selected no Rust crates.
 
 ## Boundaries
 
