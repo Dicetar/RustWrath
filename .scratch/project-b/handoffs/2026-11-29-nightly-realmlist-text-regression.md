@@ -24,9 +24,10 @@ both labels nil, and the existing realmlist test did not check them.
 ## Verification
 
 - `rustfmt --edition 2021 --check crates/benilla-app/src/ui_script/glue_mgr_tests.rs`: clean.
-- The test starts with `benilla_formats::wow_data_or_skip!()`; without a WoW install it skips,
-  so a plain CI run is a compile check unless `BENILLA_REQUIRE_DATA=1` is set. Its value is the
-  owner/workstation run with the install present.
+- The test starts with `benilla_formats::wow_data_or_skip!()`; in this CI run it **did not
+  skip**: `the_realmlist_button_writes_realmlist ... ok` in `gates`, `player-tests` and
+  `windows`.
+- CI 46291718315 (main a2512ba1d): **success**, `gates` and `windows`.
 - No Cargo, client, server or game data run locally.
 
 ## Boundaries

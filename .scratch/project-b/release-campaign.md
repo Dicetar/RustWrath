@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `43b64d21f`.
+been assembled or launched. `origin/main` at this record: `a2512ba1d`.
 
 ## Gates still open
 
@@ -67,6 +67,8 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46266508353` on `9e064de5f` (route index + the transport-seat fix): **success**.
 - CI `46271685776` on `b14b2614d` (glue `TEXT` helper): **success**.
 - CI `46290138046` on `43b64d21f` (glue `TEXT` on both targets): **success**.
+- CI `46291718315` on `a2512ba1d` (realmlist dialog-label regression): **success**; the test
+  ran in `gates`, `player-tests` and `windows`.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
