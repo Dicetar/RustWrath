@@ -57,6 +57,11 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
     ),
     (
         Row::Queue,
+        "::achievements::AchievementProgress",
+        "the achievement changes the handlers queue for the VM feed",
+    ),
+    (
+        Row::Queue,
         "Messages<benilla_app::tutorial::TutorialEvent>",
         "the tutorial events",
     ),

@@ -219,7 +219,16 @@ fn on_progress(
     self_guid: Res<crate::net::SelfGuid>,
     mut progress: ResMut<AchievementProgress>,
 ) {
-    progress.apply(&ev, self_guid.0);
+    use benilla_protocol::SessionEvent;
+    if matches!(
+        ev,
+        SessionEvent::AchievementList { .. }
+            | SessionEvent::AchievementEarned { .. }
+            | SessionEvent::CriteriaUpdate { .. }
+            | SessionEvent::AchievementDeleted { .. }
+    ) {
+        progress.apply(&ev, self_guid.0);
+    }
 }
 
 /// Copy the progress into the VM and signal what changed, as the reference's handlers do
