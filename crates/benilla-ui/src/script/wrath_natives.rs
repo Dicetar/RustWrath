@@ -1458,29 +1458,33 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(true)
         })?,
     )?;
-    // `GetLFDLockInfo(dungeonID, playerIndex)` (`Script_GetLFDLockInfo`, `0x5567E0`): the
-    // party member at `playerIndex - 1` (2 is the first), their name from the roster, and the
-    // lock reason for `dungeonID & 0xFFFFFF` (0 when not locked). Player index 1 needs
-    // `SMSG_LFG_PLAYER_INFO`, which is not decoded yet, so it returns no values like an
-    // invalid index.
+    // `GetLFDLockInfo(dungeonID, playerIndex)` (`Script_GetLFDLockInfo`, `0x5567E0`):
+    // player index 1 reads `SMSG_LFG_PLAYER_INFO`'s own lock table; 2 is the first party row.
+    // The name comes from the roster for a party member, the stock UNKNOWN text for the player,
+    // and the lock reason is `dungeonID & 0xFFFFFF` (0 when not locked).
     lua.globals().set(
         "GetLFDLockInfo",
         lua.create_function(|lua, (dungeon, player): (Value, Value)| {
             let usage = "Usage: GetLFDLockInfo(dungeonID, playerIndex)";
             let dungeon = crate::script::binding_abi::number_arg(lua, dungeon, usage)?;
             let player = crate::script::binding_abi::number_arg(lua, player, usage)?;
-            if dungeon < 0 || player < 2 {
+            if dungeon < 0 || player < 1 {
                 return Ok(MultiValue::new());
             }
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(row) = model.wrath_lfg.party_lock.get(player as usize - 2) else {
-                return Ok(MultiValue::new());
+            let (locks, guid) = if player == 1 {
+                if !model.wrath_lfg.player_lock_valid {
+                    return Ok(MultiValue::new());
+                }
+                (model.wrath_lfg.player_lock.as_slice(), None)
+            } else {
+                let Some(row) = model.wrath_lfg.party_lock.get(player as usize - 2) else {
+                    return Ok(MultiValue::new());
+                };
+                (row.locks.as_slice(), Some(row.guid))
             };
-            let name = model
-                .party
-                .members
-                .iter()
-                .find(|m| m.guid == row.guid)
+            let name = guid
+                .and_then(|guid| model.party.members.iter().find(|m| m.guid == guid))
                 .map(|m| m.name.clone())
                 .or_else(|| {
                     lua.globals()
@@ -1489,8 +1493,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .flatten()
                 })
                 .unwrap_or_else(|| "Unknown".to_string());
-            let reason = row
-                .locks
+            let reason = locks
                 .iter()
                 .find(|(slot, _)| (*slot & 0x00FF_FFFF) == dungeon as u32)
                 .map_or(0, |(_, reason)| *reason);
@@ -2794,9 +2797,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             lfg_party_aura(lua, token, 71041, "Usage: UnitHasLFGDeserter(\"unit\")")
         })?,
     )?;
+    // `RequestLFDPlayerLockInfo` (`Script_RequestLFDPlayerLockInfo`, `0x5569D0`): throttle to
+    // two sends per ten seconds, then queue `CMSG_LFG_PLAYER_LOCK_INFO_REQUEST`. The reply is
+    // `SMSG_LFG_PLAYER_INFO`, stored on `wrath_lfg.player_lock`.
     lua.globals().set(
         "RequestLFDPlayerLockInfo",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(false))?,
+        lua.create_function(|lua, _: mlua::MultiValue| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.lfg_player_lock_requests = model.lfg_player_lock_requests.saturating_add(1);
+            if model.lfg_player_lock_requests > 2 {
+                if model.now - model.lfg_player_lock_request_at >= 10.0 {
+                    model.lfg_player_lock_request_at = model.now;
+                    model.lfg_player_lock_requests = 0;
+                } else {
+                    return Ok(false);
+                }
+            }
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(false);
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::LfgPlayerLockInfo {
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(true)
+        })?,
     )?;
     lua.globals().set(
         "GetAvailableRoles",
@@ -3318,6 +3347,24 @@ impl super::UiScript {
         let mut model = self.model_mut();
         if model.wrath_lfg.party_lock != party_lock {
             model.wrath_lfg.party_lock = party_lock;
+        }
+    }
+
+    /// Replace the player's own lock rows from `SMSG_LFG_PLAYER_INFO`; `None` clears the
+    /// reply's validity when the scope no longer has one.
+    pub fn set_wrath_lfg_player_lock(&mut self, player_lock: Option<Vec<(u32, u32)>>) {
+        let mut model = self.model_mut();
+        match player_lock {
+            Some(locks) => {
+                model.wrath_lfg.player_lock = locks;
+                model.wrath_lfg.player_lock_valid = true;
+            }
+            None => {
+                if model.wrath_lfg.player_lock_valid {
+                    model.wrath_lfg.player_lock_valid = false;
+                    model.wrath_lfg.player_lock.clear();
+                }
+            }
         }
     }
 
@@ -5651,8 +5698,20 @@ mod tests {
             ("Firna".to_string(), 0),
             "an unlocked dungeon is reason 0"
         );
-        // Player index 1 needs SMSG_LFG_PLAYER_INFO; an out-of-range index or a negative dungeon
-        // returns no values, which reads as nil.
+        // Player index 1 has no reply yet; an out-of-range index or a negative dungeon returns
+        // no values, which reads as nil.
+        assert!(s
+            .eval::<Option<String>>("return GetLFDLockInfo(0xF0, 1)")
+            .unwrap()
+            .is_none());
+        s.set_wrath_lfg_player_lock(Some(vec![(0x0000_00F0, 4)]));
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetLFDLockInfo(0xF0, 1)")
+                .unwrap(),
+            ("Unknown".to_string(), 4),
+            "the player lock table answers index 1"
+        );
+        s.set_wrath_lfg_player_lock(None);
         assert!(s
             .eval::<Option<String>>("return GetLFDLockInfo(0xF0, 1)")
             .unwrap()
@@ -5676,6 +5735,28 @@ mod tests {
                 .unwrap(),
             ("Unknown".to_string(), 0)
         );
+    }
+
+    /// `RequestLFDPlayerLockInfo` queues the bodyless request with the same throttle.
+    #[test]
+    fn request_lfd_player_lock_info_queues_and_throttles() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(1, 1);
+        s.set_now(0.0);
+        assert!(s.eval::<bool>("return RequestLFDPlayerLockInfo()").unwrap());
+        assert!(s.eval::<bool>("return RequestLFDPlayerLockInfo()").unwrap());
+        assert!(!s.eval::<bool>("return RequestLFDPlayerLockInfo()").unwrap());
+        let commands = s.take_wrath_scoped_commands();
+        assert_eq!(commands.len(), 2);
+        assert!(commands.iter().all(|c| matches!(
+            c,
+            crate::script::WrathScopedCommand::LfgPlayerLockInfo {
+                session_epoch: 1,
+                world_generation: 1
+            }
+        )));
+        s.set_now(11.0);
+        assert!(s.eval::<bool>("return RequestLFDPlayerLockInfo()").unwrap());
     }
 
     /// `HasLFGRestrictions` is `CGPartyInfo::m_lfgRestricted`, the group type's `0x04` bit.

@@ -1964,6 +1964,7 @@ pub(super) fn writer_loop(
                         | ClientCommand::SetLfgComment { .. }
                         | ClientCommand::LfgSetRoles { .. }
                         | ClientCommand::LfgPartyLockInfo { .. }
+                        | ClientCommand::LfgPlayerLockInfo { .. }
                         | ClientCommand::VehicleExit { .. }
                         | ClientCommand::VehiclePrevSeat { .. }
                         | ClientCommand::VehicleNextSeat { .. }

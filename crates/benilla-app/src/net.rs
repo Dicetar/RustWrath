@@ -2007,6 +2007,11 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_PLAYER_LOCK_INFO_REQUEST`, scoped to the active Wrath world generation.
+    LfgPlayerLockInfo {
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_REQUEST_VEHICLE_EXIT`, scoped to the active Wrath world generation.
     VehicleExit {
         session_epoch: u64,

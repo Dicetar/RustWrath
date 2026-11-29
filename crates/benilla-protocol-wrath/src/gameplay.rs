@@ -288,6 +288,7 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_LFG_UPDATE_PARTY
         | SMSG_LFG_PROPOSAL_UPDATE
         | SMSG_LFG_PARTY_INFO
+        | SMSG_LFG_PLAYER_INFO
         | SMSG_BATTLEFIELD_STATUS
         | MSG_PVP_LOG_DATA_SERVER
         | SMSG_CALENDAR_SEND_CALENDAR
@@ -2869,6 +2870,8 @@ pub enum ServerEvent {
     LfgProposalUpdate(Box<wrath_systems::LfgProposalUpdate>),
     /// `SMSG_LFG_PARTY_INFO`: each party member's locked dungeon slots and reasons.
     LfgPartyInfo(Box<Vec<wrath_systems::LfgPartyLock>>),
+    /// `SMSG_LFG_PLAYER_INFO`: the player's reward rows and locked dungeon slots.
+    LfgPlayerInfo(Box<wrath_systems::LfgPlayerInfo>),
     /// `SMSG_BATTLEFIELD_STATUS`: a queue slot and the optional queue/status arm.
     BattlefieldStatus(wrath_systems::BattlefieldStatus),
     /// `MSG_PVP_LOG_DATA`: the arena tail when present, winner and score rows.
@@ -3446,6 +3449,8 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
             .map(|proposal| ServerEvent::LfgProposalUpdate(Box::new(proposal))),
         SMSG_LFG_PARTY_INFO => wrath_systems::read_lfg_party_info(body)
             .map(|party_lock| ServerEvent::LfgPartyInfo(Box::new(party_lock))),
+        SMSG_LFG_PLAYER_INFO => wrath_systems::read_lfg_player_info(body)
+            .map(|info| ServerEvent::LfgPlayerInfo(Box::new(info))),
         SMSG_BATTLEFIELD_STATUS => {
             wrath_systems::read_battlefield_status(body).map(ServerEvent::BattlefieldStatus)
         }

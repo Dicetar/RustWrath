@@ -910,6 +910,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_LFG_PLAYER_INFO`: the player's reward rows and locked dungeon slots.
+    LfgPlayerInfo {
+        info: gameplay::wrath_systems::LfgPlayerInfo,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_SPELL_INSTAKILL_LOG`: instakill event. One bounded row per packet.
     SpellInstakill {
         caster: u64,
@@ -3059,6 +3065,8 @@ pub struct WrathWorldView {
     pub lfg_proposal: Option<gameplay::wrath_systems::LfgProposalUpdate>,
     /// The last decoded `SMSG_LFG_PARTY_INFO` in this scope: each member's locked dungeons.
     pub lfg_party_lock: Option<Vec<gameplay::wrath_systems::LfgPartyLock>>,
+    /// The last decoded `SMSG_LFG_PLAYER_INFO` in this scope: the player's rewards and locks.
+    pub lfg_player_info: Option<gameplay::wrath_systems::LfgPlayerInfo>,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
     pub next_cast_count: u8,
 }
@@ -3185,6 +3193,7 @@ impl Default for WrathWorldView {
             lfg_update_party: None,
             lfg_proposal: None,
             lfg_party_lock: None,
+            lfg_player_info: None,
             next_cast_count: 1,
             empty: (),
         }
@@ -3980,6 +3989,7 @@ impl WrathWorldView {
         self.lfg_update_party = None;
         self.lfg_proposal = None;
         self.lfg_party_lock = None;
+        self.lfg_player_info = None;
     }
 }
 
@@ -6793,6 +6803,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgUpdateParty(_)
         | WrathGameplayEvent::LfgProposalUpdate(_)
         | WrathGameplayEvent::LfgPartyInfo(_)
+        | WrathGameplayEvent::LfgPlayerInfo(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -8328,6 +8339,22 @@ fn wrath_tap_commands(
                 } else {
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_LFG_PARTY_LOCK_INFO_REQUEST,
+                        Vec::new(),
+                    ))
+                }
+            }
+            ClientCommand::LfgPlayerLockInfo {
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_PLAYER_LOCK_INFO_REQUEST,
                         Vec::new(),
                     ))
                 }
@@ -11381,6 +11408,20 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.lfg_party_lock = Some(party_lock);
+                }
+            }
+            WrathFeedEvent::LfgPlayerInfo {
+                info,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.lfg_player_info = Some(info);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -16938,6 +16979,13 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::LfgPartyInfo(party_lock)) => {
                             feed.push_event(WrathFeedEvent::LfgPartyInfo {
                                 party_lock: *party_lock,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::LfgPlayerInfo(info)) => {
+                            feed.push_event(WrathFeedEvent::LfgPlayerInfo {
+                                info: *info,
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

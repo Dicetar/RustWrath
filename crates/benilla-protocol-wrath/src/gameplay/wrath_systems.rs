@@ -64,6 +64,10 @@ pub const MAX_LFG_PROPOSAL_PLAYERS: usize = 5;
 /// (`LFGHandler.cpp:29-37`), so it cannot reach this bound; it exists to reject a corrupt count
 /// before allocating.
 pub const MAX_LFG_LOCKS: usize = 512;
+/// The `SMSG_LFG_PLAYER_INFO` dungeon list is one byte long; 255 is its ceiling.
+pub const MAX_LFG_PLAYER_DUNGEONS: usize = 255;
+/// Each dungeon's reward item list is one byte long.
+pub const MAX_LFG_REWARD_ITEMS: usize = 255;
 
 /// `LFGInfo::m_comment[256]` (`LFGInfo.h:48`): the client's comment buffer, so 255 bytes plus
 /// the terminator.
@@ -279,6 +283,16 @@ pub struct LfgJoinResult {
     pub party_lock: Vec<LfgPartyLock>,
 }
 
+/// `ParseBlackList` (`LFGInfo.cpp:1366-1379`): `u32 count, (u32 dungeon, u32 lock_reason)[..]`.
+fn read_blacklist(r: &mut Reader<'_>) -> Result<Vec<(u32, u32)>> {
+    let count = bounded(r.u32()? as usize, MAX_LFG_LOCKS, "LFG dungeon lock count")?;
+    let mut locks = Vec::with_capacity(count);
+    for _ in 0..count {
+        locks.push((r.u32()?, r.u32()?));
+    }
+    Ok(locks)
+}
+
 fn read_party_lock_block(r: &mut Reader<'_>, allow_empty: bool) -> Result<Vec<LfgPartyLock>> {
     let members = bounded(
         usize::from(r.u8()?),
@@ -292,11 +306,7 @@ fn read_party_lock_block(r: &mut Reader<'_>, allow_empty: bool) -> Result<Vec<Lf
     let mut party_lock = Vec::with_capacity(members);
     for _ in 0..members {
         let guid = r.u64()?;
-        let lock_count = bounded(r.u32()? as usize, MAX_LFG_LOCKS, "LFG dungeon lock count")?;
-        let mut locks = Vec::with_capacity(lock_count);
-        for _ in 0..lock_count {
-            locks.push((r.u32()?, r.u32()?));
-        }
+        let locks = read_blacklist(r)?;
         party_lock.push(LfgPartyLock { guid, locks });
     }
     Ok(party_lock)
@@ -331,6 +341,78 @@ pub fn read_lfg_party_info(body: &[u8]) -> Result<Vec<LfgPartyLock>> {
     let party_lock = read_party_lock_block(&mut r, true)?;
     finish(&r)?;
     Ok(party_lock)
+}
+
+/// One reward row inside `SMSG_LFG_PLAYER_INFO`: `u32 item, u32 display, u8 quantity`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgPlayerRewardItem {
+    pub item_id: u32,
+    pub display_id: u32,
+    pub quantity: u8,
+}
+
+/// One dungeon row inside `SMSG_LFG_PLAYER_INFO`: the slot, completion flag, money/XP ranges
+/// and reward items.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgPlayerDungeon {
+    pub slot: u32,
+    pub reward_done: bool,
+    pub base_money: u32,
+    pub base_xp: u32,
+    pub variable_money: u32,
+    pub variable_xp: u32,
+    pub items: Vec<LfgPlayerRewardItem>,
+}
+
+/// `SMSG_LFG_PLAYER_INFO` (`LFGInfo.cpp:1235-1272`): a `u8` dungeon count, each dungeon's
+/// reward row, then the player's `ParseBlackList` lock block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgPlayerInfo {
+    pub dungeons: Vec<LfgPlayerDungeon>,
+    pub locks: Vec<(u32, u32)>,
+}
+
+pub fn read_lfg_player_info(body: &[u8]) -> Result<LfgPlayerInfo> {
+    let mut r = Reader::new(body);
+    let dungeon_count = bounded(
+        usize::from(r.u8()?),
+        MAX_LFG_PLAYER_DUNGEONS,
+        "LFG player dungeon count",
+    )?;
+    let mut dungeons = Vec::with_capacity(dungeon_count);
+    for _ in 0..dungeon_count {
+        let slot = r.u32()?;
+        let reward_done = r.u8()? != 0;
+        let base_money = r.u32()?;
+        let base_xp = r.u32()?;
+        let variable_money = r.u32()?;
+        let variable_xp = r.u32()?;
+        let item_count = bounded(
+            usize::from(r.u8()?),
+            MAX_LFG_REWARD_ITEMS,
+            "LFG reward item count",
+        )?;
+        let mut items = Vec::with_capacity(item_count);
+        for _ in 0..item_count {
+            items.push(LfgPlayerRewardItem {
+                item_id: r.u32()?,
+                display_id: r.u32()?,
+                quantity: r.u8()?,
+            });
+        }
+        dungeons.push(LfgPlayerDungeon {
+            slot,
+            reward_done,
+            base_money,
+            base_xp,
+            variable_money,
+            variable_xp,
+            items,
+        });
+    }
+    let locks = read_blacklist(&mut r)?;
+    finish(&r)?;
+    Ok(LfgPlayerInfo { dungeons, locks })
 }
 
 /// `SMSG_LFG_QUEUE_STATUS` (`SendLfgQueueStatus`, `LFGHandler.cpp:452-469`; client
@@ -1748,6 +1830,54 @@ mod tests {
         assert_trailing_rejected(|b| read_lfg_party_info(b).map(|_| ()), &body);
         let error = read_lfg_party_info(&[6]).unwrap_err();
         assert_eq!(classify_decode_failure(&error), DecodeFailure::InvalidCount);
+    }
+
+    #[test]
+    fn lfg_player_info_reads_rewards_and_the_player_lock_block() {
+        let mut body = vec![1]; // one dungeon
+        body.extend_from_slice(&u32b(0x0100_00F0));
+        body.push(1); // reward done
+        body.extend_from_slice(&u32b(1000)); // base money
+        body.extend_from_slice(&u32b(2000)); // base xp
+        body.extend_from_slice(&u32b(300)); // variable money
+        body.extend_from_slice(&u32b(400)); // variable xp
+        body.push(1); // one reward item
+        body.extend_from_slice(&u32b(1234));
+        body.extend_from_slice(&u32b(5678));
+        body.push(2); // quantity
+        body.extend_from_slice(&u32b(2)); // two player locks
+        body.extend_from_slice(&u32b(0x0100_00F0));
+        body.extend_from_slice(&u32b(6));
+        body.extend_from_slice(&u32b(0x0200_00F1));
+        body.extend_from_slice(&u32b(3));
+
+        let info = read_lfg_player_info(&body).unwrap();
+        assert_eq!(
+            info,
+            LfgPlayerInfo {
+                dungeons: vec![LfgPlayerDungeon {
+                    slot: 0x0100_00F0,
+                    reward_done: true,
+                    base_money: 1000,
+                    base_xp: 2000,
+                    variable_money: 300,
+                    variable_xp: 400,
+                    items: vec![LfgPlayerRewardItem {
+                        item_id: 1234,
+                        display_id: 5678,
+                        quantity: 2,
+                    }],
+                }],
+                locks: vec![(0x0100_00F0, 6), (0x0200_00F1, 3)],
+            }
+        );
+        assert_eq!(
+            read_lfg_player_info(&[0, 0, 0, 0, 0]).unwrap(),
+            LfgPlayerInfo::default(),
+            "no dungeons and no locks is a valid empty answer"
+        );
+        assert_prefixes_rejected(|b| read_lfg_player_info(b).map(|_| ()), &body);
+        assert_trailing_rejected(|b| read_lfg_player_info(b).map(|_| ()), &body);
     }
 
     #[test]

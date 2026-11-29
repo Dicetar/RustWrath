@@ -190,6 +190,10 @@ pub struct WrathLfgState {
     pub proposal: Option<WrathLfgProposalState>,
     /// `SMSG_LFG_PARTY_INFO`'s member lock rows, empty until a reply arrives.
     pub party_lock: Vec<WrathLfgPartyLock>,
+    /// `SMSG_LFG_PLAYER_INFO`'s player lock rows, empty until a reply arrives.
+    pub player_lock: Vec<(u32, u32)>,
+    /// Whether a `SMSG_LFG_PLAYER_INFO` reply has landed; the reference's `m_valid`.
+    pub player_lock_valid: bool,
 }
 
 /// One row in the stock 3.3.5 currency display list.
@@ -313,6 +317,11 @@ pub enum WrathScopedCommand {
     },
     /// `CMSG_LFG_PARTY_LOCK_INFO_REQUEST`, scoped to the active Wrath world generation.
     LfgPartyLockInfo {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_LFG_PLAYER_LOCK_INFO_REQUEST`, scoped to the active Wrath world generation.
+    LfgPlayerLockInfo {
         session_epoch: u64,
         world_generation: u64,
     },
@@ -849,6 +858,9 @@ pub(crate) struct Model {
     /// `RequestLFDPartyLockInfo`'s three-in-ten-seconds throttle state.
     pub(crate) lfg_party_lock_requests: u32,
     pub(crate) lfg_party_lock_request_at: f64,
+    /// `RequestLFDPlayerLockInfo`'s three-in-ten-seconds throttle state.
+    pub(crate) lfg_player_lock_requests: u32,
+    pub(crate) lfg_player_lock_request_at: f64,
     pub(crate) wrath_currency: WrathCurrencyState,
     pub(crate) wrath_currency_expanded: HashMap<u32, bool>,
     pub(crate) wrath_scoped_commands: std::collections::VecDeque<WrathScopedCommand>,
@@ -2036,6 +2048,8 @@ impl Model {
             wrath_lfg: WrathLfgState::default(),
             lfg_party_lock_requests: 0,
             lfg_party_lock_request_at: 0.0,
+            lfg_player_lock_requests: 0,
+            lfg_player_lock_request_at: 0.0,
             wrath_currency: WrathCurrencyState::default(),
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),

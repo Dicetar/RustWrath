@@ -230,6 +230,11 @@ pub(crate) fn feed(
                 .collect()
         });
         script.set_wrath_lfg_party_lock(party_lock);
+        let player_lock = world
+            .lfg_player_info
+            .as_ref()
+            .map(|info| info.locks.clone());
+        script.set_wrath_lfg_player_lock(player_lock);
 
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();
@@ -335,6 +340,17 @@ pub(crate) fn feed(
                     && world_generation == world.world_generation =>
                 {
                     let _ = net.0.send(ClientCommand::LfgPartyLockInfo {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgPlayerLockInfo {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgPlayerLockInfo {
                         session_epoch,
                         world_generation,
                     });
