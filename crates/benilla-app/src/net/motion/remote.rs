@@ -407,7 +407,8 @@ pub(in crate::net) fn extrapolate_remote_units(
         // only, since the arc owns its Z. A swimmer (the wire Z is its depth) and a transport rider
         // (a transport-local pose) are not resolved.
         let airborne = rm.flags & move_flags::FALLING != 0;
-        let afloat = rm.flags & move_flags::SWIMMING != 0;
+        // A flyer (`FLYING`, 12340's flight) owns its Z as a swimmer does.
+        let afloat = rm.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
         // A flag-still mover is not integrated: `CMovement::Update`'s substep loop (`0x616e20`)
         // and the per-mover tick (`0x6166f5`) both bail on `0x20ff`, so its pose is the last
         // packet's. This also keeps a standing mover from sinking where a WMO floor collider has
@@ -476,7 +477,7 @@ pub(in crate::net) fn extrapolate_remote_units(
                 orientation = facing_lerp(orientation, ev.mv.orientation, dt, remaining_s);
                 // Predicted from the pre-frame state to the fire-time.
                 let (predicted, ..) = rm.advance(s, dt + remaining_s);
-                let swimming = ev.mv.flags & move_flags::SWIMMING != 0;
+                let swimming = ev.mv.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
                 pos = reconcile_lerp(pos, predicted, ev.mv.position, swimming, dt, remaining_s);
             }
         }
@@ -630,9 +631,9 @@ impl RemoteMotion {
         }
         let orientation = self.orientation + turn * speeds.turn_rate * dt;
 
-        // Swimming, the forward axis is pitched: `0x7c5880` writes `(cosY cosP, sinY cosP, sinP)`;
-        // the strafe axis stays level.
-        let swimming = self.flags & move_flags::SWIMMING != 0;
+        // Swimming or flying, the forward axis is pitched: `0x7c5880` writes
+        // `(cosY cosP, sinY cosP, sinP)`; the strafe axis stays level.
+        let swimming = self.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
         let (hp, vp) = if swimming {
             (self.pitch.cos(), self.pitch.sin())
         } else {
@@ -659,6 +660,29 @@ impl RemoteMotion {
         let dx = fwd_amt * fwd[0] * hp + left_amt * left[0];
         let dy = fwd_amt * fwd[1] * hp + left_amt * left[1];
         let dz = fwd_amt * vp;
+        // A flyer's climb is the 45° stroke (`PlotAscendDescend` `0x00987700`): the level
+        // direction of travel and the vertical at 0.7071 each.
+        let climb = if self.flags & move_flags::FLYING == 0 {
+            None
+        } else if self.flags & move_flags::ASCENDING != 0 {
+            Some(1.0)
+        } else if self.flags & move_flags::DESCENDING != 0 {
+            Some(-1.0)
+        } else {
+            None
+        };
+        let (dx, dy, dz) = if let Some(up) = climb {
+            let level = dx.hypot(dy);
+            let (hx, hy) = if level > 1.0e-4 {
+                (dx / level, dy / level)
+            } else {
+                (0.0, 0.0)
+            };
+            let share = std::f32::consts::FRAC_1_SQRT_2;
+            (hx * share, hy * share, up * share)
+        } else {
+            (dx, dy, dz)
+        };
 
         let len = (dx * dx + dy * dy + dz * dz).sqrt();
         // `GetCurrentSpeed` (`0x7c4c90`), shared with the local controller; its walk arm

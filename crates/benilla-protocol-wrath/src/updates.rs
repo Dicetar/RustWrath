@@ -376,6 +376,69 @@ pub fn standalone_movement_block(r: &mut Reader) -> Result<MovementSnapshot> {
     Ok(snap)
 }
 
+/// A relayed mover's whole `MovementInfo` (`WorldSession::WriteMovementInfo`, the body of every
+/// `MSG_MOVE_*` relay `HandleMovementOpcodes` sends observers): what dead-reckoning between relays
+/// needs, which [`standalone_movement_block`] reads past. Flags are 12340's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelayedMovement {
+    pub guid: u64,
+    pub move_flags: u32,
+    pub extra_flags: u16,
+    /// The mover's client clock, which the server re-bases onto its own (`MovementHandler.cpp`).
+    pub time: u32,
+    pub position: [f32; 3],
+    pub orientation: f32,
+    /// The transport, the seat and the pose in its frame (x, y, z, o), with `ON_TRANSPORT`.
+    pub transport: Option<(u64, i8, [f32; 4])>,
+    /// Radians up, when swimming, flying or always pitching.
+    pub pitch: Option<f32>,
+    pub fall_time: u32,
+    /// The jump tail in wire order, with `FALLING`: z speed (down-positive), sin, cos, xy speed.
+    pub jump: Option<[f32; 4]>,
+}
+
+/// Parse a relay's packed guid and `MovementInfo`. A relay's own tail past it (a knockback's
+/// launch) is left unread.
+pub fn relayed_movement(r: &mut Reader) -> Result<RelayedMovement> {
+    let guid = r.packed_guid()?;
+    let flags = r.u32()?;
+    let extra_flags = r.u16()?;
+    let time = r.u32()?;
+    let position = [r.f32()?, r.f32()?, r.f32()?];
+    let orientation = r.f32()?;
+    let transport = if flags & move_flags::ON_TRANSPORT != 0 {
+        Some(read_transport(r, extra_flags)?)
+    } else {
+        None
+    };
+    let pitch = if has_pitch(flags, extra_flags) {
+        Some(r.f32()?)
+    } else {
+        None
+    };
+    let fall_time = r.u32()?;
+    let jump = if flags & move_flags::FALLING != 0 {
+        Some([r.f32()?, r.f32()?, r.f32()?, r.f32()?])
+    } else {
+        None
+    };
+    if flags & move_flags::SPLINE_ELEVATION != 0 {
+        r.f32()?;
+    }
+    Ok(RelayedMovement {
+        guid,
+        move_flags: flags,
+        extra_flags,
+        time,
+        position,
+        orientation,
+        transport,
+        pitch,
+        fall_time,
+        jump,
+    })
+}
+
 /// One values block: u8 mask-word count, u32 mask words, ascending set-bit values.
 pub fn values_block(r: &mut Reader) -> Result<Vec<(u16, u32)>> {
     let blocks = r.u8()? as usize;
@@ -398,6 +461,30 @@ pub fn values_block(r: &mut Reader) -> Result<Vec<(u16, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A relay keeps what dead-reckoning needs: the pitch under `FLYING`, the fall time and the
+    /// jump tail in wire order.
+    #[test]
+    fn a_relay_keeps_its_pitch_fall_time_and_jump() {
+        let mut b = vec![0x01, 0x05];
+        let flags: u32 = 0x1 | 0x1000 | 0x0200_0000; // forward, falling, flying
+        b.extend(flags.to_le_bytes());
+        b.extend(0u16.to_le_bytes());
+        b.extend(1234u32.to_le_bytes());
+        for v in [1.0f32, 2.0, 3.0, 0.5, 0.3] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(250u32.to_le_bytes());
+        for v in [-7.5f32, 0.0, 1.0, 7.0] {
+            b.extend(v.to_le_bytes());
+        }
+        let m = relayed_movement(&mut Reader::new(&b)).unwrap();
+        assert_eq!((m.guid, m.time, m.fall_time), (5, 1234, 250));
+        assert_eq!((m.position, m.orientation), ([1.0, 2.0, 3.0], 0.5));
+        assert_eq!(m.pitch, Some(0.3));
+        assert_eq!(m.jump, Some([-7.5, 0.0, 1.0, 7.0]));
+        assert_eq!(m.transport, None);
+    }
 
     /// The head of a living block (`Unit::BuildMovementPacket`) for an object standing still,
     /// up to and including the fall time; `pitch` is written only when given.

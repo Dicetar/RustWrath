@@ -2126,6 +2126,12 @@ fn read_inspect_honor(body: &[u8]) -> Result<InspectHonor> {
 pub enum ServerEvent {
     InspectHonor(InspectHonor),
     MonsterMove(MonsterMove),
+    /// An observed player's relayed move (`MSG_MOVE_*`, about 2 Hz while moving): `opcode` is the
+    /// relay's verb, `movement` the mover's whole `MovementInfo`.
+    RelayedMove {
+        opcode: u16,
+        movement: crate::updates::RelayedMovement,
+    },
     AttackStart {
         attacker: u64,
         victim: u64,
@@ -3449,6 +3455,11 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_SET_FACTION_STANDING => read_set_faction_standing(body),
         SMSG_PET_CAST_FAILED => read_pet_cast_failed(body),
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
+        op if crate::session::is_relayed_movement_opcode(op) => {
+            let mut r = crate::updates::Reader::new(body);
+            crate::updates::relayed_movement(&mut r)
+                .map(|movement| ServerEvent::RelayedMove { opcode, movement })
+        }
         _ => return mover_control::parse(opcode, body),
     })
 }

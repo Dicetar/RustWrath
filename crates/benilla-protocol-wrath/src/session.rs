@@ -883,7 +883,7 @@ fn destroy_as_out_of_range(guid: u64) -> Vec<u8> {
 /// and `:1066`. `CMSG_MOVE_TIME_SKIPPED`/`_FEATHER_FALL_ACK`/`_WATER_WALK_ACK`
 /// (0x2CE-0x2D0) are client-to-server only and are not relays; the time-skip broadcast is
 /// `MSG_MOVE_TIME_SKIPPED` 0x319 with a packed guid and one u32, not a movement block.
-fn is_relayed_movement_opcode(op: u16) -> bool {
+pub(crate) fn is_relayed_movement_opcode(op: u16) -> bool {
     matches!(
         op,
         0x0B5..=0x0C3

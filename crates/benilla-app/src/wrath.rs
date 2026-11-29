@@ -5197,6 +5197,46 @@ fn translate_gameplay(
                 rank_bar: 0,
             },
         )],
+        WrathGameplayEvent::RelayedMove {
+            opcode,
+            movement: m,
+        } => {
+            // Our own relays stay dropped: AzerothCore relays a mover's moves to everyone but its
+            // controller, so one naming us is a charm's or a script's, as before.
+            if m.guid == self_guid {
+                return Vec::new();
+            }
+            // The shared relay chain (`net::motion`): queued at the mover's own pace,
+            // dead-reckoned between relays and resolved against the world, as the 1.12 stream's
+            // `MSG_MOVE_*` are. Before this an observed player only jumped to each relay's pose.
+            vec![SessionEvent::UnitMove {
+                guid: m.guid,
+                position: m.position,
+                orientation: m.orientation,
+                flags: wrath_shared_move_flags(m.move_flags),
+                pitch: m.pitch.unwrap_or(0.0),
+                time: m.time,
+                // The relay numbers did not move between 1.12 and 3.3.5a (heartbeat 0xEE, root
+                // 0xEC, unroot 0xED).
+                verb: benilla_protocol::RelayVerb::of(opcode),
+                fall_time: m.fall_time,
+                jump: m.jump.map(|[zspeed, sin_angle, cos_angle, xy_speed]| {
+                    benilla_protocol::JumpInfo {
+                        zspeed,
+                        cos_angle,
+                        sin_angle,
+                        xy_speed,
+                    }
+                }),
+                transport: m.transport.map(|(guid, _seat, [x, y, z, o])| {
+                    benilla_protocol::TransportPose {
+                        guid,
+                        pos: Vector3d { x, y, z },
+                        orientation: o,
+                    }
+                }),
+            }]
+        }
         WrathGameplayEvent::MonsterMove(m) => {
             // 3.3.5a (`MoveSplineFlag.h`): `0x1000` is `Walkmode`, `0x2000` is `Flying`,
             // `0x4000` is `OrientationFixed`, `0x40000` is `Catmullrom` (already expanded into
@@ -13640,8 +13680,11 @@ fn wrath_apply_world(world: &mut World) {
                     world.entity_mut(entity).insert(SelfPlayer);
                 }
                 if *guid != player_guid {
+                    // A relay-driven mover's pose is the relay chain's ([`crate::net::motion`]):
+                    // the reducer's copy of its last relay must not snap it back each packet.
                     let has_active_spline =
-                        world.get::<crate::net::motion::Spline>(entity).is_some();
+                        world.get::<crate::net::motion::Spline>(entity).is_some()
+                            || world.get::<crate::net::RemoteMotion>(entity).is_some();
                     if let (Some(transform), Some(position)) = (transform, remote.position) {
                         let stamp = WrathAppliedPosition(position);
                         if world.get::<WrathAppliedPosition>(entity) != Some(&stamp) {
@@ -14656,6 +14699,32 @@ fn wrath_move_flags(flags: u32) -> u32 {
     }
     if on_transport {
         out |= W_FLAG_ONTRANSPORT;
+    }
+    out
+}
+
+/// A 12340 flag word in the shared controller's placement, the inverse of [`wrath_move_flags`],
+/// for an observed mover's relays: ROOT, FALLING/FALLING_FAR, ON_TRANSPORT and the flight bits
+/// move back, and the bits the shared word has no meaning for (the pending latches, spline
+/// elevation and spline enabled, whose `0x0800_0000` is the shared `DESCENDING`) are dropped.
+fn wrath_shared_move_flags(flags: u32) -> u32 {
+    use crate::creature_anim::move_flags as f;
+    // Directions, turns, pitch, walking, disable-gravity, swimming, ascending, water walking,
+    // feather fall and hover share their bits.
+    const SHARED: u32 = 0x0000_05ff | 0x0020_0000 | 0x0040_0000 | 0x7000_0000;
+    let mut out = flags & SHARED;
+    for (wrath, shared) in [
+        (W_FLAG_ONTRANSPORT, f::ON_TRANSPORT),
+        (W_FLAG_ROOT, f::ROOT),
+        (W_FLAG_FALLING, f::FALLING),
+        (W_FLAG_FALLING_FAR, f::FALLING_FAR),
+        (W_FLAG_DESCENDING, f::DESCENDING),
+        (W_FLAG_CAN_FLY, f::CAN_FLY),
+        (W_FLAG_FLYING, f::FLYING),
+    ] {
+        if flags & wrath != 0 {
+            out |= shared;
+        }
     }
     out
 }
@@ -17441,7 +17510,7 @@ fn is_shared_12340_server_opcode(opcode: u16) -> bool {
         // Group, Raid, Ready Check
         | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x2CC | 0x2FA | 0x321
         // Movement force speeds, modes, splines, knockback, control & mount results
-        | 0x0DE | 0x0DF | 0x0E4 | 0x0E8 | 0x0EA | 0x0EC | 0x0EF
+        | 0x0DE | 0x0DF | 0x0E4 | 0x0E8 | 0x0EA | 0x0EF
         | 0x13A | 0x13C | 0x159 | 0x16E | 0x16F | 0x172
         | 0x2DA | 0x2F2 | 0x2F3 | 0x2F4 | 0x2F5
         | 0x2FD..=0x302 | 0x304..=0x30D
@@ -18943,6 +19012,29 @@ mod command_tap_tests {
         );
         assert_eq!(u32_at(&body, 0), 0);
         assert_eq!(body.len(), 30);
+    }
+
+    /// An observed mover's 12340 flags come back to the shared placement whole, and the bits the
+    /// shared word has no meaning for are dropped (spline enabled would read as `DESCENDING`).
+    #[test]
+    fn a_relays_flags_map_back_to_the_shared_word() {
+        use crate::creature_anim::move_flags as f;
+        let shared = f::FORWARD
+            | f::ROOT
+            | f::FALLING
+            | f::FALLING_FAR
+            | f::SWIMMING
+            | f::ON_TRANSPORT
+            | f::CAN_FLY
+            | f::FLYING
+            | f::ASCENDING
+            | f::DESCENDING
+            | f::HOVER;
+        assert_eq!(wrath_shared_move_flags(wrath_move_flags(shared)), shared);
+        assert_eq!(
+            wrath_shared_move_flags(0x0800_0000 | 0x0400_0000 | 0x4000),
+            0
+        );
     }
 
     /// Flight's shared bits land on 12340's numbers (`UnitDefines.h:394-397`), and `FLYING`
