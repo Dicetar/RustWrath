@@ -49,6 +49,7 @@ pub(crate) mod drunk;
 mod edge;
 mod embody;
 mod flags;
+mod flight;
 mod follow;
 
 mod gait;

@@ -40,7 +40,13 @@ const OUTBOUND_FLAG_MASK: u32 = move_flags::FORWARD
     | move_flags::WATER_WALKING
     | move_flags::SAFE_FALL
     | move_flags::HOVER
-    | move_flags::ON_TRANSPORT;
+    | move_flags::ON_TRANSPORT
+    // Flight ([`super::flight`]): the grant rides every packet like the other modes, `FLYING`
+    // carries the pitch like `SWIMMING`, and the climb bits are live state.
+    | move_flags::CAN_FLY
+    | move_flags::FLYING
+    | move_flags::ASCENDING
+    | move_flags::DESCENDING;
 
 /// The bits under which the position changes every frame and the move stream carries it; the
 /// position reconcile runs only with none set. Turning is absent: a turn in place moves nothing.
@@ -48,7 +54,8 @@ const IN_MOTION: u32 = move_flags::ANY_MOVE
     | move_flags::FALLING
     | move_flags::FALLING_FAR
     | move_flags::SWIMMING
-    | move_flags::ON_TRANSPORT;
+    | move_flags::ON_TRANSPORT
+    | move_flags::FLYING;
 
 /// This frame's input to the `CMSG_MOVE_TIME_SKIPPED` report ([`stream_skipped_time`]).
 pub(super) struct SkipClock {
@@ -215,7 +222,7 @@ pub(super) fn stream_self_movement(
             super::move_trace::sent($kind, wire_flags, facing, wow_pos);
             // The build's copies (`0x600a5d`-`0x600a72`).
             player.sent_facing = facing;
-            if wire_flags & move_flags::SWIMMING != 0 {
+            if wire_flags & (move_flags::SWIMMING | move_flags::FLYING) != 0 {
                 player.sent_pitch = player.mover_pitch;
             }
             let _ = sender.send(ClientCommand::Move {
@@ -261,6 +268,23 @@ pub(super) fn stream_self_movement(
     } else if removed & move_flags::SWIMMING != 0 {
         send_move!(MoveKind::StopSwim);
     }
+    // Take-off and landing (`CMSG_MOVE_SET_FLY`), as the flight edge queued them: a silent stop
+    // (water, a revoked grant, a launch) queues none, so the `FLYING` delta alone is no cue.
+    if std::mem::take(&mut player.flight_send) {
+        send_move!(MoveKind::SetFly);
+    }
+    // The climb while flying: a start per bit set, one stop for either; `StopFlying` drops the
+    // climb with no stop of its own.
+    const CLIMB: u32 = move_flags::ASCENDING | move_flags::DESCENDING;
+    if wire_flags & move_flags::FLYING != 0 {
+        if added & move_flags::ASCENDING != 0 {
+            send_move!(MoveKind::StartAscend);
+        } else if added & move_flags::DESCENDING != 0 {
+            send_move!(MoveKind::StartDescend);
+        } else if removed & CLIMB != 0 && wire_flags & CLIMB == 0 {
+            send_move!(MoveKind::StopAscend);
+        }
+    }
     // The pitch keys' starts and stop go out as the emitter queued them (tags 0xb to 0xd), not
     // off the flag delta: StopSwim clears the pitch bits with no stop of their own (`0x7c6e80`).
     if let Some(kind) = player.pitch_send.take() {
@@ -305,7 +329,8 @@ pub(super) fn stream_self_movement(
     // only under the facing throttle ([`facing_set_passes`]): a smaller change rides the next
     // packet. None while a turn bit is set, which already rotates the mover for observers, and
     // not gated on `sent`: the facing set and the broadcaster are independent emitters.
-    let swimming = wire_flags & move_flags::SWIMMING != 0;
+    // A flyer pitches as a swimmer does (`0x2200000` in the reference's pitch tests).
+    let swimming = wire_flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
     if wire_flags & TURN == 0
         && facing != player.last_facing
         && facing_set_passes(player, facing, swimming)
@@ -329,7 +354,11 @@ pub(super) fn stream_self_movement(
     // The heartbeat runs while any sent flag is set; the reference's (`0x616620`) runs only while
     // `flags & 0x200f`, the directions and FALLING (`0x616725`). Every send re-arms its deadline
     // (`0x600a30` → `0x615b80`), hence the stamp on any send below.
-    if !sent && wire_flags != 0 && now - player.last_heartbeat >= HEARTBEAT_INTERVAL {
+    // `CAN_FLY` alone is a standing grant, not motion: a mounted flyer at rest stays quiet.
+    if !sent
+        && wire_flags & !move_flags::CAN_FLY != 0
+        && now - player.last_heartbeat >= HEARTBEAT_INTERVAL
+    {
         send_move!(MoveKind::Heartbeat);
     }
     // At rest, a position change goes out the frame it happens: the resolver settles a resting

@@ -294,7 +294,8 @@ fn settle_to_rest(feet_y: f32, surface_y: f32, h: f32) -> f32 {
 /// momentary sample miss in real water is `Some(own feet Y)`, a hold for the frame. Both arms of
 /// the constraint, the rise cap and the settle, must read this one source.
 pub(super) fn rest_line(player: &Player, surface_y: Option<f32>) -> Option<f32> {
-    (!player.modes.levitating).then(|| surface_y.unwrap_or(player.pos.y))
+    // Flight ([`super::flight`]) is free of the water the same way.
+    (!player.modes.levitating && !player.flying).then(|| surface_y.unwrap_or(player.pos.y))
 }
 
 /// One swim frame through the floating resolver (`0x634640`): no gravity, the vertical only from
@@ -408,7 +409,12 @@ pub(super) fn drive_step(
     let rest_line = rest_line(player, surface_y);
     // The directional speed (`0x7c4c90`'s swim arm): backward takes `min(swimBack, swim)`,
     // forward and strafe the swim speed.
+    // Flying, the flight pair takes the swim pair's place (`CalcCurrentSpeed`'s flight arm).
     let (swim_speed, swim_back_speed) = match speeds {
+        _ if player.flying => player.flight_speeds.unwrap_or((
+            super::flight::FLIGHT_SPEED,
+            super::flight::FLIGHT_BACK_SPEED,
+        )),
         Some(s) if !move_speed.env_override => (s.swim, s.swim_back),
         _ => (SWIM_SPEED, SWIM_BACK_SPEED),
     };
@@ -417,11 +423,19 @@ pub(super) fn drive_step(
     } else {
         swim_speed
     };
+    // A flyer's climb replaces the pitched stroke with the 45° one ([`super::flight`]), Space or
+    // X held alone included.
+    let level = basis.0 * swim_fwd + basis.1 * swim_side;
+    let climb = super::flight::climb_stroke(player, level, dir_speed);
     // The stroke rate's numerator is the flag speed whatever the pitch: `0x5fe2f0` divides
     // `GetCurrentSpeed` by the clip's speed, for local and observed units alike.
-    player.swim_stroke_speed = if dir3 == Vec3::ZERO { 0.0 } else { dir_speed };
+    player.swim_stroke_speed = if dir3 == Vec3::ZERO && climb.is_none() {
+        0.0
+    } else {
+        dir_speed
+    };
     // A stroke runs a substep, an idle swimmer none (`0x634100`); its box keeps the vertical.
-    let stroke = dir3 * dir_speed;
+    let stroke = climb.unwrap_or(dir3 * dir_speed);
     if stroke != Vec3::ZERO
         && !super::edge::may_resolve(
             collide,

@@ -659,6 +659,22 @@ pub(super) fn control(
         if let Some(surface) = surface_y {
             move_trace::swim(player.pos.y, surface, swimming, player.collision_height.0);
         }
+        // Flight's take-off, landing and climb ([`flight`]), before the Space press reaches the
+        // swim breach or the jump. The Wrath bindings send Space and X held as the pitch bits,
+        // which a flyer climbs on instead of pitching.
+        let climb_keys = flight::ClimbKeys {
+            ascend: binds.pressed(crate::bindings::Input::PitchUp),
+            descend: binds.pressed(crate::bindings::Input::PitchDown),
+        };
+        let feet = player.pos;
+        flight::update(
+            &mut player,
+            &mut want_jump,
+            swimming,
+            climb_keys,
+            || flight::high_above_ground(&collide, capsule, feet),
+            time.elapsed_secs(),
+        );
         // Space while swimming is the Jump command (`0x7c6230`), once per press: it breaches at
         // the surface and hops about 1.6 yd below it, re-latching swim once the launch halves
         // (`0x7c5de0`). It clears SWIMMING before the mover, so this frame's mover, flags and wire
@@ -684,6 +700,15 @@ pub(super) fn control(
             player.swimming = false;
         }
         let swimming = swimming && !breach && !knock_breach;
+        // A launch ends flight (`CMovement_C::Launch` `0x006E9FF0` runs `StopFlying`), and the land
+        // mover flies it; the knockback ack carries the change.
+        if player.flying && (knock_launch.is_some() || wire_jump) {
+            flight::land(&mut player, false);
+        }
+        // Flight rides the swim mover, minus the water: from here `swimming` is the 3D mover, and
+        // the flag word swaps `SWIMMING` for `FLYING` after the build ([`flight::wire_flags`]).
+        let flying = player.flying;
+        let swimming = swimming || flying;
 
         // Read by both the swim mover and the flag build, so the two cannot disagree.
         let (swim_fwd, swim_side) = if swimming {
@@ -698,8 +723,8 @@ pub(super) fn control(
         swim::pitch_emitter(
             &mut player,
             (
-                binds.pressed(crate::bindings::Input::PitchUp),
-                binds.pressed(crate::bindings::Input::PitchDown),
+                binds.pressed(crate::bindings::Input::PitchUp) && !flying,
+                binds.pressed(crate::bindings::Input::PitchDown) && !flying,
             ),
             follow_command & camera::follow_cmd::RIGHT_MOUSE != 0,
             may_turn,
@@ -762,7 +787,8 @@ pub(super) fn control(
                 &collide,
                 capsule,
                 world,
-                surface_y,
+                // A flyer has no waterline to cap its climb.
+                surface_y.filter(|_| !flying),
                 (move_fwd, move_right),
                 (swim_fwd, swim_side),
                 mover_speeds,
@@ -909,6 +935,8 @@ pub(super) fn control(
         if let Some(correction) = module_correction {
             move_flags_now = merge_movement_flags(move_flags_now, &correction);
         }
+        let move_flags_now = flight::wire_flags(&player, move_flags_now);
+        let pose_flags = flight::wire_flags(&player, pose_flags);
         let anim_flags = gait::drive_body_heading(
             &mut player,
             pose_flags,

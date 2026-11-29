@@ -895,6 +895,14 @@ pub enum MoveKind {
     /// The mouse-look pitch set, tag 0x11 drained through `0x615bc0`.
     SetPitch,
     Heartbeat,
+    /// 12340's take-off and landing, `CMSG_MOVE_SET_FLY` (`MOVEEVENT_SET_FLYING`/`UNSET_FLYING`,
+    /// `Movement.cpp:5077-5092`); flying or not is the packet's `FLYING` bit.
+    SetFly,
+    /// 12340's climb while flying (`MOVEEVENT_START_ASCEND`, `START_DESCEND`, `STOP_ASCEND`,
+    /// `Movement.cpp:4826-4842`); one stop ends either climb.
+    StartAscend,
+    StartDescend,
+    StopAscend,
 }
 
 impl MoveKind {
@@ -922,6 +930,12 @@ impl MoveKind {
             MoveKind::SetFacing => op::MSG_MOVE_SET_FACING,
             MoveKind::SetPitch => op::MSG_MOVE_SET_PITCH,
             MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
+            // Flight is 12340's: only its server grants `CAN_FLY`, so a 1.12 session never sends
+            // these. The numbers are 12340's (`Opcodes.h`), for the log.
+            MoveKind::SetFly => 0x0346,
+            MoveKind::StartAscend => 0x0359,
+            MoveKind::StartDescend => 0x03A7,
+            MoveKind::StopAscend => 0x035A,
         }
     }
 }

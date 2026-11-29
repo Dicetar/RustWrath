@@ -87,6 +87,18 @@ pub mod move_flags {
     /// (`MovementHandler.cpp:715-722`); a moving bit beside it freezes the 1.12 client.
     pub const ROOT: u32 = 0x1000;
     pub const SWIMMING: u32 = 0x20_0000;
+    /// Ascending while flying (Space held; 12340 `MOVEMENTFLAG_ASCENDING`, same bit): the climb at
+    /// 45° (`CMovementShared::PlotAscendDescend`, `0x00987700`).
+    pub const ASCENDING: u32 = 0x40_0000;
+    /// `MOVEFLAG_CAN_FLY` (vmangos's 1.12 bit): a flying mount or form, granted by 12340's
+    /// `SMSG_MOVE_SET_CAN_FLY`; the Wrath wire writes it at `0x0100_0000`.
+    pub const CAN_FLY: u32 = 0x0080_0000;
+    /// `MOVEFLAG_FLYING` (vmangos's 1.12 bit): the free 3D flight mover; the Wrath wire writes
+    /// it at `0x0200_0000`, which carries the pitch like `SWIMMING`.
+    pub const FLYING: u32 = 0x0100_0000;
+    /// Descending while flying (X held). App-internal: 1.12 has no such bit and 12340's
+    /// `0x0080_0000` is [`CAN_FLY`] here, so the Wrath wire remaps it there.
+    pub const DESCENDING: u32 = 0x0800_0000;
     /// `MOVEFLAG_ONTRANSPORT` (`MovementInfo.h:56`, not TBC's 0x200): every packet carrying it
     /// also carries the transport-local pose.
     pub const ON_TRANSPORT: u32 = 0x0200_0000;

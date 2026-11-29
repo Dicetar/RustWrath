@@ -1064,6 +1064,10 @@ fn set_speed(
         SpeedKind::Swim => s.swim = speed,
         SpeedKind::SwimBack => s.swim_back = speed,
         SpeedKind::TurnRate => s.turn_rate = speed,
+        // 12340's flight pair has no shared slot: our mover keeps its own
+        // ([`crate::player::Player::flight_speeds`], from the ack message), and an observed flyer
+        // is driven by its relayed positions.
+        SpeedKind::Flight | SpeedKind::FlightBack => {}
     }
     true
 }

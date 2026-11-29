@@ -6772,7 +6772,7 @@ fn translate_gameplay(
                 speed,
             }],
             None => {
-                // Unsupported: the shared mover has no flight or pitch speed to apply, and an ack
+                // Unsupported: the shared mover has no pitch rate to apply (vehicles), and an ack
                 // for a speed we never use would tell the server something false.
                 warn!(
                     ?kind,
@@ -6793,27 +6793,29 @@ fn translate_gameplay(
             apply,
             guid,
             counter,
-        } => match wrath_move_mode(mode) {
-            Some(mode) => vec![SessionEvent::MoveMode {
-                guid,
-                counter,
-                mode,
-                apply,
-            }],
-            None => {
-                // The mount moves are for a mount that cannot fly; the order itself is not applied.
-                if mode == gameplay::MoveMode::CanFly {
-                    crate::souls::set_can_fly(apply);
-                }
-                // Unsupported: CanFly and gravity need the flight controller the shared mover
-                // lacks, so the order is neither applied nor acked.
-                warn!(
-                    ?mode,
-                    apply, guid, "wrath: move mode has no mover owner; not acked"
-                );
-                Vec::new()
+        } => {
+            // The Souls mount moves are for a mount that cannot fly.
+            if mode == gameplay::MoveMode::CanFly {
+                crate::souls::set_can_fly(apply);
             }
-        },
+            match wrath_move_mode(mode) {
+                Some(mode) => vec![SessionEvent::MoveMode {
+                    guid,
+                    counter,
+                    mode,
+                    apply,
+                }],
+                None => {
+                    // Unsupported: gravity orders are for a vehicle or a scripted float, which
+                    // the shared mover does not model, so the order is neither applied nor acked.
+                    warn!(
+                        ?mode,
+                        apply, guid, "wrath: move mode has no mover owner; not acked"
+                    );
+                    Vec::new()
+                }
+            }
+        }
         WrathGameplayEvent::SplineMoveMode { mode, apply, guid } => match wrath_spline_mode(mode) {
             Some(mode) => vec![SessionEvent::SplineMoveMode { guid, mode, apply }],
             None => {
@@ -6847,8 +6849,8 @@ fn translate_gameplay(
     }
 }
 
-/// The shared mover's speed for a Wrath kind; `None` for flight, flight-back and pitch rate,
-/// which the shared mover does not model.
+/// The shared mover's speed for a Wrath kind; `None` for the pitch rate, which only a vehicle's
+/// aim uses and the shared mover does not model.
 fn wrath_speed_kind(kind: gameplay::SpeedKind) -> Option<benilla_protocol::messages::SpeedKind> {
     use benilla_protocol::messages::SpeedKind as Shared;
     use gameplay::SpeedKind as Wrath;
@@ -6859,11 +6861,13 @@ fn wrath_speed_kind(kind: gameplay::SpeedKind) -> Option<benilla_protocol::messa
         Wrath::Swim => Shared::Swim,
         Wrath::SwimBack => Shared::SwimBack,
         Wrath::TurnRate => Shared::TurnRate,
-        Wrath::Flight | Wrath::FlightBack | Wrath::PitchRate => return None,
+        Wrath::Flight => Shared::Flight,
+        Wrath::FlightBack => Shared::FlightBack,
+        Wrath::PitchRate => return None,
     })
 }
 
-/// The shared mode for a Wrath mover order; `None` for CanFly and gravity.
+/// The shared mode for a Wrath mover order; `None` for gravity.
 fn wrath_move_mode(mode: gameplay::MoveMode) -> Option<benilla_protocol::messages::MoveMode> {
     use benilla_protocol::messages::MoveMode as Shared;
     use gameplay::MoveMode as Wrath;
@@ -6872,7 +6876,8 @@ fn wrath_move_mode(mode: gameplay::MoveMode) -> Option<benilla_protocol::message
         Wrath::WaterWalk => Shared::WaterWalk,
         Wrath::FeatherFall => Shared::FeatherFall,
         Wrath::Hover => Shared::Hover,
-        Wrath::CanFly | Wrath::GravityDisabled => return None,
+        Wrath::CanFly => Shared::CanFly,
+        Wrath::GravityDisabled => return None,
     })
 }
 
@@ -9300,6 +9305,12 @@ fn wrath_tap_commands(
                     SpeedKind::TurnRate => {
                         u32::from(benilla_protocol_wrath::opcode::CMSG_FORCE_TURN_RATE_CHANGE_ACK)
                     }
+                    SpeedKind::Flight => u32::from(
+                        benilla_protocol_wrath::opcode::CMSG_FORCE_FLIGHT_SPEED_CHANGE_ACK,
+                    ),
+                    SpeedKind::FlightBack => u32::from(
+                        benilla_protocol_wrath::opcode::CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK,
+                    ),
                 };
                 Some((
                     opcode,
@@ -9343,6 +9354,9 @@ fn wrath_tap_commands(
                     }
                     (MoveMode::Hover, _) => {
                         u32::from(benilla_protocol_wrath::opcode::CMSG_MOVE_HOVER_ACK)
+                    }
+                    (MoveMode::CanFly, _) => {
+                        u32::from(benilla_protocol_wrath::opcode::CMSG_MOVE_SET_CAN_FLY_ACK)
                     }
                 };
                 Some((
@@ -13356,7 +13370,7 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, entity, remote.rider);
-                    sync_wrath_speeds(world, entity, remote.speeds);
+                    sync_wrath_speeds(world, entity, remote.speeds, *guid == player_guid);
                 }
                 if let Some(leg) = lift_leg {
                     sync_wrath_lift_leg(world, entity, leg);
@@ -13808,7 +13822,7 @@ fn wrath_apply_world(world: &mut World) {
                 }
                 if matches!(kind, EntityKind::Unit | EntityKind::Player) {
                     sync_wrath_rider(world, id, remote.rider);
-                    sync_wrath_speeds(world, id, remote.speeds);
+                    sync_wrath_speeds(world, id, remote.speeds, *guid == player_guid);
                 }
                 if let Some(leg) = lift_leg {
                     sync_wrath_lift_leg(world, id, leg);
@@ -14447,7 +14461,7 @@ fn sync_wrath_lift_leg(world: &mut World, entity: Entity, (ready, share): (bool,
 struct WrathAppliedSpeeds([f32; 9]);
 
 /// The shared mover's six speeds from the nine Wrath `LIVING` speeds; flight, flight back and
-/// pitch rate (slots 5, 6 and 8) have no shared slot.
+/// pitch rate (slots 5, 6 and 8) have no shared slot (our own flight pair goes to the mover).
 fn wrath_move_speeds(s: [f32; 9]) -> MoveSpeeds {
     MoveSpeeds {
         walk: s[0],
@@ -14464,8 +14478,9 @@ fn wrath_move_speeds(s: [f32; 9]) -> MoveSpeeds {
 /// used the stock set, so a unit created mounted, sprinting or slowed, our own body after a map
 /// change while mounted included, moved and was predicted at 7 yd/s until its next forced change.
 /// The digest runs ahead of the frame's gameplay events, so a forced change on the wire after the
-/// create still lands last.
-fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>) {
+/// create still lands last. `own` is our body, whose flight pair the mover keeps
+/// ([`crate::player::Player::flight_speeds`]): a map change while flying arrives this way.
+fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>, own: bool) {
     let Some(speeds) = speeds else {
         return;
     };
@@ -14476,6 +14491,11 @@ fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>
     world
         .entity_mut(entity)
         .insert((UnitSpeeds(wrath_move_speeds(speeds)), stamp));
+    if own {
+        if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+            player.flight_speeds = Some((speeds[5], speeds[6]));
+        }
+    }
 }
 
 /// Seat a unit on its transport for [`crate::transport`]'s rider composition, which carries a
@@ -14593,16 +14613,38 @@ const W_FLAG_ROOT: u32 = 0x800;
 /// `MOVEMENTFLAG_FALLING_FAR`.
 const W_FLAG_FALLING: u32 = 0x1000;
 const W_FLAG_FALLING_FAR: u32 = 0x2000;
+/// 12340 `MOVEMENTFLAG_DESCENDING` (0x0080_0000), the shared word's `CAN_FLY` bit.
+const W_FLAG_DESCENDING: u32 = 0x0080_0000;
+/// 12340 `MOVEMENTFLAG_CAN_FLY` (0x0100_0000), the shared word's `FLYING` bit.
+const W_FLAG_CAN_FLY: u32 = 0x0100_0000;
+/// 12340 `MOVEMENTFLAG_FLYING` (0x0200_0000), the shared word's `ON_TRANSPORT` bit; the movement
+/// writer carries the pitch under it as under `SWIMMING`.
+const W_FLAG_FLYING: u32 = 0x0200_0000;
 
 /// The shared 1.12 controller's movement bits in 12340 placement. Only the meanings that moved
-/// are rewritten: ROOT, FALLING/FALLING_FAR and ON_TRANSPORT; walking, steering, swimming,
-/// levitation/disable-gravity, water-walking, safe-fall and hover share their bits.
+/// are rewritten: ROOT, FALLING/FALLING_FAR, ON_TRANSPORT and the flight bits (CAN_FLY, FLYING,
+/// DESCENDING); walking, steering, swimming, ascending, levitation/disable-gravity,
+/// water-walking, safe-fall and hover share their bits.
 fn wrath_move_flags(flags: u32) -> u32 {
+    use crate::creature_anim::move_flags as f;
     let rooted = flags & 0x1000 != 0;
     let falling = flags & 0x2000 != 0;
     let falling_far = flags & 0x4000 != 0;
     let on_transport = flags & 0x0200_0000 != 0;
-    let mut out = flags & !(0x1000 | 0x2000 | 0x4000 | 0x0200_0000);
+    let can_fly = flags & f::CAN_FLY != 0;
+    let flying = flags & f::FLYING != 0;
+    let descending = flags & f::DESCENDING != 0;
+    let mut out =
+        flags & !(0x1000 | 0x2000 | 0x4000 | 0x0200_0000 | f::CAN_FLY | f::FLYING | f::DESCENDING);
+    if can_fly {
+        out |= W_FLAG_CAN_FLY;
+    }
+    if flying {
+        out |= W_FLAG_FLYING;
+    }
+    if descending {
+        out |= W_FLAG_DESCENDING;
+    }
     if rooted {
         out |= W_FLAG_ROOT;
     }
@@ -14655,6 +14697,10 @@ fn wrath_move_opcode(kind: crate::net::MoveKind) -> u32 {
         MoveKind::SetFacing => op::MSG_MOVE_SET_FACING,
         MoveKind::SetPitch => u32::from(op::MSG_MOVE_SET_PITCH),
         MoveKind::Heartbeat => op::MSG_MOVE_HEARTBEAT,
+        MoveKind::SetFly => u32::from(op::CMSG_MOVE_SET_FLY),
+        MoveKind::StartAscend => u32::from(op::MSG_MOVE_START_ASCEND),
+        MoveKind::StartDescend => u32::from(op::MSG_MOVE_START_DESCEND),
+        MoveKind::StopAscend => u32::from(op::MSG_MOVE_STOP_ASCEND),
     }
 }
 
@@ -18899,6 +18945,30 @@ mod command_tap_tests {
         assert_eq!(body.len(), 30);
     }
 
+    /// Flight's shared bits land on 12340's numbers (`UnitDefines.h:394-397`), and `FLYING`
+    /// carries the pitch as `SWIMMING` does.
+    #[test]
+    fn a_flight_frame_writes_the_12340_flight_bits_and_its_pitch() {
+        use crate::creature_anim::move_flags as f;
+        let (opcode, body) = move_body(
+            crate::net::MoveKind::StartAscend,
+            f::FORWARD | f::CAN_FLY | f::FLYING | f::ASCENDING,
+            0.25,
+            0,
+            None,
+            None,
+        );
+        assert_eq!(opcode, 0x359);
+        assert_eq!(
+            u32_at(&body, 0),
+            0x1 | 0x0040_0000 | 0x0100_0000 | 0x0200_0000
+        );
+        assert_eq!(f32_at(&body, 26), 0.25, "the pitch after the position");
+        assert_eq!(body.len(), 34);
+        assert_eq!(wrath_move_flags(f::DESCENDING), 0x0080_0000);
+        assert_eq!(wrath_move_opcode(crate::net::MoveKind::SetFly), 0x346);
+    }
+
     /// The controller's near-teleport answer goes out in its place among the moves: behind the
     /// one queued before the snap and ahead of the one after it, as packed guid, the order
     /// counter and the client time (`HandleMoveTeleportAck`, `MovementHandler.cpp:278-282`).
@@ -19039,17 +19109,17 @@ mod command_tap_tests {
         let mounted = [2.5f32, 14.0, 4.5, 4.722_222, 2.5, 7.0, 4.5, pi, pi];
         let mut world = World::new();
         let e = world.spawn(UnitSpeeds(default_speeds())).id();
-        sync_wrath_speeds(&mut world, e, Some(mounted));
+        sync_wrath_speeds(&mut world, e, Some(mounted), false);
         assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 14.0);
         assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.turn_rate, pi);
         world.get_mut::<UnitSpeeds>(e).unwrap().0.run = 7.0; // a forced dismount change
-        sync_wrath_speeds(&mut world, e, Some(mounted));
+        sync_wrath_speeds(&mut world, e, Some(mounted), false);
         assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 7.0);
-        sync_wrath_speeds(&mut world, e, None);
+        sync_wrath_speeds(&mut world, e, None, false);
         assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 7.0);
         let mut sprinting = mounted;
         sprinting[1] = 9.8;
-        sync_wrath_speeds(&mut world, e, Some(sprinting));
+        sync_wrath_speeds(&mut world, e, Some(sprinting), true);
         assert_eq!(world.get::<UnitSpeeds>(e).unwrap().0.run, 9.8);
     }
 

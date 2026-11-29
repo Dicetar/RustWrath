@@ -411,6 +411,19 @@ pub(super) fn apply_server_moves(
     // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
     // parked pose, so ack here.
     let speed_acks: Vec<SpeedChangeMessage> = speed_msgs.read().copied().collect();
+    // The flight pair has no shared slot ([`crate::net::UnitSpeeds`]): the mover keeps it.
+    for ack in &speed_acks {
+        use benilla_protocol::messages::SpeedKind;
+        let (fwd, back) = player.flight_speeds.unwrap_or((
+            super::flight::FLIGHT_SPEED,
+            super::flight::FLIGHT_BACK_SPEED,
+        ));
+        match ack.kind {
+            SpeedKind::Flight => player.flight_speeds = Some((ack.speed, back)),
+            SpeedKind::FlightBack => player.flight_speeds = Some((fwd, ack.speed)),
+            _ => {}
+        }
+    }
     if !player.active || player.detached {
         for ack in &speed_acks {
             let _ = net_cmds.0.send(ClientCommand::ForceSpeedAck {

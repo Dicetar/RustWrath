@@ -82,7 +82,18 @@ pub enum SpeedKind {
     Swim,
     SwimBack,
     TurnRate,
+    /// 12340's flight pair (`MOVE_FLIGHT`, `MOVE_FLIGHT_BACK`), which 1.12 has no opcodes for and
+    /// never sends; the shared [`crate::MoveSpeeds`] has no slot, so the mover keeps them itself.
+    Flight,
+    FlightBack,
 }
+
+/// The 12340 flight acks (`Opcodes.h:906-908`): 1.12 has no flight, so no 1.12 session ever
+/// receives a flight change to answer with them.
+const CMSG_FORCE_FLIGHT_SPEED_CHANGE_ACK: u16 = 0x0382;
+const CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK: u16 = 0x0384;
+/// The 12340 can-fly ack (`Opcodes.h:867`), likewise never sent on a 1.12 session.
+const CMSG_MOVE_SET_CAN_FLY_ACK: u16 = 0x0345;
 
 impl SpeedKind {
     /// The `CMSG_FORCE_*_SPEED_CHANGE_ACK` opcode answering this kind's SMSG.
@@ -95,6 +106,8 @@ impl SpeedKind {
             SpeedKind::Swim => opcode::CMSG_FORCE_SWIM_SPEED_CHANGE_ACK,
             SpeedKind::SwimBack => opcode::CMSG_FORCE_SWIM_BACK_SPEED_CHANGE_ACK,
             SpeedKind::TurnRate => opcode::CMSG_FORCE_TURN_RATE_CHANGE_ACK,
+            SpeedKind::Flight => CMSG_FORCE_FLIGHT_SPEED_CHANGE_ACK,
+            SpeedKind::FlightBack => CMSG_FORCE_FLIGHT_BACK_SPEED_CHANGE_ACK,
         }
     }
 }
@@ -110,6 +123,9 @@ pub enum MoveMode {
     WaterWalk,
     FeatherFall,
     Hover,
+    /// 12340's `SMSG_MOVE_SET_CAN_FLY`/`UNSET_CAN_FLY` (`Unit::SetCanFly`): a flying mount or form
+    /// lets the mover take off; no 1.12 packet produces it.
+    CanFly,
 }
 
 impl MoveMode {
@@ -120,6 +136,9 @@ impl MoveMode {
             MoveMode::WaterWalk => 0x1000_0000,
             MoveMode::FeatherFall => 0x2000_0000,
             MoveMode::Hover => 0x4000_0000,
+            // The shared word's `MOVEFLAG_CAN_FLY` (vmangos's 1.12 numbering); the Wrath wire
+            // remaps it to 12340's `0x0100_0000`.
+            MoveMode::CanFly => 0x0080_0000,
         }
     }
 
@@ -133,6 +152,7 @@ impl MoveMode {
             (MoveMode::WaterWalk, _) => opcode::CMSG_MOVE_WATER_WALK_ACK,
             (MoveMode::FeatherFall, _) => opcode::CMSG_MOVE_FEATHER_FALL_ACK,
             (MoveMode::Hover, _) => opcode::CMSG_MOVE_HOVER_ACK,
+            (MoveMode::CanFly, _) => CMSG_MOVE_SET_CAN_FLY_ACK,
         }
     }
 

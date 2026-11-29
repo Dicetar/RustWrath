@@ -161,6 +161,9 @@ pub(crate) struct MoveModes {
     /// `MOVEFLAG_LEVITATING` (GM `.cheat fly`), merged unacked from a server-authored move: the
     /// swim decision does not run while it is set (`0x6030d2`), so a server-set swim is flight.
     pub(crate) levitating: bool,
+    /// Can fly (`SMSG_MOVE_SET_CAN_FLY`, a flying mount or form): Space takes off and a fall
+    /// 1.5 yd above the ground turns into flight ([`super::flight`]).
+    pub(crate) can_fly: bool,
 }
 
 impl MoveModes {
@@ -171,6 +174,7 @@ impl MoveModes {
             MoveMode::WaterWalk => self.water_walking = apply,
             MoveMode::FeatherFall => self.feather_fall = apply,
             MoveMode::Hover => self.hover = apply,
+            MoveMode::CanFly => self.can_fly = apply,
         }
     }
 
@@ -194,6 +198,9 @@ impl MoveModes {
         }
         if self.levitating {
             flags |= f::LEVITATING;
+        }
+        if self.can_fly {
+            flags |= f::CAN_FLY;
         }
         flags
     }
@@ -497,6 +504,18 @@ pub struct Player {
     /// Swimming (`MOVEFLAG_SWIMMING`): the water over the feet crossed the swim-enter depth,
     /// latched with hysteresis ([`super::swim::update_swimming`]).
     pub(crate) swimming: bool,
+    /// Flying (`MOVEFLAG_FLYING`): the free 3D mover a flying mount or form takes off into, the
+    /// swim mover without its water ([`super::flight`]).
+    pub(crate) flying: bool,
+    /// The climb while flying: +1 ascending (Space held), -1 descending (X held), 0 level.
+    pub(crate) climb: i8,
+    /// When this flight began (`Time::elapsed_secs`), for the landing's grace
+    /// ([`super::flight::LANDING_GRACE`]).
+    pub(super) flight_since: f32,
+    /// The server's flight speeds (forward, back; yd/s), or `None` for the stock pair.
+    pub(crate) flight_speeds: Option<(f32, f32)>,
+    /// A `CMSG_MOVE_SET_FLY` the flight edge owes the wire this frame.
+    pub(super) flight_send: bool,
     /// Our body's collision height, of which every swim depth line is a fraction. The component's
     /// own type, so `Player::default()` gives [`DEFAULT_COLLISION_HEIGHT`] rather than 0, which
     /// would swim on dry land.
@@ -1076,6 +1095,7 @@ mod move_mode_tests {
             (MoveMode::WaterWalk, f::WATER_WALKING),
             (MoveMode::FeatherFall, f::SAFE_FALL),
             (MoveMode::Hover, f::HOVER),
+            (MoveMode::CanFly, f::CAN_FLY),
         ] {
             let mut modes = MoveModes::default();
             assert_eq!(modes.wire_flags(), 0);
