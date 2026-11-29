@@ -8108,7 +8108,7 @@ fn poll_session_replies(
         return;
     }
     let now = time.elapsed_secs_f64();
-    let changed = last.map_or(true, |previous| previous != stats);
+    let changed = last.is_none_or(|previous| previous != stats);
     let overflowed = last.is_some_and(|previous| stats.overflowed > previous.overflowed);
     let emit = if changed {
         now - *last_emit >= SESSION_REPLY_HEALTH_WINDOW_SECS || overflowed
