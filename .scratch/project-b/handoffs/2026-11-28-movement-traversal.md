@@ -4,7 +4,7 @@ Status: landed on main; owner runtime matrix open
 Owner: Claude Code (Opus 5.5)
 Branch: fix/movement-traversal
 Issue: 23, 24, 21 (traceability; this note supersedes the Northshire traversal assignment)
-Next: the owner runs the six-row matrix below; the first open engineering item is flight
+Next: the owner runs the runtime matrix below; the open engineering items are flight animation and vehicles
 
 Base: `47e5e28b0`. Source investigation against the 12340 reference (pin `e67b6ffe`, clean) and
 the WM_BridgeLab AzerothCore source. No Cargo, client, server, account or DB use. `rustfmt
@@ -77,9 +77,9 @@ Focused cases (4): `updates::tests::a_transport_create_keeps_its_path_clock`,
 
 | Area | Production path | Disposition | Play it affects |
 |---|---|---|---|
-| 1. Ground movement, server agreement | shared streamer → tap (`wrath_move_packet`, 1.12↔12340 flag remap `wrath_move_flags`); forced speeds/modes/knockback/control as `SessionEvent`s; near teleport now through the shared snap | implemented; runtime evidence needed | every character, every map |
+| 1. Ground movement, server agreement | shared streamer → tap (`wrath_move_packet`, 1.12↔12340 flag remap `wrath_move_flags`, inverse `wrath_shared_move_flags`); forced speeds/modes/knockback/control as `SessionEvent`s; near teleport through the shared snap; create-block speeds installed; observed players through the shared relay chain | implemented; runtime evidence needed | every character, every map; every other player you see |
 | 2. Geometry and streaming | shared terrain/WMO/doodad colliders, settle hold on login, teleport and worldport | implemented, shared with 1.12; gameobjects now placed by their full world rotation; runtime evidence needed | slopes, stairs, interiors, doorways, bridges |
-| 3. Water, flight, mode changes | shared swim and liquid; mount speed by forced speed | water implemented; **flight unsupported** (`SMSG_MOVE_SET_CAN_FLY`/gravity decoded, not applied, not acked: `wrath.rs` `wrath_move_mode`) | swimming everywhere; every flying mount and flight form |
+| 3. Water, flight, mode changes | shared swim and liquid; mount speed by forced speed and by the create block; flight in `player/flight.rs` on the swim mover | water implemented; flight implemented (runtime pending), flying animation not chosen; gravity orders unsupported | swimming everywhere; every flying mount and flight form |
 | 4. Moving frames, control | `transport.rs` tick, `player/ride.rs` board by support; possession and client control in `wire_in` | transports **were unsupported, now armed**; called lifts held at their stops; passengers carried on the deck (runtime pending); vehicles partial | lifts, boats, zeppelins, trams, vehicles |
 | 5. Map transitions | session `NEW_WORLD` → `Loading` → ack; app `WorldTransfer` teardown, `Player` reset, re-seize, settle | implemented; near teleport, stale-move and crossing-seat defects fixed (runtime) | hearth, portals, dungeon entry/exit, zeppelin and boat crossings |
 | 6. Interaction after movement | range from the `SelfPlayer` transform (`target/cursor_mode.rs`, `ui_session/latch.rs`) | implemented; depends on fixes 1 and 2 for teleports and decks; runtime evidence needed | NPCs, objects, corpses after stops, on decks, inside buildings |
@@ -113,17 +113,46 @@ Focused cases this pass: one new (`transport::tests::a_called_lift_waits_at_the_
 assertions added to `a_transport_create_keeps_its_path_clock_and_world_rotation` (renamed), the
 updates transport-flag case, and `a_wrath_transport_create_arms_the_shared_tick`.
 
+## Third pass (2026-11-29, overnight): `67b36a40f`, `6881c338f`, `66d20f03f`, `4454052de`
+
+- **Create-block speeds** (`67b36a40f`). The Wrath spawn gave every unit the stock speed set and
+  never read the nine `LIVING` speeds (`Object.cpp:349-357`), so a unit created mounted, sprinting
+  or slowed, our own body after a map change while mounted included, moved and was predicted at
+  7 yd/s until its next forced change. `sync_wrath_speeds` installs them once per delivered block
+  (stamped, so a re-digest cannot undo a forced change since; the digest runs ahead of the frame's
+  gameplay events, so a forced change after the create lands last).
+- **Flight** (`6881c338f`, was item 1). `SMSG_MOVE_SET_CAN_FLY` is applied (`MoveMode::CanFly`,
+  `MoveModes::can_fly`) and acked (`CMSG_MOVE_SET_CAN_FLY_ACK`); forced flight speeds are acked and
+  kept on `Player::flight_speeds`. `player/flight.rs` follows 12340 (`Script_JumpOrAscendStart`,
+  `StartFlight`, `StopFlying`, `CGUnit_C::UpdateFlightStatus`, `PlotAscendDescend`): Space with
+  the grant takes off, a fall above 1.5 yd turns into flight, a flyer under 1.5 yd for 2 s lands,
+  water, a revoked grant or a launch end it; flight rides the swim mover without its water, and
+  Space/X held (the Wrath bindings' pitch bits) climb and descend at 45°. The wire carries
+  `CAN_FLY`/`FLYING` (with pitch)/`ASCENDING`/`DESCENDING` at 12340's numbers (shared bits
+  `0x0080_0000`, `0x0100_0000`, `0x0040_0000`, app-internal `0x0800_0000`), `CMSG_MOVE_SET_FLY` at
+  take-off and landing and the ascend/descend relays. Deviation: the landing grace runs from every
+  take-off, not only automatic ones.
+- **Observed players** (`66d20f03f`, `4454052de`). Wrath folded every `MSG_MOVE_*` relay into the
+  reducer and the digest snapped the observed player to it: no relay queue, no dead-reckoning, no
+  world resolve, no locomotion flags; another player moved in jumps at heartbeat rate. Relays (and
+  an observer's near-teleport) are now decoded whole (`updates::relayed_movement`) and translated
+  onto the shared `SessionEvent::UnitMove`, so the 1.12 relay chain (`net::motion`) drives them;
+  the digest no longer snaps a mover that chain owns. Observed flyers are dead-reckoned pitched
+  and unresolved against the ground. `MSG_MOVE_ROOT` no longer falls to the 1.12 decoder.
+
+Focused cases: `flight::tests` (3), `a_wrath_create_installs_its_speeds_once_per_block`,
+`a_flight_frame_writes_the_12340_flight_bits_and_its_pitch`, `a_relays_flags_map_back_to_the_shared_word`,
+`updates::tests::a_relay_keeps_its_pitch_fall_time_and_jump`; the mode-bit case gained `CanFly`.
+
 ## Remaining defects, in priority order
 
-1. **Flight** (deferred to the nightly backlog: the alpha route never flies). No flight controller;
-   the shared flag word is 1.12's, where `0x02000000` is `ON_TRANSPORT`, so it cannot hold
-   12340's `FLYING` (`0x02000000`) or `CAN_FLY` (`0x01000000`); `SMSG_MOVE_SET_CAN_FLY` is neither
-   applied nor acked. The shared word has `0x0080_0000` and `0x0100_0000` free for app-internal
-   can-fly/flying bits that `wrath_move_flags` would remap. GM flight's uncapped `swim_step`
-   (`swim.rs`, `levitating`) is the 3D integrator to reuse. Start: `wrath.rs` `wrath_move_mode` and
-   the `MoveModeAck` arm, `player/state.rs` `MoveModes`, `player/swim.rs`, `wrath_speed_kind`
-   (flight speeds). Visible: a flying mount runs on the ground.
-2. Vehicles partial (seat ack, vehicle UI); out of the alpha route.
+1. **Flying animation.** A flyer's pose word carries `FLYING` in place of `SWIMMING`, so the body
+   and mount play their ground locomotion in the air; the mount's fly animations are not chosen.
+   Start: `creature_anim` selection on `move_flags::FLYING`.
+2. **Observed flyers' speed.** The shared `MoveSpeeds` has no flight slot, so an observed flyer is
+   predicted at its run speed between relays and the reconcile closes the gap; a climb with no
+   direction key is not predicted. Start: `net::current_speed`, `net/motion/remote.rs` `advance`.
+3. Vehicles partial (seat ack, vehicle UI, gravity orders); out of the alpha route.
 
 ## Runtime matrix (owner-driven; recorder and `WOW_MOVE_TRACE_TAGS=ride` on)
 
@@ -136,7 +165,9 @@ updates transport-flag case, and `a_wrath_transport_create_arms_the_shared_tick`
 | Tilted gameobject (a leaning sign, cart or fence) | look at it | drawn at its spawn tilt vs standing upright |
 | Moving transport (Menethil–Theramore boat; Orgrimmar–Undercity zeppelin) | board at the dock, ride, cross the map seam | boat path on time, `ride` trace shows the deck, a standing passenger stays on the deck, arrival on the far map aboard vs dropped into the sea |
 | Dungeon entrance (Deadmines portal) | walk in, walk out while holding W | loads, first move on the new map, no snap to the old map's pose (stale-move fix) |
-| Open water and a flying area | swim, dive, surface; mount a flying mount in Northrend | swim edges; flight unsupported, visibly ground-bound |
+| Open water and a flying area | swim, dive, surface; mount a flying mount in Northrend or Outland, press Space, fly, hold Space and X, land | swim edges; take-off on Space vs a jump (grant not applied); climb/descend; lands after 2 s near the ground; no server correction while flying (wire bits wrong) |
+| Another player nearby (a second account, or any player in a city) | watch them run, strafe, jump, Blink, fly | smooth running with run animation (relay chain) vs jumps between heartbeats (old snap); Blink snaps without sliding |
+| Mounted map change | ride a ground mount through a dungeon portal or take a zeppelin mounted | arrival at mount speed (create-block speeds) vs 7 yd/s until the next speed change |
 
 ## Coordination
 
