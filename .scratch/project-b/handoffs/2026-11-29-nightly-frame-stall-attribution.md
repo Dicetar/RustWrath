@@ -4,7 +4,7 @@ Status: ready to merge
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/frame-stall-attribution
 Issue: none
-Next: read the single CI run; no Cargo, client, server or game data was run
+Next: the integrator can land; no Cargo, client, server or game data was run
 
 Base: `origin/main` `2f66b9717` (latest main at admission).
 Basis: the owner's 2026-11-28 assessment rates performance/session resilience at 50-65% P1 and
@@ -47,7 +47,8 @@ loot click" or "the frame after the quest accept".
 - Static parser: `collect-diagnostics.ps1` parses with 0 errors.
 - No Cargo, client, server or game data locally. CI compiles the workspace and runs the
   `benilla-app` tests because this push changes that crate.
-- CI: not run yet. The branch's single code push is the final push for this task.
+- CI 46208953618 (push `682666187`): **success**, `gates` 21m23s and `windows` 27m4s.
+  `changed` selected `benilla-app` on both jobs, so the new focused tests actually ran.
 
 ## Boundaries
 
