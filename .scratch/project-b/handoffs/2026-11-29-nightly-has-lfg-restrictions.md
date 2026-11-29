@@ -34,8 +34,10 @@ not from the Dungeon Finder queue.
 - CI 46294609547 (first push ae9b464d9): **failed**; the app-level test used the default party
   harness, which builds the 1.12 VM where `HasLFGRestrictions` is absent by design. Fixed in
   81da6fa74 by building the test app with `UiScript::with_target(Wrath335)`.
-- CI 46296283639 (main 81da6fa74): **success**, `gates` and `windows`; the UI getter and the
-  app-level feed test both ran.
+- CI 46296283639 (main 81da6fa74): **success**, `gates` and `windows`. The app-level feed test
+  ran in `gates`, `player-tests` and `windows`; the `benilla-ui` unit test compiled but this
+  run's changed-package selection did not execute the `benilla-ui` test binary. The app test
+  exercises the installed native through the real feed, which is the stronger check.
 
 ## Boundaries
 
