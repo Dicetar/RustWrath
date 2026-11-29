@@ -3,7 +3,7 @@
 //! observations are nil; a hidden-duration aura uses the client's numeric zero convention.
 //! Timed entries use the native receipt's presentation anchor, never the query's time.
 
-use super::{Model, host};
+use super::{host, Model};
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,15 +241,13 @@ mod tests {
 
         assert!(filter.keeps(&aura(true), 7));
         assert!(!filter.keeps(&aura(false), 7));
-        assert!(
-            Filter::parse(
-                &lua,
-                Value::String(lua.create_string("HELPFUL").unwrap()),
-                None,
-            )
-            .unwrap()
-            .keeps(&aura(false), 7)
-        );
+        assert!(Filter::parse(
+            &lua,
+            Value::String(lua.create_string("HELPFUL").unwrap()),
+            None,
+        )
+        .unwrap()
+        .keeps(&aura(false), 7));
     }
 }
 
