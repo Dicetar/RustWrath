@@ -8,7 +8,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\collect-diagnostics.ps1
 
 The collector reads a snapshot of the latest launcher's stdout/stderr without stopping
 the client. It writes `benilla-config/Logs/Launcher/latest-diagnostics.md` and `.json`.
-Use `-RunDir` to select a specific run and `-OutFile` to keep a separate report.
+From an assembled candidate it uses the same state root as the launcher,
+`%LOCALAPPDATA%\RustWrath\benilla-config`, instead of looking inside the immutable candidate;
+`-StateHome <absolute path>` selects the launcher's custom state root. Use `-RunDir` to select
+a specific run and `-OutFile` to keep a separate report.
 Each subsystem finding includes occurrence count and first/last log file and line.
 One finding can belong to multiple subsystems; category totals are not additive.
 

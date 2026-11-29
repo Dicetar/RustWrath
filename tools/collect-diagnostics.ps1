@@ -22,14 +22,32 @@
 param(
     [string]$RunDir,
     [string]$OutFile,
-    [string]$ObservationsFile
+    [string]$ObservationsFile,
+    # The same state root the launcher used. Defaults match launch-client.ps1: an assembled
+    # candidate logs under %LOCALAPPDATA%, a checkout under its own benilla-config.
+    [string]$StateHome
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$stateRoot = if ($env:BENILLA_HOME) { $env:BENILLA_HOME } else { Join-Path $repoRoot 'benilla-config' }
+$isPackage = Test-Path -LiteralPath (Join-Path $repoRoot 'release-manifest.json') -PathType Leaf
+if (![string]::IsNullOrWhiteSpace($StateHome)) {
+    if (![IO.Path]::IsPathRooted($StateHome)) {
+        throw 'StateHome must be an absolute path'
+    }
+    $stateRoot = [IO.Path]::GetFullPath($StateHome)
+} elseif ($env:BENILLA_HOME) {
+    $stateRoot = $env:BENILLA_HOME
+} elseif ($isPackage) {
+    if (!$env:LOCALAPPDATA) {
+        throw 'LOCALAPPDATA is unavailable for this assembled candidate; pass -StateHome explicitly.'
+    }
+    $stateRoot = Join-Path $env:LOCALAPPDATA 'RustWrath\benilla-config'
+} else {
+    $stateRoot = Join-Path $repoRoot 'benilla-config'
+}
 $launcherRoot = Join-Path $stateRoot 'Logs\Launcher'
 $interactionRoot = Join-Path $stateRoot 'Logs\InteractionDiagnostics'
 
@@ -89,6 +107,7 @@ foreach ($p in @($stderrPath, $stdoutPath)) {
 # Locate the latest InteractionDiagnostics flight-recorder snapshot (.jsonl) if present
 $snapshotPath = $null
 $snapshotHeader = $null
+$snapshotStale = $false
 if (Test-Path -LiteralPath $interactionRoot) {
     $runStartTime = (Get-Item -LiteralPath $RunDir).CreationTimeUtc.AddSeconds(-5)
     $candidateSnapshots = @(Get-ChildItem -LiteralPath $interactionRoot -Filter 'interaction-*.jsonl' -File |
@@ -96,6 +115,7 @@ if (Test-Path -LiteralPath $interactionRoot) {
     $matchingSnapshot = $candidateSnapshots | Where-Object { $_.LastWriteTimeUtc -ge $runStartTime } | Select-Object -First 1
     if (-not $matchingSnapshot -and $candidateSnapshots.Count -gt 0) {
         $matchingSnapshot = $candidateSnapshots[0]
+        $snapshotStale = $true
     }
     if ($matchingSnapshot) {
         $snapshotPath = $matchingSnapshot.FullName
@@ -583,9 +603,13 @@ Set-Content -LiteralPath $ticketsPath -Value $ticketsReport.ToString() -Encoding
 # Build comprehensive Diagnostic Report
 $report = New-Object System.Text.StringBuilder
 [void]$report.AppendLine("# RustWrath In-Game Diagnostic & Triage Report")
+[void]$report.AppendLine("- **State Root:** ``$stateRoot``")
 [void]$report.AppendLine("- **Run Directory:** ``$RunDir``")
 if ($snapshotPath) {
     [void]$report.AppendLine("- **Flight Recorder Snapshot:** ``$snapshotPath`` (run_id: ``$($snapshotHeader.run_id)``, received: $($snapshotHeader.received), dropped: $($snapshotHeader.dropped))")
+    if ($snapshotStale) {
+        [void]$report.AppendLine("- **Snapshot timing:** **WARNING** the newest snapshot predates this run; it may describe an earlier launch. Do not attribute its rows to this run.")
+    }
 } else {
     [void]$report.AppendLine("- **Flight Recorder Snapshot:** None found")
 }
@@ -714,8 +738,10 @@ Set-Content -LiteralPath $OutFile -Value $reportText -Encoding UTF8
 $jsonPath = [System.IO.Path]::ChangeExtension($OutFile, '.json')
 [pscustomobject]@{
     schemaVersion          = 2
+    stateRoot              = $stateRoot
     runDirectory           = $RunDir
     flightRecorderSnapshot = $snapshotPath
+    flightRecorderSnapshotPredatesRun = $snapshotStale
     generated              = (Get-Date -Format o)
     scannedLines           = $lines.Count
     readyTickets           = @($readyTickets.ToArray())
