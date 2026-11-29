@@ -174,6 +174,13 @@ pub enum PartyRequest {
 }
 
 impl super::UiScript {
+    /// `CGPartyInfo::SetLfgRestricted` (`0x52C0D0`): the group type's LFG-restricted bit, which
+    /// `HasLFGRestrictions` (`0x52C350`) reads. The reference signals `PARTY_LFG_RESTRICTED` on a
+    /// change; the feed pushes this value on the same edge.
+    pub fn set_party_lfg_restricted(&mut self, restricted: bool) {
+        self.model_mut().party_lfg_restricted = restricted;
+    }
+
     /// Push the roster snapshot, replacing it, and run `SMSG_GROUP_LIST`'s ready-check leg over the
     /// new roster. The app fires the `PARTY_*` events.
     pub fn set_party(&mut self, state: PartyState) {

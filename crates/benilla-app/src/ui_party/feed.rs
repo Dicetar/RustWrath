@@ -28,6 +28,8 @@ use crate::query_cache::Ask;
 pub(crate) struct FedParty {
     units: [Option<UnitState>; 4],
     pushed_party: Option<PartyState>,
+    /// The group type's LFG-restricted bit, for `HasLFGRestrictions`.
+    lfg_restricted: bool,
     /// The gate's counters: the name cache's landed generation (other feeds' per-frame resolves
     /// defeat its `is_changed`) and the area under us (our raid row's zone).
     names_generation: gate::Watch,
@@ -270,6 +272,10 @@ pub(crate) const RAID_PET_TOKENS: [&str; 40] = [
 
 /// `SMSG_GROUP_LIST`'s first byte for a raid; 0 is a party (vmangos `Group/Group.h:119`).
 pub(crate) const GROUPTYPE_RAID: u8 = 1;
+
+/// The group-type byte's LFG-restricted bit (`Group.h:84-94`; `Player_C.cpp:11739` shifts it
+/// from bit 2). `HasLFGRestrictions` answers it.
+pub(crate) const GROUPTYPE_LFG_RESTRICTED: u8 = 0x04;
 
 /// The subgroup bits (0-2) of a member's flags byte; `0x80` is the assistant bit.
 pub(crate) const GROUP_MEMBER_SUBGROUP: u8 = 0x07;
@@ -760,6 +766,15 @@ fn push_group(
         gate.audit("feed_party", "the roster snapshot");
         script.set_party(fresh.clone());
         fed.pushed_party = Some(fresh);
+    }
+
+    // `CGPartyInfo::SetLfgRestricted` (`0x52C0D0`): the group type's `0x04` bit, which the
+    // reference signals on a change. The getter reads the pushed value.
+    let lfg_restricted = group.group_type & GROUPTYPE_LFG_RESTRICTED != 0;
+    if fed.lfg_restricted != lfg_restricted {
+        gate.audit("feed_party", "the LFG restriction bit");
+        script.set_party_lfg_restricted(lfg_restricted);
+        fed.lfg_restricted = lfg_restricted;
     }
 
     for (i, token) in PARTY_TOKENS.iter().enumerate() {
@@ -3076,6 +3091,36 @@ mod tests {
             GROUPTYPE_RAID,
             "the drain's echo"
         );
+    }
+
+    /// `HasLFGRestrictions` reads the group type's `0x04` bit through the feed's push.
+    #[test]
+    fn the_lfg_restricted_group_bit_reaches_the_native() {
+        let mut app = app();
+        seat_self(&mut app);
+        let list = |app: &mut App, group_type: u8| {
+            app.world_mut().resource_mut::<GroupState>().apply_list(
+                group_type,
+                0,
+                vec![listed(1, 0)],
+                ME,
+                None,
+                Some(ME),
+            );
+            frame(app);
+        };
+        let has = |app: &mut App| {
+            app.world_mut()
+                .non_send_resource::<UiScript>()
+                .eval::<bool>("return HasLFGRestrictions()")
+                .unwrap()
+        };
+        list(&mut app, 0);
+        assert!(!has(&mut app));
+        list(&mut app, GROUPTYPE_LFG_RESTRICTED);
+        assert!(has(&mut app));
+        list(&mut app, 0);
+        assert!(!has(&mut app));
     }
 
     /// The kicks among the commands sent, `name:<name>` or `guid:<guid>`, in order.

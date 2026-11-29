@@ -1419,16 +1419,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `HasLFGRestrictions` (`Script_HasLFGRestrictions`, `0x52C350`): `CGPartyInfo::m_lfgRestricted`,
+    // the group type's `0x04` bit (`Player_C.cpp:11739`), pushed by the party feed.
     lua.globals().set(
         "HasLFGRestrictions",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "HasLFGRestrictions",
-                    "LFG group-looting restriction state is not projected yet",
-                );
-            Ok(false)
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.party_lfg_restricted)
         })?,
     )?;
     lua.globals().set(
@@ -5536,6 +5533,17 @@ mod tests {
         // The achievement getters are answered from the DBC catalog now, so a VM without
         // one is the honest false, not an unsupported-native warning.
         assert!(!warns.iter().any(|w| w.contains("CanShowAchievementUI")));
+    }
+
+    /// `HasLFGRestrictions` is `CGPartyInfo::m_lfgRestricted`, the group type's `0x04` bit.
+    #[test]
+    fn has_lfg_restrictions_reads_the_pushed_group_bit() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        assert!(!s.eval::<bool>("return HasLFGRestrictions()").unwrap());
+        s.set_party_lfg_restricted(true);
+        assert!(s.eval::<bool>("return HasLFGRestrictions()").unwrap());
+        s.set_party_lfg_restricted(false);
+        assert!(!s.eval::<bool>("return HasLFGRestrictions()").unwrap());
     }
 
     /// The arena-season getters are the runtime's world states 3191/3901; a miss is 0.
