@@ -1192,19 +1192,43 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, _unit: Value| Ok(0.0f64))?,
     )?;
     // `GetExpertise()`/`GetExpertisePercent()`: the main/offhand expertise pair the stock
-    // paper doll reads (`PaperDollFrame.lua:1026`); the client has the rating tables, not a
-    // projected expertise value, so both answer 0.
+    // paper doll reads (`PaperDollFrame.lua:1026`). Wrath streams both values in the player
+    // descriptor; the percent form converts rating points at 0.25 percentage points each.
     lua.globals().set(
         "GetExpertise",
-        lua.create_function(|_, ()| Ok((0.0f64, 0.0f64)))?,
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let stats = model.player_combat_stats.as_ref();
+            Ok((
+                f64::from(stats.map_or(0, |s| s.expertise)),
+                f64::from(stats.map_or(0, |s| s.offhand_expertise)),
+            ))
+        })?,
     )?;
     lua.globals().set(
         "GetExpertisePercent",
-        lua.create_function(|_, ()| Ok(0.0f64))?,
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let stats = model.player_combat_stats.as_ref();
+            Ok((
+                f64::from(stats.map_or(0, |s| s.expertise)) * 0.25,
+                f64::from(stats.map_or(0, |s| s.offhand_expertise)) * 0.25,
+            ))
+        })?,
     )?;
-    // The defense/skill block readouts the same paper doll updates; no value is projected.
-    lua.globals()
-        .set("GetShieldBlock", lua.create_function(|_, ()| Ok(0.0f64))?)?;
+    // `GetShieldBlock()` reads PLAYER_SHIELD_BLOCK, a flat block-value field.
+    lua.globals().set(
+        "GetShieldBlock",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(f64::from(
+                model
+                    .player_combat_stats
+                    .as_ref()
+                    .map_or(0.0, |s| s.shield_block),
+            ))
+        })?,
+    )?;
     lua.globals().set(
         "GetDodgeBlockParryChanceFromDefense",
         lua.create_function(|_, ()| Ok(0.0f64))?,
@@ -1829,6 +1853,42 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(f64::from(model.player_crit_percentage))
+        })?,
+    )?;
+    // `GetRangedCritChance()` (`ScriptEvents_Scripts.cpp:1212`): the ranged crit percentage
+    // streamed in `PLAYER_RANGED_CRIT_PERCENTAGE`, or 0 before the player snapshot arrives.
+    lua.globals().set(
+        "GetRangedCritChance",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(f64::from(
+                model
+                    .player_combat_stats
+                    .as_ref()
+                    .map_or(0.0, |s| s.ranged_crit_percent),
+            ))
+        })?,
+    )?;
+    // `GetSpellCritChance(school)` (`ScriptEvents_Scripts.cpp:1550`): 1-based school index
+    // into the seven `PLAYER_SPELL_CRIT_PERCENTAGE1` floats.
+    lua.globals().set(
+        "GetSpellCritChance",
+        lua.create_function(|lua, school: Value| {
+            let school = crate::script::binding_abi::number_arg(
+                lua,
+                school,
+                "Usage: GetSpellCritChance(school)",
+            )?;
+            if !(1..=7).contains(&school) {
+                return Err(mlua::Error::runtime("Usage: GetSpellCritChance(school)"));
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(f64::from(
+                model
+                    .player_combat_stats
+                    .as_ref()
+                    .map_or(0.0, |s| s.spell_crit_percent[(school - 1) as usize]),
+            ))
         })?,
     )?;
 
@@ -5412,10 +5472,28 @@ mod tests {
         );
 
         s.set_player_combat_stats(Some(UnitCombatStats {
+            expertise: 16,
+            offhand_expertise: 8,
+            shield_block: 42.0,
+            ranged_crit_percent: 12.5,
+            spell_crit_percent: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
             spell_damage_done: [10, 22, 35, 0, 18, 0, 44],
             spell_healing_done: 128,
             ..Default::default()
         }));
+        assert_eq!(
+            s.eval::<(i64, i64)>("return GetExpertise()").unwrap(),
+            (16, 8)
+        );
+        assert_eq!(
+            s.eval::<(f64, f64)>("return GetExpertisePercent()")
+                .unwrap(),
+            (4.0, 2.0)
+        );
+        assert_eq!(s.eval::<f64>("return GetShieldBlock()").unwrap(), 42.0);
+        assert_eq!(s.eval::<f64>("return GetRangedCritChance()").unwrap(), 12.5);
+        assert_eq!(s.eval::<f64>("return GetSpellCritChance(3)").unwrap(), 3.0);
+        assert!(s.run("GetSpellCritChance(0)").is_err());
         assert_eq!(s.eval::<i64>("return GetSpellBonusDamage(1)").unwrap(), 10);
         assert_eq!(s.eval::<i64>("return GetSpellBonusDamage(3)").unwrap(), 35);
         assert_eq!(s.eval::<i64>("return GetSpellBonusDamage(7)").unwrap(), 44);
