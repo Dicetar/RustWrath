@@ -201,8 +201,9 @@ fn move_set_speed_kind(opcode: u16) -> Option<SpeedKind> {
 /// mover's packed guid and `MovementInfo`, then the new speed. The pose rides the mover's next
 /// relay; only the speed is taken here.
 fn read_move_set_speed(kind: SpeedKind, b: &[u8]) -> Result<ServerEvent> {
-    let mut r = Reader::new(b);
-    let movement = crate::updates::relayed_movement(&mut r)?;
+    let mut info = crate::updates::Reader::new(b);
+    let movement = crate::updates::relayed_movement(&mut info)?;
+    let mut r = Reader::new(&b[info.at..]);
     let speed = r.f32()?;
     finish(&r)?;
     Ok(ServerEvent::SpeedChanged {

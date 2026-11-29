@@ -7651,17 +7651,14 @@ mod tests {
     /// `MovementInfo`, then the speed, read as that unit's speed change.
     #[test]
     fn an_observers_speed_relay_is_the_movers_speed_change() {
-        let info: Vec<u8> = [0u32.to_le_bytes().as_slice(), &0u16.to_le_bytes()]
-            .concat()
-            .into_iter()
-            .chain(1234u32.to_le_bytes())
-            .chain(
-                [1.0f32, 2.0, 3.0, 0.5]
-                    .into_iter()
-                    .flat_map(f32::to_le_bytes),
-            )
-            .chain(0u32.to_le_bytes())
-            .collect();
+        let mut info: Vec<u8> = Vec::new();
+        info.extend_from_slice(&0u32.to_le_bytes()); // flags
+        info.extend_from_slice(&0u16.to_le_bytes()); // flags2
+        info.extend_from_slice(&1234u32.to_le_bytes()); // time
+        for v in [1.0f32, 2.0, 3.0, 0.5] {
+            info.extend_from_slice(&v.to_le_bytes());
+        }
+        info.extend_from_slice(&0u32.to_le_bytes()); // fall time
         let body = mover_body(&[&info, &14.0f32.to_le_bytes()]);
         assert_eq!(
             mover_event(crate::opcode::MSG_MOVE_SET_RUN_SPEED, &body),
