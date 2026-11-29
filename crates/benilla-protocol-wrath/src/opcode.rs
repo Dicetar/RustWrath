@@ -773,6 +773,18 @@ pub const CMSG_SAVE_EQUIPMENT_SET: u32 = 0x4BD;
 pub const CMSG_EQUIPMENT_SET_USE: u32 = 0x4D5;
 pub const SMSG_USE_EQUIPMENT_SET_RESULT: u16 = 0x4D6;
 
+/// The speed relays an observer receives when a mover acks a forced change
+/// (`HandleForceSpeedChangeAck`'s `ACK_RESPONSE` column, `Unit.h:650-661`).
+pub const MSG_MOVE_SET_RUN_SPEED: u16 = 0x0CD;
+pub const MSG_MOVE_SET_RUN_BACK_SPEED: u16 = 0x0CF;
+pub const MSG_MOVE_SET_WALK_SPEED: u16 = 0x0D1;
+pub const MSG_MOVE_SET_SWIM_SPEED: u16 = 0x0D3;
+pub const MSG_MOVE_SET_SWIM_BACK_SPEED: u16 = 0x0D5;
+pub const MSG_MOVE_SET_TURN_RATE: u16 = 0x0D8;
+pub const MSG_MOVE_SET_FLIGHT_SPEED: u16 = 0x37E;
+pub const MSG_MOVE_SET_FLIGHT_BACK_SPEED: u16 = 0x380;
+pub const MSG_MOVE_SET_PITCH_RATE: u16 = 0x45B;
+
 /// Achievement packets (`Opcodes.h`; `AchievementMgr.cpp`).
 pub const SMSG_ACHIEVEMENT_EARNED: u16 = 0x468;
 pub const CMSG_QUERY_INSPECT_ACHIEVEMENTS: u32 = 0x46B;

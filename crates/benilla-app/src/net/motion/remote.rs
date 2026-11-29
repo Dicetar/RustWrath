@@ -378,6 +378,7 @@ pub(in crate::net) fn extrapolate_remote_units(
             // Modes from `SMSG_SPLINE_MOVE_*`, which vmangos sends only for a unit it drives; a
             // player's ride the pose, so the union is the reference's one `CMovement+0x40` word.
             Option<&crate::net::UnitMoveModes>,
+            Option<&crate::net::UnitFlightSpeeds>,
         ),
         (Without<Spline>, Without<ActiveMover>),
     >,
@@ -385,7 +386,7 @@ pub(in crate::net) fn extrapolate_remote_units(
     use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
-    for (e, mut t, mut rm, speeds, twist, latched, riding, guid, granted) in &mut q {
+    for (e, mut t, mut rm, speeds, twist, latched, riding, guid, granted, flight) in &mut q {
         if benilla_assets::trace::enabled() {
             let silent = now_ms - rm.last_apply_ms;
             let moving = rm.flags & move_flags::ANY_MOVE != 0;
@@ -398,7 +399,14 @@ pub(in crate::net) fn extrapolate_remote_units(
                 warned.remove(&e);
             }
         }
-        let s = speeds.map_or_else(MoveSpeeds::default, |u| u.0);
+        let mut s = speeds.map_or_else(MoveSpeeds::default, |u| u.0);
+        // A flyer is reckoned at its flight pair, which `current_speed` reads from the swim
+        // slots under `FLYING`.
+        if rm.flags & move_flags::FLYING != 0 {
+            let pair = flight.copied().unwrap_or_default();
+            s.swim = pair.0;
+            s.swim_back = pair.1;
+        }
         let prev = rm.wow_pos;
         let (mut pos, mut orientation, vertical_velocity, speed) = rm.advance(s, dt);
         // Horizontal travel the world took away, measured before the reconcile lerp.

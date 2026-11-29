@@ -88,6 +88,7 @@ pub(crate) struct Scene<'w, 's> {
     /// A transport's clock, which only a new object's create sets (`0x5f7080`).
     anchors: Query<'w, 's, &'static crate::transport::TransportAnchor>,
     speeds: Query<'w, 's, &'static mut UnitSpeeds>,
+    flight_speeds: Query<'w, 's, &'static mut super::UnitFlightSpeeds>,
     field_changes: MessageWriter<'w, FieldChanged>,
     /// The aura watcher's calls ([`super::AuraFieldsChanged`]), one per block.
     aura_watch: MessageWriter<'w, super::AuraFieldsChanged>,
@@ -463,7 +464,24 @@ fn on_speed(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.speed_changes,
         ),
         SessionEvent::SpeedChanged { guid, kind, speed } => {
-            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds)
+            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            // An observed flyer's pair, which `UnitSpeeds` has no slot for.
+            if matches!(kind, SpeedKind::Flight | SpeedKind::FlightBack) {
+                if let Some(&e) = sc.index.0.get(&guid) {
+                    let mut pair = sc.flight_speeds.get(e).copied().unwrap_or_default();
+                    if kind == SpeedKind::Flight {
+                        pair.0 = speed;
+                    } else {
+                        pair.1 = speed;
+                    }
+                    match sc.flight_speeds.get_mut(e) {
+                        Ok(mut held) => *held = pair,
+                        Err(_) => {
+                            sc.commands.entity(e).insert(pair);
+                        }
+                    }
+                }
+            }
         }
         _ => {}
     }

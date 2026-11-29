@@ -235,6 +235,18 @@ pub struct NetEntity {
 #[derive(Component, Clone, Copy)]
 pub(crate) struct UnitSpeeds(pub(crate) MoveSpeeds);
 
+/// A unit's 12340 flight pair (forward, back; yd/s), which [`MoveSpeeds`] has no slot for: from
+/// its create block and `MSG_MOVE_SET_FLIGHT_*`/`SMSG_SPLINE_SET_FLIGHT_*`. An observed flyer is
+/// dead-reckoned at it ([`crate::net::motion`]); absent, at the stock 7.0/4.5.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UnitFlightSpeeds(pub(crate) f32, pub(crate) f32);
+
+impl Default for UnitFlightSpeeds {
+    fn default() -> Self {
+        Self(7.0, 4.5)
+    }
+}
+
 /// A mover's speed from its move flags (`CMovement::GetCurrentSpeed 0x7c4c90`). The order is the
 /// fact: no direction bit is 0 (`0x7c4c99`); swimming first (`0x7c4cd9`); then walk mode as
 /// `min(walk, run)` even backward (`0x7c4d11`); then run, backward as `min(run_back, run)`
@@ -247,7 +259,9 @@ pub(crate) fn current_speed(s: &MoveSpeeds, flags: u32) -> f32 {
     if flags & f::ANY_MOVE == 0 {
         return 0.0;
     }
-    if flags & f::SWIMMING != 0 {
+    // 12340's flight arm sits with the swim arm; the caller hands a flyer's flight pair in the
+    // swim slots ([`UnitFlightSpeeds`]).
+    if flags & (f::SWIMMING | f::FLYING) != 0 {
         return if flags & f::BACKWARD != 0 {
             s.swim_back.min(s.swim)
         } else {

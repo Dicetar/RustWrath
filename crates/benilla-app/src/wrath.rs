@@ -14562,9 +14562,11 @@ fn sync_wrath_speeds(world: &mut World, entity: Entity, speeds: Option<[f32; 9]>
     if world.get::<WrathAppliedSpeeds>(entity) == Some(&stamp) {
         return;
     }
-    world
-        .entity_mut(entity)
-        .insert((UnitSpeeds(wrath_move_speeds(speeds)), stamp));
+    world.entity_mut(entity).insert((
+        UnitSpeeds(wrath_move_speeds(speeds)),
+        crate::net::UnitFlightSpeeds(speeds[5], speeds[6]),
+        stamp,
+    ));
     if own {
         if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
             player.flight_speeds = Some((speeds[5], speeds[6]));

@@ -7647,6 +7647,40 @@ mod tests {
             .expect("the AzerothCore body is valid")
     }
 
+    /// An observer's speed relay (`HandleForceSpeedChangeAck`'s rebroadcast): the mover's
+    /// `MovementInfo`, then the speed, read as that unit's speed change.
+    #[test]
+    fn an_observers_speed_relay_is_the_movers_speed_change() {
+        let info: Vec<u8> = [0u32.to_le_bytes().as_slice(), &0u16.to_le_bytes()]
+            .concat()
+            .into_iter()
+            .chain(1234u32.to_le_bytes())
+            .chain(
+                [1.0f32, 2.0, 3.0, 0.5]
+                    .into_iter()
+                    .flat_map(f32::to_le_bytes),
+            )
+            .chain(0u32.to_le_bytes())
+            .collect();
+        let body = mover_body(&[&info, &14.0f32.to_le_bytes()]);
+        assert_eq!(
+            mover_event(crate::opcode::MSG_MOVE_SET_RUN_SPEED, &body),
+            ServerEvent::SpeedChanged {
+                kind: SpeedKind::Run,
+                guid: 7,
+                speed: 14.0,
+            }
+        );
+        assert_eq!(
+            mover_event(crate::opcode::MSG_MOVE_SET_FLIGHT_SPEED, &body),
+            ServerEvent::SpeedChanged {
+                kind: SpeedKind::Flight,
+                guid: 7,
+                speed: 14.0,
+            }
+        );
+    }
+
     #[test]
     #[ignore = "known failure on main (2026-11-18 CI baseline); run with --ignored"]
     fn forced_speeds_carry_the_run_only_byte_and_all_nine_kinds() {

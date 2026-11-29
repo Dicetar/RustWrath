@@ -64,6 +64,9 @@ pub(super) fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
     if let Some(kind) = spline_speed_kind(opcode) {
         return Some(read_spline_speed(kind, body));
     }
+    if let Some(kind) = move_set_speed_kind(opcode) {
+        return Some(read_move_set_speed(kind, body));
+    }
     if let Some((mode, apply)) = move_mode(opcode) {
         return Some(read_move_mode(mode, apply, body));
     }
@@ -174,6 +177,37 @@ fn read_force_speed(kind: SpeedKind, b: &[u8]) -> Result<ServerEvent> {
 }
 
 /// `Unit::SetSpeed`'s broadcast form: `packed guid, f32 speed`.
+/// The `MSG_MOVE_SET_*_SPEED` relay an observer gets for a player's acked speed change.
+fn move_set_speed_kind(opcode: u16) -> Option<SpeedKind> {
+    Some(match opcode {
+        MSG_MOVE_SET_WALK_SPEED => SpeedKind::Walk,
+        MSG_MOVE_SET_RUN_SPEED => SpeedKind::Run,
+        MSG_MOVE_SET_RUN_BACK_SPEED => SpeedKind::RunBack,
+        MSG_MOVE_SET_SWIM_SPEED => SpeedKind::Swim,
+        MSG_MOVE_SET_SWIM_BACK_SPEED => SpeedKind::SwimBack,
+        MSG_MOVE_SET_TURN_RATE => SpeedKind::TurnRate,
+        MSG_MOVE_SET_FLIGHT_SPEED => SpeedKind::Flight,
+        MSG_MOVE_SET_FLIGHT_BACK_SPEED => SpeedKind::FlightBack,
+        MSG_MOVE_SET_PITCH_RATE => SpeedKind::PitchRate,
+        _ => return None,
+    })
+}
+
+/// `MSG_MOVE_SET_*_SPEED` (`HandleForceSpeedChangeAck`, `MovementHandler.cpp:735-738`): the
+/// mover's packed guid and `MovementInfo`, then the new speed. The pose rides the mover's next
+/// relay; only the speed is taken here.
+fn read_move_set_speed(kind: SpeedKind, b: &[u8]) -> Result<ServerEvent> {
+    let mut r = Reader::new(b);
+    let movement = crate::updates::relayed_movement(&mut r)?;
+    let speed = r.f32()?;
+    finish(&r)?;
+    Ok(ServerEvent::SpeedChanged {
+        kind,
+        guid: movement.guid,
+        speed,
+    })
+}
+
 fn read_spline_speed(kind: SpeedKind, b: &[u8]) -> Result<ServerEvent> {
     let mut r = Reader::new(b);
     let guid = r.packed_guid()?;
