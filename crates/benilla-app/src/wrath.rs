@@ -308,6 +308,9 @@ fn session_class(event: &SessionEvent) -> SessionClass {
 /// Counters copied into [`WrathControl`] for diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionReplyStats {
+    /// The queue's own adopted world scope. A health row uses it instead of guessing from the
+    /// app view, which may already belong to a replacement worker.
+    pub scope: Option<(u64, u64)>,
     pub depth: usize,
     pub peak: usize,
     pub coalesced: u64,
@@ -531,6 +534,7 @@ impl SessionReplies {
 
     fn stats(&self) -> SessionReplyStats {
         SessionReplyStats {
+            scope: self.adopted,
             depth: self.len(),
             peak: self.peak,
             coalesced: self.coalesced,
@@ -1869,8 +1873,9 @@ fn retire_outbound_deliveries(
 impl WrathControl {
     /// Current bounded reply-queue counters for the diagnostics poll.
     ///
-    /// The queue itself is per worker; these are the counters copied by the last Net drain, so a
-    /// report can show a burst's depth/peak and the delivered total after the frame recovered.
+    /// The queue itself is per worker; these are the counters copied by the last Net drain, with
+    /// the queue's own adopted scope, so a report can show a burst's depth/peak and the delivered
+    /// total after the frame recovered without attributing an old queue to a replacement scope.
     pub(crate) fn reply_health(&self) -> SessionReplyStats {
         self.reply_stats
     }
@@ -19846,6 +19851,11 @@ mod reply_queue_tests {
             stage: benilla_protocol::LoginStage::Connecting,
         }));
         replies.adopt_scope(2, 1);
+        assert_eq!(
+            replies.stats().scope,
+            Some((2, 1)),
+            "the counters carry the queue's adopted scope"
+        );
         assert_eq!(replies.len(), 2, "the two older replies are gone");
         let drained = replies.take(WRATH_DRAIN_LIMIT, WRATH_DRAIN_BUDGET);
         assert!(matches!(
