@@ -3455,7 +3455,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_SET_FACTION_STANDING => read_set_faction_standing(body),
         SMSG_PET_CAST_FAILED => read_pet_cast_failed(body),
         SMSG_INIT_WORLD_STATES => read_init_world_states(body),
-        op if crate::session::is_relayed_movement_opcode(op) => {
+        // An observer's near-teleport (`Unit.cpp:16198`, never sent to the mover) has a relay's
+        // body; its verb is the one relay the client never smooths toward.
+        op if op == MSG_MOVE_TELEPORT || crate::session::is_relayed_movement_opcode(op) => {
             let mut r = crate::updates::Reader::new(body);
             crate::updates::relayed_movement(&mut r)
                 .map(|movement| ServerEvent::RelayedMove { opcode, movement })
