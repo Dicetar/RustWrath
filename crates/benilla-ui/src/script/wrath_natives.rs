@@ -1458,6 +1458,48 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(true)
         })?,
     )?;
+    // `GetLFDLockInfo(dungeonID, playerIndex)` (`Script_GetLFDLockInfo`, `0x5567E0`): the
+    // party member at `playerIndex - 1` (2 is the first), their name from the roster, and the
+    // lock reason for `dungeonID & 0xFFFFFF` (0 when not locked). Player index 1 needs
+    // `SMSG_LFG_PLAYER_INFO`, which is not decoded yet, so it returns no values like an
+    // invalid index.
+    lua.globals().set(
+        "GetLFDLockInfo",
+        lua.create_function(|lua, (dungeon, player): (Value, Value)| {
+            let usage = "Usage: GetLFDLockInfo(dungeonID, playerIndex)";
+            let dungeon = crate::script::binding_abi::number_arg(lua, dungeon, usage)?;
+            let player = crate::script::binding_abi::number_arg(lua, player, usage)?;
+            if dungeon < 0 || player < 2 {
+                return Ok(MultiValue::new());
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(row) = model.wrath_lfg.party_lock.get(player as usize - 2) else {
+                return Ok(MultiValue::new());
+            };
+            let name = model
+                .party
+                .members
+                .iter()
+                .find(|m| m.guid == row.guid)
+                .map(|m| m.name.clone())
+                .or_else(|| {
+                    lua.globals()
+                        .get::<Option<String>>("UNKNOWN")
+                        .ok()
+                        .flatten()
+                })
+                .unwrap_or_else(|| "Unknown".to_string());
+            let reason = row
+                .locks
+                .iter()
+                .find(|(slot, _)| (*slot & 0x00FF_FFFF) == dungeon as u32)
+                .map_or(0, |(_, reason)| *reason);
+            let mut out = MultiValue::new();
+            out.push_back(Value::String(lua.create_string(&name)?));
+            out.push_back(Value::Number(f64::from(reason)));
+            Ok(out)
+        })?,
+    )?;
     // `IsBattlefieldArena` (`Script_IsBattlefieldArena`, `0x54BAE0`): the listed
     // battlemaster map's `InstanceType == 4` (arena), 1.0 or nil. `Map.dbc` carries the same
     // type as the reference's `BattlemasterList` row.
@@ -5580,6 +5622,60 @@ mod tests {
         // After ten seconds the throttle re-opens.
         s.set_now(11.0);
         assert!(s.eval::<bool>("return RequestLFDPartyLockInfo()").unwrap());
+    }
+
+    /// `GetLFDLockInfo` reads the party lock rows: the member name, the dungeon slot's reason,
+    /// and no values for a self/out-of-range index.
+    #[test]
+    fn get_lfd_lock_info_reads_party_rows_and_names() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_party(crate::script::PartyState {
+            members: vec![crate::script::PartyMemberInfo {
+                name: "Firna".to_string(),
+                guid: 0x42,
+            }],
+            ..Default::default()
+        });
+        s.set_wrath_lfg_party_lock(vec![crate::script::WrathLfgPartyLock {
+            guid: 0x42,
+            locks: vec![(0x0000_00F0, 2), (0x0100_00F1, 6)],
+        }]);
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetLFDLockInfo(0xF0, 2)")
+                .unwrap(),
+            ("Firna".to_string(), 2)
+        );
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetLFDLockInfo(0xF2, 2)")
+                .unwrap(),
+            ("Firna".to_string(), 0),
+            "an unlocked dungeon is reason 0"
+        );
+        // Player index 1 needs SMSG_LFG_PLAYER_INFO; an out-of-range index or a negative dungeon
+        // returns no values, which reads as nil.
+        assert!(s
+            .eval::<Option<String>>("return GetLFDLockInfo(0xF0, 1)")
+            .unwrap()
+            .is_none());
+        assert!(s
+            .eval::<Option<String>>("return GetLFDLockInfo(0xF0, 3)")
+            .unwrap()
+            .is_none());
+        assert!(s
+            .eval::<Option<String>>("return GetLFDLockInfo(-1, 2)")
+            .unwrap()
+            .is_none());
+        assert!(s.run("GetLFDLockInfo('x', 2)").is_err());
+        // A row whose guid is not in the roster falls back to the stock UNKNOWN text.
+        s.set_wrath_lfg_party_lock(vec![crate::script::WrathLfgPartyLock {
+            guid: 0x99,
+            locks: Vec::new(),
+        }]);
+        assert_eq!(
+            s.eval::<(String, i64)>("return GetLFDLockInfo(1, 2)")
+                .unwrap(),
+            ("Unknown".to_string(), 0)
+        );
     }
 
     /// `HasLFGRestrictions` is `CGPartyInfo::m_lfgRestricted`, the group type's `0x04` bit.
