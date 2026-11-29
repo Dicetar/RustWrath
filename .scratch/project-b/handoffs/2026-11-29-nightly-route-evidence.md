@@ -38,6 +38,7 @@ for a failure or skipped entirely.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed** (unchanged scripts).
 - `scripts/doc-links.py`: clean.
 - No Cargo, client, server, game data or package run.
+- CI 46266508353 (main 9e064de5f): **success**, `gates` and `windows`.
 
 ## Boundaries
 

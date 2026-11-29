@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `e2aef9dc6`.
+been assembled or launched. `origin/main` at this record: `9e064de5f`.
 
 ## Gates still open
 
@@ -60,6 +60,8 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46260176394` on `e2aef9dc6`: **success**; `gates` and `windows` both completed. The
   gates job ran fmt, workspace clippy, the changed-package tests, doc-links, message-catalog,
   reference, pass-span-lint, player-clippy, player-tests and live-code-check.
+- CI `46265440681` on `39920ad54` (candidate receipt + relog rows): **success**.
+- CI `46266508353` on `9e064de5f` (route index + the transport-seat fix): **success**.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
