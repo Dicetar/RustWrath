@@ -13,13 +13,22 @@ use crate::net::{ClientCommand, NetCommands};
 use crate::script_calls::VmWith;
 use crate::ui_action::Spells;
 use crate::ui_script::UiClock;
-use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_REWARD_EVENT_CAPACITY};
+use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY};
 
-/// The last `SMSG_LFG_PLAYER_REWARD` generation this feed signalled, keyed by scope.
+/// The last serial this feed signalled for one LFG event family, keyed by scope.
 #[derive(Default)]
-pub(crate) struct LfgRewardDelivered {
+pub(crate) struct ScopedSerial {
     scope: (u64, u64),
     serial: u64,
+}
+
+/// Packets of one family not yet signalled, after a scope change resets the bookkeeping.
+fn scoped_pending(serial: u64, delivered: &mut ScopedSerial, scope: (u64, u64)) -> u64 {
+    if delivered.scope != scope || serial < delivered.serial {
+        delivered.scope = scope;
+        delivered.serial = 0;
+    }
+    serial.saturating_sub(delivered.serial)
 }
 
 /// `SMSG_LFG_PLAYER_REWARD` as the VM's completion-reward row.
@@ -54,7 +63,8 @@ pub(crate) fn feed(
         Option<Res<'static, WrathVehicleSeats>>,
         Option<Res<'static, Spells>>,
     )>,
-    mut delivered: Local<LfgRewardDelivered>,
+    mut reward_delivered: Local<ScopedSerial>,
+    mut lock_info_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, (world, clock, net, seats, spells), fires| {
         let Some(script) = script else {
@@ -301,17 +311,25 @@ pub(crate) fn feed(
         // One stock signal per `SMSG_LFG_PLAYER_REWARD` packet. The signals run after this turn,
         // so a burst reads the latest row; the serial still preserves one signal per packet.
         let scope = (world.session_epoch, world.world_generation);
-        if delivered.scope != scope || world.lfg_reward_serial < delivered.serial {
-            delivered.scope = scope;
-            delivered.serial = 0;
-        }
-        let pending = world.lfg_reward_serial.saturating_sub(delivered.serial);
+        let pending = scoped_pending(world.lfg_reward_serial, &mut reward_delivered, scope);
         if pending > 0 {
-            let count = pending.min(WRATH_LFG_REWARD_EVENT_CAPACITY as u64);
+            let count = pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
             for _ in 0..count {
                 fires.post("LFG_COMPLETION_REWARD", Vec::new());
             }
-            delivered.serial = world.lfg_reward_serial;
+            reward_delivered.serial = world.lfg_reward_serial;
+        }
+        // `SMSG_LFG_PLAYER_INFO` and `SMSG_LFG_PARTY_INFO` each signal lock info and the random
+        // dungeon refresh, in that order, as the reference does after parsing either packet.
+        let lock_pending =
+            scoped_pending(world.lfg_lock_info_serial, &mut lock_info_delivered, scope);
+        if lock_pending > 0 {
+            let count = lock_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+            for _ in 0..count {
+                fires.post("LFG_LOCK_INFO_RECEIVED", Vec::new());
+                fires.post("LFG_UPDATE_RANDOM_INFO", Vec::new());
+            }
+            lock_info_delivered.serial = world.lfg_lock_info_serial;
         }
 
         let fetches = script.take_calendar_fetches();
@@ -560,6 +578,35 @@ mod tests {
         script
     }
 
+    fn lock_script() -> UiScript {
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+                LOCK_SEEN = 0
+                RANDOM_SEEN = 0
+                REWARD_SEEN = 0
+                ORDER = ""
+                local listener = CreateFrame("Frame", "WrathLfgLockInfoTest")
+                listener:SetScript("OnEvent", function(_, event)
+                    if event == "LFG_LOCK_INFO_RECEIVED" then
+                        LOCK_SEEN = LOCK_SEEN + 1
+                    elseif event == "LFG_UPDATE_RANDOM_INFO" then
+                        RANDOM_SEEN = RANDOM_SEEN + 1
+                    else
+                        REWARD_SEEN = REWARD_SEEN + 1
+                    end
+                    ORDER = ORDER .. event .. ";"
+                end)
+                listener:RegisterEvent("LFG_LOCK_INFO_RECEIVED")
+                listener:RegisterEvent("LFG_UPDATE_RANDOM_INFO")
+                listener:RegisterEvent("LFG_COMPLETION_REWARD")
+                "#,
+            )
+            .unwrap();
+        script
+    }
+
     fn test_app(world: WrathWorldView, script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -614,6 +661,62 @@ mod tests {
         let script = app.world().non_send_resource::<UiScript>();
         assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 3);
         assert_eq!(script.eval::<i64>("return MONEY[3]").unwrap(), 333);
+    }
+
+    /// Player/party info packets signal lock info then the random-dungeon refresh, once per
+    /// packet and independently of the completion-reward serial.
+    #[test]
+    fn lock_info_packets_signal_lock_and_random_once_per_packet() {
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        world.lfg_player_reward = Some(reward(0x0100_00F1, 111));
+        world.lfg_reward_serial = 1;
+        world.lfg_lock_info_serial = 2;
+
+        let mut app = test_app(world, lock_script());
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(script.eval::<i64>("return LOCK_SEEN").unwrap(), 2);
+            assert_eq!(script.eval::<i64>("return RANDOM_SEEN").unwrap(), 2);
+            assert_eq!(
+                script.eval::<i64>("return REWARD_SEEN").unwrap(),
+                1,
+                "the two serials are independent"
+            );
+            assert_eq!(
+                script.eval::<String>("return ORDER").unwrap(),
+                concat!(
+                    "LFG_COMPLETION_REWARD;",
+                    "LFG_LOCK_INFO_RECEIVED;LFG_UPDATE_RANDOM_INFO;",
+                    "LFG_LOCK_INFO_RECEIVED;LFG_UPDATE_RANDOM_INFO;"
+                )
+            );
+        }
+
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(script.eval::<i64>("return LOCK_SEEN").unwrap(), 2);
+            assert_eq!(script.eval::<i64>("return RANDOM_SEEN").unwrap(), 2);
+            assert_eq!(script.eval::<i64>("return REWARD_SEEN").unwrap(), 1);
+        }
+
+        let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+        world.lfg_lock_info_serial = 3;
+        drop(world);
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<i64>("return LOCK_SEEN").unwrap(), 3);
+        assert_eq!(script.eval::<i64>("return RANDOM_SEEN").unwrap(), 3);
+        assert_eq!(script.eval::<i64>("return REWARD_SEEN").unwrap(), 1);
+        assert!(script
+            .eval::<String>("return ORDER")
+            .unwrap()
+            .ends_with("LFG_LOCK_INFO_RECEIVED;LFG_UPDATE_RANDOM_INFO;"));
     }
 
     /// A packet that lands before the UI is in world waits; the first in-world frame signals it.
