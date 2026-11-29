@@ -229,12 +229,14 @@ source identity for those behaviors; runtime and receiver acceptance remain sepa
 | Wrath combat-log producers | SOURCE-OBSERVED + focused tests | `crates/benilla-app/src/ui_script/wrath_combat_log_feed.rs` feeds party kills, swings, spell damage/misses, heals, energize, periodic, execute, dispel and related rows; `CombatLogState` retains and filters unfiltered tuples |
 | Player/target aura `RAID` filtering | SOURCE-OBSERVED + focused test | `crates/benilla-app/src/ui_aura.rs` owns `RaidFilter`; `crates/benilla-app/src/ui_script/wrath_queries.rs` projects the verdict; `crates/benilla-ui/src/script/wrath_aura.rs` accepts and applies `RAID` |
 | Wrath title names | SOURCE-OBSERVED + focused tests | `QuestTitleNames` and the `GetTitleName` projection use localized male/female `CharTitles.dbc` formats with opposite-gender fallback and missing-ID nil behavior |
+| Item tooltip comparison and random suffixes | SOURCE-OBSERVED + focused tests | `SetHyperlinkCompareItem` is implemented in `crates/benilla-ui/src/script/tooltip_item/compare.rs`; `RandomProperties` and the Wrath item-link path preserve negative suffix IDs and scale suffix enchant lines. Source inspection found no caller-backed line-law or suffix mismatch; live rendering remains open. |
+| Wrath paper-doll combat stats | SOURCE-OBSERVED + focused tests | `crates/benilla-app/src/ui_char.rs` now carries the decoded `PLAYER_EXPERTISE`, `PLAYER_OFFHAND_EXPERTISE`, `PLAYER_SHIELD_BLOCK`, `PLAYER_RANGED_CRIT_PERCENTAGE`, and `PLAYER_SPELL_CRIT_PERCENTAGE1..7` words into `UnitCombatStats`; `crates/benilla-ui/src/script/wrath_natives.rs` projects `GetExpertise`, `GetExpertisePercent`, `GetShieldBlock`, `GetRangedCritChance`, and `GetSpellCritChance`. Focused binding assertions cover values, arities, and school bounds. Implementation: `51ecd76bd`. Runtime rendering remains open. |
 
 The remaining source gap explicitly identified by the current code is `GetArenaTeam`: its empty
 shape is intentional until arena-team roster packets and a state owner exist. It is deferred as a
 separate protocol/state-owner slice, not counted as an already-working feature. Live checks for
-Bartender loading, combat-log stock-frame rendering, aura frames, and all reconnect/session
-scenarios remain UNKNOWN until an authorized owner run.
+Bartender loading, combat-log stock-frame rendering, aura frames, paper-doll rendering, and all
+reconnect/session scenarios remain UNKNOWN until an authorized owner run.
 
 
 

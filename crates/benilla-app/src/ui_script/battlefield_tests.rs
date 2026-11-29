@@ -59,6 +59,7 @@ fn slot(map_id: u32, name: &str, status: u32, instance: u32) -> BattlefieldQueue
         time_waited_ms: 12_000,
         team_size: 0,
         rated: false,
+        is_arena: false,
     }
 }
 

@@ -127,6 +127,14 @@ pub struct UnitCombatStats {
     pub dodge_percent: f32,
     pub parry_percent: f32,
     pub block_percent: f32,
+    /// Main and offhand expertise ratings (`PLAYER_EXPERTISE` and `PLAYER_OFFHAND_EXPERTISE`).
+    pub expertise: i32,
+    pub offhand_expertise: i32,
+    /// Shield block value (`PLAYER_SHIELD_BLOCK`), as displayed by the stock paper doll.
+    pub shield_block: f32,
+    /// Ranged and per-school spell crit chances, already percents on the wire.
+    pub ranged_crit_percent: f32,
+    pub spell_crit_percent: [f32; 7],
     /// All 7 schools' combined spell damage bonus (`PLAYER_FIELD_MOD_DAMAGE_DONE_POS[s] + NEG[s]`),
     /// indexed 0=Physical .. 6=Arcane; `GetSpellBonusDamage(school)` queries 1-based `1..=7`.
     pub spell_damage_done: [i32; 7],
@@ -179,6 +187,11 @@ impl Default for UnitCombatStats {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            expertise: 0,
+            offhand_expertise: 0,
+            shield_block: 0.0,
+            ranged_crit_percent: 0.0,
+            spell_crit_percent: [0.0; 7],
             spell_damage_done: [0; 7],
             spell_healing_done: 0,
             spell_penetration_field: 0,
@@ -1569,6 +1582,11 @@ mod tests {
             dodge_percent: 0.0,
             parry_percent: 0.0,
             block_percent: 0.0,
+            expertise: 0,
+            offhand_expertise: 0,
+            shield_block: 0.0,
+            ranged_crit_percent: 0.0,
+            spell_crit_percent: [0.0; 7],
             spell_damage_done: [0; 7],
             spell_healing_done: 0,
             spell_penetration_field: 0,

@@ -29,13 +29,12 @@ pub struct BattlefieldQueueSlot {
     pub estimated_wait_ms: u32,
     /// `GetBattlefieldTimeWaited`: `now − stamp` in ms, 0 when unset.
     pub time_waited_ms: u32,
-    /// Slot 6 (`m_teamSize`): the battleground's team size; the live-arena source is not wired in
-    /// Project B's 1.12-shaped `BattlefieldStatus`, so it stays 0 (`nil`-ish empty shape) until a
-    /// real arena queue feeds it. Do not invent a value.
+    /// Slot 6 (`m_teamSize`): the arena team size, or zero for a battleground.
     pub team_size: u32,
-    /// Slot 7 (`m_rated`): `1.0` when the slot is a rated arena queue, else `nil`. The wire has no
-    /// rated flag, so it stays `false` (pushed as `nil`) until a real arena queue feeds it.
+    /// Slot 7 (`m_rated`): `1.0` when the slot is a rated arena queue, else `nil`.
     pub rated: bool,
+    /// Whether this slot's queue word identifies an arena.
+    pub is_arena: bool,
 }
 
 /// The Map.dbc half of `GetBattlefieldInfo` (`0x4ab0b0`), resolved by the app for the listed map.
@@ -486,6 +485,7 @@ mod tests {
             time_waited_ms: 5_000,
             team_size: 0,
             rated: false,
+            is_arena: false,
         }
     }
 

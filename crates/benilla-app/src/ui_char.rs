@@ -340,6 +340,11 @@ pub(crate) fn unit_combat_stats(store: &ObjectStore) -> UnitCombatStats {
         dodge_percent: 0.0,
         parry_percent: 0.0,
         block_percent: 0.0,
+        expertise: 0,
+        offhand_expertise: 0,
+        shield_block: 0.0,
+        ranged_crit_percent: 0.0,
+        spell_crit_percent: [0.0; 7],
     }
 }
 
@@ -388,6 +393,31 @@ fn combat_stats(
         dodge_percent: store.0.player_dodge_percentage().unwrap_or(0.0),
         parry_percent: store.0.player_parry_percentage().unwrap_or(0.0),
         block_percent: store.0.player_block_percentage().unwrap_or(0.0),
+        // These Wrath-only player fields are read from the raw 12340 descriptor below.
+        expertise: raw
+            .and_then(|r| r.0.get(benilla_protocol_wrath::fields::PLAYER_EXPERTISE))
+            .map_or(0, |w| w as i32),
+        offhand_expertise: raw
+            .and_then(|r| {
+                r.0.get(benilla_protocol_wrath::fields::PLAYER_OFFHAND_EXPERTISE)
+            })
+            .map_or(0, |w| w as i32),
+        shield_block: raw
+            .and_then(|r| r.0.get(benilla_protocol_wrath::fields::PLAYER_SHIELD_BLOCK))
+            .map_or(0.0, |w| w as f32),
+        ranged_crit_percent: raw
+            .and_then(|r| {
+                r.0.get(benilla_protocol_wrath::fields::PLAYER_RANGED_CRIT_PERCENTAGE)
+            })
+            .map_or(0.0, f32::from_bits),
+        spell_crit_percent: std::array::from_fn(|school| {
+            raw.and_then(|r| {
+                r.0.get(
+                    benilla_protocol_wrath::fields::PLAYER_SPELL_CRIT_PERCENTAGE1 + school as u16,
+                )
+            })
+            .map_or(0.0, f32::from_bits)
+        }),
         // The three at that school (`0x518a77`, `0x518ac0`, `0x518b0e`).
         ranged_bonus_pos: f.player_mod_damage_done_pos(ranged_school).unwrap_or(0),
         ranged_bonus_neg: f.player_mod_damage_done_neg(ranged_school).unwrap_or(0),

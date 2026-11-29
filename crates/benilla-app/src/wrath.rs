@@ -7343,12 +7343,21 @@ pub(crate) fn wrath_battlefield_status(
             bracket: 0,
             instance_id: 0,
             status: 0,
+            team_size: 0,
+            rated: false,
+            is_arena: false,
             time_ms: None,
             in_progress: None,
             queued: None,
         });
     };
     let fallback_map = wrath_bg_type_default_map_id(slot.bg_type);
+    let is_arena = slot.arena_flag == 0x0E;
+    let team_size = if is_arena {
+        u32::from(slot.arena_type & 0x7f)
+    } else {
+        0
+    };
     let (map_id, time_ms, in_progress, queued) = match slot.arm {
         gameplay::wrath_systems::BattlefieldStatusArm::Queued {
             average_wait_ms,
@@ -7383,6 +7392,9 @@ pub(crate) fn wrath_battlefield_status(
         bracket: slot.min_level,
         instance_id: slot.instance_id,
         status: slot.status,
+        team_size,
+        rated: slot.rated,
+        is_arena,
         time_ms,
         in_progress,
         queued,

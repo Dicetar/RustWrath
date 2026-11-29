@@ -824,7 +824,8 @@ pub enum BattlefieldStatusArm {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BattlefieldQueueData {
     pub arena_type: u8,
-    /// The second queue byte: 0x0E for an arena, 0 otherwise.
+    /// The second queue byte: 0x0E for an arena, 0 otherwise. This is the protocol's arena
+    /// marker; the first byte carries the team size used by the client projection.
     pub arena_flag: u8,
     pub bg_type: u32,
     pub min_level: u8,
@@ -2255,7 +2256,7 @@ mod tests {
     #[test]
     fn battlefield_status_confirm_and_active_arms() {
         let mut confirm = u32b(0);
-        confirm.extend_from_slice(&u64b(queue_word(0x0E, 0x21, 0)));
+        confirm.extend_from_slice(&u64b(queue_word(2, 0x0E, 0)));
         confirm.extend_from_slice(&[10, 19]);
         confirm.extend_from_slice(&u32b(7));
         confirm.push(1); // rated
@@ -2265,9 +2266,10 @@ mod tests {
         confirm.extend_from_slice(&u32b(120_000));
         let status = read_battlefield_status(&confirm).unwrap();
         let queue = status.queue.unwrap();
-        assert_eq!(queue.arena_type, 0x0E);
-        assert_eq!(queue.arena_flag, 0x21);
+        assert_eq!(queue.arena_type, 2);
+        assert_eq!(queue.arena_flag, 0x0E);
         assert_eq!(queue.bg_type, 0);
+        assert_eq!(queue.arena_type & 0x7f, 2);
         assert!(queue.rated);
         assert_eq!(
             queue.arm,
