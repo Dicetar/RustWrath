@@ -32,7 +32,13 @@ map and returns true when the player's level falls in one of that map's bracket 
 ## Verification
 
 - rustfmt --edition 2021 --check on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the changed packages' tests.
+- No Cargo, client, server or game data run locally.
+- CI 46342514599 (main e63c67f06): **success**, gates and windows; benilla-app, benilla-formats
+  and benilla-ui were the changed packages. These ran in both jobs:
+  maps::tests::pvp_difficulty_rows_keep_the_map_and_bracket_range,
+  maps::tests::the_shipped_pvp_difficulty_has_warsong_brackets,
+  ui_battlefield::tests::the_wrath_list_resolves_its_battlemaster_row and
+  script::battlefield_queue::tests::wrath_battlefield_info_reads_the_battlemaster_row.
 
 ## Boundaries
 

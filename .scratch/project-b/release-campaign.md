@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `9132d5ca2`.
+been assembled or launched. `origin/main` at this record: `e63c67f06`.
 
 ## Gates still open
 
@@ -93,6 +93,9 @@ been assembled or launched. `origin/main` at this record: `9132d5ca2`.
 - `BattlemasterList.dbc` now resolves a Wrath list's `bgTypeId` to its name, first map, group
   cap, holiday world state and level range; Wrath `GetBattlefieldInfo` returns the reference's
   six values instead of the donor nine-value tuple. The donor target keeps its shape.
+- `PvPDifficulty.dbc` now backs the Wrath `canEnter` value: the battlemaster's first map's
+  bracket rows are carried into the view, and the native accepts a level inside one of them
+  (with the reference's exact-level-80 rule for random BG id 32).
 - `BNGetNumFriendInvites` is now the documented disabled-Battle.net one-value zero instead of
   an unsupported-native stub. No listed native stubs remain.
 
@@ -148,6 +151,9 @@ These make the owner run diagnosable. They do not prove it.
   named `UiTarget` outside the test module's import.
 - CI `46340404896` on `9132d5ca2`: **success**, `gates` and `windows`; `benilla-ui` was the
   changed package and the Wrath `GetBattlefieldInfo` test ran in both jobs.
+- CI `46342514599` on `e63c67f06` (PvPDifficulty `canEnter`): **success**, `gates` and
+  `windows`; `benilla-app`, `benilla-formats` and `benilla-ui` were the changed packages, and
+  the formats bracket, shipped-data, app list-view and UI native tests all ran in both jobs.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
