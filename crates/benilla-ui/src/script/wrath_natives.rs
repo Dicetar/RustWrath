@@ -300,6 +300,26 @@ fn cached_item_text(lua: &Lua, item_id: u32) -> mlua::Result<(String, String)> {
     Ok((text(0), text(9)))
 }
 
+/// The name-cache half of `CGChat::ChatTokenToGUID` (`0x4FB580`) for the voice status: the
+/// names the model holds for nearby units, the group rosters and the social lists.
+fn cached_unit_name(model: &Model, token: &str) -> bool {
+    let eq = |name: &str| name.eq_ignore_ascii_case(token);
+    model.name_candidates.values().any(|c| eq(&c.name))
+        || model.party.members.iter().any(|m| eq(&m.name))
+        || model.party.raid.iter().any(|m| eq(&m.name))
+        || model
+            .social
+            .friends
+            .iter()
+            .any(|f| f.name.as_deref().is_some_and(eq))
+        || model
+            .social
+            .ignores
+            .iter()
+            .any(|i| i.name.as_deref().is_some_and(eq))
+        || model.social.who.iter().any(|w| eq(&w.name))
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `IsStereoVideoAvailable` (`VideoOptionsPanels.lua:571`): the stereo-3D path needs glasses
     // driver hardware the real client probes for at boot; benilla has no stereo renderer, so the
@@ -1436,29 +1456,69 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ))
         })?,
     )?;
+    // `GetVoiceStatus(unit [, session])` (`ComSatClient_Scripts.cpp`, `0x7DB8D0`):
+    // `lua_isstring` first, then `CGChat::ChatTokenToGUID`; a token that names no unit or cached
+    // name answers no values. With no voice session, a resolved token answers nil.
     lua.globals().set(
         "GetVoiceStatus",
-        lua.create_function(|lua, _unit: Option<String>| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "GetVoiceStatus",
-                    "voice chat subsystem is disabled in this client",
-                );
-            Ok(Value::Nil)
-        })?,
+        lua.create_function(
+            |lua, (token, _session): (Value, Value)| -> mlua::Result<MultiValue> {
+                let Some(token) = lua.coerce_string(token)? else {
+                    return Ok(MultiValue::new());
+                };
+                let token = token.to_string_lossy();
+                let known = {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    model
+                        .unit_guids
+                        .resolve(&token)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|guid| guid != 0)
+                        || cached_unit_name(&model, &token)
+                };
+                if known {
+                    Ok(MultiValue::from_vec(vec![Value::Nil]))
+                } else {
+                    Ok(MultiValue::new())
+                }
+            },
+        )?,
     )?;
+    // `VoiceChat_Animate(frame, animate)` (`VoiceChat.lua:197-205`), from the `VoiceChat.xml`
+    // benilla skips: animate the status frame's `Flash` child, or stop the flash and hide the
+    // frame. `UIFrameFlash`/`UIFrameFlashStop` are stock `UIParent.lua` globals, loaded before
+    // `PlayerFrame.xml` calls this at OnLoad.
     lua.globals().set(
         "VoiceChat_Animate",
-        lua.create_function(|lua, (_frame, _state): (Value, Value)| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "VoiceChat_Animate",
-                    "voice chat subsystem is disabled in this client",
-                );
-            Ok(())
-        })?,
+        lua.create_function(
+            |lua, (frame, animate): (Value, Value)| -> mlua::Result<()> {
+                let Value::Table(frame) = frame else {
+                    return Ok(());
+                };
+                let Some(name) = frame.call_method::<Option<String>>("GetName", ())? else {
+                    return Ok(());
+                };
+                let flash: Value = lua.globals().get(format!("{name}Flash"))?;
+                if matches!(animate, Value::Nil | Value::Boolean(false)) {
+                    let stop = lua
+                        .globals()
+                        .get::<Option<mlua::Function>>("UIFrameFlashStop")?;
+                    if let Some(stop) = stop.filter(|_| !flash.is_nil()) {
+                        stop.call::<()>(flash)?;
+                    }
+                    frame.call_method::<()>("Hide", ())?;
+                } else {
+                    let flash_fn = lua
+                        .globals()
+                        .get::<Option<mlua::Function>>("UIFrameFlash")?;
+                    if let Some(flash_fn) = flash_fn.filter(|_| !flash.is_nil()) {
+                        flash_fn.call::<()>((flash, 0.35, 0.35, -1))?;
+                    }
+                }
+                Ok(())
+            },
+        )?,
     )?;
     // `HasLFGRestrictions` (`Script_HasLFGRestrictions`, `0x52C350`): `CGPartyInfo::m_lfgRestricted`,
     // the group type's `0x04` bit (`Player_C.cpp:11739`), pushed by the party feed.
@@ -6185,6 +6245,110 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(s.run("GetLFGCompletionRewardItem('x')").is_err());
+    }
+
+    /// `GetVoiceStatus` keeps the reference's arity: a non-string or an unresolved token answers
+    /// no values; a unit token or cached name answers nil while no voice session exists.
+    #[test]
+    fn get_voice_status_reads_the_token_against_the_absent_session() {
+        use crate::script::{NameCandidate, PartyMemberInfo, PartyState, UnitGuids};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_unit_guids(&UnitGuids {
+            player: 0x11,
+            wrath: true,
+            ..Default::default()
+        });
+        s.set_name_candidate(
+            0x22,
+            Some(NameCandidate {
+                name: "Firna".into(),
+                ..Default::default()
+            }),
+        );
+        s.set_party(PartyState {
+            members: vec![PartyMemberInfo {
+                name: "Bob".into(),
+                guid: 0x33,
+            }],
+            ..Default::default()
+        });
+
+        let arity = |s: &mut UiScript, call: &str| {
+            s.eval::<i64>(&format!("return select('#', {call})"))
+                .unwrap()
+        };
+        assert_eq!(arity(&mut s, "GetVoiceStatus('player')"), 1);
+        assert_eq!(
+            arity(&mut s, "GetVoiceStatus('PLAYER')"),
+            1,
+            "the token fold is ASCII case-insensitive"
+        );
+        assert_eq!(
+            arity(&mut s, "GetVoiceStatus('Firna')"),
+            1,
+            "a cached unit name resolves"
+        );
+        assert_eq!(
+            arity(&mut s, "GetVoiceStatus('Bob')"),
+            1,
+            "a party member name resolves"
+        );
+        assert_eq!(arity(&mut s, "GetVoiceStatus('player', 'channel')"), 1);
+        assert_eq!(
+            arity(&mut s, "GetVoiceStatus('npc')"),
+            0,
+            "a token with nobody answers no values"
+        );
+        assert_eq!(arity(&mut s, "GetVoiceStatus('bogus')"), 0);
+        assert_eq!(arity(&mut s, "GetVoiceStatus(123)"), 0);
+        assert_eq!(arity(&mut s, "GetVoiceStatus(nil)"), 0);
+        assert_eq!(arity(&mut s, "GetVoiceStatus({})"), 0);
+    }
+
+    /// The skipped `VoiceChat.xml` helper animates the frame's `Flash` child and hides the frame
+    /// on the off transition, as the stock `VoiceChat.lua` body does.
+    #[test]
+    fn voice_chat_animate_runs_the_skipped_stock_helper() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.run(
+            r#"
+            FLASHED = ""
+            STOPPED = ""
+            function UIFrameFlash(frame, fadeIn, fadeOut, duration)
+                FLASHED = frame:GetName() .. ":" .. fadeIn .. ":" .. fadeOut .. ":" .. duration
+            end
+            function UIFrameFlashStop(frame)
+                STOPPED = frame:GetName()
+            end
+            local frame = CreateFrame("Frame", "VoiceChatAnimateProbe")
+            local flash = CreateFrame("Frame", "VoiceChatAnimateProbeFlash", frame)
+            frame:Hide()
+            "#,
+        )
+        .unwrap();
+
+        s.run("VoiceChat_Animate(VoiceChatAnimateProbe, 1)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return FLASHED").unwrap(),
+            "VoiceChatAnimateProbeFlash:0.35:0.35:-1"
+        );
+        assert!(
+            !s.eval::<bool>("return VoiceChatAnimateProbe:IsShown()")
+                .unwrap(),
+            "the on transition does not show the frame"
+        );
+
+        s.run("VoiceChatAnimateProbe:Show(); VoiceChat_Animate(VoiceChatAnimateProbe, nil)")
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return STOPPED").unwrap(),
+            "VoiceChatAnimateProbeFlash"
+        );
+        assert!(!s
+            .eval::<bool>("return VoiceChatAnimateProbe:IsShown()")
+            .unwrap());
     }
 
     /// `RequestLFDPlayerLockInfo` queues the bodyless request with the same throttle.
