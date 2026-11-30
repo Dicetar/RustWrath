@@ -117,6 +117,13 @@ fn list_view(
         holiday_world_state: b.holiday_world_state,
         min_level: b.min_level,
         max_level: b.max_level,
+        brackets: catalog
+            .and_then(|c| c.pvp_difficulty(map_id))
+            .map_or_else(Vec::new, |rows| {
+                rows.iter()
+                    .map(|row| (row.min_level, row.max_level))
+                    .collect()
+            }),
     });
     let row = catalog.and_then(|c| c.battleground(map_id));
     let (bracket_min, bracket_max) = state
@@ -736,6 +743,10 @@ mod tests {
         let bm = v.battlemaster.as_ref().expect("BattlemasterList 1");
         assert_eq!((bm.id, bm.name.as_str()), (1, "Warsong Gulch"));
         assert!(bm.max_group_size > 0, "the row's group cap resolves");
+        assert!(
+            !bm.brackets.is_empty(),
+            "the first map's bracket rows resolve"
+        );
         assert_eq!(
             v.info.as_ref().map(|i| i.name.as_str()),
             Some("Warsong Gulch")

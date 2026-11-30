@@ -15,6 +15,7 @@ use crate::dbc::{
 const MAP: &str = "DBFilesClient\\Map.dbc";
 const MAP_DIFFICULTY: &str = "DBFilesClient\\MapDifficulty.dbc";
 const BATTLEMASTER_LIST: &str = "DBFilesClient\\BattlemasterList.dbc";
+const PVP_DIFFICULTY: &str = "DBFilesClient\\PvPDifficulty.dbc";
 
 /// Field index of `LoadingScreenID`, a `LoadingScreens.dbc` id; 0 on the dev and test maps.
 const LOADING_SCREEN_FIELD: usize = 38;
@@ -39,6 +40,19 @@ pub struct MapCatalog {
     area_table_ids: HashMap<u32, u32>,
     /// `BattlemasterList.dbc` rows by id: a Wrath battlefield list's `bgTypeId`.
     battlemasters: HashMap<u32, BattlemasterListRow>,
+    /// `PvPDifficulty.dbc` rows by map id, in file order: the level brackets
+    /// `GetBracketForLevel` walks.
+    pvp_difficulty: HashMap<u32, Vec<PvpDifficultyRow>>,
+}
+
+/// One `PvPDifficulty.dbc` row: the bracket id its map applies to a level range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct PvpDifficultyRow {
+    /// `Bracket`, the `GetBracketForLevel` output.
+    pub bracket: u32,
+    pub min_level: u32,
+    pub max_level: u32,
+    pub difficulty: u32,
 }
 
 /// One `BattlemasterList.dbc` row: the Wrath battlefield list's `bgTypeId` resolves here for
@@ -112,6 +126,7 @@ impl MapCatalog {
             battleground: HashMap::new(),
             area_table_ids: HashMap::new(),
             battlemasters: HashMap::new(),
+            pvp_difficulty: HashMap::new(),
         };
         for (id, dir, area) in rows {
             c.dirs.insert(id, dir.to_string());
@@ -136,6 +151,17 @@ impl MapCatalog {
         for row in rows {
             self.battlemasters.insert(row.id, row);
         }
+        self
+    }
+
+    /// This catalog with `PvPDifficulty.dbc` rows for one map, for tests and fixtures.
+    pub fn with_pvp_difficulty(
+        mut self,
+        map_id: u32,
+        rows: impl IntoIterator<Item = PvpDifficultyRow>,
+    ) -> Self {
+        self.pvp_difficulty
+            .insert(map_id, rows.into_iter().collect());
         self
     }
 
@@ -191,6 +217,11 @@ impl MapCatalog {
             .iter()
             .copied()
             .find(|&map| map != 0)
+    }
+
+    /// The `PvPDifficulty` level rows for `map_id`, in file order; `None` for a map with no rows.
+    pub fn pvp_difficulty(&self, map_id: u32) -> Option<&[PvpDifficultyRow]> {
+        self.pvp_difficulty.get(&map_id).map(Vec::as_slice)
     }
 
     /// Every `Map.dbc` row with `InstanceType == 3` (battleground) that carries a display name
@@ -383,6 +414,32 @@ fn battlemaster_rows(bytes: &[u8], locale: Locale) -> Result<HashMap<u32, Battle
     Ok(rows)
 }
 
+fn pvp_difficulty_rows(bytes: &[u8]) -> Result<HashMap<u32, Vec<PvpDifficultyRow>>> {
+    let mut schema = Schema::new("PvPDifficulty");
+    for name in [
+        "ID",
+        "MapID",
+        "Bracket",
+        "MinLevel",
+        "MaxLevel",
+        "Difficulty",
+    ] {
+        schema.add_field(SchemaField::new(name, FieldType::UInt32));
+    }
+    let rs = parse(bytes, schema, "PvPDifficulty")?;
+    let mut rows: HashMap<u32, Vec<PvpDifficultyRow>> = HashMap::new();
+    for r in rs.records() {
+        let Some(map_id) = u32_at(r, 1) else { continue };
+        rows.entry(map_id).or_default().push(PvpDifficultyRow {
+            bracket: u32_at(r, 2).unwrap_or(0),
+            min_level: u32_at(r, 3).unwrap_or(0),
+            max_level: u32_at(r, 4).unwrap_or(0),
+            difficulty: u32_at(r, 5).unwrap_or(0),
+        });
+    }
+    Ok(rows)
+}
+
 /// Read Map.dbc off the patch chain into a [`MapCatalog`].
 pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
     let bytes = chain
@@ -524,6 +581,15 @@ pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
     } else {
         HashMap::new()
     };
+    let pvp_difficulty = if is_wrath {
+        chain
+            .read_file(PVP_DIFFICULTY)
+            .ok()
+            .and_then(|bytes| pvp_difficulty_rows(&bytes).ok())
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     Ok(MapCatalog {
         dirs,
         names,
@@ -533,6 +599,7 @@ pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
         battleground,
         area_table_ids,
         battlemasters,
+        pvp_difficulty,
     })
 }
 
@@ -558,6 +625,47 @@ mod tests {
         assert_eq!(
             catalog.battlemaster(1).map(|b| b.name.as_str()),
             Some("Warsong Gulch")
+        );
+    }
+
+    #[test]
+    fn pvp_difficulty_rows_keep_the_map_and_bracket_range() {
+        let catalog = MapCatalog::from_rows([]).with_pvp_difficulty(
+            489,
+            [
+                PvpDifficultyRow {
+                    bracket: 0,
+                    min_level: 10,
+                    max_level: 19,
+                    difficulty: 0,
+                },
+                PvpDifficultyRow {
+                    bracket: 1,
+                    min_level: 20,
+                    max_level: 29,
+                    difficulty: 0,
+                },
+            ],
+        );
+        let rows = catalog.pvp_difficulty(489).expect("WSG rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[1].bracket, rows[1].min_level, rows[1].max_level),
+            (1, 20, 29)
+        );
+        assert!(catalog.pvp_difficulty(529).is_none());
+    }
+
+    #[test]
+    fn the_shipped_pvp_difficulty_has_warsong_brackets() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let catalog = load_map_catalog(&mut chain).expect("Map.dbc");
+        let rows = catalog.pvp_difficulty(489).expect("WSG brackets");
+        assert!(
+            rows.iter()
+                .any(|row| row.min_level <= 20 && 20 <= row.max_level),
+            "a level-20 WSG bracket exists"
         );
     }
 

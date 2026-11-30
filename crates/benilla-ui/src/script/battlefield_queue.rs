@@ -64,6 +64,9 @@ pub struct BattlemasterInfo {
     pub holiday_world_state: u32,
     pub min_level: u32,
     pub max_level: u32,
+    /// The battlemaster's first map's `PvPDifficulty` level ranges, in file order;
+    /// `GetBracketForLevel`'s `canEnter` is true when the player's level falls in one.
+    pub brackets: Vec<(u32, u32)>,
 }
 
 /// The instance list and the scalars beside it, as the app pushes them.
@@ -223,9 +226,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     None => Value::Nil,
                 };
                 let level = model.unit("player").map_or(0, |p| p.level);
-                // The reference's `GetBracketForLevel` reads PvPDifficulty; this catalogue does
-                // not hold it, so the row's own level range is the gate.
-                let can_enter = bm.min_level <= level && level <= bm.max_level;
+                // `GetBracketForLevel`: id 32 (random BG) accepts exactly level 80; every other
+                // battlemaster needs a `PvPDifficulty` range for its first map that holds the level.
+                let can_enter = if bm.id == 32 {
+                    level == 80
+                } else {
+                    bm.brackets
+                        .iter()
+                        .any(|&(min, max)| min <= level && level <= max)
+                };
                 let is_holiday = bm.holiday_world_state != 0
                     && model
                         .worldstate
@@ -619,6 +628,7 @@ mod tests {
                 holiday_world_state: 141,
                 min_level: 10,
                 max_level: 80,
+                brackets: vec![(10, 19), (80, 80)],
             }),
             ..Default::default()
         });
@@ -685,6 +695,7 @@ mod tests {
                 holiday_world_state: 0,
                 min_level: 10,
                 max_level: 80,
+                brackets: Vec::new(),
             }),
             ..Default::default()
         });
@@ -698,6 +709,33 @@ mod tests {
                 .unwrap(),
             Some(1.0),
             "id 32 is the random battleground"
+        );
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                level: 79,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("local _, _, _, c = GetBattlefieldInfo(); return c")
+                .unwrap(),
+            None,
+            "the random battleground accepts exactly level 80"
+        );
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                level: 80,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("local _, _, _, c = GetBattlefieldInfo(); return c")
+                .unwrap(),
+            Some(1.0)
         );
 
         s.set_battlefield_list(BattlefieldListView::default());
