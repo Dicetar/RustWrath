@@ -1871,17 +1871,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    // `BNGetNumFriendInvites` (`Script_BNGetNumFriendInvites`, `0x535080`): a Battle.net
+    // logon (`GetLoginServerType() == 1`), a non-trial account and RID enabled are required;
+    // this client has no Battle.net connection, so the disabled branch's one value is 0.
     lua.globals().set(
         "BNGetNumFriendInvites",
-        lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "BNGetNumFriendInvites",
-                    "Battle.net RealID presence service is absent in this client",
-                );
-            Ok(0)
-        })?,
+        lua.create_function(|_, _: mlua::MultiValue| Ok(0i64))?,
     )?;
 
     // `GetNumTrackingTypes`/`GetTrackingInfo`/`SetTracking` (`Minimap.lua:427`, `:430`, `:421`):
@@ -6963,6 +6958,25 @@ mod focus_tests {
             s.eval::<(bool, i64, i64, i64, f64)>("return GetRandomBGHonorCurrencyBonuses()")
                 .unwrap(),
             (true, 100, 200, 300, 0.0)
+        );
+    }
+
+    /// `BNGetNumFriendInvites` is the non-Battle.net client's single zero: the reference gates
+    /// on a Battle.net logon and RID, both absent here, and ignores its arguments.
+    #[test]
+    fn bn_get_num_friend_invites_is_the_disabled_zero() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        assert_eq!(
+            s.eval::<i64>("return select('#', BNGetNumFriendInvites())")
+                .unwrap(),
+            1
+        );
+        assert_eq!(s.eval::<i64>("return BNGetNumFriendInvites()").unwrap(), 0);
+        assert_eq!(
+            s.eval::<i64>("return select('#', BNGetNumFriendInvites('arg'))")
+                .unwrap(),
+            1,
+            "the reference ignores arguments"
         );
     }
 }
