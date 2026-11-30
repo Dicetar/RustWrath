@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `de5a70c32`.
+been assembled or launched. `origin/main` at this record: `0968f714c`.
 
 ## Gates still open
 
@@ -87,6 +87,10 @@ been assembled or launched. `origin/main` at this record: `de5a70c32`.
   against the permanently absent voice session; `VoiceChat_Animate` implements the skipped
   `VoiceChat.lua` body over the frame's `Flash` child, so `PlayerFrame`'s load-time off
   transition hides the speaker again.
+- The Wrath client now decodes `SMSG_BATTLEFIELD_LIST` (battlemaster, map/type, holiday and
+  random reward blocks, instances) and feeds the existing battlefield window;
+  `GetRandomBGHonorCurrencyBonuses` answers the reference's five values from the random block.
+  The packet's `BattlemasterList` id still needs a map-row mapping for the window's name/levels.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -131,6 +135,9 @@ These make the owner run diagnosable. They do not prove it.
   does not exist in this mlua.
 - CI `46331647953` on `de5a70c32` (the frame-method fix): **success**, `gates` and `windows`;
   `benilla-ui` was the changed package and both focused voice tests ran in both jobs.
+- CI `46334214251` on `0968f714c` (Wrath battlefield list + random-BG rewards): **success**,
+  `gates` and `windows`; `benilla-app`, `benilla-protocol`, `benilla-protocol-wrath` and
+  `benilla-ui` were the changed packages, and both focused tests ran in both jobs.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).

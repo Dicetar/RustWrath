@@ -36,7 +36,12 @@ packet fills.
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the changed packages' tests.
+- No Cargo, client, server or game data run locally.
+- CI 46334214251 (main 0968f714c): **success**, `gates` and `windows`; the changed packages
+  were `benilla-app`, `benilla-protocol`, `benilla-protocol-wrath` and `benilla-ui`, and
+  both focused tests ran in `gates` and `windows`:
+  `gameplay::wrath_systems::tests::battlefield_list_reads_the_random_block_and_instances` and
+  `script::wrath_natives::focus_tests::random_bg_honor_currency_bonuses_read_the_listed_rewards`.
 
 ## Boundaries
 
