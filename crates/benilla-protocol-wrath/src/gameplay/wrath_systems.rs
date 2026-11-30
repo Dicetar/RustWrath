@@ -29,6 +29,7 @@
 //! * battleground client packets: `src/server/game/Handlers/BattleGroundHandler.cpp:74-86`,
 //!   `:393-401`, `:670-679`; `WoW/Source/Ui/BattlefieldInfo.cpp:829-873`
 //! * battleground server packets: `src/server/game/Battlegrounds/BattlegroundMgr.cpp:196-246`,
+//!   `:596-641` (`SMSG_BATTLEFIELD_LIST`),
 //!   `src/server/game/Battlegrounds/Battleground.cpp:128-140`, `:1393-1421`,
 //!   `src/server/game/Battlegrounds/Arena.cpp:32-63`,
 //!   `WoW/Source/Ui/BattlefieldInfo.cpp:412-542`, `:1617-1694`
@@ -917,6 +918,81 @@ pub fn read_battlefield_status(body: &[u8]) -> Result<BattlefieldStatus> {
             status,
             arm,
         }),
+    })
+}
+
+/// Ceiling for one `SMSG_BATTLEFIELD_LIST` instance list. The server sends one bracket's client
+/// instance ids (normally a handful); the bound rejects a corrupt count before allocating.
+pub const MAX_BATTLEFIELD_LIST_INSTANCES: usize = 128;
+
+/// `SMSG_BATTLEFIELD_LIST` (`BattlegroundMgr::BuildBattlefieldListPacket`,
+/// `BattlegroundMgr.cpp:596-641`; client `BattlefieldInfo.cpp:1828-1895`): the battlemaster,
+/// where the list was opened, the map/type, two level bytes, the holiday rewards, the optional
+/// random-battleground rewards, then the instance ids. The random block is present only when
+/// `is_random` is set; otherwise the client zeroes those four fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BattlefieldList {
+    pub battlemaster: u64,
+    pub from_where: u8,
+    pub map_id: u32,
+    pub min_level: u8,
+    pub max_level: u8,
+    pub has_holiday_win_today: bool,
+    pub holiday_win_honor: u32,
+    pub holiday_win_arena: u32,
+    pub holiday_loss_honor: u32,
+    pub is_random: bool,
+    pub has_random_win_today: bool,
+    pub random_win_honor: u32,
+    pub random_win_arena: u32,
+    pub random_loss_honor: u32,
+    pub instances: Vec<u32>,
+}
+
+pub fn read_battlefield_list(body: &[u8]) -> Result<BattlefieldList> {
+    let mut r = Reader::new(body);
+    let battlemaster = r.u64()?;
+    let from_where = r.u8()?;
+    let map_id = r.u32()?;
+    let min_level = r.u8()?;
+    let max_level = r.u8()?;
+    let has_holiday_win_today = r.u8()? != 0;
+    let holiday_win_honor = r.u32()?;
+    let holiday_win_arena = r.u32()?;
+    let holiday_loss_honor = r.u32()?;
+    let is_random = r.u8()? != 0;
+    let (has_random_win_today, random_win_honor, random_win_arena, random_loss_honor) = if is_random
+    {
+        (r.u8()? != 0, r.u32()?, r.u32()?, r.u32()?)
+    } else {
+        (false, 0, 0, 0)
+    };
+    let count = bounded(
+        r.u32()? as usize,
+        MAX_BATTLEFIELD_LIST_INSTANCES,
+        "battlefield list instance count",
+    )?;
+    let mut instances = Vec::with_capacity(count);
+    for _ in 0..count {
+        instances.push(r.u32()?);
+    }
+    finish(&r)?;
+    Ok(BattlefieldList {
+        battlemaster,
+        from_where,
+        map_id,
+        min_level,
+        max_level,
+        has_holiday_win_today,
+        holiday_win_honor,
+        holiday_win_arena,
+        holiday_loss_honor,
+        is_random,
+        has_random_win_today,
+        random_win_honor,
+        random_win_arena,
+        random_loss_honor,
+        instances,
     })
 }
 
@@ -2305,6 +2381,76 @@ mod tests {
         );
         assert_prefixes_rejected(|b| read_battlefield_status(b).map(|_| ()), &active);
         assert_trailing_rejected(|b| read_battlefield_status(b).map(|_| ()), &active);
+    }
+
+    #[test]
+    fn battlefield_list_reads_the_random_block_and_instances() {
+        let mut body = u64b(0x0102_0304_0506_0708);
+        body.push(1); // from where
+        body.extend_from_slice(&u32b(30)); // map/type
+        body.extend_from_slice(&[0, 0]); // the writer's two level bytes
+        body.push(1); // holiday win today
+        body.extend_from_slice(&u32b(10));
+        body.extend_from_slice(&u32b(20));
+        body.extend_from_slice(&u32b(30));
+        body.push(1); // random queue
+        body.push(1); // random win today
+        body.extend_from_slice(&u32b(100));
+        body.extend_from_slice(&u32b(200));
+        body.extend_from_slice(&u32b(300));
+        body.extend_from_slice(&u32b(2));
+        body.extend_from_slice(&u32b(111));
+        body.extend_from_slice(&u32b(222));
+
+        assert_eq!(
+            read_battlefield_list(&body).unwrap(),
+            BattlefieldList {
+                battlemaster: 0x0102_0304_0506_0708,
+                from_where: 1,
+                map_id: 30,
+                min_level: 0,
+                max_level: 0,
+                has_holiday_win_today: true,
+                holiday_win_honor: 10,
+                holiday_win_arena: 20,
+                holiday_loss_honor: 30,
+                is_random: true,
+                has_random_win_today: true,
+                random_win_honor: 100,
+                random_win_arena: 200,
+                random_loss_honor: 300,
+                instances: vec![111, 222],
+            }
+        );
+        assert_prefixes_rejected(|b| read_battlefield_list(b).map(|_| ()), &body);
+        assert_trailing_rejected(|b| read_battlefield_list(b).map(|_| ()), &body);
+
+        let mut plain = u64b(0);
+        plain.push(0);
+        plain.extend_from_slice(&u32b(2));
+        plain.extend_from_slice(&[19, 80]);
+        plain.push(0);
+        plain.extend_from_slice(&u32b(1));
+        plain.extend_from_slice(&u32b(2));
+        plain.extend_from_slice(&u32b(3));
+        plain.push(0); // not a random queue
+        plain.extend_from_slice(&u32b(1));
+        plain.extend_from_slice(&u32b(333));
+        let list = read_battlefield_list(&plain).unwrap();
+        assert!(!list.is_random);
+        assert_eq!(
+            (
+                list.has_random_win_today,
+                list.random_win_honor,
+                list.random_win_arena,
+                list.random_loss_honor
+            ),
+            (false, 0, 0, 0),
+            "a non-random list zeroes the random block"
+        );
+        assert_eq!(list.instances, vec![333]);
+        assert_prefixes_rejected(|b| read_battlefield_list(b).map(|_| ()), &plain);
+        assert_trailing_rejected(|b| read_battlefield_list(b).map(|_| ()), &plain);
     }
 
     #[test]

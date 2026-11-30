@@ -142,6 +142,7 @@ fn the_battleground_verbs_send_inside_their_calls() {
             map_id: WSG,
             bracket: 0,
             instances: vec![7],
+            ..Default::default()
         });
     let mut queue = world.resource_mut::<crate::ui_dialog_verbs::BattlefieldQueue>();
     queue.apply(status(0, WSG, 3));
@@ -196,6 +197,7 @@ fn join_battlefield_refuses_a_large_group_inside_its_call() {
             map_id: 489,
             bracket: 0,
             instances: vec![7],
+            ..Default::default()
         });
     {
         let mut group = app

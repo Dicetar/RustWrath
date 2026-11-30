@@ -1822,16 +1822,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(model.battlefield_list.is_arena.then_some(1.0))
         })?,
     )?;
+    // `GetRandomBGHonorCurrencyBonuses` (`Script_GetRandomBGHonorCurrencyBonuses`,
+    // `0x54A370`): `(hasRandomWinToday, randomWinHonor, randomWinArena, randomLossHonor, 0.0)`
+    // from the last `SMSG_BATTLEFIELD_LIST`. A list that is not a random queue answers
+    // false/zeros; no list at all leaves the same empty values.
     lua.globals().set(
         "GetRandomBGHonorCurrencyBonuses",
         lua.create_function(|lua, ()| {
-            lua.app_data_mut::<Model>()
-                .expect("model app_data")
-                .record_unsupported_native_once(
-                    "GetRandomBGHonorCurrencyBonuses",
-                    "SMSG_BATTLEFIELD_MGR / random-BG reward query is not wired yet",
-                );
-            Ok((0, 0, 0, 0))
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let list = &model.battlefield_list;
+            let mut out = MultiValue::new();
+            out.push_back(Value::Boolean(list.has_random_win_today));
+            out.push_back(Value::Number(f64::from(list.random_win_honor)));
+            out.push_back(Value::Number(f64::from(list.random_win_arena)));
+            out.push_back(Value::Number(f64::from(list.random_loss_honor)));
+            out.push_back(Value::Number(0.0));
+            Ok(out)
         })?,
     )?;
     // `FocusUnit([unit])` (`Script_FocusUnit`, `0x522480`): the token through
@@ -6934,5 +6940,29 @@ mod focus_tests {
             ..Default::default()
         });
         assert!(s.eval::<bool>("return IsBattlefieldArena()").unwrap());
+    }
+
+    /// `GetRandomBGHonorCurrencyBonuses` returns the reference's five values from the listed
+    /// random-battleground rewards; an empty list answers false/zeros.
+    #[test]
+    fn random_bg_honor_currency_bonuses_read_the_listed_rewards() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        assert_eq!(
+            s.eval::<(bool, i64, i64, i64, f64)>("return GetRandomBGHonorCurrencyBonuses()")
+                .unwrap(),
+            (false, 0, 0, 0, 0.0)
+        );
+        s.set_battlefield_list(crate::script::BattlefieldListView {
+            has_random_win_today: true,
+            random_win_honor: 100,
+            random_win_arena: 200,
+            random_loss_honor: 300,
+            ..Default::default()
+        });
+        assert_eq!(
+            s.eval::<(bool, i64, i64, i64, f64)>("return GetRandomBGHonorCurrencyBonuses()")
+                .unwrap(),
+            (true, 100, 200, 300, 0.0)
+        );
     }
 }

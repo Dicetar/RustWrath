@@ -135,6 +135,10 @@ fn list_view(
         info,
         group_queue: row.is_some_and(|r| r.group_queue != 0),
         is_arena: catalog.is_some_and(|c| c.instance_type(map_id) == Some(4)),
+        has_random_win_today: state.list.as_ref().is_some_and(|l| l.has_random_win_today),
+        random_win_honor: state.list.as_ref().map_or(0, |l| l.random_win_honor),
+        random_win_arena: state.list.as_ref().map_or(0, |l| l.random_win_arena),
+        random_loss_honor: state.list.as_ref().map_or(0, |l| l.random_loss_honor),
     }
 }
 
@@ -659,6 +663,7 @@ mod tests {
             map_id: 529,
             bracket: 2,
             instances: vec![4, 9],
+            ..Default::default()
         });
         let v = list_view(&state, Some(&catalog), Some("Alliance"));
         assert_eq!(v.instances, vec![4, 9]);
@@ -677,6 +682,7 @@ mod tests {
             map_id: 559,
             bracket: 0,
             instances: vec![],
+            ..Default::default()
         });
         let v = list_view(&state, Some(&catalog), Some("Alliance"));
         assert!(v.is_arena, "Nagrand Arena's row is InstanceType 4");

@@ -6839,6 +6839,9 @@ fn translate_gameplay(
                 SessionEvent::ReadyCheckAnswer { guid, ready }
             }
         }],
+        WrathGameplayEvent::BattlefieldList(list) => {
+            vec![SessionEvent::BattlefieldList(wrath_battlefield_list(*list))]
+        }
         WrathGameplayEvent::BattlefieldStatus(status) => vec![wrath_battlefield_status(status)],
         WrathGameplayEvent::PvpLogData(log) => vec![wrath_pvp_log_data(*log)],
         // Calendar, rune, and LFG records are consumed by `WrathWorldView` through `WrathFeedEvent`,
@@ -7330,6 +7333,32 @@ pub(crate) fn wrath_map_to_bg_type_id(map_or_bg_id: u32) -> u32 {
         618 => 11, // Ring of Valor
         628 => 30, // Isle of Conquest
         other => other,
+    }
+}
+
+/// The 12340 list as the donor-shaped event the battlefield window already consumes.
+pub(crate) fn wrath_battlefield_list(
+    list: gameplay::wrath_systems::BattlefieldList,
+) -> benilla_protocol::messages::BattlefieldList {
+    benilla_protocol::messages::BattlefieldList {
+        battlemaster: list.battlemaster,
+        map_id: list.map_id,
+        // The 12340 list carries two level bytes, not the donor bracket index; the window's
+        // bracket pair stays unset and the stock frame reads the map row itself.
+        bracket: 0,
+        instances: list.instances,
+        from_where: list.from_where,
+        min_level: list.min_level,
+        max_level: list.max_level,
+        has_holiday_win_today: list.has_holiday_win_today,
+        holiday_win_honor: list.holiday_win_honor,
+        holiday_win_arena: list.holiday_win_arena,
+        holiday_loss_honor: list.holiday_loss_honor,
+        is_random: list.is_random,
+        has_random_win_today: list.has_random_win_today,
+        random_win_honor: list.random_win_honor,
+        random_win_arena: list.random_win_arena,
+        random_loss_honor: list.random_loss_honor,
     }
 }
 

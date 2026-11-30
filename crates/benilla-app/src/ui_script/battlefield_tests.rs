@@ -158,6 +158,7 @@ fn the_list_window_opens_on_battlefields_show_and_joins_the_selection() {
         }),
         group_queue: true,
         is_arena: false,
+        ..Default::default()
     });
     s.set_battlefield_queue([empty(), empty(), empty()], 0);
     assert!(!visible(&s, "BattlefieldFrame"));

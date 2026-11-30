@@ -161,6 +161,22 @@ pub struct BattlefieldList {
     pub bracket: u8,
     /// The instance ids in wire order; wire index 0 is instance 1 in Lua.
     pub instances: Vec<u32>,
+    /// Wrath's origin byte; 0 for the 1.12 packet.
+    pub from_where: u8,
+    /// Wrath's two level bytes (the 12340 writer sends 0, 0); 0 for the 1.12 packet.
+    pub min_level: u8,
+    pub max_level: u8,
+    /// Wrath's holiday-win flag and its three rewards.
+    pub has_holiday_win_today: bool,
+    pub holiday_win_honor: u32,
+    pub holiday_win_arena: u32,
+    pub holiday_loss_honor: u32,
+    /// Wrath's random-battleground block; all zero when the list is not a random queue.
+    pub is_random: bool,
+    pub has_random_win_today: bool,
+    pub random_win_honor: u32,
+    pub random_win_arena: u32,
+    pub random_loss_honor: u32,
 }
 
 pub(super) fn read_battlefield_list(r: &mut impl Read) -> io::Result<BattlefieldList> {
@@ -177,6 +193,7 @@ pub(super) fn read_battlefield_list(r: &mut impl Read) -> io::Result<Battlefield
         map_id,
         bracket,
         instances,
+        ..Default::default()
     })
 }
 

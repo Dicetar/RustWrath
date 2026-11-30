@@ -70,6 +70,12 @@ pub struct BattlefieldListView {
     /// `IsBattlefieldArena` reads the `BattlemasterList` row's `m_instanceType`; the
     /// battlemaster's map carries the same type, and `Map.dbc` is the catalog the app holds.
     pub is_arena: bool,
+    /// Wrath's random-battleground rewards from the list; false/zero when the list is not a
+    /// random queue.
+    pub has_random_win_today: bool,
+    pub random_win_honor: u32,
+    pub random_win_arena: u32,
+    pub random_loss_honor: u32,
 }
 
 /// The reference's 1-based gate (`dec; cmp; jae`), unsigned: 0 and negatives fail as too large.
@@ -448,6 +454,7 @@ mod tests {
             }),
             group_queue: true,
             is_arena: false,
+            ..Default::default()
         }
     }
 

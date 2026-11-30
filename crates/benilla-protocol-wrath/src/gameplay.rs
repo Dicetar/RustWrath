@@ -290,6 +290,7 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_LFG_PARTY_INFO
         | SMSG_LFG_PLAYER_INFO
         | SMSG_LFG_PLAYER_REWARD
+        | SMSG_BATTLEFIELD_LIST
         | SMSG_BATTLEFIELD_STATUS
         | MSG_PVP_LOG_DATA_SERVER
         | SMSG_CALENDAR_SEND_CALENDAR
@@ -2875,6 +2876,8 @@ pub enum ServerEvent {
     LfgPlayerInfo(Box<wrath_systems::LfgPlayerInfo>),
     /// `SMSG_LFG_PLAYER_REWARD`: the completed dungeon's slot and completion rewards.
     LfgPlayerReward(Box<wrath_systems::LfgPlayerReward>),
+    /// `SMSG_BATTLEFIELD_LIST`: the battlemaster list with holiday/random rewards and instances.
+    BattlefieldList(Box<wrath_systems::BattlefieldList>),
     /// `SMSG_BATTLEFIELD_STATUS`: a queue slot and the optional queue/status arm.
     BattlefieldStatus(wrath_systems::BattlefieldStatus),
     /// `MSG_PVP_LOG_DATA`: the arena tail when present, winner and score rows.
@@ -3456,6 +3459,8 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
             .map(|info| ServerEvent::LfgPlayerInfo(Box::new(info))),
         SMSG_LFG_PLAYER_REWARD => wrath_systems::read_lfg_player_reward(body)
             .map(|reward| ServerEvent::LfgPlayerReward(Box::new(reward))),
+        SMSG_BATTLEFIELD_LIST => wrath_systems::read_battlefield_list(body)
+            .map(|list| ServerEvent::BattlefieldList(Box::new(list))),
         SMSG_BATTLEFIELD_STATUS => {
             wrath_systems::read_battlefield_status(body).map(ServerEvent::BattlefieldStatus)
         }
