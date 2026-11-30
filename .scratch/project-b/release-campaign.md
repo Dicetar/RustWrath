@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `92abaf000`.
+been assembled or launched. `origin/main` at this record: `731eef65`.
 
 ## Gates still open
 
@@ -79,8 +79,10 @@ been assembled or launched. `origin/main` at this record: `92abaf000`.
 - `LFG_COMPLETION_REWARD` now fires from the rune/calendar feed once per decoded
   `SMSG_LFG_PLAYER_REWARD`, with a scope+serial `Local` so an unchanged packet is not
   re-signalled. One frame delivers at most eight signals for a burst; the handlers read the latest
-  row. The other reference LFG signals (`LFG_LOCK_INFO_RECEIVED`, `LFG_UPDATE_RANDOM_INFO`)
-  remain unfired.
+  row.
+- `LFG_LOCK_INFO_RECEIVED` then `LFG_UPDATE_RANDOM_INFO` now fire from the same feed once per
+  decoded `SMSG_LFG_PLAYER_INFO` or `SMSG_LFG_PARTY_INFO`, from a separate scope+serial
+  `Local`; the per-frame burst cap is `WRATH_LFG_EVENT_CAPACITY`.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -115,6 +117,12 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46322333215` on `92abaf000` (the visibility fix): **success**, `gates` and `windows`;
   `benilla-app` was the changed package and the three focused tests ran in `gates`,
   `player-tests` and `windows`.
+- CI `46325353523` on `55775060e` (LFG lock-info events): **cancelled** by the concurrent
+  `fix/rustwrath-p0-session-entry-reconnect` merge.
+- CI `46326211051` on the merged `ade4b6e00`: **failed** on that branch's `IsBattlefieldArena`
+  test; the LFG lock-info tests ran and passed in `gates` and `windows`.
+- CI `46328306082` on `731eef65` (the merged branch's test fix): **success**, `gates` and
+  `windows`; the tip includes `55775060e`.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
