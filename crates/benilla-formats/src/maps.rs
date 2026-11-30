@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use crate::Chain;
+use crate::{Chain, Locale};
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
@@ -14,6 +14,7 @@ use crate::dbc::{
 
 const MAP: &str = "DBFilesClient\\Map.dbc";
 const MAP_DIFFICULTY: &str = "DBFilesClient\\MapDifficulty.dbc";
+const BATTLEMASTER_LIST: &str = "DBFilesClient\\BattlemasterList.dbc";
 
 /// Field index of `LoadingScreenID`, a `LoadingScreens.dbc` id; 0 on the dev and test maps.
 const LOADING_SCREEN_FIELD: usize = 38;
@@ -36,6 +37,27 @@ pub struct MapCatalog {
     /// Field 19 (`+0x4c`), the `AreaTable` id of a map built as one WMO, of every row; 0 on the
     /// ordinary maps (`0x6703d1`).
     area_table_ids: HashMap<u32, u32>,
+    /// `BattlemasterList.dbc` rows by id: a Wrath battlefield list's `bgTypeId`.
+    battlemasters: HashMap<u32, BattlemasterListRow>,
+}
+
+/// One `BattlemasterList.dbc` row: the Wrath battlefield list's `bgTypeId` resolves here for
+/// the name, map ids, level gate and holiday state the battlefield window reads
+/// (`GetBattlefieldInfo`, `0x54...`).
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct BattlemasterListRow {
+    pub id: u32,
+    /// The eight `MapID` columns; zeroes are unused slots.
+    pub map_ids: [u32; 8],
+    /// `InstanceType`: 3 battleground, 4 arena.
+    pub instance_type: u32,
+    pub groups_allowed: bool,
+    /// The localized name, `GetBattlefieldInfo`'s first value.
+    pub name: String,
+    pub max_group_size: u32,
+    pub holiday_world_state: u32,
+    pub min_level: u32,
+    pub max_level: u32,
 }
 
 /// The `Map.dbc` columns the battleground verbs read by row offset (`GetBattlefieldInfo`
@@ -89,6 +111,7 @@ impl MapCatalog {
             instance_types: HashMap::new(),
             battleground: HashMap::new(),
             area_table_ids: HashMap::new(),
+            battlemasters: HashMap::new(),
         };
         for (id, dir, area) in rows {
             c.dirs.insert(id, dir.to_string());
@@ -101,6 +124,17 @@ impl MapCatalog {
     pub fn with_names<'a>(mut self, names: impl IntoIterator<Item = (u32, &'a str)>) -> Self {
         for (id, name) in names {
             self.names.insert(id, name.to_string());
+        }
+        self
+    }
+
+    /// This catalog with `BattlemasterList.dbc` rows, for tests and fixtures.
+    pub fn with_battlemasters(
+        mut self,
+        rows: impl IntoIterator<Item = BattlemasterListRow>,
+    ) -> Self {
+        for row in rows {
+            self.battlemasters.insert(row.id, row);
         }
         self
     }
@@ -142,6 +176,21 @@ impl MapCatalog {
     /// The battleground columns for `map_id`; the client reads map 0's when nothing was listed.
     pub fn battleground(&self, map_id: u32) -> Option<&MapBattlegroundColumns> {
         self.battleground.get(&map_id)
+    }
+
+    /// The `BattlemasterList.dbc` row for a Wrath battlefield list's `bgTypeId`.
+    pub fn battlemaster(&self, id: u32) -> Option<&BattlemasterListRow> {
+        self.battlemasters.get(&id)
+    }
+
+    /// The first non-zero `Map.dbc` id a battlemaster lists; `None` for an unknown id or a row
+    /// with no map.
+    pub fn battlemaster_map(&self, id: u32) -> Option<u32> {
+        self.battlemaster(id)?
+            .map_ids
+            .iter()
+            .copied()
+            .find(|&map| map != 0)
     }
 
     /// Every `Map.dbc` row with `InstanceType == 3` (battleground) that carries a display name
@@ -288,6 +337,52 @@ fn difficulty_messages(bytes: &[u8], locale: usize) -> Result<HashMap<(u32, u32)
     Ok(messages)
 }
 
+fn battlemaster_schema() -> Schema {
+    let mut s = Schema::new("BattlemasterList");
+    s.add_field(SchemaField::new("ID", FieldType::UInt32));
+    for i in 0..8 {
+        s.add_field(SchemaField::new(format!("MapID{i}"), FieldType::UInt32));
+    }
+    s.add_field(SchemaField::new("InstanceType", FieldType::UInt32));
+    s.add_field(SchemaField::new("GroupsAllowed", FieldType::UInt32));
+    for i in 0..16 {
+        s.add_field(SchemaField::new(format!("Name{i}"), FieldType::String));
+    }
+    s.add_field(SchemaField::new("NameFlags", FieldType::UInt32));
+    s.add_field(SchemaField::new("MaxGroupSize", FieldType::UInt32));
+    s.add_field(SchemaField::new("HolidayWorldState", FieldType::UInt32));
+    s.add_field(SchemaField::new("MinLevel", FieldType::UInt32));
+    s.add_field(SchemaField::new("MaxLevel", FieldType::UInt32));
+    s
+}
+
+fn battlemaster_rows(bytes: &[u8], locale: Locale) -> Result<HashMap<u32, BattlemasterListRow>> {
+    let rs = parse(bytes, battlemaster_schema(), "BattlemasterList")?;
+    let mut rows = HashMap::with_capacity(rs.records().len());
+    for r in rs.records() {
+        let Some(id) = u32_at(r, 0) else { continue };
+        let mut map_ids = [0u32; 8];
+        for (i, slot) in map_ids.iter_mut().enumerate() {
+            *slot = u32_at(r, 1 + i).unwrap_or(0);
+        }
+        rows.insert(
+            id,
+            BattlemasterListRow {
+                id,
+                map_ids,
+                instance_type: u32_at(r, 9).unwrap_or(0),
+                groups_allowed: u32_at(r, 10).is_some_and(|v| v != 0),
+                name: loc_str_index(&rs, r, 11, locale.wrath_index()).unwrap_or_default(),
+                max_group_size: u32_at(r, 28).unwrap_or(0),
+                holiday_world_state: u32_at(r, 29).unwrap_or(0),
+                min_level: u32_at(r, 30).unwrap_or(0),
+                max_level: u32_at(r, 31).unwrap_or(0),
+            },
+        );
+    }
+    Ok(rows)
+}
+
 /// Read Map.dbc off the patch chain into a [`MapCatalog`].
 pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
     let bytes = chain
@@ -418,6 +513,17 @@ pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
     } else {
         HashMap::new()
     };
+    // The battlemaster table is Wrath-only and optional on a donor install; a missing or
+    // unreadable file leaves the Wrath list's battlemaster half unresolved.
+    let battlemasters = if is_wrath {
+        chain
+            .read_file(BATTLEMASTER_LIST)
+            .ok()
+            .and_then(|bytes| battlemaster_rows(&bytes, locale).ok())
+            .unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
     Ok(MapCatalog {
         dirs,
         names,
@@ -426,12 +532,46 @@ pub fn load_map_catalog(chain: &mut Chain) -> Result<MapCatalog> {
         instance_types,
         battleground,
         area_table_ids,
+        battlemasters,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battlemaster_rows_resolve_their_first_map() {
+        let catalog = MapCatalog::from_rows([(489, "WarsongGulch", 0)]).with_battlemasters([
+            BattlemasterListRow {
+                id: 1,
+                map_ids: [489, 0, 0, 0, 0, 0, 0, 0],
+                instance_type: 3,
+                name: "Warsong Gulch".into(),
+                min_level: 10,
+                max_level: 80,
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(catalog.battlemaster_map(1), Some(489));
+        assert_eq!(catalog.battlemaster_map(2), None);
+        assert_eq!(
+            catalog.battlemaster(1).map(|b| b.name.as_str()),
+            Some("Warsong Gulch")
+        );
+    }
+
+    #[test]
+    fn the_shipped_battlemaster_list_has_the_warsong_row() {
+        let data = crate::wow_data_or_skip!();
+        let mut chain = crate::open_chain(&data).expect("open chain");
+        let catalog = load_map_catalog(&mut chain).expect("Map.dbc");
+        let wsg = catalog.battlemaster(1).expect("BattlemasterList 1");
+        assert_eq!(wsg.name, "Warsong Gulch");
+        assert_eq!(wsg.map_ids[0], 489);
+        assert_eq!(wsg.instance_type, 3);
+        assert_eq!(catalog.battlemaster_map(1), Some(489));
+    }
 
     #[test]
     fn wrath_map_difficulty_messages_read_the_active_locale_and_first_row() {

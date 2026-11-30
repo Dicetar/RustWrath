@@ -14,8 +14,8 @@ use benilla_assets::MapCatalogRes;
 use benilla_formats::MapCatalog;
 use benilla_protocol::messages::{BattlefieldList, BattlefieldStatus};
 use benilla_ui::script::{
-    BattlefieldCall, BattlefieldListView, BattlefieldMapInfo, BattlefieldQueueSlot, UiScript,
-    UiTarget, WrathBattlegroundType,
+    BattlefieldCall, BattlefieldListView, BattlefieldMapInfo, BattlefieldQueueSlot,
+    BattlemasterInfo, UiScript, UiTarget, WrathBattlegroundType,
 };
 
 use crate::names::NameCache;
@@ -100,7 +100,24 @@ fn list_view(
     catalog: Option<&MapCatalog>,
     faction: Option<&str>,
 ) -> BattlefieldListView {
-    let map_id = state.map_id();
+    // A Wrath list's id is a `BattlemasterList` id; its first map resolves the map row (the
+    // description and `Map.dbc` columns). The donor packet's id is already a Map.dbc id.
+    let battlemaster_row = state
+        .list
+        .as_ref()
+        .and_then(|l| l.bg_type_id)
+        .and_then(|bg| catalog.and_then(|c| c.battlemaster(bg)));
+    let map_id = battlemaster_row
+        .and_then(|b| b.map_ids.iter().copied().find(|&map| map != 0))
+        .unwrap_or_else(|| state.map_id());
+    let battlemaster = battlemaster_row.map(|b| BattlemasterInfo {
+        id: b.id,
+        name: b.name.clone(),
+        max_group_size: b.max_group_size,
+        holiday_world_state: b.holiday_world_state,
+        min_level: b.min_level,
+        max_level: b.max_level,
+    });
     let row = catalog.and_then(|c| c.battleground(map_id));
     let (bracket_min, bracket_max) = state
         .list
@@ -134,11 +151,15 @@ fn list_view(
         bracket_max,
         info,
         group_queue: row.is_some_and(|r| r.group_queue != 0),
-        is_arena: catalog.is_some_and(|c| c.instance_type(map_id) == Some(4)),
+        is_arena: battlemaster_row.map_or_else(
+            || catalog.is_some_and(|c| c.instance_type(map_id) == Some(4)),
+            |b| b.instance_type == 4,
+        ),
         has_random_win_today: state.list.as_ref().is_some_and(|l| l.has_random_win_today),
         random_win_honor: state.list.as_ref().map_or(0, |l| l.random_win_honor),
         random_win_arena: state.list.as_ref().map_or(0, |l| l.random_win_arena),
         random_loss_honor: state.list.as_ref().map_or(0, |l| l.random_loss_honor),
+        battlemaster,
     }
 }
 
@@ -696,5 +717,30 @@ mod tests {
             v.info.is_some_and(|i| i.description.is_none()),
             "the -1 faction leg: no description"
         );
+    }
+
+    #[test]
+    fn the_wrath_list_resolves_its_battlemaster_row() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let catalog = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let mut state = Battlefield::default();
+        state.apply_list(BattlefieldList {
+            battlemaster: 0x10,
+            map_id: 1, // BattlemasterList 1: Warsong Gulch
+            bg_type_id: Some(1),
+            instances: vec![4, 9],
+            ..Default::default()
+        });
+        let v = list_view(&state, Some(&catalog), Some("Horde"));
+        let bm = v.battlemaster.as_ref().expect("BattlemasterList 1");
+        assert_eq!((bm.id, bm.name.as_str()), (1, "Warsong Gulch"));
+        assert!(bm.max_group_size > 0, "the row's group cap resolves");
+        assert_eq!(
+            v.info.as_ref().map(|i| i.name.as_str()),
+            Some("Warsong Gulch")
+        );
+        assert_eq!(v.instances, vec![4, 9]);
+        assert!(!v.is_arena, "Warsong Gulch is a battleground");
     }
 }

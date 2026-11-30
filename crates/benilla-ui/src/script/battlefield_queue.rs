@@ -54,6 +54,18 @@ pub struct BattlefieldMapInfo {
     pub field_18: f32,
 }
 
+/// The Wrath `BattlemasterList.dbc` half of the listed battlefield: the name, group cap,
+/// level gate and holiday world state `GetBattlefieldInfo` reads.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct BattlemasterInfo {
+    pub id: u32,
+    pub name: String,
+    pub max_group_size: u32,
+    pub holiday_world_state: u32,
+    pub min_level: u32,
+    pub max_level: u32,
+}
+
 /// The instance list and the scalars beside it, as the app pushes them.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct BattlefieldListView {
@@ -76,6 +88,9 @@ pub struct BattlefieldListView {
     pub random_win_honor: u32,
     pub random_win_arena: u32,
     pub random_loss_honor: u32,
+    /// The `BattlemasterList` row a Wrath list's `bgTypeId` resolves; `None` for the donor
+    /// list or an unknown id.
+    pub battlemaster: Option<BattlemasterInfo>,
 }
 
 /// The reference's 1-based gate (`dec; cmp; jae`), unsigned: 0 and negatives fail as too large.
@@ -187,13 +202,53 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // No values without a player or a map row, else nine (`0x4ab0b0`).
+    // `GetBattlefieldInfo` (`Script_GetBattlefieldInfo`, `0x54B...`): the Wrath shape is the
+    // six values the 12340 reference pushes from the `BattlemasterList` row and its first map;
+    // the donor interface reads the 1.12 nine-value Map.dbc shape. The player gate is shared.
     g.set(
         "GetBattlefieldInfo",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
+            if !player_exists(&model) {
+                return Ok(MultiValue::new());
+            }
             let list = &model.battlefield_list;
-            let (Some(info), true) = (list.info.as_ref(), player_exists(&model)) else {
+            if model.target == UiTarget::Wrath335 {
+                let (Some(info), Some(bm)) = (list.info.as_ref(), list.battlemaster.as_ref())
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let description = match &info.description {
+                    Some(d) => Value::String(lua.create_string(d)?),
+                    None => Value::Nil,
+                };
+                let level = model.unit("player").map_or(0, |p| p.level);
+                // The reference's `GetBracketForLevel` reads PvPDifficulty; this catalogue does
+                // not hold it, so the row's own level range is the gate.
+                let can_enter = bm.min_level <= level && level <= bm.max_level;
+                let is_holiday = bm.holiday_world_state != 0
+                    && model
+                        .worldstate
+                        .values
+                        .get(&bm.holiday_world_state)
+                        .is_some_and(|value| *value != 0);
+                let flag = |yes: bool| {
+                    if yes {
+                        Value::Number(1.0)
+                    } else {
+                        Value::Nil
+                    }
+                };
+                return Ok(MultiValue::from_vec(vec![
+                    Value::String(lua.create_string(&bm.name)?),
+                    description,
+                    Value::Number(f64::from(bm.max_group_size)),
+                    flag(can_enter),
+                    flag(is_holiday),
+                    flag(bm.id == 32),
+                ]));
+            }
+            let Some(info) = list.info.as_ref() else {
                 return Ok(MultiValue::new());
             };
             let description = match &info.description {
@@ -536,6 +591,121 @@ mod tests {
             )
             .unwrap();
         assert_eq!(got, "Arathi Basin|20|60|-1|20|29");
+    }
+
+    #[test]
+    fn wrath_battlefield_info_reads_the_battlemaster_row() {
+        use crate::script::{BattlemasterInfo, UnitState};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                level: 80,
+                ..Default::default()
+            }),
+        );
+        s.set_battlefield_list(BattlefieldListView {
+            info: Some(BattlefieldMapInfo {
+                name: "Warsong Gulch".into(),
+                description: Some("The battle for Warsong Gulch.".into()),
+                ..Default::default()
+            }),
+            battlemaster: Some(BattlemasterInfo {
+                id: 1,
+                name: "Warsong Gulch".into(),
+                max_group_size: 5,
+                holiday_world_state: 141,
+                min_level: 10,
+                max_level: 80,
+            }),
+            ..Default::default()
+        });
+        s.set_world_state_values(vec![(141, 1)]);
+        assert_eq!(
+            s.eval::<(
+                String,
+                Option<String>,
+                i64,
+                Option<f64>,
+                Option<f64>,
+                Option<f64>
+            )>("return GetBattlefieldInfo()")
+                .unwrap(),
+            (
+                "Warsong Gulch".into(),
+                Some("The battle for Warsong Gulch.".into()),
+                5,
+                Some(1.0),
+                Some(1.0),
+                None
+            )
+        );
+
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                level: 5,
+                ..Default::default()
+            }),
+        );
+        s.set_world_state_values(Vec::new());
+        assert_eq!(
+            s.eval::<(
+                String,
+                Option<String>,
+                i64,
+                Option<f64>,
+                Option<f64>,
+                Option<f64>
+            )>("return GetBattlefieldInfo()")
+                .unwrap(),
+            (
+                "Warsong Gulch".into(),
+                Some("The battle for Warsong Gulch.".into()),
+                5,
+                None,
+                None,
+                None
+            ),
+            "an out-of-range level and an unset holiday state answer nil flags"
+        );
+
+        s.set_battlefield_list(BattlefieldListView {
+            info: Some(BattlefieldMapInfo {
+                name: "Random Battleground".into(),
+                ..Default::default()
+            }),
+            battlemaster: Some(BattlemasterInfo {
+                id: 32,
+                name: "Random Battleground".into(),
+                max_group_size: 5,
+                holiday_world_state: 0,
+                min_level: 10,
+                max_level: 80,
+            }),
+            ..Default::default()
+        });
+        assert_eq!(
+            s.arity("GetBattlefieldInfo()").unwrap(),
+            6,
+            "the Wrath shape is six values"
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("local _, _, _, _, _, r = GetBattlefieldInfo(); return r")
+                .unwrap(),
+            Some(1.0),
+            "id 32 is the random battleground"
+        );
+
+        s.set_battlefield_list(BattlefieldListView::default());
+        assert_eq!(
+            s.arity("GetBattlefieldInfo()").unwrap(),
+            0,
+            "no battlemaster row answers no values, as the reference's absent record"
+        );
     }
 
     #[test]

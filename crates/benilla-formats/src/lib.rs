@@ -189,7 +189,7 @@ pub use loading_route::{
 mod liquid;
 pub use liquid::{LiquidKind, LiquidMesh};
 mod maps;
-pub use maps::{load_map_catalog, MapBattlegroundColumns, MapCatalog};
+pub use maps::{load_map_catalog, BattlemasterListRow, MapBattlegroundColumns, MapCatalog};
 mod anim_data;
 pub use anim_data::{load_anim_data_catalog, AnimDataCatalog, AnimEntry};
 mod quest_headers;

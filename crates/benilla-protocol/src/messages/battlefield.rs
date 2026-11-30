@@ -161,6 +161,9 @@ pub struct BattlefieldList {
     pub bracket: u8,
     /// The instance ids in wire order; wire index 0 is instance 1 in Lua.
     pub instances: Vec<u32>,
+    /// The Wrath `BattlemasterList` id when the list came from the Wrath packet; `None` for
+    /// the donor packet, whose `map_id` is already a Map.dbc id.
+    pub bg_type_id: Option<u32>,
     /// Wrath's origin byte; 0 for the 1.12 packet.
     pub from_where: u8,
     /// Wrath's two level bytes (the 12340 writer sends 0, 0); 0 for the 1.12 packet.

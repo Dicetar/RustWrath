@@ -7346,6 +7346,7 @@ pub(crate) fn wrath_battlefield_list(
         // The 12340 list carries two level bytes, not the donor bracket index; the window's
         // bracket pair stays unset and the stock frame reads the map row itself.
         bracket: 0,
+        bg_type_id: Some(list.map_id),
         instances: list.instances,
         from_where: list.from_where,
         min_level: list.min_level,
