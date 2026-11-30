@@ -6758,32 +6758,12 @@ mod focus_tests {
                 .unwrap(),
             (true, true)
         );
-        assert!(s.eval::<bool>("return IsBattlefieldArena()").unwrap());
-        s.set_battlefield_queue(
-            [
-                BattlefieldQueueSlot {
-                    status: 1,
-                    is_arena: true,
-                    ..Default::default()
-                },
-                BattlefieldQueueSlot::default(),
-                BattlefieldQueueSlot::default(),
-            ],
-            0,
-        );
+        // `IsBattlefieldArena` answers the listed battlemaster map, not the active queue slot.
         assert!(!s.eval::<bool>("return IsBattlefieldArena()").unwrap());
-        s.set_battlefield_queue(
-            [
-                BattlefieldQueueSlot {
-                    status: 3,
-                    is_arena: true,
-                    ..Default::default()
-                },
-                BattlefieldQueueSlot::default(),
-                BattlefieldQueueSlot::default(),
-            ],
-            0,
-        );
+        s.set_battlefield_list(crate::script::BattlefieldListView {
+            is_arena: true,
+            ..Default::default()
+        });
         assert!(s.eval::<bool>("return IsBattlefieldArena()").unwrap());
     }
 }
