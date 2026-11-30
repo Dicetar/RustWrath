@@ -36,7 +36,13 @@ six values (name, description, maxGroup, canEnter, isHoliday, isRandom).
 ## Verification
 
 - rustfmt --edition 2021 --check on the touched files: clean.
-- No Cargo, client, server or game data run locally. CI runs the changed packages' tests.
+- No Cargo, client, server or game data run locally.
+- CI 46339772996 (first push 76df89748): **failed** E0433 — the production module imports
+  UiTarget only in its test module; the branch now uses super::UiTarget.
+- CI 46340404896 (main 9132d5ca2): **success**, gates and windows; benilla-ui was the changed
+  package and the Wrath GetBattlefieldInfo test ran in both jobs. The fix commit touched only
+  benilla-ui, so the formats mapping and app list-view tests were compiled by workspace clippy
+  but not executed in this run; the data-backed ones skip without an install.
 
 ## Boundaries
 
