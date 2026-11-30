@@ -213,7 +213,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             }
             let list = &model.battlefield_list;
-            if model.target == UiTarget::Wrath335 {
+            if model.target == super::UiTarget::Wrath335 {
                 let (Some(info), Some(bm)) = (list.info.as_ref(), list.battlemaster.as_ref())
                 else {
                     return Ok(MultiValue::new());
