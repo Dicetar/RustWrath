@@ -1496,7 +1496,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Value::Table(frame) = frame else {
                     return Ok(());
                 };
-                let Some(name) = frame.call_method::<Option<String>>("GetName", ())? else {
+                let Some(name) = frame
+                    .get::<mlua::Function>("GetName")?
+                    .call::<Option<String>>(frame.clone())?
+                else {
                     return Ok(());
                 };
                 let flash: Value = lua.globals().get(format!("{name}Flash"))?;
@@ -1507,7 +1510,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     if let Some(stop) = stop.filter(|_| !flash.is_nil()) {
                         stop.call::<()>(flash)?;
                     }
-                    frame.call_method::<()>("Hide", ())?;
+                    frame
+                        .get::<mlua::Function>("Hide")?
+                        .call::<()>(frame.clone())?;
                 } else {
                     let flash_fn = lua
                         .globals()
