@@ -25,8 +25,10 @@ Battle.net connection, so that branch is the real contract, not a stub.
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched file: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui` tests for this
-  changed crate.
+- No Cargo, client, server or game data run locally.
+- CI 46336939082 (main 227664a0b): **success**, `gates` and `windows`; `benilla-ui` was the
+  changed package and the focused test ran in both jobs:
+  `script::wrath_natives::focus_tests::bn_get_num_friend_invites_is_the_disabled_zero`.
 
 ## Boundaries
 

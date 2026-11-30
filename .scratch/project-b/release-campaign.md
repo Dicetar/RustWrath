@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `0968f714c`.
+been assembled or launched. `origin/main` at this record: `227664a0b`.
 
 ## Gates still open
 
@@ -91,6 +91,8 @@ been assembled or launched. `origin/main` at this record: `0968f714c`.
   random reward blocks, instances) and feeds the existing battlefield window;
   `GetRandomBGHonorCurrencyBonuses` answers the reference's five values from the random block.
   The packet's `BattlemasterList` id still needs a map-row mapping for the window's name/levels.
+- `BNGetNumFriendInvites` is now the documented disabled-Battle.net one-value zero instead of
+  an unsupported-native stub. No listed native stubs remain.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -138,6 +140,8 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46334214251` on `0968f714c` (Wrath battlefield list + random-BG rewards): **success**,
   `gates` and `windows`; `benilla-app`, `benilla-protocol`, `benilla-protocol-wrath` and
   `benilla-ui` were the changed packages, and both focused tests ran in both jobs.
+- CI `46336939082` on `227664a0b` (Battle.net friend-invite count): **success**, `gates` and
+  `windows`; `benilla-ui` was the changed package and its focused test ran in both jobs.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
