@@ -36,8 +36,14 @@ hid the speaker frame.
 ## Verification
 
 - `rustfmt --edition 2021 --check` on the touched file: clean.
-- No Cargo, client, server or game data run locally. CI runs the `benilla-ui` tests for this
-  changed crate.
+- No Cargo, client, server or game data run locally.
+- CI 46331065561 (first push ba52969ca): **failed** E0599 — this mlua has no
+  `Table::call_method`; the frame's `GetName`/`Hide` are read with
+  `get::<Function>(...)` and called with the frame as the receiver.
+- CI 46331647953 (main de5a70c32): **success**, `gates` and `windows`; `benilla-ui` was the
+  changed package and both focused tests ran in `gates` and `windows`:
+  `script::wrath_natives::tests::get_voice_status_reads_the_token_against_the_absent_session`
+  and `script::wrath_natives::tests::voice_chat_animate_runs_the_skipped_stock_helper`.
 
 ## Boundaries
 

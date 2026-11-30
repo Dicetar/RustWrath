@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `731eef65`.
+been assembled or launched. `origin/main` at this record: `de5a70c32`.
 
 ## Gates still open
 
@@ -83,6 +83,10 @@ been assembled or launched. `origin/main` at this record: `731eef65`.
 - `LFG_LOCK_INFO_RECEIVED` then `LFG_UPDATE_RANDOM_INFO` now fire from the same feed once per
   decoded `SMSG_LFG_PLAYER_INFO` or `SMSG_LFG_PARTY_INFO`, from a separate scope+serial
   `Local`; the per-frame burst cap is `WRATH_LFG_EVENT_CAPACITY`.
+- `GetVoiceStatus` now keeps the reference arity and resolves unit tokens and cached names
+  against the permanently absent voice session; `VoiceChat_Animate` implements the skipped
+  `VoiceChat.lua` body over the frame's `Flash` child, so `PlayerFrame`'s load-time off
+  transition hides the speaker again.
 
 These make the owner run diagnosable. They do not prove it.
 
@@ -123,6 +127,10 @@ These make the owner run diagnosable. They do not prove it.
   test; the LFG lock-info tests ran and passed in `gates` and `windows`.
 - CI `46328306082` on `731eef65` (the merged branch's test fix): **success**, `gates` and
   `windows`; the tip includes `55775060e`.
+- CI `46331065561` on `ba52969ca` (voice natives): **failed** E0599 — `Table::call_method`
+  does not exist in this mlua.
+- CI `46331647953` on `de5a70c32` (the frame-method fix): **success**, `gates` and `windows`;
+  `benilla-ui` was the changed package and both focused voice tests ran in both jobs.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
