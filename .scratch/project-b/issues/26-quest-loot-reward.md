@@ -99,4 +99,21 @@ new quest, loot, reward, duplicate-prevention, or reconnect runtime evidence. Th
 Missing, and Blocked classifications are therefore preserved; connected behavior remains UNKNOWN
 without the prohibited live client/server run.
 
+## Evidence refresh (2026-11-30)
+
+Read-only source audit at `origin/main` `e63c67f06` (docs `80dd7292d`). The gap table above
+remains current: the quest/loot/reward/reconnect path's later commits are fixes —
+`e8596f764` (reconnect session entry), `71374b9be` (loot row, push and bag arrival separated),
+`a82a94b34` (quest item push progress lines), `1eef78f60` (coin row naming) and
+`f755f93ac` (title names). None adds or removes a quest, loot, reward, duplicate-prevention or
+reconnect source gap. `WrathQuestSlots` still reads 12340's five-dword 25-slot
+`PLAYER_QUEST_LOG` block, and the reward trace still requires `from_npc` for
+`RewardItemPushed`, so a looted item cannot be counted as the turn-in reward.
+
+The owner-run tooling tests were re-run at this checkpoint: `release-set.tests.ps1` 73 passed /
+0 failed, `collect-diagnostics.tests.ps1` 29 passed / 0 failed and
+`assemble-windows-release.tests.ps1` 23 passed / 0 failed. No Cargo, client, server or game data
+run occurred. The Covered / Missing / Blocked classifications are unchanged; the live-only checks
+still require the owner's package run.
+
 
