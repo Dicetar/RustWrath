@@ -1,10 +1,10 @@
 # Wrath LFG role check, boot vote, teleport denied
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-lfg-role-boot
 Issue: none
-Next: land after the guild-bank CI run and the boss-frames task; then one CI run
+Next: main's remaining red is the boss-frames task's two tests, not this slice
 
 Base: `origin/main` `8b5c9c1cb` (threat meter). Reference pin `e67b6ffe`; AzerothCore
 `5e741c37364f`.
@@ -171,4 +171,34 @@ Two read-only research calls, both opencode on its native default model:
   returns, the local vote cell, the ended vote's bare false.
 
 No local Cargo, client or server run. `rustfmt --edition 2021` is clean on every touched file;
-CI is the first compile.
+CI was the first compile.
+
+## Landing
+
+Landed on `main` as `f7a07a656` (the merge of `origin/main` into `feat/wrath-lfg-role-boot`,
+parents `edacc86ca` and `ade3a15c9`); the note and survey commits went with it. Two commits
+after it in the landing sequence were content-identical to what the boss-frames owner pushed at
+the same time and are not on main: my `3744722ca` (the same two clippy fixes as `d42e8dc0a`)
+and its merge.
+
+- CI 46688056390 (push `131b9018f`): **failed**, both jobs at `check` — `no field \`raid\` on
+  type \`&Model\`` in `member_class`. Fixed by `ade3a15c9` (`model.party.raid`).
+- CI 46690348717 (push `f7a07a656`): `windows` **success**; `gates` red at `player-clippy`
+  only — one `clippy::explicit_auto_deref` in the teleport mapping (`*key`) and one unused
+  `script` binding in the boss-frames' `wrath_encounter_feed.rs`. Both fixed (the same two
+  fixes also reached main as `d42e8dc0a`). Every earlier step passed in both jobs, including
+  all five tests above in `benilla-ui` and `benilla-app`.
+- CI 46694184648 (`d42e8dc0a`): red on two **boss-frames** tests only —
+  `ui_unit::tests::wrath_target_path_resolves_focus_vehicle_and_boss_state` (`ui_unit.rs:2088`,
+  `left: None, right: Some(33)`) and
+  `wrath::field_audit_tests::encounter_units_order_by_priority_and_handle_disengage_refresh`
+  (`wrath.rs:22298`). Neither is in a file this task changed; this task's three `benilla-app`
+  tests passed in both jobs of that run too (that push's `changed` set was `benilla-app` only,
+  so the two `benilla-ui` tests did not run there; they ran green in 46690348717).
+- CI 46698602734 (`c36074e28`, the boss-frames owner's next fix): the same two tests still fail
+  (`left: None, right: Some(33)`; `left: [(48, 0), (32, 1), (64, 1)]`, `right: [(48, 0),
+  (32, 1)]`). The boss-frames task is iterating; nothing here is this slice's line.
+
+Note for the owner: the first push to `main` cancelled the boss-frames merge's own CI run
+(46686513405, 8m into it) through the workflow's per-ref concurrency group. Its code was
+compiled and tested in 46690348717 and in every run since.
