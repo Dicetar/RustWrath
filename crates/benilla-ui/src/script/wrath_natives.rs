@@ -6170,7 +6170,8 @@ mod tests {
 
         let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
         s.set_wrath_scope(3, 5);
-        s.run("BattlefieldMgrEntryInviteResponse(1, true)").unwrap();
+        // The stock Lua passes numbers: `lua_tonumber`, so a boolean would read 0.
+        s.run("BattlefieldMgrEntryInviteResponse(1, 1)").unwrap();
         s.run("BattlefieldMgrQueueRequest(1)").unwrap();
         s.run("BattlefieldMgrQueueInviteResponse(1, false)")
             .unwrap();
