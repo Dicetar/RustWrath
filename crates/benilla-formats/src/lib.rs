@@ -188,6 +188,10 @@ pub use loading_route::{
 };
 mod liquid;
 pub use liquid::{LiquidKind, LiquidMesh, Mh2oDrop, Mh2oDropReason};
+mod liquid_type;
+pub use liquid_type::{
+    load_liquid_type_catalog, LiquidTypeCatalog, LiquidTypeRow, LIQUID_TYPE_DBC,
+};
 mod maps;
 pub use maps::{
     load_map_catalog, BattlemasterListRow, MapBattlegroundColumns, MapCatalog, PvpDifficultyRow,
