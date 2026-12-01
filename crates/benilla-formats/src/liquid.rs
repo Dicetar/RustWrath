@@ -255,32 +255,76 @@ pub(crate) fn build_liquid_mesh(mclq: &MclqChunk, position: [f32; 3]) -> Option<
     })
 }
 
+/// Why an MH2O instance builds no surface. Each leaves its cells dry, so the tile loader names it
+/// rather than dropping it silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mh2oDropReason {
+    /// A `LiquidType.dbc` id [`LiquidKind::from_mh2o_liquid_type`] has no render path for.
+    UnknownLiquidType(u16),
+    /// A rectangle with no cells: `width` or `height` is 0.
+    EmptyRect { width: u8, height: u8 },
+    /// The `exists` bitmap marks no cell of the rectangle.
+    NoWetCell,
+}
+
+/// One MH2O instance that built no surface, with the `y*16 + x` chunk index it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mh2oDrop {
+    pub grid: usize,
+    pub reason: Mh2oDropReason,
+}
+
+impl std::fmt::Display for Mh2oDrop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (x, y) = (self.grid % 16, self.grid / 16);
+        match self.reason {
+            Mh2oDropReason::UnknownLiquidType(id) => {
+                write!(f, "chunk ({x},{y}): liquid_type {id} has no render path")
+            }
+            Mh2oDropReason::EmptyRect { width, height } => {
+                write!(f, "chunk ({x},{y}): empty {width}x{height} rectangle")
+            }
+            Mh2oDropReason::NoWetCell => write!(f, "chunk ({x},{y}): exists bitmap marks no cell"),
+        }
+    }
+}
+
 /// Build the WotLK MH2O instances in grid order, each paired with the `y*16 + x` chunk index it
-/// belongs to. `positions` is the 256-entry MCNK table in that same grid order.
+/// belongs to, and name every instance that built nothing. `positions` is the 256-entry MCNK
+/// table in that same grid order.
 pub(crate) fn build_mh2o_meshes(
     mh2o: &Mh2oChunk,
     positions: &[[f32; 3]],
-) -> Vec<(usize, LiquidMesh)> {
+) -> (Vec<(usize, LiquidMesh)>, Vec<Mh2oDrop>) {
     let mut out = Vec::new();
+    let mut dropped = Vec::new();
     for (grid, entry) in mh2o.entries.iter().enumerate() {
         let Some(position) = positions.get(grid).copied() else {
             continue;
         };
         for instance in &entry.instances {
-            if let Some(mesh) = build_mh2o_instance(instance, position) {
-                out.push((grid, mesh));
+            match build_mh2o_instance(instance, position) {
+                Ok(mesh) => out.push((grid, mesh)),
+                Err(reason) => dropped.push(Mh2oDrop { grid, reason }),
             }
         }
     }
-    out
+    (out, dropped)
 }
 
-fn build_mh2o_instance(instance: &Mh2oInstance, position: [f32; 3]) -> Option<LiquidMesh> {
-    let kind = LiquidKind::from_mh2o_liquid_type(instance.liquid_type)?;
+fn build_mh2o_instance(
+    instance: &Mh2oInstance,
+    position: [f32; 3],
+) -> Result<LiquidMesh, Mh2oDropReason> {
+    let kind = LiquidKind::from_mh2o_liquid_type(instance.liquid_type)
+        .ok_or(Mh2oDropReason::UnknownLiquidType(instance.liquid_type))?;
     let width = usize::from(instance.width);
     let height = usize::from(instance.height);
     if width == 0 || height == 0 {
-        return None;
+        return Err(Mh2oDropReason::EmptyRect {
+            width: instance.width,
+            height: instance.height,
+        });
     }
     let (cols, rows) = (width + 1, height + 1);
     let cell_count = width * height;
@@ -291,7 +335,7 @@ fn build_mh2o_instance(instance: &Mh2oInstance, position: [f32; 3]) -> Option<Li
         }
     }
     if !wet.iter().any(|&w| w) {
-        return None;
+        return Err(Mh2oDropReason::NoWetCell);
     }
     let mut indices = Vec::with_capacity(cell_count * 6);
     for row in 0..height {
@@ -305,10 +349,6 @@ fn build_mh2o_instance(instance: &Mh2oInstance, position: [f32; 3]) -> Option<Li
             indices.extend_from_slice(&[tl, bl, br, tl, br, tr]);
         }
     }
-    if indices.is_empty() {
-        return None;
-    }
-
     let [wx, wy, _] = position;
     let has_heights = instance.heights.len() == cols * rows;
     let has_depths = instance.depths.len() == cols * rows;
@@ -347,7 +387,7 @@ fn build_mh2o_instance(instance: &Mh2oInstance, position: [f32; 3]) -> Option<Li
         }
     }
 
-    Some(LiquidMesh {
+    Ok(LiquidMesh {
         grid: [cols as u32, rows as u32],
         shared: vec![false; cell_count],
         wet,
@@ -395,6 +435,124 @@ impl LiquidMesh {
                 self.indices.extend_from_slice(&[tl, bl, br, tl, br, tr]);
             }
         }
+    }
+}
+
+/// MH2O built from fixture instances, no game data: the surface geometry and the drop report.
+#[cfg(test)]
+mod mh2o_fixture_tests {
+    use benilla_adt::{Mh2oEntry, Mh2oInstance};
+
+    use super::*;
+
+    /// A 2x1 route-water rectangle (`LiquidType` 5, `lvf` 0) at cell (3, 4) of its chunk.
+    fn water(heights: Vec<f32>) -> Mh2oInstance {
+        Mh2oInstance {
+            liquid_type: 5,
+            lvf: 0,
+            min_height: 10.0,
+            max_height: 12.0,
+            x_offset: 3,
+            y_offset: 4,
+            width: 2,
+            height: 1,
+            exists: None,
+            heights,
+            depths: vec![0; 6],
+            uvs: Vec::new(),
+        }
+    }
+
+    /// 256 grid entries, `instances` placed at their grid index.
+    fn chunk(instances: Vec<(usize, Mh2oInstance)>) -> Mh2oChunk {
+        let mut entries: Vec<Mh2oEntry> = (0..256)
+            .map(|_| Mh2oEntry {
+                instances: Vec::new(),
+                fishable: 0,
+                deep: 0,
+            })
+            .collect();
+        for (grid, instance) in instances {
+            entries[grid].instances.push(instance);
+        }
+        Mh2oChunk { entries }
+    }
+
+    const CORNER: [f32; 3] = [-9000.0, 300.0, 0.0];
+
+    #[test]
+    fn a_fixture_instance_builds_its_surface_at_the_authored_heights() {
+        let heights = vec![10.0, 10.5, 11.0, 11.0, 11.5, 12.0];
+        let mut positions = vec![[0.0; 3]; 256];
+        positions[17] = CORNER;
+        let (built, dropped) = build_mh2o_meshes(&chunk(vec![(17, water(heights))]), &positions);
+        assert!(dropped.is_empty());
+        let [(grid, mesh)] = built.as_slice() else {
+            panic!("one surface, got {}", built.len());
+        };
+        assert_eq!(*grid, 17);
+        assert_eq!(mesh.kind, LiquidKind::Still);
+        assert_eq!(mesh.grid, [3, 2]);
+        assert_eq!(mesh.wet, [true, true]);
+        assert_eq!(mesh.indices.len(), 12, "two cells, two triangles each");
+        // Vertex (row 1, col 1): one unit south and east of the rectangle's corner cell (3, 4).
+        let [x, y, z] = mesh.positions[4];
+        assert_eq!(x, snap_to_lattice(CORNER[0] - 5.0 * UNIT_SIZE));
+        assert_eq!(y, snap_to_lattice(CORNER[1] - 4.0 * UNIT_SIZE));
+        assert_eq!(z, 11.5);
+        // `lvf` 2 carries no heights: the surface sits at zero, not at `min_height`.
+        let mut depth_only = water(Vec::new());
+        depth_only.lvf = 2;
+        let (built, _) = build_mh2o_meshes(&chunk(vec![(17, depth_only)]), &positions);
+        assert!(built[0].1.positions.iter().all(|p| p[2] == 0.0));
+    }
+
+    #[test]
+    fn every_dropped_instance_is_named_and_a_supported_one_is_not() {
+        let mut unknown = water(vec![10.0; 6]);
+        unknown.liquid_type = 999;
+        let mut empty = water(vec![10.0; 6]);
+        empty.width = 0;
+        let mut dry = water(vec![10.0; 6]);
+        dry.exists = Some(0);
+        let fixture = chunk(vec![
+            (0, unknown),
+            (1, empty),
+            (18, dry),
+            (19, water(vec![10.0; 6])),
+        ]);
+        let (built, dropped) = build_mh2o_meshes(&fixture, &[CORNER; 256]);
+        assert_eq!(built.len(), 1);
+        assert_eq!(built[0].0, 19);
+        assert_eq!(
+            dropped,
+            [
+                Mh2oDrop {
+                    grid: 0,
+                    reason: Mh2oDropReason::UnknownLiquidType(999)
+                },
+                Mh2oDrop {
+                    grid: 1,
+                    reason: Mh2oDropReason::EmptyRect {
+                        width: 0,
+                        height: 1
+                    }
+                },
+                Mh2oDrop {
+                    grid: 18,
+                    reason: Mh2oDropReason::NoWetCell
+                },
+            ]
+        );
+        let named: Vec<String> = dropped.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            named,
+            [
+                "chunk (0,0): liquid_type 999 has no render path",
+                "chunk (1,0): empty 0x1 rectangle",
+                "chunk (2,1): exists bitmap marks no cell",
+            ]
+        );
     }
 }
 

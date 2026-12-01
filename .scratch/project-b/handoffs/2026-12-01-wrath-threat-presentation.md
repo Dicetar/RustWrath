@@ -1,5 +1,5 @@
 # Wrath threat presentation: warning gate, sounds, world text, tutorial 53
-Status: landed on origin/main (`5aa91a887`); CI passed (`46716009710` on `2dccfba06`)
+Status: landed on main (`5aa91a887`, merge `40fc36625`, clippy fix `2dccfba06`); CI 46716009710 passed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-presentation
 Issue: none
@@ -65,7 +65,12 @@ wowdecomp-reference `e67b6ffef2`:
   - `combat_text/mod.rs`: `a_threat_text_replaces_the_units_last_one`.
   - Extended: `config_rows_match_the_byte_table` and the `benilla-ui` native test (gate nil
     without a host, 1 with one).
-- CI run `46716009710` is pending for current `origin/main` SHA `2dccfba0622d76f9baeffc35d218a4cef7b08755`; no local Cargo, client, or server run was made.
+- CI 46711770210 on `40fc36625`: compiled; the `test` step passed (benilla-app and benilla-ui,
+  every new test included, the benilla-ui native test too) and `windows` passed. `player-clippy`
+  failed: `type_complexity` on the feed's `VmWith` tuple, so `player-tests` did not run.
+- CI 46716009710 on `2dccfba06` (a type alias): **success**, `gates` and `windows`; the
+  benilla-app tests, `player-clippy` and `player-tests` all passed.
+- Not verified in game.
 
 ## Owner checks
 

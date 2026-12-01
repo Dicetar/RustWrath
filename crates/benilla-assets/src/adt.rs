@@ -144,6 +144,16 @@ impl AssetLoader for AdtLoader {
         reader.read_to_end(&mut bytes).await?;
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
         let tile = adt_to_tile_mesh(&bytes).map_err(to_io)?;
+        // An MH2O instance with no render path stays dry; say which, once per tile.
+        if !tile.dropped_liquids.is_empty() {
+            let named: Vec<String> = tile.dropped_liquids.iter().map(|d| d.to_string()).collect();
+            bevy::log::warn!(
+                "{}: {} MH2O instance(s) build no water surface: {}",
+                ctx.path(),
+                named.len(),
+                named.join("; ")
+            );
+        }
 
         // Layer array: a solid-green fallback at index 0, then each unique layer texture, packed
         // once the whole tile is read.
