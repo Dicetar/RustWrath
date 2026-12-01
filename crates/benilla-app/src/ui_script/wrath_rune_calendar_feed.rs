@@ -5,13 +5,17 @@
 use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
-    ScriptValue, UiTarget, WrathLfgCompletionReward, WrathLfgRewardItem, WrathTotemSlot,
+    ScriptValue, UiTarget, WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgRewardItem,
+    WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathTotemSlot,
 };
 use bevy::prelude::*;
 
+use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
+use crate::query_cache::Ask;
 use crate::script_calls::VmWith;
 use crate::ui_action::Spells;
+use crate::ui_party::GroupState;
 use crate::ui_script::UiClock;
 use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY};
 
@@ -54,6 +58,36 @@ fn completion_reward(reward: &LfgPlayerReward) -> WrathLfgCompletionReward {
     }
 }
 
+/// A message key's text in the VM's `GlobalStrings`, its first `%s` filled with `name`. The key
+/// itself when the VM has no such string, so the line still names the fact.
+fn message_text(script: &benilla_ui::script::UiScript, key: &str, name: Option<&str>) -> String {
+    let template: String = script
+        .lua()
+        .globals()
+        .get(key)
+        .unwrap_or_else(|_| key.to_string());
+    match name {
+        Some(name) => template.replacen("%s", name, 1),
+        None => template,
+    }
+}
+
+/// A guid's name as the client's name cache answers it, the lookup the LFG handlers do with no
+/// callback (`g_nameDBCache.GetRecord(guid, ..., false)`): the held record, never an ask. A party
+/// member the cache has not answered for reads the roster's name.
+fn roster_name(names: Option<&NameCache>, group: Option<&GroupState>, guid: u64) -> Option<String> {
+    names
+        .and_then(|names| names.resolve_player(guid, Ask::Read))
+        .map(ToString::to_string)
+        .or_else(|| {
+            group?
+                .members
+                .iter()
+                .find(|member| member.guid == guid)
+                .map(|member| member.name.clone())
+        })
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn feed(
     mut vm: VmWith<(
@@ -62,11 +96,17 @@ pub(crate) fn feed(
         Option<Res<'static, NetCommands>>,
         Option<Res<'static, WrathVehicleSeats>>,
         Option<Res<'static, Spells>>,
+        Option<Res<'static, GroupState>>,
+        Option<Res<'static, NameCache>>,
     )>,
     mut reward_delivered: Local<ScopedSerial>,
     mut lock_info_delivered: Local<ScopedSerial>,
+    mut role_check_delivered: Local<ScopedSerial>,
+    mut boot_delivered: Local<ScopedSerial>,
+    mut teleport_delivered: Local<ScopedSerial>,
 ) {
-    vm.feed(|script, (world, clock, net, seats, spells), fires| {
+    vm.feed(|script, p, fires| {
+        let (world, clock, net, seats, spells, group, names) = p;
         let Some(script) = script else {
             return;
         };
@@ -308,9 +348,176 @@ pub(crate) fn feed(
         script.set_wrath_lfg_completion_reward(
             world.lfg_player_reward.as_ref().map(completion_reward),
         );
+        // `SMSG_LFG_ROLE_CHECK_UPDATE`: the row set is a snapshot the getters read, and the
+        // reference's handler adds its signals in one fixed order (`LFGInfo.cpp:912-947`): the
+        // "beginning" notice and one `LFG_ROLE_CHECK_ROLE_CHOSEN` per member who already
+        // confirmed, then `LFG_ROLE_CHECK_UPDATE`, then the popup's show or hide.
+        let role_check = world
+            .lfg_role_check
+            .as_ref()
+            .map(|check| WrathLfgRoleCheckState {
+                state: check.state,
+                beginning: check.beginning,
+                dungeons: check.dungeons.clone(),
+                members: check
+                    .members
+                    .iter()
+                    .map(|member| WrathLfgRoleCheckMemberState {
+                        guid: member.guid,
+                        confirmed: member.ready,
+                        roles: member.roles,
+                        level: member.level,
+                    })
+                    .collect(),
+            });
+        script.set_wrath_lfg_role_check(role_check);
+        let scope = (world.session_epoch, world.world_generation);
+        let role_pending = scoped_pending(
+            world.lfg_role_check_serial,
+            &mut role_check_delivered,
+            scope,
+        );
+        if role_pending > 0 {
+            if let Some(check) = world.lfg_role_check.as_ref() {
+                let count = role_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+                // The reference indexes the local member's row; a set without one reads as
+                // unconfirmed, so the popup still opens.
+                let local_confirmed = check
+                    .members
+                    .iter()
+                    .find(|member| member.guid == world.player_guid)
+                    .is_some_and(|member| member.ready);
+                for _ in 0..count {
+                    if check.beginning {
+                        fires.post(
+                            "UI_ERROR_MESSAGE",
+                            vec![ScriptValue::Str(message_text(
+                                script,
+                                "ERR_LFG_ROLE_CHECK_INITIATED",
+                                None,
+                            ))],
+                        );
+                        for member in &check.members {
+                            if !member.ready {
+                                continue;
+                            }
+                            let Some(name) =
+                                roster_name(names.as_deref(), group.as_deref(), member.guid)
+                            else {
+                                continue;
+                            };
+                            fires.post(
+                                "LFG_ROLE_CHECK_ROLE_CHOSEN",
+                                vec![
+                                    ScriptValue::Str(name),
+                                    ScriptValue::Bool(member.roles & 0x2 != 0),
+                                    ScriptValue::Bool(member.roles & 0x4 != 0),
+                                    ScriptValue::Bool(member.roles & 0x8 != 0),
+                                ],
+                            );
+                        }
+                    }
+                    fires.post("LFG_ROLE_CHECK_UPDATE", Vec::new());
+                    if !local_confirmed && check.state == 2 {
+                        fires.post("LFG_ROLE_CHECK_SHOW", Vec::new());
+                    } else if check.state == 5 {
+                        fires.post(
+                            "UI_ERROR_MESSAGE",
+                            vec![ScriptValue::Str(message_text(
+                                script,
+                                "ERR_LFG_ROLE_CHECK_ABORTED",
+                                None,
+                            ))],
+                        );
+                        fires.post("LFG_ROLE_CHECK_HIDE", Vec::new());
+                    } else {
+                        fires.post("LFG_ROLE_CHECK_HIDE", Vec::new());
+                    }
+                }
+            }
+            role_check_delivered.serial = world.lfg_role_check_serial;
+        }
+        // `SMSG_LFG_BOOT_PROPOSAL_UPDATE`: an ended vote reports its outcome to the group before
+        // `LFG_BOOT_PROPOSAL_UPDATE` (`LFGInfo.cpp:1210-1232`), the failure line when the agree
+        // count fell short of the votes needed.
+        let boot_proposal =
+            world
+                .lfg_boot_proposal
+                .as_ref()
+                .map(|boot| WrathLfgBootProposalState {
+                    in_progress: boot.in_progress,
+                    did_vote: boot.did_vote,
+                    vote: boot.agreed,
+                    victim: boot.victim,
+                    total_votes: boot.total_votes,
+                    agree_count: boot.agree_count,
+                    seconds_left: boot.seconds_left,
+                    votes_needed: boot.votes_needed,
+                    reason: boot.reason.clone(),
+                });
+        script.set_wrath_lfg_boot_proposal(boot_proposal);
+        let boot_pending =
+            scoped_pending(world.lfg_boot_proposal_serial, &mut boot_delivered, scope);
+        if boot_pending > 0 {
+            if let Some(boot) = world.lfg_boot_proposal.as_ref() {
+                let count = boot_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+                for _ in 0..count {
+                    if !boot.in_progress {
+                        let outcome = if boot.agree_count < boot.votes_needed {
+                            "ERR_PARTY_LFG_BOOT_VOTE_FAILED"
+                        } else {
+                            "ERR_PARTY_LFG_BOOT_VOTE_SUCCEEDED"
+                        };
+                        if let Some(name) =
+                            roster_name(names.as_deref(), group.as_deref(), boot.victim)
+                        {
+                            fires.post(
+                                "UI_ERROR_MESSAGE",
+                                vec![ScriptValue::Str(message_text(
+                                    script,
+                                    outcome,
+                                    Some(name.as_str()),
+                                ))],
+                            );
+                        }
+                    }
+                    fires.post("LFG_BOOT_PROPOSAL_UPDATE", Vec::new());
+                }
+            }
+            boot_delivered.serial = world.lfg_boot_proposal_serial;
+        }
+        // `SMSG_LFG_TELEPORT_DENIED`: `LFGInfo.cpp:701-731` maps the reason to the error lines a
+        // refused teleport shows, and says nothing for the reasons the server documents as silent.
+        let teleport_pending = scoped_pending(
+            world.lfg_teleport_denied_serial,
+            &mut teleport_delivered,
+            scope,
+        );
+        if teleport_pending > 0 {
+            if let Some(reason) = world.lfg_teleport_denied {
+                let count = teleport_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+                let keys: &[&str] = match reason {
+                    0 | 5 | 7 => &[],
+                    1 => &["ERR_PLAYER_DEAD"],
+                    2 => &["ERR_NOT_WHILE_FALLING"],
+                    4 => &["ERR_NOT_WHILE_FATIGUED"],
+                    6 => &["ERR_INVALID_TELEPORT_LOCATION", "ERR_CLIENT_LOCKED_OUT"],
+                    _ => &["ERR_CLIENT_LOCKED_OUT"],
+                };
+                for _ in 0..count {
+                    for key in keys {
+                        fires.post(
+                            "UI_ERROR_MESSAGE",
+                            vec![ScriptValue::Str(message_text(script, *key, None))],
+                        );
+                    }
+                }
+            }
+            teleport_delivered.serial = world.lfg_teleport_denied_serial;
+        }
+
         // One stock signal per `SMSG_LFG_PLAYER_REWARD` packet. The signals run after this turn,
         // so a burst reads the latest row; the serial still preserves one signal per packet.
-        let scope = (world.session_epoch, world.world_generation);
         let pending = scoped_pending(world.lfg_reward_serial, &mut reward_delivered, scope);
         if pending > 0 {
             let count = pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
@@ -425,6 +632,19 @@ pub(crate) fn feed(
                 {
                     let _ = net.0.send(ClientCommand::LfgSetRoles {
                         roles,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgSetBootVote {
+                    vote,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgSetBootVote {
+                        vote,
                         session_epoch,
                         world_generation,
                     });
@@ -612,6 +832,40 @@ mod tests {
         script
     }
 
+    fn role_check_script() -> UiScript {
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+                ERR_LFG_ROLE_CHECK_INITIATED = "You have been selected for a role check."
+                ERR_LFG_ROLE_CHECK_ABORTED = "Role check aborted."
+                ERR_PARTY_LFG_BOOT_VOTE_FAILED = "Kick vote failed. %s will not be removed from the group."
+                ERR_INVALID_TELEPORT_LOCATION = "Invalid teleport location."
+                ERR_CLIENT_LOCKED_OUT = "You can't do that right now."
+                ORDER = ""
+                CHOSEN = ""
+                local listener = CreateFrame("Frame", "WrathLfgRoleCheckTest")
+                listener:SetScript("OnEvent", function(_, event, ...)
+                    if event == "UI_ERROR_MESSAGE" then
+                        ORDER = ORDER .. "E:" .. select(1, ...) .. ";"
+                    elseif event == "LFG_ROLE_CHECK_ROLE_CHOSEN" then
+                        CHOSEN = CHOSEN .. select(1, ...) .. ";"
+                        ORDER = ORDER .. "CHOSEN;"
+                    else
+                        ORDER = ORDER .. event .. ";"
+                    end
+                end)
+                for _, e in ipairs({"LFG_ROLE_CHECK_UPDATE", "LFG_ROLE_CHECK_SHOW",
+                    "LFG_ROLE_CHECK_HIDE", "LFG_ROLE_CHECK_ROLE_CHOSEN",
+                    "LFG_BOOT_PROPOSAL_UPDATE", "UI_ERROR_MESSAGE"}) do
+                    listener:RegisterEvent(e)
+                end
+                "#,
+            )
+            .unwrap();
+        script
+    }
+
     fn test_app(world: WrathWorldView, script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -722,6 +976,143 @@ mod tests {
             .eval::<String>("return ORDER")
             .unwrap()
             .ends_with("LFG_LOCK_INFO_RECEIVED;LFG_UPDATE_RANDOM_INFO;"));
+    }
+
+    /// The role check's signals follow the reference's handler order (`LFGInfo.cpp:912-947`): the
+    /// beginning notice and one chosen row per confirmed member, the update, then the show; a
+    /// later aborting state signals the update, the aborting line and the hide. The boot vote and
+    /// the refused teleport each signal once, and an unchanged serial signals nothing.
+    #[test]
+    fn role_check_boot_and_teleport_signal_once_per_packet() {
+        use benilla_protocol::messages::GroupMemberEntry;
+        use benilla_protocol_wrath::gameplay::wrath_systems::{
+            LfgBootProposalUpdate, LfgRoleCheckMember, LfgRoleCheckUpdate,
+        };
+
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        world.lfg_role_check = Some(LfgRoleCheckUpdate {
+            state: 2,
+            beginning: true,
+            dungeons: vec![0x0100_00F1],
+            members: vec![
+                LfgRoleCheckMember {
+                    guid: 0x11,
+                    ready: false,
+                    roles: 0,
+                    level: 20,
+                },
+                LfgRoleCheckMember {
+                    guid: 0x22,
+                    ready: true,
+                    roles: 0x06,
+                    level: 21,
+                },
+            ],
+        });
+        world.lfg_role_check_serial = 1;
+        world.lfg_boot_proposal = Some(LfgBootProposalUpdate {
+            in_progress: true,
+            did_vote: false,
+            agreed: false,
+            victim: 0x22,
+            total_votes: 2,
+            agree_count: 1,
+            seconds_left: 60,
+            votes_needed: 3,
+            reason: "AFK".to_string(),
+        });
+        world.lfg_boot_proposal_serial = 1;
+        // 6 is the invalid location: two lines, in the reference's order.
+        world.lfg_teleport_denied = Some(6);
+        world.lfg_teleport_denied_serial = 1;
+
+        let mut app = test_app(world, role_check_script());
+        app.world_mut().insert_resource(GroupState {
+            members: vec![GroupMemberEntry {
+                name: "Brak".to_string(),
+                guid: 0x22,
+                status: 1,
+                flags: 0,
+            }],
+            ..Default::default()
+        });
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(
+                script.eval::<String>("return ORDER").unwrap(),
+                concat!(
+                    "E:You have been selected for a role check.;",
+                    "CHOSEN;",
+                    "LFG_ROLE_CHECK_UPDATE;",
+                    "LFG_ROLE_CHECK_SHOW;",
+                    "LFG_BOOT_PROPOSAL_UPDATE;",
+                    "E:Invalid teleport location.;",
+                    "E:You can't do that right now.;"
+                )
+            );
+            assert_eq!(script.eval::<String>("return CHOSEN").unwrap(), "Brak;");
+        }
+
+        let first = app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<String>("return ORDER")
+            .unwrap();
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(
+                script.eval::<String>("return ORDER").unwrap(),
+                first,
+                "an unchanged serial signals nothing"
+            );
+        }
+
+        // The aborting state: update, the aborting line, hide; the boot row's end reports the
+        // outcome to the victim's roster name.
+        let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+        world.lfg_role_check = Some(LfgRoleCheckUpdate {
+            state: 5,
+            beginning: false,
+            dungeons: vec![0x0100_00F1],
+            members: vec![LfgRoleCheckMember {
+                guid: 0x11,
+                ready: false,
+                roles: 0,
+                level: 20,
+            }],
+        });
+        world.lfg_role_check_serial = 2;
+        world.lfg_boot_proposal = Some(LfgBootProposalUpdate {
+            in_progress: false,
+            did_vote: true,
+            agreed: true,
+            victim: 0x22,
+            total_votes: 3,
+            agree_count: 2,
+            seconds_left: 0,
+            votes_needed: 3,
+            reason: "AFK".to_string(),
+        });
+        world.lfg_boot_proposal_serial = 2;
+        drop(world);
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert!(script
+            .eval::<String>("return ORDER")
+            .unwrap()
+            .ends_with(concat!(
+                "LFG_ROLE_CHECK_UPDATE;",
+                "E:Role check aborted.;",
+                "LFG_ROLE_CHECK_HIDE;",
+                "E:Kick vote failed. Brak will not be removed from the group.;",
+                "LFG_BOOT_PROPOSAL_UPDATE;"
+            )));
     }
 
     /// A packet that lands before the UI is in world waits; the first in-world frame signals it.

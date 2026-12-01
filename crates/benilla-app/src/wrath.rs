@@ -937,6 +937,24 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_LFG_ROLE_CHECK_UPDATE`: the group's role check, its dungeon slots and member rows.
+    LfgRoleCheckUpdate {
+        check: gameplay::wrath_systems::LfgRoleCheckUpdate,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `SMSG_LFG_BOOT_PROPOSAL_UPDATE`: the kick vote's victim, tally and reason.
+    LfgBootProposalUpdate {
+        boot: gameplay::wrath_systems::LfgBootProposalUpdate,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `SMSG_LFG_TELEPORT_DENIED`: the `LfgTeleportResult` the teleport was refused with.
+    LfgTeleportDenied {
+        reason: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_LFG_PLAYER_REWARD`: the completed dungeon's slot and completion rewards.
     LfgPlayerReward {
         reward: gameplay::wrath_systems::LfgPlayerReward,
@@ -3112,6 +3130,20 @@ pub struct WrathWorldView {
     /// this scope; the UI feed signals `LFG_LOCK_INFO_RECEIVED` and `LFG_UPDATE_RANDOM_INFO`
     /// once per increment.
     pub lfg_lock_info_serial: u64,
+    /// The last decoded `SMSG_LFG_ROLE_CHECK_UPDATE` in this scope.
+    pub lfg_role_check: Option<gameplay::wrath_systems::LfgRoleCheckUpdate>,
+    /// Monotonic count of `SMSG_LFG_ROLE_CHECK_UPDATE` packets applied in this scope; the UI
+    /// feed signals the role check's events once per increment.
+    pub lfg_role_check_serial: u64,
+    /// The last decoded `SMSG_LFG_BOOT_PROPOSAL_UPDATE` in this scope.
+    pub lfg_boot_proposal: Option<gameplay::wrath_systems::LfgBootProposalUpdate>,
+    /// Monotonic count of `SMSG_LFG_BOOT_PROPOSAL_UPDATE` packets applied in this scope.
+    pub lfg_boot_proposal_serial: u64,
+    /// The last decoded `SMSG_LFG_TELEPORT_DENIED` reason in this scope.
+    pub lfg_teleport_denied: Option<u32>,
+    /// Monotonic count of `SMSG_LFG_TELEPORT_DENIED` packets applied in this scope; each one
+    /// posts its error line.
+    pub lfg_teleport_denied_serial: u64,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
     pub next_cast_count: u8,
 }
@@ -3246,6 +3278,12 @@ impl Default for WrathWorldView {
             lfg_player_reward: None,
             lfg_reward_serial: 0,
             lfg_lock_info_serial: 0,
+            lfg_role_check: None,
+            lfg_role_check_serial: 0,
+            lfg_boot_proposal: None,
+            lfg_boot_proposal_serial: 0,
+            lfg_teleport_denied: None,
+            lfg_teleport_denied_serial: 0,
             next_cast_count: 1,
             empty: (),
         }
@@ -3538,6 +3576,28 @@ impl WrathWorldView {
     fn apply_lfg_player_info(&mut self, info: gameplay::wrath_systems::LfgPlayerInfo) {
         self.lfg_lock_info_serial = self.lfg_lock_info_serial.saturating_add(1);
         self.lfg_player_info = Some(info);
+    }
+
+    /// Adopt one decoded `SMSG_LFG_ROLE_CHECK_UPDATE`. The row set replaces the previous one; the
+    /// serial is the UI feed's one-shot counter, as the reference signals the role-check events
+    /// once per packet.
+    fn apply_lfg_role_check(&mut self, check: gameplay::wrath_systems::LfgRoleCheckUpdate) {
+        self.lfg_role_check_serial = self.lfg_role_check_serial.saturating_add(1);
+        self.lfg_role_check = Some(check);
+    }
+
+    /// Adopt one decoded `SMSG_LFG_BOOT_PROPOSAL_UPDATE`. The row replaces the previous one; the
+    /// reference keeps an ended proposal so `GetLFGBootProposal` answers false for it.
+    fn apply_lfg_boot_proposal(&mut self, boot: gameplay::wrath_systems::LfgBootProposalUpdate) {
+        self.lfg_boot_proposal_serial = self.lfg_boot_proposal_serial.saturating_add(1);
+        self.lfg_boot_proposal = Some(boot);
+    }
+
+    /// Adopt one decoded `SMSG_LFG_TELEPORT_DENIED`. The message is a one-shot error line, so only
+    /// the serial and the reason the UI feed reads survive it.
+    fn apply_lfg_teleport_denied(&mut self, reason: u32) {
+        self.lfg_teleport_denied_serial = self.lfg_teleport_denied_serial.saturating_add(1);
+        self.lfg_teleport_denied = Some(reason);
     }
 
     /// Adopt one decoded `SMSG_LFG_PARTY_INFO`. The party rows are a replaceable snapshot; the
@@ -4138,6 +4198,12 @@ impl WrathWorldView {
         self.lfg_player_reward = None;
         self.lfg_reward_serial = 0;
         self.lfg_lock_info_serial = 0;
+        self.lfg_role_check = None;
+        self.lfg_role_check_serial = 0;
+        self.lfg_boot_proposal = None;
+        self.lfg_boot_proposal_serial = 0;
+        self.lfg_teleport_denied = None;
+        self.lfg_teleport_denied_serial = 0;
     }
 }
 
@@ -6956,6 +7022,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgPartyInfo(_)
         | WrathGameplayEvent::LfgPlayerInfo(_)
         | WrathGameplayEvent::LfgPlayerReward(_)
+        | WrathGameplayEvent::LfgRoleCheckUpdate(_)
+        | WrathGameplayEvent::LfgBootProposalUpdate(_)
+        | WrathGameplayEvent::LfgTeleportDenied { .. }
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -6977,13 +7046,10 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, guild bank,
-        // calendar event detail and alerts, instance binds and boss frames, raid browser, LFG role
-        // check, boot vote and teleport error, realm firsts, barber shop, item refunds and the
-        // Wintergrasp battlefield manager. Each needs its own owner before it reaches the UI.
-        WrathGameplayEvent::LfgRoleCheckUpdate(_)
-        | WrathGameplayEvent::LfgBootProposalUpdate(_)
-        | WrathGameplayEvent::LfgTeleportDenied { .. }
-        | WrathGameplayEvent::RaidBrowserList(_)
+        // calendar event detail and alerts, instance binds and boss frames, raid browser, realm
+        // firsts, barber shop, item refunds and the Wintergrasp battlefield manager. Each needs its
+        // own owner before it reaches the UI.
+        WrathGameplayEvent::RaidBrowserList(_)
         | WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
@@ -8576,6 +8642,23 @@ fn wrath_tap_commands(
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_LFG_SET_ROLES,
                         gameplay::wrath_systems::encode_lfg_set_roles(roles),
+                    ))
+                }
+            }
+            ClientCommand::LfgSetBootVote {
+                vote,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_SET_BOOT_VOTE,
+                        gameplay::wrath_systems::encode_lfg_set_boot_vote(vote),
                     ))
                 }
             }
@@ -11657,6 +11740,8 @@ fn wrath_net_drain(
                     if !update.joined {
                         view.lfg_queue_status = None;
                         view.lfg_proposal = None;
+                        view.lfg_role_check = None;
+                        view.lfg_boot_proposal = None;
                     }
                     view.lfg_update_player = Some(update);
                 }
@@ -11675,6 +11760,8 @@ fn wrath_net_drain(
                     if !update.joined {
                         view.lfg_queue_status = None;
                         view.lfg_proposal = None;
+                        view.lfg_role_check = None;
+                        view.lfg_boot_proposal = None;
                     }
                     view.lfg_update_party = Some(update);
                 }
@@ -11733,6 +11820,48 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.apply_lfg_player_reward(reward);
+                }
+            }
+            WrathFeedEvent::LfgRoleCheckUpdate {
+                check,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_lfg_role_check(check);
+                }
+            }
+            WrathFeedEvent::LfgBootProposalUpdate {
+                boot,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_lfg_boot_proposal(boot);
+                }
+            }
+            WrathFeedEvent::LfgTeleportDenied {
+                reason,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_lfg_teleport_denied(reason);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -17363,6 +17492,27 @@ fn run_recorded_session(
                                 world_generation: session.world_generation(),
                             });
                         }
+                        Ok(WrathGameplayEvent::LfgRoleCheckUpdate(check)) => {
+                            feed.push_event(WrathFeedEvent::LfgRoleCheckUpdate {
+                                check: *check,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::LfgBootProposalUpdate(boot)) => {
+                            feed.push_event(WrathFeedEvent::LfgBootProposalUpdate {
+                                boot: *boot,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::LfgTeleportDenied { reason }) => {
+                            feed.push_event(WrathFeedEvent::LfgTeleportDenied {
+                                reason,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
                         Ok(event @ WrathGameplayEvent::InventoryFailure {
                             reason,
                             item,
@@ -19137,6 +19287,86 @@ mod tests {
         view.clear_rune_calendar();
         assert_eq!(view.lfg_reward_serial, 0);
         assert!(view.lfg_player_reward.is_none());
+    }
+
+    /// `SMSG_LFG_ROLE_CHECK_UPDATE` replaces the role-check row set and bumps its own serial;
+    /// a scope reset zeroes it and drops the set.
+    #[test]
+    fn lfg_role_check_serial_counts_packets_and_clears_with_the_scope() {
+        use benilla_protocol_wrath::gameplay::wrath_systems::{
+            LfgRoleCheckMember, LfgRoleCheckUpdate,
+        };
+
+        let mut view = WrathWorldView::default();
+        assert_eq!(view.lfg_role_check_serial, 0);
+        view.apply_lfg_role_check(LfgRoleCheckUpdate {
+            state: 2,
+            beginning: true,
+            dungeons: vec![0x0100_00F1],
+            members: vec![LfgRoleCheckMember {
+                guid: 0x11,
+                ready: false,
+                roles: 0,
+                level: 20,
+            }],
+        });
+        view.apply_lfg_role_check(LfgRoleCheckUpdate {
+            state: 1,
+            beginning: false,
+            dungeons: vec![0x0100_00F1],
+            members: vec![LfgRoleCheckMember {
+                guid: 0x11,
+                ready: true,
+                roles: 0x06,
+                level: 20,
+            }],
+        });
+        assert_eq!(view.lfg_role_check_serial, 2);
+        let check = view.lfg_role_check.as_ref().expect("the last row set");
+        assert_eq!(check.state, 1);
+        assert!(check.members[0].ready);
+        assert_eq!(check.members[0].roles, 0x06);
+
+        view.clear_rune_calendar();
+        assert_eq!(view.lfg_role_check_serial, 0);
+        assert!(view.lfg_role_check.is_none());
+    }
+
+    /// `SMSG_LFG_BOOT_PROPOSAL_UPDATE` replaces the vote row and `SMSG_LFG_TELEPORT_DENIED`
+    /// keeps the last reason; a scope reset zeroes both with their serials.
+    #[test]
+    fn lfg_boot_proposal_and_teleport_denied_clear_with_the_scope() {
+        use benilla_protocol_wrath::gameplay::wrath_systems::LfgBootProposalUpdate;
+
+        let boot = |agree: u32| LfgBootProposalUpdate {
+            in_progress: true,
+            agree_count: agree,
+            victim: 0x22,
+            votes_needed: 3,
+            reason: "AFK".to_string(),
+            ..Default::default()
+        };
+        let mut view = WrathWorldView::default();
+        assert_eq!(view.lfg_boot_proposal_serial, 0);
+        view.apply_lfg_boot_proposal(boot(1));
+        view.apply_lfg_boot_proposal(boot(2));
+        assert_eq!(view.lfg_boot_proposal_serial, 2);
+        assert_eq!(
+            view.lfg_boot_proposal.as_ref().map(|b| b.agree_count),
+            Some(2)
+        );
+
+        assert_eq!(view.lfg_teleport_denied_serial, 0);
+        view.apply_lfg_teleport_denied(4);
+        view.apply_lfg_teleport_denied(6);
+        assert_eq!(view.lfg_teleport_denied_serial, 2);
+        assert_eq!(view.lfg_teleport_denied, Some(6));
+
+        view.clear_rune_calendar();
+        assert_eq!(view.lfg_boot_proposal_serial, 0);
+        assert!(view.lfg_boot_proposal.is_none());
+        assert_eq!(view.lfg_teleport_denied_serial, 0);
+        assert!(view.lfg_teleport_denied.is_none());
     }
 
     /// `SMSG_LFG_PLAYER_INFO` and `SMSG_LFG_PARTY_INFO` bump the same UI lock/random serial;

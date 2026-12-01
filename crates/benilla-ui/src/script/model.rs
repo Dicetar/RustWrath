@@ -164,6 +164,51 @@ pub struct WrathLfgProposalState {
     pub players: Vec<WrathLfgProposalMemberState>,
 }
 
+/// One member row of `SMSG_LFG_ROLE_CHECK_UPDATE`. The server sends the leader first and sets
+/// `confirmed` from the row's roles byte, the client's `m_confirmed = roles != 0`
+/// (`LFGHandler.cpp:415`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgRoleCheckMemberState {
+    pub guid: u64,
+    pub confirmed: bool,
+    /// `PLAYER_ROLE_*` bits as the server sent them.
+    pub roles: u32,
+    /// The member's level, 0 when the server could not find them online.
+    pub level: u8,
+}
+
+/// The decoded `SMSG_LFG_ROLE_CHECK_UPDATE` snapshot exposed to `GetLFGRoleUpdate` and its two
+/// row getters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgRoleCheckState {
+    /// `LfgRoleCheckState` (`LFGMgr.h:122-130`); 2 is `LFG_ROLECHECK_INITIALITING`, the state
+    /// the popup opens in.
+    pub state: u32,
+    /// True while the check is starting, the row set that raises `LFG_ROLE_CHECK_ROLE_CHOSEN`
+    /// for every member who is already confirmed.
+    pub beginning: bool,
+    /// The dungeon slots the group queued for, `type << 24 | id`.
+    pub dungeons: Vec<u32>,
+    pub members: Vec<WrathLfgRoleCheckMemberState>,
+}
+
+/// The decoded `SMSG_LFG_BOOT_PROPOSAL_UPDATE` snapshot exposed to `GetLFGBootProposal`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfgBootProposalState {
+    pub in_progress: bool,
+    /// The receiving player has voted.
+    pub did_vote: bool,
+    /// The receiving player voted to kick, the wire's agree byte (`playerVote == LFG_ANSWER_AGREE`).
+    pub vote: bool,
+    pub victim: u64,
+    pub total_votes: u32,
+    pub agree_count: u32,
+    pub seconds_left: u32,
+    /// `LFG_GROUP_KICK_VOTES_NEEDED`, 3 on the stock server.
+    pub votes_needed: u32,
+    pub reason: String,
+}
+
 /// One party member's locked Dungeon Finder slots from `SMSG_LFG_PARTY_INFO`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathLfgPartyLock {
@@ -230,6 +275,14 @@ pub struct WrathLfgState {
     pub player_dungeons: Vec<WrathLfgPlayerDungeon>,
     /// `SMSG_LFG_PLAYER_REWARD`'s completion rows, `None` until the packet arrives.
     pub completion_reward: Option<WrathLfgCompletionReward>,
+    /// The active role check, `None` before the first update and after a clear.
+    pub role_check: Option<WrathLfgRoleCheckState>,
+    /// The last boot (kick) proposal, `None` before the first update and after a clear.
+    pub boot_proposal: Option<WrathLfgBootProposalState>,
+    /// `SetLFGBootVote`'s own vote before the server's update carries it back, the reference's
+    /// `m_myVote` cell written before the send (`CGLookingForGroup.cpp:397`). Cleared by the
+    /// first row whose `did_vote` is set.
+    pub boot_vote_local: Option<bool>,
     /// Whether a `SMSG_LFG_PLAYER_INFO` reply has landed; the reference's `m_valid`.
     pub player_lock_valid: bool,
 }
@@ -352,8 +405,16 @@ pub enum WrathScopedCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_SET_ROLES`, which the reference sends only from `CompleteLFGRoleCheck`: the
+    /// chosen roles, or 0 for a decline.
     LfgSetRoles {
         roles: u8,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_LFG_SET_BOOT_VOTE`, scoped to the active Wrath world generation.
+    LfgSetBootVote {
+        vote: bool,
         session_epoch: u64,
         world_generation: u64,
     },
@@ -905,6 +966,12 @@ pub(crate) struct Model {
     /// `RequestLFDPlayerLockInfo`'s three-in-ten-seconds throttle state.
     pub(crate) lfg_player_lock_requests: u32,
     pub(crate) lfg_player_lock_request_at: f64,
+    /// `CompleteLFGRoleCheck`'s three-in-ten-seconds throttle state.
+    pub(crate) lfg_role_check_requests: u32,
+    pub(crate) lfg_role_check_request_at: f64,
+    /// `SetLFGBootVote`'s three-in-ten-seconds throttle state.
+    pub(crate) lfg_boot_vote_requests: u32,
+    pub(crate) lfg_boot_vote_request_at: f64,
     pub(crate) wrath_currency: WrathCurrencyState,
     pub(crate) wrath_currency_expanded: HashMap<u32, bool>,
     pub(crate) wrath_scoped_commands: std::collections::VecDeque<WrathScopedCommand>,
@@ -2096,6 +2163,10 @@ impl Model {
             lfg_party_lock_request_at: 0.0,
             lfg_player_lock_requests: 0,
             lfg_player_lock_request_at: 0.0,
+            lfg_role_check_requests: 0,
+            lfg_role_check_request_at: 0.0,
+            lfg_boot_vote_requests: 0,
+            lfg_boot_vote_request_at: 0.0,
             wrath_currency: WrathCurrencyState::default(),
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),
