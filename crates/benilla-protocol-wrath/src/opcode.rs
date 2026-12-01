@@ -880,8 +880,12 @@ pub const SMSG_UPDATE_INSTANCE_OWNERSHIP: u16 = 0x32B; // Opcodes.h:841
 pub const SMSG_ENABLE_BARBER_SHOP: u16 = 0x427; // Opcodes.h:1093
 pub const SMSG_BARBER_SHOP_RESULT: u16 = 0x428; // Opcodes.h:1094
 
-/// Item refunds (`Player.cpp:15658-15774`). Bodies: [`crate::gameplay::item_refund`].
+/// Item refunds (`Player.cpp:15658-15774`). Bodies: [`crate::gameplay::item_refund`]. The client
+/// never sends `CMSG_ITEM_REFUND_INFO` (0x4B3): the server pushes the receipt when it stores a
+/// refundable purchase (`PlayerStorage.cpp:3819`). The 12340 binary calls 0x4B4
+/// `CMSG_ITEM_PURCHASE_REFUND` (`ContainerFrame_Scripts.cpp:1139`).
 pub const SMSG_ITEM_REFUND_INFO_RESPONSE: u16 = 0x4B2; // Opcodes.h:1232
+pub const CMSG_ITEM_REFUND: u32 = 0x4B4; // Opcodes.h:1234
 pub const SMSG_ITEM_REFUND_RESULT: u16 = 0x4B5; // Opcodes.h:1235
 
 /// The world PvP battlefield manager, Wintergrasp in 3.3.5a (`BattlefieldHandler.cpp:31-86`).

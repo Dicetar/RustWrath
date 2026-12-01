@@ -18,6 +18,7 @@ use crate::net::{ClientCommand, NetCommands};
 use crate::query_cache::Ask;
 use crate::script_calls::VmWith;
 use crate::ui_action::Spells;
+use crate::ui_chat::{ChatEvent, ChatEventKind, ChatLog};
 use crate::ui_party::GroupState;
 use crate::ui_script::UiClock;
 use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY};

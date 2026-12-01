@@ -11114,7 +11114,7 @@ fn wrath_net_drain(
                         level,
                         trigger_script_event,
                     });
-                    view.played_time_at = ui_now_seconds;
+                    view.played_time_at = ui_now_seconds.unwrap_or(0.0);
                 }
             }
             WrathFeedEvent::EquipmentSet {
