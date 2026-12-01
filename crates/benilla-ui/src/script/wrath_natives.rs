@@ -7,6 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
+use super::model::WrathBattlefieldRequest;
 use super::{CursorPayload, Model};
 
 // `PLAYER_FLAGS_PVP_TIMER` (`Player.h:477`) and the reference's five-minute toggle window
@@ -195,6 +196,33 @@ fn cursor_info(lua: &Lua) -> mlua::Result<MultiValue> {
         }
     }
     Ok(out)
+}
+
+/// `BattlefieldMgr*`'s argument: a bare `lua_tonumber` (`0x6f3620`), 0 when missing.
+fn battlefield_number(args: &MultiValue, index: usize) -> u32 {
+    match args.get(index) {
+        Some(Value::Integer(n)) => *n as u32,
+        Some(Value::Number(n)) => *n as u32,
+        Some(Value::String(s)) => s.to_string_lossy().trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Queue one battlefield-manager send on the VM's scoped command list while a scope is live.
+fn queue_battlefield_request(lua: &Lua, request: WrathBattlefieldRequest) {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let Some((session_epoch, world_generation)) = model.wrath_scope else {
+        return;
+    };
+    if model.wrath_scoped_commands.len() < 16 {
+        model
+            .wrath_scoped_commands
+            .push_back(super::model::WrathScopedCommand::BattlefieldMgr {
+                request,
+                session_epoch,
+                world_generation,
+            });
+    }
 }
 
 /// `LFG_ROLECHECK_INITIALITING` (`LFGMgr.h:126`), the role-check state the reference's
@@ -1932,6 +1960,62 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetNumTrackingTypes`/`GetTrackingInfo`/`SetTracking` (`Minimap.lua:427`, `:430`, `:421`):
     // the tracking spells, then the class's town-service rows.
     super::minimap_tracking::install(lua)?;
+
+    // `BattlefieldMgrEntryInviteResponse(battleId, accept)`, `BattlefieldMgrQueueRequest(battleId)`,
+    // `BattlefieldMgrQueueInviteResponse(battleId, accept)` and `BattlefieldMgrExitRequest(battleId)`
+    // (`BattlefieldInfo_Scripts.cpp:1116-1145`; `CGBattlefieldInfo::BattlefieldMgr*`,
+    // `BattlefieldInfo.cpp:1698-1750`): the four `CMSG_BATTLEFIELD_MGR_*` sends. Each argument is a
+    // bare `lua_tonumber`, so a missing or non-numeric one reads 0 and no usage line is raised.
+    lua.globals().set(
+        "BattlefieldMgrEntryInviteResponse",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::EntryInviteResponse {
+                    battle_id: battlefield_number(&args, 0),
+                    accept: battlefield_number(&args, 1) != 0,
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrQueueRequest",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::QueueRequest {
+                    battle_id: battlefield_number(&args, 0),
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrQueueInviteResponse",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::QueueInviteResponse {
+                    battle_id: battlefield_number(&args, 0),
+                    accept: battlefield_number(&args, 1) != 0,
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrExitRequest",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::ExitRequest {
+                    battle_id: battlefield_number(&args, 0),
+                },
+            );
+            Ok(())
+        })?,
+    )?;
 
     // `GetWorldPVPQueueStatus(index)` (`BattlefieldFrame.lua:696`): returns `(status, mapName,
     // queueID)` for 1-based world-PvP queue slot `1..=2`, defaulting to `("none", nil, nil)` when
@@ -6075,6 +6159,79 @@ mod tests {
     /// `CompleteLFGRoleCheck` answers the server's role-check prompt: the roles byte when
     /// accepting, 0 when declining, false with no role chosen, and nothing once the throttle
     /// holds.
+
+    /// The four battlefield-manager verbs queue their sends with the reference's arguments
+    /// (`BattlefieldInfo.cpp:1698-1750`); each argument is a bare `lua_tonumber`, so a
+    /// non-numeric one reads 0.
+    #[test]
+    fn battlefield_manager_verbs_queue_their_sends() {
+        use crate::script::model::WrathScopedCommand;
+        use crate::script::WrathBattlefieldRequest;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        s.run("BattlefieldMgrEntryInviteResponse(1, true)").unwrap();
+        s.run("BattlefieldMgrQueueRequest(1)").unwrap();
+        s.run("BattlefieldMgrQueueInviteResponse(1, false)")
+            .unwrap();
+        s.run("BattlefieldMgrExitRequest(1)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert_eq!(cmds.len(), 4);
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::EntryInviteResponse {
+                    battle_id: 1,
+                    accept: true
+                },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[1],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueRequest { battle_id: 1 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[2],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueInviteResponse {
+                    battle_id: 1,
+                    accept: false
+                },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[3],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::ExitRequest { battle_id: 1 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        s.run("BattlefieldMgrQueueRequest('x')").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueRequest { battle_id: 0 },
+                ..
+            }
+        ));
+
+        // No scope: nothing queued.
+        s.clear_wrath_scoped_ui();
+        s.run("BattlefieldMgrQueueRequest(1)").unwrap();
+        assert!(s.take_wrath_scoped_commands().is_empty());
+    }
+
     #[test]
     fn lfg_role_check_natives_read_the_push_and_answer_it() {
         use crate::script::model::{

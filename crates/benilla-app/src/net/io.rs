@@ -1966,6 +1966,7 @@ pub(super) fn writer_loop(
                         | ClientCommand::LfgSetRoles { .. }
                         | ClientCommand::LfgSetBootVote { .. }
                         | ClientCommand::ItemRefund { .. }
+                        | ClientCommand::BattlefieldMgr { .. }
                         | ClientCommand::LfgPartyLockInfo { .. }
                         | ClientCommand::LfgPlayerLockInfo { .. }
                         | ClientCommand::VehicleExit { .. }

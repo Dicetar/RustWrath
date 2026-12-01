@@ -1,10 +1,10 @@
 # Flyers play their fly animation, not the ground one
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-flying-anim
 Issue: none
-Next: land (one CI)
+Next: none; the owner checks below are what proves the mount animates
 Files: crates/benilla-app/src/creature_anim/select.rs, crates/benilla-app/src/creature_anim/select/tests.rs
 
 Review area 4, task 1 (P1): "A flyer plays its ground animations, because the pose word carries
@@ -60,3 +60,9 @@ compile.
    not a ground run.
 2. Watch a taxi gryphon: it still plays Fly 135 along the route (the flying-spline arm, unchanged).
 3. Watch another player take off: their mount plays the fly animation, not the run.
+
+## Landing
+
+Landed on `main` as `f277311c2`. CI 46752183667: **success**, `gates` and `windows`; the changed
+crate was `benilla-app`, and both tests ran green in `test`, `player-tests` and the Windows job.
+No fix push was needed.

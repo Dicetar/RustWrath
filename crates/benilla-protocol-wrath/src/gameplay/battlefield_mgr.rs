@@ -18,6 +18,31 @@
 use super::Reader;
 use anyhow::Result;
 
+/// `CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE` (`BattlefieldInfo.cpp:1698`, the reference's
+/// `CMSG_BF_MGR_ENTRY_INVITE_RESPONSE`): `u32 battle_id, u8 accept`.
+pub fn encode_entry_invite_response(battle_id: u32, accept: bool) -> Vec<u8> {
+    let mut p = Vec::with_capacity(5);
+    p.extend_from_slice(&battle_id.to_le_bytes());
+    p.push(u8::from(accept));
+    p
+}
+
+/// `CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE` (`BattlefieldInfo.cpp:1727`): `u32 battle_id,
+/// u8 accept`.
+pub fn encode_queue_invite_response(battle_id: u32, accept: bool) -> Vec<u8> {
+    encode_entry_invite_response(battle_id, accept)
+}
+
+/// `CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST` (`BattlefieldInfo.cpp:1713`): `u32 battle_id`.
+pub fn encode_queue_request(battle_id: u32) -> Vec<u8> {
+    battle_id.to_le_bytes().to_vec()
+}
+
+/// `CMSG_BATTLEFIELD_MGR_EXIT_REQUEST` (`BattlefieldInfo.cpp:1742`): `u32 battle_id`.
+pub fn encode_exit_request(battle_id: u32) -> Vec<u8> {
+    battle_id.to_le_bytes().to_vec()
+}
+
 /// `SMSG_BATTLEFIELD_MGR_ENTRY_INVITE`: `u32 battle_id, u32 zone_id, u32 accept_by`, the last an
 /// absolute server time in seconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
