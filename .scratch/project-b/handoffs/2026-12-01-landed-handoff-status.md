@@ -1,10 +1,10 @@
 # Mark landed Wrath handoffs as landed
 
-Status: in progress
+Status: ready to merge
 Owner: Pi / Claude Opus 5.5
 Branch: docs/landed-handoff-status
 Issue: 2
-Next: update the stale landed handoff headers, verify the Markdown-only diff, and push the task branch
+Next: merge this Markdown-only branch to `main`; no Cargo, client, or server run is needed
 
 ## Scope
 
