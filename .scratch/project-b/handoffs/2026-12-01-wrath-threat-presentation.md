@@ -1,9 +1,9 @@
 # Wrath threat presentation: warning gate, sounds, world text, tutorial 53
-Status: in progress
+Status: landed on main (`5aa91a887`, merge `40fc36625`, clippy fix `2dccfba06`)
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-presentation
 Issue: none
-Next: land on main after the in-flight main run; then owner live check
+Next: owner live check (below)
 Files: crates/benilla-app/src/wrath_threat.rs, crates/benilla-app/src/wrath_threat_presentation.rs, crates/benilla-ui/src/script/wrath_natives.rs (IsThreatWarningEnabled), crates/benilla-app/src/ui_script/wrath_threat_feed.rs
 
 Review area 5, task 2 (ClaudeJR's lane, item 5). Claude Code took it because it extends the threat
@@ -65,7 +65,12 @@ wowdecomp-reference `e67b6ffef2`:
   - `combat_text/mod.rs`: `a_threat_text_replaces_the_units_last_one`.
   - Extended: `config_rows_match_the_byte_table` and the `benilla-ui` native test (gate nil
     without a host, 1 with one).
-- CI: pending.
+- CI 46711770210 on `40fc36625`: compiled; the `test` step passed (benilla-app and benilla-ui,
+  every new test included, the benilla-ui native test too) and `windows` passed. `player-clippy`
+  failed: `type_complexity` on the feed's `VmWith` tuple, so `player-tests` did not run.
+- CI 46716009710 on `2dccfba06` (a type alias): **success**, `gates` and `windows`; the
+  benilla-app tests, `player-clippy` and `player-tests` all passed.
+- Not verified in game.
 
 ## Owner checks
 
