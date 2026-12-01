@@ -74,11 +74,11 @@ mod tests {
             )
             .unwrap();
         world.insert_non_send_resource(script);
-        world.insert_resource(WrathWorldView {
-            phase: Some(Phase::InWorld),
-            player_guid: tank,
-            ..WrathWorldView::default()
-        });
+        // Field by field: the view has a private field, so no struct-update syntax here.
+        let mut view = WrathWorldView::default();
+        view.phase = Some(Phase::InWorld);
+        view.player_guid = tank;
+        world.insert_resource(view);
         // A registered system keeps its counter memo between runs, as the scheduled one does.
         let feed = world.register_system(feed);
         // The first pass reads the counter and fires nothing.
