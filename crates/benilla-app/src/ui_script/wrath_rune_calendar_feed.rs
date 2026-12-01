@@ -332,6 +332,55 @@ pub(crate) fn feed(
             lock_info_delivered.serial = world.lfg_lock_info_serial;
         }
 
+        let role_check_view = world.lfg_role_check.as_ref().map(|rc| {
+            benilla_ui::script::WrathLfgRoleCheckState {
+                state: rc.state,
+                is_beginning: rc.is_beginning,
+                dungeons: rc.dungeons.clone(),
+                members: rc
+                    .members
+                    .iter()
+                    .map(|m| benilla_ui::script::WrathLfgRoleCheckMemberState {
+                        guid: m.guid,
+                        name: format!("0x{:X}", m.guid),
+                        roles_selected: m.roles_selected,
+                        roles: m.roles,
+                        level: m.level,
+                    })
+                    .collect(),
+                revision: world.lfg_role_check_revision,
+            }
+        });
+        if script.set_wrath_lfg_role_check(role_check_view) {
+            fires.post("LFG_ROLE_CHECK_UPDATE", Vec::new());
+            if let Some(rc) = world.lfg_role_check.as_ref() {
+                if rc.state == 2 || rc.state == 3 {
+                    fires.post("LFG_ROLE_CHECK_SHOW", Vec::new());
+                } else {
+                    fires.post("LFG_ROLE_CHECK_HIDE", Vec::new());
+                }
+            }
+        }
+
+        let boot_view = world.lfg_boot_proposal.as_ref().map(|b| {
+            benilla_ui::script::WrathLfgBootProposalState {
+                in_progress: b.in_progress,
+                did_vote: b.did_vote,
+                my_vote: b.my_vote,
+                victim_guid: b.victim_guid,
+                victim_name: format!("0x{:X}", b.victim_guid),
+                total_votes: b.total_Votes,
+                boot_votes: b.boot_votes,
+                time_left: b.time_left,
+                votes_needed: b.votes_needed,
+                reason: b.reason.clone(),
+                revision: world.lfg_boot_proposal_revision,
+            }
+        });
+        if script.set_wrath_lfg_boot_proposal(boot_view) {
+            fires.post("LFG_BOOT_PROPOSAL_UPDATE", Vec::new());
+        }
+
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();
         if fetches.is_empty() && scoped_commands.is_empty() {
@@ -508,6 +557,724 @@ pub(crate) fn feed(
                 {
                     let _ = net.0.send(ClientCommand::DestroyTotem {
                         slot,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgSetBootVote {
+                    agree,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgSetBootVote {
+                        agree,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgTeleport {
+                    teleport_out,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgTeleport {
+                        teleport_out,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamRoster {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamRoster {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamInvite {
+                    team_id,
+                    player_name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamInvite {
+                        team_id,
+                        player_name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamAccept {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamAccept {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamDecline {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamDecline {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamLeave {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamLeave {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamRemove {
+                    team_id,
+                    player_name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamRemove {
+                        team_id,
+                        player_name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamDisband {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamDisband {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamLeader {
+                    team_id,
+                    player_name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamLeader {
+                        team_id,
+                        player_name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankQueryTab {
+                    banker_guid,
+                    tab_id,
+                    full_update,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankQueryTab {
+                        banker_guid,
+                        tab_id,
+                        full_update,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankBuyTab {
+                    banker_guid,
+                    tab_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankBuyTab {
+                        banker_guid,
+                        tab_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankUpdateTab {
+                    banker_guid,
+                    tab_id,
+                    name,
+                    icon,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankUpdateTab {
+                        banker_guid,
+                        tab_id,
+                        name,
+                        icon,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankDepositMoney {
+                    banker_guid,
+                    money,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankDepositMoney {
+                        banker_guid,
+                        money,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankWithdrawMoney {
+                    banker_guid,
+                    money,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankWithdrawMoney {
+                        banker_guid,
+                        money,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankSwapItemsBank {
+                    banker_guid,
+                    dest_tab,
+                    dest_slot,
+                    src_tab,
+                    src_slot,
+                    splited_amount,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankSwapItemsBank {
+                        banker_guid,
+                        dest_tab,
+                        dest_slot,
+                        src_tab,
+                        src_slot,
+                        splited_amount,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankAutoStore {
+                    banker_guid,
+                    tab_id,
+                    slot_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankAutoStore {
+                        banker_guid,
+                        tab_id,
+                        slot_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankLogQuery {
+                    tab_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankLogQuery {
+                        tab_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankQueryText {
+                    tab_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankQueryText {
+                        tab_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::GuildBankSetText {
+                    tab_id,
+                    text,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBankSetText {
+                        tab_id,
+                        text,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::QueryGuildEventLog {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::QueryGuildEventLog {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::BattlefieldMgrEntryInviteResponse {
+                    battle_id,
+                    accepted,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::BattlefieldMgrEntryInviteResponse {
+                        battle_id,
+                        accepted,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::BattlefieldMgrQueueInviteResponse {
+                    battle_id,
+                    accepted,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::BattlefieldMgrQueueInviteResponse {
+                        battle_id,
+                        accepted,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::BattlefieldMgrQueueRequest {
+                    battle_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::BattlefieldMgrQueueRequest {
+                        battle_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::BattlefieldMgrExitRequest {
+                    battle_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::BattlefieldMgrExitRequest {
+                        battle_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::AlterAppearance {
+                    hair_style,
+                    hair_color,
+                    facial_style,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::AlterAppearance {
+                        hair_style,
+                        hair_color,
+                        facial_style,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::SocketGems {
+                    item_guid,
+                    gem_guids,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::SocketGems {
+                        item_guid,
+                        gem_guids,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarGetEvent {
+                    event_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarGetEvent {
+                        event_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarAddEvent {
+                    title,
+                    description,
+                    event_type,
+                    repeatable,
+                    max_size,
+                    dungeon_id,
+                    event_time,
+                    lockout_time,
+                    flags,
+                    invites,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarAddEvent {
+                        title,
+                        description,
+                        event_type,
+                        repeatable,
+                        max_size,
+                        dungeon_id,
+                        event_time,
+                        lockout_time,
+                        flags,
+                        invites,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarUpdateEvent {
+                    event_id,
+                    invite_id,
+                    title,
+                    description,
+                    event_type,
+                    repeatable,
+                    max_size,
+                    dungeon_id,
+                    event_time,
+                    lockout_time,
+                    flags,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarUpdateEvent {
+                        event_id,
+                        invite_id,
+                        title,
+                        description,
+                        event_type,
+                        repeatable,
+                        max_size,
+                        dungeon_id,
+                        event_time,
+                        lockout_time,
+                        flags,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarRemoveEvent {
+                    event_id,
+                    invite_id,
+                    flags,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarRemoveEvent {
+                        event_id,
+                        invite_id,
+                        flags,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarCopyEvent {
+                    event_id,
+                    invite_id,
+                    new_time,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarCopyEvent {
+                        event_id,
+                        invite_id,
+                        new_time,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventInvite {
+                    event_id,
+                    invite_id,
+                    name,
+                    is_pre_invite,
+                    is_guild_event,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventInvite {
+                        event_id,
+                        invite_id,
+                        name,
+                        is_pre_invite,
+                        is_guild_event,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventRsvp {
+                    event_id,
+                    invite_id,
+                    status,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventRsvp {
+                        event_id,
+                        invite_id,
+                        status,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventRemoveInvite {
+                    invitee_guid,
+                    target_invite_id,
+                    own_invite_id,
+                    event_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventRemoveInvite {
+                        invitee_guid,
+                        target_invite_id,
+                        own_invite_id,
+                        event_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventStatus {
+                    invitee_guid,
+                    event_id,
+                    invite_id,
+                    own_invite_id,
+                    status,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventStatus {
+                        invitee_guid,
+                        event_id,
+                        invite_id,
+                        own_invite_id,
+                        status,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventModeratorStatus {
+                    invitee_guid,
+                    event_id,
+                    invite_id,
+                    own_invite_id,
+                    rank,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventModeratorStatus {
+                        invitee_guid,
+                        event_id,
+                        invite_id,
+                        own_invite_id,
+                        rank,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarGetNumPending {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarGetNumPending {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::CalendarEventSignUp {
+                    event_id,
+                    tentative,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::CalendarEventSignUp {
+                        event_id,
+                        tentative,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::RespondInstanceLock {
+                    accept,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::RespondInstanceLock {
+                        accept,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::RemoveGlyph {
+                    glyph_slot,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::RemoveGlyph {
+                        glyph_slot,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgLfrJoin {
+                    dungeon_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgLfrJoin {
+                        dungeon_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfgLfrLeave {
+                    dungeon_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgLfrLeave {
+                        dungeon_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::HearthAndResurrect {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::HearthAndResurrect {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ItemRefundInfo {
+                    item_guid,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ItemRefundInfo {
+                        item_guid,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ItemRefund {
+                    item_guid,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ItemRefund {
+                        item_guid,
                         session_epoch,
                         world_generation,
                     });

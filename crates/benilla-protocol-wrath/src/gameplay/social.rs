@@ -61,6 +61,8 @@ pub const MAX_RAID_TARGET_ICONS: u8 = 8;
 /// `MAX_AURAS_GROUP_UPDATE` (`SpellAuraDefines.h:22`): one aura mask is 64 slots.
 pub const MAX_GROUP_AURAS: usize = 64;
 
+/// `GROUPTYPE_LFG_RESTRICTED` (`Group.h:90`): LFG group looting/invite restrictions bit.
+pub const GROUP_TYPE_LFG_RESTRICTED: u8 = 0x04;
 /// `GROUPTYPE_LFG` (`Group.h:91`) is the first-byte bit that gates the LFG tail. The client
 /// uses the same literal (`groupType & 0x8`, `Player_C.cpp:11586`).
 pub const GROUP_TYPE_LFG: u8 = 0x08;

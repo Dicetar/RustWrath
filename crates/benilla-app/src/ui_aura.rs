@@ -691,6 +691,10 @@ fn feed_auras(
                     .wrath_world
                     .as_deref()
                     .and_then(|view| view.seated_vehicle(self_guid.0)),
+                boss: units
+                    .wrath_world
+                    .as_deref()
+                    .map_or([0; 4], |view| view.encounter.boss_guids),
                 held,
                 buffs_visible,
                 catalog,
