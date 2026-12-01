@@ -1513,6 +1513,64 @@ fn terrain_base_material() -> StandardMaterial {
 }
 
 #[cfg(test)]
+mod route_pin_tests {
+    use std::path::Path;
+
+    /// The sampled Northshire route dependencies from
+    /// `.scratch/project-b/checkpoints/2026-10-26-oc-route-assets.md`: the central tile and WDT,
+    /// the abbey and gate WMOs, the route's environment M2s, the human male model, the DBCs that
+    /// resolve them, and the quest reward icon. All are exact archive paths; the profile chain
+    /// must serve every one from the base profile.
+    const ROUTE_DEPENDENCIES: &[&str] = &[
+        "World\\Maps\\Azeroth\\Azeroth_32_48.adt",
+        "World\\Maps\\Azeroth\\Azeroth.wdt",
+        "WORLD\\WMO\\AZEROTH\\BUILDINGS\\NSABBEY\\NSABBEY.WMO",
+        "WORLD\\WMO\\AZEROTH\\BUILDINGS\\NSABBEY\\NSABBEY_000.WMO",
+        "WORLD\\WMO\\AZEROTH\\BUILDINGS\\NSABBEY\\NSABBEY_013.WMO",
+        "WORLD\\WMO\\AZEROTH\\COLLIDABLE DOODADS\\ELWYNN\\ABBEYGATE02\\ABBEYGATE02.WMO",
+        "WORLD\\WMO\\AZEROTH\\COLLIDABLE DOODADS\\ELWYNN\\ABBEYGATE\\ABBEYGATE01.WMO",
+        "WORLD\\WMO\\AZEROTH\\COLLIDABLE DOODADS\\ELWYNN\\WIDEBRIDGE\\ELWYNNWIDEBRIDGE.WMO",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\TREES\\ELWYNNTREE01\\ELWYNNPINE01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\TREES\\ELWYNNTREEMID01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\TREES\\ELWYNNTREECANOPY01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\CLIFFROCKS\\ELWYNNCLIFFROCK01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\ELWYNNFENCES\\ELWYNNSTONEFENCE.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\ELWYNNFENCES\\ELWYNNWOODFENCE01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\LAMPPOST\\LAMPPOST.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\DETAIL\\ELWYNNVINEYARD\\ELWYNNVINEYARD01.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\WATERBASIN\\WATERBASIN.M2",
+        "WORLD\\AZEROTH\\ELWYNN\\PASSIVEDOODADS\\WATERFALL\\ELWYNNTALLWATERFALL01.M2",
+        "WORLD\\GENERIC\\BUILDINGS\\HUMANTENTLARGE\\HUMANTENTLARGE.M2",
+        "Character\\Human\\Male\\HumanMale.m2",
+        "DBFilesClient\\Map.dbc",
+        "DBFilesClient\\CreatureModelData.dbc",
+        "DBFilesClient\\SpellVisual.dbc",
+        "DBFilesClient\\ItemDisplayInfo.dbc",
+        "Interface\\Icons\\INV_Misc_Head_Human_01.blp",
+    ];
+
+    /// The sampled route's data must all be present in the stock base profile, not only in the
+    /// owner's wm-hd overlay. Missing data is a real C05/C06 dependency gap, not a skipped test.
+    #[test]
+    fn route_dependency_fixture_resolves_in_base_profile() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let manifest =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/profiles/base.mpqlist");
+        if !manifest.is_file() {
+            benilla_formats::skipped("docs/profiles/base.mpqlist missing", &[]);
+            return;
+        }
+        let mut chain = benilla_assets::open_profile_chain(&data, &manifest, "base")
+            .unwrap_or_else(|error| panic!("opening the base profile: {error:#}"));
+        for path in ROUTE_DEPENDENCIES {
+            chain
+                .read_file(path)
+                .unwrap_or_else(|error| panic!("route dependency {path}: {error:#}"));
+        }
+    }
+}
+
+#[cfg(test)]
 mod focus_tests {
     use super::*;
 

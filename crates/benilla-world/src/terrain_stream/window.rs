@@ -133,6 +133,28 @@ mod tests {
         assert_eq!(inner_radius(CHUNK_SIZE * 3.0 + 0.01), 4);
     }
 
+    /// The sampled Northshire start at `SPAWN_XY` is tile (32, 48), and the streamer's
+    /// readiness ring wants all eight neighbours at the registered default farclip.
+    #[test]
+    fn route_start_tile_and_neighbours_are_wanted_at_spawn() {
+        let window = StreamWindow::at(
+            350.0,
+            crate::terrain_stream::SPAWN_XY.0,
+            crate::terrain_stream::SPAWN_XY.1,
+        );
+        assert_eq!(window.focus_tile(), (32, 48));
+        let wanted = window.wanted_tiles();
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let tile = (32 + dx, 48 + dy);
+                assert!(
+                    wanted.contains(&tile),
+                    "route start tile {tile:?} not in the wanted window"
+                );
+            }
+        }
+    }
+
     /// The window at the centre of `chunk` in `tile`.
     fn at_chunk(farclip: f32, tile: (u32, u32), chunk: (i32, i32)) -> StreamWindow {
         let (ox, oy) = tile_to_world(tile.0, tile.1);
