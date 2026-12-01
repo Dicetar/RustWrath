@@ -29,7 +29,7 @@ pub(crate) fn feed(
             world.world_generation,
             world.encounter_revision,
         );
-        if world.encounter_revision == 0 || seen == &Some(revision) {
+        if world.encounter_revision == 0 || *seen == Some(revision) {
             return;
         }
         *seen = Some(revision);
@@ -47,7 +47,7 @@ mod tests {
     #[test]
     fn encounter_event_fires_once_per_revision() {
         let mut world = World::new();
-        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        let script = UiScript::with_target(UiTarget::Wrath335).unwrap();
         script
             .run(
                 r#"
