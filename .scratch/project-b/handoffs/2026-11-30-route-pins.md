@@ -28,8 +28,10 @@ the wanted window, or a base-profile dependency disappeared.
   from the base profile (central ADT from patch.mpq, WDT from patch-3.mpq, abbey/gates from
   common-2.mpq, models from common-2/patch/patch-3, DBCs from patch-enus-3, icon from
   locale-enus).
-- No Cargo, client, server or game data mutation. CI runs the benilla-world tests; the dependency
-  test skips without WOW_DATA and the base manifest.
+- CI 46547003583 (this commit alone): **cancelled** by the concurrent wrath-system-decoders merge.
+- CI 46551964426 (merged tip 91d4f9388, which includes this commit and the provenance report):
+  **success**, gates and windows, changed package benilla-world; route_start_tile and
+  route_dependency_fixture both ran and passed in both jobs.
 
 ## Boundaries
 

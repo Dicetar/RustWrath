@@ -15,7 +15,7 @@ reconnect with authoritative state, and produce a diagnostic record tied to the 
 
 **Not release-ready. Not feature-complete.** P0 owner-run gates remain; the project estimate is
 ~60% for the private alpha. The diagnostics below are landed and CI-green, but no package has
-been assembled or launched. `origin/main` at this record: `e63c67f06`.
+been assembled or launched. `origin/main` at this record: `91d4f9388`.
 
 ## Gates still open
 
@@ -96,6 +96,10 @@ been assembled or launched. `origin/main` at this record: `e63c67f06`.
 - `PvPDifficulty.dbc` now backs the Wrath `canEnter` value: the battlemaster's first map's
   bracket rows are carried into the view, and the native accepts a level inside one of them
   (with the reference's exact-level-80 rule for random BG id 32).
+- The sampled Northshire route is now an executable pin: `SPAWN_XY` resolves to tile (32, 48)
+  with all eight neighbours in the wanted window, and the checkpoint's 25 exact route inputs
+  resolve through the stock base profile. At boot the selected profile logs each input's winning
+  archive and any missing input; the same report backs the data-gated pin test.
 - `BNGetNumFriendInvites` is now the documented disabled-Battle.net one-value zero instead of
   an unsupported-native stub. No listed native stubs remain.
 
@@ -154,6 +158,11 @@ These make the owner run diagnosable. They do not prove it.
 - CI `46342514599` on `e63c67f06` (PvPDifficulty `canEnter`): **success**, `gates` and
   `windows`; `benilla-app`, `benilla-formats` and `benilla-ui` were the changed packages, and
   the formats bracket, shipped-data, app list-view and UI native tests all ran in both jobs.
+- CI `46547003583` on `fa418a3f1` (route pins): **cancelled** by the concurrent
+  wrath-system-decoders merge.
+- CI `46551964426` on `91d4f9388` (merged tip with the route pins and boot provenance):
+  **success**, `gates` and `windows`; `benilla-world` was the changed package and the report,
+  route-pin and start-window tests ran in both jobs.
 - `tools/release-set.tests.ps1`: **73 passed, 0 failed**.
 - `tools/collect-diagnostics.tests.ps1`: **29 passed, 0 failed** (tools-only; not a CI job).
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).

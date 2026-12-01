@@ -31,7 +31,11 @@ partial world with no line naming the missing input or the archive that won the 
 - Read-only local base-profile check: all 25 paths resolve from the stock base archives (central
   ADT patch.mpq, WDT patch-3.mpq, abbey/gates common-2.mpq, models common-2/patch/patch-3, DBCs
   patch-enus-3, icon locale-enus).
-- No Cargo, client, server or game data mutation. CI runs the benilla-world tests.
+- CI 46551964426 (merged tip 91d4f9388): **success**, gates and windows, changed package
+  benilla-world. These ran in both jobs:
+  route_assets::tests::the_report_names_the_winning_archive_and_keeps_missing_inputs,
+  terrain_stream::route_pin_tests::route_dependency_fixture_resolves_in_base_profile and
+  terrain_stream::window::tests::route_start_tile_and_neighbours_are_wanted_at_spawn.
 
 ## Boundaries
 
