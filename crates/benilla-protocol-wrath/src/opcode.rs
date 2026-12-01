@@ -865,8 +865,14 @@ pub const SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT: u16 = 0x445; // Opcodes.h:
 pub const SMSG_CALENDAR_SEND_NUM_PENDING: u16 = 0x448; // Opcodes.h:1126
 
 /// Instance binds, resets and the boss frame. Bodies: [`crate::gameplay::instance`].
-/// `SMSG_RAID_INSTANCE_MESSAGE` (`0x2FA`) is not here: the shared 1.12 decoder already reads it.
 pub const SMSG_INSTANCE_LOCK_WARNING_QUERY: u16 = 0x147; // Opcodes.h:357
+/// The bind warning's answer: one `u8`, accept (`Script_RespondInstanceLock`,
+/// `ScriptEvents_Scripts.cpp:4217`; AzerothCore `InstanceLockResponse::Read`,
+/// `InstancePackets.cpp:70`).
+pub const CMSG_INSTANCE_LOCK_RESPONSE: u32 = 0x13F; // Opcodes.h:349
+/// A raid lockout's countdown, welcome or expiry. 12340 adds a difficulty word and the welcome's
+/// two lock bytes to the 1.12 body, so the shared 1.12 decoder must not read it.
+pub const SMSG_RAID_INSTANCE_MESSAGE: u16 = 0x2FA; // Opcodes.h:792
 pub const SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT: u16 = 0x214; // Opcodes.h:562
 pub const SMSG_RAID_GROUP_ONLY: u16 = 0x286; // Opcodes.h:676
 pub const SMSG_INSTANCE_SAVE_CREATED: u16 = 0x2CB; // Opcodes.h:745

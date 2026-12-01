@@ -827,6 +827,9 @@ impl CallHost for ScriptCallHost<'_, '_> {
             ScriptCall::Instance(InstanceCall::SetRaidDifficulty(mode)) => {
                 appliers.instance().set_raid_difficulty(mode);
             }
+            ScriptCall::Instance(InstanceCall::LockResponse(accept)) => {
+                appliers.instance().lock_response(accept);
+            }
             ScriptCall::Pvp(PvpCall::Toggle) => appliers.pvp().toggle(),
             ScriptCall::WornDisplay(which) => appliers.worn().flip(which),
             ScriptCall::ActionBar(call) => appliers.action_bar().apply(call),

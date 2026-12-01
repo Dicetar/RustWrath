@@ -16,8 +16,10 @@
 //! * `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`: `InstanceScript::SendEncounterUnit`,
 //!   `src/server/game/Instances/InstanceScript.cpp:762-791`, kinds `InstanceScript.h:44-54`
 //!
-//! `SMSG_RAID_INSTANCE_MESSAGE` is not here: the app already reads it through the shared 1.12
-//! decoder. This module owns no state.
+//! * `SMSG_RAID_INSTANCE_MESSAGE`: `Player::SendRaidInstanceMessage`,
+//!   `src/server/game/Entities/Player/Player.cpp:11884-11894`
+//!
+//! This module owns no state.
 
 use super::Reader;
 use anyhow::Result;
@@ -111,6 +113,45 @@ pub fn read_instance_reset_failed(body: &[u8]) -> Result<InstanceResetFailed> {
     Ok(failed)
 }
 
+/// `SMSG_RAID_INSTANCE_MESSAGE` (`0x2FA`): `u32 kind, u32 map_id, u32 difficulty, u32 seconds`,
+/// then for the welcome (kind 4) only `u8 locked, u8 extended`. The client reads the two bytes
+/// in its kind-4 arm alone (`CGChat::OnRaidInstanceMessage`, `ChatFrame.cpp:2349`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RaidInstanceMessage {
+    /// 1 hours left, 2 minutes left, 3 minutes left (soon), 4 welcome, 5 expired.
+    pub kind: u32,
+    pub map_id: u32,
+    /// The bind's 0-based difficulty, which the client folds into the map's name.
+    pub difficulty: u32,
+    /// Seconds until the lockout resets.
+    pub seconds: u32,
+    /// Welcome only: whether the player holds a permanent bind here.
+    pub locked: bool,
+    /// Welcome only: whether that bind is extended.
+    pub extended: bool,
+}
+
+/// [`RaidInstanceMessage::kind`] for the welcome, the one kind with a tail.
+pub const RAID_INSTANCE_WELCOME: u32 = 4;
+
+pub fn read_raid_instance_message(body: &[u8]) -> Result<RaidInstanceMessage> {
+    let mut r = Reader::new(body);
+    let mut message = RaidInstanceMessage {
+        kind: r.u32()?,
+        map_id: r.u32()?,
+        difficulty: r.u32()?,
+        seconds: r.u32()?,
+        locked: false,
+        extended: false,
+    };
+    if message.kind == RAID_INSTANCE_WELCOME {
+        message.locked = r.u8()? != 0;
+        message.extended = r.u8()? != 0;
+    }
+    r.finish()?;
+    Ok(message)
+}
+
 /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT` (`0x214`): `u32 kind`, then a tail the kind selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EncounterFrameUpdate {
@@ -182,5 +223,35 @@ mod tests {
         );
         // A refresh carries nothing after its kind.
         assert!(read_update_instance_encounter_unit(&[7, 0, 0, 0, 1]).is_err());
+    }
+
+    /// The 12340 body carries a difficulty word before the seconds, and only the welcome has the
+    /// two lock bytes; the 1.12 reader took the difficulty for the seconds.
+    #[test]
+    fn the_raid_instance_message_reads_difficulty_and_the_welcome_tail() {
+        let words = |w: [u32; 4]| w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(
+            read_raid_instance_message(&words([1, 533, 1, 7_200])).unwrap(),
+            RaidInstanceMessage {
+                kind: 1,
+                map_id: 533,
+                difficulty: 1,
+                seconds: 7_200,
+                locked: false,
+                extended: false,
+            }
+        );
+        let mut welcome = words([4, 603, 0, 90_000]);
+        welcome.extend([1, 0]);
+        let read = read_raid_instance_message(&welcome).unwrap();
+        assert_eq!(
+            (read.seconds, read.locked, read.extended),
+            (90_000, true, false)
+        );
+        // A countdown has no tail, and the welcome needs its two bytes.
+        let mut long = words([2, 533, 0, 600]);
+        long.push(0);
+        assert!(read_raid_instance_message(&long).is_err());
+        assert!(read_raid_instance_message(&words([4, 603, 0, 90_000])).is_err());
     }
 }

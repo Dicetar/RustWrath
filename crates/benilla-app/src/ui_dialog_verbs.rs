@@ -86,6 +86,29 @@ impl InstanceBoot {
         }
     }
 
+    /// The 3.3.5 `SMSG_RAID_GROUP_ONLY` (`Player_C.cpp:9606`): a zero delay shows one of four
+    /// refusals first, then `SetInstanceBootTime` (`GameUI.cpp:7852`) arms on a delay positive as
+    /// a signed word and clears otherwise, an event either way.
+    pub(crate) fn apply_wrath(&mut self, delay_ms: u32, reason: u32, now: Instant) {
+        if delay_ms == 0 {
+            let error = match reason {
+                1 => Some("ERR_RAID_GROUP_LOWLEVEL"),
+                2 => Some("ERR_RAID_GROUP_ONLY"),
+                3 => Some("ERR_RAID_GROUP_FULL"),
+                4 => Some("ERR_RAID_GROUP_REQUIREMENTS_UNMATCH"),
+                _ => None,
+            };
+            self.errors.extend(error);
+        }
+        if (delay_ms as i32) > 0 {
+            self.deadline = Some(now + std::time::Duration::from_millis(u64::from(delay_ms)));
+            self.events.push(BootEdge::Start);
+        } else {
+            self.deadline = None;
+            self.events.push(BootEdge::Stop);
+        }
+    }
+
     /// Whole seconds left, 0 when idle or past, as the reference divides a clamped ms remainder.
     pub(crate) fn secs(&self, now: Instant) -> u32 {
         self.deadline
@@ -964,6 +987,7 @@ mod net {
         use SessionEventKind as K;
         app.net_handler(K::PetUnlearnConfirm, on_pet_unlearn_confirm)
             .net_handler(K::RaidGroupOnly, on_raid_group_only)
+            .net_handler(K::WrathRaidGroupOnly, on_wrath_raid_group_only)
             .net_handler(K::AreaSpiritHealerTime, on_area_spirit_healer_time)
             .net_handler(K::BattlefieldStatus, on_battlefield_status)
             .net_handler(K::MeetingStoneSetQueue, on_meeting_stone)
@@ -997,6 +1021,12 @@ mod net {
     fn on_raid_group_only(In(ev): In<SessionEvent>, mut boot: ResMut<InstanceBoot>) {
         if let SessionEvent::RaidGroupOnly { delay_ms, reason } = ev {
             boot.apply(delay_ms, reason, std::time::Instant::now());
+        }
+    }
+
+    fn on_wrath_raid_group_only(In(ev): In<SessionEvent>, mut boot: ResMut<InstanceBoot>) {
+        if let SessionEvent::WrathRaidGroupOnly { delay_ms, reason } = ev {
+            boot.apply_wrath(delay_ms, reason, std::time::Instant::now());
         }
     }
 
@@ -1791,6 +1821,35 @@ mod tests {
         assert_eq!(boot.secs(now), 0);
         boot.apply(0, 7, now);
         assert_eq!(boot.errors.len(), 1, "a reason outside 1/2 names nothing");
+    }
+
+    /// 12340 moved the reasons: AzerothCore's "not in a raid group" countdown is reason 1 with a
+    /// delay, which names nothing; with no delay, 1-4 are four refusals and 1.12's 1 is now 2.
+    #[test]
+    fn the_wrath_boot_clock_takes_the_12340_reasons() {
+        let mut boot = InstanceBoot::default();
+        let now = Instant::now();
+        boot.apply_wrath(60_000, 1, now);
+        assert_eq!(boot.secs(now), 60);
+        assert!(boot.errors.is_empty(), "a running clock shows no refusal");
+        for reason in 1..=5 {
+            boot.apply_wrath(0, reason, now);
+        }
+        assert_eq!(
+            boot.errors,
+            vec![
+                "ERR_RAID_GROUP_LOWLEVEL",
+                "ERR_RAID_GROUP_ONLY",
+                "ERR_RAID_GROUP_FULL",
+                "ERR_RAID_GROUP_REQUIREMENTS_UNMATCH",
+            ]
+        );
+        assert_eq!(boot.events.len(), 6, "an edge per packet");
+        assert_eq!(boot.events.last(), Some(&BootEdge::Stop));
+        assert_eq!(boot.secs(now), 0);
+        // A delay negative as a signed word clears without a refusal.
+        boot.apply_wrath(u32::MAX, 2, now);
+        assert_eq!((boot.secs(now), boot.errors.len()), (0, 4));
     }
 
     #[test]

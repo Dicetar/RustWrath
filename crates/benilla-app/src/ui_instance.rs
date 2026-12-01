@@ -51,6 +51,87 @@ pub(crate) struct InstanceState {
     /// The cells as the last fed VM left them, with that VM's session: a `/reload`'s fresh VM is
     /// seated from them, as the reference's cells are engine statics the reload keeps.
     difficulty_mirror: Option<(u64, benilla_ui::script::Difficulty)>,
+    /// The 3.3.5 bind warning's clock.
+    lock: LockClock,
+    /// 3.3.5 raid welcomes for [`feed_instance`] to signal as `RAID_INSTANCE_WELCOME`.
+    welcomes: Vec<RaidWelcome>,
+}
+
+/// One 3.3.5 raid welcome as `CGChat::OnRaidInstanceMessage` signals it (`ChatFrame.cpp:2384`):
+/// `"%s%d%d%d"`, the map's name, the seconds to reset, locked, extended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RaidWelcome {
+    map: u32,
+    seconds: u32,
+    locked: bool,
+    extended: bool,
+}
+
+/// The edge a bind-warning store owes the VM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockEdge {
+    Start,
+    Stop,
+}
+
+/// The 3.3.5 bind warning's clock: `CGGameUI::m_instanceLockTime` and its two companions, the
+/// boss mask and the extend flag (`SetInstanceLockTime`, `GameUI.cpp:7864`), with the
+/// `INSTANCE_LOCK_START`/`_STOP` edges the VM still owes.
+#[derive(Debug, Default)]
+pub(crate) struct LockClock {
+    deadline: Option<std::time::Instant>,
+    completed_mask: u32,
+    extending: bool,
+    edges: Vec<LockEdge>,
+}
+
+impl LockClock {
+    /// `SetInstanceLockTime(time, mask, extending)`: a time positive as a signed word arms the
+    /// clock with both companions; any other clears all three. An edge fires either way.
+    pub(crate) fn set(
+        &mut self,
+        time_ms: u32,
+        completed_mask: u32,
+        extending: bool,
+        now: std::time::Instant,
+    ) {
+        if (time_ms as i32) > 0 {
+            self.deadline = Some(now + std::time::Duration::from_millis(u64::from(time_ms)));
+            self.completed_mask = completed_mask;
+            self.extending = extending;
+            self.edges.push(LockEdge::Start);
+        } else {
+            self.leave_world();
+        }
+    }
+
+    /// The clear: `SetInstanceLockTime`'s other arm, and `CGGameUI::LeaveWorld`
+    /// (`GameUI.cpp:8229-8232`) on a far teleport or a logout. Three stores and an unconditional
+    /// `INSTANCE_LOCK_STOP`.
+    pub(crate) fn leave_world(&mut self) {
+        self.deadline = None;
+        self.completed_mask = 0;
+        self.extending = false;
+        self.edges.push(LockEdge::Stop);
+    }
+
+    /// What `GetInstanceLockTimeRemaining` reads (`GameUI_Scripts.cpp:4004`): whole seconds of a
+    /// positive millisecond remainder with both companions, else all zero.
+    pub(crate) fn read(&self, now: std::time::Instant) -> benilla_ui::script::InstanceLock {
+        match self.deadline {
+            Some(deadline) if deadline > now => benilla_ui::script::InstanceLock {
+                secs: u32::try_from(deadline.duration_since(now).as_millis() / 1000)
+                    .unwrap_or(u32::MAX),
+                completed_mask: self.completed_mask,
+                extending: self.extending,
+            },
+            _ => benilla_ui::script::InstanceLock::default(),
+        }
+    }
+
+    fn take_edges(&mut self) -> Vec<LockEdge> {
+        std::mem::take(&mut self.edges)
+    }
 }
 
 /// One difficulty packet as queued for the VM.
@@ -241,6 +322,22 @@ fn map_name(map: u32, catalog: Option<&benilla_assets::MapCatalogRes>) -> String
         .map_or_else(|| map.to_string(), str::to_string)
 }
 
+/// `RAID_INSTANCE_WELCOME`'s four arguments (`"%s%d%d%d"`): the map's name, the seconds, and the
+/// two flags as 0 or 1. The name is the plain `Map.dbc` name, `GetMapNameWithDifficulty`'s answer
+/// when `MapDifficulty.dbc` has no row, which no catalog here loads.
+fn raid_welcome_args(
+    welcome: &RaidWelcome,
+    catalog: Option<&benilla_assets::MapCatalogRes>,
+) -> Vec<benilla_ui::script::ScriptValue> {
+    use benilla_ui::script::ScriptValue;
+    vec![
+        ScriptValue::Str(map_name(welcome.map, catalog)),
+        ScriptValue::Int(i64::from(welcome.seconds)),
+        ScriptValue::Int(i64::from(welcome.locked)),
+        ScriptValue::Int(i64::from(welcome.extended)),
+    ]
+}
+
 /// The line for one `SMSG_RAID_INSTANCE_MESSAGE`, `None` for a type the jump table drops (0 and 5
 /// up, `0x49e246`). The reference divides with truncation (hours `0x49e259`, minutes `0x49e2c8`
 /// and `0x49e337`, the welcome's days, hours and minutes `0x49e3a6`), and the plural follows the
@@ -293,10 +390,23 @@ pub(crate) mod net {
             .net_handler(K::InstanceDifficulty, on_packet)
             .net_handler(K::DungeonDifficultySet, on_packet)
             .net_handler(K::RaidDifficultySet, on_packet)
-            .net_handler(K::GroupDifficulty, on_packet);
+            .net_handler(K::GroupDifficulty, on_packet)
+            .net_handler(K::InstanceLockWarning, on_packet)
+            .net_handler(K::RaidInstanceWelcome, on_packet)
+            .net_handler(K::RaidInstanceExpired, on_packet)
+            .net_handler(K::Worldport, on_worldport);
     }
 
-    fn on_packet(In(ev): In<SessionEvent>, mut state: ResMut<InstanceState>) {
+    /// A far teleport destroys the active player, whose `LeaveWorld` stops the bind warning's
+    /// clock (`CGPlayer_C::DestructActivePlayer`, `Player_C.cpp:13497`). The warning for the map
+    /// just entered comes after: the server sends it once the player is on that map.
+    pub(super) fn on_worldport(In(ev): In<SessionEvent>, mut state: ResMut<InstanceState>) {
+        if let SessionEvent::Worldport { .. } = ev {
+            state.lock.leave_world();
+        }
+    }
+
+    pub(super) fn on_packet(In(ev): In<SessionEvent>, mut state: ResMut<InstanceState>) {
         match ev {
             SessionEvent::RaidInstanceMessage { message } => {
                 raid_instance_message(&mut state, message)
@@ -338,8 +448,42 @@ pub(crate) mod net {
             SessionEvent::GroupDifficulty { listed } => {
                 state.push_difficulty(DifficultyPacket::Group { listed })
             }
+            SessionEvent::InstanceLockWarning {
+                time_ms,
+                completed_mask,
+                extending,
+            } => state.lock.set(
+                time_ms,
+                completed_mask,
+                extending,
+                std::time::Instant::now(),
+            ),
+            SessionEvent::RaidInstanceWelcome {
+                map,
+                seconds,
+                locked,
+                extended,
+            } => state.welcomes.push(RaidWelcome {
+                map,
+                seconds,
+                locked,
+                extended,
+            }),
+            SessionEvent::RaidInstanceExpired { map } => raid_instance_expired(&mut state, map),
             _ => {}
         }
+    }
+
+    /// The 3.3.5 `SMSG_RAID_INSTANCE_MESSAGE` kind 5 (`ChatFrame.cpp:2389`): `RAID_INSTANCE_EXPIRED`
+    /// with the map's name, no count.
+    pub(crate) fn raid_instance_expired(state: &mut InstanceState, map: u32) {
+        state.push(LockoutLine {
+            token: "RAID_INSTANCE_EXPIRED",
+            ordinal: None,
+            map: Some(map),
+            numbers: Vec::new(),
+            debug_notice: false,
+        });
     }
 
     /// `SMSG_RAID_INSTANCE_MESSAGE` (`0x49e1c0`): one of four `RAID_INSTANCE_*` lines.
@@ -502,6 +646,8 @@ fn feed_instance(
             if dropped > 0 {
                 debug!("ui_instance: no VM — dropped {dropped} lockout line(s)");
             }
+            state.lock.take_edges();
+            state.welcomes.clear();
             return;
         };
         let here = current_map.as_ref().map(|m| m.0);
@@ -520,6 +666,23 @@ fn feed_instance(
                 // A missing or empty key: silence.
                 None => debug!("ui_instance: {} resolves to nothing — no line", line.token),
             }
+        }
+
+        // The bind warning: the clock first, so `INSTANCE_LOCK_START`'s dialog reads it, as the
+        // reference stores before it signals. Pushed every frame, so a `/reload` keeps it.
+        script.set_instance_lock(state.lock.read(std::time::Instant::now()));
+        for edge in state.lock.take_edges() {
+            let event = match edge {
+                LockEdge::Start => "INSTANCE_LOCK_START",
+                LockEdge::Stop => "INSTANCE_LOCK_STOP",
+            };
+            script.fire_event(event, Vec::new());
+        }
+        for welcome in std::mem::take(&mut state.welcomes) {
+            script.fire_event(
+                "RAID_INSTANCE_WELCOME",
+                raid_welcome_args(&welcome, maps.as_deref()),
+            );
         }
 
         let info = here.and_then(|m| {
@@ -569,6 +732,15 @@ impl InstanceSteps<'_> {
     pub(crate) fn set_raid_difficulty(&self, mode: u32) {
         let _ = self.net.0.send(ClientCommand::SetRaidDifficulty { mode });
     }
+
+    /// `RespondInstanceLock(accept)`: `CMSG_INSTANCE_LOCK_RESPONSE` (`0x13F`), one u8. The clock
+    /// stays: the server stops it with `SMSG_INSTANCE_SAVE_CREATED` or the graveyard's transfer.
+    pub(crate) fn lock_response(&self, accept: bool) {
+        let _ = self
+            .net
+            .0
+            .send(ClientCommand::InstanceLockResponse { accept });
+    }
 }
 
 /// Drop the witness at logout, as the next login may be another character. The three globals stay,
@@ -580,6 +752,8 @@ fn clear_witness_on_logout(
 ) {
     if logged_out.read().next().is_some() {
         state.forget_witness();
+        // `LeaveWorld` runs at logout too (`CGPlayer_C::Disable`, `Player_C.cpp:13529`).
+        state.lock.leave_world();
     }
 }
 
@@ -904,6 +1078,106 @@ mod tests {
         // The reference's three globals stay: only our addition is cleared.
         assert_eq!(state.last_dungeon, Some(36));
         assert_eq!(state.last_dungeon_at, 100);
+    }
+
+    /// `SetInstanceLockTime`: a positive time arms the clock with its boss mask and extend flag,
+    /// read in whole seconds; a zero, a time negative as a signed word, and `LeaveWorld` each
+    /// clear all three. Every store owes the VM an edge.
+    #[test]
+    fn the_bind_warning_clock_arms_reads_and_stops() {
+        use benilla_ui::script::InstanceLock;
+        let now = std::time::Instant::now();
+        let mut clock = LockClock::default();
+        clock.set(60_900, 0b11, true, now);
+        assert_eq!(
+            clock.read(now),
+            InstanceLock {
+                secs: 60,
+                completed_mask: 0b11,
+                extending: true,
+            }
+        );
+        assert_eq!(
+            clock.read(now + std::time::Duration::from_secs(61)),
+            InstanceLock::default(),
+            "run out: the companions read zero with it"
+        );
+        clock.set(0, 0b11, true, now);
+        assert_eq!(clock.read(now), InstanceLock::default());
+        clock.set(60_000, 1, false, now);
+        clock.set(u32::MAX, 1, false, now);
+        assert_eq!(clock.read(now), InstanceLock::default(), "-1 clears");
+        clock.leave_world();
+        use LockEdge::{Start, Stop};
+        assert_eq!(clock.take_edges(), vec![Start, Stop, Start, Stop, Stop]);
+    }
+
+    /// Through the registered handlers: the warning arms the clock, a far teleport stops it (the
+    /// next map's warning comes after), and the 3.3.5 welcome and expiry queue their own outputs.
+    #[test]
+    fn the_wrath_lockout_packets_reach_the_owner() {
+        use benilla_protocol::SessionEvent;
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.init_resource::<InstanceState>();
+        let send = |world: &mut World, ev: SessionEvent| {
+            world
+                .run_system_once_with(net::on_packet, ev)
+                .expect("on_packet runs");
+        };
+        send(
+            &mut world,
+            SessionEvent::InstanceLockWarning {
+                time_ms: 60_000,
+                completed_mask: 1,
+                extending: false,
+            },
+        );
+        let now = std::time::Instant::now();
+        assert!(world.resource::<InstanceState>().lock.read(now).secs > 0);
+        world
+            .run_system_once_with(
+                net::on_worldport,
+                SessionEvent::Worldport {
+                    map_id: 0,
+                    position: [0.0; 3],
+                    orientation: 0.0,
+                    needs_ack: true,
+                },
+            )
+            .expect("on_worldport runs");
+        assert_eq!(
+            world.resource::<InstanceState>().lock.read(now).secs,
+            0,
+            "a far teleport stops the clock"
+        );
+
+        send(
+            &mut world,
+            SessionEvent::RaidInstanceWelcome {
+                map: 603,
+                seconds: 90_000,
+                locked: true,
+                extended: false,
+            },
+        );
+        send(&mut world, SessionEvent::RaidInstanceExpired { map: 603 });
+        let mut state = world.resource_mut::<InstanceState>();
+        let welcome = state.welcomes.pop().expect("a welcome queued");
+        use benilla_ui::script::ScriptValue as V;
+        assert_eq!(
+            raid_welcome_args(&welcome, None),
+            vec![V::Str("603".into()), V::Int(90_000), V::Int(1), V::Int(0)],
+            "%s%d%d%d, an unknown map by its id"
+        );
+        let expired = state.take_lines();
+        assert_eq!(expired.len(), 1);
+        let expiry =
+            |key: &str| (key == "RAID_INSTANCE_EXPIRED").then(|| "%s has expired.".to_string());
+        assert_eq!(
+            lockout_text(&expired[0], Some("Ulduar"), &expiry).as_deref(),
+            Some("Ulduar has expired.")
+        );
     }
 
     /// Writer 2 is unreachable against vmangos, which names only permanent binds and makes only
