@@ -1,11 +1,11 @@
 # Wrath item refund: the purchase-info cache and the confirm dialog
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-item-refund
 Issue: none
-Next: rustfmt and the landing run (one CI)
-Files: crates/benilla-ui/src/script/container.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
+Next: none; the owner checks below are what proves the popup
+Files: crates/benilla-ui/src/script/container.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs, crates/benilla-protocol-wrath/src/gameplay/item_refund.rs, crates/benilla-protocol-wrath/src/opcode.rs
 
 Review area 7, task 9 (P2). `SMSG_ITEM_REFUND_INFO_RESPONSE` (0x4B2) and
 `SMSG_ITEM_REFUND_RESULT` (0x4B5) are decoded in `benilla-protocol-wrath/src/gameplay/
@@ -68,7 +68,8 @@ sends it, so no encoder for it is added.
 
 ## Change
 
-- **Protocol**: `encode_item_refund(item)` in `gameplay/item_refund.rs` (`u64` little-endian).
+- **Protocol**: `encode_item_refund(item)` in `gameplay/item_refund.rs` (`u64` little-endian),
+  and `CMSG_ITEM_REFUND = 0x4B4` in `opcode.rs` — the block held only the two server opcodes.
 - **Owner** (`wrath.rs`): `WrathWorldView` gains `item_refunds: BTreeMap<u64, WrathItemRefundRow>`
   (the packet's `ItemRefundInfo` plus its packet count), `item_refund_revision`,
   `item_refund_result` + `item_refund_result_serial`, and `played_time_at`
@@ -120,7 +121,40 @@ sends it, so no encoder for it is added.
   `ItemRefund` command once a merchant is open.
 
 No local Cargo, client or server run; `rustfmt --edition 2021 --check` is clean on every touched
-file, and CI is the first compile.
+file, and CI was the first compile.
+
+## Landing
+
+Landed on `main` as `8a6811695` (the third push; the two before it are in the same history).
+
+- CI 46728839745: **failed** both jobs at compile — three mistakes of mine: no `use crate::ui_chat::
+  {ChatEvent, ChatEventKind, ChatLog}` in the feed, `CMSG_ITEM_REFUND` absent from `opcode.rs`
+  (I had read the opcode lines from the integration checkout, which sits at the reverted draft
+  `b91d3a9c1`, not from this worktree), and `ui_now_seconds` is an `Option<f64>`.
+- CI 46732110768: `windows` **success**; `gates` red only at `player-clippy` — three
+  `clippy::get_first` (`args.get(0)`) and one `needless_borrows_for_generic_args` in
+  `container.rs`.
+- CI 46738142017: **success**, `gates` and `windows`; the changed crate was `benilla-ui`, and its
+  two tests ran in both jobs. The three `benilla-app` tests ran green in both jobs of
+  46732110768 (that run's only red was the later `player-clippy` step; the last fix touched only
+  `container.rs`, so the same code stands).
+
+### Self-audit (Z.A.E.B.A.L. level 1, before the second fix push)
+
+- **DIVERGENCE POINT**: at code-writing time, in `container.rs` I used `args.get(0)` and
+  `&temporary` where this file's neighbours use `args.front()` and plain temporaries, and my
+  survey had taken the refund opcode block from the integration checkout.
+- **WRONG BELIEF (corrected)**: "the `player-clippy` step only lints the crates it names with
+  `-p`." Its `-D warnings` reaches the path dependencies too: the `get_first` findings were in
+  `crates/benilla-ui` (the log's `--> crates/benilla-ui/src/script/container.rs`), which is not
+  in the `-p` list. Check `-D warnings` idioms in shared crates before landing a `benilla-ui`
+  change.
+- **Second wrong belief**: the integration checkout `D:/Projects/wow/client` is at `b91d3a9c1`
+  (the reverted draft), not `main`; its `opcode.rs` refund constants were draft lines. Survey
+  only in the task worktree, and confirm every symbol with `git grep` there.
+- Next action changed: the pre-landing check for every shared-crate change now greps the task
+  worktree for each new symbol (the missing opcode would have been caught) and prefers the file's
+  own idioms for argument handling.
 
 ## Owner checks
 
