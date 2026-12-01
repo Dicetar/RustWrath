@@ -181,8 +181,8 @@ after it in the landing sequence were content-identical to what the boss-frames 
 the same time and are not on main: my `3744722ca` (the same two clippy fixes as `d42e8dc0a`)
 and its merge.
 
-- CI 46688056390 (push `131b9018f`): **failed**, both jobs at `check` — `no field \`raid\` on
-  type \`&Model\`` in `member_class`. Fixed by `ade3a15c9` (`model.party.raid`).
+- CI 46688056390 (push `131b9018f`): **failed**, both jobs at `check` — E0609, ``no field
+  `raid` on type `&Model` ``, in `member_class`. Fixed by `ade3a15c9` (`model.party.raid`).
 - CI 46690348717 (push `f7a07a656`): `windows` **success**; `gates` red at `player-clippy`
   only — one `clippy::explicit_auto_deref` in the teleport mapping (`*key`) and one unused
   `script` binding in the boss-frames' `wrath_encounter_feed.rs`. Both fixed (the same two
