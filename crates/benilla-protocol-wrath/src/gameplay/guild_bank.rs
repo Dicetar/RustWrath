@@ -76,6 +76,19 @@ pub fn read_event_log(body: &[u8]) -> Result<Vec<GuildEventLogEntry>> {
     Ok(entries)
 }
 
+/// GuildBankActivate::Read starts with an unpacked GUID.
+pub fn activate(guid: u64, full: bool) -> Vec<u8> {
+    let mut body = guid.to_le_bytes().to_vec();
+    body.push(u8::from(full));
+    body
+}
+
+pub fn query_tab(guid: u64, tab: u8, full: bool) -> Vec<u8> {
+    let mut body = guid.to_le_bytes().to_vec();
+    body.extend([tab, u8::from(full)]);
+    body
+}
+
 /// One bank tab's rights for a rank.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GuildTabPermission {

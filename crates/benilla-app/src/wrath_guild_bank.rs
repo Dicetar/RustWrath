@@ -1,0 +1,240 @@
+//! GuildBankFrame.cpp: the active vault is committed by its first list reply.
+use benilla_protocol_wrath::{gameplay::guild_bank as wire, opcode};
+use benilla_ui::script::{BankAction, BankPermissions, BankSnapshot};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum BankPacket {
+    List(Box<wire::GuildBankList>),
+    Permissions(Box<wire::GuildPermissions>),
+    Money(i32),
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Revisions {
+    pub frame: u64,
+    pub tabs: u64,
+    pub slots: u64,
+    pub money: u64,
+    pub allowance: u64,
+    pub permissions: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct GuildBank {
+    pending: Option<u64>,
+    pub snapshot: BankSnapshot,
+    pub slots: [BTreeMap<u8, wire::GuildBankItem>; 6],
+    loaded: [bool; 6],
+    pub revisions: Revisions,
+}
+
+impl GuildBank {
+    pub fn clear(&mut self) {
+        let mut revisions = self.revisions;
+        if self.snapshot.banker.is_some() {
+            revisions.frame += 1;
+        }
+        if self.snapshot.permissions.is_some() {
+            revisions.permissions += 1;
+        }
+        if !self.snapshot.tabs.is_empty() {
+            revisions.tabs += 1;
+        }
+        if self.snapshot.withdraw_money != 0 {
+            revisions.allowance += 1;
+        }
+        *self = Self {
+            revisions,
+            ..Self::default()
+        };
+    }
+
+    pub fn request(&mut self, action: BankAction) -> Option<(u32, Vec<u8>)> {
+        match action {
+            BankAction::Activate(guid) if guid != 0 && self.snapshot.banker != Some(guid) => {
+                self.pending = Some(guid);
+                Some((
+                    opcode::CMSG_GUILD_BANKER_ACTIVATE,
+                    wire::activate(guid, !self.loaded[0]),
+                ))
+            }
+            BankAction::Query { banker, tab } if self.snapshot.banker == Some(banker) => {
+                let full = !*self.loaded.get(usize::from(tab))?;
+                Some((
+                    opcode::CMSG_GUILD_BANK_QUERY_TAB,
+                    wire::query_tab(banker, tab, full),
+                ))
+            }
+            BankAction::Permissions => {
+                Some((u32::from(opcode::MSG_GUILD_PERMISSIONS_SERVER), vec![]))
+            }
+            BankAction::WithdrawMoney => Some((
+                u32::from(opcode::MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER),
+                vec![],
+            )),
+            BankAction::Close(banker) if self.snapshot.banker == Some(banker) => {
+                self.clear();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub fn apply(&mut self, packet: BankPacket) {
+        match packet {
+            BankPacket::List(list) => self.list(*list),
+            BankPacket::Money(value) => {
+                if self.snapshot.withdraw_money != value {
+                    self.snapshot.withdraw_money = value;
+                    self.revisions.allowance += 1;
+                }
+            }
+            BankPacket::Permissions(p) => {
+                let rows = p.tabs.map(|row| (row.flags, row.withdraw_item_limit));
+                let count = p.purchased_tabs.clamp(0, 6) as usize;
+                if self.snapshot.tabs.len() != count {
+                    self.snapshot.tabs.resize_with(count, Default::default);
+                    self.revisions.tabs += 1;
+                }
+                let rank = BankPermissions {
+                    rank: p.rank_id,
+                    rights: p.rights,
+                    money_limit: p.withdraw_gold_limit,
+                    tabs: rows,
+                };
+                if self.snapshot.permissions != Some(rank) {
+                    self.snapshot.permissions = Some(rank);
+                    self.revisions.permissions += 1;
+                }
+            }
+        }
+    }
+
+    fn list(&mut self, list: wire::GuildBankList) {
+        let tab = usize::from(list.tab);
+        if tab >= self.slots.len() || (self.snapshot.banker.is_none() && self.pending.is_none()) {
+            return;
+        }
+        if let Some(tabs) = list.tabs {
+            let tabs: Vec<_> = tabs.into_iter().map(|t| (t.name, t.icon)).collect();
+            if tabs != self.snapshot.tabs {
+                self.snapshot.tabs = tabs;
+                self.revisions.tabs += 1;
+            }
+        }
+        let money = list.money.min(0x7_FFFF_FFFF_FFFF);
+        if self.snapshot.money != money {
+            self.snapshot.money = money;
+            self.revisions.money += 1;
+        }
+        let slots = &mut self.slots[tab];
+        let before = slots.clone();
+        if list.full_update {
+            slots.clear();
+        }
+        for item in list.items.into_iter().filter(|i| i.slot < 98) {
+            if item.item_id == 0 {
+                slots.remove(&item.slot);
+            } else {
+                slots.insert(item.slot, item);
+            }
+        }
+        if *slots != before || self.snapshot.remaining != list.withdrawals_remaining {
+            self.revisions.slots += 1;
+        }
+        self.snapshot.remaining = list.withdrawals_remaining;
+        self.loaded[tab] = true;
+        if let Some(guid) = self.pending.take() {
+            self.snapshot.banker = Some(guid);
+            self.revisions.frame += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(slot: u8, item_id: u32) -> wire::GuildBankItem {
+        wire::GuildBankItem {
+            slot,
+            item_id,
+            detail: (item_id != 0).then(Default::default),
+        }
+    }
+
+    #[test]
+    fn full_and_partial_lists_preserve_other_tabs_and_clear_removed_items() {
+        let mut bank = GuildBank::default();
+        let guid = 0x1234;
+        let (_, payload) = bank.request(BankAction::Activate(guid)).unwrap();
+        assert_eq!(payload, [0x34, 0x12, 0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(bank.snapshot.banker, None);
+        bank.list(wire::GuildBankList {
+            tabs: Some(vec![wire::GuildBankTabInfo {
+                name: "Herbs".into(),
+                icon: "leaf".into(),
+            }]),
+            full_update: true,
+            items: vec![slot(0, 41), slot(97, 52)],
+            ..Default::default()
+        });
+        assert_eq!(bank.snapshot.banker, Some(guid));
+        let query = |tab| BankAction::Query { banker: guid, tab };
+        assert_eq!(bank.request(query(1)).unwrap().1[8..], [1, 1]);
+        bank.list(wire::GuildBankList {
+            tab: 1,
+            full_update: true,
+            items: vec![slot(7, 63)],
+            ..Default::default()
+        });
+        bank.list(wire::GuildBankList {
+            money: 123,
+            withdrawals_remaining: -1,
+            items: vec![slot(0, 0)],
+            ..Default::default()
+        });
+        assert!(!bank.slots[0].contains_key(&0));
+        assert_eq!(bank.slots[0][&97].item_id, 52);
+        assert_eq!(bank.slots[1][&7].item_id, 63);
+        assert_eq!(bank.snapshot.tabs[0].0, "Herbs");
+        assert_eq!((bank.snapshot.money, bank.snapshot.remaining), (123, -1));
+        assert_eq!(bank.request(query(1)).unwrap().1[8..], [1, 0]);
+        bank.list(wire::GuildBankList {
+            tab: 1,
+            full_update: true,
+            ..Default::default()
+        });
+        assert!(bank.slots[1].is_empty());
+        bank.request(BankAction::Close(guid));
+        bank.list(Default::default());
+        assert_eq!(bank.snapshot, BankSnapshot::default());
+        assert!(bank.request(query(0)).is_none());
+    }
+
+    #[test]
+    fn permissions_preserve_all_six_rows_and_the_money_reply_is_independent() {
+        let mut bank = GuildBank::default();
+        let p = wire::GuildPermissions {
+            rank_id: 3,
+            rights: 0x80000,
+            withdraw_gold_limit: 99,
+            purchased_tabs: 2,
+            tabs: std::array::from_fn(|i| wire::GuildTabPermission {
+                flags: i as i32,
+                withdraw_item_limit: 10 + i as i32,
+            }),
+        };
+        bank.apply(BankPacket::Permissions(Box::new(p)));
+        bank.apply(BankPacket::Money(-1));
+        let rank = bank.snapshot.permissions.unwrap();
+        assert_eq!((rank.rank, rank.rights, rank.money_limit), (3, 0x80000, 99));
+        assert_eq!(rank.tabs[5], (5, 15));
+        assert_eq!(bank.snapshot.tabs.len(), 2);
+        assert_eq!(bank.snapshot.withdraw_money, -1);
+        let before = bank.revisions.permissions;
+        bank.apply(BankPacket::Permissions(Box::new(p)));
+        assert_eq!(before, bank.revisions.permissions);
+    }
+}

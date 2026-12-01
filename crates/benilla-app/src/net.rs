@@ -1083,6 +1083,10 @@ impl CommandReceipt {
 /// A message to the server through the write thread, carrying any pose it needs.
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
+    GuildBank {
+        action: benilla_ui::script::BankAction,
+        scope: (u64, u64),
+    },
     /// A self-movement packet. Each tail is written iff its flag is set (`JUMPING`, `SWIMMING`,
     /// `ON_TRANSPORT`): a flag without its tail desyncs the server's parse.
     Move {

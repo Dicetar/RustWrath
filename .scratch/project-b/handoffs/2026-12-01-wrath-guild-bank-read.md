@@ -3,7 +3,7 @@ Status: in progress
 Owner: Codex / Sol
 Branch: feat/wrath-guild-bank-read
 Issue: none
-Next: connect the bank owner, vault interaction and stock Lua consumers.
+Next: read the integration CI result, then check a guild vault in the owner’s client.
 
 ## Reference survey
 
@@ -20,5 +20,15 @@ Read the installed enUS stock archives directly. UIParent.lua (patch-enus-3) loa
 The app owner belongs in a dedicated module held on WrathWorldView so the net drain and world teardown share the same lifetime. Item metadata stays in the existing query cache.
 
 Out of scope: item moves, deposits, withdrawals, transaction/event logs, tab text and purchases.
+
+## Implementation
+
+- Protocol: `opcode.rs` and `gameplay/guild_bank.rs` define the activation and tab-query packets.
+- App: `target/cursor_mode.rs` and `target/click.rs` recognize the vault and route the click. The click requests member permissions and remaining copper before activation so the stock frame can paint on its first list.
+- App: `lib.rs`, `net.rs`, `net/io.rs`, `wrath.rs` and `wrath_guild_bank.rs` connect scoped commands, replies, cache ownership and teardown. The six tab maps hold occupied seats in the 98-slot range.
+- App: `script_calls.rs`, `ui_items/calls.rs`, `ui_script/mod.rs`, `ui_script/wrath_guild_bank_feed.rs` and `ui_script/wrath_rune_calendar_feed.rs` supply item metadata, refresh on cache arrival, deliver events and drain Lua requests.
+- UI: `script/mod.rs`, `script/model.rs`, `script/host.rs` and `script/wrath_guild_bank.rs` install the in-game natives and hold the bank snapshot. Slot locks from local moves and permissions for other guild-control ranks without a server row are outside this read path.
+
+Six focused tests cover the vault click, full and incremental lists, permissions and allowance, frame events across repeated system runs, slot native arity, and tab selection/query arguments. Formatting checked on all touched Rust files.
 
 No local Cargo, client or server run. CI: not run yet.

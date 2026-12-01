@@ -29,6 +29,7 @@ pub(crate) mod server_alert;
 mod wrath_aura_feed;
 mod wrath_cast;
 pub(crate) mod wrath_combat_log_feed;
+mod wrath_guild_bank_feed;
 mod wrath_power_feed;
 pub(crate) mod wrath_queries;
 mod wrath_threat_feed;
@@ -447,6 +448,13 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 Update,
                 wrath_power_feed::feed
+                    .in_set(UiFeed)
+                    .after(UnitFeed)
+                    .run_if(ingame_ui_up),
+            )
+            .add_systems(
+                Update,
+                wrath_guild_bank_feed::feed
                     .in_set(UiFeed)
                     .after(UnitFeed)
                     .run_if(ingame_ui_up),

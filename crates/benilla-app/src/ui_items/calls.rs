@@ -23,6 +23,7 @@ pub(crate) struct ItemSteps<'w, 's> {
     self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     objects: Objects<'w, 's>,
     items: Res<'w, Items>,
+    displays: Option<Res<'w, crate::entities::ItemDisplays>>,
     rolls: Option<Res<'w, crate::items::RandomProperties>>,
     gate: crate::ui_bind_confirm::BindGate<'w>,
     equip_sound: MessageWriter<'w, crate::sound::AutoEquipSound>,
@@ -43,6 +44,44 @@ impl ItemSteps<'_, '_> {
         self.wrath
             .as_ref()
             .map(|view| (view.session_epoch, view.world_generation))
+    }
+
+    pub(crate) fn guild_bank_item(
+        &self,
+        tab: u8,
+        slot: u8,
+    ) -> Option<benilla_ui::script::BankItemReading> {
+        let bank = &self.wrath.as_deref()?.guild_bank;
+        bank.snapshot.banker?;
+        let item = bank.slots.get(usize::from(tab))?.get(&slot)?;
+        let detail = item.detail.as_ref()?;
+        let level = self.self_q.iter().next()?.0.unit_level().unwrap_or(0);
+        let info = self.items.template(item.item_id, 0, Ask::New(&self.net))?;
+        let mut gems = [0; 3];
+        for &(socket, enchant) in &detail.sockets {
+            if let Some(gem) = gems.get_mut(usize::from(socket)) {
+                *gem = enchant;
+            }
+        }
+        let name = crate::items::item_display_name(
+            &info.name,
+            detail.random_property_id,
+            self.rolls.as_deref(),
+        );
+        let color = super::quality_color(if info.quality == 7 { 6 } else { info.quality });
+        let [a, b, c] = gems;
+        let link = format!(
+            "|c{color}|Hitem:{}:{}:{a}:{b}:{c}:0:{}:{}:{level}|h[{name}]|h|r",
+            item.item_id,
+            detail.enchant_id,
+            detail.random_property_id,
+            detail.random_property_seed.unwrap_or_default()
+        );
+        Some(benilla_ui::script::BankItemReading {
+            icon: super::item_icon(self.displays.as_deref(), info.display_info_id),
+            count: detail.count,
+            link,
+        })
     }
 
     pub(crate) fn item_suffix_name(&self, property: i32) -> Option<String> {

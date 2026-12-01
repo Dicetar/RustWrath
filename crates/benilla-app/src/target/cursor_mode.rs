@@ -201,6 +201,7 @@ pub(crate) const GO_TYPE_TEXT: i32 = 9;
 /// `0x80bd10` keeps `0x5f3070`.
 const GO_TYPE_RITUAL: i32 = 18;
 pub(super) const GO_TYPE_MAILBOX: i32 = 19;
+pub(super) const GO_TYPE_GUILD_BANK: i32 = 34;
 const GO_TYPE_28: i32 = 28;
 /// Every other type's interact range: the NPC-service reach, standing in for the reference's
 /// per-type strategy constant (`[strat+0xc]`, compared squared by `usable 0x5f3130`; base 5.0,
@@ -394,7 +395,8 @@ fn highlightable_flags(
     reaction: Option<u8>,
     overrides: GoOverrides,
 ) -> bool {
-    if strategy_never_highlightable(type_id) {
+    let wrath_vault = type_id == GO_TYPE_GUILD_BANK && crate::wrath::selected_from_env();
+    if !wrath_vault && strategy_never_highlightable(type_id) {
         return false;
     }
     if type_id == GO_TYPE_FISHINGNODE && !overrides.channel_owned {
