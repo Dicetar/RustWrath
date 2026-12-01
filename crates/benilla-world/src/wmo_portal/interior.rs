@@ -384,7 +384,9 @@ pub(crate) const ROOM_UNDER_FLOOR_TOLERANCE: f32 = 2.0;
 
 /// The WMO room a world position stands in, by the faces-only ray; only on a miss, a second pass
 /// from `reach` higher finds a body whose origin sits below its floor. The second value is the
-/// [`UnitWmoRoom::surface`]: the room, else the first pass's exterior hit, else the second's.
+/// [`UnitWmoRoom::surface`]: the room, else the first pass's exterior hit. Never the second
+/// pass's: it casts from above the feet, so a low pier over a beach would win the column while
+/// the material ray, cast from the feet, finds no face of it below and goes silent.
 fn room_at(
     wmos: &Assets<WmoModel>,
     instances: &Query<(Entity, &WmoPortalInstance)>,
@@ -399,7 +401,7 @@ fn room_at(
     }
     let second = room_cast(wmos, instances, streamer, adt_tiles, feet_world, reach);
     let room = second.and_then(|(room, outdoor)| (!outdoor).then_some(room));
-    let surface = room.or(first.or(second).map(|(group, _)| group));
+    let surface = room.or(first.map(|(group, _)| group));
     (room, surface)
 }
 
@@ -1300,6 +1302,14 @@ mod tests {
                 "flags {flags:#x}: the deck's own material"
             );
         }
+    }
+
+    /// A low pier one yard over a unit on the beach: only the under-floor pass, cast from above
+    /// the feet, reaches it. It makes no surface, so the terrain leg still answers for the sand.
+    #[test]
+    fn a_low_pier_overhead_leaves_the_terrain_answer() {
+        let (mut world, _) = trackers_world(vec![floor_model(22, 1.0, EXTERIOR, 202)]);
+        assert_eq!(unit_claim_at_origin(&mut world), (None, None));
     }
 
     /// An interior floor keeps its answer: the room is the surface, and the material comes off
