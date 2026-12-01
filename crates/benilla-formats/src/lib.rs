@@ -187,7 +187,7 @@ pub use loading_route::{
     RouteQuad, RouteVertex, TaxiLegTable,
 };
 mod liquid;
-pub use liquid::{LiquidKind, LiquidMesh};
+pub use liquid::{LiquidKind, LiquidMesh, Mh2oDrop, Mh2oDropReason};
 mod maps;
 pub use maps::{
     load_map_catalog, BattlemasterListRow, MapBattlegroundColumns, MapCatalog, PvpDifficultyRow,

@@ -275,6 +275,8 @@ pub struct TileMesh {
     pub chunks: Vec<ChunkMesh>,
     pub doodads: Vec<Doodad>,
     pub wmos: Vec<WmoInstance>,
+    /// The MH2O instances that built no surface; the tile's loader names them.
+    pub dropped_liquids: Vec<crate::liquid::Mh2oDrop>,
 }
 
 impl TileMesh {
@@ -457,6 +459,7 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
         });
     }
 
+    let mut dropped_liquids = Vec::new();
     if let Some(mh2o) = &root.mh2o {
         let mut positions = vec![[0.0f32; 3]; 256];
         for mcnk in &root.mcnk_chunks {
@@ -466,7 +469,9 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
                 positions[index] = h.position;
             }
         }
-        for (grid, liquid) in crate::liquid::build_mh2o_meshes(mh2o, &positions) {
+        let (built, dropped) = crate::liquid::build_mh2o_meshes(mh2o, &positions);
+        dropped_liquids = dropped;
+        for (grid, liquid) in built {
             let (x, y) = ((grid % 16) as u32, (grid / 16) as u32);
             if let Some(chunk) = chunks.iter_mut().find(|c| c.index_x == x && c.index_y == y) {
                 chunk.liquids.push(liquid);
@@ -524,6 +529,7 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
         chunks,
         doodads,
         wmos,
+        dropped_liquids,
     })
 }
 
