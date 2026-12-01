@@ -1970,6 +1970,52 @@ pub(super) fn writer_loop(
                         | ClientCommand::VehicleNextSeat { .. }
                         | ClientCommand::VehicleSwitchSeat { .. }
                         | ClientCommand::DestroyTotem { .. }
+                        | ClientCommand::LfgSetBootVote { .. }
+                        | ClientCommand::LfgTeleport { .. }
+                        | ClientCommand::ArenaTeamRoster { .. }
+                        | ClientCommand::ArenaTeamInvite { .. }
+                        | ClientCommand::ArenaTeamAccept { .. }
+                        | ClientCommand::ArenaTeamDecline { .. }
+                        | ClientCommand::ArenaTeamLeave { .. }
+                        | ClientCommand::ArenaTeamRemove { .. }
+                        | ClientCommand::ArenaTeamDisband { .. }
+                        | ClientCommand::ArenaTeamLeader { .. }
+                        | ClientCommand::GuildBankQueryTab { .. }
+                        | ClientCommand::GuildBankBuyTab { .. }
+                        | ClientCommand::GuildBankUpdateTab { .. }
+                        | ClientCommand::GuildBankDepositMoney { .. }
+                        | ClientCommand::GuildBankWithdrawMoney { .. }
+                        | ClientCommand::GuildBankSwapItemsBank { .. }
+                        | ClientCommand::GuildBankAutoStore { .. }
+                        | ClientCommand::GuildBankLogQuery { .. }
+                        | ClientCommand::GuildBankQueryText { .. }
+                        | ClientCommand::GuildBankSetText { .. }
+                        | ClientCommand::QueryGuildEventLog { .. }
+                        | ClientCommand::BattlefieldMgrEntryInviteResponse { .. }
+                        | ClientCommand::BattlefieldMgrQueueInviteResponse { .. }
+                        | ClientCommand::BattlefieldMgrQueueRequest { .. }
+                        | ClientCommand::BattlefieldMgrExitRequest { .. }
+                        | ClientCommand::AlterAppearance { .. }
+                        | ClientCommand::SocketGems { .. }
+                        | ClientCommand::CalendarGetEvent { .. }
+                        | ClientCommand::CalendarAddEvent { .. }
+                        | ClientCommand::CalendarUpdateEvent { .. }
+                        | ClientCommand::CalendarRemoveEvent { .. }
+                        | ClientCommand::CalendarCopyEvent { .. }
+                        | ClientCommand::CalendarEventInvite { .. }
+                        | ClientCommand::CalendarEventRsvp { .. }
+                        | ClientCommand::CalendarEventRemoveInvite { .. }
+                        | ClientCommand::CalendarEventStatus { .. }
+                        | ClientCommand::CalendarEventModeratorStatus { .. }
+                        | ClientCommand::CalendarGetNumPending { .. }
+                        | ClientCommand::CalendarEventSignUp { .. }
+                        | ClientCommand::RespondInstanceLock { .. }
+                        | ClientCommand::RemoveGlyph { .. }
+                        | ClientCommand::LfgLfrJoin { .. }
+                        | ClientCommand::LfgLfrLeave { .. }
+                        | ClientCommand::HearthAndResurrect { .. }
+                        | ClientCommand::ItemRefundInfo { .. }
+                        | ClientCommand::ItemRefund { .. }
                         | ClientCommand::LearnPreviewTalents { .. } => Ok(()),
                     }
                 });
