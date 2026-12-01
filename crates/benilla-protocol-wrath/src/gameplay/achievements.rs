@@ -139,6 +139,33 @@ pub fn read_deleted(body: &[u8]) -> Result<u32> {
     Reader::new(body).u32()
 }
 
+/// `SMSG_SERVER_FIRST_ACHIEVEMENT` (`0x498`), the realm-first broadcast
+/// (`AchievementMgr::CompletedAchievement`, `AchievementMgr.cpp:723-751`): `cstring name,
+/// u64 player, u32 achievement_id, u32 linked`.
+///
+/// `name` is the guild's for a realm-first kill by a guild member, else the player's. `linked` is
+/// 1 when the receiver may show the name as a clickable player link (the earner's own faction)
+/// and 0 for plain text (the guild form and the other faction).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerFirstAchievement {
+    pub name: String,
+    pub player: u64,
+    pub achievement_id: u32,
+    pub linked: bool,
+}
+
+pub fn read_server_first_achievement(body: &[u8]) -> Result<ServerFirstAchievement> {
+    let mut r = Reader::new(body);
+    let first = ServerFirstAchievement {
+        name: r.cstring()?,
+        player: r.u64()?,
+        achievement_id: r.u32()?,
+        linked: r.u32()? != 0,
+    };
+    r.finish()?;
+    Ok(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

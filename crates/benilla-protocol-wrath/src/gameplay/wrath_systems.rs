@@ -724,6 +724,114 @@ pub fn read_lfg_proposal_update(body: &[u8]) -> Result<LfgProposalUpdate> {
     })
 }
 
+/// One member row of [`LfgRoleCheckUpdate`]. The writer sends the leader's row first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LfgRoleCheckMember {
+    pub guid: u64,
+    /// The member has chosen roles (`roles > 0`).
+    pub ready: bool,
+    /// `PLAYER_ROLE_*` bits (`LFG.h:37-44`), sent as a `u32`.
+    pub roles: u32,
+    /// The member's level, or 0 when the server cannot find them online.
+    pub level: u8,
+}
+
+/// `SMSG_LFG_ROLE_CHECK_UPDATE` (`0x363`, `SendLfgRoleCheckUpdate`, `LFGHandler.cpp:390-435`):
+/// `u32 state, u8 beginning, u8 dungeon_count`, `dungeon_count` `u32` dungeon entries,
+/// `u8 member_count`, then one [`LfgRoleCheckMember`] per member (`u64 guid, u8 ready, u32 roles,
+/// u8 level`).
+///
+/// `state` is `LfgRoleCheckState` (`LFGMgr.h:122-130`); `beginning` is set while it is
+/// `LFG_ROLECHECK_INITIALITING`. A random-dungeon check sends the random entry alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgRoleCheckUpdate {
+    pub state: u32,
+    pub beginning: bool,
+    pub dungeons: Vec<u32>,
+    pub members: Vec<LfgRoleCheckMember>,
+}
+
+pub fn read_lfg_role_check_update(body: &[u8]) -> Result<LfgRoleCheckUpdate> {
+    let mut r = Reader::new(body);
+    let state = r.u32()?;
+    let beginning = r.u8()? != 0;
+    let dungeon_count = bounded(
+        usize::from(r.u8()?),
+        MAX_LFG_DUNGEONS,
+        "LFG role check dungeon count",
+    )?;
+    let mut dungeons = Vec::with_capacity(dungeon_count);
+    for _ in 0..dungeon_count {
+        dungeons.push(r.u32()?);
+    }
+    let member_count = bounded(
+        usize::from(r.u8()?),
+        MAX_LFG_PARTY_MEMBERS,
+        "LFG role check member count",
+    )?;
+    let mut members = Vec::with_capacity(member_count);
+    for _ in 0..member_count {
+        members.push(LfgRoleCheckMember {
+            guid: r.u64()?,
+            ready: r.u8()? != 0,
+            roles: r.u32()?,
+            level: r.u8()?,
+        });
+    }
+    finish(&r)?;
+    Ok(LfgRoleCheckUpdate {
+        state,
+        beginning,
+        dungeons,
+        members,
+    })
+}
+
+/// `SMSG_LFG_BOOT_PROPOSAL_UPDATE` (`0x36D`, `SendLfgBootProposalUpdate`,
+/// `LFGHandler.cpp:526-536`): `u8 in_progress, u8 did_vote, u8 agreed, u64 victim,
+/// u32 total_votes, u32 agree_count, u32 seconds_left, u32 votes_needed, cstring reason`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgBootProposalUpdate {
+    pub in_progress: bool,
+    /// The receiving player has voted.
+    pub did_vote: bool,
+    /// The receiving player voted to kick.
+    pub agreed: bool,
+    pub victim: u64,
+    pub total_votes: u32,
+    pub agree_count: u32,
+    pub seconds_left: u32,
+    /// `LFG_GROUP_KICK_VOTES_NEEDED` (`LFGMgr.h:55`), 3 on the stock server.
+    pub votes_needed: u32,
+    pub reason: String,
+}
+
+pub fn read_lfg_boot_proposal_update(body: &[u8]) -> Result<LfgBootProposalUpdate> {
+    let mut r = Reader::new(body);
+    let update = LfgBootProposalUpdate {
+        in_progress: r.u8()? != 0,
+        did_vote: r.u8()? != 0,
+        agreed: r.u8()? != 0,
+        victim: r.u64()?,
+        total_votes: r.u32()?,
+        agree_count: r.u32()?,
+        seconds_left: r.u32()?,
+        votes_needed: r.u32()?,
+        reason: r.cstring()?,
+    };
+    finish(&r)?;
+    Ok(update)
+}
+
+/// `SMSG_LFG_TELEPORT_DENIED` (`0x200`, `SendLfgTeleportError`, `LFGHandler.cpp:610-616`):
+/// one `u32` `LfgTeleportResult` (`LFGMgr.h:87-96`).
+pub fn read_lfg_teleport_denied(body: &[u8]) -> Result<u32> {
+    let mut r = Reader::new(body);
+    let reason = r.u32()?;
+    finish(&r)?;
+    Ok(reason)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Battlegrounds and arenas: client packets
 // ---------------------------------------------------------------------------------------------

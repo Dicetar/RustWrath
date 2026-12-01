@@ -813,6 +813,82 @@ pub const SMSG_RESPOND_INSPECT_ACHIEVEMENTS: u16 = 0x46C;
 pub const SMSG_ALL_ACHIEVEMENT_DATA: u16 = 0x47D;
 pub const SMSG_CRITERIA_DELETED: u16 = 0x49E;
 pub const SMSG_ACHIEVEMENT_DELETED: u16 = 0x49F;
+/// `AchievementMgr::CompletedAchievement` (`AchievementMgr.cpp:723-751`): a realm-first broadcast.
+pub const SMSG_SERVER_FIRST_ACHIEVEMENT: u16 = 0x498; // Opcodes.h:1206
+
+/// Dungeon finder messages beyond the join/queue/proposal set above (`LFGHandler.cpp:390-616`,
+/// `LFGMgr.cpp:1050-1433`).
+pub const SMSG_LFG_TELEPORT_DENIED: u16 = 0x200; // Opcodes.h:542
+pub const SMSG_UPDATE_LFG_LIST: u16 = 0x360; // Opcodes.h:894
+pub const SMSG_LFG_ROLE_CHECK_UPDATE: u16 = 0x363; // Opcodes.h:897
+pub const SMSG_LFG_BOOT_PROPOSAL_UPDATE: u16 = 0x36D; // Opcodes.h:907
+
+/// Threat lists (`ThreatManager.cpp:861-895`). Bodies: [`crate::gameplay::threat`].
+pub const SMSG_HIGHEST_THREAT_UPDATE: u16 = 0x482; // Opcodes.h:1184
+pub const SMSG_THREAT_UPDATE: u16 = 0x483; // Opcodes.h:1185
+pub const SMSG_THREAT_REMOVE: u16 = 0x484; // Opcodes.h:1186
+pub const SMSG_THREAT_CLEAR: u16 = 0x485; // Opcodes.h:1187
+
+/// Arena teams (`ArenaTeam.cpp:441-605`, `ArenaTeamHandler.cpp:160-163`, `:406-414`). Bodies:
+/// [`crate::gameplay::arena_team`].
+pub const SMSG_ARENA_TEAM_COMMAND_RESULT: u16 = 0x349; // Opcodes.h:871
+pub const SMSG_ARENA_TEAM_QUERY_RESPONSE: u16 = 0x34C; // Opcodes.h:874
+pub const SMSG_ARENA_TEAM_ROSTER: u16 = 0x34E; // Opcodes.h:876
+pub const SMSG_ARENA_TEAM_INVITE: u16 = 0x350; // Opcodes.h:878
+pub const SMSG_ARENA_TEAM_EVENT: u16 = 0x357; // Opcodes.h:885
+pub const SMSG_ARENA_TEAM_STATS: u16 = 0x35B; // Opcodes.h:889
+
+/// Guild bank, permission and event-log replies (`GuildPackets.cpp:144-432`). The `MSG_*` ones
+/// are bidirectional, so their reply arms get distinct `u16` names. Bodies:
+/// [`crate::gameplay::guild_bank`].
+pub const SMSG_GUILD_BANK_LIST: u16 = 0x3E8; // Opcodes.h:1030
+pub const MSG_GUILD_BANK_LOG_QUERY_SERVER: u16 = 0x3EE; // Opcodes.h:1036
+pub const MSG_GUILD_PERMISSIONS_SERVER: u16 = 0x3FD; // Opcodes.h:1051
+pub const MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER: u16 = 0x3FE; // Opcodes.h:1052
+pub const MSG_GUILD_EVENT_LOG_QUERY_SERVER: u16 = 0x3FF; // Opcodes.h:1053
+pub const MSG_QUERY_GUILD_BANK_TEXT_SERVER: u16 = 0x40A; // Opcodes.h:1064
+
+/// Calendar event messages beyond the list and command result above (`CalendarMgr.cpp:503-685`,
+/// `CalendarHandler.cpp:765-774`). Bodies: [`crate::gameplay::calendar`].
+pub const SMSG_CALENDAR_SEND_EVENT: u16 = 0x437; // Opcodes.h:1109
+pub const SMSG_CALENDAR_EVENT_INVITE: u16 = 0x43A; // Opcodes.h:1112
+pub const SMSG_CALENDAR_EVENT_INVITE_REMOVED: u16 = 0x43B; // Opcodes.h:1113
+pub const SMSG_CALENDAR_EVENT_STATUS: u16 = 0x43C; // Opcodes.h:1114
+pub const SMSG_CALENDAR_EVENT_INVITE_ALERT: u16 = 0x440; // Opcodes.h:1118
+pub const SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT: u16 = 0x441; // Opcodes.h:1119
+pub const SMSG_CALENDAR_EVENT_REMOVED_ALERT: u16 = 0x443; // Opcodes.h:1121
+pub const SMSG_CALENDAR_EVENT_UPDATED_ALERT: u16 = 0x444; // Opcodes.h:1122
+pub const SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT: u16 = 0x445; // Opcodes.h:1123
+pub const SMSG_CALENDAR_SEND_NUM_PENDING: u16 = 0x448; // Opcodes.h:1126
+
+/// Instance binds, resets and the boss frame. Bodies: [`crate::gameplay::instance`].
+/// `SMSG_RAID_INSTANCE_MESSAGE` (`0x2FA`) is not here: the shared 1.12 decoder already reads it.
+pub const SMSG_INSTANCE_LOCK_WARNING_QUERY: u16 = 0x147; // Opcodes.h:357
+pub const SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT: u16 = 0x214; // Opcodes.h:562
+pub const SMSG_RAID_GROUP_ONLY: u16 = 0x286; // Opcodes.h:676
+pub const SMSG_INSTANCE_SAVE_CREATED: u16 = 0x2CB; // Opcodes.h:745
+pub const SMSG_INSTANCE_RESET: u16 = 0x31E; // Opcodes.h:828
+pub const SMSG_INSTANCE_RESET_FAILED: u16 = 0x31F; // Opcodes.h:829
+pub const SMSG_UPDATE_LAST_INSTANCE: u16 = 0x320; // Opcodes.h:830
+pub const SMSG_UPDATE_INSTANCE_OWNERSHIP: u16 = 0x32B; // Opcodes.h:841
+
+/// Barber shop (`GameObject.cpp:2031`, `CharacterHandler.cpp:1525-1559`). Bodies:
+/// [`crate::gameplay::barber`].
+pub const SMSG_ENABLE_BARBER_SHOP: u16 = 0x427; // Opcodes.h:1093
+pub const SMSG_BARBER_SHOP_RESULT: u16 = 0x428; // Opcodes.h:1094
+
+/// Item refunds (`Player.cpp:15658-15774`). Bodies: [`crate::gameplay::item_refund`].
+pub const SMSG_ITEM_REFUND_INFO_RESPONSE: u16 = 0x4B2; // Opcodes.h:1232
+pub const SMSG_ITEM_REFUND_RESULT: u16 = 0x4B5; // Opcodes.h:1235
+
+/// The world PvP battlefield manager, Wintergrasp in 3.3.5a (`BattlefieldHandler.cpp:31-86`).
+/// AzerothCore never writes `SMSG_BATTLEFIELD_MGR_EJECT_PENDING` or `_STATE_CHANGE`, so they
+/// have no decoder. Bodies: [`crate::gameplay::battlefield_mgr`].
+pub const SMSG_BATTLEFIELD_MGR_ENTRY_INVITE: u16 = 0x4DE; // Opcodes.h:1276
+pub const SMSG_BATTLEFIELD_MGR_ENTERED: u16 = 0x4E0; // Opcodes.h:1278
+pub const SMSG_BATTLEFIELD_MGR_QUEUE_INVITE: u16 = 0x4E1; // Opcodes.h:1279
+pub const SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE: u16 = 0x4E4; // Opcodes.h:1282
+pub const SMSG_BATTLEFIELD_MGR_EJECTED: u16 = 0x4E6; // Opcodes.h:1284
 
 #[cfg(test)]
 mod tests {
