@@ -1,7 +1,9 @@
 # 2026-11-29 — Wrath 3.3.5a Subsystems Re-landed on `origin/main` + Boss Encounter Frames, Instance Lockouts, Server-First Achievement Broadcasts & Glyph Removal
 
-**Status:** SOURCE-OBSERVED ONLY (not compiled, not focused-checked, not receiver-verified, not visible gameplay)
+**Status:** SUPERSEDED DRAFT — do not use as a landed-status record
 **Base:** `origin/main` (`477f516`)
+
+The combined draft described several independent subsystems from an older tree. Current status is tracked by the focused handoffs: boss frames landed and CI-validated in `2026-12-01-wrath-boss-frames.md`; instance lockout bookkeeping is already on `origin/main`; the server-first decoder is present, while the glyph-removal production path is not complete. This note remains historical source material.
 
 ## 1. Context & Disjoint Ownership
 - Following an upstream reset to `origin/main` (`477f516`), all six previously implemented Wrath 3.3.5a (build 12340) subsystems were cleanly re-landed and a seventh subsystem (Boss Encounter Frames `boss1`..`boss4`, Instance Lock Warning Dialog & Boot Countdown, Server-First Achievement Broadcasts, and Glyph Removal) was implemented end-to-end across `benilla-protocol-wrath`, `benilla-ui`, and `benilla-app`.
@@ -55,6 +57,6 @@
 - `crates/benilla-app/src/ui_aura.rs` & `crates/benilla-app/src/ui_aura/units.rs` (`boss1`..`boss4` unit resolution)
 - `crates/benilla-app/src/wrath.rs`
 
-## 3. Evidence & Verification
-- **SOURCE-OBSERVED ONLY**: Static audit verified balanced delimiters across all touched `.rs` files, zero duplicate opcode constants, and 100% bidirectional variant/field alignment across `ServerEvent`, `WrathFeedEvent`, `ClientCommand`, `SessionEvent`, and `UiScript` helpers.
-- Not compiled, not unit-tested, and not runtime-verified in this container (`cargo` / `rustc` are not installed).
+## 3. Historical evidence
+
+The original draft was source-observed only and was never a valid landing record. Use the focused handoffs and current `origin/main` for implementation status.

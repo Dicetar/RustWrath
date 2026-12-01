@@ -1,9 +1,9 @@
 # Wrath threat presentation: warning gate, sounds, world text, tutorial 53
-Status: landed on main (`5aa91a887`, merge `40fc36625`, clippy fix `2dccfba06`)
+Status: landed on main (`5aa91a887`, merge `40fc36625`, clippy fix `2dccfba06`); CI 46716009710 passed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-presentation
 Issue: none
-Next: owner live check (below)
+Next: owner live check of the threat sound, orange world-text warning, and `IsThreatWarningEnabled()` gate
 Files: crates/benilla-app/src/wrath_threat.rs, crates/benilla-app/src/wrath_threat_presentation.rs, crates/benilla-ui/src/script/wrath_natives.rs (IsThreatWarningEnabled), crates/benilla-app/src/ui_script/wrath_threat_feed.rs
 
 Review area 5, task 2 (ClaudeJR's lane, item 5). Claude Code took it because it extends the threat
