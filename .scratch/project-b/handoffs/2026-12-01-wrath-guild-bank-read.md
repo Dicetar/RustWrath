@@ -1,9 +1,9 @@
 # Wrath guild bank: read path
-Status: in progress
+Status: landed
 Owner: Codex / Sol
 Branch: feat/wrath-guild-bank-read
 Issue: none
-Next: read the integration CI result, then check a guild vault in the owner’s client.
+Next: open a guild vault in the owner’s client and compare the tabs, items, money and permissions with the server.
 
 ## Reference survey
 
@@ -31,4 +31,6 @@ Out of scope: item moves, deposits, withdrawals, transaction/event logs, tab tex
 
 Six focused tests cover the vault click, full and incremental lists, permissions and allowance, frame events across repeated system runs, slot native arity, and tab selection/query arguments. Formatting checked on all touched Rust files.
 
-No local Cargo, client or server run. CI: not run yet.
+No local Cargo, client or server run.
+
+CI 46679329319: compilation and changed-crate tests passed on Linux and Windows for commit `2bbfa7403`.
