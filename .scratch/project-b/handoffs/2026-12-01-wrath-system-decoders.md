@@ -1,10 +1,10 @@
 # Wrath system decoders: threat, arena team, guild bank, calendar events, instances, LFR
 
-Status: ready to merge
+Status: landed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-system-decoders
 Issue: none
-Next: read the single CI run of the landing push; then give each event family an app owner
+Next: give each event family an app owner (threat meter, guild bank, calendar, boss frames first)
 
 Base: `origin/main` `a3de32258`.
 
@@ -60,7 +60,8 @@ Where this differs from Gemini's version:
   - `guild_bank::tests::the_tab_list_rides_only_on_a_full_update_of_tab_zero`
   - `instance::tests::the_encounter_kind_selects_the_tail`
   - `raid_browser::tests::a_solo_searcher_row_reads_its_flagged_fields_in_bit_order`
-- CI: not run yet.
+- CI 46547588793 (main b55396c8e): **success**, `gates` and `windows`; tested packages `benilla-app`
+  and `benilla-protocol-wrath`; all six focused tests above passed on both.
 
 ## Boundaries
 
