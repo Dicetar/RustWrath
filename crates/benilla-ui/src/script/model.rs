@@ -389,6 +389,20 @@ pub struct WrathBattlegroundType {
     pub is_random: bool,
 }
 
+/// One 3.3.5a battlefield-manager send, the `BattlefieldMgr*` script verbs' payload
+/// (`BattlefieldInfo.cpp:1698-1750`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrathBattlefieldRequest {
+    /// `CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE`: `u32 battle_id, u8 accept`.
+    EntryInviteResponse { battle_id: u32, accept: bool },
+    /// `CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE`: `u32 battle_id, u8 accept`.
+    QueueInviteResponse { battle_id: u32, accept: bool },
+    /// `CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST`: `u32 battle_id`.
+    QueueRequest { battle_id: u32 },
+    /// `CMSG_BATTLEFIELD_MGR_EXIT_REQUEST`: `u32 battle_id`.
+    ExitRequest { battle_id: u32 },
+}
+
 /// One world-PvP queue slot (`1..=2`, e.g. Wintergrasp) projected for 3.3.5a
 /// `GetWorldPVPQueueStatus(index)` (`BattlefieldFrame.lua:696`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -440,6 +454,13 @@ pub enum WrathScopedCommand {
     /// `CMSG_LFG_SET_BOOT_VOTE`, scoped to the active Wrath world generation.
     LfgSetBootVote {
         vote: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// A battlefield-manager send (`CMSG_BATTLEFIELD_MGR_*`), scoped to the active Wrath world
+    /// generation.
+    BattlefieldMgr {
+        request: WrathBattlefieldRequest,
         session_epoch: u64,
         world_generation: u64,
     },
