@@ -90,6 +90,10 @@ write). It names the three dependencies the ticket asked for, each with an evide
   legacy liquid branch is dead on this route.
 - **External-skin presence** - 75/75 `{stem}00.skin` in both profiles; 0/75 tile models need
   external `.anim` (only the human male actor needs 22, all present in both profiles).
+- **Route actors** - the six Northshire NPC displays (Kobold Vermin, Young Wolf, the four
+  `HumanMale` NPCs) resolve their model, skin and display textures in both profiles; the owner
+  profile overrides `CreatureDisplayInfo.dbc` as well (8034 of 24262 rows differ), so actor
+  appearance is profile-specific even where the model path is not.
 
 The C05 and C06 rows in [the completion index](../completion-index.md) point at the same record.
 

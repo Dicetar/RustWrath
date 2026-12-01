@@ -36,8 +36,9 @@ via the existing `mpqx` binary over two chains: the live `wm-hd` Data dir, and a
   zero `MCLQ`, zero `MCSE`; two tiles carry no liquid chunk at all.
 - Sixteen terrain textures: `base` serves stock `common.mpq` art for all; `wm-hd` overrides 15
   from `patch-6.mpq`.
-- `CreatureModelData.dbc` differs by profile; `LiquidType.dbc` and the 22 human-male external
-  animations resolve in both.
+- `CreatureModelData.dbc` differs by profile (1490 vs 1331 rows) and `CreatureDisplayInfo.dbc`
+  too (8034 rows); `LiquidType.dbc`, the 22 human-male external animations and the six route
+  NPC displays' model/skin/textures resolve in both profiles.
 
 ## Boundaries
 

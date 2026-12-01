@@ -11,7 +11,11 @@ Scope: the pinned route tile `(32,48)` and its eight wanted neighbours (`31..33 
 ## Method
 
 - Reader: the existing `mpqx` binary, which drives `benilla_formats::Chain::open` (the same
-  archive resolver the application uses). Every path was resolved and read through that chain.
+  archive resolver the application uses), until another agent removed that worktree's build.
+  The later actor pass used a small Python `WDBC`/MPQ reader (`F:/AI/tmp/opencode/route-census/
+  mpqread.py`) that reproduces the same mount order and hash/block tables; it was validated
+  byte-for-byte against the `mpqx` extraction of `DBFilesClient\Map.dbc` (43226 bytes, same
+  SHA-1) before use. Every path was resolved through one of the two chains, never by guessing.
 - `wm-hd` chain: the live install `D:/Projects/wow/server/world of warcraft 3.3.5a hd/Data`.
   `Chain::open`'s Wrath path mounts the base root archives, `patch.mpq`, then `patch-*.mpq`
   sorted, then the `enus` locale archives and `patch-enus*.mpq` sorted, skipping `.disabled`;
@@ -86,12 +90,38 @@ count and not the name list; `ROUTE_INPUTS` pins `NSABBEY_000` and `NSABBEY_013`
 - `Character\Human\Male\HumanMale.m2` is v264 with 22 external animations; all 22
   `HumanMaleNNNN-00.anim` files resolve in both profiles, as does `HumanMale00.skin`.
 
+## 4. Route actors (six NPCs of the Northshire route)
+
+Read-only query of `acore_world.creature_template` / `creature_template_model`
+(127.0.0.1:33307), then the profile DBCs:
+
+| NPC | Display | Model id | Model path | Display textures |
+|---|---|---|---|---|
+| Kobold Vermin | 10913 | 26 | `Creature\Kobold\Kobold.mdx` | `koboldskinNormal` (base); + `Kobold2_Hat01` (wm) |
+| Young Wolf | 447 | 43 | `Creature\Wolf\Wolf.mdx` | `WolfSkinTimber`, `WolfSkinTimberAlpha` |
+| Garrick Padfoot | 2073 | 49 | `Character\Human\Male\HumanMale.mdx` | - |
+| Eagan Peltskinner | 3251 | 49 | `Character\Human\Male\HumanMale.mdx` | - |
+| Marshal McBride | 1859 | 49 | `Character\Human\Male\HumanMale.mdx` | - |
+| Deputy Willem | 2072 | 49 | `Character\Human\Male\HumanMale.mdx` | - |
+
+Every model, its `{stem}00.skin` and every variation joined the client's way
+(`<model dir>\<name>.blp`, `entities/display.rs` `skin_url`) resolves in both profiles:
+Kobold `patch.mpq` (base) / `patch-f.mpq` (wm), Wolf `common-2.mpq` / `patch-f.mpq`, and
+`HumanMale` `patch-3 + patch-2` / `patch-a`. There is no base gap for the six.
+
+The owner profile changes actor appearance data broadly, not just `CreatureModelData`:
+`CreatureDisplayInfo.dbc` is overridden by `wm-hd` too (`patch-enus-f.mpq`), with 8034 of
+24262 rows differing, and `CreatureModelData.dbc` has 1490 rows against stock's 1331 (1075
+shared rows differ, 159 are wm-only). The route NPCs' own paths are unchanged; their *textures*
+and models are the HD versions under `wm-hd`, so an actor screenshot is profile-specific.
+
 ## Unresolved - the C05/C06 blockers
 
 **C05 (route actor).** The route's `v264` external-skin path and the HD model overrides are
 proven only by source plus file presence here: no client has shown one of these models load,
-skin and animate on screen, and `CreatureModelData.dbc` differs between profiles, so actor
-appearance must be checked against the profile that is actually selected. The seven HD doodads
+skin and animate on screen, and both `CreatureDisplayInfo.dbc` and `CreatureModelData.dbc`
+differ between profiles (8034 display rows, 1075 model rows), so actor appearance must be
+checked against the profile that is actually selected. The seven HD doodads
 are `wm-hd`-only geometry and have no stock visual baseline to diff against.
 
 **C06 (water and collision).** The route's 313 wet subchunks are all `LiquidType` 5 and have
