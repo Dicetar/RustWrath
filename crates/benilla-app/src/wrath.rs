@@ -706,6 +706,11 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    GuildBank {
+        packet: crate::wrath_guild_bank::BankPacket,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_RESYNC_RUNES`: the class's full rune layout and each 0..255 cooldown fraction.
     RuneState {
         runes: Vec<gameplay::wrath_systems::RuneSlot>,
@@ -2923,6 +2928,7 @@ pub struct WrathWorldView {
     /// (`SMSG_HIGHEST_THREAT_UPDATE`, `SMSG_THREAT_UPDATE`, `SMSG_THREAT_REMOVE`,
     /// `SMSG_THREAT_CLEAR`).
     pub threat: crate::wrath_threat::WrathThreat,
+    pub(crate) guild_bank: crate::wrath_guild_bank::GuildBank,
     /// The last `SMSG_CALENDAR_SEND_CALENDAR` snapshot; `None` before the first reply.
     pub calendar: Option<WrathCalendar>,
     /// Whether a calendar reply has established the scoped snapshot.
@@ -3136,6 +3142,7 @@ impl Default for WrathWorldView {
             encounter_units: Vec::new(),
             encounter_revision: 0,
             threat: Default::default(),
+            guild_bank: Default::default(),
             calendar: None,
             calendar_fetched: false,
             calendar_revision: 0,
@@ -4046,6 +4053,7 @@ impl WrathWorldView {
     /// Clear every scoped rune/calendar/combat-log/LFG/encounter/threat fact on a session end or
     /// world transfer.
     fn clear_rune_calendar(&mut self) {
+        self.guild_bank.clear();
         self.runes.clear();
         self.encounter_units.clear();
         self.encounter_revision = 0;
@@ -6960,6 +6968,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::EquipmentSetList(_)
         | WrathGameplayEvent::EquipmentSetSaved(_)
         | WrathGameplayEvent::EquipmentSetUseResult(_)
+        | WrathGameplayEvent::GuildBankList(_)
+        | WrathGameplayEvent::GuildPermissions(_)
+        | WrathGameplayEvent::GuildBankMoneyWithdrawn { .. }
         // The threat lists are `WrathWorldView::threat`'s, fed through `WrathFeedEvent::Threat`.
         | WrathGameplayEvent::HighestThreatUpdate(_)
         | WrathGameplayEvent::ThreatUpdate(_)
@@ -6979,10 +6990,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::ArenaTeamInvite(_)
         | WrathGameplayEvent::ArenaTeamEvent(_)
         | WrathGameplayEvent::ArenaTeamCommandResult(_)
-        | WrathGameplayEvent::GuildBankList(_)
         | WrathGameplayEvent::GuildBankLog(_)
-        | WrathGameplayEvent::GuildPermissions(_)
-        | WrathGameplayEvent::GuildBankMoneyWithdrawn { .. }
         | WrathGameplayEvent::GuildEventLog(_)
         | WrathGameplayEvent::GuildBankText(_)
         | WrathGameplayEvent::CalendarSendEvent(_)
@@ -8203,6 +8211,13 @@ fn wrath_tap_commands(
                         payload,
                     )),
                     Err(_) => None,
+                }
+            }
+            ClientCommand::GuildBank { action, scope } => {
+                if view.entered_world && scope == (view.session_epoch, view.world_generation) {
+                    view.guild_bank.request(action)
+                } else {
+                    None
                 }
             }
             ClientCommand::GameObjUse { guid } => Some((
@@ -10954,6 +10969,20 @@ fn wrath_net_drain(
                     if let Some(equipment) = equipment.as_deref_mut() {
                         equipment.apply_packet(packet);
                     }
+                }
+            }
+            WrathFeedEvent::GuildBank {
+                packet,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.guild_bank.apply(packet);
                 }
             }
             WrathFeedEvent::RuneState {
@@ -16834,6 +16863,27 @@ fn run_recorded_session(
                                 packet: crate::wrath_equipment::EquipmentSetPacket::UseResult(
                                     result,
                                 ),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildBankList(list)) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::List(list),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildPermissions(permissions)) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::Permissions(permissions),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildBankMoneyWithdrawn { remaining }) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::Money(remaining),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });
