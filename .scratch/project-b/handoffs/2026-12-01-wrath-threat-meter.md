@@ -1,10 +1,10 @@
 # Wrath threat meter: owner, natives and events; revert of the broken b91d3a9c1 drop
 
-Status: in progress
+Status: landed on main (`b9d0c248d`, test fix `234b5ad5b`)
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-meter
 Issue: none
-Next: read the CI run of the landing push; on green, the next decoder family (guild bank)
+Next: owner live check of the threat glow; next families are assigned in D:/Projects/wow/docs/prompts/2026-12-01
 
 Base: `origin/main` `b91d3a9c1`.
 
@@ -76,13 +76,18 @@ tooltip refresh and tutorial 53.
 - Focused tests added (6): 4 in `wrath_threat.rs` (status states, cross-mob fold, signals and
   clear, no-top status), 1 in `wrath_threat_feed.rs` (events once, in order, to the right
   tokens), 1 in `benilla-ui` `wrath_threat.rs` (natives against a stub host, usage error).
-- CI: not run yet.
+- CI 46667864903 on `d84e5923a`: cancelled by the fix push. Rust-analyzer had flagged an E0451
+  in the feed test (struct-update syntax on `WrathWorldView`, which has a private field).
+- CI 46668685405 on `234b5ad5b`: **success**, `gates` and `windows`; compiles. The tested package
+  was `benilla-app` only, because that push changed only `benilla-app`. Its five threat tests
+  passed in `gates`, `player-tests` and `windows`. The `benilla-ui` native test
+  (`the_natives_answer_from_the_hosts_threat_lists`) compiled but **did not run**. It runs the
+  next time a push changes `benilla-ui`.
 - Not verified in game: no threat meter or unit-frame glow has been observed live.
 
 ## 4. Next
 
-1. Read the landing run; fix anything it finds in one more push.
-2. Live check when the owner next plays: target a mob in a group or with a pet. The target frame's
+1. Live check when the owner next plays: target a mob in a group or with a pet. The target frame's
    threat glow (`UnitFrame.lua:434`) should appear, and `/dump UnitDetailedThreatSituation("player",
    "target")` should return five values.
-3. Next family from the 2026-12-01 session handout §4.2: guild bank.
+2. Next family from the 2026-12-01 session handout §4.2: guild bank.
