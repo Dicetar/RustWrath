@@ -142,6 +142,54 @@ pub fn wmo_group_footprint_tris(group_bytes: &[u8]) -> Option<FootprintTris> {
     })
 }
 
+/// A group's ground faces with their MOPY material: the faces the reference's link query keeps as
+/// a unit's ground hit (`BspQuery_SegmentLink`, `0x7c6600`), whose material's `MOMT` ground type
+/// becomes the unit's `TerrainType` id (`CMapObjDef::GetGroundType`, `0x7b39b0`). The query runs
+/// over every linkable group, exterior ones included.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroundFaces {
+    /// One triangle per face, WMO model space.
+    pub tris: Vec<[[f32; 3]; 3]>,
+    /// Per-face MOPY material id, parallel to [`Self::tris`]; an index into the root's MOMT, and
+    /// the on-disk `0xFF` non-index is kept for the consumer's bounds check.
+    pub material: Vec<u8>,
+}
+
+/// Whether a face with MOPY `flags` can be the link query's ground hit: never a `0x2` or `0x80`
+/// face (the query's ignore mask `0x82`); a `0x20` face always, else a `0x4` face that is not a
+/// `0x8` one (a `0x8` face without `0x20` answers only the interior hit).
+fn is_ground_face(flags: u8) -> bool {
+    flags & 0x82 == 0 && (flags & 0x20 != 0 || (flags & 0x8 == 0 && flags & 0x4 != 0))
+}
+
+/// A group's [`GroundFaces`]; `None` for an unparsable group or one without a ground face.
+pub fn wmo_group_ground_faces(group_bytes: &[u8]) -> Option<GroundFaces> {
+    let Ok(ParsedWmo::Group(group)) = parse_wmo(&mut Cursor::new(group_bytes)) else {
+        return None;
+    };
+    let mut faces = GroundFaces::default();
+    for (ti, tri) in group.vertex_indices.as_chunks::<3>().0.iter().enumerate() {
+        let Some(info) = group.material_info.get(ti) else {
+            continue;
+        };
+        if !is_ground_face(info.flags) {
+            continue;
+        }
+        let vertex = |i: u16| {
+            group
+                .vertex_positions
+                .get(usize::from(i))
+                .map(|v| [v.x, v.y, v.z])
+        };
+        let (Some(a), Some(b), Some(c)) = (vertex(tri[0]), vertex(tri[1]), vertex(tri[2])) else {
+            continue;
+        };
+        faces.tris.push([a, b, c]);
+        faces.material.push(info.material_id);
+    }
+    (!faces.tris.is_empty()).then_some(faces)
+}
+
 /// Find a MOGP sub-chunk by its reversed magic, past the `0x44`-byte header. The last one clamps to
 /// the payload end as in [`find_wmo_chunk`], since a clamped MOGP leaves its last sub-chunk short.
 fn find_mogp_subchunk<'a>(group_bytes: &'a [u8], magic: &[u8; 4]) -> Option<&'a [u8]> {

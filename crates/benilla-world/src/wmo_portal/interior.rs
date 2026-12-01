@@ -31,9 +31,9 @@ pub(super) fn load_wmo_areas(
 }
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
-use benilla_assets::{AdtTile, WmoModel};
+use benilla_assets::{AdtTile, WmoGroundFaces, WmoModel};
 
-use super::seed::{down_ray_claim, down_ray_seeds_scored, up_ray_claim, DownRayClaim};
+use super::seed::{down_ray_claim, down_ray_seeds_scored, floor_z_at, up_ray_claim, DownRayClaim};
 use super::{WmoPortalInstance, WmoRoom, WorldCamera, EXTERIOR, EXTERIOR_LIT};
 use crate::terrain_stream::{terrain_height_under, PropLobeLight, TerrainStreamer};
 
@@ -53,6 +53,9 @@ pub struct PlayerWmoRoom(pub Option<WmoRoom>);
 #[derive(Component, Clone, Copy, Default, PartialEq)]
 pub struct UnitWmoRoom {
     room: Option<WmoRoom>,
+    /// The group the unit stands on for its ground type: [`Self::room`] when there is one, else
+    /// the exterior group the same ray hit (a bridge, a dock, a lit street).
+    surface: Option<WmoRoom>,
     /// Where the claim was last sampled, and the WMO-residency generation then: the re-test gate.
     at: Vec3,
     generation: u32,
@@ -64,11 +67,20 @@ impl UnitWmoRoom {
         self.room
     }
 
+    /// The group whose face supplies the unit's ground type: the reference links a unit to the
+    /// nearest group under it, exterior ones included, and reads that face's material
+    /// (`0x7c2a70` → `CMapObjDef::GetGroundType`). Unlike [`Self::room`], an exterior group
+    /// counts; with a room, the room.
+    pub fn surface(&self) -> Option<WmoRoom> {
+        self.surface
+    }
+
     /// A synthetic claim for tests of a room consumer. Not `#[cfg(test)]`: the consumer under test
     /// is `benilla-app`'s, and a dependent crate does not compile this one's test cfg.
     pub fn claimed(room: WmoRoom) -> Self {
         Self {
             room: Some(room),
+            surface: Some(room),
             at: Vec3::ZERO,
             generation: 0,
         }
@@ -344,9 +356,10 @@ pub(super) fn track_unit_interiors(
             .map(|b| transform.transform_point(Vec3::from(b.center)).y - pos.y)
             .unwrap_or(0.0)
             .max(ROOM_UNDER_FLOOR_TOLERANCE);
-        let room = room_at(&wmos, &instances, &streamer, &adt_tiles, pos, reach);
+        let (room, surface) = room_at(&wmos, &instances, &streamer, &adt_tiles, pos, reach);
         let next = UnitWmoRoom {
             room,
+            surface,
             at: pos,
             generation,
         };
@@ -370,7 +383,8 @@ pub(super) fn track_unit_interiors(
 pub(crate) const ROOM_UNDER_FLOOR_TOLERANCE: f32 = 2.0;
 
 /// The WMO room a world position stands in, by the faces-only ray; only on a miss, a second pass
-/// from `reach` higher finds a body whose origin sits below its floor.
+/// from `reach` higher finds a body whose origin sits below its floor. The second value is the
+/// [`UnitWmoRoom::surface`]: the room, else the first pass's exterior hit, else the second's.
 fn room_at(
     wmos: &Assets<WmoModel>,
     instances: &Query<(Entity, &WmoPortalInstance)>,
@@ -378,13 +392,19 @@ fn room_at(
     adt_tiles: &Assets<AdtTile>,
     feet_world: Vec3,
     reach: f32,
-) -> Option<WmoRoom> {
-    room_cast(wmos, instances, streamer, adt_tiles, feet_world, 0.0)
-        .or_else(|| room_cast(wmos, instances, streamer, adt_tiles, feet_world, reach))
+) -> (Option<WmoRoom>, Option<WmoRoom>) {
+    let first = room_cast(wmos, instances, streamer, adt_tiles, feet_world, 0.0);
+    if let Some((room, false)) = first {
+        return (Some(room), Some(room));
+    }
+    let second = room_cast(wmos, instances, streamer, adt_tiles, feet_world, reach);
+    let room = second.and_then(|(room, outdoor)| (!outdoor).then_some(room));
+    let surface = room.or(first.or(second).map(|(group, _)| group));
+    (room, surface)
 }
 
-/// One faces-only room cast from `feet_world + rise`: the nearest hit across every placement
-/// ([`nearest_claim`]), a room when its group is not exterior.
+/// One faces-only cast from `feet_world + rise`: the nearest hit across every placement
+/// ([`nearest_claim`]) and whether its group is exterior, which makes it no room.
 fn room_cast(
     wmos: &Assets<WmoModel>,
     instances: &Query<(Entity, &WmoPortalInstance)>,
@@ -392,7 +412,7 @@ fn room_cast(
     adt_tiles: &Assets<AdtTile>,
     feet_world: Vec3,
     rise: f32,
-) -> Option<WmoRoom> {
+) -> Option<(WmoRoom, bool)> {
     let probe_world = feet_world + Vec3::Y * (POSITION_PROBE_LIFT + rise);
     let placements: Vec<(Entity, &WmoPortalInstance)> = instances.iter().collect();
     nearest_claim(
@@ -404,10 +424,12 @@ fn room_cast(
         LightAttach::DownRay,
         EXTERIOR,
     )
-    .filter(|(claim, ..)| !claim.outdoor)
-    .map(|(claim, _, _, _, instance)| WmoRoom {
-        instance,
-        group: claim.group as u16,
+    .map(|(claim, _, _, _, instance)| {
+        let room = WmoRoom {
+            instance,
+            group: claim.group as u16,
+        };
+        (room, claim.outdoor)
     })
 }
 
@@ -617,18 +639,51 @@ pub(super) fn footprint_sample(
 
 /// The footstep material ray, the second of the client's two: re-cast over `group`'s render faces,
 /// the winning face's `MOPY` material → `MOMT` ground type (`0x6a26c0`). `None` is the client's
-/// `-1`, silent: never a reason to fall back to terrain, since the building won the column.
+/// `-1`, silent: never a reason to fall back to terrain, since the building won the column. A
+/// group without footprint faces (exterior, `0x40`-lit, no MOCV) answers from its ground faces.
 pub(crate) fn surface_terrain_sample(
     model: &WmoModel,
     group: usize,
     probe_local: [f32; 3],
 ) -> Option<u32> {
-    let (_, _, _, material) = footprint_scan(model, probe_local, false, Some(group))?;
-    // The client indexes MOMT unchecked, safe because every `0xFF` face was dropped at parse.
+    let material = match model.group_ground_faces.get(group).and_then(Option::as_ref) {
+        Some(ground) => ground_face_material(ground, probe_local)?,
+        None => footprint_scan(model, probe_local, false, Some(group))?.3,
+    };
+    // The client indexes MOMT unchecked: every footprint `0xFF` face was dropped at parse, but a
+    // ground face may keep one, so the lookup stays checked.
     model
         .material_ground_type
         .get(usize::from(material))
         .copied()
+}
+
+/// The nearest ground face at or below the probe and its MOPY material; an exact tie keeps the
+/// later face, as the link query's `t <= best` does (`0x7c6600`).
+fn ground_face_material(ground: &WmoGroundFaces, probe_local: [f32; 3]) -> Option<u8> {
+    let [px, py, pz] = probe_local;
+    let (min, max) = ground.bounds;
+    if px < min[0] || px > max[0] || py < min[1] || py > max[1] || min[2] > pz {
+        return None;
+    }
+    let mut best: Option<(f32, u8)> = None;
+    let mut consider = |i: usize| {
+        let (Some(tri), Some(&material)) = (ground.faces.tris.get(i), ground.faces.material.get(i))
+        else {
+            return;
+        };
+        let Some(z) = floor_z_at(tri, px, py) else {
+            return;
+        };
+        if z <= pz && best.is_none_or(|(bz, _)| z >= bz) {
+            best = Some((z, material));
+        }
+    };
+    match ground.grid.as_ref() {
+        Some(grid) => grid.candidates(px, py).for_each(&mut consider),
+        None => (0..ground.faces.tris.len()).for_each(&mut consider),
+    }
+    best.map(|(_, material)| material)
 }
 
 /// The containment attach's upward retry (`0x6a908d`, re-cast to `anchor.z + 1000`): the nearest
@@ -812,6 +867,7 @@ mod tests {
             lights: Vec::new(),
             group_bounds: Vec::new(),
             group_footprints: Vec::new(),
+            group_ground_faces: Vec::new(),
             material_ground_type: Vec::new(),
             material_diff_color: Vec::new(),
             group_footprint_bounds: Vec::new(),
@@ -1163,15 +1219,10 @@ mod tests {
         assert_eq!(track(&mut world).0, keys(0, 202));
     }
 
-    /// A unit's room is the same nearest claim (`0x6a8a20` from its position).
-    #[test]
-    fn a_units_room_is_the_nearest_buildings() {
+    /// A unit's `(room, surface)` claim at the WoW origin, as [`track_unit_interiors`] rays it.
+    fn unit_claim_at_origin(world: &mut World) -> (Option<WmoRoom>, Option<WmoRoom>) {
         use bevy::ecs::system::RunSystemOnce;
-        let (mut world, placed) = trackers_world(vec![
-            floor_model(11, -5.0, 0, 101),
-            floor_model(22, -1.0, 0, 202),
-        ]);
-        let room = world
+        world
             .run_system_once(
                 |wmos: Res<Assets<WmoModel>>,
                  instances: Query<(Entity, &WmoPortalInstance)>,
@@ -1187,14 +1238,92 @@ mod tests {
                     )
                 },
             )
-            .unwrap();
+            .unwrap()
+    }
+
+    /// The footstep material ray over the surface group a claim names, from the origin probe.
+    fn ground_type_at_origin(world: &World, surface: WmoRoom) -> Option<u32> {
+        let inst = world.get::<WmoPortalInstance>(surface.instance)?;
+        let model = world.resource::<Assets<WmoModel>>().get(&inst.handle)?;
+        // The placements sit at identity, so the probe's model space is the world's.
+        let probe = bevy_to_wow(wow_to_bevy([0.0, 0.0, 0.0]) + Vec3::Y * POSITION_PROBE_LIFT);
+        surface_terrain_sample(model, usize::from(surface.group), probe)
+    }
+
+    /// A unit's room is the same nearest claim (`0x6a8a20` from its position).
+    #[test]
+    fn a_units_room_is_the_nearest_buildings() {
+        let (mut world, placed) = trackers_world(vec![
+            floor_model(11, -5.0, 0, 101),
+            floor_model(22, -1.0, 0, 202),
+        ]);
         assert_eq!(
-            room,
+            unit_claim_at_origin(&mut world).0,
             Some(WmoRoom {
                 instance: placed[1],
                 group: 0
             })
         );
+    }
+
+    /// A dock over a buried interior: the reference links a unit to the nearest group under it,
+    /// exterior ones too, and takes that face's MOMT ground type (`0x7c2a70` →
+    /// `CMapObjDef::GetGroundType`). The exterior deck makes no room, so the liquid scope is
+    /// unchanged, but it is the unit's surface and answers `Wood`, not the terrain's layer. A
+    /// `0x40`-lit street has no footprint faces either, yet it is a room: it answers the same way.
+    #[test]
+    fn an_exterior_group_floor_reports_its_own_terrain_type() {
+        for (flags, is_room) in [(EXTERIOR, false), (EXTERIOR_LIT, true)] {
+            let mut deck = floor_model(22, -1.0, flags, 202);
+            let tri = [[-10.0, -10.0, -1.0], [10.0, -10.0, -1.0], [0.0, 10.0, -1.0]];
+            deck.group_ground_faces = vec![WmoGroundFaces::new(benilla_formats::GroundFaces {
+                tris: vec![tri],
+                material: vec![1],
+            })];
+            // MOMT: material 0 unauthored ("None", 10), material 1 Wood (TerrainType 4).
+            deck.material_ground_type = vec![10, 4];
+            let (mut world, placed) = trackers_world(vec![floor_model(11, -5.0, 0, 101), deck]);
+            let on_deck = WmoRoom {
+                instance: placed[1],
+                group: 0,
+            };
+            let (room, surface) = unit_claim_at_origin(&mut world);
+            assert_eq!(
+                room,
+                is_room.then_some(on_deck),
+                "flags {flags:#x}: the room"
+            );
+            assert_eq!(surface, Some(on_deck), "flags {flags:#x}: the surface");
+            assert_eq!(
+                ground_type_at_origin(&world, on_deck),
+                Some(4),
+                "flags {flags:#x}: the deck's own material"
+            );
+        }
+    }
+
+    /// An interior floor keeps its answer: the room is the surface, and the material comes off
+    /// the footprint faces as before.
+    #[test]
+    fn an_interior_floor_answer_is_unchanged() {
+        let mut floor = floor_model(22, -1.0, 0, 202);
+        floor.group_footprints = vec![Some(FootprintTris {
+            positions: vec![[-10.0, -10.0, -1.0], [10.0, -10.0, -1.0], [0.0, 10.0, -1.0]],
+            indices: vec![0, 1, 2],
+            mocv: vec![[10, 20, 30]; 3],
+            mopy_flags: vec![0],
+            mopy_material: vec![2],
+        })];
+        floor.group_footprint_bounds = footprint_tri_bounds(&floor.group_footprints);
+        // MOMT: material 2 is Snow (TerrainType 3).
+        floor.material_ground_type = vec![10, 4, 3];
+        let (mut world, placed) = trackers_world(vec![floor_model(11, -5.0, 0, 101), floor]);
+        let room = WmoRoom {
+            instance: placed[1],
+            group: 0,
+        };
+        assert_eq!(unit_claim_at_origin(&mut world), (Some(room), Some(room)));
+        assert_eq!(ground_type_at_origin(&world, room), Some(3));
     }
 
     /// The derived bounds cover only vertices a face references: an orphan must not inflate them.
