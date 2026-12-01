@@ -52,6 +52,7 @@ use law::{
 };
 pub(crate) use law::{
     damage_color, melee_styled, miss_word, spell_text, DamageSource, DamageTextGates,
+    CATEGORY_THREAT,
 };
 
 use bevy::prelude::*;
@@ -69,7 +70,7 @@ use benilla_world::view::WorldCamera;
 pub(crate) struct CombatTextSpawn {
     pub(crate) anchor: Entity,
     pub(crate) text: TextBody,
-    /// Config category 0-5 ([`CATEGORIES`]).
+    /// Config category 0-6 ([`CATEGORIES`]).
     pub(crate) category: u8,
     /// The emitter override ([`damage_color`]); `None` is the row's default.
     pub(crate) color: Option<u32>,
@@ -207,6 +208,13 @@ pub(crate) fn float_combat_text(
                 }
             }
         };
+        // `AddWorldThreatUpdateText` (`0x719220`) deletes the unit's standing threat text
+        // (`PlayerNameDeleteText(desc, WT_THREAT)`) before it creates the new one.
+        if spawn.category == CATEGORY_THREAT {
+            texts
+                .0
+                .retain(|t| !(t.anchor == spawn.anchor && t.category == CATEGORY_THREAT));
+        }
         let Some(slot) = free_slot(&texts.0, spawn.anchor) else {
             continue; // the 4-slot hard drop
         };
@@ -576,6 +584,41 @@ mod tests {
         assert_eq!(texts.0[0].color, 0xFFFF_FFFF);
         let gold = texts.0.iter().find(|t| t.anchor == other).unwrap();
         assert_eq!(gold.color, COLOR_SPELL_GOLD);
+    }
+
+    /// A threat text replaces the unit's standing one (`PlayerNameDeleteText(desc, WT_THREAT)`)
+    /// and leaves its other texts, in the threat row's orange.
+    #[test]
+    fn a_threat_text_replaces_the_units_last_one() {
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin);
+        app.init_resource::<UiQuads>();
+        app.init_resource::<WorldTexts>();
+        app.add_message::<CombatTextSpawn>();
+        app.add_systems(Update, float_combat_text);
+        let unit = app.world_mut().spawn(Transform::default()).id();
+        for (text, category) in [("12", 0), ("first", CATEGORY_THREAT)] {
+            app.world_mut().write_message(CombatTextSpawn {
+                anchor: unit,
+                text: TextBody::Literal(text.into()),
+                category,
+                color: None,
+            });
+        }
+        app.update();
+        app.world_mut().write_message(CombatTextSpawn {
+            anchor: unit,
+            text: TextBody::Literal("second".into()),
+            category: CATEGORY_THREAT,
+            color: None,
+        });
+        app.update();
+        let texts = app.world().resource::<WorldTexts>();
+        let mut shown: Vec<&str> = texts.0.iter().map(|t| t.text.as_str()).collect();
+        shown.sort_unstable();
+        assert_eq!(shown, ["12", "second"]);
+        let threat = texts.0.iter().find(|t| t.text == "second").unwrap();
+        assert_eq!(threat.color, 0xFFFF_9900);
     }
 
     /// The arrival word: gold for Fireball, white for Auto Shot (`AttributesEx3` bit 15), and

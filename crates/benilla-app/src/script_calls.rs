@@ -600,6 +600,10 @@ impl CallHost for ScriptCallHost<'_, '_> {
         self.appliers.threat().situation(victim)
     }
 
+    fn threat_warning_enabled(&mut self) -> Option<bool> {
+        self.appliers.threat().warning_enabled()
+    }
+
     fn unit_threat(
         &mut self,
         victim: u64,

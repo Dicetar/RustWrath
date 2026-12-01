@@ -1,9 +1,10 @@
 # Wrath boss frames
 
-Status: implementation complete; pending final merge, push, and CI
+Status: landed; CI passed (`46705166888` on `deec7a815`)
 Owner: Pi / ClaudeJR
 Branch: `feat/wrath-boss-frames`
 Issue: none
+Next: owner runtime check of `Boss1TargetFrame` through `Boss4TargetFrame`; no local Cargo or game-client validation was run
 
 ## Scope
 
@@ -60,4 +61,4 @@ Validation completed without Cargo, the game client, or the server, per task con
 
 ## Final synchronization
 
-Pending: inspect the final diff, commit locally, fetch and merge `origin/main` once, push exactly once with `git push origin HEAD:main`, wait for the single CI run, then update this note with `Status: landed`, the CI run ID, and its result. No local Cargo or game-client validation is authorized for this task.
+Landed through synchronization merge `deec7a81555ba6b93931637e62bba573969f0e75` pushed to `origin/main`. CI run `46705166888` passed for that exact SHA; both `windows` and `gates` succeeded, including formatting, compilation, clippy, focused and changed-package tests, reference checks, player tests, and live-code checks. The post-CI handoff update was recorded locally after the successful run; no local Cargo or game-client validation was performed.

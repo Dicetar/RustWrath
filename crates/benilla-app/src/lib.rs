@@ -96,6 +96,7 @@ mod wrath_guild_bank;
 mod wrath_inventory;
 mod wrath_item;
 mod wrath_threat;
+mod wrath_threat_presentation;
 
 mod game_tip;
 mod multiclass;

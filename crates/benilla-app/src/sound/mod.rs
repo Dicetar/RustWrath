@@ -58,7 +58,7 @@ pub(crate) use message::MessageSounds;
 pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::HoldLoops;
-pub(crate) use ui::{AutoEquipSound, LootPickupSound};
+pub(crate) use ui::{AutoEquipSound, LootPickupSound, UiSoundKit};
 pub(crate) use zone::ExplorationSounds;
 
 /// The sound CVars. Defaults are the reference's registrations (`0x456fe0`, `0x460a60`):

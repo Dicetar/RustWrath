@@ -343,10 +343,50 @@ fn play_auto_equip_sounds(
     }
 }
 
+/// An engine-side `SI2::PlayUISound(kit)` (`SoundInterface2ZoneSounds.cpp:399`): a `SoundEntries`
+/// kit by id, 2D on SFX, as the threat transitions play 15262 and 15263
+/// ([`crate::wrath_threat_presentation`]).
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UiSoundKit {
+    pub(crate) kit: u32,
+}
+
+/// Play each [`UiSoundKit`]; with no catalog the queue is dropped.
+fn play_ui_sound_kits(
+    mut reqs: MessageReader<UiSoundKit>,
+    kits: Option<ResMut<SoundKits>>,
+    assets: Option<Res<WorldAssets>>,
+    mut out: NonSendMut<SoundOutput>,
+    config: Res<SoundConfig>,
+) {
+    if reqs.is_empty() {
+        return;
+    }
+    let (Some(mut kits), Some(assets)) = (kits, assets) else {
+        reqs.clear();
+        return;
+    };
+    for req in reqs.read() {
+        if let Err(e) = kit::play_kit(
+            &mut kits,
+            &assets,
+            &mut out,
+            &config,
+            Vec3::ZERO,
+            KitRef::Id(req.kit),
+            None,
+            kit::SoundCategory::Sfx,
+        ) {
+            debug!("sound(ui): kit {} — {e:#}", req.kit);
+        }
+    }
+}
+
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
     app.add_message::<LootPickupSound>()
         .add_message::<AutoEquipSound>()
+        .add_message::<UiSoundKit>()
         .add_systems(Startup, load_item_sounds.after(AssetSet::Open))
         .add_systems(
             Update,
@@ -355,6 +395,7 @@ pub(super) fn plugin(app: &mut App) {
                 play_item_gesture_sounds,
                 play_loot_pickup_sounds,
                 play_auto_equip_sounds,
+                play_ui_sound_kits,
             )
                 .in_set(crate::ui_script::UiDrain),
         );

@@ -81,6 +81,18 @@ pub(super) fn unit_threat_situation(lua: &Lua, args: MultiValue) -> mlua::Result
     ))]))
 }
 
+/// `IsThreatWarningEnabled()` (`Script_IsThreatWarningEnabled`, `GameUI_Scripts.cpp`,
+/// `0x517d30`): 1 while the host's warning gate is on, nil otherwise, as with no host lent.
+pub(super) fn is_threat_warning_enabled(lua: &Lua, _: MultiValue) -> mlua::Result<Value> {
+    Ok(
+        if host::with_host(lua, |host| host.threat_warning_enabled()).flatten() == Some(true) {
+            Value::Number(1.0)
+        } else {
+            Value::Nil
+        },
+    )
+}
+
 /// `UnitDetailedThreatSituation(unit, mob)` (`0x613b40`): `isTanking` (1 or nil), the status
 /// (0..3), the scaled percent, the raw percent and the threat value; nothing when the mob holds
 /// no list or the unit is not on it.
@@ -138,6 +150,10 @@ mod tests {
             })
         }
 
+        fn threat_warning_enabled(&mut self) -> Option<bool> {
+            Some(true)
+        }
+
         fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
             None
         }
@@ -152,15 +168,25 @@ mod tests {
             wrath: true,
             ..UnitGuids::default()
         });
-        // No host lent: the answer for a unit on no list.
+        // No host lent: the answer for a unit on no list, and the gate off.
         assert_eq!(
             s.eval::<Option<i64>>("return UnitThreatSituation('player')")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            s.eval::<Option<f64>>("return IsThreatWarningEnabled()")
                 .unwrap(),
             None
         );
 
         let mut host = OneList;
         s.hosted(&mut host, |s| {
+            assert_eq!(
+                s.eval::<Option<f64>>("return IsThreatWarningEnabled()")
+                    .unwrap(),
+                Some(1.0)
+            );
             assert_eq!(
                 s.eval::<i64>("return UnitThreatSituation('player')")
                     .unwrap(),

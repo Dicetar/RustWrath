@@ -232,6 +232,8 @@ impl PluginGroup for GamePlugins {
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
             .add(crate::combat_text::CombatTextPlugin)
+            // The threat warning gate, sounds, world text and tutorial over the threat owner.
+            .add(crate::wrath_threat_presentation::WrathThreatPresentationPlugin)
             .add(crate::nameplates::NameplatesPlugin)
             .add(crate::raid_marks::RaidMarksPlugin)
             .add(crate::vplates::VPlatesPlugin)

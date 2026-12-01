@@ -113,6 +113,13 @@ pub trait CallHost {
         None
     }
 
+    /// `CGGameUI::m_threatWarningEnabled` (`UpdateThreatWarningEnabled`, `0x519df0`): the
+    /// `threatWarning` setting judged against the map and the group. `None` with no gate owner
+    /// behind this host.
+    fn threat_warning_enabled(&mut self) -> Option<bool> {
+        None
+    }
+
     /// `CalculateThreat` (`0x7374c0`) of `victim` on `unit`'s threat list, its percent scaled by
     /// the unit's melee range. `None` when the object manager holds no list for `unit`.
     fn unit_threat(&mut self, _victim: u64, _unit: u64) -> Option<super::WrathThreatReading> {
