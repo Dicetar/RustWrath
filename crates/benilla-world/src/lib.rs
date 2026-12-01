@@ -144,6 +144,7 @@ pub mod ride_frame;
 pub mod rig_anim;
 pub mod rig_palette;
 pub mod rig_rider;
+pub mod route_assets;
 pub mod schedule;
 mod shaders;
 pub mod sky;
