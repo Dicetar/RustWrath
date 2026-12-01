@@ -1,9 +1,9 @@
 # Wrath threat presentation: warning gate, sounds, world text, tutorial 53
-Status: in progress
+Status: landed on origin/main (`5aa91a887`); CI pending on `2dccfba06`
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-presentation
 Issue: none
-Next: land on main after the in-flight main run; then owner live check
+Next: owner live check of the threat sound, orange world-text warning, and `IsThreatWarningEnabled()` gate
 Files: crates/benilla-app/src/wrath_threat.rs, crates/benilla-app/src/wrath_threat_presentation.rs, crates/benilla-ui/src/script/wrath_natives.rs (IsThreatWarningEnabled), crates/benilla-app/src/ui_script/wrath_threat_feed.rs
 
 Review area 5, task 2 (ClaudeJR's lane, item 5). Claude Code took it because it extends the threat
@@ -65,7 +65,7 @@ wowdecomp-reference `e67b6ffef2`:
   - `combat_text/mod.rs`: `a_threat_text_replaces_the_units_last_one`.
   - Extended: `config_rows_match_the_byte_table` and the `benilla-ui` native test (gate nil
     without a host, 1 with one).
-- CI: pending.
+- CI run `46716009710` is pending for current `origin/main` SHA `2dccfba0622d76f9baeffc35d218a4cef7b08755`; no local Cargo, client, or server run was made.
 
 ## Owner checks
 
