@@ -660,6 +660,11 @@ pub(crate) fn feed(
                         world_generation,
                     });
                 }
+                C::GuildBank { action, scope }
+                    if scope == (world.session_epoch, world.world_generation) =>
+                {
+                    let _ = net.0.send(ClientCommand::GuildBank { action, scope });
+                }
                 C::LfgPlayerLockInfo {
                     session_epoch,
                     world_generation,

@@ -69,7 +69,9 @@ mod posthook;
 mod secure;
 mod target;
 mod wrath_aura;
+mod wrath_guild_bank;
 mod wrath_spell;
+pub use wrath_guild_bank::{BankAction, BankItemReading, BankPermissions, BankSnapshot};
 mod wrath_threat;
 pub use wrath_aura::WrathAuraView;
 pub use wrath_threat::WrathThreatReading;
@@ -909,6 +911,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         wrath_spell::install(lua)?;
         wrath_unit::install(lua)?;
         wrath_aura::install(lua)?;
+        wrath_guild_bank::install(lua)?;
         // `EquipmentManager_Scripts.cpp`: the gear-set list and the paper doll's set verbs.
         equipment::install(lua)?;
         // The DEATH and RESURRECT dialogs' own 3.3.5 natives (StaticPopup.lua).

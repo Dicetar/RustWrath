@@ -517,6 +517,14 @@ impl ScriptCallHost<'_, '_> {
 }
 
 impl CallHost for ScriptCallHost<'_, '_> {
+    fn guild_bank_item(
+        &mut self,
+        tab: u8,
+        slot: u8,
+    ) -> Option<benilla_ui::script::BankItemReading> {
+        self.appliers.items().guild_bank_item(tab, slot)
+    }
+
     fn item_spell(&mut self, id: u32) -> Option<(String, u32)> {
         self.appliers.spell_queries().item_spell(id)
     }

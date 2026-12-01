@@ -780,6 +780,30 @@ impl Dispatch<'_, '_> {
             }
             return;
         }
+        if go_type == cursor_mode::GO_TYPE_GUILD_BANK {
+            if let Some(view) = &self.wrath_view {
+                if in_reach {
+                    use benilla_ui::script::BankAction;
+                    let scope = (view.session_epoch, view.world_generation);
+                    if view.guild_bank.snapshot.banker != Some(guid) {
+                        for action in [
+                            BankAction::Permissions,
+                            BankAction::WithdrawMoney,
+                            BankAction::Activate(guid),
+                        ] {
+                            let _ = self
+                                .seam
+                                .net
+                                .0
+                                .send(ClientCommand::GuildBank { action, scope });
+                        }
+                    }
+                } else {
+                    self.walk_to_object(entity, guid, go_type, walk);
+                }
+                return;
+            }
+        }
         // MAILBOX (type 19) opens locally: its use handler `0x5f6820` sends no
         // `CMSG_GAMEOBJ_USE`, and `MAIL_SHOW` → `CheckInbox` asks for the list.
         if go_type == cursor_mode::GO_TYPE_MAILBOX {
@@ -3069,6 +3093,50 @@ mod tests {
                 "{label}: the arm says nothing"
             );
         }
+    }
+
+    #[test]
+    fn a_wrath_vault_click_requests_permissions_allowance_and_activation() {
+        use benilla_ui::script::BankAction;
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (mut world, _) = right_click_world();
+        world.insert_resource(NetCommands(tx));
+        world.insert_resource(crate::wrath::WrathWorldView::default());
+        let guid = 0x5704;
+        let vault = world
+            .spawn((Guid(guid), store(&[(GO_TYPE_FIELD, 34)])))
+            .id();
+        *world.resource_mut::<PressPick>() = PressPick {
+            object: HoveredObject {
+                target: Some(vault),
+                guid: Some(guid),
+                distance: 3.0,
+            },
+            cursor: WorldCursor {
+                kind: cursor_mode::CursorKind::Interact,
+                unable: false,
+            },
+            ..Default::default()
+        };
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let actions: Vec<_> = rx
+            .try_iter()
+            .map(|cmd| match cmd {
+                ClientCommand::GuildBank { action, .. } => action,
+                other => panic!("unexpected vault command {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                BankAction::Permissions,
+                BankAction::WithdrawMoney,
+                BankAction::Activate(guid)
+            ]
+        );
     }
 
     /// A meeting stone's own use slot (`0x5f69d0`) replaces the shared sender: the click hands it

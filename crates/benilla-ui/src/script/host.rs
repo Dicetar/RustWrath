@@ -125,6 +125,10 @@ pub trait CallHost {
     /// Whatever must run Lua with the host back in place (an event this call signals, a macro's
     /// lines) is returned as the tail.
     fn apply(&mut self, script: &mut UiScript, call: ScriptCall) -> Option<CallTail>;
+
+    fn guild_bank_item(&mut self, _tab: u8, _slot: u8) -> Option<super::BankItemReading> {
+        None
+    }
 }
 
 /// What a call leaves for the VM to run once its host is back in the VM.

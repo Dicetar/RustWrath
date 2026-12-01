@@ -376,6 +376,10 @@ pub struct WrathWorldPvpQueueSlot {
 /// Outbound 12340 LFG, vehicle, and totem commands queued from Lua and drained by `wrath_rune_calendar_feed`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WrathScopedCommand {
+    GuildBank {
+        action: super::BankAction,
+        scope: (u64, u64),
+    },
     LfgJoin {
         slots: Vec<u32>,
         comment: String,
@@ -887,6 +891,8 @@ pub(crate) struct Model {
     /// The roster module's own cells and the rank editor's unsaved edits, apart from `guild` so a
     /// push keeps them.
     pub(crate) guild_cells: guild::GuildCells,
+    pub(crate) guild_bank: super::BankSnapshot,
+    pub(crate) guild_bank_tab: usize,
     /// The guilds `GetGuildInfo` missed, `(guild_id, guid)`, for the app to ask with a waiter.
     pub(crate) guild_info_asks: Vec<(u32, u64)>,
     /// The charter price and open petition, names resolved from caches as the reference does.
@@ -2116,6 +2122,8 @@ impl Model {
             guild: guild::GuildState::default(),
             guild_info_asks: Vec::new(),
             guild_cells: guild::GuildCells::default(),
+            guild_bank: Default::default(),
+            guild_bank_tab: 0,
             petition: petition::PetitionState::default(),
             // Per window, as the stock dock differs: 1 and 2 are the dock, the rest undocked.
             chat_window_looks: (0..chat_window::NUM_CHAT_WINDOWS)

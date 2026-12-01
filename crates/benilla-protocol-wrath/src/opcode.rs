@@ -842,6 +842,8 @@ pub const SMSG_ARENA_TEAM_STATS: u16 = 0x35B; // Opcodes.h:889
 /// Guild bank, permission and event-log replies (`GuildPackets.cpp:144-432`). The `MSG_*` ones
 /// are bidirectional, so their reply arms get distinct `u16` names. Bodies:
 /// [`crate::gameplay::guild_bank`].
+pub const CMSG_GUILD_BANKER_ACTIVATE: u32 = 0x3E6; // Opcodes.h:1028
+pub const CMSG_GUILD_BANK_QUERY_TAB: u32 = 0x3E7; // Opcodes.h:1029
 pub const SMSG_GUILD_BANK_LIST: u16 = 0x3E8; // Opcodes.h:1030
 pub const MSG_GUILD_BANK_LOG_QUERY_SERVER: u16 = 0x3EE; // Opcodes.h:1036
 pub const MSG_GUILD_PERMISSIONS_SERVER: u16 = 0x3FD; // Opcodes.h:1051

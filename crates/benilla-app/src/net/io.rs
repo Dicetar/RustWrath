@@ -1954,7 +1954,8 @@ pub(super) fn writer_loop(
                         } => w.activate_taxi_express(guid, total_cost, &nodes),
                         // Wrath-only verbs, consumed by `wrath_tap_commands` before this stock
                         // writer can see them. Kept exhaustive so a donor session cannot fall through.
-                        ClientCommand::OpenCalendar { .. }
+                        ClientCommand::GuildBank { .. }
+                        | ClientCommand::OpenCalendar { .. }
                         | ClientCommand::EquipmentSetSave(_)
                         | ClientCommand::EquipmentSetDelete { .. }
                         | ClientCommand::EquipmentSetUse(_)
