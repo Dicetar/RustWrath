@@ -94,6 +94,7 @@ mod shaders;
 mod wrath_equipment;
 mod wrath_inventory;
 mod wrath_item;
+mod wrath_threat;
 
 mod game_tip;
 mod multiclass;

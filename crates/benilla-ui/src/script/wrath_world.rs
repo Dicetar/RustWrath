@@ -140,12 +140,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `UnitThreatSituation(unit)` (`UnitFrame.lua:434`): 1..3 by the server's threat state, nil
-    // with none. No `SMSG_THREAT_UPDATE`-family producer reaches the unit view yet, so every
-    // unit answers nil instead of a fabricated "no threat".
+    // `UnitThreatSituation(unit [, mob])` (`0x613a60`, read by `UnitFrame.lua:434`): 0..3 from
+    // the host's threat lists, nothing for a unit on none.
     g.set(
         "UnitThreatSituation",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(Value::Nil))?,
+        lua.create_function(super::wrath_threat::unit_threat_situation)?,
     )?;
 
     Ok(())

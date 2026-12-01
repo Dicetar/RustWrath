@@ -70,7 +70,9 @@ mod secure;
 mod target;
 mod wrath_aura;
 mod wrath_spell;
+mod wrath_threat;
 pub use wrath_aura::WrathAuraView;
+pub use wrath_threat::WrathThreatReading;
 mod wrath_unit;
 pub use achievements::{
     AchievementCatalog, AchievementCategoryView, AchievementCriteriaView, AchievementView,

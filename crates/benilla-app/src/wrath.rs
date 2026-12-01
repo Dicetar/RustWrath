@@ -742,6 +742,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// One of the four threat-list messages, for [`WrathWorldView::threat`].
+    Threat {
+        packet: crate::wrath_threat::ThreatPacket,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_ATTACKERSTATEUPDATE`: one melee swing's raw 12340 facts. Carries the scope so a
     /// delayed swing from a retired world never reaches the Wrath VM.
     AttackerState {
@@ -2903,6 +2909,10 @@ pub struct WrathWorldView {
     /// Monotonic revision bumped on every `SMSG_TOTEM_CREATED` so a re-summon in the same slot
     /// triggers `PLAYER_TOTEM_UPDATE`.
     pub totem_revision: u64,
+    /// Every unit's threat list in this world scope and the threat signals they raised
+    /// (`SMSG_HIGHEST_THREAT_UPDATE`, `SMSG_THREAT_UPDATE`, `SMSG_THREAT_REMOVE`,
+    /// `SMSG_THREAT_CLEAR`).
+    pub threat: crate::wrath_threat::WrathThreat,
     /// The last `SMSG_CALENDAR_SEND_CALENDAR` snapshot; `None` before the first reply.
     pub calendar: Option<WrathCalendar>,
     /// Whether a calendar reply has established the scoped snapshot.
@@ -3113,6 +3123,7 @@ impl Default for WrathWorldView {
             combo_points_dirty: false,
             totems: [None; 4],
             totem_revision: 0,
+            threat: Default::default(),
             calendar: None,
             calendar_fetched: false,
             calendar_revision: 0,
@@ -3953,12 +3964,14 @@ impl WrathWorldView {
         });
     }
 
-    /// Clear every scoped rune/calendar/combat-log/LFG fact on a session end or world transfer.
+    /// Clear every scoped rune/calendar/combat-log/LFG/threat fact on a session end or world
+    /// transfer.
     fn clear_rune_calendar(&mut self) {
         self.runes.clear();
         self.combo_points = (0, 0);
         self.combo_points_dirty = false;
         self.totems = [None; 4];
+        self.threat.clear();
         self.calendar = None;
         self.calendar_fetched = false;
         self.calendar_revision = 0;
@@ -6863,8 +6876,13 @@ fn translate_gameplay(
         | WrathGameplayEvent::TotemCreated(_)
         | WrathGameplayEvent::EquipmentSetList(_)
         | WrathGameplayEvent::EquipmentSetSaved(_)
-        | WrathGameplayEvent::EquipmentSetUseResult(_) => Vec::new(),
-        // Decoded, but no app owner consumes these yet: threat meter, arena team, guild bank,
+        | WrathGameplayEvent::EquipmentSetUseResult(_)
+        // The threat lists are `WrathWorldView::threat`'s, fed through `WrathFeedEvent::Threat`.
+        | WrathGameplayEvent::HighestThreatUpdate(_)
+        | WrathGameplayEvent::ThreatUpdate(_)
+        | WrathGameplayEvent::ThreatRemove(_)
+        | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
+        // Decoded, but no app owner consumes these yet: arena team, guild bank,
         // calendar event detail and alerts, instance binds and boss frames, raid browser, LFG role
         // check, boot vote and teleport error, realm firsts, barber shop, item refunds and the
         // Wintergrasp battlefield manager. Each needs its own owner before it reaches the UI.
@@ -6872,10 +6890,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgBootProposalUpdate(_)
         | WrathGameplayEvent::LfgTeleportDenied { .. }
         | WrathGameplayEvent::RaidBrowserList(_)
-        | WrathGameplayEvent::HighestThreatUpdate(_)
-        | WrathGameplayEvent::ThreatUpdate(_)
-        | WrathGameplayEvent::ThreatRemove(_)
-        | WrathGameplayEvent::ThreatClear { .. }
         | WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
@@ -10941,6 +10955,23 @@ fn wrath_net_drain(
                     );
                 }
             }
+            WrathFeedEvent::Threat {
+                packet,
+                session_epoch,
+                world_generation,
+            } => {
+                // `Packet_ThreatUpdate` (`0x741c90`) and its siblings drop a message whose unit
+                // the object manager does not hold.
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) && view.entities.contains_key(&packet.unit())
+                {
+                    view.threat.apply(&packet);
+                }
+            }
             WrathFeedEvent::AttackerState {
                 hit,
                 session_epoch,
@@ -12007,6 +12038,8 @@ fn wrath_net_drain(
     for guid in stale {
         view.entities.remove(&guid);
         view.clear_totem_by_guid(guid);
+        // `CGUnit_C` teardown clears the unit's own threat list (`Unit_C.cpp:10519`).
+        view.threat.clear_unit(guid);
         changes.removed.push(guid);
     }
     view.last_changes = changes;
@@ -16761,6 +16794,30 @@ fn run_recorded_session(
                             feed.push_event(WrathFeedEvent::ComboPoints {
                                 target: combo.target,
                                 points: combo.points,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(
+                            WrathGameplayEvent::HighestThreatUpdate(list)
+                            | WrathGameplayEvent::ThreatUpdate(list),
+                        ) => {
+                            feed.push_event(WrathFeedEvent::Threat {
+                                packet: crate::wrath_threat::ThreatPacket::Update(list),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ThreatRemove(remove)) => {
+                            feed.push_event(WrathFeedEvent::Threat {
+                                packet: crate::wrath_threat::ThreatPacket::Remove(remove),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ThreatClear { unit }) => {
+                            feed.push_event(WrathFeedEvent::Threat {
+                                packet: crate::wrath_threat::ThreatPacket::Clear(unit),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

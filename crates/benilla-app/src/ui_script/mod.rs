@@ -31,6 +31,7 @@ mod wrath_cast;
 pub(crate) mod wrath_combat_log_feed;
 mod wrath_power_feed;
 pub(crate) mod wrath_queries;
+mod wrath_threat_feed;
 #[cfg(test)]
 pub(crate) use input::feed_keys;
 // Test-only: the bindings tests run the UI's wheel sweep ahead of the dispatch pass.
@@ -446,6 +447,14 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 Update,
                 wrath_power_feed::feed
+                    .in_set(UiFeed)
+                    .after(UnitFeed)
+                    .run_if(ingame_ui_up),
+            )
+            // The threat events, after the unit feed has bound this frame's tokens.
+            .add_systems(
+                Update,
+                wrath_threat_feed::feed
                     .in_set(UiFeed)
                     .after(UnitFeed)
                     .run_if(ingame_ui_up),

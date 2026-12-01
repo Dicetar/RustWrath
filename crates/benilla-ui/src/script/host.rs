@@ -107,6 +107,18 @@ pub trait CallHost {
         None
     }
 
+    /// `CGUnit_C::GetThreatSituation` (`0x52a1a0`): the client status (0..4) `victim` holds over
+    /// every threat list. `None` with no threat owner behind this host.
+    fn threat_situation(&mut self, _victim: u64) -> Option<u8> {
+        None
+    }
+
+    /// `CalculateThreat` (`0x7374c0`) of `victim` on `unit`'s threat list, its percent scaled by
+    /// the unit's melee range. `None` when the object manager holds no list for `unit`.
+    fn unit_threat(&mut self, _victim: u64, _unit: u64) -> Option<super::WrathThreatReading> {
+        None
+    }
+
     /// Apply `call`, with the input events it was made under raised. The host is out of the VM
     /// while this runs, so a call a handler makes meanwhile waits, and applies next, ahead of any
     /// made after this one, or at a signal point the apply reaches ([`UiScript::signal_point`]).

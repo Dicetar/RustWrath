@@ -87,6 +87,8 @@ disjoint::disjoint_set! {
         cast: crate::spell::ScriptCast<'static, 'static>,
         /// Read-only Wrath metadata/known-state queries, lent independently of mutation owners.
         spell_queries: crate::ui_script::wrath_queries::SpellQueries<'static, 'static>,
+        /// The threat lists the threat natives read.
+        threat: crate::wrath_threat::ThreatQueries<'static, 'static>,
         /// The action bar's presses, the chat's sends and emotes, and the social windows'.
         action: crate::ui_action::ActionPress<'static, 'static>,
         chat: crate::ui_chat::ChatSender<'static, 'static>,
@@ -584,6 +586,18 @@ impl CallHost for ScriptCallHost<'_, '_> {
 
     fn unit_auras(&mut self, guid: u64) -> Option<Vec<benilla_ui::script::WrathAuraView>> {
         self.appliers.spell_queries().unit_auras(guid)
+    }
+
+    fn threat_situation(&mut self, victim: u64) -> Option<u8> {
+        self.appliers.threat().situation(victim)
+    }
+
+    fn unit_threat(
+        &mut self,
+        victim: u64,
+        unit: u64,
+    ) -> Option<benilla_ui::script::WrathThreatReading> {
+        self.appliers.threat().reading(victim, unit)
     }
 
     fn apply(&mut self, script: &mut UiScript, call: ScriptCall) -> Option<CallTail> {
