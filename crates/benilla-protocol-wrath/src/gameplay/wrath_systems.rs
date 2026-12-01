@@ -243,9 +243,16 @@ pub fn encode_set_lfg_comment(comment: &str) -> Vec<u8> {
     p
 }
 
-/// `CMSG_LFG_SET_ROLES` (`LFGHandler.cpp:105-119`): `PLAYER_ROLE_*` bits as one byte.
+/// `CMSG_LFG_SET_ROLES` (`LFGHandler.cpp:105-119`): `PLAYER_ROLE_*` bits as one byte. The
+/// reference sends it from `CompleteLFGRoleCheck` alone, 0 when the player declines, which the
+/// server reads as `LFG_ROLECHECK_NO_ROLE` (`LFGMgr.cpp:1509`).
 pub fn encode_lfg_set_roles(roles: u8) -> Vec<u8> {
     vec![roles]
+}
+
+/// `CMSG_LFG_SET_BOOT_VOTE` (`LFGHandler.cpp:132-140`): the vote as one byte, 1 to kick.
+pub fn encode_lfg_set_boot_vote(vote: bool) -> Vec<u8> {
+    vec![u8::from(vote)]
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1996,6 +2003,8 @@ mod tests {
             vec![b't', b'a', b'n', b'k', 0]
         );
         assert_eq!(encode_lfg_set_roles(0x06), vec![0x06]);
+        assert_eq!(encode_lfg_set_boot_vote(true), vec![1]);
+        assert_eq!(encode_lfg_set_boot_vote(false), vec![0]);
     }
 
     // -- LFG readers --------------------------------------------------------------------------

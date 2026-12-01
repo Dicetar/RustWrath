@@ -197,6 +197,55 @@ fn cursor_info(lua: &Lua) -> mlua::Result<MultiValue> {
     Ok(out)
 }
 
+/// `LFG_ROLECHECK_INITIALITING` (`LFGMgr.h:126`), the role-check state the reference's
+/// `GetLFGRoleUpdate` reports as in progress and the one the popup opens in.
+const ROLE_CHECK_INITIATING: u32 = 2;
+
+/// A guid's name as the client's name cache answers it: the unit record the app streamed under
+/// the guid, then the party roster (which never holds the recipient), then our own char-record row
+/// for `party.own_guid`. `None` is the reference's nil for a guid the cache has no record of.
+fn member_name(model: &Model, guid: u64) -> Option<String> {
+    model
+        .units_by_guid
+        .get(&guid)
+        .and_then(|unit| unit.name.clone())
+        .or_else(|| {
+            model
+                .party
+                .members
+                .iter()
+                .find(|member| member.guid == guid)
+                .map(|member| member.name.clone())
+        })
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            (guid != 0 && model.party.own_guid == guid && !model.player_record.name.is_empty())
+                .then(|| model.player_record.name.clone())
+        })
+}
+
+/// A guid's localized class name, the second name-cache field `GetLFGRoleUpdateMember` pushes:
+/// the streamed unit's, then the raid roster's, then our own char-record row's.
+fn member_class(model: &Model, guid: u64) -> Option<String> {
+    model
+        .units_by_guid
+        .get(&guid)
+        .and_then(|unit| unit.class.clone())
+        .or_else(|| {
+            model
+                .raid
+                .iter()
+                .find(|member| member.guid == guid)
+                .and_then(|member| member.class.clone())
+        })
+        .or_else(|| {
+            (guid != 0 && model.party.own_guid == guid)
+                .then(|| model.player_record.class.clone())
+                .flatten()
+                .map(|(localized, _)| localized)
+        })
+}
+
 /// `GetLFGRandomCooldownExpiration` (`0x558060`) and `GetLFGDeserterExpiration` (`0x5580E0`): the
 /// active player's native aura end time for `spell_id` in seconds on the `GetTime()` clock, or no
 /// values with no player, no observed aura list, or no such aura. Both reference bindings walk
@@ -2042,9 +2091,217 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
+    // `GetLFGRoleUpdate` (`Script_GetLFGRoleUpdate`, `0x554680`; `CGLookingForGroup.cpp:126`):
+    // `(inProgress, slotCount, memberCount)`, the flag the reference's `m_roleCheckState == 2`
+    // (`LFG_ROLECHECK_INITIALITING`).
     lua.globals().set(
         "GetLFGRoleUpdate",
-        lua.create_function(|_, ()| Ok((false, mlua::Value::Nil, mlua::Value::Nil)))?,
+        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(check) = model.wrath_lfg.role_check.as_ref() else {
+                return Ok(MultiValue::from_vec(vec![
+                    Value::Boolean(false),
+                    Value::Integer(0),
+                    Value::Integer(0),
+                ]));
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::Boolean(check.state == ROLE_CHECK_INITIATING),
+                Value::Integer(check.dungeons.len() as i64),
+                Value::Integer(check.members.len() as i64),
+            ]))
+        })?,
+    )?;
+    // `GetLFGRoleUpdateSlot(index)` (`CGLookingForGroup.cpp:196`): 1-based, `(type, id)` from the
+    // slot's `type << 24` and low 24 bits; no values for an index outside the row set.
+    lua.globals().set(
+        "GetLFGRoleUpdateSlot",
+        lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GetLFGRoleUpdateSlot(index)",
+            )?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(check) = model.wrath_lfg.role_check.as_ref() else {
+                return Ok(MultiValue::new());
+            };
+            let idx = index.wrapping_sub(1);
+            if idx < 0 || idx as usize >= check.dungeons.len() {
+                return Ok(MultiValue::new());
+            }
+            let slot = check.dungeons[idx as usize];
+            Ok(MultiValue::from_vec(vec![
+                Value::Integer(i64::from(slot >> 24)),
+                Value::Integer(i64::from(slot & 0x00FF_FFFF)),
+            ]))
+        })?,
+    )?;
+    // `GetLFGRoleUpdateMember(index)` (`CGLookingForGroup.cpp:333`): 1-based,
+    // `(confirmed, level, name, class, isLeader, isTank, isHealer, isDamager)`. Name and class
+    // read the name cache, nil when it has no record; a member who has not confirmed answers nil
+    // for the four role flags, as the reference does.
+    lua.globals().set(
+        "GetLFGRoleUpdateMember",
+        lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GetLFGRoleUpdateMember(index)",
+            )?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(check) = model.wrath_lfg.role_check.as_ref() else {
+                return Ok(MultiValue::new());
+            };
+            let idx = index.wrapping_sub(1);
+            if idx < 0 || idx as usize >= check.members.len() {
+                return Ok(MultiValue::new());
+            }
+            let member = check.members[idx as usize];
+            let name = match member_name(&model, member.guid) {
+                Some(name) => Value::String(lua.create_string(&name)?),
+                None => Value::Nil,
+            };
+            let class = match member_class(&model, member.guid) {
+                Some(class) => Value::String(lua.create_string(&class)?),
+                None => Value::Nil,
+            };
+            let mut out = vec![
+                Value::Boolean(member.confirmed),
+                Value::Integer(i64::from(member.level)),
+                name,
+                class,
+            ];
+            if member.confirmed {
+                for bit in [0x1u32, 0x2, 0x4, 0x8] {
+                    out.push(Value::Boolean(member.roles & bit != 0));
+                }
+            } else {
+                out.resize(out.len() + 4, Value::Nil);
+            }
+            Ok(MultiValue::from_vec(out))
+        })?,
+    )?;
+    // `GetLFGBootProposal` (`CGLookingForGroup.cpp:400`): `(inProgress)` alone when no vote runs,
+    // else `(inProgress, didVote, myVote, victimName, totalVotes, bootVotes, timeLeft, reason)`.
+    // The victim's name is the name cache's, nil when uncached.
+    lua.globals().set(
+        "GetLFGBootProposal",
+        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let Some(boot) = model.wrath_lfg.boot_proposal.as_ref() else {
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+            };
+            if !boot.in_progress {
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+            }
+            let name = match member_name(&model, boot.victim) {
+                Some(name) => Value::String(lua.create_string(&name)?),
+                None => Value::Nil,
+            };
+            let did_vote = boot.did_vote || model.wrath_lfg.boot_vote_local.is_some();
+            let vote = if boot.did_vote {
+                boot.vote
+            } else {
+                model.wrath_lfg.boot_vote_local.unwrap_or(false)
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::Boolean(true),
+                Value::Boolean(did_vote),
+                Value::Boolean(vote),
+                name,
+                Value::Integer(i64::from(boot.total_votes)),
+                Value::Integer(i64::from(boot.agree_count)),
+                Value::Integer(i64::from(boot.seconds_left)),
+                Value::String(lua.create_string(&boot.reason)?),
+            ]))
+        })?,
+    )?;
+    // `SetLFGBootVote(vote)` (`CGLookingForGroup.cpp:370`): no values; nothing while no vote runs.
+    // The vote is stored at once, as the reference's `m_myVote` is, then sent, throttled to three
+    // per ten seconds.
+    lua.globals().set(
+        "SetLFGBootVote",
+        lua.create_function(|lua, vote: Option<Value>| -> mlua::Result<()> {
+            let vote = matches!(vote, Some(Value::Boolean(true)) | Some(Value::Integer(1..)));
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let in_progress = model
+                .wrath_lfg
+                .boot_proposal
+                .as_ref()
+                .is_some_and(|boot| boot.in_progress);
+            if !in_progress {
+                return Ok(());
+            }
+            model.wrath_lfg.boot_vote_local = Some(vote);
+            model.lfg_boot_vote_requests = model.lfg_boot_vote_requests.saturating_add(1);
+            if model.lfg_boot_vote_requests > 2 {
+                if model.now - model.lfg_boot_vote_request_at >= 10.0 {
+                    model.lfg_boot_vote_request_at = model.now;
+                    model.lfg_boot_vote_requests = 0;
+                } else {
+                    return Ok(());
+                }
+            }
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::LfgSetBootVote {
+                        vote,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+    // `CompleteLFGRoleCheck(accept)` (`Script_CompleteLFGRoleCheck`, `0x553E20`): `true` once the
+    // answer is sent, `false` with `ERR_LFG_NO_ROLES_SELECTED` when accepting without a role, nil
+    // while the three-per-ten-seconds throttle refuses. A decline sends the empty roles byte,
+    // which the server reads as `LFG_ROLECHECK_NO_ROLE`.
+    lua.globals().set(
+        "CompleteLFGRoleCheck",
+        lua.create_function(|lua, accept: Option<Value>| -> mlua::Result<MultiValue> {
+            let accept = matches!(
+                accept,
+                Some(Value::Boolean(true)) | Some(Value::Integer(1..))
+            );
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model.lfg_role_check_requests = model.lfg_role_check_requests.saturating_add(1);
+            if model.lfg_role_check_requests > 2 {
+                if model.now - model.lfg_role_check_request_at >= 10.0 {
+                    model.lfg_role_check_request_at = model.now;
+                    model.lfg_role_check_requests = 0;
+                } else {
+                    return Ok(MultiValue::new());
+                }
+            }
+            let mut roles = 0u8;
+            if accept {
+                roles = model.wrath_lfg.roles;
+                if roles & 0x0E == 0 {
+                    drop(model);
+                    super::calls::display_error(lua, "ERR_LFG_NO_ROLES_SELECTED")?;
+                    return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+                }
+            }
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(MultiValue::new());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::LfgSetRoles {
+                        roles,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+        })?,
     )?;
 
     // `IsListedInLFR` and `IsPartyLFG` (`UIParent.lua:3583`, `:3585`).
@@ -2841,19 +3098,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if flag_at(3) {
                 roles |= 0x08;
             }
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            model.wrath_lfg.roles = roles;
-            if let Some((session_epoch, world_generation)) = model.wrath_scope {
-                if model.wrath_scoped_commands.len() < 16 {
-                    model.wrath_scoped_commands.push_back(
-                        super::model::WrathScopedCommand::LfgSetRoles {
-                            roles,
-                            session_epoch,
-                            world_generation,
-                        },
-                    );
-                }
+            {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.wrath_lfg.roles = roles;
             }
+            // The reference's setter stores the CVar and signals `LFG_ROLE_UPDATE`; the roles
+            // reach the server only through `CompleteLFGRoleCheck`, whose
+            // `CMSG_LFG_SET_ROLES` is the server's role-check answer (`LFGMgr.cpp:1512`).
+            super::tick::fire_event_into(lua, "LFG_ROLE_UPDATE", Vec::new());
             Ok(())
         })?,
     )?;
@@ -3733,6 +3985,33 @@ impl super::UiScript {
                     model.wrath_lfg.player_lock.clear();
                 }
             }
+        }
+    }
+
+    /// Replace the role-check snapshot from `SMSG_LFG_ROLE_CHECK_UPDATE`; `None` drops it
+    /// when the scope has none.
+    pub fn set_wrath_lfg_role_check(
+        &mut self,
+        check: Option<super::model::WrathLfgRoleCheckState>,
+    ) {
+        let mut model = self.model_mut();
+        if model.wrath_lfg.role_check != check {
+            model.wrath_lfg.role_check = check;
+        }
+    }
+
+    /// Replace the boot-proposal snapshot from `SMSG_LFG_BOOT_PROPOSAL_UPDATE`; `None` drops it
+    /// when the scope has none.
+    pub fn set_wrath_lfg_boot_proposal(
+        &mut self,
+        boot: Option<super::model::WrathLfgBootProposalState>,
+    ) {
+        let mut model = self.model_mut();
+        if boot.as_ref().is_some_and(|row| row.did_vote) {
+            model.wrath_lfg.boot_vote_local = None;
+        }
+        if model.wrath_lfg.boot_proposal != boot {
+            model.wrath_lfg.boot_proposal = boot;
         }
     }
 
@@ -5535,6 +5814,7 @@ mod tests {
         s.run(
             r#"
             SetLFGRoles(false, true, false, true)
+            CompleteLFGRoleCheck(true)
             SetLFGComment("Need emblems")
             ClearAllLFGDungeons()
             SetLFGDungeon(1, 262)
@@ -5757,6 +6037,240 @@ mod tests {
         assert_eq!(
             link,
             "|cffffffff|Hitem:6948:0:0:0:0:0:0:0:1|h[Hearthstone]|h|r"
+        );
+    }
+
+    /// `GetLFGRoleUpdate` and its two row getters read the pushed role check, and
+    /// `CompleteLFGRoleCheck` answers the server's role-check prompt: the roles byte when
+    /// accepting, 0 when declining, false with no role chosen, and nothing once the throttle
+    /// holds.
+    #[test]
+    fn lfg_role_check_natives_read_the_push_and_answer_it() {
+        use crate::script::model::{
+            WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathScopedCommand,
+        };
+        use crate::script::{PartyMemberInfo, PartyState};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        s.set_party(PartyState {
+            members: vec![PartyMemberInfo {
+                name: "Brak".to_string(),
+                guid: 0x22,
+            }],
+            own_guid: 0x11,
+            ..Default::default()
+        });
+        s.set_wrath_lfg_role_check(Some(WrathLfgRoleCheckState {
+            state: 2,
+            beginning: true,
+            dungeons: vec![0x0100_00F1],
+            members: vec![
+                WrathLfgRoleCheckMemberState {
+                    guid: 0x11,
+                    confirmed: false,
+                    roles: 0,
+                    level: 20,
+                },
+                WrathLfgRoleCheckMemberState {
+                    guid: 0x22,
+                    confirmed: true,
+                    roles: 0x06,
+                    level: 21,
+                },
+            ],
+        }));
+
+        assert_eq!(
+            s.eval::<(bool, i64, i64)>("return GetLFGRoleUpdate()")
+                .unwrap(),
+            (true, 1, 2)
+        );
+        assert_eq!(
+            s.eval::<(i64, i64)>("return GetLFGRoleUpdateSlot(1)")
+                .unwrap(),
+            (1, 0xF1)
+        );
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetLFGRoleUpdateSlot(2))")
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            s.eval::<(
+                bool,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<bool>,
+                Option<bool>,
+                Option<bool>,
+                Option<bool>,
+            )>("return GetLFGRoleUpdateMember(1)")
+                .unwrap(),
+            (false, 20, None, None, None, None, None, None)
+        );
+        assert_eq!(
+            s.eval::<(
+                bool,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<bool>,
+                Option<bool>,
+                Option<bool>,
+                Option<bool>,
+            )>("return GetLFGRoleUpdateMember(2)")
+                .unwrap(),
+            (
+                true,
+                21,
+                Some("Brak".to_string()),
+                None,
+                Some(false),
+                Some(true),
+                Some(true),
+                Some(false)
+            )
+        );
+
+        // Accepting sends the chosen roles; declining sends the empty byte.
+        s.run("SetLFGRoles(false, true, false, true)").unwrap();
+        assert_eq!(
+            s.eval::<bool>("return CompleteLFGRoleCheck(true)").unwrap(),
+            true
+        );
+        assert_eq!(
+            s.eval::<bool>("return CompleteLFGRoleCheck(false)")
+                .unwrap(),
+            true
+        );
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::LfgSetRoles {
+                roles: 0x0A,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[1],
+            WrathScopedCommand::LfgSetRoles {
+                roles: 0,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        // The third answer inside ten seconds is refused with no value, and sends nothing.
+        assert_eq!(
+            s.eval::<i64>("return select('#', CompleteLFGRoleCheck(false))")
+                .unwrap(),
+            0
+        );
+        assert!(s.take_wrath_scoped_commands().is_empty());
+
+        // No role chosen: the reference's `ERR_LFG_NO_ROLES_SELECTED` refusal, false, no send.
+        let mut fresh = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        fresh.set_wrath_scope(3, 5);
+        fresh.run("SetLFGRoles(true, false, false, false)").unwrap();
+        assert!(!fresh
+            .eval::<bool>("return CompleteLFGRoleCheck(true)")
+            .unwrap());
+        assert_eq!(fresh.take_ui_errors(), vec!["ERR_LFG_NO_ROLES_SELECTED"]);
+        assert!(fresh.take_wrath_scoped_commands().is_empty());
+    }
+
+    /// `GetLFGBootProposal` reads the pushed vote row and keeps `SetLFGBootVote`'s answer until
+    /// the server's own update carries it back; an ended vote answers the bare false.
+    #[test]
+    fn lfg_boot_proposal_natives_read_and_answer_the_vote() {
+        use crate::script::model::{WrathLfgBootProposalState, WrathScopedCommand};
+        use crate::script::{PartyMemberInfo, PartyState};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        s.set_party(PartyState {
+            members: vec![PartyMemberInfo {
+                name: "Brak".to_string(),
+                guid: 0x22,
+            }],
+            own_guid: 0x11,
+            ..Default::default()
+        });
+        s.set_wrath_lfg_boot_proposal(Some(WrathLfgBootProposalState {
+            in_progress: true,
+            did_vote: false,
+            vote: false,
+            victim: 0x22,
+            total_votes: 2,
+            agree_count: 1,
+            seconds_left: 60,
+            votes_needed: 3,
+            reason: "AFK".to_string(),
+        }));
+
+        assert_eq!(
+            s.eval::<(bool, bool, bool, String, i64, i64, i64, String)>(
+                "return GetLFGBootProposal()"
+            )
+            .unwrap(),
+            (
+                true,
+                false,
+                false,
+                "Brak".to_string(),
+                2,
+                1,
+                60,
+                "AFK".to_string()
+            )
+        );
+
+        s.run("SetLFGBootVote(true)").unwrap();
+        assert_eq!(
+            s.eval::<(bool, bool, bool)>("local a, b, c = GetLFGBootProposal() return a, b, c")
+                .unwrap(),
+            (true, true, true)
+        );
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::LfgSetBootVote {
+                vote: true,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        // The server's reply carrying the vote clears the local cell.
+        s.set_wrath_lfg_boot_proposal(Some(WrathLfgBootProposalState {
+            in_progress: true,
+            did_vote: true,
+            vote: true,
+            victim: 0x22,
+            total_votes: 3,
+            agree_count: 2,
+            seconds_left: 40,
+            votes_needed: 3,
+            reason: "AFK".to_string(),
+        }));
+        assert_eq!(
+            s.eval::<(bool, bool, bool)>("local a, b, c = GetLFGBootProposal() return a, b, c")
+                .unwrap(),
+            (true, true, true)
+        );
+
+        s.set_wrath_lfg_boot_proposal(Some(WrathLfgBootProposalState::default()));
+        assert_eq!(
+            s.eval::<bool>("return GetLFGBootProposal()").unwrap(),
+            false
+        );
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetLFGBootProposal())")
+                .unwrap(),
+            1
         );
     }
 

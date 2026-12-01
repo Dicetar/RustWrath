@@ -2002,6 +2002,12 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_SET_BOOT_VOTE`, scoped to the active Wrath world generation.
+    LfgSetBootVote {
+        vote: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_LFG_PARTY_LOCK_INFO_REQUEST`, scoped to the active Wrath world generation.
     LfgPartyLockInfo {
         session_epoch: u64,
