@@ -153,6 +153,8 @@ Two read-only research calls, both opencode on its native default model:
 - Class names resolve only where the model already has them (a streamed unit, the raid roster,
   our own char record); a plain party member's class is nil, the reference's name-cache miss
   answer.
+- `GetLFGBootProposal` pushes the bare name; the reference appends `-realm` when the name
+  cache carries a realm name, which this model has no field for.
 
 ## Tests (five)
 
