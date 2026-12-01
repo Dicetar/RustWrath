@@ -834,6 +834,19 @@ pub(super) fn scaled_rate(clip: &AnimClip, speed: f32, model_scale: f32) -> Opti
     (divisor > 0.0 && RATE_SCALED.contains(&clip.anim_id)).then(|| speed / divisor)
 }
 
+/// `MOVEMENTFLAG_FLYING` grants the swim family, the reference's `moveFlags & (SWIMMING | FLYING)`
+/// test in `ChooseMovementAnim` (`Unit_C.cpp:7903`) ahead of its `IsOnFlyingSpline` arm: a
+/// flying mount's model answers the swim slots with its fly animations. Every leg grants it, so
+/// the local rider, a relayed player and a creature's `SMSG_SPLINE_MOVE_*` fly mode all reach the
+/// same resolver.
+fn flying_as_swim(flags: u32) -> u32 {
+    if flags & move_flags::FLYING != 0 {
+        move_flags::SWIMMING
+    } else {
+        0
+    }
+}
+
 /// The unified movement view, first present winning: the controller's [`MovementState`], a
 /// remote's relayed flags ([`RemoteMotion`]), a creature's spline, else still.
 /// `creature_swimming` supplies the `SWIMMING` the wire never sends for a creature; `modes`, the
@@ -848,20 +861,17 @@ pub(crate) fn unify(
     // Every leg reads the flying spline live, as the selector does at select time (`0x5fd19c`).
     let flying = spline.is_some_and(|s| !s.grounded);
     if let Some(m) = movement {
-        return MovementState { flying, ..*m };
+        return MovementState {
+            flags: m.flags | flying_as_swim(m.flags),
+            flying,
+            ..*m
+        };
     }
     let granted = modes.map_or(0, |m| m.0);
     if let Some(r) = remote {
-        // A flyer animates as a swimmer: 12340's `ChooseMovementAnim` (`Unit_C.cpp:7903`)
-        // picks the swim family for `SWIMMING | FLYING`, which a flying mount's model answers.
-        let flying_as_swim = if r.flags & move_flags::FLYING != 0 {
-            move_flags::SWIMMING
-        } else {
-            0
-        };
         return MovementState {
             speed: r.speed,
-            flags: r.flags | granted | flying_as_swim,
+            flags: r.flags | granted | flying_as_swim(r.flags),
             vertical_speed: r.vertical_velocity,
             flying,
             ..default()
@@ -875,7 +885,10 @@ pub(crate) fn unify(
     let s = spline.map(|s| s.speed()).filter(|s| *s > MOVING_EPSILON);
     MovementState {
         speed: s.unwrap_or(0.0),
-        flags: granted | swim | if s.is_some() { move_flags::FORWARD } else { 0 },
+        flags: granted
+            | flying_as_swim(granted)
+            | swim
+            | if s.is_some() { move_flags::FORWARD } else { 0 },
         flying,
         ..default()
     }
