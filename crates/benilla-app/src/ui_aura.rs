@@ -533,6 +533,7 @@ struct AuraUnits<'w> {
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     interact: Option<Res<'w, crate::ui_session::InteractNpc>>,
     wrath_world: Option<Res<'w, crate::wrath::WrathWorldView>>,
+    wrath_tokens: Option<Res<'w, crate::ui_unit::WrathUnitTokens>>,
 }
 
 fn feed_auras(
@@ -691,6 +692,21 @@ fn feed_auras(
                     .wrath_world
                     .as_deref()
                     .and_then(|view| view.seated_vehicle(self_guid.0)),
+                boss: units
+                    .wrath_world
+                    .as_deref()
+                    .filter(|view| !view.encounter_units.is_empty())
+                    .map(|view| {
+                        view.encounter_units.iter().take(4).enumerate().fold(
+                            [0; 4],
+                            |mut boss, (row, &(guid, _))| {
+                                boss[row] = guid;
+                                boss
+                            },
+                        )
+                    })
+                    .or_else(|| units.wrath_tokens.as_deref().map(|tokens| tokens.boss))
+                    .unwrap_or_default(),
                 held,
                 buffs_visible,
                 catalog,
