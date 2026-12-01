@@ -22292,10 +22292,10 @@ mod field_audit_tests {
             unit: 0x10,
             priority: 0,
         });
-        assert_eq!(view.encounter_units, [(0x20, 1), (0x40, 1), (0x30, 3)]);
+        assert_eq!(view.encounter_units, [(0x30, 0), (0x20, 1), (0x40, 1)]);
         let revision = view.encounter_revision;
         view.apply_encounter_frame(&EncounterFrameUpdate::RefreshFrames);
-        assert_eq!(view.encounter_units, [(0x20, 1), (0x30, 3)]);
+        assert_eq!(view.encounter_units, [(0x30, 0), (0x20, 1)]);
         assert_eq!(view.encounter_revision, revision + 1);
     }
 

@@ -844,7 +844,9 @@ impl UnitTokens<'_, '_> {
             UnitBase::Vehicle => {
                 let wrath = wrath?;
                 match self.wrath_world.as_deref() {
-                    Some(view) => view.seated_vehicle(self.me()?.1),
+                    Some(view) => view
+                        .seated_vehicle(self.me()?.1)
+                        .or_else(|| (wrath.vehicle != 0).then_some(wrath.vehicle)),
                     None => (wrath.vehicle != 0).then_some(wrath.vehicle),
                 }
             }
