@@ -1113,7 +1113,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let usage = "Usage: GetContainerItemPurchaseInfo(index, slot[, isEquipped])";
                 let bag = i64::from(binding_abi::number_arg(
                     lua,
-                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    args.front().cloned().unwrap_or(Value::Nil),
                     usage,
                 )?);
                 let slot = binding_abi::index_arg32(
@@ -1155,7 +1155,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let usage = "Usage: ContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])";
                 let bag = i64::from(binding_abi::number_arg(
                     lua,
-                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    args.front().cloned().unwrap_or(Value::Nil),
                     usage,
                 )?);
                 let slot = binding_abi::index_arg32(
@@ -1202,7 +1202,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 let link = match template {
                     Some(t) => Value::String(lua.create_string(
-                        &super::item_stats::item_link_for_target(
+                        super::item_stats::item_link_for_target(
                             model.target,
                             item_id,
                             &t.name,
@@ -1228,7 +1228,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let usage = "Usage: ContainerRefundItemPurchase(index, slot[, isEquipped])";
                 let bag = i64::from(binding_abi::number_arg(
                     lua,
-                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    args.front().cloned().unwrap_or(Value::Nil),
                     usage,
                 )?);
                 let slot = binding_abi::index_arg32(
