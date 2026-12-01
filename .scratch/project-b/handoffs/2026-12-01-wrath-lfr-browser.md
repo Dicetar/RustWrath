@@ -1,10 +1,10 @@
 # Wrath raid browser (LFR): the list and its eight natives
 
-Status: parked
-Owner: OpenCode / DeepSeek V4.1 Flash
+Status: in progress
+Owner: Pi / Claude Opus 5.5
 Branch: feat/wrath-lfr-browser
 Issue: none
-Next: read the five unread native bodies below, then build the owner, the model list and the eight natives
+Next: finish the 12340 native survey, implement the smallest complete LFR list/model/feed/native slice, and run source-only checks
 Files: crates/benilla-protocol-wrath/src/gameplay/raid_browser.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_lfr.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
 
 Review area 7, task 10a (P2). `SMSG_UPDATE_LFG_LIST` (0x360) is decoded in
