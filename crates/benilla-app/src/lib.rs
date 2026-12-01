@@ -251,9 +251,6 @@ pub mod souls_seam {
     pub mod combat_profiles {
         pub use crate::combat_profiles::CombatProfiles;
     }
-    pub mod combat_text {
-        pub use crate::combat_text::{CombatTextSpawn, TextBody};
-    }
     pub mod creature_anim {
         pub use crate::creature_anim::{
             apply_body_twist, move_flags, ActionAnim, AnimDriver, BodyTwist, CommittedSheath,

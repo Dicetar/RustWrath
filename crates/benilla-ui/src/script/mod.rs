@@ -68,44 +68,10 @@ pub mod addon_gate;
 mod posthook;
 mod secure;
 mod target;
-mod wrath_arena_team;
 mod wrath_aura;
-mod wrath_calendar;
-mod wrath_encounter;
-mod wrath_guild_bank;
-mod wrath_lfr_refund;
 mod wrath_spell;
-mod wrath_threat;
-pub use wrath_arena_team::{
-    WrathArenaTeamMemberView, WrathArenaTeamView, WrathArenaTeamsUiState,
-};
 pub use wrath_aura::WrathAuraView;
-pub use wrath_calendar::{
-    pack_wow_time, unpack_wow_time, WrathCalendarEventSummaryView, WrathCalendarHolidayView,
-    WrathCalendarInviteView, WrathCalendarOpenEventView, WrathCalendarRaidLockoutView,
-    WrathCalendarUiState,
-};
-pub use wrath_encounter::{
-    WrathEncounterObjectiveView, WrathEncounterUiState, WrathInstanceLockView,
-};
-pub use wrath_guild_bank::{
-    split_elapsed_ymd_hours, WrathGuildBankLogEntryView, WrathGuildBankMoneyLogEntryView,
-    WrathGuildBankSlotView, WrathGuildBankTabPermView, WrathGuildBankTabView,
-    WrathGuildBankUiState, WrathGuildEventLogEntryView,
-};
-pub use wrath_lfr_refund::{
-    WrathItemRefundView, WrathLfrPartyMemberView, WrathLfrRefundUiState, WrathLfrSearchEntryView,
-    WrathRandomBgBonusView, WrathRefundExtendedItemView,
-};
-pub use wrath_threat::{
-    compute_detailed_threat, max_threat_situation, DetailedThreat, WrathMobThreatView,
-    WrathThreatUiState,
-};
 mod wrath_unit;
-mod wrath_world_pvp_barber;
-pub use wrath_world_pvp_barber::{
-    WrathBarberShopUiState, WrathBattlefieldMgrUiState, WrathSocketSlotView, WrathSocketUiState,
-};
 pub use achievements::{
     AchievementCatalog, AchievementCategoryView, AchievementCriteriaView, AchievementView,
 };
@@ -425,11 +391,10 @@ pub use minimap::{
 pub(crate) use model::Model;
 pub use model::{
     FontProbe, MacroIconSource, TextureProbe, TextureSizeFn, TextureSizeProbe, WorldLocFn,
-    WorldLocProjector, WrathBattlegroundType, WrathLfgBootProposalState,
-    WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
-    WrathLfgProposalMemberState, WrathLfgProposalState, WrathLfgQueueStatusState,
-    WrathLfgRewardItem, WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathLfgState,
-    WrathMirrorTimerSlot, WrathScopedCommand, WrathTotemSlot, WrathWorldPvpQueueSlot,
+    WorldLocProjector, WrathBattlegroundType, WrathLfgCompletionReward, WrathLfgPartyLock,
+    WrathLfgPlayerDungeon, WrathLfgProposalMemberState, WrathLfgProposalState,
+    WrathLfgQueueStatusState, WrathLfgRewardItem, WrathLfgState, WrathMirrorTimerSlot,
+    WrathScopedCommand, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 pub use model::{WrathCurrencyRow, WrathCurrencyState};
 pub use party::{
@@ -945,13 +910,6 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         equipment::install(lua)?;
         // The DEATH and RESURRECT dialogs' own 3.3.5 natives (StaticPopup.lua).
         death::install_wrath(lua)?;
-        wrath_arena_team::install(lua)?;
-        wrath_guild_bank::install(lua)?;
-        wrath_world_pvp_barber::install(lua)?;
-        wrath_threat::install(lua)?;
-        wrath_calendar::install(lua)?;
-        wrath_encounter::install(lua)?;
-        wrath_lfr_refund::install(lua)?;
     }
     Ok(())
 }

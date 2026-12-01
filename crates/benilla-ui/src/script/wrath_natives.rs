@@ -2042,142 +2042,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    // `GetLFGRoleUpdate()` (`LFDFrame.lua`): `(inProgress, slotsCount, membersCount)`
     lua.globals().set(
         "GetLFGRoleUpdate",
-        lua.create_function(|lua, ()| {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(rc) = model.wrath_lfg.role_check.as_ref() else {
-                return Ok((false, Value::Integer(0), Value::Integer(0)));
-            };
-            let in_progress = rc.state == 2 || rc.state == 3;
-            Ok((
-                in_progress,
-                Value::Integer(rc.dungeons.len() as i64),
-                Value::Integer(rc.members.len() as i64),
-            ))
-        })?,
-    )?;
-    lua.globals().set(
-        "GetLFGRoleUpdateSlot",
-        lua.create_function(|lua, slot_index: Option<i64>| {
-            let idx = slot_index.unwrap_or(0);
-            if idx < 1 {
-                return Ok(Value::Nil);
-            }
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(rc) = model.wrath_lfg.role_check.as_ref() else {
-                return Ok(Value::Nil);
-            };
-            let Some(&dungeon_id) = rc.dungeons.get((idx - 1) as usize) else {
-                return Ok(Value::Nil);
-            };
-            Ok(Value::Integer(i64::from(dungeon_id & 0x00FF_FFFF)))
-        })?,
-    )?;
-    lua.globals().set(
-        "GetLFGRoleUpdateMember",
-        lua.create_function(|lua, member_index: Option<i64>| {
-            let idx = member_index.unwrap_or(0);
-            if idx < 1 {
-                return Ok(MultiValue::new());
-            }
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(rc) = model.wrath_lfg.role_check.as_ref() else {
-                return Ok(MultiValue::new());
-            };
-            let Some(m) = rc.members.get((idx - 1) as usize) else {
-                return Ok(MultiValue::new());
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(m.roles_selected),
-                Value::Boolean(m.roles & 0x02 != 0),
-                Value::Boolean(m.roles & 0x04 != 0),
-                Value::Boolean(m.roles & 0x08 != 0),
-                Value::Boolean(m.roles & 0x01 != 0),
-                Value::String(lua.create_string(&m.name)?),
-            ]))
-        })?,
-    )?;
-    lua.globals().set(
-        "GetLFGBootProposal",
-        lua.create_function(|lua, ()| {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(boot) = model.wrath_lfg.boot_proposal.as_ref() else {
-                return Ok(MultiValue::from_vec(vec![
-                    Value::Boolean(false),
-                    Value::Boolean(false),
-                    Value::Boolean(false),
-                    Value::Nil,
-                    Value::Integer(0),
-                    Value::Integer(0),
-                    Value::Integer(0),
-                    Value::Integer(0),
-                    Value::String(lua.create_string("")?),
-                ]));
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(boot.in_progress),
-                Value::Boolean(boot.did_vote),
-                Value::Boolean(boot.my_vote),
-                if boot.victim_name.is_empty() {
-                    Value::Nil
-                } else {
-                    Value::String(lua.create_string(&boot.victim_name)?)
-                },
-                Value::Integer(i64::from(boot.total_votes)),
-                Value::Integer(i64::from(boot.boot_votes)),
-                Value::Integer(i64::from(boot.time_left)),
-                Value::Integer(i64::from(boot.votes_needed)),
-                Value::String(lua.create_string(&boot.reason)?),
-            ]))
-        })?,
-    )?;
-    lua.globals().set(
-        "SetLFGBootVote",
-        lua.create_function(|lua, agree: Option<Value>| {
-            let agree = match agree {
-                None | Some(Value::Nil) | Some(Value::Boolean(false)) | Some(Value::Integer(0)) => {
-                    false
-                }
-                Some(Value::Number(n)) if n == 0.0 => false,
-                _ => true,
-            };
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            if let Some((session_epoch, world_generation)) = model.wrath_scope {
-                model.wrath_scoped_commands.push_back(
-                    super::model::WrathScopedCommand::LfgSetBootVote {
-                        agree,
-                        session_epoch,
-                        world_generation,
-                    },
-                );
-            }
-            Ok(())
-        })?,
-    )?;
-    lua.globals().set(
-        "LFGTeleport",
-        lua.create_function(|lua, teleport_out: Option<Value>| {
-            let teleport_out = match teleport_out {
-                None | Some(Value::Nil) | Some(Value::Boolean(false)) | Some(Value::Integer(0)) => {
-                    false
-                }
-                Some(Value::Number(n)) if n == 0.0 => false,
-                _ => true,
-            };
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            if let Some((session_epoch, world_generation)) = model.wrath_scope {
-                model.wrath_scoped_commands.push_back(
-                    super::model::WrathScopedCommand::LfgTeleport {
-                        teleport_out,
-                        session_epoch,
-                        world_generation,
-                    },
-                );
-            }
-            Ok(())
-        })?,
+        lua.create_function(|_, ()| Ok((false, mlua::Value::Nil, mlua::Value::Nil)))?,
     )?;
 
     // `IsListedInLFR` and `IsPartyLFG` (`UIParent.lua:3583`, `:3585`).
@@ -3590,15 +3457,6 @@ impl super::UiScript {
             model.wrath_world_pvp_queues = Default::default();
             model.vehicle_guid = None;
             model.vehicle_seat_flags = None;
-            model.wrath_arena_teams.clear();
-            model.wrath_guild_bank = Default::default();
-            model.wrath_battlefield_mgr = Default::default();
-            model.wrath_barber_shop = Default::default();
-            model.wrath_socket = Default::default();
-            model.wrath_threat = Default::default();
-            model.wrath_calendar_detail = Default::default();
-            model.wrath_encounter = Default::default();
-            model.wrath_lfr_refund = Default::default();
         }
     }
 
@@ -3791,15 +3649,6 @@ impl super::UiScript {
         model.wrath_world_pvp_queues = Default::default();
         model.vehicle_guid = None;
         model.vehicle_seat_flags = None;
-        model.wrath_arena_teams.clear();
-        model.wrath_guild_bank = Default::default();
-        model.wrath_battlefield_mgr = Default::default();
-        model.wrath_barber_shop = Default::default();
-        model.wrath_socket = Default::default();
-        model.wrath_threat = Default::default();
-        model.wrath_calendar_detail = Default::default();
-        model.wrath_encounter = Default::default();
-        model.wrath_lfr_refund = Default::default();
     }
 
     /// Drain `OpenCalendar()` requests as `(session_epoch, world_generation)`; the app sends each
@@ -3885,32 +3734,6 @@ impl super::UiScript {
                 }
             }
         }
-    }
-
-    /// Update the 3.3.5a LFD role-check state (`SMSG_LFG_ROLE_CHECK_UPDATE` `0x363`).
-    /// Returns `true` when the revision changed so the feed can fire `LFG_ROLE_CHECK_UPDATE`.
-    pub fn set_wrath_lfg_role_check(
-        &mut self,
-        role_check: Option<super::model::WrathLfgRoleCheckState>,
-    ) -> bool {
-        let mut model = self.model_mut();
-        let prev_rev = model.wrath_lfg.role_check.as_ref().map(|r| r.revision);
-        let next_rev = role_check.as_ref().map(|r| r.revision);
-        model.wrath_lfg.role_check = role_check;
-        prev_rev != next_rev
-    }
-
-    /// Update the 3.3.5a LFD vote-kick proposal state (`SMSG_LFG_BOOT_PROPOSAL_UPDATE` `0x36D`).
-    /// Returns `true` when the revision changed so the feed can fire `LFG_BOOT_PROPOSAL_UPDATE`.
-    pub fn set_wrath_lfg_boot_proposal(
-        &mut self,
-        boot: Option<super::model::WrathLfgBootProposalState>,
-    ) -> bool {
-        let mut model = self.model_mut();
-        let prev_rev = model.wrath_lfg.boot_proposal.as_ref().map(|b| b.revision);
-        let next_rev = boot.as_ref().map(|b| b.revision);
-        model.wrath_lfg.boot_proposal = boot;
-        prev_rev != next_rev
     }
 
     /// Set the replicated vehicle transport GUID for the local player.

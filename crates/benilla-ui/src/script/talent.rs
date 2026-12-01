@@ -1051,28 +1051,7 @@ fn install_wrath(lua: &Lua, g: &Table) -> mlua::Result<()> {
     )?;
     g.set(
         "RemoveGlyphFromSocket",
-        lua.create_function(|lua, args: MultiValue| {
-            let socket = match args.front() {
-                Some(Value::Integer(n)) => *n,
-                Some(Value::Number(n)) => *n as i64,
-                Some(Value::String(s)) => s.to_string_lossy().trim().parse::<i64>().unwrap_or(0),
-                _ => 0,
-            };
-            if !(1..=6).contains(&socket) {
-                return Ok(());
-            }
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            if let Some((session_epoch, world_generation)) = model.wrath_scope {
-                model
-                    .wrath_scoped_commands
-                    .push_back(super::model::WrathScopedCommand::RemoveGlyph {
-                        glyph_slot: (socket - 1) as u32,
-                        session_epoch,
-                        world_generation,
-                    });
-            }
-            Ok(())
-        })?,
+        lua.create_function(|_, _: MultiValue| Ok(()))?,
     )?;
     g.set(
         "SpellCanTargetGlyph",

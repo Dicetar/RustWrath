@@ -60,8 +60,7 @@ use crate::combat_profiles::CombatProfiles;
 // `souls_seam` re-exports.
 use benilla_app::souls_seam::{
     aura_visual, bindings, camera_shake, combat_kit, combat_mode, combat_playback, combat_profiles,
-    combat_text, creature_anim, entities, names, net, player, query_cache, target, ui_script,
-    vplates,
+    creature_anim, entities, names, net, player, query_cache, target, ui_script, vplates,
 };
 use benilla_app::{client_state, local_state};
 

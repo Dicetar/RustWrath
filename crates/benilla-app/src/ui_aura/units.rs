@@ -55,7 +55,6 @@ pub(super) struct Inputs<'g, 'a, H, V> {
     pub(super) mouseover: u64,
     pub(super) npc: u64,
     pub(super) vehicle: Option<u64>,
-    pub(super) boss: [u64; 4],
     /// The object manager's lookup (`0x468460`).
     pub(super) held: H,
     /// `UnitBuff`'s unit gate on a live unit, by guid.
@@ -119,7 +118,6 @@ impl UnitAuras {
             mouseover,
             npc,
             vehicle,
-            boss,
             held,
             buffs_visible,
             catalog,
@@ -141,14 +139,12 @@ impl UnitAuras {
         // Vanilla must reject the Wrath-only tokens.
         g.wrath = script.target() == benilla_ui::script::UiTarget::Wrath335;
         g.vehicle = if g.wrath { vehicle.unwrap_or(0) } else { 0 };
-        g.boss = if g.wrath { boss } else { [0; 4] };
         // The focus is the VM's own (`SetFocusTarget`, `0x51FF20`): read back, never overwritten.
         g.focus = if g.wrath { script.focus_guid() } else { 0 };
         fill_group(&mut g, group, &held);
         g.held.clear();
         walk.clear();
         walk.extend([me, pet, target, mouseover, npc, g.vehicle, g.focus].map(|g| (g, false)));
-        walk.extend(g.boss.iter().map(|&g| (g, false)));
         walk.extend(g.party.iter().chain(&g.party_pets).map(|&g| (g, true)));
         walk.extend(g.raid.iter().chain(&g.raid_pets).map(|&g| (g, true)));
         while let Some((guid, record_ok)) = walk.pop() {

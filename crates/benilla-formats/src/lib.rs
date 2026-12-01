@@ -56,11 +56,6 @@ pub use itemsets::{load_item_sets, ItemSetCatalog, ItemSetInfo};
 mod gm_survey;
 mod lfg_dungeons;
 pub use lfg_dungeons::{load_lfg_dungeons, LfgDungeon};
-mod achievements;
-pub use achievements::{
-    load_achievement_catalog, parse_achievement_catalog, AchievementCatalog,
-    AchievementCategoryRow, AchievementCriteriaRow, AchievementRow,
-};
 mod vehicles;
 pub use vehicles::VehicleSeats;
 mod skill_tiers;

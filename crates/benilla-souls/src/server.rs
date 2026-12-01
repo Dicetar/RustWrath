@@ -30,10 +30,6 @@
 //!   suspicion; `EYE <mode> <suspicion> <guid>` feeds the HUD's eye meter ([`SoulsLink::eye`]) and
 //!   `SNEAK <guid>` flashes it for a sneak attack ([`SoulsLink::sneak`]).
 //!
-//! - **Adaptations.** Repeated defensive habits trigger creature adaptations
-//!   (`ADAPT <guid> <variant>`), surfaced as an overhead countdown bar ([`SoulsLink::adapt`]), a
-//!   floating callout, and (for `guard_break`) an unparryable strike-bar warning on the next blow.
-//!
 //! Everything resets the frame the mode or the switch is off.
 
 use bevy::prelude::*;
@@ -41,12 +37,10 @@ use bevy::prelude::*;
 use super::input::{in_iframes, in_parry_window, PARRY_WINDOW_SHARE};
 use super::targets::off_facing;
 use super::{current_kit, running_action, souls_on, Instance, SoulsConfig, SoulsState};
-use crate::camera_shake::CameraShakes;
 use crate::combat_kit::PlayerKit;
 use crate::combat_mode::CombatModeView;
 use crate::combat_playback::{play_clip, CombatPlaybackState};
 use crate::combat_profiles::CombatProfiles;
-use crate::combat_text::{CombatTextSpawn, TextBody};
 use crate::creature_anim::{ActionAnim, PlaySeq};
 use crate::names::NameCache;
 use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
@@ -81,14 +75,6 @@ const MAX_STRIKES: usize = 8;
 const ANIM_ATTACK_1H: u16 = 17;
 const ANIM_PARRY_1H: u16 = 21;
 const ANIM_DODGE: u16 = 30;
-/// Camera impact shake durations (seconds) for server-confirmed combat breaks.
-const PARRY_SHAKE_SECONDS: f32 = 0.08;
-const BROKEN_SHAKE_SECONDS: f32 = 0.12;
-/// `combat_text` crit-pop category: pops large, settles, fades cleanly.
-const TEXT_POP: u8 = 2;
-const TEXT_PARRY_ARGB: u32 = 0xFFFF_D240;
-const TEXT_BROKEN_ARGB: u32 = 0xFFFF_E050;
-const TEXT_SNEAK_ARGB: u32 = 0xFFE8_F4FF;
 
 /// Authored telegraph shapes. Reach in STRIKE is the base melee reach; both peers add the
 /// thrust's two yards. Missing/unknown kinds retain the legacy 60-degree half-cone.
@@ -171,119 +157,6 @@ enum Inbound {
         current: u32,
         max: u32,
     },
-    /// A creature adapted to our combat pattern (`ADAPT <guid> <variant>`).
-    Adapt {
-        creature: u64,
-        variant: Adaptation,
-    },
-}
-
-/// All creature adaptations sent by `integrations/ale/rustwrath_souls.lua`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Adaptation {
-    Feint,
-    Flurry,
-    Enrage,
-    GuardBreak,
-    PoiseGuard,
-    Swift,
-    Heavy,
-    Ward,
-    Lunge,
-    Mend,
-}
-
-impl Adaptation {
-    fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "feint" => Self::Feint,
-            "flurry" => Self::Flurry,
-            "enrage" => Self::Enrage,
-            "guard_break" => Self::GuardBreak,
-            "poise_guard" => Self::PoiseGuard,
-            "swift" => Self::Swift,
-            "heavy" => Self::Heavy,
-            "ward" => Self::Ward,
-            "lunge" => Self::Lunge,
-            "mend" => Self::Mend,
-            _ => return None,
-        })
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Feint => "FEINT",
-            Self::Flurry => "FLURRY",
-            Self::Enrage => "ENRAGE",
-            Self::GuardBreak => "UNPARRYABLE",
-            Self::PoiseGuard => "IRON POISE",
-            Self::Swift => "SWIFT",
-            Self::Heavy => "HEAVY SLAM",
-            Self::Ward => "WARDED",
-            Self::Lunge => "LUNGE",
-            Self::Mend => "MEND",
-        }
-    }
-
-    /// How long the overhead adaptation countdown bar stays visible, seconds.
-    pub(crate) fn duration_secs(self) -> f32 {
-        match self {
-            Self::Enrage | Self::PoiseGuard | Self::Swift | Self::Ward => 6.0,
-            Self::Flurry | Self::Heavy | Self::Lunge => 5.0,
-            Self::Feint | Self::GuardBreak => 4.0,
-            Self::Mend => 2.5,
-        }
-    }
-
-    pub(crate) fn color(self) -> Color {
-        match self {
-            Self::Feint => Color::srgb(0.95, 0.72, 0.2),
-            Self::Flurry => Color::srgb(1.0, 0.55, 0.15),
-            Self::Enrage => Color::srgb(0.95, 0.2, 0.15),
-            Self::GuardBreak => Color::srgb(1.0, 0.12, 0.12),
-            Self::PoiseGuard => Color::srgb(0.35, 0.72, 1.0),
-            Self::Swift => Color::srgb(0.2, 0.9, 0.85),
-            Self::Heavy => Color::srgb(0.85, 0.25, 0.95),
-            Self::Ward => Color::srgb(0.6, 0.45, 0.95),
-            Self::Lunge => Color::srgb(0.25, 0.65, 1.0),
-            Self::Mend => Color::srgb(0.25, 0.9, 0.4),
-        }
-    }
-
-    pub(crate) fn argb(self) -> u32 {
-        match self {
-            Self::Feint => 0xFFFF_B833,
-            Self::Flurry => 0xFFFF_8C26,
-            Self::Enrage => 0xFFFF_3326,
-            Self::GuardBreak => 0xFFFF_2020,
-            Self::PoiseGuard => 0xFF59_B8FF,
-            Self::Swift => 0xFF33_E6D9,
-            Self::Heavy => 0xFFD9_40F2,
-            Self::Ward => 0xFF99_73F2,
-            Self::Lunge => 0xFF40_A6FF,
-            Self::Mend => 0xFF40_E666,
-        }
-    }
-}
-
-/// An active creature adaptation shown on the HUD.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct AdaptNotice {
-    pub(crate) creature: u64,
-    pub(crate) variant: Adaptation,
-    pub(crate) started: f32,
-    pub(crate) until: f32,
-}
-
-impl AdaptNotice {
-    pub(crate) fn remaining_ratio(self, t: f32) -> f32 {
-        let span = self.until - self.started;
-        if span <= 0.0 {
-            0.0
-        } else {
-            ((self.until - t) / span).clamp(0.0, 1.0)
-        }
-    }
 }
 
 /// A creature's stance as the server last sent it, for the bar over its plate.
@@ -389,10 +262,6 @@ fn parse(body: &str) -> Option<Inbound> {
             current: next()?.parse().ok()?,
             max: next()?.parse().ok()?,
         },
-        "ADAPT" => Inbound::Adapt {
-            creature: next()?.parse().ok()?,
-            variant: Adaptation::parse(next()?)?,
-        },
         _ => return None,
     })
 }
@@ -411,8 +280,6 @@ pub(crate) struct Strike {
     mine: bool,
     /// The verdict we sent, once judged.
     verdict: Option<&'static str>,
-    /// Armed by an enemy `guard_break` adaptation: parry degrades into a heavy chip guard.
-    unparryable: bool,
 }
 
 /// A strike as the HUD draws it this frame.
@@ -430,8 +297,6 @@ pub(crate) struct StrikeShown {
     pub(crate) parry_from: f32,
     pub(crate) mine: bool,
     pub(crate) kind: StrikeKind,
-    /// True when the strike carries `guard_break` and cannot be parried cleanly.
-    pub(crate) unparryable: bool,
 }
 
 /// The link's state. [`Default`] is "not announced, nothing pending".
@@ -454,9 +319,7 @@ pub(crate) struct SoulsLink {
     pub(crate) shown: Vec<StrikeShown>,
     /// A parried creature's guid and the end of its riposte window (app seconds).
     pub(crate) riposte: Option<(u64, f32)>,
-    riposte_span: f32,
     pub(super) broken: Option<(u64, f32)>,
-    broken_span: f32,
     /// Other Souls players' bodies and when their last relayed `SWING` arrived.
     remote_swings: Vec<(Entity, f32)>,
     /// Creatures striking us and when their mute ends: the strike's own clip is the swing, so the
@@ -475,41 +338,12 @@ pub(crate) struct SoulsLink {
     parry_span: Option<(f32, f32)>,
     /// The last stance reading, for the poise bar over that creature's plate.
     pub(crate) poise: Option<PoiseMeter>,
-    /// The most recent active creature adaptation, for the overhead HUD bar.
-    pub(crate) adapt: Option<AdaptNotice>,
-    /// Creature whose next strike carries `guard_break` (consumed on its next `STRIKE`).
-    armed_guard_break: Option<u64>,
 }
 
 impl SoulsLink {
     /// Whether hits go to the server instead of the stock melee fallback.
     pub(crate) fn reporting(&self) -> bool {
         self.up && self.announced_at.is_some()
-    }
-
-    /// Active stance-break or parry riposte opening `(creature_guid, remaining_ratio)` for the HUD.
-    pub(crate) fn opening(&self, t: f32) -> Option<(u64, f32)> {
-        if let Some((guid, until)) = self.broken {
-            if t < until {
-                let ratio = if self.broken_span > 0.0 {
-                    ((until - t) / self.broken_span).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                return Some((guid, ratio));
-            }
-        }
-        if let Some((guid, until)) = self.riposte {
-            if t < until {
-                let ratio = if self.riposte_span > 0.0 {
-                    ((until - t) / self.riposte_span).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                return Some((guid, ratio));
-            }
-        }
-        None
     }
 
     /// Queue a hit window's struck units (nearest first) at `motion_value` thousandths, with the
@@ -549,8 +383,6 @@ impl SoulsLink {
             && self.eye.is_none()
             && self.sneak.is_none()
             && self.poise.is_none()
-            && self.adapt.is_none()
-            && self.armed_guard_break.is_none()
     }
 }
 
@@ -656,27 +488,6 @@ type Bodies<'w, 's> = Query<
     Without<SelfPlayer>,
 >;
 
-fn float_callout(
-    enabled: bool,
-    bodies: &Bodies,
-    combat_text: &mut MessageWriter<CombatTextSpawn>,
-    creature: u64,
-    label: &str,
-    color: u32,
-) {
-    if !enabled {
-        return;
-    }
-    if let Some((entity, ..)) = bodies.iter().find(|(_, guid, ..)| guid.0 == creature) {
-        combat_text.write(CombatTextSpawn {
-            anchor: entity,
-            text: TextBody::Literal(label.to_owned()),
-            category: TEXT_POP,
-            color: Some(color),
-        });
-    }
-}
-
 /// Announce the mode, read the server, judge strikes, and send what is queued.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn drive_link(
@@ -699,15 +510,10 @@ pub(super) fn drive_link(
     me: Query<Entity, With<SelfPlayer>>,
     mut link: ResMut<SoulsLink>,
     mut mute: ResMut<SwingMute>,
-    out: (
-        ResMut<PlaySeq>,
-        MessageWriter<ActionAnim>,
-        ResMut<CameraShakes>,
-        MessageWriter<CombatTextSpawn>,
-    ),
+    mut play_seq: ResMut<PlaySeq>,
+    mut actions: MessageWriter<ActionAnim>,
 ) {
     let (self_guid, names, net, mut commands) = ids;
-    let (mut play_seq, mut actions, mut shakes, mut combat_text) = out;
     let on = souls_on(&view) && config.features.server && crate::wrath::selected_from_env();
     let t = time.elapsed_secs();
     // Whom the message goes to: ourselves, by name.
@@ -825,10 +631,6 @@ pub(super) fn drive_link(
                         None => link.striking.push((entity, until)),
                     }
                 }
-                let unparryable = link.armed_guard_break == Some(creature);
-                if unparryable {
-                    link.armed_guard_break = None;
-                }
                 link.strikes.push(Strike {
                     id,
                     creature,
@@ -839,7 +641,6 @@ pub(super) fn drive_link(
                     // With the switch off we send no verdict; the server's area check decides.
                     mine: mine && config.features.enemy_strikes,
                     verdict: None,
-                    unparryable,
                 });
             }
             Inbound::Resolve { id, outcome } => {
@@ -858,18 +659,7 @@ pub(super) fn drive_link(
                 riposte_ms,
             } => {
                 info!("souls: parried {creature:#x}; riposte open {riposte_ms} ms");
-                let span = riposte_ms as f32 / 1000.0;
-                link.riposte = Some((creature, t + span));
-                link.riposte_span = span;
-                shakes.add_impact(player.pos, t, PARRY_SHAKE_SECONDS);
-                float_callout(
-                    config.features.hud,
-                    &bodies,
-                    &mut combat_text,
-                    creature,
-                    "PARRIED",
-                    TEXT_PARRY_ARGB,
-                );
+                link.riposte = Some((creature, t + riposte_ms as f32 / 1000.0));
             }
             Inbound::Broken {
                 creature,
@@ -878,21 +668,9 @@ pub(super) fn drive_link(
                 if riposte_ms == 0 {
                     if link.broken.is_some_and(|(guid, _)| guid == creature) {
                         link.broken = None;
-                        link.broken_span = 0.0;
                     }
                 } else {
-                    let span = riposte_ms as f32 / 1000.0;
-                    link.broken = Some((creature, t + span));
-                    link.broken_span = span;
-                    shakes.add_impact(player.pos, t, BROKEN_SHAKE_SECONDS);
-                    float_callout(
-                        config.features.hud,
-                        &bodies,
-                        &mut combat_text,
-                        creature,
-                        "STANCE BROKEN",
-                        TEXT_BROKEN_ARGB,
-                    );
+                    link.broken = Some((creature, t + riposte_ms as f32 / 1000.0));
                 }
             }
             Inbound::Poise {
@@ -906,28 +684,6 @@ pub(super) fn drive_link(
                     max,
                     at: t,
                 });
-            }
-            Inbound::Adapt { creature, variant } => {
-                info!("souls: creature {creature:#x} adapted: {variant:?}");
-                link.adapt = Some(AdaptNotice {
-                    creature,
-                    variant,
-                    started: t,
-                    until: t + variant.duration_secs(),
-                });
-                if variant == Adaptation::GuardBreak {
-                    link.armed_guard_break = Some(creature);
-                } else if link.armed_guard_break == Some(creature) {
-                    link.armed_guard_break = None;
-                }
-                float_callout(
-                    config.features.hud,
-                    &bodies,
-                    &mut combat_text,
-                    creature,
-                    variant.label(),
-                    variant.argb(),
-                );
             }
             Inbound::Swing {
                 player: guid,
@@ -979,14 +735,6 @@ pub(super) fn drive_link(
             }
             Inbound::Sneak(creature) => {
                 link.sneak = Some((creature, t + SNEAK_FLASH_SECONDS));
-                float_callout(
-                    config.features.hud,
-                    &bodies,
-                    &mut combat_text,
-                    creature,
-                    "SNEAK ATTACK",
-                    TEXT_SNEAK_ARGB,
-                );
             }
         }
     }
@@ -995,17 +743,9 @@ pub(super) fn drive_link(
     }
     if link.broken.is_some_and(|(_, until)| t >= until) {
         link.broken = None;
-        link.broken_span = 0.0;
     }
     if link.riposte.is_some_and(|(_, until)| t >= until) {
         link.riposte = None;
-        link.riposte_span = 0.0;
-    }
-    if let Some(adapt) = link.adapt.filter(|adapt| t >= adapt.until) {
-        link.adapt = None;
-        if link.armed_guard_break == Some(adapt.creature) {
-            link.armed_guard_break = None;
-        }
     }
 
     // Judge our strikes just after the end of their windup, and lay out the HUD's bars.
@@ -1042,7 +782,6 @@ pub(super) fn drive_link(
                     parry_from: parry_from(strike.windup),
                     mine: strike.mine,
                     kind: strike.kind,
-                    unparryable: strike.unparryable,
                 });
             }
         }
@@ -1339,65 +1078,5 @@ mod tests {
             "outside the window"
         );
         assert_eq!(parry_age(None, 10.0), None);
-    }
-
-    #[test]
-    fn adapt_messages_parse_all_ten_variants_and_reject_unknown() {
-        let cases = [
-            ("feint", Adaptation::Feint),
-            ("flurry", Adaptation::Flurry),
-            ("enrage", Adaptation::Enrage),
-            ("guard_break", Adaptation::GuardBreak),
-            ("poise_guard", Adaptation::PoiseGuard),
-            ("swift", Adaptation::Swift),
-            ("heavy", Adaptation::Heavy),
-            ("ward", Adaptation::Ward),
-            ("lunge", Adaptation::Lunge),
-            ("mend", Adaptation::Mend),
-        ];
-        for (wire, expected) in cases {
-            assert_eq!(
-                parse(&format!("ADAPT\t42\t{wire}")),
-                Some(Inbound::Adapt {
-                    creature: 42,
-                    variant: expected,
-                })
-            );
-            assert!(!expected.label().is_empty());
-            assert!(expected.duration_secs() > 0.0);
-        }
-        assert_eq!(parse("ADAPT\t42\tunknown"), None);
-        assert_eq!(parse("ADAPT\tnot-a-guid\tfeint"), None);
-        assert_eq!(parse("ADAPT\t42"), None);
-    }
-
-    #[test]
-    fn adapt_notice_and_opening_remaining_ratios_clamp_across_lifetime() {
-        let notice = AdaptNotice {
-            creature: 7,
-            variant: Adaptation::GuardBreak,
-            started: 10.0,
-            until: 14.0,
-        };
-        assert!((notice.remaining_ratio(9.0) - 1.0).abs() < 1e-6);
-        assert!((notice.remaining_ratio(12.0) - 0.5).abs() < 1e-6);
-        assert!((notice.remaining_ratio(15.0) - 0.0).abs() < 1e-6);
-
-        let mut link = SoulsLink {
-            broken: Some((42, 13.0)),
-            broken_span: 3.0,
-            riposte: Some((99, 12.0)),
-            riposte_span: 2.0,
-            ..Default::default()
-        };
-        let (guid, ratio) = link.opening(11.5).expect("broken takes priority");
-        assert_eq!(guid, 42);
-        assert!((ratio - 0.5).abs() < 1e-6);
-
-        link.broken = None;
-        let (guid, ratio) = link.opening(11.5).expect("falls back to riposte");
-        assert_eq!(guid, 99);
-        assert!((ratio - 0.25).abs() < 1e-6);
-        assert_eq!(link.opening(12.0), None);
     }
 }

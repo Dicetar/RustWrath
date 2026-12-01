@@ -18,14 +18,12 @@ use super::{
     SoulsState,
 };
 use crate::bindings::{BindingsState, Input};
-use crate::camera_shake::CameraShakes;
 use crate::combat_kit::{resolve_dodge, resolve_press, roll_load, PlayerKit, Press, STAMINA_SCALE};
 use crate::combat_mode::CombatModeView;
 use crate::combat_playback::{
     play_clip, play_starts, stock_press, submit_and_play, ActionPhase, CombatPlaybackState, Defense,
 };
 use crate::combat_profiles::CombatProfiles;
-use crate::combat_text::{CombatTextSpawn, TextBody};
 use crate::creature_anim::{move_flags, ActionAnim, PlaySeq};
 use crate::net::SelfPlayer;
 use crate::player::Player;
@@ -50,9 +48,9 @@ const RUN_ATTACK_GRACE_SECONDS: f32 = 0.3;
 /// (authored).
 const GUARD_HIT_POINTS: u32 = 25;
 /// A guard broken at zero stamina stays down this long.
-pub(super) const GUARD_BREAK_SECONDS: f32 = 1.0;
+const GUARD_BREAK_SECONDS: f32 = 1.0;
 /// A guarded hit opens the guard counter for this long.
-pub(super) const GUARD_COUNTER_SECONDS: f32 = 1.0;
+const GUARD_COUNTER_SECONDS: f32 = 1.0;
 /// The bar flashes red this long after a press refused for stamina.
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// Full poise, authored points (ER's medium-armour range).
@@ -66,16 +64,6 @@ const HYPERARMOR_POISE_FACTOR: f32 = 0.5;
 const POISE_RESET_SECONDS: f32 = 30.0;
 /// `ShieldBlock`, the stand-in clip for raising the guard and taking a guarded hit.
 const ANIM_SHIELD_BLOCK: u16 = 24;
-/// Camera impact shakes (seconds) for local guard/poise breaks and critical strikes.
-const GUARD_BREAK_SHAKE_SECONDS: f32 = 0.12;
-const POISE_BREAK_SHAKE_SECONDS: f32 = 0.08;
-const CRITICAL_SHAKE_SECONDS: f32 = 0.10;
-/// `combat_text` categories and ARGB colours for local combat feedback callouts.
-const TEXT_POP: u8 = 2;
-const TEXT_RISE: u8 = 3;
-const TEXT_GUARD_BROKEN_ARGB: u32 = 0xFFFF_3838;
-const TEXT_STAGGERED_ARGB: u32 = 0xFFFF_5030;
-const TEXT_CRITICAL_ARGB: u32 = 0xFFFF_E050;
 
 /// The raw key state behind the typing gate, read as the Souls binds read it.
 ///
@@ -391,7 +379,6 @@ pub(super) fn souls_input(
     mut souls: ResMut<SoulsState>,
     mut play_seq: ResMut<PlaySeq>,
     mut actions: MessageWriter<ActionAnim>,
-    feedback: (ResMut<CameraShakes>, MessageWriter<CombatTextSpawn>),
 ) {
     if !souls_on(&view) {
         if !souls.is_reset() {
@@ -408,7 +395,6 @@ pub(super) fn souls_input(
         return;
     }
     let (keys, mouse, capture, bindings, er) = raw;
-    let (mut shakes, mut combat_text) = feedback;
     let Ok(entity) = me.single() else {
         return;
     };
@@ -465,15 +451,6 @@ pub(super) fn souls_input(
                 souls.guarding = false;
                 souls.guard_broken_until = t + GUARD_BREAK_SECONDS;
                 info!("souls: guard broken");
-                shakes.add_impact(player.pos, t, GUARD_BREAK_SHAKE_SECONDS);
-                if features.hud {
-                    combat_text.write(CombatTextSpawn {
-                        anchor: entity,
-                        text: TextBody::Literal("GUARD BROKEN".to_owned()),
-                        category: TEXT_POP,
-                        color: Some(TEXT_GUARD_BROKEN_ARGB),
-                    });
-                }
             } else {
                 engine.set_stamina(stamina - cost, now);
                 if features.guard_counter {
@@ -506,15 +483,6 @@ pub(super) fn souls_input(
         if left <= 0.0 {
             souls.poise = None;
             info!("souls: poise broken");
-            shakes.add_impact(player.pos, t, POISE_BREAK_SHAKE_SECONDS);
-            if features.hud {
-                combat_text.write(CombatTextSpawn {
-                    anchor: entity,
-                    text: TextBody::Literal("STAGGERED".to_owned()),
-                    category: TEXT_RISE,
-                    color: Some(TEXT_STAGGERED_ARGB),
-                });
-            }
             stagger(
                 &mut playback,
                 entity,
@@ -793,21 +761,6 @@ pub(super) fn souls_input(
                     link.broken = None;
                 }
                 link.critical(guid, back);
-                shakes.add_impact(player.pos, t, CRITICAL_SHAKE_SECONDS);
-                if features.hud {
-                    if let Some((target_entity, ..)) =
-                        units.iter().find(|(_, unit_guid, ..)| unit_guid.0 == guid)
-                    {
-                        combat_text.write(CombatTextSpawn {
-                            anchor: target_entity,
-                            text: TextBody::Literal(
-                                if back { "BACKSTAB" } else { "RIPOSTE" }.to_owned(),
-                            ),
-                            category: TEXT_POP,
-                            color: Some(TEXT_CRITICAL_ARGB),
-                        });
-                    }
-                }
             }
         }
         let refused = events.iter().any(|event| {
