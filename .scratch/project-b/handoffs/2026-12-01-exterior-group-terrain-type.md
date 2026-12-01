@@ -1,5 +1,5 @@
 # Footstep ground type on exterior WMO groups (issue 21, ticket 3)
-Status: landing
+Status: landed on main (ec03f7bc5, f8e8729f7; tip 046f69d88); CI 46746202933 passed
 Owner: Claude Code / Opus 5.5
 Branch: feat/exterior-group-terrain-type
 Issue: 21 (ticket 3, `oc/exterior-group-terrain-type`)
@@ -76,7 +76,9 @@ thud) came from the WMO room claim, which keeps interior groups only. Two cases 
 - Gap: the switch from `room()` to `surface()` inside `SurfaceUnderfoot::terrain_type` has no
   test. `FootstepCatalog` can only be built from DBC bytes, so the tests call the claim and the
   material ray directly.
-- CI: pending the landing push.
+- CI 46746202933 on `046f69d88`: **success**, `windows` and `gates`: compiles, the workspace
+  clippy step is clean, and all four tests above passed on both jobs.
+- Not verified in game.
 
 ## Owner checks
 
