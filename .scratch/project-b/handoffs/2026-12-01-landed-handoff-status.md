@@ -1,6 +1,6 @@
 # Mark landed Wrath handoffs as landed
 
-Status: landed on main (`c09714087`)
+Status: landed on main (`50048eb05`)
 Owner: Pi / Claude Opus 5.5
 Branch: docs/landed-handoff-status
 Issue: 2
