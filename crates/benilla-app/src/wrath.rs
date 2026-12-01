@@ -11177,7 +11177,8 @@ fn wrath_net_drain(
                     world_generation,
                 ) && view.entities.contains_key(&packet.unit())
                 {
-                    view.threat.apply(&packet);
+                    let player = view.player_guid;
+                    view.threat.apply(&packet, player);
                 }
             }
             WrathFeedEvent::AttackerState {

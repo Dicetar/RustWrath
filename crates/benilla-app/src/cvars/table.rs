@@ -1084,6 +1084,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     ours("trackerFilter", "7", "GameUI_CVar.cpp:507"),
     ours("showCastableBuffs", "0", "GameUI_CVar.cpp:568"),
     ours("threatPlaySounds", "1", "GameUI_CVar.cpp:645"),
+    ours("threatWorldText", "1", "GameUI_CVar.cpp:643"),
     ours("advancedWorldMap", "0", "GameUI_CVar.cpp:503"),
     ours("UnitNameFriendlyPetName", "1", "PlayerName_CVar.cpp:40"),
     ours("showRaidRange", "0", "GameUI_CVar.cpp:561"),

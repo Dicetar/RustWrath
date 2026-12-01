@@ -17,11 +17,14 @@
 //! top, 3 the top with someone else at status 2 ("insecurely tanking"), 4 the top alone ("securely
 //! tanking"). The Lua natives answer `status - 1`.
 //!
-//! Not modelled: the threat sounds (`SI2::PlayUISound` 15262/15263), the world-text warnings
-//! (`AddWorldThreatUpdateText`), the tooltip refresh (`UnitTooltipUpdate`) and the threat
-//! tutorial (`TriggerTutorial(53)`). Each is a presentation side effect with no owner here yet.
+//! The active player's transitions also queue [`ThreatCue`]s, the presentation side effects the
+//! client runs inline: the two sounds (`SI2::PlayUISound` 15262/15263), the world-text warning
+//! (`AddWorldThreatUpdateText`) and the threat tutorial (`ThreatMapAdd`'s `TriggerTutorial(53)`).
+//! [`crate::wrath_threat_presentation`] applies their gates and plays them.
+//!
+//! Not modelled: the tooltip refresh (`UnitTooltipUpdate`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use benilla_protocol_wrath::gameplay::threat::{ThreatList, ThreatRemove};
 use bevy::ecs::system::SystemParam;
@@ -74,6 +77,34 @@ struct UnitThreat {
     /// `m_highestThreatGuid`; 0 when none.
     highest: u64,
     entries: BTreeMap<u64, ThreatEntry>,
+    /// `m_clientFlags & 0x8`: the active player's entry was just created
+    /// (`CreateThreatEntry`, `0x7416f0`), so its first status change shows no world text. The
+    /// first rescale of the player's entry, or a status pass with the player on top, clears it.
+    player_fresh: bool,
+}
+
+/// `SI2::PlayUISound` kit on the active player's 1 to 2 (`UpdateThreatEntry`, `0x71c3b0`).
+pub(crate) const SOUND_OVER_THREAT: u32 = 15262;
+/// `SI2::PlayUISound` kit on a change of the active player's 3 or 4 as the top
+/// (`UpdateThreatStatus`, `0x737620`).
+pub(crate) const SOUND_TOP_STATUS: u32 = 15263;
+
+/// How many cues the owner keeps for a reader that falls behind; the presentation reads every
+/// frame, so only a burst within one frame could reach it.
+const CUE_CAPACITY: usize = 64;
+
+/// A presentation side effect of the active player's threat, queued where the client runs it
+/// inline. The cue carries no gate: [`crate::wrath_threat_presentation`] reads the CVars and the
+/// warning gate when it plays it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreatCue {
+    /// `ThreatMapAdd` (`0x52b370`) put the active player on a list: tutorial 53 when the warning
+    /// is enabled and the player is level 14 or above.
+    PlayerListed,
+    /// `SI2::PlayUISound(kit)` under `threatPlaySounds`.
+    Sound(u32),
+    /// `AddWorldThreatUpdateText(old, new)` on `unit`, the mob whose list changed.
+    WorldText { unit: u64, old: u8, new: u8 },
 }
 
 /// `CalculateThreat` (`0x7374c0`) for one victim on one unit, before the range scaling of the
@@ -118,6 +149,10 @@ pub struct WrathThreat {
     situation: BTreeMap<u64, u64>,
     /// `UNIT_THREAT_LIST_UPDATE` per unit guid: the counter at its last signal.
     list: BTreeMap<u64, u64>,
+    /// `ClntObjMgrGetActivePlayer()` for the message being applied; 0 for none.
+    active_player: u64,
+    /// The active player's cues, stamped from [`Self::counter`], oldest first.
+    cues: VecDeque<(u64, ThreatCue)>,
 }
 
 /// One of the two threat events, as [`WrathThreat::signals_since`] reports it.
@@ -136,6 +171,26 @@ impl WrathThreat {
     fn signal_list(&mut self, guid: u64) {
         self.counter += 1;
         self.list.insert(guid, self.counter);
+    }
+
+    fn cue(&mut self, cue: ThreatCue) {
+        self.counter += 1;
+        if self.cues.len() == CUE_CAPACITY {
+            self.cues.pop_front();
+        }
+        self.cues.push_back((self.counter, cue));
+    }
+
+    /// The cues queued after the reader's memo `seen`, oldest first.
+    pub(crate) fn cues_since(&self, seen: u64) -> impl Iterator<Item = ThreatCue> + '_ {
+        self.cues
+            .iter()
+            .filter(move |&&(at, _)| at > seen)
+            .map(|&(_, cue)| cue)
+    }
+
+    fn is_active_player(&self, guid: u64) -> bool {
+        guid != 0 && guid == self.active_player
     }
 
     /// The counter now; a reader stores it after firing what [`Self::signals_since`] gave it.
@@ -166,12 +221,19 @@ impl WrathThreat {
 
     /// `CreateThreatEntry` (`0x7416f0`), with `ThreatMapAdd` (`0x52b370`).
     fn create_entry(&mut self, unit: u64, victim: u64) {
+        let player = self.is_active_player(victim);
         let list = self.units.entry(unit).or_default();
         if list.entries.contains_key(&victim) {
             return;
         }
         list.entries.insert(victim, ThreatEntry::FRESH);
+        if player {
+            list.player_fresh = true;
+        }
         self.victims.entry(victim).or_default().insert(unit);
+        if player {
+            self.cue(ThreatCue::PlayerListed);
+        }
     }
 
     /// `ThreatMapRemove` (`0x52a160`).
@@ -187,11 +249,12 @@ impl WrathThreat {
     /// `UpdateThreatEntry` (`0x71c3b0`): rescale one non-top entry against the top's threat;
     /// true when its status changed.
     fn update_entry(&mut self, unit: u64, victim: u64, highest_threat: i32) -> bool {
-        let Some(entry) = self
-            .units
-            .get_mut(&unit)
-            .and_then(|list| list.entries.get_mut(&victim))
-        else {
+        let player = self.is_active_player(victim);
+        let Some(list) = self.units.get_mut(&unit) else {
+            return false;
+        };
+        let fresh = list.player_fresh;
+        let Some(entry) = list.entries.get_mut(&victim) else {
             return false;
         };
         let percent = if highest_threat == 0 {
@@ -209,20 +272,41 @@ impl WrathThreat {
         }
         entry.percent = percent;
         let status = if percent < 100 { 1 } else { 2 };
-        if status == entry.status {
+        let old = entry.status;
+        entry.status = status;
+        // A rescale clears the fresh flag whether or not the status moved (the tail of
+        // `UpdateThreatEntry`).
+        if player {
+            list.player_fresh = false;
+        }
+        if status == old {
             return false;
         }
-        entry.status = status;
+        if player {
+            if status == 2 && old == 1 {
+                self.cue(ThreatCue::Sound(SOUND_OVER_THREAT));
+            }
+            if !fresh {
+                self.cue(ThreatCue::WorldText {
+                    unit,
+                    old,
+                    new: status,
+                });
+            }
+        }
         self.signal_situation(victim);
         true
     }
 
     /// `UpdateThreatStatus` (`0x737620`): the top's 3 or 4.
     fn update_status(&mut self, unit: u64) {
+        let player_guid = self.active_player;
         let Some(list) = self.units.get_mut(&unit) else {
             return;
         };
         let highest = list.highest;
+        let player = highest != 0 && highest == player_guid;
+        let fresh = list.player_fresh;
         let contested = list
             .entries
             .iter()
@@ -231,10 +315,23 @@ impl WrathThreat {
             return;
         };
         let status = if contested { 3 } else { 4 };
-        if top.status != status {
-            top.status = status;
-            self.signal_situation(highest);
+        let old = top.status;
+        top.status = status;
+        if player {
+            list.player_fresh = false;
         }
+        if old == status {
+            return;
+        }
+        if player && !fresh {
+            self.cue(ThreatCue::WorldText {
+                unit,
+                old,
+                new: status,
+            });
+            self.cue(ThreatCue::Sound(SOUND_TOP_STATUS));
+        }
+        self.signal_situation(highest);
     }
 
     /// `CGUnit_C::UpdateThreat` (`0x7417a0`) for `SMSG_HIGHEST_THREAT_UPDATE` (with `new_top`) and
@@ -333,8 +430,10 @@ impl WrathThreat {
         self.signal_list(unit);
     }
 
-    /// Apply one message, as its `Packet_*` handler does.
-    pub(crate) fn apply(&mut self, packet: &ThreatPacket) {
+    /// Apply one message, as its `Packet_*` handler does. `active_player` is the session's own guid
+    /// (`ClntObjMgrGetActivePlayer`), whose transitions queue [`ThreatCue`]s.
+    pub(crate) fn apply(&mut self, packet: &ThreatPacket, active_player: u64) {
+        self.active_player = active_player;
         match packet {
             ThreatPacket::Update(list) => self.apply_update(list),
             ThreatPacket::Remove(remove) => self.apply_remove(*remove),
@@ -406,9 +505,15 @@ pub(crate) struct ThreatQueries<'w, 's> {
     world: Option<Res<'w, crate::wrath::WrathWorldView>>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
     units: Query<'w, 's, (&'static crate::net::ObjectStore, &'static Transform)>,
+    warning: Option<Res<'w, crate::wrath_threat_presentation::ThreatWarning>>,
 }
 
 impl ThreatQueries<'_, '_> {
+    /// `Script_IsThreatWarningEnabled` (`0x517d30`): the warning gate; `None` with no gate owner.
+    pub(crate) fn warning_enabled(&self) -> Option<bool> {
+        self.warning.as_deref().map(|warning| warning.enabled())
+    }
+
     fn threat(&self) -> Option<&WrathThreat> {
         let world = self.world.as_deref()?;
         (world.phase == Some(benilla_protocol_wrath::session::Phase::InWorld))
@@ -562,6 +667,85 @@ mod tests {
             vec![(TANK, Situation), (DPS, Situation), (MOB, List)]
         );
         assert!(threat.signals_since(threat.counter()).is_empty());
+    }
+
+    /// The active player's transitions queue the client's inline side effects: tutorial 53's
+    /// listing, 15262 on 1 to 2, 15263 and world text on a change as the top, and no world text
+    /// for the first change of a fresh entry (`m_clientFlags & 0x8`).
+    #[test]
+    fn the_players_transitions_queue_sounds_text_and_the_tutorial() {
+        use ThreatCue::{PlayerListed, Sound, WorldText};
+        let player = DPS;
+        let mut threat = WrathThreat::default();
+        let cues_after = |threat: &mut WrathThreat, packet: ThreatPacket| {
+            let seen = threat.counter();
+            threat.apply(&packet, player);
+            threat.cues_since(seen).collect::<Vec<_>>()
+        };
+        let update = |unit, top, list: &[(u64, u32)]| {
+            ThreatPacket::Update(Box::new(ThreatList {
+                unit,
+                new_top: top,
+                entries: rows(list),
+            }))
+        };
+
+        // Listed below the tank: the listing only; the first rescale keeps status 1.
+        assert_eq!(
+            cues_after(
+                &mut threat,
+                update(MOB, Some(TANK), &[(TANK, 10_000), (DPS, 5_000)])
+            ),
+            vec![PlayerListed]
+        );
+        // Over the tank without pulling: the sound and the text.
+        assert_eq!(
+            cues_after(&mut threat, update(MOB, None, &[(DPS, 11_000)])),
+            vec![
+                Sound(SOUND_OVER_THREAT),
+                WorldText {
+                    unit: MOB,
+                    old: 1,
+                    new: 2
+                }
+            ]
+        );
+        // Pulled: the player is the top alone, 2 to 4.
+        assert_eq!(
+            cues_after(
+                &mut threat,
+                update(MOB, Some(DPS), &[(DPS, 12_000), (TANK, 11_000)])
+            ),
+            vec![
+                WorldText {
+                    unit: MOB,
+                    old: 2,
+                    new: 4
+                },
+                Sound(SOUND_TOP_STATUS)
+            ]
+        );
+        // A fresh entry that lands over the top at once sounds, but shows no text.
+        assert_eq!(
+            cues_after(
+                &mut threat,
+                update(OTHER_MOB, Some(TANK), &[(TANK, 10_000), (DPS, 12_000)])
+            ),
+            vec![PlayerListed, Sound(SOUND_OVER_THREAT)]
+        );
+        // The tank climbs over the player: the player's top is contested, 4 to 3. The tank's own
+        // 1 to 2 queues nothing; it is not the active player.
+        assert_eq!(
+            cues_after(&mut threat, update(MOB, None, &[(TANK, 30_000)])),
+            vec![
+                WorldText {
+                    unit: MOB,
+                    old: 4,
+                    new: 3
+                },
+                Sound(SOUND_TOP_STATUS)
+            ]
+        );
     }
 
     #[test]

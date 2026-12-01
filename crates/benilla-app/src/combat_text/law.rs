@@ -22,9 +22,9 @@ pub(super) struct Category {
 const VALUE_NORMAL: f32 = f32::from_bits(0x3c96_2fc9);
 const VALUE_CRIT: f32 = f32::from_bits(0x3ce1_47ad);
 
-/// Rows: 0 number, 1 ABSORB word, 2 crit number, 3 miss/dodge/parry word, 4 XP, 5 honor. Row 1's
-/// `fade_out(90) < fade_in(150)` is real, a quick flicker.
-pub(super) const CATEGORIES: [Category; 6] = [
+/// Rows: 0 number, 1 ABSORB word, 2 crit number, 3 miss/dodge/parry word, 4 XP, 5 honor, and
+/// [`CATEGORY_THREAT`]. Row 1's `fade_out(90) < fade_in(150)` is real, a quick flicker.
+pub(super) const CATEGORIES: [Category; 7] = [
     Category {
         rise: 2.0,
         fade_in_ms: 150.0,
@@ -79,7 +79,22 @@ pub(super) const CATEGORIES: [Category; 6] = [
         value_hi: VALUE_NORMAL,
         color: 0xFFE0_CA0A,
     },
+    // 12340 `WT_THREAT` (`WorldText.h`, row 10 of `s_worldTextTypes`, `WorldText.cpp:43`): the
+    // number row's timing in orange, `CImVector(0x00, 0x99, 0xFF, 0xFF)` read b, g, r, a.
+    Category {
+        rise: 2.0,
+        fade_in_ms: 150.0,
+        fade_out_ms: 760.0,
+        dur_ms: 1500.0,
+        value_lo: VALUE_NORMAL,
+        value_hi: VALUE_NORMAL,
+        color: 0xFFFF_9900,
+    },
 ];
+
+/// The threat warning row, `AddWorldThreatUpdateText`'s (`0x719220`); this table's index, not the
+/// client's `WT_THREAT` (10), since the 1.12 rows here hold only the first six.
+pub(crate) const CATEGORY_THREAT: u8 = 6;
 
 /// The crit pop keyframes (`0x8112dc`, category 2): `{t0, t1, s0, s1}` factors on `valueHi`, up to
 /// 2x by 10% of life and back to 1x by 20%.
@@ -373,6 +388,7 @@ mod tests {
         assert_eq!(CATEGORIES[1].fade_out_ms, 90.0); // the ABSORB flicker row
         assert_eq!(CATEGORIES[4].color, 0x8094_008B);
         assert_eq!(CATEGORIES[5].color, 0xFFE0_CA0A);
+        assert_eq!(CATEGORIES[CATEGORY_THREAT as usize].color, 0xFFFF_9900);
     }
 
     /// Row 0 (in 150, out 760, duration 1500) and row 1 at their pinned points, as rendered.

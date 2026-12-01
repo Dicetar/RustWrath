@@ -2347,12 +2347,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, ()| Ok((0i64, 0i64)))?,
     )?;
 
-    // `IsThreatWarningEnabled` (`UnitFrame.lua:437`): the `threatWarning` CVar's setting — the
-    // stock client boots with `3`, always show — read as the enabled flag, the always-tier
-    // answer. The per-context tiers arrive with the threat view.
+    // `IsThreatWarningEnabled` (`UnitFrame.lua:437`): the host's warning gate.
     lua.globals().set(
         "IsThreatWarningEnabled",
-        lua.create_function(|_, ()| Ok(true))?,
+        lua.create_function(super::wrath_threat::is_threat_warning_enabled)?,
     )?;
 
     // `InCombatLockdown` (`GameUI_Scripts.cpp`): 1.0 when protected actions are not allowed, nil

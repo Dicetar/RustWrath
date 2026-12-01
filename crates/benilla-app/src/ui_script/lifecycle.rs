@@ -95,6 +95,7 @@ pub(crate) const WRATH_UI_CVARS: &[(&str, &str)] = &[
     ("trackerFilter", "7"),
     ("showCastableBuffs", "0"),
     ("threatPlaySounds", "1"),
+    ("threatWorldText", "1"),
     ("advancedWorldMap", "0"),
     ("UnitNameFriendlyPetName", "1"),
     ("showRaidRange", "0"),
