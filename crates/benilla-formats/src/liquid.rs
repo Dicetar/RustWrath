@@ -7,6 +7,7 @@
 
 use benilla_adt::{MclqChunk, Mh2oChunk, Mh2oInstance};
 
+use crate::liquid_type::LiquidTypeCatalog;
 use crate::terrain::{snap_to_lattice, UNIT_SIZE};
 
 /// A liquid's animated texture set and render path; ADT liquid is only Still, Ocean or Magma.
@@ -52,19 +53,6 @@ impl LiquidKind {
             1 => Some(LiquidKind::Ocean),
             2 => Some(LiquidKind::Magma),
             _ => None, // class 3, slime: no ADT queue
-        }
-    }
-
-    /// The kind a WotLK `LiquidType.dbc` id names. The route's sampled Elwynn tiles are all id 5
-    /// ("Basic Procedural Water"); the low ids are the shipped water/ocean/magma/slime families.
-    /// Unknown ids stay unwet rather than guessing a render path.
-    pub fn from_mh2o_liquid_type(liquid_type: u16) -> Option<LiquidKind> {
-        match liquid_type {
-            1 | 5 | 6 | 9 | 10 | 13 | 14 | 17 | 81 | 100 => Some(LiquidKind::Still),
-            2 => Some(LiquidKind::Ocean),
-            3 | 7 | 11 | 15 | 19 | 121 | 141 => Some(LiquidKind::Magma),
-            4 | 8 | 12 | 20 | 21 | 181 => Some(LiquidKind::Slime),
-            _ => None,
         }
     }
 
@@ -259,8 +247,10 @@ pub(crate) fn build_liquid_mesh(mclq: &MclqChunk, position: [f32; 3]) -> Option<
 /// rather than dropping it silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mh2oDropReason {
-    /// A `LiquidType.dbc` id [`LiquidKind::from_mh2o_liquid_type`] has no render path for.
+    /// A `liquid_type` with no `LiquidType.dbc` row ([`crate::LiquidTypeCatalog::mh2o_kind`]).
     UnknownLiquidType(u16),
+    /// A `LiquidType.dbc` row whose `m_soundBank` names no render path (not 0..=3).
+    UnrenderedLiquidType { id: u16, sound_bank: u32 },
     /// A rectangle with no cells: `width` or `height` is 0.
     EmptyRect { width: u8, height: u8 },
     /// The `exists` bitmap marks no cell of the rectangle.
@@ -279,8 +269,15 @@ impl std::fmt::Display for Mh2oDrop {
         let (x, y) = (self.grid % 16, self.grid / 16);
         match self.reason {
             Mh2oDropReason::UnknownLiquidType(id) => {
-                write!(f, "chunk ({x},{y}): liquid_type {id} has no render path")
+                write!(
+                    f,
+                    "chunk ({x},{y}): liquid_type {id} has no LiquidType.dbc row"
+                )
             }
+            Mh2oDropReason::UnrenderedLiquidType { id, sound_bank } => write!(
+                f,
+                "chunk ({x},{y}): liquid_type {id} has sound bank {sound_bank}, no render path"
+            ),
             Mh2oDropReason::EmptyRect { width, height } => {
                 write!(f, "chunk ({x},{y}): empty {width}x{height} rectangle")
             }
@@ -291,10 +288,11 @@ impl std::fmt::Display for Mh2oDrop {
 
 /// Build the WotLK MH2O instances in grid order, each paired with the `y*16 + x` chunk index it
 /// belongs to, and name every instance that built nothing. `positions` is the 256-entry MCNK
-/// table in that same grid order.
+/// table in that same grid order; `liquid_types` gives each instance its kind.
 pub(crate) fn build_mh2o_meshes(
     mh2o: &Mh2oChunk,
     positions: &[[f32; 3]],
+    liquid_types: &LiquidTypeCatalog,
 ) -> (Vec<(usize, LiquidMesh)>, Vec<Mh2oDrop>) {
     let mut out = Vec::new();
     let mut dropped = Vec::new();
@@ -303,7 +301,7 @@ pub(crate) fn build_mh2o_meshes(
             continue;
         };
         for instance in &entry.instances {
-            match build_mh2o_instance(instance, position) {
+            match build_mh2o_instance(instance, position, liquid_types) {
                 Ok(mesh) => out.push((grid, mesh)),
                 Err(reason) => dropped.push(Mh2oDrop { grid, reason }),
             }
@@ -315,9 +313,9 @@ pub(crate) fn build_mh2o_meshes(
 fn build_mh2o_instance(
     instance: &Mh2oInstance,
     position: [f32; 3],
+    liquid_types: &LiquidTypeCatalog,
 ) -> Result<LiquidMesh, Mh2oDropReason> {
-    let kind = LiquidKind::from_mh2o_liquid_type(instance.liquid_type)
-        .ok_or(Mh2oDropReason::UnknownLiquidType(instance.liquid_type))?;
+    let kind = liquid_types.mh2o_kind(instance.liquid_type)?;
     let width = usize::from(instance.width);
     let height = usize::from(instance.height);
     if width == 0 || height == 0 {
@@ -480,12 +478,25 @@ mod mh2o_fixture_tests {
 
     const CORNER: [f32; 3] = [-9000.0, 300.0, 0.0];
 
+    /// A `LiquidType.dbc` holding the route water row alone: id 5, bank 0.
+    fn route_types() -> LiquidTypeCatalog {
+        LiquidTypeCatalog::from_rows([crate::LiquidTypeRow {
+            id: 5,
+            name: String::new(),
+            flags: 0,
+            sound_bank: 0,
+            material_id: 1,
+        }])
+    }
+
     #[test]
     fn a_fixture_instance_builds_its_surface_at_the_authored_heights() {
         let heights = vec![10.0, 10.5, 11.0, 11.0, 11.5, 12.0];
         let mut positions = vec![[0.0; 3]; 256];
         positions[17] = CORNER;
-        let (built, dropped) = build_mh2o_meshes(&chunk(vec![(17, water(heights))]), &positions);
+        let types = route_types();
+        let (built, dropped) =
+            build_mh2o_meshes(&chunk(vec![(17, water(heights))]), &positions, &types);
         assert!(dropped.is_empty());
         let [(grid, mesh)] = built.as_slice() else {
             panic!("one surface, got {}", built.len());
@@ -503,7 +514,7 @@ mod mh2o_fixture_tests {
         // `lvf` 2 carries no heights: the surface sits at zero, not at `min_height`.
         let mut depth_only = water(Vec::new());
         depth_only.lvf = 2;
-        let (built, _) = build_mh2o_meshes(&chunk(vec![(17, depth_only)]), &positions);
+        let (built, _) = build_mh2o_meshes(&chunk(vec![(17, depth_only)]), &positions, &types);
         assert!(built[0].1.positions.iter().all(|p| p[2] == 0.0));
     }
 
@@ -521,7 +532,7 @@ mod mh2o_fixture_tests {
             (18, dry),
             (19, water(vec![10.0; 6])),
         ]);
-        let (built, dropped) = build_mh2o_meshes(&fixture, &[CORNER; 256]);
+        let (built, dropped) = build_mh2o_meshes(&fixture, &[CORNER; 256], &route_types());
         assert_eq!(built.len(), 1);
         assert_eq!(built[0].0, 19);
         assert_eq!(
@@ -548,7 +559,7 @@ mod mh2o_fixture_tests {
         assert_eq!(
             named,
             [
-                "chunk (0,0): liquid_type 999 has no render path",
+                "chunk (0,0): liquid_type 999 has no LiquidType.dbc row",
                 "chunk (1,0): empty 0x1 rectangle",
                 "chunk (2,1): exists bitmap marks no cell",
             ]

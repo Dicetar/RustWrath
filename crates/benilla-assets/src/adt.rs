@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use benilla_formats::{
-    adt_to_tile_mesh, blp_bytes_to_native_prefix, ChunkMesh, Doodad, WmoInstance, ALPHA_MAP_SIZE,
-    SHADOW_MAP_SIZE,
+    adt_to_tile_mesh, blp_bytes_to_native_prefix, ChunkMesh, Doodad, LiquidTypeCatalog,
+    WmoInstance, ALPHA_MAP_SIZE, LIQUID_TYPE_DBC, SHADOW_MAP_SIZE,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext, RenderAssetUsages};
@@ -143,12 +143,16 @@ impl AssetLoader for AdtLoader {
         let mut bytes = Vec::new();
         reader.read_to_end(&mut bytes).await?;
         let to_io = |e: anyhow::Error| std::io::Error::other(format!("{e:#}"));
-        let tile = adt_to_tile_mesh(&bytes).map_err(to_io)?;
-        // An MH2O instance with no render path stays dry; say which, once per tile.
+        let (liquid_types, liquid_types_error) = read_liquid_types(ctx).await;
+        let tile = adt_to_tile_mesh(&bytes, &liquid_types).map_err(to_io)?;
+        // An MH2O instance with no rendered `LiquidType` row stays dry; say which, once per tile.
         if !tile.dropped_liquids.is_empty() {
             let named: Vec<String> = tile.dropped_liquids.iter().map(|d| d.to_string()).collect();
+            let unread = liquid_types_error
+                .map(|e| format!(" ({LIQUID_TYPE_DBC} unread: {e})"))
+                .unwrap_or_default();
             bevy::log::warn!(
-                "{}: {} MH2O instance(s) build no water surface: {}",
+                "{}: {} MH2O instance(s) build no water surface{unread}: {}",
                 ctx.path(),
                 named.len(),
                 named.join("; ")
@@ -251,6 +255,20 @@ impl AssetLoader for AdtLoader {
 
     fn extensions(&self) -> &[&str] {
         &["adt"]
+    }
+}
+
+/// `LiquidType.dbc` off the same `mpq://` source the tile and its layers come from, which is the
+/// selected profile's archive set. An unreadable table is an empty catalog, so every MH2O instance
+/// is reported as dropped rather than given a guessed kind; the error rides along for that report.
+async fn read_liquid_types(ctx: &mut LoadContext<'_>) -> (LiquidTypeCatalog, Option<String>) {
+    let bytes = match ctx.read_asset_bytes(mpq_url(LIQUID_TYPE_DBC)).await {
+        Ok(bytes) => bytes,
+        Err(e) => return (LiquidTypeCatalog::default(), Some(e.to_string())),
+    };
+    match LiquidTypeCatalog::from_bytes(&bytes) {
+        Ok(catalog) => (catalog, None),
+        Err(e) => (LiquidTypeCatalog::default(), Some(format!("{e:#}"))),
     }
 }
 
