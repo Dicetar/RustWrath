@@ -6864,6 +6864,58 @@ fn translate_gameplay(
         | WrathGameplayEvent::EquipmentSetList(_)
         | WrathGameplayEvent::EquipmentSetSaved(_)
         | WrathGameplayEvent::EquipmentSetUseResult(_) => Vec::new(),
+        // Decoded, but no app owner consumes these yet: threat meter, arena team, guild bank,
+        // calendar event detail and alerts, instance binds and boss frames, raid browser, LFG role
+        // check, boot vote and teleport error, realm firsts, barber shop, item refunds and the
+        // Wintergrasp battlefield manager. Each needs its own owner before it reaches the UI.
+        WrathGameplayEvent::LfgRoleCheckUpdate(_)
+        | WrathGameplayEvent::LfgBootProposalUpdate(_)
+        | WrathGameplayEvent::LfgTeleportDenied { .. }
+        | WrathGameplayEvent::RaidBrowserList(_)
+        | WrathGameplayEvent::HighestThreatUpdate(_)
+        | WrathGameplayEvent::ThreatUpdate(_)
+        | WrathGameplayEvent::ThreatRemove(_)
+        | WrathGameplayEvent::ThreatClear { .. }
+        | WrathGameplayEvent::ArenaTeamQueryResponse(_)
+        | WrathGameplayEvent::ArenaTeamRoster(_)
+        | WrathGameplayEvent::ArenaTeamStats(_)
+        | WrathGameplayEvent::ArenaTeamInvite(_)
+        | WrathGameplayEvent::ArenaTeamEvent(_)
+        | WrathGameplayEvent::ArenaTeamCommandResult(_)
+        | WrathGameplayEvent::GuildBankList(_)
+        | WrathGameplayEvent::GuildBankLog(_)
+        | WrathGameplayEvent::GuildPermissions(_)
+        | WrathGameplayEvent::GuildBankMoneyWithdrawn { .. }
+        | WrathGameplayEvent::GuildEventLog(_)
+        | WrathGameplayEvent::GuildBankText(_)
+        | WrathGameplayEvent::CalendarSendEvent(_)
+        | WrathGameplayEvent::CalendarEventInvite(_)
+        | WrathGameplayEvent::CalendarEventInviteRemoved(_)
+        | WrathGameplayEvent::CalendarEventStatus(_)
+        | WrathGameplayEvent::CalendarEventInviteAlert(_)
+        | WrathGameplayEvent::CalendarEventInviteRemovedAlert(_)
+        | WrathGameplayEvent::CalendarEventRemovedAlert(_)
+        | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
+        | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
+        | WrathGameplayEvent::CalendarNumPending { .. }
+        | WrathGameplayEvent::InstanceLockWarning(_)
+        | WrathGameplayEvent::EncounterFrame(_)
+        | WrathGameplayEvent::RaidGroupOnly(_)
+        | WrathGameplayEvent::InstanceSaveCreated { .. }
+        | WrathGameplayEvent::InstanceReset { .. }
+        | WrathGameplayEvent::InstanceResetFailed(_)
+        | WrathGameplayEvent::UpdateLastInstance { .. }
+        | WrathGameplayEvent::UpdateInstanceOwnership { .. }
+        | WrathGameplayEvent::ServerFirstAchievement(_)
+        | WrathGameplayEvent::EnableBarberShop
+        | WrathGameplayEvent::BarberShopResult { .. }
+        | WrathGameplayEvent::ItemRefundInfo(_)
+        | WrathGameplayEvent::ItemRefundResult(_)
+        | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
+        | WrathGameplayEvent::BattlefieldMgrEntered(_)
+        | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
+        | WrathGameplayEvent::BattlefieldMgrQueueResponse(_)
+        | WrathGameplayEvent::BattlefieldMgrEjected(_) => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,
             remaining_ms,

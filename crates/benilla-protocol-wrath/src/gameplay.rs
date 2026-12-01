@@ -14,12 +14,21 @@ use anyhow::Result;
 use crate::cast_failure;
 
 pub mod achievements;
+pub mod arena_team;
+pub mod barber;
+pub mod battlefield_mgr;
+pub mod calendar;
 pub mod economy;
 pub mod equipment_set;
+pub mod guild_bank;
+pub mod instance;
+pub mod item_refund;
 mod movement;
 mod mover_control;
 pub mod pet_talent;
+pub mod raid_browser;
 pub mod social;
+pub mod threat;
 pub mod wrath_systems;
 pub use movement::{MonsterFacing, MonsterMove};
 pub use mover_control::{MoveMode, SpeedKind, SplineMode};
@@ -256,7 +265,11 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_AUCTION_OWNER_LIST_RESULT
         | SMSG_AUCTION_BIDDER_LIST_RESULT
         | SMSG_SHOW_BANK
-        | SMSG_BUY_BANK_SLOT_RESULT => DecoderFamily::Economy,
+        | SMSG_BUY_BANK_SLOT_RESULT
+        | SMSG_ENABLE_BARBER_SHOP
+        | SMSG_BARBER_SHOP_RESULT
+        | SMSG_ITEM_REFUND_INFO_RESPONSE
+        | SMSG_ITEM_REFUND_RESULT => DecoderFamily::Economy,
         SMSG_GROUP_INVITE
         | SMSG_GROUP_CANCEL
         | SMSG_GROUP_DECLINE
@@ -281,7 +294,13 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_GUILD_DECLINE
         | MSG_RAID_TARGET_UPDATE_SERVER
         | MSG_RAID_READY_CHECK_SERVER
-        | MSG_RAID_READY_CHECK_CONFIRM_SERVER => DecoderFamily::Social,
+        | MSG_RAID_READY_CHECK_CONFIRM_SERVER
+        | SMSG_GUILD_BANK_LIST
+        | MSG_GUILD_BANK_LOG_QUERY_SERVER
+        | MSG_GUILD_PERMISSIONS_SERVER
+        | MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER
+        | MSG_GUILD_EVENT_LOG_QUERY_SERVER
+        | MSG_QUERY_GUILD_BANK_TEXT_SERVER => DecoderFamily::Social,
         SMSG_LFG_JOIN_RESULT
         | SMSG_LFG_QUEUE_STATUS
         | SMSG_LFG_UPDATE_PLAYER
@@ -290,6 +309,43 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_LFG_PARTY_INFO
         | SMSG_LFG_PLAYER_INFO
         | SMSG_LFG_PLAYER_REWARD
+        | SMSG_LFG_ROLE_CHECK_UPDATE
+        | SMSG_LFG_BOOT_PROPOSAL_UPDATE
+        | SMSG_LFG_TELEPORT_DENIED
+        | SMSG_UPDATE_LFG_LIST
+        | SMSG_HIGHEST_THREAT_UPDATE
+        | SMSG_THREAT_UPDATE
+        | SMSG_THREAT_REMOVE
+        | SMSG_THREAT_CLEAR
+        | SMSG_ARENA_TEAM_QUERY_RESPONSE
+        | SMSG_ARENA_TEAM_ROSTER
+        | SMSG_ARENA_TEAM_STATS
+        | SMSG_ARENA_TEAM_INVITE
+        | SMSG_ARENA_TEAM_EVENT
+        | SMSG_ARENA_TEAM_COMMAND_RESULT
+        | SMSG_CALENDAR_SEND_EVENT
+        | SMSG_CALENDAR_EVENT_INVITE
+        | SMSG_CALENDAR_EVENT_INVITE_REMOVED
+        | SMSG_CALENDAR_EVENT_STATUS
+        | SMSG_CALENDAR_EVENT_INVITE_ALERT
+        | SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT
+        | SMSG_CALENDAR_EVENT_REMOVED_ALERT
+        | SMSG_CALENDAR_EVENT_UPDATED_ALERT
+        | SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT
+        | SMSG_CALENDAR_SEND_NUM_PENDING
+        | SMSG_INSTANCE_LOCK_WARNING_QUERY
+        | SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT
+        | SMSG_RAID_GROUP_ONLY
+        | SMSG_INSTANCE_SAVE_CREATED
+        | SMSG_INSTANCE_RESET
+        | SMSG_INSTANCE_RESET_FAILED
+        | SMSG_UPDATE_LAST_INSTANCE
+        | SMSG_UPDATE_INSTANCE_OWNERSHIP
+        | SMSG_BATTLEFIELD_MGR_ENTRY_INVITE
+        | SMSG_BATTLEFIELD_MGR_ENTERED
+        | SMSG_BATTLEFIELD_MGR_QUEUE_INVITE
+        | SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE
+        | SMSG_BATTLEFIELD_MGR_EJECTED
         | SMSG_BATTLEFIELD_LIST
         | SMSG_BATTLEFIELD_STATUS
         | MSG_PVP_LOG_DATA_SERVER
@@ -2878,6 +2934,120 @@ pub enum ServerEvent {
     LfgPlayerReward(Box<wrath_systems::LfgPlayerReward>),
     /// `SMSG_BATTLEFIELD_LIST`: the battlemaster list with holiday/random rewards and instances.
     BattlefieldList(Box<wrath_systems::BattlefieldList>),
+    /// `SMSG_LFG_ROLE_CHECK_UPDATE`: the group's dungeon-finder role check.
+    LfgRoleCheckUpdate(Box<wrath_systems::LfgRoleCheckUpdate>),
+    /// `SMSG_LFG_BOOT_PROPOSAL_UPDATE`: a vote to kick a dungeon-finder group member.
+    LfgBootProposalUpdate(Box<wrath_systems::LfgBootProposalUpdate>),
+    /// `SMSG_LFG_TELEPORT_DENIED`: `LfgTeleportResult`.
+    LfgTeleportDenied {
+        reason: u32,
+    },
+    /// `SMSG_UPDATE_LFG_LIST`: the raid browser list.
+    RaidBrowserList(Box<raid_browser::RaidBrowserList>),
+    /// `SMSG_HIGHEST_THREAT_UPDATE`: a unit's threat list with its new top.
+    HighestThreatUpdate(Box<threat::ThreatList>),
+    /// `SMSG_THREAT_UPDATE`: a unit's threat list.
+    ThreatUpdate(Box<threat::ThreatList>),
+    /// `SMSG_THREAT_REMOVE`.
+    ThreatRemove(threat::ThreatRemove),
+    /// `SMSG_THREAT_CLEAR`: `unit`'s threat list was emptied.
+    ThreatClear {
+        unit: u64,
+    },
+    /// `SMSG_ARENA_TEAM_QUERY_RESPONSE`.
+    ArenaTeamQueryResponse(Box<arena_team::ArenaTeamQueryResponse>),
+    /// `SMSG_ARENA_TEAM_ROSTER`.
+    ArenaTeamRoster(Box<arena_team::ArenaTeamRoster>),
+    /// `SMSG_ARENA_TEAM_STATS`.
+    ArenaTeamStats(arena_team::ArenaTeamStats),
+    /// `SMSG_ARENA_TEAM_INVITE`.
+    ArenaTeamInvite(Box<arena_team::ArenaTeamInvite>),
+    /// `SMSG_ARENA_TEAM_EVENT`.
+    ArenaTeamEvent(Box<arena_team::ArenaTeamEvent>),
+    /// `SMSG_ARENA_TEAM_COMMAND_RESULT`.
+    ArenaTeamCommandResult(Box<arena_team::ArenaTeamCommandResult>),
+    /// `SMSG_GUILD_BANK_LIST`: one bank tab's contents.
+    GuildBankList(Box<guild_bank::GuildBankList>),
+    /// The `MSG_GUILD_BANK_LOG_QUERY` reply.
+    GuildBankLog(Box<guild_bank::GuildBankLog>),
+    /// The `MSG_GUILD_PERMISSIONS` reply.
+    GuildPermissions(Box<guild_bank::GuildPermissions>),
+    /// The `MSG_GUILD_BANK_MONEY_WITHDRAWN` reply: copper left to withdraw today.
+    GuildBankMoneyWithdrawn {
+        remaining: i32,
+    },
+    /// The `MSG_GUILD_EVENT_LOG_QUERY` reply.
+    GuildEventLog(Vec<guild_bank::GuildEventLogEntry>),
+    /// The `MSG_QUERY_GUILD_BANK_TEXT` reply.
+    GuildBankText(Box<guild_bank::GuildBankText>),
+    /// `SMSG_CALENDAR_SEND_EVENT`: one event with its invitees.
+    CalendarSendEvent(Box<calendar::CalendarSendEvent>),
+    /// `SMSG_CALENDAR_EVENT_INVITE`.
+    CalendarEventInvite(calendar::CalendarEventInviteAdded),
+    /// `SMSG_CALENDAR_EVENT_INVITE_REMOVED`.
+    CalendarEventInviteRemoved(calendar::CalendarEventInviteRemoved),
+    /// `SMSG_CALENDAR_EVENT_STATUS`.
+    CalendarEventStatus(calendar::CalendarEventStatus),
+    /// `SMSG_CALENDAR_EVENT_INVITE_ALERT`.
+    CalendarEventInviteAlert(Box<calendar::CalendarEventInviteAlert>),
+    /// `SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT`.
+    CalendarEventInviteRemovedAlert(calendar::CalendarEventInviteRemovedAlert),
+    /// `SMSG_CALENDAR_EVENT_REMOVED_ALERT`.
+    CalendarEventRemovedAlert(calendar::CalendarEventRemovedAlert),
+    /// `SMSG_CALENDAR_EVENT_UPDATED_ALERT`.
+    CalendarEventUpdatedAlert(Box<calendar::CalendarEventUpdatedAlert>),
+    /// `SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT`.
+    CalendarEventModeratorStatusAlert(calendar::CalendarEventModeratorStatusAlert),
+    /// `SMSG_CALENDAR_SEND_NUM_PENDING`: the player's pending invites.
+    CalendarNumPending {
+        pending: u32,
+    },
+    /// `SMSG_INSTANCE_LOCK_WARNING_QUERY`.
+    InstanceLockWarning(instance::InstanceLockWarning),
+    /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`: a boss-frame change.
+    EncounterFrame(instance::EncounterFrameUpdate),
+    /// `SMSG_RAID_GROUP_ONLY`.
+    RaidGroupOnly(instance::RaidGroupOnly),
+    /// `SMSG_INSTANCE_SAVE_CREATED`: the player was bound to the instance.
+    InstanceSaveCreated {
+        value: u32,
+    },
+    /// `SMSG_INSTANCE_RESET`.
+    InstanceReset {
+        map_id: u32,
+    },
+    /// `SMSG_INSTANCE_RESET_FAILED`.
+    InstanceResetFailed(instance::InstanceResetFailed),
+    /// `SMSG_UPDATE_LAST_INSTANCE`: a map with a permanent save.
+    UpdateLastInstance {
+        map_id: u32,
+    },
+    /// `SMSG_UPDATE_INSTANCE_OWNERSHIP`: whether the player holds any permanent save.
+    UpdateInstanceOwnership {
+        owns: bool,
+    },
+    /// `SMSG_SERVER_FIRST_ACHIEVEMENT`: a realm-first broadcast.
+    ServerFirstAchievement(Box<achievements::ServerFirstAchievement>),
+    /// `SMSG_ENABLE_BARBER_SHOP`: the player sat in a barber chair.
+    EnableBarberShop,
+    /// `SMSG_BARBER_SHOP_RESULT`: 0 done, 1 not enough money, 2 not seated.
+    BarberShopResult {
+        result: u32,
+    },
+    /// `SMSG_ITEM_REFUND_INFO_RESPONSE`.
+    ItemRefundInfo(Box<item_refund::ItemRefundInfo>),
+    /// `SMSG_ITEM_REFUND_RESULT`.
+    ItemRefundResult(Box<item_refund::ItemRefundResult>),
+    /// `SMSG_BATTLEFIELD_MGR_ENTRY_INVITE`: Wintergrasp asks the player to join the battle.
+    BattlefieldMgrEntryInvite(battlefield_mgr::BattlefieldEntryInvite),
+    /// `SMSG_BATTLEFIELD_MGR_ENTERED`.
+    BattlefieldMgrEntered(battlefield_mgr::BattlefieldEntered),
+    /// `SMSG_BATTLEFIELD_MGR_QUEUE_INVITE`.
+    BattlefieldMgrQueueInvite(battlefield_mgr::BattlefieldQueueInvite),
+    /// `SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE`.
+    BattlefieldMgrQueueResponse(battlefield_mgr::BattlefieldQueueResponse),
+    /// `SMSG_BATTLEFIELD_MGR_EJECTED`.
+    BattlefieldMgrEjected(battlefield_mgr::BattlefieldEjected),
     /// `SMSG_BATTLEFIELD_STATUS`: a queue slot and the optional queue/status arm.
     BattlefieldStatus(wrath_systems::BattlefieldStatus),
     /// `MSG_PVP_LOG_DATA`: the arena tail when present, winner and score rows.
@@ -3461,6 +3631,126 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
             .map(|reward| ServerEvent::LfgPlayerReward(Box::new(reward))),
         SMSG_BATTLEFIELD_LIST => wrath_systems::read_battlefield_list(body)
             .map(|list| ServerEvent::BattlefieldList(Box::new(list))),
+        SMSG_LFG_ROLE_CHECK_UPDATE => wrath_systems::read_lfg_role_check_update(body)
+            .map(|check| ServerEvent::LfgRoleCheckUpdate(Box::new(check))),
+        SMSG_LFG_BOOT_PROPOSAL_UPDATE => wrath_systems::read_lfg_boot_proposal_update(body)
+            .map(|boot| ServerEvent::LfgBootProposalUpdate(Box::new(boot))),
+        SMSG_LFG_TELEPORT_DENIED => wrath_systems::read_lfg_teleport_denied(body)
+            .map(|reason| ServerEvent::LfgTeleportDenied { reason }),
+        SMSG_UPDATE_LFG_LIST => raid_browser::read_update_lfg_list(body)
+            .map(|list| ServerEvent::RaidBrowserList(Box::new(list))),
+        SMSG_HIGHEST_THREAT_UPDATE => threat::read_highest_threat_update(body)
+            .map(|list| ServerEvent::HighestThreatUpdate(Box::new(list))),
+        SMSG_THREAT_UPDATE => {
+            threat::read_threat_update(body).map(|list| ServerEvent::ThreatUpdate(Box::new(list)))
+        }
+        SMSG_THREAT_REMOVE => threat::read_threat_remove(body).map(ServerEvent::ThreatRemove),
+        SMSG_THREAT_CLEAR => {
+            threat::read_threat_clear(body).map(|unit| ServerEvent::ThreatClear { unit })
+        }
+        SMSG_ARENA_TEAM_QUERY_RESPONSE => arena_team::read_arena_team_query_response(body)
+            .map(|team| ServerEvent::ArenaTeamQueryResponse(Box::new(team))),
+        SMSG_ARENA_TEAM_ROSTER => arena_team::read_arena_team_roster(body)
+            .map(|roster| ServerEvent::ArenaTeamRoster(Box::new(roster))),
+        SMSG_ARENA_TEAM_STATS => {
+            arena_team::read_arena_team_stats(body).map(ServerEvent::ArenaTeamStats)
+        }
+        SMSG_ARENA_TEAM_INVITE => arena_team::read_arena_team_invite(body)
+            .map(|invite| ServerEvent::ArenaTeamInvite(Box::new(invite))),
+        SMSG_ARENA_TEAM_EVENT => arena_team::read_arena_team_event(body)
+            .map(|event| ServerEvent::ArenaTeamEvent(Box::new(event))),
+        SMSG_ARENA_TEAM_COMMAND_RESULT => arena_team::read_arena_team_command_result(body)
+            .map(|result| ServerEvent::ArenaTeamCommandResult(Box::new(result))),
+        SMSG_GUILD_BANK_LIST => {
+            guild_bank::read_bank_list(body).map(|list| ServerEvent::GuildBankList(Box::new(list)))
+        }
+        MSG_GUILD_BANK_LOG_QUERY_SERVER => {
+            guild_bank::read_bank_log(body).map(|log| ServerEvent::GuildBankLog(Box::new(log)))
+        }
+        MSG_GUILD_PERMISSIONS_SERVER => guild_bank::read_permissions(body)
+            .map(|permissions| ServerEvent::GuildPermissions(Box::new(permissions))),
+        MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER => guild_bank::read_money_withdrawn(body)
+            .map(|remaining| ServerEvent::GuildBankMoneyWithdrawn { remaining }),
+        MSG_GUILD_EVENT_LOG_QUERY_SERVER => {
+            guild_bank::read_event_log(body).map(ServerEvent::GuildEventLog)
+        }
+        MSG_QUERY_GUILD_BANK_TEXT_SERVER => {
+            guild_bank::read_bank_text(body).map(|text| ServerEvent::GuildBankText(Box::new(text)))
+        }
+        SMSG_CALENDAR_SEND_EVENT => calendar::read_send_event(body)
+            .map(|event| ServerEvent::CalendarSendEvent(Box::new(event))),
+        SMSG_CALENDAR_EVENT_INVITE => {
+            calendar::read_event_invite(body).map(ServerEvent::CalendarEventInvite)
+        }
+        SMSG_CALENDAR_EVENT_INVITE_REMOVED => {
+            calendar::read_event_invite_removed(body).map(ServerEvent::CalendarEventInviteRemoved)
+        }
+        SMSG_CALENDAR_EVENT_STATUS => {
+            calendar::read_event_status(body).map(ServerEvent::CalendarEventStatus)
+        }
+        SMSG_CALENDAR_EVENT_INVITE_ALERT => calendar::read_event_invite_alert(body)
+            .map(|alert| ServerEvent::CalendarEventInviteAlert(Box::new(alert))),
+        SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT => calendar::read_event_invite_removed_alert(body)
+            .map(ServerEvent::CalendarEventInviteRemovedAlert),
+        SMSG_CALENDAR_EVENT_REMOVED_ALERT => {
+            calendar::read_event_removed_alert(body).map(ServerEvent::CalendarEventRemovedAlert)
+        }
+        SMSG_CALENDAR_EVENT_UPDATED_ALERT => calendar::read_event_updated_alert(body)
+            .map(|alert| ServerEvent::CalendarEventUpdatedAlert(Box::new(alert))),
+        SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT => {
+            calendar::read_event_moderator_status_alert(body)
+                .map(ServerEvent::CalendarEventModeratorStatusAlert)
+        }
+        SMSG_CALENDAR_SEND_NUM_PENDING => calendar::read_send_num_pending(body)
+            .map(|pending| ServerEvent::CalendarNumPending { pending }),
+        SMSG_INSTANCE_LOCK_WARNING_QUERY => {
+            instance::read_instance_lock_warning_query(body).map(ServerEvent::InstanceLockWarning)
+        }
+        SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT => {
+            instance::read_update_instance_encounter_unit(body).map(ServerEvent::EncounterFrame)
+        }
+        SMSG_RAID_GROUP_ONLY => {
+            instance::read_raid_group_only(body).map(ServerEvent::RaidGroupOnly)
+        }
+        SMSG_INSTANCE_SAVE_CREATED => instance::read_instance_save_created(body)
+            .map(|value| ServerEvent::InstanceSaveCreated { value }),
+        SMSG_INSTANCE_RESET => {
+            instance::read_instance_reset(body).map(|map_id| ServerEvent::InstanceReset { map_id })
+        }
+        SMSG_INSTANCE_RESET_FAILED => {
+            instance::read_instance_reset_failed(body).map(ServerEvent::InstanceResetFailed)
+        }
+        SMSG_UPDATE_LAST_INSTANCE => instance::read_update_last_instance(body)
+            .map(|map_id| ServerEvent::UpdateLastInstance { map_id }),
+        SMSG_UPDATE_INSTANCE_OWNERSHIP => instance::read_update_instance_ownership(body)
+            .map(|owns| ServerEvent::UpdateInstanceOwnership { owns }),
+        SMSG_SERVER_FIRST_ACHIEVEMENT => achievements::read_server_first_achievement(body)
+            .map(|first| ServerEvent::ServerFirstAchievement(Box::new(first))),
+        SMSG_ENABLE_BARBER_SHOP => {
+            barber::read_enable_barber_shop(body).map(|()| ServerEvent::EnableBarberShop)
+        }
+        SMSG_BARBER_SHOP_RESULT => barber::read_barber_shop_result(body)
+            .map(|result| ServerEvent::BarberShopResult { result }),
+        SMSG_ITEM_REFUND_INFO_RESPONSE => item_refund::read_item_refund_info_response(body)
+            .map(|info| ServerEvent::ItemRefundInfo(Box::new(info))),
+        SMSG_ITEM_REFUND_RESULT => item_refund::read_item_refund_result(body)
+            .map(|result| ServerEvent::ItemRefundResult(Box::new(result))),
+        SMSG_BATTLEFIELD_MGR_ENTRY_INVITE => {
+            battlefield_mgr::read_entry_invite(body).map(ServerEvent::BattlefieldMgrEntryInvite)
+        }
+        SMSG_BATTLEFIELD_MGR_ENTERED => {
+            battlefield_mgr::read_entered(body).map(ServerEvent::BattlefieldMgrEntered)
+        }
+        SMSG_BATTLEFIELD_MGR_QUEUE_INVITE => {
+            battlefield_mgr::read_queue_invite(body).map(ServerEvent::BattlefieldMgrQueueInvite)
+        }
+        SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE => {
+            battlefield_mgr::read_queue_request_response(body)
+                .map(ServerEvent::BattlefieldMgrQueueResponse)
+        }
+        SMSG_BATTLEFIELD_MGR_EJECTED => {
+            battlefield_mgr::read_ejected(body).map(ServerEvent::BattlefieldMgrEjected)
+        }
         SMSG_BATTLEFIELD_STATUS => {
             wrath_systems::read_battlefield_status(body).map(ServerEvent::BattlefieldStatus)
         }
@@ -6136,6 +6426,25 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(guid)
+    }
+    /// Reject bytes after a record's last field.
+    fn finish(&self) -> Result<()> {
+        if self.remaining() == 0 {
+            Ok(())
+        } else {
+            Err(DecodeError::trailing(self.remaining()).into())
+        }
+    }
+}
+
+/// Reject a declared count above the layout's bound before allocating for it.
+fn bounded_count(count: usize, max: usize, detail: &'static str) -> Result<usize> {
+    if count > max {
+        Err(DecodeError::invalid_count(detail)
+            .with_value(u32::try_from(count).unwrap_or(u32::MAX))
+            .into())
+    } else {
+        Ok(count)
     }
 }
 
