@@ -848,10 +848,16 @@ impl UnitTokens<'_, '_> {
                     None => (wrath.vehicle != 0).then_some(wrath.vehicle),
                 }
             }
-            UnitBase::Boss(row) => usize::try_from(row)
-                .ok()
-                .and_then(|row| wrath.and_then(|w| w.boss.get(row).copied()))
-                .filter(|&g| g != 0),
+            UnitBase::Boss(row) => {
+                let row = usize::try_from(row).ok()?;
+                let wrath = wrath?;
+                self.wrath_world
+                    .as_deref()
+                    .and_then(|view| view.encounter_units.get(row).map(|&(guid, _)| guid))
+                    .filter(|&guid| guid != 0)
+                    .or_else(|| wrath.boss.get(row).copied())
+                    .filter(|&guid| guid != 0)
+            }
         }
     }
 
@@ -2055,6 +2061,7 @@ mod tests {
         const FOCUS: u64 = 0x22;
         const VEHICLE: u64 = 0x21;
         const BOSS: u64 = 0xF130_0000_0000_00B0;
+        const LIVE_BOSS: u64 = 0xF130_0000_0000_00B1;
 
         let mut app = App::new();
         app.init_resource::<crate::ui_party::GroupState>()
@@ -2064,6 +2071,9 @@ mod tests {
                 vehicle: VEHICLE,
                 boss: [BOSS, 0, 0, 0],
             });
+        let mut live_view = crate::wrath::WrathWorldView::default();
+        live_view.encounter_units.push((LIVE_BOSS, 1));
+        app.insert_resource(live_view);
         let resolve = |app: &mut App, token: &str| {
             let token = token.to_string();
             app.world_mut()
@@ -2074,7 +2084,7 @@ mod tests {
         };
         assert_eq!(resolve(&mut app, "focus"), Some(FOCUS));
         assert_eq!(resolve(&mut app, "vehicle"), Some(VEHICLE));
-        assert_eq!(resolve(&mut app, "boss1"), Some(BOSS));
+        assert_eq!(resolve(&mut app, "boss1"), Some(LIVE_BOSS));
         assert_eq!(resolve(&mut app, "boss4"), None);
 
         app.insert_resource(WrathUnitTokens::default());

@@ -732,6 +732,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT`: one boss-frame state change.
+    EncounterFrame {
+        update: gameplay::instance::EncounterFrameUpdate,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_TOTEM_CREATED` (`0x3C4`): 0-based totem slot (`0..4`), totem unit GUID, duration in
     /// milliseconds, and summoning spell ID.
     TotemCreated {
@@ -2909,6 +2915,10 @@ pub struct WrathWorldView {
     /// Monotonic revision bumped on every `SMSG_TOTEM_CREATED` so a re-summon in the same slot
     /// triggers `PLAYER_TOTEM_UPDATE`.
     pub totem_revision: u64,
+    /// Boss units in the reference client's priority order: `(guid, priority)`.
+    pub encounter_units: Vec<(u64, u8)>,
+    /// Revision of the encounter list in this world scope.
+    pub encounter_revision: u64,
     /// Every unit's threat list in this world scope and the threat signals they raised
     /// (`SMSG_HIGHEST_THREAT_UPDATE`, `SMSG_THREAT_UPDATE`, `SMSG_THREAT_REMOVE`,
     /// `SMSG_THREAT_CLEAR`).
@@ -3123,6 +3133,8 @@ impl Default for WrathWorldView {
             combo_points_dirty: false,
             totems: [None; 4],
             totem_revision: 0,
+            encounter_units: Vec::new(),
+            encounter_revision: 0,
             threat: Default::default(),
             calendar: None,
             calendar_fetched: false,
@@ -3322,6 +3334,73 @@ impl WrathWorldView {
                 received_at,
             })
             .collect();
+    }
+
+    /// Apply the reference client's `CGInstanceEncounter_C` unit list update.
+    pub(crate) fn apply_encounter_frame(
+        &mut self,
+        update: &gameplay::instance::EncounterFrameUpdate,
+    ) {
+        const ENCOUNTER_UNIT_CAPACITY: usize = 16;
+        let mut changed = false;
+        match *update {
+            gameplay::instance::EncounterFrameUpdate::Engage { unit, priority } => {
+                if unit != 0
+                    && !self.encounter_units.iter().any(|&(guid, _)| guid == unit)
+                    && self.encounter_units.len() < ENCOUNTER_UNIT_CAPACITY
+                {
+                    self.encounter_units.push((unit, priority));
+                    changed = true;
+                }
+            }
+            gameplay::instance::EncounterFrameUpdate::Disengage { unit, .. } => {
+                if let Some(index) = self
+                    .encounter_units
+                    .iter()
+                    .position(|&(guid, _)| guid == unit)
+                {
+                    self.encounter_units.remove(index);
+                    changed = true;
+                }
+            }
+            gameplay::instance::EncounterFrameUpdate::UpdatePriority { unit, priority } => {
+                if let Some((_, current)) = self
+                    .encounter_units
+                    .iter_mut()
+                    .find(|(guid, _)| *guid == unit)
+                {
+                    *current = priority;
+                    changed = true;
+                }
+            }
+            gameplay::instance::EncounterFrameUpdate::RefreshFrames => {
+                // The reference re-sorts and signals this kind even when the order is unchanged.
+                changed = true;
+            }
+            gameplay::instance::EncounterFrameUpdate::AddTimer { .. }
+            | gameplay::instance::EncounterFrameUpdate::EnableObjective { .. }
+            | gameplay::instance::EncounterFrameUpdate::UpdateObjective { .. }
+            | gameplay::instance::EncounterFrameUpdate::DisableObjective { .. }
+            | gameplay::instance::EncounterFrameUpdate::Other(_) => {
+                // Timer and objective state is not modelled by the boss-frame owner.
+            }
+        }
+        if changed {
+            self.encounter_units.sort_by_key(|&(_, priority)| priority);
+            self.encounter_revision = self.encounter_revision.saturating_add(1);
+        }
+    }
+
+    /// Remove an encounter unit when its object leaves the digest, as unit teardown does in 12340.
+    fn clear_encounter_unit(&mut self, guid: u64) {
+        if let Some(index) = self
+            .encounter_units
+            .iter()
+            .position(|&(unit, _)| unit == guid)
+        {
+            self.encounter_units.remove(index);
+            self.encounter_revision = self.encounter_revision.saturating_add(1);
+        }
     }
 
     /// `SMSG_CONVERT_RUNE` changes only the slot's type; its cooldown and anchor stay.
@@ -3964,10 +4043,12 @@ impl WrathWorldView {
         });
     }
 
-    /// Clear every scoped rune/calendar/combat-log/LFG/threat fact on a session end or world
-    /// transfer.
+    /// Clear every scoped rune/calendar/combat-log/LFG/encounter/threat fact on a session end or
+    /// world transfer.
     fn clear_rune_calendar(&mut self) {
         self.runes.clear();
+        self.encounter_units.clear();
+        self.encounter_revision = 0;
         self.combo_points = (0, 0);
         self.combo_points_dirty = false;
         self.totems = [None; 4];
@@ -6873,6 +6954,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::RuneState(_)
         | WrathGameplayEvent::RunePower(_)
         | WrathGameplayEvent::ComboPoints(_)
+        // Encounter units are owned by `WrathWorldView::encounter_units`.
+        | WrathGameplayEvent::EncounterFrame(_)
         | WrathGameplayEvent::TotemCreated(_)
         | WrathGameplayEvent::EquipmentSetList(_)
         | WrathGameplayEvent::EquipmentSetSaved(_)
@@ -6913,7 +6996,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
         | WrathGameplayEvent::InstanceLockWarning(_)
-        | WrathGameplayEvent::EncounterFrame(_)
         | WrathGameplayEvent::RaidGroupOnly(_)
         | WrathGameplayEvent::InstanceSaveCreated { .. }
         | WrathGameplayEvent::InstanceReset { .. }
@@ -10932,6 +11014,20 @@ fn wrath_net_drain(
                     view.apply_combo_points(points, target);
                 }
             }
+            WrathFeedEvent::EncounterFrame {
+                update,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_encounter_frame(&update);
+                }
+            }
             WrathFeedEvent::TotemCreated {
                 slot,
                 guid,
@@ -12038,6 +12134,7 @@ fn wrath_net_drain(
     for guid in stale {
         view.entities.remove(&guid);
         view.clear_totem_by_guid(guid);
+        view.clear_encounter_unit(guid);
         // `CGUnit_C` teardown clears the unit's own threat list (`Unit_C.cpp:10519`).
         view.threat.clear_unit(guid);
         changes.removed.push(guid);
@@ -16794,6 +16891,13 @@ fn run_recorded_session(
                             feed.push_event(WrathFeedEvent::ComboPoints {
                                 target: combo.target,
                                 points: combo.points,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::EncounterFrame(update)) => {
+                            feed.push_event(WrathFeedEvent::EncounterFrame {
+                                update,
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });
@@ -21865,6 +21969,54 @@ mod field_audit_tests {
         );
         assert!(pairs.contains(&(129, 0.5f32.to_bits())));
         assert!(pairs.contains(&(173, 5)));
+    }
+
+    #[test]
+    fn encounter_units_order_by_priority_and_handle_disengage_refresh() {
+        use benilla_protocol_wrath::gameplay::instance::EncounterFrameUpdate;
+
+        let mut view = super::WrathWorldView::default();
+        view.apply_encounter_frame(&EncounterFrameUpdate::Engage {
+            unit: 0x30,
+            priority: 3,
+        });
+        view.apply_encounter_frame(&EncounterFrameUpdate::Engage {
+            unit: 0x20,
+            priority: 1,
+        });
+        view.apply_encounter_frame(&EncounterFrameUpdate::Engage {
+            unit: 0x10,
+            priority: 2,
+        });
+        view.apply_encounter_frame(&EncounterFrameUpdate::Engage {
+            unit: 0x40,
+            priority: 1,
+        });
+        assert_eq!(
+            view.encounter_units,
+            [(0x20, 1), (0x40, 1), (0x10, 2), (0x30, 3)]
+        );
+
+        let revision = view.encounter_revision;
+        view.apply_encounter_frame(&EncounterFrameUpdate::UpdatePriority {
+            unit: 0x30,
+            priority: 0,
+        });
+        assert_eq!(
+            view.encounter_units,
+            [(0x30, 0), (0x20, 1), (0x40, 1), (0x10, 2)]
+        );
+        assert_eq!(view.encounter_revision, revision + 1);
+
+        view.apply_encounter_frame(&EncounterFrameUpdate::Disengage {
+            unit: 0x10,
+            priority: 0,
+        });
+        assert_eq!(view.encounter_units, [(0x20, 1), (0x40, 1), (0x30, 3)]);
+        let revision = view.encounter_revision;
+        view.apply_encounter_frame(&EncounterFrameUpdate::RefreshFrames);
+        assert_eq!(view.encounter_units, [(0x20, 1), (0x30, 3)]);
+        assert_eq!(view.encounter_revision, revision + 1);
     }
 
     #[test]
