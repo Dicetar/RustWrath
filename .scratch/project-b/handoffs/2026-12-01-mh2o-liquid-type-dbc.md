@@ -1,9 +1,9 @@
 # MH2O liquid kind from LiquidType.dbc (issue 21, ticket 1)
-Status: in progress
+Status: landed
 Owner: Claude Code / Opus 5.5 / ClaudeJR side session
 Branch: oc/mh2o-liquid-type-dbc
 Issue: 21 (ticket 1, `.scratch/project-b/issues/21-route-water-and-collision.md`)
-Next: landing push to `main`, read the one CI run
+Next: none; owner checks below
 Files: crates/benilla-formats/src/liquid_type.rs, crates/benilla-formats/src/liquid.rs, crates/benilla-formats/src/lib.rs, crates/benilla-formats/src/terrain.rs, crates/benilla-assets/src/adt.rs, crates/benilla-formats/examples/liquid_depth_census.rs
 
 ## What changed
@@ -58,3 +58,10 @@ row is now dropped and logged.
 2. In the same log, grep `build no water surface`. Any line names the tile, chunk and
    `liquid_type` id (plus sound bank, or the `LiquidType.dbc unread` reason). Each one is a
    ledger row for C03, not a bug to patch with a guess.
+
+## Result
+
+Landed on `main` as `9ac3e8c7e`. CI 46757771557 is green (windows, gates): it compiles and the
+tests pass. `benilla-formats` ran `liquid_type::tests::liquid_type_catalog_resolves_the_route_water_row`,
+`liquid_type::tests::an_unknown_liquid_type_id_is_reported_not_guessed` and both
+`liquid::mh2o_fixture_tests`. The rendered water is not checked (owner checks above).

@@ -955,6 +955,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// One `SMSG_BATTLEFIELD_MGR_*` message, the stock frame's `BATTLEFIELD_MGR_*` signals.
+    BattlefieldMgr {
+        event: WrathBattlefieldMgrEvent,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_ITEM_REFUND_INFO_RESPONSE`: one refundable purchase's receipt.
     ItemRefundInfo {
         info: gameplay::item_refund::ItemRefundInfo,
@@ -2410,6 +2416,44 @@ pub struct WrathServerClock {
     pub reset_in_secs: u32,
 }
 
+/// One 12340 battlefield-manager message, the payload its `BATTLEFIELD_MGR_*` signal carries
+/// (`BattlefieldInfo.cpp:1084-1277`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrathBattlefieldMgrEvent {
+    /// `SMSG_BATTLEFIELD_MGR_ENTRY_INVITE`: `BATTLEFIELD_MGR_ENTRY_INVITE(queueID)`.
+    EntryInvite {
+        battle_id: u32,
+        zone_id: u32,
+        accept_by: u32,
+    },
+    /// `SMSG_BATTLEFIELD_MGR_ENTERED`: `BATTLEFIELD_MGR_ENTERED(queueID, invited, onOffense)`,
+    /// with `CLEARED_AFK` as a system line when the packet asks for it.
+    Entered {
+        battle_id: u32,
+        invited: bool,
+        on_offense: bool,
+        clear_afk: bool,
+    },
+    /// `SMSG_BATTLEFIELD_MGR_QUEUE_INVITE`: `BATTLEFIELD_MGR_QUEUE_INVITE(queueID, warmup)`.
+    QueueInvite { battle_id: u32, warmup: bool },
+    /// `SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE`:
+    /// `BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE(queueID, accepted, warmup, inArea, loggingIn)`.
+    QueueResponse {
+        battle_id: u32,
+        accepted: bool,
+        warmup: bool,
+        logging_in: bool,
+    },
+    /// `SMSG_BATTLEFIELD_MGR_EJECTED`:
+    /// `BATTLEFIELD_MGR_EJECTED(queueID, reason == 8, relocated, battleStatus == 2, reason == 10)`.
+    Ejected {
+        battle_id: u32,
+        reason: u8,
+        battle_status: u8,
+        relocated: bool,
+    },
+}
+
 /// One held refundable purchase, `SMSG_ITEM_REFUND_INFO_RESPONSE` and the packet count that
 /// last replaced it (the UI feed's change memo and the model row's cap order).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3164,6 +3208,11 @@ pub struct WrathWorldView {
     /// Monotonic count of `SMSG_LFG_TELEPORT_DENIED` packets applied in this scope; each one
     /// posts its error line.
     pub lfg_teleport_denied_serial: u64,
+    /// The last `SMSG_BATTLEFIELD_MGR_*` message in this scope, for the stock frame's signal.
+    pub battlefield_mgr: Option<WrathBattlefieldMgrEvent>,
+    /// Monotonic count of `SMSG_BATTLEFIELD_MGR_*` packets applied in this scope; the feed posts
+    /// each one's signal once.
+    pub battlefield_mgr_serial: u64,
     /// The refundable purchases held in this scope, by the item object's guid.
     pub item_refunds: BTreeMap<u64, WrathItemRefundRow>,
     /// Monotonic count of `SMSG_ITEM_REFUND_INFO_RESPONSE` packets applied in this scope.
@@ -3315,6 +3364,8 @@ impl Default for WrathWorldView {
             lfg_boot_proposal_serial: 0,
             lfg_teleport_denied: None,
             lfg_teleport_denied_serial: 0,
+            battlefield_mgr: None,
+            battlefield_mgr_serial: 0,
             item_refunds: BTreeMap::new(),
             item_refund_revision: 0,
             item_refund_result: None,
@@ -3634,6 +3685,13 @@ impl WrathWorldView {
     fn apply_lfg_teleport_denied(&mut self, reason: u32) {
         self.lfg_teleport_denied_serial = self.lfg_teleport_denied_serial.saturating_add(1);
         self.lfg_teleport_denied = Some(reason);
+    }
+
+    /// Adopt one decoded `SMSG_BATTLEFIELD_MGR_*` message. The handler is event-only, so the row is
+    /// the signal's payload and the serial its once-per-packet memo.
+    fn apply_battlefield_mgr(&mut self, event: WrathBattlefieldMgrEvent) {
+        self.battlefield_mgr_serial = self.battlefield_mgr_serial.saturating_add(1);
+        self.battlefield_mgr = Some(event);
     }
 
     /// Adopt one decoded `SMSG_ITEM_REFUND_INFO_RESPONSE`: the row replaces the item's previous
@@ -4260,6 +4318,8 @@ impl WrathWorldView {
         self.lfg_boot_proposal_serial = 0;
         self.lfg_teleport_denied = None;
         self.lfg_teleport_denied_serial = 0;
+        self.battlefield_mgr = None;
+        self.battlefield_mgr_serial = 0;
         self.item_refunds.clear();
         self.item_refund_revision = 0;
         self.item_refund_result = None;
@@ -7157,6 +7217,11 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgTeleportDenied { .. }
         | WrathGameplayEvent::ItemRefundInfo(_)
         | WrathGameplayEvent::ItemRefundResult(_)
+        | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
+        | WrathGameplayEvent::BattlefieldMgrEntered(_)
+        | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
+        | WrathGameplayEvent::BattlefieldMgrQueueResponse(_)
+        | WrathGameplayEvent::BattlefieldMgrEjected(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -7179,8 +7244,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, guild bank,
         // calendar event detail and alerts, instance binds and boss frames, raid browser, realm
-        // firsts, barber shop, item refunds and the Wintergrasp battlefield manager. Each needs its
-        // own owner before it reaches the UI.
+        // firsts, barber shop and item refunds. Each needs its own owner before it reaches the UI.
         WrathGameplayEvent::RaidBrowserList(_)
         | WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
@@ -7204,11 +7268,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::ServerFirstAchievement(_)
         | WrathGameplayEvent::EnableBarberShop
         | WrathGameplayEvent::BarberShopResult { .. }
-        | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
-        | WrathGameplayEvent::BattlefieldMgrEntered(_)
-        | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
-        | WrathGameplayEvent::BattlefieldMgrQueueResponse(_)
-        | WrathGameplayEvent::BattlefieldMgrEjected(_) => Vec::new(),
+        => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,
             remaining_ms,
@@ -8783,6 +8843,38 @@ fn wrath_tap_commands(
                         benilla_protocol_wrath::opcode::CMSG_LFG_SET_BOOT_VOTE,
                         gameplay::wrath_systems::encode_lfg_set_boot_vote(vote),
                     ))
+                }
+            }
+            ClientCommand::BattlefieldMgr {
+                request,
+                session_epoch,
+                world_generation,
+            } => {
+                use benilla_ui::script::WrathBattlefieldRequest as R;
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some(match request {
+                        R::EntryInviteResponse { battle_id, accept } => (
+                            benilla_protocol_wrath::opcode::CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE,
+                            gameplay::battlefield_mgr::encode_entry_invite_response(battle_id, accept),
+                        ),
+                        R::QueueInviteResponse { battle_id, accept } => (
+                            benilla_protocol_wrath::opcode::CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE,
+                            gameplay::battlefield_mgr::encode_queue_invite_response(battle_id, accept),
+                        ),
+                        R::QueueRequest { battle_id } => (
+                            benilla_protocol_wrath::opcode::CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST,
+                            gameplay::battlefield_mgr::encode_queue_request(battle_id),
+                        ),
+                        R::ExitRequest { battle_id } => (
+                            benilla_protocol_wrath::opcode::CMSG_BATTLEFIELD_MGR_EXIT_REQUEST,
+                            gameplay::battlefield_mgr::encode_exit_request(battle_id),
+                        ),
+                    })
                 }
             }
             ClientCommand::ItemRefund {
@@ -12008,6 +12100,20 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.apply_lfg_teleport_denied(reason);
+                }
+            }
+            WrathFeedEvent::BattlefieldMgr {
+                event,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_battlefield_mgr(event);
                 }
             }
             WrathFeedEvent::ItemRefundInfo {
@@ -17683,6 +17789,63 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::LfgTeleportDenied { reason }) => {
                             feed.push_event(WrathFeedEvent::LfgTeleportDenied {
                                 reason,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrEntryInvite(invite)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::EntryInvite {
+                                    battle_id: invite.battle_id,
+                                    zone_id: invite.zone_id,
+                                    accept_by: invite.accept_by,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrEntered(entered)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::Entered {
+                                    battle_id: entered.battle_id,
+                                    invited: entered.unknown1 != 0,
+                                    on_offense: entered.unknown2 != 0,
+                                    clear_afk: entered.clear_afk,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrQueueInvite(invite)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::QueueInvite {
+                                    battle_id: invite.battle_id,
+                                    warmup: invite.warmup,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrQueueResponse(response)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::QueueResponse {
+                                    battle_id: response.battle_id,
+                                    accepted: response.accepted,
+                                    warmup: response.warmup,
+                                    logging_in: response.has_room,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrEjected(ejected)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::Ejected {
+                                    battle_id: ejected.battle_id,
+                                    reason: ejected.reason,
+                                    battle_status: ejected.battle_status,
+                                    relocated: ejected.relocated,
+                                },
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

@@ -2012,6 +2012,13 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// A battlefield-manager send (`CMSG_BATTLEFIELD_MGR_*`), scoped to the active Wrath world
+    /// generation.
+    BattlefieldMgr {
+        request: benilla_ui::script::WrathBattlefieldRequest,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_ITEM_REFUND`, scoped to the active Wrath world generation.
     ItemRefund {
         item_guid: u64,
