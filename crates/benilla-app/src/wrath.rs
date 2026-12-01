@@ -955,6 +955,18 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_ITEM_REFUND_INFO_RESPONSE`: one refundable purchase's receipt.
+    ItemRefundInfo {
+        info: gameplay::item_refund::ItemRefundInfo,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `SMSG_ITEM_REFUND_RESULT`: a refund's outcome, its lines once per packet.
+    ItemRefundResult {
+        result: gameplay::item_refund::ItemRefundResult,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_LFG_PLAYER_REWARD`: the completed dungeon's slot and completion rewards.
     LfgPlayerReward {
         reward: gameplay::wrath_systems::LfgPlayerReward,
@@ -2398,6 +2410,14 @@ pub struct WrathServerClock {
     pub reset_in_secs: u32,
 }
 
+/// One held refundable purchase, `SMSG_ITEM_REFUND_INFO_RESPONSE` and the packet count that
+/// last replaced it (the UI feed's change memo and the model row's cap order).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrathItemRefundRow {
+    pub info: gameplay::item_refund::ItemRefundInfo,
+    pub revision: u64,
+}
+
 /// `/played`'s answer with 12340's `TriggerScriptEvent` meaning preserved. `true` is the
 /// script-triggered form, which does not request the normal chat display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3144,6 +3164,17 @@ pub struct WrathWorldView {
     /// Monotonic count of `SMSG_LFG_TELEPORT_DENIED` packets applied in this scope; each one
     /// posts its error line.
     pub lfg_teleport_denied_serial: u64,
+    /// The refundable purchases held in this scope, by the item object's guid.
+    pub item_refunds: BTreeMap<u64, WrathItemRefundRow>,
+    /// Monotonic count of `SMSG_ITEM_REFUND_INFO_RESPONSE` packets applied in this scope.
+    pub item_refund_revision: u64,
+    /// The last decoded `SMSG_ITEM_REFUND_RESULT` in this scope.
+    pub item_refund_result: Option<gameplay::item_refund::ItemRefundResult>,
+    /// Monotonic count of `SMSG_ITEM_REFUND_RESULT` packets applied in this scope; the feed posts
+    /// the packet's lines once per increment.
+    pub item_refund_result_serial: u64,
+    /// `GetTime()` seconds at which `played_time` landed, `CGPlayer_C::m_playedTimeBase`.
+    pub played_time_at: f64,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
     pub next_cast_count: u8,
 }
@@ -3284,6 +3315,11 @@ impl Default for WrathWorldView {
             lfg_boot_proposal_serial: 0,
             lfg_teleport_denied: None,
             lfg_teleport_denied_serial: 0,
+            item_refunds: BTreeMap::new(),
+            item_refund_revision: 0,
+            item_refund_result: None,
+            item_refund_result_serial: 0,
+            played_time_at: 0.0,
             next_cast_count: 1,
             empty: (),
         }
@@ -3598,6 +3634,26 @@ impl WrathWorldView {
     fn apply_lfg_teleport_denied(&mut self, reason: u32) {
         self.lfg_teleport_denied_serial = self.lfg_teleport_denied_serial.saturating_add(1);
         self.lfg_teleport_denied = Some(reason);
+    }
+
+    /// Adopt one decoded `SMSG_ITEM_REFUND_INFO_RESPONSE`: the row replaces the item's previous
+    /// receipt, and the packet count stamps it for the feed and the model's bounded map.
+    fn apply_item_refund_info(&mut self, info: gameplay::item_refund::ItemRefundInfo) {
+        self.item_refund_revision = self.item_refund_revision.saturating_add(1);
+        self.item_refunds.insert(
+            info.item,
+            WrathItemRefundRow {
+                info,
+                revision: self.item_refund_revision,
+            },
+        );
+    }
+
+    /// Adopt one decoded `SMSG_ITEM_REFUND_RESULT`. The message is a one-shot chat/error burst, so
+    /// the row exists only for the feed to read its lines once.
+    fn apply_item_refund_result(&mut self, result: gameplay::item_refund::ItemRefundResult) {
+        self.item_refund_result_serial = self.item_refund_result_serial.saturating_add(1);
+        self.item_refund_result = Some(result);
     }
 
     /// Adopt one decoded `SMSG_LFG_PARTY_INFO`. The party rows are a replaceable snapshot; the
@@ -4204,6 +4260,11 @@ impl WrathWorldView {
         self.lfg_boot_proposal_serial = 0;
         self.lfg_teleport_denied = None;
         self.lfg_teleport_denied_serial = 0;
+        self.item_refunds.clear();
+        self.item_refund_revision = 0;
+        self.item_refund_result = None;
+        self.item_refund_result_serial = 0;
+        self.played_time_at = 0.0;
     }
 }
 
@@ -7025,6 +7086,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgRoleCheckUpdate(_)
         | WrathGameplayEvent::LfgBootProposalUpdate(_)
         | WrathGameplayEvent::LfgTeleportDenied { .. }
+        | WrathGameplayEvent::ItemRefundInfo(_)
+        | WrathGameplayEvent::ItemRefundResult(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -7079,8 +7142,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::ServerFirstAchievement(_)
         | WrathGameplayEvent::EnableBarberShop
         | WrathGameplayEvent::BarberShopResult { .. }
-        | WrathGameplayEvent::ItemRefundInfo(_)
-        | WrathGameplayEvent::ItemRefundResult(_)
         | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
         | WrathGameplayEvent::BattlefieldMgrEntered(_)
         | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
@@ -8659,6 +8720,23 @@ fn wrath_tap_commands(
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_LFG_SET_BOOT_VOTE,
                         gameplay::wrath_systems::encode_lfg_set_boot_vote(vote),
+                    ))
+                }
+            }
+            ClientCommand::ItemRefund {
+                item_guid,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ITEM_REFUND,
+                        gameplay::item_refund::encode_item_refund(item_guid),
                     ))
                 }
             }
@@ -11036,6 +11114,7 @@ fn wrath_net_drain(
                         level,
                         trigger_script_event,
                     });
+                    view.played_time_at = ui_now_seconds;
                 }
             }
             WrathFeedEvent::EquipmentSet {
@@ -11863,6 +11942,34 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.apply_lfg_teleport_denied(reason);
+                }
+            }
+            WrathFeedEvent::ItemRefundInfo {
+                info,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_item_refund_info(info);
+                }
+            }
+            WrathFeedEvent::ItemRefundResult {
+                result,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_item_refund_result(result);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -17514,6 +17621,20 @@ fn run_recorded_session(
                                 world_generation: session.world_generation(),
                             });
                         }
+                        Ok(WrathGameplayEvent::ItemRefundInfo(info)) => {
+                            feed.push_event(WrathFeedEvent::ItemRefundInfo {
+                                info: *info,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ItemRefundResult(result)) => {
+                            feed.push_event(WrathFeedEvent::ItemRefundResult {
+                                result: *result,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
                         Ok(event @ WrathGameplayEvent::InventoryFailure {
                             reason,
                             item,
@@ -19368,6 +19489,49 @@ mod tests {
         assert!(view.lfg_boot_proposal.is_none());
         assert_eq!(view.lfg_teleport_denied_serial, 0);
         assert!(view.lfg_teleport_denied.is_none());
+    }
+
+    /// `SMSG_ITEM_REFUND_INFO_RESPONSE` replaces the receipt under the item guid and bumps the
+    /// packet count; `SMSG_ITEM_REFUND_RESULT` bumps its own. A scope clear drops both.
+    #[test]
+    fn item_refund_rows_replace_and_clear_with_the_scope() {
+        use benilla_protocol_wrath::gameplay::item_refund::{
+            ItemRefundInfo, ItemRefundResult, RefundCost,
+        };
+
+        let info = |item: u64, money: u32| ItemRefundInfo {
+            item,
+            cost: RefundCost {
+                money,
+                ..Default::default()
+            },
+            played_since_purchase: 10,
+            ..Default::default()
+        };
+        let mut view = WrathWorldView::default();
+        view.apply_item_refund_info(info(0x77, 100));
+        view.apply_item_refund_info(info(0x77, 200));
+        view.apply_item_refund_info(info(0x88, 50));
+        assert_eq!(view.item_refund_revision, 3);
+        assert_eq!(view.item_refunds.len(), 2);
+        assert_eq!(
+            view.item_refunds.get(&0x77).map(|row| row.info.cost.money),
+            Some(200)
+        );
+        assert_eq!(
+            view.item_refunds.get(&0x77).map(|row| row.revision),
+            Some(2)
+        );
+
+        view.apply_item_refund_result(ItemRefundResult::default());
+        assert_eq!(view.item_refund_result_serial, 1);
+        assert!(view.item_refund_result.is_some());
+
+        view.clear_rune_calendar();
+        assert!(view.item_refunds.is_empty());
+        assert_eq!(view.item_refund_revision, 0);
+        assert_eq!(view.item_refund_result_serial, 0);
+        assert!(view.item_refund_result.is_none());
     }
 
     /// `SMSG_LFG_PLAYER_INFO` and `SMSG_LFG_PARTY_INFO` bump the same UI lock/random serial;

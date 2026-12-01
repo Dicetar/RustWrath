@@ -345,6 +345,37 @@ impl super::Model {
     }
 }
 
+/// The bag slot a refund binding reads: `isEquipped` truthy names the player's own backpack
+/// (`m_bag`, a 1-based slot up to 19), else `CGContainerInfo::GetLuaBagAndSlot`'s answer.
+fn refund_slot(model: &Model, bag: i64, slot: u32, equipped: bool) -> Option<&ContainerSlot> {
+    if equipped {
+        if slot == 0 || slot > 19 {
+            return None;
+        }
+        model.bag_slot(0, slot)
+    } else {
+        model.bag_slot(bag, slot)
+    }
+}
+
+/// `CGPlayer_C::GetPlayedTime()` (`0x6CF440`): the held total advanced by the `GetTime()`
+/// seconds since it was set (`m_playedTime + now - m_playedTimeBase`), 0 while no
+/// `SMSG_PLAYED_TIME` has arrived (`m_playedTime < 0` reads 0).
+fn played_time(model: &Model) -> i64 {
+    let elapsed = if model.wrath_played_total_at > 0.0 {
+        (model.now - model.wrath_played_total_at).max(0.0) as i64
+    } else {
+        0
+    };
+    i64::from(model.wrath_played_total) + elapsed
+}
+
+/// The reference's `m_refundTimeLeft + 7200 - GetPlayedTime()`: the seconds of the two-hour
+/// refund window left. Zero or below is expired, which every getter answers with no values.
+fn refund_time_left(model: &Model, data: &super::model::WrathItemRefundData) -> i64 {
+    i64::from(data.refund_time_left) + 7200 - played_time(model)
+}
+
 impl super::UiScript {
     /// Push one bag's snapshot, or remove it with `None`; cooldowns arrive in ms on the `GetTime`
     /// clock and are stored in seconds.
@@ -1071,15 +1102,167 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         )?;
         // 12340 refund / extended-price and free-slot helpers called by `ContainerFrame.lua:632`
         // and `MainMenuBarBagButtons.lua`.
+        //
+        // `GetContainerItemPurchaseInfo(bag, slot[, isEquipped])` (`ContainerFrame_Scripts.cpp:690`,
+        // `0x5D8D80`): `(money, honorPoints, arenaPoints, itemCount, timeLeft)` from the receipt
+        // `SMSG_ITEM_REFUND_INFO_RESPONSE` left on the item object, or no values when there is no
+        // receipt, the item carries enchantments, or the two-hour window has run out.
         lua.globals().set(
             "GetContainerItemPurchaseInfo",
-            // No refund receipt owner exists yet. Native 12340 returns no values without one;
-            // numeric zero would falsely advertise purchase data to Lua presence checks.
-            lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
+            lua.create_function(|lua, args: MultiValue| -> mlua::Result<MultiValue> {
+                let usage = "Usage: GetContainerItemPurchaseInfo(index, slot[, isEquipped])";
+                let bag = i64::from(binding_abi::number_arg(
+                    lua,
+                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?);
+                let slot = binding_abi::index_arg32(
+                    lua,
+                    args.get(1).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?;
+                let equipped = binding_abi::coerced_number(lua, args.get(2).cloned()) != 0.0;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(slot) = refund_slot(&model, bag, slot, equipped) else {
+                    return Ok(MultiValue::new());
+                };
+                if slot.guid == 0 || !slot.enchants.is_empty() {
+                    return Ok(MultiValue::new());
+                }
+                let Some(data) = model.wrath_item_refunds.get(&slot.guid).copied() else {
+                    return Ok(MultiValue::new());
+                };
+                let time_left = refund_time_left(&model, &data);
+                if time_left <= 0 {
+                    return Ok(MultiValue::new());
+                }
+                let item_count = data.items.iter().filter(|(_, count)| *count > 0).count() as i64;
+                Ok(MultiValue::from_vec(vec![
+                    Value::Integer(i64::from(data.money)),
+                    Value::Integer(i64::from(data.honor)),
+                    Value::Integer(i64::from(data.arena)),
+                    Value::Integer(item_count),
+                    Value::Integer(time_left),
+                ]))
+            })?,
         )?;
+        // `GetContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])`
+        // (`ContainerFrame_Scripts.cpp:1018`, `0x5D8F70`): the wanted non-empty extended-cost
+        // slot's `(texture, count, itemLink)`, the icon and link nil when the template is unknown.
         lua.globals().set(
             "GetContainerItemPurchaseItem",
-            lua.create_function(|_, _: MultiValue| Ok(MultiValue::new()))?,
+            lua.create_function(|lua, args: MultiValue| -> mlua::Result<MultiValue> {
+                let usage = "Usage: ContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])";
+                let bag = i64::from(binding_abi::number_arg(
+                    lua,
+                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?);
+                let slot = binding_abi::index_arg32(
+                    lua,
+                    args.get(1).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?;
+                let wanted = i64::from(binding_abi::index_arg32(
+                    lua,
+                    args.get(2).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?)
+                .wrapping_sub(1);
+                let equipped = binding_abi::coerced_number(lua, args.get(3).cloned()) != 0.0;
+                if wanted < 0 {
+                    return Ok(MultiValue::new());
+                }
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(slot) = refund_slot(&model, bag, slot, equipped) else {
+                    return Ok(MultiValue::new());
+                };
+                if slot.guid == 0 || !slot.enchants.is_empty() {
+                    return Ok(MultiValue::new());
+                }
+                let Some(data) = model.wrath_item_refunds.get(&slot.guid).copied() else {
+                    return Ok(MultiValue::new());
+                };
+                if refund_time_left(&model, &data) <= 0 {
+                    return Ok(MultiValue::new());
+                }
+                let Some((item_id, count)) = data
+                    .items
+                    .iter()
+                    .filter(|(id, count)| *id != 0 && *count > 0)
+                    .nth(wanted as usize)
+                    .copied()
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let template = model.item_templates.get(&item_id);
+                let texture = match template.and_then(|t| t.icon.clone()) {
+                    Some(icon) => Value::String(lua.create_string(&icon)?),
+                    None => Value::Nil,
+                };
+                let link = match template {
+                    Some(t) => Value::String(lua.create_string(
+                        &super::item_stats::item_link_for_target(
+                            model.target,
+                            item_id,
+                            &t.name,
+                            t.quality,
+                        ),
+                    )?),
+                    None => Value::Nil,
+                };
+                Ok(MultiValue::from_vec(vec![
+                    texture,
+                    Value::Integer(i64::from(count)),
+                    link,
+                ]))
+            })?,
+        )?;
+        // `ContainerRefundItemPurchase(bag, slot[, isEquipped])`
+        // (`ContainerFrame_Scripts.cpp:1115`, `0x5D91B0`): the refund request. The reference sends
+        // `CMSG_ITEM_PURCHASE_REFUND` (0x4B4) with the item's guid while a receipt is held and a
+        // merchant is open, and raises `ERR_INTERNAL_BAG_ERROR` otherwise.
+        lua.globals().set(
+            "ContainerRefundItemPurchase",
+            lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+                let usage = "Usage: ContainerRefundItemPurchase(index, slot[, isEquipped])";
+                let bag = i64::from(binding_abi::number_arg(
+                    lua,
+                    args.get(0).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?);
+                let slot = binding_abi::index_arg32(
+                    lua,
+                    args.get(1).cloned().unwrap_or(Value::Nil),
+                    usage,
+                )?;
+                let equipped = binding_abi::coerced_number(lua, args.get(2).cloned()) != 0.0;
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let resolved = refund_slot(&model, bag, slot, equipped)
+                    .filter(|slot| slot.guid != 0 && slot.enchants.is_empty())
+                    .map(|slot| slot.guid);
+                let refundable = resolved
+                    .filter(|guid| model.wrath_item_refunds.contains_key(guid))
+                    .filter(|_| model.merchant.is_some());
+                let Some(item_guid) = refundable else {
+                    drop(model);
+                    super::calls::display_error(lua, "ERR_INTERNAL_BAG_ERROR")?;
+                    return Ok(());
+                };
+                let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                    return Ok(());
+                };
+                if model.wrath_scoped_commands.len() < 16 {
+                    model.wrath_scoped_commands.push_back(
+                        super::model::WrathScopedCommand::ItemRefund {
+                            item_guid,
+                            session_epoch,
+                            world_generation,
+                        },
+                    );
+                }
+                Ok(())
+            })?,
         )?;
         lua.globals().set(
             "GetContainerFreeSlots",
@@ -1522,6 +1705,141 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod refund_tests {
+    use super::{ContainerSlot, ContainerState};
+    use crate::script::{MerchantState, UiScript, UiTarget};
+
+    /// One occupied slot at `bag`/`slot` with an item object guid and template entry.
+    fn refund_pack(slot: u32, guid: u64, item_id: u32) -> ContainerState {
+        let mut slots = std::collections::HashMap::new();
+        slots.insert(
+            slot,
+            ContainerSlot {
+                guid,
+                item_id,
+                count: 1,
+                ..Default::default()
+            },
+        );
+        ContainerState {
+            num_slots: 16,
+            slots,
+            ..Default::default()
+        }
+    }
+
+    /// `GetContainerItemPurchaseInfo` reads the receipt `SMSG_ITEM_REFUND_INFO_RESPONSE` left on
+    /// the item object: `(money, honor, arena, itemCount, timeLeft)`, the countdown the wire's
+    /// played figure plus `7200` less `GetPlayedTime()`, and no values once the window closes or
+    /// the slot holds no receipt.
+    #[test]
+    fn purchase_info_reads_the_receipt_until_its_window_ends() {
+        use crate::script::WrathItemRefundData;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_container(0, Some(refund_pack(1, 0x77, 1234)));
+        s.set_wrath_played_total(100);
+        s.set_wrath_item_refund(WrathItemRefundData {
+            item_guid: 0x77,
+            money: 15_000,
+            honor: 10,
+            arena: 0,
+            items: [(1234, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+            refund_time_left: 10,
+            revision: 1,
+        });
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64, i64)>("return GetContainerItemPurchaseInfo(0, 1)")
+                .unwrap(),
+            (15_000, 10, 0, 0, 10 + 7200 - 100)
+        );
+        // A slot with no receipt answers no values, so Lua's presence checks stay false.
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetContainerItemPurchaseInfo(0, 2))")
+                .unwrap(),
+            0
+        );
+        // Past the two-hour played window the receipt is dead (`10 + 7200 - 7210`).
+        s.set_wrath_played_total(7210);
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetContainerItemPurchaseInfo(0, 1))")
+                .unwrap(),
+            0
+        );
+    }
+
+    /// `GetContainerItemPurchaseItem` answers the wanted non-empty extended-cost slot's
+    /// `(texture, count, link)`, and `ContainerRefundItemPurchase` sends the item guid only with
+    /// a receipt held and a merchant open, raising `ERR_INTERNAL_BAG_ERROR` otherwise.
+    #[test]
+    fn refund_purchase_item_and_send_follow_the_receipt_and_the_merchant() {
+        use crate::script::model::WrathScopedCommand;
+        use crate::script::WrathItemRefundData;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        s.set_container(0, Some(refund_pack(1, 0x77, 1234)));
+        s.set_wrath_played_total(100);
+        s.set_wrath_item_refund(WrathItemRefundData {
+            item_guid: 0x77,
+            money: 15_000,
+            honor: 0,
+            arena: 0,
+            items: [(555, 5), (0, 0), (0, 0), (0, 0), (0, 0)],
+            refund_time_left: 10,
+            revision: 1,
+        });
+        s.set_item_template(
+            555,
+            crate::script::ItemTemplateView {
+                name: "Emblem of Heroism".to_string(),
+                quality: 4,
+                icon: Some("Interface\\Icons\\INV_Misc_Emblem".to_string()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            s.eval::<(String, i64)>(
+                "local icon, count = GetContainerItemPurchaseItem(0, 1, 1) return icon, count"
+            )
+            .unwrap(),
+            ("Interface\\Icons\\INV_Misc_Emblem".to_string(), 5)
+        );
+        assert!(s
+            .eval::<String>("return select(3, GetContainerItemPurchaseItem(0, 1, 1))")
+            .unwrap()
+            .starts_with("|cffa335ee|Hitem:555:"));
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetContainerItemPurchaseItem(0, 1, 2))")
+                .unwrap(),
+            0
+        );
+
+        // No merchant: the reference's `ERR_INTERNAL_BAG_ERROR`, nothing sent.
+        assert_eq!(
+            s.eval::<i64>("return select('#', ContainerRefundItemPurchase(0, 1))")
+                .unwrap(),
+            0
+        );
+        assert_eq!(s.take_ui_errors(), vec!["ERR_INTERNAL_BAG_ERROR"]);
+        assert!(s.take_wrath_scoped_commands().is_empty());
+
+        // A merchant open sends `CMSG_ITEM_REFUND` for the item object's guid.
+        s.set_merchant(Some(MerchantState::default()));
+        s.run("ContainerRefundItemPurchase(0, 1)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::ItemRefund {
+                item_guid: 0x77,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+    }
 }
 
 #[cfg(test)]

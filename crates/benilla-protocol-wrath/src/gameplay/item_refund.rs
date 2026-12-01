@@ -42,6 +42,13 @@ fn read_cost(r: &mut Reader<'_>) -> Result<RefundCost> {
     })
 }
 
+/// `CMSG_ITEM_REFUND` (`ItemHandler.cpp:1440-1455`, the reference's `CMSG_ITEM_PURCHASE_REFUND`,
+/// `ContainerFrame_Scripts.cpp:1139`): `u64 item guid`. The client never sends
+/// `CMSG_ITEM_REFUND_INFO`; the server pushes the receipt on storing a refundable purchase.
+pub fn encode_item_refund(item: u64) -> Vec<u8> {
+    item.to_le_bytes().to_vec()
+}
+
 /// `SMSG_ITEM_REFUND_INFO_RESPONSE`: `u64 item`, the [`RefundCost`], `u32 unknown` (always 0) and
 /// `u32 played_since_purchase`, the seconds of play time since the purchase.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

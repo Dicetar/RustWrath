@@ -3893,6 +3893,9 @@ impl super::UiScript {
         model.wrath_scope = None;
         model.calendar_fetches.clear();
         model.wrath_lfg = super::model::WrathLfgState::default();
+        model.wrath_item_refunds.clear();
+        model.wrath_played_total = 0;
+        model.wrath_played_total_at = 0.0;
         model.wrath_scoped_commands.clear();
         model.wrath_totems = Default::default();
         model.wrath_totem_flyout_spells = Default::default();
@@ -3985,6 +3988,35 @@ impl super::UiScript {
                 }
             }
         }
+    }
+
+    /// Replace one refundable purchase's receipt (`SMSG_ITEM_REFUND_INFO_RESPONSE`), the
+    /// reference's `CGItem_C::SetItemPurchaseData`. The map is bounded at 64 rows, dropping the
+    /// oldest revision first: the reference holds one per live item object, and a destroyed item's
+    /// row would otherwise linger for the session.
+    pub fn set_wrath_item_refund(&mut self, row: super::model::WrathItemRefundData) {
+        let mut model = self.model_mut();
+        model.wrath_item_refunds.insert(row.item_guid, row);
+        while model.wrath_item_refunds.len() > 64 {
+            let Some(oldest) = model
+                .wrath_item_refunds
+                .iter()
+                .min_by_key(|(_, row)| row.revision)
+                .map(|(&guid, _)| guid)
+            else {
+                break;
+            };
+            model.wrath_item_refunds.remove(&oldest);
+        }
+    }
+
+    /// The played total `GetContainerItemPurchaseInfo`'s countdown subtracts, already advanced
+    /// by the feed to `GetPlayedTime()`'s live value; the `GetTime()` instant is the base the
+    /// native advances it from between pushes (`m_playedTimeBase`).
+    pub fn set_wrath_played_total(&mut self, total: u32) {
+        let mut model = self.model_mut();
+        model.wrath_played_total = total;
+        model.wrath_played_total_at = model.now;
     }
 
     /// Replace the role-check snapshot from `SMSG_LFG_ROLE_CHECK_UPDATE`; `None` drops it

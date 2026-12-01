@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::layout::{LayoutInput, LayoutSolver, Rect};
 use crate::widget::{FrameHandle, RegionHandle, WidgetArena};
@@ -287,6 +287,31 @@ pub struct WrathLfgState {
     pub player_lock_valid: bool,
 }
 
+/// `CGItem_C::ItemPurchaseData` (`Item_C.h`), one refundable purchase's cost as
+/// `SMSG_ITEM_REFUND_INFO_RESPONSE` carries it (`Player::SendRefundInfo`): what the refund
+/// returns and how long the two-hour window has left. The client keys it by the item object's guid
+/// and reads it through `GetContainerItemPurchaseInfo`/`GetContainerItemPurchaseItem`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WrathItemRefundData {
+    pub item_guid: u64,
+    /// `m_money`: the copper paid.
+    pub money: u32,
+    /// `m_honorPoints`: the honor points paid.
+    pub honor: u32,
+    /// `m_arenaPoints`: the arena points paid.
+    pub arena: u32,
+    /// `(m_itemId, m_itemCount)` for the five `MAX_ITEM_EXTENDED_COST_REQUIREMENTS` slots; an
+    /// unused slot is `(0, 0)`.
+    pub items: [(u32, u32); 5],
+    /// `m_refundTimeLeft`, the wire's played figure (`GetTotalPlayedTime() - item->GetPlayedTime()`
+    /// in `Player::SendRefundInfo`): the reference's remaining time is
+    /// `refund_time_left + 7200 - GetPlayedTime()`, i.e. `7200` minus the item's own played time
+    /// while the two totals agree.
+    pub refund_time_left: u32,
+    /// The packet's monotonic count, the UI feed's change memo.
+    pub revision: u64,
+}
+
 /// One row in the stock 3.3.5 currency display list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathCurrencyRow {
@@ -415,6 +440,13 @@ pub enum WrathScopedCommand {
     /// `CMSG_LFG_SET_BOOT_VOTE`, scoped to the active Wrath world generation.
     LfgSetBootVote {
         vote: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ITEM_REFUND` (the reference's `CMSG_ITEM_PURCHASE_REFUND`), scoped to the active
+    /// Wrath world generation.
+    ItemRefund {
+        item_guid: u64,
         session_epoch: u64,
         world_generation: u64,
     },
@@ -975,6 +1007,16 @@ pub(crate) struct Model {
     pub(crate) wrath_currency: WrathCurrencyState,
     pub(crate) wrath_currency_expanded: HashMap<u32, bool>,
     pub(crate) wrath_scoped_commands: std::collections::VecDeque<WrathScopedCommand>,
+    /// The refundable purchases the client holds, by the item object's guid
+    /// (`CGItem_C::m_itemPurchaseData`); `SMSG_ITEM_REFUND_INFO_RESPONSE` fills them.
+    pub(crate) wrath_item_refunds: BTreeMap<u64, WrathItemRefundData>,
+    /// The character's played total the client knows (`CGPlayer_C::m_playedTime`, live in the
+    /// reference as `m_playedTime + now - m_playedTimeBase`), which the refund countdown
+    /// subtracts.
+    pub(crate) wrath_played_total: u32,
+    /// `GetTime()` seconds at which `wrath_played_total` was set: the reference's
+    /// `m_playedTimeBase`.
+    pub(crate) wrath_played_total_at: f64,
     /// Decoded `SMSG_TOTEM_CREATED` slots (`0..4`, 1-based `1..=4` in Lua).
     pub(crate) wrath_totems: [Option<WrathTotemSlot>; 4],
     /// Known totem spell IDs per 1-based totem element slot (`1..=4`: Fire, Earth, Water, Air),
@@ -2170,6 +2212,9 @@ impl Model {
             wrath_currency: WrathCurrencyState::default(),
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),
+            wrath_item_refunds: BTreeMap::new(),
+            wrath_played_total: 0,
+            wrath_played_total_at: 0.0,
             wrath_totems: Default::default(),
             wrath_totem_flyout_spells: Default::default(),
             wrath_mirror_timers: Default::default(),

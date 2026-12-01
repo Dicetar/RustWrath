@@ -2,14 +2,17 @@
 //! owner of the decoded wire facts; this feed copies them into the VM once per frame and drains
 //! `OpenCalendar()` into the shared command tap. Nothing here predicts a rune or invents a date.
 
+use benilla_protocol_wrath::gameplay::item_refund::ItemRefundResult;
 use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
-    ScriptValue, UiTarget, WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgRewardItem,
-    WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathTotemSlot,
+    ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
+    WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
+    WrathLfgRoleCheckState, WrathTotemSlot,
 };
 use bevy::prelude::*;
 
+use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
 use crate::query_cache::Ask;
@@ -88,6 +91,77 @@ fn roster_name(names: Option<&NameCache>, group: Option<&GroupState>, guid: u64)
         })
 }
 
+/// The lines `CGPlayer_C::OnItemRefundResult` shows (`Player_C.cpp:14160-14270`): a full bag or
+/// currency on the red surface, `UNABLE_TO_REFUND_ITEM` for any other error code, else
+/// `ITEM_REFUND_MSG` followed by each returned coin, currency amount and item stack.
+fn refund_lines(
+    script: &benilla_ui::script::UiScript,
+    result: &ItemRefundResult,
+    items: Option<&Items>,
+) -> Vec<(bool, String)> {
+    let get = |key: &str| -> String {
+        script
+            .lua()
+            .globals()
+            .get::<String>(key)
+            .unwrap_or_else(|_| key.to_string())
+    };
+    if result.error != 0 {
+        return vec![match result.error {
+            10 => (true, get("ERR_INV_FULL")),
+            11 => (true, get("ERR_CURRENCY_FULL")),
+            _ => (false, get("UNABLE_TO_REFUND_ITEM")),
+        }];
+    }
+    let mut lines = vec![(false, get("ITEM_REFUND_MSG"))];
+    let Some(cost) = result.refunded else {
+        return lines;
+    };
+    if cost.money > 0 {
+        lines.push((
+            false,
+            benilla_ui::strings::currency_text(cost.money, ", ", &get),
+        ));
+    }
+    let amount_format = get("CURRENCY_AMOUNT_REFUND_FORMAT");
+    for (amount, word) in [(cost.honor, "HONOR_POINTS"), (cost.arena, "ARENA_POINTS")] {
+        if amount == 0 {
+            continue;
+        }
+        let word = get(word);
+        lines.push((
+            false,
+            benilla_ui::strings::fill(
+                &amount_format,
+                &[
+                    benilla_ui::strings::Arg::D(i64::from(amount)),
+                    benilla_ui::strings::Arg::S(&word),
+                ],
+            ),
+        ));
+    }
+    for (item_id, count) in cost.items {
+        if count == 0 {
+            continue;
+        }
+        // The reference names the stack from the item template; an unknown one drops the line.
+        let Some(row) = items.and_then(|items| items.template(item_id, 0, Ask::Read)) else {
+            continue;
+        };
+        lines.push((
+            false,
+            benilla_ui::strings::fill(
+                &amount_format,
+                &[
+                    benilla_ui::strings::Arg::D(i64::from(count)),
+                    benilla_ui::strings::Arg::S(&row.name),
+                ],
+            ),
+        ));
+    }
+    lines
+}
+
 #[allow(clippy::type_complexity)]
 pub(crate) fn feed(
     mut vm: VmWith<(
@@ -98,15 +172,19 @@ pub(crate) fn feed(
         Option<Res<'static, Spells>>,
         Option<Res<'static, GroupState>>,
         Option<Res<'static, NameCache>>,
+        Option<Res<'static, Items>>,
+        Option<Res<'static, ChatLog>>,
     )>,
     mut reward_delivered: Local<ScopedSerial>,
     mut lock_info_delivered: Local<ScopedSerial>,
     mut role_check_delivered: Local<ScopedSerial>,
     mut boot_delivered: Local<ScopedSerial>,
     mut teleport_delivered: Local<ScopedSerial>,
+    mut refund_delivered: Local<ScopedSerial>,
+    mut refund_result_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
-        let (world, clock, net, seats, spells, group, names) = p;
+        let (world, clock, net, seats, spells, group, names, items, chat) = p;
         let Some(script) = script else {
             return;
         };
@@ -516,6 +594,70 @@ pub(crate) fn feed(
             teleport_delivered.serial = world.lfg_teleport_denied_serial;
         }
 
+        // `SMSG_ITEM_REFUND_INFO_RESPONSE`: the refund receipts the two purchase getters read. The
+        // reference asks the item template store for every extended-cost row
+        // (`g_itemDBCache.GetRecord(id, ..., true)`), and `CGPlayer_C::GetPlayedTime` advances the
+        // held total while in world, so the native's countdown reads a live value.
+        let live_played = world.played_time.map_or(0, |played| {
+            let elapsed = if world.played_time_at > 0.0 {
+                (ui_now - world.played_time_at).max(0.0)
+            } else {
+                0.0
+            };
+            played.total.saturating_add(elapsed as u32)
+        });
+        script.set_wrath_played_total(live_played);
+        let refund_pending =
+            scoped_pending(world.item_refund_revision, &mut refund_delivered, scope);
+        if refund_pending > 0 {
+            for row in world.item_refunds.values() {
+                let info = row.info;
+                if let (Some(items), Some(net)) = (items.as_deref(), net.as_deref()) {
+                    for (item_id, count) in info.cost.items {
+                        if item_id != 0 && count != 0 {
+                            let _ = items.template(item_id, 0, Ask::New(net));
+                        }
+                    }
+                }
+                script.set_wrath_item_refund(WrathItemRefundData {
+                    item_guid: info.item,
+                    money: info.cost.money,
+                    honor: info.cost.honor,
+                    arena: info.cost.arena,
+                    items: info.cost.items,
+                    refund_time_left: info.played_since_purchase,
+                    revision: row.revision,
+                });
+            }
+            refund_delivered.serial = world.item_refund_revision;
+        }
+        // `SMSG_ITEM_REFUND_RESULT`: the outcome's lines, once per packet.
+        let refund_result_pending = scoped_pending(
+            world.item_refund_result_serial,
+            &mut refund_result_delivered,
+            scope,
+        );
+        if refund_result_pending > 0 {
+            if let (Some(result), Some(chat)) = (world.item_refund_result.as_ref(), chat.as_deref())
+            {
+                let count = refund_result_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+                let lines = refund_lines(script, result, items.as_deref());
+                for _ in 0..count {
+                    for (error, text) in &lines {
+                        if *error {
+                            fires.post("UI_ERROR_MESSAGE", vec![ScriptValue::Str(text.clone())]);
+                        } else {
+                            chat.push_event(ChatEvent::text_only(
+                                ChatEventKind::System,
+                                text.clone(),
+                            ));
+                        }
+                    }
+                }
+                refund_result_delivered.serial = world.item_refund_result_serial;
+            }
+        }
+
         // One stock signal per `SMSG_LFG_PLAYER_REWARD` packet. The signals run after this turn,
         // so a burst reads the latest row; the serial still preserves one signal per packet.
         let pending = scoped_pending(world.lfg_reward_serial, &mut reward_delivered, scope);
@@ -645,6 +787,19 @@ pub(crate) fn feed(
                 {
                     let _ = net.0.send(ClientCommand::LfgSetBootVote {
                         vote,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ItemRefund {
+                    item_guid,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ItemRefund {
+                        item_guid,
                         session_epoch,
                         world_generation,
                     });
@@ -1113,6 +1268,164 @@ mod tests {
                 "E:Kick vote failed. Brak will not be removed from the group.;",
                 "LFG_BOOT_PROPOSAL_UPDATE;"
             )));
+    }
+
+    /// `SMSG_ITEM_REFUND_INFO_RESPONSE` reaches the two purchase getters through the model once
+    /// per packet, with the countdown reading the live played total.
+    #[test]
+    fn refund_receipts_reach_the_model_once_per_packet() {
+        use crate::wrath::{WrathItemRefundRow, WrathPlayedTime};
+        use benilla_protocol_wrath::gameplay::item_refund::{ItemRefundInfo, RefundCost};
+        use benilla_ui::script::{ContainerSlot, ContainerState};
+
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x77,
+                        item_id: 1234,
+                        count: 1,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            }),
+        );
+
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        world.item_refunds.insert(
+            0x77,
+            WrathItemRefundRow {
+                info: ItemRefundInfo {
+                    item: 0x77,
+                    cost: RefundCost {
+                        money: 15_000,
+                        ..Default::default()
+                    },
+                    unknown: 0,
+                    played_since_purchase: 10,
+                },
+                revision: 1,
+            },
+        );
+        world.item_refund_revision = 1;
+        world.played_time = Some(WrathPlayedTime {
+            total: 100,
+            level: 1,
+            trigger_script_event: false,
+        });
+
+        let mut app = test_app(world, script);
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(
+                script
+                    .eval::<(i64, i64, i64, i64, i64)>("return GetContainerItemPurchaseInfo(0, 1)")
+                    .unwrap(),
+                (15_000, 0, 0, 0, 10 + 7200 - 100),
+                "the receipt and the played total reach the native"
+            );
+        }
+
+        // A new packet replaces the row; the countdown follows the new played figure.
+        let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+        let row = world.item_refunds.get_mut(&0x77).expect("the receipt");
+        row.info.cost.money = 200;
+        row.info.played_since_purchase = 20;
+        world.item_refund_revision = 2;
+        world.played_time = Some(WrathPlayedTime {
+            total: 300,
+            level: 1,
+            trigger_script_event: false,
+        });
+        drop(world);
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script
+                .eval::<(i64, i64, i64, i64, i64)>("return GetContainerItemPurchaseInfo(0, 1)")
+                .unwrap(),
+            (200, 0, 0, 0, 20 + 7200 - 300)
+        );
+    }
+
+    /// `CGPlayer_C::OnItemRefundResult`'s lines (`Player_C.cpp:14160-14270`): the two full-bag
+    /// errors on the red surface, `UNABLE_TO_REFUND_ITEM` for any other code, and on success the
+    /// refund notice followed by each returned coin and amount, an unknown item template dropping
+    /// its line.
+    #[test]
+    fn refund_result_lines_follow_the_reference() {
+        use benilla_protocol_wrath::gameplay::item_refund::{ItemRefundResult, RefundCost};
+
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+                ITEM_REFUND_MSG = "You have received a refund."
+                UNABLE_TO_REFUND_ITEM = "Unable to refund item."
+                CURRENCY_AMOUNT_REFUND_FORMAT = "%d %s"
+                HONOR_POINTS = "Honor Points"
+                ARENA_POINTS = "Arena Points"
+                ERR_INV_FULL = "Your inventory is full."
+                ERR_CURRENCY_FULL = "Your currency is full."
+                GOLD_AMOUNT = "%d Gold"
+                SILVER_AMOUNT = "%d Silver"
+                COPPER_AMOUNT = "%d Copper"
+                "#,
+            )
+            .unwrap();
+        let error = |code: u32| ItemRefundResult {
+            item: 0x77,
+            error: code,
+            refunded: None,
+        };
+        assert_eq!(
+            refund_lines(&script, &error(10), None),
+            vec![(true, "Your inventory is full.".to_string())]
+        );
+        assert_eq!(
+            refund_lines(&script, &error(11), None),
+            vec![(true, "Your currency is full.".to_string())]
+        );
+        assert_eq!(
+            refund_lines(&script, &error(7), None),
+            vec![(false, "Unable to refund item.".to_string())]
+        );
+
+        let refunded = RefundCost {
+            money: 12_345,
+            honor: 10,
+            arena: 0,
+            items: [(555, 5), (0, 0), (0, 0), (0, 0), (0, 0)],
+        };
+        assert_eq!(
+            refund_lines(
+                &script,
+                &ItemRefundResult {
+                    item: 0x77,
+                    error: 0,
+                    refunded: Some(refunded),
+                },
+                None
+            ),
+            vec![
+                (false, "You have received a refund.".to_string()),
+                (false, "1 Gold, 23 Silver, 45 Copper".to_string()),
+                (false, "10 Honor Points".to_string()),
+            ],
+            "no template store: the item line drops, as the reference skips an unknown template"
+        );
     }
 
     /// A packet that lands before the UI is in world waits; the first in-world frame signals it.
