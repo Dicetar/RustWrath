@@ -15,11 +15,14 @@ use crate::wrath::WrathWorldView;
 use crate::wrath_threat::ThreatSignal;
 use crate::wrath_threat_presentation::ThreatWarning;
 
+/// What the feed reads: the threat owner's view and the warning gate.
+type ThreatFeedReads = (
+    Option<Res<'static, WrathWorldView>>,
+    Option<Res<'static, ThreatWarning>>,
+);
+
 pub(crate) fn feed(
-    mut vm: VmWith<(
-        Option<Res<'static, WrathWorldView>>,
-        Option<Res<'static, ThreatWarning>>,
-    )>,
+    mut vm: VmWith<ThreatFeedReads>,
     mut seen: Local<Option<u64>>,
     mut seen_warning: Local<Option<u64>>,
 ) {
