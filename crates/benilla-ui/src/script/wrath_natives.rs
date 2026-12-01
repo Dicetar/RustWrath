@@ -233,6 +233,7 @@ fn member_class(model: &Model, guid: u64) -> Option<String> {
         .and_then(|unit| unit.class.clone())
         .or_else(|| {
             model
+                .party
                 .raid
                 .iter()
                 .find(|member| member.guid == guid)
