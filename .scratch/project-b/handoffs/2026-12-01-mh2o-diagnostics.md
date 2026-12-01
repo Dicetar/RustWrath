@@ -1,9 +1,9 @@
 # Issue 21: name dropped MH2O instances; a fixture-bytes water height test
-Status: in progress
+Status: landed on main (`ad3b05f50`, merge `f9d1f30fb`); CI 46722972739 passed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/mh2o-diagnostics
 Issue: 21
-Next: land after the threat-presentation landing
+Next: owner log check (below); issue-21 tickets 1 and 3 remain open for any agent
 Files: crates/benilla-formats/src/liquid.rs, crates/benilla-formats/src/terrain.rs, crates/benilla-assets/src/adt.rs
 
 Shared pool, "Issue 21 water height query over MH2O" (review 3.3). The height query already exists:
@@ -49,7 +49,9 @@ cell exists, and is gone.
 - Focused tests (2, `liquid.rs` `mh2o_fixture_tests`):
   - `a_fixture_instance_builds_its_surface_at_the_authored_heights`;
   - `every_dropped_instance_is_named_and_a_supported_one_is_not`.
-- CI: pending.
+- CI 46722972739 on `f9d1f30fb`: **success**, `gates` and `windows`: compiles, the workspace
+  clippy step is clean, and both fixture tests passed.
+- Not verified in game.
 
 ## Owner checks
 
