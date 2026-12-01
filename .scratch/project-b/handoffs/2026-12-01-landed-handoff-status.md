@@ -1,10 +1,12 @@
 # Mark landed Wrath handoffs as landed
 
-Status: ready to merge
+Status: landed on main (`c09714087`)
 Owner: Pi / Claude Opus 5.5
 Branch: docs/landed-handoff-status
 Issue: 2
-Next: merge this Markdown-only branch to `main`; no Cargo, client, or server run is needed
+Next: none; tracker cleanup is landed
+
+The code validation run for the preceding `origin/main` source SHA `2dccfba0622d76f9baeffc35d218a4cef7b08755` was CI run `46716009710`, which passed both `windows` and `gates`. This branch changed Markdown only.
 
 ## Scope
 

@@ -1,5 +1,5 @@
 # Wrath threat presentation: warning gate, sounds, world text, tutorial 53
-Status: landed on origin/main (`5aa91a887`); CI pending on `2dccfba06`
+Status: landed on origin/main (`5aa91a887`); CI passed (`46716009710` on `2dccfba06`)
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-threat-presentation
 Issue: none
