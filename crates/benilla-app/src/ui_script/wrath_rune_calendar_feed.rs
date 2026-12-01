@@ -508,7 +508,7 @@ pub(crate) fn feed(
                     for key in keys {
                         fires.post(
                             "UI_ERROR_MESSAGE",
-                            vec![ScriptValue::Str(message_text(script, *key, None))],
+                            vec![ScriptValue::Str(message_text(script, key, None))],
                         );
                     }
                 }

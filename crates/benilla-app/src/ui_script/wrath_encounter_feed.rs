@@ -12,7 +12,7 @@ pub(crate) fn feed(
     mut seen: Local<Option<(u64, u64, u64)>>,
 ) {
     vm.feed(|script, world, fires| {
-        let Some(script) = script.filter(|script| script.target() == UiTarget::Wrath335) else {
+        let Some(_) = script.filter(|script| script.target() == UiTarget::Wrath335) else {
             return;
         };
         let Some(world) = world else {
