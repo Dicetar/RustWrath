@@ -929,6 +929,8 @@ pub(crate) struct Model {
     pub(crate) animation_frame_rotations: std::collections::HashMap<FrameHandle, f32>,
     /// `CanShowResetInstances()`, the reference's four-term predicate (`0x495c90`), app-computed.
     pub(crate) can_reset_instances: bool,
+    /// The 3.3.5 bind warning's clock as the app last pushed it (`GetInstanceLockTimeRemaining`).
+    pub(crate) instance_lock: super::instance::InstanceLock,
     /// Friends, ignores and the last `/who`, display-resolved as the reference resolves them.
     pub(crate) social: social::SocialState,
     /// `SetWhoToUI`'s flag (`0xc2a12c`), written only by the binding (`0x5ad87c`).
@@ -2177,6 +2179,7 @@ impl Model {
             animation_region_offsets: HashMap::new(),
             animation_frame_rotations: HashMap::new(),
             can_reset_instances: false,
+            instance_lock: super::instance::InstanceLock::default(),
             social: social::SocialState::default(),
             who_to_ui: false,
             lfg_dungeons: Vec::new(),

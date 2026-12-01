@@ -7061,6 +7061,75 @@ fn translate_gameplay(
             player: set.player,
             in_group: set.in_group,
         }],
+        // Instance binds: the bookkeeping and the chat lines go to `ui_instance`'s 1.12 owners,
+        // whose 12340 handlers are the same; the bind warning, the boot clock's reasons and the
+        // raid message's welcome and expiry are 3.3.5's own.
+        WrathGameplayEvent::InstanceLockWarning(warning) => {
+            vec![SessionEvent::InstanceLockWarning {
+                time_ms: warning.time_ms,
+                completed_mask: warning.completed_mask,
+                extending: warning.extending,
+            }]
+        }
+        WrathGameplayEvent::InstanceSaveCreated { value } => {
+            let saved = SessionEvent::InstanceSaveCreated { flag: value };
+            if value == 0 {
+                // `Packet_SMSG_INSTANCE_SAVE_CREATED` (`PartyFrame.cpp:252`): the bind is taken,
+                // so the warning's clock stops before the line prints.
+                vec![
+                    SessionEvent::InstanceLockWarning {
+                        time_ms: 0,
+                        completed_mask: 0,
+                        extending: false,
+                    },
+                    saved,
+                ]
+            } else {
+                vec![saved]
+            }
+        }
+        WrathGameplayEvent::InstanceReset { map_id } => {
+            vec![SessionEvent::InstanceReset { map: map_id }]
+        }
+        WrathGameplayEvent::InstanceResetFailed(failed) => vec![SessionEvent::InstanceResetFailed {
+            failure: benilla_protocol::messages::InstanceResetFailed {
+                reason: failed.reason,
+                map: failed.map_id,
+            },
+        }],
+        WrathGameplayEvent::UpdateLastInstance { map_id } => {
+            vec![SessionEvent::UpdateLastInstance { map: map_id }]
+        }
+        WrathGameplayEvent::UpdateInstanceOwnership { owns } => {
+            vec![SessionEvent::UpdateInstanceOwnership { owns }]
+        }
+        WrathGameplayEvent::RaidGroupOnly(only) => vec![SessionEvent::WrathRaidGroupOnly {
+            delay_ms: only.time_ms,
+            reason: only.reason,
+        }],
+        // `CGChat::OnRaidInstanceMessage` (`ChatFrame.cpp:2349`): kinds 1-3 are the 1.12 lines
+        // with the seconds now after a difficulty word; 4 is an event; 5 a line; others nothing.
+        WrathGameplayEvent::RaidInstanceMessage(message) => match message.kind {
+            1..=3 => vec![SessionEvent::RaidInstanceMessage {
+                message: benilla_protocol::messages::RaidInstanceMessage {
+                    message_type: message.kind,
+                    map: message.map_id,
+                    reset: message.seconds,
+                },
+            }],
+            gameplay::instance::RAID_INSTANCE_WELCOME => {
+                vec![SessionEvent::RaidInstanceWelcome {
+                    map: message.map_id,
+                    seconds: message.seconds,
+                    locked: message.locked,
+                    extended: message.extended,
+                }]
+            }
+            5 => vec![SessionEvent::RaidInstanceExpired {
+                map: message.map_id,
+            }],
+            _ => Vec::new(),
+        },
         WrathGameplayEvent::PartyCommandResult {
             operation,
             member,
@@ -7196,13 +7265,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
-        | WrathGameplayEvent::InstanceLockWarning(_)
-        | WrathGameplayEvent::RaidGroupOnly(_)
-        | WrathGameplayEvent::InstanceSaveCreated { .. }
-        | WrathGameplayEvent::InstanceReset { .. }
-        | WrathGameplayEvent::InstanceResetFailed(_)
-        | WrathGameplayEvent::UpdateLastInstance { .. }
-        | WrathGameplayEvent::UpdateInstanceOwnership { .. }
         | WrathGameplayEvent::ServerFirstAchievement(_)
         | WrathGameplayEvent::EnableBarberShop
         | WrathGameplayEvent::BarberShopResult { .. }
@@ -9380,6 +9442,10 @@ fn wrath_tap_commands(
             ClientCommand::ResetInstances => Some((
                 benilla_protocol_wrath::opcode::CMSG_RESET_INSTANCES,
                 Vec::new(),
+            )),
+            ClientCommand::InstanceLockResponse { accept } => Some((
+                benilla_protocol_wrath::opcode::CMSG_INSTANCE_LOCK_RESPONSE,
+                vec![u8::from(accept)],
             )),
             ClientCommand::FriendListRequest => Some((
                 benilla_protocol_wrath::opcode::CMSG_CONTACT_LIST,
@@ -18539,7 +18605,8 @@ fn is_shared_12340_server_opcode(opcode: u16) -> bool {
         // Channels, Who, Social, Server Message
         | 0x061 | 0x063 | 0x065 | 0x068 | 0x09B | 0x19E | 0x1CD
         // Group, Raid, Ready Check
-        | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x2CC | 0x2FA | 0x321
+        // (`SMSG_RAID_INSTANCE_MESSAGE`, 0x2FA, is the 3.3.5 decoder's: its body grew.)
+        | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x2CC | 0x321
         // Movement force speeds, modes, splines, knockback, control & mount results
         | 0x0DE | 0x0DF | 0x0E4 | 0x0E8 | 0x0EA | 0x0EF
         // An observer's time skip (packed guid, u32; `MovementHandler.cpp:901`), which the
@@ -18934,6 +19001,78 @@ mod tests {
                     && x.kill
                     && x.group == 1.0
         ));
+    }
+
+    /// The instance binds reach their owners: a new save stops the bind warning before its line,
+    /// the boot clock keeps 12340's reasons, and the raid message splits by kind with the seconds
+    /// read past the difficulty word.
+    #[test]
+    fn wrath_instance_binds_translate_to_their_owners() {
+        let tr = |event| translate_gameplay(event, 0x11, Instant::now());
+        assert!(matches!(
+            tr(WrathGameplayEvent::InstanceSaveCreated { value: 0 }).as_slice(),
+            [
+                SessionEvent::InstanceLockWarning { time_ms: 0, .. },
+                SessionEvent::InstanceSaveCreated { flag: 0 }
+            ]
+        ));
+        assert!(matches!(
+            tr(WrathGameplayEvent::InstanceSaveCreated { value: 1 }).as_slice(),
+            [SessionEvent::InstanceSaveCreated { flag: 1 }]
+        ));
+        assert!(matches!(
+            tr(WrathGameplayEvent::RaidGroupOnly(
+                gameplay::instance::RaidGroupOnly {
+                    time_ms: 0,
+                    reason: 3
+                }
+            ))
+            .as_slice(),
+            [SessionEvent::WrathRaidGroupOnly {
+                delay_ms: 0,
+                reason: 3
+            }]
+        ));
+        let message = |kind| {
+            tr(WrathGameplayEvent::RaidInstanceMessage(
+                gameplay::instance::RaidInstanceMessage {
+                    kind,
+                    map_id: 533,
+                    difficulty: 1,
+                    seconds: 7_200,
+                    locked: true,
+                    extended: false,
+                },
+            ))
+        };
+        assert!(matches!(
+            message(1).as_slice(),
+            [SessionEvent::RaidInstanceMessage { message }]
+                if message.message_type == 1 && message.map == 533 && message.reset == 7_200
+        ));
+        assert!(matches!(
+            message(4).as_slice(),
+            [SessionEvent::RaidInstanceWelcome {
+                map: 533,
+                seconds: 7_200,
+                locked: true,
+                extended: false
+            }]
+        ));
+        assert!(matches!(
+            message(5).as_slice(),
+            [SessionEvent::RaidInstanceExpired { map: 533 }]
+        ));
+        assert!(
+            message(6).is_empty(),
+            "the client's switch drops other kinds"
+        );
+        assert!(
+            !is_shared_12340_server_opcode(
+                benilla_protocol_wrath::opcode::SMSG_RAID_INSTANCE_MESSAGE
+            ),
+            "the 1.12 reader would take the difficulty for the seconds"
+        );
     }
 
     /// A self `SMSG_SPELL_GO` is 3.3.5's success answer: it must emit the 1.12 success result

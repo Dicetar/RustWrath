@@ -2322,6 +2322,11 @@ pub enum ClientCommand {
     RequestRaidInfo,
     /// `CMSG_RESET_INSTANCES`; answered per instance, `SMSG_INSTANCE_RESET` or `_FAILED`.
     ResetInstances,
+    /// `CMSG_INSTANCE_LOCK_RESPONSE` (3.3.5 only): the bind warning's answer, one `u8`. Accepting
+    /// binds the player; declining sends them to the graveyard (`MiscHandler.cpp:1703`).
+    InstanceLockResponse {
+        accept: bool,
+    },
     /// `MSG_SET_DUNGEON_DIFFICULTY` (3.3.5 only): the dungeon difficulty selection, one u32,
     /// 0-based. The server echoes the same opcode with the accepted one (`ui_instance`).
     SetDungeonDifficulty {

@@ -69,6 +69,27 @@ impl super::UiScript {
     pub fn take_reset_instance_asks(&mut self) -> u32 {
         self.take_calls_like(&super::ScriptCall::Instance(InstanceCall::Reset)) as u32
     }
+
+    /// Push the bind warning's clock (3.3.5): whole seconds left, 0 when idle or run out, with the
+    /// warning's boss mask and extend flag, which the reference zeroes with the clock.
+    pub fn set_instance_lock(&mut self, lock: InstanceLock) {
+        let mut model = self.model_mut();
+        if model.instance_lock != lock {
+            model.instance_lock = lock;
+        }
+    }
+}
+
+/// `CGGameUI::m_instanceLockTime` and its two companions as `GetInstanceLockTimeRemaining` reads
+/// them (`GameUI_Scripts.cpp:4004`): all zero unless the clock is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InstanceLock {
+    /// Whole seconds until the server binds the player.
+    pub secs: u32,
+    /// `m_instanceLockCompletedMask`: the bosses already down, by `DungeonEncounter.dbc` bit.
+    pub completed_mask: u32,
+    /// `m_instanceLockExtending`: the bind would extend an earlier one.
+    pub extending: bool,
 }
 
 /// The lockouts' verb the host applies inside its call ([`super::ScriptCall::Instance`]).
@@ -81,6 +102,9 @@ pub enum InstanceCall {
     SetDungeonDifficulty(u32),
     /// `SetRaidDifficulty(n)` (`0x5261A0`): `MSG_SET_RAID_DIFFICULTY` (3.3.5), one u32, 0-based.
     SetRaidDifficulty(u32),
+    /// `RespondInstanceLock(accept)` (`0x613ED0`): `CMSG_INSTANCE_LOCK_RESPONSE` (3.3.5), one u8,
+    /// ungated.
+    LockResponse(bool),
 }
 
 /// The 3.3.5a difficulty cells, all 0-based as the wire carries them and zero until a packet
@@ -410,6 +434,70 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// Register the 3.3.5 bind warning's three globals, which `StaticPopup.lua`'s `INSTANCE_LOCK`
+/// dialog calls. Only the Wrath target installs them.
+///
+/// The encounter count and rows are `DungeonEncounter.dbc`'s rows for the current map and
+/// difficulty (`DungeonEncounterCountMatchingRows`, `PushDungeonEncounterInfo`,
+/// `CGLookingForGroup.cpp:70-120`). No catalog here loads that table, so both answer the
+/// reference's no-row result: a total of 0 and `nil, nil, nil`.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+
+    // `GetInstanceLockTimeRemaining()` (`0x516340`): whole seconds, the extend flag as a boolean,
+    // then the encounter total and how many of them the mask marks down.
+    g.set(
+        "GetInstanceLockTimeRemaining",
+        lua.create_function(|lua, ()| {
+            let lock = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .instance_lock;
+            let (total, completed) = (0_i64, 0_i64);
+            Ok(MultiValue::from_vec(vec![
+                Value::Integer(i64::from(lock.secs)),
+                Value::Boolean(lock.extending),
+                Value::Integer(total),
+                Value::Integer(completed),
+            ]))
+        })?,
+    )?;
+
+    // `GetInstanceLockTimeRemainingEncounter(i)` (`0x516410`): a non-number raises its usage;
+    // otherwise the `i`th matching encounter's name, icon and killed flag, which with no rows is
+    // three nils whether or not the clock runs.
+    g.set(
+        "GetInstanceLockTimeRemainingEncounter",
+        lua.create_function(|lua, index: Value| {
+            super::binding_abi::float_arg(
+                lua,
+                index,
+                "Usage: GetInstanceLockTimeRemainingEncounter(encounterIndex)",
+            )?;
+            Ok(MultiValue::from_vec(vec![
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+            ]))
+        })?,
+    )?;
+
+    // `RespondInstanceLock(accept)` (`0x613ED0`): the reference's boolean coercion
+    // (`StringToBOOL(L, 1, 0)`), then the packet, ungated. The clock is the server's to stop.
+    g.set(
+        "RespondInstanceLock",
+        lua.create_function(|lua, args: MultiValue| {
+            let accept = super::binding_abi::bool_or_default(args.front(), false);
+            super::calls::submit(
+                lua,
+                super::ScriptCall::Instance(InstanceCall::LockResponse(accept)),
+            )
+        })?,
+    )?;
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::InstanceCall;
@@ -441,5 +529,45 @@ mod tests {
         );
         s.set_instance_difficulty(1, 0);
         assert_eq!(s.eval::<i64>("return GetInstanceDifficulty()").unwrap(), 2);
+    }
+
+    /// The `INSTANCE_LOCK` dialog's three calls: the clock with its extend flag (no
+    /// `DungeonEncounter.dbc` rows, so no encounters), the per-encounter getter's usage and no-row
+    /// answer, and the answer going out with the reference's boolean coercion.
+    #[test]
+    fn the_bind_warning_natives_read_the_clock_and_send_the_answer() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.keep_calls();
+        assert_eq!(
+            s.eval::<(i64, bool, i64, i64)>("return GetInstanceLockTimeRemaining()")
+                .unwrap(),
+            (0, false, 0, 0),
+            "idle"
+        );
+        s.set_instance_lock(super::InstanceLock {
+            secs: 59,
+            completed_mask: 0b101,
+            extending: true,
+        });
+        assert_eq!(
+            s.eval::<(i64, bool, i64, i64)>("return GetInstanceLockTimeRemaining()")
+                .unwrap(),
+            (59, true, 0, 0)
+        );
+        assert_eq!(
+            s.arity("GetInstanceLockTimeRemainingEncounter(1)").unwrap(),
+            3
+        );
+        assert!(s
+            .eval::<bool>("return GetInstanceLockTimeRemainingEncounter(1) == nil")
+            .unwrap());
+        assert!(s.run("GetInstanceLockTimeRemainingEncounter('x')").is_err());
+
+        s.run("RespondInstanceLock(1); RespondInstanceLock(); RespondInstanceLock('0')")
+            .unwrap();
+        let accept = ScriptCall::Instance(InstanceCall::LockResponse(true));
+        let decline = ScriptCall::Instance(InstanceCall::LockResponse(false));
+        assert_eq!(s.take_calls_like(&accept), 1);
+        assert_eq!(s.take_calls_like(&decline), 2);
     }
 }
