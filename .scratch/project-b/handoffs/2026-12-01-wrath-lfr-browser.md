@@ -1,10 +1,10 @@
 # Wrath raid browser (LFR): the list and its eight natives
 
-Status: implementation complete; awaiting commit, CI, and ordinary landing
+Status: ready to merge
 Owner: Pi / Claude Opus 5.5
 Branch: feat/wrath-lfr-browser
 Issue: none
-Next: commit and push, synchronize normally, run the single serialized CI validation, and land through the ordinary workflow
+Next: integrate into main; owner-only client runtime validation remains open
 Files: crates/benilla-protocol-wrath/src/gameplay/raid_browser.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
 
 Review area 7, task 10a (P2). `SMSG_UPDATE_LFG_LIST` (0x360) is decoded in
@@ -51,10 +51,11 @@ Helpers the rows read:
 4. Added the feed projection, `UPDATE_LFG_LIST` delivery, name/area/class enrichment, and state-backed `IsListedInLFR`.
 5. Added protected action 9 handling for `SearchLFGJoin` and `SearchLFGLeave`.
 6. Join and leave now clear the local snapshot and signal `UPDATE_LFG_LIST` immediately, while a UI revision latch prevents the feed from reprojecting the stale world snapshot until a newer `SMSG_UPDATE_LFG_LIST` arrives.
-7. Validation completed: `cargo fmt --all` and `git diff --check` pass. A targeted explicit-compiler build reached dependency compilation but was blocked by pre-existing shared target artifacts built by rustc 1.83 while the pinned compiler is rustc 1.98.1; no target cleanup was performed. Owner game-client runtime validation remains open.
+7. Validation completed: `cargo fmt --all -- --check` and `git diff --check` pass. CI run `46865928610` for source `4bdd84f97` passed Windows, gates, formatting, clippy, player-clippy, player-tests, live-code-check, workspace tests, and build. A targeted explicit-compiler build reached dependency compilation but was blocked by pre-existing shared target artifacts built by rustc 1.83 while the pinned compiler is rustc 1.98.1; no target cleanup was performed. Owner game-client runtime validation remains open.
 
 ## Deliberate limits and validation
 
 - `SearchLFGGetEncounterResults` returns nil slots because no DungeonEncounter catalog seam exists; names and icons are not fabricated.
 - The local Rust build remains environment-blocked by incompatible shared target artifacts and the concurrent rustup/toolchain repair. No target cleanup was performed.
 - Owner game-client runtime validation remains open.
+- The branch is ready for ordinary landing at `4bdd84f97`; the final green CI run is `46865928610`.
