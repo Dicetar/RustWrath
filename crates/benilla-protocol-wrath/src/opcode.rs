@@ -893,7 +893,7 @@ pub const SMSG_UPDATE_INSTANCE_OWNERSHIP: u16 = 0x32B; // Opcodes.h:841
 
 /// Barber shop (`GameObject.cpp:2031`, `CharacterHandler.cpp:1525-1559`). Bodies:
 /// [`crate::gameplay::barber`].
-pub const CMSG_ALTER_APPEARANCE: u16 = 0x426; // Opcodes.h:1092
+pub const CMSG_ALTER_APPEARANCE: u32 = 0x426; // Opcodes.h:1092
 pub const SMSG_ENABLE_BARBER_SHOP: u16 = 0x427; // Opcodes.h:1093
 pub const SMSG_BARBER_SHOP_RESULT: u16 = 0x428; // Opcodes.h:1094
 
