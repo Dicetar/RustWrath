@@ -1,5 +1,7 @@
 # Handoff — 3.3.5a Threat / Aggro & Full Interactive Calendar (`Blizzard_Calendar`)
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 - **Date:** 2026-11-29
 - **Verification status:** **SOURCE-OBSERVED ONLY** (neither `cargo` nor `rustc` is installed in this container; no build, unit test, client, or live server check was executed here).
 - **Disjointness:** Strictly disjoint from `caludeJr` crate-splitting targets (`addon_harness`, `ui_tooltip`, `sound`, `script_calls`, leaf `ui_*` panel extractions).

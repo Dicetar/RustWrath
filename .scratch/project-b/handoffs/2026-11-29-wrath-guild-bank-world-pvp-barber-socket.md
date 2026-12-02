@@ -1,5 +1,7 @@
 # Handoff — Wrath 3.3.5a Overnight Reconciliation, Guild Bank + Event Log, World PvP / Battlefield Manager, Barber Shop, and Gem Socketing (2026-11-29)
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 **Evidence level:** **SOURCE-OBSERVED ONLY** — static source audit completed in a container without `cargo`, `rustc`, or `.git`. Not compiled, not test-executed, not receiver-verified, and not live-client verified.
 
 ## Scope & Conflict Avoidance

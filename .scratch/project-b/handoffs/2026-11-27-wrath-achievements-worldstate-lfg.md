@@ -1,5 +1,7 @@
 # Handoff: Wrath World-State Live Updates, Arena Seasons, LFG Party Locks & 3.3.5a Achievements
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 - **Date:** 2026-11-27
 - **Scope:** Two disjoint Wrath 3.3.5a (build 12340) client reimplementation slices that stay clear of `caludeJr`'s leaf crate-splitting targets (`addon_harness`, `ui_tooltip`, `sound`, leaf UI panel extractions):
   1. **Slice 1 — Live World-State Deltas, Arena Seasons, Battlefield Arena & LFG Party-Lock Wire + Natives**
