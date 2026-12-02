@@ -1,10 +1,10 @@
 # The two battlefield-manager messages AzerothCore never sends
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-battlefield-mgr-rest
 Issue: none
-Next: land (one CI)
+Next: none; dormant until a server writes the two messages
 Files: crates/benilla-protocol-wrath/src/gameplay/battlefield_mgr.rs, crates/benilla-protocol-wrath/src/gameplay.rs, crates/benilla-protocol-wrath/src/opcode.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs
 
 Follow-up to `2026-12-01-wrath-wintergrasp-mgr`. The 12340 client handles seven
@@ -46,3 +46,11 @@ compile.
 ## Owner checks
 
 None new: no server sends these two messages, so the feed's arms are dormant until one does.
+
+## Landing
+
+Landed on `main` as `46fdfc520`. CI 46867167206 was **cancelled** by the LFR landing's push
+(`46871486984`, which failed at a barber-shop compile error before this slice's tests ran). The
+next green run, `46875404488` (the barber visibility fix, on main with this commit), ran the
+feed test green in `test`, `player-tests` and `windows`. The protocol test compiled there but
+its crate was not in that push's changed set, so it has not been executed by a green run.
