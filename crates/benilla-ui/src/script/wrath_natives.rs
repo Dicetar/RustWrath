@@ -2026,8 +2026,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetWorldPVPQueueStatus",
         lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
-            let index =
-                binding_abi::number_arg(lua, index, "Usage: GetWorldPVPQueueStatus(index)")? as u32;
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GetWorldPVPQueueStatus(index)",
+            )? as u32;
             if index.wrapping_sub(1) != 0 {
                 return Ok(MultiValue::new());
             }
