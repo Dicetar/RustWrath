@@ -1,0 +1,764 @@
+<Ui>
+    <!--
+        RustWrath's experimental alchemy window (design: docs/architecture/alchemy-experimental-
+        brewing.md, phase 1). Four tabs: Still (distil a reagent with a metal), Pot (a dry-run
+        pot for GM accounts while brewing waits for phase 2), Notebook (what you've found, with
+        notes) and Primer.
+
+        The server script (`integrations/ale/rustwrath_alchemy.lua`) is authoritative and talks
+        to this window over addon whispers to oneself under the prefix RWALCH; the protocol is
+        written out there. Reagents and metals go in by entry: drop an item from the bags on a
+        slot (it stays in the bags) and the server takes the units from wherever they are.
+
+        Opened by `/alch`, and by the server's SHOW line (`.alch`).
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWALCH"
+        local BASES = {
+            { id = "potion", name = "Potion" }, { id = "flask", name = "Flask" }, { id = "oil", name = "Oil" },
+            { id = "salve", name = "Salve" }, { id = "elixir", name = "Elixir" }, { id = "trap", name = "Trap" },
+            { id = "smoke", name = "Smoke" },
+        }
+        local MAX_SLOTS = 5
+        local RESULT_LINES = 16
+        local BOOK_ROWS = 14
+        local PRIMER_LINES = 18
+
+        -- The server's last state and the window's choices.
+        local S = { station = 0, skill = 0, slots = 0, cap = 0, gm = 0, pages = 0 }
+        local still = { entry = nil, units = 10, metal = nil, bars = 2 }
+        local pot = { base = 1, slots = {} }
+        local results = {}
+        local book, bookOrder, notes = {}, {}, {}
+        local bookScroll, bookSel = 0, nil
+        local primer = { page = 1, title = "", lines = {}, scroll = 0 }
+        local pending, waited = false, 0
+        local tab = "still"
+        local frame
+
+        local function split(text)
+            local fields = {}
+            for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+                table.insert(fields, field)
+            end
+            return fields
+        end
+
+        local function send(text)
+            SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
+        end
+
+        local function item_name(entry)
+            if not entry then
+                return ""
+            end
+            local name = GetItemInfo(entry)
+            return name or ("item " .. entry)
+        end
+
+        local function item_icon(entry)
+            if not entry then
+                return nil
+            end
+            local _, _, _, _, _, _, _, _, _, texture = GetItemInfo(entry)
+            return texture or "Interface\\Icons\\INV_Misc_QuestionMark"
+        end
+
+        local function quality_name(id)
+            return string.upper(string.sub(id, 1, 1)) .. string.sub(id, 2)
+        end
+
+        -- The item on the cursor, put back in the bags: its entry, or nil.
+        local function take_cursor()
+            if not CursorHasItem() then
+                return nil
+            end
+            local kind, id = GetCursorInfo()
+            ClearCursor()
+            if kind ~= "item" then
+                return nil
+            end
+            return tonumber(id)
+        end
+
+        -- The frame -------------------------------------------------------------------------
+
+        frame = CreateFrame("Frame", "RustWrathAlchemyFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(640)
+        frame:SetHeight(470)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        frame:SetFrameStrata("DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathAlchemyFrame")
+        end
+
+        local header = frame:CreateTexture(nil, "ARTWORK")
+        header:SetTexture("Interface\\DialogFrame\\UI-DialogBox-Header")
+        header:SetWidth(300)
+        header:SetHeight(64)
+        header:SetPoint("TOP", frame, "TOP", 0, 12)
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOP", header, "TOP", 0, -14)
+        title:SetText("Alchemy")
+
+        local close = CreateFrame("Button", "RustWrathAlchemyFrameClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local status = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        status:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -36)
+        status:SetWidth(590)
+        status:SetJustifyH("LEFT")
+
+        local function inset(parent, x, y, width, height)
+            local box = CreateFrame("Frame", nil, parent)
+            box:SetWidth(width)
+            box:SetHeight(height)
+            box:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            box:SetBackdrop({
+                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                tile = true, tileSize = 16, edgeSize = 16,
+                insets = { left = 4, right = 4, top = 4, bottom = 4 },
+            })
+            box:SetBackdropColor(0.04, 0.03, 0.08, 0.85)
+            box:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+            return box
+        end
+
+        local function label(parent, text, x, y, font)
+            local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlight")
+            fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            fs:SetJustifyH("LEFT")
+            fs:SetText(text)
+            return fs
+        end
+
+        local function button(name, parent, text, width)
+            local b = CreateFrame("Button", name, parent, "UIPanelButtonTemplate")
+            b:SetWidth(width)
+            b:SetHeight(20)
+            b:SetText(text)
+            return b
+        end
+
+        -- An item slot: drop an item on it or click with one on the cursor; right-click empties it.
+        local function item_slot(name, parent, x, y, on_set)
+            local slot = CreateFrame("Button", name, parent)
+            slot:SetWidth(36)
+            slot:SetHeight(36)
+            slot:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            slot:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            local back = slot:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture("Interface\\Buttons\\UI-EmptySlot")
+            back:SetWidth(64)
+            back:SetHeight(64)
+            back:SetPoint("CENTER", slot, "CENTER", 0, 0)
+            slot.icon = slot:CreateTexture(nil, "ARTWORK")
+            slot.icon:SetAllPoints(slot)
+            slot:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            slot:SetScript("OnReceiveDrag", function()
+                local entry = take_cursor()
+                if entry then
+                    on_set(entry)
+                end
+            end)
+            slot:SetScript("OnClick", function(_, which)
+                which = which or arg1
+                local entry = take_cursor()
+                if entry then
+                    on_set(entry)
+                elseif which == "RightButton" then
+                    on_set(nil)
+                end
+            end)
+            slot:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            return slot
+        end
+
+        local function set_slot_item(slot, entry)
+            slot.entry = entry
+            if entry then
+                slot.icon:SetTexture(item_icon(entry))
+                slot.icon:Show()
+            else
+                slot.icon:Hide()
+            end
+        end
+
+        local function slot_tooltip(slot)
+            slot:SetScript("OnEnter", function()
+                if slot.entry then
+                    GameTooltip:SetOwner(slot, "ANCHOR_RIGHT")
+                    GameTooltip:SetHyperlink("item:" .. slot.entry)
+                    GameTooltip:AddLine("In your bags: " .. (GetItemCount(slot.entry) or 0), 0.6, 0.6, 0.6)
+                    GameTooltip:AddLine("Right-click to take it out.", 0.6, 0.6, 0.6)
+                    GameTooltip:Show()
+                end
+            end)
+        end
+
+        -- A number with - and + buttons.
+        local function stepper(parent, prefix, x, y, get, set, lo, hi)
+            local minus = button(prefix .. "Minus", parent, "-", 24)
+            minus:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            text:SetPoint("LEFT", minus, "RIGHT", 6, 0)
+            text:SetWidth(28)
+            local plus = button(prefix .. "Plus", parent, "+", 24)
+            plus:SetPoint("LEFT", text, "RIGHT", 6, 0)
+            local function show()
+                text:SetText(get())
+            end
+            minus:SetScript("OnClick", function()
+                set(math.max(lo, get() - 1))
+                show()
+            end)
+            plus:SetScript("OnClick", function()
+                set(math.min(hi, get() + 1))
+                show()
+            end)
+            show()
+            return { refresh = show, minus = minus, plus = plus, text = text }
+        end
+
+        -- Results: the server's last lines, newest last.
+        local function result_box(parent, x, y, width, height)
+            local box = inset(parent, x, y, width, height)
+            local text = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            text:SetPoint("TOPLEFT", box, "TOPLEFT", 10, -10)
+            text:SetWidth(width - 20)
+            text:SetHeight(height - 20)
+            text:SetJustifyH("LEFT")
+            text:SetJustifyV("TOP")
+            return text
+        end
+
+        -- The tabs --------------------------------------------------------------------------
+
+        local pages = {}
+        local tabButtons = {}
+        local function make_page(name)
+            local page = CreateFrame("Frame", nil, frame)
+            page:SetWidth(600)
+            page:SetHeight(390)
+            page:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -60)
+            page:Hide()
+            pages[name] = page
+            return page
+        end
+        local TABS = { { "still", "Still" }, { "pot", "Pot" }, { "book", "Notebook" }, { "primer", "Primer" } }
+        for i = 1, table.getn(TABS) do
+            local id, text = TABS[i][1], TABS[i][2]
+            local b = button("RustWrathAlchemyTab" .. text, frame, text, 90)
+            b:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20 + (i - 1) * 94, 16)
+            b:SetScript("OnClick", function()
+                tab = id
+                RustWrathAlchemy_Render()
+                if id == "book" then
+                    send("BOOK")
+                elseif id == "primer" then
+                    send("PRIMER\t" .. primer.page)
+                end
+            end)
+            tabButtons[id] = b
+        end
+
+        -- Still -------------------------------------------------------------------------------
+
+        local stillPage = make_page("still")
+        label(stillPage, "Reagent", 4, -4)
+        local reagentSlot = item_slot("RustWrathAlchemyReagent", stillPage, 4, -22, function(entry)
+            still.entry = entry
+            RustWrathAlchemy_Render()
+        end)
+        slot_tooltip(reagentSlot)
+        local reagentName = label(stillPage, "", 48, -28)
+        reagentName:SetWidth(200)
+        label(stillPage, "Units", 4, -66, "GameFontNormalSmall")
+        local unitsStep = stepper(stillPage, "RustWrathAlchemyUnits", 60, -62,
+            function() return still.units end, function(v) still.units = v end, 5, 20)
+
+        label(stillPage, "Metal", 300, -4)
+        local metalSlot = item_slot("RustWrathAlchemyMetal", stillPage, 300, -22, function(entry)
+            still.metal = entry
+            RustWrathAlchemy_Render()
+        end)
+        slot_tooltip(metalSlot)
+        local metalName = label(stillPage, "", 344, -28)
+        metalName:SetWidth(200)
+        label(stillPage, "Bars", 300, -66, "GameFontNormalSmall")
+        local barsStep = stepper(stillPage, "RustWrathAlchemyBars", 356, -62,
+            function() return still.bars end, function(v) still.bars = v end, 1, 40)
+
+        local distil = button("RustWrathAlchemyDistil", stillPage, "Distil", 120)
+        distil:SetPoint("TOPLEFT", stillPage, "TOPLEFT", 4, -96)
+        local stillHelp = label(stillPage, "The metal picks which family you extract. The right number of bars is"
+            .. " a secret: get it right and the extract runs clear.", 136, -98, "GameFontDisableSmall")
+        stillHelp:SetWidth(450)
+        local stillResults = result_box(stillPage, 0, -126, 600, 262)
+
+        -- Pot ---------------------------------------------------------------------------------
+
+        local potPage = make_page("pot")
+        label(potPage, "Base", 4, -4)
+        local baseButtons = {}
+        for i = 1, table.getn(BASES) do
+            local b = button("RustWrathAlchemyBase" .. BASES[i].name, potPage, BASES[i].name, 80)
+            b:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4 + (i - 1) * 84, -20)
+            b:SetScript("OnClick", function()
+                pot.base = i
+                RustWrathAlchemy_Render()
+            end)
+            baseButtons[i] = b
+        end
+        label(potPage, "Reagents", 4, -50)
+        local potSlots = {}
+        for i = 1, MAX_SLOTS do
+            local x = 4 + (i - 1) * 118
+            pot.slots[i] = { entry = nil, units = 5 }
+            local slot = item_slot("RustWrathAlchemyPot" .. i, potPage, x, -68, function(entry)
+                pot.slots[i].entry = entry
+                RustWrathAlchemy_Render()
+            end)
+            slot_tooltip(slot)
+            slot.step = stepper(potPage, "RustWrathAlchemyPotUnits" .. i, x, -110,
+                function() return pot.slots[i].units end, function(v) pot.slots[i].units = v end, 1, 10)
+            slot.locked = potPage:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            slot.locked:SetPoint("TOPLEFT", potPage, "TOPLEFT", x, -140)
+            slot.locked:SetText("Needs more skill")
+            potSlots[i] = slot
+        end
+        local test = button("RustWrathAlchemyTest", potPage, "Dry run", 120)
+        test:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4, -160)
+        local potHelp = label(potPage, "", 136, -162, "GameFontDisableSmall")
+        potHelp:SetWidth(450)
+        local potResults = result_box(potPage, 0, -190, 600, 198)
+
+        -- Notebook ----------------------------------------------------------------------------
+
+        local bookPage = make_page("book")
+        local bookBox = inset(bookPage, 0, 0, 600, BOOK_ROWS * 20 + 16)
+        local bookRows = {}
+        for i = 1, BOOK_ROWS do
+            local row = CreateFrame("Button", nil, bookBox)
+            row:SetWidth(584)
+            row:SetHeight(20)
+            row:SetPoint("TOPLEFT", bookBox, "TOPLEFT", 8, -8 - (i - 1) * 20)
+            row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.text:SetPoint("LEFT", row, "LEFT", 4, 0)
+            row.text:SetWidth(576)
+            row.text:SetJustifyH("LEFT")
+            row.mark = row:CreateTexture(nil, "BACKGROUND")
+            row.mark:SetAllPoints(row)
+            row.mark:SetTexture("Interface\\QuestFrame\\UI-QuestLogTitleHighlight")
+            row.mark:SetBlendMode("ADD")
+            row.mark:SetVertexColor(1, 0.82, 0, 0.6)
+            row.mark:Hide()
+            row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+            row:SetScript("OnClick", function()
+                if row.entry then
+                    bookSel = row.entry
+                    RustWrathAlchemyNote:SetText(notes[row.entry] or "")
+                    RustWrathAlchemy_Render()
+                end
+            end)
+            row:SetScript("OnEnter", function()
+                if row.entry then
+                    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                    GameTooltip:SetHyperlink("item:" .. row.entry)
+                    if notes[row.entry] then
+                        GameTooltip:AddLine(notes[row.entry], 0.9, 0.8, 0.5, 1)
+                    end
+                    GameTooltip:Show()
+                end
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            bookRows[i] = row
+        end
+        bookBox:EnableMouseWheel(true)
+        bookBox:SetScript("OnMouseWheel", function(_, delta)
+            delta = delta or arg1
+            local most = math.max(0, table.getn(bookOrder) - BOOK_ROWS)
+            bookScroll = math.min(math.max(bookScroll - delta, 0), most)
+            RustWrathAlchemy_Render()
+        end)
+        local noteLabel = label(bookPage, "", 4, -(BOOK_ROWS * 20 + 26), "GameFontNormalSmall")
+        local noteBox = CreateFrame("EditBox", "RustWrathAlchemyNote", bookPage, "InputBoxTemplate")
+        noteBox:SetWidth(470)
+        noteBox:SetHeight(20)
+        noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 10, -(BOOK_ROWS * 20 + 44))
+        noteBox:SetAutoFocus(false)
+        noteBox:SetMaxLetters(200)
+        local saveNote = button("RustWrathAlchemySaveNote", bookPage, "Save note", 100)
+        saveNote:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 494, -(BOOK_ROWS * 20 + 44))
+        local function save_note()
+            if not bookSel then
+                return
+            end
+            local text = noteBox:GetText() or ""
+            text = string.gsub(text, "[\t|]", " ")
+            notes[bookSel] = text ~= "" and text or nil
+            send("NOTE\t" .. bookSel .. "\t" .. text)
+            noteBox:ClearFocus()
+            RustWrathAlchemy_Render()
+        end
+        saveNote:SetScript("OnClick", save_note)
+        noteBox:SetScript("OnEnterPressed", save_note)
+        noteBox:SetScript("OnEscapePressed", function() noteBox:ClearFocus() end)
+
+        -- Primer ------------------------------------------------------------------------------
+
+        local primerPage = make_page("primer")
+        local prev = button("RustWrathAlchemyPrimerPrev", primerPage, "<", 30)
+        prev:SetPoint("TOPLEFT", primerPage, "TOPLEFT", 4, -2)
+        local nextPage = button("RustWrathAlchemyPrimerNext", primerPage, ">", 30)
+        nextPage:SetPoint("TOPLEFT", primerPage, "TOPLEFT", 38, -2)
+        local primerTitle = label(primerPage, "", 80, -4, "GameFontNormal")
+        primerTitle:SetWidth(500)
+        local primerBox = inset(primerPage, 0, -30, 600, 358)
+        local primerText = primerBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        primerText:SetPoint("TOPLEFT", primerBox, "TOPLEFT", 10, -10)
+        primerText:SetWidth(580)
+        primerText:SetHeight(338)
+        primerText:SetJustifyH("LEFT")
+        primerText:SetJustifyV("TOP")
+        local function turn(step)
+            local page = primer.page + step
+            if page >= 1 and page <= math.max(1, S.pages) then
+                primer.page, primer.scroll = page, 0
+                send("PRIMER\t" .. page)
+                RustWrathAlchemy_Render()
+            end
+        end
+        prev:SetScript("OnClick", function() turn(-1) end)
+        nextPage:SetScript("OnClick", function() turn(1) end)
+        primerBox:EnableMouseWheel(true)
+        primerBox:SetScript("OnMouseWheel", function(_, delta)
+            delta = delta or arg1
+            local most = math.max(0, table.getn(primer.lines) - PRIMER_LINES)
+            primer.scroll = math.min(math.max(primer.scroll - delta, 0), most)
+            RustWrathAlchemy_Render()
+        end)
+
+        -- Rendering ---------------------------------------------------------------------------
+
+        local function results_text()
+            local first = math.max(1, table.getn(results) - RESULT_LINES + 1)
+            local shown = {}
+            for i = first, table.getn(results) do
+                table.insert(shown, results[i])
+            end
+            return table.concat(shown, "\n")
+        end
+
+        local function book_line(entry)
+            local parts = {}
+            for _, field in ipairs(book[entry] or {}) do
+                local f = {}
+                for part in (field .. ":"):gmatch("([^:]*):") do
+                    table.insert(f, part)
+                end
+                local text = (f[2] == "-" and "-" or "+") .. quality_name(f[1] or "?")
+                if f[3] and f[3] ~= "" then
+                    text = text .. " (" .. f[3] .. ")"
+                end
+                table.insert(parts, text)
+            end
+            local line = "|cffffd100" .. item_name(entry) .. "|r: " .. table.concat(parts, ", ")
+            if notes[entry] then
+                line = line .. "  |cff9d9d9d" .. notes[entry] .. "|r"
+            end
+            return line
+        end
+
+        function RustWrathAlchemy_Render()
+            local where = S.station == 1 and "|cff66ff66at a fire or lab|r" or "|cffff6060not at a fire or lab|r"
+            if S.skill > 0 then
+                status:SetText(string.format("Alchemy %d: %d reagent slots, up to %d effects. You are %s.",
+                    S.skill, S.slots, S.cap, where))
+            else
+                status:SetText("Distilling and brewing need the Alchemy profession. The primer is open to all.")
+            end
+            for name, page in pairs(pages) do
+                if name == tab then
+                    page:Show()
+                else
+                    page:Hide()
+                end
+            end
+            for id, b in pairs(tabButtons) do
+                if id == tab then
+                    b:LockHighlight()
+                else
+                    b:UnlockHighlight()
+                end
+            end
+
+            set_slot_item(reagentSlot, still.entry)
+            reagentName:SetText(still.entry and (item_name(still.entry) .. " |cff9d9d9d(" ..
+                (GetItemCount(still.entry) or 0) .. " in bags)|r") or "|cff9d9d9dDrop a reagent here|r")
+            set_slot_item(metalSlot, still.metal)
+            metalName:SetText(still.metal and (item_name(still.metal) .. " |cff9d9d9d(" ..
+                (GetItemCount(still.metal) or 0) .. " in bags)|r") or "|cff9d9d9dDrop metal bars here|r")
+            unitsStep.refresh()
+            barsStep.refresh()
+            if still.entry and still.metal and not pending and S.skill > 0 then
+                distil:Enable()
+            else
+                distil:Disable()
+            end
+            stillResults:SetText(results_text())
+
+            for i = 1, table.getn(BASES) do
+                if i == pot.base then
+                    baseButtons[i]:LockHighlight()
+                else
+                    baseButtons[i]:UnlockHighlight()
+                end
+            end
+            for i = 1, MAX_SLOTS do
+                local slot = potSlots[i]
+                set_slot_item(slot, pot.slots[i].entry)
+                slot.step.refresh()
+                if i <= S.slots then
+                    slot:Show()
+                    slot.step.minus:Show()
+                    slot.step.plus:Show()
+                    slot.step.text:Show()
+                    slot.locked:Hide()
+                else
+                    slot:Hide()
+                    slot.step.minus:Hide()
+                    slot.step.plus:Hide()
+                    slot.step.text:Hide()
+                    slot.locked:Show()
+                end
+            end
+            if S.gm == 1 then
+                potHelp:SetText("Dry run: shows what this pot would make. Nothing is used up.")
+                if pending then
+                    test:Disable()
+                else
+                    test:Enable()
+                end
+            else
+                potHelp:SetText("Brewing opens in phase 2, once brews can be real items.")
+                test:Disable()
+            end
+            potResults:SetText(results_text())
+
+            for i = 1, BOOK_ROWS do
+                local row = bookRows[i]
+                local entry = bookOrder[i + bookScroll]
+                row.entry = entry
+                if entry then
+                    row.text:SetText(book_line(entry))
+                    row:Show()
+                    if entry == bookSel then
+                        row.mark:Show()
+                    else
+                        row.mark:Hide()
+                    end
+                else
+                    row:Hide()
+                end
+            end
+            if table.getn(bookOrder) == 0 then
+                bookRows[1].text:SetText("|cff9d9d9dNothing yet. Distil a reagent to learn what it holds.|r")
+                bookRows[1]:Show()
+            end
+            if bookSel then
+                noteLabel:SetText("Note on " .. item_name(bookSel) .. " (Enter saves):")
+                saveNote:Enable()
+            else
+                noteLabel:SetText("Click a reagent to write a note on it.")
+                saveNote:Disable()
+            end
+
+            primerTitle:SetText(primer.title ~= "" and (primer.page .. "/" .. math.max(1, S.pages) .. "  " .. primer.title) or "")
+            local shown = {}
+            for i = primer.scroll + 1, math.min(table.getn(primer.lines), primer.scroll + PRIMER_LINES) do
+                table.insert(shown, primer.lines[i] or "")
+            end
+            primerText:SetText(table.concat(shown, "\n\n"))
+        end
+
+        -- Actions -----------------------------------------------------------------------------
+
+        local function wait()
+            pending, waited = true, 0
+        end
+
+        local function add_result(ok, text)
+            if ok then
+                table.insert(results, "|cffffffff" .. text .. "|r")
+            else
+                table.insert(results, "|cffff6060" .. text .. "|r")
+            end
+            while table.getn(results) > 40 do
+                table.remove(results, 1)
+            end
+        end
+
+        distil:SetScript("OnClick", function()
+            if pending or not still.entry or not still.metal then
+                return
+            end
+            add_result(true, "|cff9d9d9d-- Distilling " .. still.units .. " " .. item_name(still.entry) .. " with "
+                .. still.bars .. " " .. item_name(still.metal) .. "|r")
+            wait()
+            RustWrathAlchemy_Render()
+            send("DISTIL\t" .. still.entry .. "\t" .. still.units .. "\t" .. still.metal .. "\t" .. still.bars)
+        end)
+
+        test:SetScript("OnClick", function()
+            if pending then
+                return
+            end
+            local fields = { "TEST", BASES[pot.base].id }
+            for i = 1, math.min(MAX_SLOTS, S.slots) do
+                if pot.slots[i].entry then
+                    table.insert(fields, pot.slots[i].entry)
+                    table.insert(fields, pot.slots[i].units)
+                end
+            end
+            add_result(true, "|cff9d9d9d-- Dry run: " .. BASES[pot.base].name .. "|r")
+            wait()
+            RustWrathAlchemy_Render()
+            send(table.concat(fields, "\t"))
+        end)
+
+        -- The server link ---------------------------------------------------------------------
+
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+        listener:RegisterEvent("BAG_UPDATE")
+        listener:SetScript("OnEvent", function(_, ev, prefix, msg)
+            ev = ev or event
+            if ev == "PLAYER_ENTERING_WORLD" then
+                -- Tells the server this client has the window, so `.alch` opens it.
+                send("HELLO")
+                return
+            end
+            if ev == "BAG_UPDATE" then
+                if frame:IsShown() then
+                    RustWrathAlchemy_Render()
+                end
+                return
+            end
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" then
+                return
+            end
+            local f = split(msg)
+            local verb = f[1]
+            if verb == "STATE" then
+                S.station = tonumber(f[2]) or 0
+                S.skill = tonumber(f[3]) or 0
+                S.slots = tonumber(f[4]) or 0
+                S.cap = tonumber(f[5]) or 0
+                S.gm = tonumber(f[6]) or 0
+                S.pages = tonumber(f[7]) or 0
+                pending = false
+            elseif verb == "RESULT" then
+                add_result(f[2] == "1", f[3] or "")
+                pending = false
+            elseif verb == "KNOWN" then
+                local entry = tonumber(f[2])
+                if entry then
+                    if not book[entry] then
+                        table.insert(bookOrder, entry)
+                    end
+                    book[entry] = {}
+                    for field in ((f[3] or "") .. ","):gmatch("([^,]*),") do
+                        if field ~= "" then
+                            table.insert(book[entry], field)
+                        end
+                    end
+                end
+            elseif verb == "NOTE" then
+                local entry = tonumber(f[2])
+                if entry then
+                    notes[entry] = f[3] ~= "" and f[3] or nil
+                end
+            elseif verb == "BOOK_END" then
+                table.sort(bookOrder, function(a, b) return item_name(a) < item_name(b) end)
+            elseif verb == "PAGE" then
+                if tonumber(f[2]) == primer.page then
+                    primer.title = f[3] or ""
+                    primer.lines = {}
+                end
+            elseif verb == "PLINE" then
+                local index = tonumber(f[3])
+                if tonumber(f[2]) == primer.page and index then
+                    primer.lines[index] = f[4] or ""
+                end
+            elseif verb == "SHOW" then
+                frame:Show()
+            else
+                return
+            end
+            if frame:IsShown() then
+                RustWrathAlchemy_Render()
+            end
+        end)
+
+        -- A server that never answers (its script not loaded) does not lock the window.
+        frame:SetScript("OnUpdate", function(_, elapsed)
+            if pending then
+                waited = waited + (elapsed or arg1 or 0)
+                if waited > 5 then
+                    pending = false
+                    add_result(false, "The server did not answer. Is rustwrath_alchemy.lua loaded?")
+                    RustWrathAlchemy_Render()
+                end
+            end
+        end)
+
+        frame:SetScript("OnShow", function()
+            RustWrathAlchemy_Render()
+            send("OPEN")
+            if tab == "book" then
+                send("BOOK")
+            elseif tab == "primer" then
+                send("PRIMER\t" .. primer.page)
+            end
+        end)
+        frame:SetScript("OnHide", function()
+            pending = false
+            noteBox:ClearFocus()
+        end)
+
+        function RustWrathAlchemy_Toggle()
+            if frame:IsShown() then
+                frame:Hide()
+            else
+                frame:Show()
+            end
+        end
+
+        SLASH_RUSTWRATHALCHEMY1 = "/alch"
+        SlashCmdList["RUSTWRATHALCHEMY"] = function()
+            RustWrathAlchemy_Toggle()
+        end
+    ]]></Script>
+</Ui>
