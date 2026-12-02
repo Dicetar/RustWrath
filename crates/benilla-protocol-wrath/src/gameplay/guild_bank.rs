@@ -402,6 +402,42 @@ mod tests {
         assert!(read_permissions(&body).is_err());
     }
 
+    /// `Packet_MSG_GUILD_EVENT_LOG_QUERY` (`GuildInfo.cpp:126`): a join or quit row has no second
+    /// player, and only a promotion or demotion carries the rank byte.
+    #[test]
+    fn event_log_rows_carry_the_second_player_and_rank_by_kind() {
+        let mut body = vec![2]; // two rows
+        body.push(GUILD_EVENT_LOG_JOIN_GUILD);
+        body.extend_from_slice(&7u64.to_le_bytes());
+        body.extend_from_slice(&60u32.to_le_bytes());
+        body.push(GUILD_EVENT_LOG_PROMOTE_PLAYER);
+        body.extend_from_slice(&8u64.to_le_bytes());
+        body.extend_from_slice(&7u64.to_le_bytes());
+        body.push(1); // the new rank
+        body.extend_from_slice(&30u32.to_le_bytes());
+        assert_eq!(
+            read_event_log(&body).unwrap(),
+            vec![
+                GuildEventLogEntry {
+                    kind: 2,
+                    player: 7,
+                    other: None,
+                    rank: None,
+                    seconds_ago: 60
+                },
+                GuildEventLogEntry {
+                    kind: 3,
+                    player: 8,
+                    other: Some(7),
+                    rank: Some(1),
+                    seconds_ago: 30
+                }
+            ]
+        );
+        body.pop();
+        assert!(read_event_log(&body).is_err());
+    }
+
     #[test]
     fn the_tab_list_rides_only_on_a_full_update_of_tab_zero() {
         let mut head = Vec::new();

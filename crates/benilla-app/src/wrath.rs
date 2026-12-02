@@ -7531,12 +7531,13 @@ fn translate_gameplay(
         | WrathGameplayEvent::GuildBankMoneyWithdrawn { .. }
         | WrathGameplayEvent::GuildBankLog(_)
         | WrathGameplayEvent::GuildBankText(_)
+        | WrathGameplayEvent::GuildEventLog(_)
         // The threat lists are `WrathWorldView::threat`'s, fed through `WrathFeedEvent::Threat`.
         | WrathGameplayEvent::HighestThreatUpdate(_)
         | WrathGameplayEvent::ThreatUpdate(_)
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
-        // Decoded, but no app owner consumes these yet: arena team, the guild event log,
+        // Decoded, but no app owner consumes these yet: arena team,
         // calendar event detail and alerts, boss frames, realm firsts, and the barber shop.
         WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
@@ -7544,7 +7545,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::ArenaTeamInvite(_)
         | WrathGameplayEvent::ArenaTeamEvent(_)
         | WrathGameplayEvent::ArenaTeamCommandResult(_)
-        | WrathGameplayEvent::GuildEventLog(_)
         | WrathGameplayEvent::CalendarSendEvent(_)
         | WrathGameplayEvent::CalendarEventInvite(_)
         | WrathGameplayEvent::CalendarEventInviteRemoved(_)
@@ -17706,6 +17706,13 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::GuildBankText(text)) => {
                             feed.push_event(WrathFeedEvent::GuildBank {
                                 packet: crate::wrath_guild_bank::BankPacket::Text(text),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildEventLog(entries)) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::EventLog(entries),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

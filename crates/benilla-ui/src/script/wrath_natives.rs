@@ -3811,11 +3811,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, _: mlua::MultiValue| Ok(0.0f64))?,
     )?;
 
-    // Named script handlers referenced in FrameXML / LFRFrame XML.
-    lua.globals().set(
-        "QueryGuildEventLog",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,
-    )?;
+    // Named script handlers referenced in LFRFrame XML. `QueryGuildEventLog` is
+    // `wrath_guild_bank`'s.
     lua.globals().set(
         "RefreshLFGList",
         lua.create_function(|_, _: mlua::MultiValue| Ok(()))?,

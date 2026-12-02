@@ -1,7 +1,10 @@
 //! Build 12340 GuildBankFrame_Scripts and GuildInfo_Scripts.
 use mlua::{IntoLuaMulti, Lua, MultiValue, Value};
 
-use super::{binding_abi::flag, host, Model, UiScript, WrathScopedCommand};
+use super::{
+    binding_abi::{self, flag},
+    host, Model, UiScript, WrathScopedCommand,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BankAction {
@@ -31,6 +34,22 @@ pub enum BankAction {
         text: String,
     },
     Close(u64),
+    /// `QueryGuildEventLog` (`GuildInfo_Scripts.cpp:336`): `MSG_GUILD_EVENT_LOG_QUERY` with no
+    /// body, from the guild frame; it needs a guild, not an open vault.
+    QueryEventLog,
+}
+
+/// One `MSG_GUILD_EVENT_LOG_QUERY` row as `CGGuildInfo::m_eventLog` keeps it
+/// (`GuildInfo.h:41`): no second player is 0, and a row with no rank word is rank 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GuildEventRow {
+    /// `GuildEventLogTypes` (AzerothCore `Guild.h:208-216`).
+    pub kind: u8,
+    pub player: u64,
+    pub other: u64,
+    pub rank: u8,
+    /// Seconds before the reply.
+    pub seconds_ago: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,6 +120,14 @@ impl UiScript {
             }
         }
         m.guild_bank = snapshot;
+    }
+
+    /// Seat the last event-log reply. `Packet_MSG_GUILD_EVENT_LOG_QUERY` (`GuildInfo.cpp:126`)
+    /// keeps at most 100 rows and stamps each with its receipt, so the age keeps counting.
+    pub fn set_guild_event_log(&mut self, rows: &[GuildEventRow]) {
+        let mut m = self.model_mut();
+        m.guild_event_log = rows.iter().take(100).copied().collect();
+        m.guild_event_log_at = m.now;
     }
 }
 
@@ -548,6 +575,88 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(out)
         })?,
     )?;
+    // `QueryGuildEventLog()` (`GuildInfo_Scripts.cpp:336`): an active player in a guild asks;
+    // AzerothCore answers only a guild member (`HandleGuildEventLogQueryOpcode`).
+    g.set(
+        "QueryGuildEventLog",
+        lua.create_function(|lua, ()| {
+            let mut m = lua.app_data_mut::<Model>().expect("model");
+            if m.unit_guids.player == 0 || !m.guild.in_guild {
+                return Ok(());
+            }
+            if let Some(scope) = m.wrath_scope {
+                m.wrath_scoped_commands
+                    .push_back(WrathScopedCommand::GuildBank {
+                        scope,
+                        action: BankAction::QueryEventLog,
+                    });
+            }
+            Ok(())
+        })?,
+    )?;
+    // `GetNumGuildEvents()` (`GuildInfo_Scripts.cpp:59`): the last reply's row count.
+    g.set(
+        "GetNumGuildEvents",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Model>()
+                .expect("model")
+                .guild_event_log
+                .len() as i64)
+        })?,
+    )?;
+    // `GetGuildEventInfo(index)` (`GuildInfo_Scripts.cpp:885`): type, both players' cached
+    // names, the row's rank name and the coarse age, eight values; an index outside the rows
+    // answers four nils and four zeros.
+    g.set(
+        "GetGuildEventInfo",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::number_arg(lua, index, "Usage: GetGuildEventInfo(index)")?;
+            let (row, since, rank) = {
+                let m = lua.app_data_ref::<Model>().expect("model");
+                let row = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| m.guild_event_log.get(i))
+                    .copied();
+                let Some(row) = row else {
+                    return (Value::Nil, Value::Nil, Value::Nil, Value::Nil, 0, 0, 0, 0)
+                        .into_lua_multi(lua);
+                };
+                // The guild record's rank names, read for every row: a row without a rank word
+                // reads rank 0's name, as the reference does.
+                let rank = if m.unit_guids.player != 0 {
+                    m.guild
+                        .ranks
+                        .get(usize::from(row.rank))
+                        .map(|r| r.name.clone())
+                        // An unnamed rank is a guild record not yet answered: nil.
+                        .filter(|name| !name.is_empty())
+                } else {
+                    None
+                };
+                (row, (m.now - m.guild_event_log_at).max(0.0), rank)
+            };
+            let (first, second) = host::with_host(lua, |h| {
+                (
+                    h.guild_bank_log_name(row.player),
+                    h.guild_bank_log_name(row.other),
+                )
+            })
+            .unwrap_or_default();
+            let kind = match row.kind {
+                1 => "invite",
+                2 => "join",
+                3 => "promote",
+                4 => "demote",
+                5 => "remove",
+                6 => "quit",
+                _ => "none",
+            };
+            let (years, months, days, hours) = age_parts(row.seconds_ago, since);
+            (kind, first, second, rank, years, months, days, hours).into_lua_multi(lua)
+        })?,
+    )?;
     g.set(
         "CloseGuildBankFrame",
         lua.create_function(|lua, ()| {
@@ -734,6 +843,94 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The guild frame's event log (`GuildInfo_Scripts.cpp:59`, `:336`, `:885`): eight values per
+    /// row, the cached names and rank name, the empty-row shape, the usage error, and a query
+    /// that needs a guild but no vault.
+    #[test]
+    fn event_log_natives_read_the_last_reply_without_a_vault() {
+        use crate::script::{GuildRankInfo, GuildState};
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script.set_unit_guids(&UnitGuids {
+            player: 3,
+            wrath: true,
+            ..Default::default()
+        });
+        script.set_wrath_scope(4, 5);
+        let rank = |name: &str| GuildRankInfo {
+            name: name.into(),
+            rights: 0,
+        };
+        script.set_guild(GuildState {
+            in_guild: true,
+            ranks: vec![rank("Master"), rank("Officer"), rank("Member")],
+            ..Default::default()
+        });
+        script.set_guild_event_log(&[
+            GuildEventRow {
+                kind: 3,
+                player: 7,
+                other: 8,
+                rank: 1,
+                seconds_ago: 90_000, // one day, one hour
+            },
+            GuildEventRow {
+                kind: 2,
+                player: 7,
+                ..Default::default()
+            },
+        ]);
+        script.hosted(&mut Host, |s| {
+            assert_eq!(s.eval::<i64>("return GetNumGuildEvents()").unwrap(), 2);
+            assert_eq!(
+                s.eval::<(String, String, Option<String>, String, i64, i64, i64, i64)>(
+                    "return GetGuildEventInfo(1)"
+                )
+                .unwrap(),
+                (
+                    "promote".into(),
+                    "Aldric".into(),
+                    None,
+                    "Officer".into(),
+                    0,
+                    0,
+                    1,
+                    1
+                )
+            );
+            // A join has no second player; its missing rank word reads rank 0's name.
+            assert_eq!(
+                s.eval::<(String, Option<String>, String)>(
+                    "local t, _, b, r = GetGuildEventInfo('2') return t, b, r"
+                )
+                .unwrap(),
+                ("join".into(), None, "Master".into())
+            );
+            assert_eq!(s.arity("GetGuildEventInfo(3)").unwrap(), 8);
+            assert!(s
+                .eval::<bool>(
+                    "local a,b,c,d,y,m,dd,h = GetGuildEventInfo(0) \
+                     return a == nil and d == nil and y == 0 and h == 0"
+                )
+                .unwrap());
+            assert!(s
+                .run("GetGuildEventInfo()")
+                .unwrap_err()
+                .to_string()
+                .contains("Usage: GetGuildEventInfo(index)"));
+            s.run("QueryGuildEventLog()").unwrap();
+        });
+        assert_eq!(
+            script.take_wrath_scoped_commands(),
+            [WrathScopedCommand::GuildBank {
+                scope: (4, 5),
+                action: BankAction::QueryEventLog
+            }]
+        );
+        script.set_guild(GuildState::default());
+        script.run("QueryGuildEventLog()").unwrap();
+        assert!(script.take_wrath_scoped_commands().is_empty());
     }
 
     #[test]

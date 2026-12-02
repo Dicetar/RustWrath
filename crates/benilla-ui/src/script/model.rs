@@ -1064,6 +1064,10 @@ pub(crate) struct Model {
     pub(crate) guild_bank_log_at: [f64; 7],
     /// `m_tabContentsDirty`: a tab whose text has not been asked for since the vault opened.
     pub(crate) guild_bank_text_dirty: [bool; 6],
+    /// `CGGuildInfo::m_eventLog`: the last `MSG_GUILD_EVENT_LOG_QUERY` reply, at most 100 rows.
+    pub(crate) guild_event_log: Vec<super::GuildEventRow>,
+    /// When that reply arrived in [`Self::now`] seconds, so the rows' ages keep counting.
+    pub(crate) guild_event_log_at: f64,
     /// The guilds `GetGuildInfo` missed, `(guild_id, guid)`, for the app to ask with a waiter.
     pub(crate) guild_info_asks: Vec<(u32, u64)>,
     /// The charter price and open petition, names resolved from caches as the reference does.
@@ -2320,6 +2324,8 @@ impl Model {
             guild_bank_tab: 0,
             guild_bank_log_at: [0.0; 7],
             guild_bank_text_dirty: [false; 6],
+            guild_event_log: Vec::new(),
+            guild_event_log_at: 0.0,
             petition: petition::PetitionState::default(),
             // Per window, as the stock dock differs: 1 and 2 are the dock, the rest undocked.
             chat_window_looks: (0..chat_window::NUM_CHAT_WINDOWS)

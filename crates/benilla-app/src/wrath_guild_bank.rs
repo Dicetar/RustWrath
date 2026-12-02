@@ -1,6 +1,8 @@
-//! GuildBankFrame.cpp: the active vault is committed by its first list reply.
+//! GuildBankFrame.cpp: the active vault is committed by its first list reply. The guild event
+//! log (`GuildInfo.cpp:126`) rides the same owner but outlives the vault: the guild frame reads
+//! it with no banker open.
 use benilla_protocol_wrath::{gameplay::guild_bank as wire, opcode};
-use benilla_ui::script::{BankAction, BankLogEntry, BankPermissions, BankSnapshot};
+use benilla_ui::script::{BankAction, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +12,8 @@ pub enum BankPacket {
     Money(i32),
     Log(Box<wire::GuildBankLog>),
     Text(Box<wire::GuildBankText>),
+    /// The `MSG_GUILD_EVENT_LOG_QUERY` reply's rows.
+    EventLog(Vec<wire::GuildEventLogEntry>),
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +28,10 @@ pub(crate) struct Revisions {
     pub logs: u64,
     /// Per tab, a text reply changed: `GUILDBANK_UPDATE_TEXT` names its tab.
     pub text: [u64; 6],
+    /// An event-log reply landed (every reply, as the reference re-reads the rows each time).
+    pub events: u64,
+    /// The event log was dropped without a reply: the rows change, but nothing signals.
+    pub event_resets: u64,
 }
 
 #[derive(Default)]
@@ -33,10 +41,24 @@ pub(crate) struct GuildBank {
     pub slots: [BTreeMap<u8, wire::GuildBankItem>; 6],
     loaded: [bool; 6],
     pub revisions: Revisions,
+    /// `CGGuildInfo::m_eventLog`: the last event-log reply, at most 100 rows. Closing the vault
+    /// keeps it; a session end or world transfer drops it.
+    pub events: Vec<GuildEventRow>,
 }
 
 impl GuildBank {
+    /// A session end or world transfer: the vault and the event log both go.
     pub fn clear(&mut self) {
+        self.close_vault();
+        if !self.events.is_empty() {
+            self.events.clear();
+            self.revisions.event_resets += 1;
+        }
+    }
+
+    /// The vault's own state; the guild event log is not the vault's and stays.
+    fn close_vault(&mut self) {
+        let events = std::mem::take(&mut self.events);
         let mut revisions = self.revisions;
         if self.snapshot.banker.is_some() {
             revisions.frame += 1;
@@ -60,6 +82,7 @@ impl GuildBank {
         }
         *self = Self {
             revisions,
+            events,
             ..Self::default()
         };
     }
@@ -104,8 +127,12 @@ impl GuildBank {
             // The feed turns a clean tab's signal into `GUILDBANK_UPDATE_TEXT` itself.
             BankAction::SignalText { .. } => None,
             BankAction::Close(banker) if self.snapshot.banker == Some(banker) => {
-                self.clear();
+                self.close_vault();
                 None
+            }
+            // `GuildEventLogQuery::Read` is empty; the server answers only a guild member.
+            BankAction::QueryEventLog => {
+                Some((u32::from(opcode::MSG_GUILD_EVENT_LOG_QUERY_SERVER), vec![]))
             }
             _ => None,
         }
@@ -165,6 +192,22 @@ impl GuildBank {
                     // repaint the edit box after a tab with text.
                     self.revisions.text[tab] += 1;
                 }
+            }
+            BankPacket::EventLog(entries) => {
+                // `Packet_MSG_GUILD_EVENT_LOG_QUERY` keeps the first 100 rows; a join or quit
+                // carries no second player and only a promotion or demotion a rank.
+                self.events = entries
+                    .iter()
+                    .take(100)
+                    .map(|entry| GuildEventRow {
+                        kind: entry.kind,
+                        player: entry.player,
+                        other: entry.other.unwrap_or(0),
+                        rank: entry.rank.unwrap_or(0),
+                        seconds_ago: entry.seconds_ago,
+                    })
+                    .collect();
+                self.revisions.events += 1;
             }
             BankPacket::Permissions(p) => {
                 let rows = p.tabs.map(|row| (row.flags, row.withdraw_item_limit));
@@ -344,6 +387,57 @@ mod tests {
         bank.clear();
         assert!(bank.snapshot.logs.iter().all(Vec::is_empty));
         assert_eq!(bank.revisions.logs, 3);
+    }
+
+    /// The guild event log needs no vault: its empty-bodied query, the reply's rows with the
+    /// reference's zero second player and rank, a vault close that keeps them, and a session
+    /// reset that drops them without counting as a reply.
+    #[test]
+    fn the_event_log_outlives_the_vault_and_a_reset_drops_it_silently() {
+        let mut bank = GuildBank::default();
+        assert_eq!(
+            bank.request(BankAction::QueryEventLog).unwrap(),
+            (u32::from(opcode::MSG_GUILD_EVENT_LOG_QUERY_SERVER), vec![])
+        );
+        bank.snapshot.banker = Some(17);
+        bank.apply(BankPacket::EventLog(vec![
+            wire::GuildEventLogEntry {
+                kind: 2,
+                player: 7,
+                other: None,
+                rank: None,
+                seconds_ago: 5,
+            },
+            wire::GuildEventLogEntry {
+                kind: 4,
+                player: 8,
+                other: Some(7),
+                rank: Some(3),
+                seconds_ago: 9,
+            },
+        ]));
+        assert_eq!(
+            bank.events[1],
+            GuildEventRow {
+                kind: 4,
+                player: 8,
+                other: 7,
+                rank: 3,
+                seconds_ago: 9
+            }
+        );
+        assert_eq!((bank.events[0].other, bank.events[0].rank), (0, 0));
+        assert_eq!(bank.revisions.events, 1);
+        bank.request(BankAction::Close(17));
+        assert_eq!(bank.snapshot.banker, None);
+        assert_eq!(
+            bank.events.len(),
+            2,
+            "closing the vault keeps the guild log"
+        );
+        bank.clear();
+        assert!(bank.events.is_empty());
+        assert_eq!((bank.revisions.events, bank.revisions.event_resets), (1, 1));
     }
 
     #[test]
