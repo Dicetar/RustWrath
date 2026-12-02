@@ -1,274 +1,297 @@
-# Experimental alchemy: the essence system and brewing (design)
+# Experimental alchemy (design)
 
-Status: **proposed design, 2026-12-02.** Nothing here is implemented. Numbers are first estimates
-for tuning in play. Owner questions that change the design are at the end.
+Status: **owner-approved design, 2026-12-02** (from a grilling session; it replaces the
+first draft of the same day). Nothing here is implemented. Numbers marked *(est.)* are first
+estimates for tuning in play. The vocabulary (qualities, families, metals, modifiers, reactive
+pairs) and the synergy list are in [the catalog](alchemy-catalog.md).
 
-## The idea in one paragraph
+## The idea
 
-Every ingredient in the world (herbs, monster parts, grey junk) carries hidden **essences**. At
-any cooking fire you throw 2–4 ingredients into a pot. Their essences add up, and the total is
-compiled into a real effect. You don't learn recipes; you find them by tasting, brewing and
-writing down what happened. Opposing essences make a brew unstable: it may blow up in your
-face, or come out stronger than anything a safe recipe makes. Each brew goes into a belt and can
-be **drunk, thrown, rubbed on your weapon or fed to a monster**. The same liquid does four
-different things. The first character to brew a new kind gets their name on it, and WM gives it
-a name and a line of lore.
+Alchemy you can't look up. Every reagent in the world carries hidden **qualities** (warmth,
+growth, venom, static…). You pour reagents into a pot in exact amounts, and every quality left
+in it becomes an effect on the brew. Cancelling out what you don't want is the craft. Hitting
+a hidden ratio makes a **synergy**, a named effect stronger than its parts. Those ratios are the
+recipes, and nobody hands them out: they're **professional secrets**, worked out by
+experimenting, written in your own notebook and kept from everyone else, much as alchemists do
+in Mortal Online 2. Brews come out as real items with names built from their effects, as
+Path of Exile does for loot.
 
-## What makes it different from stock alchemy
+Stock Alchemy stays as it is: trainers, recipes and transmutes are still the normal way to
+level the profession. Experimental alchemy runs alongside it and needs the profession.
 
-- **No recipe list.** The outcome comes from essence arithmetic, not a lookup table, so combos
-  nobody planned still produce something.
-- **The world is seeded.** Exact essence values come from a server-wide seed, so outside
-  knowledge (wikis, other servers) doesn't help. Themes stay readable: Peacebloom leans to Life,
-  but how much and what else it hides is yours to find.
-- **Risk is a choice.** A safe, pure brew is reliable. A brew with clashing essences is a gamble
-  that pays out in power.
-- **Four uses for every brew.** Drinking is the least interesting of them.
-- **The world remembers.** Discoveries, mishaps and mutated monsters go into WM's journal as
-  events, and WM can tell stories with them.
+## Qualities and reagents
 
-## Essences
+- **51 qualities in 10 families, plus 10 modifiers** (catalog). Qualities are raw properties,
+  not spell effects. Each is written once as an effect primitive (Warmth means heat: it burns
+  you, or protects you from fire with Ward), and each base applies it in its own way.
+- **Families and metals:** every family has its own metal bar, used in distillation
+  (copper for Heat, tin for Cold, and so on).
+- **Reagents** carry several qualities, each with a strength from −10 to +10. A negative value
+  only subtracts: it cancels that quality in the pot. **Modifiers** sit on reagents alongside
+  ordinary qualities (raptor meat might carry Fierce, Haste, Frenzy and Growth), so you can't add
+  a modifier on its own.
+- **Which items are reagents:** consumables, trade goods, reagents and grey or junk items.
+  Equippable gear (the Enchant Bottle's material), quest items, keys and containers are not.
+- **Where the values come from:** a hand-written theme table for the common Northshire and
+  Elwynn reagents says which qualities each one carries. Any other eligible item gets its themes
+  from its class, subclass and name keywords. **One seed for the whole server** sets every exact
+  strength and adds one surprise quality per reagent. Outside knowledge doesn't help; themes
+  keep it learnable.
 
-Twelve essences in six opposed pairs. A brew holding both sides of a pair is unstable.
+## The primer
 
-| Pair | | |
-|---|---|---|
-| 1 | **Fire** | **Frost** |
-| 2 | **Life** | **Rot** |
-| 3 | **Light** | **Shadow** |
-| 4 | **Swift** | **Heavy** |
-| 5 | **Mind** | **Wild** |
-| 6 | **Storm** | **Earth** |
+Learning Alchemy gives a **primer**, generated from the seed (first as a tab in the alchemy
+window; as a readable book item once items can be added live, H01). It lists:
 
-## Ingredients
+- every quality, grouped by family, with each family's metal;
+- the **themed** reactive pairs (the seed's hidden pairs stay secret);
+- the modifiers and the seven bases;
+- 2–3 Northshire/Elwynn reagents per family, with their main qualities (no strengths).
 
-An ingredient has 2–3 essences, each with a magnitude of 1–3. Usually one essence is hidden
-deeper than the others: the **quirk**.
+It contains **no recipes**. Every synergy has to be found.
 
-- **Authored ingredients.** A table of the common Northshire and Elwynn ingredients (herbs,
-  candles, meat, fins, pelts, linen, eggs and similar drops) gives each its *themes*: which
-  essences it carries. The world seed picks the magnitudes and the quirk. Peacebloom always
-  leans to Life and Light, but the seed decides the numbers and what the third essence is.
-- **Derived ingredients.** Any other eligible item gets its essences from its template: class
-  and subclass (meat leans Life and Wild, ore and stone Earth and Heavy, bone Rot and Shadow,
-  feathers Swift and Storm, cloth Light and Mind), name keywords ("Flame", "Frost", "Venom",
-  "Spider", "Shadow"…) and quality. A hash of the seed and the item entry adds the quirk. Every
-  junk drop becomes something to experiment with.
-- **Eligible items:** consumables, trade goods, reagents and grey or junk items. **Excluded:**
-  equippable gear (that's the Enchant Bottle's material), quest items, keys, containers and
-  bound unique items.
+## Distillation
 
-## Learning: what you know about an ingredient
+Distillation is how you find out what's in a reagent. It needs an alchemy lab or a fire and
+takes about 5 s.
 
-Each character keeps a notebook. For each ingredient it shows the essences you've found, and a
-"?" for each one you haven't.
-
-- **Tasting** (from the cauldron window, also away from a fire) eats one ingredient. It reveals
-  its strongest unknown essence and gives you a weak drink effect of that essence. Tasting
-  something Rot-heavy hurts.
-- **Brewing** reveals each used ingredient's essence that became the brew's main essence or its
-  rider (see the compiler below).
-- **Alchemy skill** (stock skill 171) speeds it up. From 150, a brew reveals every essence of
-  the ingredients used, quirk included.
-- **WM hints** (phase 3): books, rumors and NPC lines that reveal essences, so the world teaches
-  alchemy.
+- **Input:** 5–20 units of one reagent, plus bars of the metal of the family you want to
+  extract. The metal chooses the quality. If the reagent has no quality of that family, nothing
+  binds: chat says so, and you lose one unit but keep the metal.
+- **Amount of metal:** grows with the reagent's rarity *(est.: 1–2 bars per 10 units for
+  common reagents, 2–4 uncommon, 4–8 rare)*. The right proportion is **hidden** and set by the
+  seed per reagent.
+- **Result, always:** your notebook learns every quality the reagent has, with its sign (+/−),
+  but not the strengths.
+- **Result, extract:** an extract item of the targeted quality, for example *Extract of Warmth
+  (7)*. Its strength and how many you get depend on how close your metal proportion was. At
+  the perfect proportion the extract carries the reagent's true strength (chat: "the distillate
+  runs clear"). Negative qualities give negative extracts, which cancel precisely.
+- Extracts are single-quality and of known strength: the precision tool. A recipe needing six
+  or more qualities can't be made from extracts alone in five slots, so complex recipes need
+  raw multi-quality reagents.
 
 ## Brewing
 
-**Where:** near a cooking fire or an alchemy lab: a campfire, an inn hearth, a player-lit Basic
-Campfire. In the Elden Ring control layout, the interact key on a fire opens the cauldron.
+**Where:** an alchemy lab or a cooking fire (campfire, inn hearth, a player's Basic Campfire).
+In the Elden Ring control layout, the interact key on one opens the alchemy window.
 
-**Slots:** 2 ingredients without the Alchemy skill, 3 with it, 4 from skill 150. Every ingredient
-put in is used up.
+**The pot:** one **base** slot plus up to **5 reagent slots** (3 at Alchemy 1, 4 at 75, 5 at
+150). Each slot takes 1–10 units of one reagent or extract, and **stack size doesn't matter**:
+seven non-stackable bones fill one slot, taken from wherever they are in your bags. Everything
+in the pot is used up.
 
-**The compiler** is deterministic and runs on the server. The LLM has no part in it.
+**The compiler** is deterministic and runs on the server: the same pot always gives the same
+result. Steps:
 
-1. **Sum** the essence vectors of the ingredients put in.
-2. **Instability** = for each opposed pair, `2 × min(a, b)`, plus 1 for each distinct essence
-   past the third.
-3. **Primary** = the strongest essence. Ties go to the one in the first ingredient slot, so the
-   player keeps some control.
-4. **Rider** = the second-strongest essence, if it's at least half the primary. A rider adds its
-   own effect for the same use, at a third of the potency.
-5. **Potency** = the primary's total (1–12).
-6. **Mishap roll:** chance `10 % × instability`, at most 75 %.
-   - **Mishap:** the pot goes off (see Mishaps). No brew.
-   - **Survives an instability of 1 or more:** the brew is **volatile**, with potency × 1.5.
-7. **Purity:** a brew with one essence and nothing else lasts 1.5× as long.
-8. **Doses:** 3 per brew, +1 at Alchemy 150, +1 at Alchemy 300.
+1. **Sum** every quality across the pot (`units × strength`, signed) and divide by the total
+   units. That gives each quality's **concentration**. Concentration is what makes strength
+   shared: anything you add dilutes everything already there.
+2. **Reactive pairs cancel.** For each pair present with both sides positive, the smaller side
+   is subtracted from both. If the larger side is above 3 and the smaller reaches the pair's
+   seeded threshold (1–3), the cancellation is **unstable**, and the cancelled amount adds to
+   the pot's instability. A side that is net negative never reacts (Warmth 4 against Cold −2 is
+   just Warmth 4).
+3. **Drop traces:** qualities below 0.5 concentration vanish.
+4. **Synergies:** for each synergy whose member qualities are all present, compare their
+   proportions with its seeded target. Inside the window, the members merge into one synergy
+   effect with strength `sum of members × (1.25 to 1.75 by closeness)`. A quality joins at most
+   one synergy; if two compete, the closer match wins.
+5. **Effects:** every remaining quality is an effect, and each synergy counts as one.
+   Modifiers apply to the whole brew when they reach at least a fifth of the brew's total
+   strength, and they count toward the cap too.
+6. **Tiers:** each effect gets a tier from its strength. T5 under 2, T4 from 2, T3 from 4, T2
+   from 6, T1 from 8 or more *(est.)*.
+7. **Cap check:** your **effect cap** comes from Alchemy skill *(est.: 3 at 1, 5 at 75, 7 at
+   150, 9 at 225, 12 at 300, 15 at 375)*. Each effect over the cap adds 20% chance of sludge.
+8. **Instability check:** a mishap chance of `10% × instability`, at most 75%.
+9. **Outcome:**
+   - a mishap goes off (see Mishaps), and you get no brew;
+   - or **sludge**: you went over the cap, or nothing was left after cancelling;
+   - or a **brew**. If it got through a nonzero sludge or mishap chance, it's **volatile**:
+     strength ×1.25, with a misfire chance on every use (5–15%, by how risky the pot was).
+10. **Yield:** `total units ÷ 5`, at least 1, plus 10% per 75 skill *(est.)*. A bigger batch
+    gives more brews; strength comes from concentration, not batch size.
 
-**The kind** of a brew is (primary, rider, potency band), with bands 1–4, 5–8 and 9 and up (a
-volatile brew's effective potency can pass 12). That gives 432 kinds (12 primaries, 11 riders
-or none, 3 bands). Different ingredients can make
-the same kind. A kind is what gets discovered and named.
+### What the alchemist is told
 
-## The belt and the four uses
+Everything goes to **system chat**, so nothing clogs your bags.
 
-A belt with **4 slots**, each holding one kind with its doses (at most 10). Every slot has a
-chosen **use**, which can be changed out of combat. The quick-use key uses the selected slot (it
-replaces `use_item`/R while the Souls mode is on; the cycle key is an owner question). Using a
-dose locks you for 1.5 s, and each slot has a 20 s cooldown.
-
-| Use | Target | Shape |
-|---|---|---|
-| **Drink** | You | An aura on you, 15–60 s |
-| **Throw** | A point up to 25 yd away (the lock-on target, else along the camera) | A splash of 6 yd radius |
-| **Coat** | Your weapon | 60 s; hits fill a **buildup** meter on the creature you hit, and at 100 it **bursts** |
-| **Feed** | A creature within 5 yd | A **mutation** until it dies or 2 min pass (not on bosses; elites for half as long) |
-
-### What each essence does
-
-Amounts scale with character level and potency. Hostile throws and bursts never hit players.
-**A beneficial throw hits everything in the splash, enemies included**: that's part of the fun.
-
-| Essence | Drink | Throw | Coat (burst) | Feed (mutation) |
-|---|---|---|---|---|
-| **Fire** | Your hits deal extra fire damage | Firebomb: fire damage plus a burn | Ignite: a big fire DoT | Pyre-gut: it burns and scorches its own allies near it |
-| **Frost** | Frostskin: armor up, melee attackers slowed | Rime: slows everything in the splash | Freeze: stun 2 s, takes +20 % damage | Brittle: crawling slow, and your next heavy hit shatters for bonus damage |
-| **Life** | Mending: heal over time | Bloom: heals everyone in the splash (enemies too) | Leech: no burst; every hit heals you a little | Overgrowth: ×1.5 size and +50 % health; +50 % XP when it dies |
-| **Rot** | Plague-blood: what hits you is poisoned | Miasma: a poison cloud | Blight: a DoT, and it takes 50 % less healing | Bloat: it explodes on death and hurts the creatures around it |
-| **Light** | Radiance: reveals stealthed units near you; you can't hide | Flash: creatures in the splash are disoriented 3 s | Smite: holy damage, double against undead and demons | Beatific: pacified (won't fight) for 30 s |
-| **Shadow** | Umbral: suspicion rises half as fast while crouched | Gloom: creatures in the area can't see; suspicion can't rise there | Dread: fear 3 s | Haunted: it turns on its own pack |
-| **Swift** | Quicksilver: run speed up, stamina refills faster | Gust: knocks units away from the point | Light swings cost less stamina | Skittish: it flees, then comes back with friends |
-| **Heavy** | Ironhide: poise up, armor up, slower | Gravity well: roots the splash 3 s | Crushing: ×1.5 stance damage | Leaden: rooted, attacks slower |
-| **Mind** | Clarity: mana regen; your next brew reveals every essence used | Confusion: creatures attack random targets | Daze: interrupts its strike windup | Charmed: fights for you for 30 s |
-| **Wild** | Beast-blood: a random beast form with a stat swing | Wild growth: vines root everything, you included | Savage: a bleed | Feral: bigger, double damage, attacks the nearest thing |
-| **Storm** | Charged: melee attackers take nature damage | Thunderclap: damage that chains to 3 targets | Shock: stun 1.5 s | Lightning rod: it zaps whatever is near it, allies included |
-| **Earth** | Stoneskin: big armor, slower | Quake: interrupts and staggers the splash | Earthen: stance damage and a guard break | Petrify: stone for 8 s; heavy hits do more to it |
-
-Buildup: each hit adds `motion value × coat potency × 2.5`. A light hit at potency 4 fills the
-meter in about ten hits. The meter is per creature and decays after 5 s without a hit.
+- **Brew:** each effect with its tier and the names of any synergies. Never the numbers.
+- **Sludge, and near misses:** vague hints that get sharper with skill. "It smells faintly of
+  smoke" names a quality that came close to a synergy. "Warmth and Ember almost bind" shows a
+  near miss. Higher skill gives "too much warmth".
+- **Mishap:** what went off and which pair caused it. Hidden pairs are named only once you've
+  set them off.
 
 ### Mishaps
 
-The clashing pair decides what goes wrong. Mishaps hurt but never kill: self-damage stops at
-30 % of maximum health.
+The family pair that reacted decides what goes off. Mishaps hurt but never kill: self-damage
+stops at 30% of maximum health.
 
-| Clash | Mishap |
+| Reacting families | Mishap |
 |---|---|
-| Fire / Frost | Steam burst: fire damage to you and everyone within 5 yd |
-| Life / Rot | Giant (×1.5 size, slower) or tiny (×0.6, faster) for 2 min |
-| Light / Shadow | Flicker: you glow for 2 min (no stealth, everything sees you) |
-| Swift / Heavy | Lurch: a random 10 yd blink, then rooted 3 s |
-| Mind / Wild | Sheep: you're polymorphed for 10 s |
-| Storm / Earth | Grounded: lightning strikes you, damage and a 2 s stun |
+| Heat and Cold | Steam burst: fire damage to you and everyone within 5 yd |
+| Life and Decay | Size flux: giant (×1.5, slower) or tiny (×0.6, faster) for 2 min |
+| Light and Shadow | Flicker: you glow for 2 min (no stealth, everything sees you) |
+| Motion and Earth | Lurch: a random 10 yd blink, then rooted 3 s |
+| Mind and Mind | Sheep: polymorphed 10 s |
+| Storm and Earth | Grounded: struck by lightning, damage and a 2 s stun |
+| A hidden pair | One of the above, chosen by the seed for that pair |
 
-With several clashing pairs, the largest one decides (ties: the first in the table).
+**A volatile brew misfiring when used** does one of three things: it adds a random extra
+effect to this use, it goes off at your feet (its effects as a flask splash on you and around
+you), or it smokes up at your feet (its effects as a smoke cloud).
 
-## Discovery, names and the codex
+### Sludge
 
-- A kind no character has brewed before is a **discovery**. The server records the discoverer,
-  the place and the time, and the codex (a notebook tab) lists every discovered kind on the
-  server, with its discoverer.
-- **Placeholder name** right away, built from the parts: *Volatile Ember-Swift Draught*.
-- **WM's name** arrives later (phase 3): WM reads unnamed kinds, and its LLM writes a name of at
-  most 40 characters and one line of lore from the essences, the place and the discoverer.
-  The server cleans the text (length, printable characters, no markup) before showing it. The
-  LLM only names; what a brew does never depends on its output.
-- Discovering a kind for a use (first throw of it, first feed) also counts, and adds a line to
-  the codex.
-- A new discovery raises the stock Alchemy skill by 1 (owner question).
+Sludge keeps its base. Used, it does one small random effect in its base's shape. **All sludge
+of one base shares one stack.**
+
+## Bases
+
+The base is chosen at the pot and fixes how the brew is used. **Effects are literal:** a
+Warming potion (Warmth) burns *you*, and only becomes fire resistance with Ward (catalog).
+
+| Base | Use | Shape *(est.)* |
+|---|---|---|
+| **Potion** | Drink | All effects on you, 30 s |
+| **Flask** | Throw at a point up to 25 yd away | 6 yd splash, effects for 15 s |
+| **Oil / poison** | Coat your weapon | 60 s or 20 hits. Harmful effects build up on whatever you hit and apply when the meter fills; helpful effects apply to you on hit |
+| **Salve** | Touch yourself or a friendly unit within 5 yd (2 s) | ×2 duration, ×0.75 strength |
+| **Elixir** | Drink | All effects on you, 30 min, ×0.3 strength |
+| **Trap** | Place at your feet or up to 5 yd | Arms after 2 s, lasts 2 min; the first unit entering 3 yd sets it off, and effects hit everything within 4 yd. At most 3 traps per player |
+| **Smoke** | Place at your feet or throw up to 20 yd | 8 yd cloud for 30 s, applies effects every 3 s at ×0.3 strength to everyone inside |
+
+**Who's hit:** a splash, trap or cloud hits **everyone** in it. Helpful effects reach every unit;
+harmful effects reach every unit the core's own attack rules allow, so hitting a PvP-flagged
+player flags you as usual. Careless throws heal the kobolds and burn your pet.
+
+**Amounts** scale with character level: `strength × (4 + 1.2 × level)` per tick or hit
+*(est.)*, times the base's factor.
+
+**Cooldowns are per brew:** each distinct brew item has its own cooldown, from its base
+(potion 60 s, flask 10 s, salve 30 s, trap 20 s, smoke 30 s *(est.)*) scaled by the brew's total
+strength. A new oil replaces the old coat, and an elixir refreshes itself.
+
+## Brews as items
+
+A brew is a **real item**, and every distinct brew has its **own item type**. The brew's identity
+is its base, its effects with their tiers, and whether it's volatile. The same pot always makes
+the same item type, so identical brews **stack** and can be traded, mailed and auctioned. An
+item shows its effects, never its recipe.
+
+- **Names**, as in PoE: one effect gives "Warming Potion". Two give "Searing Flask of Haste"
+  (prefix from the strongest, suffix from the next). Three or more give a two-word rare name
+  generated from the brew's identity, plus the base: "Grimhollow Tincture (Potion)". The
+  tooltip lists every effect and tier, and "Volatile" when it is.
+- **Extracts** are items too, one type per quality and strength, and they stack. So is
+  **sludge**, one type per base.
+- **Creating item types live needs H01**
+  ([H01-01 to H01-03](../../.scratch/project-b/issues/H01-01-native-loader.md)). New types go
+  through `rw_native.item_template.upsert` into a RustWrath item range agreed in H01-02. Every
+  brew item's on-use spell is stock spell 18282 ("Dummy Spell", which already exists on server
+  and client), and ALE handles the use by item entry.
+
+## Skill
+
+- **Stock Alchemy** recipes and trainers level the skill as usual.
+- **Hard brews:** a successful brew gives a skill-up chance from how close its effect count is
+  to your cap. At the cap 100%, one under 75%, two under 25%, further under 0%: stock's
+  orange/yellow/green/grey idea, applied to complexity.
+- **Firsts:** your first synergy of each kind, and your first distillation of each reagent,
+  each give a guaranteed point.
+- Skill raises the effect cap, the reagent slots and the yield, and sharpens hints.
+
+## Secrecy
+
+- **No public list and no announcements.** A brew kind exists only for whoever made it or
+  bought it.
+- Your **notebook** (per character, on the server) holds what you've learned: qualities and
+  signs per reagent, extract strengths seen, synergies you've made, plus a free-text note per
+  reagent. Recipes are kept by players, not handed out by the game.
+- **WM is not involved for now.** Names come from the effects. WM hooks (names for rare brews,
+  unique synergies behind rumors, journal events) are a later design.
 
 ## Where it lives
 
-Everything follows the Enchant Bottle's pattern
-(`integrations/ale/rustwrath_enchant_bottle.lua` and `crates/benilla-app/assets/ui/EnchantBottle.xml`):
-server rules in ALE Lua, a RustWrath window talking to the script over addon whispers to
-yourself, state in DB tables the script creates on load. **Phases 1–3 need no server rebuild and
-no restart.**
+Same pattern as the Enchant Bottle (`integrations/ale/rustwrath_enchant_bottle.lua`,
+`crates/benilla-app/assets/ui/EnchantBottle.xml`): rules in ALE Lua, a RustWrath window talking
+to it over addon whispers to yourself, state in DB tables the script creates on load. **No
+server rebuild and no restart**, apart from the H01 native loader, which loads live.
 
 | Layer | Owns | Where |
 |---|---|---|
-| Server rules (ALE Lua) | Essences, compiler, mishaps, belt, the four uses, buildups, mutations, DB writes | `integrations/ale/rustwrath_alchemy.lua` (+ an ingredient data file) |
-| RustWrath client | Cauldron and notebook window, belt HUD, quick-use and target point, throw arc and splash visual, custom buff icons for alchemy auras | a `Cauldron.xml` panel like `EnchantBottle.xml`; HUD next to the Souls stamina bar |
-| WM (Python) | Names, journal events, hints, signature recipes | wm-project, phase 3, its own task |
+| Server (ALE Lua) | Catalog data, seed, distillation, compiler, mishaps, item creation, the seven bases' effects, buildups, skill-ups, chat feedback | `integrations/ale/rustwrath_alchemy.lua` plus a catalog data file |
+| Native (H01) | Creating item types live | `rw_native` (H01-01 to H01-03) |
+| RustWrath client | Alchemy window (Cauldron, Still, Notebook and Primer tabs; dragging from bags ignores stack limits), throw and placement targeting, splash/trap/smoke visuals, buff icons for alchemy effects | a panel like `EnchantBottle.xml`, plus HUD and targeting next to the Souls code |
 
-**Stock clients:** the server still applies everything, but there's no window. A stock client
-only gets chat lines. Stock-client parity isn't a goal (owner decision 5).
+**Stock clients** can use, trade and see brew items (name and description) once they exist, but
+brewing and distilling need the RustWrath window. Stock-client parity isn't a goal (owner
+decision 5).
 
-**Visible effects:** each alchemy aura is shown as a buff the RustWrath client draws from the
-script's messages, so no client patch is needed. Server effects use ALE's direct operations
-(damage, heal, speed, scale, root, display id, faction) plus a short vetted list of stock spells
-for effects the core does better (polymorph, fear, stun, knockback). Each stock spell used is
-checked in Spell.dbc for side effects before it goes on the list.
+**Effects** use ALE's direct operations (damage, heal, speed, scale, root, display id, faction)
+and a short list of stock spells for what the core does better (polymorph, fear, stun,
+knockback, slow fall, water walking, water breathing). Each stock spell on the list is checked in
+Spell.dbc for side effects first. Once H01-05 lands, owned spells can replace them. RustWrath draws
+every alchemy effect as a buff from the script's messages, so no client patch is needed.
+
+**Action bars:** brews go on action bars like any item. In Souls mode R uses action button 12;
+one added key cycles which brew sits on button 12, from a short list you pick.
 
 ### Wire protocol: prefix `RWALCH`
 
-Client to server: `HELLO`; `OPEN`; `TASTE <bag> <slot>`; `BREW <bag:slot> <bag:slot> […]`;
-`BELT <slot> <use>`; `USE <slot> [<guid> | <x> <y> <z>]`; `CODEX <page>`; `KIND <id>`.
+Client to server: `HELLO`; `OPEN`; `DISTIL <bag:slot> <units> <metal-entry> <bars>`;
+`BREW <base-entry> <bag:slot>x<units> […]`; `USE <bag:slot> [<guid> | <x> <y> <z>]`;
+`NOTE <reagent> <text>`; `BOOK <page>`.
 
-Server to client: `STATE <fire 0|1> <slots>`; `KNOWN <entry> <essence:magnitude|?>…`;
-`BELT <slot> <kind> <doses> <use> <cooldown-ms>`; `RESULT <kind> <potency> <volatile>`;
-`MISHAP <type>`; `AURA <id> <kind> <use> <ms>` / `AURA_END <id>`; `BUILD <guid> <essence> <0-100>`;
-`NAME <kind> <text>`.
+Server to client: `STATE <station 0|1> <slots> <cap>`; `KNOWN <reagent> <quality:sign[:strength]>…`;
+`EFFECTS <item-entry> <effect:tier>…`; `AURA <id> <effect> <ms>` / `AURA_END <id>`;
+`BUILD <guid> <0-100>`; `PRIMER <page> <text>`.
 
-Messages stay under 255 bytes. The server re-checks everything the client claims: fire range
-on `BREW`, distance (25 yd) and line of sight on a throw point, 5 yd on a feed target, doses and
-cooldowns. The server is private and trusted, as in the Souls design, so the checks are about
-sanity, not anti-cheat.
+Messages stay under 255 bytes. The server rechecks everything: station range, units and
+items actually in bags, throw distance and line of sight, and cooldowns. The server is private
+and trusted (as in the Souls design), so the checks are for sanity, not anti-cheat.
 
 ### Data
 
-**World DB** (shared; WM reads it):
+| DB | Table | Holds |
+|---|---|---|
+| World | `rw_alchemy_world` | Seed and format version, set once on first load |
+| World | `rw_alchemy_item` | Brew/extract/sludge identity hash → item entry, base, effects, volatile and misfire band, generated name |
+| Characters | `rw_alchemy_known` | guid, reagent, quality, sign, strength if seen, note |
+| Characters | `rw_alchemy_first` | guid, kind (synergy or reagent), id |
 
-| Table | Holds |
-|---|---|
-| `rw_alchemy_world` | The seed and the format version. The seed is set once, on first load |
-| `rw_alchemy_kind` | id, primary, rider, band, placeholder name, WM name and line, discoverer guid and name, place, time, uses discovered |
-| `rw_alchemy_event` | Append-only: discovery, mishap, feed, kill of a mutated creature, with guid, kind, map/zone/position and a JSON detail. WM's feed: it senses, the DB holds, WM reads |
+Short-lived state (auras, buildups, traps, clouds, misfire rolls) lives in Lua memory and is
+undone on logout, death, creature reset or a Lua reload.
 
-**Characters DB:**
+## Souls mode hooks
 
-| Table | Holds |
-|---|---|
-| `rw_alchemy_known` | guid, item entry, essence, when revealed |
-| `rw_alchemy_belt` | guid, slot, kind, essence vector, potency, volatile, doses, use |
-
-Live and short-lived state (auras, buildups, mutations) stays in Lua memory. It ends when the
-player logs out, when the creature dies or resets, or when the Lua state reloads, and the
-script undoes each change it made (scale, faction, speed).
-
-### Hooks into the Souls mode (phase 2)
-
-- Coats listen to `PLAYER_EVENT_ON_DAMAGE` on their own, so they work with stock and Souls
+- Oil buildup listens to `PLAYER_EVENT_ON_DAMAGE` itself, so it works in stock and Souls
   combat alike.
-- Crushing, Earthen and Daze need the Souls script: they add stance damage and cancel a strike
-  windup. `rustwrath_souls.lua` exposes two small global functions for this, and the alchemy
-  script calls them only if they exist.
-- Quicksilver's stamina, Ironhide's poise and light swings costing less stamina are client
-  numbers (stamina and poise are client-only). `AURA` messages carry the modifier and the client
-  applies it.
-- Umbral, Gloom and Radiance feed the crouch-stealth suspicion that `rustwrath_souls.lua`
-  already computes. That's a third exposed function.
+- Quake, Weight and Grit (stance damage, poise, guard stamina), and Vigor and Haste (stamina),
+  need small hooks: `rustwrath_souls.lua` exposes global functions the alchemy script calls if
+  they exist, and stamina and poise changes reach the client through `AURA` messages (stamina
+  and poise are client-only).
+- Shade, Gloom, Fade and Radiance feed the crouch-stealth suspicion that `rustwrath_souls.lua`
+  already computes.
 
 ## Phases
 
-| Phase | Delivers | Live on the current server? |
+| Phase | Delivers | Blocked by |
 |---|---|---|
-| **1. Brew and drink** | Essences, authored and derived ingredients, tasting, cauldron at fires, compiler, mishaps, volatility, belt, **drink and throw** for all 12 essences, kinds and codex with placeholder names, notebook | Yes: ALE plus the client |
-| **2. Coat and feed** | Buildups and bursts, mutations, the Souls hooks, throw splash shown to nearby RustWrath players | Yes |
-| **3. WM as author** | Names and lore, journal events turned into stories and rumors, hint books and NPC lines, **signature recipes** (see below) | Yes: WM writes DB rows; books and gossip reload live |
-| **4. After a server start** | Brews as real items you can trade, using the 800000–804999 usable pool, and cleaner auras from the 850000+ spell shells (see `integrations/sql/DUMMY_POOLS.md`) | No: the pool rows load at the next start, which is never forced |
+| **1. Engine and window** | Catalog data and seed, distillation knowledge, compiler, chat feedback, notebook, primer tab, skill-ups. A dry-run `/alch test` prints what a pot would make, for tuning, without making items | nothing; runs in parallel with H01 |
+| **2. Items and bases** | Brew, extract and sludge item types; all seven bases; mishaps and misfires; per-brew cooldowns | H01-01 to H01-03 |
+| **3. Souls and visuals** | Souls hooks; throw arc, splash, trap and smoke visuals for RustWrath players | phase 2 |
+| **Later** | Primer as a book item, WM hooks, owned spells (H01-05) in place of stock spells | H01, owner |
 
-**Signature recipes (phase 3):** WM can write rare, special outcomes for one exact set of
-ingredients, such as a legendary brew behind a rumor chain. WM's LLM chooses only from this
-document's effect catalog, within the same numeric caps, and saves the result as a data row. The
-script checks it, and unknown effects or out-of-range numbers are refused. The LLM proposes;
-the rules and the DB stay the truth.
+**First owner check (phase 2):** at a Northshire campfire, distil Peacebloom with silver and
+get an extract. Brew a two-effect potion and drink it. Brew a Warmth potion and feel it burn,
+then add Ward and get fire resistance. Throw a flask that heals a kobold. Push past your effect
+cap and get sludge with a hint in chat. Find one synergy.
 
-**First owner check (phase 1):** at a Northshire campfire, taste a Peacebloom and see Life
-revealed. Brew two herbs and drink the result. Throw a Fire-led brew at a kobold. Force a clash
-and live through the mishap. Find the discovery in the codex under your name.
+## Defaults the owner can veto
 
-## Open questions for the owner
-
-1. **Who can brew?** Proposed: anyone. The Alchemy skill adds slots and reveals more, and
-   discoveries raise it.
-2. **Can volatile doses misfire when used**, or only at the pot? Proposed: only at the pot for
-   now.
-3. **Friendly fire:** beneficial throws also heal and buff enemies (proposed). Should hostile
-   throws hit other players during a duel?
-4. **One seed per server or per character?** Proposed: per server, so the codex, discoverer
-   names and rumors mean something.
-5. **Belt binds:** R uses the selected slot; which key cycles slots?
-6. **Feed on elites and bosses:** proposed elites for half as long, bosses never. Too timid?
+These were decided while writing, not in the grilling: modifiers count toward the effect cap;
+extracts can be negative; trace qualities under 0.5 vanish; elixirs of different brews stack
+(watch this in tuning, since each brew has its own cooldown); at most 3 traps per player.
