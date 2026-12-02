@@ -1,6 +1,6 @@
 # Wrath raid browser (LFR): the list and its eight natives
 
-Status: landed on main (`b5fa9c9d8`)
+Status: landed on main (`1d63dd612`)
 Owner: Pi / Claude Opus 5.5
 Branch: feat/wrath-lfr-browser
 Issue: none
@@ -58,4 +58,4 @@ Helpers the rows read:
 - `SearchLFGGetEncounterResults` returns nil slots because no DungeonEncounter catalog seam exists; names and icons are not fabricated.
 - The local Rust build remains environment-blocked by incompatible shared target artifacts and the concurrent rustup/toolchain repair. No target cleanup was performed.
 - Owner game-client runtime validation remains open.
-- Landed on `main` as merge commit `b5fa9c9d8`; final green CI run before landing was `46865928610` for source `4bdd84f97`.
+- Landed on `main`; the synchronized LFR landing was merged at `b5fa9c9d8`, and current main is `1d63dd612` after repository integration fixes. Final green CI is run `46875404488`.
