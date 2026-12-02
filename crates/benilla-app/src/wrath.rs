@@ -2467,6 +2467,10 @@ pub enum WrathBattlefieldMgrEvent {
         battle_status: u8,
         relocated: bool,
     },
+    /// `SMSG_BATTLEFIELD_MGR_EJECT_PENDING`: `BATTLEFIELD_MGR_EJECT_PENDING(queueID, remove)`.
+    EjectPending { battle_id: u32, remove: bool },
+    /// `SMSG_BATTLEFIELD_MGR_STATE_CHANGE`: `BATTLEFIELD_MGR_STATE_CHANGE(oldState, newState)`.
+    StateChange { old_state: u32, new_state: u32 },
 }
 
 /// One held refundable purchase, `SMSG_ITEM_REFUND_INFO_RESPONSE` and the packet count that
@@ -7314,6 +7318,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
         | WrathGameplayEvent::BattlefieldMgrQueueResponse(_)
         | WrathGameplayEvent::BattlefieldMgrEjected(_)
+        | WrathGameplayEvent::BattlefieldMgrEjectPending(_)
+        | WrathGameplayEvent::BattlefieldMgrStateChange(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -17937,6 +17943,26 @@ fn run_recorded_session(
                                     accepted: response.accepted,
                                     warmup: response.warmup,
                                     logging_in: response.has_room,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrEjectPending(pending)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::EjectPending {
+                                    battle_id: pending.battle_id,
+                                    remove: pending.remove,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrStateChange(change)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::StateChange {
+                                    old_state: change.old_state,
+                                    new_state: change.new_state,
                                 },
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),

@@ -693,6 +693,23 @@ pub(crate) fn feed(
                                 ScriptValue::Bool(logging_in),
                             ],
                         ),
+                        WrathBattlefieldMgrEvent::EjectPending { battle_id, remove } => fires.post(
+                            "BATTLEFIELD_MGR_EJECT_PENDING",
+                            vec![
+                                ScriptValue::Int(i64::from(battle_id)),
+                                ScriptValue::Bool(remove),
+                            ],
+                        ),
+                        WrathBattlefieldMgrEvent::StateChange {
+                            old_state,
+                            new_state,
+                        } => fires.post(
+                            "BATTLEFIELD_MGR_STATE_CHANGE",
+                            vec![
+                                ScriptValue::Int(i64::from(old_state)),
+                                ScriptValue::Int(i64::from(new_state)),
+                            ],
+                        ),
                         WrathBattlefieldMgrEvent::Ejected {
                             battle_id,
                             reason,
@@ -1579,7 +1596,8 @@ mod tests {
                 end)
                 for _, e in ipairs({"BATTLEFIELD_MGR_ENTRY_INVITE", "BATTLEFIELD_MGR_ENTERED",
                     "BATTLEFIELD_MGR_QUEUE_INVITE", "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE",
-                    "BATTLEFIELD_MGR_EJECTED"}) do
+                    "BATTLEFIELD_MGR_EJECTED", "BATTLEFIELD_MGR_EJECT_PENDING",
+                    "BATTLEFIELD_MGR_STATE_CHANGE"}) do
                     listener:RegisterEvent(e)
                 end
                 "#,
@@ -1642,6 +1660,20 @@ mod tests {
                 relocated: true,
             },
         );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::EjectPending {
+                battle_id: 1,
+                remove: true,
+            },
+        );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::StateChange {
+                old_state: 1,
+                new_state: 2,
+            },
+        );
         let script = app.world().non_send_resource::<UiScript>();
         assert_eq!(
             script.eval::<String>("return ORDER").unwrap(),
@@ -1650,7 +1682,9 @@ mod tests {
                 "BATTLEFIELD_MGR_ENTERED:1,true,false,nil,nil;",
                 "BATTLEFIELD_MGR_QUEUE_INVITE:1,true,nil,nil,nil;",
                 "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE:1,true,true,false,false;",
-                "BATTLEFIELD_MGR_EJECTED:1,true,true,true,false;"
+                "BATTLEFIELD_MGR_EJECTED:1,true,true,true,false;",
+                "BATTLEFIELD_MGR_EJECT_PENDING:1,true,nil,nil,nil;",
+                "BATTLEFIELD_MGR_STATE_CHANGE:1,2,nil,nil,nil;"
             )
         );
 

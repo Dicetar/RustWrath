@@ -902,8 +902,8 @@ pub const CMSG_ITEM_REFUND: u32 = 0x4B4; // Opcodes.h:1234
 pub const SMSG_ITEM_REFUND_RESULT: u16 = 0x4B5; // Opcodes.h:1235
 
 /// The world PvP battlefield manager, Wintergrasp in 3.3.5a (`BattlefieldHandler.cpp:31-86`).
-/// AzerothCore never writes `SMSG_BATTLEFIELD_MGR_EJECT_PENDING` or `_STATE_CHANGE`, so they
-/// have no decoder. Bodies: [`crate::gameplay::battlefield_mgr`].
+/// AzerothCore never writes `SMSG_BATTLEFIELD_MGR_EJECT_PENDING` or `_STATE_CHANGE`; their
+/// decoders follow the client's handlers anyway. Bodies: [`crate::gameplay::battlefield_mgr`].
 pub const SMSG_BATTLEFIELD_MGR_ENTRY_INVITE: u16 = 0x4DE; // Opcodes.h:1276
 pub const CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE: u32 = 0x4DF; // Opcodes.h:1277
 pub const SMSG_BATTLEFIELD_MGR_ENTERED: u16 = 0x4E0; // Opcodes.h:1278
@@ -913,8 +913,10 @@ pub const CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE: u32 = 0x4E2; // Opcodes.h:
 /// still sends it.
 pub const CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST: u32 = 0x4E3; // Opcodes.h:1281
 pub const SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE: u16 = 0x4E4; // Opcodes.h:1282
+pub const SMSG_BATTLEFIELD_MGR_EJECT_PENDING: u16 = 0x4E5; // Opcodes.h:1283
 pub const SMSG_BATTLEFIELD_MGR_EJECTED: u16 = 0x4E6; // Opcodes.h:1284
 pub const CMSG_BATTLEFIELD_MGR_EXIT_REQUEST: u32 = 0x4E7; // Opcodes.h:1285
+pub const SMSG_BATTLEFIELD_MGR_STATE_CHANGE: u16 = 0x4E8; // Opcodes.h:1286
 
 #[cfg(test)]
 mod tests {
