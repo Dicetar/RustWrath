@@ -8,7 +8,7 @@ use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
     ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
     WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
-    WrathLfgRoleCheckState, WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathTotemSlot,
+    WrathLfgRoleCheckState, WrathTotemSlot,
     WrathWorldPvpQueueSlot,
 };
 use bevy::prelude::*;

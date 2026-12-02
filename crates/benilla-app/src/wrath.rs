@@ -3889,8 +3889,10 @@ impl WrathWorldView {
                 self.set_world_pvp_queue(battle_id, 0, 0, 0);
             }
             WrathBattlefieldMgrEvent::Ejected {
-                battle_id, reason, ..
-            } if matches!(reason, 1 | 2 | 4 | 5 | 7 | 8 | 9 | 10 | 11) => {
+                battle_id,
+                reason: 1 | 2 | 4 | 5 | 7 | 8 | 9 | 10 | 11,
+                ..
+            } => {
                 self.set_world_pvp_queue(battle_id, 0, 0, 0);
             }
             _ => {}
