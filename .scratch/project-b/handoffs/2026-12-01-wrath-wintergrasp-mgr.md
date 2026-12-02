@@ -1,10 +1,10 @@
 # Wintergrasp battlefield manager: the five signals and four sends
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-wintergrasp-mgr
 Issue: none
-Next: land (one CI)
+Next: none; the owner checks below need a Wintergrasp queue
 Files: crates/benilla-protocol-wrath/src/gameplay/battlefield_mgr.rs, crates/benilla-protocol-wrath/src/opcode.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/mod.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs
 
 Review area 7, task 10b (P2). The `BattlefieldMgr*` messages are decoded in
@@ -81,3 +81,11 @@ compile.
 2. When the battle starts, the entry-invite dialog appears; accepting sends the response and the
    "entered" event lands you in the battle.
 3. Leaving the battle prints the stock ejected lines for the reason the server sends.
+
+## Landing
+
+Landed on `main` as `fe5ca46e1`. CI 46762139180 (first push): **failed** both jobs at
+`test` — my native test passed `true` for the invite response's accept byte, which
+`lua_tonumber` reads as 0 (the stock Lua passes numbers); every other test in both jobs passed,
+including this task's feed test. CI 46768009901 (fix `fe5ca46e1`): **success**, `gates` and
+`windows`, with the native test green in both.
