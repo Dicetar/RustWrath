@@ -1,10 +1,10 @@
 # Route actor: Kobold Vermin from the base profile
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/route-kobold-base-profile
 Issue: none
-Next: land (one CI)
+Next: the owner's local run with the base profile (below)
 Files: crates/benilla-assets/src/lib.rs
 
 Review task 3.2 (issue 20): one source-identified route actor. The route census
@@ -52,3 +52,9 @@ compile. On the owner's machine the test needs the census's base-profile dir or
 1. Run `cargo test -p benilla-assets route_kobold_display_loads_from_the_base_profile` with
    `BENILLA_BASE_PROFILE` set to the base-profile data dir (or the census path present). Expect
    the DBC, mesh/skin, texture and Stand/Walk assertions to pass.
+
+## Landing
+
+Landed on `main` as `943748272`. CI 46933041217: **success** (`gates` and `windows`); the test
+compiled and skipped there (no base-profile data), so the owner's local run is the first
+execution of its assertions.
