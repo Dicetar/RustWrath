@@ -120,6 +120,8 @@ struct FeedMemory {
     pushed_spell_list: Vec<SpellSlotView>,
     /// The companion collections last pushed, for `COMPANION_UPDATE`.
     pushed_companions: [Vec<benilla_ui::script::CompanionView>; 2],
+    /// The mount auras on the player last seen, for the mount tab's `COMPANION_UPDATE`.
+    seen_mount_auras: Vec<u32>,
     /// Counter watches for stores whose lazy resolves defeat `is_changed` (template asks, the
     /// cooldown prune), and for the self store's presence: a despawn flips the weapon icons unseen.
     items_templates: gate::Watch,
@@ -140,7 +142,7 @@ fn feed_spellbook(
     mut learned: ResMut<LearnedInTab>,
 ) {
     // The book, read off the host's cooldowns and pushed; its events signal with the host lent.
-    let Some((book_changed, companions_changed, learned, tab_lines, race, class)) =
+    let Some((book_changed, companions_changed, mounted_changed, learned, tab_lines, race, class)) =
         vm.turn(|script, cooldowns| {
             let script = script?;
             let (memory, vm_reset) = memory.get_reset(script);
@@ -321,6 +323,27 @@ fn feed_spellbook(
                 script.set_companions(companions.clone());
                 memory.pushed_companions = companions;
             }
+            // 12340 signals `COMPANION_UPDATE("MOUNT")` when a mount aura lands on or leaves the
+            // active player (`CGUnit_C` aura add `Unit_C.cpp:16689`, `RemoveAuraEffect`
+            // `0x71E930`), so the mount tab re-reads `GetCompanionInfo`'s active flag and its
+            // button offers Dismiss. Without it the tab keeps "Summon" and the press casts.
+            let mount_auras: Vec<u32> = store
+                .map(|s| {
+                    s.0.unit_auras()
+                        .map(|a| a.spell_id)
+                        .filter(|&id| {
+                            spells
+                                .catalog
+                                .get(id)
+                                .is_some_and(|d| d.effect_apply_aura.contains(&78))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mounted_changed = mount_auras != memory.seen_mount_auras;
+            if mounted_changed {
+                memory.seen_mount_auras = mount_auras;
+            }
             let mut changed = false;
             if displayed_changed {
                 gate.audit("feed_spellbook", "the spellbook snapshot");
@@ -381,7 +404,15 @@ fn feed_spellbook(
                     changed = true;
                 }
             }
-            Some((changed, companions_changed, learned, tab_lines, race, class))
+            Some((
+                changed,
+                companions_changed,
+                mounted_changed,
+                learned,
+                tab_lines,
+                race,
+                class,
+            ))
         })
     else {
         return;
@@ -395,6 +426,10 @@ fn feed_spellbook(
         }
         if companions_changed {
             script.fire_event("COMPANION_UPDATE", vec![]);
+        }
+        // `SendCompanionUpdate(1)` (`0x53B440`): the mount type's token.
+        if mounted_changed {
+            script.fire_event("COMPANION_UPDATE", vec![ScriptValue::Str("MOUNT".into())]);
         }
         // The tab flash after `SPELLS_CHANGED` (`0x4b2b5a` before `0x4b2b92`), outside the diff:
         // the reference fires on the packet, so a re-learn that changes nothing still flashes.
@@ -707,13 +742,16 @@ pub(crate) fn cast_spell(cast: &mut crate::spell::ScriptCast, spell_id: u32, on_
         .as_ref()
         .and_then(|sp| Some((sp, targeting.self_store.iter().next()?)))
         .and_then(|(sp, store)| Some((sp, store, sp.catalog.get(spell_id)?)));
-    if let Some((_, store, d)) = catalog_row {
-        if crate::ui_action::toggle::active_action_toggle(spell_id, d, store) {
-            debug!("ui_spellbook: cast {spell_id} re-pressed — aura cancels");
+    if let Some((sp, store, d)) = catalog_row {
+        // With 12340's mount arm, so `CallCompanion` and `/cast` on the ridden mount dismount.
+        if let Some(cancel) =
+            crate::ui_action::toggle::active_toggle_cancel(spell_id, d, store, &sp.catalog)
+        {
+            debug!("ui_spellbook: cast {spell_id} re-pressed — aura {cancel} cancels");
             let _ = ladder
                 .commands
                 .0
-                .send(crate::net::ClientCommand::CancelAura { spell_id });
+                .send(crate::net::ClientCommand::CancelAura { spell_id: cancel });
             return;
         }
     }

@@ -5,7 +5,7 @@
 //! `CancelAura 0x6e7040`, the buff right-click's `CMSG_CANCEL_AURA`; its own guard
 //! (`AttributesEx & 0x2000` set, `& 0x4` clear) never fires for a shipped toggle and is not built.
 
-use benilla_formats::{ShapeshiftForm, SpellDisplay};
+use benilla_formats::{ShapeshiftForm, SpellCatalog, SpellDisplay};
 
 use crate::net::ObjectStore;
 
@@ -18,6 +18,38 @@ pub(crate) fn active_action_toggle(spell_id: u32, d: &SpellDisplay, store: &Obje
             .0
             .unit_auras()
             .any(|a| a.spell_id == spell_id && a.is_cancelable())
+}
+
+/// `SPELL_AURA_MOUNTED`.
+const AURA_MOUNTED: u32 = 78;
+
+/// The press-again-to-cancel decision for a cast entry point, as the spell id whose aura the
+/// `CMSG_CANCEL_AURA` names: [`active_action_toggle`]'s own spell, else 12340's mount arm.
+///
+/// 12340's `Spell_C_IsActiveSpell` (`0x802CB0`) also counts a spell whose `EffectAura[0]` is
+/// `SPELL_AURA_MOUNTED` as active, with no `ActiveIconID` (`WillSummonCritter` `0x8009B0`), while
+/// any aura on the caster mounts with the same `EffectMiscValue[0]`; `Spell_C_ClickSpell`
+/// (`0x80DA80`) then cancels instead of casting, and `Spell_C_CancelAura` (`0x802F80`) cancels the
+/// mount aura it found. Without this arm a mount pressed while riding it reaches the validator's
+/// "You are mounted" refusal and never dismounts.
+pub(crate) fn active_toggle_cancel(
+    spell_id: u32,
+    d: &SpellDisplay,
+    store: &ObjectStore,
+    catalog: &SpellCatalog,
+) -> Option<u32> {
+    if active_action_toggle(spell_id, d, store) {
+        return Some(spell_id);
+    }
+    if d.effect_apply_aura[0] != AURA_MOUNTED {
+        return None;
+    }
+    store.0.unit_auras().map(|a| a.spell_id).find(|&id| {
+        catalog.get(id).is_some_and(|m| {
+            m.effect_apply_aura[0] == AURA_MOUNTED
+                && m.effect_misc_value[0] == d.effect_misc_value[0]
+        })
+    })
 }
 
 /// The form-match recast: `None` casts (not the active form), `Some(true)` cancels the form,

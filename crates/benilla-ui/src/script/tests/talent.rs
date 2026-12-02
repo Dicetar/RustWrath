@@ -239,7 +239,7 @@ fn wrath_preview_points_feed_the_tuples_and_the_learn_batch() {
         s.take_talent_calls(),
         [crate::script::TalentCall::LearnPreview {
             pet: false,
-            entries: vec![(100, 3)]
+            entries: vec![(100, 2)]
         }]
     );
     assert!(s.take_errors().is_empty());

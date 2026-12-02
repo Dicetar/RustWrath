@@ -103,6 +103,8 @@ pub(crate) struct NativeBagWindow {
     money: u64,
     currency: WrathCurrencyState,
     hovered: Option<HoveredBagSlot>,
+    /// The Shift/Ctrl/Alt mask the hovered slot's tooltip was last built under.
+    hover_modifiers: u8,
     loaded: bool,
     dirty: bool,
 }
@@ -139,6 +141,7 @@ impl Default for NativeBagWindow {
             money: 0,
             currency: WrathCurrencyState::default(),
             hovered: None,
+            hover_modifiers: 0,
             loaded: false,
             dirty: false,
         }
@@ -837,10 +840,12 @@ fn native_bag_hover(
     window: Query<&Window, With<PrimaryWindow>>,
     bags: Res<super::feed::BagView>,
     items: Res<Items>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<NativeBagWindow>,
     mut hosted_vm: crate::script_calls::HostedVm,
 ) {
     let previous = state.hovered;
+    let modifiers = modifier_mask(&keys);
     let mut hovered = None;
     if state.open {
         if !state.loaded {
@@ -898,10 +903,16 @@ fn native_bag_hover(
             }
         }
     }
-    if previous == hovered {
+    // The stock bag button re-runs its `OnEnter` while it owns the tooltip (its `UpdateTooltip`,
+    // which `GameTooltip`'s `OnUpdate` calls), so a Shift pressed over a slot reaches the
+    // tooltip's `OnTooltipSetItem` compare (`IsModifiedClick("COMPAREITEMS")`) and a release
+    // hides it. This window owns the tooltip through `UIParent`, which has no `UpdateTooltip`:
+    // without a rebuild on a modifier change the compare never shows.
+    if previous == hovered && (hovered.is_none() || modifiers == state.hover_modifiers) {
         return;
     }
     state.hovered = hovered;
+    state.hover_modifiers = modifiers;
     hosted_vm.run(|script| {
         if let Some(script) = script {
             match hovered {
@@ -918,6 +929,14 @@ fn native_bag_hover(
             }
         }
     });
+}
+
+/// Shift, Ctrl and Alt, either side, as bits 0-2.
+fn modifier_mask(keys: &ButtonInput<KeyCode>) -> u8 {
+    let held = |a, b| keys.pressed(a) || keys.pressed(b);
+    u8::from(held(KeyCode::ShiftLeft, KeyCode::ShiftRight))
+        | (u8::from(held(KeyCode::ControlLeft, KeyCode::ControlRight)) << 1)
+        | (u8::from(held(KeyCode::AltLeft, KeyCode::AltRight)) << 2)
 }
 
 fn native_bag_input(

@@ -970,15 +970,15 @@ pub(crate) fn send_item_use(
             return false;
         }
     }
-    // The toggle predicate over the caster's live aura slots.
-    let aura_cancels = |spell: u32| {
-        let Some(d) = ladder.spells.as_ref().and_then(|s| s.catalog.get(spell)) else {
-            return false;
-        };
-        ctx.rel
-            .self_store
-            .is_some_and(|store| crate::ui_action::toggle::active_action_toggle(spell, d, store))
+    // The toggle predicate over the caster's live aura slots (`Item_C.cpp` `0x5d9157`), with
+    // 12340's mount arm: the aura spell the cancel names, which for a mount is the ridden one.
+    let cancel_for = |spell: u32| {
+        let sp = ladder.spells.as_ref()?;
+        let d = sp.catalog.get(spell)?;
+        let store = ctx.rel.self_store?;
+        crate::ui_action::toggle::active_toggle_cancel(spell, d, store, &sp.catalog)
     };
+    let aura_cancels = |spell: u32| cancel_for(spell).is_some();
     // The disarm ladder, asked of the caster's own inventory.
     let disarmed_hand = ctx.rel.self_store.and_then(|store| {
         crate::items::disarmed_equipment_slot(store, &ladder.objects, &ladder.items)
@@ -993,11 +993,12 @@ pub(crate) fn send_item_use(
             false
         }
         ItemUseRoute::ToggleCancel(spell) => {
-            debug!("ui_items: item use {spell} re-pressed — its aura cancels, no cast");
+            let cancel = cancel_for(spell).unwrap_or(spell);
+            debug!("ui_items: item use {spell} re-pressed — aura {cancel} cancels, no cast");
             let _ = ladder
                 .commands
                 .0
-                .send(crate::net::ClientCommand::CancelAura { spell_id: spell });
+                .send(crate::net::ClientCommand::CancelAura { spell_id: cancel });
             true
         }
         ItemUseRoute::QuestOffer { npc, quest } => {

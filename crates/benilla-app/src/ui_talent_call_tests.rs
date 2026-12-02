@@ -170,7 +170,7 @@ fn learn_preview_talents_sends_the_counted_pairs_inside_its_call() {
                 ClientCommand::LearnPreviewTalents {
                     pet: false,
                     pet_guid: 0,
-                    entries: vec![(200, 3)],
+                    entries: vec![(200, 2)],
                 }
             ),
             roll(1, 2),
@@ -179,7 +179,7 @@ fn learn_preview_talents_sends_the_counted_pairs_inside_its_call() {
                 ClientCommand::LearnPreviewTalents {
                     pet: true,
                     pet_guid: PET,
-                    entries: vec![(201, 2)],
+                    entries: vec![(201, 1)],
                 }
             ),
             roll(3, 4),

@@ -186,7 +186,8 @@ pub enum TalentCall {
     /// (`0x4f37c7`, `0x4f37d1`).
     Learn { talent_id: u32, rank: u32 },
     /// `LearnPreviewTalents(pet)` (`0x5c6a10`): `CMSG_LEARN_PREVIEW_TALENTS`'s counted
-    /// `(talentId, previewRank)` pairs, or the pet packet with the pet guid.
+    /// `(talentId, previewRank - 1)` pairs (0-based rank index), or the pet packet with the pet
+    /// guid.
     LearnPreview { pet: bool, entries: Vec<(u32, u32)> },
     /// `ConfirmTalentWipe()` (`0x48dc40`): the respec dialog `0x5df980` with a zero guid, which
     /// answers the trainer it latched.
@@ -923,7 +924,11 @@ fn install_wrath(lua: &Lua, g: &Table) -> mlua::Result<()> {
                     };
                     let preview = (t.rank + delta).min(t.max_rank);
                     if preview > t.rank {
-                        entries.push((tab, index, t.talent_id, preview));
+                        // The packet carries the 0-based rank index, as `LearnTalent`'s does:
+                        // the server learns `RankID[rank]` and charges `rank - current + 1`
+                        // points (`Player::LearnTalent`, `Player::LearnPetTalent`). A rank
+                        // count here asks for one rank too many and is refused.
+                        entries.push((tab, index, t.talent_id, preview - 1));
                     }
                 }
                 // The reference walks tabs and their tiers in order (`0x5c6a10`), so the packet

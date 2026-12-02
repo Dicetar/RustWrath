@@ -304,14 +304,22 @@ pub(crate) fn use_action(
         Some(b) if b.kind == ACTION_KIND_SPELL => {
             // A live `ActiveIconID` spell re-pressed cancels its aura (`0x4e55f0`, cancel
             // `0x4e60c1`). The form-match toggle is `CastSpell`'s alone, not `UseAction`'s.
-            if let Some(d) = ladder.spells.as_ref().and_then(|s| s.catalog.get(b.action)) {
-                if let Some(store) = targeting.self_store.iter().next() {
-                    if super::toggle::active_action_toggle(b.action, d, store) {
-                        debug!("ui_action: cast {} re-pressed — aura cancels", b.action);
+            // 12340 adds the mount arm: a mount pressed while riding it dismounts.
+            if let Some(sp) = ladder.spells.as_ref() {
+                if let (Some(d), Some(store)) =
+                    (sp.catalog.get(b.action), targeting.self_store.iter().next())
+                {
+                    if let Some(spell_id) =
+                        super::toggle::active_toggle_cancel(b.action, d, store, &sp.catalog)
+                    {
+                        debug!(
+                            "ui_action: cast {} re-pressed — aura {spell_id} cancels",
+                            b.action
+                        );
                         let _ = ladder
                             .commands
                             .0
-                            .send(crate::net::ClientCommand::CancelAura { spell_id: b.action });
+                            .send(crate::net::ClientCommand::CancelAura { spell_id });
                         return UseOutcome::Done;
                     }
                 }
