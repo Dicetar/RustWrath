@@ -1,10 +1,10 @@
 # Wrath barber shop (review 7.8)
 
-Status: in progress
+Status: landed
 Owner: Claude Code / Claude Opus 5.5 (side session for ClaudeJR's lane)
 Branch: feat/wrath-barber-shop
 Issue: none
-Next: land on main (code committed locally; pushes were refused after the owner's "skip CI")
+Next: none; owner checks below. Follow-up: the model preview (see Not modelled)
 Files: crates/benilla-ui/src/script/wrath_barber.rs (new), crates/benilla-app/src/ui_script/wrath_barber_feed.rs (new), crates/benilla-formats/src/barber_shop.rs (new), crates/benilla-app/src/wrath.rs, crates/benilla-app/src/net.rs, crates/benilla-protocol-wrath/src/gameplay/barber.rs
 
 Review task 7.8 in `D:\Projects\wow\docs\2026-12-01-project-review.md`: `EnableBarberShop` and
@@ -73,8 +73,8 @@ the owner's request while ClaudeJR is on `feat/wrath-lfr-browser`.
   `the_cursor_steps_and_prices_as_the_client_does`,
   `apply_and_cancel_queue_the_clients_packets` (benilla-ui),
   `the_result_codes_follow_the_clients_switch`, `the_chair_closes_on_standing_or_a_new_display`
-  (benilla-app). Not compiled or run: rust-analyzer does not index this worktree, and CI is
-  skipped at the owner's request.
+  (benilla-app). Not compiled or run: rust-analyzer does not index this worktree. Landed on `main` with `[skip ci]` at the owner's request (code `de9091063`), so CI
+  did not run; the next main push compiles and tests it.
 
 ## Owner checks
 
