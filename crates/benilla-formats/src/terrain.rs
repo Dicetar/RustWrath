@@ -294,8 +294,13 @@ pub(crate) fn snap_to_lattice(coord: f32) -> f32 {
     (map_center - idx * unit) as f32
 }
 
-/// Build per-chunk meshes from one vanilla (monolithic) ADT file's bytes.
-pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
+/// Build per-chunk meshes from one monolithic ADT file's bytes. `liquid_types` gives each MH2O
+/// instance its kind; an instance it has no rendered row for is reported in
+/// [`TileMesh::dropped_liquids`] and builds nothing.
+pub fn adt_to_tile_mesh(
+    adt_bytes: &[u8],
+    liquid_types: &crate::LiquidTypeCatalog,
+) -> Result<TileMesh> {
     let mut cursor = Cursor::new(adt_bytes);
     let parsed = parse_adt(&mut cursor).map_err(|e| anyhow::anyhow!("parsing ADT: {e}"))?;
     // A vanilla ADT is always one monolithic root.
@@ -469,7 +474,7 @@ pub fn adt_to_tile_mesh(adt_bytes: &[u8]) -> Result<TileMesh> {
                 positions[index] = h.position;
             }
         }
-        let (built, dropped) = crate::liquid::build_mh2o_meshes(mh2o, &positions);
+        let (built, dropped) = crate::liquid::build_mh2o_meshes(mh2o, &positions, liquid_types);
         dropped_liquids = dropped;
         for (grid, liquid) in built {
             let (x, y) = ((grid % 16) as u32, (grid / 16) as u32);
@@ -624,13 +629,27 @@ impl MapTiles {
     }
 }
 
-/// Read and mesh one ADT tile from the chain.
+/// Read and mesh one ADT tile from the chain, its MH2O kinds from the chain's `LiquidType.dbc`. A
+/// chain without a 3.3.5a table (1.12 data, which carries no MH2O) reads an empty catalog, so any
+/// MH2O instance is reported in [`TileMesh::dropped_liquids`], never given a guessed kind.
 pub fn load_tile_mesh(chain: &mut Chain, map: &str, tile_x: u32, tile_y: u32) -> Result<TileMesh> {
+    let liquid_types = crate::load_liquid_type_catalog(chain).unwrap_or_default();
+    load_tile_mesh_with(chain, map, tile_x, tile_y, &liquid_types)
+}
+
+/// [`load_tile_mesh`] with a catalog the caller read once.
+fn load_tile_mesh_with(
+    chain: &mut Chain,
+    map: &str,
+    tile_x: u32,
+    tile_y: u32,
+    liquid_types: &crate::LiquidTypeCatalog,
+) -> Result<TileMesh> {
     let path = format!("World\\Maps\\{map}\\{map}_{tile_x}_{tile_y}.adt");
     let bytes = chain
         .read_file(&path)
         .with_context(|| format!("reading {path}"))?;
-    adt_to_tile_mesh(&bytes)
+    adt_to_tile_mesh(&bytes, liquid_types)
 }
 
 /// Load every existing ADT tile within `radius` tiles of the world (x, y) on `map`.
@@ -642,6 +661,7 @@ pub fn load_tiles_around(
     radius: u32,
 ) -> Result<Vec<((u32, u32), TileMesh)>> {
     let wdt = read_wdt(chain, map)?;
+    let liquid_types = crate::load_liquid_type_catalog(chain).unwrap_or_default();
     let (cx, cy) = benilla_wdt::world_to_tile(world_x, world_y);
     let r = radius as i32;
 
@@ -657,7 +677,7 @@ pub fn load_tiles_around(
                 continue;
             }
             // An unparseable tile is skipped, not fatal.
-            if let Ok(mesh) = load_tile_mesh(chain, map, tx, ty) {
+            if let Ok(mesh) = load_tile_mesh_with(chain, map, tx, ty, &liquid_types) {
                 out.push(((tx, ty), mesh));
             }
         }
@@ -715,9 +735,10 @@ mod tests {
     /// mesh's normal is the bytes over 127 with no swap.
     #[test]
     fn the_mesh_normals_are_the_mcnr_bytes_in_file_order() {
-        let mesh = adt_to_tile_mesh(&flat_tile([0, 0, 127])).unwrap();
+        let none = crate::LiquidTypeCatalog::default();
+        let mesh = adt_to_tile_mesh(&flat_tile([0, 0, 127]), &none).unwrap();
         assert_eq!(mesh.chunks[0].normals[0], [0.0, 0.0, 1.0]);
-        let mesh = adt_to_tile_mesh(&flat_tile([127, 64, 0])).unwrap();
+        let mesh = adt_to_tile_mesh(&flat_tile([127, 64, 0]), &none).unwrap();
         assert_eq!(mesh.chunks[0].normals[0], [1.0, 64.0 / 127.0, 0.0]);
         assert_eq!(mesh.chunks[0].normals.len(), 145);
     }

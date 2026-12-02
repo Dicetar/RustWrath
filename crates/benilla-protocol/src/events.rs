@@ -1184,6 +1184,28 @@ pub enum SessionEvent {
     /// `SMSG_GROUP_LIST`'s 3.3.5 difficulty bytes `(dungeon, raid, dynamic)`, emitted after the
     /// list itself; `None` for the empty list that leaves a group.
     GroupDifficulty { listed: Option<(u8, u8, u8)> },
+    /// The bind warning's clock (`SMSG_INSTANCE_LOCK_WARNING_QUERY`, 3.3.5 only): `time_ms` until
+    /// the server binds the player, 0 to stop it (`INSTANCE_LOCK_START`/`_STOP`); the bosses
+    /// already down; whether the bind would extend an earlier one. A new save
+    /// (`SMSG_INSTANCE_SAVE_CREATED` flag 0) also stops it, as the reference does.
+    InstanceLockWarning {
+        time_ms: u32,
+        completed_mask: u32,
+        extending: bool,
+    },
+    /// The 3.3.5 instance-boot clock (`SMSG_RAID_GROUP_ONLY`), whose refusal reasons are not
+    /// 1.12's: with no delay, 1 low level, 2 raid group only, 3 raid full, 4 requirements unmet.
+    WrathRaidGroupOnly { delay_ms: u32, reason: u32 },
+    /// The 3.3.5 raid welcome (`SMSG_RAID_INSTANCE_MESSAGE` kind 4), which the client does not
+    /// print but signals as `RAID_INSTANCE_WELCOME` for `UIParent.lua` to word.
+    RaidInstanceWelcome {
+        map: u32,
+        seconds: u32,
+        locked: bool,
+        extended: bool,
+    },
+    /// The 3.3.5 lockout expiry (`SMSG_RAID_INSTANCE_MESSAGE` kind 5): `RAID_INSTANCE_EXPIRED`.
+    RaidInstanceExpired { map: u32 },
     /// A duel challenge (`SMSG_DUEL_REQUESTED`), sent to both sides; `arbiter` is the flag object
     /// echoed on accept or cancel, and `challenger` is us when we asked.
     DuelRequested { arbiter: u64, challenger: u64 },

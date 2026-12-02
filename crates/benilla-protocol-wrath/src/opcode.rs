@@ -868,8 +868,14 @@ pub const SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT: u16 = 0x445; // Opcodes.h:
 pub const SMSG_CALENDAR_SEND_NUM_PENDING: u16 = 0x448; // Opcodes.h:1126
 
 /// Instance binds, resets and the boss frame. Bodies: [`crate::gameplay::instance`].
-/// `SMSG_RAID_INSTANCE_MESSAGE` (`0x2FA`) is not here: the shared 1.12 decoder already reads it.
 pub const SMSG_INSTANCE_LOCK_WARNING_QUERY: u16 = 0x147; // Opcodes.h:357
+/// The bind warning's answer: one `u8`, accept (`Script_RespondInstanceLock`,
+/// `ScriptEvents_Scripts.cpp:4217`; AzerothCore `InstanceLockResponse::Read`,
+/// `InstancePackets.cpp:70`).
+pub const CMSG_INSTANCE_LOCK_RESPONSE: u32 = 0x13F; // Opcodes.h:349
+/// A raid lockout's countdown, welcome or expiry. 12340 adds a difficulty word and the welcome's
+/// two lock bytes to the 1.12 body, so the shared 1.12 decoder must not read it.
+pub const SMSG_RAID_INSTANCE_MESSAGE: u16 = 0x2FA; // Opcodes.h:792
 pub const SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT: u16 = 0x214; // Opcodes.h:562
 pub const SMSG_RAID_GROUP_ONLY: u16 = 0x286; // Opcodes.h:676
 pub const SMSG_INSTANCE_SAVE_CREATED: u16 = 0x2CB; // Opcodes.h:745
@@ -895,10 +901,16 @@ pub const SMSG_ITEM_REFUND_RESULT: u16 = 0x4B5; // Opcodes.h:1235
 /// AzerothCore never writes `SMSG_BATTLEFIELD_MGR_EJECT_PENDING` or `_STATE_CHANGE`, so they
 /// have no decoder. Bodies: [`crate::gameplay::battlefield_mgr`].
 pub const SMSG_BATTLEFIELD_MGR_ENTRY_INVITE: u16 = 0x4DE; // Opcodes.h:1276
+pub const CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE: u32 = 0x4DF; // Opcodes.h:1277
 pub const SMSG_BATTLEFIELD_MGR_ENTERED: u16 = 0x4E0; // Opcodes.h:1278
 pub const SMSG_BATTLEFIELD_MGR_QUEUE_INVITE: u16 = 0x4E1; // Opcodes.h:1279
+pub const CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE: u32 = 0x4E2; // Opcodes.h:1280
+/// AzerothCore answers this with `Handle_NULL` (`STATUS_NEVER`, `Opcodes.cpp:0x4E3`): the client
+/// still sends it.
+pub const CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST: u32 = 0x4E3; // Opcodes.h:1281
 pub const SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE: u16 = 0x4E4; // Opcodes.h:1282
 pub const SMSG_BATTLEFIELD_MGR_EJECTED: u16 = 0x4E6; // Opcodes.h:1284
+pub const CMSG_BATTLEFIELD_MGR_EXIT_REQUEST: u32 = 0x4E7; // Opcodes.h:1285
 
 #[cfg(test)]
 mod tests {

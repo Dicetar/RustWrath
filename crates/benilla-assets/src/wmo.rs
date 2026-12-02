@@ -9,9 +9,10 @@ use std::sync::Arc;
 use benilla_formats::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_camera_only_collision,
     accumulate_wmo_group_collision, parse_wmo_lights, parse_wmo_root, wmo_group_doodad_refs,
-    wmo_group_footprint_tris, wmo_group_header, wmo_group_light_refs,
-    wmo_group_liquid_mesh_for_root, wmo_group_submeshes, CollisionMesh, FootprintTris, LiquidMesh,
-    WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoPortalInfo, WmoPortalRef,
+    wmo_group_footprint_tris, wmo_group_ground_faces, wmo_group_header, wmo_group_light_refs,
+    wmo_group_liquid_mesh_for_root, wmo_group_submeshes, CollisionMesh, FootprintTris, GroundFaces,
+    LiquidMesh, WmoDoodad, WmoDoodadSet, WmoFog, WmoGroupInfo, WmoLight, WmoPortalInfo,
+    WmoPortalRef,
 };
 use bevy::asset::io::Reader;
 use bevy::asset::{Asset, AssetLoader, LoadContext};
@@ -35,6 +36,29 @@ pub struct WmoGroupNav {
     pub fog_indices: [u8; 4],
     /// MOGP `groupLiquid` (`0xf` = none): when set, the whole group reads submerged at every Z.
     pub group_liquid: u32,
+}
+
+/// One group's [`GroundFaces`] with their broad phase: the faces' own AABB and, for a large
+/// group, a [`ColumnGrid`] over them.
+#[derive(Clone)]
+pub struct WmoGroundFaces {
+    pub faces: GroundFaces,
+    pub bounds: ([f32; 3], [f32; 3]),
+    pub grid: Option<ColumnGrid>,
+}
+
+impl WmoGroundFaces {
+    /// Index a group's ground faces; `None` when there are none.
+    pub fn new(faces: GroundFaces) -> Option<Self> {
+        let set = std::slice::from_ref(&faces.tris);
+        let (_, bounds) = collision_tri_bounds(set);
+        let grid = collision_tri_grids(set).pop().flatten();
+        Some(Self {
+            bounds: bounds?,
+            grid,
+            faces,
+        })
+    }
 }
 
 /// A loaded WMO building; `Default` is an empty test scaffold, never a loader product.
@@ -96,6 +120,10 @@ pub struct WmoModel {
     /// Per-group footprint faces (render faces, MOCV, MOPY flags); `None` for exterior groups and
     /// groups without MOCV. A GameObject M2 down-rays them for its MOCV lighting (`0x69e4c0`).
     pub group_footprints: Vec<Option<FootprintTris>>,
+    /// Per-group ground faces for the footstep material ray, kept only where
+    /// [`Self::group_footprints`] has none (exterior and `0x40`-lit groups, and groups without
+    /// MOCV); `None` for a footprint group or one without a ground face.
+    pub group_ground_faces: Vec<Option<WmoGroundFaces>>,
     /// Root MOMT `ground_type` per material: the `TerrainType.dbc` id of a face's MOPY material.
     pub material_ground_type: Vec<u32>,
     /// Root MOMT `diffColor` per material, RGB 0..1: an interior MLIQ pool's colour, by material.
@@ -420,6 +448,8 @@ impl AssetLoader for WmoModelLoader {
             (0..root.group_count()).map(|_| None).collect();
         let mut group_footprints: Vec<Option<FootprintTris>> =
             (0..root.group_count()).map(|_| None).collect();
+        let mut group_ground_faces: Vec<Option<WmoGroundFaces>> =
+            (0..root.group_count()).map(|_| None).collect();
         for gi in 0..root.group_count() {
             let group_url = format!("mpq://{stem}_{gi:03}.wmo");
             let Ok(gbytes) = ctx.read_asset_bytes(group_url).await else {
@@ -477,6 +507,13 @@ impl AssetLoader for WmoModelLoader {
             }
             if let Some(slot) = group_footprints.get_mut(gi as usize) {
                 *slot = wmo_group_footprint_tris(&gbytes);
+                // The footstep ray reads a footprint group's own faces; every other group keeps
+                // its ground faces for it.
+                if slot.is_none() {
+                    if let Some(ground) = group_ground_faces.get_mut(gi as usize) {
+                        *ground = wmo_group_ground_faces(&gbytes).and_then(WmoGroundFaces::new);
+                    }
+                }
             }
             if let Some(slot) = group_liquids.get_mut(gi as usize) {
                 *slot = wmo_group_liquid_mesh_for_root(&gbytes, &root);
@@ -575,6 +612,7 @@ impl AssetLoader for WmoModelLoader {
             doodad_owner,
             doodad_groups,
             group_footprints,
+            group_ground_faces,
             material_ground_type: root.material_ground_types(),
             material_diff_color: root.material_diff_colors(),
             group_footprint_bounds,

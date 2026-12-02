@@ -188,6 +188,10 @@ pub use loading_route::{
 };
 mod liquid;
 pub use liquid::{LiquidKind, LiquidMesh, Mh2oDrop, Mh2oDropReason};
+mod liquid_type;
+pub use liquid_type::{
+    load_liquid_type_catalog, LiquidTypeCatalog, LiquidTypeRow, LIQUID_TYPE_DBC,
+};
 mod maps;
 pub use maps::{
     load_map_catalog, BattlemasterListRow, MapBattlegroundColumns, MapCatalog, PvpDifficultyRow,
@@ -314,16 +318,17 @@ pub use models::{
     parse_m2_render_submeshes_with_skin, parse_m2_skeleton, parse_m2_string_anchors,
     parse_wmo_fogs, parse_wmo_lights, parse_wmo_portals, parse_wmo_root, point_in_convex_volume,
     rotation_2x2, uv_transform, wmo_group_doodad_refs, wmo_group_fixed_colors,
-    wmo_group_footprint_tris, wmo_group_header, wmo_group_light_refs, wmo_group_liquid_mesh,
-    wmo_group_liquid_mesh_for_root, wmo_group_raw_colors, wmo_group_submeshes, wmo_root_bbox,
-    wmo_root_id, AlphaAnim, AlphaSeq, AnimEvent, Billboard, BillboardKind, BoneKeys, BoneScaleAnim,
-    BoneSpin, CharSkinSlot, CollisionMesh, EmitterBoneLink, EventMarker, FogPolicy, FootprintTris,
-    GlobalSeqBone, GlobalSeqChannel, GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds,
-    M2CameraTracks, M2Light, M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm,
-    ParentBasis, PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, Skeleton,
-    SkeletonBone, StringAnchors, TextureStage, UvAnim, UvRotAnim, WmoBatchClass, WmoDoodad,
-    WmoDoodadSet, WmoFog, WmoGroupHeader, WmoGroupInfo, WmoLight, WmoPortalInfo, WmoPortalRef,
-    WmoPortals, WmoRoot, DEGENERATE_RING_FOOTPRINT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
+    wmo_group_footprint_tris, wmo_group_ground_faces, wmo_group_header, wmo_group_light_refs,
+    wmo_group_liquid_mesh, wmo_group_liquid_mesh_for_root, wmo_group_raw_colors,
+    wmo_group_submeshes, wmo_root_bbox, wmo_root_id, AlphaAnim, AlphaSeq, AnimEvent, Billboard,
+    BillboardKind, BoneKeys, BoneScaleAnim, BoneSpin, CharSkinSlot, CollisionMesh, EmitterBoneLink,
+    EventMarker, FogPolicy, FootprintTris, GlobalSeqBone, GlobalSeqChannel, GroundFaces,
+    GroundQuad, KeyAnim, M2AnimSummary, M2Attachment, M2Bounds, M2CameraTracks, M2Light,
+    M2PaneCamera, M2PortraitCamera, ModelAnimation, ModelBlend, ParentArm, ParentBasis,
+    PlayableAnim, RenderSubmesh, RgbAnim, ScalarAnim, SeqLoops, Skeleton, SkeletonBone,
+    StringAnchors, TextureStage, UvAnim, UvRotAnim, WmoBatchClass, WmoDoodad, WmoDoodadSet, WmoFog,
+    WmoGroupHeader, WmoGroupInfo, WmoLight, WmoPortalInfo, WmoPortalRef, WmoPortals, WmoRoot,
+    DEGENERATE_RING_FOOTPRINT, NO_GROUP_LIQUID, OWNER_RUNG_BUCKETS,
 };
 mod terrain;
 pub use terrain::{

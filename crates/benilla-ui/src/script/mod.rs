@@ -363,7 +363,7 @@ pub use equipment::{
 };
 pub(crate) use font_block::{face_loads, own_font_lua, SAME_FONT_HEIGHT};
 pub use inspect::{InspectCall, UnitReach};
-pub use instance::{Difficulty, InstanceCall, InstanceInfo};
+pub use instance::{Difficulty, InstanceCall, InstanceInfo, InstanceLock};
 pub use item_stats::{
     item_usable, ItemRecipe, ItemSetView, ItemSpellLine, ItemTemplateView, PlayerReqState,
     TaughtSpell,
@@ -395,8 +395,8 @@ pub use minimap::{
 pub(crate) use model::Model;
 pub use model::{
     FontProbe, MacroIconSource, TextureProbe, TextureSizeFn, TextureSizeProbe, WorldLocFn,
-    WorldLocProjector, WrathBattlegroundType, WrathItemRefundData, WrathLfgBootProposalState,
-    WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
+    WorldLocProjector, WrathBattlefieldRequest, WrathBattlegroundType, WrathItemRefundData,
+    WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
     WrathLfgProposalMemberState, WrathLfgProposalState, WrathLfgQueueStatusState,
     WrathLfgRewardItem, WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathLfgState,
     WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathMirrorTimerSlot, WrathScopedCommand,
@@ -768,6 +768,7 @@ fn open_state_for_target(vm: VmKind, target: UiTarget) -> mlua::Result<Lua> {
         achievements::install(&lua)?;
         animation::install(&lua)?;
         wrath_world::install(&lua)?;
+        instance::install_wrath(&lua)?;
         wrath_security::install(&lua)?;
     }
 

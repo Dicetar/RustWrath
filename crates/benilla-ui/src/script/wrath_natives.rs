@@ -7,6 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
+use super::model::WrathBattlefieldRequest;
 use super::{CursorPayload, Model};
 
 fn compare_lfr_players(
@@ -296,6 +297,33 @@ fn cursor_info(lua: &Lua) -> mlua::Result<MultiValue> {
         }
     }
     Ok(out)
+}
+
+/// `BattlefieldMgr*`'s argument: a bare `lua_tonumber` (`0x6f3620`), 0 when missing.
+fn battlefield_number(args: &MultiValue, index: usize) -> u32 {
+    match args.get(index) {
+        Some(Value::Integer(n)) => *n as u32,
+        Some(Value::Number(n)) => *n as u32,
+        Some(Value::String(s)) => s.to_string_lossy().trim().parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// Queue one battlefield-manager send on the VM's scoped command list while a scope is live.
+fn queue_battlefield_request(lua: &Lua, request: WrathBattlefieldRequest) {
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let Some((session_epoch, world_generation)) = model.wrath_scope else {
+        return;
+    };
+    if model.wrath_scoped_commands.len() < 16 {
+        model
+            .wrath_scoped_commands
+            .push_back(super::model::WrathScopedCommand::BattlefieldMgr {
+                request,
+                session_epoch,
+                world_generation,
+            });
+    }
 }
 
 /// `LFG_ROLECHECK_INITIALITING` (`LFGMgr.h:126`), the role-check state the reference's
@@ -2034,43 +2062,99 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // the tracking spells, then the class's town-service rows.
     super::minimap_tracking::install(lua)?;
 
-    // `GetWorldPVPQueueStatus(index)` (`BattlefieldFrame.lua:696`): returns `(status, mapName,
-    // queueID)` for 1-based world-PvP queue slot `1..=2`, defaulting to `("none", nil, nil)` when
-    // empty or out of range.
+    // `BattlefieldMgrEntryInviteResponse(battleId, accept)`, `BattlefieldMgrQueueRequest(battleId)`,
+    // `BattlefieldMgrQueueInviteResponse(battleId, accept)` and `BattlefieldMgrExitRequest(battleId)`
+    // (`BattlefieldInfo_Scripts.cpp:1116-1145`; `CGBattlefieldInfo::BattlefieldMgr*`,
+    // `BattlefieldInfo.cpp:1698-1750`): the four `CMSG_BATTLEFIELD_MGR_*` sends. Each argument is a
+    // bare `lua_tonumber`, so a missing or non-numeric one reads 0 and no usage line is raised.
+    lua.globals().set(
+        "BattlefieldMgrEntryInviteResponse",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::EntryInviteResponse {
+                    battle_id: battlefield_number(&args, 0),
+                    accept: battlefield_number(&args, 1) != 0,
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrQueueRequest",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::QueueRequest {
+                    battle_id: battlefield_number(&args, 0),
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrQueueInviteResponse",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::QueueInviteResponse {
+                    battle_id: battlefield_number(&args, 0),
+                    accept: battlefield_number(&args, 1) != 0,
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "BattlefieldMgrExitRequest",
+        lua.create_function(|lua, args: MultiValue| -> mlua::Result<()> {
+            queue_battlefield_request(
+                lua,
+                WrathBattlefieldRequest::ExitRequest {
+                    battle_id: battlefield_number(&args, 0),
+                },
+            );
+            Ok(())
+        })?,
+    )?;
+
+    // `GetWorldPVPQueueStatus(index)` (`Script_GetWorldPVPQueueStatus`, `0x54C8A0`): the client
+    // keeps one slot (`m_worldPvPQueues[1]`), and `index` is decremented and compared unsigned, so only
+    // `1` answers and every other index answers no values. The row answers four values: the
+    // status token (`m_status` 0 none, 1 queued, 2 confirm, 3 active, else error), the area's
+    // `AreaTable` name (nil when the row is missing), `m_queueID`, and `m_expireTime - GetTime()`
+    // while the status is `confirm` (else 0).
     lua.globals().set(
         "GetWorldPVPQueueStatus",
-        lua.create_function(|lua, index: Option<Value>| -> mlua::Result<MultiValue> {
-            let slot_idx = match index {
-                Some(v) => match lua.coerce_integer(v)? {
-                    Some(n) if (1..=2).contains(&n) => Some((n - 1) as usize),
-                    _ => None,
-                },
-                None => None,
-            };
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            if let Some(slot) = slot_idx.and_then(|i| model.wrath_world_pvp_queues[i].as_ref()) {
-                let status = lua.create_string(&slot.status)?;
-                let map_name = match slot.map_name.as_deref() {
-                    Some(name) => Value::String(lua.create_string(name)?),
-                    None => Value::Nil,
-                };
-                let queue_id = match slot.queue_id {
-                    Some(id) => Value::Integer(i64::from(id)),
-                    None => Value::Nil,
-                };
-                Ok(MultiValue::from_vec(vec![
-                    Value::String(status),
-                    map_name,
-                    queue_id,
-                ]))
-            } else {
-                let status = lua.create_string("none")?;
-                Ok(MultiValue::from_vec(vec![
-                    Value::String(status),
-                    Value::Nil,
-                    Value::Nil,
-                ]))
+        lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GetWorldPVPQueueStatus(index)",
+            )? as u32;
+            if index.wrapping_sub(1) != 0 {
+                return Ok(MultiValue::new());
             }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let row = model.wrath_world_pvp_queues[0].as_ref();
+            let status = row.map_or("none", |row| row.status.as_str());
+            let map_name = match row.and_then(|row| row.map_name.as_deref()) {
+                Some(name) => Value::String(lua.create_string(name)?),
+                None => Value::Nil,
+            };
+            let queue_id = row.and_then(|row| row.queue_id).map_or(0, i64::from);
+            let countdown = match row {
+                Some(row) if row.status == "confirm" => {
+                    (f64::from(row.expire_time) - model.now).max(0.0) as i64
+                }
+                _ => 0,
+            };
+            Ok(MultiValue::from_vec(vec![
+                Value::String(lua.create_string(status)?),
+                map_name,
+                Value::Integer(queue_id),
+                Value::Integer(countdown),
+            ]))
         })?,
     )?;
 
@@ -4187,7 +4271,7 @@ impl super::UiScript {
         slot: usize,
         queue: Option<super::model::WrathWorldPvpQueueSlot>,
     ) {
-        if slot < 2 {
+        if slot < self.model_ref().wrath_world_pvp_queues.len() {
             self.model_mut().wrath_world_pvp_queues[slot] = queue;
         }
     }
@@ -6483,6 +6567,137 @@ mod tests {
     /// `CompleteLFGRoleCheck` answers the server's role-check prompt: the roles byte when
     /// accepting, 0 when declining, false with no role chosen, and nothing once the throttle
     /// holds.
+
+    /// `GetWorldPVPQueueStatus` (`BattlefieldInfo_Scripts.cpp:534`): four values, the countdown
+    /// only while the status is `confirm`, and no values above index 1 or for a non-number.
+    #[test]
+    fn world_pvp_queue_status_answers_four_values_for_index_one_only() {
+        use crate::script::WrathWorldPvpQueueSlot;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_world_pvp_queue(
+            0,
+            Some(WrathWorldPvpQueueSlot {
+                status: "confirm".into(),
+                map_name: Some("Wintergrasp".into()),
+                queue_id: Some(1),
+                expire_time: 500,
+            }),
+        );
+        assert_eq!(
+            s.eval::<(String, Option<String>, i64, i64)>("return GetWorldPVPQueueStatus(1)")
+                .unwrap(),
+            ("confirm".into(), Some("Wintergrasp".into()), 1, 500),
+            "the countdown is `m_expireTime - GetTime()`"
+        );
+        for index in ["0", "2", "-1"] {
+            assert_eq!(
+                s.eval::<i64>(&format!(
+                    "return select('#', GetWorldPVPQueueStatus({index}))"
+                ))
+                .unwrap(),
+                0,
+                "index {index} has no slot"
+            );
+        }
+        let err = s
+            .run("GetWorldPVPQueueStatus('x')")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Usage: GetWorldPVPQueueStatus(index)"),
+            "{err}"
+        );
+        // A non-confirm row answers a zero countdown.
+        s.set_wrath_world_pvp_queue(
+            0,
+            Some(WrathWorldPvpQueueSlot {
+                status: "queued".into(),
+                map_name: None,
+                queue_id: Some(1),
+                expire_time: 500,
+            }),
+        );
+        assert_eq!(
+            s.eval::<(String, Option<String>, i64, i64)>("return GetWorldPVPQueueStatus(1)")
+                .unwrap(),
+            ("queued".into(), None, 1, 0)
+        );
+    }
+
+    /// The four battlefield-manager verbs queue their sends with the reference's arguments
+    /// (`BattlefieldInfo.cpp:1698-1750`); each argument is a bare `lua_tonumber`, so a
+    /// non-numeric one reads 0.
+    #[test]
+    fn battlefield_manager_verbs_queue_their_sends() {
+        use crate::script::model::WrathScopedCommand;
+        use crate::script::WrathBattlefieldRequest;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        // The stock Lua passes numbers: `lua_tonumber`, so a boolean would read 0.
+        s.run("BattlefieldMgrEntryInviteResponse(1, 1)").unwrap();
+        s.run("BattlefieldMgrQueueRequest(1)").unwrap();
+        s.run("BattlefieldMgrQueueInviteResponse(1, false)")
+            .unwrap();
+        s.run("BattlefieldMgrExitRequest(1)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert_eq!(cmds.len(), 4);
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::EntryInviteResponse {
+                    battle_id: 1,
+                    accept: true
+                },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[1],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueRequest { battle_id: 1 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[2],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueInviteResponse {
+                    battle_id: 1,
+                    accept: false
+                },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            cmds[3],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::ExitRequest { battle_id: 1 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        s.run("BattlefieldMgrQueueRequest('x')").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::BattlefieldMgr {
+                request: WrathBattlefieldRequest::QueueRequest { battle_id: 0 },
+                ..
+            }
+        ));
+
+        // No scope: nothing queued.
+        s.clear_wrath_scoped_ui();
+        s.run("BattlefieldMgrQueueRequest(1)").unwrap();
+        assert!(s.take_wrath_scoped_commands().is_empty());
+    }
+
     #[test]
     fn lfg_role_check_natives_read_the_push_and_answer_it() {
         use crate::script::model::{
@@ -7814,27 +8029,31 @@ mod focus_tests {
             0
         );
 
-        // 3. GetWorldPVPQueueStatus reads 1..=2 world-PvP slots and defaults to ("none", nil, nil).
-        let empty_wpvp: (String, Option<String>, Option<i64>) =
+        // 3. GetWorldPVPQueueStatus answers four values from the one slot the client keeps; an
+        // index above 1 answers none.
+        let empty_wpvp: (String, Option<String>, i64, i64) =
             s.eval("return GetWorldPVPQueueStatus(1)").unwrap();
-        assert_eq!(empty_wpvp, ("none".into(), None, None));
+        assert_eq!(empty_wpvp, ("none".into(), None, 0, 0));
         s.set_wrath_world_pvp_queue(
             0,
             Some(WrathWorldPvpQueueSlot {
                 status: "queued".into(),
                 map_name: Some("Wintergrasp".into()),
                 queue_id: Some(1),
+                expire_time: 0,
             }),
         );
-        let queued_wpvp: (String, Option<String>, Option<i64>) =
+        let queued_wpvp: (String, Option<String>, i64, i64) =
             s.eval("return GetWorldPVPQueueStatus(1)").unwrap();
         assert_eq!(
             queued_wpvp,
-            ("queued".into(), Some("Wintergrasp".into()), Some(1))
+            ("queued".into(), Some("Wintergrasp".into()), 1, 0)
         );
-        let slot2_wpvp: (String, Option<String>, Option<i64>) =
-            s.eval("return GetWorldPVPQueueStatus(2)").unwrap();
-        assert_eq!(slot2_wpvp, ("none".into(), None, None));
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetWorldPVPQueueStatus(2))")
+                .unwrap(),
+            0
+        );
 
         // 4. GetNumArenaOpponents and IsActiveBattlefieldArena read arena units and active slots.
         assert_eq!(s.eval::<u32>("return GetNumArenaOpponents()").unwrap(), 0);

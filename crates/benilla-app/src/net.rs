@@ -2024,6 +2024,13 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// A battlefield-manager send (`CMSG_BATTLEFIELD_MGR_*`), scoped to the active Wrath world
+    /// generation.
+    BattlefieldMgr {
+        request: benilla_ui::script::WrathBattlefieldRequest,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_ITEM_REFUND`, scoped to the active Wrath world generation.
     ItemRefund {
         item_guid: u64,
@@ -2327,6 +2334,11 @@ pub enum ClientCommand {
     RequestRaidInfo,
     /// `CMSG_RESET_INSTANCES`; answered per instance, `SMSG_INSTANCE_RESET` or `_FAILED`.
     ResetInstances,
+    /// `CMSG_INSTANCE_LOCK_RESPONSE` (3.3.5 only): the bind warning's answer, one `u8`. Accepting
+    /// binds the player; declining sends them to the graveyard (`MiscHandler.cpp:1703`).
+    InstanceLockResponse {
+        accept: bool,
+    },
     /// `MSG_SET_DUNGEON_DIFFICULTY` (3.3.5 only): the dungeon difficulty selection, one u32,
     /// 0-based. The server echoes the same opcode with the accepted one (`ui_instance`).
     SetDungeonDifficulty {

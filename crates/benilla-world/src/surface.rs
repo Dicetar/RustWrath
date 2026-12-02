@@ -4,14 +4,12 @@
 //! footstep spray (`0x5fc20f`) and `0x623749`.
 //!
 //! A terrain probe (`0x69c320`) races a WMO probe (`0x6a8840`) over the building's collision
-//! faces, and the nearer surface supplies the type; here that race is the [`UnitWmoRoom`] claim.
-//! With a claim, [`surface_terrain_sample`] re-casts over the group's render faces and reads the
-//! hit face's `MOPY.material_id → MOMT+0x20`, a `TerrainType.dbc` id. Without one, the MCNK
-//! dominant layer goes through `GroundEffectTexture` to `TerrainType`. `None` is the reference's
-//! `−1`: silent, no print, and never a retry on the terrain under a claimed floor.
-//!
-//! The claim covers interior groups only, so a surface on an exterior group (bridges and docks,
-//! `Wood`) still takes the terrain leg, unlike the reference; the fix belongs in the claim.
+//! faces, and the nearer surface supplies the type; here that race is the [`UnitWmoRoom`] claim's
+//! [`UnitWmoRoom::surface`], which keeps an exterior group (a bridge, a dock) where the room
+//! claim does not. With a surface, [`surface_terrain_sample`] re-casts over the group's faces and
+//! reads the hit face's `MOPY.material_id → MOMT+0x20`, a `TerrainType.dbc` id. Without one, the
+//! MCNK dominant layer goes through `GroundEffectTexture` to `TerrainType`. `None` is the
+//! reference's `−1`: silent, no print, and never a retry on the terrain under a claimed floor.
 
 use bevy::prelude::*;
 
@@ -45,7 +43,7 @@ impl SurfaceUnderfoot<'_, '_> {
         room: Option<&UnitWmoRoom>,
         pos: Vec3,
     ) -> Option<u32> {
-        match room.and_then(UnitWmoRoom::room) {
+        match room.and_then(UnitWmoRoom::surface) {
             Some(room) => {
                 let inst = self.instances.get(room.instance).ok()?;
                 let model = self.wmos.get(&inst.handle)?;

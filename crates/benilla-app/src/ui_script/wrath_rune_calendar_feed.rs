@@ -9,11 +9,13 @@ use benilla_ui::script::{
     ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
     WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
     WrathLfgRoleCheckState, WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathTotemSlot,
+    WrathWorldPvpQueueSlot,
 };
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;
 use crate::chr_classes::ChrClassTable;
+
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
@@ -23,7 +25,9 @@ use crate::ui_action::Spells;
 use crate::ui_chat::{ChatEvent, ChatEventKind, ChatLog};
 use crate::ui_party::GroupState;
 use crate::ui_script::UiClock;
-use crate::wrath::{WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY};
+use crate::wrath::{
+    WrathBattlefieldMgrEvent, WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY,
+};
 
 /// The last serial this feed signalled for one LFG event family, keyed by scope.
 #[derive(Default)]
@@ -187,7 +191,8 @@ pub(crate) fn feed(
     mut teleport_delivered: Local<ScopedSerial>,
     mut refund_delivered: Local<ScopedSerial>,
     mut refund_result_delivered: Local<ScopedSerial>,
-    mut lfr_scope: Local<ScopedSerial>,
+    mut battlefield_delivered: Local<ScopedSerial>,
+    mut world_pvp_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
         let (world, clock, net, seats, spells, group, names, areas, classes, items, chat) = p;
@@ -625,6 +630,119 @@ pub(crate) fn feed(
             teleport_delivered.serial = world.lfg_teleport_denied_serial;
         }
 
+        // The world-PvP queue row the battlefield-manager handlers write, which
+        // `GetWorldPVPQueueStatus(1)` reads (`SetWorldPvPQueue`, `BattlefieldInfo.cpp:206`).
+        let world_pvp_pending = scoped_pending(
+            world.world_pvp_queue_serial,
+            &mut world_pvp_delivered,
+            scope,
+        );
+        if world_pvp_pending > 0 {
+            let slot = world.world_pvp_queue.map(|row| WrathWorldPvpQueueSlot {
+                status: match row.status {
+                    1 => "queued",
+                    2 => "confirm",
+                    3 => "active",
+                    _ => "none",
+                }
+                .to_string(),
+                map_name: areas
+                    .as_deref()
+                    .and_then(|areas| areas.0.name(row.area_id))
+                    .map(str::to_string),
+                queue_id: Some(row.queue_id),
+                expire_time: row.expire_time,
+            });
+            script.set_wrath_world_pvp_queue(0, slot);
+            world_pvp_delivered.serial = world.world_pvp_queue_serial;
+        }
+
+        // `SMSG_BATTLEFIELD_MGR_*` (`BattlefieldInfo.cpp:1084-1277`): one signal per packet, with the
+        // reference's arguments. `ENTERED` with the clear-AFK flag also prints `CLEARED_AFK`.
+        let battlefield_pending = scoped_pending(
+            world.battlefield_mgr_serial,
+            &mut battlefield_delivered,
+            scope,
+        );
+        if battlefield_pending > 0 {
+            if let Some(event) = world.battlefield_mgr {
+                let count = battlefield_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+                for _ in 0..count {
+                    match event {
+                        WrathBattlefieldMgrEvent::EntryInvite { battle_id, .. } => fires.post(
+                            "BATTLEFIELD_MGR_ENTRY_INVITE",
+                            vec![ScriptValue::Int(i64::from(battle_id))],
+                        ),
+                        WrathBattlefieldMgrEvent::Entered {
+                            battle_id,
+                            invited,
+                            on_offense,
+                            clear_afk,
+                        } => {
+                            if clear_afk {
+                                if let Some(chat) = chat.as_deref() {
+                                    chat.push_event(ChatEvent::text_only(
+                                        ChatEventKind::System,
+                                        message_text(script, "CLEARED_AFK", None),
+                                    ));
+                                }
+                            }
+                            fires.post(
+                                "BATTLEFIELD_MGR_ENTERED",
+                                vec![
+                                    ScriptValue::Int(i64::from(battle_id)),
+                                    ScriptValue::Bool(invited),
+                                    ScriptValue::Bool(on_offense),
+                                ],
+                            );
+                        }
+                        WrathBattlefieldMgrEvent::QueueInvite { battle_id, warmup } => fires.post(
+                            "BATTLEFIELD_MGR_QUEUE_INVITE",
+                            vec![
+                                ScriptValue::Int(i64::from(battle_id)),
+                                ScriptValue::Bool(warmup),
+                            ],
+                        ),
+                        WrathBattlefieldMgrEvent::QueueResponse {
+                            battle_id,
+                            accepted,
+                            warmup,
+                            logging_in,
+                            ..
+                        } => fires.post(
+                            "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE",
+                            vec![
+                                ScriptValue::Int(i64::from(battle_id)),
+                                ScriptValue::Bool(accepted),
+                                ScriptValue::Bool(warmup),
+                                // The reference's in-area flag compares the player's current
+                                // area with the packet's or its parent; no app-side area owner is
+                                // reachable here, so it is false (see the note).
+                                ScriptValue::Bool(false),
+                                ScriptValue::Bool(logging_in),
+                            ],
+                        ),
+                        WrathBattlefieldMgrEvent::Ejected {
+                            battle_id,
+                            reason,
+                            battle_status,
+                            relocated,
+                        } => fires.post(
+                            "BATTLEFIELD_MGR_EJECTED",
+                            vec![
+                                ScriptValue::Int(i64::from(battle_id)),
+                                ScriptValue::Bool(reason == 8),
+                                ScriptValue::Bool(relocated),
+                                ScriptValue::Bool(battle_status == 2),
+                                ScriptValue::Bool(reason == 10),
+                            ],
+                        ),
+                    }
+                }
+            }
+            battlefield_delivered.serial = world.battlefield_mgr_serial;
+        }
+
         // `SMSG_ITEM_REFUND_INFO_RESPONSE`: the refund receipts the two purchase getters read. The
         // reference asks the item template store for every extended-cost row
         // (`g_itemDBCache.GetRecord(id, ..., true)`), and `CGPlayer_C::GetPlayedTime` advances the
@@ -854,6 +972,19 @@ pub(crate) fn feed(
                 {
                     let _ = net.0.send(ClientCommand::LfgSetBootVote {
                         vote,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::BattlefieldMgr {
+                    request,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::BattlefieldMgr {
+                        request,
                         session_epoch,
                         world_generation,
                     });
@@ -1493,6 +1624,106 @@ mod tests {
             ],
             "no template store: the item line drops, as the reference skips an unknown template"
         );
+    }
+
+    /// The five battlefield-manager packets post the reference's signals with its arguments
+    /// (`BattlefieldInfo.cpp:1084-1277`), once per packet.
+    #[test]
+    fn battlefield_manager_signals_carry_the_reference_arguments() {
+        use crate::wrath::WrathBattlefieldMgrEvent;
+
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+                ORDER = ""
+                local listener = CreateFrame("Frame", "WrathBattlefieldMgrTest")
+                listener:SetScript("OnEvent", function(_, event, a, b, c, d, e)
+                    ORDER = ORDER .. event .. ":" .. tostring(a) .. "," .. tostring(b)
+                        .. "," .. tostring(c) .. "," .. tostring(d) .. "," .. tostring(e) .. ";"
+                end)
+                for _, e in ipairs({"BATTLEFIELD_MGR_ENTRY_INVITE", "BATTLEFIELD_MGR_ENTERED",
+                    "BATTLEFIELD_MGR_QUEUE_INVITE", "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE",
+                    "BATTLEFIELD_MGR_EJECTED"}) do
+                    listener:RegisterEvent(e)
+                end
+                "#,
+            )
+            .unwrap();
+
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        let mut app = test_app(world, script);
+        let send = |app: &mut App, event: WrathBattlefieldMgrEvent| {
+            let mut world = app.world_mut().resource_mut::<WrathWorldView>();
+            world.battlefield_mgr = Some(event);
+            world.battlefield_mgr_serial += 1;
+            drop(world);
+            app.update();
+        };
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::EntryInvite {
+                battle_id: 1,
+                zone_id: 4197,
+                accept_by: 7,
+            },
+        );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::Entered {
+                battle_id: 1,
+                invited: true,
+                on_offense: false,
+                clear_afk: false,
+            },
+        );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::QueueInvite {
+                battle_id: 1,
+                warmup: true,
+            },
+        );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::QueueResponse {
+                battle_id: 1,
+                zone_id: 0,
+                accepted: true,
+                warmup: true,
+                logging_in: false,
+            },
+        );
+        send(
+            &mut app,
+            WrathBattlefieldMgrEvent::Ejected {
+                battle_id: 1,
+                reason: 8,
+                battle_status: 2,
+                relocated: true,
+            },
+        );
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script.eval::<String>("return ORDER").unwrap(),
+            concat!(
+                "BATTLEFIELD_MGR_ENTRY_INVITE:1,nil,nil,nil,nil;",
+                "BATTLEFIELD_MGR_ENTERED:1,true,false,nil,nil;",
+                "BATTLEFIELD_MGR_QUEUE_INVITE:1,true,nil,nil,nil;",
+                "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE:1,true,true,false,false;",
+                "BATTLEFIELD_MGR_EJECTED:1,true,true,true,false;"
+            )
+        );
+
+        // An unchanged serial posts nothing.
+        let before = script.eval::<String>("return ORDER").unwrap();
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<String>("return ORDER").unwrap(), before);
     }
 
     /// A packet that lands before the UI is in world waits; the first in-world frame signals it.

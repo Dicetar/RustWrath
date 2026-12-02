@@ -995,6 +995,96 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
     );
 }
 
+/// A flyer's flags word carries `FLYING`, where the selector's swim family wants `SWIMMING`:
+/// `unify` grants it on every leg, and the swim row then answers — forward 42, the idle 41.
+#[test]
+fn a_flyer_plays_the_swim_family_on_every_leg() {
+    use crate::net::UnitMoveModes;
+    use std::time::{Duration, Instant};
+
+    let fly = move_flags::FLYING;
+    // Self leg: the local rider on a flying mount.
+    let m = MovementState {
+        flags: fly | move_flags::FORWARD,
+        ..moving_forward(7.0)
+    };
+    let v = unify(Some(&m), None, None, false, None);
+    assert_eq!(v.flags & move_flags::SWIMMING, move_flags::SWIMMING);
+    assert_eq!(gait_candidates(&v, 2.5, None, None), &[42, 41, 0]);
+    // Hovering: the swim idle, not Stand.
+    let idle = unify(
+        Some(&MovementState {
+            flags: fly,
+            ..Default::default()
+        }),
+        None,
+        None,
+        false,
+        None,
+    );
+    assert_eq!(gait_candidates(&idle, 2.5, None, None), &[41, 0]);
+    // Creature leg: the server's `SMSG_SPLINE_MOVE_SET_FLYING` grant on a grounded path.
+    let spline = crate::net::Spline {
+        deck: None,
+        points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        start: Instant::now(),
+        duration: Duration::from_secs(10),
+        id: 1,
+        grounded: true,
+        run_mode: true,
+    };
+    let v = unify(None, None, Some(&spline), false, Some(&UnitMoveModes(fly)));
+    assert_eq!(v.flags & move_flags::SWIMMING, move_flags::SWIMMING);
+    assert_eq!(gait_candidates(&v, 2.5, None, None), &[42, 41, 0]);
+    // Remote leg: a relayed player's flags keep the grant.
+    let rm = crate::net::RemoteMotion {
+        wow_pos: [0.0; 3],
+        pending: std::collections::VecDeque::new(),
+        orientation: 0.0,
+        flags: fly | move_flags::FORWARD,
+        pitch: 0.0,
+        speed: 7.0,
+        vertical_velocity: 0.0,
+        jump_xy_vel: [0.0; 2],
+        fall_start: None,
+        relay: Default::default(),
+        last_apply_ms: 0.0,
+        last_apply_pos: [0.0; 3],
+    };
+    let v = unify(None, Some(&rm), None, false, None);
+    assert_eq!(v.flags & move_flags::SWIMMING, move_flags::SWIMMING);
+    assert_eq!(gait_candidates(&v, 2.5, None, None), &[42, 41, 0]);
+}
+
+/// The grant does not steal the taxi: a flying spline without the fly bit still plays Fly 135
+/// (`0x5fd19c`), and a unit holding both answers the swim family first — the reference tests the
+/// move flags before `IsOnFlyingSpline` (`Unit_C.cpp:7903`).
+#[test]
+fn a_flying_spline_keeps_fly_and_the_fly_bit_wins_over_it() {
+    use std::time::{Duration, Instant};
+
+    let spline = |grounded| crate::net::Spline {
+        deck: None,
+        points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        start: Instant::now(),
+        duration: Duration::from_secs(10),
+        id: 1,
+        grounded,
+        run_mode: true,
+    };
+    // A taxi: no fly bit, a flying spline.
+    let taxi = unify(None, None, Some(&spline(false)), false, None);
+    assert_eq!(gait_candidates(&taxi, 2.5, None, None), &[135, 0]);
+    // Both: the self leg grants the swim family and the swim arm answers before the spline's.
+    let m = MovementState {
+        flags: move_flags::FLYING | move_flags::FORWARD,
+        ..moving_forward(32.0)
+    };
+    let both = unify(Some(&m), None, Some(&spline(false)), false, None);
+    assert!(both.flying);
+    assert_eq!(gait_candidates(&both, 2.5, None, None), &[42, 41, 0]);
+}
+
 /// The creep (`0x5fd1d3`) precedes the whole speed tail (`0x5fd202`): a stealthed mover plays 119
 /// at any speed.
 #[test]

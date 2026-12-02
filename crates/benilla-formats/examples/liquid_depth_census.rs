@@ -167,7 +167,9 @@ fn main() -> anyhow::Result<()> {
                 continue;
             };
             // The mesh gives only the terrain; the depth bytes come off the raw parse.
-            let Ok(mesh) = benilla_formats::adt_to_tile_mesh(&bytes) else {
+            // MCLQ only, so no `LiquidType.dbc`: the MH2O surfaces are not counted.
+            let no_mh2o = benilla_formats::LiquidTypeCatalog::default();
+            let Ok(mesh) = benilla_formats::adt_to_tile_mesh(&bytes, &no_mh2o) else {
                 continue;
             };
             let mut cur = std::io::Cursor::new(bytes.as_slice());

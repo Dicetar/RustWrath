@@ -473,13 +473,32 @@ pub struct WrathBattlegroundType {
     pub is_random: bool,
 }
 
+/// One 3.3.5a battlefield-manager send, the `BattlefieldMgr*` script verbs' payload
+/// (`BattlefieldInfo.cpp:1698-1750`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrathBattlefieldRequest {
+    /// `CMSG_BATTLEFIELD_MGR_ENTRY_INVITE_RESPONSE`: `u32 battle_id, u8 accept`.
+    EntryInviteResponse { battle_id: u32, accept: bool },
+    /// `CMSG_BATTLEFIELD_MGR_QUEUE_INVITE_RESPONSE`: `u32 battle_id, u8 accept`.
+    QueueInviteResponse { battle_id: u32, accept: bool },
+    /// `CMSG_BATTLEFIELD_MGR_QUEUE_REQUEST`: `u32 battle_id`.
+    QueueRequest { battle_id: u32 },
+    /// `CMSG_BATTLEFIELD_MGR_EXIT_REQUEST`: `u32 battle_id`.
+    ExitRequest { battle_id: u32 },
+}
+
 /// One world-PvP queue slot (`1..=2`, e.g. Wintergrasp) projected for 3.3.5a
 /// `GetWorldPVPQueueStatus(index)` (`BattlefieldFrame.lua:696`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathWorldPvpQueueSlot {
+    /// `none`, `queued`, `confirm` or `active`, from `m_status` 0..=3.
     pub status: String,
+    /// The `AreaTable.dbc` name of `m_areaID`, nil when the row is missing.
     pub map_name: Option<String>,
     pub queue_id: Option<u32>,
+    /// `m_expireTime`, the absolute UI second the entry invite's confirm window closes at; the
+    /// native answers `expire_time - GetTime()` while the status is `confirm`.
+    pub expire_time: u32,
 }
 
 /// Outbound 12340 LFG, vehicle, and totem commands queued from Lua and drained by `wrath_rune_calendar_feed`.
@@ -539,6 +558,13 @@ pub enum WrathScopedCommand {
     /// `CMSG_LFG_SET_BOOT_VOTE`, scoped to the active Wrath world generation.
     LfgSetBootVote {
         vote: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// A battlefield-manager send (`CMSG_BATTLEFIELD_MGR_*`), scoped to the active Wrath world
+    /// generation.
+    BattlefieldMgr {
+        request: WrathBattlefieldRequest,
         session_epoch: u64,
         world_generation: u64,
     },
@@ -1007,6 +1033,8 @@ pub(crate) struct Model {
     pub(crate) animation_frame_rotations: std::collections::HashMap<FrameHandle, f32>,
     /// `CanShowResetInstances()`, the reference's four-term predicate (`0x495c90`), app-computed.
     pub(crate) can_reset_instances: bool,
+    /// The 3.3.5 bind warning's clock as the app last pushed it (`GetInstanceLockTimeRemaining`).
+    pub(crate) instance_lock: super::instance::InstanceLock,
     /// Friends, ignores and the last `/who`, display-resolved as the reference resolves them.
     pub(crate) social: social::SocialState,
     /// `SetWhoToUI`'s flag (`0xc2a12c`), written only by the binding (`0x5ad87c`).
@@ -1131,8 +1159,9 @@ pub(crate) struct Model {
     pub(crate) wrath_mirror_timers: [Option<WrathMirrorTimerSlot>; 3],
     /// Projected battleground types for `GetNumBattlegroundTypes()` / `GetBattlegroundInfo(index)`.
     pub(crate) wrath_battleground_types: Vec<WrathBattlegroundType>,
-    /// Projected world-PvP queue slots (`0..2`, 1-based `1..=2` in Lua) for `GetWorldPVPQueueStatus`.
-    pub(crate) wrath_world_pvp_queues: [Option<WrathWorldPvpQueueSlot>; 2],
+    /// The projected world-PvP queue row (`CGLookingForGroup::m_worldPvPQueues` is one slot in
+    /// the reference) that `GetWorldPVPQueueStatus(1)` reads.
+    pub(crate) wrath_world_pvp_queues: [Option<WrathWorldPvpQueueSlot>; 1],
     /// Replicated vehicle transport GUID for the local player when riding a vehicle.
     pub(crate) vehicle_guid: Option<u64>,
     pub(crate) vehicle_seat_flags: Option<u32>,
@@ -2261,6 +2290,7 @@ impl Model {
             animation_region_offsets: HashMap::new(),
             animation_frame_rotations: HashMap::new(),
             can_reset_instances: false,
+            instance_lock: super::instance::InstanceLock::default(),
             social: social::SocialState::default(),
             who_to_ui: false,
             lfg_dungeons: Vec::new(),
