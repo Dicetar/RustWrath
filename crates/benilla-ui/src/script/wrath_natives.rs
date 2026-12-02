@@ -2651,7 +2651,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .iter()
                 .any(|dungeon| dungeon.id == id as u32);
             let mut refresh = false;
-            if kind >= 0 && kind < 7 && id > 0 && known {
+            if (0..7).contains(&kind) && id > 0 && known {
                 if model.wrath_lfr.joined_id == joined_id {
                     return Ok(());
                 }
