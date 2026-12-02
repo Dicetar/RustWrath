@@ -562,6 +562,12 @@ pub enum WrathScopedCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_TELEPORT` (`LFGTeleport`), scoped to the active Wrath world generation.
+    LfgTeleport {
+        out: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// A battlefield-manager send (`CMSG_BATTLEFIELD_MGR_*`), scoped to the active Wrath world
     /// generation.
     BattlefieldMgr {
@@ -1138,6 +1144,9 @@ pub(crate) struct Model {
     /// `SetLFGBootVote`'s three-in-ten-seconds throttle state.
     pub(crate) lfg_boot_vote_requests: u32,
     pub(crate) lfg_boot_vote_request_at: f64,
+    /// `LFGTeleport`'s three-in-ten-seconds throttle state.
+    pub(crate) lfg_teleport_requests: u32,
+    pub(crate) lfg_teleport_request_at: f64,
     pub(crate) wrath_currency: WrathCurrencyState,
     pub(crate) wrath_currency_expanded: HashMap<u32, bool>,
     pub(crate) wrath_scoped_commands: std::collections::VecDeque<WrathScopedCommand>,
@@ -2350,6 +2359,8 @@ impl Model {
             lfg_role_check_request_at: 0.0,
             lfg_boot_vote_requests: 0,
             lfg_boot_vote_request_at: 0.0,
+            lfg_teleport_requests: 0,
+            lfg_teleport_request_at: 0.0,
             wrath_currency: WrathCurrencyState::default(),
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),

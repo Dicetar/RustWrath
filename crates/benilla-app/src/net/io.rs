@@ -1973,6 +1973,7 @@ pub(super) fn writer_loop(
                         | ClientCommand::ItemRefund { .. }
                         | ClientCommand::AlterAppearance { .. }
                         | ClientCommand::BattlefieldMgr { .. }
+                        | ClientCommand::LfgTeleport { .. }
                         | ClientCommand::LfgPartyLockInfo { .. }
                         | ClientCommand::LfgPlayerLockInfo { .. }
                         | ClientCommand::VehicleExit { .. }

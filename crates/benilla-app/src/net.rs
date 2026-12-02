@@ -2041,6 +2041,12 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_TELEPORT`, scoped to the active Wrath world generation.
+    LfgTeleport {
+        out: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_ITEM_REFUND`, scoped to the active Wrath world generation.
     ItemRefund {
         item_guid: u64,

@@ -993,6 +993,19 @@ pub(crate) fn feed(
                         world_generation,
                     });
                 }
+                C::LfgTeleport {
+                    out,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgTeleport {
+                        out,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
                 C::BattlefieldMgr {
                     request,
                     session_epoch,

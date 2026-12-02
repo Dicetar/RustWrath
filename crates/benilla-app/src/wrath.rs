@@ -9166,6 +9166,23 @@ fn wrath_tap_commands(
                     ))
                 }
             }
+            ClientCommand::LfgTeleport {
+                out,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_TELEPORT,
+                        gameplay::wrath_systems::encode_lfg_teleport(out),
+                    ))
+                }
+            }
             ClientCommand::BattlefieldMgr {
                 request,
                 session_epoch,

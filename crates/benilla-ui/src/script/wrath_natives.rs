@@ -2760,6 +2760,60 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `LFGTeleport(out)` (`Script_LFGTeleport`): the LFD frame's Teleport button. The reference walks a
+    // guard ladder over the active player — throttle (three per ten seconds, false), in combat
+    // (`ERR_NOT_IN_COMBAT`), dead or ghost (`ERR_PLAYER_DEAD`), falling and on a transport (no fact in
+    // this model; the server still refuses and `SMSG_LFG_TELEPORT_DENIED` answers), the exhaustion
+    // mirror timer with a negative scale (`ERR_NOT_WHILE_FATIGUED`) — then sends `CMSG_LFG_TELEPORT`
+    // with one byte and answers `true`. No active player answers no values.
+    lua.globals().set(
+        "LFGTeleport",
+        lua.create_function(|lua, out: Option<Value>| -> mlua::Result<MultiValue> {
+            let out = matches!(out, Some(Value::Boolean(true)) | Some(Value::Integer(1..)));
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if !model.units_by_lower.contains_key("player") {
+                return Ok(MultiValue::new());
+            }
+            model.lfg_teleport_requests = model.lfg_teleport_requests.saturating_add(1);
+            if model.lfg_teleport_requests > 2 {
+                if model.now - model.lfg_teleport_request_at >= 10.0 {
+                    model.lfg_teleport_request_at = model.now;
+                    model.lfg_teleport_requests = 0;
+                } else {
+                    return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+                }
+            }
+            let refusal = {
+                let player = model.units_by_lower.get("player");
+                match player {
+                    Some(player) if player.in_combat => Some("ERR_NOT_IN_COMBAT"),
+                    Some(player) if player.dead || player.ghost => Some("ERR_PLAYER_DEAD"),
+                    _ => match model.wrath_mirror_timers[0].as_ref() {
+                        Some(timer) if timer.scale < 0 => Some("ERR_NOT_WHILE_FATIGUED"),
+                        _ => None,
+                    },
+                }
+            };
+            if let Some(key) = refusal {
+                drop(model);
+                super::calls::display_error(lua, key)?;
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
+            }
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(MultiValue::from_vec(vec![Value::Boolean(true)]));
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::LfgTeleport {
+                        out,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
+        })?,
+    )?;
     // `IsListedInLFR` and `IsPartyLFG` (`UIParent.lua:3583`, `:3585`).
     lua.globals().set(
         "IsListedInLFR",
@@ -6623,6 +6677,78 @@ mod tests {
                 .unwrap(),
             ("queued".into(), None, 1, 0)
         );
+    }
+
+    /// `LFGTeleport` (`Script_LFGTeleport`): no player answers nothing, the third call inside ten
+    /// seconds `false`, combat and death their reference lines, and a clean call queues the
+    /// `CMSG_LFG_TELEPORT` byte and answers `true`.
+    #[test]
+    fn lfg_teleport_walks_the_reference_guards_then_queues_the_byte() {
+        use crate::script::model::WrathScopedCommand;
+        use crate::script::UnitState;
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_wrath_scope(3, 5);
+        assert_eq!(
+            s.eval::<i64>("return select('#', LFGTeleport(false))")
+                .unwrap(),
+            0,
+            "no active player: no values"
+        );
+
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                ..Default::default()
+            }),
+        );
+        assert!(s.eval::<bool>("return LFGTeleport(false) == true").unwrap());
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            cmds[0],
+            WrathScopedCommand::LfgTeleport {
+                out: false,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        // The third call inside ten seconds is refused with false and no send.
+        assert!(s.eval::<bool>("return LFGTeleport(true) == true").unwrap());
+        assert!(!s.eval::<bool>("return LFGTeleport(true) == true").unwrap());
+        assert_eq!(s.take_wrath_scoped_commands().len(), 1);
+
+        // Combat and death refuse with the reference's lines.
+        let mut fresh = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        fresh.set_wrath_scope(3, 5);
+        fresh.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                in_combat: true,
+                ..Default::default()
+            }),
+        );
+        assert!(!fresh
+            .eval::<bool>("return LFGTeleport(false) == true")
+            .unwrap());
+        assert_eq!(fresh.take_ui_errors(), vec!["ERR_NOT_IN_COMBAT"]);
+        fresh.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                dead: true,
+                ..Default::default()
+            }),
+        );
+        assert!(!fresh
+            .eval::<bool>("return LFGTeleport(false) == true")
+            .unwrap());
+        assert_eq!(fresh.take_ui_errors(), vec!["ERR_PLAYER_DEAD"]);
+        assert!(fresh.take_wrath_scoped_commands().is_empty());
     }
 
     /// The four battlefield-manager verbs queue their sends with the reference's arguments

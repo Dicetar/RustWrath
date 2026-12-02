@@ -255,6 +255,12 @@ pub fn encode_lfg_set_boot_vote(vote: bool) -> Vec<u8> {
     vec![u8::from(vote)]
 }
 
+/// `CMSG_LFG_TELEPORT` (`LFGHandler.cpp:142-149`, the client's `Script_LFGTeleport`): one byte,
+/// 1 for the way out of the dungeon.
+pub fn encode_lfg_teleport(out: bool) -> Vec<u8> {
+    vec![u8::from(out)]
+}
+
 // ---------------------------------------------------------------------------------------------
 // Looking for Raid browser: client packets
 // ---------------------------------------------------------------------------------------------
