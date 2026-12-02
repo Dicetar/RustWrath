@@ -306,9 +306,26 @@ void RegisterNamedHook(lua_State* state, char const* table, char const* exportNa
     hook(state);
 }
 
-void RegisterTableHooks(lua_State*)
+void RegisterTableHooks(lua_State* state)
 {
     // H01-03 through H01-06 each add one registration line here.
+    RegisterNamedHook(state, "gameobject_template", "rw_register_gameobject_template");
+    RegisterNamedHook(state, "creature_template_model", "rw_register_creature_model");
+    RegisterNamedHook(state, "spellitemenchantment_dbc", "rw_register_spellitemenchantment");
+}
+
+void* Symbol(char const* name)
+{
+    return reinterpret_cast<void*>(ResolveSymbol(name));
+}
+
+void Log(std::string const& message)
+{
+    std::fprintf(stderr, "%s%s\n", kLogPrefix, message.c_str());
+    std::fflush(stderr);
+    OutputDebugStringA(kLogPrefix);
+    OutputDebugStringA(message.c_str());
+    OutputDebugStringA("\n");
 }
 #else
 void RegisterNamedHook(lua_State*, char const*, char const*)

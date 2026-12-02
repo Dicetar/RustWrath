@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 struct lua_State;
 using lua_CFunction = int (*)(lua_State*);
@@ -18,4 +19,12 @@ void SetFunction(lua_State* state, char const* name, lua_CFunction function);
 void RegisterNamedHook(lua_State* state, char const* table, char const* exportName);
 
 void RegisterTableHooks(lua_State* state);
+
+// The address of a decorated symbol in the verified worldserver image, or nullptr. Table modules
+// resolve their own Lua calls and engine entry points through this; the loader keeps only the
+// common path (the Lua functions H01-01 itself uses).
+void* Symbol(char const* name);
+
+// One `[rw_native]` line, to stderr and the debugger, exactly like the loader's own.
+void Log(std::string const& message);
 }
