@@ -58,7 +58,7 @@ bool Ready()
 void Reload()
 {
     g_store->LoadFromDB("spellitemenchantment_dbc", kFormat);
-    g_spellMgr()->LoadEnchantCustomAttr();
+    (g_spellMgr()->*g_loadCustomAttr)();
 }
 
 void PushRow(lua_State* L, SpellItemEnchantmentEntry const& row)
