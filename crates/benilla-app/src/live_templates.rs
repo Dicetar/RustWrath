@@ -103,10 +103,12 @@ pub(crate) fn forget(
             }
             forgotten
         }
-        Table::CreatureTemplateModel => names
-            .is_some_and(|names| names.creature_store_mut().evict(notice.entry)),
-        Table::GameObjectTemplate => go_templates
-            .is_some_and(|go| go.template_store_mut().evict(notice.entry)),
+        Table::CreatureTemplateModel => {
+            names.is_some_and(|names| names.creature_store_mut().evict(notice.entry))
+        }
+        Table::GameObjectTemplate => {
+            go_templates.is_some_and(|go| go.template_store_mut().evict(notice.entry))
+        }
         // DBC-backed on this client: nothing cached the server can replace yet.
         Table::SpellDbc | Table::SpellItemEnchantmentDbc => false,
     }
@@ -121,14 +123,14 @@ fn write_soon<T>(file: Option<&mut WdbFile<T>>) {
 
 fn on_notice(
     In(ev): In<SessionEvent>,
-    items: Option<ResMut<Items>>,
-    item_names: Option<ResMut<ItemNames>>,
-    names: Option<ResMut<NameCache>>,
-    go_templates: Option<ResMut<GameObjectTemplates>>,
-    item_file: Option<ResMut<WdbFile<Items>>>,
-    item_name_file: Option<ResMut<WdbFile<ItemNames>>>,
-    creature_file: Option<ResMut<WdbFile<NameCache>>>,
-    go_file: Option<ResMut<WdbFile<GameObjectTemplates>>>,
+    mut items: Option<ResMut<Items>>,
+    mut item_names: Option<ResMut<ItemNames>>,
+    mut names: Option<ResMut<NameCache>>,
+    mut go_templates: Option<ResMut<GameObjectTemplates>>,
+    mut item_file: Option<ResMut<WdbFile<Items>>>,
+    mut item_name_file: Option<ResMut<WdbFile<ItemNames>>>,
+    mut creature_file: Option<ResMut<WdbFile<NameCache>>>,
+    mut go_file: Option<ResMut<WdbFile<GameObjectTemplates>>>,
 ) {
     let SessionEvent::Chat(message) = ev else {
         return;
@@ -140,10 +142,6 @@ fn on_notice(
         return;
     };
 
-    let mut items = items;
-    let mut item_names = item_names;
-    let mut names = names;
-    let mut go_templates = go_templates;
     let forgotten = forget(
         notice,
         items.as_deref_mut(),
