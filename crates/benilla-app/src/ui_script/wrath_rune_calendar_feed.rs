@@ -191,6 +191,7 @@ pub(crate) fn feed(
     mut teleport_delivered: Local<ScopedSerial>,
     mut refund_delivered: Local<ScopedSerial>,
     mut refund_result_delivered: Local<ScopedSerial>,
+    mut lfr_scope: Local<ScopedSerial>,
     mut battlefield_delivered: Local<ScopedSerial>,
     mut world_pvp_delivered: Local<ScopedSerial>,
 ) {
