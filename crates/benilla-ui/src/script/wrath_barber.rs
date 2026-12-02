@@ -660,13 +660,18 @@ mod tests {
         s.run("ApplyBarberShopStyle()").unwrap();
         assert!(s.take_barber_commands().is_empty(), "nothing changed");
 
-        s.run("SetNextBarberShopStyle(1) SetNextBarberShopStyle(2) ApplyBarberShopStyle()")
-            .unwrap();
+        // The Lua type numbers are the reference's 1-based face of its 0-based kinds
+        // (`Script_SetNextBarberShopStyle` subtracts the one): 1 hair, 2 colour, 3 facial.
+        s.run(
+            "SetNextBarberShopStyle(1) SetNextBarberShopStyle(2) SetNextBarberShopStyle(3) \
+             ApplyBarberShopStyle()",
+        )
+        .unwrap();
         assert_eq!(
             s.take_barber_commands(),
             vec![BarberCommand::AlterAppearance {
                 hair: 103,
-                hair_color: 0,
+                hair_color: 1,
                 facial: 202,
                 skin: 0,
             }]
