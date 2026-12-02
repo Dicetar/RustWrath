@@ -649,7 +649,9 @@ const READS_FRAME_FINAL: &[(&str, &[&str])] = &[
         "ui_quest_log::QuestLog", "world_state::WorldStates"]),
     ("::ui_quest_log::feed_server_clock", &["net::ServerWallClock"]),
     ("::ui_quest_share::feed_quest_share", &["names::NameCache", "ui_quest_share::QuestShare"]),
-    ("::ui_chat::broadcast::feed_broadcasts", &["ui_chat::edit::ChannelState"]),
+    // The realm-first line's link stamps the clock's date (`g_clientGameTime`).
+    ("::ui_chat::broadcast::feed_broadcasts", &["net::game_time::ServerTime",
+        "ui_chat::edit::ChannelState"]),
     ("::ui_chat::channels::seed_channels", &["ui_chat::edit::ChannelState"]),
     ("::ui_chat::feed::played_time_bridge", &["net::PlayedTimeAnswer"]),
 ];

@@ -689,6 +689,15 @@ pub enum SessionEvent {
     ZoneUnderAttack { area_id: u32 },
     /// A defense broadcast (`SMSG_DEFENSE_MESSAGE`), shown where [`Self::ZoneUnderAttack`] is.
     DefenseMessage { zone_id: u32, text: String },
+    /// A realm-first broadcast (`SMSG_SERVER_FIRST_ACHIEVEMENT`, 3.3.5 only), shown as one
+    /// `CHAT_MSG_ACHIEVEMENT` line: the earner's name (or their guild's), their guid, the
+    /// achievement, and whether the name may print as a player link.
+    ServerFirstAchievement {
+        name: String,
+        player: u64,
+        achievement_id: u32,
+        linked: bool,
+    },
     /// A trial account's whisper cap (`SMSG_CHAT_RESTRICTED`, empty body): `DisplayError(0x1c3)`.
     ChatRestricted,
     /// `/played` (`SMSG_PLAYED_TIME`): total and this-level played time, in seconds.

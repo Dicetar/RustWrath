@@ -5723,6 +5723,17 @@ fn translate_gameplay(
         WrathGameplayEvent::AchievementDeleted { id, criteria } => {
             vec![SessionEvent::AchievementDeleted { id, criteria }]
         }
+        // `CGChat::OnServerFirstAchievement` (`0x50B010`): a chat line, parked for
+        // `ui_chat::broadcast`'s resolve pass, which needs the VM's strings and the catalog.
+        WrathGameplayEvent::ServerFirstAchievement(first) => {
+            let first = *first;
+            vec![SessionEvent::ServerFirstAchievement {
+                name: first.name,
+                player: first.player,
+                achievement_id: first.achievement_id,
+                linked: first.linked,
+            }]
+        }
         WrathGameplayEvent::RelayedMove {
             opcode,
             movement: m,
@@ -7307,8 +7318,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, guild bank,
-        // calendar event detail and alerts, instance binds and boss frames, raid browser, realm
-        // firsts, barber shop and item refunds. Each needs its own owner before it reaches the UI.
+        // calendar event detail and alerts, instance binds and boss frames, raid browser,
+        // barber shop and item refunds. Each needs its own owner before it reaches the UI.
         WrathGameplayEvent::RaidBrowserList(_)
         | WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
@@ -7329,7 +7340,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
-        | WrathGameplayEvent::ServerFirstAchievement(_)
         | WrathGameplayEvent::EnableBarberShop
         | WrathGameplayEvent::BarberShopResult { .. }
         => Vec::new(),
@@ -19138,6 +19148,32 @@ mod tests {
             ),
             "the 1.12 reader would take the difficulty for the seconds"
         );
+    }
+
+    /// A realm-first broadcast reaches the chat broadcasts whole, its link flag kept.
+    #[test]
+    fn a_wrath_server_first_reaches_the_chat_broadcasts() {
+        let events = translate_gameplay(
+            WrathGameplayEvent::ServerFirstAchievement(Box::new(
+                gameplay::achievements::ServerFirstAchievement {
+                    name: "Firna".into(),
+                    player: 0x07,
+                    achievement_id: 457,
+                    linked: true,
+                },
+            )),
+            0x11,
+            Instant::now(),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::ServerFirstAchievement {
+                name,
+                player: 0x07,
+                achievement_id: 457,
+                linked: true,
+            }] if name == "Firna"
+        ));
     }
 
     /// A self `SMSG_SPELL_GO` is 3.3.5's success answer: it must emit the 1.12 success result

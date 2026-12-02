@@ -16,11 +16,22 @@
 //! chat row, not a red toast (`0x496822`, `0x484cac`); vmangos never sends it.
 //! `SMSG_TRANSFER_ABORTED` waits here too, its line a `GlobalStrings` text by reason
 //! ([`transfer_abort_line`]).
+//!
+//! 3.3.5's realm-first broadcast (`SMSG_SERVER_FIRST_ACHIEVEMENT`, `CGChat::OnServerFirstAchievement`
+//! `0x50B010`, `ChatFrame.cpp:2220` at wowdecomp `e67b6ffe`) is one `CHAT_MSG_ACHIEVEMENT` line
+//! ([`server_first_line`]): the name in `PLAYER_SERVER_FIRST_ACHIEVEMENT` (linked) or
+//! `SERVER_FIRST_ACHIEVEMENT`, then `$a` as the achievement's link ([`expand_achievement_token`]),
+//! sent with the earner's name as arg2 and guid as arg12. Not modelled: the reference holds the
+//! line until the earner's name query answers and sends that name as arg5 (`AddChatMessage`'s
+//! target lookup); here arg5 is empty and the line prints at once. The parser's other `$` tokens
+//! stay as written; neither template has one.
 
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, MapCatalogRes, WorldAssets};
 use benilla_formats::{chat_channel_flags as chan_flags, ServerMessagesCatalog};
+use benilla_protocol::WowTime;
+use benilla_ui::strings::{fill, Arg};
 
 use crate::area::AreaTableRes;
 
@@ -43,6 +54,14 @@ pub(crate) enum Broadcast {
     Server { message_type: u32, text: String },
     /// `SMSG_CHAT_RESTRICTED`, which carries nothing.
     ChatRestricted,
+    /// `SMSG_SERVER_FIRST_ACHIEVEMENT` (3.3.5 only): the earner's or their guild's name, the
+    /// earner's guid, the achievement, and whether the name prints as a player link.
+    ServerFirst {
+        name: String,
+        player: u64,
+        achievement_id: u32,
+        linked: bool,
+    },
     /// `SMSG_TRANSFER_ABORTED`: the reason byte its handler reads (`0x4019aa`), plus the 12340
     /// wire's map and reason-7/8/9 argument byte (`0x403910`); the 1.12 wire leaves both None.
     TransferAborted {
@@ -101,6 +120,54 @@ fn zone_under_attack_line(template: &str, area_name: &str) -> String {
     template.replacen("%s", area_name, 1)
 }
 
+/// The realm-first sentence before its `$a`: the linked form's `SStrPrintf` passes the name twice,
+/// for the link's target and its label, the plain form once (`0x50B010`).
+pub(crate) fn server_first_line(template: &str, name: &str, linked: bool) -> String {
+    if linked {
+        fill(template, &[Arg::S(name), Arg::S(name)])
+    } else {
+        fill(template, &[Arg::S(name)])
+    }
+}
+
+/// `QuestParserParseText`'s `$a` (`QuestParserParseToken`, `0x00578F20`): a `$`, an optional
+/// count, then `a` or `A` becomes the achievement's link, or nothing when its row is missing
+/// (`link` None). Every other `$` stays as written.
+pub(crate) fn expand_achievement_token(text: &str, link: Option<&str>) -> String {
+    let mut out = String::with_capacity(text.len() + link.map_or(0, str::len));
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        match after[digits..].chars().next() {
+            Some('a' | 'A') => {
+                out.push_str(link.unwrap_or_default());
+                rest = &after[digits + 1..];
+            }
+            _ => {
+                out.push('$');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `CGTooltip::GetAchievementHyperlink` (`Tooltip.cpp:590`) as the chat parser calls it: the
+/// earner's guid, earned flag 1, the game clock's date (month and day one-based, the year as the
+/// clock holds it) and the four criteria words -1, which its `%u` prints as 4294967295.
+pub(crate) fn achievement_link(id: u32, guid: u64, title: &str, time: &WowTime) -> String {
+    format!(
+        "|cffffff00|Hachievement:{id}:{guid:016X}:1:{}:{}:{}:4294967295:4294967295:4294967295:\
+         4294967295|h[{title}]|h|r",
+        time.month + 1,
+        time.day + 1,
+        time.year,
+    )
+}
+
 /// The area's parent zone, or the area itself when it has none (`0x49dd2b`, `0x49de80`).
 fn parent_zone(areas: &AreaTableRes, id: u32) -> Option<u32> {
     let row = areas.0.get(id)?;
@@ -116,6 +183,8 @@ pub(super) fn feed_broadcasts(
     areas: Option<Res<AreaTableRes>>,
     messages: Option<Res<ServerMessages>>,
     maps: Option<Res<MapCatalogRes>>,
+    achievements: Option<Res<crate::achievements::AchievementRes>>,
+    clock: Res<crate::net::ServerTime>,
     world: benilla_world::world_point::WorldPoint,
 ) {
     vm.turn(|script, channels| {
@@ -156,6 +225,40 @@ pub(super) fn feed_broadcasts(
                         .and_then(|a| parent_zone(a, zone_id))
                         .unwrap_or(zone_id);
                     push_channel_lines(&log, &channels, zone, player_zone, &text);
+                }
+                Broadcast::ServerFirst {
+                    name,
+                    player,
+                    achievement_id,
+                    linked,
+                } => {
+                    let key = if linked {
+                        "PLAYER_SERVER_FIRST_ACHIEVEMENT"
+                    } else {
+                        "SERVER_FIRST_ACHIEVEMENT"
+                    };
+                    let Some(template) = super::combat::global_string(script, key) else {
+                        debug!("chat: realm first {achievement_id} dropped: no {key}");
+                        continue;
+                    };
+                    let link = achievements
+                        .as_ref()
+                        .and_then(|catalog| catalog.0.achievement(achievement_id))
+                        .map(|row| {
+                            achievement_link(achievement_id, player, &row.title, &clock.0.time())
+                        });
+                    let text = expand_achievement_token(
+                        &server_first_line(&template, &name, linked),
+                        link.as_deref(),
+                    );
+                    log.push_event(ChatEvent {
+                        kind: Some(ChatEventKind::Achievement),
+                        text,
+                        sender: name,
+                        line_id: super::event::next_line_id(),
+                        sender_guid: player,
+                        ..Default::default()
+                    });
                 }
                 Broadcast::ChatRestricted => {
                     // Its row is a chat row (tested below), so it is written as a system line here.
@@ -505,6 +608,80 @@ mod tests {
         assert_eq!(
             zone_under_attack_line("|cffffff00%s is under attack!|r", "Sentinel Hill"),
             "|cffffff00Sentinel Hill is under attack!|r"
+        );
+    }
+
+    /// The linked form names the earner twice, as link target and label; the plain one (a guild,
+    /// or the other faction) once. The templates are 3.3.5's enUS `GlobalStrings` wording.
+    #[test]
+    fn a_realm_first_fills_its_template_by_the_link_flag() {
+        assert_eq!(
+            server_first_line(
+                "|Hplayer:%s|h[%s]|h has earned the achievement $a!",
+                "Firna",
+                true
+            ),
+            "|Hplayer:Firna|h[Firna]|h has earned the achievement $a!"
+        );
+        assert_eq!(
+            server_first_line(
+                "%s has earned the achievement $a!",
+                "Stormwind Watch",
+                false
+            ),
+            "Stormwind Watch has earned the achievement $a!"
+        );
+    }
+
+    /// `$a` (and `$A`, with or without a count) becomes the link, the clock's date one-based and
+    /// the criteria words printed unsigned; a missing row drops the token; other `$` stay.
+    #[test]
+    fn the_achievement_token_becomes_the_references_link() {
+        let time = WowTime {
+            minute: 30,
+            hour: 14,
+            weekday: 3,
+            day: 1,
+            month: 11,
+            year: 26,
+            spare: 0,
+        };
+        let link = achievement_link(457, 0x07, "Realm First! Level 80", &time);
+        assert_eq!(
+            link,
+            "|cffffff00|Hachievement:457:0000000000000007:1:12:2:26:4294967295:4294967295:\
+             4294967295:4294967295|h[Realm First! Level 80]|h|r"
+        );
+        assert_eq!(
+            expand_achievement_token("X has earned $a!", Some(&link)),
+            format!("X has earned {link}!")
+        );
+        assert_eq!(
+            expand_achievement_token("$1A and $n cost $5", Some("L")),
+            "L and $n cost $5"
+        );
+        assert_eq!(
+            expand_achievement_token("X has earned $a!", None),
+            "X has earned !"
+        );
+    }
+
+    /// The stock frame's achievement arm formats arg1 over a player link: a realm-first line,
+    /// whose name is already in, logs as it arrived.
+    #[test]
+    fn a_realm_first_line_composes_verbatim() {
+        let event = ChatEvent {
+            kind: Some(ChatEventKind::Achievement),
+            text: "|Hplayer:Firna|h[Firna]|h has earned the achievement X!".into(),
+            sender: "Firna".into(),
+            ..Default::default()
+        };
+        let get = |_: &str| None::<String>;
+        let line = super::super::frames::compose(&event, ChatEventKind::Achievement, "", &get);
+        assert_eq!(line.as_deref(), Some(event.text.as_str()));
+        assert_eq!(
+            super::super::event::event_name(ChatEventKind::Achievement),
+            "CHAT_MSG_ACHIEVEMENT"
         );
     }
 
