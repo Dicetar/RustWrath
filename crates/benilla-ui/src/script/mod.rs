@@ -69,6 +69,8 @@ mod posthook;
 mod secure;
 mod target;
 mod wrath_aura;
+mod wrath_barber;
+pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
 mod wrath_guild_bank;
 mod wrath_spell;
 pub use wrath_guild_bank::{BankAction, BankItemReading, BankPermissions, BankSnapshot};
@@ -768,6 +770,7 @@ fn open_state_for_target(vm: VmKind, target: UiTarget) -> mlua::Result<Lua> {
         animation::install(&lua)?;
         wrath_world::install(&lua)?;
         instance::install_wrath(&lua)?;
+        wrath_barber::install(&lua)?;
         wrath_security::install(&lua)?;
     }
 

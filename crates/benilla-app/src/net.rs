@@ -2019,6 +2019,16 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_ALTER_APPEARANCE` (3.3.5 only): the barber chair's choice, scoped to the active
+    /// Wrath world generation (`CGBarberShop::ApplyAppearanceChange`).
+    AlterAppearance {
+        hair: u32,
+        hair_color: u32,
+        facial: u32,
+        skin: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_ITEM_REFUND`, scoped to the active Wrath world generation.
     ItemRefund {
         item_guid: u64,

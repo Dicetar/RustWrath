@@ -973,6 +973,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_ENABLE_BARBER_SHOP` (`None`) or `SMSG_BARBER_SHOP_RESULT` (its code).
+    BarberShop {
+        result: Option<u32>,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_LFG_PLAYER_REWARD`: the completed dungeon's slot and completion rewards.
     LfgPlayerReward {
         reward: gameplay::wrath_systems::LfgPlayerReward,
@@ -3241,6 +3247,12 @@ pub struct WrathWorldView {
     /// Monotonic count of `SMSG_ITEM_REFUND_RESULT` packets applied in this scope; the feed posts
     /// the packet's lines once per increment.
     pub item_refund_result_serial: u64,
+    /// Monotonic count of `SMSG_ENABLE_BARBER_SHOP` packets applied in this scope; the barber
+    /// feed opens the chair once per increment.
+    pub barber_open_serial: u64,
+    /// The last `SMSG_BARBER_SHOP_RESULT` code in this scope and its packet count.
+    pub barber_result: Option<u32>,
+    pub barber_result_serial: u64,
     /// `GetTime()` seconds at which `played_time` landed, `CGPlayer_C::m_playedTimeBase`.
     pub played_time_at: f64,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
@@ -3391,6 +3403,9 @@ impl Default for WrathWorldView {
             item_refund_revision: 0,
             item_refund_result: None,
             item_refund_result_serial: 0,
+            barber_open_serial: 0,
+            barber_result: None,
+            barber_result_serial: 0,
             played_time_at: 0.0,
             next_cast_count: 1,
             empty: (),
@@ -3776,6 +3791,18 @@ impl WrathWorldView {
     fn apply_item_refund_result(&mut self, result: gameplay::item_refund::ItemRefundResult) {
         self.item_refund_result_serial = self.item_refund_result_serial.saturating_add(1);
         self.item_refund_result = Some(result);
+    }
+
+    /// Adopt one barber packet: `SMSG_ENABLE_BARBER_SHOP` (`None`) counts an open for the feed,
+    /// `SMSG_BARBER_SHOP_RESULT` keeps its code and counts it.
+    fn apply_barber_shop(&mut self, result: Option<u32>) {
+        match result {
+            None => self.barber_open_serial = self.barber_open_serial.saturating_add(1),
+            Some(code) => {
+                self.barber_result = Some(code);
+                self.barber_result_serial = self.barber_result_serial.saturating_add(1);
+            }
+        }
     }
 
     /// Adopt one decoded `SMSG_LFG_PARTY_INFO`. The party rows are a replaceable snapshot; the
@@ -4390,6 +4417,9 @@ impl WrathWorldView {
         self.item_refund_revision = 0;
         self.item_refund_result = None;
         self.item_refund_result_serial = 0;
+        self.barber_open_serial = 0;
+        self.barber_result = None;
+        self.barber_result_serial = 0;
         self.played_time_at = 0.0;
     }
 }
@@ -7294,6 +7324,10 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgTeleportDenied { .. }
         | WrathGameplayEvent::ItemRefundInfo(_)
         | WrathGameplayEvent::ItemRefundResult(_)
+        // The barber chair is the feed's (`ui_script::wrath_barber_feed`), through
+        // `WrathFeedEvent::BarberShop`.
+        | WrathGameplayEvent::EnableBarberShop
+        | WrathGameplayEvent::BarberShopResult { .. }
         | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
         | WrathGameplayEvent::BattlefieldMgrEntered(_)
         | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
@@ -7320,8 +7354,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, guild bank,
-        // calendar event detail and alerts, instance binds and boss frames, raid browser,
-        // barber shop and item refunds. Each needs its own owner before it reaches the UI.
+        // calendar event detail and alerts, instance binds and boss frames, raid browser and
+        // item refunds. Each needs its own owner before it reaches the UI.
         WrathGameplayEvent::RaidBrowserList(_)
         | WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
@@ -7342,8 +7376,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
-        | WrathGameplayEvent::EnableBarberShop
-        | WrathGameplayEvent::BarberShopResult { .. }
         => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,
@@ -8967,6 +8999,26 @@ fn wrath_tap_commands(
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_ITEM_REFUND,
                         gameplay::item_refund::encode_item_refund(item_guid),
+                    ))
+                }
+            }
+            ClientCommand::AlterAppearance {
+                hair,
+                hair_color,
+                facial,
+                skin,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ALTER_APPEARANCE,
+                        gameplay::barber::encode_alter_appearance(hair, hair_color, facial, skin),
                     ))
                 }
             }
@@ -12218,6 +12270,20 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.apply_item_refund_result(result);
+                }
+            }
+            WrathFeedEvent::BarberShop {
+                result,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_barber_shop(result);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -17937,6 +18003,20 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::ItemRefundResult(result)) => {
                             feed.push_event(WrathFeedEvent::ItemRefundResult {
                                 result: *result,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::EnableBarberShop) => {
+                            feed.push_event(WrathFeedEvent::BarberShop {
+                                result: None,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BarberShopResult { result }) => {
+                            feed.push_event(WrathFeedEvent::BarberShop {
+                                result: Some(result),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });
