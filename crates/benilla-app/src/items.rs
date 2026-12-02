@@ -844,6 +844,16 @@ impl Items {
         &mut self.templates
     }
 
+    /// Drop one entry's template for a live-template notice, and tell the interface's copy to
+    /// drop it too. Returns whether a record was held.
+    pub(crate) fn forget_template(&mut self, entry: u32) -> bool {
+        let was = self.templates.evict(entry);
+        if was {
+            self.dropped.push(entry);
+        }
+        was
+    }
+
     /// Drops every template, which the interface's copy drops too: another realm's file replaces
     /// them.
     pub(crate) fn forget_templates(&mut self) {

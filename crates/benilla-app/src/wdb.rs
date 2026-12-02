@@ -418,6 +418,13 @@ fn body_key(body: &[u8]) -> Option<u32> {
 }
 
 impl<T> WdbFile<T> {
+    /// Ask the next save tick to write at once. A live-template eviction must reach the file
+    /// before a crash or a relog can load the changed record again; the eviction's generation bump
+    /// alone would wait out the debounce.
+    pub(crate) fn write_soon(&mut self) {
+        self.since_save = SAVE_DEBOUNCE;
+    }
+
     /// Keeps an answer's bytes for its record; a refusal's top-bit key (`0x556e67`) drops them.
     fn keep(&mut self, body: Vec<u8>) {
         let Some(key) = body_key(&body) else {

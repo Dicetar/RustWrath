@@ -16,6 +16,7 @@ use crate::ui_social::SocialState;
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     super::roster::register(app);
+    crate::live_templates::register(app);
     app.net_handler(K::Chat, on_chat)
         .net_handler(K::ChatPlayerNotFound, on_whisper_refusal)
         .net_handler(K::ChatWrongFaction, on_whisper_refusal)

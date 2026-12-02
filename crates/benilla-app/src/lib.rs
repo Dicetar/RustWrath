@@ -66,6 +66,7 @@ mod item_names;
 mod item_watch;
 mod items;
 mod lanes;
+mod live_templates;
 mod loading_screen;
 pub mod local_state;
 mod minimap;
