@@ -37,6 +37,8 @@ pub(crate) struct ItemSteps<'w, 's> {
     /// The typed 3.3.5 inventory owner; `None` on the donor path.
     inventory: Option<Res<'w, crate::wrath_inventory::WrathInventory>>,
     item_limits: Option<Res<'w, super::ItemLimitQuantities>>,
+    /// The player-name cache the guild bank log names its actors through.
+    names: Option<Res<'w, crate::names::NameCache>>,
 }
 
 impl ItemSteps<'_, '_> {
@@ -82,6 +84,26 @@ impl ItemSteps<'_, '_> {
             count: detail.count,
             link,
         })
+    }
+
+    /// A bank-log actor's name from the existing player-name cache; a miss asks once.
+    pub(crate) fn guild_bank_log_name(&self, guid: u64) -> Option<String> {
+        if guid == 0 {
+            return None;
+        }
+        self.names
+            .as_deref()?
+            .resolve_player(guid, Ask::New(&self.net))
+            .map(str::to_owned)
+    }
+
+    /// A bank-log item's localized name and quality, for the native's template-only link.
+    pub(crate) fn guild_bank_log_item(&self, item_id: u32) -> Option<(String, u32)> {
+        if item_id == 0 {
+            return None;
+        }
+        let info = self.items.template(item_id, 0, Ask::New(&self.net))?;
+        Some((info.name.clone(), info.quality))
     }
 
     pub(crate) fn item_suffix_name(&self, property: i32) -> Option<String> {

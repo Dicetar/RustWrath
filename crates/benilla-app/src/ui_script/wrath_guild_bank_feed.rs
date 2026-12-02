@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 
-use benilla_ui::script::UiTarget;
+use benilla_ui::script::{ScriptValue, UiTarget};
 use bevy::prelude::*;
 
 use super::VmMemo;
 use crate::items::Items;
+use crate::names::NameCache;
 use crate::net::NetCommands;
 use crate::query_cache::Ask;
 use crate::script_calls::VmWith;
@@ -17,6 +18,10 @@ pub(crate) struct Memo {
     banker: Option<u64>,
     cache_epoch: u64,
     ready: BTreeSet<u32>,
+    /// The item and name cache generations the last log repaint ran under: a landing fills a
+    /// row's link or actor, and the reference re-signals `GUILDBANKLOG_UPDATE` for it.
+    log_epoch: u64,
+    name_generation: u64,
 }
 
 #[allow(clippy::type_complexity)]
@@ -25,10 +30,11 @@ pub(crate) fn feed(
         Option<Res<'static, WrathWorldView>>,
         Option<Res<'static, Items>>,
         Option<Res<'static, NetCommands>>,
+        Option<Res<'static, NameCache>>,
     )>,
     mut memo: Local<VmMemo<Memo>>,
 ) {
-    vm.feed(|script, (world, items, net), fires| {
+    vm.feed(|script, (world, items, net, names), fires| {
         let Some(script) = script.filter(|s| s.target() == UiTarget::Wrath335) else {
             return;
         };
@@ -46,6 +52,7 @@ pub(crate) fn feed(
             script.set_guild_bank(bank.snapshot.clone());
         }
         let epoch = items.as_deref().map_or(0, Items::template_epoch);
+        let name_generation = names.as_deref().map_or(0, NameCache::generation);
         let mut slot_change = rev.slots != prev.slots;
         if changed_frame || slot_change || epoch != seen.cache_epoch {
             let mut ready = BTreeSet::new();
@@ -69,6 +76,31 @@ pub(crate) fn feed(
         if rev.permissions != prev.permissions {
             fires.post("GUILD_ROSTER_UPDATE", vec![]);
         }
+        if banker.is_some()
+            && (rev.logs != prev.logs
+                || epoch != seen.log_epoch
+                || name_generation != seen.name_generation)
+        {
+            fires.post("GUILDBANKLOG_UPDATE", vec![]);
+        }
+        let changed_text = [
+            rev.text[0] != prev.text[0],
+            rev.text[1] != prev.text[1],
+            rev.text[2] != prev.text[2],
+            rev.text[3] != prev.text[3],
+            rev.text[4] != prev.text[4],
+            rev.text[5] != prev.text[5],
+        ];
+        if banker.is_some() {
+            for (tab, changed) in changed_text.into_iter().enumerate() {
+                if changed {
+                    fires.post(
+                        "GUILDBANK_UPDATE_TEXT",
+                        vec![ScriptValue::Int(tab as i64 + 1)],
+                    );
+                }
+            }
+        }
         if banker.is_some() {
             for (changed, event) in [
                 (rev.tabs != prev.tabs, "GUILDBANK_UPDATE_TABS"),
@@ -90,6 +122,8 @@ pub(crate) fn feed(
         }
         seen.banker = banker;
         seen.revisions = rev;
+        seen.log_epoch = epoch;
+        seen.name_generation = name_generation;
     });
 }
 

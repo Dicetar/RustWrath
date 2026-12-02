@@ -73,7 +73,9 @@ mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
 mod wrath_guild_bank;
 mod wrath_spell;
-pub use wrath_guild_bank::{BankAction, BankItemReading, BankPermissions, BankSnapshot};
+pub use wrath_guild_bank::{
+    BankAction, BankItemReading, BankLogEntry, BankPermissions, BankSnapshot,
+};
 mod wrath_threat;
 pub use wrath_aura::WrathAuraView;
 pub use wrath_threat::WrathThreatReading;

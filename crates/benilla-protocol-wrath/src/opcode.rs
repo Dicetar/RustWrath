@@ -855,6 +855,9 @@ pub const MSG_GUILD_PERMISSIONS_SERVER: u16 = 0x3FD; // Opcodes.h:1051
 pub const MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER: u16 = 0x3FE; // Opcodes.h:1052
 pub const MSG_GUILD_EVENT_LOG_QUERY_SERVER: u16 = 0x3FF; // Opcodes.h:1053
 pub const MSG_QUERY_GUILD_BANK_TEXT_SERVER: u16 = 0x40A; // Opcodes.h:1064
+/// The officer's tab text answer; the client's `CGGuildBankInfo::SetGuildBankText` sends
+/// `u8 tab, cstring text` (0x40B in the client's own table, `GuildBankFrame.cpp:667`).
+pub const CMSG_SET_GUILD_BANK_TEXT: u32 = 0x40B; // Opcodes.h:1065
 
 /// Calendar event messages beyond the list and command result above (`CalendarMgr.cpp:503-685`,
 /// `CalendarHandler.cpp:765-774`). Bodies: [`crate::gameplay::calendar`].

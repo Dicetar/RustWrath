@@ -136,6 +136,18 @@ pub trait CallHost {
     fn guild_bank_item(&mut self, _tab: u8, _slot: u8) -> Option<super::BankItemReading> {
         None
     }
+
+    /// A bank-log row's actor, by guid: the client's name cache. `None` on a miss (the frame
+    /// prints nothing) or with no name owner behind this host.
+    fn guild_bank_log_name(&mut self, _guid: u64) -> Option<String> {
+        None
+    }
+
+    /// A bank-log row's item: the template's display name and quality, so the native builds the
+    /// reference's `GetItemHyperlinkString` link; `None` when the item cache has no record.
+    fn guild_bank_log_item(&mut self, _item_id: u32) -> Option<(String, u32)> {
+        None
+    }
 }
 
 /// What a call leaves for the VM to run once its host is back in the VM.

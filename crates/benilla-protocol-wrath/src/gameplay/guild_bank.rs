@@ -89,6 +89,25 @@ pub fn query_tab(guid: u64, tab: u8, full: bool) -> Vec<u8> {
     body
 }
 
+/// `MSG_GUILD_BANK_LOG_QUERY` (`GuildBankLogQuery::Read`): `u8 tab`; the money log is tab
+/// [`GUILD_BANK_MAX_TABS`].
+pub fn query_log(tab: u8) -> Vec<u8> {
+    vec![tab]
+}
+
+/// `MSG_QUERY_GUILD_BANK_TEXT` (`GuildBankTextQuery::Read`): `u8 tab`.
+pub fn query_text(tab: u8) -> Vec<u8> {
+    vec![tab]
+}
+
+/// `CMSG_SET_GUILD_BANK_TEXT` (`GuildBankSetTabText::Read`): `u8 tab, cstring text`.
+pub fn set_text(tab: u8, text: &str) -> Vec<u8> {
+    let mut body = vec![tab];
+    body.extend_from_slice(text.as_bytes());
+    body.push(0);
+    body
+}
+
 /// One bank tab's rights for a rank.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GuildTabPermission {
@@ -413,5 +432,65 @@ mod tests {
         );
         assert_eq!(list.items[0].detail, None);
         assert_eq!(list.items[1].detail.as_ref().map(|d| d.count), Some(20));
+    }
+
+    /// The three new client sends and the two replies the Log tab and the tab-text box read
+    /// (`GuildBankFrame.cpp:446`, `:530`; `GuildBankFrame_Scripts.cpp:713`).
+    #[test]
+    fn the_log_and_text_layouts_match_their_client_readers() {
+        assert_eq!(query_log(6), vec![6]);
+        assert_eq!(query_text(2), vec![2]);
+        assert_eq!(set_text(1, "hello"), b"\x01hello\0".to_vec());
+
+        let mut body = vec![4]; // tab
+        body.push(2); // two rows
+        body.push(1); // deposit
+        body.extend_from_slice(&7u64.to_le_bytes());
+        body.extend_from_slice(&2589u32.to_le_bytes());
+        body.extend_from_slice(&20u32.to_le_bytes());
+        body.extend_from_slice(&90u32.to_le_bytes());
+        body.push(7); // a move
+        body.extend_from_slice(&8u64.to_le_bytes());
+        body.extend_from_slice(&2590u32.to_le_bytes());
+        body.extend_from_slice(&1u32.to_le_bytes());
+        body.push(5);
+        body.extend_from_slice(&30u32.to_le_bytes());
+        let log = read_bank_log(&body).unwrap();
+        assert_eq!(
+            log,
+            GuildBankLog {
+                tab: 4,
+                entries: vec![
+                    GuildBankLogEntry {
+                        kind: 1,
+                        player: 7,
+                        detail: GuildBankLogDetail::Item {
+                            item_id: 2589,
+                            count: 20
+                        },
+                        seconds_ago: 90
+                    },
+                    GuildBankLogEntry {
+                        kind: 7,
+                        player: 8,
+                        detail: GuildBankLogDetail::Move {
+                            item_id: 2590,
+                            count: 1,
+                            other_tab: 5
+                        },
+                        seconds_ago: 30
+                    }
+                ]
+            }
+        );
+
+        let text = read_bank_text(b"\x02a tab note\0").unwrap();
+        assert_eq!(
+            text,
+            GuildBankText {
+                tab: 2,
+                text: "a tab note".into()
+            }
+        );
     }
 }

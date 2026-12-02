@@ -1059,6 +1059,11 @@ pub(crate) struct Model {
     pub(crate) guild_cells: guild::GuildCells,
     pub(crate) guild_bank: super::BankSnapshot,
     pub(crate) guild_bank_tab: usize,
+    /// When each bank-log tab's rows arrived in [`Self::now`] seconds, so the frame's age keeps
+    /// counting while it stays open; the reference stores the wall-clock receipt instead.
+    pub(crate) guild_bank_log_at: [f64; 7],
+    /// `m_tabContentsDirty`: a tab whose text has not been asked for since the vault opened.
+    pub(crate) guild_bank_text_dirty: [bool; 6],
     /// The guilds `GetGuildInfo` missed, `(guild_id, guid)`, for the app to ask with a waiter.
     pub(crate) guild_info_asks: Vec<(u32, u64)>,
     /// The charter price and open petition, names resolved from caches as the reference does.
@@ -2313,6 +2318,8 @@ impl Model {
             guild_cells: guild::GuildCells::default(),
             guild_bank: Default::default(),
             guild_bank_tab: 0,
+            guild_bank_log_at: [0.0; 7],
+            guild_bank_text_dirty: [false; 6],
             petition: petition::PetitionState::default(),
             // Per window, as the stock dock differs: 1 and 2 are the dock, the rest undocked.
             chat_window_looks: (0..chat_window::NUM_CHAT_WINDOWS)

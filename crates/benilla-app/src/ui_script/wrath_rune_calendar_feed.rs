@@ -6,7 +6,7 @@ use benilla_protocol_wrath::gameplay::item_refund::ItemRefundResult;
 use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
-    ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
+    BankAction, ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
     WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
     WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
@@ -1042,6 +1042,16 @@ pub(crate) fn feed(
                         session_epoch,
                         world_generation,
                     });
+                }
+                C::GuildBank {
+                    action: BankAction::SignalText { tab },
+                    scope,
+                } if scope == (world.session_epoch, world.world_generation) => {
+                    // A clean tab's text query answers from the cache without a packet.
+                    fires.post(
+                        "GUILDBANK_UPDATE_TEXT",
+                        vec![ScriptValue::Int(i64::from(tab) + 1)],
+                    );
                 }
                 C::GuildBank { action, scope }
                     if scope == (world.session_epoch, world.world_generation) =>

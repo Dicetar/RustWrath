@@ -1,6 +1,6 @@
 //! GuildBankFrame.cpp: the active vault is committed by its first list reply.
 use benilla_protocol_wrath::{gameplay::guild_bank as wire, opcode};
-use benilla_ui::script::{BankAction, BankPermissions, BankSnapshot};
+use benilla_ui::script::{BankAction, BankLogEntry, BankPermissions, BankSnapshot};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -8,6 +8,8 @@ pub enum BankPacket {
     List(Box<wire::GuildBankList>),
     Permissions(Box<wire::GuildPermissions>),
     Money(i32),
+    Log(Box<wire::GuildBankLog>),
+    Text(Box<wire::GuildBankText>),
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,10 @@ pub(crate) struct Revisions {
     pub money: u64,
     pub allowance: u64,
     pub permissions: u64,
+    /// Any tab's log rows changed: `GUILDBANKLOG_UPDATE` carries no tab.
+    pub logs: u64,
+    /// Per tab, a text reply changed: `GUILDBANK_UPDATE_TEXT` names its tab.
+    pub text: [u64; 6],
 }
 
 #[derive(Default)]
@@ -43,6 +49,14 @@ impl GuildBank {
         }
         if self.snapshot.withdraw_money != 0 {
             revisions.allowance += 1;
+        }
+        if self.snapshot.logs.iter().any(|tab| !tab.is_empty()) {
+            revisions.logs += 1;
+        }
+        for (tab, text) in self.snapshot.texts.iter().enumerate() {
+            if !text.is_empty() {
+                revisions.text[tab] += 1;
+            }
         }
         *self = Self {
             revisions,
@@ -73,6 +87,22 @@ impl GuildBank {
                 u32::from(opcode::MSG_GUILD_BANK_MONEY_WITHDRAWN_SERVER),
                 vec![],
             )),
+            BankAction::QueryLog { tab } if self.snapshot.banker.is_some() => Some((
+                u32::from(opcode::MSG_GUILD_BANK_LOG_QUERY_SERVER),
+                wire::query_log(tab),
+            )),
+            BankAction::QueryText { tab } if self.snapshot.banker.is_some() => Some((
+                u32::from(opcode::MSG_QUERY_GUILD_BANK_TEXT_SERVER),
+                wire::query_text(tab),
+            )),
+            BankAction::SetText { tab, text }
+                if self.snapshot.banker.is_some()
+                    && usize::from(tab) < self.snapshot.tabs.len() =>
+            {
+                Some((opcode::CMSG_SET_GUILD_BANK_TEXT, wire::set_text(tab, &text)))
+            }
+            // The feed turns a clean tab's signal into `GUILDBANK_UPDATE_TEXT` itself.
+            BankAction::SignalText { .. } => None,
             BankAction::Close(banker) if self.snapshot.banker == Some(banker) => {
                 self.clear();
                 None
@@ -88,6 +118,52 @@ impl GuildBank {
                 if self.snapshot.withdraw_money != value {
                     self.snapshot.withdraw_money = value;
                     self.revisions.allowance += 1;
+                }
+            }
+            BankPacket::Log(log) => {
+                let tab = usize::from(log.tab);
+                if tab >= self.snapshot.logs.len() {
+                    return;
+                }
+                let rows: Vec<BankLogEntry> = log
+                    .entries
+                    .iter()
+                    .map(|entry| BankLogEntry {
+                        kind: entry.kind,
+                        player: entry.player,
+                        item_id: match entry.detail {
+                            wire::GuildBankLogDetail::Item { item_id, .. }
+                            | wire::GuildBankLogDetail::Move { item_id, .. } => item_id,
+                            wire::GuildBankLogDetail::Money(_) => 0,
+                        },
+                        count: match entry.detail {
+                            wire::GuildBankLogDetail::Item { count, .. }
+                            | wire::GuildBankLogDetail::Move { count, .. } => count,
+                            wire::GuildBankLogDetail::Money(_) => 0,
+                        },
+                        other_tab: match entry.detail {
+                            wire::GuildBankLogDetail::Move { other_tab, .. } => other_tab,
+                            _ => 0,
+                        },
+                        money: match entry.detail {
+                            wire::GuildBankLogDetail::Money(copper) => copper,
+                            _ => 0,
+                        },
+                        seconds_ago: entry.seconds_ago,
+                    })
+                    .collect();
+                if self.snapshot.logs[tab] != rows {
+                    self.snapshot.logs[tab] = rows;
+                    self.revisions.logs += 1;
+                }
+            }
+            BankPacket::Text(text) => {
+                let tab = usize::from(text.tab);
+                if let Some(slot) = self.snapshot.texts.get_mut(tab) {
+                    if *slot != text.text {
+                        *slot = text.text.clone();
+                        self.revisions.text[tab] += 1;
+                    }
                 }
             }
             BankPacket::Permissions(p) => {
@@ -211,6 +287,59 @@ mod tests {
         bank.list(Default::default());
         assert_eq!(bank.snapshot, BankSnapshot::default());
         assert!(bank.request(query(0)).is_none());
+    }
+
+    #[test]
+    fn log_and_text_replies_replace_their_tab_and_bump_once() {
+        let mut bank = GuildBank::default();
+        bank.snapshot.banker = Some(17);
+        bank.snapshot.tabs.push(("Herbs".into(), "Leaf".into()));
+
+        assert_eq!(
+            bank.request(BankAction::QueryLog { tab: 1 }).unwrap(),
+            (u32::from(opcode::MSG_GUILD_BANK_LOG_QUERY_SERVER), vec![1])
+        );
+        assert_eq!(
+            bank.request(BankAction::QueryText { tab: 0 }).unwrap().1,
+            vec![0]
+        );
+        assert_eq!(
+            bank.request(BankAction::SetText {
+                tab: 0,
+                text: "hi".into()
+            })
+            .unwrap(),
+            (opcode::CMSG_SET_GUILD_BANK_TEXT, b"\x00hi\0".to_vec())
+        );
+        assert_eq!(bank.request(BankAction::SignalText { tab: 0 }), None);
+
+        let text = wire::GuildBankText {
+            tab: 2,
+            text: "note".into(),
+        };
+        bank.apply(BankPacket::Text(Box::new(text.clone())));
+        assert_eq!(bank.snapshot.texts[2], "note");
+        let bumped = bank.revisions.text[2];
+        bank.apply(BankPacket::Text(Box::new(text)));
+        assert_eq!(bank.revisions.text[2], bumped);
+
+        let log = wire::GuildBankLog {
+            tab: 6,
+            entries: vec![wire::GuildBankLogEntry {
+                kind: 5,
+                player: 7,
+                detail: wire::GuildBankLogDetail::Money(1_250),
+                seconds_ago: 60,
+            }],
+        };
+        bank.apply(BankPacket::Log(Box::new(log.clone())));
+        assert_eq!(bank.snapshot.logs[6][0].money, 1_250);
+        assert_eq!(bank.revisions.logs, 1);
+        bank.apply(BankPacket::Log(Box::new(log)));
+        assert_eq!(bank.revisions.logs, 1);
+        bank.clear();
+        assert!(bank.snapshot.logs.iter().all(Vec::is_empty));
+        assert_eq!(bank.revisions.logs, 2);
     }
 
     #[test]

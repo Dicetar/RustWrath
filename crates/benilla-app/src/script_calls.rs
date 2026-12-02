@@ -525,6 +525,14 @@ impl CallHost for ScriptCallHost<'_, '_> {
         self.appliers.items().guild_bank_item(tab, slot)
     }
 
+    fn guild_bank_log_name(&mut self, guid: u64) -> Option<String> {
+        self.appliers.items().guild_bank_log_name(guid)
+    }
+
+    fn guild_bank_log_item(&mut self, item_id: u32) -> Option<(String, u32)> {
+        self.appliers.items().guild_bank_log_item(item_id)
+    }
+
     fn item_spell(&mut self, id: u32) -> Option<(String, u32)> {
         self.appliers.spell_queries().item_spell(id)
     }

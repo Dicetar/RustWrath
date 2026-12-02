@@ -7529,12 +7529,14 @@ fn translate_gameplay(
         | WrathGameplayEvent::GuildBankList(_)
         | WrathGameplayEvent::GuildPermissions(_)
         | WrathGameplayEvent::GuildBankMoneyWithdrawn { .. }
+        | WrathGameplayEvent::GuildBankLog(_)
+        | WrathGameplayEvent::GuildBankText(_)
         // The threat lists are `WrathWorldView::threat`'s, fed through `WrathFeedEvent::Threat`.
         | WrathGameplayEvent::HighestThreatUpdate(_)
         | WrathGameplayEvent::ThreatUpdate(_)
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
-        // Decoded, but no app owner consumes these yet: arena team, guild-bank history and text,
+        // Decoded, but no app owner consumes these yet: arena team, the guild event log,
         // calendar event detail and alerts, boss frames, realm firsts, and the barber shop.
         WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
@@ -7542,9 +7544,7 @@ fn translate_gameplay(
         | WrathGameplayEvent::ArenaTeamInvite(_)
         | WrathGameplayEvent::ArenaTeamEvent(_)
         | WrathGameplayEvent::ArenaTeamCommandResult(_)
-        | WrathGameplayEvent::GuildBankLog(_)
         | WrathGameplayEvent::GuildEventLog(_)
-        | WrathGameplayEvent::GuildBankText(_)
         | WrathGameplayEvent::CalendarSendEvent(_)
         | WrathGameplayEvent::CalendarEventInvite(_)
         | WrathGameplayEvent::CalendarEventInviteRemoved(_)
@@ -17692,6 +17692,20 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::GuildBankMoneyWithdrawn { remaining }) => {
                             feed.push_event(WrathFeedEvent::GuildBank {
                                 packet: crate::wrath_guild_bank::BankPacket::Money(remaining),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildBankLog(log)) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::Log(log),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::GuildBankText(text)) => {
+                            feed.push_event(WrathFeedEvent::GuildBank {
+                                packet: crate::wrath_guild_bank::BankPacket::Text(text),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });
