@@ -614,6 +614,101 @@ mod tests {
         }
     }
 
+    /// Review 3.2 (issue 20): one Northshire route display, loaded through the same pipeline as
+    /// the game, against the **stock `base` profile** (not the owner's `wm-hd`): the Kobold
+    /// Vermin (`CreatureDisplayInfo` 10913 → `CreatureModelData` 26,
+    /// `Creature\Kobold\Kobold.mdx`). The route census's base chain is the sixteen-archive
+    /// hardlink set; set `BENILLA_BASE_PROFILE` or keep the census path. Skips when absent.
+    #[test]
+    fn route_kobold_display_loads_from_the_base_profile() {
+        let dir = std::env::var_os("BENILLA_BASE_PROFILE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("D:/Projects/wow/tmp/base-profile-data"));
+        if !dir.is_dir() {
+            benilla_formats::skipped("the stock base profile", std::slice::from_ref(&dir));
+            return;
+        }
+
+        let mut chain = benilla_formats::Chain::open(&dir).expect("open the base profile chain");
+        let catalog =
+            benilla_formats::load_creature_catalog(&mut chain).expect("load the creature DBCs");
+        let display = catalog.model(10913).expect("Kobold Vermin display 10913");
+        assert_eq!(display.model_path, "Creature\\Kobold\\Kobold.mdx");
+        assert!(
+            display
+                .textures
+                .iter()
+                .filter_map(|t| t.as_deref())
+                .any(|t| t.to_ascii_lowercase().contains("koboldskin")),
+            "display textures: {:?}",
+            display.textures
+        );
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        register_mpq_source(&mut app, &dir).expect("register the base profile source");
+        app.add_plugins(bevy::asset::AssetPlugin::default());
+        app.init_asset::<Image>();
+        app.init_asset::<Mesh>();
+        app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+        app.init_asset::<bevy::animation::AnimationClip>();
+        app.init_asset::<bevy::animation::graph::AnimationGraph>();
+        register_asset_loaders(&mut app);
+
+        let handle: Handle<M2Model> = app
+            .world()
+            .resource::<AssetServer>()
+            .load("mpq://Creature/Kobold/Kobold.mdx");
+        let mut model = None;
+        for _ in 0..600 {
+            app.update();
+            if let Some(m) = app.world().resource::<Assets<M2Model>>().get(&handle) {
+                model = Some(m.clone());
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let model = model.expect("Kobold.mdx should load through the base profile pipeline");
+        assert!(!model.submeshes.is_empty(), "the Kobold has render batches");
+        assert!(
+            model
+                .submeshes
+                .iter()
+                .any(|s| !s.geometry.positions.is_empty() && !s.geometry.indices.is_empty()),
+            "a batch carries mesh and skin geometry"
+        );
+        assert!(
+            model.submeshes.iter().any(|s| s.texture.is_some()),
+            "the M2 loader resolves a texture"
+        );
+        assert!(
+            model.submeshes.iter().any(|s| s
+                .geometry
+                .texture
+                .as_deref()
+                .is_some_and(|t| t.to_ascii_lowercase().contains("kobold"))),
+            "the base profile resolves the Kobold skin texture"
+        );
+        assert!(
+            model.sequences.iter().any(|s| s.anim_id == 0),
+            "Stand (AnimationData 0) is authored: {:?}",
+            model
+                .sequences
+                .iter()
+                .map(|s| s.anim_id)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            model.sequences.iter().any(|s| s.anim_id == 4),
+            "Walk (AnimationData 4) is authored: {:?}",
+            model
+                .sequences
+                .iter()
+                .map(|s| s.anim_id)
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn loads_a_wmo_model_through_the_pipeline() {
         let data = benilla_formats::wow_data_or_skip!();
