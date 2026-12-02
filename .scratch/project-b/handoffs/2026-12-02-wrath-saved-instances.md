@@ -1,10 +1,10 @@
 # Saved raid instances (Wrath layout)
 
-Status: landing
+Status: landed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-saved-instances
 Issue: none
-Next: read the landing CI run and record it here
+Next: the next push to main runs CI over this slice; check its three tests there
 Files: crates/benilla-protocol-wrath/src/gameplay/instance.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_party/feed.rs, crates/benilla-ui/src/script/party.rs
 
 Follow-up from `2026-12-01-wrath-instance-binds.md`.
@@ -65,3 +65,15 @@ Tests (3, focused):
 2. In the same pane, use the extend control on a saved raid. Expected: chat says the lock is
    extended. Reopen the pane after `/reload` or relog: the row shows extended (the server
    kept it).
+
+## Landing
+
+Landed on `main` with `[skip ci]` in the head commit, at the owner's request ("skip CI"), so no
+run was started for this push and none was cancelled. Code `f818d3d37`, merge `251d49632`.
+
+- Compilation: not run by CI. rust-analyzer's check of this worktree (benilla-protocol,
+  benilla-protocol-wrath, benilla-ui, benilla-app) showed no error and no new warning in the
+  touched files; that is not clippy.
+- Tests: not run. The next push to `main` runs CI over this code; the three new tests are
+  `the_saved_raid_list_reads_22_byte_rows`, `wrath_saved_raids_keep_their_3_3_5_fields` and
+  `the_wrath_saved_raid_binding_has_ten_values_and_extends`.
