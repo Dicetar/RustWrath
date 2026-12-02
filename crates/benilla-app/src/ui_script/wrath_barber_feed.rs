@@ -40,7 +40,7 @@ const HAIR_STYLE_PROBE: u8 = 64;
 
 /// What the feed last saw, per VM.
 #[derive(Default)]
-struct Memo {
+pub(crate) struct Memo {
     seeded: bool,
     scope: (u64, u64),
     open_serial: u64,
