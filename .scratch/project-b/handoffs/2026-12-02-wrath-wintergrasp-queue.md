@@ -1,10 +1,10 @@
 # The world-PvP queue row behind GetWorldPVPQueueStatus
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-wintergrasp-queue
 Issue: none
-Next: land (one CI)
+Next: none; the owner checks below need a Wintergrasp queue
 Files: crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs
 
 Follow-up to `2026-12-01-wrath-wintergrasp-mgr` (review 7.10b), whose note lists
@@ -69,3 +69,13 @@ compile.
    the queue response and `confirm` with a countdown while the entry invite stands.
 2. `GetWorldPVPQueueStatus(2)` prints nothing.
 3. The Battlefield frame's Wintergrasp row shows the zone name and the status text.
+
+## Landing
+
+Landed on `main` as `8da123752`. CI 46850210817: **failed** at compile — the native used the bare
+`binding_abi` path (the file has no such import; the fix is `crate::script::binding_abi`). CI
+46853244347: `windows` **success**, `gates` red only at `player-clippy` — `redundant_guards` on
+the leave-reason match (fixed by matching `reason: 1 | 2 | …` in the pattern). CI 46857016629:
+**success**, `gates` and `windows`; this task's owner and feed tests ran green in `test`,
+`player-tests` and the Windows job, the native test and the updated PvP test ran green in both
+jobs of 46853244347.
