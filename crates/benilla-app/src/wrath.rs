@@ -9230,7 +9230,7 @@ fn wrath_tap_commands(
                     None
                 } else {
                     Some((
-                        benilla_protocol_wrath::opcode::CMSG_ALTER_APPEARANCE,
+                        benilla_protocol_wrath::opcode::CMSG_ALTER_APPEARANCE as u32,
                         gameplay::barber::encode_alter_appearance(hair, hair_color, facial, skin),
                     ))
                 }
