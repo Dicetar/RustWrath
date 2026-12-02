@@ -407,9 +407,14 @@ pub enum WrathBattlefieldRequest {
 /// `GetWorldPVPQueueStatus(index)` (`BattlefieldFrame.lua:696`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WrathWorldPvpQueueSlot {
+    /// `none`, `queued`, `confirm` or `active`, from `m_status` 0..=3.
     pub status: String,
+    /// The `AreaTable.dbc` name of `m_areaID`, nil when the row is missing.
     pub map_name: Option<String>,
     pub queue_id: Option<u32>,
+    /// `m_expireTime`, the absolute UI second the entry invite's confirm window closes at; the
+    /// native answers `expire_time - GetTime()` while the status is `confirm`.
+    pub expire_time: u32,
 }
 
 /// Outbound 12340 LFG, vehicle, and totem commands queued from Lua and drained by `wrath_rune_calendar_feed`.
@@ -1049,8 +1054,9 @@ pub(crate) struct Model {
     pub(crate) wrath_mirror_timers: [Option<WrathMirrorTimerSlot>; 3],
     /// Projected battleground types for `GetNumBattlegroundTypes()` / `GetBattlegroundInfo(index)`.
     pub(crate) wrath_battleground_types: Vec<WrathBattlegroundType>,
-    /// Projected world-PvP queue slots (`0..2`, 1-based `1..=2` in Lua) for `GetWorldPVPQueueStatus`.
-    pub(crate) wrath_world_pvp_queues: [Option<WrathWorldPvpQueueSlot>; 2],
+    /// The projected world-PvP queue row (`CGLookingForGroup::m_worldPvPQueues` is one slot in
+    /// the reference) that `GetWorldPVPQueueStatus(1)` reads.
+    pub(crate) wrath_world_pvp_queues: [Option<WrathWorldPvpQueueSlot>; 1],
     /// Replicated vehicle transport GUID for the local player when riding a vehicle.
     pub(crate) vehicle_guid: Option<u64>,
     pub(crate) vehicle_seat_flags: Option<u32>,

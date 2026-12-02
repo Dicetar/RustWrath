@@ -8,10 +8,11 @@ use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
     ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
     WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
-    WrathLfgRoleCheckState, WrathTotemSlot,
+    WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 use bevy::prelude::*;
 
+use crate::area::AreaTableRes;
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
@@ -177,6 +178,7 @@ pub(crate) fn feed(
         Option<Res<'static, NameCache>>,
         Option<Res<'static, Items>>,
         Option<Res<'static, ChatLog>>,
+        Option<Res<'static, AreaTableRes>>,
     )>,
     mut reward_delivered: Local<ScopedSerial>,
     mut lock_info_delivered: Local<ScopedSerial>,
@@ -186,9 +188,10 @@ pub(crate) fn feed(
     mut refund_delivered: Local<ScopedSerial>,
     mut refund_result_delivered: Local<ScopedSerial>,
     mut battlefield_delivered: Local<ScopedSerial>,
+    mut world_pvp_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
-        let (world, clock, net, seats, spells, group, names, items, chat) = p;
+        let (world, clock, net, seats, spells, group, names, items, chat, areas) = p;
         let Some(script) = script else {
             return;
         };
@@ -598,6 +601,33 @@ pub(crate) fn feed(
             teleport_delivered.serial = world.lfg_teleport_denied_serial;
         }
 
+        // The world-PvP queue row the battlefield-manager handlers write, which
+        // `GetWorldPVPQueueStatus(1)` reads (`SetWorldPvPQueue`, `BattlefieldInfo.cpp:206`).
+        let world_pvp_pending = scoped_pending(
+            world.world_pvp_queue_serial,
+            &mut world_pvp_delivered,
+            scope,
+        );
+        if world_pvp_pending > 0 {
+            let slot = world.world_pvp_queue.map(|row| WrathWorldPvpQueueSlot {
+                status: match row.status {
+                    1 => "queued",
+                    2 => "confirm",
+                    3 => "active",
+                    _ => "none",
+                }
+                .to_string(),
+                map_name: areas
+                    .as_deref()
+                    .and_then(|areas| areas.0.name(row.area_id))
+                    .map(str::to_string),
+                queue_id: Some(row.queue_id),
+                expire_time: row.expire_time,
+            });
+            script.set_wrath_world_pvp_queue(0, slot);
+            world_pvp_delivered.serial = world.world_pvp_queue_serial;
+        }
+
         // `SMSG_BATTLEFIELD_MGR_*` (`BattlefieldInfo.cpp:1084-1277`): one signal per packet, with the
         // reference's arguments. `ENTERED` with the clear-AFK flag also prints `CLEARED_AFK`.
         let battlefield_pending = scoped_pending(
@@ -649,6 +679,7 @@ pub(crate) fn feed(
                             accepted,
                             warmup,
                             logging_in,
+                            ..
                         } => fires.post(
                             "BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE",
                             vec![
@@ -1596,6 +1627,7 @@ mod tests {
             &mut app,
             WrathBattlefieldMgrEvent::QueueResponse {
                 battle_id: 1,
+                zone_id: 0,
                 accepted: true,
                 warmup: true,
                 logging_in: false,
