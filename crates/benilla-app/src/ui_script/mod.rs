@@ -27,6 +27,7 @@ mod input;
 /// The server alert's fetch and `LaunchURL`'s browser, for the stock glue screens.
 pub(crate) mod server_alert;
 mod wrath_aura_feed;
+mod wrath_barber_feed;
 mod wrath_cast;
 pub(crate) mod wrath_combat_log_feed;
 mod wrath_encounter_feed;
@@ -475,6 +476,11 @@ impl Plugin for UiScriptPlugin {
                     .in_set(UiFeed)
                     .after(UnitFeed)
                     .run_if(ingame_ui_up),
+            )
+            // The barber chair: its packets, the player's look and stand state, and its sends.
+            .add_systems(
+                Update,
+                wrath_barber_feed::feed.in_set(UiFeed).run_if(ingame_ui_up),
             )
             .add_systems(
                 Update,

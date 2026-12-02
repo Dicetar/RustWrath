@@ -1067,6 +1067,7 @@ mod tests {
             map: 409,
             reset: 86_400,
             instance: 7,
+            ..Default::default()
         }]);
         assert_eq!(g.saved_instances_answers, 3);
         assert_eq!(g.saved_instances.len(), 1, "and the list is the new one");
@@ -1439,6 +1440,7 @@ mod tests {
             map: 409,
             reset: 86_400,
             instance: 7,
+            ..Default::default()
         };
         let mut g = GroupState {
             in_group: true,

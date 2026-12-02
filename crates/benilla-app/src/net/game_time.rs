@@ -80,8 +80,8 @@ impl GameTime {
         self.time.minute
     }
 
-    /// The date and time of day as the clock holds them.
-    #[cfg(test)]
+    /// The date and time of day as the clock holds them (`g_clientGameTime`), which an achievement
+    /// link stamps (`CGTooltip::GetAchievementHyperlink`).
     pub(crate) fn time(&self) -> WowTime {
         self.time
     }

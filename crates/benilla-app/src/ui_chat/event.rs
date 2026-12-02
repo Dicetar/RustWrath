@@ -49,6 +49,10 @@ pub(crate) enum ChatEventKind {
     BgSystemNeutral,
     BgSystemAlliance,
     BgSystemHorde,
+    /// 3.3.5's `CHAT_MSG_ACHIEVEMENT`. Today only the realm-first broadcast
+    /// (`SMSG_SERVER_FIRST_ACHIEVEMENT`, [`super::broadcast`]) produces it; the wire's achievement
+    /// chat type (`0x30`) still has no 1.12 owner.
+    Achievement,
     // ── the combat log ───────────────────────────────────────────────────────────────
     // Every kind below has a producer.
     /// `0x19`, the reference's catch-all combat line: `DURABILITYDAMAGE_DEATH`, `SPELLDISMISSPET*`,
@@ -230,6 +234,7 @@ impl ChatEventKind {
             K::BgSystemNeutral,
             K::BgSystemAlliance,
             K::BgSystemHorde,
+            K::Achievement,
             K::CombatMiscInfo,
             K::CombatSelfHits,
             K::CombatSelfMisses,
@@ -434,6 +439,7 @@ pub(crate) fn event_name(kind: ChatEventKind) -> &'static str {
         K::BgSystemNeutral => "CHAT_MSG_BG_SYSTEM_NEUTRAL",
         K::BgSystemAlliance => "CHAT_MSG_BG_SYSTEM_ALLIANCE",
         K::BgSystemHorde => "CHAT_MSG_BG_SYSTEM_HORDE",
+        K::Achievement => "CHAT_MSG_ACHIEVEMENT",
         K::CombatMiscInfo => "CHAT_MSG_COMBAT_MISC_INFO",
         K::CombatSelfHits => "CHAT_MSG_COMBAT_SELF_HITS",
         K::CombatSelfMisses => "CHAT_MSG_COMBAT_SELF_MISSES",
@@ -578,6 +584,8 @@ pub(crate) fn default_color(kind: ChatEventKind) -> [u8; 3] {
         K::BgSystemNeutral => [255, 120, 10],
         K::BgSystemAlliance => [0, 174, 239],
         K::BgSystemHorde => [255, 0, 0],
+        // 12340's table row (`ChatFrame.cpp:112`).
+        K::Achievement => [255, 255, 0],
         K::CombatMiscInfo | K::CombatFactionChange => [128, 128, 255],
         // ── the combat log ───────────────────────────────────────────────────────────────
         // White but for your own spells and what hits you.

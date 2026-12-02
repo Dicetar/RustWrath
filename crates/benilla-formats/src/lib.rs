@@ -118,6 +118,8 @@ mod durability;
 pub use durability::{load_durability_tables, DurabilityTables};
 mod exhaustion;
 pub use exhaustion::{load_exhaustion, ExhaustionRow};
+mod barber_shop;
+pub use barber_shop::{load_barber_shop_styles, BarberShopStyle};
 mod gt_combat_ratings;
 pub use gt_combat_ratings::{
     load_game_table, load_gt_combat_ratings, parse_gt_combat_ratings_bytes,

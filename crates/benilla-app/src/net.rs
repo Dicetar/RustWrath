@@ -2031,6 +2031,16 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_ALTER_APPEARANCE` (3.3.5 only): the barber chair's choice, scoped to the active
+    /// Wrath world generation (`CGBarberShop::ApplyAppearanceChange`).
+    AlterAppearance {
+        hair: u32,
+        hair_color: u32,
+        facial: u32,
+        skin: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_ITEM_REFUND`, scoped to the active Wrath world generation.
     ItemRefund {
         item_guid: u64,
@@ -2338,6 +2348,13 @@ pub enum ClientCommand {
     /// binds the player; declining sends them to the graveyard (`MiscHandler.cpp:1703`).
     InstanceLockResponse {
         accept: bool,
+    },
+    /// `CMSG_SET_SAVED_INSTANCE_EXTEND` (3.3.5 only): extend a saved raid's bind past its reset,
+    /// or stop extending it. `u32 map, u32 difficulty, u8 extend`.
+    SetSavedInstanceExtend {
+        map: u32,
+        difficulty: u32,
+        extend: bool,
     },
     /// `MSG_SET_DUNGEON_DIFFICULTY` (3.3.5 only): the dungeon difficulty selection, one u32,
     /// 0-based. The server echoes the same opcode with the accepted one (`ui_instance`).

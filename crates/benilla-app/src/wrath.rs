@@ -981,6 +981,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_ENABLE_BARBER_SHOP` (`None`) or `SMSG_BARBER_SHOP_RESULT` (its code).
+    BarberShop {
+        result: Option<u32>,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_LFG_PLAYER_REWARD`: the completed dungeon's slot and completion rewards.
     LfgPlayerReward {
         reward: gameplay::wrath_systems::LfgPlayerReward,
@@ -2475,6 +2481,10 @@ pub enum WrathBattlefieldMgrEvent {
         battle_status: u8,
         relocated: bool,
     },
+    /// `SMSG_BATTLEFIELD_MGR_EJECT_PENDING`: `BATTLEFIELD_MGR_EJECT_PENDING(queueID, remove)`.
+    EjectPending { battle_id: u32, remove: bool },
+    /// `SMSG_BATTLEFIELD_MGR_STATE_CHANGE`: `BATTLEFIELD_MGR_STATE_CHANGE(oldState, newState)`.
+    StateChange { old_state: u32, new_state: u32 },
 }
 
 /// One held refundable purchase, `SMSG_ITEM_REFUND_INFO_RESPONSE` and the packet count that
@@ -3396,6 +3406,12 @@ pub struct WrathWorldView {
     /// Monotonic count of `SMSG_ITEM_REFUND_RESULT` packets applied in this scope; the feed posts
     /// the packet's lines once per increment.
     pub item_refund_result_serial: u64,
+    /// Monotonic count of `SMSG_ENABLE_BARBER_SHOP` packets applied in this scope; the barber
+    /// feed opens the chair once per increment.
+    pub barber_open_serial: u64,
+    /// The last `SMSG_BARBER_SHOP_RESULT` code in this scope and its packet count.
+    pub barber_result: Option<u32>,
+    pub barber_result_serial: u64,
     /// `GetTime()` seconds at which `played_time` landed, `CGPlayer_C::m_playedTimeBase`.
     pub played_time_at: f64,
     /// Monotonic cast count for `CMSG_CAST_SPELL`.
@@ -3548,6 +3564,9 @@ impl Default for WrathWorldView {
             item_refund_revision: 0,
             item_refund_result: None,
             item_refund_result_serial: 0,
+            barber_open_serial: 0,
+            barber_result: None,
+            barber_result_serial: 0,
             played_time_at: 0.0,
             next_cast_count: 1,
             empty: (),
@@ -3933,6 +3952,18 @@ impl WrathWorldView {
     fn apply_item_refund_result(&mut self, result: gameplay::item_refund::ItemRefundResult) {
         self.item_refund_result_serial = self.item_refund_result_serial.saturating_add(1);
         self.item_refund_result = Some(result);
+    }
+
+    /// Adopt one barber packet: `SMSG_ENABLE_BARBER_SHOP` (`None`) counts an open for the feed,
+    /// `SMSG_BARBER_SHOP_RESULT` keeps its code and counts it.
+    fn apply_barber_shop(&mut self, result: Option<u32>) {
+        match result {
+            None => self.barber_open_serial = self.barber_open_serial.saturating_add(1),
+            Some(code) => {
+                self.barber_result = Some(code);
+                self.barber_result_serial = self.barber_result_serial.saturating_add(1);
+            }
+        }
     }
 
     /// Adopt one decoded `SMSG_LFG_PARTY_INFO`. The party rows are a replaceable snapshot; the
@@ -4549,6 +4580,9 @@ impl WrathWorldView {
         self.item_refund_revision = 0;
         self.item_refund_result = None;
         self.item_refund_result_serial = 0;
+        self.barber_open_serial = 0;
+        self.barber_result = None;
+        self.barber_result_serial = 0;
         self.played_time_at = 0.0;
     }
 }
@@ -5883,6 +5917,17 @@ fn translate_gameplay(
         }],
         WrathGameplayEvent::AchievementDeleted { id, criteria } => {
             vec![SessionEvent::AchievementDeleted { id, criteria }]
+        }
+        // `CGChat::OnServerFirstAchievement` (`0x50B010`): a chat line, parked for
+        // `ui_chat::broadcast`'s resolve pass, which needs the VM's strings and the catalog.
+        WrathGameplayEvent::ServerFirstAchievement(first) => {
+            let first = *first;
+            vec![SessionEvent::ServerFirstAchievement {
+                name: first.name,
+                player: first.player,
+                achievement_id: first.achievement_id,
+                linked: first.linked,
+            }]
         }
         WrathGameplayEvent::RelayedMove {
             opcode,
@@ -7355,6 +7400,21 @@ fn translate_gameplay(
             }],
             _ => Vec::new(),
         },
+        // The 22-byte rows onto the shared lockout list, the 3.3.5 fields kept.
+        WrathGameplayEvent::RaidInstanceInfo(rows) => vec![SessionEvent::RaidInstanceInfo {
+            entries: rows
+                .into_iter()
+                .map(|row| benilla_protocol::messages::RaidInstanceEntry {
+                    map: row.map_id,
+                    reset: row.reset,
+                    instance: row.instance_id as u32,
+                    instance_high: (row.instance_id >> 32) as u32,
+                    difficulty: row.difficulty,
+                    locked: row.locked,
+                    extended: row.extended,
+                })
+                .collect(),
+        }],
         WrathGameplayEvent::PartyCommandResult {
             operation,
             member,
@@ -7443,11 +7503,17 @@ fn translate_gameplay(
         | WrathGameplayEvent::LfgTeleportDenied { .. }
         | WrathGameplayEvent::ItemRefundInfo(_)
         | WrathGameplayEvent::ItemRefundResult(_)
+        // The barber chair is the feed's (`ui_script::wrath_barber_feed`), through
+        // `WrathFeedEvent::BarberShop`.
+        | WrathGameplayEvent::EnableBarberShop
+        | WrathGameplayEvent::BarberShopResult { .. }
         | WrathGameplayEvent::BattlefieldMgrEntryInvite(_)
         | WrathGameplayEvent::BattlefieldMgrEntered(_)
         | WrathGameplayEvent::BattlefieldMgrQueueInvite(_)
         | WrathGameplayEvent::BattlefieldMgrQueueResponse(_)
         | WrathGameplayEvent::BattlefieldMgrEjected(_)
+        | WrathGameplayEvent::BattlefieldMgrEjectPending(_)
+        | WrathGameplayEvent::BattlefieldMgrStateChange(_)
         | WrathGameplayEvent::CalendarSendCalendar(_)
         | WrathGameplayEvent::CalendarCommandResult(_)
         | WrathGameplayEvent::RuneConvert(_)
@@ -7489,9 +7555,6 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
-        | WrathGameplayEvent::ServerFirstAchievement(_)
-        | WrathGameplayEvent::EnableBarberShop
-        | WrathGameplayEvent::BarberShopResult { .. }
         => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,
@@ -9152,6 +9215,26 @@ fn wrath_tap_commands(
                     ))
                 }
             }
+            ClientCommand::AlterAppearance {
+                hair,
+                hair_color,
+                facial,
+                skin,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ALTER_APPEARANCE,
+                        gameplay::barber::encode_alter_appearance(hair, hair_color, facial, skin),
+                    ))
+                }
+            }
             ClientCommand::LfgPartyLockInfo {
                 session_epoch,
                 world_generation,
@@ -9704,6 +9787,18 @@ fn wrath_tap_commands(
             ClientCommand::InstanceLockResponse { accept } => Some((
                 benilla_protocol_wrath::opcode::CMSG_INSTANCE_LOCK_RESPONSE,
                 vec![u8::from(accept)],
+            )),
+            ClientCommand::SetSavedInstanceExtend {
+                map,
+                difficulty,
+                extend,
+            } => Some((
+                benilla_protocol_wrath::opcode::CMSG_SET_SAVED_INSTANCE_EXTEND,
+                map.to_le_bytes()
+                    .into_iter()
+                    .chain(difficulty.to_le_bytes())
+                    .chain([u8::from(extend)])
+                    .collect(),
             )),
             ClientCommand::FriendListRequest => Some((
                 benilla_protocol_wrath::opcode::CMSG_CONTACT_LIST,
@@ -12415,6 +12510,20 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.apply_item_refund_result(result);
+                }
+            }
+            WrathFeedEvent::BarberShop {
+                result,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.apply_barber_shop(result);
                 }
             }
             WrathFeedEvent::ExportSkipped(reason) => {
@@ -18119,6 +18228,26 @@ fn run_recorded_session(
                                 world_generation: session.world_generation(),
                             });
                         }
+                        Ok(WrathGameplayEvent::BattlefieldMgrEjectPending(pending)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::EjectPending {
+                                    battle_id: pending.battle_id,
+                                    remove: pending.remove,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BattlefieldMgrStateChange(change)) => {
+                            feed.push_event(WrathFeedEvent::BattlefieldMgr {
+                                event: WrathBattlefieldMgrEvent::StateChange {
+                                    old_state: change.old_state,
+                                    new_state: change.new_state,
+                                },
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
                         Ok(WrathGameplayEvent::BattlefieldMgrEjected(ejected)) => {
                             feed.push_event(WrathFeedEvent::BattlefieldMgr {
                                 event: WrathBattlefieldMgrEvent::Ejected {
@@ -18141,6 +18270,20 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::ItemRefundResult(result)) => {
                             feed.push_event(WrathFeedEvent::ItemRefundResult {
                                 result: *result,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::EnableBarberShop) => {
+                            feed.push_event(WrathFeedEvent::BarberShop {
+                                result: None,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::BarberShopResult { result }) => {
+                            feed.push_event(WrathFeedEvent::BarberShop {
+                                result: Some(result),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });
@@ -18886,8 +19029,9 @@ fn is_shared_12340_server_opcode(opcode: u16) -> bool {
         // Channels, Who, Social, Server Message
         | 0x061 | 0x063 | 0x065 | 0x068 | 0x09B | 0x19E | 0x1CD
         // Group, Raid, Ready Check
-        // (`SMSG_RAID_INSTANCE_MESSAGE`, 0x2FA, is the 3.3.5 decoder's: its body grew.)
-        | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x2CC | 0x321
+        // (`SMSG_RAID_INSTANCE_INFO`, 0x2CC, and `SMSG_RAID_INSTANCE_MESSAGE`, 0x2FA, are the
+        // 3.3.5 decoder's: their bodies grew.)
+        | 0x06F | 0x074 | 0x077 | 0x079 | 0x07C | 0x07F | 0x0FE | 0x321
         // Movement force speeds, modes, splines, knockback, control & mount results
         | 0x0DE | 0x0DF | 0x0E4 | 0x0E8 | 0x0EA | 0x0EF
         // An observer's time skip (packed guid, u32; `MovementHandler.cpp:901`), which the
@@ -19354,6 +19498,68 @@ mod tests {
             ),
             "the 1.12 reader would take the difficulty for the seconds"
         );
+    }
+
+    /// The saved raid list keeps its 3.3.5 fields on the shared lockout rows, the 64-bit instance
+    /// id split into the binding's two words, and no longer reaches the 1.12 reader.
+    #[test]
+    fn wrath_saved_raids_keep_their_3_3_5_fields() {
+        let events = translate_gameplay(
+            WrathGameplayEvent::RaidInstanceInfo(vec![gameplay::instance::SavedInstance {
+                map_id: 533,
+                difficulty: 1,
+                instance_id: 0x2_0000_0009,
+                locked: true,
+                extended: true,
+                reset: 86_400,
+            }]),
+            0x11,
+            Instant::now(),
+        );
+        let [SessionEvent::RaidInstanceInfo { entries }] = events.as_slice() else {
+            panic!("one lockout list: {events:?}");
+        };
+        assert_eq!(
+            entries.as_slice(),
+            [benilla_protocol::messages::RaidInstanceEntry {
+                map: 533,
+                reset: 86_400,
+                instance: 9,
+                instance_high: 2,
+                difficulty: 1,
+                locked: true,
+                extended: true,
+            }]
+        );
+        assert!(!is_shared_12340_server_opcode(
+            benilla_protocol_wrath::opcode::SMSG_RAID_INSTANCE_INFO
+        ));
+    }
+
+    /// A realm-first broadcast reaches the chat broadcasts whole, its link flag kept.
+    #[test]
+    fn a_wrath_server_first_reaches_the_chat_broadcasts() {
+        let events = translate_gameplay(
+            WrathGameplayEvent::ServerFirstAchievement(Box::new(
+                gameplay::achievements::ServerFirstAchievement {
+                    name: "Firna".into(),
+                    player: 0x07,
+                    achievement_id: 457,
+                    linked: true,
+                },
+            )),
+            0x11,
+            Instant::now(),
+        );
+        assert!(matches!(
+            events.as_slice(),
+            [SessionEvent::ServerFirstAchievement {
+                name,
+                player: 0x07,
+                achievement_id: 457,
+                linked: true,
+            }] if name == "Firna"
+        ));
     }
 
     /// A self `SMSG_SPELL_GO` is 3.3.5's success answer: it must emit the 1.12 success result

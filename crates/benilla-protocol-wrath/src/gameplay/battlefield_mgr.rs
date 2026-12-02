@@ -128,6 +128,42 @@ pub fn read_entered(body: &[u8]) -> Result<BattlefieldEntered> {
     Ok(entered)
 }
 
+/// `SMSG_BATTLEFIELD_MGR_EJECT_PENDING` (`BattlefieldInfo.cpp:1123`): `u32 battle_id, u8 remove`.
+/// No AzerothCore writer sends it; the client's handler signals `(queueID, remove != 0)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BattlefieldEjectPending {
+    pub battle_id: u32,
+    pub remove: bool,
+}
+
+pub fn read_eject_pending(body: &[u8]) -> Result<BattlefieldEjectPending> {
+    let mut r = Reader::new(body);
+    let pending = BattlefieldEjectPending {
+        battle_id: r.u32()?,
+        remove: r.u8()? != 0,
+    };
+    r.finish()?;
+    Ok(pending)
+}
+
+/// `SMSG_BATTLEFIELD_MGR_STATE_CHANGE` (`BattlefieldInfo.cpp:1145`): `u32 old_state, u32
+/// new_state`. No AzerothCore writer sends it; the client's handler signals the pair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BattlefieldStateChange {
+    pub old_state: u32,
+    pub new_state: u32,
+}
+
+pub fn read_state_change(body: &[u8]) -> Result<BattlefieldStateChange> {
+    let mut r = Reader::new(body);
+    let change = BattlefieldStateChange {
+        old_state: r.u32()?,
+        new_state: r.u32()?,
+    };
+    r.finish()?;
+    Ok(change)
+}
+
 /// `SMSG_BATTLEFIELD_MGR_EJECTED`: `u32 battle_id, u8 reason, u8 battle_status, u8 relocated`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BattlefieldEjected {
@@ -149,4 +185,33 @@ pub fn read_ejected(body: &[u8]) -> Result<BattlefieldEjected> {
     };
     r.finish()?;
     Ok(ejected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The two messages no AzerothCore writer sends still read their handlers' layouts
+    /// (`BattlefieldInfo.cpp:1123`, `:1145`).
+    #[test]
+    fn the_unwritten_messages_read_their_client_layouts() {
+        let mut body = 9u32.to_le_bytes().to_vec();
+        body.push(1);
+        assert_eq!(
+            read_eject_pending(&body).unwrap(),
+            BattlefieldEjectPending {
+                battle_id: 9,
+                remove: true
+            }
+        );
+        let mut body = 3u32.to_le_bytes().to_vec();
+        body.extend_from_slice(&4u32.to_le_bytes());
+        assert_eq!(
+            read_state_change(&body).unwrap(),
+            BattlefieldStateChange {
+                old_state: 3,
+                new_state: 4
+            }
+        );
+    }
 }

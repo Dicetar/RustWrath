@@ -1144,6 +1144,8 @@ pub(crate) struct Model {
     /// The refundable purchases the client holds, by the item object's guid
     /// (`CGItem_C::m_itemPurchaseData`); `SMSG_ITEM_REFUND_INFO_RESPONSE` fills them.
     pub(crate) wrath_item_refunds: BTreeMap<u64, WrathItemRefundData>,
+    /// The 3.3.5 barber chair (`CGBarberShop`).
+    pub(crate) wrath_barber: super::wrath_barber::BarberState,
     /// The character's played total the client knows (`CGPlayer_C::m_playedTime`, live in the
     /// reference as `m_playedTime + now - m_playedTimeBase`), which the refund countdown
     /// subtracts.
@@ -2352,6 +2354,7 @@ impl Model {
             wrath_currency_expanded: HashMap::new(),
             wrath_scoped_commands: std::collections::VecDeque::new(),
             wrath_item_refunds: BTreeMap::new(),
+            wrath_barber: Default::default(),
             wrath_played_total: 0,
             wrath_played_total_at: 0.0,
             wrath_totems: Default::default(),
