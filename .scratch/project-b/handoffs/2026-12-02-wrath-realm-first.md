@@ -1,10 +1,10 @@
 # Wrath realm-first chat line (review 7.7)
 
-Status: in progress
+Status: landed
 Owner: Claude Code / Claude Opus 5.5 (side session for ClaudeJR's lane)
 Branch: feat/wrath-realm-first
 Issue: none
-Next: land on main with one CI run
+Next: none; owner checks below. Follow-ups: the 12340 message-group table, SMSG_MESSAGECHAT achievement types
 Files: crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_chat/{broadcast,event,frames,net}.rs, crates/benilla-protocol/src/events.rs
 
 Review task 7.7 in `D:\Projects\wow\docs\2026-12-01-project-review.md`: `ServerFirstAchievement`
@@ -62,7 +62,7 @@ request while ClaudeJR is on `feat/wrath-lfr-browser`.
   `a_realm_first_fills_its_template_by_the_link_flag`,
   `the_achievement_token_becomes_the_references_link`, `a_realm_first_line_composes_verbatim`
   (broadcast.rs). Not compiled or run locally (owner rule).
-- CI: not run yet.
+- Landed on `main` as `ba73aa3d6` (code `b9db0b12f`). CI 46861815750 was in progress when the owner said to skip CI; its result was not read here. rust-analyzer flycheck on the worktree reported no diagnostics in the touched files.
 
 ## Owner checks
 
