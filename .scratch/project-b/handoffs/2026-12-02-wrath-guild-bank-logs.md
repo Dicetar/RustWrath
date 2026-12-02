@@ -74,8 +74,9 @@ Client pin `e67b6ffef23655dc7da061cb2d36b7963f6ef71a`.
 - `wrath_guild_bank::tests::log_and_text_natives_read_the_open_vault` (UI): counts, ten/seven
   value shapes, name, link, age split, the 1-based tab rules, the dirty-flag sequence and the
   four queued actions.
-- `wrath_guild_bank::tests::log_and_text_replies_replace_their_tab_and_bump_once` (app owner):
-  the three packets' bodies, idempotent apply and the close bump.
+- `wrath_guild_bank::tests::log_and_text_replies_replace_their_tab_and_signal_every_reply`
+  (app owner): the three packets' bodies, an identical repeat reply still signalling (the stock
+  frame clears its message frame before it queries) and the close bump.
 
 No local Cargo, client or server run; `rustfmt --edition 2021 --check` on every touched file is
 clean; CI is the first compile.

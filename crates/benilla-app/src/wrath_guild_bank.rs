@@ -152,18 +152,18 @@ impl GuildBank {
                         seconds_ago: entry.seconds_ago,
                     })
                     .collect();
-                if self.snapshot.logs[tab] != rows {
-                    self.snapshot.logs[tab] = rows;
-                    self.revisions.logs += 1;
-                }
+                self.snapshot.logs[tab] = rows;
+                // The reference signals GUILDBANKLOG_UPDATE on every reply, even one identical
+                // to the cached rows: the frame clears its message frame before it queries.
+                self.revisions.logs += 1;
             }
             BankPacket::Text(text) => {
                 let tab = usize::from(text.tab);
                 if let Some(slot) = self.snapshot.texts.get_mut(tab) {
-                    if *slot != text.text {
-                        *slot = text.text.clone();
-                        self.revisions.text[tab] += 1;
-                    }
+                    *slot = text.text;
+                    // Every reply signals GUILDBANK_UPDATE_TEXT; an empty-text tab must still
+                    // repaint the edit box after a tab with text.
+                    self.revisions.text[tab] += 1;
                 }
             }
             BankPacket::Permissions(p) => {
@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn log_and_text_replies_replace_their_tab_and_bump_once() {
+    fn log_and_text_replies_replace_their_tab_and_signal_every_reply() {
         let mut bank = GuildBank::default();
         bank.snapshot.banker = Some(17);
         bank.snapshot.tabs.push(("Herbs".into(), "Leaf".into()));
@@ -321,7 +321,11 @@ mod tests {
         assert_eq!(bank.snapshot.texts[2], "note");
         let bumped = bank.revisions.text[2];
         bank.apply(BankPacket::Text(Box::new(text)));
-        assert_eq!(bank.revisions.text[2], bumped);
+        assert_eq!(
+            bank.revisions.text[2],
+            bumped + 1,
+            "a repeat still repaints"
+        );
 
         let log = wire::GuildBankLog {
             tab: 6,
@@ -336,10 +340,10 @@ mod tests {
         assert_eq!(bank.snapshot.logs[6][0].money, 1_250);
         assert_eq!(bank.revisions.logs, 1);
         bank.apply(BankPacket::Log(Box::new(log)));
-        assert_eq!(bank.revisions.logs, 1);
+        assert_eq!(bank.revisions.logs, 2, "a repeat still repaints");
         bank.clear();
         assert!(bank.snapshot.logs.iter().all(Vec::is_empty));
-        assert_eq!(bank.revisions.logs, 2);
+        assert_eq!(bank.revisions.logs, 3);
     }
 
     #[test]
