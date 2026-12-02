@@ -1,10 +1,10 @@
 # Wrath guild bank: transaction logs and tab text
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-guild-bank-logs
 Issue: none
-Next: land (one CI)
+Next: none; the owner checks below need a live guild vault. Follow-up: the guild event log (see Not modelled).
 Files: crates/benilla-protocol-wrath/src/opcode.rs, crates/benilla-protocol-wrath/src/gameplay/guild_bank.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_guild_bank.rs, crates/benilla-ui/src/script/host.rs, crates/benilla-ui/src/script/mod.rs, crates/benilla-app/src/wrath_guild_bank.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_guild_bank_feed.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/script_calls.rs, crates/benilla-app/src/ui_items/calls.rs
 
 Follow-up to `2026-12-01-wrath-guild-bank-read` (landed), whose out-of-scope list names
@@ -88,3 +88,12 @@ clean; CI is the first compile.
    lists the gold movements.
 2. Switch tabs and back. The rows redraw; an item or name that was still loading fills in.
 3. As an officer, edit a tab's text, press Enter, and reselect the tab: the new text persists.
+
+## Landing
+
+Landed on `main` as `5d793cc50` (the branch merge; the code is `fb07b9fc8`). CI 46894680388:
+**success** (`gates` and `windows`); the protocol, UI and app tests all ran green there.
+`c8b54166d` then fixes the reply signalling: the stock frame clears its message frame before a
+log query and repaints the tab text only from `GUILDBANK_UPDATE_TEXT`, so a reply identical to
+the cached rows or text must still signal. CI 46903121525: **success** (`gates` and `windows`),
+the app test green in `gates`, `player-tests` and `windows`.
