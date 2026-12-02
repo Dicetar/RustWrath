@@ -1,5 +1,7 @@
 # Handoff: Wrath 3.3.5a Extended Dungeon Finder (LFD) & Arena Teams
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 - **Date**: 2026-11-28
 - **Status**: SOURCE-OBSERVED ONLY (no `cargo`/`rustc` or live AzerothCore run executed in this environment; all changes statically audited for enum exhaustiveness, types, and borrows)
 - **Disjointness**: Untouched `caludeJr` crate-splitting targets (`addon_harness`, `ui_tooltip`, `sound`, leaf UI panel extractions)

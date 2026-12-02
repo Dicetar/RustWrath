@@ -1,5 +1,7 @@
 # Souls Combat Feedback, `ADAPT` HUD & Combo-Point Pips
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 - Status: ready for workstation cargo check/test
 - Owner: cloud
 - Branch: main

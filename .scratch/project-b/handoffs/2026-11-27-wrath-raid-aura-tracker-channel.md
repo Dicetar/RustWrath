@@ -1,5 +1,7 @@
 # 2026-11-27 Wrath RAID Aura Filter, Tracked Achievements, and Display Channel Selection
 
+**Status:** SUPERSEDED DRAFT — code reverted from main in `685403608`; draft only.
+
 ## Scope
 
 Disjoint `benilla-ui` + minimal `benilla-app` query-hub Wrath 3.3.5a slice (non-overlapping with `docs/architecture/crate-splitting-hotpatch-plan.md` leaf crate extractions):
