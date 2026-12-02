@@ -1,10 +1,10 @@
 # Wrath raid browser (LFR): the list and its eight natives
 
-Status: ready to merge
+Status: landed on main (`b5fa9c9d8`)
 Owner: Pi / Claude Opus 5.5
 Branch: feat/wrath-lfr-browser
 Issue: none
-Next: integrate into main; owner-only client runtime validation remains open
+Next: owner-only game-client runtime validation for LFR, boss frames, and threat presentation remains open
 Files: crates/benilla-protocol-wrath/src/gameplay/raid_browser.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
 
 Review area 7, task 10a (P2). `SMSG_UPDATE_LFG_LIST` (0x360) is decoded in
@@ -58,4 +58,4 @@ Helpers the rows read:
 - `SearchLFGGetEncounterResults` returns nil slots because no DungeonEncounter catalog seam exists; names and icons are not fabricated.
 - The local Rust build remains environment-blocked by incompatible shared target artifacts and the concurrent rustup/toolchain repair. No target cleanup was performed.
 - Owner game-client runtime validation remains open.
-- The branch is ready for ordinary landing at `4bdd84f97`; the final green CI run is `46865928610`.
+- Landed on `main` as merge commit `b5fa9c9d8`; final green CI run before landing was `46865928610` for source `4bdd84f97`.
