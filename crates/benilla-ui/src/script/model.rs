@@ -337,6 +337,7 @@ impl Default for WrathLfrState {
     }
 }
 
+#[derive(Clone, Default)]
 pub struct WrathLfgState {
     /// `PLAYER_ROLE_*` bitmask (`0x01` leader, `0x02` tank, `0x04` healer, `0x08` damage).
     pub roles: u8,
