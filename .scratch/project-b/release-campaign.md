@@ -192,6 +192,32 @@ Every remaining **release gate** needs the owner: a build choice, a package, a s
 machine, credentials, the live client/server and the visible route. No source-only branch can
 close them.
 
+## H01 live-template series (2026-12-03)
+
+The server's startup-only world tables are being made live-loadable through a native module
+(`integrations/native/rw_native/`), not through a rebuild. Source state at `9728d46f1`:
+
+| Ticket | State | Evidence |
+|---|---|---|
+| H01-01 loader | landed `13cf87c26` | source; **not built or loaded** |
+| H01-02 contract | landed `cf86b9ee6` | `CONTRACT.md` |
+| H01-03 item_template | in progress, Pi / Claude Opus 5.5, issue #8 | not landed |
+| H01-04 gameobject_template + creature_template_model | landed `2a1ad53ad` | source; not built |
+| H01-05 spell_dbc | **blocked** | handoff `2026-12-03-h01-05-spell-dbc-blocker.md` |
+| H01-06 spellitemenchantment_dbc | landed `9728d46f1` | source; not built |
+| H01-07 client cache refresh | landed `1788afabe` | Rust; the superseding main run validates the tree |
+| H01-08 WM publish | open, wm-project | live proof needs H01-03 and H01-05 |
+
+Owner action that unblocks every live acceptance: build the implementation DLL per
+`integrations/native/rw_native/README.md`, set `RW_NATIVE_IMPLEMENTATION_VERSION=2` (the table
+modules are new code), copy the stable `rw_native.dll` and `rw_native_2.dll` into
+`run/lua_cmodules`, set `ALE.RequireCPaths`, `.reload config`, `.reload ALE`, with a DB backup
+and the owner present. Then: item insert/give/use/trade/mail (H01-03), GO type spawn and creature
+model spawn (H01-04), enchant apply (H01-06). H01-05 needs the owner's decision between a small
+core hook (rebuild) and a separate owner-present surgery session; the note names both.
+
+The rest of the release contract is unchanged; every package/route gate still needs the owner.
+
 ## Stop conditions
 
 Release contract met with evidence; or every remaining gate is blocked on the owner's build

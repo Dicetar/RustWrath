@@ -79,7 +79,22 @@ cannot hold the world thread. Batch work over more entries is the caller's loop.
 - Never call from a DB callback, an async query completion, WM's DB thread, or the DLL's own
   thread. WM goes through an ALE handler (H01-08).
 - The DB read is synchronous (`WorldDatabase`). Do not use async world queries for this.
-- Each entry is small and bounded; one `upsert` of one entry completes in one tick.
+- One call completes inside the deferred world-update slot. The first implementations of
+  `item_template`, `gameobject_template`, `creature_template_model` and
+  `spellitemenchantment_dbc` re-read the whole table through the core's own startup loader once
+  per call (see below); that costs one startup-shaped read (a few hundred milliseconds for
+  `item_template`, less for the others), not a failed tick.
+
+### Table-wide re-reads (first implementation)
+
+The first implementation of `item_template`, `gameobject_template`, `creature_template_model`
+and `spellitemenchantment_dbc` does not mutate one node by hand: after the caller has written the
+row, it calls the core's own startup loader again. Every check, correction and post-load index
+the core applies is therefore applied by the core, with no second copy of the rules in the DLL.
+The cost is one startup-shaped table read per call; `upsert_range` pays for one re-read, not one
+per entry. A later per-entry implementation may replace this without changing this surface.
+`spell_dbc` cannot use this route (the startup loader deletes every live `SpellInfo`), so it is
+insert-only per id.
 
 ## Telling clients
 
@@ -227,9 +242,10 @@ matter because a stock client needs a matching DBC patch row for new spells and 
     new creature template live is **out of scope**: `.reload creature_template <entry>` also
     requires the entry to exist, and H01-01/H01-04 do not add one;
   - no `creature_template_model` rows for the creature -> `"no creature_template_model rows"`;
-  - a row whose `CreatureDisplayID` is missing from `CreatureDisplayInfo.dbc` ->
-    `"CreatureDisplayID <n> is not in CreatureDisplayInfo.dbc"`. The startup loader skips that row
-    with a log line; a live call refuses instead of silently installing a shorter list;
+  - a row whose `CreatureDisplayID` is missing from `CreatureDisplayInfo.dbc` is skipped by
+    the core loader with its own log line; the call then installs the rows the loader accepted and
+    refuses only if that leaves the creature with no model at all
+    (`"no creature_template_model rows for <n>"`);
   - `displayScale <= 0` is corrected to 1.0 as the loader does, not refused.
 - **info extra**: `creature_id`, `models` = array of `{ display_id, scale, probability }`.
 - **Not this table**: `creature_model_info` (`ObjectMgr::_creatureModelStore`) is a different
