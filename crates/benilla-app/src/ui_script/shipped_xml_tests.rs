@@ -93,6 +93,47 @@ fn the_wrath_layer_loads_without_errors() {
     assert!(after.is_empty(), "toggle errors: {after:#?}");
 }
 
+/// The alchemy window, the Wrath layer's other server-feature window, loads without errors and
+/// opens on its toggle.
+#[test]
+fn the_alchemy_window_loads_and_opens() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 80,
+            ..Default::default()
+        }),
+    );
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures.iter().filter(|f| f.contains("Alchemy")).collect();
+    assert!(ours.is_empty(), "Alchemy load errors: {ours:#?}");
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return type(RustWrathAlchemy_Toggle) == 'function'")
+            .unwrap(),
+        "the alchemy window's toggle survived the load"
+    );
+    let before = s.errors().len();
+    s.run("RustWrathAlchemy_Toggle()").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathAlchemyFrame ~= nil and RustWrathAlchemyFrame:IsShown() == 1"
+        )
+        .unwrap(),
+        "the alchemy window opens"
+    );
+    let after: Vec<String> = s.errors().into_iter().skip(before).collect();
+    assert!(after.is_empty(), "toggle errors: {after:#?}");
+}
+
 /// Loading the UI makes no sound: a dropdown's OnLoad runs `UIDropDownMenu_Initialize`, which calls
 /// its init at once (`UIDropDownMenu.lua:50`), and a unit popup's init reaches `UnitPopup_ShowMenu`
 /// and its closing `PlaySound("igMainMenuOpen")` unless `UnitPopup_HideButtons` leaves only CANCEL
@@ -2086,6 +2127,8 @@ fn the_layer_does_not_grow() {
         // RustWrath's Enchant Bottle panel: a server feature's own window, which the stock
         // interface has no counterpart for.
         "EnchantBottle.xml",
+        // RustWrath's experimental alchemy window, another server feature's own window.
+        "Alchemy.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,

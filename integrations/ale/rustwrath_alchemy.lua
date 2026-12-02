@@ -1,0 +1,1049 @@
+--[[
+RustWrath: experimental alchemy, phase 1. ALE (Eluna) Lua, live: no core rebuild, no restart.
+
+Design: `docs/architecture/alchemy-experimental-brewing.md`; catalog:
+`docs/architecture/alchemy-catalog.md`, as data in `rustwrath_alchemy_data.lua`.
+
+Phase 1 is the engine and the window, without items:
+- every eligible reagent's hidden qualities, from the catalog's themes and the server seed;
+- distillation at an alchemy lab or a cooking fire: it reveals a reagent's qualities and signs
+  in the notebook and works out the extract. Extract items need live item types (H01), so the
+  extracts are written to `rw_alchemy_owed` and handed out as items in phase 2;
+- the compiler, which turns a pot into effects, synergies, tiers, chances and yield. In phase 1
+  it only runs as a dry run (TEST), for GM accounts, to tune the numbers: no items are used up;
+- the notebook (qualities found, notes), the primer, and skill-ups for first distillations.
+
+Install: copy this file and `rustwrath_alchemy_data.lua` into the server's `run\lua_scripts`
+folder (ALE auto-reloads them; `.reload ALE` does the same). Tables are created on load.
+
+The RustWrath window (`crates/benilla-app/assets/ui/Alchemy.xml`) talks to this script over
+addon whispers to oneself under the prefix RWALCH, TAB-separated:
+Client to server:
+  HELLO                         this client has the window: STATE
+  OPEN                          the window opened or wants a refresh: STATE
+  DISTIL <entry> <units> <metal entry> <bars>
+                                distil `units` of a reagent with `bars` of a metal: RESULT, STATE
+  TEST <base> <entry> <units> [<entry> <units> ...]
+                                GM only: dry-run a pot (no items used): RESULT lines
+  BOOK                          the notebook: KNOWN and NOTE lines, then BOOK_END
+  NOTE <entry> <text>           save a note on a reagent
+  PRIMER <page>                 a primer page: PAGE, then PLINE lines
+Server to client:
+  SHOW                          open the window (`.alch`)
+  STATE <station 0/1> <skill> <slots> <effect cap> <gm 0/1> <primer pages>
+  RESULT <ok 0/1> <text>        one result line (several may follow one request)
+  KNOWN <entry> <quality>:<+|->[:<strength>],...
+  NOTE <entry> <text>
+  BOOK_END <reagents>
+  PAGE <page> <title> <lines>
+  PLINE <page> <index> <text>
+The server is authoritative: everything the client sends is checked again here.
+]]
+
+local PREFIX = "RWALCH"
+local TAG = "|cffb07cff[Alchemy]|r "
+local ADDON_EVENT_ON_MESSAGE = 30
+local CHAT_MSG_WHISPER = 7
+local PLAYER_EVENT_ON_LOGIN = 3
+local PLAYER_EVENT_ON_COMMAND = 42
+
+local STATION_RANGE = 6 -- yards from a cooking fire or an alchemy lab
+local FOCUS_COOKING_FIRE, FOCUS_ALCHEMY_LAB = 4, 663 -- SpellFocusObject.dbc
+local GAMEOBJECT_TYPE_SPELL_FOCUS = 8
+local ELIGIBLE_CLASS = { [0] = true, [3] = true, [5] = true, [7] = true, [15] = true }
+local TRACE = 0.5 -- concentrations below this vanish
+local MAX_UNITS = 10 -- per pot slot
+local DISTIL_MIN, DISTIL_MAX = 5, 20 -- units per distillation
+
+-- Skill breakpoints (est.): effect cap and reagent slots.
+local CAP_BY_SKILL = { { 375, 15 }, { 300, 12 }, { 225, 9 }, { 150, 7 }, { 75, 5 }, { 1, 3 } }
+local SLOTS_BY_SKILL = { { 150, 5 }, { 75, 4 }, { 1, 3 } }
+
+-- Distillation: bars of metal per 10 units, by item quality (grey/white, green, blue and up).
+local BARS_PER_10 = { [0] = { 1, 2 }, [1] = { 1, 2 }, [2] = { 2, 4 }, [3] = { 4, 8 } }
+
+-- Mishaps by the families of a reacting pair (design doc, "Mishaps").
+local MISHAP_BY_FAMILIES = {
+    ["cold|heat"] = "Steam burst: fire damage to you and everyone within 5 yd",
+    ["decay|life"] = "Size flux: giant or tiny for 2 min",
+    ["light|shadow"] = "Flicker: you glow for 2 min",
+    ["earth|motion"] = "Lurch: a random 10 yd blink, then rooted 3 s",
+    ["mind|mind"] = "Sheep: polymorphed 10 s",
+    ["earth|storm"] = "Grounded: struck by lightning and stunned 2 s",
+}
+local MISHAP_LIST = {
+    MISHAP_BY_FAMILIES["cold|heat"], MISHAP_BY_FAMILIES["decay|life"], MISHAP_BY_FAMILIES["light|shadow"],
+    MISHAP_BY_FAMILIES["earth|motion"], MISHAP_BY_FAMILIES["mind|mind"], MISHAP_BY_FAMILIES["earth|storm"],
+}
+
+local function log(text)
+    print("[rustwrath_alchemy] " .. text)
+end
+
+-- Storage ----------------------------------------------------------------------------------
+
+WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_world` ("
+    .. "`name` VARCHAR(32) NOT NULL PRIMARY KEY,"
+    .. " `value` VARCHAR(255) NOT NULL"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath experimental alchemy: seed'")
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_known` ("
+    .. "`guid` INT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, `quality` VARCHAR(16) NOT NULL,"
+    .. " `sign` TINYINT NOT NULL, `strength` TINYINT NULL,"
+    .. " PRIMARY KEY (`guid`, `entry`, `quality`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: qualities a character found'")
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_note` ("
+    .. "`guid` INT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, `note` VARCHAR(200) NOT NULL,"
+    .. " PRIMARY KEY (`guid`, `entry`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: notebook notes'")
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_first` ("
+    .. "`guid` INT UNSIGNED NOT NULL, `kind` VARCHAR(8) NOT NULL, `id` VARCHAR(32) NOT NULL,"
+    .. " PRIMARY KEY (`guid`, `kind`, `id`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: firsts that gave a skill point'")
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_owed` ("
+    .. "`guid` INT UNSIGNED NOT NULL, `quality` VARCHAR(16) NOT NULL, `strength` TINYINT NOT NULL,"
+    .. " `count` INT UNSIGNED NOT NULL DEFAULT 0,"
+    .. " PRIMARY KEY (`guid`, `quality`, `strength`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: extracts owed until phase 2'")
+
+local function load_seed()
+    local query = WorldDBQuery("SELECT `value` FROM `rw_alchemy_world` WHERE `name` = 'seed'")
+    if query then
+        return query:GetString(0)
+    end
+    local seed = string.format("%08x%08x", os.time() % 4294967296, math.random(0, 2147483646))
+    WorldDBQuery("INSERT IGNORE INTO `rw_alchemy_world` (`name`, `value`) VALUES ('seed', '" .. seed .. "')")
+    query = WorldDBQuery("SELECT `value` FROM `rw_alchemy_world` WHERE `name` = 'seed'")
+    log("new server seed")
+    return query and query:GetString(0) or seed
+end
+
+local SEED = load_seed()
+
+-- Deterministic numbers from the seed: FNV-1a over the key, 32 bits, kept exact in doubles
+-- (16777619 = 2^24 + 403, so the product is split to stay under 2^53).
+local function hash(...)
+    local parts = { SEED, ... }
+    for i = 1, #parts do
+        parts[i] = tostring(parts[i])
+    end
+    local text = table.concat(parts, "|")
+    local h = 2166136261
+    for i = 1, #text do
+        h = bit32.bxor(h, text:byte(i))
+        h = ((h % 256) * 16777216 + h * 403) % 4294967296
+    end
+    return h
+end
+
+local function rand(...)
+    return hash(...) / 4294967296
+end
+
+local function randint(lo, hi, ...)
+    return lo + math.floor(rand(...) * (hi - lo + 1))
+end
+
+-- The catalog, indexed on first use -------------------------------------------------------
+
+local C -- built by catalog()
+
+local function pair_key(a, b)
+    if a < b then
+        return a .. "|" .. b
+    end
+    return b .. "|" .. a
+end
+
+local function catalog()
+    if C then
+        return C
+    end
+    local data = RUSTWRATH_ALCHEMY_DATA
+    if type(data) ~= "table" then
+        return nil
+    end
+    C = { data = data, quality = {}, family = {}, metal = {}, ordinary = {}, pairs = {}, pair_list = {},
+        base = {}, base_item = {}, synergy = {} }
+    for _, family in ipairs(data.families) do
+        C.family[family.id] = family
+        C.metal[family.metal] = family
+        for _, q in ipairs(family.qualities) do
+            local info = data.qualities[q]
+            if not info then
+                log("catalog: quality " .. q .. " has no entry; skipped")
+            else
+                C.quality[q] = { id = q, name = info.name, effect = info.effect, ward = info.ward,
+                    harmful = info.harmful and true or false, family = family.id,
+                    modifier = family.modifiers and true or false }
+                if not family.modifiers then
+                    table.insert(C.ordinary, q)
+                end
+            end
+        end
+    end
+    for _, base in ipairs(data.bases) do
+        C.base[base.id] = base
+        C.base_item[base.item] = base
+    end
+    -- Reactive pairs: the themed ones, then the seed's hidden ones (never two members of one
+    -- synergy's core, never a pair already taken).
+    local function add_pair(a, b, themed)
+        local key = pair_key(a, b)
+        if C.pairs[key] or a == b or not C.quality[a] or not C.quality[b] then
+            return false
+        end
+        local fa, fb = C.quality[a].family, C.quality[b].family
+        local families = fa < fb and (fa .. "|" .. fb) or (fb .. "|" .. fa)
+        local pair = { a = a, b = b, themed = themed, threshold = randint(1, 3, "pair", key),
+            mishap = MISHAP_BY_FAMILIES[families] or MISHAP_LIST[randint(1, #MISHAP_LIST, "mishap", key)] }
+        C.pairs[key] = pair
+        table.insert(C.pair_list, pair)
+        return true
+    end
+    for _, p in ipairs(data.pairs) do
+        add_pair(p[1], p[2], true)
+    end
+    local same_core = {}
+    for _, s in ipairs(data.synergies) do
+        for i = 1, #s.members do
+            for j = i + 1, #s.members do
+                same_core[pair_key(s.members[i], s.members[j])] = true
+            end
+        end
+    end
+    local wanted, tries = data.hidden_pairs or 0, 0
+    while wanted > 0 and tries < 1000 do
+        tries = tries + 1
+        local a = C.ordinary[randint(1, #C.ordinary, "hidden", tries, "a")]
+        local b = C.ordinary[randint(1, #C.ordinary, "hidden", tries, "b")]
+        if C.quality[a].family ~= C.quality[b].family and not same_core[pair_key(a, b)]
+            and add_pair(a, b, false) then
+            wanted = wanted - 1
+        end
+    end
+    local function reacts(a, b)
+        return C.pairs[pair_key(a, b)] ~= nil
+    end
+    -- Synergies: core members, one surprise member (never one reacting with a core member), the
+    -- target weights and the window.
+    for _, s in ipairs(data.synergies) do
+        local ok = true
+        for _, m in ipairs(s.members) do
+            if not C.quality[m] or C.quality[m].modifier then
+                log("catalog: synergy " .. s.id .. " names unknown or modifier quality " .. tostring(m))
+                ok = false
+            end
+        end
+        for i = 1, #s.members do
+            for j = i + 1, #s.members do
+                if reacts(s.members[i], s.members[j]) then
+                    log("catalog: synergy " .. s.id .. " holds a reactive pair; skipped")
+                    ok = false
+                end
+            end
+        end
+        if ok then
+            local members = {}
+            for _, m in ipairs(s.members) do
+                table.insert(members, m)
+            end
+            if #members < 5 then
+                for t = 1, 50 do
+                    local q = C.ordinary[randint(1, #C.ordinary, "surprise", s.id, t)]
+                    local fits = true
+                    for _, m in ipairs(members) do
+                        if m == q or reacts(m, q) then
+                            fits = false
+                        end
+                    end
+                    if fits then
+                        table.insert(members, q)
+                        break
+                    end
+                end
+            end
+            local weights, total = {}, 0
+            for _, m in ipairs(members) do
+                weights[m] = randint(1, 6, "weight", s.id, m)
+                total = total + weights[m]
+            end
+            local target = {}
+            for _, m in ipairs(members) do
+                target[m] = weights[m] / total
+            end
+            table.insert(C.synergy, { id = s.id, name = s.name, effect = s.effect, members = members,
+                target = target, window = 0.05 + 0.10 * rand("window", s.id) })
+        end
+    end
+    log(string.format("catalog v%d: %d qualities, %d pairs, %d synergies", data.version or 0,
+        #C.ordinary, #C.pair_list, #C.synergy))
+    return C
+end
+
+-- Reagents ---------------------------------------------------------------------------------
+
+local PROFILE = {} -- entry -> profile, or false when the item is not a reagent
+
+local function derive_themes(name, class, sub)
+    local lower = (" " .. name:lower() .. " "):gsub("[^%a]", " ")
+    for _, group in ipairs(C.data.keywords) do
+        for _, word in ipairs(group.words) do
+            if lower:find(" " .. word .. " ", 1, true) or lower:find(" " .. word .. "s ", 1, true) then
+                return group.themes
+            end
+        end
+    end
+    return C.data.classes[class .. ":" .. sub] or C.data.classes[tostring(class)] or { "vitality", "calm" }
+end
+
+-- A reagent's hidden qualities: { entry, name, quality (item quality), list = {q, ...},
+-- strength = {q = n} }. The main theme is 4..10, the others -8..8 (one in five negative), a
+-- modifier 2..6, and one surprise quality -4..4 that no theme names.
+local function profile(entry)
+    entry = tonumber(entry)
+    if not entry then
+        return nil
+    end
+    if PROFILE[entry] ~= nil then
+        return PROFILE[entry] or nil
+    end
+    PROFILE[entry] = false
+    if not catalog() or C.base_item[entry] or C.metal[entry] then
+        return nil
+    end
+    local template = GetItemTemplate(entry)
+    if not template then
+        return nil
+    end
+    local class, sub, iq = template:GetClass(), template:GetSubClass(), template:GetQuality()
+    if not ELIGIBLE_CLASS[class] or iq >= 5 then
+        return nil
+    end
+    local name = template:GetName()
+    local authored = C.data.reagents[entry]
+    local themes = {}
+    for _, q in ipairs(authored or derive_themes(name, class, sub)) do
+        if C.quality[q] then
+            table.insert(themes, q)
+        end
+    end
+    if #themes == 0 then
+        return nil
+    end
+    local p = { entry = entry, name = name, quality = iq, list = {}, strength = {},
+        primer = authored and authored.primer or false }
+    for i, q in ipairs(themes) do
+        local s
+        if C.quality[q].modifier then
+            s = randint(2, 6, "mod", entry, q)
+        elseif i == 1 then
+            s = randint(4, 10, "main", entry, q)
+        else
+            s = randint(1, 8, "theme", entry, q)
+            if rand("neg", entry, q) < 0.2 then
+                s = -s
+            end
+        end
+        table.insert(p.list, q)
+        p.strength[q] = s
+    end
+    for t = 1, 50 do
+        local q = C.ordinary[randint(1, #C.ordinary, "quirk", entry, t)]
+        if not p.strength[q] then
+            local s = randint(1, 4, "quirk-s", entry)
+            if rand("quirk-neg", entry) < 0.35 then
+                s = -s
+            end
+            table.insert(p.list, q)
+            p.strength[q] = s
+            break
+        end
+    end
+    PROFILE[entry] = p
+    return p
+end
+
+-- Players ----------------------------------------------------------------------------------
+
+local WINDOW = {} -- characters whose client said HELLO this session
+
+local function skill_of(player)
+    local skill = catalog() and C.data.skill or 171
+    if not player:HasSkill(skill) then
+        return 0
+    end
+    return player:GetSkillValue(skill)
+end
+
+local function by_skill(table_, skill)
+    for _, row in ipairs(table_) do
+        if skill >= row[1] then
+            return row[2]
+        end
+    end
+    return 0
+end
+
+-- Cooking fires and alchemy labs: every spell-focus object with one of the two focus ids.
+local STATION = {}
+do
+    local query = WorldDBQuery(string.format(
+        "SELECT `entry` FROM `gameobject_template` WHERE `type` = %d AND `Data0` IN (%d, %d)",
+        GAMEOBJECT_TYPE_SPELL_FOCUS, FOCUS_COOKING_FIRE, FOCUS_ALCHEMY_LAB))
+    local n = 0
+    if query then
+        repeat
+            STATION[query:GetUInt32(0)] = true
+            n = n + 1
+        until not query:NextRow()
+    end
+    log(n .. " cooking fire and alchemy lab objects")
+end
+
+local function at_station(player)
+    for _, go in ipairs(player:GetGameObjectsInRange(STATION_RANGE) or {}) do
+        if STATION[go:GetEntry()] then
+            return true
+        end
+    end
+    return false
+end
+
+local function panel(player, line)
+    player:SendAddonMessage(PREFIX, line, CHAT_MSG_WHISPER, player)
+end
+
+local function item_name(entry)
+    local template = GetItemTemplate(entry)
+    return template and template:GetName() or ("item " .. entry)
+end
+
+local function say(player, text)
+    player:SendBroadcastMessage(TAG .. text)
+end
+
+-- Plain text under the 255-byte chat cap, without TABs or UI escapes.
+local function plain(text, limit)
+    return (tostring(text):gsub("|", "/"):gsub("[\t\r\n]", " ")):sub(1, limit or 220)
+end
+
+local function result(player, ok, text)
+    panel(player, "RESULT\t" .. (ok and 1 or 0) .. "\t" .. plain(text))
+end
+
+local function primer_pages()
+    if not catalog() then
+        return 0
+    end
+    return #C.data.families + 1
+end
+
+local function send_state(player)
+    local skill = skill_of(player)
+    panel(player, table.concat({ "STATE", at_station(player) and 1 or 0, skill, by_skill(SLOTS_BY_SKILL, skill),
+        by_skill(CAP_BY_SKILL, skill), player:GetGMRank() > 0 and 1 or 0, primer_pages() }, "\t"))
+end
+
+local function first(player, kind, id)
+    local guid = player:GetGUIDLow()
+    local query = CharDBQuery(string.format(
+        "SELECT 1 FROM `rw_alchemy_first` WHERE `guid` = %d AND `kind` = '%s' AND `id` = '%s'", guid, kind, id))
+    if query then
+        return false
+    end
+    CharDBExecute(string.format("INSERT IGNORE INTO `rw_alchemy_first` (`guid`, `kind`, `id`) VALUES (%d, '%s', '%s')",
+        guid, kind, id))
+    return true
+end
+
+local function skill_point(player)
+    local skill = C.data.skill
+    if player:HasSkill(skill) and player:GetSkillValue(skill) < player:GetMaxSkillValue(skill) then
+        player:AdvanceSkill(skill, 1)
+        return true
+    end
+    return false
+end
+
+-- Distillation -----------------------------------------------------------------------------
+
+-- Bars of metal a perfect distillation of `units` of this reagent takes for this family.
+local function ideal_bars(p, family, units)
+    local band = BARS_PER_10[math.min(p.quality, 3)]
+    local per10 = band[1] + (band[2] - band[1]) * rand("bars", p.entry, family)
+    return math.max(1, math.floor(units * per10 / 10 + 0.5))
+end
+
+local function reveal(player, p, perfect_quality)
+    local guid = player:GetGUIDLow()
+    for _, q in ipairs(p.list) do
+        local s = p.strength[q]
+        local strength = q == perfect_quality and tostring(s) or "NULL"
+        CharDBExecute(string.format("INSERT INTO `rw_alchemy_known` (`guid`, `entry`, `quality`, `sign`, `strength`)"
+            .. " VALUES (%d, %d, '%s', %d, %s) ON DUPLICATE KEY UPDATE `strength` = IFNULL(%s, `strength`)",
+            guid, p.entry, q, s < 0 and -1 or 1, strength, strength))
+    end
+end
+
+local function distil(player, entry, units, metal, bars)
+    if not catalog() then
+        return false, "Alchemy data is not loaded (rustwrath_alchemy_data.lua)."
+    end
+    if skill_of(player) < 1 then
+        return false, "Distilling needs the Alchemy profession."
+    end
+    if not at_station(player) then
+        return false, "Distil at an alchemy lab or a cooking fire."
+    end
+    local p = profile(entry)
+    if not p then
+        return false, "That isn't something you can distil."
+    end
+    local family = C.metal[metal]
+    if not family then
+        return false, "That isn't a distilling metal. Each family has its own; see the primer."
+    end
+    if units < DISTIL_MIN or units > DISTIL_MAX then
+        return false, string.format("Distil %d to %d units at a time.", DISTIL_MIN, DISTIL_MAX)
+    end
+    if bars < 1 or bars > 40 then
+        return false, "Use 1 to 40 bars."
+    end
+    if player:GetItemCount(entry) < units then
+        return false, "You don't have " .. units .. " " .. p.name .. "."
+    end
+    if player:GetItemCount(metal) < bars then
+        return false, "You don't have " .. bars .. " bars of that metal."
+    end
+    -- The strongest quality of the metal's family in this reagent, by size.
+    local target, size = nil, 0
+    for _, q in ipairs(p.list) do
+        if C.quality[q].family == family.id and math.abs(p.strength[q]) > size then
+            target, size = q, math.abs(p.strength[q])
+        end
+    end
+    if not target then
+        player:RemoveItem(entry, 1)
+        return true, string.format("The %s won't bind with %s. One unit is lost; the metal is not.",
+            item_name(metal), p.name)
+    end
+    player:RemoveItem(entry, units)
+    player:RemoveItem(metal, bars)
+    local ideal = ideal_bars(p, family.id, units)
+    local closeness = math.max(0, 1 - math.abs(bars - ideal) / ideal)
+    local s = p.strength[target]
+    local strength = (s < 0 and -1 or 1) * math.max(1, math.floor(math.abs(s) * (0.4 + 0.6 * closeness) + 0.5))
+    local count = math.max(1, math.floor(units / 5 * (0.5 + 0.5 * closeness) + 0.5))
+    local perfect = bars == ideal
+    reveal(player, p, perfect and target or nil)
+    CharDBExecute(string.format("INSERT INTO `rw_alchemy_owed` (`guid`, `quality`, `strength`, `count`)"
+        .. " VALUES (%d, '%s', %d, %d) ON DUPLICATE KEY UPDATE `count` = `count` + %d",
+        player:GetGUIDLow(), target, strength, count, count))
+    local lines = {}
+    local names = {}
+    for _, q in ipairs(p.list) do
+        table.insert(names, (p.strength[q] < 0 and "-" or "+") .. C.quality[q].name)
+    end
+    table.insert(lines, p.name .. " holds: " .. table.concat(names, ", ") .. ".")
+    local clarity
+    if perfect then
+        clarity = "The distillate runs clear."
+    elseif closeness >= 0.75 then
+        clarity = "The distillate is faintly cloudy."
+    elseif closeness >= 0.4 then
+        clarity = "The distillate is cloudy."
+    else
+        clarity = "The distillate is murky."
+    end
+    table.insert(lines, string.format("%s You draw %d Extract of %s (%+d), kept for you until extracts"
+        .. " become items.", clarity, count, C.quality[target].name, strength))
+    if first(player, "reagent", tostring(p.entry)) and skill_point(player) then
+        table.insert(lines, "First distillation of " .. p.name .. ": your Alchemy skill rises.")
+    end
+    return true, table.concat(lines, "\n")
+end
+
+-- The compiler -----------------------------------------------------------------------------
+
+local function tier_of(strength)
+    if strength >= 8 then
+        return 1
+    elseif strength >= 6 then
+        return 2
+    elseif strength >= 4 then
+        return 3
+    elseif strength >= 2 then
+        return 4
+    end
+    return 5
+end
+
+-- Vague words for a quality, for hints: its family's sense, not its name.
+local SENSE = {
+    heat = "smoke", cold = "frost", motion = "a breeze", life = "green sap", decay = "rot",
+    earth = "wet stone", light = "sunlight", mind = "a dream", storm = "ozone", shadow = "dusk",
+    arcane = "old paper",
+}
+
+-- Turns a pot into its result. `pot` = { base = id, slots = { {entry, units}, ... } };
+-- `skill` the brewer's Alchemy. Returns a result table, or nil and a reason.
+local function compile(pot, skill)
+    if not catalog() then
+        return nil, "Alchemy data is not loaded (rustwrath_alchemy_data.lua)."
+    end
+    if not C.base[pot.base] then
+        return nil, "Choose a base."
+    end
+    local slots = by_skill(SLOTS_BY_SKILL, skill)
+    if #pot.slots == 0 then
+        return nil, "Put at least one reagent in the pot."
+    end
+    if #pot.slots > slots then
+        return nil, string.format("Your Alchemy allows %d reagent slots.", slots)
+    end
+    local seen, total = {}, 0
+    local conc = {}
+    for _, slot in ipairs(pot.slots) do
+        local p = profile(slot.entry)
+        if not p then
+            return nil, "Something in the pot isn't a reagent."
+        end
+        if seen[p.entry] then
+            return nil, "Each reagent goes in one slot."
+        end
+        seen[p.entry] = true
+        if slot.units < 1 or slot.units > MAX_UNITS then
+            return nil, string.format("Each slot takes 1 to %d units.", MAX_UNITS)
+        end
+        total = total + slot.units
+        for _, q in ipairs(p.list) do
+            conc[q] = (conc[q] or 0) + slot.units * p.strength[q]
+        end
+    end
+    for q, v in pairs(conc) do
+        conc[q] = v / total
+    end
+    -- Reactive pairs cancel; a big cancellation is unstable.
+    local instability, reactions = 0, {}
+    for _, pair in ipairs(C.pair_list) do
+        local a, b = conc[pair.a] or 0, conc[pair.b] or 0
+        if a > 0 and b > 0 then
+            local small, big = math.min(a, b), math.max(a, b)
+            conc[pair.a], conc[pair.b] = a - small, b - small
+            if big > 3 and small >= pair.threshold then
+                instability = instability + small
+                table.insert(reactions, pair)
+            end
+        end
+    end
+    local present = {}
+    for q, v in pairs(conc) do
+        if v >= TRACE then
+            present[q] = v
+        end
+    end
+    -- Synergies: members in a hidden ratio merge; the closest match takes contested members.
+    local candidates, near = {}, {}
+    for _, s in ipairs(C.synergy) do
+        local missing, sum = 0, 0
+        for _, m in ipairs(s.members) do
+            if present[m] and not C.quality[m].modifier then
+                sum = sum + present[m]
+            else
+                missing = missing + 1
+            end
+        end
+        if missing == 0 then
+            local err, worst, over = 0, nil, false
+            for _, m in ipairs(s.members) do
+                local e = present[m] / sum / s.target[m] - 1
+                if math.abs(e) > err then
+                    err, worst, over = math.abs(e), m, e > 0
+                end
+            end
+            if err <= s.window then
+                table.insert(candidates, { s = s, closeness = 1 - err / s.window, sum = sum })
+            elseif err <= 3 * s.window then
+                table.insert(near, { s = s, worst = worst, over = over, members = true })
+            end
+        elseif missing == 1 and #s.members >= 3 then
+            table.insert(near, { s = s })
+        end
+    end
+    table.sort(candidates, function(x, y)
+        if x.closeness ~= y.closeness then
+            return x.closeness > y.closeness
+        end
+        return x.s.id < y.s.id
+    end)
+    local effects, used = {}, {}
+    for _, c in ipairs(candidates) do
+        local free = true
+        for _, m in ipairs(c.s.members) do
+            if used[m] then
+                free = false
+            end
+        end
+        if free then
+            for _, m in ipairs(c.s.members) do
+                used[m] = true
+            end
+            local strength = c.sum * (1.25 + 0.5 * c.closeness)
+            table.insert(effects, { kind = "synergy", id = c.s.id, name = c.s.name, effect = c.s.effect,
+                strength = strength, closeness = c.closeness })
+        end
+    end
+    local modifiers = {}
+    for q, v in pairs(present) do
+        if not used[q] then
+            if C.quality[q].modifier then
+                table.insert(modifiers, { q = q, v = v })
+            else
+                table.insert(effects, { kind = "quality", id = q, name = C.quality[q].name,
+                    effect = C.quality[q].effect, strength = v })
+            end
+        end
+    end
+    local power = 0
+    for _, e in ipairs(effects) do
+        power = power + e.strength
+    end
+    for _, m in ipairs(modifiers) do
+        if m.v >= power / 5 then
+            table.insert(effects, { kind = "modifier", id = m.q, name = C.quality[m.q].name,
+                effect = C.quality[m.q].effect, strength = m.v })
+        end
+    end
+    table.sort(effects, function(x, y)
+        if x.strength ~= y.strength then
+            return x.strength > y.strength
+        end
+        return x.id < y.id
+    end)
+    for _, e in ipairs(effects) do
+        e.tier = tier_of(e.strength)
+    end
+    local cap = by_skill(CAP_BY_SKILL, skill)
+    local over = math.max(0, #effects - cap)
+    local sludge = #effects == 0 and 1 or math.min(0.95, 0.2 * over)
+    local mishap = math.min(0.75, 0.1 * instability)
+    local yield = math.floor(math.max(1, math.floor(total / 5)) * (1 + 0.1 * math.floor(skill / 75)))
+    local risk = math.min(1, (sludge + mishap) / 0.75)
+    return {
+        base = C.base[pot.base], effects = effects, cap = cap, over = over, units = total,
+        sludge = sludge, mishap = mishap, reactions = reactions, instability = instability,
+        volatile = (sludge > 0 and sludge < 1) or mishap > 0, misfire = 0.05 + 0.10 * risk,
+        yield = yield, near = near, conc = conc,
+    }
+end
+
+-- Hints for a sludge or a near miss, sharper with skill.
+local function hints(r, skill)
+    local lines, said = {}, {}
+    for _, n in ipairs(r.near) do
+        if #lines >= 2 then
+            break
+        end
+        if not said[n.s.id] then
+            said[n.s.id] = true
+            if n.members and skill >= 150 and n.worst then
+                table.insert(lines, string.format("%s %s.", n.over and "Too much" or "Not enough",
+                    C.quality[n.worst].name:lower()))
+            elseif n.members then
+                local a, b = n.s.members[1], n.s.members[2]
+                table.insert(lines, string.format("%s and %s almost bind.", C.quality[a].name, C.quality[b].name))
+            else
+                local m = n.s.members[randint(1, #n.s.members, "hint", n.s.id, skill)]
+                table.insert(lines, "It smells faintly of " .. SENSE[C.quality[m].family] .. ".")
+            end
+        end
+    end
+    return lines
+end
+
+local function pct(x)
+    return string.format("%d%%", math.floor(x * 100 + 0.5))
+end
+
+-- The dry run's report, line by line. GM accounts see the numbers too, for tuning.
+local function report(r, skill, numbers)
+    local lines = {}
+    if r.sludge >= 1 then
+        table.insert(lines, "Nothing is left after cancelling: this pot makes sludge.")
+    end
+    for _, e in ipairs(r.effects) do
+        local label = e.kind == "synergy" and ("Synergy: " .. e.name) or
+            (e.kind == "modifier" and ("Modifier: " .. e.name) or e.name)
+        local text = string.format("T%d %s", e.tier, label)
+        if numbers then
+            text = text .. string.format(" (%.2f%s)", e.strength,
+                e.closeness and string.format(", closeness %s", pct(e.closeness)) or "")
+        end
+        table.insert(lines, text)
+    end
+    table.insert(lines, string.format("%s, %d effects of your cap %d; %d units make %d.",
+        r.base.name, #r.effects, r.cap, r.units, r.yield))
+    if r.sludge > 0 and r.sludge < 1 then
+        table.insert(lines, "Sludge chance " .. pct(r.sludge) .. " (over your cap by " .. r.over .. ").")
+    end
+    for _, pair in ipairs(r.reactions) do
+        table.insert(lines, string.format("%s reacts with %s%s: %s.", C.quality[pair.a].name,
+            C.quality[pair.b].name, pair.themed and "" or " (a hidden pair)", pair.mishap))
+    end
+    if r.mishap > 0 then
+        table.insert(lines, "Mishap chance " .. pct(r.mishap) .. ".")
+    end
+    if r.volatile and r.sludge < 1 then
+        table.insert(lines, "If it holds, it comes out volatile: x1.25 strength, misfires "
+            .. pct(r.misfire) .. " of uses.")
+    end
+    for _, h in ipairs(hints(r, skill)) do
+        table.insert(lines, h)
+    end
+    if numbers then
+        local parts = {}
+        for q, v in pairs(r.conc) do
+            if math.abs(v) >= 0.05 then
+                table.insert(parts, string.format("%s %.2f", q, v))
+            end
+        end
+        table.sort(parts)
+        table.insert(lines, "Concentrations: " .. table.concat(parts, ", "))
+    end
+    return lines
+end
+
+-- Notebook and primer ----------------------------------------------------------------------
+
+local function send_book(player)
+    local guid = player:GetGUIDLow()
+    local known = {}
+    local order = {}
+    local query = CharDBQuery(string.format(
+        "SELECT `entry`, `quality`, `sign`, `strength` FROM `rw_alchemy_known` WHERE `guid` = %d"
+        .. " ORDER BY `entry`, `quality`", guid))
+    if query then
+        repeat
+            local entry = query:GetUInt32(0)
+            if not known[entry] then
+                known[entry] = {}
+                table.insert(order, entry)
+            end
+            local field = query:GetString(1) .. ":" .. (query:GetInt32(2) < 0 and "-" or "+")
+            if not query:IsNull(3) then
+                field = field .. ":" .. query:GetInt32(3)
+            end
+            table.insert(known[entry], field)
+        until not query:NextRow()
+    end
+    for _, entry in ipairs(order) do
+        panel(player, "KNOWN\t" .. entry .. "\t" .. table.concat(known[entry], ","):sub(1, 220))
+    end
+    local notes = CharDBQuery(string.format("SELECT `entry`, `note` FROM `rw_alchemy_note` WHERE `guid` = %d", guid))
+    if notes then
+        repeat
+            panel(player, "NOTE\t" .. notes:GetUInt32(0) .. "\t" .. plain(notes:GetString(1), 200))
+        until not notes:NextRow()
+    end
+    panel(player, "BOOK_END\t" .. #order)
+end
+
+local function save_note(player, entry, text)
+    entry = tonumber(entry)
+    if not entry or entry < 1 then
+        return
+    end
+    text = plain(text or "", 200):gsub("\\", "/"):gsub("'", "''")
+    if text == "" then
+        CharDBExecute(string.format("DELETE FROM `rw_alchemy_note` WHERE `guid` = %d AND `entry` = %d",
+            player:GetGUIDLow(), entry))
+    else
+        CharDBExecute(string.format("REPLACE INTO `rw_alchemy_note` (`guid`, `entry`, `note`) VALUES (%d, %d, '%s')",
+            player:GetGUIDLow(), entry, text))
+    end
+end
+
+-- Page 1: how alchemy works; pages 2..: one family each (the modifiers last).
+local function primer(page)
+    if not catalog() then
+        return nil
+    end
+    local lines = {}
+    if page == 1 then
+        table.insert(lines, "Every reagent hides qualities, each from -10 to +10. In the pot they add up and are"
+            .. " divided by the units: every quality left becomes an effect, and the more you add, the"
+            .. " weaker each one gets.")
+        table.insert(lines, "Some qualities cancel each other. Cancelling a lot of both at once is unstable."
+            .. " Known reactive pairs:")
+        local pairs_text = {}
+        for _, pair in ipairs(C.pair_list) do
+            if pair.themed then
+                table.insert(pairs_text, C.quality[pair.a].name .. "/" .. C.quality[pair.b].name)
+            end
+        end
+        table.insert(lines, table.concat(pairs_text, ", ") .. ". There are others.")
+        table.insert(lines, "Distil a reagent with its family's metal to learn what it holds. The right"
+            .. " amount of metal is a secret; get it right and the extract runs clear.")
+        table.insert(lines, "Bases decide the form:")
+        for _, base in ipairs(C.data.bases) do
+            table.insert(lines, base.name .. " (" .. item_name(base.item) .. "): " .. base.use .. ".")
+        end
+        return "How alchemy works", lines
+    end
+    local family = C.data.families[page - 1]
+    if not family then
+        return nil
+    end
+    table.insert(lines, "Distilling metal: " .. item_name(family.metal) .. ".")
+    for _, q in ipairs(family.qualities) do
+        local info = C.quality[q]
+        if info then
+            local text = info.name .. ": " .. info.effect .. "."
+            if info.ward then
+                text = text .. " With Ward: " .. info.ward .. "."
+            end
+            table.insert(lines, text)
+        end
+    end
+    if not family.modifiers then
+        -- 2-3 authored Northshire/Elwynn reagents whose main theme is in this family.
+        local examples = {}
+        local entries = {}
+        for entry, themes in pairs(C.data.reagents) do
+            if themes.primer and C.quality[themes[1]] and C.quality[themes[1]].family == family.id then
+                table.insert(entries, entry)
+            end
+        end
+        table.sort(entries, function(a, b)
+            return hash("primer", a) < hash("primer", b)
+        end)
+        for i = 1, math.min(3, #entries) do
+            local themes = C.data.reagents[entries[i]]
+            local names = {}
+            for _, q in ipairs(themes) do
+                if C.quality[q] then
+                    table.insert(names, C.quality[q].name)
+                end
+            end
+            table.insert(examples, item_name(entries[i]) .. " (" .. table.concat(names, ", ") .. ")")
+        end
+        if #examples > 0 then
+            table.insert(lines, "Found in: " .. table.concat(examples, "; ") .. ".")
+        end
+    else
+        table.insert(lines, "Modifiers act on the whole brew once they reach a fifth of its strength.")
+    end
+    return family.name, lines
+end
+
+local function send_primer(player, page)
+    local title, lines = primer(page)
+    if not title then
+        return
+    end
+    panel(player, "PAGE\t" .. page .. "\t" .. plain(title, 60) .. "\t" .. #lines)
+    for i, line in ipairs(lines) do
+        panel(player, "PLINE\t" .. page .. "\t" .. i .. "\t" .. plain(line, 230))
+    end
+end
+
+-- The window link --------------------------------------------------------------------------
+
+local function split(text)
+    local fields = {}
+    for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+        fields[#fields + 1] = field
+    end
+    return fields
+end
+
+local function send_lines(player, ok, text)
+    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+        if line ~= "" then
+            result(player, ok, line)
+        end
+    end
+end
+
+local function on_addon(_, sender, msg_type, prefix, msg, target)
+    if prefix ~= PREFIX then
+        return
+    end
+    if msg_type ~= CHAT_MSG_WHISPER or not target or not sender
+        or target:GetGUIDLow() ~= sender:GetGUIDLow() then
+        return false
+    end
+    WINDOW[sender:GetGUIDLow()] = true
+    local f = split(msg or "")
+    local verb = f[1]
+    if verb == "HELLO" or verb == "OPEN" then
+        send_state(sender)
+    elseif verb == "DISTIL" then
+        local entry, units, metal, bars = tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
+        if entry and units and metal and bars then
+            local ok, text = distil(sender, entry, math.floor(units), metal, math.floor(bars))
+            send_lines(sender, ok, text)
+            if ok then
+                for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                    if line ~= "" then
+                        say(sender, line)
+                    end
+                end
+            end
+            send_state(sender)
+        end
+    elseif verb == "TEST" then
+        if sender:GetGMRank() <= 0 then
+            result(sender, false, "Brewing opens in phase 2. The dry run is for GM accounts, for tuning.")
+        else
+            local pot = { base = f[2], slots = {} }
+            local i = 3
+            while f[i] and f[i + 1] and f[i] ~= "" do
+                table.insert(pot.slots, { entry = tonumber(f[i]) or 0, units = math.floor(tonumber(f[i + 1]) or 0) })
+                i = i + 2
+            end
+            local skill = skill_of(sender)
+            local r, why = compile(pot, skill)
+            if not r then
+                result(sender, false, why)
+            else
+                for _, line in ipairs(report(r, skill, true)) do
+                    result(sender, true, line)
+                end
+            end
+        end
+    elseif verb == "BOOK" then
+        send_book(sender)
+    elseif verb == "NOTE" then
+        save_note(sender, f[2], f[3])
+    elseif verb == "PRIMER" then
+        send_primer(sender, tonumber(f[2]) or 1)
+    end
+    return false
+end
+
+local function on_command(_, player, command)
+    if not player or tostring(command):lower() ~= "alch" then
+        return
+    end
+    if WINDOW[player:GetGUIDLow()] then
+        panel(player, "SHOW")
+        send_state(player)
+    else
+        say(player, "Experimental alchemy needs the RustWrath client's alchemy window.")
+    end
+    return false
+end
+
+local function on_login(_, player)
+    WINDOW[player:GetGUIDLow()] = nil
+end
+
+RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)
+RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, on_command)
+RegisterPlayerEvent(PLAYER_EVENT_ON_LOGIN, on_login)
+
+-- Exposed for the tuning console and later phases.
+RustWrathAlchemy = { compile = compile, profile = profile, catalog = catalog, report = report }
+
+log("loaded; seed " .. SEED:sub(1, 4) .. "...")

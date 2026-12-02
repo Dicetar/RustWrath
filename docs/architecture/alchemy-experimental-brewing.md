@@ -30,8 +30,9 @@ level the profession. Experimental alchemy runs alongside it and needs the profe
   only subtracts: it cancels that quality in the pot. **Modifiers** sit on reagents alongside
   ordinary qualities (raptor meat might carry Fierce, Haste, Frenzy and Growth), so you can't add
   a modifier on its own.
-- **Which items are reagents:** consumables, trade goods, reagents and grey or junk items.
-  Equippable gear (the Enchant Bottle's material), quest items, keys and containers are not.
+- **Which items are reagents:** consumables, trade goods, gems, reagents and grey or junk items.
+  Equippable gear (the Enchant Bottle's material), quest items, keys and containers are not, and
+  neither are the base items and the distilling metals.
 - **Where the values come from:** a hand-written theme table for the common Northshire and
   Elwynn reagents says which qualities each one carries. Any other eligible item gets its themes
   from its class, subclass and name keywords. **One seed for the whole server** sets every exact
@@ -52,8 +53,8 @@ It contains **no recipes**. Every synergy has to be found.
 
 ## Distillation
 
-Distillation is how you find out what's in a reagent. It needs an alchemy lab or a fire and
-takes about 5 s.
+Distillation is how you find out what's in a reagent. It needs the Alchemy profession and an
+alchemy lab or a cooking fire (any spell-focus object for either), and takes about 5 s.
 
 - **Input:** 5–20 units of one reagent, plus bars of the metal of the family you want to
   extract. The metal chooses the quality. If the reagent has no quality of that family, nothing
@@ -150,18 +151,19 @@ of one base shares one stack.**
 
 ## Bases
 
-The base is chosen at the pot and fixes how the brew is used. **Effects are literal:** a
+The base is chosen at the pot, as one stock vendor item in the base slot, and fixes how the
+brew is used. **Effects are literal:** a
 Warming potion (Warmth) burns *you*, and only becomes fire resistance with Ward (catalog).
 
-| Base | Use | Shape *(est.)* |
-|---|---|---|
-| **Potion** | Drink | All effects on you, 30 s |
-| **Flask** | Throw at a point up to 25 yd away | 6 yd splash, effects for 15 s |
-| **Oil / poison** | Coat your weapon | 60 s or 20 hits. Harmful effects build up on whatever you hit and apply when the meter fills; helpful effects apply to you on hit |
-| **Salve** | Touch yourself or a friendly unit within 5 yd (2 s) | ×2 duration, ×0.75 strength |
-| **Elixir** | Drink | All effects on you, 30 min, ×0.3 strength |
-| **Trap** | Place at your feet or up to 5 yd | Arms after 2 s, lasts 2 min; the first unit entering 3 yd sets it off, and effects hit everything within 4 yd. At most 3 traps per player |
-| **Smoke** | Place at your feet or throw up to 20 yd | 8 yd cloud for 30 s, applies effects every 3 s at ×0.3 strength to everyone inside |
+| Base | Base item | Use | Shape *(est.)* |
+|---|---|---|---|
+| **Potion** | Empty Vial | Drink | All effects on you, 30 s |
+| **Flask** | Leaded Vial | Throw at a point up to 25 yd away | 6 yd splash, effects for 15 s |
+| **Oil / poison** | Flask of Oil | Coat your weapon | 60 s or 20 hits. Harmful effects build up on whatever you hit and apply when the meter fills; helpful effects apply to you on hit |
+| **Salve** | Salt | Touch yourself or a friendly unit within 5 yd (2 s) | ×2 duration, ×0.75 strength |
+| **Elixir** | Crystal Vial | Drink | All effects on you, 30 min, ×0.3 strength |
+| **Trap** | Handful of Copper Bolts | Place at your feet or up to 5 yd | Arms after 2 s, lasts 2 min; the first unit entering 3 yd sets it off, and effects hit everything within 4 yd. At most 3 traps per player |
+| **Smoke** | Rough Blasting Powder | Place at your feet or throw up to 20 yd | 8 yd cloud for 30 s, applies effects every 3 s at ×0.3 strength to everyone inside |
 
 **Who's hit:** a splash, trap or cloud hits **everyone** in it. Helpful effects reach every unit;
 harmful effects reach every unit the core's own attack rules allow, so hitting a PvP-flagged
@@ -280,7 +282,7 @@ undone on logout, death, creature reset or a Lua reload.
 
 | Phase | Delivers | Blocked by |
 |---|---|---|
-| **1. Engine and window** | Catalog data and seed, distillation knowledge, compiler, chat feedback, notebook, primer tab, skill-ups. A dry-run `/alch test` prints what a pot would make, for tuning, without making items | nothing; runs in parallel with H01 |
+| **1. Engine and window** | Catalog data and seed, distillation knowledge, compiler, chat feedback, notebook, primer tab, skill-ups. A dry run in the window (GM accounts) shows what a pot would make, for tuning, without using anything up; extracts from distillation are owed and handed out as items in phase 2 | nothing; runs in parallel with H01 |
 | **2. Items and bases** | Brew, extract and sludge item types; all seven bases; mishaps and misfires; per-brew cooldowns | H01-01 to H01-03 |
 | **3. Souls and visuals** | Souls hooks; throw arc, splash, trap and smoke visuals for RustWrath players | phase 2 |
 | **Later** | Primer as a book item, WM hooks, owned spells (H01-05) in place of stock spells | H01, owner |

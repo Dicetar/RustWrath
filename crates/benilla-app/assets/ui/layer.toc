@@ -25,3 +25,5 @@ FrameXMLFixes.xml
 BackdropCompat.xml
 # RustWrath's Enchant Bottle panel, opened by the bottle item and `/bottle`.
 EnchantBottle.xml
+# RustWrath's experimental alchemy window, opened by `/alch` and `.alch`.
+Alchemy.xml
