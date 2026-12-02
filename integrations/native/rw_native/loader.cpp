@@ -1,0 +1,374 @@
+#ifndef RW_NATIVE_IMPLEMENTATION
+#define RW_NATIVE_IMPLEMENTATION 0
+#endif
+
+#include <Windows.h>
+#include <DbgHelp.h>
+
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+#include <initializer_list>
+#include <iterator>
+#include <string>
+
+#include "api.h"
+
+#if !RW_NATIVE_IMPLEMENTATION
+extern "C" __declspec(dllexport) int luaopen_rw_native(lua_State* state);
+#endif
+
+#if RW_NATIVE_IMPLEMENTATION
+#include "Globals/ObjectMgr.h"
+#endif
+
+namespace
+{
+constexpr char kLogPrefix[] = "[rw_native] ";
+constexpr char kImplementationExport[] = "luaopen_rw_native_impl";
+
+struct LuaApi
+{
+    lua_createtable_fn createtable = nullptr;
+    lua_pushstring_fn pushstring = nullptr;
+    lua_pushcclosure_fn pushcclosure = nullptr;
+    lua_setfield_fn setfield = nullptr;
+};
+
+LuaApi g_lua;
+HANDLE g_process = GetCurrentProcess();
+DWORD64 g_imageBase = 0;
+HMODULE g_module = nullptr;
+std::string g_abi;
+
+void Log(std::string const& message)
+{
+    std::fprintf(stderr, "%s%s\n", kLogPrefix, message.c_str());
+    std::fflush(stderr);
+    OutputDebugStringA(kLogPrefix);
+    OutputDebugStringA(message.c_str());
+    OutputDebugStringA("\n");
+}
+
+void Log(char const* message)
+{
+    Log(std::string(message));
+}
+
+std::string GuidText(GUID const& guid)
+{
+    char text[64]{};
+    std::snprintf(text, sizeof(text),
+                  "%08lX-%04hX-%04hX-%02hhX%02hhX-%02hhX%02hhX%02hhX%02hhX%02hhX%02hhX",
+                  static_cast<unsigned long>(guid.Data1), guid.Data2, guid.Data3,
+                  guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3],
+                  guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
+    return text;
+}
+
+FARPROC ResolveSymbol(char const* name)
+{
+    SYMBOL_INFO_PACKAGE symbol{};
+    symbol.si.SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol.si.MaxNameLen = MAX_SYM_NAME;
+    if (!SymFromName(g_process, name, &symbol.si))
+        return nullptr;
+    return reinterpret_cast<FARPROC>(symbol.si.Address);
+}
+
+FARPROC ResolveSymbol(std::initializer_list<char const*> names)
+{
+    for (char const* name : names)
+        if (FARPROC symbol = ResolveSymbol(name))
+            return symbol;
+    return nullptr;
+}
+
+bool LoadExecutableSymbols()
+{
+    g_imageBase = reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr));
+    if (!g_imageBase)
+    {
+        Log("cannot locate the current executable");
+        return false;
+    }
+
+    if (!SymInitialize(g_process, nullptr, FALSE) && GetLastError() != ERROR_INVALID_PARAMETER)
+    {
+        Log("SymInitialize failed");
+        return false;
+    }
+
+    SymSetOptions(SymGetOptions() | SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+
+    auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_imageBase);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+    {
+        Log("current executable has an invalid DOS header");
+        return false;
+    }
+    auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_imageBase + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+    {
+        Log("current executable has an invalid NT header");
+        return false;
+    }
+
+    IMAGE_DATA_DIRECTORY const& debug = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    auto* entries = reinterpret_cast<IMAGE_DEBUG_DIRECTORY*>(g_imageBase + debug.VirtualAddress);
+    GUID executablePdbGuid{};
+    DWORD executablePdbAge = 0;
+    bool hasCodeView = false;
+    for (DWORD i = 0; i < debug.Size / sizeof(IMAGE_DEBUG_DIRECTORY); ++i)
+    {
+        if (entries[i].Type != IMAGE_DEBUG_TYPE_CODEVIEW || entries[i].SizeOfData < 24)
+            continue;
+
+        auto const* cv = reinterpret_cast<BYTE const*>(g_imageBase + entries[i].AddressOfRawData);
+        if (*reinterpret_cast<DWORD const*>(cv) != 0x53445352) // RSDS
+            continue;
+
+        std::memcpy(&executablePdbGuid, cv + 4, sizeof(executablePdbGuid));
+        std::memcpy(&executablePdbAge, cv + 20, sizeof(executablePdbAge));
+        hasCodeView = true;
+        break;
+    }
+    if (!hasCodeView)
+    {
+        Log("executable has no RSDS CodeView record; refusing an unverified ABI");
+        return false;
+    }
+
+    wchar_t imagePath[MAX_PATH]{};
+    DWORD imagePathLength = GetModuleFileNameW(nullptr, imagePath, ARRAYSIZE(imagePath));
+    if (!imagePathLength || imagePathLength >= ARRAYSIZE(imagePath))
+    {
+        Log("cannot determine the worldserver executable path");
+        return false;
+    }
+
+    if (!SymLoadModuleExW(g_process, nullptr, imagePath, nullptr, g_imageBase,
+                          nt->OptionalHeader.SizeOfImage, nullptr, 0) &&
+        GetLastError() != ERROR_SUCCESS)
+    {
+        Log("SymLoadModuleEx failed to load executable symbols/PDB");
+        return false;
+    }
+
+    IMAGEHLP_MODULEW64 module{};
+    module.SizeOfStruct = sizeof(module);
+    if (!SymGetModuleInfoW64(g_process, g_imageBase, &module) ||
+        std::memcmp(&module.PdbSig70, &executablePdbGuid, sizeof(GUID)) != 0 ||
+        module.PdbAge != executablePdbAge)
+    {
+        Log("matching PDB GUID/age could not be verified; refusing the native module");
+        return false;
+    }
+    g_abi = GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge);
+
+    g_lua.createtable = reinterpret_cast<lua_createtable_fn>(ResolveSymbol({"lua_createtable", "lua_createtable@@"}));
+    g_lua.pushstring = reinterpret_cast<lua_pushstring_fn>(ResolveSymbol("lua_pushstring"));
+    g_lua.pushcclosure = reinterpret_cast<lua_pushcclosure_fn>(ResolveSymbol("lua_pushcclosure"));
+    g_lua.setfield = reinterpret_cast<lua_setfield_fn>(ResolveSymbol("lua_setfield"));
+    if (!g_lua.createtable || !g_lua.pushstring || !g_lua.pushcclosure || !g_lua.setfield)
+    {
+        Log("one or more required Lua symbols are missing from the verified PDB");
+        return false;
+    }
+    return true;
+}
+
+#if RW_NATIVE_IMPLEMENTATION
+using ObjectMgrInstance = ObjectMgr* (*)();
+using GetItemTemplate = ItemTemplate const* (*)(ObjectMgr*, uint32);
+ObjectMgrInstance g_objectMgrInstance = nullptr;
+GetItemTemplate g_getItemTemplate = nullptr;
+
+bool ResolveObjectMgr()
+{
+    g_objectMgrInstance = reinterpret_cast<ObjectMgrInstance>(ResolveSymbol({
+        "?instance@ObjectMgr@@SAPEAV1@XZ", "ObjectMgr::instance"}));
+    if (!g_objectMgrInstance)
+    {
+        Log("ObjectMgr::instance is missing from the verified PDB");
+        return false;
+    }
+
+    g_getItemTemplate = reinterpret_cast<GetItemTemplate>(ResolveSymbol({
+        "?GetItemTemplate@ObjectMgr@@QEAAPEBUItemTemplate@@I@Z", "ObjectMgr::GetItemTemplate"}));
+    if (!g_getItemTemplate)
+    {
+        Log("ObjectMgr::GetItemTemplate is missing from the verified PDB");
+        return false;
+    }
+    return true;
+}
+#endif
+
+int Version(lua_State* state)
+{
+    g_lua.pushstring(state, "1");
+    return 1;
+}
+
+int Abi(lua_State* state)
+{
+    g_lua.pushstring(state, g_abi.c_str());
+    return 1;
+}
+
+#if RW_NATIVE_IMPLEMENTATION
+int ProbeItemName(lua_State* state)
+{
+    ItemTemplate const* item = (g_objectMgrInstance && g_getItemTemplate)
+        ? g_getItemTemplate(g_objectMgrInstance(), 25)
+        : nullptr;
+    g_lua.pushstring(state, item ? item->Name1.c_str() : "<missing>");
+    return 1;
+}
+#endif
+
+#if !RW_NATIVE_IMPLEMENTATION
+std::wstring ModuleDirectory()
+{
+    HMODULE module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&luaopen_rw_native), &module))
+        return {};
+
+    wchar_t path[MAX_PATH]{};
+    DWORD length = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    if (!length || length >= ARRAYSIZE(path))
+        return {};
+    std::wstring result(path, length);
+    auto slash = result.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? L"." : result.substr(0, slash);
+}
+
+std::wstring NewestImplementation()
+{
+    std::wstring directory = ModuleDirectory();
+    if (directory.empty())
+        return {};
+
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((directory + L"\\rw_native_*.dll").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE)
+        return {};
+
+    int newest = -1;
+    std::wstring selected;
+    do
+    {
+        std::wstring name = data.cFileName;
+        constexpr wchar_t prefix[] = L"rw_native_";
+        if (name.size() <= std::size(prefix) - 1 + 4 ||
+            name.substr(0, std::size(prefix) - 1) != prefix ||
+            name.substr(name.size() - 4) != L".dll")
+            continue;
+        try
+        {
+            int version = std::stoi(name.substr(std::size(prefix) - 1,
+                                                name.size() - (std::size(prefix) - 1) - 4));
+            if (version > newest)
+            {
+                newest = version;
+                selected = directory + L"\\" + name;
+            }
+        }
+        catch (...) { }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return selected;
+}
+#endif
+}
+
+namespace rw_native
+{
+void SetFunction(lua_State* state, char const* name, lua_CFunction function)
+{
+    g_lua.pushcclosure(state, function, 0);
+    g_lua.setfield(state, -2, name);
+}
+
+#if RW_NATIVE_IMPLEMENTATION
+void RegisterNamedHook(lua_State* state, char const* table, char const* exportName)
+{
+    using RegisterHook = void (*)(lua_State*);
+    auto hook = reinterpret_cast<RegisterHook>(GetProcAddress(g_module, exportName));
+    if (!hook)
+    {
+        Log(std::string("cannot register `") + table + "`: missing export " + exportName);
+        return;
+    }
+    hook(state);
+}
+
+void RegisterTableHooks(lua_State*)
+{
+    // H01-03 through H01-06 each add one registration line here.
+}
+#else
+void RegisterNamedHook(lua_State*, char const*, char const*)
+{
+}
+
+void RegisterTableHooks(lua_State*)
+{
+}
+#endif
+}
+
+#if RW_NATIVE_IMPLEMENTATION
+extern "C" __declspec(dllexport) int luaopen_rw_native_impl(lua_State* state)
+{
+    if (!LoadExecutableSymbols() || !ResolveObjectMgr())
+        return 0;
+
+    g_lua.createtable(state, 0, 3);
+    rw_native::SetFunction(state, "version", Version);
+    rw_native::SetFunction(state, "abi", Abi);
+    rw_native::SetFunction(state, "probe_item_name", ProbeItemName);
+    rw_native::RegisterTableHooks(state);
+    Log("loaded verified implementation");
+    return 1;
+}
+#else
+extern "C" __declspec(dllexport) int luaopen_rw_native(lua_State* state)
+{
+    std::wstring implementation = NewestImplementation();
+    if (implementation.empty())
+    {
+        Log("no versioned implementation DLL found beside rw_native.dll");
+        return 0;
+    }
+
+    g_module = LoadLibraryW(implementation.c_str());
+    if (!g_module)
+    {
+        Log("could not load the newest versioned implementation DLL");
+        return 0;
+    }
+
+    using OpenModule = int (*)(lua_State*);
+    auto open = reinterpret_cast<OpenModule>(GetProcAddress(g_module, kImplementationExport));
+    if (!open)
+    {
+        Log("versioned implementation has no luaopen_rw_native_impl entry point");
+        return 0;
+    }
+    return open(state);
+}
+#endif
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
+{
+    if (reason == DLL_PROCESS_ATTACH)
+    {
+        g_module = instance;
+        DisableThreadLibraryCalls(instance);
+    }
+    return TRUE;
+}
