@@ -21,6 +21,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ChatWrongFaction, on_whisper_refusal)
         .net_handler(K::ZoneUnderAttack, on_broadcast)
         .net_handler(K::DefenseMessage, on_broadcast)
+        .net_handler(K::ServerFirstAchievement, on_broadcast)
         .net_handler(K::ServerMessage, on_broadcast)
         .net_handler(K::ChatRestricted, on_broadcast)
         .net_handler(K::TransferAborted, on_broadcast)
@@ -74,6 +75,17 @@ fn on_broadcast(In(ev): In<SessionEvent>, chat_log: Res<ChatLog>) {
     let b = match ev {
         SessionEvent::ZoneUnderAttack { area_id } => Broadcast::ZoneUnderAttack { area_id },
         SessionEvent::DefenseMessage { zone_id, text } => Broadcast::Defense { zone_id, text },
+        SessionEvent::ServerFirstAchievement {
+            name,
+            player,
+            achievement_id,
+            linked,
+        } => Broadcast::ServerFirst {
+            name,
+            player,
+            achievement_id,
+            linked,
+        },
         SessionEvent::ServerMessage { message_type, text } => {
             Broadcast::Server { message_type, text }
         }
