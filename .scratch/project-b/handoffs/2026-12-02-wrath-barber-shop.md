@@ -68,6 +68,11 @@ the owner's request while ClaudeJR is on `feat/wrath-lfr-browser`.
 
 - Source and reference review: done.
 - `rustfmt --edition 2021 --check` on the touched files: clean.
+- First CI after the landing: 46882889916 failed `apply_and_cancel_queue_the_clients_packets` in
+  both jobs because its expected packet called `SetNextBarberShopStyle(2)` a facial step; the
+  reference's handler subtracts one from the Lua type, so 2 is hair colour and 3 is facial.
+  `65b76f886` exercises all three steps and expects the colour index and facial row they produce;
+  CI 46889722892 is green for it.
 - Focused tests (6): `alter_appearance_is_four_words_in_the_handlers_order` (protocol),
   `a_closed_chair_answers_nothing_and_sends_nothing`,
   `the_cursor_steps_and_prices_as_the_client_does`,

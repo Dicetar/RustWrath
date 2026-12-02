@@ -1,10 +1,10 @@
 # LFGTeleport: the Dungeon Finder's teleport verb
 
-Status: in progress
+Status: landed
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-lfg-teleport
 Issue: none
-Next: land (one CI)
+Next: none; the owner checks below need a live LFD group
 Files: crates/benilla-protocol-wrath/src/opcode.rs, crates/benilla-protocol-wrath/src/gameplay/wrath_systems.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs
 
 Follow-up to `2026-12-01-wrath-lfg-role-boot`, whose note lists `LFGTeleport` and
@@ -58,3 +58,12 @@ compile.
 2. Pressing it in combat prints "You can't do that right now." (the reference's `ERR_NOT_IN_COMBAT`)
    and nothing moves.
 3. A refused teleport (dead, falling, on a transport, fatigued) prints the reference's line.
+
+## Landing
+
+Landed on `main` as `4a3ec05ab`. CI 46882889916 failed both jobs on a pre-existing barber test
+whose expected packet contradicted the reference's type mapping (`SetNextBarberShopStyle`
+subtracts one from the Lua type, so type 3, not 2, moves facial hair); the barber landing's own
+push had skipped CI, and this was the first run to compile `benilla-ui` after it. `65b76f886`
+corrects that test, and CI 46889722892 is **success** (`gates` and `windows`). This slice's
+`lfg_teleport_walks_the_reference_guards_then_queues_the_byte` ran green in both jobs.
