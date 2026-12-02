@@ -422,3 +422,18 @@ by the server, combat-log correctness for each class, cooldown behavior under re
 visible stock-frame behavior. No class-specific row is promoted to WORKING from generic spell
 plumbing alone.
 
+
+## World liquid and structure variant ledger (2026-12-02)
+
+This section holds the variants that issue 21 (C06, route water and collision) records under its
+last acceptance line. The rows are source facts at `main` after `9ac3e8c7e`, which made MH2O take
+its kind from `LiquidType.dbc`. No row claims a live run. Which shipped ids reach the drop rows is
+UNKNOWN until the owner's route log is read (owner queue, 2026-12-01 MH2O LiquidType.dbc).
+
+| Variant | Source fact | Repo owner / lines | 12340 reference | Status |
+|---|---|---|---|---|
+| `LiquidKind::Rapids` (`XTextures\river\fast_a.*`) | Defined and keyed as WMO tile nibble 8 in the name table. No shipped MCLQ or MLIQ cell carries 8; ADT MCLQ classes by `nibble & 3`, and MH2O by `m_soundBank` 0..=3. | `benilla-formats/src/liquid.rs` (`LiquidKind::Rapids`, `from_nibble`, `from_adt_nibble`); `liquid_type.rs` (`LiquidTypeRow::kind`) | name table `0x86a000`; `LiquidTypeRec.h` `m_soundBank` `+0x0C` | NOT REACHED: there is a render path but no producer. Ledger only, no code gap. |
+| MH2O `liquid_type` with no `LiquidType.dbc` row | Builds no surface. It is reported as `Mh2oDropReason::UnknownLiquidType` in the ADT loader's per-tile `warn!`. | `benilla-formats/src/liquid_type.rs` (`mh2o_kind`); `benilla-assets/src/adt.rs` (`read_liquid_types`, drop warning) | `CMapChunk::CreateLiquids` reads the row | UNSUPPORTED by design: it stays dry and is never guessed. Ids seen on the route: UNKNOWN until the owner's log. |
+| `LiquidType.dbc` row whose `m_soundBank` is outside 0..=3 | Builds no surface. It is reported as `Mh2oDropReason::UnrenderedLiquidType { id, sound_bank }`. | same as the row above | `LiquidTypeRec.h` `m_soundBank` | UNSUPPORTED: it stays dry. Rows seen on the route: UNKNOWN. |
+| A row's own look: `m_texture[6]`, `m_materialID` (`LiquidMaterial.dbc`), `m_flags`, darken and particle columns | The catalog keeps `flags` and `material_id`, but the renderer ignores them. An MH2O surface draws with its bank's stock texture set: lake/ocean/lava/slime. | `benilla-formats/src/liquid_type.rs` (`LiquidTypeRow`); `benilla-world/src/terrain_stream.rs` `spawn_liquids` | `CMapChunk::CreateLiquids` with `LiquidMaterialRec` | PARTIAL: the kind is right, but a row with a custom texture or material (instance slime, coloured lava) draws the stock look. |
+| ADT `MDDF` doodad-set selection | Not a gap. `SMDoodadDef` (36 bytes) has no set field. Doodad sets exist only on WMO placements (`MODF` `doodad_set`), and those resolve. | `benilla-adt/src/lib.rs` `DoodadPlacement`; `benilla-world/src/terrain_stream.rs` (`doodad_set: 0` for M2); `terrain_stream/spawn/mod.rs` `resolve_wmo_doodads` | `WoW/Source/WorldClient/Map.h` `SMDoodadDef` vs `SMMapObjDef` | CLOSED: the issue-21 survey's "set-variant route doodads cannot be selected" misread the format. |
