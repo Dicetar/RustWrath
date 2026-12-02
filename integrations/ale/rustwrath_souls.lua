@@ -855,6 +855,29 @@ local function poise_text(creature, m)
 end
 
 local function on_hit(player, state, fields)
+    -- A hit costs a managed creature `cost` of its stance (ER poise): refill a rested bar, halve it
+    -- under a stance guard, then break the stance or flinch. Local to `on_hit`: the main chunk is at
+    -- Lua's 200-local limit.
+    local function stance_hit(unit, m, cost, now)
+        if not m or m.broken_until or not unit or not unit:IsAlive() then
+            return
+        end
+        if m.stance_refill_at and now >= m.stance_refill_at then
+            m.stance = m.stance_max
+            send(player, poise_text(unit, m))
+        end
+        if m.stance_guard_until and now < m.stance_guard_until then
+            cost = cost * 0.5
+        end
+        m.stance = m.stance - cost
+        m.stance_refill_at = now + STANCE_REFILL_MS
+        send(player, poise_text(unit, m))
+        if m.stance <= 0 then
+            break_stance(unit, key(unit:GetGUID()), m, now)
+        elseif cost > 0 then
+            react_to_hit(unit, m, cost, now)
+        end
+    end
     local now = now_ms()
     local second = math.floor(now / 1000)
     if state.hit_second ~= second then
@@ -881,7 +904,43 @@ local function on_hit(player, state, fields)
     if #units == 0 then
         return
     end
-    if queued_strike_replaces_swing(player) then
+    local hidden = state.hidden
+    -- A queued strike (Heroic Strike, Cleave, Maul) lands in place of the swing, but as that swing:
+    -- the kit's motion value, the grip, a counter, a sneak and a broken stance scale the strike's
+    -- own damage (`on_damage_dealt`, which also adds the riposte), and it costs stance like the
+    -- swing would. Without this a queued strike on a heavy swing dealt the stock 100 % hit.
+    local scale = {}
+    for _, unit in ipairs(units) do
+        local m = managed[key(unit:GetGUID())]
+        local sneak = hidden and unaware(state, unit)
+        local f = mv * grip * ((m and m.strike) and COUNTER_BONUS or 1) * (sneak and SNEAK_MULTIPLIER or 1)
+        if m and m.broken_until and now < m.broken_until then
+            f = f * BROKEN_MULTIPLIER
+        end
+        scale[key(unit:GetGUID())] = { f = f, sneak = sneak }
+    end
+    state.strike = { scale = scale, base = mv * grip, hit = {} }
+    local ok, replaced = pcall(queued_strike_replaces_swing, player)
+    local strike = state.strike
+    state.strike = nil
+    if not ok then
+        trace("queued strike failed: %s", tostring(replaced))
+        replaced = false
+    end
+    if replaced then
+        local any = false
+        for ck, hit in pairs(strike.hit) do
+            any = true
+            local s = scale[ck]
+            if s and s.sneak then
+                send(player, "SNEAK\t" .. ck)
+            end
+            local m = managed[ck]
+            stance_hit(hit.unit, m, STANCE_PER_MOTION * mv * (hit.riposte and RIPOSTE_MULTIPLIER or 1), now)
+        end
+        if any then
+            unhide(player, state, true)
+        end
         return
     end
     table.sort(units, function(a, b)
@@ -898,7 +957,6 @@ local function on_hit(player, state, fields)
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
     local roll = weapon_roll(player)
     local dealt = 0
-    local hidden = state.hidden
     for i, unit in ipairs(units) do
         local m = managed[key(unit:GetGUID())]
         local riposte = m and m.parried_until and now < m.parried_until
@@ -925,24 +983,8 @@ local function on_hit(player, state, fields)
             share[i], damage)
         player:DealDamage(unit, damage, true)
         dealt = dealt + damage
-        if m and not m.broken_until and unit:IsAlive() then
-            local cost = STANCE_PER_MOTION * mv * share[i] * (riposte and RIPOSTE_MULTIPLIER or 1)
-            if m.stance_refill_at and now >= m.stance_refill_at then
-                m.stance = m.stance_max
-                send(player, poise_text(unit, m))
-            end
-            if m.stance_guard_until and now < m.stance_guard_until then
-                cost = cost * 0.5
-            end
-            m.stance = m.stance - cost
-            m.stance_refill_at = now + STANCE_REFILL_MS
-            send(player, poise_text(unit, m))
-            if m.stance <= 0 then
-                break_stance(unit, key(unit:GetGUID()), m, now)
-            elseif cost > 0 then
-                react_to_hit(unit, m, cost, now)
-            end
-        end
+        stance_hit(unit, m,
+            STANCE_PER_MOTION * mv * share[i] * (riposte and RIPOSTE_MULTIPLIER or 1), now)
     end
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing).
     reward_rage(player, dealt, false)
@@ -1479,29 +1521,50 @@ end
 -- A player dealing damage: while a riposte window is open, the parrier's next damage on that
 -- creature is multiplied here. This is the one path an ability's own spell damage passes through,
 -- so Heroic Strike, Cleave, Overpower and every proc are covered, not just the client's swing.
+-- A queued strike resolving inside `on_hit` (`state.strike`, set only for its `Spell:Cast`, which
+-- resolves at once: speed 0, `Spell::handle_immediate`) is scaled here as the swing it replaced.
 local function on_damage_dealt(event, player, target, damage)
     if not player or not target or not damage or damage <= 0 then
         return
     end
-    local m = managed[key(target:GetGUID())]
-    if not m or not m.parried_until or now_ms() >= m.parried_until then
+    local now = now_ms()
+    local tk = key(target:GetGUID())
+    local m = managed[tk]
+    local broken = m and m.broken_until and now < m.broken_until
+    local multiplier = 1
+    local broken_applied = false
+    local state = souls[key(player:GetGUID())]
+    local strike = state and state.strike
+    if strike then
+        -- A second Cleave target the client did not report still takes the swing's base scale.
+        local s = strike.scale[tk]
+        multiplier = s and s.f or strike.base * (broken and BROKEN_MULTIPLIER or 1)
+        broken_applied = true
+        strike.hit[tk] = strike.hit[tk] or { unit = target, riposte = false }
+    end
+    if m and m.parried_until and now < m.parried_until
+        and m.parried_by and key(player:GetGUID()) == m.parried_by then
+        m.parried_until = nil
+        m.parried_by = nil
+        -- A warded creature protects its opening: its riposte bonus is cut, not removed.
+        local riposte = RIPOSTE_MULTIPLIER
+        if m.riposte_guard_until and now < m.riposte_guard_until then
+            riposte = 1.5
+        end
+        multiplier = multiplier * riposte
+        if broken and not broken_applied then
+            multiplier = multiplier * BROKEN_MULTIPLIER
+        end
+        if strike then
+            strike.hit[tk].riposte = true
+        end
+    end
+    if multiplier == 1 then
         return
-    end
-    if not m.parried_by or key(player:GetGUID()) ~= m.parried_by then
-        return
-    end
-    m.parried_until = nil
-    m.parried_by = nil
-    -- A warded creature protects its opening: its riposte bonus is cut, not removed.
-    local multiplier = RIPOSTE_MULTIPLIER
-    if m.riposte_guard_until and now_ms() < m.riposte_guard_until then
-        multiplier = 1.5
-    end
-    if m.broken_until and now_ms() < m.broken_until then
-        multiplier = multiplier * BROKEN_MULTIPLIER
     end
     local boosted = math.max(1, math.floor(damage * multiplier + 0.5))
-    trace("riposte on %s: %d -> %d", key(target:GetGUID()), damage, boosted)
+    trace("%s on %s: %d x %.2f -> %d", strike and "queued strike" or "riposte", tk, damage,
+        multiplier, boosted)
     return boosted
 end
 
