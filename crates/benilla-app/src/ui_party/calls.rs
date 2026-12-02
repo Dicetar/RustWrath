@@ -247,6 +247,15 @@ impl PartyCalls<'_, '_> {
                 send(ClientCommand::ReadyCheckAnswer { status });
             }
             PartyRequest::RequestRaidInfo => send(ClientCommand::RequestRaidInfo),
+            PartyRequest::SetSavedInstanceExtend {
+                map,
+                difficulty,
+                extend,
+            } => send(ClientCommand::SetSavedInstanceExtend {
+                map,
+                difficulty,
+                extend,
+            }),
         }
     }
 }

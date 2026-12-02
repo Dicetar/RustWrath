@@ -342,6 +342,7 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_UPDATE_LAST_INSTANCE
         | SMSG_UPDATE_INSTANCE_OWNERSHIP
         | SMSG_RAID_INSTANCE_MESSAGE
+        | SMSG_RAID_INSTANCE_INFO
         | SMSG_BATTLEFIELD_MGR_ENTRY_INVITE
         | SMSG_BATTLEFIELD_MGR_ENTERED
         | SMSG_BATTLEFIELD_MGR_QUEUE_INVITE
@@ -3029,6 +3030,8 @@ pub enum ServerEvent {
     },
     /// `SMSG_RAID_INSTANCE_MESSAGE`: a raid lockout's countdown, welcome or expiry.
     RaidInstanceMessage(instance::RaidInstanceMessage),
+    /// `SMSG_RAID_INSTANCE_INFO`: the saved raid list.
+    RaidInstanceInfo(Vec<instance::SavedInstance>),
     /// `SMSG_SERVER_FIRST_ACHIEVEMENT`: a realm-first broadcast.
     ServerFirstAchievement(Box<achievements::ServerFirstAchievement>),
     /// `SMSG_ENABLE_BARBER_SHOP`: the player sat in a barber chair.
@@ -3729,6 +3732,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
             .map(|owns| ServerEvent::UpdateInstanceOwnership { owns }),
         SMSG_RAID_INSTANCE_MESSAGE => {
             instance::read_raid_instance_message(body).map(ServerEvent::RaidInstanceMessage)
+        }
+        SMSG_RAID_INSTANCE_INFO => {
+            instance::read_raid_instance_info(body).map(ServerEvent::RaidInstanceInfo)
         }
         SMSG_SERVER_FIRST_ACHIEVEMENT => achievements::read_server_first_achievement(body)
             .map(|first| ServerEvent::ServerFirstAchievement(Box::new(first))),

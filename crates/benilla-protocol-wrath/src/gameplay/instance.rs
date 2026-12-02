@@ -131,6 +131,42 @@ pub struct RaidInstanceMessage {
     pub extended: bool,
 }
 
+/// One `SMSG_RAID_INSTANCE_INFO` (`0x2CC`) row: `u32 map_id, u32 difficulty, u64 instance_id,
+/// u8 locked, u8 extended, u32 reset` (`CGChat::OnRaidInstanceInfo`, `ChatFrame.cpp:5070`;
+/// AzerothCore `Player::SendRaidInfo`, `PlayerStorage.cpp:6641-6646`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedInstance {
+    pub map_id: u32,
+    /// The bind's 0-based difficulty.
+    pub difficulty: u32,
+    pub instance_id: u64,
+    /// AzerothCore always sends 1.
+    pub locked: bool,
+    pub extended: bool,
+    /// Seconds until the lockout resets (the extended reset for an extended bind).
+    pub reset: u32,
+}
+
+/// `SMSG_RAID_INSTANCE_INFO`: a `u32` count, then that many [`SavedInstance`] rows.
+pub fn read_raid_instance_info(body: &[u8]) -> Result<Vec<SavedInstance>> {
+    let mut r = Reader::new(body);
+    let count = r.u32()?;
+    // Each row is 22 bytes, so the body bounds the count before anything is allocated.
+    let mut rows = Vec::with_capacity((count as usize).min(body.len() / 22));
+    for _ in 0..count {
+        rows.push(SavedInstance {
+            map_id: r.u32()?,
+            difficulty: r.u32()?,
+            instance_id: r.u64()?,
+            locked: r.u8()? != 0,
+            extended: r.u8()? != 0,
+            reset: r.u32()?,
+        });
+    }
+    r.finish()?;
+    Ok(rows)
+}
+
 /// [`RaidInstanceMessage::kind`] for the welcome, the one kind with a tail.
 pub const RAID_INSTANCE_WELCOME: u32 = 4;
 
@@ -223,6 +259,40 @@ mod tests {
         );
         // A refresh carries nothing after its kind.
         assert!(read_update_instance_encounter_unit(&[7, 0, 0, 0, 1]).is_err());
+    }
+
+    /// A 12340 saved-raid row is 22 bytes, its instance id a full 64-bit word; the count is exact.
+    #[test]
+    fn the_saved_raid_list_reads_22_byte_rows() {
+        let mut body = 2u32.to_le_bytes().to_vec();
+        for (map, difficulty, id, extended, reset) in [
+            (533u32, 1u32, 0x1_0000_0007u64, 0u8, 3_600u32),
+            (603, 0, 9, 1, 0),
+        ] {
+            body.extend(map.to_le_bytes());
+            body.extend(difficulty.to_le_bytes());
+            body.extend(id.to_le_bytes());
+            body.extend([1, extended]);
+            body.extend(reset.to_le_bytes());
+        }
+        let rows = read_raid_instance_info(&body).unwrap();
+        assert_eq!(
+            rows[0],
+            SavedInstance {
+                map_id: 533,
+                difficulty: 1,
+                instance_id: 0x1_0000_0007,
+                locked: true,
+                extended: false,
+                reset: 3_600,
+            }
+        );
+        assert!(rows[1].extended && rows[1].reset == 0);
+        assert!(read_raid_instance_info(&body[..body.len() - 1]).is_err());
+        assert_eq!(
+            read_raid_instance_info(&0u32.to_le_bytes()).unwrap(),
+            vec![]
+        );
     }
 
     /// The 12340 body carries a difficulty word before the seconds, and only the welcome has the

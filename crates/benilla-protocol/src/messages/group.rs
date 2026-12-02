@@ -654,14 +654,24 @@ pub fn ready_check_answer(status: u8) -> Vec<u8> {
 }
 
 /// One `SMSG_RAID_INSTANCE_INFO` row, a permanent raid lockout (vmangos `Player::SendRaidInfo`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The last four fields are the 3.3.5 row's (`CGChat::OnRaidInstanceInfo`, `ChatFrame.cpp:5070`);
+/// the 1.12 body has none of them and leaves them zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RaidInstanceEntry {
     /// `Map.dbc` id; the name shown is the client's own lookup.
     pub map: u32,
     /// Seconds until the lockout resets.
     pub reset: u32,
-    /// The instance id, `GetSavedInstanceInfo`'s second return.
+    /// The instance id, `GetSavedInstanceInfo`'s second return (the low word in 3.3.5).
     pub instance: u32,
+    /// 3.3.5: the high word of the 64-bit instance id, `GetSavedInstanceInfo`'s seventh return.
+    pub instance_high: u32,
+    /// 3.3.5: the bind's 0-based difficulty.
+    pub difficulty: u32,
+    /// 3.3.5: the bind is still held (AzerothCore always sends 1).
+    pub locked: bool,
+    /// 3.3.5: the bind is extended past its reset.
+    pub extended: bool,
 }
 
 /// Read `SMSG_RAID_INSTANCE_INFO`; the count is authoritative, so a short body is an error.
@@ -674,6 +684,7 @@ pub(super) fn read_raid_instance_info(r: &mut &[u8]) -> io::Result<Vec<RaidInsta
             map: read_u32_le(r)?,
             reset: read_u32_le(r)?,
             instance: read_u32_le(r)?,
+            ..RaidInstanceEntry::default()
         });
     }
     Ok(out)
