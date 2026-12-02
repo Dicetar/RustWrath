@@ -637,11 +637,13 @@ fn the_raid_info_panel_lists_the_saved_lockouts() {
             name: "Molten Core".into(),
             instance: 1234,
             reset: 3 * 86_400,
+            ..SavedInstanceInfo::default()
         },
         SavedInstanceInfo {
             name: "Onyxia's Lair".into(),
             instance: 77,
             reset: 3_600,
+            ..SavedInstanceInfo::default()
         },
     ]);
     s.fire_event("UPDATE_INSTANCE_INFO", Vec::new());
@@ -757,6 +759,7 @@ fn the_scroll_bar_is_seated_on_the_trough_the_panel_draws_behind_it() {
                 name: format!("Instance {i}"),
                 instance: 1000 + i,
                 reset: i * 3_600,
+                ..SavedInstanceInfo::default()
             })
             .collect(),
     );

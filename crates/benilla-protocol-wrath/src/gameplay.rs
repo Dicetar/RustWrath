@@ -342,11 +342,14 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_UPDATE_LAST_INSTANCE
         | SMSG_UPDATE_INSTANCE_OWNERSHIP
         | SMSG_RAID_INSTANCE_MESSAGE
+        | SMSG_RAID_INSTANCE_INFO
         | SMSG_BATTLEFIELD_MGR_ENTRY_INVITE
         | SMSG_BATTLEFIELD_MGR_ENTERED
         | SMSG_BATTLEFIELD_MGR_QUEUE_INVITE
         | SMSG_BATTLEFIELD_MGR_QUEUE_REQUEST_RESPONSE
+        | SMSG_BATTLEFIELD_MGR_EJECT_PENDING
         | SMSG_BATTLEFIELD_MGR_EJECTED
+        | SMSG_BATTLEFIELD_MGR_STATE_CHANGE
         | SMSG_BATTLEFIELD_LIST
         | SMSG_BATTLEFIELD_STATUS
         | MSG_PVP_LOG_DATA_SERVER
@@ -3029,6 +3032,8 @@ pub enum ServerEvent {
     },
     /// `SMSG_RAID_INSTANCE_MESSAGE`: a raid lockout's countdown, welcome or expiry.
     RaidInstanceMessage(instance::RaidInstanceMessage),
+    /// `SMSG_RAID_INSTANCE_INFO`: the saved raid list.
+    RaidInstanceInfo(Vec<instance::SavedInstance>),
     /// `SMSG_SERVER_FIRST_ACHIEVEMENT`: a realm-first broadcast.
     ServerFirstAchievement(Box<achievements::ServerFirstAchievement>),
     /// `SMSG_ENABLE_BARBER_SHOP`: the player sat in a barber chair.
@@ -3051,6 +3056,10 @@ pub enum ServerEvent {
     BattlefieldMgrQueueResponse(battlefield_mgr::BattlefieldQueueResponse),
     /// `SMSG_BATTLEFIELD_MGR_EJECTED`.
     BattlefieldMgrEjected(battlefield_mgr::BattlefieldEjected),
+    /// `SMSG_BATTLEFIELD_MGR_EJECT_PENDING`: no AzerothCore writer; the client still handles it.
+    BattlefieldMgrEjectPending(battlefield_mgr::BattlefieldEjectPending),
+    /// `SMSG_BATTLEFIELD_MGR_STATE_CHANGE`: no AzerothCore writer.
+    BattlefieldMgrStateChange(battlefield_mgr::BattlefieldStateChange),
     /// `SMSG_BATTLEFIELD_STATUS`: a queue slot and the optional queue/status arm.
     BattlefieldStatus(wrath_systems::BattlefieldStatus),
     /// `MSG_PVP_LOG_DATA`: the arena tail when present, winner and score rows.
@@ -3730,6 +3739,9 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_RAID_INSTANCE_MESSAGE => {
             instance::read_raid_instance_message(body).map(ServerEvent::RaidInstanceMessage)
         }
+        SMSG_RAID_INSTANCE_INFO => {
+            instance::read_raid_instance_info(body).map(ServerEvent::RaidInstanceInfo)
+        }
         SMSG_SERVER_FIRST_ACHIEVEMENT => achievements::read_server_first_achievement(body)
             .map(|first| ServerEvent::ServerFirstAchievement(Box::new(first))),
         SMSG_ENABLE_BARBER_SHOP => {
@@ -3754,8 +3766,14 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
             battlefield_mgr::read_queue_request_response(body)
                 .map(ServerEvent::BattlefieldMgrQueueResponse)
         }
+        SMSG_BATTLEFIELD_MGR_EJECT_PENDING => {
+            battlefield_mgr::read_eject_pending(body).map(ServerEvent::BattlefieldMgrEjectPending)
+        }
         SMSG_BATTLEFIELD_MGR_EJECTED => {
             battlefield_mgr::read_ejected(body).map(ServerEvent::BattlefieldMgrEjected)
+        }
+        SMSG_BATTLEFIELD_MGR_STATE_CHANGE => {
+            battlefield_mgr::read_state_change(body).map(ServerEvent::BattlefieldMgrStateChange)
         }
         SMSG_BATTLEFIELD_STATUS => {
             wrath_systems::read_battlefield_status(body).map(ServerEvent::BattlefieldStatus)

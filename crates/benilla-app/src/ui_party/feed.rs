@@ -499,16 +499,30 @@ pub(crate) fn feed_party(
         // ── UPDATE_INSTANCE_INFO ────────────────────────────────────────────────
         //
         // The lockout list with its `Map.dbc` names resolved; a missing catalog shows the map id.
+        // The 3.3.5 facts ride along: `InstanceType` 2 is a raid, and the player cap is
+        // `Map.dbc` `MaxPlayers`, `GetMaxPlayersForMap`'s answer without a `MapDifficulty.dbc`
+        // row (none is loaded).
         let saved: Vec<SavedInstanceInfo> = group
             .saved_instances
             .iter()
-            .map(|e| SavedInstanceInfo {
-                name: map_catalog
-                    .as_ref()
-                    .and_then(|c| c.0.name(e.map))
-                    .map_or_else(|| e.map.to_string(), str::to_string),
-                instance: e.instance,
-                reset: e.reset,
+            .map(|e| {
+                let catalog = map_catalog.as_ref().map(|c| &c.0);
+                SavedInstanceInfo {
+                    name: catalog
+                        .and_then(|c| c.name(e.map))
+                        .map_or_else(|| e.map.to_string(), str::to_string),
+                    instance: e.instance,
+                    reset: e.reset,
+                    map: e.map,
+                    difficulty: e.difficulty,
+                    locked: e.locked,
+                    extended: e.extended,
+                    instance_high: e.instance_high,
+                    is_raid: catalog.and_then(|c| c.instance_type(e.map)) == Some(2),
+                    max_players: catalog
+                        .and_then(|c| c.battleground(e.map))
+                        .map_or(0, |b| b.max_players),
+                }
             })
             .collect();
         // The event follows the answer, as the reference signals once per packet. A fresh VM is
@@ -1626,6 +1640,7 @@ pub(crate) fn synthetic_raid(
                 map,
                 reset,
                 instance,
+                ..Default::default()
             },
         )
         .collect(),
@@ -2502,6 +2517,7 @@ mod tests {
             name: "Molten Core".into(),
             instance: 1234,
             reset: 86_400,
+            ..SavedInstanceInfo::default()
         }];
         assert!(saved_instances_moved(&one, 1, &fed));
     }

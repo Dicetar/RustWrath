@@ -1863,11 +1863,13 @@ pub(super) fn writer_loop(
                         ClientCommand::ReadyCheckAnswer { status } => w.ready_check_answer(status),
                         ClientCommand::RequestRaidInfo => w.request_raid_info(),
                         ClientCommand::ResetInstances => w.reset_instances(),
-                        // No 1.12 opcodes: the difficulty selections, the bind answer and the
-                        // achievement inspect are the 3.3.5 wire's, sent by the wrath tap.
+                        // No 1.12 opcodes: the difficulty selections, the bind answer, the raid
+                        // extend and the achievement inspect are the 3.3.5 wire's, sent by the
+                        // wrath tap.
                         ClientCommand::SetDungeonDifficulty { .. }
                         | ClientCommand::SetRaidDifficulty { .. }
                         | ClientCommand::InstanceLockResponse { .. }
+                        | ClientCommand::SetSavedInstanceExtend { .. }
                         | ClientCommand::QueryInspectAchievements { .. } => Ok(()),
                         ClientCommand::DuelAccepted { arbiter } => w.duel_accepted(arbiter),
                         ClientCommand::DuelCancelled { arbiter } => w.duel_cancelled(arbiter),
