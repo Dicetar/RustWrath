@@ -1,10 +1,10 @@
 # Wrath guild event log (7.1b remainder)
 
-Status: in progress
+Status: landed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-guild-event-log
 Issue: none
-Next: land on main with one CI run and record it
+Next: none; the owner checks below need a guild with event history
 Files: crates/benilla-app/src/wrath_guild_bank.rs, crates/benilla-app/src/ui_script/wrath_guild_bank_feed.rs, crates/benilla-ui/src/script/wrath_guild_bank.rs, crates/benilla-protocol-wrath/src/gameplay/guild_bank.rs, crates/benilla-app/src/wrath.rs
 
 Review task 7.1b (guild bank logs and text). The bank log and tab text landed in
@@ -87,4 +87,12 @@ clean. CI is the first compile.
 2. Close and reopen the guild bank vault, then open the Guild Log again: the rows are still there
    and refresh.
 
-CI: not run yet.
+## Landing
+
+Landed on `main` as `83b7e25a7` (fast-forward; `main` had not moved since the branch was cut).
+CI 46924417192: **success** (`gates` and `windows`); compiles; tests pass. All four new tests ran
+green there: the protocol and UI tests twice in the log, the two app tests three times (across
+the `gates` and `windows` test steps).
+
+The barber shop's first CI (`de9091063`, landed with `[skip ci]`) was already covered by earlier
+green `main` runs (46889722892 onward), so this run was not its first.
