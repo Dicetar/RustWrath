@@ -34,7 +34,8 @@ set(RW_NATIVE_SOURCES loader.cpp)
 # Table modules live in the implementation DLL only; the shim never registers one.
 set(RW_NATIVE_TABLE_SOURCES
     gameobject_template.cpp
-    creature_model.cpp)
+    creature_model.cpp
+    enchant.cpp)
 add_library(rw_native SHARED ${RW_NATIVE_SOURCES})
 target_compile_features(rw_native PRIVATE cxx_std_20)
 target_compile_definitions(rw_native PRIVATE WIN32_LEAN_AND_MEAN ${AC_COMPILE_DEFINITIONS})

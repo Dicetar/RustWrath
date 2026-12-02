@@ -311,6 +311,7 @@ void RegisterTableHooks(lua_State* state)
     // H01-03 through H01-06 each add one registration line here.
     RegisterNamedHook(state, "gameobject_template", "rw_register_gameobject_template");
     RegisterNamedHook(state, "creature_template_model", "rw_register_creature_model");
+    RegisterNamedHook(state, "spellitemenchantment_dbc", "rw_register_spellitemenchantment");
 }
 
 void* Symbol(char const* name)
