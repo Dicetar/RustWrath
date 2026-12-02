@@ -7466,11 +7466,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatUpdate(_)
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
-        // Decoded, but no app owner consumes these yet: arena team, guild bank,
-        // calendar event detail and alerts, instance binds and boss frames, realm firsts, barber
-        // shop, item refunds and the Wintergrasp battlefield manager.
-        WrathGameplayEvent::RaidBrowserList(_)
-        | WrathGameplayEvent::ArenaTeamQueryResponse(_)
+        // Decoded, but no app owner consumes these yet: arena team, guild-bank history and text,
+        // calendar event detail and alerts, boss frames, realm firsts, and the barber shop.
+        WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
         | WrathGameplayEvent::ArenaTeamInvite(_)
