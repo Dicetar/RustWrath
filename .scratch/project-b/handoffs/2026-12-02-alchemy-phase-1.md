@@ -1,6 +1,6 @@
 # Experimental alchemy, phase 1: engine and window
 
-Status: ready to merge
+Status: landed on main as ed8c2ba91
 Owner: Claude Code / Opus 5.5
 Branch: feat/alchemy-phase-1
 Issue: 3
@@ -50,8 +50,11 @@ alchemy window. No brew or extract items yet: those need H01 (live item types) a
   - the catalog builds (51 qualities, 19 pairs, 68 synergies);
   - profiles, the dry run's report, distillation (clear extract, metal that won't bind),
     primer pages and the SQL statements all came out as intended.
-- `rustfmt --check` on the two touched Rust files passes. No Cargo build or test was run (owner
-  rule); CI compiles the final push. The new UI test is data-gated, so CI skips it.
+- `rustfmt --check` on the two touched Rust files passes. No local Cargo build or test (owner
+  rule).
+- CI 46991987590 (main at cc574bec, which contains ed8c2ba91): compiles; tests pass (gates and
+  windows). The landing push's own run 46988542169 was cancelled by later pushes to main. The new
+  UI test is data-gated, so CI skips it.
 - Nothing was installed on the server and nothing ran in game.
 
 ## Not done, or not proven
