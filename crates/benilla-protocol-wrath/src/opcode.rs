@@ -873,6 +873,13 @@ pub const CMSG_INSTANCE_LOCK_RESPONSE: u32 = 0x13F; // Opcodes.h:349
 /// A raid lockout's countdown, welcome or expiry. 12340 adds a difficulty word and the welcome's
 /// two lock bytes to the 1.12 body, so the shared 1.12 decoder must not read it.
 pub const SMSG_RAID_INSTANCE_MESSAGE: u16 = 0x2FA; // Opcodes.h:792
+/// The saved raid list, `RequestRaidInfo`'s answer. 12340 rows are 22 bytes where 1.12's are 12,
+/// so the shared 1.12 decoder must not read it either.
+pub const SMSG_RAID_INSTANCE_INFO: u16 = 0x2CC; // Opcodes.h:746
+/// `SetSavedInstanceExtend(index, extend)`: `u32 map, u32 difficulty, u8 extend`
+/// (`ChatFrame_Scripts.cpp:2391-2395`; AzerothCore `HandleSetSavedInstanceExtend`,
+/// `CalendarHandler.cpp:776`).
+pub const CMSG_SET_SAVED_INSTANCE_EXTEND: u32 = 0x292; // Opcodes.h:688
 pub const SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT: u16 = 0x214; // Opcodes.h:562
 pub const SMSG_RAID_GROUP_ONLY: u16 = 0x286; // Opcodes.h:676
 pub const SMSG_INSTANCE_SAVE_CREATED: u16 = 0x2CB; // Opcodes.h:745

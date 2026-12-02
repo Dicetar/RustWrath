@@ -2327,6 +2327,13 @@ pub enum ClientCommand {
     InstanceLockResponse {
         accept: bool,
     },
+    /// `CMSG_SET_SAVED_INSTANCE_EXTEND` (3.3.5 only): extend a saved raid's bind past its reset,
+    /// or stop extending it. `u32 map, u32 difficulty, u8 extend`.
+    SetSavedInstanceExtend {
+        map: u32,
+        difficulty: u32,
+        extend: bool,
+    },
     /// `MSG_SET_DUNGEON_DIFFICULTY` (3.3.5 only): the dungeon difficulty selection, one u32,
     /// 0-based. The server echoes the same opcode with the accepted one (`ui_instance`).
     SetDungeonDifficulty {

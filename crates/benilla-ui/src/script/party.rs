@@ -25,8 +25,9 @@ pub struct PartyMemberInfo {
     pub guid: u64,
 }
 
-/// One saved raid lockout, `GetSavedInstanceInfo`'s three returns, from `SMSG_RAID_INSTANCE_INFO`
-/// with the `Map.dbc` name resolved by the app ([`UiScript::set_saved_instances`]).
+/// One saved raid lockout, from `SMSG_RAID_INSTANCE_INFO` with the `Map.dbc` facts resolved by
+/// the app ([`UiScript::set_saved_instances`]). 1.12's `GetSavedInstanceInfo` returns the first
+/// three; the 3.3.5 binding (`ChatFrame_Scripts.cpp:1804`) returns ten, from the rest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedInstanceInfo {
     /// The `Map.dbc` name, e.g. `"Molten Core"`.
@@ -34,6 +35,21 @@ pub struct SavedInstanceInfo {
     pub instance: u32,
     /// Seconds until the lockout resets.
     pub reset: u32,
+    /// 3.3.5: the `Map.dbc` id, which `SetSavedInstanceExtend` sends back.
+    pub map: u32,
+    /// 3.3.5: the bind's 0-based difficulty.
+    pub difficulty: u32,
+    /// 3.3.5: the bind is held.
+    pub locked: bool,
+    /// 3.3.5: the bind is extended; `SetSavedInstanceExtend` writes it in place.
+    pub extended: bool,
+    /// 3.3.5: the high word of the 64-bit instance id.
+    pub instance_high: u32,
+    /// 3.3.5: `Map.dbc` `InstanceType` is 2.
+    pub is_raid: bool,
+    /// 3.3.5: `GetMaxPlayersForMap` (`DBClient.cpp:1203`): the `MapDifficulty.dbc` cap, or the
+    /// `Map.dbc` `MaxPlayers` without one. No catalog here loads `MapDifficulty.dbc`.
+    pub max_players: u32,
 }
 
 /// One raid roster row, `GetRaidRosterInfo`'s nine returns in push order (`0x4bb560`). The
@@ -167,6 +183,13 @@ pub enum PartyRequest {
     ReadyCheckAnswer(u8),
     /// `RequestRaidInfo()` (`CMSG_REQUEST_RAID_INFO`).
     RequestRaidInfo,
+    /// `SetSavedInstanceExtend(index, extend)` (3.3.5) after its row resolved:
+    /// `CMSG_SET_SAVED_INSTANCE_EXTEND` with the row's map and 0-based difficulty.
+    SetSavedInstanceExtend {
+        map: u32,
+        difficulty: u32,
+        extend: bool,
+    },
     /// A system line the verb adds in place (`AddChatLine 0x49a870(text, 10)`), its
     /// `CHAT_MSG_SYSTEM` fired before the verb returns: `DoReadyCheck`'s `READY_CHECK_START`
     /// (`0x4bb2c7`, after the arm at `0x4bb2b6`).
@@ -308,6 +331,43 @@ impl super::UiScript {
     pub fn set_saved_instances(&mut self, saved: Vec<SavedInstanceInfo>) {
         self.model_mut().saved_instances = saved;
     }
+}
+
+/// The 3.3.5 `GetSavedInstanceInfo(index)` (`ChatFrame_Scripts.cpp:1804`): name, instance id
+/// (low word), reset seconds, difficulty (1-based), locked, extended, instance id (high word),
+/// is-raid, player cap and difficulty name. A miss answers the reference's ten-value miss
+/// (`nil, 0, nil, 0, false, false, 0, false, 0, ""`). The difficulty name is the
+/// `MapDifficulty.dbc` row's, which no catalog here loads, so it is the no-row answer `""`.
+fn wrath_saved_instance_info(
+    lua: &Lua,
+    row: Option<&SavedInstanceInfo>,
+) -> mlua::Result<MultiValue> {
+    let Some(r) = row else {
+        return Ok(MultiValue::from_vec(vec![
+            Value::Nil,
+            Value::Integer(0),
+            Value::Nil,
+            Value::Integer(0),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Integer(0),
+            Value::Boolean(false),
+            Value::Integer(0),
+            Value::String(lua.create_string("")?),
+        ]));
+    };
+    Ok(MultiValue::from_vec(vec![
+        Value::String(lua.create_string(&r.name)?),
+        Value::Integer(i64::from(r.instance)),
+        Value::Integer(i64::from(r.reset)),
+        Value::Integer(i64::from(r.difficulty) + 1),
+        Value::Boolean(r.locked),
+        Value::Boolean(r.extended),
+        Value::Integer(i64::from(r.instance_high)),
+        Value::Boolean(r.is_raid),
+        Value::Integer(i64::from(r.max_players)),
+        Value::String(lua.create_string("")?),
+    ]))
 }
 
 /// `SetLootMethod`'s usage line (`0x84c42c`).
@@ -973,13 +1033,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetSavedInstanceInfo",
         lua.create_function(|lua, index: Value| {
             let index = number_arg(lua, index, "Usage: GetSavedInstanceInfo(index)")?;
-            let row = {
+            let (row, wrath) = {
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                usize::try_from(index.wrapping_sub(1))
+                let row = usize::try_from(index.wrapping_sub(1))
                     .ok()
                     .and_then(|i| model.saved_instances.get(i))
-                    .cloned()
+                    .cloned();
+                (row, model.target == super::UiTarget::Wrath335)
             };
+            if wrath {
+                return wrath_saved_instance_info(lua, row.as_ref());
+            }
             Ok(match row {
                 Some(r) => MultiValue::from_vec(vec![
                     Value::String(lua.create_string(&r.name)?),
@@ -988,6 +1052,50 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ]),
                 None => super::binding_abi::tuple(&[None, Some(0), None]),
             })
+        })?,
+    )?;
+
+    // `SetSavedInstanceExtend(index, extend)` (3.3.5, `ChatFrame_Scripts.cpp:2365`): a number and
+    // a boolean or its usage; an index past the list does nothing. Otherwise the row's flag is
+    // written in place, the confirmation line prints, and the request goes out.
+    g.set(
+        "SetSavedInstanceExtend",
+        lua.create_function(|lua, (index, extend): (Value, Value)| {
+            const USAGE: &str = "Usage: SetSavedInstanceExtend(index, extend)";
+            let Value::Boolean(extend) = extend else {
+                return Err(mlua::Error::runtime(USAGE));
+            };
+            let index = number_arg(lua, index, USAGE)?;
+            let row = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let Some(row) = usize::try_from(index.wrapping_sub(1))
+                    .ok()
+                    .and_then(|i| model.saved_instances.get_mut(i))
+                else {
+                    return Ok(());
+                };
+                row.extended = extend;
+                row.clone()
+            };
+            let key = if extend {
+                "RAID_INSTANCE_LOCK_EXTENDED"
+            } else {
+                "RAID_INSTANCE_LOCK_NOT_EXTENDED"
+            };
+            if let Some(template) = global(lua, key) {
+                let text = fill(&template, &[Arg::S(&row.name)]);
+                if !text.is_empty() {
+                    super::tick::show_chat_line_into(lua, key, text);
+                }
+            }
+            call(
+                lua,
+                PartyRequest::SetSavedInstanceExtend {
+                    map: row.map,
+                    difficulty: row.difficulty,
+                    extend,
+                },
+            )
         })?,
     )?;
 
@@ -2281,6 +2389,78 @@ mod tests {
         assert_eq!(s.take_party_requests(), [], "the deadline reached");
     }
 
+    /// The 3.3.5 `GetSavedInstanceInfo` answers ten values from the 22-byte row, and a miss its
+    /// ten-value tuple. `SetSavedInstanceExtend` writes the flag in place, prints its line with
+    /// the map's name, and sends the row's map and 0-based difficulty.
+    #[test]
+    fn the_wrath_saved_raid_binding_has_ten_values_and_extends() {
+        use crate::script::{SavedInstanceInfo, UiTarget};
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.keep_calls();
+        s.set_saved_instances(vec![SavedInstanceInfo {
+            name: "Naxxramas".into(),
+            instance: 7,
+            reset: 3_600,
+            map: 533,
+            difficulty: 1,
+            locked: true,
+            extended: false,
+            instance_high: 1,
+            is_raid: true,
+            max_players: 25,
+        }]);
+        let row = "local n, id, r, d, l, e, hi, raid, cap, dn = GetSavedInstanceInfo(1) \
+                   return n, id, r, d, l, e, hi, raid, cap, dn";
+        assert_eq!(
+            s.eval::<(String, i64, i64, i64, bool, bool, i64, bool, i64, String)>(row)
+                .unwrap(),
+            (
+                "Naxxramas".into(),
+                7,
+                3_600,
+                2,
+                true,
+                false,
+                1,
+                true,
+                25,
+                String::new()
+            )
+        );
+        assert_eq!(s.arity("GetSavedInstanceInfo(2)").unwrap(), 10, "the miss");
+        assert!(s
+            .eval::<bool>("return select(5, GetSavedInstanceInfo(2)) == false")
+            .unwrap());
+
+        s.run(r#"RAID_INSTANCE_LOCK_EXTENDED = "Your lock for %s is extended.""#)
+            .unwrap();
+        assert!(
+            s.run("SetSavedInstanceExtend(1, 1)").is_err(),
+            "a number is no boolean"
+        );
+        s.run("SetSavedInstanceExtend(2, true)").unwrap();
+        assert_eq!(s.take_party_requests(), [], "past the list: nothing");
+        s.run("SetSavedInstanceExtend(1, true)").unwrap();
+        assert_eq!(
+            s.take_party_requests(),
+            [PartyRequest::SetSavedInstanceExtend {
+                map: 533,
+                difficulty: 1,
+                extend: true
+            }]
+        );
+        assert_eq!(
+            s.take_shown_chat_lines(),
+            vec![(
+                "RAID_INSTANCE_LOCK_EXTENDED",
+                "Your lock for Naxxramas is extended.".to_string()
+            )]
+        );
+        assert!(s
+            .eval::<bool>("return select(6, GetSavedInstanceInfo(1))")
+            .unwrap());
+    }
+
     #[test]
     fn saved_instance_info_reads_the_pushed_list() {
         use crate::script::SavedInstanceInfo;
@@ -2291,11 +2471,13 @@ mod tests {
                 name: "Molten Core".into(),
                 instance: 1234,
                 reset: 86_400,
+                ..SavedInstanceInfo::default()
             },
             SavedInstanceInfo {
                 name: "Onyxia's Lair".into(),
                 instance: 77,
                 reset: 3_600,
+                ..SavedInstanceInfo::default()
             },
         ]);
         assert_eq!(s.eval::<i64>("return GetNumSavedInstances()").unwrap(), 2);
