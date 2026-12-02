@@ -251,8 +251,92 @@ pub struct WrathLfgPlayerDungeon {
     pub items: Vec<WrathLfgRewardItem>,
 }
 
-/// The 3.3.5a Dungeon Finder state held on [`Model`].
+/// One LFR browser player row after the server's full/differential updates have been merged.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WrathLfrPlayer {
+    pub guid: u64,
+    pub name: String,
+    pub area_name: String,
+    pub class_name: String,
+    pub class_file: Option<String>,
+    pub level: u8,
+    pub class: u8,
+    /// The character-info word the client treats as online state (`unk_0064`).
+    pub online: u32,
+    pub talents: [u8; 3],
+    pub armor: u32,
+    pub spell_damage: u32,
+    pub spell_heal: u32,
+    pub crit_rating_melee: u32,
+    pub crit_rating_ranged: u32,
+    pub crit_rating_spell: u32,
+    pub mp5: f64,
+    pub mp5_combat: f64,
+    pub attack_power: u32,
+    pub agility: u32,
+    pub health: u32,
+    pub mana: u32,
+    pub average_item_level: f64,
+    pub defense_skill: u32,
+    pub dodge_rating: u32,
+    pub block_rating: u32,
+    pub parry_rating: u32,
+    pub haste_rating: u32,
+    pub expertise_rating: u32,
+    pub comment: String,
+    /// The wire group-leader flag, exposed by `AddLFGPlayerInfo` as `m_leader`.
+    pub is_leader: bool,
+    pub group: Option<u64>,
+    pub roles: u8,
+    pub area: u32,
+    pub status: u8,
+    pub encounter_mask: u32,
+}
+
+/// One LFR group row and its leader row, keyed by the group guid.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrathLfrGroup {
+    pub guid: u64,
+    pub comment: String,
+    pub roles: [u8; 3],
+    pub encounter_mask: u32,
+    pub members: Vec<u64>,
+}
+
+/// The 3.3.5a Looking for Raid search state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrathLfrState {
+    pub joined_id: u32,
+    pub lfg_type: u32,
+    pub dungeon_id: u32,
+    pub total_groups: u32,
+    pub total_players: u32,
+    pub groups: Vec<WrathLfrGroup>,
+    pub players: Vec<WrathLfrPlayer>,
+    /// `true` makes the stock result order players first, then groups.
+    pub players_first: bool,
+    /// The selected stock sort column: zone, level, class, name, tank, healer, damage.
+    pub sort_kind: u8,
+    pub sort_descending: bool,
+}
+
+impl Default for WrathLfrState {
+    fn default() -> Self {
+        Self {
+            joined_id: 0,
+            lfg_type: 0,
+            dungeon_id: 0,
+            total_groups: 0,
+            total_players: 0,
+            groups: Vec::new(),
+            players: Vec::new(),
+            players_first: true,
+            sort_kind: 0,
+            sort_descending: false,
+        }
+    }
+}
+
 pub struct WrathLfgState {
     /// `PLAYER_ROLE_*` bitmask (`0x01` leader, `0x02` tank, `0x04` healer, `0x08` damage).
     pub roles: u8,
@@ -416,6 +500,21 @@ pub enum WrathScopedCommand {
         world_generation: u64,
     },
     LfgLeave {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    LfrJoin {
+        joined_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    LfrLeave {
+        joined_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    LfrSort {
+        players_first: bool,
         session_epoch: u64,
         world_generation: u64,
     },
@@ -992,6 +1091,12 @@ pub(crate) struct Model {
     pub(crate) calendar_fetches: std::collections::VecDeque<(u64, u64)>,
     /// 3.3.5a Dungeon Finder state and outbound scoped LFG/vehicle command queue.
     pub(crate) wrath_lfg: WrathLfgState,
+    /// 3.3.5a Looking for Raid browser state and outbound search commands.
+    pub(crate) wrath_lfr: WrathLfrState,
+    /// Server revision last projected into the UI model.
+    pub(crate) wrath_lfr_server_revision: u64,
+    /// A local join/leave reset remains visible until a newer server list arrives.
+    pub(crate) wrath_lfr_refresh_pending: bool,
     /// `RequestLFDPartyLockInfo`'s three-in-ten-seconds throttle state.
     pub(crate) lfg_party_lock_requests: u32,
     pub(crate) lfg_party_lock_request_at: f64,
@@ -2201,6 +2306,9 @@ impl Model {
             wrath_scope: None,
             calendar_fetches: std::collections::VecDeque::new(),
             wrath_lfg: WrathLfgState::default(),
+            wrath_lfr: WrathLfrState::default(),
+            wrath_lfr_server_revision: 0,
+            wrath_lfr_refresh_pending: false,
             lfg_party_lock_requests: 0,
             lfg_party_lock_request_at: 0.0,
             lfg_player_lock_requests: 0,

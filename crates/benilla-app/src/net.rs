@@ -1987,6 +1987,18 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_LFG_LFR_JOIN`, carrying the packed `(type << 24) | id` search id.
+    LfgLfrJoin {
+        joined_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_LFG_LFR_LEAVE`, carrying the current packed search id.
+    LfgLfrLeave {
+        joined_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_LFG_PROPOSAL_RESULT`, scoped to the active Wrath world generation.
     LfgProposalResult {
         proposal_id: u32,

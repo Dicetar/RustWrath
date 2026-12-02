@@ -707,6 +707,10 @@ pub const MSG_RAID_READY_CHECK_CONFIRM_SERVER: u16 = 0x3AE;
 /// arm gets a distinct `u16` name.
 pub const CMSG_LFG_JOIN: u32 = 0x35C;
 pub const CMSG_LFG_LEAVE: u32 = 0x35D;
+/// 12340 Looking for Raid browser join/leave, distinct from Dungeon Finder above.
+pub const CMSG_LFG_LFR_JOIN: u32 = 0x35E;
+pub const CMSG_LFG_LFR_LEAVE: u32 = 0x35F;
+pub const SMSG_UPDATE_LFG_LIST: u16 = 0x360;
 pub const SMSG_LFG_PROPOSAL_UPDATE: u16 = 0x361;
 pub const CMSG_LFG_PROPOSAL_RESULT: u32 = 0x362;
 pub const SMSG_LFG_JOIN_RESULT: u16 = 0x364;
@@ -820,7 +824,6 @@ pub const SMSG_SERVER_FIRST_ACHIEVEMENT: u16 = 0x498; // Opcodes.h:1206
 /// Dungeon finder messages beyond the join/queue/proposal set above (`LFGHandler.cpp:390-616`,
 /// `LFGMgr.cpp:1050-1433`).
 pub const SMSG_LFG_TELEPORT_DENIED: u16 = 0x200; // Opcodes.h:542
-pub const SMSG_UPDATE_LFG_LIST: u16 = 0x360; // Opcodes.h:894
 pub const SMSG_LFG_ROLE_CHECK_UPDATE: u16 = 0x363; // Opcodes.h:897
 pub const SMSG_LFG_BOOT_PROPOSAL_UPDATE: u16 = 0x36D; // Opcodes.h:907
 

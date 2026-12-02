@@ -1,19 +1,18 @@
 # Wrath raid browser (LFR): the list and its eight natives
 
-Status: in progress
+Status: implementation complete; awaiting commit, CI, and ordinary landing
 Owner: Pi / Claude Opus 5.5
 Branch: feat/wrath-lfr-browser
 Issue: none
-Next: finish the 12340 native survey, implement the smallest complete LFR list/model/feed/native slice, and run source-only checks
-Files: crates/benilla-protocol-wrath/src/gameplay/raid_browser.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_lfr.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
+Next: commit and push, synchronize normally, run the single serialized CI validation, and land through the ordinary workflow
+Files: crates/benilla-protocol-wrath/src/gameplay/raid_browser.rs, crates/benilla-ui/src/script/model.rs, crates/benilla-ui/src/script/wrath_natives.rs, crates/benilla-app/src/wrath.rs, crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs, crates/benilla-app/src/net.rs, crates/benilla-app/src/net/io.rs
 
 Review area 7, task 10a (P2). `SMSG_UPDATE_LFG_LIST` (0x360) is decoded in
 `gameplay/raid_browser.rs` (`RaidBrowserList` with groups, players, characters, binds, area,
 status, comment, encounter mask) and maps to `Vec::new()` in `translate_gameplay`. None of the
 `SearchLFG*` natives exist, and `IsListedInLFR` is a constant false.
 
-Parked with no code written: the session's context is nearly spent, so the claim stops at the
-survey below. The branch holds only this note.
+The implementation is complete in the assigned worktree. The branch adds the scoped wire, world, feed, model, native, protected-action, and join/leave command paths described below.
 
 ## Survey so far (12340 client, `WoW/Source/Ui/LFGInfo_Scripts.cpp`)
 
@@ -44,28 +43,18 @@ Helpers the rows read:
 - `PushDungeonEncounterInfo(L, mapId, difficulty, index, mask)` (`CGLookingForGroup.cpp:…`):
   `(name, icon, completed)` or three nils.
 
-## Next step, exactly
+## Completed implementation
 
-1. Read `SearchLFGGetResults`, `SearchLFGGetPartyResults`, `SearchLFGJoin`, `SearchLFGSort`,
-   `GetLFGInfoByIndex`'s tail and `AddLFGPlayerInfo`'s tail in `LFGInfo_Scripts.cpp`, and
-   `JoinLFGSearch`/`LeaveLFGSearch` in `CGLookingForGroup.cpp`.
-2. Check `opcode.rs` for `CMSG_LFG_LFR_JOIN`/`LEAVE` (0x35E/0x35F per the draft) and
-   `SMSG_UPDATE_LFG_LIST` (0x360, present).
-3. Build the owner on `WrathWorldView` (`lfr_browser: Option<RaidBrowserList>` + serial,
-   cleared with the scope), push it into a new `benilla-ui/src/script/wrath_lfr.rs` model, and
-   write the eight natives there against the bodies above; `IsListedInLFR` then reads the list.
-4. Feed: fire `UPDATE_LFG_LIST`/`UPDATE_LFG_LIST_INCREMENTAL` (0x360 is the full list; the
-   incremental opcode is 0x… in `opcode.rs`) once per list packet, as `ClearSearchResults`
-   does (`CGLookingForGroup.cpp:704`).
-5. Joins/leaves go through the scoped-command path (`WrathScopedCommand::LfrJoin { lfg_id }`,
-   `LfrLeave`) drained in `wrath_rune_calendar_feed.rs` next to my LFG arms.
-6. Tests: the owner/generation, one feed test, and two native tests (results row, join send).
+1. Added the 12340 LFR tuple, party-index, 1-based result, sorting, joined-ID, and encounter-result native behavior. Encounter results remain three nils because this repository has no DungeonEncounter catalog seam.
+2. Added `CMSG_LFG_LFR_JOIN` (`0x35E`), `CMSG_LFG_LFR_LEAVE` (`0x35F`), and the existing `SMSG_UPDATE_LFG_LIST` (`0x360`) ownership, plus packed little-endian encoders and scoped app commands.
+3. Added `WrathWorldView::lfr` with full/differential GUID merging, removals, total counts, group membership, leader ordering, and scope cleanup.
+4. Added the feed projection, `UPDATE_LFG_LIST` delivery, name/area/class enrichment, and state-backed `IsListedInLFR`.
+5. Added protected action 9 handling for `SearchLFGJoin` and `SearchLFGLeave`.
+6. Join and leave now clear the local snapshot and signal `UPDATE_LFG_LIST` immediately, while a UI revision latch prevents the feed from reprojecting the stale world snapshot until a newer `SMSG_UPDATE_LFG_LIST` arrives.
+7. Validation completed: `cargo fmt --all` and `git diff --check` pass. A targeted explicit-compiler build reached dependency compilation but was blocked by pre-existing shared target artifacts built by rustc 1.83 while the pinned compiler is rustc 1.98.1; no target cleanup was performed. Owner game-client runtime validation remains open.
 
-## Not modelled (so far)
+## Deliberate limits and validation
 
-- The `LfgDungeonsRec`/encounter DBC lookups: the model's `lfg_dungeons` rows and a new
-  encounter list are needed for names and icons; confirm what `crates/benilla-app` already holds
-  before inventing a store.
-- `SearchLFGSort`'s CVar-backed ordering (`m_unkBEA820`), unless the frame works without it.
-
-No local Cargo, client or server run. Nothing on this branch is compiled.
+- `SearchLFGGetEncounterResults` returns nil slots because no DungeonEncounter catalog seam exists; names and icons are not fabricated.
+- The local Rust build remains environment-blocked by incompatible shared target artifacts and the concurrent rustup/toolchain repair. No target cleanup was performed.
+- Owner game-client runtime validation remains open.

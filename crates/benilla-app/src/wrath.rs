@@ -77,7 +77,9 @@ use benilla_protocol::{
 };
 use benilla_protocol_wrath::cast_failure;
 use benilla_protocol_wrath::gameplay::{self, ServerEvent as WrathGameplayEvent};
-use benilla_ui::script::{QuestSlotView, QUEST_LOG_SLOTS};
+use benilla_ui::script::{
+    QuestSlotView, WrathLfrGroup, WrathLfrPlayer, WrathLfrState, QUEST_LOG_SLOTS,
+};
 use benilla_wm_native::{
     ActionBridge, ActionCorrelation, ActionEvidence, ActionIntent, ActionRequest, ActionResult,
     ActionStatus,
@@ -892,6 +894,12 @@ pub enum WrathFeedEvent {
         status: u16,
         serial: u32,
         payload: Vec<u8>,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `SMSG_UPDATE_LFG_LIST`: the scoped Looking for Raid browser snapshot or differential.
+    RaidBrowserList {
+        list: gameplay::raid_browser::RaidBrowserList,
         session_epoch: u64,
         world_generation: u64,
     },
@@ -2912,6 +2920,149 @@ pub struct WrathCalendarCommandResult {
     pub param: Option<String>,
 }
 
+const LFR_COMMENT: u32 = 0x02;
+const LFR_GROUPLEADER: u32 = 0x04;
+const LFR_GROUPGUID: u32 = 0x08;
+const LFR_ROLES: u32 = 0x10;
+const LFR_AREA: u32 = 0x20;
+const LFR_STATUS: u32 = 0x40;
+const LFR_BINDED: u32 = 0x80;
+
+fn merge_lfr_player(
+    old: Option<WrathLfrPlayer>,
+    row: &gameplay::raid_browser::RaidBrowserPlayer,
+) -> WrathLfrPlayer {
+    let mut out = old.unwrap_or_else(|| WrathLfrPlayer {
+        guid: row.guid,
+        ..WrathLfrPlayer::default()
+    });
+    out.guid = row.guid;
+    if let Some(c) = &row.character {
+        out.level = c.level;
+        out.class = c.class;
+        out.online = c.online;
+        out.talents = c.talents;
+        out.armor = c.armor;
+        out.spell_damage = c.spell_damage;
+        out.spell_heal = c.spell_heal;
+        out.crit_rating_melee = c.crit_rating_melee;
+        out.crit_rating_ranged = c.crit_rating_ranged;
+        out.crit_rating_spell = c.crit_rating_spell;
+        out.mp5 = f64::from(c.mp5);
+        out.mp5_combat = f64::from(c.mp5_combat);
+        out.attack_power = c.attack_power;
+        out.agility = c.agility;
+        out.health = c.health;
+        out.mana = c.mana;
+        out.average_item_level = f64::from(c.average_item_level);
+        out.defense_skill = c.defense_skill;
+        out.dodge_rating = c.dodge_rating;
+        out.block_rating = c.block_rating;
+        out.parry_rating = c.parry_rating;
+        out.haste_rating = c.haste_rating;
+        out.expertise_rating = c.expertise_rating;
+    }
+    if row.flags & LFR_COMMENT != 0 {
+        out.comment = row.comment.clone().unwrap_or_default();
+    }
+    if row.flags & LFR_GROUPLEADER != 0 {
+        out.is_leader = row.is_lfm.unwrap_or(false);
+    }
+    if row.flags & LFR_GROUPGUID != 0 {
+        out.group = row.group;
+    }
+    if row.flags & LFR_ROLES != 0 {
+        out.roles = row.roles.unwrap_or_default();
+    }
+    if row.flags & LFR_AREA != 0 {
+        out.area = row.area.unwrap_or_default();
+    }
+    if row.flags & LFR_STATUS != 0 {
+        out.status = row.status.unwrap_or_default();
+    }
+    if row.flags & LFR_BINDED != 0 {
+        out.encounter_mask = row.bind.map_or(0, |bind| bind.encounter_mask);
+    }
+    out
+}
+
+fn merge_lfr_group(
+    old: Option<WrathLfrGroup>,
+    row: &gameplay::raid_browser::RaidBrowserGroup,
+) -> WrathLfrGroup {
+    let mut out = old.unwrap_or_else(|| WrathLfrGroup {
+        guid: row.guid,
+        ..WrathLfrGroup::default()
+    });
+    out.guid = row.guid;
+    if row.flags & LFR_COMMENT != 0 {
+        out.comment = row.comment.clone().unwrap_or_default();
+    }
+    if row.flags & LFR_ROLES != 0 {
+        out.roles = row.roles.unwrap_or_default();
+    }
+    if row.flags & LFR_BINDED != 0 {
+        out.encounter_mask = row.bind.map_or(0, |bind| bind.encounter_mask);
+    }
+    out
+}
+
+fn apply_lfr_list(state: &mut WrathLfrState, list: gameplay::raid_browser::RaidBrowserList) {
+    if !list.is_update {
+        state.groups.clear();
+        state.players.clear();
+    }
+    state.lfg_type = list.lfg_type;
+    state.dungeon_id = list.dungeon_id;
+    state.total_groups = list.total_groups;
+    state.total_players = list.total_players;
+    for guid in list.removed {
+        state.groups.retain(|group| group.guid != guid);
+        state.players.retain(|player| player.guid != guid);
+    }
+    for row in list.groups {
+        let old = state.groups.iter().position(|group| group.guid == row.guid);
+        let previous = old.map(|index| state.groups[index].clone());
+        let group = merge_lfr_group(previous, &row);
+        if let Some(index) = old {
+            state.groups[index] = group;
+        } else {
+            state.groups.push(group);
+        }
+    }
+    for row in list.players {
+        let old = state
+            .players
+            .iter()
+            .position(|player| player.guid == row.guid);
+        let previous = old.map(|index| state.players[index].clone());
+        let player = merge_lfr_player(previous, &row);
+        if let Some(index) = old {
+            state.players[index] = player;
+        } else {
+            state.players.push(player);
+        }
+    }
+    for group in &mut state.groups {
+        group.members = state
+            .players
+            .iter()
+            .filter(|player| player.group == Some(group.guid))
+            .map(|player| player.guid)
+            .collect::<Vec<_>>();
+        group.members.sort_by_key(|guid| {
+            (
+                !state
+                    .players
+                    .iter()
+                    .find(|player| player.guid == *guid)
+                    .is_some_and(|player| player.is_leader),
+                *guid,
+            )
+        });
+    }
+}
+
 /// The drained replicated world, as the Input/Stream/Presentation stages read it. Maintained
 /// by the Net-stage drain; a world-generation change clears the entity map before anything
 /// downstream runs this frame.
@@ -3127,6 +3278,10 @@ pub struct WrathWorldView {
     pub last_inventory_failure: Option<crate::wrath_native::WrathInventoryFailure>,
     /// Bounded WMC1 v3 (`SMSG_MULTICLASS_REPLY`, `0x51A`) replies awaiting `MulticlassPoll`.
     pub multiclass_replies: VecDeque<(u16, u16, u32, Vec<u8>)>,
+    /// The merged Looking for Raid browser state in this scope.
+    pub lfr: WrathLfrState,
+    /// Number of `SMSG_UPDATE_LFG_LIST` packets applied in this scope.
+    pub lfr_revision: u64,
     /// The last decoded `SMSG_LFG_JOIN_RESULT` in this scope.
     pub lfg_join_result: Option<gameplay::wrath_systems::LfgJoinResult>,
     /// The last decoded `SMSG_LFG_QUEUE_STATUS` in this scope.
@@ -3299,6 +3454,8 @@ impl Default for WrathWorldView {
             last_cast_end: None,
             last_inventory_failure: None,
             multiclass_replies: VecDeque::new(),
+            lfr: WrathLfrState::default(),
+            lfr_revision: 0,
             lfg_join_result: None,
             lfg_queue_status: None,
             lfg_update_player: None,
@@ -4178,6 +4335,8 @@ impl WrathWorldView {
         self.totems = [None; 4];
         self.threat.clear();
         self.calendar = None;
+        self.lfr = WrathLfrState::default();
+        self.lfr_revision = 0;
         self.calendar_fetched = false;
         self.calendar_revision = 0;
         self.last_calendar_command_result = None;
@@ -7075,7 +7234,8 @@ fn translate_gameplay(
         WrathGameplayEvent::PvpLogData(log) => vec![wrath_pvp_log_data(*log)],
         // Calendar, rune, and LFG records are consumed by `WrathWorldView` through `WrathFeedEvent`,
         // so they return empty here.
-        WrathGameplayEvent::LfgJoinResult(_)
+        WrathGameplayEvent::RaidBrowserList(_)
+        | WrathGameplayEvent::LfgJoinResult(_)
         | WrathGameplayEvent::LfgQueueStatus(_)
         | WrathGameplayEvent::LfgUpdatePlayer(_)
         | WrathGameplayEvent::LfgUpdateParty(_)
@@ -7109,11 +7269,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, guild bank,
-        // calendar event detail and alerts, instance binds and boss frames, raid browser, realm
-        // firsts, barber shop, item refunds and the Wintergrasp battlefield manager. Each needs its
-        // own owner before it reaches the UI.
-        WrathGameplayEvent::RaidBrowserList(_)
-        | WrathGameplayEvent::ArenaTeamQueryResponse(_)
+        // calendar event detail and alerts, instance binds and boss frames, realm firsts, barber
+        // shop, item refunds and the Wintergrasp battlefield manager.
+        WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
         | WrathGameplayEvent::ArenaTeamInvite(_)
@@ -8651,6 +8809,40 @@ fn wrath_tap_commands(
                     Some((
                         benilla_protocol_wrath::opcode::CMSG_LFG_LEAVE,
                         gameplay::wrath_systems::encode_lfg_leave(),
+                    ))
+                }
+            }
+            ClientCommand::LfgLfrJoin {
+                joined_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_LFR_JOIN,
+                        gameplay::wrath_systems::encode_lfg_lfr_join(joined_id),
+                    ))
+                }
+            }
+            ClientCommand::LfgLfrLeave {
+                joined_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_LFG_LFR_LEAVE,
+                        gameplay::wrath_systems::encode_lfg_lfr_leave(joined_id),
                     ))
                 }
             }
@@ -11776,6 +11968,21 @@ fn wrath_net_drain(
                     }
                     view.multiclass_replies
                         .push_back((op, status, serial, payload));
+                }
+            }
+            WrathFeedEvent::RaidBrowserList {
+                list,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    apply_lfr_list(&mut view.lfr, list);
+                    view.lfr_revision = view.lfr_revision.saturating_add(1);
                 }
             }
             WrathFeedEvent::LfgJoinResult {
@@ -17543,6 +17750,13 @@ fn run_recorded_session(
                                     push_session_event(&events_out, &session, event);
                                 }
                             }
+                        }
+                        Ok(WrathGameplayEvent::RaidBrowserList(list)) => {
+                            feed.push_event(WrathFeedEvent::RaidBrowserList {
+                                list: *list,
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
                         }
                         Ok(WrathGameplayEvent::LfgJoinResult(result)) => {
                             feed.push_event(WrathFeedEvent::LfgJoinResult {

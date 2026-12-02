@@ -256,6 +256,21 @@ pub fn encode_lfg_set_boot_vote(vote: bool) -> Vec<u8> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Looking for Raid browser: client packets
+// ---------------------------------------------------------------------------------------------
+
+/// `CMSG_LFG_LFR_JOIN` (`CGLookingForGroup::JoinLFGSearch`): one packed LFR id. The high byte is
+/// the LFG type and the low 24 bits are the `LfgDungeons.dbc` id.
+pub fn encode_lfg_lfr_join(joined_id: u32) -> Vec<u8> {
+    joined_id.to_le_bytes().to_vec()
+}
+
+/// `CMSG_LFG_LFR_LEAVE` (`CGLookingForGroup::LeaveLFGSearch`): the current packed search id.
+pub fn encode_lfg_lfr_leave(joined_id: u32) -> Vec<u8> {
+    joined_id.to_le_bytes().to_vec()
+}
+
+// ---------------------------------------------------------------------------------------------
 // Dungeon finder: server packets
 // ---------------------------------------------------------------------------------------------
 

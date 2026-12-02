@@ -109,6 +109,10 @@ pub struct RaidBrowserList {
     /// `LFG_TYPE_RAID` (2) from AzerothCore.
     pub lfg_type: u32,
     pub dungeon_id: u32,
+    /// Total groups reported by the server, before rows are paged into this update.
+    pub total_groups: u32,
+    /// Total players reported by the server, before rows are paged into this update.
+    pub total_players: u32,
     /// A difference against the previous list rather than a full one.
     pub is_update: bool,
     /// Player guids that left the list; only an update carries them.
@@ -262,7 +266,7 @@ pub fn read_update_lfg_list(body: &[u8]) -> Result<RaidBrowserList> {
         MAX_RAID_BROWSER_ROWS,
         "raid browser group count",
     )?;
-    let _unknown = r.u32()?;
+    let total_groups = r.u32()?;
     let mut groups = Vec::with_capacity(group_count);
     for _ in 0..group_count {
         groups.push(read_group(&mut r)?);
@@ -272,7 +276,7 @@ pub fn read_update_lfg_list(body: &[u8]) -> Result<RaidBrowserList> {
         MAX_RAID_BROWSER_ROWS,
         "raid browser player count",
     )?;
-    let _unknown = r.u32()?;
+    let total_players = r.u32()?;
     let mut players = Vec::with_capacity(player_count);
     for _ in 0..player_count {
         players.push(read_player(&mut r)?);
@@ -281,6 +285,8 @@ pub fn read_update_lfg_list(body: &[u8]) -> Result<RaidBrowserList> {
     Ok(RaidBrowserList {
         lfg_type,
         dungeon_id,
+        total_groups,
+        total_players,
         is_update,
         removed,
         groups,

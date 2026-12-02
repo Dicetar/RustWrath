@@ -8,10 +8,12 @@ use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
     ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
     WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
-    WrathLfgRoleCheckState, WrathTotemSlot,
+    WrathLfgRoleCheckState, WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathTotemSlot,
 };
 use bevy::prelude::*;
 
+use crate::area::AreaTableRes;
+use crate::chr_classes::ChrClassTable;
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::{ClientCommand, NetCommands};
@@ -173,6 +175,8 @@ pub(crate) fn feed(
         Option<Res<'static, Spells>>,
         Option<Res<'static, GroupState>>,
         Option<Res<'static, NameCache>>,
+        Option<Res<'static, AreaTableRes>>,
+        Option<Res<'static, ChrClassTable>>,
         Option<Res<'static, Items>>,
         Option<Res<'static, ChatLog>>,
     )>,
@@ -183,9 +187,10 @@ pub(crate) fn feed(
     mut teleport_delivered: Local<ScopedSerial>,
     mut refund_delivered: Local<ScopedSerial>,
     mut refund_result_delivered: Local<ScopedSerial>,
+    mut lfr_scope: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
-        let (world, clock, net, seats, spells, group, names, items, chat) = p;
+        let (world, clock, net, seats, spells, group, names, areas, classes, items, chat) = p;
         let Some(script) = script else {
             return;
         };
@@ -384,6 +389,31 @@ pub(crate) fn feed(
             queue_status,
             proposal,
         );
+        let mut lfr = world.lfr.clone();
+        for player in &mut lfr.players {
+            player.name = roster_name(names.as_deref(), group.as_deref(), player.guid)
+                .unwrap_or_else(|| "UNKNOWN".to_string());
+            player.area_name = areas
+                .as_deref()
+                .and_then(|areas| areas.0.name(player.area))
+                .unwrap_or("UNKNOWN")
+                .to_string();
+            if let Some(classes) = classes.as_deref() {
+                player.class_name = classes
+                    .0
+                    .name(u32::from(player.class))
+                    .unwrap_or("UNKNOWN")
+                    .to_string();
+                player.class_file = classes
+                    .0
+                    .file(u32::from(player.class))
+                    .map(ToString::to_string);
+            } else {
+                player.class_name = "UNKNOWN".to_string();
+                player.class_file = None;
+            }
+        }
+        script.set_wrath_lfr_state(&lfr, world.lfr_revision);
         let party_lock = world.lfg_party_lock.as_ref().map_or_else(Vec::new, |rows| {
             rows.iter()
                 .map(|m| benilla_ui::script::WrathLfgPartyLock {
@@ -682,6 +712,15 @@ pub(crate) fn feed(
             lock_info_delivered.serial = world.lfg_lock_info_serial;
         }
 
+        let lfr_pending = scoped_pending(world.lfr_revision, &mut lfr_scope, scope);
+        if lfr_pending > 0 {
+            let count = lfr_pending.min(WRATH_LFG_EVENT_CAPACITY as u64);
+            for _ in 0..count {
+                fires.post("UPDATE_LFG_LIST", Vec::new());
+            }
+            lfr_scope.serial = world.lfr_revision;
+        }
+
         let fetches = script.take_calendar_fetches();
         let scoped_commands = script.take_wrath_scoped_commands();
         if fetches.is_empty() && scoped_commands.is_empty() {
@@ -738,6 +777,33 @@ pub(crate) fn feed(
                         world_generation,
                     });
                 }
+                C::LfrJoin {
+                    joined_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgLfrJoin {
+                        joined_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfrLeave {
+                    joined_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::LfgLfrLeave {
+                        joined_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::LfrSort { .. } => {}
                 C::LfgProposalResult {
                     proposal_id,
                     accept,

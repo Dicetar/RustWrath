@@ -1961,6 +1961,8 @@ pub(super) fn writer_loop(
                         | ClientCommand::EquipmentSetUse(_)
                         | ClientCommand::LfgJoin { .. }
                         | ClientCommand::LfgLeave { .. }
+                        | ClientCommand::LfgLfrJoin { .. }
+                        | ClientCommand::LfgLfrLeave { .. }
                         | ClientCommand::LfgProposalResult { .. }
                         | ClientCommand::SetLfgComment { .. }
                         | ClientCommand::LfgSetRoles { .. }

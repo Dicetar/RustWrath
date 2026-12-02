@@ -399,7 +399,8 @@ pub use model::{
     WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
     WrathLfgProposalMemberState, WrathLfgProposalState, WrathLfgQueueStatusState,
     WrathLfgRewardItem, WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathLfgState,
-    WrathMirrorTimerSlot, WrathScopedCommand, WrathTotemSlot, WrathWorldPvpQueueSlot,
+    WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathMirrorTimerSlot, WrathScopedCommand,
+    WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 pub use model::{WrathCurrencyRow, WrathCurrencyState};
 pub use party::{

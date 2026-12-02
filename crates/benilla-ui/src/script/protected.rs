@@ -270,24 +270,26 @@ fn refuse(lua: &Lua, context: &Context) {
 /// `RunScript` chunk, or `ADDON_ACTION_FORBIDDEN` with the addon's name and `"<function>()"`, is
 /// signalled once at a time (its static `showing`, shared here with [`refuse`]'s latch), and the
 /// verb is refused. Whether it refused.
-pub(crate) fn forbid_tainted(lua: &Lua, function: &str) -> bool {
-    let context = taint::current(lua);
-    if context == Context::Client {
-        return false;
-    }
+fn signal_tainted_action(
+    lua: &Lua,
+    context: &Context,
+    macro_event: &str,
+    addon_event: &str,
+    function: &str,
+) {
     {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         if std::mem::replace(&mut model.protected.refusing, true) {
-            return true;
+            return;
         }
     }
     let called = ScriptValue::Str(format!("{function}()"));
     match context {
-        Context::Macro => fire_event_into(lua, "MACRO_ACTION_FORBIDDEN", vec![called]),
+        Context::Macro => fire_event_into(lua, macro_event, vec![called]),
         Context::Addon(name) => fire_event_into(
             lua,
-            "ADDON_ACTION_FORBIDDEN",
-            vec![ScriptValue::Str(name), called],
+            addon_event,
+            vec![ScriptValue::Str(name.clone()), called],
         ),
         Context::Client => {}
     }
@@ -295,7 +297,42 @@ pub(crate) fn forbid_tainted(lua: &Lua, function: &str) -> bool {
         .expect("model app_data")
         .protected
         .refusing = false;
+}
+
+pub(crate) fn forbid_tainted(lua: &Lua, function: &str) -> bool {
+    let context = taint::current(lua);
+    if context == Context::Client {
+        return false;
+    }
+    signal_tainted_action(
+        lua,
+        &context,
+        "MACRO_ACTION_FORBIDDEN",
+        "ADDON_ACTION_FORBIDDEN",
+        function,
+    );
     true
+}
+
+/// `CGGameUI::CanPerformAction(9)`: LFR join and leave are allowed from stock/input code, and
+/// from tainted code only while a binding, button click, or edit-box Enter handler is running.
+/// A tainted call outside those input events raises the corresponding blocked-action event.
+pub(crate) fn can_perform_action(lua: &Lua, action: u8, function: &str) -> bool {
+    if action != 9 {
+        return true;
+    }
+    let context = taint::current(lua);
+    if context == Context::Client || events(lua).any() {
+        return true;
+    }
+    signal_tainted_action(
+        lua,
+        &context,
+        "MACRO_ACTION_BLOCKED",
+        "ADDON_ACTION_BLOCKED",
+        function,
+    );
+    false
 }
 
 impl UiScript {

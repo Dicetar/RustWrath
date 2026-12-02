@@ -9,6 +9,71 @@ use mlua::{Lua, MultiValue, Value};
 
 use super::{CursorPayload, Model};
 
+fn compare_lfr_players(
+    left: &super::model::WrathLfrPlayer,
+    right: &super::model::WrathLfrPlayer,
+    kind: u8,
+) -> std::cmp::Ordering {
+    let ordering = match kind {
+        0 => left
+            .area_name
+            .to_ascii_lowercase()
+            .cmp(&right.area_name.to_ascii_lowercase()),
+        1 => left.level.cmp(&right.level),
+        2 => left
+            .class_name
+            .to_ascii_lowercase()
+            .cmp(&right.class_name.to_ascii_lowercase()),
+        3 => left
+            .name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase()),
+        4 => (right.roles & 0x02 != 0).cmp(&(left.roles & 0x02 != 0)),
+        5 => (right.roles & 0x04 != 0).cmp(&(left.roles & 0x04 != 0)),
+        6 => (right.roles & 0x08 != 0).cmp(&(left.roles & 0x08 != 0)),
+        _ => std::cmp::Ordering::Equal,
+    };
+    if ordering == std::cmp::Ordering::Equal {
+        left.guid.cmp(&right.guid)
+    } else {
+        ordering
+    }
+}
+
+fn sort_lfr_state(state: &mut super::model::WrathLfrState) {
+    let kind = state.sort_kind;
+    let descending = state.sort_descending;
+    state.players.sort_by(|left, right| {
+        let ordering = compare_lfr_players(left, right, kind);
+        if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+    state.groups.sort_by(|left, right| {
+        let left_leader = left
+            .members
+            .first()
+            .and_then(|guid| state.players.iter().find(|player| player.guid == *guid));
+        let right_leader = right
+            .members
+            .first()
+            .and_then(|guid| state.players.iter().find(|player| player.guid == *guid));
+        let ordering = match (left_leader, right_leader) {
+            (Some(left), Some(right)) => compare_lfr_players(left, right, kind),
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, None) => left.guid.cmp(&right.guid),
+        };
+        if descending {
+            ordering.reverse()
+        } else {
+            ordering
+        }
+    });
+}
+
 // `PLAYER_FLAGS_PVP_TIMER` (`Player.h:477`) and the reference's five-minute toggle window
 // (`Player_C.cpp:2220-2241`); `GetPVPTimer` adds the reference's one-second pad.
 const PLAYER_FLAGS_PVP_TIMER: u32 = 0x0004_0000;
@@ -69,6 +134,42 @@ fn lua_seat_permission(allowed: bool) -> Value {
     } else {
         Value::Nil
     }
+}
+
+fn lfr_player_info(player: Option<&super::model::WrathLfrPlayer>) -> Vec<Value> {
+    let Some(player) = player else {
+        return vec![Value::Nil; 28];
+    };
+    vec![
+        Value::Boolean(player.roles & 0x01 != 0),
+        Value::Boolean(player.roles & 0x02 != 0),
+        Value::Boolean(player.roles & 0x04 != 0),
+        Value::Boolean(player.roles & 0x08 != 0),
+        Value::Integer(i64::from(player.online)),
+        Value::Integer(i64::from(player.talents[0])),
+        Value::Integer(i64::from(player.talents[1])),
+        Value::Integer(i64::from(player.talents[2])),
+        Value::Boolean(player.is_leader),
+        Value::Integer(i64::from(player.armor)),
+        Value::Integer(i64::from(player.spell_damage)),
+        Value::Integer(i64::from(player.spell_heal)),
+        Value::Integer(i64::from(player.crit_rating_melee)),
+        Value::Integer(i64::from(player.crit_rating_ranged)),
+        Value::Integer(i64::from(player.crit_rating_spell)),
+        Value::Number(player.mp5),
+        Value::Number(player.mp5_combat),
+        Value::Integer(i64::from(player.attack_power)),
+        Value::Integer(i64::from(player.agility)),
+        Value::Integer(i64::from(player.health)),
+        Value::Integer(i64::from(player.mana)),
+        Value::Number(player.average_item_level),
+        Value::Integer(i64::from(player.defense_skill)),
+        Value::Integer(i64::from(player.dodge_rating)),
+        Value::Integer(i64::from(player.block_rating)),
+        Value::Integer(i64::from(player.parry_rating)),
+        Value::Integer(i64::from(player.haste_rating)),
+        Value::Integer(i64::from(player.expertise_rating)),
+    ]
 }
 
 /// `GetCursorInfo()` (`0x00515200`): the held payload in the shape the 3.3.5a FrameXML reads it.
@@ -2305,9 +2406,288 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // `SearchLFG*` reads the separate LFR browser list. Result indexes are 1-based and combine
+    // solo rows with group rows in the selected client order.
+    lua.globals().set(
+        "SearchLFGGetJoinedID",
+        lua.create_function(|lua, ()| {
+            let id = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .wrath_lfr
+                .joined_id;
+            Ok((id & 0x00FF_FFFF != 0).then_some(i64::from(id & 0x00FF_FFFF)))
+        })?,
+    )?;
+    lua.globals().set(
+        "SearchLFGGetNumResults",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let lfr = &model.wrath_lfr;
+            let visible = lfr.players.len().saturating_add(lfr.groups.len());
+            let total = usize::try_from(lfr.total_players)
+                .unwrap_or(usize::MAX)
+                .saturating_add(usize::try_from(lfr.total_groups).unwrap_or(usize::MAX));
+            Ok((
+                i64::try_from(visible).unwrap_or(i64::MAX),
+                i64::try_from(total).unwrap_or(i64::MAX),
+            ))
+        })?,
+    )?;
+    lua.globals().set(
+        "SearchLFGGetResults",
+        lua.create_function(|lua, index: i64| -> mlua::Result<MultiValue> {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let lfr = &model.wrath_lfr;
+            let index = index
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok());
+            let Some(index) = index else {
+                return Ok(MultiValue::new());
+            };
+            let group = if lfr.players_first {
+                index
+                    .checked_sub(lfr.players.len())
+                    .and_then(|index| lfr.groups.get(index))
+            } else {
+                lfr.groups.get(index)
+            };
+            let player = if let Some(group) = group {
+                group
+                    .members
+                    .first()
+                    .and_then(|guid| lfr.players.iter().find(|player| player.guid == *guid))
+            } else if lfr.players_first {
+                lfr.players.get(index)
+            } else {
+                index
+                    .checked_sub(lfr.groups.len())
+                    .and_then(|index| lfr.players.get(index))
+            };
+            let Some(row) = player else {
+                return Ok(MultiValue::new());
+            };
+            let comment = group.map_or(row.comment.as_str(), |group| group.comment.as_str());
+            let member_count = group.map_or(0, |group| group.members.len().saturating_sub(1));
+            let mut values = vec![
+                Value::String(lua.create_string(&row.name)?),
+                Value::Integer(i64::from(row.level)),
+                Value::String(lua.create_string(&row.area_name)?),
+                Value::String(lua.create_string(&row.class_name)?),
+                Value::String(lua.create_string(comment)?),
+                Value::Integer(i64::try_from(member_count).unwrap_or(i64::MAX)),
+                Value::Boolean(row.status != 0),
+                row.class_file.as_deref().map_or(Value::Nil, |file| {
+                    Value::String(lua.create_string(file).unwrap())
+                }),
+                Value::Nil,
+                Value::Nil,
+            ];
+            values.extend(lfr_player_info(Some(row)));
+            Ok(MultiValue::from_vec(values))
+        })?,
+    )?;
+    lua.globals().set(
+        "SearchLFGGetPartyResults",
+        lua.create_function(
+            |lua, (index, party): (i64, i64)| -> mlua::Result<MultiValue> {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let lfr = &model.wrath_lfr;
+                let index = index
+                    .checked_sub(1)
+                    .and_then(|index| usize::try_from(index).ok());
+                let member = index
+                    .and_then(|index| {
+                        let group_index = if lfr.players_first {
+                            index.checked_sub(lfr.players.len())
+                        } else {
+                            Some(index)
+                        }?;
+                        lfr.groups.get(group_index)
+                    })
+                    .and_then(|group| {
+                        party
+                            .checked_sub(1)
+                            .and_then(|party| usize::try_from(party).ok())
+                            .and_then(|party| group.members.get(party.saturating_add(1)))
+                    })
+                    .and_then(|guid| lfr.players.iter().find(|player| player.guid == *guid));
+                let Some(member) = member else {
+                    return Ok(MultiValue::from_vec(
+                        vec![
+                            Value::Nil,
+                            Value::String(lua.create_string("")?),
+                            Value::Nil,
+                            Value::Nil,
+                            Value::Nil,
+                        ]
+                        .into_iter()
+                        .chain(lfr_player_info(None))
+                        .collect(),
+                    ));
+                };
+                Ok(MultiValue::from_vec(
+                    vec![
+                        Value::String(lua.create_string(&member.name)?),
+                        Value::Integer(i64::from(member.level)),
+                        Value::Nil,
+                        Value::String(lua.create_string(&member.class_name)?),
+                        Value::String(lua.create_string(&member.area_name)?),
+                        Value::String(lua.create_string(&member.comment)?),
+                    ]
+                    .into_iter()
+                    .chain(lfr_player_info(Some(member)))
+                    .collect(),
+                ))
+            },
+        )?,
+    )?;
+    lua.globals().set(
+        "SearchLFGGetEncounterResults",
+        lua.create_function(
+            |_, (_index, _encounter): (i64, i64)| -> mlua::Result<MultiValue> {
+                Ok(MultiValue::from_vec(vec![
+                    Value::Nil,
+                    Value::Nil,
+                    Value::Nil,
+                ]))
+            },
+        )?,
+    )?;
+    lua.globals().set(
+        "SearchLFGJoin",
+        lua.create_function(|lua, (kind, id): (i64, i64)| {
+            if !super::protected::can_perform_action(lua, 9, "SearchLFGJoin") {
+                return Ok(());
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let joined_id = ((kind as u32) << 24) | (id as u32 & 0x00FF_FFFF);
+            let known = model
+                .lfg_dungeons
+                .iter()
+                .any(|dungeon| dungeon.id == id as u32);
+            let mut refresh = false;
+            if kind >= 0 && kind < 7 && id > 0 && known {
+                if model.wrath_lfr.joined_id == joined_id {
+                    return Ok(());
+                }
+                if let Some((session_epoch, world_generation)) = model.wrath_scope {
+                    if model.wrath_scoped_commands.len() >= 16 {
+                        return Ok(());
+                    }
+                    model.wrath_lfr.joined_id = joined_id;
+                    model.wrath_lfr.lfg_type = kind as u32;
+                    model.wrath_lfr.dungeon_id = id as u32;
+                    model.wrath_lfr.total_groups = 0;
+                    model.wrath_lfr.total_players = 0;
+                    model.wrath_lfr.groups.clear();
+                    model.wrath_lfr.players.clear();
+                    model.wrath_lfr_refresh_pending = true;
+                    model.wrath_scoped_commands.push_back(
+                        super::model::WrathScopedCommand::LfrJoin {
+                            joined_id,
+                            session_epoch,
+                            world_generation,
+                        },
+                    );
+                    refresh = true;
+                }
+            }
+            drop(model);
+            if refresh {
+                super::tick::fire_event_into(lua, "UPDATE_LFG_LIST", Vec::new());
+            }
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "SearchLFGLeave",
+        lua.create_function(|lua, ()| {
+            if !super::protected::can_perform_action(lua, 9, "SearchLFGLeave") {
+                return Ok(());
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let joined_id = model.wrath_lfr.joined_id;
+            if joined_id == 0 {
+                return Ok(());
+            }
+            let mut refresh = false;
+            if let Some((session_epoch, world_generation)) = model.wrath_scope {
+                if model.wrath_scoped_commands.len() >= 16 {
+                    return Ok(());
+                }
+                model.wrath_lfr.joined_id = 0;
+                model.wrath_lfr.groups.clear();
+                model.wrath_lfr.players.clear();
+                model.wrath_lfr.total_groups = 0;
+                model.wrath_lfr.total_players = 0;
+                model.wrath_lfr_refresh_pending = true;
+                model
+                    .wrath_scoped_commands
+                    .push_back(super::model::WrathScopedCommand::LfrLeave {
+                        joined_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                refresh = true;
+            }
+            drop(model);
+            if refresh {
+                super::tick::fire_event_into(lua, "UPDATE_LFG_LIST", Vec::new());
+            }
+            Ok(())
+        })?,
+    )?;
+    lua.globals().set(
+        "SearchLFGSort",
+        lua.create_function(|lua, name: String| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if name.eq_ignore_ascii_case("group") {
+                model.wrath_lfr.players_first = !model.wrath_lfr.players_first;
+            } else {
+                let (kind, known) = if name.eq_ignore_ascii_case("zone") {
+                    (0, true)
+                } else if name.eq_ignore_ascii_case("level") {
+                    (1, true)
+                } else if name.eq_ignore_ascii_case("class") {
+                    (2, true)
+                } else if name.eq_ignore_ascii_case("name") {
+                    (3, true)
+                } else if name.eq_ignore_ascii_case("tank") {
+                    (4, true)
+                } else if name.eq_ignore_ascii_case("healer") {
+                    (5, true)
+                } else if name.eq_ignore_ascii_case("damage") {
+                    (6, true)
+                } else {
+                    (3, false)
+                };
+                if known {
+                    if model.wrath_lfr.sort_kind == kind {
+                        model.wrath_lfr.sort_descending = !model.wrath_lfr.sort_descending;
+                    } else {
+                        model.wrath_lfr.sort_kind = kind;
+                        model.wrath_lfr.sort_descending = false;
+                    }
+                    sort_lfr_state(&mut model.wrath_lfr);
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+
     // `IsListedInLFR` and `IsPartyLFG` (`UIParent.lua:3583`, `:3585`).
-    lua.globals()
-        .set("IsListedInLFR", lua.create_function(|_, ()| Ok(false))?)?;
+    lua.globals().set(
+        "IsListedInLFR",
+        lua.create_function(|lua, ()| {
+            Ok(lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .wrath_lfr
+                .joined_id
+                != 0)
+        })?,
+    )?;
     lua.globals().set(
         "IsPartyLFG",
         lua.create_function(|lua, ()| {
@@ -3702,6 +4082,9 @@ impl super::UiScript {
             model.wrath_scope = scope;
             model.calendar_fetches.clear();
             model.wrath_scoped_commands.clear();
+            model.wrath_lfr = super::model::WrathLfrState::default();
+            model.wrath_lfr_server_revision = 0;
+            model.wrath_lfr_refresh_pending = false;
             model.wrath_totems = Default::default();
             model.wrath_totem_flyout_spells = Default::default();
             model.wrath_mirror_timers = Default::default();
@@ -3885,6 +4268,28 @@ impl super::UiScript {
         self.model_mut().calendar = None;
     }
 
+    /// Replace the server-authored 3.3.5a Looking for Raid browser projection.
+    pub fn set_wrath_lfr_state(&mut self, state: &super::model::WrathLfrState, revision: u64) {
+        let mut model = self.model_mut();
+        if model.wrath_lfr_refresh_pending && revision <= model.wrath_lfr_server_revision {
+            return;
+        }
+        let joined_id = model.wrath_lfr.joined_id;
+        let players_first = model.wrath_lfr.players_first;
+        let sort_kind = model.wrath_lfr.sort_kind;
+        let sort_descending = model.wrath_lfr.sort_descending;
+        model.wrath_lfr = state.clone();
+        if model.wrath_lfr.joined_id == 0 {
+            model.wrath_lfr.joined_id = joined_id;
+        }
+        model.wrath_lfr_server_revision = revision;
+        model.wrath_lfr_refresh_pending = false;
+        model.wrath_lfr.players_first = players_first;
+        model.wrath_lfr.sort_kind = sort_kind;
+        model.wrath_lfr.sort_descending = sort_descending;
+        sort_lfr_state(&mut model.wrath_lfr);
+    }
+
     /// Clear every scoped rune/calendar/LFG/vehicle/totem fact, including the scope `OpenCalendar()` tags with.
     pub fn clear_wrath_scoped_ui(&mut self) {
         let mut model = self.model_mut();
@@ -3893,6 +4298,9 @@ impl super::UiScript {
         model.wrath_scope = None;
         model.calendar_fetches.clear();
         model.wrath_lfg = super::model::WrathLfgState::default();
+        model.wrath_lfr = super::model::WrathLfrState::default();
+        model.wrath_lfr_server_revision = 0;
+        model.wrath_lfr_refresh_pending = false;
         model.wrath_item_refunds.clear();
         model.wrath_played_total = 0;
         model.wrath_played_total_at = 0.0;
