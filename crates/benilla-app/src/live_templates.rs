@@ -121,6 +121,10 @@ fn write_soon<T>(file: Option<&mut WdbFile<T>>) {
     }
 }
 
+// One optional resource per store plus the event: the handler reads only the ones the app
+// registered, so a test app and the live client share it. Clippy's arity lint is about the
+// resource count, not about a long argument list in the usual sense.
+#[allow(clippy::too_many_arguments)]
 fn on_notice(
     In(ev): In<SessionEvent>,
     mut items: Option<ResMut<Items>>,
