@@ -1,10 +1,10 @@
 # Instance binds and lockout dialogs
 
-Status: landing
+Status: landed
 Owner: Claude Code / Claude Opus 5.5
 Branch: feat/wrath-instance-binds
 Issue: none
-Next: read the landing CI run and record it here
+Next: none in this slice; the follow-ups below are open for any agent
 Files: crates/benilla-app/src/ui_instance.rs, crates/benilla-app/src/ui_dialog_verbs.rs, crates/benilla-app/src/wrath.rs, crates/benilla-protocol-wrath/src/gameplay/instance.rs, crates/benilla-ui/src/script/instance.rs
 
 Review area 7, task 5 (P1). Taken from ClaudeJR's lane with the parent session's go-ahead
@@ -90,3 +90,14 @@ Tests (6, focused):
    real time left (not "0 hours").
 4. Stand in a raid instance outside a raid group. Expected: the "not in raid group" countdown
    dialog, and no stray error line.
+
+## Landing
+
+Landed on `main` as `aa9bee738` (code `f11bef2cb`, note `fbb95a5aa`), after
+waiting out a red `main` that was not this slice's (Wintergrasp test, CI 46762139180, fixed by
+its owner in `3a3e510f4`, CI 46768009901 green).
+
+CI 46770606520: compiles; tests pass (gates and windows). All six new tests ran and passed in
+both jobs, with the handler guards `every_session_event_kind_has_one_owner` and
+`every_handler_names_the_kind_it_registered_for` (`benilla-protocol-wrath`, `benilla-app`,
+`benilla-ui`).
