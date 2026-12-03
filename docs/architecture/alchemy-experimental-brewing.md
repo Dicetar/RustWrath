@@ -1,5 +1,9 @@
 # Experimental alchemy (design)
 
+> **Superseded in part (2026-12-04):** the mixing — qualities, families, synergies, the compiler,
+> distillation, skill caps — is replaced by [alchemy-essence-mixing.md](alchemy-essence-mixing.md).
+> The bases, the effect engine, items and the window below still apply.
+
 Status: **owner-approved design, 2026-12-02** (from a grilling session; it replaces the
 first draft of the same day). Nothing here is implemented. Numbers marked *(est.)* are first
 estimates for tuning in play. The vocabulary (qualities, families, metals, modifiers, reactive
