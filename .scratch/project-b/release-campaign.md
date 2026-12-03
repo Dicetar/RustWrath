@@ -213,13 +213,15 @@ could show were fixed on the way, including the null Lua table that crashed the 
 | H01-03 item_template | landed (issue #8 closed) | 810900 inserted then replaced live; `GetItemTemplate` reads it; added to Firna's bags |
 | H01-04 gameobject_template + creature_template_model | landed | 834999 replace ok; 820000 model list rebuilt |
 | H01-05 spell_dbc | landed | 857500/857501 inserted; bolt killed a rabbit; burn aura applied, held 4 s, removed |
-| H01-06 spellitemenchantment_dbc | landed | 100600 inserted (not yet applied to an item) |
-| H01-07 client cache refresh | landed, CI green | notices now sent; client-side refresh not yet observed |
-| H01-08 WM publish | wm-project `feat/h01-08-wm-live-publisher` | lane request `item_template 810900` done in 1 s; `spell_linked_spell`/`spell_proc` refresh of 857501 done |
+| H01-06 spellitemenchantment_dbc | landed | 100600 inserted, set on the H01 Test Blade; equipped: +5 haste (owner) |
+| H01-07 client cache refresh | landed, CI green | owner saw the renamed blade on hover after the notice, no relog |
+| H01-08 WM publish | wm-project `main` `88690d2` | `wm.items.live_publish --mode apply` of 910016 went live through the lane and into Firna's bags; a WM-lane link refresh made H01 Test Bolt apply H01 Test Burn on a level 17 creature, and the rollback refresh removed it |
 
-Still open: enchant applied to an item and seen on the tooltip (H01-06); a client observing a
-refreshed record after a notice (H01-07); a real WM item publish granted as a quest reward and
-a WM shell's link/proc behaviour changing in game (H01-08).
+Not covered by H01 (follow-ups): a live **enchant's tooltip text** needs the client to take enchant
+(and spell) rows from the server; it reads only its local DBCs today. A WM item granted as a
+**quest reward** needs live quests (quest_template is still startup-only). The character pane
+does not refresh stats until reopened. WM's `live_publish --summary` still prints the old
+"restart recommended" note after a successful lane upsert.
 
 The rest of the release contract is unchanged; every package/route gate still needs the owner.
 
