@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/world.rs
 
-Status: ready to merge
+Status: landed on main (c94cea7d4, merge 85cd0d14b)
 Owner: OpenCode / mimo-v2.6-flash-free
 Branch: oc/clippy-proto-world
 Issue: none; CI gates

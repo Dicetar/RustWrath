@@ -1,6 +1,6 @@
 # Session failure recorder
 
-Status: ready to merge
+Status: landed on main (775e9f42d, merge 1cb7682ee)
 Owner: Pi
 Branch: pi/session-failure-recorder
 Issue: none

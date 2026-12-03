@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/gameplay.rs
 
-Status: ready to merge
+Status: landed on main (21fdb1d80, merge a53bcc478)
 Owner: OpenCode / Iceman Free
 Branch: oc/clippy-proto-gameplay
 Issue: none; CI gates

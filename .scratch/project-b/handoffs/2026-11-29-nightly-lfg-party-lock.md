@@ -1,6 +1,6 @@
 # LFG party lock request and SMA
 
-Status: ready to merge
+Status: landed on main (4a2f6d745)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-party-lock
 Issue: none

@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (e9b61c90e, merge 594894006)
 Owner: DeepSeek V4.1 Flash Free (opencode/deepseek-v4.1-flash-free)
 Branch: oc/clippy-ui-bind
 Issue: none

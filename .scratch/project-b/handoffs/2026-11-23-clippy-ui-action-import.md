@@ -1,6 +1,6 @@
 # Clippy: unused reagent_totem_refusal re-export
 
-Status: ready to merge
+Status: landed on main (10edd7ecf, merge e13323854)
 Owner: Big Pickle (opencode/big-pickle)
 Branch: oc/clippy-ui-action-import
 Issue: none

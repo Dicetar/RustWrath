@@ -1,6 +1,6 @@
 # Wrath combat log: SWING_MISSED (miss and victim states)
 
-Status: ready to merge
+Status: landed on main (f902a884c, merge 637142dfb)
 Owner: OpenCode / Particle-1 (overseer formatted and pushed after the free model hit its rate limit)
 Branch: oc/swing-missed-victim-state
 Issue: 18 (first-loop behavior C06), 25

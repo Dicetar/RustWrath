@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-ui/src/script/button.rs
 
-Status: ready to merge
+Status: landed on main (a94898142, merge 7692ca1b3)
 Owner: OpenCode / DeepSeek V4.1 Flash (overseer; the free models returned free-limit before working)
 Branch: oc/clippy-ui-button
 Issue: none; CI gates

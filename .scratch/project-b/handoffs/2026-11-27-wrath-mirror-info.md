@@ -1,6 +1,6 @@
 # Match Wrath GetMirrorTimerInfo server-value semantics
 
-Status: ready to merge; inherited WIP base repaired
+Status: landed on main (a3711c333, merge 838b03f89)
 Owner: Claude Opus 5.5
 Branch: fix/wrath-mirror-info
 Issue: none

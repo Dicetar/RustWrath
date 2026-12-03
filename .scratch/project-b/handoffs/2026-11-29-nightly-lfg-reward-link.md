@@ -1,6 +1,6 @@
 # LFG dungeon reward link
 
-Status: ready to merge
+Status: landed on main (4bd517ed3)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-reward-link
 Issue: none

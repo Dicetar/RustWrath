@@ -1,6 +1,6 @@
 # Nightly: collector uses the package state root
 
-Status: ready to merge
+Status: landed on main (37efec1e8, merge 49377c9d2)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/collector-package-state-root
 Issue: none

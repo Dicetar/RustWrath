@@ -1,6 +1,6 @@
 # Equipment sets on the cursor and the action bar
 
-Status: ready to merge
+Status: landed on main (67166c84f, merge c4d139145)
 Owner: Claude Code / Claude Opus 5.5
 Branch: jr/equipment-set-pickup
 Issue: none

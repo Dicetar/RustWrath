@@ -1,6 +1,6 @@
 # Clippy: remove the dead net sink and typed quest-push command
 
-Status: ready to merge
+Status: landed on main (1e7333786)
 Owner: OpenCode DeepSeek overseer
 Branch: oc/clippy-net-dead
 Issue: none

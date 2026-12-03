@@ -1,6 +1,6 @@
 # Player-clippy debt: wrath.rs
 
-Status: ready to merge
+Status: landed on main (0df9e10bd, merge f7bf06c72)
 Owner: OpenCode / DeepSeek V4.1 Flash (fallback after two free-model review failures)
 Branch: oc/clippy-wrath-b
 Issue: none; CI gates

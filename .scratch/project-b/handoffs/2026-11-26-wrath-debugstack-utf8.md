@@ -1,6 +1,6 @@
 # Preserve byte based UTF-8 clipping in debugstack
 
-Status: ready to merge
+Status: landed on main (382be4943, merge a9238af3e)
 Owner: Claude Opus 5.5
 Branch: fix/wrath-debugstack-utf8
 Issue: none

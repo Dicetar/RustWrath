@@ -1,6 +1,6 @@
 # Nightly: route evidence index
 
-Status: ready to merge (collector/docs; one final CI run)
+Status: landed on main (c2d823775, merge 9e064de5f)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/alpha-route-evidence
 Issue: none

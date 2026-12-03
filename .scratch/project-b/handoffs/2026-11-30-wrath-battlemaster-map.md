@@ -1,6 +1,6 @@
 # Wrath battlemaster list mapping and the battlefield info shape
 
-Status: ready to merge
+Status: landed on main (76df89748)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-battlemaster-map
 Issue: none

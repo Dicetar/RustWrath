@@ -1,6 +1,6 @@
 # Profession links from the spellbook: GetSpellLink's trade link
 
-Status: ready to merge
+Status: landed on main (05f155c63, merge 4753df3ca)
 Owner: Claude Code / Claude Opus 5.5 (run from the brief written for Gemini)
 Branch: gemini/spell-trade-links
 Issue: none

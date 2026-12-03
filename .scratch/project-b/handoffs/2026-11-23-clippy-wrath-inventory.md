@@ -1,6 +1,6 @@
 # Clippy: gate the test-only buyback slot and dense window
 
-Status: ready to merge
+Status: landed on main (775548b31, merge eab2260bf)
 Owner: Beam Free (first pass) / OpenCode DeepSeek overseer (gate)
 Branch: oc/clippy-wrath-inventory
 Issue: none

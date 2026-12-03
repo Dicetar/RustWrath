@@ -1,6 +1,6 @@
 # Battle.net friend-invite count
 
-Status: ready to merge
+Status: landed on main (227664a0b)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/bn-friend-invites
 Issue: none

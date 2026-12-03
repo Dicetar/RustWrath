@@ -1,6 +1,6 @@
 # Clippy: clear the remaining test-target warnings
 
-Status: ready to merge
+Status: landed on main (fdcbd82b0)
 Owner: OpenCode DeepSeek overseer
 Branch: oc/clippy-test-warnings
 Issue: none

@@ -1,6 +1,6 @@
 # P0 Windows private-alpha packaging and first launch
 
-Status: ready to merge
+Status: landed on main (2b32a8684, merge 2f442759c)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/windows-alpha-launch
 Issue: none

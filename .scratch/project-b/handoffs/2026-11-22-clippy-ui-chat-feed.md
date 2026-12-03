@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (511888ecc, merge 94fc4a790)
 Owner: Beam Free
 Branch: oc/clippy-ui-chat-feed
 Issue: none

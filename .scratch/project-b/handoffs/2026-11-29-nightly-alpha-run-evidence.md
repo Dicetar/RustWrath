@@ -1,6 +1,6 @@
 # Nightly: candidate receipt and relog evidence
 
-Status: ready to merge (tools/docs; one final CI run)
+Status: landed on main (39920ad54)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/alpha-run-evidence
 Issue: none

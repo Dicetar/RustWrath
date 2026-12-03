@@ -1,6 +1,6 @@
 # Executable pins for the sampled Northshire route
 
-Status: ready to merge
+Status: landed on main (fa418a3f1)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/route-pins
 Issue: 19 (ticket 1)

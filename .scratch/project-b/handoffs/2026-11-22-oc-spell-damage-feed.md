@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (af7d1ad95, merge dbf8ab97b)
 Owner: Iceman Free
 Branch: oc/spell-damage-feed
 Next: review/merge if CI is green; verify live SPELL_DAMAGE feed in a 12340 Wrath session

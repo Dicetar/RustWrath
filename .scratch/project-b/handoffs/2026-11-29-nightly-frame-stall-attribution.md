@@ -1,6 +1,6 @@
 # Nightly: frame-stall attribution
 
-Status: ready to merge
+Status: landed on main (682666187, merge d75111d77)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/frame-stall-attribution
 Issue: none

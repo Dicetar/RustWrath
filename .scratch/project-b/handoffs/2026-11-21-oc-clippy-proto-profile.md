@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-assets/src/profile_source.rs
 
-Status: ready to merge
+Status: landed on main (041b372e0, merge b6e4fcb24)
 Owner: OpenCode / MiMo-V2.6-Flash Free
 Branch: oc/clippy-proto-profile
 Issue: none; CI gates

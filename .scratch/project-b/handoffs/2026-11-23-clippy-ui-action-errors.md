@@ -1,6 +1,6 @@
 # clippy: gate unused reagent_totem_refusal — oc/clippy-ui-action-errors
 
-Status: ready to merge
+Status: landed on main (b43046a2f, merge 6206a75a5)
 Owner: Tidepool Alpha Free
 Branch: oc/clippy-ui-action-errors
 Issue: none

@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-app/src/combat_profiles.rs
 
-Status: ready to merge
+Status: landed on main (13b476652, merge 6ea089ae3)
 Owner: Hy4 flash Free
 Branch: oc/clippy-combat-profiles
 Issue: none

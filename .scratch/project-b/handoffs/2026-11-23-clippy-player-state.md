@@ -1,6 +1,6 @@
 # Player state clippy: feature-gate hotpatch-only accessors
 
-Status: ready to merge
+Status: landed on main (a20fa8a59, merge e821fd7ad)
 Owner: OpenCode / Big Pickle
 Branch: oc/clippy-player-state
 Issue: none

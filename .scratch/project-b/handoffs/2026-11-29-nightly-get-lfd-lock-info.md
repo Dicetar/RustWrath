@@ -1,6 +1,6 @@
 # GetLFDLockInfo for the party lock rows
 
-Status: ready to merge
+Status: landed on main (9ab834625)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/get-lfd-lock-info
 Issue: none

@@ -1,6 +1,6 @@
 # Wrath movement gaps: the server's mover orders reach the shared controller
 
-Status: ready to merge
+Status: landed on main (d7f08908d, merge ec7cf44c9)
 Owner: Claude Code (Opus 5.5)
 Branch: fix/wrath-movement-gaps
 Issue: none

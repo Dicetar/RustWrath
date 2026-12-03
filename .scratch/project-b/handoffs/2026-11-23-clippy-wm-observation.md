@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (0643f8b67, merge 87404011d)
 Owner: Beam Free
 Branch: oc/clippy-wm-observation
 Issue: none

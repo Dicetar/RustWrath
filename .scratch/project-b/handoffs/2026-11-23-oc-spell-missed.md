@@ -1,6 +1,6 @@
 # SPELL_MISSED from SMSG_SPELLLOGMISS
 
-Status: ready to merge
+Status: landed on main (9b8ba646c, merge 1f96484d8)
 Owner: Iceman Free (protocol/wrath first pass) / DeepSeek V4.1 Flash overseer (feed repair)
 Branch: oc/spell-missed-2
 Issue: none

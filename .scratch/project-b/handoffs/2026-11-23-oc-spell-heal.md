@@ -1,6 +1,6 @@
 # SMSG_SPELLHEALLOG combat-log subevent (SPELL_HEAL)
 
-Status: ready to merge
+Status: landed on main (cd95c37d9, merge 912a595e6)
 Owner: Iceman Free
 Branch: oc/spell-heal
 

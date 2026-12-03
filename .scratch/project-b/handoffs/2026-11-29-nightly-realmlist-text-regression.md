@@ -1,6 +1,6 @@
 # Realmlist `TEXT` app-level regression
 
-Status: ready to merge
+Status: landed on main (a2512ba1d)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: test/realmlist-text-regression
 Issue: none

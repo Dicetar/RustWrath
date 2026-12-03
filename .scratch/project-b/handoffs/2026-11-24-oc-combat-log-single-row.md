@@ -1,6 +1,6 @@
 # Single-row combat-log packets and damage classifications
 
-Status: ready to merge
+Status: landed on main (1e40b096e, merge 596aafe38)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: oc/combat-log-single-row
 Issue: none

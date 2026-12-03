@@ -1,6 +1,6 @@
 # Handoff: clippy fix in crates/benilla-ui/src/script/keybind/clicks.rs
 
-Status: ready to merge
+Status: landed on main (638cdf013, merge 634acd4fc)
 Owner: Beam Free
 Branch: oc/clippy-ui-clicks (checked out from origin/main)
 Issue: none

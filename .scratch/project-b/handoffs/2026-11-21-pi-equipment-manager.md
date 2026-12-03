@@ -1,6 +1,6 @@
 # Equipment manager: saved gear sets end to end
 
-Status: ready to merge
+Status: landed on main (534d4210e, merge 012ab2014)
 Owner: Claude Code / Claude Opus 5.5 (run from the brief written for pi)
 Branch: pi/equipment-manager
 Issue: none

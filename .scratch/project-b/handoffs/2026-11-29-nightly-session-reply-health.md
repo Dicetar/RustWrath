@@ -1,6 +1,6 @@
 # Nightly: reply-queue health and P1 diagnostics integration
 
-Status: ready to merge (integration branch; one final CI run)
+Status: landed on main (21267ab82, merge d75111d77)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: integrate/p1-diagnostics-2026-11-29
 Issue: none

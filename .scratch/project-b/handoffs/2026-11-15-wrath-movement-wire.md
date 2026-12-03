@@ -1,6 +1,6 @@
 # Wrath movement wire: carry the shared streamer's packets and one client clock
 
-Status: ready to merge
+Status: landed on main (5a6476372)
 Owner: Claude Code (Fable 5.2)
 Branch: fix/wrath-movement-wire
 Issue: none

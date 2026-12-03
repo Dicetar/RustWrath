@@ -1,6 +1,6 @@
 # LFG completion reward event bridge
 
-Status: ready to merge
+Status: landed on main (640faece9)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-completion-event
 Issue: none

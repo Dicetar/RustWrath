@@ -1,6 +1,6 @@
 # Clippy quest trace follow-up (dead serde default helpers)
 
-Status: ready to merge
+Status: landed on main (7eb89fae8, merge d77622a78)
 Owner: Big Pickle (opencode/big-pickle)
 Branch: oc/clippy-quest-trace-2
 Issue: none

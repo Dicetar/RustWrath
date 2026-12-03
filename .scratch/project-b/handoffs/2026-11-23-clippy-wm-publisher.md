@@ -1,6 +1,6 @@
 # Clippy: box PublishOutcome::Retained payload
 
-Status: ready to merge
+Status: landed on main (a7c8c9c26, merge e35581da3)
 Owner: Flint 40B Free
 Branch: oc/clippy-wm-publisher
 Issue: none

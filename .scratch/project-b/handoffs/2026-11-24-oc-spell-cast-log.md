@@ -1,6 +1,6 @@
 # SPELL_CAST_START / SUCCESS / FAILED combat-log feed
 
-Status: ready to merge
+Status: landed on main (8df763fe1)
 Owner: OpenCode / LongCat 2.5 Free
 Branch: oc/spell-cast-log
 Issue: none

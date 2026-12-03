@@ -1,6 +1,6 @@
 # Nightly: release-set recovery selector guard
 
-Status: ready to merge
+Status: landed on main (3a4a4d743, merge 8c4bea65d)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/release-recovery-selector-guard
 Issue: none

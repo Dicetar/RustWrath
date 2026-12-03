@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (6f928324a, merge c3718fa3a)
 Owner: Beam Free (opencode/beam-free)
 Branch: oc/clippy-ui-talent
 Issue: none
