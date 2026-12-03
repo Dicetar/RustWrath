@@ -18,6 +18,12 @@ on:
       - '.scratch/**'
       - 'docs/**'
       - '**/*.md'
+      # Server-side and tooling files the Rust workspace never builds or tests: ALE Lua, the
+      # rw_native C++ DLL (built by hand against BridgeLab), SQL, and the dx patch.
+      - 'integrations/ale/**'
+      - 'integrations/native/**'
+      - 'integrations/sql/**'
+      - 'tools/live-code/**'
   pull_request:
   workflow_dispatch:
     inputs:
