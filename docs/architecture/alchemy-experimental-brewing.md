@@ -283,7 +283,7 @@ undone on logout, death, creature reset or a Lua reload.
 | Phase | Delivers | Blocked by |
 |---|---|---|
 | **1. Engine and window** | Catalog data and seed, distillation knowledge, compiler, chat feedback, notebook, primer tab, skill-ups. A dry run in the window (GM accounts) shows what a pot would make, for tuning, without using anything up; extracts from distillation are owed and handed out as items in phase 2 | nothing; runs in parallel with H01 |
-| **2. Items and bases** | Brew, extract and sludge item types; all seven bases; mishaps and misfires; per-brew cooldowns | H01-01 to H01-03 |
+| **2. Items and bases** | Brew, extract and sludge item types; all seven bases; mishaps and misfires; per-brew cooldowns. **Slice 1 live (2026-12-03):** items, real brewing, extract items, potion/elixir/salve uses with the effect engine (`rustwrath_alchemy_effects.lua`), sludge, mishaps, simple misfires, per-brew cooldowns. **Slice 2:** flask, smoke, trap and oil; knockback; aura timers and tooltips | H01-01 to H01-03 (live) |
 | **3. Souls and visuals** | Souls hooks; throw arc, splash, trap and smoke visuals for RustWrath players | phase 2 |
 | **Later** | Primer as a book item, WM hooks, owned spells (H01-05) in place of stock spells | H01, owner |
 
