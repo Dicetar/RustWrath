@@ -1,6 +1,6 @@
 # Alchemy phase 2, slice 1: real brews, extract items, effects
 
-Status: live on BridgeLab and checked by the owner (2026-12-03); landed on main.
+Status: slices 1 and 2 live on BridgeLab and checked by the owner (2026-12-03); landed on main. Next: aiming (phase 3).
 Owner: Claude Opus 5.5. Design: `docs/architecture/alchemy-experimental-brewing.md`.
 
 ## What is live
@@ -45,3 +45,20 @@ designed; at Alchemy 1 that already gives 4-6 effect brews, worth tuning.
 - dx: new files are live-patched and a stale `benilla-<hash>.exe` is never reopened
   (`tools/live-code` patch; installed).
 - `live_code::after_rederive` for data layered on a re-derived store.
+
+## Slice 2 (same day): the other four bases
+
+- Flask (6 yd splash at the selected unit in 25 yd, else 8 yd ahead), smoke (8 yd cloud, pulses
+  every 3 s for 30 s at x0.3), trap (at your feet, arms in 2 s, the first foe in 3 yd sets it off,
+  4 yd burst, 3 per player), oil (60 s / 20 hits; helpful effects on you per hit, five hits build
+  the harmful effects onto the target). Spread widens, Sticky doubles trap shots / lengthens the
+  cloud / 40 oil hits. Areas centre on a World Invisible Trigger with the user's faction: friends
+  get helpful effects, foes everything.
+- Volatile misfires: an extra effect, a splash at your feet, or a cloud at your feet.
+- Aura countdowns: each shape aura gets its real duration (icons count down).
+- Fixes found live: brew items inherited Engineering/First Aid requirements from their stock
+  templates (cleared on clone; existing items repaired live on load); `.alch` forgot the window
+  after every `.reload ALE` (it now always asks the window to open).
+- Owner check: traps and oil work, timers show. Missing: **aiming** for flask and smoke (phase 3:
+  send the use spell's targeting in its RWROW row so the client's ground-target circle picks
+  the point).

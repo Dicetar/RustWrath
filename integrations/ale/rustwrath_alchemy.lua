@@ -1002,7 +1002,6 @@ local ITEM_TEMPLATE = {
 local BASE_COOLDOWN = { potion = 60000, flask = 10000, salve = 30000, trap = 20000, smoke = 30000,
     elixir = 1000, oil = 1000 }
 local TIER_STRENGTH = { 9, 7, 5, 3, 1.5 }
-local SELF_BASES = { potion = true, elixir = true, salve = true }
 
 local ITEMS = {} -- entry -> { kind, base, effects, volatile, misfire, name }
 
@@ -1139,6 +1138,11 @@ local function make_item(kind, base, hash, name, description, quality, spell, co
         entry = tostring(entry), name = sql_text(name), description = sql_text(description),
         Quality = tostring(quality), Flags = "0", stackable = "20", maxcount = "0", bonding = "0",
         BuyPrice = "0", SellPrice = "25", RequiredLevel = "0",
+        -- The templates' own requirements (Engineering for grenades and mines, First Aid for
+        -- bandages) must not carry over: anyone may use a brew.
+        RequiredSkill = "0", RequiredSkillRank = "0", requiredspell = "0", requiredhonorrank = "0",
+        RequiredCityRank = "0", RequiredReputationFaction = "0", RequiredReputationRank = "0",
+        AllowableClass = "-1", AllowableRace = "-1",
         spellid_1 = tostring(spell), spelltrigger_1 = "0", spellcharges_1 = spell > 0 and "-1" or "0",
         spellcooldown_1 = tostring(cooldown), spellcategory_1 = "0", spellcategorycooldown_1 = "-1",
         spellid_2 = "0", spellid_3 = "0", spellid_4 = "0", spellid_5 = "0",
@@ -1286,10 +1290,6 @@ on_item_use = function(_, player, item_obj, target)
     if not item or not E then
         return
     end
-    if not SELF_BASES[item.base] and item.kind ~= "sludge" then
-        say(player, "Throwing, placing and coating come in the next alchemy update. This one is kept.")
-        return false -- no cast: the item is not used up
-    end
     local who = player
     if item.base == "salve" then
         local sel = player:GetSelection()
@@ -1307,15 +1307,57 @@ on_item_use = function(_, player, item_obj, target)
     for _, e in ipairs(item.effects) do
         table.insert(effects, e)
     end
-    local brew = { base = item.base, effects = effects }
-    if item.kind == "sludge" then
-        brew = { base = item.base, effects = { { kind = "quality", id = random_quality(), strength = 1.5 } } }
-    elseif item.volatile and math.random() < item.misfire then
-        local extra = random_quality()
-        table.insert(brew.effects, { kind = "quality", id = extra, strength = 3 })
-        say(player, "The brew misfires: something extra comes with it (" .. C.quality[extra].name .. ").")
+    local function harmful(id)
+        return C.quality[id] and C.quality[id].harmful or false
     end
-    local notes = E.apply(who, brew)
+    local brew = { base = item.base, effects = effects, is_harmful = harmful }
+    local px, py, pz = player:GetX(), player:GetY(), player:GetZ()
+    local notes
+    if item.kind == "sludge" then
+        brew.effects = { { kind = "quality", id = random_quality(), strength = 1.5 } }
+    elseif item.volatile and math.random() < item.misfire then
+        -- Design, "Mishaps": an extra effect, or it goes off at your feet as a splash or a cloud.
+        local roll = math.random(1, 3)
+        if roll == 1 then
+            local extra = random_quality()
+            table.insert(brew.effects, { kind = "quality", id = extra, strength = 3 })
+            say(player, "The brew misfires: something extra comes with it (" .. C.quality[extra].name .. ").")
+        elseif roll == 2 then
+            say(player, "The brew misfires and bursts at your feet!")
+            notes = E.flask(player, brew, px, py, pz)
+        else
+            say(player, "The brew misfires and smokes up at your feet!")
+            notes = E.smoke(player, brew, px, py, pz)
+        end
+    end
+    if not notes then
+        if item.base == "flask" or item.base == "smoke" then
+            -- Thrown at the selected unit when it is in range, else 8 yd ahead.
+            local reach = item.base == "flask" and 25 or 20
+            local x, y, z
+            local sel = player:GetSelection()
+            if sel and player:GetDistance(sel) <= reach then
+                x, y, z = sel:GetX(), sel:GetY(), sel:GetZ()
+            else
+                local o = player:GetO()
+                x, y, z = px + 8 * math.cos(o), py + 8 * math.sin(o), pz
+            end
+            notes = item.base == "flask" and E.flask(player, brew, x, y, z) or E.smoke(player, brew, x, y, z)
+        elseif item.base == "trap" then
+            local why
+            notes, why = E.trap(player, brew)
+            if not notes then
+                say(player, why)
+                return false -- not set: the item is kept
+            end
+            say(player, "Trap set. It arms in 2 seconds.")
+        elseif item.base == "oil" then
+            notes = E.oil(player, brew)
+            say(player, "Your weapon is coated.")
+        else
+            notes = E.apply(who, brew)
+        end
+    end
     if #notes > 0 then
         local names = {}
         for _, n in ipairs(notes) do
@@ -1508,12 +1550,18 @@ local function on_command(_, player, command)
     if not player or tostring(command):lower() ~= "alch" then
         return
     end
-    if WINDOW[player:GetGUIDLow()] then
-        panel(player, "SHOW")
-        send_state(player)
-    else
-        say(player, "Experimental alchemy needs the RustWrath client's alchemy window.")
-    end
+    -- Always ask the window to open: a `.reload ALE` forgets which clients said HELLO, and the
+    -- window answers SHOW with OPEN. Only a client that stays silent is told it needs the window.
+    local guid = player:GetGUIDLow()
+    panel(player, "SHOW")
+    send_state(player)
+    local pguid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        if p and not WINDOW[guid] then
+            say(p, "Experimental alchemy needs the RustWrath client's alchemy window.")
+        end
+    end, 2000, 1)
     return false
 end
 
@@ -1535,6 +1583,33 @@ CreateLuaEvent(function()
         return
     end
     load_items()
+    -- Items made before the requirement fix (2026-12-03) still need Engineering or First Aid:
+    -- clear it in the DB and load each again live.
+    local stale = WorldDBQuery("SELECT `entry` FROM `item_template` WHERE `entry` BETWEEN 811000 AND 811999"
+        .. " AND (`RequiredSkill` <> 0 OR `requiredspell` <> 0 OR `RequiredReputationFaction` <> 0) ORDER BY `entry`")
+    if stale and type(rw_native_apply_range) == "function" then
+        local entries = {}
+        repeat
+            table.insert(entries, stale:GetUInt32(0))
+        until not stale:NextRow()
+        WorldDBQuery("UPDATE `item_template` SET `RequiredSkill` = 0, `RequiredSkillRank` = 0, `requiredspell` = 0,"
+            .. " `RequiredReputationFaction` = 0, `RequiredReputationRank` = 0"
+            .. " WHERE `entry` IN (" .. table.concat(entries, ",") .. ")")
+        -- Contiguous runs, so each table re-read covers a run instead of one item.
+        local fixed, i = 0, 1
+        while i <= #entries do
+            local first, last = entries[i], entries[i]
+            while entries[i + 1] == last + 1 do
+                i = i + 1
+                last = entries[i]
+            end
+            if rw_native_apply_range("item_template", first, last) then
+                fixed = fixed + (last - first + 1)
+            end
+            i = i + 1
+        end
+        log("cleared inherited requirements on " .. fixed .. " of " .. #entries .. " alchemy items")
+    end
     local count = 0
     for entry, item in pairs(ITEMS) do
         if item.kind ~= "extract" then

@@ -12,8 +12,8 @@ Amounts follow the design: damage and healing `strength x (4 + 1.2 x level)` per
 times the base's factor; percentages and ratings scale with strength alone.
 
 Not yet live (slice 2/3, said in chat when a brew has them): knockback (Recoil, Gale's push),
-Souls stamina/poise/guard/stealth hooks (Vigor, Weight's poise, Grit, Shade), Gloom, the area
-modifiers (Spread, Sticky, Contagion) and Mirror. A synergy applies its members' effects at the
+Souls stamina/poise/guard/stealth hooks (Vigor, Weight's poise, Grit, Shade), Gloom, Contagion
+and Mirror. A synergy applies its members' effects at the
 synergy's strength until its own effect is written.
 
 Install with rustwrath_alchemy.lua; it calls RUSTWRATH_ALCHEMY_EFFECTS.
@@ -260,6 +260,13 @@ local function cast(unit, key, amount, duration_ms)
     unit:RemoveAura(id)
     unit:CastCustomSpell(unit, id, true, amount)
     if duration_ms and duration_ms > 0 then
+        -- The shape's own duration is "until removed"; giving the aura its real duration lets the
+        -- client draw a countdown. The timer below stays as the backstop.
+        local aura = unit:GetAura(id)
+        if aura then
+            aura:SetMaxDuration(duration_ms)
+            aura:SetDuration(duration_ms)
+        end
         local guid, map = unit:GetGUID(), unit:GetMap()
         local gkey = tostring(guid) .. ":" .. id
         GEN[gkey] = (GEN[gkey] or 0) + 1
@@ -395,7 +402,7 @@ function E.apply(unit, brew)
             mods[e.id] = true
         end
     end
-    local factor, ms = base.factor, base.ms
+    local factor, ms = base.factor, brew.ms or base.ms
     if mods.linger then
         ms, factor = ms * 2, factor * 0.6
     end
@@ -404,8 +411,19 @@ function E.apply(unit, brew)
     end
     local notes = {}
     local level = unit:GetLevel()
+    -- Area uses (flask, smoke, trap, oil) send helpful effects to friends and everything to foes:
+    -- `brew.only` = "helpful" skips harmful qualities. Ward makes every effect protective.
+    local function wanted(id)
+        if brew.only ~= "helpful" or mods.ward or not brew.is_harmful then
+            return true
+        end
+        return not brew.is_harmful(id)
+    end
     local function run(id, strength)
         local def = Q[id]
+        if not wanted(id) then
+            return
+        end
         if NOT_LIVE[id] then
             table.insert(notes, id)
             return
@@ -440,7 +458,7 @@ function E.apply(unit, brew)
     if mods.echo then
         unit:RegisterEvent(function() once(0.5) end, delay + 5000, 1)
     end
-    for _, m in ipairs({ "spread", "sticky", "contagion", "mirror" }) do
+    for _, m in ipairs({ "contagion", "mirror" }) do
         if mods[m] then
             table.insert(notes, m)
         end
@@ -451,6 +469,200 @@ end
 function E.apply_now(unit, fn, scale)
     fn(scale)
 end
+
+-- Area uses -----------------------------------------------------------------------------------
+-- A splash, cloud or trap is centred on an invisible trigger creature (World Invisible Trigger,
+-- 12999) that takes the user's faction, so "friendly" and "unfriendly" are the user's own view.
+-- Helpful effects reach friends; foes get every effect (design, "Who's hit").
+
+local TRIGGER = 12999
+local TEMPSUMMON_TIMED_DESPAWN = 3
+
+local function mods_of(brew)
+    local mods = {}
+    for _, e in ipairs(brew.effects) do
+        if e.kind == "modifier" then
+            mods[e.id] = true
+        end
+    end
+    return mods
+end
+
+local function merge(into, list)
+    for _, n in ipairs(list) do
+        into[n] = true
+    end
+end
+
+local function centre(user, x, y, z, ms)
+    local t = user:SpawnCreature(TRIGGER, x, y, z, 0, TEMPSUMMON_TIMED_DESPAWN, ms)
+    if t then
+        t:SetFaction(user:GetFaction())
+    end
+    return t
+end
+
+-- Chat feedback, until phase 3 draws splashes, clouds and traps.
+local function tell(player, text)
+    if player then
+        player:SendBroadcastMessage("|cffb07cff[Alchemy]|r " .. text)
+    end
+end
+
+-- One pulse at `t`: helpful effects on friends, every effect on foes. Returns a set of notes and
+-- how many friends and foes it reached.
+local function pulse(t, brew, radius)
+    local notes, friends, foes = {}, 0, 0
+    local helpful = setmetatable({ only = "helpful" }, { __index = brew })
+    for _, u in ipairs(t:GetFriendlyUnitsInRange(radius) or {}) do
+        if u:GetEntry() ~= TRIGGER then
+            merge(notes, E.apply(u, helpful))
+            friends = friends + 1
+        end
+    end
+    for _, u in ipairs(t:GetUnfriendlyUnitsInRange(radius) or {}) do
+        if u:GetEntry() ~= TRIGGER then
+            merge(notes, E.apply(u, brew))
+            foes = foes + 1
+        end
+    end
+    return notes, friends, foes
+end
+
+local function note_list(set)
+    local list = {}
+    for n in pairs(set) do
+        table.insert(list, n)
+    end
+    return list
+end
+
+-- Flask: a 6 yd splash at the point (15 s effects). Spread widens it by half.
+function E.flask(user, brew, x, y, z)
+    local radius = mods_of(brew).spread and 9 or 6
+    local t = centre(user, x, y, z, 2000)
+    if not t then
+        tell(user, "The flask finds nowhere to land.")
+        return {}
+    end
+    local set, friends, foes = pulse(t, brew, radius)
+    t:DespawnOrUnsummon(0)
+    tell(user, string.format("The flask bursts: %d friendly and %d hostile caught in the splash.", friends, foes))
+    return note_list(set)
+end
+
+-- Smoke: an 8 yd cloud for 30 s (x1.5 with Sticky) that pulses every 3 s at the base's x0.3.
+function E.smoke(user, brew, x, y, z)
+    local mods = mods_of(brew)
+    local radius = mods.spread and 12 or 8
+    local ms = mods.sticky and 45000 or 30000
+    local t = centre(user, x, y, z, ms + 1000)
+    if not t then
+        return {}
+    end
+    local timed = setmetatable({ ms = 3500 }, { __index = brew })
+    local set, friends, foes = pulse(t, timed, radius)
+    t:RegisterEvent(function(_, _, _, cloud) pulse(cloud, timed, radius) end, 3000, math.floor(ms / 3000))
+    tell(user, string.format("A cloud spreads for %d s: %d friendly and %d hostile inside now.",
+        math.floor(ms / 1000), friends, foes))
+    return note_list(set)
+end
+
+-- Trap: placed at the user's feet; arms after 2 s, lasts 2 min; the first foe within 3 yd sets it
+-- off, hitting everything within 4 yd (6 with Spread). Sticky fires it twice. At most 3 per user.
+local TRAPS = {}
+
+function E.trap(user, brew)
+    local owner = user:GetGUIDLow()
+    TRAPS[owner] = TRAPS[owner] or {}
+    local live = 0
+    for guid in pairs(TRAPS[owner]) do
+        live = live + 1
+    end
+    if live >= 3 then
+        return nil, "You already have three traps set."
+    end
+    local mods = mods_of(brew)
+    local radius = mods.spread and 6 or 4
+    local shots = mods.sticky and 2 or 1
+    local t = centre(user, user:GetX(), user:GetY(), user:GetZ(), 120000)
+    if not t then
+        return nil, "The trap won't sit here."
+    end
+    local key = tostring(t:GetGUID())
+    local owner_guid = user:GetGUID()
+    TRAPS[owner][key] = true
+    local armed_at = os.time() + 2
+    t:RegisterEvent(function(_, _, _, trap)
+        if os.time() < armed_at or shots <= 0 then
+            return
+        end
+        local near = trap:GetUnfriendlyUnitsInRange(3) or {}
+        if #near > 0 then
+            local _, friends, foes = pulse(trap, brew, radius)
+            tell(GetPlayerByGUID(owner_guid), string.format("Your trap goes off on %s: %d hostile and %d friendly caught.",
+                near[1]:GetName(), foes, friends))
+            shots = shots - 1
+            if shots <= 0 then
+                TRAPS[owner][key] = nil
+                trap:DespawnOrUnsummon(0)
+            end
+        end
+    end, 500, 240)
+    t:RegisterEvent(function() TRAPS[owner][key] = nil end, 119000, 1)
+    return {}
+end
+
+-- Oil: coats the weapon for 60 s or 20 melee hits (40 with Sticky). Each hit applies the helpful
+-- effects to the wearer and fills a buildup meter on the target; five hits fill it and the
+-- harmful effects land on the target.
+local OILS = {}
+local BUILD = {}
+local PLAYER_EVENT_ON_DEAL_DAMAGE = 72
+local DIRECT_DAMAGE = 0
+
+function E.oil(user, brew)
+    local mods = mods_of(brew)
+    OILS[user:GetGUIDLow()] = { brew = brew, hits = mods.sticky and 40 or 20, until_ = os.time() + 60 }
+    return {}
+end
+
+local function on_deal_damage(_, player, target, damage, damage_type)
+    if damage_type ~= DIRECT_DAMAGE or not target then
+        return
+    end
+    local coat = OILS[player:GetGUIDLow()]
+    if not coat then
+        return
+    end
+    if coat.hits <= 0 or os.time() > coat.until_ then
+        OILS[player:GetGUIDLow()] = nil
+        player:SendBroadcastMessage("Your weapon's alchemical coat wears off.")
+        return
+    end
+    coat.hits = coat.hits - 1
+    -- Hook arguments are only valid during the hook: keep the target's GUID, not the object.
+    local target_guid = target:GetGUID()
+    local tguid = tostring(target_guid)
+    local brew = coat.brew
+    -- Out of the damage calculation: the next object update applies the effects.
+    player:RegisterEvent(function(_, _, _, p)
+        E.apply(p, setmetatable({ only = "helpful", ms = 15000 }, { __index = brew }))
+        BUILD[tguid] = (BUILD[tguid] or 0) + 20
+        local t = p:GetMap():GetWorldObject(target_guid)
+        if BUILD[tguid] >= 100 then
+            BUILD[tguid] = 0
+            if t and not t:IsDead() then
+                E.apply(t, brew)
+                tell(p, "The oil's buildup bursts on " .. t:GetName() .. ".")
+            end
+        elseif BUILD[tguid] == 20 and t then
+            tell(p, "The oil starts to build up on " .. t:GetName() .. " (5 hits).")
+        end
+    end, 1, 1)
+end
+
+RegisterPlayerEvent(PLAYER_EVENT_ON_DEAL_DAMAGE, on_deal_damage)
 
 -- Mishaps (design, "Mishaps"): self-damage stops at 30% of maximum health.
 local function capped(unit, amount)
