@@ -19,11 +19,14 @@ cmake -S integrations/native/rw_native -B integrations/native/rw_native/build `
 cmake --build integrations/native/rw_native/build --config Release
 ```
 
-Copy both `rw_native.dll` and `rw_native_1.dll` to
-`D:/Projects/wow/server/WM_BridgeLab/run/lua_cmodules/`. Add that directory to
-`ALE.RequireCPaths`, then use `.reload config` followed by `.reload ALE`.
-The server tree and live binaries are deployment targets only; no source or
-binary from BridgeLab is committed here.
+Copy both `rw_native.dll` and the versioned implementation (the build
+above produces `rw_native_2.dll`; H01-04/H01-06 added table modules, so the
+version is 2) to `D:/Projects/wow/server/WM_BridgeLab/run/lua_cmodules/`.
+Add that directory to `ALE.RequireCPaths`, then use `.reload config` followed
+by `.reload ALE`. Copy `integrations/ale/rw_native.lua` to
+`run/lua_scripts/` as well: it loads the module, applies a row and sends the
+`RWNATIVE` client notice. The server tree and live binaries are deployment
+targets only; no source or binary from BridgeLab is committed here.
 
 ## ABI gate and versioning
 
@@ -44,9 +47,15 @@ new implementations use a new number; never overwrite a versioned DLL while
 worldserver is running. Keep the old file until the process has stopped, then
 remove obsolete versions.
 
-The implementation currently exports `version()`, `abi()`, and
-`probe_item_name(25)`. The latter is the H01-01 acceptance probe and reads the
-stock item 25 name through the verified `ObjectMgr` call.
+The implementation exports `version()`, `abi()`, `probe_item_name(25)`, and the
+table sub-tables that are compiled in: `item_template` (H01-03),
+`gameobject_template` and `creature_template_model` (H01-04), and
+`spellitemenchantment_dbc` (H01-06). Each has `upsert(entry)` and
+`upsert_range(first, last)` returning `true, info` or `nil, reason`; see
+`CONTRACT.md`. `probe_item_name(25)` is the H01-01 acceptance probe and reads
+the stock item 25 name through the verified `ObjectMgr` call. `spell_dbc` is
+not registered: H01-05 is blocked on a core hook (see
+`.scratch/project-b/handoffs/2026-12-03-h01-spell-dbc-blocker.md`).
 
 ## Reload and owner check
 
@@ -61,6 +70,13 @@ local rw = require("rw_native")
 assert(rw.version() == "1")
 assert(#rw.abi() > 0)
 assert(rw.probe_item_name(25) ~= "<missing>")
+print(table.concat(rw_native_tables(), ", "))   -- the ALE bridge's list
+```
+
+Then one table call, deferred out of any map event as the contract requires:
+
+```lua
+CreateLuaEvent(function() rw_native_apply("item_template", 810000) end, 1)
 ```
 
 Then test the negative gate only with a copied/mismatched PDB in a disposable
