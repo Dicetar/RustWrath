@@ -205,7 +205,7 @@ The server's startup-only world tables are being made live-loadable through a na
 | H01-04 gameobject_template + creature_template_model | landed `2a1ad53ad` | source; not built |
 | H01-05 spell_dbc | **blocked** | handoff `2026-12-03-h01-05-spell-dbc-blocker.md` |
 | H01-06 spellitemenchantment_dbc | landed `9728d46f1` | source; not built |
-| H01-07 client cache refresh | landed `1788afabe` | Rust; the superseding main run validates the tree |
+| H01-07 client cache refresh | landed `1788afabe`, CI `46996507665` green | Rust; runtime check needs a real notice |
 | H01-08 WM publish | open, wm-project | live proof needs H01-03 and H01-05 |
 
 Owner action that unblocks every live acceptance: build the implementation DLL per
