@@ -81,6 +81,34 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
             );
             true
         }
+        // A live-added spell (H01-05: alchemy's effect auras): its name and icon, so the aura bar
+        // and tooltips can draw it. `school_mask` is Wrath's SchoolMask; the display keeps the
+        // index of its lowest school.
+        "spell_dbc" => {
+            let Some(name) = row.text("name").filter(|n| !n.is_empty()) else {
+                return false;
+            };
+            let Some(mut spells) = world.get_resource_mut::<crate::ui_action::Spells>() else {
+                return false;
+            };
+            let school_mask = row.number("school_mask");
+            let display = benilla_formats::SpellDisplay {
+                id: row.id,
+                name: name.to_string(),
+                icon: row
+                    .text("icon")
+                    .filter(|i| !i.is_empty())
+                    .map(str::to_string),
+                school: if school_mask == 0 {
+                    0
+                } else {
+                    school_mask.trailing_zeros()
+                },
+                ..Default::default()
+            };
+            spells.catalog.insert_display(display, school_mask);
+            true
+        }
         _ => false,
     }
 }

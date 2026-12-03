@@ -1174,6 +1174,7 @@ local function brew_item(r, volatile)
     local effects = {}
     for _, e in ipairs(r.effects) do
         table.insert(effects, { kind = e.kind, id = e.id, name = e.name, tier = e.tier,
+            strength = TIER_STRENGTH[e.tier] or 1,
             members = e.kind == "synergy" and synergy_members(e.id) or nil })
     end
     local item = { kind = "brew", base = r.base.id, effects = effects, volatile = volatile,
@@ -1301,7 +1302,12 @@ on_item_use = function(_, player, item_obj, target)
             end
         end
     end
-    local brew = { base = item.base, effects = item.effects }
+    -- A copy: a misfire's extra effect belongs to this use, not to the cached item type.
+    local effects = {}
+    for _, e in ipairs(item.effects) do
+        table.insert(effects, e)
+    end
+    local brew = { base = item.base, effects = effects }
     if item.kind == "sludge" then
         brew = { base = item.base, effects = { { kind = "quality", id = random_quality(), strength = 1.5 } } }
     elseif item.volatile and math.random() < item.misfire then
@@ -1429,6 +1435,10 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     local f = split(msg or "")
     local verb = f[1]
     if verb == "HELLO" or verb == "OPEN" then
+        if verb == "HELLO" and effects_api() then
+            -- A RustWrath client: name and draw the effect auras in its aura bar.
+            effects_api().send_displays(sender)
+        end
         send_state(sender)
     elseif verb == "DISTIL" then
         local entry, units, metal, bars = tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])

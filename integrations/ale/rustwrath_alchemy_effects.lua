@@ -90,6 +90,36 @@ local SHAPES = {
     { key = "immune_disorient", aura = 77, misc = 2 },
 }
 
+-- How the RustWrath client names and draws each shape's aura (sent as RWROW spell_dbc rows; the
+-- client's Spell.dbc has none of these ids). Instant shapes (nukes, heals) leave no aura.
+local ICON = "Interface\\Icons\\"
+local DISPLAY = {
+    dot_fire = { "Burning", "Spell_Fire_Immolation" }, dot_frost = { "Frostbitten", "Spell_Frost_FrostShock" },
+    dot_nature = { "Poisoned", "Spell_Nature_CorrosiveBreath" }, dot_shadow = { "Withering", "Spell_Shadow_ShadowWordPain" },
+    dot_holy = { "Searing Light", "Spell_Holy_SearingLight" }, hot = { "Mending", "Spell_Nature_Rejuvenation" },
+    speed = { "Swift", "Ability_Rogue_Sprint" }, slow = { "Slowed", "Spell_Nature_Slow" },
+    melee_haste = { "Hastened", "Spell_Nature_BloodLust" }, cast_haste = { "Quickened", "Spell_Nature_Lightning" },
+    stats = { "Fortified", "Spell_Nature_Regeneration" }, armor = { "Stoneskin", "Spell_Nature_StoneSkinTotem" },
+    resist_fire = { "Fire Ward", "Spell_Fire_FireArmor" }, resist_frost = { "Frost Ward", "Spell_Frost_FrostWard" },
+    resist_nature = { "Nature Ward", "Spell_Nature_ResistNature" }, resist_shadow = { "Shadow Ward", "Spell_Shadow_AntiShadow" },
+    dmg_done_pct = { "Frenzied", "Spell_Shadow_UnholyFrenzy" }, dmg_taken_pct = { "Exposed", "Ability_Warrior_Sunder" },
+    dmg_taken_fire_pct = { "Kindled", "Spell_Fire_SoulBurn" }, heal_taken_pct = { "Withered", "Spell_Shadow_AbominationExplosion" },
+    spell_power = { "Focused", "Spell_Holy_MagicalSentry" }, spell_crit = { "Keen", "Spell_Holy_MindVision" },
+    mana_regen = { "Clarity", "Spell_Nature_ManaRegenTotem" }, absorb = { "Halo", "Spell_Holy_PowerWordShield" },
+    absorb_fire = { "Fireproof", "Spell_Fire_FireArmor" }, absorb_frost = { "Frostproof", "Spell_Frost_FrostArmor02" },
+    thorns_nature = { "Charged", "Spell_Nature_LightningShield" }, max_health = { "Resized", "Spell_Nature_Strength" },
+    scale = { "Resized", "Spell_Nature_Strength" }, root = { "Rooted", "Spell_Nature_StrangleVines" },
+    stun = { "Stunned", "Spell_Frost_Stun" }, fear = { "Dread", "Spell_Shadow_PsychicScream" },
+    confuse = { "Disoriented", "Spell_Shadow_MindSteal" }, silence = { "Silenced", "Spell_Holy_Silence" },
+    water_breathing = { "Water Breathing", "Spell_Shadow_DemonBreath" }, water_walk = { "Skimming", "Spell_Frost_WindWalkOn" },
+    feather_fall = { "Lightness", "Spell_Magic_FeatherFall" }, hit_chance = { "Ash in the Eyes", "Spell_Shadow_Teleport" },
+    threat = { "Calm", "Spell_Nature_Sleep" }, stealth_detect = { "Radiant", "Spell_Holy_Restoration" },
+    swim_speed = { "Gale", "Spell_Nature_Cyclone" }, immune_root = { "Unbound", "Spell_Holy_Restoration" },
+    immune_stun = { "Steadfast", "Spell_Holy_Restoration" }, immune_fear = { "Fearless", "Spell_Holy_Restoration" },
+    immune_silence = { "Clear Voice", "Spell_Holy_Restoration" }, immune_sleep = { "Wakeful", "Spell_Holy_Restoration" },
+    immune_snare = { "Unhindered", "Spell_Holy_Restoration" }, immune_disorient = { "Clear Mind", "Spell_Holy_Restoration" },
+}
+
 local SHAPE_ID = {}
 for i, s in ipairs(SHAPES) do
     s.id = SHAPE_FIRST + i - 1
@@ -198,6 +228,22 @@ function E.ensure_shapes()
     end
     log(string.format("effect shapes: %d created, %d loaded live, %d of %d ready", made, loaded, ready, #SHAPES))
     return ready == #SHAPES
+end
+
+-- Sends every shape's name and icon to one RustWrath client (`RWROW spell_dbc`), so its aura bar
+-- can draw them. Stock clients ignore the whisper.
+function E.send_displays(player)
+    if type(rw_native_send_row) ~= "function" then
+        return
+    end
+    for _, s in ipairs(SHAPES) do
+        local d = DISPLAY[s.key]
+        if d then
+            rw_native_send_row(player, "spell_dbc", s.id, {
+                { "name", d[1] }, { "icon", ICON .. d[2] }, { "school_mask", s.school or 1 },
+            })
+        end
+    end
 end
 
 -- Applying ------------------------------------------------------------------------------------
@@ -374,12 +420,13 @@ function E.apply(unit, brew)
     end
     local function once(scale)
         for _, e in ipairs(brew.effects) do
+            local strength = e.strength or 1
             if e.kind == "quality" then
-                run(e.id, e.strength * scale)
+                run(e.id, strength * scale)
             elseif e.kind == "synergy" then
                 local members = e.members or {}
                 for _, m in ipairs(members) do
-                    run(m, e.strength * scale / math.max(1, #members))
+                    run(m, strength * scale / math.max(1, #members))
                 end
             end
         end

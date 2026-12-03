@@ -127,6 +127,12 @@ function rw_native_send_rows(player, table_name, first, last)
     return #rows
 end
 
+-- Send one row built by the caller: `fields` is a list of { key, value } pairs. For data that
+-- is not read from a DB table here (alchemy's effect auras name and draw themselves this way).
+function rw_native_send_row(player, table_name, id, fields)
+    send_rows(player, { row_text(table_name, id, fields) })
+end
+
 -- PLAYER_EVENT_ON_LOGIN (3): the server-only rows, before the player hovers anything.
 RegisterPlayerEvent(3, function(_, player)
     local rows = enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST)

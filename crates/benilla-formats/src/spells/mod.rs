@@ -341,6 +341,16 @@ fn weapon_skill_table(spells: &HashMap<u32, SpellDisplay>) -> Vec<u32> {
 impl SpellCatalog {
     /// A catalog from explicit displays, for tests: no learn-spell map and no dispel table, so
     /// [`Self::dispel_name`] is always `None`.
+    /// Add or replace a spell the server sent because this client's `Spell.dbc` lacks it
+    /// (RustWrath server-fed rows, `RWROW spell_dbc`): enough for the aura bar and tooltips to
+    /// name and draw a live-added spell.
+    pub fn insert_display(&mut self, display: SpellDisplay, school_mask: u32) {
+        if school_mask != 0 {
+            self.school_masks.insert(display.id, school_mask);
+        }
+        self.spells.insert(display.id, display);
+    }
+
     pub fn from_displays(spells: HashMap<u32, SpellDisplay>) -> Self {
         Self::from_displays_and_effects(spells, HashMap::new())
     }
