@@ -1,0 +1,160 @@
+//! Server-fed rows: game data the server holds and this client's DBC files lack, applied while
+//! the session runs (RustWrath H01).
+//!
+//! The server sends `RWROW TAB <table> TAB <id> TAB <key>=<value> ...` as an addon whisper (the
+//! ALE bridge `integrations/ale/rw_native_bridge.lua`). One handler with the whole `World` applies
+//! every row by its table name. It is written once and never changes signature: a new kind of
+//! server-fed data is a new arm in [`apply`], a function-body change the live-code client patches
+//! without a restart, and new rows of a known kind need no client change at all.
+//!
+//! Tables handled:
+//! - `spellitemenchantment_dbc` (H01-06): `name`, `flags`, `min_level` into the enchant catalog,
+//!   so a live-added or server-only enchant gets its tooltip line.
+
+use std::collections::HashMap;
+
+use benilla_protocol::{SessionEvent, SessionEventKind};
+use bevy::prelude::*;
+
+use crate::net::NetHandlerApp;
+
+/// The addon prefix of a server-fed row.
+pub(crate) const PREFIX: &str = "RWROW";
+
+/// One parsed row: the table, the row id and its named fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Row {
+    pub(crate) table: String,
+    pub(crate) id: u32,
+    pub(crate) fields: HashMap<String, String>,
+}
+
+impl Row {
+    fn text(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).map(String::as_str)
+    }
+
+    fn number(&self, key: &str) -> u32 {
+        self.text(key).and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
+}
+
+/// Read `RWROW TAB table TAB id TAB key=value ...`. Values may hold spaces, not tabs. Anything
+/// else (another prefix, no table, a non-numeric or zero id, a field without `=`) is not ours.
+pub(crate) fn parse(text: &str) -> Option<Row> {
+    let mut parts = text.split('\t');
+    if parts.next()? != PREFIX {
+        return None;
+    }
+    let table = parts.next()?.trim();
+    let id = parts.next()?.trim().parse::<u32>().ok()?;
+    if table.is_empty() || id == 0 {
+        return None;
+    }
+    let mut fields = HashMap::new();
+    for part in parts {
+        let (key, value) = part.split_once('=')?;
+        fields.insert(key.trim().to_string(), value.to_string());
+    }
+    Some(Row {
+        table: table.to_string(),
+        id,
+        fields,
+    })
+}
+
+/// Apply one row to the world. Returns whether a store took it.
+pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
+    match row.table.as_str() {
+        "spellitemenchantment_dbc" => {
+            let Some(name) = row.text("name").filter(|n| !n.is_empty()) else {
+                return false;
+            };
+            let Some(mut enchants) = world.get_resource_mut::<crate::items::Enchants>() else {
+                return false;
+            };
+            enchants.0.insert_row(
+                row.id,
+                name.to_string(),
+                row.number("flags"),
+                row.number("min_level"),
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
+fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::Chat(message) = ev else {
+        return;
+    };
+    if !message.is_addon() {
+        return;
+    }
+    let Some(row) = parse(&message.text) else {
+        return;
+    };
+    if apply(world, &row) {
+        info!(
+            "net: RWROW {} {} - applied the server's row",
+            row.table, row.id
+        );
+    } else {
+        debug!(
+            "net: RWROW {} {} - no store on this client took it",
+            row.table, row.id
+        );
+    }
+}
+
+/// Register the row handler beside the live-template notices.
+pub(crate) fn register(app: &mut App) {
+    app.net_handler(SessionEventKind::Chat, on_row);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_an_enchant_row_with_spaced_values() {
+        let row = parse("RWROW\tspellitemenchantment_dbc\t100600\tname=+5 Haste Rating (H01 test)\tflags=0\tmin_level=0")
+            .expect("a row");
+        assert_eq!(row.table, "spellitemenchantment_dbc");
+        assert_eq!(row.id, 100_600);
+        assert_eq!(row.text("name"), Some("+5 Haste Rating (H01 test)"));
+        assert_eq!(row.number("flags"), 0);
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_row() {
+        assert_eq!(parse("RWNATIVE\titem_template 810000"), None);
+        assert_eq!(parse("RWROW\tspellitemenchantment_dbc\t0\tname=x"), None);
+        assert_eq!(parse("RWROW\t\t100600\tname=x"), None);
+        assert_eq!(
+            parse("RWROW\tspellitemenchantment_dbc\t100600\tbroken"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_enchant_row_joins_the_catalog() {
+        let mut world = World::new();
+        world.insert_resource(crate::items::Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+            ),
+        ));
+        let row = parse(
+            "RWROW\tspellitemenchantment_dbc\t100600\tname=+5 Haste Rating\tflags=0\tmin_level=0",
+        )
+        .expect("a row");
+        assert!(apply(&mut world, &row));
+        let enchants = world.resource::<crate::items::Enchants>();
+        assert_eq!(enchants.0.name(100_600), Some("+5 Haste Rating"));
+        assert!(enchants.0.has_row(100_600));
+    }
+}

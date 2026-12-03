@@ -81,42 +81,6 @@ pub(crate) fn parse(text: &str) -> Option<Notice> {
     Some(Notice { table, entry })
 }
 
-/// The addon prefix of a server-sent enchant row (H01-06's client half).
-pub(crate) const ENCHANT_PREFIX: &str = "RWENCH";
-
-/// One `SpellItemEnchantment` row the server sends because this client's DBC lacks it: a
-/// live-inserted enchant, or one of the server-only bands it sends at login.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EnchantRow {
-    pub(crate) id: u32,
-    pub(crate) flags: u32,
-    pub(crate) min_level: u32,
-    pub(crate) name: String,
-}
-
-/// Read `RWENCH TAB <id> <flags> <min level> <name...>`; the name is the rest of the line and
-/// may hold spaces. Anything else is not ours.
-pub(crate) fn parse_enchant_row(text: &str) -> Option<EnchantRow> {
-    let (prefix, message) = text.split_once('\t')?;
-    if prefix != ENCHANT_PREFIX {
-        return None;
-    }
-    let mut fields = message.splitn(4, ' ');
-    let id = fields.next()?.parse::<u32>().ok()?;
-    let flags = fields.next()?.parse::<u32>().ok()?;
-    let min_level = fields.next()?.parse::<u32>().ok()?;
-    let name = fields.next()?.to_string();
-    if id == 0 || name.is_empty() {
-        return None;
-    }
-    Some(EnchantRow {
-        id,
-        flags,
-        min_level,
-        name,
-    })
-}
-
 /// Drop what the notice names. Returns whether a record was actually forgotten.
 ///
 /// Each store is optional so the same call serves a reader with one cache (a test, a plugin that
@@ -171,21 +135,11 @@ fn on_notice(
     mut item_name_file: Option<ResMut<WdbFile<ItemNames>>>,
     mut creature_file: Option<ResMut<WdbFile<NameCache>>>,
     mut go_file: Option<ResMut<WdbFile<GameObjectTemplates>>>,
-    mut enchants: Option<ResMut<crate::items::Enchants>>,
 ) {
     let SessionEvent::Chat(message) = ev else {
         return;
     };
     if !message.is_addon() {
-        return;
-    }
-    // A server-sent enchant row joins the catalog; the tooltip feed re-pushes the names when the
-    // catalog changes, so the enchant's line shows on the next tooltip.
-    if let Some(row) = parse_enchant_row(&message.text) {
-        if let Some(enchants) = enchants.as_deref_mut() {
-            info!("net: RWENCH {} - enchant row from the server: {}", row.id, row.name);
-            enchants.0.insert_row(row.id, row.name, row.flags, row.min_level);
-        }
         return;
     }
     let Some(notice) = parse(&message.text) else {
@@ -242,22 +196,6 @@ pub(crate) fn register(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_a_server_enchant_row_with_a_spaced_name() {
-        assert_eq!(
-            parse_enchant_row("RWENCH\t100600 0 0 +5 Haste Rating (H01 test)"),
-            Some(EnchantRow {
-                id: 100_600,
-                flags: 0,
-                min_level: 0,
-                name: "+5 Haste Rating (H01 test)".to_string()
-            })
-        );
-        assert_eq!(parse_enchant_row("RWNATIVE\t100600 0 0 x"), None);
-        assert_eq!(parse_enchant_row("RWENCH\t0 0 0 x"), None);
-        assert_eq!(parse_enchant_row("RWENCH\t100600 0 0"), None);
-    }
 
     #[test]
     fn parses_an_item_notice() {

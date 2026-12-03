@@ -60,11 +60,37 @@ local function notify(table_name, entry)
     end
 end
 
--- H01-06's client half: a stock SpellItemEnchantment.dbc has no row for a live-added enchant or
--- for the server-only bands, so RustWrath clients get the row as an addon whisper:
--- "RWENCH\t<id> <flags> <min level> <name>". Sent when such a row is applied live, and for the
--- server-only bands (WM 100500-100599, RustWrath 100600-100999) when a player logs in.
-local ENCHANT_PREFIX = "RWENCH"
+-- Server-fed rows (the client's crates/benilla-app/src/server_rows.rs): game data a stock client
+-- DBC lacks, sent as an addon whisper "RWROW\t<table>\t<id>\t<key>=<value>...". The client applies
+-- rows by table in one handler, so a new kind of data is a client function-body change (live
+-- code, no restart) and new rows need no client change at all.
+local ROW_PREFIX = "RWROW"
+
+-- One row's wire text. Tabs separate fields, so none may appear inside a value.
+local function row_text(table_name, id, fields)
+    local parts = { table_name, tostring(id) }
+    for _, field in ipairs(fields) do
+        parts[#parts + 1] = field[1] .. "=" .. tostring(field[2]):gsub("\t", " ")
+    end
+    return table.concat(parts, "\t")
+end
+
+local function send_rows(player, rows)
+    for _, row in ipairs(rows) do
+        if not pcall(player.SendAddonMessage, player, ROW_PREFIX, row, CHAT_MSG_WHISPER_ID, player) then
+            return
+        end
+    end
+end
+
+local function send_rows_to_all(rows)
+    for _, player in ipairs(GetPlayersInWorld()) do
+        send_rows(player, rows)
+    end
+end
+
+-- spellitemenchantment_dbc (H01-06): live-added enchants, and the server-only bands
+-- (WM 100500-100599, RustWrath 100600-100999) at login.
 local SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST = 100500, 100999
 
 local function enchant_rows(first, last)
@@ -76,32 +102,26 @@ local function enchant_rows(first, last)
         repeat
             local name = query:GetString(3)
             if name ~= "" then
-                rows[#rows + 1] = string.format("%d %d %d %s", query:GetUInt32(0), query:GetUInt32(1),
-                    query:GetUInt32(2), name)
+                rows[#rows + 1] = row_text("spellitemenchantment_dbc", query:GetUInt32(0), {
+                    { "name", name }, { "flags", query:GetUInt32(1) }, { "min_level", query:GetUInt32(2) },
+                })
             end
         until not query:NextRow()
     end
     return rows
 end
 
-local function send_enchant_rows(player, rows)
-    for _, row in ipairs(rows) do
-        if not pcall(player.SendAddonMessage, player, ENCHANT_PREFIX, row, CHAT_MSG_WHISPER_ID, player) then
-            return
-        end
+-- The rows a just-applied upsert should send, if its table has a client-side store.
+local function rows_for(table_name, first, last)
+    if table_name == "spellitemenchantment_dbc" then
+        return enchant_rows(first, last)
     end
-end
-
-local function send_enchant_rows_to_all(first, last)
-    local rows = enchant_rows(first, last)
-    for _, player in ipairs(GetPlayersInWorld()) do
-        send_enchant_rows(player, rows)
-    end
+    return {}
 end
 
 -- PLAYER_EVENT_ON_LOGIN (3): the server-only rows, before the player hovers anything.
 RegisterPlayerEvent(3, function(_, player)
-    send_enchant_rows(player, enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST))
+    send_rows(player, enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST))
 end)
 
 -- The tables this build actually registered.
@@ -135,9 +155,7 @@ function rw_native_apply(table_name, entry)
         return nil, info
     end
 
-    if table_name == "spellitemenchantment_dbc" then
-        send_enchant_rows_to_all(entry, entry)
-    end
+    send_rows_to_all(rows_for(table_name, entry, entry))
     notify(table_name, entry)
     return true, info
 end
@@ -159,9 +177,7 @@ function rw_native_apply_range(table_name, first, last)
         return nil, info
     end
 
-    if table_name == "spellitemenchantment_dbc" then
-        send_enchant_rows_to_all(first, last)
-    end
+    send_rows_to_all(rows_for(table_name, first, last))
     for entry = first, last do
         notify(table_name, entry)
     end
