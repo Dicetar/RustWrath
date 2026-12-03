@@ -331,6 +331,7 @@ fn build_name_mesh(atlas: &mut UiFontAtlas, lines: &[String]) -> Mesh {
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                inline_scale: 1.0,
             },
             // A world billboard: the glyphs are re-seated in pitch units below, off the UI grid.
             TextSeat::Exact,

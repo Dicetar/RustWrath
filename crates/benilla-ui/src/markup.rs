@@ -4,8 +4,10 @@
 //! and the edit box's per-byte class array `E+0x330`, rebuilt by `0x77ba90` after every edit, with
 //! the primitives that read it ([`ClassMap`]).
 //!
-//! 1.12 has no `|T…|t` texture escape: the remap claims only `c`, `h`, `n`, `r` in either case and
-//! `|`, so `|TInterface\Icons\Foo:16:16|t` draws literally.
+//! RustWrath adds the 3.3.5 inline texture, `|T<path>[:height[:width[:x[:y[...]]]]]|t`, as a token
+//! of its own ([`TokenKind::Texture`], fields in [`InlineTexture`]): the renderer draws the texture
+//! in the line, where 1.12's remap claims only `c`, `h`, `n`, `r` and `|` and draws the escape as
+//! text.
 //!
 //! The decoder's flags word can disable classes, but no code in the 1.12 client sets the bits for
 //! `|c`, `|r`, `|H`, `|h` or `||` (`0x44d670` builds it from a font string's flags). Only `|n` can
@@ -82,6 +84,8 @@ pub enum TokenClass {
     LinkClose = 5,
     /// An ordinary character, its UTF-8 length.
     Char = 6,
+    /// A 3.3.5 inline texture, `|T<spec>|t` whole.
+    Texture = 7,
 }
 
 /// A token and what it carries.
@@ -99,6 +103,10 @@ pub enum TokenKind<'a> {
     },
     LinkClose,
     Char(char),
+    /// A 3.3.5 inline texture: the text between `|T` and `|t`, read by [`InlineTexture::parse`].
+    Texture {
+        spec: &'a str,
+    },
 }
 
 impl TokenKind<'_> {
@@ -111,7 +119,68 @@ impl TokenKind<'_> {
             TokenKind::LinkOpen { .. } => TokenClass::LinkOpen,
             TokenKind::LinkClose => TokenClass::LinkClose,
             TokenKind::Char(_) => TokenClass::Char,
+            TokenKind::Texture { .. } => TokenClass::Texture,
         }
+    }
+}
+
+/// The fields of a 3.3.5 inline texture, `path[:height[:width[:x[:y[:texW:texH:left:right:top:
+/// bottom[:r:g:b]]]]]]`. Sizes and offsets are in the string's own units (its font's space); the
+/// renderer scales them with the text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct InlineTexture<'a> {
+    /// The texture file, as `SetTexture` takes it (`Interface\Icons\Spell_Fire_Fire`).
+    pub path: &'a str,
+    /// The drawn height; 0 (or missing) is the line's height.
+    pub height: f32,
+    /// The drawn width; 0 (or missing) is the drawn height, a square.
+    pub width: f32,
+    /// A shift right of where the texture draws; the pen still steps its width alone.
+    pub x: f32,
+    /// A shift up of where the texture draws.
+    pub y: f32,
+    /// The crop `(left, right, top, bottom)` in 0..1, from the texel fields over the file size.
+    pub tex_coords: Option<[f32; 4]>,
+    /// A vertex tint, 0-255 per channel; white without one.
+    pub color: Option<[u8; 3]>,
+}
+
+impl<'a> InlineTexture<'a> {
+    /// Read `spec`, the text between `|T` and `|t`. A number that does not parse reads 0, as an
+    /// `atoi` would; a spec with no path draws nothing (`None`).
+    pub fn parse(spec: &'a str) -> Option<InlineTexture<'a>> {
+        let mut fields = spec.split(':');
+        let path = fields.next().unwrap_or("").trim();
+        if path.is_empty() {
+            return None;
+        }
+        let nums: Vec<f32> = fields
+            .map(|f| {
+                f.trim()
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+            })
+            .collect();
+        let at = |i: usize| nums.get(i).copied().unwrap_or(0.0);
+        let tex_coords = (nums.len() >= 10 && at(4) > 0.0 && at(5) > 0.0).then(|| {
+            let (w, h) = (at(4), at(5));
+            [at(6) / w, at(7) / w, at(8) / h, at(9) / h]
+        });
+        let color = (nums.len() >= 13).then(|| {
+            let c = |v: f32| v.clamp(0.0, 255.0) as u8;
+            [c(at(10)), c(at(11)), c(at(12))]
+        });
+        Some(InlineTexture {
+            path,
+            height: at(0).max(0.0),
+            width: at(1).max(0.0),
+            x: at(2),
+            y: at(3),
+            tex_coords,
+            color,
+        })
     }
 }
 
@@ -191,6 +260,14 @@ pub fn token_at(text: &str, at: usize) -> Option<Token<'_>> {
                 kind: TokenKind::LinkClose,
                 byte_len: 2,
             },
+            // The 3.3.5 inline texture runs to its `|t`; with none after it the `|` is just a `|`.
+            Some(b'T') => match parse_texture(rest) {
+                Some((spec, byte_len)) => Token {
+                    kind: TokenKind::Texture { spec },
+                    byte_len,
+                },
+                None => literal_pipe,
+            },
             _ => literal_pipe,
         });
     }
@@ -227,6 +304,14 @@ fn parse_link_open(rest: &str) -> Option<(&str, usize)> {
         return None;
     }
     Some((&rest[2..delim], span))
+}
+
+/// The spec between `|T` and the first `|t` after it, and the length of the whole `|T<spec>|t`;
+/// `None` when no `|t` follows. A plain byte search, as the link's.
+fn parse_texture(rest: &str) -> Option<(&str, usize)> {
+    let b = rest.as_bytes();
+    let delim = (2..b.len().saturating_sub(1)).find(|&i| b[i] == b'|' && b[i + 1] == b't')?;
+    Some((&rest[2..delim], delim + 2))
 }
 
 /// Every token of `text` with the byte offset it starts at.
@@ -352,7 +437,8 @@ impl ClassMap {
 
     /// The letters in `byte_count` bytes from `start`, `0x77bc80`, a per-byte scan that counts
     /// only classes 2, 3 and 6 (`0x77bcb0`): `GetNumLetters` and `SetMaxLetters` see a 48-byte
-    /// item link as its 14 visible letters. A token starting inside the budget counts whole.
+    /// item link as its 14 visible letters. A token starting inside the budget counts whole. An
+    /// inline texture draws one element and counts as one letter (inferred, RustWrath's addition).
     pub fn letters(&self, start: usize, byte_count: usize) -> usize {
         let end = start.saturating_add(byte_count).min(self.text_len());
         let mut at = start;
@@ -362,7 +448,10 @@ impl ClassMap {
             let Some(class) = entry.class() else { break };
             if matches!(
                 class,
-                TokenClass::LineBreak | TokenClass::EscapedPipe | TokenClass::Char
+                TokenClass::LineBreak
+                    | TokenClass::EscapedPipe
+                    | TokenClass::Char
+                    | TokenClass::Texture
             ) {
                 letters += 1;
             }
@@ -605,18 +694,59 @@ mod tests {
         }
     }
 
+    /// The 3.3.5 inline texture is one token from `|T` through its `|t`; without a `|t` the `|`
+    /// stays an ordinary character.
     #[test]
-    fn there_is_no_inline_texture_escape_in_1_12_1() {
-        // `|T…|t` is a later client's escape; in 1.12 every byte of it is an ordinary character.
-        let text = "|TInterface\\Icons\\Foo:16:16|t";
-        let first = token_at(text, 0).expect("a token");
-        assert_eq!(first.kind, TokenKind::Char('|'));
-        assert_eq!(first.byte_len, 1);
+    fn an_inline_texture_is_one_token_through_its_closing_pipe_t() {
+        let text = "a|TInterface\\Icons\\Foo:16:16|tb";
+        let ks = kinds(text);
+        assert_eq!(ks.len(), 3);
+        assert_eq!(ks[0], (0, TokenKind::Char('a'), 1));
         assert_eq!(
-            token_at(text, 1).expect("a token").kind,
-            TokenKind::Char('T')
+            ks[1],
+            (
+                1,
+                TokenKind::Texture {
+                    spec: "Interface\\Icons\\Foo:16:16"
+                },
+                text.len() - 2
+            )
         );
-        assert!(tokens(text).all(|(_, t)| t.class() == TokenClass::Char));
+        assert_eq!(ks[1].1.class(), TokenClass::Texture);
+        assert_eq!(ks[2], (text.len() - 1, TokenKind::Char('b'), 1));
+
+        let open = token_at("|TInterface\\Icons\\Foo:16", 0).expect("a token");
+        assert_eq!(open.kind, TokenKind::Char('|'));
+        assert_eq!(open.byte_len, 1);
+        // One letter, one cursor step.
+        let map = ClassMap::new(text);
+        assert_eq!(map.num_letters(), 3);
+        assert_eq!(map.advance(1, 1, true), text.len() - 1);
+    }
+
+    #[test]
+    fn an_inline_textures_fields_read_as_3_3_5_reads_them() {
+        let t = InlineTexture::parse("Interface\\Icons\\Spell_Fire_Fire:14:16:2:-1").expect("path");
+        assert_eq!(t.path, "Interface\\Icons\\Spell_Fire_Fire");
+        assert_eq!((t.height, t.width, t.x, t.y), (14.0, 16.0, 2.0, -1.0));
+        assert_eq!((t.tex_coords, t.color), (None, None));
+
+        // Only a path: the line's height, square.
+        let t = InlineTexture::parse("Interface\\Icons\\Foo").expect("path");
+        assert_eq!((t.height, t.width), (0.0, 0.0));
+        // The stock money icon.
+        let t = InlineTexture::parse("Interface\\MoneyFrame\\UI-GoldIcon:0:0:2:0").expect("path");
+        assert_eq!((t.height, t.width, t.x, t.y), (0.0, 0.0, 2.0, 0.0));
+
+        // A crop in texels and a tint.
+        let t = InlineTexture::parse("X:14:14:0:0:64:32:16:48:0:32:255:0:128").expect("path");
+        assert_eq!(t.tex_coords, Some([0.25, 0.75, 0.0, 1.0]));
+        assert_eq!(t.color, Some([255, 0, 128]));
+
+        // A junk number reads 0; no path draws nothing.
+        assert_eq!(InlineTexture::parse("X:abc").expect("path").height, 0.0);
+        assert_eq!(InlineTexture::parse(""), None);
+        assert_eq!(InlineTexture::parse(":14:14"), None);
     }
 
     #[test]

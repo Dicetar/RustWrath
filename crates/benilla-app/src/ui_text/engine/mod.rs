@@ -101,6 +101,29 @@ pub(super) struct GlyphRef {
     pub(super) y_off: f32,
 }
 
+impl GlyphRef {
+    /// An inline texture's stand-in glyph (`|T…|t`, [`super::markup::inline_size`]): it steps
+    /// exactly `width_dev` device px under any `step_extra` ([`TextEngine::step`] adds it back),
+    /// ends a line at that width, and kerns with nothing, as its key names no face. It has no cell.
+    pub(super) fn inline_texture(width_dev: f32, step_extra: f32) -> GlyphRef {
+        let (key, _, _) = CacheKey::new(
+            fontdb::ID::dummy(),
+            u16::MAX,
+            0.0,
+            (0.0, 0.0),
+            fontdb::Weight::NORMAL,
+            CacheKeyFlags::empty(),
+        );
+        GlyphRef {
+            glyph_id: u16::MAX,
+            key,
+            px: width_dev - step_extra,
+            ink: width_dev,
+            y_off: 0.0,
+        }
+    }
+}
+
 /// One character at one `(face, ppem)`. The step law is per glyph ([`TextEngine::step`]), so a
 /// character shaping to two glyphs would take two steps; in the client faces none does.
 pub(super) struct CharCell {
@@ -385,6 +408,10 @@ impl TextEngine {
     /// Alone, so a glyph's metrics hold no neighbour term (the pair kern is [`Self::step`]'s) and
     /// one table answers a measure and a draw.
     fn ensure_char(&mut self, face: usize, ppem: u16, bake: Option<Bake>, ch: char) {
+        // An inline texture's stand-in is no font character: the layout steps it by its size.
+        if super::markup::inline_size(ch).is_some() {
+            return;
+        }
         if let Some(known) = self.chars.get(&(face, ppem, ch)) {
             let Some(bake) = bake else { return };
             // The pen metrics are cached; the cells for this bake may not be.
@@ -981,6 +1008,7 @@ mod line_law_tests {
                     alpha_gradient: None,
                     non_space_wrap: false,
                     max_lines: 0,
+                    inline_scale: 1.0,
                 };
                 let got = string_width(&mut e, text, spec, shadow / dpi);
                 assert_eq!(
@@ -1032,6 +1060,7 @@ mod line_law_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            inline_scale: 1.0,
         };
         assert_eq!(string_width(&mut e, "1Ж2", spec(FRIZ), 0.0), 16.0);
         assert_eq!(string_width(&mut e, "Ж", spec(FRIZ), 0.0), 0.0);
@@ -1068,6 +1097,7 @@ mod line_law_tests {
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                inline_scale: 1.0,
             };
             assert_eq!(
                 string_width(&mut e, text, spec, 0.0),
@@ -1854,6 +1884,7 @@ mod ppem_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            inline_scale: 1.0,
         };
         let quads = crate::ui_text::layout_text_quads(
             &mut e,

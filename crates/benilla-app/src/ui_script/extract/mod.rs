@@ -599,6 +599,7 @@ pub(super) fn tick_script(
                                 alpha_gradient: None,
                                 non_space_wrap: false,
                                 max_lines: 0,
+                                inline_scale: s * r.scale,
                             },
                         );
                         (r.frame, r.index, n, r.key)
@@ -1562,7 +1563,7 @@ fn convert_entry(
             let (Some(atlas), Some(text)) = (font_atlas.as_deref_mut(), text) else {
                 return;
             };
-            text::emit(
+            let inline = text::emit(
                 atlas,
                 &text,
                 text::TextStyle {
@@ -1598,6 +1599,17 @@ fn convert_entry(
                 out,
                 link_spans,
             );
+            // The inline textures (`|T…|t`) take their files as a Texture region's do; a file the
+            // archives lack, or a run with no assets, draws nothing in its place.
+            for (at, path) in inline {
+                let handle = assets
+                    .as_mut()
+                    .and_then(|a| a.sprite_texture(&path, images));
+                match handle {
+                    Some(handle) => out[at].texture = Some(handle),
+                    None => out[at].color[3] = 0.0,
+                }
+            }
         }
     }
     // `<Rotation>` turns every quad this entry emitted (glyph quads included); the UI angle is

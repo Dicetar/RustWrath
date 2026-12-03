@@ -20,10 +20,53 @@ pub(super) struct ColorRun {
     pub(super) marks: u32,
 }
 
+/// The first stand-in character of an inline texture (`|T…|t`): plane 15's private use area, from
+/// `U+F4000`. A run carries each texture as one such character, which encodes its size, so the
+/// measure, the wrap and the draw step it as one wide glyph without a side table; the draw takes
+/// its file and the rest of its fields from [`inline_textures`], in order. The low 16 bits stay in
+/// `0x4000..=0x7fff`, clear of every code point the break classifier reads as whitespace.
+const INLINE_BASE: u32 = 0xF4000;
+
+/// The largest size a stand-in encodes, per axis, in the string's units.
+const INLINE_MAX: u32 = 127;
+
+/// The stand-in character of inline texture `t`: its height and width, rounded and capped at
+/// [`INLINE_MAX`], 0 keeping its meaning (line height; as tall as wide).
+pub(super) fn inline_char(t: &benilla_ui::markup::InlineTexture<'_>) -> char {
+    let q = |v: f32| (v.round().max(0.0) as u32).min(INLINE_MAX);
+    char::from_u32(INLINE_BASE + ((q(t.height) << 7) | q(t.width)))
+        .expect("plane 15 is all scalar values")
+}
+
+/// The `(height, width)` an inline texture's stand-in carries, in the string's units, or `None`
+/// for any other character.
+pub(super) fn inline_size(c: char) -> Option<(f32, f32)> {
+    let v = (c as u32).checked_sub(INLINE_BASE)?;
+    if v < 1 << 14 {
+        Some(((v >> 7) as f32, (v & INLINE_MAX) as f32))
+    } else {
+        None
+    }
+}
+
+/// Every inline texture of `input` that draws, in the order [`parse_markup`] lays their
+/// stand-ins.
+pub(super) fn inline_textures(input: &str) -> Vec<benilla_ui::markup::InlineTexture<'_>> {
+    benilla_ui::markup::tokens(input)
+        .filter_map(|(_, token)| match token.kind {
+            benilla_ui::markup::TokenKind::Texture { spec } => {
+                benilla_ui::markup::InlineTexture::parse(spec)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolve `input`'s inline markup, whose grammar is [`benilla_ui::markup`]'s, into lines of
 /// [`ColorRun`]s. `|n` breaks the line in every box. The reference skips it in a single-line box
 /// (`K & 0x200`, set by `SetMultiLine` at `0x77a5e2`), though its cursor model still parses it; no
-/// stock string carries `|n`, and a typed `|` becomes `||` (`0x77c200`).
+/// stock string carries `|n`, and a typed `|` becomes `||` (`0x77c200`). An inline texture is its
+/// stand-in character ([`inline_char`]) in the run it falls in; one with no path draws nothing.
 pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRun>> {
     use benilla_ui::markup::TokenKind as T;
 
@@ -76,6 +119,17 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
                 }
             }
             T::Char(c) => push_visible(c, &mut cur, &mut link),
+            T::Texture { spec } => {
+                if let Some(t) = benilla_ui::markup::InlineTexture::parse(spec) {
+                    // A link's rebuilt markup keeps the escape, not the stand-in.
+                    if let Some((_, visible, _)) = link.as_mut() {
+                        visible.push_str("|T");
+                        visible.push_str(spec);
+                        visible.push_str("|t");
+                    }
+                    cur.push(inline_char(&t));
+                }
+            }
         }
     }
     // An unterminated link's runs stay plain text: the `|H` is consumed, the text still shows.
@@ -168,13 +222,23 @@ pub(super) fn visible_map(input: &str) -> (String, Vec<usize>) {
             T::Char(c) => c,
             T::EscapedPipe => '|',
             T::LineBreak => '\n',
+            // An inline texture draws its stand-in; one with no path draws nothing.
+            T::Texture { spec } => match benilla_ui::markup::InlineTexture::parse(spec) {
+                Some(t) => inline_char(&t),
+                None => continue,
+            },
             // Zero-width: no drawn byte, so no boundary of its own.
             T::Color(_) | T::ColorReset | T::LinkOpen { .. } | T::LinkClose => continue,
         };
         // The boundary before this char is where the previous drawn token ended, before any escape
-        // in between; a multi-byte char's interior boundaries are its own raw bytes.
+        // in between; a multi-byte char's interior boundaries are its own raw bytes, except a
+        // texture stand-in's, which are not its token's bytes and all read as its start.
         bounds.push(last_end);
-        bounds.extend((1..c.len_utf8()).map(|k| at + k));
+        if matches!(token.kind, T::Texture { .. }) {
+            bounds.extend((1..c.len_utf8()).map(|_| at));
+        } else {
+            bounds.extend((1..c.len_utf8()).map(|k| at + k));
+        }
         last_end = at + token.byte_len;
         drawn.push(c);
     }
@@ -240,13 +304,54 @@ mod markup_tests {
         assert_eq!(lines[1][0].text, "two");
     }
 
-    /// Build 5875 has no inline-texture escape: the remap table at `0x5c2b10` sends every `|` lead
-    /// but C, H, N and R to the ordinary-character arm, so `|T…|t` draws as text.
+    /// The 3.3.5 inline texture is one stand-in character carrying its size, in the run it falls
+    /// in, and [`inline_textures`] lists its file in the same order; with no `|t` it is text.
     #[test]
-    fn there_is_no_inline_texture_escape() {
-        let lines = parse_markup("a|TInterface\\Icons\\Foo:16:16|tb", WHITE);
-        assert_eq!(lines[0].len(), 1);
-        assert_eq!(lines[0][0].text, "a|TInterface\\Icons\\Foo:16:16|tb");
+    fn an_inline_texture_is_one_stand_in_character_carrying_its_size() {
+        let lines = parse_markup(
+            "a|TInterface\\Icons\\Foo:16:12|t|cffff0000b|TInterface\\Icons\\Bar|t|r",
+            WHITE,
+        );
+        assert_eq!(lines[0].len(), 2);
+        let first: Vec<char> = lines[0][0].text.chars().collect();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0], 'a');
+        assert_eq!(inline_size(first[1]), Some((16.0, 12.0)));
+        let second: Vec<char> = lines[0][1].text.chars().collect();
+        assert_eq!(second[0], 'b');
+        assert_eq!(
+            inline_size(second[1]),
+            Some((0.0, 0.0)),
+            "the line's height"
+        );
+        assert_eq!(inline_size('a'), None);
+        assert_eq!(inline_size('\u{e000}'), None);
+
+        let paths: Vec<&str> = inline_textures("a|TInterface\\Icons\\Foo:16:12|tb|T|t|TBar|t")
+            .iter()
+            .map(|t| t.path)
+            .collect();
+        assert_eq!(
+            paths,
+            ["Interface\\Icons\\Foo", "Bar"],
+            "a pathless one draws none"
+        );
+
+        // Oversized: capped, never into the next axis.
+        let big = benilla_ui::markup::InlineTexture::parse("X:400:3").expect("path");
+        assert_eq!(inline_size(inline_char(&big)), Some((127.0, 3.0)));
+        // The wrap's whitespace test reads a code point's low 16 bits: every stand-in's stay in
+        // `0x4000..=0x7fff`, where it has no space.
+        for h in 0..=127u32 {
+            for w in 0..=127u32 {
+                let c = char::from_u32(INLINE_BASE + ((h << 7) | w)).expect("scalar");
+                assert!((0x4000..=0x7fff).contains(&(c as u32 & 0xffff)), "{h}x{w}");
+                assert_eq!(inline_size(c), Some((h as f32, w as f32)));
+            }
+        }
+
+        let lines = parse_markup("a|TInterface\\Icons\\Foo:16:16b", WHITE);
+        assert_eq!(lines[0][0].text, "a|TInterface\\Icons\\Foo:16:16b");
     }
 
     #[test]
@@ -351,8 +456,8 @@ mod markup_tests {
         assert_eq!(visible_map(""), (String::new(), vec![0]));
     }
 
-    /// `||` draws one `|` from two raw bytes, `|n` and `\r\n` break the line, and `|T…|t` draws as
-    /// text.
+    /// `||` draws one `|` from two raw bytes, `|n` and `\r\n` break the line, and `|T…|t` draws
+    /// one stand-in whose inner boundaries all sit at its token's start.
     #[test]
     fn the_tokens_the_engine_grammar_added() {
         // `a||b`: the drawn `|` spans raw 1..3, so the boundary after it is 3.
@@ -361,8 +466,11 @@ mod markup_tests {
         assert_eq!(parse_markup("a|nb", WHITE).len(), 2);
         assert_eq!(parse_markup("a\r\nb", WHITE).len(), 2);
         assert_eq!(check_map("a\r\nb", "a\nb"), vec![0, 1, 3, 4]);
-        let (drawn, _) = visible_map("a|Tfoo|tb");
-        assert_eq!(drawn, "a|Tfoo|tb");
+        let stand_in = inline_char(&benilla_ui::markup::InlineTexture::parse("foo").expect("path"));
+        let bounds = check_map("a|Tfoo|tb", &format!("a{stand_in}b"));
+        assert_eq!(bounds, vec![0, 1, 1, 1, 1, 8, 9]);
+        // A pathless texture draws nothing.
+        check_map("a|T|tb", "ab");
     }
 
     /// The line-count law (`0x5c2070`) where it differs from a split, and where it does not.

@@ -29,7 +29,7 @@ use benilla_ui::widget::RegionHandle;
 pub(crate) use measurer::{editbox_advances, measure_request, AtlasMeasurer};
 
 pub(crate) use layout::{
-    ellipsize_text, ellipsize_to_fit, layout_text_quads, layout_text_quads_links, line_advances,
+    ellipsize_text, ellipsize_to_fit, layout_text_quads, layout_text_quads_full, line_advances,
     line_origin, line_rows, measure_text, measure_wrapped_rows, string_width, unwrapped_height,
     FontSpec, Justify, TextSeat, UI_SEAT_NUDGE,
 };
@@ -207,6 +207,7 @@ mod ellipsis_memo_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            inline_scale: 1.0,
         }
     }
 
@@ -402,6 +403,7 @@ mod ellipsis_gate_tests {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines,
+            inline_scale: 1.0,
         }
     }
 

@@ -206,6 +206,7 @@ pub(super) fn pill_quads(
                 alpha_gradient: None,
                 non_space_wrap: false,
                 max_lines: 0,
+                inline_scale: 1.0,
             },
             // Our own dev overlay: measured off a degenerate rect, then shifted into the pill.
             crate::ui_text::TextSeat::Exact,

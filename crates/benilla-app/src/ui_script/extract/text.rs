@@ -9,7 +9,7 @@ use benilla_ui::script::{EditBoxTextUi, JustifyH, JustifyV, Outline, TextShadow}
 use benilla_ui::widget::FrameHandle;
 
 use crate::ui_pass::{UiQuad, UvRect};
-use crate::ui_text::{layout_text_quads, layout_text_quads_links, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, layout_text_quads_full, TextSeat, UiFontAtlas};
 
 /// `WOW_TEXT_PROBE=1`: log each Text quad's drawn string, font and ink rows; read once.
 static TEXT_PROBE: std::sync::LazyLock<bool> =
@@ -64,7 +64,9 @@ pub(super) struct TextHost<'a> {
 }
 
 /// Rasterize one Text quad into `out`, and the hyperlink spans of a text that has a link owner
-/// into `link_spans`. Glyph quads take the region's `z` ([`layout_text_quads`]).
+/// into `link_spans`. Glyph quads take the region's `z` ([`layout_text_quads`]). Returns the inline
+/// textures it drew (`|T…|t`) as `(index in out, file)`: untextured quads the caller binds, as
+/// only it holds the assets.
 pub(super) fn emit(
     atlas: &mut UiFontAtlas,
     text: &str,
@@ -72,7 +74,7 @@ pub(super) fn emit(
     host: TextHost<'_>,
     out: &mut Vec<UiQuad>,
     link_spans: &mut Vec<(FrameHandle, benilla_ui::layout::Rect, String, String)>,
-) {
+) -> Vec<(usize, String)> {
     let base_color = style.color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
     // The block's top snaps to the UI grid, except on a world overlay, which has its own seat.
     let seat = if style.world_seat {
@@ -98,6 +100,7 @@ pub(super) fn emit(
         alpha_gradient: style.alpha_gradient,
         non_space_wrap: style.non_space_wrap,
         max_lines: style.max_lines,
+        inline_scale: host.scale * host.font_scale,
     };
     // A single-line editbox's region holds its window (`0x77d858`), drawn from the line origin,
     // unwrapped and cut at the box edge, focused or not; the focused box's selection goes behind
@@ -247,10 +250,12 @@ pub(super) fn emit(
         }
         out.extend(sq);
     }
+    // The fill draws the inline textures (`|T…|t`) too, as quads the caller binds to their files.
+    let mut images = Vec::new();
     let mut glyphs = if let Some(fh) = style.link_owner {
         // A text whose links take buttons: collect them for the click hit-test.
         let mut spans = Vec::new();
-        let g = layout_text_quads_links(
+        let g = layout_text_quads_full(
             &mut atlas.lock(),
             draw_text,
             draw_rect,
@@ -259,7 +264,8 @@ pub(super) fn emit(
             host.z,
             spec,
             seat,
-            &mut spans,
+            Some(&mut spans),
+            &mut images,
         );
         for sp in spans {
             // Back to the engine's y-up UI units.
@@ -277,7 +283,7 @@ pub(super) fn emit(
         }
         g
     } else {
-        layout_text_quads(
+        layout_text_quads_full(
             &mut atlas.lock(),
             draw_text,
             draw_rect,
@@ -286,6 +292,8 @@ pub(super) fn emit(
             host.z,
             spec,
             seat,
+            None,
+            &mut images,
         )
     };
     for q in &mut glyphs {
@@ -327,6 +335,12 @@ pub(super) fn emit(
             );
         }
     }
+    // The inline textures' quads, as indices into `out`.
+    let first = out.len();
+    let images: Vec<(usize, String)> = images
+        .into_iter()
+        .map(|i| (first + i.quad, i.path))
+        .collect();
     out.extend(glyphs);
     // The caret: a solid bar one line cell tall at the engine's x, pushed after the glyphs to
     // draw on top. It is 4 script units of the box's scale wide (`0x77ba2d`-`0x77ba67`, the same
@@ -375,6 +389,7 @@ pub(super) fn emit(
             });
         }
     }
+    images
 }
 
 /// An EditBox caret's width in script units: `0x77b8c0` sets it to `4.0` over `1024` times the

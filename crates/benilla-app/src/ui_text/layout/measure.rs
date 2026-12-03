@@ -2,12 +2,14 @@
 //! ellipsis seam. A width is a pure function of face, raster size, outline and characters, which
 //! lets a measure answer from inside a Lua call where no shaper reaches.
 
+use std::borrow::Cow;
+
 use bevy::math::Rect;
 
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
 use super::super::engine::{GlyphRef, TextEngine, UiFontAtlas};
-use super::super::markup::{fontstring_lines, parse_markup, ColorRun};
+use super::super::markup::{fontstring_lines, inline_size, parse_markup, ColorRun};
 use super::super::outline::Bake;
 use super::wrap::{self, row_limit, RowPricer};
 use super::{overflow, FontSpec, Justify, HEIGHT_LIMIT_MIN, WRAP_MIN_WIDTH};
@@ -33,6 +35,8 @@ pub(super) struct Resolved {
     /// x offset ([`FontSpec::shadow_x`], [`shadow_px`]), as the line builder is handed both
     /// (`0x5cddb1`, `0x5c7470` @`0x5c749d`–`0x5c74f2`).
     pub(super) seed: f32,
+    /// Logical px per unit of an inline texture's size ([`FontSpec::inline_scale`]).
+    pub(super) inline: f32,
 }
 
 /// `n` lines' height, `n·S + (n−1)·gap` (`0x5c2070`); 0 for none.
@@ -57,7 +61,33 @@ pub(super) fn resolve(e: &mut TextEngine, font: &FontSpec) -> Resolved {
         gap: super::line_gap(font.spacing, e.dpi()),
         lead,
         seed: lead + shadow_px(font.shadow_x, e.dpi()),
+        inline: font.inline_scale,
     }
+}
+
+/// An inline texture's drawn `(width, height)` in device px from the size its stand-in carries
+/// ([`inline_size`], in the string's units): a height of 0 is the line's, a width of 0 the drawn
+/// height, each rounded to a whole device pixel so the pen stays on the grid.
+pub(super) fn inline_px(e: &TextEngine, r: Resolved, (height, width): (f32, f32)) -> (f32, f32) {
+    let dpi = e.dpi();
+    let h = if height > 0.0 {
+        height * r.inline
+    } else {
+        r.size
+    };
+    let w = if width > 0.0 { width * r.inline } else { h };
+    ((w * dpi).round().max(0.0), (h * dpi).round().max(0.0))
+}
+
+/// The glyphs `c` steps as: its cell's, or, for an inline texture's stand-in, one glyph as wide as
+/// the texture ([`GlyphRef::inline_texture`]). `None` for a character no face shapes.
+pub(super) fn glyphs_of(e: &TextEngine, r: Resolved, c: char) -> Option<Cow<'_, [GlyphRef]>> {
+    if let Some(size) = inline_size(c) {
+        let (w, _) = inline_px(e, r, size);
+        return Some(Cow::Owned(vec![GlyphRef::inline_texture(w, r.step_extra)]));
+    }
+    e.char_cell(r.face, r.ppem, c)
+        .map(|cell| Cow::Borrowed(cell.glyphs.as_slice()))
 }
 
 /// What an outline adds to a line in device px, twice: the reference seeds every line's pen with
@@ -84,8 +114,7 @@ fn shadow_px(shadow_x: f32, dpi: f32) -> f32 {
 
 /// The first glyph `c` draws, the one a step looks at past its own glyph (`0x5c6b70`).
 fn first_glyph(e: &TextEngine, r: Resolved, c: char) -> Option<GlyphRef> {
-    e.char_cell(r.face, r.ppem, c)
-        .and_then(|cell| cell.glyphs.first().copied())
+    glyphs_of(e, r, c).and_then(|glyphs| glyphs.first().copied())
 }
 
 /// A row priced as it grows, the step law of [`line_extent_dev`] one character at a time: the
@@ -148,9 +177,9 @@ impl RowPricer for EnginePricer<'_> {
 
     fn push(&mut self, c: char) -> bool {
         let r = self.r;
-        match self.e.char_cell(r.face, r.ppem, c) {
-            Some(cell) if !cell.glyphs.is_empty() => {
-                for g in &cell.glyphs {
+        match glyphs_of(self.e, r, c) {
+            Some(glyphs) if !glyphs.is_empty() => {
+                for g in glyphs.iter() {
                     match &self.last {
                         Some(prev) => {
                             self.inner += self.e.step(r.face, r.ppem, r.step_extra, prev, Some(g));
@@ -517,8 +546,8 @@ pub(crate) fn line_advances(e: &mut TextEngine, text: &str, font: FontSpec) -> V
     let glyphs: Vec<(usize, GlyphRef)> = drawn
         .char_indices()
         .flat_map(|(off, ch)| {
-            e.char_cell(r.face, r.ppem, ch)
-                .map(|c| c.glyphs.iter().map(move |g| (off, *g)).collect::<Vec<_>>())
+            glyphs_of(e, r, ch)
+                .map(|c| c.iter().map(move |g| (off, *g)).collect::<Vec<_>>())
                 .unwrap_or_default()
         })
         .collect();

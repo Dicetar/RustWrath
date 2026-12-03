@@ -77,6 +77,10 @@ pub(crate) struct FontSpec<'a> {
     /// `maxLines` (`+0x128`): the ellipsis fits the text into this many lines, with or without a
     /// height (`0x771f0f`, `0x771f48`-`0x771f61`); 0 for none.
     pub max_lines: u32,
+    /// Logical px per unit of the string's own space, which an inline texture's size and offsets
+    /// (`|T<path>:<height>:<width>:<x>:<y>|t`) are in: the seam times the owner's effective scale,
+    /// as the font height's ([`super::drawn_px`]). 1 where no UI scale applies.
+    pub inline_scale: f32,
 }
 
 /// The step law's bias over the whole-pixel advance ([`TextEngine::step`]): `+1` (glyph rasterizer
@@ -156,11 +160,23 @@ pub(crate) fn layout_text_quads(
     font: FontSpec,
     seat: TextSeat,
 ) -> Vec<UiQuad> {
-    layout_text_quads_inner(e, text, rect, base_color, justify, z_key, font, seat, None)
+    layout_text_quads_inner(
+        e, text, rect, base_color, justify, z_key, font, seat, None, None,
+    )
 }
 
-/// [`layout_text_quads`], also collecting the [`LinkSpan`]s a message frame's link hit test reads.
-pub(crate) fn layout_text_quads_links(
+/// One inline texture (`|T…|t`) a layout drew: the index of its quad in the returned list, which
+/// draws untextured until the caller binds `path`'s image to it (the layout holds no assets).
+pub(crate) struct InlineImage {
+    pub(crate) quad: usize,
+    pub(crate) path: String,
+}
+
+/// [`layout_text_quads`], also collecting the [`LinkSpan`]s a message frame's link hit test reads
+/// (when asked) and drawing the inline textures, each a quad listed in `images_out` for the caller
+/// to bind. [`layout_text_quads`] steps over an inline texture and draws nothing for it, as the
+/// drop shadow and the world overlays want.
+pub(crate) fn layout_text_quads_full(
     e: &mut TextEngine,
     text: &str,
     rect: Rect,
@@ -169,7 +185,8 @@ pub(crate) fn layout_text_quads_links(
     z_key: u128,
     font: FontSpec,
     seat: TextSeat,
-    links_out: &mut Vec<LinkSpan>,
+    links_out: Option<&mut Vec<LinkSpan>>,
+    images_out: &mut Vec<InlineImage>,
 ) -> Vec<UiQuad> {
     layout_text_quads_inner(
         e,
@@ -180,7 +197,8 @@ pub(crate) fn layout_text_quads_links(
         z_key,
         font,
         seat,
-        Some(links_out),
+        links_out,
+        Some(images_out),
     )
 }
 
@@ -194,8 +212,17 @@ fn layout_text_quads_inner(
     font: FontSpec,
     seat: TextSeat,
     mut links_out: Option<&mut Vec<LinkSpan>>,
+    mut images_out: Option<&mut Vec<InlineImage>>,
 ) -> Vec<UiQuad> {
     let gradient = font.alpha_gradient;
+    // The inline textures' files and fields, in the order their stand-ins lay; only a caller that
+    // binds them draws them.
+    let images = if images_out.is_some() {
+        super::markup::inline_textures(text)
+    } else {
+        Vec::new()
+    };
+    let mut image_at = 0usize;
     let r = measure::resolve(e, &font);
     // One pass fills the caches, as `AllGlyphsCached` (`0x5c9fa0`); the layout below is lookups.
     e.ensure_str(r.face, r.ppem, r.bake, text);
@@ -263,6 +290,8 @@ fn layout_text_quads_inner(
         px_w: f32,
         px_h: f32,
         color: [f32; 4],
+        /// An inline texture's index in `images`: the quad draws it, not a glyph cell.
+        image: Option<usize>,
     }
 
     // `SetAlphaGradient`'s character index counts drawn characters, markup stripped; it trails the
@@ -278,12 +307,12 @@ fn layout_text_quads_inner(
         // ([`TextEngine::step`], kerned), across runs, as the line builder's pen does
         // (`0x5ccbe0` → `0x5ca2d0`).
         let mut pen_dev = 0.0f32;
-        let row_glyphs: Vec<GlyphRef> = line
-            .iter()
-            .flat_map(|run| run.text.chars())
-            .filter_map(|ch| e.char_cell(r.face, r.ppem, ch))
-            .flat_map(|cc| cc.glyphs.iter().copied())
-            .collect();
+        let mut row_glyphs: Vec<GlyphRef> = Vec::new();
+        for ch in line.iter().flat_map(|run| run.text.chars()) {
+            if let Some(glyphs) = measure::glyphs_of(e, r, ch) {
+                row_glyphs.extend_from_slice(&glyphs);
+            }
+        }
         let mut k = 0usize;
         for run in line {
             if run.text.is_empty() {
@@ -291,6 +320,36 @@ fn layout_text_quads_inner(
             }
             let run_x0 = pen_dev / dpi;
             for ch in run.text.chars() {
+                // An inline texture: one glyph its width wide, drawn as its own quad, centred on
+                // the line's cell and shifted by its offsets; text colour tints only its alpha.
+                if let Some(size) = super::markup::inline_size(ch) {
+                    let (w_dev, h_dev) = measure::inline_px(e, r, size);
+                    let (dx, dy) = images.get(image_at).map_or((0.0, 0.0), |t| {
+                        (
+                            (t.x * r.inline * dpi).round(),
+                            (t.y * r.inline * dpi).round(),
+                        )
+                    });
+                    let mut color = [1.0, 1.0, 1.0, run.color[3]];
+                    if let Some((start, length)) = gradient {
+                        color[3] *= gradient_alpha(char_index, start, length);
+                    }
+                    pending.push(PendingGlyph {
+                        x_dev: pen_dev + dx,
+                        y_dev: ((r.size * dpi - h_dev) * 0.5 - baseline_in_cell * dpi).round() - dy,
+                        uv: Rect::default(),
+                        px_w: w_dev / dpi,
+                        px_h: h_dev / dpi,
+                        color,
+                        image: Some(image_at),
+                    });
+                    image_at += 1;
+                    let g = GlyphRef::inline_texture(w_dev, r.step_extra);
+                    pen_dev += e.step(r.face, r.ppem, r.step_extra, &g, row_glyphs.get(k + 1));
+                    k += 1;
+                    char_index += 1;
+                    continue;
+                }
                 let Some(cc) = e.char_cell(r.face, r.ppem, ch) else {
                     // No face shapes it: it draws and steps nothing, as the measure says.
                     char_index += 1;
@@ -309,6 +368,7 @@ fn layout_text_quads_inner(
                             px_w: info.px_w / dpi,
                             px_h: info.px_h / dpi,
                             color,
+                            image: None,
                         });
                     }
                     pen_dev += e.step(r.face, r.ppem, r.step_extra, g, row_glyphs.get(k + 1));
@@ -342,6 +402,32 @@ fn layout_text_quads_inner(
         for g in &pending {
             let gx = (origin_dev_x + g.x_dev) / dpi;
             let gy = (baseline_dev_y + g.y_dev) / dpi;
+            if let Some(i) = g.image {
+                let (Some(out), Some(t)) = (images_out.as_deref_mut(), images.get(i)) else {
+                    continue;
+                };
+                let tint = t
+                    .color
+                    .map_or([1.0; 3], |c| c.map(|v| f32::from(v) / 255.0));
+                out.push(InlineImage {
+                    quad: quads.len(),
+                    path: t.path.to_string(),
+                });
+                quads.push(UiQuad {
+                    rect: Rect::new(gx, gy, gx + g.px_w, gy + g.px_h),
+                    z_key,
+                    texture: None,
+                    uv: t.tex_coords.map_or(UvRect::FULL, UvRect::from_tex_coords),
+                    color: [
+                        tint[0] * g.color[0],
+                        tint[1] * g.color[1],
+                        tint[2] * g.color[2],
+                        g.color[3],
+                    ],
+                    ..default()
+                });
+                continue;
+            }
             quads.push(UiQuad {
                 rect: Rect::new(gx, gy, gx + g.px_w, gy + g.px_h),
                 z_key,
@@ -462,6 +548,7 @@ mod measure_fits_render {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            inline_scale: 1.0,
         }
     }
 
@@ -997,6 +1084,7 @@ mod ellipsis_cost {
             alpha_gradient: None,
             non_space_wrap: false,
             max_lines: 0,
+            inline_scale: 1.0,
         };
         let r = measure::resolve(&mut e, &s);
         let fits = overflow::lines_fitting(BOX_H, r.size, r.gap);
