@@ -53,7 +53,17 @@ pub(super) fn ellipsize<F: FnMut(&str) -> usize>(
     if rows(text) <= allowed {
         return None;
     }
-    let mut cut: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    // An inline texture (`|T…|t`) goes whole: a cut inside it would draw the rest of its escape
+    // as text.
+    let textures: Vec<std::ops::Range<usize>> = benilla_ui::markup::tokens(text)
+        .filter(|(_, t)| matches!(t.kind, benilla_ui::markup::TokenKind::Texture { .. }))
+        .map(|(at, t)| at + 1..at + t.byte_len)
+        .collect();
+    let mut cut: Vec<usize> = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .filter(|i| !textures.iter().any(|r| r.contains(i)))
+        .collect();
     while let Some(end) = cut.pop() {
         let candidate = format!("{}{ELLIPSIS}", &text[..end]);
         if rows(&candidate) <= allowed {
@@ -167,6 +177,13 @@ mod overflow_tests {
     fn utf8_backs_off_whole_chars() {
         let got = ellipsize("Ancêtre éternel", 1, rows10);
         assert_eq!(got.as_deref(), Some("Ancêtre..."));
+    }
+
+    /// An inline texture backs off whole: no cut inside its `|T…|t`.
+    #[test]
+    fn an_inline_texture_backs_off_whole() {
+        let got = ellipsize("ab|Tx|tcd", 1, |s| if s.len() > 8 { 2 } else { 1 });
+        assert_eq!(got.as_deref(), Some("ab..."));
     }
 
     #[test]

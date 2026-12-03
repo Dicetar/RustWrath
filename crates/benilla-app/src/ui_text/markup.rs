@@ -120,14 +120,20 @@ pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRu
             }
             T::Char(c) => push_visible(c, &mut cur, &mut link),
             T::Texture { spec } => {
-                if let Some(t) = benilla_ui::markup::InlineTexture::parse(spec) {
-                    // A link's rebuilt markup keeps the escape, not the stand-in.
-                    if let Some((_, visible, _)) = link.as_mut() {
-                        visible.push_str("|T");
-                        visible.push_str(spec);
-                        visible.push_str("|t");
+                // A link's rebuilt markup keeps the escape, not the stand-in.
+                if let Some((_, visible, _)) = link.as_mut() {
+                    visible.push_str("|T");
+                    visible.push_str(spec);
+                    visible.push_str("|t");
+                }
+                match benilla_ui::markup::InlineTexture::parse(spec) {
+                    Some(t) => cur.push(inline_char(&t)),
+                    // No path: it draws nothing, but it is a token the kernel steps over, as a
+                    // code is, so the element count (`line_rows`, the wrap) stays on the raw text.
+                    None => {
+                        flush(&mut runs, &mut cur, color, &mut link, &mut marks);
+                        marks += 1;
                     }
-                    cur.push(inline_char(&t));
                 }
             }
         }
@@ -469,8 +475,9 @@ mod markup_tests {
         let stand_in = inline_char(&benilla_ui::markup::InlineTexture::parse("foo").expect("path"));
         let bounds = check_map("a|Tfoo|tb", &format!("a{stand_in}b"));
         assert_eq!(bounds, vec![0, 1, 1, 1, 1, 8, 9]);
-        // A pathless texture draws nothing.
+        // A pathless texture draws nothing, but is a token the kernel steps over.
         check_map("a|T|tb", "ab");
+        assert_eq!(parse_markup("a|T|tb", WHITE)[0][1].marks, 1);
     }
 
     /// The line-count law (`0x5c2070`) where it differs from a split, and where it does not.
