@@ -21,6 +21,8 @@ been assembled or launched. `origin/main` at this record: `91d4f9388`.
 
 - Assemble one candidate with a deliberate build choice (the diagnostic-capable build
   needs the `dev` feature; see the warning below).
+- Package health: the packaged launcher now carries the startup-marker test itself
+  (`-WaitForStartupMarker`, landed `c5d143bac`); the health demo is owner-run only.
 - First launch on a second Windows machine.
 - Login/realm/roster/world entry on that package.
 - Full Northshire route, combat, quest, loot to bag, turn-in/reward.
@@ -195,7 +197,12 @@ close them.
 ## H01 live-template series (2026-12-03)
 
 The server's startup-only world tables are being made live-loadable through a native module
-(`integrations/native/rw_native/`), not through a rebuild. Source state at `9728d46f1`:
+(`integrations/native/rw_native/`), not through a rebuild. Source state at `f9afac9b3`:
+
+Deployment bridge: `integrations/ale/rw_native.lua` (`f9afac9b3`) loads the module, applies a row
+or range and sends the `RWNATIVE` notice; the owner copies it to `run/lua_scripts` with the built
+DLLs. H01-03 is the only table still owned by another agent; H01-05 is blocked on the owner's
+hook/surgery decision.
 
 | Ticket | State | Evidence |
 |---|---|---|
