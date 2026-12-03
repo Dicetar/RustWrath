@@ -129,6 +129,15 @@ through a wrapper that does both; H01-08 does the same from its ALE handler.
 
 A notice that fails (no players, a closed session) does not undo a successful upsert; log it.
 
+**Table-wide form** (DLL v6, `item_template` only): after `refresh_all` the message is
+`<table> all <epoch>` (e.g. `item_template all 1796327113`), and the client drops every record it
+cached or saved for the table. The epoch is stored in the world DB table `rw_native_cache_epoch`
+(`table_name`, `epoch`; the bridge creates it) and the bridge repeats the notice at every login,
+so a client that was offline during the change drops its saved copy too. The client remembers
+the last epoch it obeyed per realm (`benilla-config/cache/<realm>/rwnative_<table>_epoch.bin`),
+so the login repeat drops nothing twice. `rw_native_refresh_all(table)` in the bridge does the
+reload, the epoch and the notice.
+
 Stock 3.3.5a clients do not understand the prefix and keep their query cache. Their procedure is
 to delete `Cache\WDB\enUS` (item, creature and gameobject caches) and log back in. RustWrath's
 own disk cache is `benilla-config/cache/<realm>/<store>.bin`; H01-07 must drop that record too, so
@@ -198,7 +207,14 @@ matter because a stock client needs a matching DBC patch row for new spells and 
   the server sends the query response. The upsert logs the same warning and proceeds. Stock
   clients may need an `Item.dbc` patch for class-filtered UI; that is the client's job.
 - **info extra**: `name`, `class`, `subclass`, `quality`, `display_id`, `inventory_type`.
-- **Client**: item query response. H01-07 drops the cached item record for the entry.
+- **refresh_all()** (DLL v6): re-reads every loaded entry in one loader pass, for a change across
+  thousands of rows (first use: every `stackable > 1` doubled, 2026-12-03). Each live node is
+  reset before the load, so prices are rate-scaled once and category links are rebuilt; an entry
+  with no DB row keeps its live template; entries new in the DB are not added (use `upsert`).
+  Returns `true, { table, action = "refresh_all", count, kept }`. About 2 s on BridgeLab
+  (56,161 items), on the world thread.
+- **Client**: item query response. H01-07 drops the cached item record for the entry; the
+  `all <epoch>` notice drops every item record.
 - **Live acceptance** (H01-03): insert a brand-new entry, give it with `player:AddItem`, use,
   trade, mail it; tooltip correct on RustWrath and on a stock client with a cleared cache.
 

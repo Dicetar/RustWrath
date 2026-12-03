@@ -142,8 +142,14 @@ void RestoreSnapshot(ObjectMgr* manager, StoreSnapshot const& snapshot)
     RebuildIndexes(manager, snapshot);
 }
 
+enum class OnMissing
+{
+    Stop, // upsert/upsert_range: rows after the first missing entry are discarded
+    Skip, // refresh_all: a missing row keeps its live template
+};
+
 LoadedRows ReloadRequested(ObjectMgr* manager, std::vector<uint32> const& entries,
-                           StoreSnapshot const& snapshot)
+                           StoreSnapshot const& snapshot, OnMissing onMissing = OnMissing::Stop)
 {
     auto* store = const_cast<ItemTemplateContainer*>(manager->GetItemTemplateStore());
     for (uint32 entry : entries)
@@ -163,7 +169,11 @@ LoadedRows ReloadRequested(ObjectMgr* manager, std::vector<uint32> const& entrie
         auto itr = loadedStore->find(entry);
         if (itr == loadedStore->end() || itr->second.ItemId != entry ||
             (manager->*g_getTemplate)(entry) != &itr->second)
-            break;
+        {
+            if (onMissing == OnMissing::Stop)
+                break;
+            continue;
+        }
         loaded.emplace(entry, itr->second);
     }
 
@@ -277,6 +287,37 @@ int UpsertRange(lua_State* L)
     return 2;
 }
 
+// Re-reads every live item from the DB in one loader pass, for a change across thousands of rows
+// (a server-wide stack size change). Each live node is reset before the load, so the loader's
+// price scaling and category links apply once; a row no longer in the DB keeps its live template.
+// New DB rows are not added (use upsert for those).
+int RefreshAll(lua_State* L)
+{
+    if (!Ready())
+        return rw::table::fail(L, "item_template is unavailable: missing symbols");
+
+    ObjectMgr* manager = g_instance();
+    StoreSnapshot snapshot = Snapshot(manager);
+    std::vector<uint32> entries;
+    entries.reserve(snapshot.items.size());
+    for (auto const& [entry, item] : snapshot.items)
+        entries.push_back(entry);
+
+    LoadedRows loaded = ReloadRequested(manager, entries, snapshot, OnMissing::Skip);
+    std::size_t kept = entries.size() - loaded.size();
+    rw::table::log_line("item_template refresh_all ok: " + std::to_string(loaded.size()) +
+                        " reloaded, " + std::to_string(kept) + " kept (no DB row)");
+
+    rw::table::Lua& api = rw::table::lua();
+    api.pushboolean(L, 1);
+    api.createtable(L, 0, 4);
+    rw::table::set_string(L, "table", "item_template");
+    rw::table::set_string(L, "action", "refresh_all");
+    rw::table::set_int(L, "count", static_cast<std::int64_t>(loaded.size()));
+    rw::table::set_int(L, "kept", static_cast<std::int64_t>(kept));
+    return 2;
+}
+
 void Register(lua_State* L)
 {
     if (!Ready())
@@ -284,7 +325,7 @@ void Register(lua_State* L)
         rw_native::Log("item_template is unavailable: missing symbols");
         return;
     }
-    rw::table::add_table(L, "item_template", Upsert, UpsertRange);
+    rw::table::add_table(L, "item_template", Upsert, UpsertRange, { { "refresh_all", RefreshAll } });
 }
 }
 

@@ -4,21 +4,28 @@
 //! from the ask-once cache the query lane keeps, so the next tooltip or hover asks the server
 //! again; the eviction also reaches the persisted `benilla-config/cache` copy on its next save.
 //!
+//! `RWNATIVE item_template all <epoch>` follows a server-wide change (`refresh_all`, such as the
+//! doubled stack sizes): it drops every cached item record. The server also sends it at login, so
+//! a client whose saved cache predates the change re-asks too; the epoch the client last obeyed is
+//! kept per realm beside the cache files, so the same epoch drops nothing twice.
+//!
 //! The server announces two DBC-backed tables too (`spell_dbc`, `spellitemenchantment_dbc`).
 //! This client reads spell and enchant data from the local `Spell.dbc` and
-//! `SpellItemEnchantment.dbc` only; it has no server-fed row for them yet, so their notices are
-//! logged and change nothing. H01-05/H01-06's client half has to ship the row before a live spell
-//! or enchant can be shown.
+//! `SpellItemEnchantment.dbc`; their server-fed rows arrive as `RWROW` lines
+//! ([`crate::server_rows`]), so their notices are logged and change nothing here.
+
+use std::path::PathBuf;
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
+use crate::glue_session::roster::Roster;
 use crate::go_templates::GameObjectTemplates;
 use crate::item_names::ItemNames;
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
-use crate::wdb::WdbFile;
+use crate::wdb::{SavedCache, WdbFile};
 
 /// The addon prefix the live-template contract fixes.
 pub(crate) const PREFIX: &str = "RWNATIVE";
@@ -56,15 +63,22 @@ impl Table {
     }
 }
 
+/// What a notice names: one row, or every row of the table as of a server epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Entry(u32),
+    All { epoch: u32 },
+}
+
 /// One parsed notice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Notice {
     pub(crate) table: Table,
-    pub(crate) entry: u32,
+    pub(crate) target: Target,
 }
 
 /// Read `prefix TAB message` as the contract sends it. Anything else is not ours: no matching
-/// prefix, an unknown table, a missing or non-numeric entry, trailing words, or entry 0.
+/// prefix, an unknown table, a missing or non-numeric entry or epoch, trailing words, or 0.
 pub(crate) fn parse(text: &str) -> Option<Notice> {
     let (prefix, message) = text.split_once('\t')?;
     if prefix != PREFIX {
@@ -73,18 +87,24 @@ pub(crate) fn parse(text: &str) -> Option<Notice> {
 
     let mut words = message.split_whitespace();
     let table = Table::from_name(words.next()?)?;
-    let entry = words.next()?.parse::<u32>().ok()?;
-    if entry == 0 || words.next().is_some() {
+    let target = match words.next()? {
+        "all" => Target::All {
+            epoch: words.next()?.parse::<u32>().ok()?,
+        },
+        entry => Target::Entry(entry.parse::<u32>().ok()?),
+    };
+    if matches!(target, Target::Entry(0) | Target::All { epoch: 0 }) || words.next().is_some() {
         return None;
     }
 
-    Some(Notice { table, entry })
+    Some(Notice { table, target })
 }
 
 /// Drop what the notice names. Returns whether a record was actually forgotten.
 ///
 /// Each store is optional so the same call serves a reader with one cache (a test, a plugin that
-/// runs before another) and the live world, where all four exist.
+/// runs before another) and the live world, where all four exist. Only `item_template` has an
+/// `all` form; another table's `all` drops nothing.
 pub(crate) fn forget(
     notice: Notice,
     items: Option<&mut Items>,
@@ -92,25 +112,62 @@ pub(crate) fn forget(
     names: Option<&mut NameCache>,
     go_templates: Option<&mut GameObjectTemplates>,
 ) -> bool {
-    match notice.table {
-        Table::ItemTemplate => {
+    match (notice.table, notice.target) {
+        (Table::ItemTemplate, Target::Entry(entry)) => {
             let mut forgotten = false;
             if let Some(items) = items {
-                forgotten |= items.forget_template(notice.entry);
+                forgotten |= items.forget_template(entry);
             }
             if let Some(item_names) = item_names {
-                forgotten |= item_names.store_mut().evict(notice.entry);
+                forgotten |= item_names.store_mut().evict(entry);
             }
             forgotten
         }
-        Table::CreatureTemplateModel => {
-            names.is_some_and(|names| names.creature_store_mut().evict(notice.entry))
+        (Table::ItemTemplate, Target::All { .. }) => {
+            let mut forgotten = false;
+            if let Some(items) = items {
+                forgotten |= items.store().iter().next().is_some();
+                SavedCache::forget(items);
+            }
+            if let Some(item_names) = item_names {
+                forgotten |= item_names.store().iter().next().is_some();
+                SavedCache::forget(item_names);
+            }
+            forgotten
         }
-        Table::GameObjectTemplate => {
-            go_templates.is_some_and(|go| go.template_store_mut().evict(notice.entry))
+        (Table::CreatureTemplateModel, Target::Entry(entry)) => {
+            names.is_some_and(|names| names.creature_store_mut().evict(entry))
         }
-        // DBC-backed on this client: nothing cached the server can replace yet.
-        Table::SpellDbc | Table::SpellItemEnchantmentDbc => false,
+        (Table::GameObjectTemplate, Target::Entry(entry)) => {
+            go_templates.is_some_and(|go| go.template_store_mut().evict(entry))
+        }
+        // DBC-backed on this client, or an `all` form the table does not have.
+        _ => false,
+    }
+}
+
+/// `benilla-config/cache/<realm>/rwnative_<table>_epoch.bin`: the last `all` epoch obeyed.
+fn epoch_path(roster: Option<&Roster>, table: Table) -> Option<PathBuf> {
+    let (realm, _) = crate::ui_macro::identity(roster?)?;
+    crate::local_state::template_cache_path(&realm, &format!("rwnative_{}_epoch", table.name()))
+}
+
+fn saved_epoch(path: Option<&PathBuf>) -> Option<u32> {
+    std::fs::read_to_string(path?).ok()?.trim().parse().ok()
+}
+
+fn save_epoch(path: Option<&PathBuf>, epoch: u32) {
+    let Some(path) = path else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(err) = std::fs::write(path, epoch.to_string()) {
+        warn!(
+            "net: RWNATIVE could not save epoch to {}: {err}",
+            path.display()
+        );
     }
 }
 
@@ -127,6 +184,7 @@ fn write_soon<T>(file: Option<&mut WdbFile<T>>) {
 #[allow(clippy::too_many_arguments)]
 fn on_notice(
     In(ev): In<SessionEvent>,
+    roster: Option<Res<Roster>>,
     mut items: Option<ResMut<Items>>,
     mut item_names: Option<ResMut<ItemNames>>,
     mut names: Option<ResMut<NameCache>>,
@@ -144,6 +202,22 @@ fn on_notice(
     }
     let Some(notice) = parse(&message.text) else {
         return;
+    };
+
+    // An `all` epoch already obeyed (the login repeat) drops nothing.
+    let epoch_file = match notice.target {
+        Target::All { epoch } => {
+            let path = epoch_path(roster.as_deref(), notice.table);
+            if saved_epoch(path.as_ref()) == Some(epoch) {
+                debug!(
+                    "net: RWNATIVE {} all {epoch} - already applied",
+                    notice.table.name()
+                );
+                return;
+            }
+            Some((path, epoch))
+        }
+        Target::Entry(_) => None,
     };
 
     let forgotten = forget(
@@ -167,23 +241,26 @@ fn on_notice(
             Table::SpellDbc | Table::SpellItemEnchantmentDbc => {}
         }
     }
+    if let Some((path, epoch)) = epoch_file {
+        save_epoch(path.as_ref(), epoch);
+    }
 
+    let what = match notice.target {
+        Target::Entry(entry) => entry.to_string(),
+        Target::All { epoch } => format!("all {epoch}"),
+    };
     match notice.table {
         Table::SpellDbc | Table::SpellItemEnchantmentDbc => info!(
-            "net: RWNATIVE {} {} - this client has no server-fed {} row yet",
-            notice.table.name(),
-            notice.entry,
+            "net: RWNATIVE {} {what} - DBC-backed here; rows come as RWROW",
             notice.table.name()
         ),
         _ if forgotten => info!(
-            "net: RWNATIVE {} {} - dropped the cached record, next use asks again",
-            notice.table.name(),
-            notice.entry
+            "net: RWNATIVE {} {what} - dropped the cached record(s), next use asks again",
+            notice.table.name()
         ),
         _ => debug!(
-            "net: RWNATIVE {} {} - nothing cached for it",
-            notice.table.name(),
-            notice.entry
+            "net: RWNATIVE {} {what} - nothing cached for it",
+            notice.table.name()
         ),
     }
 }
@@ -197,14 +274,18 @@ pub(crate) fn register(app: &mut App) {
 mod tests {
     use super::*;
 
+    fn entry(table: Table, entry: u32) -> Notice {
+        Notice {
+            table,
+            target: Target::Entry(entry),
+        }
+    }
+
     #[test]
     fn parses_an_item_notice() {
         assert_eq!(
             parse("RWNATIVE\titem_template 810000"),
-            Some(Notice {
-                table: Table::ItemTemplate,
-                entry: 810_000
-            })
+            Some(entry(Table::ItemTemplate, 810_000))
         );
     }
 
@@ -212,9 +293,19 @@ mod tests {
     fn parses_a_model_notice() {
         assert_eq!(
             parse("RWNATIVE\tcreature_template_model 820001"),
+            Some(entry(Table::CreatureTemplateModel, 820_001))
+        );
+    }
+
+    #[test]
+    fn parses_an_all_notice() {
+        assert_eq!(
+            parse("RWNATIVE\titem_template all 1764790000"),
             Some(Notice {
-                table: Table::CreatureTemplateModel,
-                entry: 820_001
+                table: Table::ItemTemplate,
+                target: Target::All {
+                    epoch: 1_764_790_000
+                },
             })
         );
     }
@@ -233,6 +324,9 @@ mod tests {
         assert_eq!(parse("RWNATIVE\titem_template 0"), None);
         assert_eq!(parse("RWNATIVE\titem_template 810000 extra"), None);
         assert_eq!(parse("RWNATIVE\tnot_a_table 1"), None);
+        assert_eq!(parse("RWNATIVE\titem_template all"), None);
+        assert_eq!(parse("RWNATIVE\titem_template all 0"), None);
+        assert_eq!(parse("RWNATIVE\titem_template all 5 extra"), None);
     }
 
     #[test]
@@ -241,10 +335,7 @@ mod tests {
         names.store_mut().insert(25, "Old Name".to_owned());
 
         let forgotten = forget(
-            Notice {
-                table: Table::ItemTemplate,
-                entry: 25,
-            },
+            entry(Table::ItemTemplate, 25),
             None,
             Some(&mut names),
             None,
@@ -256,13 +347,26 @@ mod tests {
     }
 
     #[test]
+    fn an_all_notice_drops_every_cached_name() {
+        let mut names = ItemNames::default();
+        names.store_mut().insert(25, "Old Name".to_owned());
+        names.store_mut().insert(26, "Other".to_owned());
+
+        let all = Notice {
+            table: Table::ItemTemplate,
+            target: Target::All { epoch: 7 },
+        };
+        assert!(forget(all, None, Some(&mut names), None, None));
+        assert!(names.store().get(25).is_none());
+        assert!(names.store().get(26).is_none());
+        assert!(!forget(all, None, Some(&mut names), None, None));
+    }
+
+    #[test]
     fn an_item_notice_for_an_uncached_entry_is_not_reported_as_evicted() {
         let mut names = ItemNames::default();
         let forgotten = forget(
-            Notice {
-                table: Table::ItemTemplate,
-                entry: 999_999,
-            },
+            entry(Table::ItemTemplate, 999_999),
             None,
             Some(&mut names),
             None,
@@ -277,10 +381,7 @@ mod tests {
         go.insert(830_001, 0, "Old Door".to_owned(), &[0; 24]);
 
         let forgotten = forget(
-            Notice {
-                table: Table::GameObjectTemplate,
-                entry: 830_001,
-            },
+            entry(Table::GameObjectTemplate, 830_001),
             None,
             None,
             None,
@@ -296,10 +397,7 @@ mod tests {
         let mut names = ItemNames::default();
         names.store_mut().insert(850_000, "Old".to_owned());
         let forgotten = forget(
-            Notice {
-                table: Table::SpellDbc,
-                entry: 850_000,
-            },
+            entry(Table::SpellDbc, 850_000),
             None,
             Some(&mut names),
             None,

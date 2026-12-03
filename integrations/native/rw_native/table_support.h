@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 
 namespace rw::table
@@ -116,7 +117,14 @@ inline bool read_entry(lua_State* L, int index, std::uint32_t& entry, std::strin
 }
 
 /// Push the sub-table for a name onto the module table that is second on the stack.
-inline void add_table(lua_State* L, char const* name, lua_CFunction upsert, lua_CFunction range)
+struct ExtraFunction
+{
+    char const* name;
+    lua_CFunction function;
+};
+
+inline void add_table(lua_State* L, char const* name, lua_CFunction upsert, lua_CFunction range,
+                      std::initializer_list<ExtraFunction> extra = {})
 {
     if (!ready())
     {
@@ -124,11 +132,16 @@ inline void add_table(lua_State* L, char const* name, lua_CFunction upsert, lua_
         return;
     }
     Lua& api = lua();
-    api.createtable(L, 0, 2);
+    api.createtable(L, 0, 2 + static_cast<int>(extra.size()));
     api.pushcclosure(L, upsert, 0);
     api.setfield(L, -2, "upsert");
     api.pushcclosure(L, range, 0);
     api.setfield(L, -2, "upsert_range");
+    for (ExtraFunction const& function : extra)
+    {
+        api.pushcclosure(L, function.function, 0);
+        api.setfield(L, -2, function.name);
+    }
     api.setfield(L, -2, name);
 }
 

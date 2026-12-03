@@ -39,7 +39,8 @@ and definitions mirror the deployed `game` target (`build/src/server/game/game.v
    BridgeLab runs headless, so stderr is not visible.
 
 Live on BridgeLab since 2026-12-03 (version 5, worldserver pid 21868): the acceptance in the
-H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane.
+H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane. Version 6 (same
+day, no restart) adds `item_template.refresh_all()`; first use doubled every stack size.
 
 ## Server-fed rows (client half)
 

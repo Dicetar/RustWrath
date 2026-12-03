@@ -133,8 +133,31 @@ function rw_native_send_row(player, table_name, id, fields)
     send_rows(player, { row_text(table_name, id, fields) })
 end
 
--- PLAYER_EVENT_ON_LOGIN (3): the server-only rows, before the player hovers anything.
+-- Cache epochs: after a table-wide reload (refresh_all) every client must drop what it saved for
+-- that table, including clients that were offline then. The epoch is kept in the world DB and
+-- repeated at login as "RWNATIVE <table> all <epoch>"; the client remembers the last epoch it
+-- obeyed, so a repeat drops nothing. WorldDBQuery runs synchronously, DDL included.
+WorldDBQuery("CREATE TABLE IF NOT EXISTS rw_native_cache_epoch (" ..
+    "table_name VARCHAR(64) NOT NULL PRIMARY KEY, epoch INT UNSIGNED NOT NULL)")
+
+local function cache_epochs()
+    local epochs = {}
+    local query = WorldDBQuery("SELECT table_name, epoch FROM rw_native_cache_epoch")
+    if query then
+        repeat
+            epochs[query:GetString(0)] = query:GetUInt32(1)
+        until not query:NextRow()
+    end
+    return epochs
+end
+
+-- PLAYER_EVENT_ON_LOGIN (3): the cache epochs and the server-only rows, before the player
+-- hovers anything.
 RegisterPlayerEvent(3, function(_, player)
+    for table_name, epoch in pairs(cache_epochs()) do
+        pcall(player.SendAddonMessage, player, PREFIX, table_name .. " all " .. epoch,
+            CHAT_MSG_WHISPER_ID, player)
+    end
     local rows = enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST)
     send_rows(player, rows)
     PrintInfo("[rw_native] login: sent " .. #rows .. " enchant rows to " .. player:GetName())
@@ -197,6 +220,31 @@ function rw_native_apply_range(table_name, first, last)
     for entry = first, last do
         notify(table_name, entry)
     end
+    return true, info
+end
+
+-- Reload every live row of a table from the DB in one pass (a server-wide change, such as the
+-- doubled stack sizes), then make every client drop its saved copy: online clients now, the rest
+-- at their next login (cache epochs above). Only item_template has refresh_all (DLL v6).
+-- Returns true, info | nil, reason. Same timing rule as rw_native_apply.
+function rw_native_refresh_all(table_name)
+    local sub, reason = table_api(table_name)
+    if not sub then
+        return nil, reason
+    end
+    if type(sub.refresh_all) ~= "function" then
+        return nil, "table has no refresh_all: " .. tostring(table_name)
+    end
+
+    local applied, info = sub.refresh_all()
+    if not applied then
+        return nil, info
+    end
+
+    local epoch = os.time()
+    WorldDBQuery(string.format(
+        "REPLACE INTO rw_native_cache_epoch (table_name, epoch) VALUES ('%s', %d)", table_name, epoch))
+    notify(table_name, "all " .. epoch)
     return true, info
 end
 
