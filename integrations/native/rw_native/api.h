@@ -42,6 +42,13 @@ Member MemberFunction(void* address)
     return member;
 }
 
+// Layout gate: the size of a user-defined type, and the offset of one of its data members, as the
+// verified PDB records them for the running worldserver; -1 when the PDB has no such type or
+// member. A module that writes private core state compares these with its compile-time layout and
+// refuses to register on any difference, so a header that drifted from the binary never writes.
+std::int64_t TypeSize(char const* type);
+std::int64_t MemberOffset(char const* type, char const* member);
+
 // One `[rw_native]` line, to stderr and the debugger, exactly like the loader's own.
 void Log(std::string const& message);
 }

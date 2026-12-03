@@ -54,7 +54,8 @@ set(RW_NATIVE_TABLE_SOURCES
     item_template.cpp
     gameobject_template.cpp
     creature_model.cpp
-    enchant.cpp)
+    enchant.cpp
+    spell.cpp)
 add_library(rw_native SHARED ${RW_NATIVE_SOURCES})
 target_compile_features(rw_native PRIVATE cxx_std_20)
 target_compile_options(rw_native PRIVATE /utf-8 /bigobj)

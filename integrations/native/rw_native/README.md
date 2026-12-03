@@ -7,21 +7,26 @@ runtime or against worldserver code.
 
 ## Build
 
-The owner builds this DLL with the exact BridgeLab source and build tree that
-produced the running executable. From a Visual Studio 2022 developer shell:
+Build it with the exact BridgeLab source and build tree that produced the running
+executable, `run/bin/worldserver.exe` (`run/worldserver.exe` is a stale copy whose PDB does not
+match). From a Visual Studio developer shell (checked 2026-12-03 with the VS 18 Build Tools,
+MSVC 14.50, and the CMake/Ninja that ship with them):
 
 ```powershell
-cmake -S integrations/native/rw_native -B integrations/native/rw_native/build `
-  -G "Visual Studio 17 2022" -A x64 `
+cmake -S integrations/native/rw_native -B integrations/native/rw_native/build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
   -DAC_SOURCE_DIR=D:/Projects/wow/server/WM_BridgeLab/src/azerothcore `
   -DAC_BUILD_DIR=D:/Projects/wow/server/WM_BridgeLab/build `
-  -DRW_NATIVE_IMPLEMENTATION_VERSION=1
-cmake --build integrations/native/rw_native/build --config Release
+  -DRW_NATIVE_IMPLEMENTATION_VERSION=3
+cmake --build integrations/native/rw_native/build
 ```
 
-Copy both `rw_native.dll` and the versioned implementation (the build
-above produces `rw_native_2.dll`; H01-04/H01-06 added table modules, so the
-version is 2) to `D:/Projects/wow/server/WM_BridgeLab/run/lua_cmodules/`.
+`AC_DEPS_DIR` (Boost and OpenSSL) defaults to `<BridgeLab>/deps`, beside `src`. The include set
+and definitions mirror the deployed `game` target (`build/src/server/game/game.vcxproj`).
+
+Copy both `rw_native.dll` and the versioned implementation (`rw_native_3.dll`: version 3 is the
+first build that compiles, links and resolves its symbols; nothing earlier was ever built) to
+`D:/Projects/wow/server/WM_BridgeLab/run/lua_cmodules/`.
 Add that directory to `ALE.RequireCPaths`, then use `.reload config` followed
 by `.reload ALE`. Copy `integrations/ale/rw_native.lua` to
 `run/lua_scripts/` as well: it loads the module, applies a row and sends the
@@ -33,13 +38,21 @@ targets only; no source or binary from BridgeLab is committed here.
 At module open the implementation:
 
 1. reads the running executable's RSDS CodeView GUID and age;
-2. asks DbgHelp to load the PDB and refuses if its GUID or age differs;
-3. resolves the Lua entry points from the verified PDB;
+2. asks DbgHelp to load the PDB (eagerly, about 2 s once per process) and refuses if
+   its GUID or age differs;
+3. resolves the Lua entry points from the verified PDB, by their decorated names;
 4. resolves `ObjectMgr::instance` and `ObjectMgr::GetItemTemplate` before exposing
    the diagnostic `probe_item_name(25)` call.
 
 A failure returns no Lua module and emits a `[rw_native]` diagnostic. It does
-not patch, rebuild, or alter `worldserver.exe`.
+not patch, rebuild, or alter `worldserver.exe`. A table module whose symbols are
+missing, or (for `spell_dbc`) whose compiled layout differs from the PDB's type
+records, is left out and logs why; the others still register.
+
+Offline check, 2026-12-03, against `run/bin/worldserver.exe` (PDB GUID
+`E6BE9B0C-9636-436D-A9AA-54D00FACAFD0`, age 230): every decorated name the modules
+use resolves, and the `spell_dbc` layout gate's sizes and offsets equal the PDB's.
+Not yet done: loading the DLL into the running server.
 
 `rw_native.dll` is a stable shim. It loads the numerically newest
 `rw_native_<n>.dll` beside itself. Because Windows keeps a loaded DLL mapped,
@@ -49,13 +62,11 @@ remove obsolete versions.
 
 The implementation exports `version()`, `abi()`, `probe_item_name(25)`, and the
 table sub-tables that are compiled in: `item_template` (H01-03),
-`gameobject_template` and `creature_template_model` (H01-04), and
-`spellitemenchantment_dbc` (H01-06). Each has `upsert(entry)` and
-`upsert_range(first, last)` returning `true, info` or `nil, reason`; see
-`CONTRACT.md`. `probe_item_name(25)` is the H01-01 acceptance probe and reads
-the stock item 25 name through the verified `ObjectMgr` call. `spell_dbc` is
-not registered: H01-05 is blocked on a core hook (see
-`.scratch/project-b/handoffs/2026-12-03-h01-spell-dbc-blocker.md`).
+`gameobject_template` and `creature_template_model` (H01-04),
+`spellitemenchantment_dbc` (H01-06) and `spell_dbc` (H01-05, insert only). Each has
+`upsert(entry)` and `upsert_range(first, last)` returning `true, info` or
+`nil, reason`; see `CONTRACT.md`. `probe_item_name(25)` is the H01-01 acceptance
+probe and reads the stock item 25 name through the verified `ObjectMgr` call.
 
 ## Reload and owner check
 

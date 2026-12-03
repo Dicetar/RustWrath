@@ -265,17 +265,37 @@ matter because a stock client needs a matching DBC patch row for new spells and 
 - **Entry**: the spell id.
 - **Reads**: the `spell_dbc` row, `SELECT *` with the target DBC's column order — the same source
   `DBCDatabaseLoader` applies on top of `Spell.dbc`.
-- **Stores**: `sSpellStore` (`DBCStorage<SpellEntry>`, growth through `SetEntry`),
+- **Stores**: `sSpellStore` (`DBCStorage<SpellEntry>`, filled by the core's DBC database loader; no growth),
   `SpellMgr::mSpellInfoMap` and the spell indexes.
-- **Insert only.** Insert means: build the `SpellEntry`, `sSpellStore.SetEntry(id, entry)`, grow
-  `mSpellInfoMap` to `sSpellStore.GetNumRows()`, construct `new SpellInfo(entry)`, then run the
-  same single-spell post-processing the core runs for a startup load. The exact minimum set is
-  H01-05's mapping job; the contract requires the observable result below. It must at least cover
-  the `spell_custom_attr` row, the computed custom attributes and implicit-target conditions, the
-  rank/chain and linked-spell links, proc data, area links, bonus data and pet-aura links where
-  the new row appears in the corresponding DB tables, and `LoadEnchantCustomAttr` when the new
-  spell creates an enchant. Re-running a whole-store pass is acceptable once per insert; upserts
-  are rare and the world tick can pay for it.
+- **Insert only.** As implemented (H01-05, `spell.cpp`): the core's DBC database loader reads the
+  one `spell_dbc` row into `sSpellStore`; the row is validated; the core's `SpellInfo`
+  constructor builds the spell into its existing `mSpellInfoMap` slot; then the core's own
+  startup passes run for the new spell only:
+  - against a *solo view* of `mSpellInfoMap` (only the new spells visible, every stock spell
+    untouched): spell specific and aura state; custom attributes, which apply the
+    `spell_custom_attr` row, the `spell_cooldown_overrides` row, the explicit target mask and the
+    `OnLoadSpellCustomAttr` script hook; immunities. The binary-spell/periodic-trigger rule from
+    the custom-attribute pass is applied again with the full store;
+  - into scratch maps with the full store, merging only entries that involve the new id:
+    `spell_cooldown_overrides`, `spell_target_position`, `spell_proc` (with the generated default
+    procs), `spell_bonus_data`, `spell_threat`, `spell_linked_spell` (including a stock trigger
+    that links to the new spell);
+  - `LoadEnchantCustomAttr` when the new spell enchants an item.
+
+  **Not applied** for a new id; rows for it in these tables are ignored: `spell_ranks` and chains,
+  `spell_required`, learn skills, skill-line abilities, spell groups and stack rules,
+  `spell_area`, pet auras and pet level-up spells, mixology, jump distances. A spell that needs
+  one of them is a startup-only spell.
+
+  **Layout gate**: the module writes private `SpellMgr` state through member pointers compiled
+  from the AzerothCore headers. At registration it compares `sizeof(SpellMgr)`,
+  `sizeof(SpellInfo)`, `sizeof(SpellEntry)`, `sizeof(DBCStorage<SpellEntry>)` and the offsets of
+  every map it touches with the verified PDB's type records, and registers nothing on any
+  difference (`rw_native.spell_dbc` is then absent and the loader logs the mismatch).
+
+  Each call re-reads the DB tables named above (one startup-shaped read each, `spell_proc` being
+  the largest) and repeats the core's `sql.sql` error lines for invalid stock rows in them.
+  `upsert_range` inserts its spells first and runs the post-processing once for the batch.
 - **Replace refused, always**: `SpellInfo` copies the entry's data, and auras and caches hold
   `SpellInfo*`. `SetEntry` deletes the old `SpellEntry`; a replace would leave the store and
   every loaded `SpellInfo` disagreeing. Return `"spell <n> is already loaded; spell replays are not
@@ -285,11 +305,14 @@ matter because a stock client needs a matching DBC patch row for new spells and 
   - id already in `sSpellStore` -> the replace reason above;
   - no `spell_dbc` row -> `"no spell_dbc row for <id>"`;
   - a row whose effect/aura/target indexes exceed the core's enums, which would trip the
-    `ASSERT`s in `SpellMgr::LoadSpellInfoStore` -> `"spell <id> fails SpellInfo validation"`
+    `ASSERT`s in `SpellMgr::LoadSpellInfoStore` -> `"spell <id> fails SpellInfo validation (<field> = <value>)"`; the row is taken back out of the DBC index
     (never let it reach the assert);
   - id 0 or a negative/non-integer argument;
-  - an id above the implementation's growth cap, if H01-05 sets one; the cap and its reason must be
-    written in the table file and repeated here by the ticket owner.
+  - an id at or above `mSpellInfoMap.size()` (the Spell.dbc maximum + 1; 998000 on BridgeLab) ->
+    `"spell <id> is above the growth cap <size - 1>"`. H01-05 grows nothing: growing
+    `mSpellInfoMap` or the DBC index table would reallocate arrays the running server reads.
+  - validation also refuses a `PowerType` outside the power arrays (other than `POWER_HEALTH`),
+    which would index the unit's power fields out of bounds.
 - **Every observable behaviour after insert**: `sSpellMgr->GetSpellInfo(id)` is non-null;
   `CastSpell`, `CastCustomSpell`, `AddAura`/aura removal and item on-use spells work with it;
   `RegisterSpellEvent(id, ...)` fires; rank and linked-spell lookups see it.

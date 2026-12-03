@@ -11,6 +11,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "api.h"
 
@@ -318,11 +319,67 @@ void RegisterTableHooks(lua_State* state)
     RegisterNamedHook(state, "gameobject_template", "rw_register_gameobject_template");
     RegisterNamedHook(state, "creature_template_model", "rw_register_creature_model");
     RegisterNamedHook(state, "spellitemenchantment_dbc", "rw_register_spellitemenchantment");
+    RegisterNamedHook(state, "spell_dbc", "rw_register_spell_dbc");
 }
 
 void* Symbol(char const* name)
 {
     return reinterpret_cast<void*>(ResolveSymbol(name));
+}
+
+namespace
+{
+bool FindType(char const* type, ULONG& typeIndex)
+{
+    SYMBOL_INFO_PACKAGE symbol{};
+    symbol.si.SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol.si.MaxNameLen = MAX_SYM_NAME;
+    if (!SymGetTypeFromName(g_process, g_imageBase, type, &symbol.si))
+        return false;
+    typeIndex = symbol.si.TypeIndex;
+    return true;
+}
+}
+
+std::int64_t TypeSize(char const* type)
+{
+    ULONG typeIndex = 0;
+    ULONG64 length = 0;
+    if (!FindType(type, typeIndex) ||
+        !SymGetTypeInfo(g_process, g_imageBase, typeIndex, TI_GET_LENGTH, &length))
+        return -1;
+    return static_cast<std::int64_t>(length);
+}
+
+std::int64_t MemberOffset(char const* type, char const* member)
+{
+    ULONG typeIndex = 0;
+    DWORD count = 0;
+    if (!FindType(type, typeIndex) ||
+        !SymGetTypeInfo(g_process, g_imageBase, typeIndex, TI_GET_CHILDRENCOUNT, &count) || !count)
+        return -1;
+
+    std::vector<char> buffer(sizeof(TI_FINDCHILDREN_PARAMS) + count * sizeof(ULONG));
+    auto* children = reinterpret_cast<TI_FINDCHILDREN_PARAMS*>(buffer.data());
+    children->Count = count;
+    if (!SymGetTypeInfo(g_process, g_imageBase, typeIndex, TI_FINDCHILDREN, children))
+        return -1;
+
+    std::wstring wanted(member, member + std::strlen(member));
+    for (DWORD i = 0; i < count; ++i)
+    {
+        WCHAR* name = nullptr;
+        if (!SymGetTypeInfo(g_process, g_imageBase, children->ChildId[i], TI_GET_SYMNAME, &name) ||
+            !name)
+            continue;
+        bool match = wanted == name;
+        LocalFree(name);
+        DWORD offset = 0;
+        if (match &&
+            SymGetTypeInfo(g_process, g_imageBase, children->ChildId[i], TI_GET_OFFSET, &offset))
+            return offset;
+    }
+    return -1;
 }
 
 // The core has a global `class Log`; the loader's own helper is LogLine so a bare call is never
