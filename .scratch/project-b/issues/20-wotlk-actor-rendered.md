@@ -4,7 +4,7 @@
 
 **Plan reference:** C05. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).
 
-**Implementation state:** Acceptance open — existing code may cover part of this slice; inspect the current checkpoint before starting.
+**Implementation state:** PARTIAL — base-profile human character and route Kobold Vermin (`display_id = 10913`) display/mesh/skin/texture/animation verification landed in `943748272` / `c1d9fd830` (`2026-12-02-route-kobold-base-profile.md`), `7948ff536` (`2026-11-30-route-actor-base-profile.md`), `40301815c` / `a453bc19a` (`2026-11-26-oc-m2-bone-Hierarchy.md`), `78622e362` (`2026-11-26-oc-m2-uv-animation.md`), `15c0ff7aa` (`2026-11-23-m2-multitex.md`), and `1893640a9` (`2026-11-24-wrath-flying-mount-anim.md`); open: all 5 acceptance items remain unchecked in this file pending owner local base-profile run and visual confirmation.
 
 **What to build:** A source-identified WotLK actor appears with the correct mesh, skin, textures and animation in the same application route.
 

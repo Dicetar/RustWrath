@@ -1,6 +1,6 @@
 # Nightly: release-set startup health marker
 
-Status: ready to merge
+Status: landed on main (3daae22ea, merge f3bace042)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/release-health-marker
 Issue: none

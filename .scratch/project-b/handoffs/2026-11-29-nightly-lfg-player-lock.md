@@ -1,6 +1,6 @@
 # LFG player lock request and player info
 
-Status: ready to merge
+Status: landed on main (e46f0838f)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-player-lock
 Issue: none

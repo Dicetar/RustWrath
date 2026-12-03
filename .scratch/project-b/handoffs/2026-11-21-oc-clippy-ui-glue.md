@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-ui/src/script/glue_select.rs
 
-Status: ready to merge
+Status: landed on main (ac74be799, merge 8cf7deead)
 Owner: OpenCode / Hy4 flash Free
 Branch: oc/clippy-ui-glue
 Issue: none; CI gates

@@ -1,6 +1,6 @@
 # Glue TEXT helper
 
-Status: ready to merge
+Status: landed on main (944cb7f84)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/glue-text-global
 Issue: none

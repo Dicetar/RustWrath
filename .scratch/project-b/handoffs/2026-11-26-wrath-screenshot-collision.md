@@ -1,6 +1,6 @@
 # Preserve screenshots when the local timestamp repeats
 
-Status: ready to merge
+Status: landed on main (dbfaadf6e, merge 1f3c3ade7)
 Owner: Claude Opus 5.5
 Branch: fix/wrath-screenshot-collision
 Issue: none

@@ -1,6 +1,6 @@
 # Glue TEXT helper on both targets
 
-Status: ready to merge
+Status: landed on main (220ea38fe)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/glue-text-both-targets
 Issue: none

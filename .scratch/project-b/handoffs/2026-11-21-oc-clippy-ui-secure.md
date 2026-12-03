@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-ui/src/script/secure.rs
 
-Status: ready to merge
+Status: landed on main (62e46e4ab, merge 5a76a5d4c)
 Owner: OpenCode / Iceman Free
 Branch: oc/clippy-ui-secure
 Issue: none; CI gates

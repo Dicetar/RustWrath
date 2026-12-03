@@ -1,6 +1,6 @@
 # Clippy: drop an unused error binding in the realm dial
 
-Status: ready to merge
+Status: landed on main (7ab596114, merge d884712ef)
 Owner: OpenCode DeepSeek overseer
 Branch: oc/clippy-wrath-e
 Issue: none

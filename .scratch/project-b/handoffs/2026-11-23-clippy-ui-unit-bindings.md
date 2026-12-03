@@ -1,6 +1,6 @@
 # Clippy fix: `crates/benilla-ui/src/script/unit/bindings.rs`
 
-Status: ready to merge
+Status: landed on main (f4dd64e8c, merge 0a5845d92)
 Owner: Tidepool Alpha Free
 Branch: oc/clippy-ui-unit-bindings
 Issue: none

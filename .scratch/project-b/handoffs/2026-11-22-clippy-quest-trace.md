@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (98408d30d, merge d77622a78)
 Owner: opencode/iceman-free
 Branch: oc/clippy-quest-trace
 Issue: none

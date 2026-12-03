@@ -1,6 +1,6 @@
 # Focus target: FocusUnit, ClearFocus, PLAYER_FOCUS_CHANGED and the focus unit token
 
-Status: ready to merge
+Status: landed on main (3029f93cc, merge 498f4837b)
 Owner: Claude Code / Claude Opus 5.5 (run from the brief written for Gemini)
 Branch: gemini/focus-target
 Issue: none

@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (484e07638, merge 6153d36f7)
 Owner: Beam Free
 Branch: oc/clippy-ui-items
 Issue: none

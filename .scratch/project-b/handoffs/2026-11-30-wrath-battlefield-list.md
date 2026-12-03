@@ -1,6 +1,6 @@
 # Wrath battlefield list and random-BG bonuses
 
-Status: ready to merge
+Status: landed on main (0968f714c)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-battlefield-list
 Issue: none

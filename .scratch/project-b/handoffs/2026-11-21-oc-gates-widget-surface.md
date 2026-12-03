@@ -1,6 +1,6 @@
 # Gates: allow GameTooltip:AddTexture on the 1.12 surface
 
-Status: ready to merge
+Status: landed on main (e4ee12b60, merge 40649fd7a)
 Owner: OpenCode / Flint
 Branch: oc/gates-widget-surface
 Issue: none; restores the gates job

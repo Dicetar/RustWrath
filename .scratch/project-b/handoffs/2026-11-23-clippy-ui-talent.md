@@ -1,6 +1,6 @@
 # Collapsible talent if
 
-Status: ready to merge
+Status: landed on main (d612895c4, merge c3718fa3a)
 Owner: Big Pickle (opencode/big-pickle)
 Branch: oc/clippy-ui-talent
 Issue: none

@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/header.rs
 
-Status: ready to merge
+Status: landed on main (99d4d72d0, merge 847ca80c5)
 Owner: OpenCode / LongCat 2.5 Free
 Branch: oc/clippy-proto-header
 Issue: none; CI gates

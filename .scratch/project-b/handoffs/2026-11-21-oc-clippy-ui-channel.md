@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-ui/src/script/channel.rs
 
-Status: ready to merge
+Status: landed on main (cb6b8035b, merge 73d854904)
 Owner: OpenCode / Beam Free
 Branch: oc/clippy-ui-channel
 Issue: none; CI gates

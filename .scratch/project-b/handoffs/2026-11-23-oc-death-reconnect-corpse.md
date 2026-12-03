@@ -1,6 +1,6 @@
 # Re-query the corpse on a reconnect while dead (issue 27 small ticket)
 
-Status: ready to merge
+Status: landed on main (5cd462cc3, merge a047d4119)
 Owner: LongCat 2.5 Free (opencode/longcat-2.5-free)
 Branch: oc/death-reconnect-corpse
 Issue: 27

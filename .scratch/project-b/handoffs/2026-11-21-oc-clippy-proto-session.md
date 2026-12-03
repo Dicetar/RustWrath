@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/session.rs
 
-Status: ready to merge
+Status: landed on main (4249920a4, merge 75ce5eee2)
 Owner: OpenCode / DeepSeek V4.1 Flash Free
 Branch: oc/clippy-proto-session
 Issue: none; CI gates

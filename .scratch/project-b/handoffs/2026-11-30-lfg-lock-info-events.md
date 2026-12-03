@@ -1,6 +1,6 @@
 # LFG lock-info and random-dungeon events
 
-Status: ready to merge
+Status: landed on main (55775060e)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-lock-info-events
 Issue: none

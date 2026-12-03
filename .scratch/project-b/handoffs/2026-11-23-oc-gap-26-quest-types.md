@@ -1,6 +1,6 @@
 # Handoff — oc-gap-26 uncovered quest types (doc-only)
 
-Status: ready to merge
+Status: landed on main (efdbf2a75, merge 5c4786a91)
 Owner: opencode / LongCat 2.5 Free (longcat-2.5-free)
 Branch: oc/gap-26-quest-types
 Issue: 26 — Complete a quest, loot and preserve the reward

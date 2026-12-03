@@ -1,6 +1,6 @@
 # Clippy: gate test-only `seat_localized_class_names_from_chain`
 
-Status: ready to merge
+Status: landed on main (36f5a09d3, merge 711755f86)
 Owner: Beam Free
 Branch: oc/clippy-chr-classes
 Issue: none

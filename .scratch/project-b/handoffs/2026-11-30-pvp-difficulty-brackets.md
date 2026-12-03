@@ -1,6 +1,6 @@
 # PvPDifficulty brackets for the Wrath battlefield info
 
-Status: ready to merge
+Status: landed on main (e63c67f06)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/pvp-difficulty-brackets
 Issue: none

@@ -1,4 +1,4 @@
-Status: ready to merge
+Status: landed on main (3d90fb7aa, merge 74727ce64)
 Owner: Beam Free
 Branch: oc/clippy-ui-auction
 Issue: none

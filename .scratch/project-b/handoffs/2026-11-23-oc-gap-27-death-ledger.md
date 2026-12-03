@@ -1,6 +1,6 @@
 # Record instance and pet death edge cases in the compatibility ledger
 
-Status: ready to merge
+Status: landed on main (ede7c8d2f, merge 4904db731)
 Owner: OpenCode / hy4-flash-free (Hy4 flash Free)
 Branch: oc/gap-27-death-ledger
 Issue: 27

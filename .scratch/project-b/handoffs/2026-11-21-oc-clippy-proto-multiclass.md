@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/multiclass.rs
 
-Status: ready to merge
+Status: landed on main (a989dd57e)
 Owner: OpenCode / Beam Free
 Branch: oc/clippy-proto-multiclass
 Issue: none; CI gates

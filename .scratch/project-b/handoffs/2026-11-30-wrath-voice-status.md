@@ -1,6 +1,6 @@
 # Wrath voice status and the skipped VoiceChat helper
 
-Status: ready to merge
+Status: landed on main (ba52969ca)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/wrath-voice-status
 Issue: none

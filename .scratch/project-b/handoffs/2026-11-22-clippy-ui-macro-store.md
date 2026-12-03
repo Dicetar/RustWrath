@@ -1,6 +1,6 @@
 # Clippy: gate the test-only macro parser
 
-Status: ready to merge
+Status: landed on main (51d9d7f2a, merge 963f42e34)
 Owner: Hy4 flash Free (investigation) / OpenCode DeepSeek overseer (one-line gate)
 Branch: oc/clippy-ui-macro-store
 Issue: none

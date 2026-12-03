@@ -1,6 +1,6 @@
 # HasLFGRestrictions from the group type
 
-Status: ready to merge
+Status: landed on main (ae9b464d9)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/has-lfg-restrictions
 Issue: none

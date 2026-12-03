@@ -1,6 +1,6 @@
 # LFG dungeon completion reward
 
-Status: ready to merge
+Status: landed on main (fd85157af)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-completion-reward
 Issue: none

@@ -1,6 +1,6 @@
 # Handoff: clippy fix in crates/benilla-ui/src/script/questpoiframe.rs
 
-Status: ready to merge
+Status: landed on main (1c9c4deea, merge 30bf58eaa)
 Owner: Big Pickle (opencode/big-pickle)
 Branch: oc/clippy-ui-questpoi (checked out from origin/main)
 Issue: none

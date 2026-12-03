@@ -1,6 +1,6 @@
 # Handoff: clippy fix in crates/benilla-ui/src/script/spellbook.rs
 
-Status: ready to merge
+Status: landed on main (540c5a1a5, merge 7e9e251af)
 Owner: nemotron-3.5-super-vl-free
 Branch: oc/clippy-ui-spellbook (checked out from origin/main)
 Issue: none

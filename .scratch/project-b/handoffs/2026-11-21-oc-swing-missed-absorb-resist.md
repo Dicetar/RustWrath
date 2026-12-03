@@ -1,6 +1,6 @@
 # Wrath combat log: SWING_MISSED absorb and resist
 
-Status: ready to merge
+Status: landed on main (7e4628ca1, merge de9e0e4c9)
 Owner: OpenCode / DeepSeek V4.1 Flash Free
 Branch: oc/swing-missed-absorb-resist
 Issue: 18 (first-loop behavior C06), 25

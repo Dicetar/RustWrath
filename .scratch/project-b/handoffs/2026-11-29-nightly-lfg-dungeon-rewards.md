@@ -1,6 +1,6 @@
 # LFG dungeon rewards from the player rows
 
-Status: ready to merge
+Status: landed on main (01cc44741)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/lfg-dungeon-rewards
 Issue: none

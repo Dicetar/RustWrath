@@ -1,6 +1,6 @@
 # SMSG_SPELLLOGEXECUTE combat-log subevents
 
-Status: ready to merge
+Status: landed on main (fcbe416c6, merge 03a416504)
 Owner: OpenCode / Iceman Free
 Branch: oc/spell-execute-log
 Issue: none

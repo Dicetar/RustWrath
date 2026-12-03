@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-protocol-wrath/src/reducer.rs
 
-Status: ready to merge
+Status: landed on main (74a7ce92f, merge 0a7c75b06)
 Owner: OpenCode / Iceman Free (opencode:iceman-free)
 Branch: oc/clippy-proto-reducer
 Issue: none; CI gates

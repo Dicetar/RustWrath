@@ -1,6 +1,6 @@
 # SPELL_PERIODIC_* combat-log feed
 
-Status: ready to merge
+Status: landed on main (836c206e1, merge 71f04b134)
 Owner: OpenCode / Iceman Free
 Branch: oc/spell-periodic
 Issue: none

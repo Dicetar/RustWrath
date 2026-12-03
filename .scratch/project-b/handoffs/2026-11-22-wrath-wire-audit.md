@@ -1,6 +1,6 @@
 # Wrath wire audit: movement flags, update tails and opcode constants
 
-Status: ready to merge
+Status: landed on main (4cad919be, merge 4ce572784)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/wrath-wire-audit
 Issue: none

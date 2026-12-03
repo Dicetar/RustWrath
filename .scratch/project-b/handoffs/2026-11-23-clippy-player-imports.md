@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-app/src/player.rs
 
-Status: ready to merge
+Status: landed on main (7d1c88a87, merge 94c22357a)
 Owner: Flint 40B Free
 Branch: oc/clippy-player-imports
 Issue: none

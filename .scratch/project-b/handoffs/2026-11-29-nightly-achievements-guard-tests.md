@@ -1,6 +1,6 @@
 # Nightly: achievements guard-test repair
 
-Status: ready to merge
+Status: landed on main (e5fbaef31, merge 219ddb78d)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/achievements-guard-tests
 Issue: none

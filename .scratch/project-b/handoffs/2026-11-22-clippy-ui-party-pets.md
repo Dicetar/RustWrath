@@ -1,6 +1,6 @@
 # Player-clippy debt: crates/benilla-app/src/ui_party/pets.rs
 
-Status: ready to merge
+Status: landed on main (bbfc28dfd, merge c9d1402b0)
 Owner: DeepSeek V4.1 Flash Free
 Branch: oc/clippy-ui-party-pets
 Issue: none; CI gates

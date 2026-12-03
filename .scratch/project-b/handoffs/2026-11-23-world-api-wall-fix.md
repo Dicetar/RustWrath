@@ -1,6 +1,6 @@
 # Close world API leaks from the benilla-dev split
 
-Status: ready to merge
+Status: landed on main (9f4c10182)
 Owner: ClaudeJr / coordinator
 Branch: jr/world-api-wall-fix
 Issue: none

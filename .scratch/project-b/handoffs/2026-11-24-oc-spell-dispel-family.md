@@ -1,6 +1,6 @@
 # Dispel combat-log family: SPELL_DISPEL / SPELL_STOLEN / SPELL_DISPEL_FAILED
 
-Status: ready to merge
+Status: landed on main (8b1a4ce83)
 Owner: Beam Free
 Branch: oc/spell-dispel-family
 Issue: none

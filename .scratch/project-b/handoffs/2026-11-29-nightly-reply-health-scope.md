@@ -1,6 +1,6 @@
 # Nightly: reply-queue health carries its own scope
 
-Status: ready to merge
+Status: landed on main (be9d08c31, merge 823bd9682)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/reply-health-scope
 Issue: none

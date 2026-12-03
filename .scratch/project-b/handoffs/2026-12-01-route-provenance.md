@@ -1,6 +1,6 @@
 # Route input provenance at boot
 
-Status: ready to merge
+Status: landed on main (a34b45cc6)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/route-provenance
 Issue: 19 (ticket 2)

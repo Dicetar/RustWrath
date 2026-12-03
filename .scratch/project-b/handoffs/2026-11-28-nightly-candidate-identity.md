@@ -1,6 +1,6 @@
 # Nightly: candidate identity in the interaction snapshot
 
-Status: ready to merge
+Status: landed on main (bb7b32fcf, merge be95f44c1)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: fix/diagnostics-candidate-identity
 Issue: none

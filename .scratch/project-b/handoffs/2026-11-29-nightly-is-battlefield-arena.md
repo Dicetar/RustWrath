@@ -1,6 +1,6 @@
 # IsBattlefieldArena from the listed map's instance type
 
-Status: ready to merge
+Status: landed on main (e0d72d68f)
 Owner: OpenCode / DeepSeek V4.1 Flash
 Branch: feat/is-battlefield-arena
 Issue: none
