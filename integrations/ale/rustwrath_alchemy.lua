@@ -1359,8 +1359,14 @@ on_item_use = function(_, player, item_obj, target)
     if not notes then
         if THROWN[entry] then
             -- Aimed: the throw spell's cast carries the point the player picked with the ground
-            -- cursor; on_throw_cast sets the brew off there. The cast consumes the item.
-            PENDING[player:GetGUIDLow()] = { brew = brew, base = item.base }
+            -- cursor; on_throw_cast sets the brew off there. The cast consumes the item, so a
+            -- trap over the limit is refused here, before it.
+            local full = item.base == "trap" and E.trap_full(player)
+            if full then
+                say(player, full)
+                return false
+            end
+            PENDING[player:GetGUIDLow()] = { brew = brew, base = item.base, entry = entry }
             return
         elseif item.base == "flask" or item.base == "smoke" then
             -- An item made before aiming: thrown at the selected unit in range, else 8 yd ahead.
@@ -1420,8 +1426,22 @@ local function on_throw_cast(_, player, spell)
         if not user then
             return
         end
-        local notes = base == "flask" and E.flask(user, parked.brew, x, y, z)
-            or E.smoke(user, parked.brew, x, y, z)
+        local notes
+        if base == "trap" then
+            local why
+            notes, why = E.trap(user, parked.brew, x, y, z)
+            if not notes then
+                -- The cast already used the item up: give it back.
+                say(user, why .. " The trap is back in your bags.")
+                user:AddItem(parked.entry, 1)
+                return
+            end
+            say(user, "Trap set. It arms in 2 seconds.")
+        elseif base == "flask" then
+            notes = E.flask(user, parked.brew, x, y, z)
+        else
+            notes = E.smoke(user, parked.brew, x, y, z)
+        end
         report_not_live(user, notes)
     end, math.max(1, math.floor(flight * 1000)), 1)
 end
@@ -1665,7 +1685,7 @@ end
 -- their throw spell in the DB, load them again live, and mark every aimed item type.
 local function aim_items(E)
     local stale, ids = {}, {}
-    for _, base in ipairs({ "flask", "smoke" }) do
+    for _, base in ipairs(E.THROW_BASES) do
         local spell = E.throw_spell(base)
         if spell then
             ids[base] = spell
@@ -1687,9 +1707,9 @@ local function aim_items(E)
     end
     if #stale > 0 and type(rw_native_apply_range) == "function" then
         table.sort(stale)
-        log("aimed " .. reload_items(stale) .. " of " .. #stale .. " flask and smoke items")
+        log("aimed " .. reload_items(stale) .. " of " .. #stale .. " flask, smoke and trap items")
     end
-    for _, base in ipairs({ "flask", "smoke" }) do
+    for _, base in ipairs(E.THROW_BASES) do
         if ids[base] then
             local q = WorldDBQuery(string.format("SELECT t.`entry` FROM `item_template` t JOIN `rw_alchemy_item` a"
                 .. " ON a.`entry` = t.`entry` WHERE a.`base` = '%s' AND t.`spellid_1` = %d", base, ids[base]))

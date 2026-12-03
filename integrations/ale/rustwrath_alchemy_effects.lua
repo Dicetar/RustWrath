@@ -138,7 +138,12 @@ local THROWS = {
         text = "Throw the flask at a point: it shatters in a 6 yard splash." },
     smoke = { id = 858101, name = "Throw Smoke", range = 3, radius = 14, icon = "INV_Misc_Bomb_05",
         text = "Throw the smoke at a point: an 8 yard cloud that lingers." },
+    -- Range 12 is 5 yd, radius 26 the 4 yd burst.
+    trap = { id = 858102, name = "Set Trap", range = 12, radius = 26, icon = "Spell_Fire_SelfDestruct",
+        text = "Set the trap at a point up to 5 yards away: it arms in 2 seconds." },
 }
+local THROW_BASES = { "flask", "smoke", "trap" }
+E.THROW_BASES = THROW_BASES
 E.THROW_SPEED = THROW_SPEED
 
 local READY = {} -- shape id -> true once the server has it
@@ -240,7 +245,7 @@ function E.ensure_shapes()
     for _, s in ipairs(SHAPES) do
         table.insert(rows, { id = s.id, sql = shape_sql })
     end
-    for _, base in ipairs({ "flask", "smoke" }) do
+    for _, base in ipairs(THROW_BASES) do
         table.insert(rows, { id = THROWS[base].id, sql = throw_sql, row = THROWS[base] })
     end
     local made, loaded, missing = 0, 0, {}
@@ -648,20 +653,33 @@ end
 -- off, hitting everything within 4 yd (6 with Spread). Sticky fires it twice. At most 3 per user.
 local TRAPS = {}
 
-function E.trap(user, brew)
-    local owner = user:GetGUIDLow()
-    TRAPS[owner] = TRAPS[owner] or {}
+-- Why this player can't set another trap, or nil. Checked at item use too, before the aimed
+-- trap's cast uses the item up.
+function E.trap_full(user)
     local live = 0
-    for guid in pairs(TRAPS[owner]) do
+    for _ in pairs(TRAPS[user:GetGUIDLow()] or {}) do
         live = live + 1
     end
     if live >= 3 then
-        return nil, "You already have three traps set."
+        return "You already have three traps set."
+    end
+end
+
+-- Sets a trap at x, y, z (the aimed point), or at the user's feet.
+function E.trap(user, brew, x, y, z)
+    local owner = user:GetGUIDLow()
+    TRAPS[owner] = TRAPS[owner] or {}
+    local full = E.trap_full(user)
+    if full then
+        return nil, full
     end
     local mods = mods_of(brew)
     local radius = mods.spread and 6 or 4
     local shots = mods.sticky and 2 or 1
-    local t = centre(user, user:GetX(), user:GetY(), user:GetZ(), 120000)
+    if not x then
+        x, y, z = user:GetX(), user:GetY(), user:GetZ()
+    end
+    local t = centre(user, x, y, z, 120000)
     if not t then
         return nil, "The trap won't sit here."
     end
