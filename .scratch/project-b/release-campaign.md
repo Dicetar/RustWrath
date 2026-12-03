@@ -213,15 +213,22 @@ could show were fixed on the way, including the null Lua table that crashed the 
 | H01-03 item_template | landed (issue #8 closed) | 810900 inserted then replaced live; `GetItemTemplate` reads it; added to Firna's bags |
 | H01-04 gameobject_template + creature_template_model | landed | 834999 replace ok; 820000 model list rebuilt |
 | H01-05 spell_dbc | landed | 857500/857501 inserted; bolt killed a rabbit; burn aura applied, held 4 s, removed |
-| H01-06 spellitemenchantment_dbc | landed | 100600 inserted, set on the H01 Test Blade; equipped: +5 haste (owner) |
+| H01-06 spellitemenchantment_dbc | landed | 100600 inserted, set on the H01 Test Blade; equipped: +5 haste; the RustWrath tooltip shows "+5 Haste Rating (H01 test)" from a server-fed `RWROW` row sent at login (owner) |
 | H01-07 client cache refresh | landed, CI green | owner saw the renamed blade on hover after the notice, no relog |
-| H01-08 WM publish | wm-project `main` `88690d2` | `wm.items.live_publish --mode apply` of 910016 went live through the lane and into Firna's bags; a WM-lane link refresh made H01 Test Bolt apply H01 Test Burn on a level 17 creature, and the rollback refresh removed it |
+| H01-08 WM publish | wm-project `main` | `wm.items.live_publish --mode apply` of 910016 went live through the lane and into Firna's bags; WM republished 910006 through the lane and quest 910021 rewarded it to Firna; a WM-lane link refresh made H01 Test Bolt apply H01 Test Burn on a level 17 creature, and the rollback refresh removed it |
 
-Not covered by H01 (follow-ups): a live **enchant's tooltip text** needs the client to take enchant
-(and spell) rows from the server; it reads only its local DBCs today. A WM item granted as a
-**quest reward** needs live quests (quest_template is still startup-only). The character pane
-does not refresh stats until reopened. WM's `live_publish --summary` still prints the old
-"restart recommended" note after a successful lane upsert.
+Server-fed rows: `RWROW\t<table>\t<id>\tkey=value...` (bridge `rw_native_bridge.lua`, client
+`crates/benilla-app/src/server_rows.rs`) carries data a stock client DBC lacks. One handler with
+the whole World applies rows by table, so a new kind of data is a function-body change and new
+rows need no client change. Installing it took one client restart.
+
+Follow-ups: quests themselves are still startup-only (a quest can reward a live-published item
+only if it already pointed at that slot at startup); live spells have no server-fed client row
+yet (`spell_dbc` arm in `server_rows::apply`); the character pane refreshes stats only on reopen;
+WM's `live_publish --summary` still prints "restart recommended" after a lane upsert. dx: a full
+rebuild relaunches the existing `benilla-<hash>.exe` copy instead of the new build, and files
+added after dx's first build are not in its patch filemap; delete the copy and relaunch the
+launcher after adding a file or a system.
 
 The rest of the release contract is unchanged; every package/route gate still needs the owner.
 

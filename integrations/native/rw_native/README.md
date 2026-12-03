@@ -41,6 +41,15 @@ and definitions mirror the deployed `game` target (`build/src/server/game/game.v
 Live on BridgeLab since 2026-12-03 (version 5, worldserver pid 21868): the acceptance in the
 H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane.
 
+## Server-fed rows (client half)
+
+A stock client DBC has no row for a live-added enchant (or the server-only bands). The bridge
+sends such rows as `RWROW\t<table>\t<id>\tkey=value...` addon whispers (on live apply and, for
+enchants 100500-100999, at login; `rw_native_send_rows(player, table, first, last)` resends).
+The client applies them in `crates/benilla-app/src/server_rows.rs`, one handler with the whole
+World: a new table is a new arm in `apply`, so it patches live; new rows need no client change.
+Today: `spellitemenchantment_dbc` (name, flags, min_level) into the enchant catalog.
+
 The server tree and live binaries are deployment targets only; no source or binary from
 BridgeLab is committed here.
 
