@@ -278,13 +278,33 @@ undone on logout, death, creature reset or a Lua reload.
 - Shade, Gloom, Fade and Radiance feed the crouch-stealth suspicion that `rustwrath_souls.lua`
   already computes.
 
+**Status (2026-12-03, source; not yet deployed or seen in play):** `rustwrath_souls.lua` exposes
+the global `RUSTWRATH_SOULS`: `modify(unit, name, value, ms)` puts a timed modifier on a unit,
+`stagger(unit, stance)` (Quake), `steady(unit)` (Weight, for the knockback code) and
+`is_on(player)`. Modifiers end with their time, on death, logout and a Lua reload. The client
+learned `AURA <regen|guard|poise> <percent> <ms>` and ends each one by itself too.
+
+| Quality | Souls mode |
+|---|---|
+| Vigor | Stamina regen +15 % a strength point (to +150 %), client-side |
+| Grit | Guarded-hit stamina cost −6 % a strength point (to −60 %), client-side |
+| Weight | Poise +10 % a strength point (to +100 %): the player's full poise, a creature's stance; `steady` while it lasts. The slow stays |
+| Quake | A creature fighting a Souls player loses its strike windup and takes 8 stance damage a strength point (to 60), which can break its stance. The stock interrupt and stun stay |
+| Shade | Crouch-stealth suspicion grows 6 % slower a strength point (to −60 %) |
+| Fade | Out of combat: no suspicion at all for 2-6 s. The threat cut stays |
+| Radiance | A glowing player cannot crouch-hide; a glowing creature sees hidden players up to twice as far. Its ward keeps a glow from revealing you |
+
+Out of Souls mode these do nothing (Weight's slow, Quake's stun, Fade's threat and Radiance's
+stealth detection are stock and stay). Haste's stamina and Gloom's suspicion are not wired yet;
+Gloom can use the `sight` modifier.
+
 ## Phases
 
 | Phase | Delivers | Blocked by |
 |---|---|---|
 | **1. Engine and window** | Catalog data and seed, distillation knowledge, compiler, chat feedback, notebook, primer tab, skill-ups. A dry run in the window (GM accounts) shows what a pot would make, for tuning, without using anything up; extracts from distillation are owed and handed out as items in phase 2 | nothing; runs in parallel with H01 |
 | **2. Items and bases** | Brew, extract and sludge item types; all seven bases; mishaps and misfires; per-brew cooldowns. **Slice 1 live (2026-12-03):** items, real brewing, extract items, potion/elixir/salve uses with the effect engine (`rustwrath_alchemy_effects.lua`), sludge, mishaps, simple misfires, per-brew cooldowns. **Slice 2:** flask, smoke, trap and oil; knockback; aura timers and tooltips | H01-01 to H01-03 (live) |
-| **3. Souls and visuals** | Souls hooks; throw arc, splash, trap and smoke visuals for RustWrath players. **Aiming live on the server (2026-12-03):** flask and smoke use a ground-targeted throw spell (858100/858101, grenade arc); the RWROW row carries its targeting, so the client's ground cursor shows the splash or cloud circle and the brew goes off where it lands. Trap placement (up to 5 yd) still sets at your feet | phase 2 |
+| **3. Souls and visuals** | Souls hooks (written for Vigor, Grit, Shade, Weight, Quake, Fade and Radiance; see "Souls mode hooks"); throw arc, splash, trap and smoke visuals for RustWrath players. **Aiming live on the server (2026-12-03):** flask and smoke use a ground-targeted throw spell (858100/858101, grenade arc); the RWROW row carries its targeting, so the client's ground cursor shows the splash or cloud circle and the brew goes off where it lands. Trap placement (up to 5 yd) still sets at your feet | phase 2 |
 | **Later** | Primer as a book item, WM hooks, owned spells (H01-05) in place of stock spells | H01, owner |
 
 **First owner check (phase 2):** at a Northshire campfire, distil Peacebloom with silver and

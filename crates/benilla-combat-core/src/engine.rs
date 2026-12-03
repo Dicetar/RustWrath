@@ -250,6 +250,17 @@ impl ActionEngine {
         self.stamina.install(stamina, now);
     }
 
+    /// Add `amount` to the bar, clamped to the policy maximum, without touching the spend and
+    /// regeneration clocks (unlike [`Self::set_stamina`], which restarts the regen delay): a
+    /// bonus on top of the normal regeneration, such as the Souls client's alchemy Vigor.
+    pub fn add_stamina(&mut self, amount: u32) {
+        self.stamina.current = self
+            .stamina
+            .current
+            .saturating_add(amount)
+            .min(self.stamina.config.max);
+    }
+
     /// The pinned table.
     pub fn table(&self) -> &ActionTable {
         &self.table
