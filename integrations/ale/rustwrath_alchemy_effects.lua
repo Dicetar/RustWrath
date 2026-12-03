@@ -11,9 +11,12 @@ already exists (from an earlier load or a restart) is kept.
 Amounts follow the design: damage and healing `strength x (4 + 1.2 x level)` per hit or 3 s tick,
 times the base's factor; percentages and ratings scale with strength alone.
 
-Not yet live (slice 2/3, said in chat when a brew has them): knockback (Recoil, Gale's push),
-Gloom, Contagion and Mirror. A synergy applies its members' effects at the
-synergy's strength until its own effect is written.
+Knockback (Recoil, Gale's push) is a self-cast KNOCK_BACK_DEST shape aimed at the effect's
+source; Gloom shrinks a creature's aggro radius and drops the targets it can no longer see;
+Contagion and Mirror are brew modifiers handled in E.apply.
+
+Every quality is live. A synergy applies its members' effects at the synergy's strength until
+its own effect is written.
 
 Souls mode hooks (Vigor, Grit, Shade, Weight's poise, Quake's stance damage, Fade and Radiance in
 crouch stealth) call rustwrath_souls.lua's RUSTWRATH_SOULS at call time; they act only in Souls
@@ -34,8 +37,16 @@ local CLONE_HEAL = 857000 -- Ally Direct Heal
 
 local FIRE, FROST, NATURE, SHADOW, HOLY, PHYSICAL, ALL = 4, 16, 8, 32, 2, 1, 127
 
+-- A knockback tier: horizontal and vertical speed in yd/s.
+local function knock_shape(tier, xy, z)
+    return { key = "knock_" .. tier, from = CLONE_NUKE, misc = xy * 10, school = PHYSICAL, set = {
+        Effect_1 = "144", EffectBasePoints_1 = tostring(z * 10), EffectDieSides_1 = "0", Targets = "64",
+        ImplicitTargetB_1 = "0",
+    } }
+end
+
 -- The shapes, in a fixed order: the id is SHAPE_FIRST + index - 1, so never reorder or remove a
--- line; append new shapes at the end.
+-- line; append new shapes at the end. `set` holds extra spell_dbc column changes.
 local SHAPES = {
     { key = "dot_fire", from = CLONE_DOT, aura = 3, school = FIRE },
     { key = "dot_frost", from = CLONE_DOT, aura = 3, school = FROST },
@@ -91,6 +102,20 @@ local SHAPES = {
     { key = "immune_sleep", aura = 77, misc = 10 },
     { key = "immune_snare", aura = 77, misc = 11 },
     { key = "immune_disorient", aura = 77, misc = 2 },
+    -- Knockback tiers: SPELL_EFFECT_KNOCK_BACK_DEST (144) on the caster, pushed away from the
+    -- cast's dest point (Targets 0x40 keeps the dest; cast with unit:CastSpellAoF). Horizontal
+    -- speed is the misc value / 10, vertical the base points / 10 (Spell::EffectKnockBack).
+    knock_shape(1, 7, 5), -- about 3.5 yd
+    knock_shape(2, 10, 6), -- about 6 yd
+    knock_shape(3, 14, 7), -- about 10 yd
+    knock_shape(4, 18, 8), -- about 15 yd
+    -- SPELL_AURA_EFFECT_IMMUNITY to both knockback effects: KNOCK_BACK (98) in effect 1,
+    -- KNOCK_BACK_DEST (144) in effect 2. Blocks stock knockbacks too.
+    { key = "immune_knockback", aura = 37, misc = 98, set = { Effect_2 = "6", EffectAura_2 = "37",
+        EffectMiscValue_2 = "144", ImplicitTargetA_2 = "1", ImplicitTargetB_2 = "0", EffectBasePoints_2 = "0",
+        EffectDieSides_2 = "0", EffectAuraPeriod_2 = "0", EffectRadiusIndex_2 = "0", EffectTriggerSpell_2 = "0" } },
+    { key = "gloom", aura = 91 }, -- SPELL_AURA_MOD_DETECT_RANGE: a creature's aggro radius
+    { key = "gloom_ward", aura = 4 }, -- dummy marker: Gloom checks for it
 }
 
 -- How the RustWrath client names and draws each shape's aura (sent as RWROW spell_dbc rows; the
@@ -121,6 +146,8 @@ local DISPLAY = {
     immune_stun = { "Steadfast", "Spell_Holy_Restoration" }, immune_fear = { "Fearless", "Spell_Holy_Restoration" },
     immune_silence = { "Clear Voice", "Spell_Holy_Restoration" }, immune_sleep = { "Wakeful", "Spell_Holy_Restoration" },
     immune_snare = { "Unhindered", "Spell_Holy_Restoration" }, immune_disorient = { "Clear Mind", "Spell_Holy_Restoration" },
+    immune_knockback = { "Anchored", "Spell_Nature_EarthBindTotem" }, gloom = { "Gloom", "Spell_Shadow_GatherShadows" },
+    gloom_ward = { "Clear Sight", "Spell_Holy_MindVision" },
 }
 
 local SHAPE_ID = {}
@@ -227,6 +254,9 @@ local function shape_sql(s)
     end
     if s.school then
         changes.SchoolMask = tostring(s.school)
+    end
+    for column, value in pairs(s.set or {}) do
+        changes[column] = value
     end
     return clone_sql(changes, s.from or CLONE_SELF_AURA)
 end
@@ -384,6 +414,77 @@ local function pct(s, per, cap)
     return math.min(cap or 80, s * per)
 end
 
+-- Knockback away from the effect's source (`brew.source`, a point: an area's centre, the oil
+-- wielder, the unit a Contagion jumped from, the holder a Mirror hit came off). Without one (a
+-- drunk potion, a salve) Recoil throws the unit backwards and Gale carries it forwards, which
+-- suits Gale's synergies (Wind Step's long jumps, Featherfall's glide). The unit casts the knock
+-- shape on itself with the push origin as the dest, so no other caster enters combat. Rooted
+-- units, bosses and giants are not moved (Spell::EffectKnockBack); Anchored makes it miss.
+local function knock(u, s, brew, shift, forward)
+    if u:HasAura(SHAPE_ID.immune_knockback) then
+        return
+    end
+    -- Souls' Weight makes a unit steady: it is not knocked back. Looked up at call time, since
+    -- rustwrath_souls.lua may load later or not at all.
+    local souls = RUSTWRATH_SOULS
+    if type(souls) == "table" and type(souls.steady) == "function" and souls.steady(u) then
+        return
+    end
+    local tier = (s < 2 and 1) or (s < 4 and 2) or (s < 7 and 3) or 4
+    tier = math.max(1, tier - (shift or 0))
+    local id = SHAPE_ID["knock_" .. tier]
+    if not READY[id] or u:IsDead() then
+        return
+    end
+    local x, y, z = u:GetX(), u:GetY(), u:GetZ()
+    local src = brew and brew.source
+    local sx, sy
+    if src and (src.x - x) ^ 2 + (src.y - y) ^ 2 > 0.25 then
+        sx, sy = src.x, src.y
+    else
+        local o, sign = u:GetO(), forward and -1 or 1
+        sx, sy = x + sign * math.cos(o), y + sign * math.sin(o)
+    end
+    u:CastSpellAoF(sx, sy, z, id, true)
+end
+
+local function knock_ward(u, s, amt, d)
+    cast(u, "immune_knockback", 0, d)
+end
+
+-- Gloom: the unit can't see far. A creature's aggro radius shrinks (SPELL_AURA_MOD_DETECT_RANGE;
+-- the core keeps it at least 5 yd), and if it is fighting it loses track of every target on its
+-- threat list beyond its sight; with nobody left in sight it evades. With rustwrath_souls.lua
+-- loaded, a creature also sees crouch-hidden players from less far (RUSTWRATH_SOULS.modify
+-- "sight"). Players get the aura only.
+local function gloom(u, s, amt, d)
+    if u:HasAura(SHAPE_ID.gloom_ward) then
+        return
+    end
+    cast(u, "gloom", -math.min(30, s * 5), d)
+    if u:GetTypeId() ~= 3 then
+        return
+    end
+    local souls = RUSTWRATH_SOULS
+    if type(souls) == "table" and type(souls.modify) == "function" then
+        souls.modify(u, "sight", math.max(0.25, 1 - s * 0.1), d)
+    end
+    if not u:IsInCombat() then
+        return
+    end
+    local sight = math.max(5, 20 - s * 3)
+    for _, v in ipairs(u:GetThreatList() or {}) do
+        if u:GetDistance(v) > sight then
+            u:ClearThreat(v)
+        end
+    end
+end
+
+local function gloom_ward(u, s, amt, d)
+    u:RemoveAura(SHAPE_ID.gloom)
+    cast(u, "gloom_ward", 0, d)
+end
+
 q("warmth", function(u, s, amt, d) cast(u, "dot_fire", amt, d) end,
     function(u, s, amt, d) cast(u, "resist_fire", s * 12, d) end)
 q("flame", function(u, s, amt) cast(u, "nuke_fire", amt * 2) end,
@@ -410,6 +511,7 @@ q("swiftness", function(u, s, amt, d) cast(u, "speed", pct(s, 5, 60), d) end)
 q("haste", function(u, s, amt, d) cast(u, "melee_haste", pct(s, 3, 40), d); cast(u, "cast_haste", pct(s, 3, 40), d) end)
 q("lightness", function(u, s, amt, d) cast(u, "feather_fall", 0, d) end)
 q("skimming", function(u, s, amt, d) cast(u, "water_walk", 0, d) end)
+q("recoil", function(u, s, amt, d, brew) knock(u, s, brew) end, knock_ward)
 
 q("vitality", function(u, s, amt, d) cast(u, "hot", amt, d) end)
 q("mending", function(u, s, amt) cast(u, "heal", amt * 3) end)
@@ -489,10 +591,13 @@ q("spark", function(u, s, amt) cast(u, "nuke_nature", amt * 2) end,
 q("charge", function(u, s, amt, d) cast(u, "thorns_nature", amt, d) end)
 q("static", function(u, s, amt) cast(u, "silence", 0, 2000) end,
     function(u, s, amt, d) cast(u, "immune_silence", 0, d) end)
-q("gale", function(u, s, amt, d) cast(u, "swim_speed", pct(s, 8, 80), d) end, function() end)
+-- Gale's push is one knockback tier lighter than Recoil's at the same strength.
+q("gale", function(u, s, amt, d, brew) cast(u, "swim_speed", pct(s, 8, 80), d); knock(u, s, brew, 1, true) end,
+    knock_ward)
 q("thunder", function(u, s, amt) cast(u, "stun", 0, 1500) end,
     function(u, s, amt, d) cast(u, "immune_stun", 0, d) end)
 
+q("gloom", gloom, gloom_ward)
 q("dread", function(u, s, amt) cast(u, "fear", 0, 3000) end,
     function(u, s, amt, d) cast(u, "immune_fear", 0, d) end)
 q("void", function(u, s, amt) cast(u, "nuke_shadow", amt * 2) end,
@@ -507,7 +612,7 @@ end)
 q("shade", function(u, s, amt, d) souls_hook("modify", u, "suspicion", 1 - pct(s, 6, 60) / 100, d) end)
 
 -- Not live yet: said once per use.
-local NOT_LIVE = { recoil = true, gloom = true }
+local NOT_LIVE = {}
 
 -- The base's shape (design, "Bases"): duration in ms and strength factor.
 E.BASES = {
@@ -520,8 +625,143 @@ E.BASES = {
     oil = { ms = 15000, factor = 1 },
 }
 
+-- Modifiers that act through E.apply ------------------------------------------------------------
+
+local WORLD_TRIGGER = 12999 -- the areas' invisible centre (below): never a Contagion target
+
+local function where(u)
+    return { x = u:GetX(), y = u:GetY(), z = u:GetZ() }
+end
+
+-- A copy of the brew without the given modifiers: what a jump or a reflection carries.
+local function without(brew, drop, extra)
+    local effects = {}
+    for _, e in ipairs(brew.effects) do
+        if not (e.kind == "modifier" and drop[e.id]) then
+            table.insert(effects, e)
+        end
+    end
+    extra = extra or {}
+    extra.effects = effects
+    return setmetatable(extra, { __index = brew })
+end
+
+-- Contagion: when the effects end on a unit (the brew's duration after they land), they jump
+-- once, at full strength, to a random unit within 5 yd that is friendly to it, so a plague
+-- spreads among foes and a blessing among friends. Reapplying the same brew (a smoke cloud's
+-- pulses) restarts the wait, so it jumps when the unit is really clear. The jumped copy carries
+-- no Contagion or Delay, and its source (for Recoil) is the unit it came from.
+local JUMPS = {}
+
+local function contagion(unit, brew, after_ms)
+    local key = tostring(unit:GetGUID()) .. ":" .. tostring(brew.effects)
+    JUMPS[key] = (JUMPS[key] or 0) + 1
+    local gen = JUMPS[key]
+    unit:RegisterEvent(function(_, _, _, u)
+        if JUMPS[key] ~= gen then
+            return
+        end
+        JUMPS[key] = nil
+        local me, near = tostring(u:GetGUID()), {}
+        for _, v in ipairs(u:GetFriendlyUnitsInRange(5) or {}) do
+            if tostring(v:GetGUID()) ~= me and v:GetEntry() ~= WORLD_TRIGGER and not v:IsDead() then
+                table.insert(near, v)
+            end
+        end
+        if #near == 0 then
+            return
+        end
+        local to = near[math.random(1, #near)]
+        E.apply(to, without(brew, { contagion = true, delay = true }, { source = where(u) }))
+        log(string.format("contagion: %s -> %s", u:GetName(), to:GetName()))
+    end, after_ms, 1)
+end
+
+-- Mirror: while the effects last on a unit, whoever lands a melee hit on it gets the same
+-- effects at half strength (`scale`), at most once per attacker every 2 s, pushed away from the
+-- holder if they include Recoil. A reflection carries no Mirror, Contagion, Echo or Delay.
+local MIRRORS = {} -- holder GUID string -> { brew, gen, from (ms), hit = { attacker -> ms } }
+local MIRROR_EVERY = 2000
+
+local function mirror(unit, brew, delay, ms)
+    local key = tostring(unit:GetGUID())
+    local gen = ((MIRRORS[key] and MIRRORS[key].gen) or 0) + 1
+    MIRRORS[key] = {
+        brew = without(brew, { mirror = true, contagion = true, echo = true, delay = true }, { scale = 0.5 }),
+        gen = gen, from = GetCurrTime() + delay, hit = {},
+    }
+    unit:RegisterEvent(function()
+        if MIRRORS[key] and MIRRORS[key].gen == gen then
+            MIRRORS[key] = nil
+        end
+    end, delay + ms, 1)
+end
+
+-- Called from the melee hooks below, inside the damage calculation: only GUIDs and points are
+-- kept, and the effects land on the attacker's next update.
+local function mirror_hit(attacker, holder)
+    local m = MIRRORS[tostring(holder:GetGUID())]
+    local now = GetCurrTime()
+    if not m or now < m.from then
+        return
+    end
+    local akey = tostring(attacker:GetGUID())
+    if m.hit[akey] and now - m.hit[akey] < MIRROR_EVERY then
+        return
+    end
+    m.hit[akey] = now
+    local reflected = setmetatable({ source = where(holder) }, { __index = m.brew })
+    attacker:RegisterEvent(function(_, _, _, a)
+        if not a:IsDead() then
+            E.apply(a, reflected)
+        end
+    end, 1, 1)
+end
+
+-- Melee hooks. A player's hit: PLAYER_EVENT_ON_DEAL_DAMAGE with DIRECT_DAMAGE (white melee,
+-- after the hit roll). A creature's hit: mod-ale's ALL_CREATURE_EVENT_ON_DEAL_DAMAGE is never
+-- called (ALE_SC.cpp's DealDamage only calls the per-entry creature hook), so the swing hook
+-- (ALL_CREATURE_EVENT_ON_MODIFY_MELEE_DAMAGE, before the roll) marks the swing and the damage
+-- hook (ALL_CREATURE_EVENT_ON_DAMAGE, real damage dealt) confirms it landed.
+local PLAYER_EVENT_ON_DEAL_DAMAGE_MIRROR = 72
+local ALL_CREATURE_EVENT_ON_DAMAGE = 7
+local ALL_CREATURE_EVENT_ON_MODIFY_MELEE_DAMAGE = 10
+local SWINGS = {} -- creature GUID string -> target GUID string
+
+RegisterPlayerEvent(PLAYER_EVENT_ON_DEAL_DAMAGE_MIRROR, function(_, player, target, damage, damage_type)
+    if next(MIRRORS) == nil or damage_type ~= 0 or not target or damage == 0 then
+        return
+    end
+    mirror_hit(player, target)
+end)
+
+RegisterAllCreatureEvent(ALL_CREATURE_EVENT_ON_MODIFY_MELEE_DAMAGE, function(_, creature, target)
+    if next(MIRRORS) == nil or not target then
+        return
+    end
+    local tkey = tostring(target:GetGUID())
+    SWINGS[tostring(creature:GetGUID())] = MIRRORS[tkey] and tkey or nil
+end)
+
+RegisterAllCreatureEvent(ALL_CREATURE_EVENT_ON_DAMAGE, function(_, creature, target, damage)
+    if next(SWINGS) == nil or not target then
+        return
+    end
+    local ckey = tostring(creature:GetGUID())
+    local marked = SWINGS[ckey]
+    if not marked then
+        return
+    end
+    SWINGS[ckey] = nil
+    if damage > 0 and marked == tostring(target:GetGUID()) then
+        mirror_hit(creature, target)
+    end
+end)
+
 -- Applies a brew's effects to one unit. `brew` = { base = id, effects = { {kind, id, strength,
 -- members}... } } as stored with the item. Returns a list of chat notes (effects not live yet).
+-- Optional fields set by the callers: `only` ("helpful"), `ms` (duration override), `source`
+-- (the point Recoil and Gale push away from) and `scale` (a strength multiplier, Mirror's 0.5).
 function E.apply(unit, brew)
     local base = E.BASES[brew.base] or E.BASES.potion
     local mods = {}
@@ -530,7 +770,7 @@ function E.apply(unit, brew)
             mods[e.id] = true
         end
     end
-    local factor, ms = base.factor, brew.ms or base.ms
+    local factor, ms = base.factor * (brew.scale or 1), brew.ms or base.ms
     if mods.linger then
         ms, factor = ms * 2, factor * 0.6
     end
@@ -547,7 +787,9 @@ function E.apply(unit, brew)
         end
         return not brew.is_harmful(id)
     end
-    local function run(id, strength)
+    -- `u` is passed in rather than captured: Delay and Echo run later, from the unit's own event,
+    -- when the object E.apply was given may no longer be valid.
+    local function run(u, id, strength)
         local def = Q[id]
         if not wanted(id) then
             return
@@ -562,40 +804,37 @@ function E.apply(unit, brew)
         local s = strength * factor
         local amt = s * (4 + 1.2 * level)
         local fn = (mods.ward and def.ward) or def.apply
-        fn(unit, s, amt, ms)
+        fn(u, s, amt, ms, brew)
     end
-    local function once(scale)
+    local function once(u, scale)
         for _, e in ipairs(brew.effects) do
             local strength = e.strength or 1
             if e.kind == "quality" then
-                run(e.id, strength * scale)
+                run(u, e.id, strength * scale)
             elseif e.kind == "synergy" then
                 local members = e.members or {}
                 for _, m in ipairs(members) do
-                    run(m, strength * scale / math.max(1, #members))
+                    run(u, m, strength * scale / math.max(1, #members))
                 end
             end
         end
     end
     local delay = mods.delay and 3000 or 0
     if delay > 0 then
-        unit:RegisterEvent(function(_, _, _, u) E.apply_now(u, once, 1) end, delay, 1)
+        unit:RegisterEvent(function(_, _, _, u) once(u, 1) end, delay, 1)
     else
-        once(1)
+        once(unit, 1)
     end
     if mods.echo then
-        unit:RegisterEvent(function() once(0.5) end, delay + 5000, 1)
+        unit:RegisterEvent(function(_, _, _, u) once(u, 0.5) end, delay + 5000, 1)
     end
-    for _, m in ipairs({ "contagion", "mirror" }) do
-        if mods[m] then
-            table.insert(notes, m)
-        end
+    if mods.contagion then
+        contagion(unit, brew, delay + ms)
+    end
+    if mods.mirror then
+        mirror(unit, brew, delay, ms)
     end
     return notes
-end
-
-function E.apply_now(unit, fn, scale)
-    fn(scale)
 end
 
 -- Area uses -----------------------------------------------------------------------------------
@@ -641,7 +880,10 @@ end
 -- how many friends and foes it reached.
 local function pulse(t, brew, radius)
     local notes, friends, foes = {}, 0, 0
-    local helpful = setmetatable({ only = "helpful" }, { __index = brew })
+    -- The centre is what Recoil and Gale push away from.
+    local source = { x = t:GetX(), y = t:GetY(), z = t:GetZ() }
+    local helpful = setmetatable({ only = "helpful", source = source }, { __index = brew })
+    local all = setmetatable({ source = source }, { __index = brew })
     for _, u in ipairs(t:GetFriendlyUnitsInRange(radius) or {}) do
         if u:GetEntry() ~= TRIGGER then
             merge(notes, E.apply(u, helpful))
@@ -650,7 +892,7 @@ local function pulse(t, brew, radius)
     end
     for _, u in ipairs(t:GetUnfriendlyUnitsInRange(radius) or {}) do
         if u:GetEntry() ~= TRIGGER then
-            merge(notes, E.apply(u, brew))
+            merge(notes, E.apply(u, all))
             foes = foes + 1
         end
     end
@@ -794,7 +1036,8 @@ local function on_deal_damage(_, player, target, damage, damage_type)
         if BUILD[tguid] >= 100 then
             BUILD[tguid] = 0
             if t and not t:IsDead() then
-                E.apply(t, brew)
+                -- Recoil and Gale push the target away from the wielder.
+                E.apply(t, setmetatable({ source = where(p) }, { __index = brew }))
                 tell(p, "The oil's buildup bursts on " .. t:GetName() .. ".")
             end
         elseif BUILD[tguid] == 20 and t then
