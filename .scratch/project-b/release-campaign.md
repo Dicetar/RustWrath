@@ -198,33 +198,28 @@ close them.
 
 The server's startup-only world tables are being made live-loadable through a native module
 (`integrations/native/rw_native/`), not through a rebuild. Deployment bridge:
-`integrations/ale/rw_native.lua` loads the module, applies a row or range and sends the
+`integrations/ale/rw_native_bridge.lua` loads the module, applies a row or range and sends the
 `RWNATIVE` notice.
 
-2026-12-03 (task note `handoffs/2026-12-03-h01-finish.md`): the DLL was compiled for the first
-time (MSVC 14.50 against BridgeLab's build tree) and probed offline against the live
-`run/bin/worldserver.exe` PDB. That found and fixed failures in every module that the first live
-load would have hit: wrong include paths, invalid member-pointer casts, an unresolved core
-global, and an ABI gate that refused every load (deferred PDB loading) or resolved no C++ name
-(`SYMOPT_UNDNAME`). Version 3 is the first build that compiles, links and resolves.
+2026-12-03 (task note `handoffs/2026-12-03-h01-finish.md`): first build, offline PDB probe, then
+**live on BridgeLab** (version 5, owner present, DB dump first). Bugs only a real build or load
+could show were fixed on the way, including the null Lua table that crashed the worldserver once
+(11:27:57, restarted) and a bridge name that shadowed the DLL.
 
-| Ticket | State | Evidence |
+| Ticket | State | Live evidence (2026-12-03, `.h01test` by Firna) |
 |---|---|---|
-| H01-01 loader | landed `13cf87c26`; gate fixed in the H01 finish | compiled + offline PDB probe; **not loaded** |
-| H01-02 contract | landed `cf86b9ee6`; spell sections rewritten | `CONTRACT.md` |
-| H01-03 item_template | landed with the H01 finish (issue #8) | compiled; not loaded |
-| H01-04 gameobject_template + creature_template_model | landed `2a1ad53ad` | compiled; not loaded |
-| H01-05 spell_dbc | landed with the H01 finish: insert-only, layout-gated private-state write, no rebuild | compiled; layout gate matches the PDB offline; not loaded |
-| H01-06 spellitemenchantment_dbc | landed `9728d46f1` | compiled; not loaded |
-| H01-07 client cache refresh | landed `1788afabe`, CI `46996507665` green | Rust; runtime check needs a real notice |
-| H01-08 WM publish | wm-project branch `feat/h01-08-wm-live-publisher`, typed ALE lane; `spell_proc`/`spell_linked_spell` refresh tables added here | unit-tested; not landed until the DLL is live |
+| H01-01 loader | landed; gate fixed | loaded, ABI `E6BE9B0C…:230` verified, `probe_item_name(25)` = Worn Shortsword |
+| H01-02 contract | landed; spell + refresh sections | `CONTRACT.md` |
+| H01-03 item_template | landed (issue #8 closed) | 810900 inserted then replaced live; `GetItemTemplate` reads it; added to Firna's bags |
+| H01-04 gameobject_template + creature_template_model | landed | 834999 replace ok; 820000 model list rebuilt |
+| H01-05 spell_dbc | landed | 857500/857501 inserted; bolt killed a rabbit; burn aura applied, held 4 s, removed |
+| H01-06 spellitemenchantment_dbc | landed | 100600 inserted (not yet applied to an item) |
+| H01-07 client cache refresh | landed, CI green | notices now sent; client-side refresh not yet observed |
+| H01-08 WM publish | wm-project `feat/h01-08-wm-live-publisher` | lane request `item_template 810900` done in 1 s; `spell_linked_spell`/`spell_proc` refresh of 857501 done |
 
-Owner action that unblocks every live acceptance: build per
-`integrations/native/rw_native/README.md` (`RW_NATIVE_IMPLEMENTATION_VERSION=3`), copy
-`rw_native.dll` and `rw_native_3.dll` into `run/lua_cmodules`, set `ALE.RequireCPaths`,
-`.reload config`, `.reload ALE`, with a DB backup and the owner present. Then: item
-insert/give/use/trade/mail (H01-03), GO type spawn and creature model spawn (H01-04), damage and
-aura spell insert and cast (H01-05), enchant apply (H01-06), then WM's lane (H01-08 note).
+Still open: enchant applied to an item and seen on the tooltip (H01-06); a client observing a
+refreshed record after a notice (H01-07); a real WM item publish granted as a quest reward and
+a WM shell's link/proc behaviour changing in game (H01-08).
 
 The rest of the release contract is unchanged; every package/route gate still needs the owner.
 

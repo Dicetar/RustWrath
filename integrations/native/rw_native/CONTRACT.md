@@ -111,7 +111,7 @@ The client receives it as `CHAT_MSG_ADDON("RWNATIVE", "<table> <entry>", "WHISPE
 (H01-07) and forgets whatever it cached for that entry.
 
 Delivery is the caller's step, immediately after the upsert, once per entry. The helper is
-`integrations/ale/rw_native.lua`: `rw_native_notify` for one entry, `rw_native_apply` for upsert
+`integrations/ale/rw_native_bridge.lua` (installed under that name): `rw_native_notify` for one entry, `rw_native_apply` for upsert
 plus notice, `rw_native_apply_range` for a range plus one notice per entry, and
 `rw_native_tables()` for the tables this build registered. Its reference shape:
 

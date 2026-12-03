@@ -42,6 +42,32 @@ DWORD64 g_imageBase = 0;
 HMODULE g_module = nullptr;
 std::string g_abi;
 
+// This DLL's own handle (DllMain), for the log file beside it. g_module can point at another DLL.
+HMODULE g_self = nullptr;
+
+// BridgeLab runs worldserver headless, so stderr is lost: every line is also appended to
+// rw_native.log beside this DLL (run/lua_cmodules on BridgeLab).
+void AppendLogFile(std::string const& line)
+{
+    wchar_t path[MAX_PATH]{};
+    DWORD length = g_self ? GetModuleFileNameW(g_self, path, ARRAYSIZE(path)) : 0;
+    if (!length || length >= ARRAYSIZE(path))
+        return;
+    std::wstring file(path, length);
+    file = file.substr(0, file.find_last_of(L"\\/") + 1) + L"rw_native.log";
+
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    char stamp[32]{};
+    std::snprintf(stamp, sizeof(stamp), "%04u-%02u-%02u %02u:%02u:%02u ", now.wYear, now.wMonth,
+                  now.wDay, now.wHour, now.wMinute, now.wSecond);
+    if (FILE* out = _wfopen(file.c_str(), L"ab"))
+    {
+        std::fprintf(out, "%s%s%s\r\n", stamp, kLogPrefix, line.c_str());
+        std::fclose(out);
+    }
+}
+
 void LogLine(std::string const& message)
 {
     std::fprintf(stderr, "%s%s\n", kLogPrefix, message.c_str());
@@ -49,6 +75,7 @@ void LogLine(std::string const& message)
     OutputDebugStringA(kLogPrefix);
     OutputDebugStringA(message.c_str());
     OutputDebugStringA("\n");
+    AppendLogFile(message);
 }
 
 void LogLine(char const* message)
@@ -94,10 +121,15 @@ bool LoadExecutableSymbols()
         return false;
     }
 
-    if (!SymInitialize(g_process, nullptr, FALSE) && GetLastError() != ERROR_INVALID_PARAMETER)
+    if (!SymInitialize(g_process, nullptr, FALSE))
     {
-        LogLine("SymInitialize failed");
-        return false;
+        DWORD error = GetLastError();
+        if (error != ERROR_INVALID_PARAMETER)
+        {
+            LogLine("SymInitialize failed, error " + std::to_string(error));
+            return false;
+        }
+        LogLine("SymInitialize: DbgHelp was already initialized in this process; reusing it");
     }
 
     // Load the PDB now and keep decorated names. Checked offline against BridgeLab's
@@ -157,19 +189,40 @@ bool LoadExecutableSymbols()
                           nt->OptionalHeader.SizeOfImage, nullptr, 0) &&
         GetLastError() != ERROR_SUCCESS)
     {
-        LogLine("SymLoadModuleEx failed to load executable symbols/PDB");
+        LogLine("SymLoadModuleEx failed to load executable symbols/PDB, error " +
+                std::to_string(GetLastError()));
         return false;
     }
 
     IMAGEHLP_MODULEW64 module{};
     module.SizeOfStruct = sizeof(module);
-    if (!SymGetModuleInfoW64(g_process, g_imageBase, &module) ||
-        std::memcmp(&module.PdbSig70, &executablePdbGuid, sizeof(GUID)) != 0 ||
-        module.PdbAge != executablePdbAge)
+    if (!SymGetModuleInfoW64(g_process, g_imageBase, &module))
     {
-        LogLine("matching PDB GUID/age could not be verified; refusing the native module");
+        LogLine("SymGetModuleInfoW64 failed, error " + std::to_string(GetLastError()));
         return false;
     }
+    if (module.SymType != SymPdb)
+    {
+        // A module DbgHelp already knew (loaded earlier, e.g. deferred by another caller) may
+        // still be unloaded: load it explicitly and ask again.
+        SymUnloadModule64(g_process, g_imageBase);
+        SymLoadModuleExW(g_process, nullptr, imagePath, nullptr, g_imageBase,
+                         nt->OptionalHeader.SizeOfImage, nullptr, 0);
+        module = {};
+        module.SizeOfStruct = sizeof(module);
+        SymGetModuleInfoW64(g_process, g_imageBase, &module);
+    }
+    if (std::memcmp(&module.PdbSig70, &executablePdbGuid, sizeof(GUID)) != 0 ||
+        module.PdbAge != executablePdbAge)
+    {
+        std::wstring loaded(module.LoadedPdbName);
+        LogLine("matching PDB GUID/age could not be verified; refusing the native module (exe " +
+                GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge) + ", DbgHelp " +
+                GuidText(module.PdbSig70) + ":" + std::to_string(module.PdbAge) + ", SymType " +
+                std::to_string(module.SymType) + ", pdb " + std::string(loaded.begin(), loaded.end()) + ")");
+        return false;
+    }
+    LogLine("verified PDB " + GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge));
     g_abi = GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge);
 
     g_lua.createtable = reinterpret_cast<lua_createtable_fn>(ResolveSymbol({"lua_createtable", "lua_createtable@@"}));
@@ -309,6 +362,7 @@ void RegisterNamedHook(lua_State* state, char const* table, char const* exportNa
         LogLine(std::string("cannot register `") + table + "`: missing export " + exportName);
         return;
     }
+    LogLine(std::string("registering `") + table + "`");
     hook(state);
 }
 
@@ -448,6 +502,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH)
     {
         g_module = instance;
+        g_self = instance;
         DisableThreadLibraryCalls(instance);
     }
     return TRUE;

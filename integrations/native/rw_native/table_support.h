@@ -58,17 +58,30 @@ struct Lua
     }
 };
 
+/// The Lua calls, resolved on first use. Before 2026-12-03 nothing called Resolve(), so every
+/// pointer here was null and the first registration crashed the worldserver (BridgeLab,
+/// 11:27:57, rw_native_4).
+inline bool& resolved()
+{
+    static bool value = false;
+    return value;
+}
+
 inline Lua& lua()
 {
-    static Lua api;
+    static Lua api = [] {
+        Lua resolving;
+        resolved() = resolving.Resolve();
+        return resolving;
+    }();
     return api;
 }
 
-/// Resolve once; a table whose Lua calls are missing is not registered at all.
+/// True when every Lua call resolved; a table whose Lua calls are missing is not registered.
 inline bool ready()
 {
-    static bool resolved = lua().Resolve();
-    return resolved;
+    lua();
+    return resolved();
 }
 
 /// nil plus a reason: the contract's refusal, never a Lua error.
@@ -105,6 +118,11 @@ inline bool read_entry(lua_State* L, int index, std::uint32_t& entry, std::strin
 /// Push the sub-table for a name onto the module table that is second on the stack.
 inline void add_table(lua_State* L, char const* name, lua_CFunction upsert, lua_CFunction range)
 {
+    if (!ready())
+    {
+        rw_native::Log(std::string(name) + " is unavailable: Lua calls missing from the PDB");
+        return;
+    }
     Lua& api = lua();
     api.createtable(L, 0, 2);
     api.pushcclosure(L, upsert, 0);

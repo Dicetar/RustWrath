@@ -3,10 +3,10 @@ RustWrath live-template bridge for ALE (H01). One small Lua file between the ser
 DLL and the scripts/WM: it loads the module, applies one row or a range, and sends the client
 notice the contract fixes (RWNATIVE <table> <entry>).
 
-Install: copy this file into the server's run/lua_scripts. Build the module per
-integrations/native/rw_native/README.md, put rw_native.dll and rw_native_<n>.dll in
-run/lua_cmodules, set ALE.RequireCPaths to "<...>/lua_cmodules/?.dll", then .reload config and
-.reload ALE. Without the module this file only prints a line and does nothing.
+Install: build the module per integrations/native/rw_native/README.md, put rw_native.dll and
+rw_native_<n>.dll in run/lua_cmodules, then copy this file into run/lua_scripts under this name
+(rw_native_bridge.lua; see below). ALE's auto-reload or .reload ALE loads it; no config change.
+Without the module this file only logs a line and does nothing.
 
 Timing: call rw_native_apply/rw_native_apply_range from a deferred ALE event
 (CreateLuaEvent(function() ... end, 1)), never from a player/creature/map handler directly; the
@@ -26,18 +26,37 @@ local KNOWN_TABLES = {
     "spell_linked_spell",
 }
 
+-- The DLLs live in run/lua_cmodules, relative to the worldserver's working directory (the same
+-- base ALE.ScriptPath uses). ALE rebuilds package.cpath from its script folders and
+-- ALE.RequireCPaths on every reload; adding the folder here means no config change is needed.
+if not package.cpath:find("lua_cmodules", 1, true) then
+    package.cpath = package.cpath .. ";lua_cmodules/?.dll"
+end
+
+-- This file must not be named rw_native.lua: ALE puts lua_scripts/?.lua on package.path, which
+-- require searches before package.cpath, so require("rw_native") would load this script again
+-- and return true instead of the DLL's module table (found live on BridgeLab, 2026-12-03).
 local loaded, module = pcall(require, "rw_native")
 if not loaded or type(module) ~= "table" then
-    print("[rw_native] module not loaded (" .. tostring(module) ..
-        "); set ALE.RequireCPaths to lua_cmodules/?.dll and .reload ALE")
+    PrintInfo("[rw_native] module not loaded (" .. tostring(module) ..
+        "); put rw_native.dll and rw_native_<n>.dll in run/lua_cmodules and .reload ALE")
     return
 end
 
 rw_native = module
 
+-- ALE defines no CHAT_MSG_* globals; 7 is CHAT_MSG_WHISPER in 3.3.5's ChatMsg.
+local CHAT_MSG_WHISPER_ID = 7
+
+-- The notice is best effort: a failure here must not hide an upsert that already succeeded.
 local function notify(table_name, entry)
     for _, player in ipairs(GetPlayersInWorld()) do
-        player:SendAddonMessage(PREFIX, table_name .. " " .. entry, CHAT_MSG_WHISPER, player)
+        local sent, err = pcall(player.SendAddonMessage, player, PREFIX, table_name .. " " .. entry,
+            CHAT_MSG_WHISPER_ID, player)
+        if not sent then
+            PrintInfo("[rw_native] notice to " .. tostring(player:GetName()) .. " failed: " .. tostring(err))
+            return
+        end
     end
 end
 
@@ -99,4 +118,4 @@ function rw_native_apply_range(table_name, first, last)
     return true, info
 end
 
-print("[rw_native] bridge loaded; tables: " .. table.concat(rw_native_tables(), ", "))
+PrintInfo("[rw_native] bridge loaded; tables: " .. table.concat(rw_native_tables(), ", "))

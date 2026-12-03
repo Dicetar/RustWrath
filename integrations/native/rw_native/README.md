@@ -17,21 +17,32 @@ cmake -S integrations/native/rw_native -B integrations/native/rw_native/build -G
   -DCMAKE_BUILD_TYPE=Release `
   -DAC_SOURCE_DIR=D:/Projects/wow/server/WM_BridgeLab/src/azerothcore `
   -DAC_BUILD_DIR=D:/Projects/wow/server/WM_BridgeLab/build `
-  -DRW_NATIVE_IMPLEMENTATION_VERSION=3
+  -DRW_NATIVE_IMPLEMENTATION_VERSION=5
 cmake --build integrations/native/rw_native/build
 ```
 
 `AC_DEPS_DIR` (Boost and OpenSSL) defaults to `<BridgeLab>/deps`, beside `src`. The include set
 and definitions mirror the deployed `game` target (`build/src/server/game/game.vcxproj`).
 
-Copy both `rw_native.dll` and the versioned implementation (`rw_native_3.dll`: version 3 is the
-first build that compiles, links and resolves its symbols; nothing earlier was ever built) to
-`D:/Projects/wow/server/WM_BridgeLab/run/lua_cmodules/`.
-Add that directory to `ALE.RequireCPaths`, then use `.reload config` followed
-by `.reload ALE`. Copy `integrations/ale/rw_native.lua` to
-`run/lua_scripts/` as well: it loads the module, applies a row and sends the
-`RWNATIVE` client notice. The server tree and live binaries are deployment
-targets only; no source or binary from BridgeLab is committed here.
+## Install (live, no restart)
+
+1. Copy `rw_native.dll` and `rw_native_<n>.dll` to `run/lua_cmodules/`. Never put a DLL under
+   `lua_scripts`: ALE treats every file there as a script and the names collide.
+2. Copy `integrations/ale/rw_native_bridge.lua` to `run/lua_scripts/`, keeping that name. A
+   bridge named `rw_native.lua` makes `require("rw_native")` load the bridge itself (ALE's
+   `lua_scripts/?.lua` path is searched before C modules) and the DLL never runs.
+3. ALE auto-reloads (or `.reload ALE`). The bridge adds `lua_cmodules/?.dll` to `package.cpath`
+   itself, so `ALE.RequireCPaths` stays empty. The first load in a process stalls the world
+   thread about 11 s (PDB load and symbol/type resolution); later reloads take under 1 s.
+4. The server log shows `[rw_native] bridge loaded; tables: ...` (seven names).
+   `run/lua_cmodules/rw_native.log` records every loader and upsert line with a time stamp;
+   BridgeLab runs headless, so stderr is not visible.
+
+Live on BridgeLab since 2026-12-03 (version 5, worldserver pid 21868): the acceptance in the
+H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane.
+
+The server tree and live binaries are deployment targets only; no source or binary from
+BridgeLab is committed here.
 
 ## ABI gate and versioning
 
@@ -52,7 +63,7 @@ records, is left out and logs why; the others still register.
 Offline check, 2026-12-03, against `run/bin/worldserver.exe` (PDB GUID
 `E6BE9B0C-9636-436D-A9AA-54D00FACAFD0`, age 230): every decorated name the modules
 use resolves, and the `spell_dbc` layout gate's sizes and offsets equal the PDB's.
-Not yet done: loading the DLL into the running server.
+Live load: see "Install" above.
 
 `rw_native.dll` is a stable shim. It loads the numerically newest
 `rw_native_<n>.dll` beside itself. Because Windows keeps a loaded DLL mapped,
