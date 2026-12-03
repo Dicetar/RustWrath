@@ -41,6 +41,9 @@ pub(crate) struct CharFeedState {
 #[derive(Default)]
 struct CharFeedMemo {
     last_stats: Option<UnitCombatStats>,
+    /// 3.3.5's `PLAYER_FIELD_COMBAT_RATING_1[25]` as last pushed: a change fires
+    /// `COMBAT_RATING_UPDATE`, which the paper doll repaints its rating rows on.
+    last_ratings: Option<[u32; 25]>,
     last_inv: Option<InventorySlots>,
     last_bank_bags: Option<BankBagSlots>,
     /// Counters for the stores whose lazy resolves poison `is_changed` (item templates, creator
@@ -840,6 +843,23 @@ pub(crate) fn feed_char(
             gate.audit("feed_char", "the combat-stats snapshot");
             script.set_player_combat_stats(Some(stats.clone()));
             memo.last_stats = Some(stats);
+        }
+
+        // The ratings live in the Wrath-only fields no 1.12 watch covers, so nothing else fires
+        // their event: without it the paper doll showed a changed rating only after a reopen.
+        if let Some(raw) = raw_ref.as_deref() {
+            let ratings: [u32; 25] = std::array::from_fn(|i| {
+                raw.0.word_or_zero(
+                    benilla_protocol_wrath::fields::PLAYER_FIELD_COMBAT_RATING_1 + i as u16,
+                )
+            });
+            if memo.last_ratings != Some(ratings) {
+                let first = memo.last_ratings.is_none();
+                memo.last_ratings = Some(ratings);
+                if !first {
+                    script.fire_event("COMBAT_RATING_UPDATE", Vec::new());
+                }
+            }
         }
 
         let mut inv = inventory_slots(
