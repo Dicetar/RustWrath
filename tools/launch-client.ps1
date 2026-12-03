@@ -11,7 +11,8 @@ param(
     [string]$ConfigRoot = '',
     [int]$HealthCheckSeconds = 15,
     [switch]$SkipHealthCheck,
-    # Release-set startup health: require the client's own glue-interface marker in the run log.
+    # Startup health: require the client's own glue-interface marker in the run log (assembled
+    # release or release set).
     [switch]$WaitForStartupMarker,
     [scriptblock]$HealthPredicate = $null,
     [switch]$WithMulticlass,
@@ -107,9 +108,49 @@ if ($releaseRequested) {
     }
 }
 
+$isRelease = Test-Path -LiteralPath (Join-Path $repo 'release-manifest.json') -PathType Leaf
+
+# The client's own glue-interface marker, read from the run log. Self-contained so an assembled
+# candidate (which does not ship release-set.ps1) can require it too; the release-set path uses
+# the same test.
+function Test-ClientStartupMarker {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$RunDir,
+        [string[]]$Marker = @('ui_script: stock glue up', 'ui_script: in-game UI up')
+    )
+
+    if ([string]::IsNullOrWhiteSpace($RunDir) -or !(Test-Path -LiteralPath $RunDir -PathType Container)) {
+        return $false
+    }
+    $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    foreach ($name in @('stdout.log', 'stderr.log')) {
+        $path = Join-Path $RunDir $name
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $stream = $null
+        $reader = $null
+        try {
+            $stream = New-Object System.IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+            $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::UTF8, $true)
+            $text = $reader.ReadToEnd()
+        } catch {
+            continue
+        } finally {
+            if ($null -ne $reader) { $reader.Dispose() }
+            if ($null -ne $stream) { $stream.Dispose() }
+        }
+        foreach ($needle in @($Marker)) {
+            if (![string]::IsNullOrEmpty($needle) -and $text.IndexOf($needle, [StringComparison]::Ordinal) -ge 0) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
 if ($WaitForStartupMarker) {
-    if (!$releaseContext) {
-        throw '-WaitForStartupMarker requires a release set (-ReleaseRoot or -UseReleaseSet).'
+    if (!$releaseContext -and !$isRelease) {
+        throw '-WaitForStartupMarker requires an assembled release or a release set (-ReleaseRoot or -UseReleaseSet).'
     }
     if ($SkipHealthCheck) {
         throw 'Choose -WaitForStartupMarker or -SkipHealthCheck, not both.'
@@ -119,10 +160,9 @@ if ($WaitForStartupMarker) {
     }
     $HealthPredicate = {
         param($context)
-        Test-ReleaseStartupMarker -RunDir $context.RunDir
+        Test-ClientStartupMarker -RunDir $context.RunDir
     }
 }
-$isRelease = Test-Path -LiteralPath (Join-Path $repo 'release-manifest.json') -PathType Leaf
 if ($isRelease -and $releaseRequested) { throw 'Choose an assembled release or a release set, not both' }
 if (!$isRelease -and
     !(Test-Path -LiteralPath (Join-Path $repo 'Cargo.toml') -PathType Leaf) -and
