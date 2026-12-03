@@ -119,9 +119,19 @@ local function rows_for(table_name, first, last)
     return {}
 end
 
+-- Send one table's rows for an id range to a player (a resend, or a row the client asked about
+-- again). Returns how many rows went out.
+function rw_native_send_rows(player, table_name, first, last)
+    local rows = rows_for(table_name, first, last)
+    send_rows(player, rows)
+    return #rows
+end
+
 -- PLAYER_EVENT_ON_LOGIN (3): the server-only rows, before the player hovers anything.
 RegisterPlayerEvent(3, function(_, player)
-    send_rows(player, enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST))
+    local rows = enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST)
+    send_rows(player, rows)
+    PrintInfo("[rw_native] login: sent " .. #rows .. " enchant rows to " .. player:GetName())
 end)
 
 -- The tables this build actually registered.

@@ -89,10 +89,15 @@ fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::Chat(message) = ev else {
         return;
     };
+    if !message.text.contains(PREFIX) {
+        return;
+    }
     if !message.is_addon() {
+        warn!("net: RWROW not an addon message: {:?}", message.text);
         return;
     }
     let Some(row) = parse(&message.text) else {
+        warn!("net: RWROW unreadable: {:?}", message.text);
         return;
     };
     if apply(world, &row) {
@@ -101,9 +106,9 @@ fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
             row.table, row.id
         );
     } else {
-        debug!(
-            "net: RWROW {} {} - no store on this client took it",
-            row.table, row.id
+        warn!(
+            "net: RWROW {} {} - no store on this client took it (fields {:?})",
+            row.table, row.id, row.fields
         );
     }
 }
