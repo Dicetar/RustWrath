@@ -1,14 +1,19 @@
 <Ui>
     <!--
-        RustWrath's experimental alchemy window (design: docs/architecture/alchemy-experimental-
-        brewing.md, phase 1). Four tabs: Still (distil a reagent with a metal), Pot (a dry-run
-        pot for GM accounts while brewing waits for phase 2), Notebook (what you've found, with
-        notes) and Primer.
+        RustWrath's alchemy window, essence mixing (design and wave 1 spec:
+        docs/architecture/alchemy-essence-mixing.md). Four tabs: Cauldron (a vessel stack, six
+        reagents, five catalysts; Preview for everyone, Brew), Still (distil one reagent into an
+        extract), Notebook (discovered effects, your reagents' known essences, notes) and Primer.
 
         The server script (`integrations/ale/rustwrath_alchemy.lua`) is authoritative and talks
-        to this window over addon whispers to oneself under the prefix RWALCH; the protocol is
-        written out there. Reagents and metals go in by entry: drop an item from the bags on a
-        slot (it stays in the bags) and the server takes the units from wherever they are.
+        to this window over addon whispers to oneself under the prefix RWALCH, TAB-separated; the
+        protocol is the spec's. Items go in by entry: drop an item from the bags on a slot (it
+        stays in the bags) and the server takes the units from wherever they are.
+
+        Item tooltips everywhere get the essences you know of the hovered item (an icon each, the
+        amount once distilled, negatives red) and, for a catalyst, its modifier in its rarity's
+        colour: a `GameTooltip` `OnTooltipSetItem` hook over the KNOWN and CATS lines the server
+        sends at login (HELLO) and on every OPEN.
 
         Opened by `/alch`, and by the server's SHOW line (`.alch`).
 
@@ -16,26 +21,62 @@
     -->
     <Script><![CDATA[
         local PREFIX = "RWALCH"
-        local BASES = {
-            { id = "potion", name = "Potion" }, { id = "flask", name = "Flask" }, { id = "oil", name = "Oil" },
-            { id = "salve", name = "Salve" }, { id = "elixir", name = "Elixir" }, { id = "trap", name = "Trap" },
-            { id = "smoke", name = "Smoke" },
-        }
-        local MAX_SLOTS = 5
+        local REAGENT_SLOTS = 6
+        local CATALYST_SLOTS = 5
+        local MAX_UNITS = 5
+        local DISTIL_UNITS = 5
         local RESULT_LINES = 16
-        local BOOK_ROWS = 14
+        local PREVIEW_LINES = 14
+        local BOOK_ROWS = 15
         local PRIMER_LINES = 18
 
+        -- The 13 essences (design doc, "Essences"): id -> name, category, colour, icon. The
+        -- server keeps its own copy for its data; this one is what the window and tooltips draw.
+        local ESSENCES = {
+            heat = { name = "Heat", cat = "Elemental", color = "ff7038", icon = "Interface\\Icons\\Spell_Fire_Fire" },
+            cold = { name = "Cold", cat = "Elemental", color = "69ccff", icon = "Interface\\Icons\\Spell_Frost_FrostBolt02" },
+            storm = { name = "Storm", cat = "Elemental", color = "9fb0ff", icon = "Interface\\Icons\\Spell_Nature_Lightning" },
+            earth = { name = "Earth", cat = "Elemental", color = "c9a066", icon = "Interface\\Icons\\Spell_Nature_StoneSkinTotem" },
+            life = { name = "Life", cat = "Body", color = "6aff6a", icon = "Interface\\Icons\\Spell_Nature_Rejuvenation" },
+            decay = { name = "Decay", cat = "Body", color = "a4cc33", icon = "Interface\\Icons\\Spell_Nature_CorrosiveBreath" },
+            motion = { name = "Motion", cat = "Body", color = "ffe866", icon = "Interface\\Icons\\Ability_Rogue_Sprint" },
+            light = { name = "Light", cat = "Spirit", color = "fff4b8", icon = "Interface\\Icons\\Spell_Holy_HolyBolt" },
+            shadow = { name = "Shadow", cat = "Spirit", color = "b480ff", icon = "Interface\\Icons\\Spell_Shadow_ShadowBolt" },
+            mind = { name = "Mind", cat = "Spirit", color = "ff88f0", icon = "Interface\\Icons\\Spell_Holy_MindVision" },
+            time = { name = "Time", cat = "Principle", color = "80e6d4", icon = "Interface\\Icons\\Spell_Nature_TimeStop" },
+            law = { name = "Law", cat = "Principle", color = "e8cc55", icon = "Interface\\Icons\\Spell_Holy_SealOfWrath" },
+            chaos = { name = "Chaos", cat = "Principle", color = "ff5088", icon = "Interface\\Icons\\INV_Misc_Dice_01" },
+        }
+        local ESSENCE_ORDER = { "heat", "cold", "storm", "earth", "life", "decay", "motion", "light", "shadow",
+            "mind", "time", "law", "chaos" }
+
+        -- Rarity colours, by name or by the item-quality number (0 poor .. 5 legendary).
+        local RARITY = {
+            poor = "9d9d9d", common = "ffffff", uncommon = "1eff00", rare = "0070dd", epic = "a335ee",
+            legendary = "ff8000",
+            ["0"] = "9d9d9d", ["1"] = "ffffff", ["2"] = "1eff00", ["3"] = "0070dd", ["4"] = "a335ee",
+            ["5"] = "ff8000",
+        }
+        -- The cap catalysts add up (Potent +1, Impotent -1 active effect); every other modifier
+        -- counts once.
+        local CAP_ENTRIES = { [814000] = true, [814001] = true }
+        local CAP_MODIFIERS = { potent = true, impotent = true }
+
         -- The server's last state and the window's choices.
-        local S = { station = 0, skill = 0, slots = 0, cap = 0, gm = 0, pages = 0 }
-        local still = { entry = nil, units = 10, metal = nil, bars = 2 }
-        local pot = { base = 1, slots = {} }
+        local S = { station = 0, skill = 0, active = 0, tier = 0, vessels = 0, combined = 0, gm = 0, pages = 0 }
+        local cauldron = { form = nil, vessels = 1, reagents = {}, catalysts = {} }
+        local still = { entry = nil }
         local results = {}
-        local book, bookOrder, notes = {}, {}, {}
-        local bookScroll, bookSel = 0, nil
+        local preview = { lines = {}, done = false, stale = true }
+        local cats = {}          -- entry -> { modifier, rarity, text }: the common catalysts
+        local known = {}         -- entry -> { essences = { { id, amount or nil } }, cat = { rarity, text } }
+        local knownOrder = {}
+        local effects, effectOrder = {}, {}
+        local notes = {}
+        local bookMode, bookScroll, bookSel = "effects", 0, nil
         local primer = { page = 1, title = "", lines = {}, scroll = 0 }
         local pending, waited = false, 0
-        local tab = "still"
+        local tab = "cauldron"
         local frame
 
         local function split(text)
@@ -66,8 +107,8 @@
             return texture or "Interface\\Icons\\INV_Misc_QuestionMark"
         end
 
-        local function quality_name(id)
-            return string.upper(string.sub(id, 1, 1)) .. string.sub(id, 2)
+        local function rarity_color(rarity)
+            return RARITY[string.lower(rarity or "")] or "ffffff"
         end
 
         -- The item on the cursor, put back in the bags: its entry, or nil.
@@ -83,12 +124,143 @@
             return tonumber(id)
         end
 
+        -- Knowledge -------------------------------------------------------------------------
+
+        -- One known essence as tooltip text: a small icon, its name in its colour, and its amount
+        -- when distilled (red below zero). An essence id this table lacks shows by its id.
+        local function essence_text(id, amount)
+            local e = ESSENCES[id]
+            local icon = e and e.icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+            local text = "|T" .. icon .. ":14:14|t |cff" .. (e and e.color or "cccccc") .. (e and e.name or id) .. "|r"
+            if amount then
+                if amount < 0 then
+                    text = text .. " |cffff4040" .. amount .. "|r"
+                else
+                    text = text .. " |cffffffff" .. amount .. "|r"
+                end
+            end
+            return text
+        end
+
+        -- The essence line of `entry` from what you know, or nil when you know none of them.
+        local function essence_line(entry)
+            local k = known[entry]
+            if not k or table.getn(k.essences) == 0 then
+                return nil
+            end
+            local parts = {}
+            for _, e in ipairs(k.essences) do
+                table.insert(parts, essence_text(e.id, e.amount))
+            end
+            return table.concat(parts, "   ")
+        end
+
+        -- The catalyst line of `entry`: a common catalyst's (CATS) or a discovered property's
+        -- (KNOWN `cat=`), as `(text, colour)`, or nil.
+        local function catalyst_line(entry)
+            local c = cats[entry]
+            if c then
+                return "Catalyst: " .. c.text, rarity_color(c.rarity)
+            end
+            local k = known[entry]
+            if k and k.cat then
+                return "Catalyst (" .. k.cat.rarity .. "): " .. k.cat.text, rarity_color(k.cat.rarity)
+            end
+            return nil
+        end
+
+        -- What a catalyst slot's item modifies, for the duplicate check: the CATS modifier, else
+        -- the discovered property's text, else the item itself.
+        local function modifier_of(entry)
+            if cats[entry] then
+                return cats[entry].modifier
+            end
+            local k = known[entry]
+            if k and k.cat then
+                return "cat:" .. k.cat.text
+            end
+            return "item:" .. entry
+        end
+
+        local function is_cap(entry)
+            return CAP_ENTRIES[entry] or (cats[entry] and CAP_MODIFIERS[string.lower(cats[entry].modifier)])
+        end
+
+        -- KNOWN <entry> <essence>:<amount or ?>,...[;cat=<rarity>:<text>]: the entry's whole
+        -- knowledge, replacing what was cached for it.
+        local function read_known(entry, body)
+            local list, cat = string.match(body, "^(.-);cat=(.*)$")
+            if not list then
+                list = body
+            end
+            local k = { essences = {} }
+            for pair in (list .. ","):gmatch("([^,]*),") do
+                local id, amount = string.match(pair, "^%s*([^:]+):%s*(.-)%s*$")
+                if id then
+                    table.insert(k.essences, { id = string.lower(id), amount = tonumber(amount) })
+                end
+            end
+            if cat and cat ~= "" then
+                local rarity, text = string.match(cat, "^([^:]*):(.*)$")
+                k.cat = { rarity = rarity or "rare", text = text or cat }
+            end
+            if not known[entry] then
+                table.insert(knownOrder, entry)
+            end
+            known[entry] = k
+        end
+
+        -- CATS <entry>:<modifier>:<rarity>:<text>|...: common catalysts, added to what is cached.
+        local function read_cats(body)
+            for item in (body .. "|"):gmatch("([^|]*)|") do
+                local entry, modifier, rarity, text = string.match(item, "^%s*(%d+):([^:]*):([^:]*):(.*)$")
+                entry = tonumber(entry)
+                if entry then
+                    cats[entry] = { modifier = modifier, rarity = rarity, text = text }
+                end
+            end
+        end
+
+        -- The tooltip hook ------------------------------------------------------------------
+
+        local function add_alchemy_lines(tip)
+            tip = tip or GameTooltip
+            if not tip or not tip.GetItem then
+                return
+            end
+            local _, link = tip:GetItem()
+            local entry = link and tonumber(string.match(link, "item:(%-?%d+)"))
+            if not entry then
+                return
+            end
+            local essences = essence_line(entry)
+            local cat, color = catalyst_line(entry)
+            if not essences and not cat then
+                return
+            end
+            if essences then
+                tip:AddLine(essences, 1, 1, 1)
+            end
+            if cat then
+                tip:AddLine(cat, tonumber(string.sub(color, 1, 2), 16) / 255, tonumber(string.sub(color, 3, 4), 16) / 255,
+                    tonumber(string.sub(color, 5, 6), 16) / 255, 1)
+            end
+            tip:Show()
+        end
+
+        for _, name in ipairs({ "GameTooltip", "ItemRefTooltip" }) do
+            local tip = _G[name]
+            if tip and tip.HookScript then
+                tip:HookScript("OnTooltipSetItem", add_alchemy_lines)
+            end
+        end
+
         -- The frame -------------------------------------------------------------------------
 
         frame = CreateFrame("Frame", "RustWrathAlchemyFrame", UIParent)
         frame:Hide()
-        frame:SetWidth(640)
-        frame:SetHeight(470)
+        frame:SetWidth(660)
+        frame:SetHeight(520)
         frame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
         frame:SetFrameStrata("DIALOG")
         frame:SetToplevel(true)
@@ -123,7 +295,7 @@
 
         local status = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         status:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -36)
-        status:SetWidth(590)
+        status:SetWidth(610)
         status:SetJustifyH("LEFT")
 
         local function inset(parent, x, y, width, height)
@@ -202,20 +374,29 @@
             end
         end
 
-        local function slot_tooltip(slot)
+        -- The hovered slot's item; the tooltip hook adds its essences and catalyst line.
+        local function slot_tooltip(slot, empty_text)
             slot:SetScript("OnEnter", function()
+                GameTooltip:SetOwner(slot, "ANCHOR_RIGHT")
                 if slot.entry then
-                    GameTooltip:SetOwner(slot, "ANCHOR_RIGHT")
                     GameTooltip:SetHyperlink("item:" .. slot.entry)
                     GameTooltip:AddLine("In your bags: " .. (GetItemCount(slot.entry) or 0), 0.6, 0.6, 0.6)
                     GameTooltip:AddLine("Right-click to take it out.", 0.6, 0.6, 0.6)
-                    GameTooltip:Show()
+                else
+                    GameTooltip:SetText(empty_text, 0.8, 0.8, 0.8, 1, 1)
                 end
+                GameTooltip:Show()
             end)
         end
 
-        -- A number with - and + buttons.
-        local function stepper(parent, prefix, x, y, get, set, lo, hi)
+        -- A number with - and + buttons; `hi` is a number or a function giving the current cap.
+        local function stepper(parent, prefix, x, y, get, set, lo, hi, on_change)
+            local function top()
+                if type(hi) == "function" then
+                    return hi()
+                end
+                return hi
+            end
             local minus = button(prefix .. "Minus", parent, "-", 24)
             minus:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
             local text = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
@@ -224,22 +405,32 @@
             local plus = button(prefix .. "Plus", parent, "+", 24)
             plus:SetPoint("LEFT", text, "RIGHT", 6, 0)
             local function show()
-                text:SetText(get())
+                local v = math.max(lo, math.min(math.max(lo, top()), get()))
+                if v ~= get() then
+                    set(v)
+                end
+                text:SetText(v)
             end
             minus:SetScript("OnClick", function()
                 set(math.max(lo, get() - 1))
                 show()
+                if on_change then
+                    on_change()
+                end
             end)
             plus:SetScript("OnClick", function()
-                set(math.min(hi, get() + 1))
+                set(math.min(math.max(lo, top()), get() + 1))
                 show()
+                if on_change then
+                    on_change()
+                end
             end)
             show()
             return { refresh = show, minus = minus, plus = plus, text = text }
         end
 
-        -- Results: the server's last lines, newest last.
-        local function result_box(parent, x, y, width, height)
+        -- A text box in an inset, filled by the renderer.
+        local function text_box(parent, x, y, width, height)
             local box = inset(parent, x, y, width, height)
             local text = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             text:SetPoint("TOPLEFT", box, "TOPLEFT", 10, -10)
@@ -256,18 +447,18 @@
         local tabButtons = {}
         local function make_page(name)
             local page = CreateFrame("Frame", nil, frame)
-            page:SetWidth(600)
-            page:SetHeight(390)
+            page:SetWidth(620)
+            page:SetHeight(416)
             page:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -60)
             page:Hide()
             pages[name] = page
             return page
         end
-        local TABS = { { "still", "Still" }, { "pot", "Pot" }, { "book", "Notebook" }, { "primer", "Primer" } }
+        local TABS = { { "cauldron", "Cauldron" }, { "still", "Still" }, { "book", "Notebook" }, { "primer", "Primer" } }
         for i = 1, table.getn(TABS) do
             local id, text = TABS[i][1], TABS[i][2]
-            local b = button("RustWrathAlchemyTab" .. text, frame, text, 90)
-            b:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20 + (i - 1) * 94, 16)
+            local b = button("RustWrathAlchemyTab" .. text, frame, text, 96)
+            b:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20 + (i - 1) * 100, 16)
             b:SetScript("OnClick", function()
                 tab = id
                 RustWrathAlchemy_Render()
@@ -280,92 +471,131 @@
             tabButtons[id] = b
         end
 
+        -- Cauldron ----------------------------------------------------------------------------
+
+        local function changed()
+            preview.stale = true
+            RustWrathAlchemy_Render()
+        end
+
+        local cauldronPage = make_page("cauldron")
+        label(cauldronPage, "Vessel", 4, -2)
+        local formSlot = item_slot("RustWrathAlchemyForm", cauldronPage, 4, -18, function(entry)
+            cauldron.form = entry
+            changed()
+        end)
+        slot_tooltip(formSlot, "Drop a stack of vessels here: the vessel decides the brew's form.")
+        local formName = label(cauldronPage, "", 46, -20, "GameFontHighlightSmall")
+        formName:SetWidth(270)
+        local vesselStep = stepper(cauldronPage, "RustWrathAlchemyVessels", 46, -36,
+            function() return cauldron.vessels end, function(v) cauldron.vessels = v end, 1,
+            function() return math.max(1, S.vessels) end, changed)
+        local vesselCap = label(cauldronPage, "", 146, -40, "GameFontDisableSmall")
+        vesselCap:SetWidth(170)
+
+        label(cauldronPage, "Catalysts", 330, -2)
+        local catSlots = {}
+        for i = 1, CATALYST_SLOTS do
+            local slot = item_slot("RustWrathAlchemyCatalyst" .. i, cauldronPage, 330 + (i - 1) * 48, -18, function(entry)
+                cauldron.catalysts[i] = entry
+                changed()
+            end)
+            slot_tooltip(slot, "Drop a catalyst here: its modifier changes every active effect.")
+            slot.mark = slot:CreateTexture(nil, "OVERLAY")
+            slot.mark:SetAllPoints(slot)
+            slot.mark:SetTexture("Interface\\Buttons\\WHITE8X8")
+            slot.mark:SetVertexColor(1, 0, 0, 0.35)
+            slot.mark:Hide()
+            catSlots[i] = slot
+        end
+        local catWarn = label(cauldronPage, "", 330, -58, "GameFontNormalSmall")
+        catWarn:SetWidth(286)
+
+        label(cauldronPage, "Reagents", 4, -74)
+        label(cauldronPage, "1-5 units each; extracts count as reagents.", 84, -77, "GameFontDisableSmall")
+        local reagentSlots = {}
+        for i = 1, REAGENT_SLOTS do
+            local x = 4 + (i - 1) * 102
+            cauldron.reagents[i] = { entry = nil, units = 1 }
+            local slot = item_slot("RustWrathAlchemyReagent" .. i, cauldronPage, x, -92, function(entry)
+                cauldron.reagents[i].entry = entry
+                changed()
+            end)
+            slot_tooltip(slot, "Drop a reagent or an extract here.")
+            slot.step = stepper(cauldronPage, "RustWrathAlchemyUnits" .. i, x, -132,
+                function() return cauldron.reagents[i].units end, function(v) cauldron.reagents[i].units = v end,
+                1, MAX_UNITS, changed)
+            reagentSlots[i] = slot
+        end
+
+        local previewButton = button("RustWrathAlchemyPreview", cauldronPage, "Preview", 100)
+        previewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 4, -162)
+        local brewButton = button("RustWrathAlchemyBrew", cauldronPage, "Brew", 100)
+        brewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 110, -162)
+        local brewHelp = label(cauldronPage, "", 216, -165, "GameFontDisableSmall")
+        brewHelp:SetWidth(400)
+        local previewText = text_box(cauldronPage, 0, -188, 360, 228)
+        local cauldronResults = text_box(cauldronPage, 366, -188, 254, 228)
+
         -- Still -------------------------------------------------------------------------------
 
         local stillPage = make_page("still")
-        label(stillPage, "Reagent", 4, -4)
-        local reagentSlot = item_slot("RustWrathAlchemyReagent", stillPage, 4, -22, function(entry)
+        label(stillPage, "Reagent", 4, -2)
+        local stillSlot = item_slot("RustWrathAlchemyStillReagent", stillPage, 4, -18, function(entry)
             still.entry = entry
             RustWrathAlchemy_Render()
         end)
-        slot_tooltip(reagentSlot)
-        local reagentName = label(stillPage, "", 48, -28)
-        reagentName:SetWidth(200)
-        label(stillPage, "Units", 4, -66, "GameFontNormalSmall")
-        local unitsStep = stepper(stillPage, "RustWrathAlchemyUnits", 60, -62,
-            function() return still.units end, function(v) still.units = v end, 5, 20)
-
-        label(stillPage, "Metal", 300, -4)
-        local metalSlot = item_slot("RustWrathAlchemyMetal", stillPage, 300, -22, function(entry)
-            still.metal = entry
-            RustWrathAlchemy_Render()
-        end)
-        slot_tooltip(metalSlot)
-        local metalName = label(stillPage, "", 344, -28)
-        metalName:SetWidth(200)
-        label(stillPage, "Bars", 300, -66, "GameFontNormalSmall")
-        local barsStep = stepper(stillPage, "RustWrathAlchemyBars", 356, -62,
-            function() return still.bars end, function(v) still.bars = v end, 1, 40)
-
+        slot_tooltip(stillSlot, "Drop a reagent here to distil it.")
+        local stillName = label(stillPage, "", 46, -20, "GameFontHighlightSmall")
+        stillName:SetWidth(560)
+        local stillInfo = label(stillPage, "Distilling uses " .. DISTIL_UNITS .. " units at a lab or a cooking fire. It"
+            .. " picks one of the reagent's essences, reveals it with its amount, and gives an extract of exactly"
+            .. " that essence.", 46, -36, "GameFontDisableSmall")
+        stillInfo:SetWidth(560)
         local distil = button("RustWrathAlchemyDistil", stillPage, "Distil", 120)
-        distil:SetPoint("TOPLEFT", stillPage, "TOPLEFT", 4, -96)
-        local stillHelp = label(stillPage, "The metal picks which family you extract. The right number of bars is"
-            .. " a secret: get it right and the extract runs clear.", 136, -98, "GameFontDisableSmall")
-        stillHelp:SetWidth(450)
-        local stillResults = result_box(stillPage, 0, -126, 600, 262)
-
-        -- Pot ---------------------------------------------------------------------------------
-
-        local potPage = make_page("pot")
-        label(potPage, "Base", 4, -4)
-        local baseButtons = {}
-        for i = 1, table.getn(BASES) do
-            local b = button("RustWrathAlchemyBase" .. BASES[i].name, potPage, BASES[i].name, 80)
-            b:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4 + (i - 1) * 84, -20)
-            b:SetScript("OnClick", function()
-                pot.base = i
-                RustWrathAlchemy_Render()
-            end)
-            baseButtons[i] = b
-        end
-        label(potPage, "Reagents", 4, -50)
-        local potSlots = {}
-        for i = 1, MAX_SLOTS do
-            local x = 4 + (i - 1) * 118
-            pot.slots[i] = { entry = nil, units = 5 }
-            local slot = item_slot("RustWrathAlchemyPot" .. i, potPage, x, -68, function(entry)
-                pot.slots[i].entry = entry
-                RustWrathAlchemy_Render()
-            end)
-            slot_tooltip(slot)
-            slot.step = stepper(potPage, "RustWrathAlchemyPotUnits" .. i, x, -110,
-                function() return pot.slots[i].units end, function(v) pot.slots[i].units = v end, 1, 10)
-            slot.locked = potPage:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            slot.locked:SetPoint("TOPLEFT", potPage, "TOPLEFT", x, -140)
-            slot.locked:SetText("Needs more skill")
-            potSlots[i] = slot
-        end
-        local brewButton = button("RustWrathAlchemyBrew", potPage, "Brew", 100)
-        brewButton:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4, -160)
-        local test = button("RustWrathAlchemyTest", potPage, "Dry run", 100)
-        test:SetPoint("TOPLEFT", potPage, "TOPLEFT", 110, -160)
-        local potHelp = label(potPage, "", 216, -162, "GameFontDisableSmall")
-        potHelp:SetWidth(380)
-        local potResults = result_box(potPage, 0, -190, 600, 198)
+        distil:SetPoint("TOPLEFT", stillPage, "TOPLEFT", 4, -70)
+        local stillHelp = label(stillPage, "", 136, -73, "GameFontDisableSmall")
+        stillHelp:SetWidth(470)
+        local stillKnown = label(stillPage, "", 4, -100, "GameFontHighlightSmall")
+        stillKnown:SetWidth(610)
+        local stillResults = text_box(stillPage, 0, -124, 620, 292)
 
         -- Notebook ----------------------------------------------------------------------------
 
         local bookPage = make_page("book")
-        local bookBox = inset(bookPage, 0, 0, 600, BOOK_ROWS * 20 + 16)
+        local modeButtons = {}
+        for i, mode in ipairs({ { "effects", "Effects" }, { "reagents", "Reagents" } }) do
+            local id, text = mode[1], mode[2]
+            local b = button("RustWrathAlchemyBook" .. text, bookPage, text, 90)
+            b:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 4 + (i - 1) * 94, -2)
+            b:SetScript("OnClick", function()
+                bookMode, bookScroll = id, 0
+                RustWrathAlchemy_Render()
+            end)
+            modeButtons[id] = b
+        end
+        local bookCount = label(bookPage, "", 200, -6, "GameFontNormalSmall")
+        bookCount:SetWidth(410)
+        local bookBox = inset(bookPage, 0, -26, 620, BOOK_ROWS * 20 + 16)
+
+        -- The rows the notebook lists in its mode: effect ids or reagent entries.
+        local function book_list()
+            if bookMode == "effects" then
+                return effectOrder
+            end
+            return knownOrder
+        end
+
         local bookRows = {}
         for i = 1, BOOK_ROWS do
             local row = CreateFrame("Button", nil, bookBox)
-            row:SetWidth(584)
+            row:SetWidth(604)
             row:SetHeight(20)
             row:SetPoint("TOPLEFT", bookBox, "TOPLEFT", 8, -8 - (i - 1) * 20)
             row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             row.text:SetPoint("LEFT", row, "LEFT", 4, 0)
-            row.text:SetWidth(576)
+            row.text:SetWidth(596)
+            row.text:SetHeight(20)
             row.text:SetJustifyH("LEFT")
             row.mark = row:CreateTexture(nil, "BACKGROUND")
             row.mark:SetAllPoints(row)
@@ -375,21 +605,28 @@
             row.mark:Hide()
             row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
             row:SetScript("OnClick", function()
-                if row.entry then
+                if row.entry and bookMode == "reagents" then
                     bookSel = row.entry
                     RustWrathAlchemyNote:SetText(notes[row.entry] or "")
                     RustWrathAlchemy_Render()
                 end
             end)
             row:SetScript("OnEnter", function()
-                if row.entry then
-                    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                if not row.entry then
+                    return
+                end
+                GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                if bookMode == "reagents" then
                     GameTooltip:SetHyperlink("item:" .. row.entry)
                     if notes[row.entry] then
                         GameTooltip:AddLine(notes[row.entry], 0.9, 0.8, 0.5, 1)
                     end
-                    GameTooltip:Show()
+                else
+                    local e = effects[row.entry]
+                    GameTooltip:SetText(e.name, 1, 0.82, 0)
+                    GameTooltip:AddLine(e.text, 1, 1, 1, 1)
                 end
+                GameTooltip:Show()
             end)
             row:SetScript("OnLeave", function() GameTooltip:Hide() end)
             bookRows[i] = row
@@ -397,19 +634,20 @@
         bookBox:EnableMouseWheel(true)
         bookBox:SetScript("OnMouseWheel", function(_, delta)
             delta = delta or arg1
-            local most = math.max(0, table.getn(bookOrder) - BOOK_ROWS)
+            local most = math.max(0, table.getn(book_list()) - BOOK_ROWS)
             bookScroll = math.min(math.max(bookScroll - delta, 0), most)
             RustWrathAlchemy_Render()
         end)
-        local noteLabel = label(bookPage, "", 4, -(BOOK_ROWS * 20 + 26), "GameFontNormalSmall")
+        local noteTop = -(BOOK_ROWS * 20 + 16) - 34
+        local noteLabel = label(bookPage, "", 4, noteTop, "GameFontNormalSmall")
         local noteBox = CreateFrame("EditBox", "RustWrathAlchemyNote", bookPage, "InputBoxTemplate")
-        noteBox:SetWidth(470)
+        noteBox:SetWidth(490)
         noteBox:SetHeight(20)
-        noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 10, -(BOOK_ROWS * 20 + 44))
+        noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 10, noteTop - 16)
         noteBox:SetAutoFocus(false)
         noteBox:SetMaxLetters(200)
         local saveNote = button("RustWrathAlchemySaveNote", bookPage, "Save note", 100)
-        saveNote:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 494, -(BOOK_ROWS * 20 + 44))
+        saveNote:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 514, noteTop - 16)
         local function save_note()
             if not bookSel then
                 return
@@ -433,12 +671,12 @@
         local nextPage = button("RustWrathAlchemyPrimerNext", primerPage, ">", 30)
         nextPage:SetPoint("TOPLEFT", primerPage, "TOPLEFT", 38, -2)
         local primerTitle = label(primerPage, "", 80, -4, "GameFontNormal")
-        primerTitle:SetWidth(500)
-        local primerBox = inset(primerPage, 0, -30, 600, 358)
+        primerTitle:SetWidth(520)
+        local primerBox = inset(primerPage, 0, -30, 620, 386)
         local primerText = primerBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         primerText:SetPoint("TOPLEFT", primerBox, "TOPLEFT", 10, -10)
-        primerText:SetWidth(580)
-        primerText:SetHeight(338)
+        primerText:SetWidth(600)
+        primerText:SetHeight(366)
         primerText:SetJustifyH("LEFT")
         primerText:SetJustifyV("TOP")
         local function turn(step)
@@ -470,20 +708,78 @@
             return table.concat(shown, "\n")
         end
 
-        local function book_line(entry)
-            local parts = {}
-            for _, field in ipairs(book[entry] or {}) do
-                local f = {}
-                for part in (field .. ":"):gmatch("([^:]*):") do
-                    table.insert(f, part)
-                end
-                local text = (f[2] == "-" and "-" or "+") .. quality_name(f[1] or "?")
-                if f[3] and f[3] ~= "" then
-                    text = text .. " (" .. f[3] .. ")"
-                end
-                table.insert(parts, text)
+        local function bag_text(entry, empty)
+            if not entry then
+                return "|cff9d9d9d" .. empty .. "|r"
             end
-            local line = "|cffffd100" .. item_name(entry) .. "|r: " .. table.concat(parts, ", ")
+            return item_name(entry) .. " |cff9d9d9d(" .. (GetItemCount(entry) or 0) .. " in bags)|r"
+        end
+
+        -- Which catalyst slots repeat a modifier an earlier slot already brings.
+        local function duplicate_catalysts()
+            local seen, dup = {}, {}
+            for i = 1, CATALYST_SLOTS do
+                local entry = cauldron.catalysts[i]
+                if entry and not is_cap(entry) then
+                    local m = modifier_of(entry)
+                    if seen[m] then
+                        dup[i] = true
+                    end
+                    seen[m] = true
+                end
+            end
+            return dup
+        end
+
+        local function volatility_color(v)
+            if v >= 25 then
+                return "ff4040"
+            elseif v >= 10 then
+                return "ffd100"
+            end
+            return "66ff66"
+        end
+
+        local function preview_text()
+            if pending == "preview" then
+                return "|cff9d9d9dMixing in thought...|r"
+            end
+            if not preview.done then
+                return "|cff9d9d9dPreview shows what would form: discovered effects by name, the rest as ???,"
+                    .. " each with its tier and sets, and which the skill cap lets activate.|r"
+            end
+            local lines = {}
+            if preview.stale then
+                table.insert(lines, "|cff9d9d9dThe pot changed since this preview.|r")
+            end
+            if table.getn(preview.lines) == 0 then
+                table.insert(lines, "|cffccccccNothing forms.|r")
+            end
+            for i = 1, math.min(PREVIEW_LINES, table.getn(preview.lines)) do
+                local p = preview.lines[i]
+                local name = p.name == "???" and ("|cff9d9d9d???|r") or ("|cffffd100" .. p.name .. "|r")
+                local state = p.active and "|cff66ff66active|r" or "|cff9d9d9dinactive|r"
+                table.insert(lines, string.format("%s  T%s  |cffcccccc%s sets|r  %s", name, p.tier, p.sets, state))
+            end
+            if preview.volatility then
+                table.insert(lines, "")
+                table.insert(lines, "|cff" .. volatility_color(preview.volatility) .. "Volatility "
+                    .. preview.volatility .. "|r: " .. (preview.outcome or ""))
+            end
+            return table.concat(lines, "\n")
+        end
+
+        local function effect_row(id)
+            local e = effects[id]
+            return "|cffffd100" .. e.name .. "|r  |cffcccccc" .. (e.text or "") .. "|r"
+        end
+
+        local function reagent_row(entry)
+            local line = "|cffffd100" .. item_name(entry) .. "|r  " .. (essence_line(entry) or "")
+            local cat, color = catalyst_line(entry)
+            if cat then
+                line = line .. "  |cff" .. color .. cat .. "|r"
+            end
             if notes[entry] then
                 line = line .. "  |cff9d9d9d" .. notes[entry] .. "|r"
             end
@@ -491,12 +787,16 @@
         end
 
         function RustWrathAlchemy_Render()
-            local where = S.station == 1 and "|cff66ff66at a fire or lab|r" or "|cffff6060not at a fire or lab|r"
+            local where = S.station == 1 and "|cff66ff66at a lab or a fire|r" or "|cffff6060not at a lab or a fire|r"
             if S.skill > 0 then
-                status:SetText(string.format("Alchemy %d: %d reagent slots, up to %d effects. You are %s.",
-                    S.skill, S.slots, S.cap, where))
+                local text = string.format("Alchemy %d: %d active effects, up to T%d, %d vessels per pot. You are %s.",
+                    S.skill, S.active, S.tier, S.vessels, where)
+                if S.combined >= 400 then
+                    text = text .. " |cffa335eeYour combined crafts (" .. S.combined .. ") can sense hidden catalysts.|r"
+                end
+                status:SetText(text)
             else
-                status:SetText("Distilling and brewing need the Alchemy profession. The primer is open to all.")
+                status:SetText("Brewing and distilling need the Alchemy profession. Preview and the primer are open to all.")
             end
             for name, page in pairs(pages) do
                 if name == tab then
@@ -513,73 +813,104 @@
                 end
             end
 
-            set_slot_item(reagentSlot, still.entry)
-            reagentName:SetText(still.entry and (item_name(still.entry) .. " |cff9d9d9d(" ..
-                (GetItemCount(still.entry) or 0) .. " in bags)|r") or "|cff9d9d9dDrop a reagent here|r")
-            set_slot_item(metalSlot, still.metal)
-            metalName:SetText(still.metal and (item_name(still.metal) .. " |cff9d9d9d(" ..
-                (GetItemCount(still.metal) or 0) .. " in bags)|r") or "|cff9d9d9dDrop metal bars here|r")
-            unitsStep.refresh()
-            barsStep.refresh()
-            if still.entry and still.metal and not pending and S.skill > 0 then
-                distil:Enable()
+            -- Cauldron
+            set_slot_item(formSlot, cauldron.form)
+            formName:SetText(bag_text(cauldron.form, "Drop a vessel stack here"))
+            vesselStep.refresh()
+            vesselCap:SetText("of " .. math.max(1, S.vessels) .. " per pot")
+            for i = 1, REAGENT_SLOTS do
+                set_slot_item(reagentSlots[i], cauldron.reagents[i].entry)
+                reagentSlots[i].step.refresh()
+            end
+            local dup = duplicate_catalysts()
+            local warn = {}
+            for i = 1, CATALYST_SLOTS do
+                set_slot_item(catSlots[i], cauldron.catalysts[i])
+                if dup[i] then
+                    catSlots[i].mark:Show()
+                    table.insert(warn, "slot " .. i)
+                else
+                    catSlots[i].mark:Hide()
+                end
+            end
+            if table.getn(warn) > 0 then
+                catWarn:SetText("|cffff6060" .. table.concat(warn, ", ") .. ": no effect: duplicate modifier|r")
             else
-                distil:Disable()
+                catWarn:SetText("")
             end
-            stillResults:SetText(results_text())
-
-            for i = 1, table.getn(BASES) do
-                if i == pot.base then
-                    baseButtons[i]:LockHighlight()
-                else
-                    baseButtons[i]:UnlockHighlight()
-                end
+            local any = false
+            for i = 1, REAGENT_SLOTS do
+                any = any or cauldron.reagents[i].entry ~= nil
             end
-            for i = 1, MAX_SLOTS do
-                local slot = potSlots[i]
-                set_slot_item(slot, pot.slots[i].entry)
-                slot.step.refresh()
-                if i <= S.slots then
-                    slot:Show()
-                    slot.step.minus:Show()
-                    slot.step.plus:Show()
-                    slot.step.text:Show()
-                    slot.locked:Hide()
-                else
-                    slot:Hide()
-                    slot.step.minus:Hide()
-                    slot.step.plus:Hide()
-                    slot.step.text:Hide()
-                    slot.locked:Show()
-                end
+            if pending or not any then
+                previewButton:Disable()
+            else
+                previewButton:Enable()
             end
-            if pending then
+            if pending or not any or not cauldron.form or S.skill <= 0 then
                 brewButton:Disable()
             else
                 brewButton:Enable()
             end
-            if S.gm == 1 then
-                potHelp:SetText("Brew uses up the pot and one base per brew. Dry run uses nothing (GM).")
-                if pending then
-                    test:Disable()
-                else
-                    test:Enable()
-                end
-                test:Show()
+            if S.skill <= 0 then
+                brewHelp:SetText("Brewing needs the Alchemy profession; anyone may preview.")
+            elseif not cauldron.form then
+                brewHelp:SetText("Brew needs a vessel: one brew per vessel, all the same.")
             else
-                potHelp:SetText("Brew uses up the pot and one base per brew made.")
-                test:Hide()
+                brewHelp:SetText("Brew uses the reagents and catalysts, and one vessel per brew.")
             end
-            potResults:SetText(results_text())
+            previewText:SetText(preview_text())
+            cauldronResults:SetText(results_text())
 
+            -- Still
+            set_slot_item(stillSlot, still.entry)
+            stillName:SetText(bag_text(still.entry, "Drop a reagent here"))
+            if still.entry and not pending and S.skill > 0 then
+                distil:Enable()
+            else
+                distil:Disable()
+            end
+            if S.skill <= 0 then
+                stillHelp:SetText("Distilling needs the Alchemy profession.")
+            elseif S.station ~= 1 then
+                stillHelp:SetText("|cffff6060Stand at a lab or a cooking fire to distil.|r")
+            else
+                stillHelp:SetText("")
+            end
+            local line = still.entry and essence_line(still.entry)
+            if still.entry then
+                stillKnown:SetText("Known: " .. (line or "|cff9d9d9dnothing yet|r"))
+            else
+                stillKnown:SetText("")
+            end
+            stillResults:SetText(results_text())
+
+            -- Notebook
+            for id, b in pairs(modeButtons) do
+                if id == bookMode then
+                    b:LockHighlight()
+                else
+                    b:UnlockHighlight()
+                end
+            end
+            local list = book_list()
+            if bookMode == "effects" then
+                bookCount:SetText(table.getn(effectOrder) .. " effects discovered")
+            else
+                bookCount:SetText(table.getn(knownOrder) .. " reagents with known essences")
+            end
             for i = 1, BOOK_ROWS do
                 local row = bookRows[i]
-                local entry = bookOrder[i + bookScroll]
+                local entry = list[i + bookScroll]
                 row.entry = entry
                 if entry then
-                    row.text:SetText(book_line(entry))
+                    if bookMode == "effects" then
+                        row.text:SetText(effect_row(entry))
+                    else
+                        row.text:SetText(reagent_row(entry))
+                    end
                     row:Show()
-                    if entry == bookSel then
+                    if bookMode == "reagents" and entry == bookSel then
                         row.mark:Show()
                     else
                         row.mark:Hide()
@@ -588,18 +919,33 @@
                     row:Hide()
                 end
             end
-            if table.getn(bookOrder) == 0 then
-                bookRows[1].text:SetText("|cff9d9d9dNothing yet. Distil a reagent to learn what it holds.|r")
+            if table.getn(list) == 0 then
+                bookRows[1].mark:Hide()
+                if bookMode == "effects" then
+                    bookRows[1].text:SetText("|cff9d9d9dNothing yet. Every effect that forms in a pot is a discovery.|r")
+                else
+                    bookRows[1].text:SetText("|cff9d9d9dNothing yet. Brew or distil to learn what your reagents hold.|r")
+                end
                 bookRows[1]:Show()
             end
-            if bookSel then
-                noteLabel:SetText("Note on " .. item_name(bookSel) .. " (Enter saves):")
-                saveNote:Enable()
+            if bookMode == "reagents" then
+                noteLabel:Show()
+                noteBox:Show()
+                saveNote:Show()
+                if bookSel then
+                    noteLabel:SetText("Note on " .. item_name(bookSel) .. " (Enter saves):")
+                    saveNote:Enable()
+                else
+                    noteLabel:SetText("Click a reagent to write a note on it.")
+                    saveNote:Disable()
+                end
             else
-                noteLabel:SetText("Click a reagent to write a note on it.")
-                saveNote:Disable()
+                noteLabel:Hide()
+                noteBox:Hide()
+                saveNote:Hide()
             end
 
+            -- Primer
             primerTitle:SetText(primer.title ~= "" and (primer.page .. "/" .. math.max(1, S.pages) .. "  " .. primer.title) or "")
             local shown = {}
             for i = primer.scroll + 1, math.min(table.getn(primer.lines), primer.scroll + PRIMER_LINES) do
@@ -610,8 +956,8 @@
 
         -- Actions -----------------------------------------------------------------------------
 
-        local function wait()
-            pending, waited = true, 0
+        local function wait(what)
+            pending, waited = what or true, 0
         end
 
         local function add_result(ok, text)
@@ -625,49 +971,54 @@
             end
         end
 
-        distil:SetScript("OnClick", function()
-            if pending or not still.entry or not still.metal then
+        -- `<verb> <form> <vessels> R <entry> <units> ... C <entry> ...`; an empty form slot is 0.
+        local function pot_message(verb)
+            local fields = { verb, cauldron.form or 0, cauldron.vessels, "R" }
+            for i = 1, REAGENT_SLOTS do
+                local r = cauldron.reagents[i]
+                if r.entry then
+                    table.insert(fields, r.entry)
+                    table.insert(fields, r.units)
+                end
+            end
+            table.insert(fields, "C")
+            for i = 1, CATALYST_SLOTS do
+                if cauldron.catalysts[i] then
+                    table.insert(fields, cauldron.catalysts[i])
+                end
+            end
+            return table.concat(fields, "\t")
+        end
+
+        previewButton:SetScript("OnClick", function()
+            if pending then
                 return
             end
-            add_result(true, "|cff9d9d9d-- Distilling " .. still.units .. " " .. item_name(still.entry) .. " with "
-                .. still.bars .. " " .. item_name(still.metal) .. "|r")
-            wait()
+            preview.lines, preview.done, preview.stale = {}, false, false
+            preview.volatility, preview.outcome = nil, nil
+            wait("preview")
             RustWrathAlchemy_Render()
-            send("DISTIL\t" .. still.entry .. "\t" .. still.units .. "\t" .. still.metal .. "\t" .. still.bars)
+            send(pot_message("PREVIEW"))
         end)
 
         brewButton:SetScript("OnClick", function()
-            if pending then
+            if pending or not cauldron.form then
                 return
             end
-            local fields = { "BREW", BASES[pot.base].id }
-            for i = 1, math.min(MAX_SLOTS, S.slots) do
-                if pot.slots[i].entry then
-                    table.insert(fields, pot.slots[i].entry)
-                    table.insert(fields, pot.slots[i].units)
-                end
-            end
-            add_result(true, "|cff9d9d9d-- Brewing: " .. BASES[pot.base].name .. "|r")
-            wait()
+            add_result(true, "|cff9d9d9d-- Brewing " .. cauldron.vessels .. " " .. item_name(cauldron.form) .. "|r")
+            wait("brew")
             RustWrathAlchemy_Render()
-            send(table.concat(fields, "\t"))
+            send(pot_message("BREW"))
         end)
 
-        test:SetScript("OnClick", function()
-            if pending then
+        distil:SetScript("OnClick", function()
+            if pending or not still.entry then
                 return
             end
-            local fields = { "TEST", BASES[pot.base].id }
-            for i = 1, math.min(MAX_SLOTS, S.slots) do
-                if pot.slots[i].entry then
-                    table.insert(fields, pot.slots[i].entry)
-                    table.insert(fields, pot.slots[i].units)
-                end
-            end
-            add_result(true, "|cff9d9d9d-- Dry run: " .. BASES[pot.base].name .. "|r")
-            wait()
+            add_result(true, "|cff9d9d9d-- Distilling " .. DISTIL_UNITS .. " " .. item_name(still.entry) .. "|r")
+            wait("distil")
             RustWrathAlchemy_Render()
-            send(table.concat(fields, "\t"))
+            send("DISTIL\t" .. still.entry)
         end)
 
         -- The server link ---------------------------------------------------------------------
@@ -679,7 +1030,8 @@
         listener:SetScript("OnEvent", function(_, ev, prefix, msg)
             ev = ev or event
             if ev == "PLAYER_ENTERING_WORLD" then
-                -- Tells the server this client has the window, so `.alch` opens it.
+                -- Tells the server this client has the window, so `.alch` opens it; the answer
+                -- fills the tooltips' knowledge.
                 send("HELLO")
                 return
             end
@@ -699,34 +1051,58 @@
             if verb == "STATE" then
                 S.station = tonumber(f[2]) or 0
                 S.skill = tonumber(f[3]) or 0
-                S.slots = tonumber(f[4]) or 0
-                S.cap = tonumber(f[5]) or 0
-                S.gm = tonumber(f[6]) or 0
-                S.pages = tonumber(f[7]) or 0
-                pending = false
-            elseif verb == "RESULT" then
-                add_result(f[2] == "1", f[3] or "")
-                pending = false
+                S.active = tonumber(f[4]) or 0
+                S.tier = tonumber(f[5]) or 0
+                S.vessels = tonumber(f[6]) or 0
+                S.combined = tonumber(f[7]) or 0
+                S.gm = tonumber(f[8]) or 0
+                S.pages = tonumber(f[9]) or 0
+                if pending ~= "preview" then
+                    pending = false
+                end
+            elseif verb == "CATS" then
+                read_cats(f[2] or "")
             elseif verb == "KNOWN" then
                 local entry = tonumber(f[2])
                 if entry then
-                    if not book[entry] then
-                        table.insert(bookOrder, entry)
-                    end
-                    book[entry] = {}
-                    for field in ((f[3] or "") .. ","):gmatch("([^,]*),") do
-                        if field ~= "" then
-                            table.insert(book[entry], field)
-                        end
-                    end
+                    read_known(entry, f[3] or "")
                 end
+            elseif verb == "KNOWN_END" then
+                table.sort(knownOrder, function(a, b) return item_name(a) < item_name(b) end)
+            elseif verb == "PREVIEW_LINE" then
+                table.insert(preview.lines, {
+                    name = (f[2] ~= nil and f[2] ~= "") and f[2] or "???",
+                    tier = tonumber(f[3]) or 0,
+                    sets = tonumber(f[4]) or 0,
+                    active = f[5] == "1",
+                })
+            elseif verb == "PREVIEW_END" then
+                preview.volatility = tonumber(f[2]) or 0
+                preview.outcome = f[3] or ""
+                preview.done = true
+                if pending == "preview" then
+                    pending = false
+                end
+            elseif verb == "RESULT" then
+                add_result(f[2] == "1", f[3] or "")
+                if pending ~= "preview" then
+                    pending = false
+                end
+            elseif verb == "EFFECT" then
+                local id = f[2]
+                if id and id ~= "" then
+                    if not effects[id] then
+                        table.insert(effectOrder, id)
+                    end
+                    effects[id] = { name = f[3] or id, text = f[4] or "" }
+                end
+            elseif verb == "BOOK_END" then
+                table.sort(effectOrder, function(a, b) return effects[a].name < effects[b].name end)
             elseif verb == "NOTE" then
                 local entry = tonumber(f[2])
                 if entry then
-                    notes[entry] = f[3] ~= "" and f[3] or nil
+                    notes[entry] = (f[3] ~= nil and f[3] ~= "") and f[3] or nil
                 end
-            elseif verb == "BOOK_END" then
-                table.sort(bookOrder, function(a, b) return item_name(a) < item_name(b) end)
             elseif verb == "PAGE" then
                 if tonumber(f[2]) == primer.page then
                     primer.title = f[3] or ""
