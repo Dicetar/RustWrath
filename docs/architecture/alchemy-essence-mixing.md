@@ -215,8 +215,8 @@ PREVIEW <form> <vessels> R <entry> <units> ... C <entry> ...
                                                 -> PREVIEW_LINE..., PREVIEW_END
 BREW    <form> <vessels> R <entry> <units> ... C <entry> ...
                                                 -> RESULT..., STATE, KNOWN changes
-DISTIL <entry>                                  -> RESULT..., KNOWN <entry> ...
-BOOK                                            -> EFFECT..., BOOK_END
+DISTIL <entry>                                  -> RESULT..., STATE, KNOWN <entry> ..., CATS... (new catalyst extract)
+BOOK                                            -> EFFECT..., NOTE..., BOOK_END
 NOTE <entry> <text>
 PRIMER <page>                                   -> PAGE, PLINE...
 ```
@@ -233,6 +233,7 @@ PREVIEW_LINE <name or ???> <tier> <sets> <active 0/1>
 PREVIEW_END <volatility> <outcome text>
 RESULT <ok 0/1> <text>
 EFFECT <id> <name> <text>
+NOTE <entry> <text>                             the notebook's saved notes, before BOOK_END
 BOOK_END <count>
 PAGE <page> <title> <lines>
 PLINE <page> <index> <text>

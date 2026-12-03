@@ -24,7 +24,7 @@ Client to server:
                                                 -> PREVIEW_LINE..., PREVIEW_END
   BREW    <form> <vessels> R <entry> <units> ... C <entry> ...
                                                 -> RESULT..., STATE, KNOWN (changed entries)
-  DISTIL <entry>                                -> RESULT..., STATE, KNOWN (changed entries)
+  DISTIL <entry>                                -> RESULT..., STATE, KNOWN (changed entries), CATS (new catalyst extract)
   BOOK                                          -> EFFECT..., NOTE..., BOOK_END
   NOTE <entry> <text>
   PRIMER <page>                                 -> PAGE, PLINE...
@@ -816,6 +816,16 @@ end
 
 -- The pot ---------------------------------------------------------------------------------------
 
+-- An item entry from the client: a whole number in uint32 range, else 0 (no such item). ALE's
+-- uint32 checks raise a Lua error on a negative or huge number.
+local function entry_of(text)
+    local n = tonumber(text)
+    if n and n >= 1 and n < 4294967296 then
+        return math.floor(n)
+    end
+    return 0
+end
+
 -- Reads a PREVIEW or BREW request: fields after the verb.
 local function parse_pot(f)
     local pot = { form = f[2] or "", vessels = math.floor(tonumber(f[3]) or 0), reagents = {}, catalysts = {} }
@@ -828,10 +838,10 @@ local function parse_pot(f)
         elseif t == "" then
             i = i + 1
         elseif mode == "R" then
-            table.insert(pot.reagents, { entry = math.floor(tonumber(t) or 0), units = math.floor(tonumber(f[i + 1]) or 0) })
+            table.insert(pot.reagents, { entry = entry_of(t), units = math.floor(tonumber(f[i + 1]) or 0) })
             i = i + 2
         elseif mode == "C" then
-            table.insert(pot.catalysts, math.floor(tonumber(t) or 0))
+            table.insert(pot.catalysts, entry_of(t))
             i = i + 1
         else
             i = i + 1
@@ -1176,6 +1186,16 @@ end
 
 local on_item_use -- defined with the use rules below; item creation registers it
 
+-- Registers the use handler once per entry and load: a brew made in the second before the setup
+-- event runs is also in the DB the setup reads, and a second binding would apply it twice.
+local USE_HOOKED = {}
+local function hook_use(entry)
+    if not USE_HOOKED[entry] then
+        USE_HOOKED[entry] = true
+        RegisterItemEvent(entry, EV.ITEM_ON_USE, on_item_use)
+    end
+end
+
 -- Brew data: "effect:tier,...|modifier,...|volatile level". Extract: "essence:amount".
 -- Catalyst extract: "modifier:rarity".
 local function encode_brew(item)
@@ -1292,7 +1312,7 @@ local function make_item(kind, form, hash_text, name, description, quality, spel
         if E and E.throw_base(spell) then
             THROWN[entry] = true
         end
-        RegisterItemEvent(entry, EV.ITEM_ON_USE, on_item_use)
+        hook_use(entry)
     end
     return entry
 end
@@ -1806,7 +1826,7 @@ local function distil(player, entry)
     if first and skill_point(player) then
         table.insert(lines, "First distillation of " .. p.name .. ": your Alchemy skill rises.")
     end
-    return true, table.concat(lines, "\n"), changed
+    return true, table.concat(lines, "\n"), changed, pick.hidden == true
 end
 
 -- Preview ---------------------------------------------------------------------------------------
@@ -1867,8 +1887,8 @@ local function send_book(player)
 end
 
 local function save_note(player, entry, text)
-    entry = tonumber(entry)
-    if not entry or entry < 1 then
+    entry = entry_of(entry)
+    if entry < 1 then
         return
     end
     text = plain(text or "", 200):gsub("\\", "/"):gsub("'", "''")
@@ -2068,13 +2088,34 @@ local RESET_NOTICE = "Alchemy was rebuilt: reagents now carry essences, and desi
     .. " effects. Your old brews, extracts and notebook are gone. Type .alch and read the primer."
 
 -- Removes the old items from an online player's bags and bank (in memory, world-update slot).
+-- RemoveItem by entry (DestroyItemCount) never reaches the bank, so the bank is walked by slot:
+-- bag 255 slots 39-66, then the bank bags in slots 67-73.
 local function sweep_old(player)
-    local removed = 0
+    local removed, old = 0, {}
     for _, entry in ipairs(STATE.old_entries) do
-        local n = player:GetItemCount(entry, true)
+        old[entry] = true
+        local n = player:GetItemCount(entry)
         if n > 0 then
             player:RemoveItem(entry, n)
             removed = removed + n
+        end
+    end
+    local function take(item)
+        if item and old[item:GetEntry()] then
+            local n = item:GetCount()
+            player:RemoveItem(item, n)
+            removed = removed + n
+        end
+    end
+    for slot = 39, 66 do
+        take(player:GetItemByPos(255, slot))
+    end
+    for bag = 67, 73 do
+        local b = player:GetItemByPos(255, bag)
+        if b and b:IsBag() then
+            for slot = 0, b:GetBagSize() - 1 do
+                take(player:GetItemByPos(bag, slot))
+            end
         end
     end
     return removed
@@ -2239,7 +2280,12 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         end
         hello(sender)
     elseif not catalog() then
-        result(sender, false, "Alchemy data is not loaded (rustwrath_alchemy_data.lua).")
+        if verb == "PREVIEW" then
+            -- The window waits for PREVIEW_END, not RESULT, after a preview.
+            panel(sender, "PREVIEW_END\t0\tAlchemy data is not loaded (rustwrath_alchemy_data.lua).")
+        else
+            result(sender, false, "Alchemy data is not loaded (rustwrath_alchemy_data.lua).")
+        end
     elseif verb == "PREVIEW" then
         preview(sender, parse_pot(f))
     elseif verb == "BREW" then
@@ -2254,17 +2300,19 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
             end
         end)
     elseif verb == "DISTIL" then
-        local entry = tonumber(f[2])
-        if entry then
-            later(sender, function(p)
-                local ok, text, changed = distil(p, math.floor(entry))
-                send_lines(p, ok, text, ok)
-                send_state(p)
-                if changed then
-                    send_known(p, changed)
-                end
-            end)
-        end
+        local entry = entry_of(f[2])
+        later(sender, function(p)
+            local ok, text, changed, new_cat = distil(p, entry)
+            send_lines(p, ok, text, ok)
+            send_state(p)
+            if changed then
+                send_known(p, changed)
+            end
+            if new_cat then
+                -- The catalyst extract's tooltip and catalyst-slot modifier come from CATS.
+                send_cats(p)
+            end
+        end)
     elseif verb == "BOOK" then
         send_book(sender)
     elseif verb == "NOTE" then
@@ -2343,7 +2391,7 @@ CreateLuaEvent(function()
     local count = 0
     for entry, item in pairs(ITEMS) do
         if item.kind == "brew" or item.kind == "sludge" then
-            RegisterItemEvent(entry, EV.ITEM_ON_USE, on_item_use)
+            hook_use(entry)
             count = count + 1
         end
     end
