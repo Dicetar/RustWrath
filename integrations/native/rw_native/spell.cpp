@@ -331,13 +331,16 @@ void ApplyBinaryTriggerRule(SpellMgr* manager, SpellInfo* info)
         info->AttributesCu &= ~SPELL_ATTR0_CU_BINARY_SPELL;
 }
 
-/// Rebuilds one DB-table map with the core's loader into an empty scratch map, then copies the
-/// entries `keep` selects into the live map. The live map is swapped out, never cleared.
-template <typename Tag, typename Keep>
-void MergeFromScratch(SpellMgr* manager, PassFn pass, Keep keep)
+/// Rebuilds one DB-table map with the core's loader into an empty scratch map, then makes the
+/// live entries that `involves` selects equal to the rebuilt ones: selected live entries the DB
+/// no longer has are erased, selected rebuilt entries are inserted or replace the live value.
+/// Every other live entry is untouched, and the live map is swapped out, never cleared. Callers
+/// look these entries up per use (no stored pointers), so a replaced value is safe.
+template <typename Tag, typename Involves>
+std::size_t MergeFromScratch(SpellMgr* manager, PassFn pass, Involves involves)
 {
     auto& live = Member<Tag>(manager);
-    std::remove_reference_t<decltype(live)> other;
+    std::remove_reference_t<decltype(live)> rebuilt;
 
     struct SwapBack
     {
@@ -345,15 +348,50 @@ void MergeFromScratch(SpellMgr* manager, PassFn pass, Keep keep)
         decltype(live) b;
         ~SwapBack() { a.swap(b); }
     };
-    live.swap(other); // `other` holds the live entries; `live` is empty for the loader
+    live.swap(rebuilt); // `rebuilt` holds the live entries; `live` is empty for the loader
     {
-        SwapBack restore{ live, other };
+        SwapBack restore{ live, rebuilt };
         (manager->*pass)();
-    } // now `live` holds the live entries again and `other` the rebuilt ones
+    } // now `live` holds the live entries again and `rebuilt` the loader's result
 
-    for (auto const& [key, value] : other)
-        if (keep(key, value))
+    for (auto itr = live.begin(); itr != live.end();)
+    {
+        if (involves(itr->first, itr->second) && !rebuilt.contains(itr->first))
+            itr = live.erase(itr);
+        else
+            ++itr;
+    }
+
+    std::size_t kept = 0;
+    for (auto const& [key, value] : rebuilt)
+        if (involves(key, value))
+        {
             live.insert_or_assign(key, value);
+            ++kept;
+        }
+    return kept;
+}
+
+/// `spell_linked_spell` keys are the trigger id, offset by `SPELL_LINKED_MAX_SPELLS * type` and
+/// negated for remove links (LoadSpellLinked). Any reading that names an id counts; a key that is
+/// ambiguous between two spells only ever receives the rebuilt (current DB) value.
+bool LinkKeyNames(int32 key, std::set<uint32> const& ids)
+{
+    std::int64_t base = key < 0 ? -std::int64_t(key) : std::int64_t(key);
+    for (std::int64_t type = 0; type <= 2; ++type)
+    {
+        std::int64_t id = base - type * SPELL_LINKED_MAX_SPELLS;
+        if (id > 0 && ids.contains(uint32(id)))
+            return true;
+    }
+    return false;
+}
+
+bool LinkInvolves(int32 key, std::vector<int32> const& effects, std::set<uint32> const& ids)
+{
+    return LinkKeyNames(key, ids) || std::any_of(effects.begin(), effects.end(), [&ids](int32 effect) {
+               return ids.contains(uint32(effect < 0 ? -effect : effect));
+           });
 }
 
 bool EnchantsItem(SpellInfo const* info)
@@ -424,7 +462,6 @@ void PostProcess(SpellMgr* manager, std::vector<std::pair<uint32, SpellInfo*>> c
         enchants = enchants || EnchantsItem(info);
     }
     auto isNew = [&ids](uint32 id) { return ids.contains(id); };
-    auto isNewSigned = [&ids](int32 id) { return ids.contains(uint32(id < 0 ? -id : id)); };
 
     // Startup order: cooldown overrides (read inside the custom-attribute pass) first.
     MergeFromScratch<CooldownMapTag>(manager, g_pass.cooldownOverrides,
@@ -447,8 +484,7 @@ void PostProcess(SpellMgr* manager, std::vector<std::pair<uint32, SpellInfo*>> c
     // the stock list plus the new effect.
     MergeFromScratch<LinkedMapTag>(manager, g_pass.linked,
                                    [&](int32 key, std::vector<int32> const& effects) {
-                                       return isNewSigned(key) ||
-                                              std::any_of(effects.begin(), effects.end(), isNewSigned);
+                                       return LinkInvolves(key, effects, ids);
                                    });
 
     if (enchants)
@@ -539,18 +575,113 @@ int UpsertRange(lua_State* L)
     return 2;
 }
 
-void Register(lua_State* L)
+// ---------------------------------------------------------------------------------------------
+// `spell_proc` and `spell_linked_spell`: refresh the rows of a spell that is already loaded (WM's
+// shell spells, H01-08). Insert, replace and delete: after the call the live entries for the id
+// equal what the core's loader builds from the DB now, including `spell_proc`'s generated default
+// proc when the table has no row. Every other spell's entries are untouched.
+
+struct Refresh
+{
+    char const* table;
+    PassFn Passes::* pass;
+    bool linked;
+};
+
+constexpr Refresh kProcRefresh{ "spell_proc", &Passes::procs, false };
+constexpr Refresh kLinkedRefresh{ "spell_linked_spell", &Passes::linked, true };
+
+int RunRefresh(lua_State* L, Refresh const& refresh, uint32 first, uint32 last)
+{
+    SpellMgr* manager = g_spellMgr();
+    std::set<uint32> ids;
+    for (uint32 id = first; id <= last; ++id)
+    {
+        if (!manager->GetSpellInfo(id))
+        {
+            std::string reason = "spell " + Text(id) + " is not loaded";
+            rw::table::log_line(std::string(refresh.table) + " " + Text(id) + " refused: " + reason);
+            return rw::table::fail(L, reason);
+        }
+        ids.insert(id);
+    }
+
+    std::size_t entries = 0;
+    if (refresh.linked)
+        entries = MergeFromScratch<LinkedMapTag>(
+            manager, g_pass.*refresh.pass,
+            [&](int32 key, std::vector<int32> const& effects) { return LinkInvolves(key, effects, ids); });
+    else
+        entries = MergeFromScratch<ProcMapTag>(manager, g_pass.*refresh.pass,
+                                               [&](uint32 key, auto const&) { return ids.contains(key); });
+
+    for (uint32 id : ids)
+        rw::table::log_line(std::string(refresh.table) + " " + Text(id) + " refresh ok");
+
+    rw::table::Lua& api = rw::table::lua();
+    api.pushboolean(L, 1);
+    api.createtable(L, 0, 6);
+    rw::table::set_string(L, "table", refresh.table);
+    if (first == last)
+        rw::table::set_int(L, "entry", first);
+    rw::table::set_int(L, "first", first);
+    rw::table::set_int(L, "last", last);
+    rw::table::set_string(L, "action", "refresh");
+    rw::table::set_int(L, "entries", static_cast<std::int64_t>(entries));
+    return 2;
+}
+
+template <Refresh const& refresh>
+int RefreshOne(lua_State* L)
+{
+    if (!Ready())
+        return rw::table::fail(L, g_unavailable);
+    uint32 id = 0;
+    std::string reason;
+    if (!rw::table::read_entry(L, 1, id, reason))
+        return rw::table::fail(L, reason);
+    return RunRefresh(L, refresh, id, id);
+}
+
+template <Refresh const& refresh>
+int RefreshRange(lua_State* L)
+{
+    if (!Ready())
+        return rw::table::fail(L, g_unavailable);
+    uint32 first = 0;
+    uint32 last = 0;
+    std::string reason;
+    if (!rw::table::read_entry(L, 1, first, reason) || !rw::table::read_entry(L, 2, last, reason))
+        return rw::table::fail(L, reason);
+    if (first > last)
+        return rw::table::fail(L, "range first is greater than last");
+    if (last - first + 1 > 512)
+        return rw::table::fail(L, "range too large: maximum is 512 entries");
+    return RunRefresh(L, refresh, first, last);
+}
+
+void Register(lua_State* L, char const* table, lua_CFunction upsert, lua_CFunction range)
 {
     if (!Ready())
     {
         rw_native::Log(g_unavailable);
         return;
     }
-    rw::table::add_table(L, "spell_dbc", Upsert, UpsertRange);
+    rw::table::add_table(L, table, upsert, range);
 }
 }
 
 extern "C" __declspec(dllexport) void rw_register_spell_dbc(lua_State* L)
 {
-    Register(L);
+    Register(L, "spell_dbc", Upsert, UpsertRange);
+}
+
+extern "C" __declspec(dllexport) void rw_register_spell_proc(lua_State* L)
+{
+    Register(L, "spell_proc", RefreshOne<kProcRefresh>, RefreshRange<kProcRefresh>);
+}
+
+extern "C" __declspec(dllexport) void rw_register_spell_linked_spell(lua_State* L)
+{
+    Register(L, "spell_linked_spell", RefreshOne<kLinkedRefresh>, RefreshRange<kLinkedRefresh>);
 }

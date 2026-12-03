@@ -22,6 +22,8 @@ local KNOWN_TABLES = {
     "creature_template_model",
     "spell_dbc",
     "spellitemenchantment_dbc",
+    "spell_proc",
+    "spell_linked_spell",
 }
 
 local loaded, module = pcall(require, "rw_native")

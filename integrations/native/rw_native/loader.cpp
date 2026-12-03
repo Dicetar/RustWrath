@@ -320,6 +320,8 @@ void RegisterTableHooks(lua_State* state)
     RegisterNamedHook(state, "creature_template_model", "rw_register_creature_model");
     RegisterNamedHook(state, "spellitemenchantment_dbc", "rw_register_spellitemenchantment");
     RegisterNamedHook(state, "spell_dbc", "rw_register_spell_dbc");
+    RegisterNamedHook(state, "spell_proc", "rw_register_spell_proc");
+    RegisterNamedHook(state, "spell_linked_spell", "rw_register_spell_linked_spell");
 }
 
 void* Symbol(char const* name)

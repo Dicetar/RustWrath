@@ -63,7 +63,8 @@ remove obsolete versions.
 The implementation exports `version()`, `abi()`, `probe_item_name(25)`, and the
 table sub-tables that are compiled in: `item_template` (H01-03),
 `gameobject_template` and `creature_template_model` (H01-04),
-`spellitemenchantment_dbc` (H01-06) and `spell_dbc` (H01-05, insert only). Each has
+`spellitemenchantment_dbc` (H01-06), `spell_dbc` (H01-05, insert only) and the `spell_proc` /
+`spell_linked_spell` refreshes for loaded spells (H01-08). Each has
 `upsert(entry)` and `upsert_range(first, last)` returning `true, info` or
 `nil, reason`; see `CONTRACT.md`. `probe_item_name(25)` is the H01-01 acceptance
 probe and reads the stock item 25 name through the verified `ObjectMgr` call.

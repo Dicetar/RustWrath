@@ -33,7 +33,7 @@ rw_native.<table>.upsert_range(first, last)
 `rw_native` exists only after the loader has verified the running exe's CodeView record against
 the PDB it resolves symbols from (H01-01). A mismatched PDB means no module, not a partial one.
 
-Five table names, exactly:
+Seven table names, exactly (`spell_proc` and `spell_linked_spell` were added for H01-08: WM's spell publishing changes those rows for spells that are already loaded):
 
 ```
 item_template
@@ -41,6 +41,8 @@ gameobject_template
 creature_template_model
 spell_dbc
 spellitemenchantment_dbc
+spell_proc
+spell_linked_spell
 ```
 
 Both calls **never raise into the caller**. A bad argument, a missing row, a refused replace or a
@@ -350,6 +352,31 @@ matter because a stock client needs a matching DBC patch row for new spells and 
   returns) instead, so a live-added enchant can be rolled. H01-06 owns that change.
 - **Live acceptance** (H01-06): insert an enchant, apply it with `item:SetEnchantment`, see the
   stats on the character and the text on the RustWrath tooltip.
+
+## Tables: spell_proc and spell_linked_spell (refresh)
+
+- **Entry**: a spell id that is already loaded (`sSpellMgr->GetSpellInfo(id)` non-null): WM's
+  shell spells in 940000-997999, or a spell `spell_dbc.upsert` inserted.
+- **Reads**: the whole `spell_proc` or `spell_linked_spell` table through the core's own loader
+  (`SpellMgr::LoadSpellProcs` / `LoadSpellLinked`), built into a scratch map with the full spell
+  store visible.
+- **Stores**: `SpellMgr::mSpellProcMap` / `mSpellLinkedMap`, only the entries for this id.
+- **Refresh, not insert-only**: afterwards the live entries for the id equal the rebuilt ones.
+  A row added, changed or deleted in the DB is added, replaced or removed live; `spell_proc`
+  falls back to the core's generated default proc when the table has no row for a spell with
+  proc flags. For `spell_linked_spell` "for this id" means any key that names the id as trigger
+  (cast, hit or aura link, either sign) and any key whose effect list names it; a stock trigger
+  that links to the id gets its rebuilt list. The core looks these entries up per use and keeps
+  no pointers to them, so replacing or removing one is safe.
+- **Refused**: `"spell <id> is not loaded"`; bad arguments as everywhere. The `spell_dbc` layout
+  gate covers these tables too.
+- **info extra**: `action = "refresh"`, `first`, `last` (and `entry` for one id), `entries` (live
+  entries for the id after the call).
+- **Range**: `upsert_range(first, last)` checks every id first and refreshes them in one rebuild.
+- **Client**: nothing; proc and link rules are server-only. The bridge still sends the notice.
+- **Live acceptance** (H01-08): WM publishes a shell spell's linked-spell and proc rows, the
+  refresh runs, and the shell's link and proc behaviour changes in game with no restart; a WM
+  rollback removes them the same way.
 
 ## Refusal reasons (common shape)
 
