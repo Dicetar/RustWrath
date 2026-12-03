@@ -60,6 +60,50 @@ local function notify(table_name, entry)
     end
 end
 
+-- H01-06's client half: a stock SpellItemEnchantment.dbc has no row for a live-added enchant or
+-- for the server-only bands, so RustWrath clients get the row as an addon whisper:
+-- "RWENCH\t<id> <flags> <min level> <name>". Sent when such a row is applied live, and for the
+-- server-only bands (WM 100500-100599, RustWrath 100600-100999) when a player logs in.
+local ENCHANT_PREFIX = "RWENCH"
+local SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST = 100500, 100999
+
+local function enchant_rows(first, last)
+    local rows = {}
+    local query = WorldDBQuery(string.format(
+        "SELECT ID, Flags, MinLevel, Name_Lang_enUS FROM spellitemenchantment_dbc WHERE ID BETWEEN %d AND %d",
+        first, last))
+    if query then
+        repeat
+            local name = query:GetString(3)
+            if name ~= "" then
+                rows[#rows + 1] = string.format("%d %d %d %s", query:GetUInt32(0), query:GetUInt32(1),
+                    query:GetUInt32(2), name)
+            end
+        until not query:NextRow()
+    end
+    return rows
+end
+
+local function send_enchant_rows(player, rows)
+    for _, row in ipairs(rows) do
+        if not pcall(player.SendAddonMessage, player, ENCHANT_PREFIX, row, CHAT_MSG_WHISPER_ID, player) then
+            return
+        end
+    end
+end
+
+local function send_enchant_rows_to_all(first, last)
+    local rows = enchant_rows(first, last)
+    for _, player in ipairs(GetPlayersInWorld()) do
+        send_enchant_rows(player, rows)
+    end
+end
+
+-- PLAYER_EVENT_ON_LOGIN (3): the server-only rows, before the player hovers anything.
+RegisterPlayerEvent(3, function(_, player)
+    send_enchant_rows(player, enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST))
+end)
+
 -- The tables this build actually registered.
 function rw_native_tables()
     local names = {}
@@ -91,6 +135,9 @@ function rw_native_apply(table_name, entry)
         return nil, info
     end
 
+    if table_name == "spellitemenchantment_dbc" then
+        send_enchant_rows_to_all(entry, entry)
+    end
     notify(table_name, entry)
     return true, info
 end
@@ -112,6 +159,9 @@ function rw_native_apply_range(table_name, first, last)
         return nil, info
     end
 
+    if table_name == "spellitemenchantment_dbc" then
+        send_enchant_rows_to_all(first, last)
+    end
     for entry = first, last do
         notify(table_name, entry)
     end

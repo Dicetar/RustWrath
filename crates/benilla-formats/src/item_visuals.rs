@@ -142,6 +142,19 @@ impl EnchantCatalog {
         }
     }
 
+    /// Add or replace a row the server sent for an enchant this client's DBC lacks (RustWrath
+    /// H01-06: live `spellitemenchantment_dbc` rows and the server-only bands). No glow: the
+    /// server sends no ItemVisuals id. `min_level` 0 means no requirement.
+    pub fn insert_row(&mut self, enchant_id: u32, name: String, flags: u32, min_level: u32) {
+        self.names.insert(enchant_id, name);
+        self.flags.insert(enchant_id, flags);
+        if min_level > 0 {
+            self.min_levels.insert(enchant_id, min_level);
+        } else {
+            self.min_levels.remove(&enchant_id);
+        }
+    }
+
     /// `(enchant id, ItemVisuals id)` for the rows that carry one, in no order.
     pub fn iter_visuals(&self) -> impl Iterator<Item = (u32, i32)> + '_ {
         self.visuals.iter().map(|(k, v)| (*k, *v))

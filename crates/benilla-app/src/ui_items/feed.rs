@@ -537,9 +537,11 @@ pub(super) fn feed_random_properties(
             }
         }
         // The enchant names a link's bare id reads (`0x52c9f2`): every named row, as the builder's
-        // loop tests no flag before it prints the name (`0x52ca23`..`0x52ca8b`).
+        // loop tests no flag before it prints the name (`0x52ca23`..`0x52ca8b`). Pushed again when
+        // the catalog changes: the server adds rows this client's DBC lacks (`RWENCH`, H01-06).
+        let catalog_changed = enchants.as_ref().is_some_and(|e| e.is_changed());
         if let Some(enchants) = enchants.as_deref() {
-            if !*names_pushed.get(script) {
+            if !*names_pushed.get(script) || catalog_changed {
                 let names: std::collections::HashMap<u32, String> = enchants
                     .0
                     .iter_names()
