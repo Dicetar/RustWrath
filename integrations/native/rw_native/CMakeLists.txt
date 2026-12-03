@@ -33,6 +33,7 @@ list(REMOVE_DUPLICATES AC_INCLUDE_DIRS)
 set(RW_NATIVE_SOURCES loader.cpp)
 # Table modules live in the implementation DLL only; the shim never registers one.
 set(RW_NATIVE_TABLE_SOURCES
+    item_template.cpp
     gameobject_template.cpp
     creature_model.cpp
     enchant.cpp)
