@@ -90,7 +90,7 @@ local K = {
     HIDDEN_CHANCE = 0.01, HIDDEN_LEGENDARY = 0.15, HIDDEN_WEIGHT = 2,
 
     -- Recipes.
-    SINGLE_CHANCE = 0.7, -- an anchor gets one single-essence recipe
+    SINGLE_CHANCE = 0.15, -- per effect, while its anchor has no single-essence recipe yet
     SIZE2_CHANCE = 0.55, -- else 2 essences, else 3
     RATIO_MAX = 3,
 
@@ -143,6 +143,11 @@ WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_item` ("
     .. " `kind` VARCHAR(8) NOT NULL, `form` VARCHAR(8) NOT NULL, `data` VARCHAR(500) NOT NULL,"
     .. " `name` VARCHAR(100) NOT NULL"
     .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy (essences): brew, sludge and extract item types'")
+-- Recipes are rolled once and kept: a later wave adding effects must never change a recipe
+-- someone already discovered.
+WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_recipe` ("
+    .. "`effect` VARCHAR(32) NOT NULL PRIMARY KEY, `essences` VARCHAR(100) NOT NULL"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy (essences): each effect''s recipe, essence:ratio,...'")
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_reagent` ("
     .. "`guid` INT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, `essence` VARCHAR(8) NOT NULL,"
     .. " `amount_known` SMALLINT NULL, PRIMARY KEY (`guid`, `entry`, `essence`)"
@@ -237,57 +242,124 @@ end
 
 -- Recipes: every effect has its anchor; the seed rolls its size (one single-essence recipe per
 -- anchor at most), partners and ratios. No two recipes share an essence set.
-local function build_recipes()
-    local used, by_anchor, anchors = {}, {}, {}
-    for _, eff in ipairs(C.effect_list) do
-        if not by_anchor[eff.anchor] then
-            by_anchor[eff.anchor] = {}
-            table.insert(anchors, eff.anchor)
-        end
-        table.insert(by_anchor[eff.anchor], eff)
+-- The essence set of a recipe ("decay+heat") and its exact shape ("decay+heat=1:2", ratios in
+-- lowest terms). Two recipes may share a set but never a shape: the pot's proportions pick the
+-- closest shape (see form_pot).
+local function gcd(a, b)
+    while b > 0 do
+        a, b = b, a % b
     end
-    for _, anchor in ipairs(anchors) do
-        local list = by_anchor[anchor]
-        local single = rand("single", anchor) < K.SINGLE_CHANCE and randint(1, #list, "single-pick", anchor) or nil
-        for i, eff in ipairs(list) do
-            local size = (i == single) and 1 or (rand("size", eff.id) < K.SIZE2_CHANCE and 2 or 3)
-            local essences, key
-            for try = 1, 400 do
-                local want = size + (try > 200 and 1 or 0)
-                want = math.min(3, want)
-                essences = { anchor }
-                local picked = { [anchor] = true }
-                for n = 1, 60 do
-                    if #essences >= want then
-                        break
-                    end
-                    local e = C.essence_list[randint(1, #C.essence_list, "partner", eff.id, try, n)].id
-                    if not picked[e] then
-                        picked[e] = true
-                        table.insert(essences, e)
-                    end
-                end
-                local sorted = {}
-                for _, e in ipairs(essences) do
-                    table.insert(sorted, e)
-                end
-                table.sort(sorted)
-                key = table.concat(sorted, "+")
-                if not used[key] then
+    return a
+end
+
+local function recipe_keys(essences, ratio)
+    local sorted = {}
+    for _, e in ipairs(essences) do
+        table.insert(sorted, e)
+    end
+    table.sort(sorted)
+    local g = 0
+    for _, e in ipairs(sorted) do
+        g = gcd(ratio[e], g)
+    end
+    local parts = {}
+    for _, e in ipairs(sorted) do
+        table.insert(parts, tostring(math.floor(ratio[e] / math.max(1, g)))) -- Lua 5.2: no //
+    end
+    local set = table.concat(sorted, "+")
+    return set, set .. "=" .. table.concat(parts, ":")
+end
+
+local function encode_recipe(essences, ratio)
+    local parts = {}
+    for _, e in ipairs(essences) do
+        table.insert(parts, e .. ":" .. ratio[e])
+    end
+    return table.concat(parts, ",")
+end
+
+-- Stored recipes are used as they are; an effect without one rolls it from its own id (never from
+-- its place in the list, so adding effects can't change another's roll) and stores it. Free
+-- essence sets are tried first; when the anchor's sets run out, a used set with a new shape.
+local function build_recipes()
+    local valid = {}
+    for _, e in ipairs(C.essence_list) do
+        valid[e.id] = true
+    end
+    local stored = {}
+    local q = WorldDBQuery("SELECT `effect`, `essences` FROM `rw_alch2_recipe`")
+    if q then
+        repeat
+            stored[q:GetString(0)] = q:GetString(1)
+        until not q:NextRow()
+    end
+    local used_set, used_shape, single_of = {}, {}, {}
+    local function add(eff, essences, ratio)
+        local set, shape = recipe_keys(essences, ratio)
+        used_set[set], used_shape[shape] = true, true
+        if #essences == 1 then
+            single_of[essences[1]] = true
+        end
+        local recipe = { id = eff.id, effect = eff, essences = essences, ratio = ratio, size = #essences,
+            set = set, shape = shape, order = #C.recipes + 1 }
+        table.insert(C.recipes, recipe)
+        table.insert(C.by_size[recipe.size], recipe)
+        C.recipe[eff.id] = recipe
+    end
+    -- Stored first, so the rolls below avoid them.
+    local missing = {}
+    for _, eff in ipairs(C.effect_list) do
+        local essences, ratio, ok = {}, {}, stored[eff.id] ~= nil
+        for pair in (stored[eff.id] or ""):gmatch("[^,]+") do
+            local e, n = pair:match("^(%a+):(%d+)$")
+            if e and valid[e] and not ratio[e] then
+                table.insert(essences, e)
+                ratio[e] = tonumber(n)
+            else
+                ok = false
+            end
+        end
+        if ok and #essences > 0 then
+            add(eff, essences, ratio)
+        else
+            table.insert(missing, eff)
+        end
+    end
+    for _, eff in ipairs(missing) do
+        local anchor = eff.anchor
+        local size
+        if not single_of[anchor] and rand("single", eff.id) < K.SINGLE_CHANCE then
+            size = 1
+        else
+            size = rand("size", eff.id) < K.SIZE2_CHANCE and 2 or 3
+        end
+        local essences, ratio
+        for try = 1, 600 do
+            local want = (size == 1 and try > 1) and 2 or size
+            essences, ratio = { anchor }, {}
+            local picked = { [anchor] = true }
+            for n = 1, 60 do
+                if #essences >= want then
                     break
                 end
+                local e = C.essence_list[randint(1, #C.essence_list, "partner", eff.id, try, n)].id
+                if not picked[e] then
+                    picked[e] = true
+                    table.insert(essences, e)
+                end
             end
-            used[key] = true
-            local ratio = {}
             for _, e in ipairs(essences) do
-                ratio[e] = randint(1, K.RATIO_MAX, "ratio", eff.id, e)
+                ratio[e] = randint(1, K.RATIO_MAX, "ratio", eff.id, e, try)
             end
-            local recipe = { id = eff.id, effect = eff, essences = essences, ratio = ratio, size = #essences,
-                order = #C.recipes + 1 }
-            table.insert(C.recipes, recipe)
-            table.insert(C.by_size[recipe.size], recipe)
-            C.recipe[eff.id] = recipe
+            local set, shape = recipe_keys(essences, ratio)
+            -- A free set first; after 200 tries a used set with a shape of its own will do.
+            if not used_shape[shape] and (not used_set[set] or try > 200) then
+                break
+            end
         end
+        add(eff, essences, ratio)
+        WorldDBQuery(string.format("INSERT IGNORE INTO `rw_alch2_recipe` (`effect`, `essences`) VALUES ('%s', '%s')",
+            eff.id, encode_recipe(essences, ratio)))
     end
 end
 
@@ -994,20 +1066,44 @@ local function form_pot(pot, skill)
         end
     end
     -- Recipes use essences up: three essences, then two, then one; within a size the one that
-    -- forms the most sets goes first.
+    -- forms the most sets goes first. Recipes sharing an essence set compete on proportions: only
+    -- the shape closest to the pot's own mix of those essences may form.
     local done = {}
+    local function misfit(recipe)
+        local have, want = 0, 0
+        for _, e in ipairs(recipe.essences) do
+            have = have + (totals[e] or 0)
+            want = want + recipe.ratio[e]
+        end
+        local d = 0
+        for _, e in ipairs(recipe.essences) do
+            d = d + math.abs((totals[e] or 0) / math.max(1, have) - recipe.ratio[e] / want)
+        end
+        return d
+    end
     for size = 3, 1, -1 do
         while true do
-            local best, best_sets = nil, 0
+            local fit = {} -- essence set -> the closest-shaped recipe that can form
             for _, recipe in ipairs(C.by_size[size]) do
                 if not done[recipe.id] then
                     local sets = math.huge
                     for _, e in ipairs(recipe.essences) do
                         sets = math.min(sets, math.floor((totals[e] or 0) / recipe.ratio[e]))
                     end
-                    if sets > best_sets then
-                        best, best_sets = recipe, sets
+                    if sets > 0 then
+                        local d = misfit(recipe)
+                        local cur = fit[recipe.set]
+                        if not cur or d < cur.d or (d == cur.d and recipe.order < cur.recipe.order) then
+                            fit[recipe.set] = { recipe = recipe, sets = sets, d = d }
+                        end
                     end
+                end
+            end
+            local best, best_sets = nil, 0
+            for _, recipe in ipairs(C.by_size[size]) do
+                local f = fit[recipe.set]
+                if f and f.recipe == recipe and f.sets > best_sets then
+                    best, best_sets = recipe, f.sets
                 end
             end
             if not best then
