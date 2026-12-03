@@ -59,6 +59,17 @@ pub(crate) fn rederive<M>(app: &mut App, systems: impl IntoScheduleConfigs<Sched
     app.add_systems(First, systems.in_set(Rederive));
 }
 
+/// Adds `systems` to `PreUpdate` on the frame a patch is announced: after the [`Rederive`]
+/// derivers' deferred commands (a reloaded catalog) have applied in `First`. For data layered on a
+/// re-derived store, such as the server-fed rows over the reloaded spell catalog.
+pub(crate) fn after_rederive<M>(
+    app: &mut App,
+    systems: impl IntoScheduleConfigs<ScheduleSystem, M>,
+) {
+    gate(app);
+    app.add_systems(PreUpdate, systems.run_if(on_message::<LiveCodePatched>));
+}
+
 /// The patch message and the set's gate, once per app.
 fn gate(app: &mut App) {
     if app.world().contains_resource::<Messages<LiveCodePatched>>() {

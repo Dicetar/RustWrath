@@ -117,11 +117,7 @@ fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::Chat(message) = ev else {
         return;
     };
-    if !message.text.contains(PREFIX) {
-        return;
-    }
-    if !message.is_addon() {
-        warn!("net: RWROW not an addon message: {:?}", message.text);
+    if !message.is_addon() || !message.text.starts_with(PREFIX) {
         return;
     }
     let Some(row) = parse(&message.text) else {
@@ -129,10 +125,14 @@ fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     if apply(world, &row) {
-        info!(
+        debug!(
             "net: RWROW {} {} - applied the server's row",
             row.table, row.id
         );
+        world
+            .get_resource_or_insert_with(AppliedRows::default)
+            .0
+            .insert((row.table.clone(), row.id), row);
     } else {
         warn!(
             "net: RWROW {} {} - no store on this client took it (fields {:?})",
@@ -141,9 +141,26 @@ fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
+/// Every row applied this session, the newest per table and id. A live patch reloads the spell
+/// catalog from `Spell.dbc` (`live_code::Rederive`), which drops server-fed spells; they are
+/// applied again on that frame, once the reloaded catalog is in.
+#[derive(Resource, Default)]
+pub(crate) struct AppliedRows(HashMap<(String, u32), Row>);
+
+fn reapply_after_patch(world: &mut World) {
+    let rows: Vec<Row> = match world.get_resource::<AppliedRows>() {
+        Some(applied) => applied.0.values().cloned().collect(),
+        None => return,
+    };
+    for row in &rows {
+        apply(world, row);
+    }
+}
+
 /// Register the row handler beside the live-template notices.
 pub(crate) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::Chat, on_row);
+    crate::live_code::after_rederive(app, reapply_after_patch);
 }
 
 #[cfg(test)]
