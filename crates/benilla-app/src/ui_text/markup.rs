@@ -309,7 +309,7 @@ mod markup_tests {
     #[test]
     fn an_inline_texture_is_one_stand_in_character_carrying_its_size() {
         let lines = parse_markup(
-            "a|TInterface\\Icons\\Foo:16:12|t|cffff0000b|TInterface\\Icons\\Bar|t|r",
+            "a|TInterface\\Icons\\Foo:16:12|t|cffff0000b|TInterface\\Icons\\Bar|t",
             WHITE,
         );
         assert_eq!(lines[0].len(), 2);
