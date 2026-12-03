@@ -126,6 +126,21 @@ for i, s in ipairs(SHAPES) do
     SHAPE_ID[s.key] = s.id
 end
 
+-- Throw spells (phase 3, aiming): the use spell of flask and smoke brews. A ground-targeted
+-- dummy (Targets 0x40, implicit target 87 TARGET_DEST_DEST) with the Iron Grenade's throw visual,
+-- so the client raises its ground cursor with the area's circle and sends the point; the
+-- spell itself does nothing, and rustwrath_alchemy.lua's cast hook reads the point with
+-- spell:GetTargetDest() and sets the brew off there when the flask lands. Range and radius are
+-- SpellRange/SpellRadius ids: flask 25 yd (34) and 6 yd (29), smoke 20 yd (3) and 8 yd (14).
+local THROW_VISUAL, THROW_SPEED = 3819, 25
+local THROWS = {
+    flask = { id = 858100, name = "Throw Flask", range = 34, radius = 29, icon = "INV_Misc_Bomb_08",
+        text = "Throw the flask at a point: it shatters in a 6 yard splash." },
+    smoke = { id = 858101, name = "Throw Smoke", range = 3, radius = 14, icon = "INV_Misc_Bomb_05",
+        text = "Throw the smoke at a point: an 8 yard cloud that lingers." },
+}
+E.THROW_SPEED = THROW_SPEED
+
 local READY = {} -- shape id -> true once the server has it
 
 local function log(text)
@@ -151,6 +166,40 @@ local function columns()
     return COLUMNS
 end
 
+-- One INSERT ... SELECT that copies a shell row with the given column changes.
+local function clone_sql(changes, from)
+    local list = {}
+    for _, name in ipairs(columns()) do
+        table.insert(list, changes[name] or ("`" .. name .. "`"))
+    end
+    return string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
+        table.concat(list, ", "), from)
+end
+
+local function sql_text(text)
+    return "'" .. text:gsub("\\", "\\\\"):gsub("'", "''") .. "'"
+end
+
+local function throw_sql(t)
+    return clone_sql({
+        ID = tostring(t.id),
+        Name_Lang_enUS = sql_text(t.name),
+        Description_Lang_enUS = sql_text(t.text),
+        Targets = "64",
+        ImplicitTargetA_1 = "87",
+        ImplicitTargetB_1 = "0",
+        Effect_1 = "3", -- dummy: the cast hook does the work
+        EffectAura_1 = "0",
+        EffectRadiusIndex_1 = tostring(t.radius),
+        RangeIndex = tostring(t.range),
+        CastingTimeIndex = "1",
+        DurationIndex = "0",
+        SpellVisualID_1 = tostring(THROW_VISUAL),
+        Speed = tostring(THROW_SPEED),
+        SchoolMask = "1",
+    }, CLONE_NUKE)
+end
+
 -- One INSERT ... SELECT that copies the shell row with this shape's changes.
 local function shape_sql(s)
     local instant = s.from == CLONE_NUKE or s.from == CLONE_HEAL
@@ -171,12 +220,7 @@ local function shape_sql(s)
     if s.school then
         changes.SchoolMask = tostring(s.school)
     end
-    local list = {}
-    for _, name in ipairs(columns()) do
-        table.insert(list, changes[name] or ("`" .. name .. "`"))
-    end
-    return string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
-        table.concat(list, ", "), s.from or CLONE_SELF_AURA)
+    return clone_sql(changes, s.from or CLONE_SELF_AURA)
 end
 
 -- Creates missing shape rows and loads every shape that the server does not have yet. Runs from a
@@ -192,16 +236,23 @@ function E.ensure_shapes()
     end
     -- Rows first; then every shape the server does not have yet, in contiguous runs, so the spell
     -- post-processing runs once per run instead of once per shape.
-    local made, loaded, missing = 0, 0, {}
+    local rows = {}
     for _, s in ipairs(SHAPES) do
-        if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. s.id) then
-            WorldDBQuery(shape_sql(s))
+        table.insert(rows, { id = s.id, sql = shape_sql })
+    end
+    for _, base in ipairs({ "flask", "smoke" }) do
+        table.insert(rows, { id = THROWS[base].id, sql = throw_sql, row = THROWS[base] })
+    end
+    local made, loaded, missing = 0, 0, {}
+    for _, r in ipairs(rows) do
+        if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. r.id) then
+            WorldDBQuery(r.sql(r.row or SHAPES[r.id - SHAPE_FIRST + 1]))
             made = made + 1
         end
-        if GetSpellInfo(s.id) then
-            READY[s.id] = true
+        if GetSpellInfo(r.id) then
+            READY[r.id] = true
         else
-            table.insert(missing, s.id)
+            table.insert(missing, r.id)
         end
     end
     local i = 1
@@ -226,8 +277,25 @@ function E.ensure_shapes()
     for _ in pairs(READY) do
         ready = ready + 1
     end
-    log(string.format("effect shapes: %d created, %d loaded live, %d of %d ready", made, loaded, ready, #SHAPES))
-    return ready == #SHAPES
+    log(string.format("effect shapes and throws: %d created, %d loaded live, %d of %d ready", made, loaded,
+        ready, #rows))
+    return ready == #rows
+end
+
+-- The use spell for a brew base: the throw spell for flask and smoke once it is live, else nil
+-- (the item falls back to the self-cast dummy and the old aim: selection or 8 yd ahead).
+function E.throw_spell(base)
+    local t = THROWS[base]
+    return t and READY[t.id] and t.id or nil
+end
+
+-- Which base a throw spell belongs to, for the cast hook.
+function E.throw_base(spell_id)
+    for base, t in pairs(THROWS) do
+        if t.id == spell_id then
+            return base
+        end
+    end
 end
 
 -- Sends every shape's name and icon to one RustWrath client (`RWROW spell_dbc`), so its aura bar
@@ -243,6 +311,14 @@ function E.send_displays(player)
                 { "name", d[1] }, { "icon", ICON .. d[2] }, { "school_mask", s.school or 1 },
             })
         end
+    end
+    -- The throws' targeting, so the client raises the ground cursor with the right circle.
+    for _, t in pairs(THROWS) do
+        rw_native_send_row(player, "spell_dbc", t.id, {
+            { "name", t.name }, { "icon", ICON .. t.icon }, { "school_mask", 1 },
+            { "targets", 64 }, { "implicit_target", 87 }, { "range_index", t.range },
+            { "radius_index", t.radius }, { "description", t.text },
+        })
     end
 end
 

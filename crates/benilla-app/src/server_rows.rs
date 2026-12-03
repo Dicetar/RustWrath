@@ -10,6 +10,9 @@
 //! Tables handled:
 //! - `spellitemenchantment_dbc` (H01-06): `name`, `flags`, `min_level` into the enchant catalog,
 //!   so a live-added or server-only enchant gets its tooltip line.
+//! - `spell_dbc` (H01-05): `name`, `icon`, `school_mask`, `description`, and the targeting
+//!   fields `targets`, `implicit_target`, `range_index`, `radius_index` (alchemy's aimed throws
+//!   raise the ground cursor from them).
 
 use std::collections::HashMap;
 
@@ -85,32 +88,50 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
         // and tooltips can draw it. `school_mask` is Wrath's SchoolMask; the display keeps the
         // index of its lowest school.
         "spell_dbc" => {
-            let Some(name) = row.text("name").filter(|n| !n.is_empty()) else {
+            let Some((display, school_mask)) = spell_display(row) else {
                 return false;
             };
             let Some(mut spells) = world.get_resource_mut::<crate::ui_action::Spells>() else {
                 return false;
-            };
-            let school_mask = row.number("school_mask");
-            let display = benilla_formats::SpellDisplay {
-                id: row.id,
-                name: name.to_string(),
-                icon: row
-                    .text("icon")
-                    .filter(|i| !i.is_empty())
-                    .map(str::to_string),
-                school: if school_mask == 0 {
-                    0
-                } else {
-                    school_mask.trailing_zeros()
-                },
-                ..Default::default()
             };
             spells.catalog.insert_display(display, school_mask);
             true
         }
         _ => false,
     }
+}
+
+/// A `spell_dbc` row as the catalog's display record, with its school mask; `None` without a name.
+fn spell_display(row: &Row) -> Option<(benilla_formats::SpellDisplay, u32)> {
+    let name = row.text("name").filter(|n| !n.is_empty())?;
+    let school_mask = row.number("school_mask");
+    let implicit = row.number("implicit_target");
+    let display = benilla_formats::SpellDisplay {
+        id: row.id,
+        name: name.to_string(),
+        icon: row
+            .text("icon")
+            .filter(|i| !i.is_empty())
+            .map(str::to_string),
+        description: row
+            .text("description")
+            .filter(|d| !d.is_empty())
+            .map(str::to_string),
+        school: if school_mask == 0 {
+            0
+        } else {
+            school_mask.trailing_zeros()
+        },
+        // Targeting (alchemy's aimed throws): `targets` 0x40 with a `radius_index`
+        // raises the ground cursor with that circle; `range_index` bounds it.
+        targets: row.number("targets"),
+        implicit_target_a1: implicit,
+        effect_implicit_target_a: [implicit, 0, 0],
+        range_index: row.number("range_index"),
+        effect_radius_index: [row.number("radius_index"), 0, 0],
+        ..Default::default()
+    };
+    Some((display, school_mask))
 }
 
 fn on_row(In(ev): In<SessionEvent>, world: &mut World) {
@@ -186,6 +207,19 @@ mod tests {
             parse("RWROW\tspellitemenchantment_dbc\t100600\tbroken"),
             None
         );
+    }
+
+    #[test]
+    fn a_throw_row_raises_the_ground_cursor() {
+        let row = parse(
+            "RWROW\tspell_dbc\t858100\tname=Throw Flask\ticon=Interface\\Icons\\INV_Misc_Bomb_08\tschool_mask=1\ttargets=64\timplicit_target=87\trange_index=34\tradius_index=29",
+        )
+        .expect("a row");
+        let (def, school_mask) = spell_display(&row).expect("a display");
+        assert_eq!(school_mask, 1);
+        assert_eq!(def.range_index, 34);
+        assert_eq!(def.effect_radius_index[0], 29);
+        assert_eq!(crate::spell::cast_target::cast_target_mask(&def), 0x40);
     }
 
     #[test]

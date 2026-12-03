@@ -46,6 +46,7 @@ local ADDON_EVENT_ON_MESSAGE = 30
 local CHAT_MSG_WHISPER = 7
 local PLAYER_EVENT_ON_LOGIN = 3
 local PLAYER_EVENT_ON_COMMAND = 42
+local PLAYER_EVENT_ON_SPELL_CAST = 5
 
 local STATION_RANGE = 6 -- yards from a cooking fire or an alchemy lab
 local FOCUS_COOKING_FIRE, FOCUS_ALCHEMY_LAB = 4, 663 -- SpellFocusObject.dbc
@@ -1004,6 +1005,8 @@ local BASE_COOLDOWN = { potion = 60000, flask = 10000, salve = 30000, trap = 200
 local TIER_STRENGTH = { 9, 7, 5, 3, 1.5 }
 
 local ITEMS = {} -- entry -> { kind, base, effects, volatile, misfire, name }
+local THROWN = {} -- entry -> true: a flask or smoke item whose use spell is the aimed throw
+local PENDING = {} -- player guid low -> { brew, base }: a throw waiting for its cast's point
 
 -- Two independent 32-bit FNV-style hashes (Lua 5.2: bit32, and products kept below 2^53).
 local function fnv16(text)
@@ -1136,7 +1139,8 @@ local function make_item(kind, base, hash, name, description, quality, spell, co
     local template = ITEM_TEMPLATE[kind == "extract" and "extract" or base]
     local changes = {
         entry = tostring(entry), name = sql_text(name), description = sql_text(description),
-        Quality = tostring(quality), Flags = "0", stackable = "20", maxcount = "0", bonding = "0",
+        -- 40: the server's stack sizes were doubled (2026-12-03), brews with them.
+        Quality = tostring(quality), Flags = "0", stackable = "40", maxcount = "0", bonding = "0",
         BuyPrice = "0", SellPrice = "25", RequiredLevel = "0",
         -- The templates' own requirements (Engineering for grenades and mines, First Aid for
         -- bandages) must not carry over: anyone may use a brew.
@@ -1162,6 +1166,10 @@ local function make_item(kind, base, hash, name, description, quality, spell, co
         .. " VALUES ('%s', %d, '%s', '%s', %s, %s)", hash, entry, kind, base, sql_text(encode(item)), sql_text(name)))
     item.name = name
     ITEMS[entry] = item
+    local E = RUSTWRATH_ALCHEMY_EFFECTS
+    if E and spell == E.throw_spell(base) then
+        THROWN[entry] = true
+    end
     if spell > 0 then
         RegisterItemEvent(entry, ITEM_EVENT_ON_USE, on_item_use)
     end
@@ -1196,8 +1204,11 @@ local function brew_item(r, volatile)
     end
     local quality = synergy and 4 or (#effects >= 3 and 3 or 2)
     local cooldown = math.floor((BASE_COOLDOWN[r.base.id] or 30000) * (1 + 0.1 * (5 - strongest)))
+    -- Flask and smoke are aimed (the throw spell's ground cursor); the rest use the self dummy.
+    local E = RUSTWRATH_ALCHEMY_EFFECTS
+    local spell = E and E.throw_spell(r.base.id) or 18282
     return make_item("brew", r.base.id, hash, brew_name(r.base.name, effects, hash),
-        brew_description(effects, volatile), quality, 18282, cooldown, item)
+        brew_description(effects, volatile), quality, spell, cooldown, item)
 end
 
 local function sludge_item(base)
@@ -1207,8 +1218,10 @@ local function sludge_item(base)
         return entry
     end
     local item = { kind = "sludge", base = base.id, effects = {}, volatile = false, misfire = 0 }
+    local E = RUSTWRATH_ALCHEMY_EFFECTS
     return make_item("sludge", base.id, hash, "Sludge (" .. base.name .. ")",
-        "Something went wrong in the pot. It still does a little something.", 0, 18282, 10000, item)
+        "Something went wrong in the pot. It still does a little something.", 0,
+        E and E.throw_spell(base.id) or 18282, 10000, item)
 end
 
 local function extract_item(quality_id, strength)
@@ -1283,6 +1296,18 @@ local function random_quality()
     return C.ordinary[math.random(1, #C.ordinary)]
 end
 
+-- Says which of a use's effects are not live yet, so they did nothing.
+local function report_not_live(player, notes)
+    if not notes or #notes == 0 then
+        return
+    end
+    local names = {}
+    for _, n in ipairs(notes) do
+        table.insert(names, C.quality[n] and C.quality[n].name or n)
+    end
+    say(player, "Not live yet, so they did nothing: " .. table.concat(names, ", ") .. ".")
+end
+
 on_item_use = function(_, player, item_obj, target)
     local entry = item_obj:GetEntry()
     local item = ITEMS[entry]
@@ -1290,6 +1315,7 @@ on_item_use = function(_, player, item_obj, target)
     if not item or not E then
         return
     end
+    PENDING[player:GetGUIDLow()] = nil
     local who = player
     if item.base == "salve" then
         local sel = player:GetSelection()
@@ -1331,8 +1357,13 @@ on_item_use = function(_, player, item_obj, target)
         end
     end
     if not notes then
-        if item.base == "flask" or item.base == "smoke" then
-            -- Thrown at the selected unit when it is in range, else 8 yd ahead.
+        if THROWN[entry] then
+            -- Aimed: the throw spell's cast carries the point the player picked with the ground
+            -- cursor; on_throw_cast sets the brew off there. The cast consumes the item.
+            PENDING[player:GetGUIDLow()] = { brew = brew, base = item.base }
+            return
+        elseif item.base == "flask" or item.base == "smoke" then
+            -- An item made before aiming: thrown at the selected unit in range, else 8 yd ahead.
             local reach = item.base == "flask" and 25 or 20
             local x, y, z
             local sel = player:GetSelection()
@@ -1358,13 +1389,41 @@ on_item_use = function(_, player, item_obj, target)
             notes = E.apply(who, brew)
         end
     end
-    if #notes > 0 then
-        local names = {}
-        for _, n in ipairs(notes) do
-            table.insert(names, C.quality[n] and C.quality[n].name or n)
-        end
-        say(player, "Not live yet, so they did nothing: " .. table.concat(names, ", ") .. ".")
+    report_not_live(player, notes)
+end
+
+-- PLAYER_EVENT_ON_SPELL_CAST for the throw spells: read the cast's point and set the parked
+-- brew off there once the flask has flown (the spell's speed). Without a point (a client that
+-- sent none) it lands 8 yd ahead. The player object is only valid in this hook, so the landing
+-- looks the player up again by GUID.
+local function on_throw_cast(_, player, spell)
+    local E = effects_api()
+    local base = E and E.throw_base(spell:GetEntry())
+    if not base then
+        return
     end
+    local parked = PENDING[player:GetGUIDLow()]
+    PENDING[player:GetGUIDLow()] = nil
+    if not parked or parked.base ~= base then
+        return -- a misfire already went off at the player's feet
+    end
+    local px, py, pz = player:GetX(), player:GetY(), player:GetZ()
+    local x, y, z = spell:GetTargetDest()
+    if not x then
+        local o = player:GetO()
+        x, y, z = px + 8 * math.cos(o), py + 8 * math.sin(o), pz
+    end
+    local flight = math.sqrt((x - px) ^ 2 + (y - py) ^ 2 + (z - pz) ^ 2) / E.THROW_SPEED
+    local guid = player:GetGUID()
+    CreateLuaEvent(function()
+        local user = GetPlayerByGUID(guid)
+        if not user then
+            return
+        end
+        local notes = base == "flask" and E.flask(user, parked.brew, x, y, z)
+            or E.smoke(user, parked.brew, x, y, z)
+        report_not_live(user, notes)
+    end, math.max(1, math.floor(flight * 1000)), 1)
 end
 
 -- Brewing ---------------------------------------------------------------------------------------
@@ -1567,14 +1626,81 @@ end
 
 local function on_login(_, player)
     WINDOW[player:GetGUIDLow()] = nil
+    PENDING[player:GetGUIDLow()] = nil
     if catalog() and type(rw_native_apply) == "function" then
         later(player, pay_owed)
+    end
+    -- The shapes' auras and the throws' targeting, before the first use (not only when the
+    -- alchemy window opens): a throw needs its row for the client to raise the ground cursor.
+    local E = effects_api()
+    if E then
+        E.send_displays(player)
     end
 end
 
 RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)
 RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, on_command)
 RegisterPlayerEvent(PLAYER_EVENT_ON_LOGIN, on_login)
+RegisterPlayerEvent(PLAYER_EVENT_ON_SPELL_CAST, on_throw_cast)
+
+-- Loads item_template entries again live, in contiguous runs (one table re-read per run).
+-- Returns how many were loaded.
+local function reload_items(entries)
+    local done, i = 0, 1
+    while i <= #entries do
+        local first, last = entries[i], entries[i]
+        while entries[i + 1] == last + 1 do
+            i = i + 1
+            last = entries[i]
+        end
+        if rw_native_apply_range("item_template", first, last) then
+            done = done + (last - first + 1)
+        end
+        i = i + 1
+    end
+    return done
+end
+
+-- Flask and smoke items made before aiming (2026-12-03) still use the self dummy: point them at
+-- their throw spell in the DB, load them again live, and mark every aimed item type.
+local function aim_items(E)
+    local stale, ids = {}, {}
+    for _, base in ipairs({ "flask", "smoke" }) do
+        local spell = E.throw_spell(base)
+        if spell then
+            ids[base] = spell
+            local q = WorldDBQuery(string.format("SELECT t.`entry` FROM `item_template` t JOIN `rw_alchemy_item` a"
+                .. " ON a.`entry` = t.`entry` WHERE a.`base` = '%s' AND a.`kind` <> 'extract'"
+                .. " AND t.`spellid_1` <> %d ORDER BY t.`entry`", base, spell))
+            if q then
+                local entries = {}
+                repeat
+                    table.insert(entries, q:GetUInt32(0))
+                until not q:NextRow()
+                WorldDBQuery(string.format("UPDATE `item_template` SET `spellid_1` = %d WHERE `entry` IN (%s)",
+                    spell, table.concat(entries, ",")))
+                for _, entry in ipairs(entries) do
+                    table.insert(stale, entry)
+                end
+            end
+        end
+    end
+    if #stale > 0 and type(rw_native_apply_range) == "function" then
+        table.sort(stale)
+        log("aimed " .. reload_items(stale) .. " of " .. #stale .. " flask and smoke items")
+    end
+    for _, base in ipairs({ "flask", "smoke" }) do
+        if ids[base] then
+            local q = WorldDBQuery(string.format("SELECT t.`entry` FROM `item_template` t JOIN `rw_alchemy_item` a"
+                .. " ON a.`entry` = t.`entry` WHERE a.`base` = '%s' AND t.`spellid_1` = %d", base, ids[base]))
+            if q then
+                repeat
+                    THROWN[q:GetUInt32(0)] = true
+                until not q:NextRow()
+            end
+        end
+    end
+end
 
 -- Phase 2 setup, once every script has loaded (the effects file loads after this one): the
 -- known item types, their use handlers, and the effect shapes (world-update slot).
@@ -1595,20 +1721,8 @@ CreateLuaEvent(function()
         WorldDBQuery("UPDATE `item_template` SET `RequiredSkill` = 0, `RequiredSkillRank` = 0, `requiredspell` = 0,"
             .. " `RequiredReputationFaction` = 0, `RequiredReputationRank` = 0"
             .. " WHERE `entry` IN (" .. table.concat(entries, ",") .. ")")
-        -- Contiguous runs, so each table re-read covers a run instead of one item.
-        local fixed, i = 0, 1
-        while i <= #entries do
-            local first, last = entries[i], entries[i]
-            while entries[i + 1] == last + 1 do
-                i = i + 1
-                last = entries[i]
-            end
-            if rw_native_apply_range("item_template", first, last) then
-                fixed = fixed + (last - first + 1)
-            end
-            i = i + 1
-        end
-        log("cleared inherited requirements on " .. fixed .. " of " .. #entries .. " alchemy items")
+        log("cleared inherited requirements on " .. reload_items(entries) .. " of " .. #entries
+            .. " alchemy items")
     end
     local count = 0
     for entry, item in pairs(ITEMS) do
@@ -1620,6 +1734,7 @@ CreateLuaEvent(function()
     local E = effects_api()
     if E then
         E.ensure_shapes()
+        aim_items(E)
     else
         log("phase 2 effects file (rustwrath_alchemy_effects.lua) is not loaded")
     end
