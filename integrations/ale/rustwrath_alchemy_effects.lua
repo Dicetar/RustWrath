@@ -317,7 +317,16 @@ function E.send_displays(player)
             })
         end
     end
-    -- The throws' targeting, so the client raises the ground cursor with the right circle.
+    E.send_throws(player)
+end
+
+-- The throws' targeting, so the client raises the ground cursor with the right circle. Three
+-- rows: cheap enough to send to everyone in world when the script loads, so a client already in
+-- world when the throws went live gets them too (found live: no circle until a relog).
+function E.send_throws(player)
+    if type(rw_native_send_row) ~= "function" then
+        return
+    end
     for _, t in pairs(THROWS) do
         rw_native_send_row(player, "spell_dbc", t.id, {
             { "name", t.name }, { "icon", ICON .. t.icon }, { "school_mask", 1 },

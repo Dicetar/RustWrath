@@ -1755,6 +1755,11 @@ CreateLuaEvent(function()
     if E then
         E.ensure_shapes()
         aim_items(E)
+        local players = GetPlayersInWorld() or {}
+        for _, player in ipairs(players) do
+            E.send_throws(player)
+        end
+        log("throw targeting sent to " .. #players .. " players in world")
     else
         log("phase 2 effects file (rustwrath_alchemy_effects.lua) is not loaded")
     end
