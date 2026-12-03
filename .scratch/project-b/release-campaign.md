@@ -197,31 +197,34 @@ close them.
 ## H01 live-template series (2026-12-03)
 
 The server's startup-only world tables are being made live-loadable through a native module
-(`integrations/native/rw_native/`), not through a rebuild. Source state at `f9afac9b3`:
+(`integrations/native/rw_native/`), not through a rebuild. Deployment bridge:
+`integrations/ale/rw_native.lua` loads the module, applies a row or range and sends the
+`RWNATIVE` notice.
 
-Deployment bridge: `integrations/ale/rw_native.lua` (`f9afac9b3`) loads the module, applies a row
-or range and sends the `RWNATIVE` notice; the owner copies it to `run/lua_scripts` with the built
-DLLs. H01-03 is the only table still owned by another agent; H01-05 is blocked on the owner's
-hook/surgery decision.
+2026-12-03 (task note `handoffs/2026-12-03-h01-finish.md`): the DLL was compiled for the first
+time (MSVC 14.50 against BridgeLab's build tree) and probed offline against the live
+`run/bin/worldserver.exe` PDB. That found and fixed failures in every module that the first live
+load would have hit: wrong include paths, invalid member-pointer casts, an unresolved core
+global, and an ABI gate that refused every load (deferred PDB loading) or resolved no C++ name
+(`SYMOPT_UNDNAME`). Version 3 is the first build that compiles, links and resolves.
 
 | Ticket | State | Evidence |
 |---|---|---|
-| H01-01 loader | landed `13cf87c26` | source; **not built or loaded** |
-| H01-02 contract | landed `cf86b9ee6` | `CONTRACT.md` |
-| H01-03 item_template | in progress, Pi / Claude Opus 5.5, issue #8 | not landed |
-| H01-04 gameobject_template + creature_template_model | landed `2a1ad53ad` | source; not built |
-| H01-05 spell_dbc | **blocked** | handoff `2026-12-03-h01-05-spell-dbc-blocker.md` |
-| H01-06 spellitemenchantment_dbc | landed `9728d46f1` | source; not built |
+| H01-01 loader | landed `13cf87c26`; gate fixed in the H01 finish | compiled + offline PDB probe; **not loaded** |
+| H01-02 contract | landed `cf86b9ee6`; spell sections rewritten | `CONTRACT.md` |
+| H01-03 item_template | landed with the H01 finish (issue #8) | compiled; not loaded |
+| H01-04 gameobject_template + creature_template_model | landed `2a1ad53ad` | compiled; not loaded |
+| H01-05 spell_dbc | landed with the H01 finish: insert-only, layout-gated private-state write, no rebuild | compiled; layout gate matches the PDB offline; not loaded |
+| H01-06 spellitemenchantment_dbc | landed `9728d46f1` | compiled; not loaded |
 | H01-07 client cache refresh | landed `1788afabe`, CI `46996507665` green | Rust; runtime check needs a real notice |
-| H01-08 WM publish | open, wm-project | live proof needs H01-03 and H01-05 |
+| H01-08 WM publish | wm-project branch `feat/h01-08-wm-live-publisher`, typed ALE lane; `spell_proc`/`spell_linked_spell` refresh tables added here | unit-tested; not landed until the DLL is live |
 
-Owner action that unblocks every live acceptance: build the implementation DLL per
-`integrations/native/rw_native/README.md`, set `RW_NATIVE_IMPLEMENTATION_VERSION=2` (the table
-modules are new code), copy the stable `rw_native.dll` and `rw_native_2.dll` into
-`run/lua_cmodules`, set `ALE.RequireCPaths`, `.reload config`, `.reload ALE`, with a DB backup
-and the owner present. Then: item insert/give/use/trade/mail (H01-03), GO type spawn and creature
-model spawn (H01-04), enchant apply (H01-06). H01-05 needs the owner's decision between a small
-core hook (rebuild) and a separate owner-present surgery session; the note names both.
+Owner action that unblocks every live acceptance: build per
+`integrations/native/rw_native/README.md` (`RW_NATIVE_IMPLEMENTATION_VERSION=3`), copy
+`rw_native.dll` and `rw_native_3.dll` into `run/lua_cmodules`, set `ALE.RequireCPaths`,
+`.reload config`, `.reload ALE`, with a DB backup and the owner present. Then: item
+insert/give/use/trade/mail (H01-03), GO type spawn and creature model spawn (H01-04), damage and
+aura spell insert and cast (H01-05), enchant apply (H01-06), then WM's lane (H01-08 note).
 
 The rest of the release contract is unchanged; every package/route gate still needs the owner.
 

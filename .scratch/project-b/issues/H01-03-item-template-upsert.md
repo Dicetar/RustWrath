@@ -1,6 +1,6 @@
 # H01-03 — Live `item_template` upsert
 
-Status: ready-for-agent. Priority: P0 (series H01, see H01-01).
+Status: landed with the H01 finish (handoffs/2026-12-03-h01-finish.md); compiled, not loaded. Priority: P0 (series H01, see H01-01).
 Blocked by: H01-01 (loader skeleton and symbol resolution), H01-02 (contract).
 Runs in parallel with H01-04, H01-05 and H01-06. It owns one DLL file, `item_template.cpp`, and
 its registration line.

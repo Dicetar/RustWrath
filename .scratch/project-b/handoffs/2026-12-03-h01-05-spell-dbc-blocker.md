@@ -1,6 +1,6 @@
 # H01-05 - Live spell_dbc insert: structural finding
 
-Status: blocked, 2026-12-03
+Status: resolved 2026-12-03 by option 2 with a layout gate, see 2026-12-03-h01-finish.md (was: blocked)
 Owner: OpenCode / DeepSeek V4.1 Flash (investigation only)
 Branch: docs/h01-05-spell-dbc-blocker
 Issue: none; this note records why the ticket cannot land as a DLL-only change.
