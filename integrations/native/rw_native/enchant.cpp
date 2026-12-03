@@ -20,8 +20,8 @@
 
 #include "table_support.h"
 
-#include "DataStores/DBCStores.h"
-#include "Spells/SpellMgr.h"
+#include "DBCStores.h"
+#include "SpellMgr.h"
 
 #include <string>
 
@@ -44,7 +44,7 @@ bool Resolve()
         "?sSpellItemEnchantmentStore@@3V?$DBCStorage@USpellItemEnchantmentEntry@@@@A"));
     g_spellMgr = reinterpret_cast<SpellMgrInstanceFn>(
         rw_native::Symbol("?instance@SpellMgr@@SAPEAV1@XZ"));
-    g_loadCustomAttr = reinterpret_cast<LoadCustomAttrFn>(
+    g_loadCustomAttr = rw_native::MemberFunction<LoadCustomAttrFn>(
         rw_native::Symbol("?LoadEnchantCustomAttr@SpellMgr@@QEAAXXZ"));
     return g_store && g_spellMgr && g_loadCustomAttr;
 }

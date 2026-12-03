@@ -18,7 +18,7 @@
 
 #include "table_support.h"
 
-#include "Globals/ObjectMgr.h"
+#include "ObjectMgr.h"
 
 #include <string>
 #include <utility>
@@ -38,11 +38,11 @@ GetFn g_getTemplate = nullptr;
 bool Resolve()
 {
     g_instance = reinterpret_cast<InstanceFn>(rw_native::Symbol("?instance@ObjectMgr@@SAPEAV1@XZ"));
-    g_loadTemplates = reinterpret_cast<LoadFn>(
+    g_loadTemplates = rw_native::MemberFunction<LoadFn>(
         rw_native::Symbol("?LoadGameObjectTemplate@ObjectMgr@@QEAAXXZ"));
-    g_loadAddons = reinterpret_cast<LoadFn>(
+    g_loadAddons = rw_native::MemberFunction<LoadFn>(
         rw_native::Symbol("?LoadGameObjectTemplateAddons@ObjectMgr@@QEAAXXZ"));
-    g_getTemplate = reinterpret_cast<GetFn>(
+    g_getTemplate = rw_native::MemberFunction<GetFn>(
         rw_native::Symbol("?GetGameObjectTemplate@ObjectMgr@@QEAAPEBUGameObjectTemplate@@I@Z"));
     return g_instance && g_loadTemplates && g_loadAddons && g_getTemplate;
 }

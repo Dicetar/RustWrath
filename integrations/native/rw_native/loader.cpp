@@ -19,7 +19,7 @@ extern "C" __declspec(dllexport) int luaopen_rw_native(lua_State* state);
 #endif
 
 #if RW_NATIVE_IMPLEMENTATION
-#include "Globals/ObjectMgr.h"
+#include "ObjectMgr.h"
 #endif
 
 namespace
@@ -41,7 +41,7 @@ DWORD64 g_imageBase = 0;
 HMODULE g_module = nullptr;
 std::string g_abi;
 
-void Log(std::string const& message)
+void LogLine(std::string const& message)
 {
     std::fprintf(stderr, "%s%s\n", kLogPrefix, message.c_str());
     std::fflush(stderr);
@@ -50,9 +50,9 @@ void Log(std::string const& message)
     OutputDebugStringA("\n");
 }
 
-void Log(char const* message)
+void LogLine(char const* message)
 {
-    Log(std::string(message));
+    LogLine(std::string(message));
 }
 
 std::string GuidText(GUID const& guid)
@@ -89,28 +89,33 @@ bool LoadExecutableSymbols()
     g_imageBase = reinterpret_cast<DWORD64>(GetModuleHandleW(nullptr));
     if (!g_imageBase)
     {
-        Log("cannot locate the current executable");
+        LogLine("cannot locate the current executable");
         return false;
     }
 
     if (!SymInitialize(g_process, nullptr, FALSE) && GetLastError() != ERROR_INVALID_PARAMETER)
     {
-        Log("SymInitialize failed");
+        LogLine("SymInitialize failed");
         return false;
     }
 
-    SymSetOptions(SymGetOptions() | SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
+    // Load the PDB now and keep decorated names. Checked offline against BridgeLab's
+    // run/bin/worldserver.exe (2026-12-03): with SYMOPT_DEFERRED_LOADS the module info below
+    // reports no PDB (GUID zero, age 0), so the ABI gate refused every load; with SYMOPT_UNDNAME
+    // every decorated name (`?instance@ObjectMgr@@SAPEAV1@XZ`) missed. The eager load takes ~2 s
+    // once per process.
+    SymSetOptions((SymGetOptions() | SYMOPT_LOAD_LINES) & ~(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS));
 
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(g_imageBase);
     if (dos->e_magic != IMAGE_DOS_SIGNATURE)
     {
-        Log("current executable has an invalid DOS header");
+        LogLine("current executable has an invalid DOS header");
         return false;
     }
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(g_imageBase + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE)
     {
-        Log("current executable has an invalid NT header");
+        LogLine("current executable has an invalid NT header");
         return false;
     }
 
@@ -135,7 +140,7 @@ bool LoadExecutableSymbols()
     }
     if (!hasCodeView)
     {
-        Log("executable has no RSDS CodeView record; refusing an unverified ABI");
+        LogLine("executable has no RSDS CodeView record; refusing an unverified ABI");
         return false;
     }
 
@@ -143,7 +148,7 @@ bool LoadExecutableSymbols()
     DWORD imagePathLength = GetModuleFileNameW(nullptr, imagePath, ARRAYSIZE(imagePath));
     if (!imagePathLength || imagePathLength >= ARRAYSIZE(imagePath))
     {
-        Log("cannot determine the worldserver executable path");
+        LogLine("cannot determine the worldserver executable path");
         return false;
     }
 
@@ -151,7 +156,7 @@ bool LoadExecutableSymbols()
                           nt->OptionalHeader.SizeOfImage, nullptr, 0) &&
         GetLastError() != ERROR_SUCCESS)
     {
-        Log("SymLoadModuleEx failed to load executable symbols/PDB");
+        LogLine("SymLoadModuleEx failed to load executable symbols/PDB");
         return false;
     }
 
@@ -161,7 +166,7 @@ bool LoadExecutableSymbols()
         std::memcmp(&module.PdbSig70, &executablePdbGuid, sizeof(GUID)) != 0 ||
         module.PdbAge != executablePdbAge)
     {
-        Log("matching PDB GUID/age could not be verified; refusing the native module");
+        LogLine("matching PDB GUID/age could not be verified; refusing the native module");
         return false;
     }
     g_abi = GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge);
@@ -172,7 +177,7 @@ bool LoadExecutableSymbols()
     g_lua.setfield = reinterpret_cast<lua_setfield_fn>(ResolveSymbol("lua_setfield"));
     if (!g_lua.createtable || !g_lua.pushstring || !g_lua.pushcclosure || !g_lua.setfield)
     {
-        Log("one or more required Lua symbols are missing from the verified PDB");
+        LogLine("one or more required Lua symbols are missing from the verified PDB");
         return false;
     }
     return true;
@@ -190,7 +195,7 @@ bool ResolveObjectMgr()
         "?instance@ObjectMgr@@SAPEAV1@XZ", "ObjectMgr::instance"}));
     if (!g_objectMgrInstance)
     {
-        Log("ObjectMgr::instance is missing from the verified PDB");
+        LogLine("ObjectMgr::instance is missing from the verified PDB");
         return false;
     }
 
@@ -198,7 +203,7 @@ bool ResolveObjectMgr()
         "?GetItemTemplate@ObjectMgr@@QEAAPEBUItemTemplate@@I@Z", "ObjectMgr::GetItemTemplate"}));
     if (!g_getItemTemplate)
     {
-        Log("ObjectMgr::GetItemTemplate is missing from the verified PDB");
+        LogLine("ObjectMgr::GetItemTemplate is missing from the verified PDB");
         return false;
     }
     return true;
@@ -300,7 +305,7 @@ void RegisterNamedHook(lua_State* state, char const* table, char const* exportNa
     auto hook = reinterpret_cast<RegisterHook>(GetProcAddress(g_module, exportName));
     if (!hook)
     {
-        Log(std::string("cannot register `") + table + "`: missing export " + exportName);
+        LogLine(std::string("cannot register `") + table + "`: missing export " + exportName);
         return;
     }
     hook(state);
@@ -320,13 +325,11 @@ void* Symbol(char const* name)
     return reinterpret_cast<void*>(ResolveSymbol(name));
 }
 
+// The core has a global `class Log`; the loader's own helper is LogLine so a bare call is never
+// ambiguous.
 void Log(std::string const& message)
 {
-    std::fprintf(stderr, "%s%s\n", kLogPrefix, message.c_str());
-    std::fflush(stderr);
-    OutputDebugStringA(kLogPrefix);
-    OutputDebugStringA(message.c_str());
-    OutputDebugStringA("\n");
+    LogLine(message);
 }
 #else
 void RegisterNamedHook(lua_State*, char const*, char const*)
@@ -350,7 +353,7 @@ extern "C" __declspec(dllexport) int luaopen_rw_native_impl(lua_State* state)
     rw_native::SetFunction(state, "abi", Abi);
     rw_native::SetFunction(state, "probe_item_name", ProbeItemName);
     rw_native::RegisterTableHooks(state);
-    Log("loaded verified implementation");
+    LogLine("loaded verified implementation");
     return 1;
 }
 #else
@@ -359,14 +362,14 @@ extern "C" __declspec(dllexport) int luaopen_rw_native(lua_State* state)
     std::wstring implementation = NewestImplementation();
     if (implementation.empty())
     {
-        Log("no versioned implementation DLL found beside rw_native.dll");
+        LogLine("no versioned implementation DLL found beside rw_native.dll");
         return 0;
     }
 
     g_module = LoadLibraryW(implementation.c_str());
     if (!g_module)
     {
-        Log("could not load the newest versioned implementation DLL");
+        LogLine("could not load the newest versioned implementation DLL");
         return 0;
     }
 
@@ -374,7 +377,7 @@ extern "C" __declspec(dllexport) int luaopen_rw_native(lua_State* state)
     auto open = reinterpret_cast<OpenModule>(GetProcAddress(g_module, kImplementationExport));
     if (!open)
     {
-        Log("versioned implementation has no luaopen_rw_native_impl entry point");
+        LogLine("versioned implementation has no luaopen_rw_native_impl entry point");
         return 0;
     }
     return open(state);

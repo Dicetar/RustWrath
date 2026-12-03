@@ -14,8 +14,8 @@
 
 #include "table_support.h"
 
-#include "DataStores/DBCStores.h"
-#include "Globals/ObjectMgr.h"
+#include "DBCStores.h"
+#include "ObjectMgr.h"
 
 #include <algorithm>
 #include <iterator>
@@ -34,14 +34,29 @@ InstanceFn g_instance = nullptr;
 LoadFn g_loadTemplates = nullptr;
 GetFn g_getTemplate = nullptr;
 
+// The core's global lives in worldserver.exe, which this DLL never links against: a direct
+// reference is an unresolved external. Resolve it from the verified PDB like the entry points.
+constexpr char kCategoriesSymbol[] =
+    "?sSpellsByCategoryStore@@3V?$unordered_map@IV?$set@U?$pair@_NI@std@@U?$less@U?$pair@_NI@std@@"
+    "@2@V?$allocator@U?$pair@_NI@std@@@2@@std@@U?$hash@I@2@U?$equal_to@I@2@V?$allocator@U?$pair@"
+    "$$CBIV?$set@U?$pair@_NI@std@@U?$less@U?$pair@_NI@std@@@2@V?$allocator@U?$pair@_NI@std@@@2@"
+    "@std@@@std@@@2@@std@@A";
+SpellCategoryStore* g_categories = nullptr;
+
+SpellCategoryStore& Categories()
+{
+    return *g_categories;
+}
+
 bool Resolve()
 {
     g_instance = reinterpret_cast<InstanceFn>(rw_native::Symbol("?instance@ObjectMgr@@SAPEAV1@XZ"));
-    g_loadTemplates = reinterpret_cast<LoadFn>(
+    g_loadTemplates = rw_native::MemberFunction<LoadFn>(
         rw_native::Symbol("?LoadItemTemplates@ObjectMgr@@QEAAXXZ"));
-    g_getTemplate = reinterpret_cast<GetFn>(
+    g_getTemplate = rw_native::MemberFunction<GetFn>(
         rw_native::Symbol("?GetItemTemplate@ObjectMgr@@QEAAPEBUItemTemplate@@I@Z"));
-    return g_instance && g_loadTemplates && g_getTemplate;
+    g_categories = static_cast<SpellCategoryStore*>(rw_native::Symbol(kCategoriesSymbol));
+    return g_instance && g_loadTemplates && g_getTemplate && g_categories;
 }
 
 bool Ready()
@@ -66,7 +81,7 @@ StoreSnapshot Snapshot(ObjectMgr* manager)
     snapshot.items.reserve(store->size());
     for (auto const& [entry, item] : *store)
         snapshot.items.emplace(entry, item);
-    snapshot.categories = sSpellsByCategoryStore;
+    snapshot.categories = Categories();
     return snapshot;
 }
 
@@ -76,7 +91,7 @@ void AddItemCategoryLinks(ItemTemplate const& item)
     {
         if (item.Spells[i].SpellId && item.Spells[i].SpellCategory &&
             item.Spells[i].SpellCategoryCooldown)
-            sSpellsByCategoryStore[item.Spells[i].SpellCategory].emplace(
+            Categories()[item.Spells[i].SpellCategory].emplace(
                 true, item.Spells[i].SpellId);
     }
 }
@@ -88,8 +103,8 @@ void RebuildIndexes(ObjectMgr* manager, StoreSnapshot const& snapshot)
 
     // LoadItemTemplates adds `true` links for item spells. Preserve the DBC/non-item links and
     // regenerate all item links from the final store, so a replacement cannot leave a stale link.
-    sSpellsByCategoryStore = snapshot.categories;
-    for (auto& [category, spells] : sSpellsByCategoryStore)
+    Categories() = snapshot.categories;
+    for (auto& [category, spells] : Categories())
         for (auto itr = spells.begin(); itr != spells.end();)
             itr = itr->first ? spells.erase(itr) : std::next(itr);
 

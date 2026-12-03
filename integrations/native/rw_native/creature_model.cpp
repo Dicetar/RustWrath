@@ -16,7 +16,7 @@
 
 #include "table_support.h"
 
-#include "Globals/ObjectMgr.h"
+#include "ObjectMgr.h"
 
 #include <string>
 #include <utility>
@@ -35,9 +35,9 @@ GetCreatureFn g_getCreature = nullptr;
 bool Resolve()
 {
     g_instance = reinterpret_cast<InstanceFn>(rw_native::Symbol("?instance@ObjectMgr@@SAPEAV1@XZ"));
-    g_loadModels = reinterpret_cast<LoadFn>(
+    g_loadModels = rw_native::MemberFunction<LoadFn>(
         rw_native::Symbol("?LoadCreatureTemplateModels@ObjectMgr@@QEAAXXZ"));
-    g_getCreature = reinterpret_cast<GetCreatureFn>(
+    g_getCreature = rw_native::MemberFunction<GetCreatureFn>(
         rw_native::Symbol("?GetCreatureTemplate@ObjectMgr@@QEAAPEBUCreatureTemplate@@I@Z"));
     return g_instance && g_loadModels && g_getCreature;
 }
