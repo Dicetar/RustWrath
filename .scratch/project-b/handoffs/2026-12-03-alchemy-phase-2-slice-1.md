@@ -62,3 +62,22 @@ designed; at Alchemy 1 that already gives 4-6 effect brews, worth tuning.
 - Owner check: traps and oil work, timers show. Missing: **aiming** for flask and smoke (phase 3:
   send the use spell's targeting in its RWROW row so the client's ground-target circle picks
   the point).
+
+## Phase 3 start (same day): aiming, and stacks x2
+
+- **Aiming** (server live, client in the landing push): flask and smoke items use throw spells
+  858100/858101 (cloned from the nuke shell: `Targets` 0x40, implicit target 87, dummy effect,
+  Iron Grenade visual 3819 at speed 25; flask range 25 yd / 6 yd circle, smoke 20 yd / 8 yd).
+  Item use parks the brew; `PLAYER_EVENT_ON_SPELL_CAST` reads `spell:GetTargetDest()` and sets
+  it off after the flight time. The rows (with `targets`, `implicit_target`, `range_index`,
+  `radius_index`, `description`) go out at login and on HELLO; `server_rows.rs` reads them, so
+  `cast_target_mask` gives 0x40 and the ground cursor rises with the circle. The six existing
+  flask/smoke items were re-pointed live. Not checked in the client yet.
+- **Stacks x2** (live): every `stackable > 1` doubled in the world DB (10,387 rows; restore
+  script `item_template_stackable_backup.sql` in `server/WM_BridgeLab/run`), reloaded live by
+  rw_native v6 `item_template.refresh_all()` (56,161 items, ~2 s). Checked: Runic Healing Potion
+  max 40. Brews now stack to 40. The client drops its saved item cache once per server epoch
+  (`RWNATIVE item_template all <epoch>`, sent at login) — needs this push's client.
+- Owner check next: relaunch the client from dx (the `live_templates` handler's parameters
+  changed, so a restart, not a hot patch); stack sizes in bags; throw a flask and a smoke at a
+  point with the ground circle.
