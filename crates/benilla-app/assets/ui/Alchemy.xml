@@ -345,10 +345,12 @@
             slot.locked:SetText("Needs more skill")
             potSlots[i] = slot
         end
-        local test = button("RustWrathAlchemyTest", potPage, "Dry run", 120)
-        test:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4, -160)
-        local potHelp = label(potPage, "", 136, -162, "GameFontDisableSmall")
-        potHelp:SetWidth(450)
+        local brewButton = button("RustWrathAlchemyBrew", potPage, "Brew", 100)
+        brewButton:SetPoint("TOPLEFT", potPage, "TOPLEFT", 4, -160)
+        local test = button("RustWrathAlchemyTest", potPage, "Dry run", 100)
+        test:SetPoint("TOPLEFT", potPage, "TOPLEFT", 110, -160)
+        local potHelp = label(potPage, "", 216, -162, "GameFontDisableSmall")
+        potHelp:SetWidth(380)
         local potResults = result_box(potPage, 0, -190, 600, 198)
 
         -- Notebook ----------------------------------------------------------------------------
@@ -551,16 +553,22 @@
                     slot.locked:Show()
                 end
             end
+            if pending then
+                brewButton:Disable()
+            else
+                brewButton:Enable()
+            end
             if S.gm == 1 then
-                potHelp:SetText("Dry run: shows what this pot would make. Nothing is used up.")
+                potHelp:SetText("Brew uses up the pot and one base per brew. Dry run uses nothing (GM).")
                 if pending then
                     test:Disable()
                 else
                     test:Enable()
                 end
+                test:Show()
             else
-                potHelp:SetText("Brewing opens in phase 2, once brews can be real items.")
-                test:Disable()
+                potHelp:SetText("Brew uses up the pot and one base per brew made.")
+                test:Hide()
             end
             potResults:SetText(results_text())
 
@@ -626,6 +634,23 @@
             wait()
             RustWrathAlchemy_Render()
             send("DISTIL\t" .. still.entry .. "\t" .. still.units .. "\t" .. still.metal .. "\t" .. still.bars)
+        end)
+
+        brewButton:SetScript("OnClick", function()
+            if pending then
+                return
+            end
+            local fields = { "BREW", BASES[pot.base].id }
+            for i = 1, math.min(MAX_SLOTS, S.slots) do
+                if pot.slots[i].entry then
+                    table.insert(fields, pot.slots[i].entry)
+                    table.insert(fields, pot.slots[i].units)
+                end
+            end
+            add_result(true, "|cff9d9d9d-- Brewing: " .. BASES[pot.base].name .. "|r")
+            wait()
+            RustWrathAlchemy_Render()
+            send(table.concat(fields, "\t"))
         end)
 
         test:SetScript("OnClick", function()

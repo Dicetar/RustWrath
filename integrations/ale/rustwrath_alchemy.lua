@@ -77,7 +77,7 @@ local MISHAP_LIST = {
 }
 
 local function log(text)
-    print("[rustwrath_alchemy] " .. text)
+    PrintInfo("[rustwrath_alchemy] " .. text)
 end
 
 -- Storage ----------------------------------------------------------------------------------
@@ -299,10 +299,19 @@ end
 -- A reagent's hidden qualities: { entry, name, quality (item quality), list = {q, ...},
 -- strength = {q = n} }. The main theme is 4..10, the others -8..8 (one in five negative), a
 -- modifier 2..6, and one surprise quality -4..4 that no theme names.
+local extract_hook -- phase 2: an extract item's profile (set below, where the items are)
+local give_extract -- phase 2: (player, quality, strength, count) -> entry or nil, reason
+
 local function profile(entry)
     entry = tonumber(entry)
     if not entry then
         return nil
+    end
+    if extract_hook then
+        local ex = extract_hook(entry)
+        if ex then
+            return ex
+        end
     end
     if PROFILE[entry] ~= nil then
         return PROFILE[entry] or nil
@@ -536,9 +545,13 @@ local function distil(player, entry, units, metal, bars)
     local count = math.max(1, math.floor(units / 5 * (0.5 + 0.5 * closeness) + 0.5))
     local perfect = bars == ideal
     reveal(player, p, perfect and target or nil)
-    CharDBExecute(string.format("INSERT INTO `rw_alchemy_owed` (`guid`, `quality`, `strength`, `count`)"
-        .. " VALUES (%d, '%s', %d, %d) ON DUPLICATE KEY UPDATE `count` = `count` + %d",
-        player:GetGUIDLow(), target, strength, count, count))
+    local given = give_extract and give_extract(player, target, strength, count)
+    if not given then
+        -- No live item loader: keep the extract owed, as phase 1 did.
+        CharDBExecute(string.format("INSERT INTO `rw_alchemy_owed` (`guid`, `quality`, `strength`, `count`)"
+            .. " VALUES (%d, '%s', %d, %d) ON DUPLICATE KEY UPDATE `count` = `count` + %d",
+            player:GetGUIDLow(), target, strength, count, count))
+    end
     local lines = {}
     local names = {}
     for _, q in ipairs(p.list) do
@@ -555,8 +568,8 @@ local function distil(player, entry, units, metal, bars)
     else
         clarity = "The distillate is murky."
     end
-    table.insert(lines, string.format("%s You draw %d Extract of %s (%+d), kept for you until extracts"
-        .. " become items.", clarity, count, C.quality[target].name, strength))
+    table.insert(lines, string.format("%s You draw %d Extract of %s (%+d)%s.", clarity, count,
+        C.quality[target].name, strength, given and "" or ", kept for you until extracts can be items"))
     if first(player, "reagent", tostring(p.entry)) and skill_point(player) then
         table.insert(lines, "First distillation of " .. p.name .. ": your Alchemy skill rises.")
     end
@@ -965,6 +978,445 @@ local function send_lines(player, ok, text)
     end
 end
 
+-- Phase 2: items ------------------------------------------------------------------------------
+-- Brews, extracts and sludge are real item types, made on first need through RustWrath's
+-- rw_native item_template insert (H01-03) and remembered in `rw_alchemy_item` by identity, so the
+-- same pot always makes the same item and identical brews stack. Item creation and every other
+-- step that changes the world runs from a CreateLuaEvent (the rw_native world-update slot).
+
+WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_alchemy_item` ("
+    .. "`hash` CHAR(16) NOT NULL PRIMARY KEY, `entry` INT UNSIGNED NOT NULL UNIQUE,"
+    .. " `kind` VARCHAR(8) NOT NULL, `base` VARCHAR(8) NOT NULL, `data` VARCHAR(500) NOT NULL,"
+    .. " `name` VARCHAR(100) NOT NULL"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: brew, extract and sludge item types'")
+
+local ITEM_EVENT_ON_USE = 2
+-- RustWrath's spare item band (rw_native CONTRACT.md): brews 811000-811899, extracts
+-- 811900-811989, sludge 811990-811999.
+local ITEM_RANGE = { brew = { 811000, 811899 }, extract = { 811900, 811989 }, sludge = { 811990, 811999 } }
+-- The stock item each kind is cloned from: class, icon and model.
+local ITEM_TEMPLATE = {
+    potion = 118, elixir = 2454, salve = 1251, flask = 8956, oil = 3829, trap = 4395, smoke = 4390,
+    extract = 3371,
+}
+local BASE_COOLDOWN = { potion = 60000, flask = 10000, salve = 30000, trap = 20000, smoke = 30000,
+    elixir = 1000, oil = 1000 }
+local TIER_STRENGTH = { 9, 7, 5, 3, 1.5 }
+local SELF_BASES = { potion = true, elixir = true, salve = true }
+
+local ITEMS = {} -- entry -> { kind, base, effects, volatile, misfire, name }
+
+-- Two independent 32-bit FNV-style hashes (Lua 5.2: bit32, and products kept below 2^53).
+local function fnv16(text)
+    local h1, h2 = 2166136261, 16777619
+    for i = 1, #text do
+        local c = text:byte(i)
+        h1 = bit32.bxor(h1, c)
+        h1 = ((h1 % 65536) * 16777619 + math.floor(h1 / 65536) * ((16777619 * 65536) % 4294967296)) % 4294967296
+        h2 = bit32.bxor(h2, (c + i) % 256)
+        h2 = ((h2 % 65536) * 403 + math.floor(h2 / 65536) * ((403 * 65536) % 4294967296) + i) % 4294967296
+    end
+    return string.format("%08x%08x", h1, h2)
+end
+
+local function synergy_members(id)
+    for _, s in ipairs(C.synergy or {}) do
+        if s.id == id then
+            return s.members
+        end
+    end
+    return nil
+end
+
+local on_item_use -- defined with the use rules below; item creation registers it
+
+-- `data` is "effects|volatile|misfire": effects as kind:id:tier, comma-separated.
+local function encode(item)
+    local parts = {}
+    for _, e in ipairs(item.effects) do
+        table.insert(parts, e.kind .. ":" .. e.id .. ":" .. e.tier)
+    end
+    return table.concat(parts, ",") .. "|" .. (item.volatile and 1 or 0) .. "|" .. string.format("%.2f", item.misfire or 0)
+end
+
+local function decode(kind, base, data, name)
+    local effects_text, volatile, misfire = data:match("^([^|]*)|(%d)|([%d%.]+)$")
+    local item = { kind = kind, base = base, effects = {}, volatile = volatile == "1",
+        misfire = tonumber(misfire) or 0, name = name }
+    for k, id, tier in (effects_text or ""):gmatch("(%a+):([%w_]+):(%d)") do
+        local t = tonumber(tier)
+        local e = { kind = k, id = id, tier = t, strength = TIER_STRENGTH[t] or 1 }
+        if k == "synergy" and C then
+            e.members = synergy_members(id)
+        end
+        table.insert(item.effects, e)
+    end
+    return item
+end
+
+local function load_items()
+    local q = WorldDBQuery("SELECT `entry`, `kind`, `base`, `data`, `name` FROM `rw_alchemy_item`")
+    if q then
+        repeat
+            ITEMS[q:GetUInt32(0)] = decode(q:GetString(1), q:GetString(2), q:GetString(3), q:GetString(4))
+        until not q:NextRow()
+    end
+end
+
+local ITEM_COLUMNS
+local function item_columns()
+    if not ITEM_COLUMNS then
+        ITEM_COLUMNS = {}
+        local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+            .. " AND TABLE_NAME = 'item_template' ORDER BY ORDINAL_POSITION")
+        if q then
+            repeat
+                table.insert(ITEM_COLUMNS, q:GetString(0))
+            until not q:NextRow()
+        end
+    end
+    return ITEM_COLUMNS
+end
+
+local function sql_text(text)
+    return "'" .. tostring(text):gsub("\\", "\\\\"):gsub("'", "''") .. "'"
+end
+
+local function next_entry(kind)
+    local range = ITEM_RANGE[kind]
+    local q = WorldDBQuery(string.format("SELECT MAX(`entry`) FROM `item_template` WHERE `entry` BETWEEN %d AND %d",
+        range[1], range[2]))
+    local last = q and q:GetUInt32(0) or 0
+    local entry = math.max(range[1], last + 1)
+    return entry <= range[2] and entry or nil
+end
+
+-- Two-word names for brews with three or more effects, from the identity hash.
+local RARE_A = { "Grim", "Ash", "Moon", "Thorn", "Ember", "Mire", "Pale", "Storm", "Hollow", "Bright", "Dusk", "Iron",
+    "Wyrm", "Frost", "Gloam", "Rune" }
+local RARE_B = { "hollow", "brew", "draught", "veil", "fall", "mark", "tide", "root", "gleam", "shade", "wake", "spire",
+    "heart", "bloom", "fen", "crest" }
+
+local function brew_name(base_name, effects, hash)
+    local named = {}
+    for _, e in ipairs(effects) do
+        if e.kind ~= "modifier" then
+            table.insert(named, e)
+        end
+    end
+    if #named == 0 then
+        return base_name .. " of Nothing Much"
+    elseif #named == 1 then
+        return base_name .. " of " .. named[1].name
+    elseif #named == 2 then
+        return named[1].name .. " " .. base_name .. " of " .. named[2].name
+    end
+    local a = tonumber(hash:sub(1, 4), 16) % #RARE_A + 1
+    local b = tonumber(hash:sub(5, 8), 16) % #RARE_B + 1
+    return RARE_A[a] .. RARE_B[b] .. " Tincture (" .. base_name .. ")"
+end
+
+local function brew_description(effects, volatile)
+    local parts = {}
+    for _, e in ipairs(effects) do
+        table.insert(parts, e.name .. " T" .. e.tier)
+    end
+    local text = table.concat(parts, ", ")
+    if volatile then
+        text = text .. ". Volatile"
+    end
+    return text
+end
+
+-- Creates and loads the item type (world-update slot only). Returns its entry or nil, reason.
+local function make_item(kind, base, hash, name, description, quality, spell, cooldown, item)
+    local entry = next_entry(kind)
+    if not entry then
+        return nil, "No free item ids left for " .. kind .. "."
+    end
+    local template = ITEM_TEMPLATE[kind == "extract" and "extract" or base]
+    local changes = {
+        entry = tostring(entry), name = sql_text(name), description = sql_text(description),
+        Quality = tostring(quality), Flags = "0", stackable = "20", maxcount = "0", bonding = "0",
+        BuyPrice = "0", SellPrice = "25", RequiredLevel = "0",
+        spellid_1 = tostring(spell), spelltrigger_1 = "0", spellcharges_1 = spell > 0 and "-1" or "0",
+        spellcooldown_1 = tostring(cooldown), spellcategory_1 = "0", spellcategorycooldown_1 = "-1",
+        spellid_2 = "0", spellid_3 = "0", spellid_4 = "0", spellid_5 = "0",
+    }
+    local list = {}
+    for _, column in ipairs(item_columns()) do
+        table.insert(list, changes[column] or ("`" .. column .. "`"))
+    end
+    WorldDBQuery(string.format("INSERT INTO `item_template` SELECT %s FROM `item_template` WHERE `entry` = %d",
+        table.concat(list, ", "), template))
+    local ok, info = rw_native_apply("item_template", entry)
+    if not ok then
+        WorldDBQuery("DELETE FROM `item_template` WHERE `entry` = " .. entry)
+        return nil, "The item could not be made live: " .. tostring(info)
+    end
+    WorldDBQuery(string.format("INSERT INTO `rw_alchemy_item` (`hash`, `entry`, `kind`, `base`, `data`, `name`)"
+        .. " VALUES ('%s', %d, '%s', '%s', %s, %s)", hash, entry, kind, base, sql_text(encode(item)), sql_text(name)))
+    item.name = name
+    ITEMS[entry] = item
+    if spell > 0 then
+        RegisterItemEvent(entry, ITEM_EVENT_ON_USE, on_item_use)
+    end
+    return entry
+end
+
+local function find_item(hash)
+    local q = WorldDBQuery("SELECT `entry` FROM `rw_alchemy_item` WHERE `hash` = '" .. hash .. "'")
+    return q and q:GetUInt32(0) or nil
+end
+
+-- The brew item for a compiled pot: same identity, same item.
+local function brew_item(r, volatile)
+    local effects = {}
+    for _, e in ipairs(r.effects) do
+        table.insert(effects, { kind = e.kind, id = e.id, name = e.name, tier = e.tier,
+            members = e.kind == "synergy" and synergy_members(e.id) or nil })
+    end
+    local item = { kind = "brew", base = r.base.id, effects = effects, volatile = volatile,
+        misfire = volatile and r.misfire or 0 }
+    local hash = fnv16("brew|" .. r.base.id .. "|" .. encode(item):gsub("|[%d%.]+$", ""))
+    local entry = find_item(hash)
+    if entry then
+        return entry
+    end
+    local strongest = 5
+    local synergy = false
+    for _, e in ipairs(effects) do
+        strongest = math.min(strongest, e.tier)
+        synergy = synergy or e.kind == "synergy"
+    end
+    local quality = synergy and 4 or (#effects >= 3 and 3 or 2)
+    local cooldown = math.floor((BASE_COOLDOWN[r.base.id] or 30000) * (1 + 0.1 * (5 - strongest)))
+    return make_item("brew", r.base.id, hash, brew_name(r.base.name, effects, hash),
+        brew_description(effects, volatile), quality, 18282, cooldown, item)
+end
+
+local function sludge_item(base)
+    local hash = fnv16("sludge|" .. base.id)
+    local entry = find_item(hash)
+    if entry then
+        return entry
+    end
+    local item = { kind = "sludge", base = base.id, effects = {}, volatile = false, misfire = 0 }
+    return make_item("sludge", base.id, hash, "Sludge (" .. base.name .. ")",
+        "Something went wrong in the pot. It still does a little something.", 0, 18282, 10000, item)
+end
+
+local function extract_item(quality_id, strength)
+    local hash = fnv16("extract|" .. quality_id .. "|" .. strength)
+    local entry = find_item(hash)
+    if entry then
+        return entry
+    end
+    local qname = C.quality[quality_id].name
+    local item = { kind = "extract", base = "extract", effects = { { kind = "quality", id = quality_id,
+        tier = 1, name = qname } }, volatile = false, misfire = 0, strength = strength }
+    return make_item("extract", "extract", hash, string.format("Extract of %s (%+d)", qname, strength),
+        string.format("A distilled %s. Strength %+d in a pot.", qname, strength), 1, 0, 0, item)
+end
+
+-- An extract in a pot: one quality at its distilled strength.
+local function extract_profile(entry)
+    local item = ITEMS[entry]
+    if not item or item.kind ~= "extract" then
+        return nil
+    end
+    local q = item.effects[1].id
+    local strength = tonumber((item.name or ""):match("%(([%+%-]%d+)%)")) or 1
+    return { entry = entry, name = item.name, quality = 1, list = { q }, strength = { [q] = strength }, primer = false }
+end
+
+extract_hook = extract_profile
+
+give_extract = function(player, quality, strength, count)
+    if type(rw_native_apply) ~= "function" then
+        return nil
+    end
+    local entry = extract_item(quality, strength)
+    if entry and player:AddItem(entry, count) then
+        return entry
+    end
+    return nil
+end
+
+-- Gives the extracts phase 1 owed (rw_alchemy_owed), now that they can be items.
+local function pay_owed(player)
+    local q = CharDBQuery("SELECT `quality`, `strength`, `count` FROM `rw_alchemy_owed` WHERE `guid` = "
+        .. player:GetGUIDLow())
+    if not q then
+        return
+    end
+    local paid = 0
+    repeat
+        local quality, strength, count = q:GetString(0), q:GetInt32(1), q:GetUInt32(2)
+        if C.quality[quality] then
+            local entry = extract_item(quality, strength)
+            if entry and player:AddItem(entry, count) then
+                paid = paid + count
+            end
+        end
+    until not q:NextRow()
+    CharDBExecute("DELETE FROM `rw_alchemy_owed` WHERE `guid` = " .. player:GetGUIDLow())
+    if paid > 0 then
+        say(player, "The extracts you distilled earlier are ready: " .. paid .. " put in your bags.")
+    end
+end
+
+-- Using -------------------------------------------------------------------------------------------
+
+local EFFECTS -- RUSTWRATH_ALCHEMY_EFFECTS, read at first use (load order)
+local function effects_api()
+    EFFECTS = EFFECTS or RUSTWRATH_ALCHEMY_EFFECTS
+    return EFFECTS
+end
+
+local function random_quality()
+    return C.ordinary[math.random(1, #C.ordinary)]
+end
+
+on_item_use = function(_, player, item_obj, target)
+    local entry = item_obj:GetEntry()
+    local item = ITEMS[entry]
+    local E = effects_api()
+    if not item or not E then
+        return
+    end
+    if not SELF_BASES[item.base] and item.kind ~= "sludge" then
+        say(player, "Throwing, placing and coating come in the next alchemy update. This one is kept.")
+        return false -- no cast: the item is not used up
+    end
+    local who = player
+    if item.base == "salve" then
+        local sel = player:GetSelection()
+        if sel then
+            for _, u in ipairs(player:GetFriendlyUnitsInRange(5) or {}) do
+                if u:GetGUID() == sel:GetGUID() then
+                    who = u
+                    break
+                end
+            end
+        end
+    end
+    local brew = { base = item.base, effects = item.effects }
+    if item.kind == "sludge" then
+        brew = { base = item.base, effects = { { kind = "quality", id = random_quality(), strength = 1.5 } } }
+    elseif item.volatile and math.random() < item.misfire then
+        local extra = random_quality()
+        table.insert(brew.effects, { kind = "quality", id = extra, strength = 3 })
+        say(player, "The brew misfires: something extra comes with it (" .. C.quality[extra].name .. ").")
+    end
+    local notes = E.apply(who, brew)
+    if #notes > 0 then
+        local names = {}
+        for _, n in ipairs(notes) do
+            table.insert(names, C.quality[n] and C.quality[n].name or n)
+        end
+        say(player, "Not live yet, so they did nothing: " .. table.concat(names, ", ") .. ".")
+    end
+end
+
+-- Brewing ---------------------------------------------------------------------------------------
+
+local function family_of(q)
+    return C.quality[q] and C.quality[q].family
+end
+
+local function brew(player, pot)
+    if not catalog() then
+        return false, "Alchemy data is not loaded (rustwrath_alchemy_data.lua)."
+    end
+    local skill = skill_of(player)
+    if skill < 1 then
+        return false, "Brewing needs the Alchemy profession."
+    end
+    if not at_station(player) then
+        return false, "Brew at an alchemy lab or a cooking fire."
+    end
+    local E = effects_api()
+    if not E or type(rw_native_apply) ~= "function" then
+        return false, "Brewing is not available on this server right now (the live item loader is missing)."
+    end
+    local r, why = compile(pot, skill)
+    if not r then
+        return false, why
+    end
+    for _, slot in ipairs(pot.slots) do
+        if player:GetItemCount(slot.entry) < slot.units then
+            return false, "You don't have " .. slot.units .. " " .. item_name(slot.entry) .. "."
+        end
+    end
+    local base_count = player:GetItemCount(r.base.item)
+    if base_count < 1 then
+        return false, "You need a " .. item_name(r.base.item) .. " as the base."
+    end
+    local made = math.min(r.yield, base_count)
+    for _, slot in ipairs(pot.slots) do
+        player:RemoveItem(slot.entry, slot.units)
+    end
+    player:RemoveItem(r.base.item, made)
+    local lines = {}
+    if r.mishap > 0 and math.random() < r.mishap then
+        local pair = r.reactions[1]
+        local kind = pair and E.mishap_for(family_of(pair.a) or "", family_of(pair.b) or "",
+            ({ "steam", "flux", "flicker", "lurch", "sheep", "grounded" })[randint(1, 6, "mishap", pair.a, pair.b)])
+            or "steam"
+        table.insert(lines, "The pot goes off! " .. E.MISHAPS[kind](player, player:GetLevel()))
+        if pair then
+            table.insert(lines, C.quality[pair.a].name .. " and " .. C.quality[pair.b].name .. " reacted.")
+        end
+        return true, table.concat(lines, "\n")
+    end
+    if r.sludge >= 1 or math.random() < r.sludge then
+        local entry, err = sludge_item(r.base)
+        if not entry then
+            return false, err
+        end
+        player:AddItem(entry, made)
+        table.insert(lines, "The pot turns to sludge: " .. made .. " " .. item_name(entry) .. ".")
+        for _, h in ipairs(hints(r, skill)) do
+            table.insert(lines, h)
+        end
+        return true, table.concat(lines, "\n")
+    end
+    local volatile = r.volatile
+    local entry, err = brew_item(r, volatile)
+    if not entry then
+        return false, err
+    end
+    player:AddItem(entry, made)
+    local effects = {}
+    for _, e in ipairs(r.effects) do
+        table.insert(effects, e.name .. " (tier " .. e.tier .. ")")
+        if e.kind == "synergy" and first(player, "synergy", e.id) then
+            table.insert(lines, "A synergy, found for the first time: " .. e.name .. ".")
+            if skill_point(player) then
+                table.insert(lines, "Your Alchemy skill rises.")
+            end
+        end
+    end
+    table.insert(lines, 1, string.format("You brew %d %s: %s%s.", made, item_name(entry),
+        table.concat(effects, ", "), volatile and ". It's volatile" or ""))
+    if first(player, "brew", tostring(entry)) and skill_point(player) then
+        table.insert(lines, "A new brew: your Alchemy skill rises.")
+    end
+    return true, table.concat(lines, "\n")
+end
+
+-- The world-update slot for anything that changes items, auras or the world (rw_native contract).
+local function later(player, fn)
+    local guid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(guid)
+        if p then
+            fn(p)
+        end
+    end, 1, 1)
+end
+
 local function on_addon(_, sender, msg_type, prefix, msg, target)
     if prefix ~= PREFIX then
         return
@@ -981,17 +1433,37 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     elseif verb == "DISTIL" then
         local entry, units, metal, bars = tonumber(f[2]), tonumber(f[3]), tonumber(f[4]), tonumber(f[5])
         if entry and units and metal and bars then
-            local ok, text = distil(sender, entry, math.floor(units), metal, math.floor(bars))
-            send_lines(sender, ok, text)
-            if ok then
-                for line in (text .. "\n"):gmatch("([^\n]*)\n") do
-                    if line ~= "" then
-                        say(sender, line)
+            -- Extract items may be created: the world-update slot, not this chat hook.
+            later(sender, function(p)
+                local ok, text = distil(p, entry, math.floor(units), metal, math.floor(bars))
+                send_lines(p, ok, text)
+                if ok then
+                    for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                        if line ~= "" then
+                            say(p, line)
+                        end
                     end
                 end
-            end
-            send_state(sender)
+                send_state(p)
+            end)
         end
+    elseif verb == "BREW" then
+        local pot = { base = f[2], slots = {} }
+        local i = 3
+        while f[i] and f[i + 1] and f[i] ~= "" do
+            table.insert(pot.slots, { entry = tonumber(f[i]) or 0, units = math.floor(tonumber(f[i + 1]) or 0) })
+            i = i + 2
+        end
+        later(sender, function(p)
+            local ok, text = brew(p, pot)
+            send_lines(p, ok, text)
+            for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                if line ~= "" then
+                    say(p, line)
+                end
+            end
+            send_state(p)
+        end)
     elseif verb == "TEST" then
         if sender:GetGMRank() <= 0 then
             result(sender, false, "Brewing opens in phase 2. The dry run is for GM accounts, for tuning.")
@@ -1037,13 +1509,40 @@ end
 
 local function on_login(_, player)
     WINDOW[player:GetGUIDLow()] = nil
+    if catalog() and type(rw_native_apply) == "function" then
+        later(player, pay_owed)
+    end
 end
 
 RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)
 RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, on_command)
 RegisterPlayerEvent(PLAYER_EVENT_ON_LOGIN, on_login)
 
+-- Phase 2 setup, once every script has loaded (the effects file loads after this one): the
+-- known item types, their use handlers, and the effect shapes (world-update slot).
+CreateLuaEvent(function()
+    if not catalog() then
+        return
+    end
+    load_items()
+    local count = 0
+    for entry, item in pairs(ITEMS) do
+        if item.kind ~= "extract" then
+            RegisterItemEvent(entry, ITEM_EVENT_ON_USE, on_item_use)
+            count = count + 1
+        end
+    end
+    local E = effects_api()
+    if E then
+        E.ensure_shapes()
+    else
+        log("phase 2 effects file (rustwrath_alchemy_effects.lua) is not loaded")
+    end
+    log("phase 2 ready: " .. count .. " usable alchemy item types")
+end, 1000, 1)
+
 -- Exposed for the tuning console and later phases.
-RustWrathAlchemy = { compile = compile, profile = profile, catalog = catalog, report = report }
+RustWrathAlchemy = { compile = compile, profile = profile, catalog = catalog, report = report, brew = brew,
+    items = ITEMS }
 
 log("loaded; seed " .. SEED:sub(1, 4) .. "...")
