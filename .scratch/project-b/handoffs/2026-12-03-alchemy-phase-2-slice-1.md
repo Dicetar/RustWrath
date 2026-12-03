@@ -78,6 +78,21 @@ designed; at Alchemy 1 that already gives 4-6 effect brews, worth tuning.
   rw_native v6 `item_template.refresh_all()` (56,161 items, ~2 s). Checked: Runic Healing Potion
   max 40. Brews now stack to 40. The client drops its saved item cache once per server epoch
   (`RWNATIVE item_template all <epoch>`, sent at login) — needs this push's client.
+- **Trap aiming** (live): Set Trap 858102, 5 yd range, 4 yd circle; the three-trap limit is
+  checked at use, a trap that won't sit is given back. Throw rows are also sent to everyone in
+  world on every script load (a client already in world had no circle until then). Owner
+  checked: flask and trap circles show, the trap goes where clicked.
+- **Every quality live** (deployed, not checked in game), written by two subagents and merged:
+  - Recoil and Gale's push: self-cast `KNOCK_BACK_DEST` shapes 858054-858057 (four strength
+    tiers) away from the effect's source; Ward "Anchored" 858058. Gloom: shape 858059 shrinks a
+    creature's aggro radius, drops targets beyond its sight, and shortens its crouch-stealth
+    sight; Ward "Clear Sight" 858060. Contagion: effects jump once to a unit within 5 yd when
+    they end. Mirror: whoever lands a melee hit gets the effects at half strength.
+  - Souls hooks (`RUSTWRATH_SOULS.modify/stagger/steady/is_on` in `rustwrath_souls.lua`):
+    Vigor, Grit and Weight's poise reach the client as `AURA <regen|guard|poise> <percent> <ms>`
+    (new in `benilla-souls`); Quake staggers a creature's strike; Shade, Fade and Radiance
+    change crouch-stealth suspicion. `rustwrath_souls.lua` is at Lua's 200-local limit: new
+    state goes in the `RUSTWRATH_SOULS` table.
 - Owner check next: relaunch the client from dx (the `live_templates` handler's parameters
   changed, so a restart, not a hot patch); stack sizes in bags; throw a flask and a smoke at a
   point with the ground circle.
