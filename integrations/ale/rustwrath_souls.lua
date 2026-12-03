@@ -38,6 +38,9 @@ Server -> client
   ADAPT <creature guid> <variant>  the creature learned a trick from being parried (feint,
                                 flurry, enrage, guard_break, poise_guard, swift, heavy, ward,
                                 lunge, mend)
+  AURA <regen|guard|poise> <percent> <ms>   an alchemy modifier of our stamina regen, guard
+                                stamina cost or poise, in percent of normal, for <ms>; 100 or
+                                0 ms ends it (see "Alchemy hooks")
 
 ESTIMATE values are marked; tune them in play.
 ]]
@@ -541,6 +544,149 @@ local function set_creep(player, state, on)
     end
 end
 
+-- Alchemy hooks (docs/architecture/alchemy-experimental-brewing.md, "Souls mode hooks") ----------
+-- rustwrath_alchemy_effects.lua loads before this file and calls the global RUSTWRATH_SOULS when a
+-- brew lands (its API: modify, stagger, steady, is_on; the rest is this script's own state):
+-- `modify(unit, name, value, ms)` puts a modifier on the unit's guid for `ms`, read where Souls
+-- combat works it:
+--   regen, guard, poise   a player's stamina regen, guard stamina cost and poise, in percent of
+--                         normal. The client owns all three, so they go out as
+--                         AURA <name> <percent> <ms left> (when set, on every MODE 1, and as
+--                         <name> 100 0 when they end early); the client also ends them by itself.
+--                         On a creature, poise stretches its stance: hits cost it 100/poise of it.
+--   suspicion             a hidden player's crouch-stealth suspicion grows this many times as fast
+--   unseen                a hidden player builds no suspicion at all
+--   glow                  a glowing player cannot crouch-hide; a glowing creature sees hidden
+--                         players this many times as far
+--   unrevealed            the player's glow is ignored
+--   sight                 a creature sees hidden players this many times as far
+--   steady                the unit cannot be knocked back (`RUSTWRATH_SOULS.steady(unit)`)
+-- The newest of a name replaces the older one. A modifier set outside Souls mode is kept (it does
+-- nothing until the player turns Souls on within its time); it ends with its time, on death, on
+-- logout and on a reload.
+-- The global table holds this state too, not new locals: the main chunk is at Lua's 200-local limit.
+RUSTWRATH_SOULS = {
+    TYPEID_PLAYER = 4,
+    AURA_NAMES = { "regen", "guard", "poise" },
+    PRUNE_MS = 1000,
+    -- guid string -> { guid, is_player, map, instance, on = { [name] = { value, ends } } }
+    mods = {},
+    pruned_at = 0,
+}
+
+-- A live modifier's value, or nil.
+function RUSTWRATH_SOULS.mod(k, name)
+    local m = RUSTWRATH_SOULS.mods[k]
+    local e = m and m.on[name]
+    if e and now_ms() < e.ends then
+        return e.value
+    end
+    return nil
+end
+
+function RUSTWRATH_SOULS.send_aura(player, name, percent, ms)
+    send(player, string.format("AURA\t%s\t%d\t%d", name, math.floor(percent + 0.5),
+        math.max(0, math.floor(ms))))
+end
+
+-- Every live client-side modifier to a Souls player, with the time it has left.
+function RUSTWRATH_SOULS.send_auras(player, k)
+    local m = RUSTWRATH_SOULS.mods[k]
+    if not m then
+        return
+    end
+    local now = now_ms()
+    for _, name in ipairs(RUSTWRATH_SOULS.AURA_NAMES) do
+        local e = m.on[name]
+        if e and now < e.ends then
+            RUSTWRATH_SOULS.send_aura(player, name, e.value, e.ends - now)
+        end
+    end
+end
+
+-- Ends a player's client-side modifiers now (death, a reload).
+function RUSTWRATH_SOULS.clear_auras(player, k)
+    local m = RUSTWRATH_SOULS.mods[k]
+    if not m or not souls[k] then
+        return
+    end
+    local now = now_ms()
+    for _, name in ipairs(RUSTWRATH_SOULS.AURA_NAMES) do
+        local e = m.on[name]
+        if e and now < e.ends then
+            RUSTWRATH_SOULS.send_aura(player, name, 100, 0)
+        end
+    end
+end
+
+function RUSTWRATH_SOULS.modify(unit, name, value, ms)
+    if not unit or type(name) ~= "string" or type(value) ~= "number" or not ms or ms <= 0
+        or not unit:IsAlive() then
+        return false
+    end
+    local k = key(unit:GetGUID())
+    local m = RUSTWRATH_SOULS.mods[k]
+    if not m then
+        m = {
+            guid = unit:GetGUID(),
+            is_player = unit:GetTypeId() == RUSTWRATH_SOULS.TYPEID_PLAYER,
+            map = unit:GetMapId(),
+            instance = unit:GetInstanceId(),
+            on = {},
+        }
+        RUSTWRATH_SOULS.mods[k] = m
+    end
+    m.on[name] = { value = value, ends = now_ms() + ms }
+    if m.is_player and souls[k] then
+        for _, n in ipairs(RUSTWRATH_SOULS.AURA_NAMES) do
+            if n == name then
+                RUSTWRATH_SOULS.send_aura(unit, name, value, ms)
+            end
+        end
+    end
+    trace("alchemy %s %.2f for %d ms on %s", name, value, math.floor(ms), k)
+    return true
+end
+
+-- Drop ended modifiers, and every modifier of a unit that died or left.
+function RUSTWRATH_SOULS.prune_mods(now)
+    if now < RUSTWRATH_SOULS.pruned_at + RUSTWRATH_SOULS.PRUNE_MS then
+        return
+    end
+    RUSTWRATH_SOULS.pruned_at = now
+    for k, m in pairs(RUSTWRATH_SOULS.mods) do
+        local live = false
+        for name, e in pairs(m.on) do
+            if now >= e.ends then
+                m.on[name] = nil
+            else
+                live = true
+            end
+        end
+        local unit
+        if live then
+            if m.is_player then
+                unit = GetPlayerByGUID(m.guid)
+            else
+                local map = GetMapById(m.map, m.instance)
+                unit = map and map:GetWorldObject(m.guid)
+            end
+        end
+        if not unit or not unit:IsAlive() then
+            if unit and m.is_player then
+                RUSTWRATH_SOULS.clear_auras(unit, k)
+            end
+            RUSTWRATH_SOULS.mods[k] = nil
+        end
+    end
+end
+
+-- The player glows (Radiance) and nothing wards it: no crouch stealth.
+function RUSTWRATH_SOULS.glowing(player)
+    local k = key(player:GetGUID())
+    return RUSTWRATH_SOULS.mod(k, "glow") ~= nil and RUSTWRATH_SOULS.mod(k, "unrevealed") == nil
+end
+
 -- Crouch stealth (owner decisions 2026-11-21) ----------------------------------------------------
 -- A crouched Souls player out of combat hides: stock stealth (HIDE_SPELL, refreshed while they
 -- stay hidden, so it lapses by itself if this script stops) keeps the core from seeing them past
@@ -741,6 +887,10 @@ local function work_suspicion(player, state, now)
     local suspects = state.suspects
     local heard_or_seen = {}
     if state.hidden then
+        -- Alchemy: Shade slows the suspicion down, Fade's brief invisibility stops it.
+        local pk = key(player:GetGUID())
+        local damp = RUSTWRATH_SOULS.mod(pk, "unseen") and 0
+            or (RUSTWRATH_SOULS.mod(pk, "suspicion") or 1)
         local share = player:GetClass() == CLASS_ROGUE and ROGUE_SHARE or 1
         local moving = player:IsMoving()
         local weight = armor_weight(player)
@@ -759,7 +909,10 @@ local function work_suspicion(player, state, now)
                 local stretch = 1 + LEVEL_STEP * lv
                 local d = creature:GetDistance(player)
                 local gain = 0
-                local sight = sight_base * stretch
+                local ck = key(creature:GetGUID())
+                -- Alchemy: a glowing creature sees farther, and a creature's own sight modifier.
+                local sight = sight_base * stretch * (RUSTWRATH_SOULS.mod(ck, "glow") or 1)
+                    * (RUSTWRATH_SOULS.mod(ck, "sight") or 1)
                 if d < sight and creature:IsInFront(player, arc) and creature:IsWithinLoS(player) then
                     gain = gain + SIGHT_RATE * share * (SIGHT_FLOOR + (1 - SIGHT_FLOOR) * (1 - d / sight))
                 end
@@ -767,8 +920,8 @@ local function work_suspicion(player, state, now)
                 if d < heard then
                     gain = gain + NOISE_RATE * (1 - d / heard)
                 end
+                gain = gain * damp
                 if gain > 0 then
-                    local ck = key(creature:GetGUID())
                     heard_or_seen[ck] = true
                     local s = suspects[ck] or { guid = creature:GetGUID(), v = 0 }
                     suspects[ck] = s
@@ -805,6 +958,7 @@ end
 local function stealth_tick(player, state, now)
     local want = state.crouch and not state.roll and player:IsAlive()
         and not player:IsInCombat() and not player:IsMounted()
+        and not RUSTWRATH_SOULS.glowing(player)  -- alchemy's Radiance
     if state.hidden then
         local aura = player:GetAura(HIDE_SPELL)
         if not want or not aura or (state.rogue_added and not player:HasAura(state.rogue_added)) then
@@ -991,6 +1145,9 @@ local function on_hit(player, state, fields)
             if m.stance_guard_until and now < m.stance_guard_until then
                 cost = cost * 0.5
             end
+            -- Alchemy's Weight: a weighted creature's stance holds longer.
+            cost = cost * 100
+                / math.max(1, RUSTWRATH_SOULS.mod(key(unit:GetGUID()), "poise") or 100)
             m.stance = m.stance - cost
             m.stance_refill_at = now + STANCE_REFILL_MS
             send(player, poise_text(unit, m))
@@ -1125,6 +1282,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
             send(sender, "MODE\t1")
             announce_peer(sender, souls[k])
             send_load(sender, souls[k], true)
+            RUSTWRATH_SOULS.send_auras(sender, k)
         else
             leave(sender, k)
             send(sender, "MODE\t0")
@@ -1171,7 +1329,9 @@ local function on_attack_swing(event, packet, player)
 end
 
 local function on_logout(event, player)
-    leave(player, key(player:GetGUID()))
+    local k = key(player:GetGUID())
+    leave(player, k)
+    RUSTWRATH_SOULS.mods[k] = nil
 end
 
 -- Whether a creature fighting `victim` should strike Souls-style: its victim is in Souls mode,
@@ -1595,6 +1755,7 @@ end
 
 local function tick()
     local now = now_ms()
+    RUSTWRATH_SOULS.prune_mods(now)
     -- Adopt the creatures fighting Souls players.
     for k, state in pairs(souls) do
         local player = GetPlayerByGUID(state.guid)
@@ -1665,10 +1826,69 @@ local function on_close()
     for k, state in pairs(souls) do
         local player = GetPlayerByGUID(state.guid)
         if player then
+            -- The alchemy modifiers are forgotten too: end the client's side of them.
+            RUSTWRATH_SOULS.clear_auras(player, k)
             restore_stance(player, state)
         end
     end
-    managed, souls = {}, {}
+    managed, souls, RUSTWRATH_SOULS.mods = {}, {}, {}
+end
+
+-- Alchemy's Quake on a creature fighting a Souls player: its strike windup is interrupted and it
+-- takes `stance` stance damage (a hit at 100 % motion value takes STANCE_PER_MOTION), which can
+-- break it. Returns false for a creature this script does not drive (the stock interrupt and stun
+-- in the alchemy script still apply to it).
+function RUSTWRATH_SOULS.stagger(unit, stance)
+    if not unit or not unit:IsAlive() then
+        return false
+    end
+    local ck = key(unit:GetGUID())
+    local m = managed[ck]
+    if not m then
+        return false
+    end
+    local now = now_ms()
+    if m.broken_until then
+        return true
+    end
+    if m.strike then
+        local strike = m.strike
+        m.strike = nil
+        for _, watcher in ipairs(strike_watchers(unit, strike)) do
+            send(watcher, "RESOLVE\t" .. strike.id .. "\tinterrupted")
+        end
+        unit:SetRooted(false)
+    end
+    if m.stance_refill_at and now >= m.stance_refill_at then
+        m.stance = m.stance_max
+    end
+    local cost = math.max(0, tonumber(stance) or 0)
+    if m.stance_guard_until and now < m.stance_guard_until then
+        cost = cost * 0.5
+    end
+    cost = cost * 100 / math.max(1, RUSTWRATH_SOULS.mod(ck, "poise") or 100)
+    m.stance = m.stance - cost
+    m.stance_refill_at = now + STANCE_REFILL_MS
+    trace("quake on %s: %.1f stance damage", ck, cost)
+    if m.stance <= 0 then
+        break_stance(unit, ck, m, now)
+    else
+        for _, watcher in ipairs(strike_watchers(unit, nil)) do
+            send(watcher, poise_text(unit, m))
+        end
+        unit:PerformEmote(EMOTE_ONESHOT_WOUND_CRITICAL)
+    end
+    return true
+end
+
+-- Weight: the unit cannot be knocked back (for the alchemy script's knockback).
+function RUSTWRATH_SOULS.steady(unit)
+    return unit ~= nil and RUSTWRATH_SOULS.mod(key(unit:GetGUID()), "steady") ~= nil
+end
+
+-- Whether the player plays in Souls mode.
+function RUSTWRATH_SOULS.is_on(player)
+    return player ~= nil and souls[key(player:GetGUID())] ~= nil
 end
 
 RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)

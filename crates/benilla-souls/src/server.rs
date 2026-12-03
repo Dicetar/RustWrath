@@ -29,6 +29,9 @@
 //! - **Crouch stealth.** Crouched out of combat, the server hides us and works each creature's
 //!   suspicion; `EYE <mode> <suspicion> <guid>` feeds the HUD's eye meter ([`SoulsLink::eye`]) and
 //!   `SNEAK <guid>` flashes it for a sneak attack ([`SoulsLink::sneak`]).
+//! - **Alchemy.** `AURA <regen|guard|poise> <percent> <ms>` sets a brew's modifier of our stamina
+//!   regen, guarded-hit stamina cost or full poise for a while ([`SoulsLink::aura`]); the input
+//!   system applies them.
 //!
 //! Everything resets the frame the mode or the switch is off.
 
@@ -157,6 +160,61 @@ enum Inbound {
         current: u32,
         max: u32,
     },
+    /// An alchemy modifier of ours: `name` at `percent` of normal for `ms`.
+    Aura {
+        name: String,
+        percent: u32,
+        ms: u32,
+    },
+}
+
+/// Alchemy's Souls modifiers as the server last sent them (`AURA <name> <percent> <ms>`): each a
+/// factor of normal and when it ends (app seconds). Unknown names are ignored; 100 % or 0 ms ends
+/// one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct AuraMods {
+    /// Stamina regeneration (Vigor).
+    regen: Option<(f32, f32)>,
+    /// A guarded hit's stamina cost (Grit).
+    guard: Option<(f32, f32)>,
+    /// Full poise (Weight).
+    poise: Option<(f32, f32)>,
+}
+
+impl AuraMods {
+    fn set(&mut self, name: &str, percent: u32, ms: u32, t: f32) {
+        let slot = match name {
+            "regen" => &mut self.regen,
+            "guard" => &mut self.guard,
+            "poise" => &mut self.poise,
+            _ => return,
+        };
+        *slot = if percent != 100 && ms > 0 {
+            Some((percent.min(1_000) as f32 / 100.0, t + ms as f32 / 1000.0))
+        } else {
+            None
+        };
+    }
+
+    fn factor(slot: Option<(f32, f32)>, t: f32) -> f32 {
+        slot.filter(|(_, until)| t < *until)
+            .map_or(1.0, |(factor, _)| factor)
+    }
+
+    /// Stamina regeneration, times normal.
+    pub(crate) fn regen(&self, t: f32) -> f32 {
+        Self::factor(self.regen, t)
+    }
+
+    /// A guarded hit's stamina cost, times normal.
+    pub(crate) fn guard(&self, t: f32) -> f32 {
+        Self::factor(self.guard, t)
+    }
+
+    /// Full poise, times normal.
+    pub(crate) fn poise(&self, t: f32) -> f32 {
+        Self::factor(self.poise, t)
+    }
 }
 
 /// A creature's stance as the server last sent it, for the bar over its plate.
@@ -262,6 +320,11 @@ fn parse(body: &str) -> Option<Inbound> {
             current: next()?.parse().ok()?,
             max: next()?.parse().ok()?,
         },
+        "AURA" => Inbound::Aura {
+            name: next()?.to_owned(),
+            percent: next()?.parse().ok()?,
+            ms: next()?.parse().ok()?,
+        },
         _ => return None,
     })
 }
@@ -338,6 +401,12 @@ pub(crate) struct SoulsLink {
     parry_span: Option<(f32, f32)>,
     /// The last stance reading, for the poise bar over that creature's plate.
     pub(crate) poise: Option<PoiseMeter>,
+    /// Alchemy's modifiers of our stamina regen, guard cost and poise.
+    pub(crate) aura: AuraMods,
+    /// The stamina bar after last frame's Vigor bonus, to see this frame's regeneration.
+    pub(crate) regen_seen: Option<u32>,
+    /// Fractional stamina owed by the Vigor bonus.
+    pub(crate) regen_owed: f32,
 }
 
 impl SoulsLink {
@@ -383,6 +452,8 @@ impl SoulsLink {
             && self.eye.is_none()
             && self.sneak.is_none()
             && self.poise.is_none()
+            && self.aura == AuraMods::default()
+            && self.regen_seen.is_none()
     }
 }
 
@@ -736,6 +807,10 @@ pub(super) fn drive_link(
             Inbound::Sneak(creature) => {
                 link.sneak = Some((creature, t + SNEAK_FLASH_SECONDS));
             }
+            Inbound::Aura { name, percent, ms } => {
+                info!("souls link: alchemy {name} {percent}% for {ms} ms");
+                link.aura.set(&name, percent, ms, t);
+            }
         }
     }
     if link.sneak.is_some_and(|(_, until)| t >= until) {
@@ -946,6 +1021,14 @@ mod tests {
             }))
         );
         assert_eq!(parse("SNEAK\t42"), Some(Inbound::Sneak(42)));
+        assert_eq!(
+            parse("AURA\tregen\t145\t30000"),
+            Some(Inbound::Aura {
+                name: "regen".to_owned(),
+                percent: 145,
+                ms: 30_000
+            })
+        );
         assert_eq!(parse("EYE\t3\t35\t42"), None);
         assert_eq!(parse("STRIKE\t7\tnot-a-guid\t800\t5\t1"), None);
         assert_eq!(parse("WHAT\t1"), None);

@@ -370,7 +370,7 @@ pub(super) fn souls_input(
     profiles: Res<CombatProfiles>,
     player: Res<Player>,
     me: Query<Entity, With<SelfPlayer>>,
-    critical: (
+    mut critical: (
         super::targets::Units,
         crate::target::RelationWorld,
         ResMut<super::server::SoulsLink>,
@@ -429,6 +429,29 @@ pub(super) fn souls_input(
     // Sprinting is the body's, or a ground mount's.
     let may_sprint = !mounted || mount_moves;
 
+    // Alchemy's Vigor (the server's `AURA regen`): what the bar regenerated since last frame is
+    // topped up by the bonus share. Only a rise counts, so spends and the regen delay are the
+    // engine's as always.
+    let aura = critical.2.aura;
+    {
+        let link = &mut *critical.2;
+        match playback.engine.as_mut() {
+            Some(engine) => {
+                let bar = engine.stamina();
+                let rose = link.regen_seen.map_or(0, |seen| bar.saturating_sub(seen));
+                let regen = aura.regen(t);
+                if rose > 0 && regen > 1.0 {
+                    link.regen_owed += rose as f32 * (regen - 1.0);
+                    let whole = link.regen_owed.floor();
+                    link.regen_owed -= whole;
+                    engine.add_stamina(whole as u32);
+                }
+                link.regen_seen = Some(engine.stamina());
+            }
+            None => link.regen_seen = None,
+        }
+    }
+
     // Guarded hits since last frame: each costs stamina; an empty bar breaks the guard.
     let guarded = std::mem::take(&mut playback.guarded_hits);
     if guarded > 0 {
@@ -445,6 +468,8 @@ pub(super) fn souls_input(
                 .saturating_mul(guarded)
                 .saturating_mul(120)
                 / (120 + stamina_stat);
+            // Alchemy's Grit (`AURA guard`) cuts it.
+            let cost = (cost as f32 * aura.guard(t)).round() as u32;
             let stamina = engine.stamina();
             if stamina <= cost {
                 engine.set_stamina(0, now);
@@ -478,7 +503,10 @@ pub(super) fn souls_input(
         } else {
             1.0
         };
-        let left = souls.poise.unwrap_or(POISE_MAX) - POISE_DAMAGE_PER_HIT * factor * poised as f32;
+        // Alchemy's Weight (`AURA poise`) raises the full poise.
+        let full = POISE_MAX * aura.poise(t);
+        let left =
+            souls.poise.unwrap_or(full).min(full) - POISE_DAMAGE_PER_HIT * factor * poised as f32;
         souls.poise_reset_at = t + POISE_RESET_SECONDS;
         if left <= 0.0 {
             souls.poise = None;

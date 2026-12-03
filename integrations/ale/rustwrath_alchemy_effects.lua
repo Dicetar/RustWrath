@@ -12,9 +12,12 @@ Amounts follow the design: damage and healing `strength x (4 + 1.2 x level)` per
 times the base's factor; percentages and ratings scale with strength alone.
 
 Not yet live (slice 2/3, said in chat when a brew has them): knockback (Recoil, Gale's push),
-Souls stamina/poise/guard/stealth hooks (Vigor, Weight's poise, Grit, Shade), Gloom, Contagion
-and Mirror. A synergy applies its members' effects at the
+Gloom, Contagion and Mirror. A synergy applies its members' effects at the
 synergy's strength until its own effect is written.
+
+Souls mode hooks (Vigor, Grit, Shade, Weight's poise, Quake's stance damage, Fade and Radiance in
+crouch stealth) call rustwrath_souls.lua's RUSTWRATH_SOULS at call time; they act only in Souls
+combat, and do nothing without that script.
 
 Install with rustwrath_alchemy.lua; it calls RUSTWRATH_ALCHEMY_EFFECTS.
 ]]
@@ -401,6 +404,18 @@ q("growth", function(u, s, amt, d)
 end)
 q("breath", function(u, s, amt, d) cast(u, "water_breathing", 0, d) end)
 
+-- Souls mode hooks: rustwrath_souls.lua loads after this file, so its RUSTWRATH_SOULS is looked up
+-- at call time. Its modifiers do something only in Souls combat; without the script, nothing.
+local function souls_hook(fn, ...)
+    local S = RUSTWRATH_SOULS
+    if type(S) == "table" and type(S[fn]) == "function" then
+        return S[fn](...)
+    end
+end
+
+-- Stamina regen, guard cost and poise are client-side percentages (AURA messages).
+q("vigor", function(u, s, amt, d) souls_hook("modify", u, "regen", 100 + pct(s, 15, 150), d) end)
+
 q("rot", function(u, s, amt, d) cast(u, "dot_nature", amt, d) end,
     function(u, s, amt, d) cast(u, "resist_nature", s * 12, d) end)
 q("venom", function(u, s, amt, d) cast(u, "dot_nature", amt, d) end,
@@ -413,13 +428,29 @@ end, function() end)
 q("nausea", function(u, s, amt, d) cast(u, "melee_haste", -pct(s, 3, 40), d) end, function() end)
 
 q("stone", function(u, s, amt, d) cast(u, "armor", s * u:GetLevel() * 6, d) end)
-q("weight", function(u, s, amt, d) cast(u, "slow", pct(s, 2, 20), d) end)
+q("weight", function(u, s, amt, d)
+    cast(u, "slow", pct(s, 2, 20), d)
+    -- Poise up (a creature's stance), and steady: RUSTWRATH_SOULS.steady(u) refuses a knockback.
+    souls_hook("modify", u, "poise", 100 + pct(s, 10, 100), d)
+    souls_hook("modify", u, "steady", 1, d)
+end)
 q("root", function(u, s, amt, d) cast(u, "root", 0, math.min(d, 2000 + s * 500)) end,
     function(u, s, amt, d) cast(u, "immune_root", 0, d) end)
-q("quake", function(u, s, amt) u:InterruptSpell(1); cast(u, "stun", 0, 500) end,
-    function(u, s, amt, d) cast(u, "immune_stun", 0, d) end)
+q("quake", function(u, s, amt)
+    u:InterruptSpell(1)
+    -- A creature fighting a Souls player: its strike windup breaks off and it takes stance damage
+    -- (a full-motion hit is 10).
+    souls_hook("stagger", u, math.min(60, s * 8))
+    cast(u, "stun", 0, 500)
+end, function(u, s, amt, d) cast(u, "immune_stun", 0, d) end)
+q("grit", function(u, s, amt, d) souls_hook("modify", u, "guard", 100 - pct(s, 6, 60), d) end)
 
-q("radiance", function(u, s, amt, d) cast(u, "stealth_detect", s * 5, d) end, function() end)
+-- Radiance's glow: a glowing player can't crouch-hide; a glowing creature sees hidden players
+-- farther. Its ward keeps a glow from revealing you.
+q("radiance", function(u, s, amt, d)
+    cast(u, "stealth_detect", s * 5, d)
+    souls_hook("modify", u, "glow", 1 + pct(s, 10, 100) / 100, d)
+end, function(u, s, amt, d) souls_hook("modify", u, "unrevealed", 1, d) end)
 q("sanctity", function(u, s, amt)
     local double = u:GetTypeId() == 3 and (u:GetCreatureType() == 6 or u:GetCreatureType() == 3)
     cast(u, "nuke_holy", amt * 2 * (double and 2 or 1))
@@ -452,10 +483,17 @@ q("dread", function(u, s, amt) cast(u, "fear", 0, 3000) end,
     function(u, s, amt, d) cast(u, "immune_fear", 0, d) end)
 q("void", function(u, s, amt) cast(u, "nuke_shadow", amt * 2) end,
     function(u, s, amt, d) cast(u, "resist_shadow", s * 12, d) end)
-q("fade", function(u, s, amt, d) cast(u, "threat", -pct(s, 8, 80), d) end)
+q("fade", function(u, s, amt, d)
+    cast(u, "threat", -pct(s, 8, 80), d)
+    -- Out of combat, a brief invisibility: crouch stealth builds no suspicion for 2-6 s.
+    if not u:IsInCombat() then
+        souls_hook("modify", u, "unseen", 1, math.min(d, 2000 + s * 500, 6000))
+    end
+end)
+q("shade", function(u, s, amt, d) souls_hook("modify", u, "suspicion", 1 - pct(s, 6, 60) / 100, d) end)
 
 -- Not live yet: said once per use.
-local NOT_LIVE = { recoil = true, vigor = true, grit = true, shade = true, gloom = true }
+local NOT_LIVE = { recoil = true, gloom = true }
 
 -- The base's shape (design, "Bases"): duration in ms and strength factor.
 E.BASES = {
