@@ -380,6 +380,11 @@ local function cast(unit, key, amount, duration_ms)
         return false
     end
     amount = math.floor(amount + 0.5)
+    if key == "slow" then
+        -- Aura 33 only counts its most NEGATIVE amount (GetMaxNegativeAuraModifier): a positive
+        -- slow did nothing (found 2026-12-04). Callers pass the slow as a positive percent.
+        amount = -math.abs(amount)
+    end
     unit:RemoveAura(id)
     unit:CastCustomSpell(unit, id, true, amount)
     if duration_ms and duration_ms > 0 then
@@ -1173,15 +1178,25 @@ RegisterAllCreatureEvent(7, function(_, attacker, victim, damage) -- ALL_CREATUR
         return chain(DAMAGE_FNS, attacker, victim, damage)
     end
 end)
-RegisterPlayerEvent(65, function(_, healer, receiver, gain) -- PLAYER_EVENT_ON_HEAL
-    if #HEAL_FNS > 0 then
-        return chain(HEAL_FNS, healer, receiver, gain)
+-- The heal hooks fire from Unit::DealHeal AFTER ModifyHealth (Unit.cpp: gain = ModifyHealth, then
+-- OnHeal), so a returned amount only changes the reported gain. The hub therefore moves the
+-- receiver's health by the difference itself. `gain` is the effective heal (overheal clipped).
+local function heal_hub(healer, receiver, gain)
+    if #HEAL_FNS == 0 then
+        return
     end
+    local v = chain(HEAL_FNS, healer, receiver, gain)
+    if v and receiver and receiver:IsAlive() then
+        local h = receiver:GetHealth() - gain + v
+        receiver:SetHealth(math.floor(math.max(1, math.min(receiver:GetMaxHealth(), h))))
+    end
+    return v
+end
+RegisterPlayerEvent(65, function(_, healer, receiver, gain) -- PLAYER_EVENT_ON_HEAL
+    return heal_hub(healer, receiver, gain)
 end)
 RegisterAllCreatureEvent(6, function(_, healer, receiver, gain) -- ALL_CREATURE_EVENT_ON_HEAL
-    if #HEAL_FNS > 0 then
-        return chain(HEAL_FNS, healer, receiver, gain)
-    end
+    return heal_hub(healer, receiver, gain)
 end)
 
 function E.shape(s)

@@ -153,7 +153,7 @@ CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_reagent` ("
     .. " `amount_known` SMALLINT NULL, PRIMARY KEY (`guid`, `entry`, `essence`)"
     .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: essences a character found on reagents'")
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_effect` ("
-    .. "`guid` INT UNSIGNED NOT NULL, `effect` VARCHAR(16) NOT NULL, PRIMARY KEY (`guid`, `effect`)"
+    .. "`guid` INT UNSIGNED NOT NULL, `effect` VARCHAR(32) NOT NULL, PRIMARY KEY (`guid`, `effect`)"
     .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath alchemy: effects a character discovered'")
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_alch2_catalyst` ("
     .. "`guid` INT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, PRIMARY KEY (`guid`, `entry`)"
@@ -1612,6 +1612,10 @@ on_item_use = function(_, player, item_obj)
         end
     end
     local brew = brew_for_engine(item)
+    -- Who used it, for effects that tie to the brewer (tethers, debts, drains); wave files read
+    -- either name.
+    brew.by = player:GetGUID()
+    brew.brewer = brew.by
     local px, py, pz = player:GetX(), player:GetY(), player:GetZ()
     local notes
     if item.kind == "sludge" then
