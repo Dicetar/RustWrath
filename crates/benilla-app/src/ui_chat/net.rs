@@ -83,11 +83,13 @@ fn on_chat(
 }
 
 fn on_fx_session_end(
-    In(_): In<SessionEvent>,
+    In(event): In<SessionEvent>,
     effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
 ) {
-    if let Some(mut effects) = effects {
-        effects.clear_session();
+    if matches!(event, SessionEvent::LoggedOut | SessionEvent::Disconnected) {
+        if let Some(mut effects) = effects {
+            effects.clear_session();
+        }
     }
 }
 
