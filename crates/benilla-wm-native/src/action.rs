@@ -2,9 +2,10 @@
 //!
 //! This is the action half of the same loopback seam as [`crate::Observation`]. WM proposes one
 //! bounded intent; the client maps it onto its existing command owners and answers with the
-//! authoritative outcome it actually observed. Queueing a command is not success: `Accepted`
-//! means the intent reached a command owner, and terminal states come only from server replies or
-//! session state.
+//! authoritative outcome it actually observed. Queueing a command is not success: `Accepted` is
+//! admission into the client's action set and `Sent` reports that the mapped command reached a
+//! command owner (for a cast, the observed START edge is the first witness). Terminal states come
+//! only from server replies or session state.
 
 use serde::{Deserialize, Serialize};
 
@@ -178,11 +179,12 @@ impl ActionRequest {
     }
 }
 
-/// Terminal or in-flight action state. `Accepted` is admission into a command owner and `Sent`
-/// is the first authoritative witness that the command left the client; neither is gameplay
-/// success. `Launched` is a cast that completed; it is not evidence of damage, quest progress or
-/// any other gameplay outcome. `Unknown` is the only honest terminal state when the link failed
-/// after a command may have been sent.
+/// Terminal or in-flight action state. `Accepted` is admission into the client's action set.
+/// `Sent` reports that the mapped command reached a command owner: for a cast it is emitted when
+/// the observed START edge binds the attempt, and for every other intent immediately after the
+/// owner accepts the command. Neither is gameplay success. `Launched` is a cast that completed;
+/// it is not evidence of damage, quest progress or any other gameplay outcome. `Unknown` is the
+/// only honest terminal state when the link failed after a command may have been sent.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionStatus {
@@ -213,7 +215,8 @@ pub enum ActionCorrelation {
     /// The client could not bind a START (the terminal arrived without one, or the bounded
     /// presentation feed dropped it); the request was matched by per-spell wire order.
     WireOrder,
-    /// Confirmed directly by a server reply that names the intent's own identity.
+    /// Confirmed directly by a server reply that names the intent's own identity, or by the
+    /// command owner's acceptance for a non-cast send milestone.
     Direct,
 }
 
