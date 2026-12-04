@@ -663,6 +663,14 @@ fn main() -> Result<()> {
                 }
             }
         }
+        if let Some(publisher) = wm_publisher.as_ref() {
+            for offer in publisher.take_content_offers() {
+                println!(
+                    "[wm] content offer package {} version {} hash {} scope {:?} (intake only; not applied)",
+                    offer.package_id, offer.version, offer.content_hash, offer.scope
+                );
+            }
+        }
     }
     if !logged_in {
         bail!("dwell finished without SMSG_LOGIN_VERIFY_WORLD");

@@ -1,20 +1,23 @@
-//! The minimum 3.3.5a `SecureHandler*` surface installed addons need to load. The host has no
-//! secure execution sandbox: it never evaluates a state driver or a wrapped script from Lua.
+//! The minimum 3.3.5a `SecureHandler*` surface installed addons need to load. The host evaluates
+//! wrapped scripts and state-driver handlers through its restricted snippet runner, but it has no
+//! taint or combat-lockdown enforcement.
 //!
-//! This is deliberately a storage/handshake layer, not secure-handler compatibility:
 //! - `SecureHandlerStateTemplate`/`SecureHandlerClickTemplate` are registered as native empty
 //!   templates so `CreateFrame` resolves them and the frame loads.
-//! - `RegisterStateDriver` validates and stores a bounded `(state, condition)` row. A future
-//!   controller tick is the only intended consumer; Lua cannot make it run.
-//! - `WrapScript` validates and stores bounded before/after bodies. They are never evaluated.
+//! - `RegisterStateDriver` validates and stores a bounded `(state, condition)` row;
+//!   `tick_state_drivers` re-evaluates it and runs `_onstate-<state>` when the value changes,
+//!   matching `SecureHandler_StateOnAttributeChanged` (`SecureHandlers.lua`).
+//! - `WrapScript` validates and stores bounded before/after bodies; `event::fire` runs them
+//!   around the wrapped widget script with the 3.3.5 signatures and return-value rules
+//!   (`LOCAL_Wrap_Handlers`/`CreateWrapClosure`, `SecureHandlers.lua`).
 //! - `hasSecureHandler` is a true field on a frame created with one of those templates, matching
 //!   the client's marker without claiming the frame is protected from taint.
 //!
-//! A real implementation needs the secure execution context, taint propagation through wrapped
-//! handlers and a controller tick that evaluates the macro condition. None of those exist here,
-//! so callers must not treat the stored rows as enforcement.
+//! The restricted environment is an allowlist, not a sandbox. Combat lockdown, secure-call
+//! provenance and `IsWrapEligible` gating are not enforced; callers must not treat this surface as
+//! a security boundary.
 
-use mlua::{Function, Lua, ObjectLike, Table, Value};
+use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
 use super::{Model, REG_FRAME_METHODS};
 use crate::widget::FrameHandle;
@@ -64,6 +67,79 @@ pub(super) fn is_secure_template(template: &str) -> bool {
             .iter()
             .any(|t| name.eq_ignore_ascii_case(t))
     })
+}
+
+/// Scripts 3.3.5 can wrap (`LOCAL_Wrap_Handlers`, `SecureHandlers.lua`). The reference's
+/// `_wrap` handler raises for any other name, so registration does the same.
+pub(super) fn is_wrappable_script(script: &str) -> bool {
+    matches!(
+        script,
+        "OnClick"
+            | "OnDoubleClick"
+            | "PreClick"
+            | "PostClick"
+            | "OnEnter"
+            | "OnLeave"
+            | "OnShow"
+            | "OnHide"
+            | "OnDragStart"
+            | "OnReceiveDrag"
+            | "OnMouseWheel"
+            | "OnAttributeChanged"
+    )
+}
+
+/// One stored `WrapScript` row prepared for dispatch, in registration order.
+#[derive(Clone, Debug)]
+pub(super) struct DispatchWrap {
+    pub(super) owner_id: u32,
+    pub(super) before: String,
+    pub(super) after: String,
+}
+
+/// All wraps on `target_id`'s `script`, in registration order. Owners are ordered by their
+/// fingerprint so a chain is stable across map iteration; rows within one owner keep the order
+/// they were stored. The newest wrapper is the outermost one, as `CreateWrapper` makes it.
+pub(super) fn wraps_for_script(lua: &Lua, target_id: u32, script: &str) -> Vec<DispatchWrap> {
+    let Some(model) = lua.app_data_ref::<Model>() else {
+        return Vec::new();
+    };
+    if model.secure_wraps.is_empty() {
+        return Vec::new();
+    }
+    let Some(&target) = model.id_to_frame.get(&target_id) else {
+        return Vec::new();
+    };
+    let bits = target.fingerprint_bits();
+    let mut owners: Vec<_> = model
+        .secure_wraps
+        .iter()
+        .map(|(&owner_bits, rows)| (owner_bits, rows))
+        .collect();
+    owners.sort_by_key(|(owner_bits, _)| *owner_bits);
+    let mut out = Vec::new();
+    for (owner_bits, rows) in owners {
+        let owner = FrameHandle::from_fingerprint_bits(owner_bits);
+        let Some(&owner_id) = model.frame_to_id.get(&owner) else {
+            continue;
+        };
+        for row in rows {
+            if row.target == bits && row.script.eq_ignore_ascii_case(script) {
+                out.push(DispatchWrap {
+                    owner_id,
+                    before: row.before.clone(),
+                    after: row.after.clone(),
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Whether `target_id` has any stored wrap on `script`; the widget-presence walks use this so a
+/// wrapped script with no original handler still fires.
+pub(super) fn has_wrap_for_script(lua: &Lua, target_id: u32, script: &str) -> bool {
+    !wraps_for_script(lua, target_id, script).is_empty()
 }
 
 fn key(h: FrameHandle) -> u64 {
@@ -266,7 +342,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 /// Re-evaluates all registered state drivers (`RegisterStateDriver`) against the current UI and
 /// gameplay state, updating `state-<name>` attributes and `visibility` (`Show`/`Hide`) whenever a
-/// condition's resolved value changes.
+/// condition's resolved value changes. A non-visibility change also runs the frame's
+/// `_onstate-<name>` body, as `SecureHandler_StateOnAttributeChanged` does.
 pub(super) fn tick_state_drivers(lua: &Lua) {
     let entries: Vec<(u32, Vec<(String, String)>)> = {
         let Some(model) = lua.app_data_ref::<Model>() else {
@@ -306,6 +383,29 @@ fn apply_state_driver_value(
     condition: &str,
 ) -> mlua::Result<()> {
     let (resolved, _) = eval_secure_cmd_options(lua, condition);
+    let value = match resolved.as_deref() {
+        None | Some("nil") => None,
+        Some(val) => Some(val),
+    };
+    // 3.3.5's `SecureStateDriverManager` treats `state-visibility` as a Show/Hide command and
+    // never writes the attribute (it would otherwise run `_onstate-visibility`).
+    if state.eq_ignore_ascii_case("visibility") {
+        match value {
+            Some(val) if val.eq_ignore_ascii_case("show") => {
+                frame.call_method::<()>("Show", ())?;
+            }
+            Some(val) if val.eq_ignore_ascii_case("hide") => {
+                frame.call_method::<()>("Hide", ())?;
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    let Some(val) = value else {
+        // `if (newValue and newValue ~= oldValue) then SetAttribute(...)`: a nil resolution
+        // leaves the last non-nil state in place.
+        return Ok(());
+    };
     let attr_name = format!("state-{state}");
     let current = frame
         .call_method::<Value>("GetAttribute", attr_name.as_str())
@@ -314,26 +414,34 @@ fn apply_state_driver_value(
             Value::String(s) => s.to_str().ok().map(|s| s.to_owned()),
             _ => None,
         });
-    match resolved.as_deref() {
-        None | Some("nil") => {
-            if current.is_some() {
-                let _ = frame.call_method::<()>("SetAttribute", (attr_name, Value::Nil));
-            }
-        }
-        Some(val) => {
-            if current.as_deref() != Some(val) {
-                let _ = frame.call_method::<()>("SetAttribute", (attr_name, val));
-                if state.eq_ignore_ascii_case("visibility") {
-                    if val.eq_ignore_ascii_case("show") {
-                        let _ = frame.call_method::<()>("Show", ());
-                    } else if val.eq_ignore_ascii_case("hide") {
-                        let _ = frame.call_method::<()>("Hide", ());
-                    }
-                }
-            }
-        }
+    if current.as_deref() == Some(val) {
+        return Ok(());
     }
-    Ok(())
+    frame.call_method::<()>("SetAttribute", (attr_name, val))?;
+    run_onstate_handler(lua, frame, state, val)
+}
+
+/// Run `_onstate-<state>` the way `SecureHandler_StateOnAttributeChanged` does:
+/// `self, stateid, newstate` in the frame's own restricted environment.
+fn run_onstate_handler(lua: &Lua, frame: &Table, state: &str, value: &str) -> mlua::Result<()> {
+    let attr_name = format!("_onstate-{state}");
+    let body = match frame.call_method::<Value>("GetAttribute", attr_name.as_str()) {
+        Ok(Value::String(body)) => body.to_str()?.to_owned(),
+        _ => return Ok(()),
+    };
+    let args = MultiValue::from_vec(vec![
+        Value::String(lua.create_string(state)?),
+        Value::String(lua.create_string(value)?),
+    ]);
+    super::wrath_security::run_restricted_args(
+        lua,
+        frame,
+        frame,
+        "self,stateid,newstate",
+        &body,
+        args,
+    )
+    .map(|_| ())
 }
 
 fn eval_secure_cmd_options(lua: &Lua, raw: &str) -> (Option<String>, Option<String>) {
@@ -564,8 +672,8 @@ fn get_frame_ref(lua: &Lua, (this, label): (Table, Value)) -> mlua::Result<Value
 }
 
 /// `SecureHandler:WrapScript(frame, script, preBody [, postBody])`. The reference runs `preBody`
-/// before and `postBody` after the wrapped script inside its secure context. Storing a wrap
-/// validates and records the bounded bodies without executing them at registration time.
+/// before and `postBody` after the wrapped script inside its secure context. Registration only
+/// validates and records the bounded bodies; `event::fire` runs them when the script fires.
 fn wrap_script(
     lua: &Lua,
     (this, target, script, before, after): (Table, Value, Value, Value, Option<Value>),
@@ -576,6 +684,11 @@ fn wrap_script(
     let target = super::object::frame_handle_of(lua, &target_table)?;
     let script = text_arg(lua, &script, USAGE)?;
     validate_script_name(&script).map_err(mlua::Error::runtime)?;
+    if !is_wrappable_script(&script) {
+        return Err(mlua::Error::runtime(format!(
+            "WrapScript: unsupported script type '{script}'"
+        )));
+    }
     let before = text_arg(lua, &before, USAGE)?;
     let after = match after {
         Some(value) => text_arg(lua, &value, USAGE)?,
@@ -796,6 +909,10 @@ mod tests {
             .run(r#"Plain:WrapScript(Plain, "OnShow", "Executed = true")"#)
             .is_err());
         assert!(script.eval::<bool>("return Executed == nil").unwrap());
+        // The reference's `LOCAL_Wrap_Handlers` table has no `OnEvent` entry.
+        assert!(script
+            .run(r#"Bar:WrapScript(Bar, "OnEvent", "Executed = true")"#)
+            .is_err());
         // Oversized bodies are refused at admission.
         let oversized = "x".repeat(MAX_WRAP_LEN + 1);
         let chunk = format!(r#"Bar:WrapScript(Bar, "OnShow", [=[{oversized}]=])"#);
@@ -827,6 +944,106 @@ mod tests {
         // The Wrath verb exists and answers nothing for an empty action slot (the reference's
         // `GetActionInfo` miss); the secure surface's own checks are above.
         assert_eq!(script.arity("GetActionInfo(1)").unwrap(), 0);
+    }
+
+    /// `Wrapped_Click` (`SecureHandlers.lua`): a `false` first return halts the original and the
+    /// post body; a non-nil message lets the original run and then passes the message to the post
+    /// body with the 3.3.5 `self,message,button,down` signature.
+    #[test]
+    fn wrapped_script_pre_can_veto_and_post_runs_on_a_message() {
+        let mut script = script();
+        script
+            .run(
+                r#"
+                WrappedRuns = 0
+                WrappedButton = CreateFrame("Button", "SecureHandlerWrappedButton", Bar, "SecureActionButtonTemplate")
+                WrappedButton:SetScript("OnClick", function() WrappedRuns = WrappedRuns + 1 end)
+                Bar:WrapScript(WrappedButton, "OnClick", [[
+                    assert(type(IsModifiedClick) == "function")
+                    if self:GetAttribute("veto") then return false end
+                    return nil, "after"
+                ]], [[
+                    self:SetAttribute("post-message", (select(1, ...)))
+                ]])
+                "#,
+            )
+            .unwrap();
+        script.run("WrappedButton:Click()").unwrap();
+        assert_eq!(script.eval::<i64>("return WrappedRuns").unwrap(), 1);
+        assert_eq!(
+            script
+                .eval::<String>("return WrappedButton:GetAttribute('post-message')")
+                .unwrap(),
+            "after"
+        );
+
+        script
+            .run("WrappedButton:SetAttribute('veto', true) WrappedButton:Click()")
+            .unwrap();
+        assert_eq!(script.eval::<i64>("return WrappedRuns").unwrap(), 1);
+        assert_eq!(
+            script
+                .eval::<String>("return WrappedButton:GetAttribute('post-message')")
+                .unwrap(),
+            "after"
+        );
+    }
+
+    /// `SecureHandler_StateOnAttributeChanged` runs `_onstate-<state>` with
+    /// `self,stateid,newstate`. The state driver only reaches it when the evaluated value changes,
+    /// so an unchanged tick must not run the body again.
+    #[test]
+    fn state_driver_runs_onstate_when_the_value_changes() {
+        let mut script = script();
+        let mut player = crate::script::UnitState::default();
+        player.exists = true;
+        player.has_object = true;
+        script.set_unit("player", Some(player.clone()));
+        script
+            .run(
+                r#"
+                Bar:SetAttribute("_onstate-vis", [[
+                    assert(type(GetBindingKey) == "function")
+                    self:SetAttribute("seen-state", newstate)
+                    self:SetAttribute("seen-id", stateid)
+                ]])
+                RegisterStateDriver(Bar, "vis", "[combat]hide;show")
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            script
+                .eval::<String>("return Bar:GetAttribute('seen-state')")
+                .unwrap(),
+            "show"
+        );
+        assert_eq!(
+            script
+                .eval::<String>("return Bar:GetAttribute('seen-id')")
+                .unwrap(),
+            "vis"
+        );
+
+        player.in_combat = true;
+        script.set_unit("player", Some(player));
+        script.tick(0.0);
+        assert_eq!(
+            script
+                .eval::<String>("return Bar:GetAttribute('seen-state')")
+                .unwrap(),
+            "hide"
+        );
+
+        script
+            .run("Bar:SetAttribute('seen-state', 'unchanged')")
+            .unwrap();
+        script.tick(0.0);
+        assert_eq!(
+            script
+                .eval::<String>("return Bar:GetAttribute('seen-state')")
+                .unwrap(),
+            "unchanged"
+        );
     }
 
     #[test]

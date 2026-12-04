@@ -1532,10 +1532,7 @@ mod route_pin_tests {
             .unwrap_or_else(|error| panic!("opening the base profile: {error:#}"));
         let report =
             crate::route_assets::required_inputs(crate::route_assets::ROUTE_INPUTS, |path| {
-                chain
-                    .find_file_archive(path)
-                    .and_then(|archive| archive.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
+                crate::route_assets::served_archive(&chain, path)
             });
         let missing: Vec<_> = report
             .iter()

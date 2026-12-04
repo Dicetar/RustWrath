@@ -237,8 +237,7 @@ mod tests {
     use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
     use benilla_ui::script::UiScript;
 
-    // `tempfile` is optional, behind `dev`; the player-tests job builds without it.
-    #[cfg(feature = "dev")]
+    // `tempfile` is a plain dependency now that the interaction export ships in the player build.
     #[test]
     fn a_taken_screenshot_name_gets_the_next_free_suffix() {
         use std::io::Write;

@@ -220,8 +220,83 @@ fn idle_gate_disabled() -> bool {
 }
 
 /// `0x80c744`, square yards (0.0278 yd squared), compared in 2D; Z joins only while swimming
-/// (`0x619090`).
-const RECONCILE_TOL_SQ: f32 = 7.716e-4;
+/// (`0x619090`). The recorded reference value; a session may replace it through
+/// [`MovementTolerance`] before live comparison.
+pub(crate) const RECONCILE_TOL_SQ: f32 = 7.716e-4;
+
+/// The reference correction-trace bucket edges, in yards: `<= 0.5` is bucket 0, `<= 2.0` is 1,
+/// `<= 5.0` is 2, and anything farther is 3. A session may replace them with
+/// [`MovementTolerance`].
+pub(crate) const CORRECTION_BUCKET_EDGES: [f32; 3] = [0.5, 2.0, 5.0];
+
+/// The live-comparison tolerances a session uses to judge server-authored poses and record
+/// correction distances: square yards for the remote pre-fire reconcile and for adopting a self
+/// pose, and the upper distance of correction-trace buckets 0, 1 and 2 (bucket 3 is everything
+/// beyond). A realm's chosen values are installed before world entry; `session start` keeps an
+/// already-installed resource and otherwise loads the environment choice, so a correction is never
+/// judged against a later default.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct MovementTolerance {
+    /// Square yards compared in 2D (Z joins only while swimming), as `0x80c744` does.
+    pub reconcile_tol_sq: f32,
+    /// Upper bounds, in yards, of trace buckets 0, 1 and 2; must be increasing.
+    pub distance_buckets: [f32; 3],
+}
+
+impl Default for MovementTolerance {
+    fn default() -> Self {
+        Self {
+            reconcile_tol_sq: RECONCILE_TOL_SQ,
+            distance_buckets: CORRECTION_BUCKET_EDGES,
+        }
+    }
+}
+
+impl MovementTolerance {
+    /// Classify a correction distance into the trace's 0..=3 bucket.
+    pub(crate) fn distance_bucket(&self, distance: f32) -> u8 {
+        self.distance_buckets
+            .iter()
+            .position(|edge| distance <= *edge)
+            .map_or(3, |bucket| bucket as u8)
+    }
+
+    /// Load the selected values before a live comparison, from the environment:
+    /// `WOW_RECONCILE_TOL_SQ` (square yards) and `WOW_CORRECTION_BUCKETS` (three comma-separated
+    /// yard bounds). The reference defaults stand for any value that is absent or malformed, so a
+    /// bad experiment cannot make the trace or reconcile reject every pose.
+    pub(crate) fn from_env() -> Self {
+        let reconcile = std::env::var("WOW_RECONCILE_TOL_SQ").ok();
+        let buckets = std::env::var("WOW_CORRECTION_BUCKETS").ok();
+        Self::load(reconcile.as_deref(), buckets.as_deref())
+    }
+
+    /// Parse a recorded choice. Kept separate from the environment so the session-start test reads
+    /// exactly the resource a realm would install.
+    pub(crate) fn load(reconcile_tol_sq: Option<&str>, distance_buckets: Option<&str>) -> Self {
+        let mut tolerance = Self::default();
+        if let Some(sq) = reconcile_tol_sq
+            .and_then(|value| value.trim().parse::<f32>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+        {
+            tolerance.reconcile_tol_sq = sq;
+        }
+        if let Some(bounds) = distance_buckets {
+            let parsed: Vec<f32> = bounds
+                .split(',')
+                .filter_map(|value| value.trim().parse::<f32>().ok())
+                .collect();
+            if parsed.len() == 3
+                && parsed.iter().all(|value| value.is_finite() && *value > 0.0)
+                && parsed[0] < parsed[1]
+                && parsed[1] < parsed[2]
+            {
+                tolerance.distance_buckets = [parsed[0], parsed[1], parsed[2]];
+            }
+        }
+        tolerance
+    }
+}
 
 /// One frame of the pre-fire reconcile (`0x619090` arm, `0x6191c0` lerp): when the pose predicted
 /// at the fire-time misses `target`, blend linearly in time so `pos` lands on it at the fire-time.
@@ -232,6 +307,7 @@ pub(super) fn reconcile_lerp(
     swimming: bool,
     dt: f32,
     remaining_s: f32,
+    tolerance_sq: f32,
 ) -> [f32; 3] {
     let d = [
         predicted[0] - target[0],
@@ -239,7 +315,7 @@ pub(super) fn reconcile_lerp(
         predicted[2] - target[2],
     ];
     let dist_sq = d[0] * d[0] + d[1] * d[1] + if swimming { d[2] * d[2] } else { 0.0 };
-    if dist_sq < RECONCILE_TOL_SQ {
+    if dist_sq < tolerance_sq {
         return pos;
     }
     let f = dt / (dt + remaining_s);
@@ -360,6 +436,9 @@ pub(in crate::net) fn extrapolate_remote_units(
     // Liquid is queried, not swept, so a water-walker's plane is handed to the step.
     points: benilla_world::world_point::WorldPoint,
     capsule: Res<crate::player::PlayerCapsule>,
+    // The realm's recorded live-comparison choice; absent until the session installs it, where
+    // the reference defaults stand.
+    tolerance: Option<Res<MovementTolerance>>,
     // The runaway watch's last reported silent second per mover.
     mut warned: Local<bevy::platform::collections::HashMap<Entity, u32>>,
     // When each mover last wrote a `rem` line.
@@ -384,6 +463,7 @@ pub(in crate::net) fn extrapolate_remote_units(
     >,
 ) {
     use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
+    let tolerance = tolerance.as_deref().copied().unwrap_or_default();
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     for (e, mut t, mut rm, speeds, twist, latched, riding, guid, granted, flight) in &mut q {
@@ -486,7 +566,15 @@ pub(in crate::net) fn extrapolate_remote_units(
                 // Predicted from the pre-frame state to the fire-time.
                 let (predicted, ..) = rm.advance(s, dt + remaining_s);
                 let swimming = ev.mv.flags & (move_flags::SWIMMING | move_flags::FLYING) != 0;
-                pos = reconcile_lerp(pos, predicted, ev.mv.position, swimming, dt, remaining_s);
+                pos = reconcile_lerp(
+                    pos,
+                    predicted,
+                    ev.mv.position,
+                    swimming,
+                    dt,
+                    remaining_s,
+                    tolerance.reconcile_tol_sq,
+                );
             }
         }
         // A mouse-turning mover sends no turn flag, only facing packets, so a standing, grounded

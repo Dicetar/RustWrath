@@ -13,7 +13,9 @@ use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
 use super::facing::resolve_facing;
 use super::relay::RelayChain;
-use super::remote::{facing_lerp, fall_arc_step, jump_seed, reconcile_lerp, FallHeight};
+use super::remote::{
+    facing_lerp, fall_arc_step, jump_seed, reconcile_lerp, FallHeight, MovementTolerance,
+};
 use super::spline::monster_move_spline;
 use super::{RemoteMotion, Spline};
 
@@ -756,12 +758,13 @@ fn relay_chain_stays_monotone_and_bounded_under_scripted_jitter() {
 /// The pre-fire reconcile (`0x619090`, `0x6191c0`): Z joins the arm test only while swimming.
 #[test]
 fn reconcile_lerp_lands_on_the_event_at_its_fire_time() {
+    let tolerance_sq = MovementTolerance::default().reconcile_tol_sq;
     let target = [10.0, 0.0, 0.0];
     // Five 100 ms frames toward a fire 500 ms out.
     let mut pos = [0.0, 0.0, 0.0];
     for i in 1..=5 {
         let remaining_after = 0.5 - 0.1 * i as f32;
-        pos = reconcile_lerp(pos, pos, target, false, 0.1, remaining_after);
+        pos = reconcile_lerp(pos, pos, target, false, 0.1, remaining_after, tolerance_sq);
     }
     assert!((pos[0] - 10.0).abs() < 1e-4, "landed on the event: {pos:?}");
     // Within the 0.0278 yd tolerance.
@@ -772,6 +775,7 @@ fn reconcile_lerp_lands_on_the_event_at_its_fire_time() {
         false,
         0.1,
         0.4,
+        tolerance_sq,
     );
     assert_eq!(held, [5.0, 5.0, 0.0], "sub-tolerance miss arms nothing");
     let dry = reconcile_lerp(
@@ -781,9 +785,18 @@ fn reconcile_lerp_lands_on_the_event_at_its_fire_time() {
         false,
         0.1,
         0.4,
+        tolerance_sq,
     );
     assert_eq!(dry, [0.0; 3], "grounded: Z ignored by the arm test");
-    let wet = reconcile_lerp([0.0; 3], [10.0, 0.0, 1.0], [10.0, 0.0, 0.0], true, 0.1, 0.4);
+    let wet = reconcile_lerp(
+        [0.0; 3],
+        [10.0, 0.0, 1.0],
+        [10.0, 0.0, 0.0],
+        true,
+        0.1,
+        0.4,
+        tolerance_sq,
+    );
     assert_ne!(wet, [0.0; 3], "swimming: Z arms the correction");
 }
 

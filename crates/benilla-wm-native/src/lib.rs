@@ -43,13 +43,17 @@ pub use client::{
     DEFAULT_PORT,
 };
 pub use error::{Error, Result};
-pub use frame::{MAX_FRAME_BYTES, PROTOCOL_NAME, PROTOCOL_VERSION};
+pub use frame::{
+    ContentOffer, ContentScope, CONTENT_COMPATIBILITY, MAX_FRAME_BYTES, PROTOCOL_NAME,
+    PROTOCOL_VERSION,
+};
 pub use health::{SourceHealth, SourceSessionState};
 pub use observation::{
     ActivityState, AuraKnowledge, AuraObservation, AurasObservation, CastObservation, CastOutcome,
-    ChannelObservation, CombatObservation, DeathObservation, LastCastEndObservation, Observation,
-    Position, ResourceObservation, SpellTargetsObservation, TargetObservation, TerminalState,
-    Visibility, MAX_AURA_SLOTS, MAX_VISIBLE_GUIDS, OBSERVATION_SCHEMA_VERSION, POWER_PAIR_COUNT,
+    ChannelObservation, CombatObservation, ContentStatus, DeathObservation, LastCastEndObservation,
+    Observation, Position, ResourceObservation, SpellTargetsObservation, TargetObservation,
+    TerminalState, Visibility, MAX_AURA_SLOTS, MAX_VISIBLE_GUIDS, OBSERVATION_SCHEMA_VERSION,
+    POWER_PAIR_COUNT,
 };
 pub use producer::{observation_from_producer, ProducerPosition, ProducerSnapshot};
 pub use publisher::{

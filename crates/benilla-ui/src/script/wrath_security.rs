@@ -17,7 +17,8 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 pub(super) const REG_FRAME_TO_HANDLE: &str = "benilla_wrath_frame_to_handle";
 /// Registry key for the weak-key/value map `frame_handle_userdata -> frame_wrapper_table`.
 pub(super) const REG_HANDLE_TO_FRAME: &str = "benilla_wrath_handle_to_frame";
-/// Registry key for the restricted snippet runner `(frame_or_handle, body) -> ...`.
+/// Registry key for the restricted snippet runner
+/// `(control_frame, target_frame, signature, body, ...) -> ...`.
 const REG_RUN_RESTRICTED: &str = "benilla_wrath_run_restricted";
 
 /// Whether `value` is a live FrameScript wrapper table (`rawget(table, 0)` is a lightuserdata).
@@ -50,11 +51,32 @@ pub(super) fn resolve_frame_wrapper(lua: &Lua, value: &Value) -> mlua::Result<Op
     }
 }
 
+/// Execute a validated restricted snippet body against `target` with `self` bound to its
+/// restricted frame handle and `control` bound to `control`'s handle. `signature` names the
+/// function parameters the 3.3.5 `CallRestrictedClosure` form uses (`self,button,down`,
+/// `self,stateid,newstate`, ...); the body still receives the remaining values as `...`.
+pub(super) fn run_restricted_args(
+    lua: &Lua,
+    control: &Table,
+    target: &Table,
+    signature: &str,
+    body: &str,
+    args: MultiValue,
+) -> mlua::Result<MultiValue> {
+    let runner: Function = lua.named_registry_value(REG_RUN_RESTRICTED)?;
+    let mut call = Vec::with_capacity(4 + args.len());
+    call.push(Value::Table(control.clone()));
+    call.push(Value::Table(target.clone()));
+    call.push(Value::String(lua.create_string(signature)?));
+    call.push(Value::String(lua.create_string(body)?));
+    call.extend(args.into_iter());
+    runner.call::<MultiValue>(MultiValue::from_vec(call))
+}
+
 /// Execute a validated restricted snippet body against `frame` with `self` bound to its
 /// restricted frame handle (`SecureHandler:Execute` / `SecureHandlerExecute`).
 pub(super) fn run_restricted_body(lua: &Lua, frame: &Table, body: &str) -> mlua::Result<()> {
-    let runner: Function = lua.named_registry_value(REG_RUN_RESTRICTED)?;
-    runner.call::<()>((frame.clone(), body))
+    run_restricted_args(lua, frame, frame, "self", body, MultiValue::new()).map(|_| ())
 }
 
 const FRAME_HANDLE_LUA: &str = r##"
@@ -170,6 +192,7 @@ return function(is_frame_wrapper)
         "strsub", "strtrim", "strupper",
         "sort", "tinsert", "tremove", "tconcat", "wipe", "newtable", "scrub",
         "GetFrameHandle", "IsFrameHandle", "SecureCmdOptionParse",
+        "GetActionInfo", "IsHelpfulSpell", "IsHarmfulSpell",
         "GetActionBarPage", "GetBonusBarOffset", "GetShapeshiftForm", "HasAction",
         "IsShiftKeyDown", "IsControlKeyDown", "IsAltKeyDown", "IsModifierKeyDown",
         "IsMouseButtonDown", "IsMounted", "IsSwimming", "IsFlying", "IsFlyableArea",
@@ -178,6 +201,10 @@ return function(is_frame_wrapper)
         "UnitAffectingCombat", "UnitHasVehicleUI", "UnitChannelInfo",
         "GetNumPartyMembers", "GetNumRaidMembers", "GetActiveTalentGroup",
         "GetMouseButtonClicked", "InCombatLockdown",
+        -- 12340 RestrictedEnvironment.lua's OTHER_SAFE_FUNCTION_NAMES and macro-condition
+        -- globals: the wrapped drag body uses IsModifiedClick and the vehicle state body
+        -- reads GetBindingKey.
+        "GetBindingKey", "IsModifiedClick",
     }
 
     local function make_restricted_env(control_handle, owner_handle)
@@ -197,11 +224,14 @@ return function(is_frame_wrapper)
         return env
     end
 
-    local function run_snippet(control_handle, target_handle, body, ...)
+    local function run_snippet(control_handle, target_handle, signature, body, ...)
         if type(body) ~= "string" then
             return
         end
-        local chunk, err = loadstring("return function(self, ...) " .. body .. "\nend", "benilla:restricted-snippet")
+        if type(signature) ~= "string" then
+            error("Invalid restricted signature", 2)
+        end
+        local chunk, err = loadstring("return function(" .. signature .. ") " .. body .. "\nend", "benilla:restricted-snippet")
         if not chunk then
             error(err, 3)
         end
@@ -455,7 +485,7 @@ return function(is_frame_wrapper)
 
     function HANDLE_METHODS:Run(body, ...)
         check_handle(self)
-        return run_snippet(self, self, body, ...)
+        return run_snippet(self, self, "self,...", body, ...)
     end
 
     function HANDLE_METHODS:RunAttribute(attrName, ...)
@@ -465,7 +495,7 @@ return function(is_frame_wrapper)
         end
         local body = frame:GetAttribute(attrName)
         if type(body) == "string" then
-            return run_snippet(self, self, body, ...)
+            return run_snippet(self, self, "self,...", body, ...)
         end
     end
 
@@ -475,7 +505,7 @@ return function(is_frame_wrapper)
         if not target then
             error("Invalid target frame handle", 2)
         end
-        return run_snippet(self, target, body, ...)
+        return run_snippet(self, target, "self,...", body, ...)
     end
 
     function HANDLE_METHODS:ChildUpdate(snippetid, message)
@@ -493,7 +523,7 @@ return function(is_frame_wrapper)
                 if type(body) == "string" then
                     local childHandle = GetFrameHandle(child)
                     if childHandle ~= nil then
-                        run_snippet(self, childHandle, body, snippetid, message)
+                        run_snippet(self, childHandle, "self,scriptid,message", body, snippetid, message)
                     end
                 end
             end
@@ -597,7 +627,19 @@ return function(is_frame_wrapper)
         return handle:Run(body)
     end
 
-    return FRAME_TO_HANDLE, HANDLE_TO_FRAME, run_for_frame
+    local function run_with_control(control_frame, target_frame, signature, body, ...)
+        local control_handle = GetFrameHandle(control_frame)
+        local target_handle = GetFrameHandle(target_frame)
+        if not control_handle then
+            error("Invalid control frame", 2)
+        end
+        if not target_handle then
+            error("Invalid target frame", 2)
+        end
+        return run_snippet(control_handle, target_handle, signature, body, ...)
+    end
+
+    return FRAME_TO_HANDLE, HANDLE_TO_FRAME, run_for_frame, run_with_control
 end
 "##;
 
@@ -616,11 +658,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         .load(FRAME_HANDLE_LUA)
         .set_name("benilla:wrath-frame-handles")
         .eval()?;
-    let (frame_to_handle, handle_to_frame, run_for_frame): (Table, Table, Function) =
-        init.call(frame_check)?;
+    let (frame_to_handle, handle_to_frame, _run_for_frame, run_with_control): (
+        Table,
+        Table,
+        Function,
+        Function,
+    ) = init.call(frame_check)?;
     lua.set_named_registry_value(REG_FRAME_TO_HANDLE, frame_to_handle)?;
     lua.set_named_registry_value(REG_HANDLE_TO_FRAME, handle_to_frame)?;
-    lua.set_named_registry_value(REG_RUN_RESTRICTED, run_for_frame)?;
+    lua.set_named_registry_value(REG_RUN_RESTRICTED, run_with_control)?;
 
     // `forceinsecure()`: the host never enforces taint, so the call is a no-op.
     lua.globals()
@@ -726,6 +772,65 @@ mod tests {
         assert!(ok);
     }
 
+    /// The Bartender auto-assist snippet calls `GetActionInfo` and the two spell classifiers
+    /// inside the restricted environment, so all three must be on its allowlist.
+    #[test]
+    fn the_restricted_environment_exposes_the_auto_assist_queries() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        let ok: bool = s
+            .eval(
+                r#"
+                local f = CreateFrame("Frame", "RestrictedAssistFrame", nil, "SecureHandlerStateTemplate")
+                f:Execute([[
+                    assert(type(GetActionInfo) == "function")
+                    assert(type(IsHelpfulSpell) == "function")
+                    assert(type(IsHarmfulSpell) == "function")
+                ]])
+                return true
+                "#,
+            )
+            .unwrap();
+        assert!(ok);
+    }
+
+    /// The secure handle's `SetBindingClick`/`ClearBindings` helpers call the new
+    /// `SetOverrideBindingClick`/`ClearOverrideBindings` globals, so a secure bar's bindings
+    /// land in the binding owner instead of being silently dropped.
+    #[test]
+    fn a_secure_handle_set_binding_click_reaches_the_binding_owner() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.run(
+            r#"
+            local bar = CreateFrame("Frame", "HandleBindingBar", UIParent, "SecureHandlerStateTemplate")
+            local handle = GetFrameHandle(bar)
+            handle:SetBindingClick(false, "CTRL-5", "HandleBindingButton", "LeftButton")
+            "#,
+        )
+        .unwrap();
+        assert!(
+            s.binding_keys()
+                .iter()
+                .any(|(key, command)| key.as_str() == "CTRL-5"
+                    && command.as_str() == "CLICK HandleBindingButton:LeftButton"),
+            "{:?}",
+            s.binding_keys()
+        );
+        s.run(
+            r#"
+            local handle = GetFrameHandle(HandleBindingBar)
+            handle:ClearBindings()
+            "#,
+        )
+        .unwrap();
+        assert!(
+            !s.binding_keys()
+                .iter()
+                .any(|(key, _)| key.as_str() == "CTRL-5"),
+            "{:?}",
+            s.binding_keys()
+        );
+    }
+
     #[test]
     fn frame_handle_routes_methods_hierarchy_refs_and_restricted_execution() {
         let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
@@ -801,8 +906,7 @@ mod tests {
                 ]])
                 assert(child:GetAttribute("from-runfor") == "HandleParentFrame")
                 child:SetAttribute("_childupdate-page", [[
-                    local id, msg = ...
-                    self:SetAttribute("child-msg", id .. ":" .. tostring(msg))
+                    self:SetAttribute("child-msg", scriptid .. ":" .. tostring(message))
                 ]])
                 hp:ChildUpdate("page", 9)
                 assert(child:GetAttribute("child-msg") == "page:9")

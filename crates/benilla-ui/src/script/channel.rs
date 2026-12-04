@@ -331,54 +331,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // JoinChannelByName(name [, password]) (`0x49ede8`): claims a slot; the server's confirmation
-    // is a later `YOU_JOINED`, so the slot starts unconfirmed and the Wrath `GetChannelName`
-    // answers 0 until then (`0x4a0627`) — WMBridge's HELLO falls back to SELF_WHISPER while the
-    // join is pending (2026-11-05 handoff). Ten slots is the client's cap (the join body's claim,
-    // `0x49b9c5`); a full list refuses. `JoinTemporaryChannel(name)` claims the same way without
-    // being saved (`0x49df40`), which this host does not persist either.
-    for (verb, usage) in [
-        (
-            "JoinChannelByName",
-            r#"Usage: JoinChannelByName("channel")"#,
-        ),
-        (
-            "JoinTemporaryChannel",
-            r#"Usage: JoinTemporaryChannel("channel")"#,
-        ),
-    ] {
-        // `JoinTemporaryChannel` is a 3.3.5a verb; 1.12.1 has only `JoinChannelByName`, and an
-        // addon's feature test must not see the newer name on the donor target.
-        if verb == "JoinTemporaryChannel"
-            && lua.app_data_ref::<Model>().expect("model app_data").target
-                != super::UiTarget::Wrath335
-        {
-            continue;
-        }
-        g.set(
-            verb,
-            lua.create_function(move |lua, name: Value| {
-                let name = super::binding_abi::string_arg(lua, name, usage)?;
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                if model.joined_channels.len() >= 10
-                    || model
-                        .joined_channels
-                        .iter()
-                        .flatten()
-                        .any(|c| c.name.eq_ignore_ascii_case(&name))
-                {
-                    return Ok(());
-                }
-                model.joined_channels.push(Some(JoinedChannel {
-                    name,
-                    id: 0,
-                    confirmed: false,
-                }));
-                Ok(())
-            })?,
-        )?;
-    }
-
     // GetChannelName(x) (`0x4a05e0`): a number, or a string Lua reads as one (`lua_isnumber`,
     // `0x4a05ed`; `ChatFrame.lua:2113` passes the "1" of `/1`), selects a confirmed slot after
     // `__ftol` (`0x4a0602` → `0x49bf30`); any other string selects the first slot of that name in
@@ -457,79 +409,41 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // window's list, deduplicated by name (`0x49ec24`), which is what brings a `/leave`-stripped
     // channel's lines back to the window; then the host takes the join's slot and sends it inside
     // the call (`0x49ede8`-`0x49ee42`).
+    //
+    // 3.3.5a's `JoinTemporaryChannel` is the same function: `ChatFrame_Scripts.cpp:2353-2356`
+    // has both `Script_JoinChannelByName` and `Script_JoinTemporaryChannel` return
+    // `JoinChannelFromScript(L, 0)`; only `JoinPermanentChannel` passes 1. Register the one
+    // body under both names, the newer name only on the Wrath target.
     g.set(
         "JoinChannelByName",
         lua.create_function(
             |lua, (name, password, frame): (Option<Value>, Option<Value>, Option<Value>)| {
-                let name = super::binding_abi::string_arg(
+                join_channel_from_script(
                     lua,
-                    name.unwrap_or(Value::Nil),
+                    name,
+                    password,
+                    frame,
                     r#"Usage: JoinChannelByName("name")"#,
-                )?;
-                let password = password
-                    .as_ref()
-                    .and_then(|v| super::binding_abi::optional_string(lua, v))
-                    .unwrap_or_default();
-                if name.is_empty() || name.contains(' ') {
-                    return Ok(MultiValue::new());
-                }
-                let row = {
-                    let model = lua.app_data_ref::<Model>().expect("model app_data");
-                    model
-                        .zone_channel_catalog
-                        .iter()
-                        .find(|r| r.shortcut.eq_ignore_ascii_case(&name))
-                        .cloned()
-                };
-                let (id, wire, shortcut, guild_recruitment) = match row {
-                    None => (0, name.clone(), None, false),
-                    Some(ZoneChannelRow { resolved: None, .. }) => return Ok(MultiValue::new()),
-                    Some(ZoneChannelRow {
-                        id,
-                        resolved: Some(resolved),
-                        shortcut,
-                        guild_recruitment,
-                        ..
-                    }) => (id, resolved, Some(shortcut), guild_recruitment),
-                };
-                // `0x49ff6b edi = -1` / `0x49ff8a dec edi`; `0x49ec27 cmp esi,0xa; jae` skips.
-                let window = match frame {
-                    Some(v) => lua.coerce_number(v)?,
-                    None => None,
-                }
-                .map(|n| super::binding_abi::ftol(n).wrapping_sub(1))
-                .and_then(|i| usize::try_from(i).ok())
-                .filter(|i| *i < 10);
-                {
-                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                    if let Some(i) = window {
-                        let entry = shortcut.clone().unwrap_or_else(|| name.clone());
-                        model.register_window_channel(i, entry, id);
-                    }
-                    // The row the Shortcut matched turns the auto-join off (`0x49ed19`-`0x49ed3d`),
-                    // before the slot and the packet.
-                    if guild_recruitment {
-                        model.reset_guild_recruitment_mode();
-                    }
-                }
-                submit(
-                    lua,
-                    ChannelCommand::Join {
-                        name: wire,
-                        password,
-                        id,
-                    },
-                )?;
-                Ok(MultiValue::from_vec(vec![
-                    Value::Integer(i64::from(id)),
-                    match shortcut {
-                        Some(r) => Value::String(lua.create_string(&r)?),
-                        None => Value::Nil,
-                    },
-                ]))
+                )
             },
         )?,
     )?;
+    if lua.app_data_ref::<Model>().expect("model app_data").target == super::UiTarget::Wrath335 {
+        g.set(
+            "JoinTemporaryChannel",
+            lua.create_function(
+                |lua, (name, password, frame): (Option<Value>, Option<Value>, Option<Value>)| {
+                    join_channel_from_script(
+                        lua,
+                        name,
+                        password,
+                        frame,
+                        r#"Usage: JoinTemporaryChannel("name")"#,
+                    )
+                },
+            )?,
+        )?;
+    }
 
     // EnumerateServerChannels() (`0x4a1790`): the `ChatChannels.dbc` Shortcuts in row order, never
     // the composed names, a `flags & 0x10` row only in a city (`AreaTable.Flags & 0x8`); zero
@@ -828,6 +742,81 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// 3.3.5a `JoinChannelFromScript` (`ChatFrame_Scripts.cpp:2299-2356`): the shared body of
+/// `JoinChannelByName` and `JoinTemporaryChannel`, which the reference registers on the same
+/// `JoinChannelFromScript(L, 0)`; `usage` is the current function's own name in the reference's
+/// `Usage: %s("name" [, "password"] [, index] [, hasVoice])` line.
+fn join_channel_from_script(
+    lua: &Lua,
+    name: Option<Value>,
+    password: Option<Value>,
+    frame: Option<Value>,
+    usage: &'static str,
+) -> mlua::Result<MultiValue> {
+    let name = super::binding_abi::string_arg(lua, name.unwrap_or(Value::Nil), usage)?;
+    let password = password
+        .as_ref()
+        .and_then(|v| super::binding_abi::optional_string(lua, v))
+        .unwrap_or_default();
+    if name.is_empty() || name.contains(' ') {
+        return Ok(MultiValue::new());
+    }
+    let row = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        model
+            .zone_channel_catalog
+            .iter()
+            .find(|r| r.shortcut.eq_ignore_ascii_case(&name))
+            .cloned()
+    };
+    let (id, wire, shortcut, guild_recruitment) = match row {
+        None => (0, name.clone(), None, false),
+        Some(ZoneChannelRow { resolved: None, .. }) => return Ok(MultiValue::new()),
+        Some(ZoneChannelRow {
+            id,
+            resolved: Some(resolved),
+            shortcut,
+            guild_recruitment,
+            ..
+        }) => (id, resolved, Some(shortcut), guild_recruitment),
+    };
+    // `0x49ff6b edi = -1` / `0x49ff8a dec edi`; `0x49ec27 cmp esi,0xa; jae` skips.
+    let window = match frame {
+        Some(v) => lua.coerce_number(v)?,
+        None => None,
+    }
+    .map(|n| super::binding_abi::ftol(n).wrapping_sub(1))
+    .and_then(|i| usize::try_from(i).ok())
+    .filter(|i| *i < 10);
+    {
+        let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+        if let Some(i) = window {
+            let entry = shortcut.clone().unwrap_or_else(|| name.clone());
+            model.register_window_channel(i, entry, id);
+        }
+        // The row the Shortcut matched turns the auto-join off (`0x49ed19`-`0x49ed3d`),
+        // before the slot and the packet.
+        if guild_recruitment {
+            model.reset_guild_recruitment_mode();
+        }
+    }
+    submit(
+        lua,
+        ChannelCommand::Join {
+            name: wire,
+            password,
+            id,
+        },
+    )?;
+    Ok(MultiValue::from_vec(vec![
+        Value::Integer(i64::from(id)),
+        match shortcut {
+            Some(r) => Value::String(lua.create_string(&r)?),
+            None => Value::Nil,
+        },
+    ]))
+}
+
 /// A joined channel's slot, as the VM mirrors the app's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JoinedChannel {
@@ -1117,6 +1106,51 @@ mod command_tests {
         let e = s.run("LeaveChannelByName()").unwrap_err();
         assert!(e.to_string().contains("Usage: LeaveChannelByName"), "{e}");
         assert_eq!(s.arity("LeaveChannelByName('x')").unwrap(), 0);
+    }
+
+    /// 3.3.5a registers `JoinTemporaryChannel` on the same `JoinChannelFromScript(L, 0)` as
+    /// `JoinChannelByName` (`ChatFrame_Scripts.cpp:2353-2356`), so the same join goes out and
+    /// the same two values come back; 1.12.1 has no temporary verb.
+    #[test]
+    fn join_temporary_channel_sends_the_same_join_as_join_channel_by_name() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        s.keep_calls();
+        s.set_zone_channel_catalog(catalog());
+        s.run(
+            "A = {JoinChannelByName('General', 'pw', 1)} \
+             B = {JoinTemporaryChannel('General', 'pw', 1)}",
+        )
+        .unwrap();
+        assert_eq!(
+            s.eval::<(i64, String, i64, String)>("return A[1], A[2], B[1], B[2]")
+                .unwrap(),
+            (1, "General".into(), 1, "General".into()),
+            "the DBC row's id and Shortcut from both names"
+        );
+        assert_eq!(
+            s.take_channel_commands(),
+            vec![
+                ChannelCommand::Join {
+                    name: "General - Elwynn Forest".into(),
+                    password: "pw".into(),
+                    id: 1,
+                },
+                ChannelCommand::Join {
+                    name: "General - Elwynn Forest".into(),
+                    password: "pw".into(),
+                    id: 1,
+                },
+            ],
+            "the same join is submitted by both verbs"
+        );
+
+        let vanilla = UiScript::new().unwrap();
+        assert!(
+            vanilla
+                .eval::<bool>("return JoinTemporaryChannel == nil")
+                .unwrap(),
+            "the 1.12.1 surface has no temporary-channel verb"
+        );
     }
 }
 

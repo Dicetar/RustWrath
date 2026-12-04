@@ -80,5 +80,27 @@ profile at correct scale/orientation on screen, and the expected base-vs-owner v
 line 2's end-to-end boot on the owner's install: source proves the wiring and the transform math,
 but only a live client judges pixels, and only the owner launches it (AGENTS.md).
 
+## Missing route input refusal (2026-12-04)
+
+The boot report from `a34b45cc6` now refuses a manifest profile that cannot serve every entry in
+`ROUTE_INPUTS` instead of warning and streaming the partial world. `require_route_inputs` returns
+`MissingRouteInputs` naming every absent path; `open_world_assets` logs the per-input report,
+emits the refusal, and does not insert `WorldAssets`, so the client falls back to the no-world
+free-fly path rather than rendering a partially sourced route. The non-manifest donor path is
+unchanged. Tests: `a_profile_missing_a_route_input_is_refused_by_name` and
+`a_complete_profile_is_admitted` in `crates/benilla-world/src/route_assets.rs`.
+
+The profile asset source is registered in `benilla-client` before this check, so a refused
+profile can still serve UI files; only the world asset store is withheld. This is a boot refusal,
+not a reload: the UI reload seam keeps the previous profile through `stage_content_revision`.
+
+## C05/C06 blockers (2026-12-04)
+
+The route gate is not claimed. Issue 18's "Route model and liquid coverage blockers (2026-12-04)"
+section records the unresolved dependencies: the M2 version/external-skin census, per-model
+external-skin presence, and per-route-tile MH2O/MCLQ coverage. Each is UNKNOWN without an owner
+run or archive census; none changes the source-level acceptance above.
+
+
 
 

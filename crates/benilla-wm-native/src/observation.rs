@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 
 /// Version of the observation object and the matching Python receiver.
-pub const OBSERVATION_SCHEMA_VERSION: &str = "wm.native.observation.v2.3";
+pub const OBSERVATION_SCHEMA_VERSION: &str = "wm.native.observation.v2.4";
 
 /// Hard bound on the number of visible GUIDs exported in one observation.
 pub const MAX_VISIBLE_GUIDS: usize = 256;
@@ -265,6 +265,18 @@ impl Visibility {
         }
         Ok(())
     }
+}
+
+/// What the client has done with the content revision it reports. `None` in the observation is
+/// "not reported", which is distinct from [`Self::Failed`]: a client with no content reader or no
+/// publication attempt must not be mistaken for one whose last attempt failed.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentStatus {
+    Delivered,
+    Validated,
+    Applied,
+    Failed,
 }
 
 /// Observed combat state, from the replicated self unit's `UNIT_FIELD_FLAGS`.
@@ -887,6 +899,10 @@ impl AurasObservation {
 /// increases only when source-observed state changes. `observed_at_unix_ms` is the source-observation
 /// time associated with `state_revision`; re-exporting unchanged state keeps both values unchanged.
 /// `exported_at_unix_ms` and `client_uptime_ms` describe this export and do not renew freshness.
+///
+/// `content_revision`/`content_status` are the client's content-publication side channel. They are
+/// not part of the world `state_revision` that `Ack` echoes; a content revision can change while
+/// the world snapshot is unchanged.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
@@ -921,6 +937,12 @@ pub struct Observation {
     /// The self unit's observed aura slots.
     pub auras: AurasObservation,
     pub visibility: Visibility,
+    /// The active client-content revision serial, when a profile reader exists. `None` means the
+    /// client does not report content, not that revision zero is active.
+    pub content_revision: Option<u64>,
+    /// The last content-publication outcome. `None` is unreported and is never collapsed to
+    /// `Failed`.
+    pub content_status: Option<ContentStatus>,
 }
 
 impl Observation {
@@ -948,6 +970,8 @@ impl Observation {
         last_cast_end: LastCastEndObservation,
         auras: AurasObservation,
         visibility: Visibility,
+        content_revision: Option<u64>,
+        content_status: Option<ContentStatus>,
     ) -> Result<Self> {
         let observation = Self {
             schema_version: OBSERVATION_SCHEMA_VERSION.to_owned(),
@@ -973,6 +997,8 @@ impl Observation {
             last_cast_end,
             auras,
             visibility,
+            content_revision,
+            content_status,
         };
         observation.validate()?;
         Ok(observation)
@@ -1033,6 +1059,16 @@ impl Observation {
         self.last_cast_end.validate()?;
         self.auras.validate()?;
         self.visibility.validate()?;
+        if self.content_revision == Some(0) {
+            return Err(Error::InvalidObservation(
+                "content_revision must be non-zero when present",
+            ));
+        }
+        if self.content_status.is_some() && self.content_revision.is_none() {
+            return Err(Error::InvalidObservation(
+                "content_status requires content_revision",
+            ));
+        }
         if self
             .visibility
             .guids
@@ -1148,5 +1184,70 @@ impl Observation {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn observation() -> Observation {
+        Observation::new(
+            1,
+            1,
+            1,
+            1,
+            1,
+            1_700_000_000_000,
+            1_700_000_000_001,
+            1,
+            0,
+            None,
+            None,
+            1_700_000_000_000,
+            Position::new(1.0, 2.0, 3.0, 0.5).expect("a finite position"),
+            TargetObservation::Unknown,
+            CombatObservation::Unknown,
+            ResourceObservation::all_unobserved(),
+            DeathObservation::Unknown,
+            CastObservation::unknown(),
+            ChannelObservation::unknown(),
+            LastCastEndObservation::unknown(),
+            AurasObservation::unknown(),
+            Visibility::from_complete_guids(Vec::new()).expect("empty complete visibility"),
+            None,
+            None,
+        )
+        .expect("a coherent base observation")
+    }
+
+    #[test]
+    fn a_content_status_is_exported_with_the_revision_serial() {
+        let mut observed = observation();
+        observed.content_revision = Some(9);
+        observed.content_status = Some(ContentStatus::Applied);
+        observed.validate().expect("content fields validate");
+
+        let json = serde_json::to_string(&observed).expect("the observation encodes");
+        assert!(json.contains("\"content_revision\":9"), "{json}");
+        assert!(json.contains("\"content_status\":\"applied\""), "{json}");
+        let decoded: Observation = serde_json::from_str(&json).expect("the observation decodes");
+        assert_eq!(decoded.content_revision, Some(9));
+        assert_eq!(decoded.content_status, Some(ContentStatus::Applied));
+        // The world revision is a separate field and is not rewritten from content state.
+        assert_eq!(decoded.state_revision, observed.state_revision);
+    }
+
+    #[test]
+    fn an_unset_content_status_is_distinct_from_failed() {
+        let unset = observation();
+        assert_eq!(unset.content_status, None);
+        assert_ne!(unset.content_status, Some(ContentStatus::Failed));
+
+        let mut failed = observation();
+        failed.content_revision = Some(1);
+        failed.content_status = Some(ContentStatus::Failed);
+        assert_ne!(unset.content_status, failed.content_status);
+        assert!(failed.validate().is_ok());
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -5,6 +6,7 @@ use std::time::{Duration, Instant};
 use crate::action::{ActionRequest, ActionResult};
 use crate::client::{AckReceipt, HealthAckReceipt, LoopbackConfig, LoopbackSink, PeerState};
 use crate::error::{Error, Result};
+use crate::frame::ContentOffer;
 use crate::health::SourceHealth;
 use crate::observation::Observation;
 
@@ -19,6 +21,9 @@ pub const DEFAULT_HEALTH_SEND_INTERVAL: Duration = Duration::from_secs(5);
 pub const DEFAULT_PRODUCER_HEALTH_TTL: Duration = Duration::from_secs(15);
 /// Hard bound on results forwarded to the socket per worker tick.
 const MAX_RESULTS_PER_TICK: usize = 32;
+/// Hard bound on content offers retained for the application. Intake is evidence, not a queue the
+/// peer can grow without limit.
+const MAX_PENDING_CONTENT_OFFERS: usize = 16;
 
 /// The two ends of the same loopback seam for typed player actions. The worker forwards
 /// `requests` to the application and writes `results` back. The Wrath adapter currently creates
@@ -193,6 +198,7 @@ pub struct PublisherHealth {
     pub last_accepted: Option<AckReceipt>,
     pub last_health_ack: Option<HealthAckReceipt>,
     pub actions_received: u64,
+    pub content_offers_received: u64,
     pub action_results: u64,
     pub action_errors: u64,
     pub last_action_error: Option<String>,
@@ -218,6 +224,7 @@ impl Default for PublisherHealth {
             last_accepted: None,
             last_health_ack: None,
             actions_received: 0,
+            content_offers_received: 0,
             action_results: 0,
             action_errors: 0,
             last_action_error: None,
@@ -299,6 +306,7 @@ pub enum PublishOutcome {
 struct SharedState {
     pending: Option<Observation>,
     last_published: Option<Observation>,
+    content_offers: VecDeque<ContentOffer>,
     latest_source_health: Option<SourceHealth>,
     latest_source_health_at: Option<Instant>,
     health: PublisherHealth,
@@ -343,6 +351,7 @@ impl ObservationPublisher {
             state: Mutex::new(SharedState {
                 pending: None,
                 last_published: None,
+                content_offers: VecDeque::new(),
                 latest_source_health: None,
                 latest_source_health_at: None,
                 health: PublisherHealth::default(),
@@ -443,6 +452,15 @@ impl ObservationPublisher {
     /// Retries a caller-retained snapshot without changing its source time or revision.
     pub fn retry(&self, retained: RetainedObservation) -> Result<PublishOutcome> {
         self.publish(retained.into_observation())
+    }
+
+    /// Drains content offers the worker received and admitted. This is intake only: the caller
+    /// decides whether to stage an offer, and nothing here opens a library or calls a DLL.
+    pub fn take_content_offers(&self) -> Vec<ContentOffer> {
+        match self.shared.state.lock() {
+            Ok(mut state) => state.content_offers.drain(..).collect(),
+            Err(_) => Vec::new(),
+        }
     }
 
     /// Current publisher ownership: handed off, written, and receiver-accepted are separate.
@@ -812,6 +830,21 @@ fn run_worker(shared: &Arc<Shared>, config: PublisherConfig) {
         // read on this tick reaches the app without an extra 500 ms wait.
         if let (Some(active), Some(bridge)) = (sink.as_mut(), config.actions.as_ref()) {
             pump_actions(shared, active, bridge);
+        }
+        if let Some(active) = sink.as_mut() {
+            let offers = active.take_content_offers();
+            if !offers.is_empty() {
+                update_health(shared, |health| {
+                    health.content_offers_received += offers.len() as u64;
+                });
+                if let Ok(mut state) = shared.state.lock() {
+                    for offer in offers {
+                        if state.content_offers.len() < MAX_PENDING_CONTENT_OFFERS {
+                            state.content_offers.push_back(offer);
+                        }
+                    }
+                }
+            }
         }
 
         let source_health = latest_source_health(shared, config.producer_health_ttl);

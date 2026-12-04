@@ -119,7 +119,7 @@ $receiptLines += @(
     '  & .\tools\collect-diagnostics.ps1',
     '',
     'The manifest detects accidental changes, not authenticity. Enter credentials only in the game window.',
-    'The in-game snapshot needs the dev feature; a --no-default-features player build is log-only.'
+    'The in-game snapshot and its JSONL export ship in every build, including --no-default-features.'
 )
 $receipt = ($receiptLines -join [Environment]::NewLine) + [Environment]::NewLine
 Write-Host ''
