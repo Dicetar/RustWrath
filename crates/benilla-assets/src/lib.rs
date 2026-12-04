@@ -41,8 +41,10 @@ pub use adt::{chunk_to_mesh, chunks_to_mesh, AdtLoader, AdtTile, ChunkShading};
 pub use wdt::{WdtIndex, WdtIndexLoader};
 mod profile_source;
 pub use profile_source::{
-    open_profile_chain, register_profile_source, ContentRevisionRollback, ProfileAssetReader,
-    ProfileLooseAssetReader,
+    open_profile_chain, register_profile_source, CommittedContentRevision, ContentArchive,
+    ContentInput, ContentInputKind, ContentMode, ContentRevisionError, ContentRevisionRollback,
+    ContentRevisionStatus, ProfileAssetReader, ProfileLooseAssetReader, StagedContentRevision,
+    ValidatedContentInput,
 };
 mod blp;
 pub use blp::{BlpImageLoader, BlpLoaderSettings, BlpVariant};

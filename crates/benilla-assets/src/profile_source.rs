@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result};
 use benilla_profile::{Origin, Profile, Status};
@@ -25,16 +26,58 @@ use bevy::asset::io::{
 };
 use bevy::asset::AssetApp;
 use bevy::prelude::*;
+use sha1::{Digest, Sha1};
 
 use crate::{internal_path, LooseFiles, LooseOpen, MPQ_LOOSE_SOURCE, MPQ_SOURCE};
 
 /// One class of content a coherent revision must be able to serve.
+///
+/// `Executable` is not content this client admits: it exists so a path that names a native module
+/// is refused by name at staging instead of being mistaken for UI text by the catch-all class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentInputKind {
     Dbc,
     Model,
     Texture,
     Ui,
+    Executable,
+}
+
+/// The only client-content mode this repository admits: game data and Lua/XML/UI assets. Native
+/// modules are a separate, owner-controlled delivery path (ADR-0002), never a content revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentMode {
+    DataUiOnly,
+}
+
+impl ContentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DataUiOnly => "data-ui-only",
+        }
+    }
+}
+
+/// The four outcomes the client can report for a delivered content package. `Delivered` is the
+/// transport's receipt, `Validated` is a staged candidate that passed every check, `Applied` is the
+/// active revision, and `Failed` is the latest attempt that left the active revision alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentRevisionStatus {
+    Delivered,
+    Validated,
+    Applied,
+    Failed,
+}
+
+impl ContentRevisionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Delivered => "delivered",
+            Self::Validated => "validated",
+            Self::Applied => "applied",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 impl ContentInputKind {
@@ -42,7 +85,9 @@ impl ContentInputKind {
     /// and UI text (`.lua`, `.xml`, `.toc`) for everything else.
     pub fn of_path(path: &str) -> Self {
         let lower = path.to_ascii_lowercase();
-        if lower.ends_with(".dbc") {
+        if names_executable_module(&lower) {
+            Self::Executable
+        } else if lower.ends_with(".dbc") {
             Self::Dbc
         } else if lower.ends_with(".m2") || lower.ends_with(".mdx") {
             Self::Model
@@ -59,6 +104,7 @@ impl ContentInputKind {
             Self::Model => "model",
             Self::Texture => "texture",
             Self::Ui => "ui",
+            Self::Executable => "executable",
         }
     }
 
@@ -101,8 +147,42 @@ impl ContentInputKind {
                     .map(|_| ())
                     .map_err(|_| "the UI file is not UTF-8 text".to_owned())
             }
+            Self::Executable => Err(
+                "executable modules are not content this client admits; client content is \
+                 data/UI-only"
+                    .to_owned(),
+            ),
         }
     }
+}
+
+/// Whether a path names a native module or a script a host could execute. The check looks at
+/// every dot-separated segment so `payload.dll.mpq` cannot hide behind an archive suffix.
+fn names_executable_module(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.split(['/', '\\']).any(|segment| {
+        let mut parts = segment.split('.');
+        parts.next();
+        parts.any(|extension| {
+            matches!(
+                extension,
+                "dll"
+                    | "exe"
+                    | "so"
+                    | "dylib"
+                    | "node"
+                    | "pyd"
+                    | "sys"
+                    | "scr"
+                    | "bat"
+                    | "cmd"
+                    | "ps1"
+                    | "vbs"
+                    | "js"
+                    | "jar"
+            )
+        })
+    })
 }
 
 /// One input a staged revision is asked to keep serving.
@@ -158,6 +238,13 @@ pub enum ContentRevisionError {
     InvalidInput { input: ContentInput, detail: String },
     /// The candidate was staged against a revision that has since been replaced.
     Superseded { staged_base: u64, active: u64 },
+    /// The candidate names a native module or executable script. Content is data/UI-only.
+    NativeCodeInContent { path: PathBuf },
+    /// A manifest archive declares an origin this content path does not admit.
+    UnsupportedOrigin { archive: PathBuf },
+    /// The candidate's manifest, archives or validated inputs changed after staging, so its
+    /// recorded digest no longer identifies what would be committed.
+    ChangedAfterStaging { expected: String, actual: String },
     /// A reader panicked while holding the revision lock.
     Lock,
 }
@@ -206,6 +293,21 @@ impl std::fmt::Display for ContentRevisionError {
                 "the candidate was staged on revision {staged_base} but revision {active} is active; \
                  stage again from the current manifest"
             ),
+            Self::NativeCodeInContent { path } => write!(
+                f,
+                "candidate content names the executable module {}; client content is data/UI-only",
+                path.display()
+            ),
+            Self::UnsupportedOrigin { archive } => write!(
+                f,
+                "candidate archive {} declares an origin that is not stock or wm",
+                archive.display()
+            ),
+            Self::ChangedAfterStaging { expected, actual } => write!(
+                f,
+                "candidate content changed after staging (staged hash {expected}, now {actual}); \
+                 stage again before committing"
+            ),
             Self::Lock => write!(f, "the profile revision lock is poisoned"),
         }
     }
@@ -224,6 +326,17 @@ pub struct StagedContentRevision {
     chain: benilla_formats::Chain,
     archives: Vec<ContentArchive>,
     inputs: Vec<ValidatedContentInput>,
+    /// Stable package identity derived from the profile name and manifest file name.
+    pub package_id: String,
+    /// Content-addressed version: a short form of the digest, so a changed candidate cannot keep
+    /// the version it was staged under.
+    pub version: String,
+    /// Digest of the manifest text, archive identity metadata and validated input bytes.
+    pub content_hash: String,
+    /// The player/actor the publication targets, when the caller knows it.
+    pub actor_scope: Option<u64>,
+    /// The payload mode this revision was admitted under.
+    pub mode: ContentMode,
 }
 
 impl StagedContentRevision {
@@ -250,12 +363,17 @@ impl StagedContentRevision {
         &self.inputs
     }
 
-    /// A one-line provenance record for logs: the manifest, the revision serial and the archives
-    /// in precedence order.
+    /// A one-line provenance record for logs: package identity, content version/digest, actor
+    /// scope, mode, the manifest, the revision serial and the archives in precedence order.
     pub fn provenance(&self) -> String {
         format!(
-            "{} revision {} from {} [{}]",
+            "{} package {} version {} hash {} actor {} mode {} revision {} from {} [{}]",
             self.profile_name,
+            self.package_id,
+            self.version,
+            self.content_hash,
+            describe_actor_scope(self.actor_scope),
+            self.mode.as_str(),
             self.serial,
             self.manifest_path.display(),
             describe_archives(&self.archives)
@@ -270,6 +388,11 @@ pub struct CommittedContentRevision {
     pub chain: benilla_formats::Chain,
     pub archives: Vec<ContentArchive>,
     pub inputs: Vec<ValidatedContentInput>,
+    pub package_id: String,
+    pub version: String,
+    pub content_hash: String,
+    pub actor_scope: Option<u64>,
+    pub mode: ContentMode,
     /// The revision this commit replaced, kept until the caller proves the post-commit load.
     previous: ActiveRevision,
 }
@@ -277,7 +400,12 @@ pub struct CommittedContentRevision {
 impl CommittedContentRevision {
     pub fn provenance(&self) -> String {
         format!(
-            "revision {} [{}]",
+            "package {} version {} hash {} actor {} mode {} revision {} [{}]",
+            self.package_id,
+            self.version,
+            self.content_hash,
+            describe_actor_scope(self.actor_scope),
+            self.mode.as_str(),
             self.serial,
             describe_archives(&self.archives)
         )
@@ -304,24 +432,124 @@ impl CommittedContentRevision {
 }
 
 /// The revision a [`CommittedContentRevision`] replaced, and the serial it committed. Handed to
-/// [`ProfileAssetReader::rollback_content_revision`] when the post-commit UI load fails.
+/// [`ProfileAssetReader::rollback_content_revision`] when the post-commit load fails.
 pub struct ContentRevisionRollback {
     previous: ActiveRevision,
     committed_serial: u64,
 }
 
+fn describe_actor_scope(actor_scope: Option<u64>) -> String {
+    match actor_scope {
+        Some(guid) => format!("player {guid}"),
+        None => "unscoped".to_owned(),
+    }
+}
+
 fn describe_archives(archives: &[ContentArchive]) -> String {
     archives
         .iter()
-        .map(|archive| {
-            let origin = match archive.origin {
-                Origin::Stock => "stock",
-                Origin::Wm => "wm",
-            };
-            format!("{origin} {}", archive.path.display())
-        })
+        .map(|archive| format!("{} {}", archive.origin.as_str(), archive.path.display()))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Refuse a candidate that is not data/UI-only before any of it can become active. The manifest
+/// parser already refuses an origin other than stock/wm; this re-checks the opened archives so the
+/// content path owns its own guard rather than relying on a parser elsewhere, and it rejects a
+/// native module named as an archive or as a required input.
+fn check_content_mode(
+    candidate: &Profile,
+    required: &[&str],
+) -> std::result::Result<(), ContentRevisionError> {
+    for (origin, archive) in candidate.archives() {
+        if !origin.is_content_origin() {
+            return Err(ContentRevisionError::UnsupportedOrigin {
+                archive: archive.path().to_path_buf(),
+            });
+        }
+        let name = archive.path().to_string_lossy();
+        if names_executable_module(&name) {
+            return Err(ContentRevisionError::NativeCodeInContent {
+                path: archive.path().to_path_buf(),
+            });
+        }
+    }
+    for path in required {
+        if names_executable_module(path) {
+            return Err(ContentRevisionError::NativeCodeInContent {
+                path: PathBuf::from(path),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The package identity a staged revision reports. It is stable across re-stages of the same
+/// profile and manifest file; the content-addressed `version` and `content_hash` carry the bytes.
+fn package_identity(profile_name: &str, manifest_path: &Path) -> String {
+    let manifest = manifest_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("manifest");
+    format!("{profile_name}/{manifest}")
+}
+
+fn content_version(content_hash: &str) -> String {
+    let short = content_hash.get(..12).unwrap_or(content_hash);
+    format!("sha1-{short}")
+}
+
+/// A deterministic identity for the candidate bytes. It hashes the manifest text, every archive's
+/// path/origin/size/modification time, and the validated input bytes read at staging. Archive
+/// files can be multi-gigabyte, so their full contents are not hashed on a reload; the digest is
+/// an archive-set identity, not a cryptographic integrity proof for unvalidated archive payloads.
+fn content_digest(
+    profile: &Profile,
+    manifest_path: &Path,
+    inputs: &[ValidatedContentInput],
+) -> std::result::Result<String, ContentRevisionError> {
+    let manifest = std::fs::read(manifest_path).map_err(|error| ContentRevisionError::Open {
+        path: manifest_path.to_path_buf(),
+        detail: format!("re-reading the manifest for the content digest: {error}"),
+    })?;
+    let mut digest = Sha1::new();
+    digest.update(b"benilla-content-v1\0");
+    digest.update((manifest.len() as u64).to_le_bytes());
+    digest.update(&manifest);
+    for (origin, archive) in profile.archives() {
+        let path = archive.path();
+        digest.update(origin.as_str().as_bytes());
+        digest.update(b"\0");
+        digest.update(path.to_string_lossy().as_bytes());
+        digest.update(b"\0");
+        let metadata = std::fs::metadata(path).map_err(|error| ContentRevisionError::Open {
+            path: path.to_path_buf(),
+            detail: format!("reading archive metadata for the content digest: {error}"),
+        })?;
+        digest.update(metadata.len().to_le_bytes());
+        if let Ok(modified) = metadata.modified() {
+            if let Ok(since_epoch) = modified.duration_since(UNIX_EPOCH) {
+                digest.update(since_epoch.as_nanos().to_le_bytes());
+            }
+        }
+    }
+    for input in inputs {
+        if input.served.is_none() {
+            continue;
+        }
+        let bytes = profile.read(&input.input.path).map_err(|error| {
+            ContentRevisionError::UnreadableInput {
+                input: input.input.clone(),
+                detail: format!("reading for the content digest: {error:#}"),
+            }
+        })?;
+        digest.update(b"input\0");
+        digest.update(input.input.path.as_bytes());
+        digest.update(b"\0");
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(&bytes);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 /// The active revision, swapped as a whole. A reader clones the `Arc` it needs and reads outside
@@ -331,9 +559,17 @@ struct ActiveRevision {
     serial: u64,
 }
 
+/// The last content-publication outcome. Kept beside the active revision, not inside it: a failed
+/// attempt leaves the active profile untouched but must still be observable by WM.
+struct ContentPublication {
+    revision: u64,
+    status: ContentRevisionStatus,
+}
+
 #[derive(Clone)]
 pub struct ProfileAssetReader {
     active: Arc<RwLock<ActiveRevision>>,
+    publication: Arc<RwLock<ContentPublication>>,
     manifest_path: PathBuf,
     data_dir: PathBuf,
     profile_name: String,
@@ -358,6 +594,10 @@ impl ProfileAssetReader {
                 profile: Arc::new(opened),
                 serial: 1,
             })),
+            publication: Arc::new(RwLock::new(ContentPublication {
+                revision: 1,
+                status: ContentRevisionStatus::Applied,
+            })),
             manifest_path: manifest_path.to_path_buf(),
             data_dir: data_dir.to_path_buf(),
             profile_name: profile.to_owned(),
@@ -378,6 +618,22 @@ impl ProfileAssetReader {
         self.active.read().map_or(0, |active| active.serial)
     }
 
+    /// The last publication outcome and the revision it described, for the WM observation. The
+    /// revision here is always the active one: a failed attempt reports the revision it preserved.
+    pub fn content_status(&self) -> Option<(u64, ContentRevisionStatus)> {
+        self.publication
+            .read()
+            .ok()
+            .map(|publication| (publication.revision, publication.status))
+    }
+
+    fn record_content_status(&self, status: ContentRevisionStatus, revision: u64) {
+        if let Ok(mut publication) = self.publication.write() {
+            publication.status = status;
+            publication.revision = revision;
+        }
+    }
+
     /// Open and validate a candidate revision from the manifest on disk, without changing what any
     /// reader sees.
     ///
@@ -392,6 +648,32 @@ impl ProfileAssetReader {
         &self,
         required: &[&str],
     ) -> std::result::Result<StagedContentRevision, ContentRevisionError> {
+        self.stage_content_revision_for(required, None)
+    }
+
+    /// [`Self::stage_content_revision`] with the actor/player scope the publication targets. A
+    /// local `ReloadUI()` has no WM actor and passes `None`; a WM-delivered offer passes the player
+    /// it was scoped to, so the staged identity records who it was staged for.
+    pub fn stage_content_revision_for(
+        &self,
+        required: &[&str],
+        actor_scope: Option<u64>,
+    ) -> std::result::Result<StagedContentRevision, ContentRevisionError> {
+        let base_serial = self.revision_serial();
+        self.record_content_status(ContentRevisionStatus::Delivered, base_serial);
+        let result = self.stage_content_revision_inner(required, actor_scope);
+        match &result {
+            Ok(_) => self.record_content_status(ContentRevisionStatus::Validated, base_serial),
+            Err(_) => self.record_content_status(ContentRevisionStatus::Failed, base_serial),
+        }
+        result
+    }
+
+    fn stage_content_revision_inner(
+        &self,
+        required: &[&str],
+        actor_scope: Option<u64>,
+    ) -> std::result::Result<StagedContentRevision, ContentRevisionError> {
         let (base, active) = {
             let active = self.active.read().map_err(|_| ContentRevisionError::Lock)?;
             (active.serial, Arc::clone(&active.profile))
@@ -404,6 +686,7 @@ impl ProfileAssetReader {
                 detail: format!("{error:#}"),
             })?;
         let archives = archive_precedence(&candidate, &self.manifest_path)?;
+        check_content_mode(&candidate, required)?;
         let chain = benilla_formats::Chain::from_archives(
             candidate
                 .archives()
@@ -419,6 +702,9 @@ impl ProfileAssetReader {
         for path in required {
             inputs.push(validate_input(&active, &candidate, path)?);
         }
+        let content_hash = content_digest(&candidate, &self.manifest_path, &inputs)?;
+        let version = content_version(&content_hash);
+        let package_id = package_identity(&self.profile_name, &self.manifest_path);
         Ok(StagedContentRevision {
             base,
             serial: self.next_serial.fetch_add(1, Ordering::Relaxed),
@@ -428,6 +714,11 @@ impl ProfileAssetReader {
             chain,
             archives,
             inputs,
+            package_id,
+            version,
+            content_hash,
+            actor_scope,
+            mode: ContentMode::DataUiOnly,
         })
     }
 
@@ -453,14 +744,40 @@ impl ProfileAssetReader {
             chain,
             archives,
             inputs,
-            manifest_path: _,
+            manifest_path,
             profile_name: _,
+            package_id,
+            version,
+            content_hash,
+            actor_scope,
+            mode,
         } = staged;
+        // Re-digest immediately before the swap. A manifest, archive or validated input that
+        // changed after staging no longer identifies the package the caller accepted, so the
+        // commit refuses and the active revision is untouched.
+        let actual = match content_digest(&profile, &manifest_path, &inputs) {
+            Ok(actual) => actual,
+            Err(error) => {
+                self.record_content_status(ContentRevisionStatus::Failed, self.revision_serial());
+                return Err(error);
+            }
+        };
+        if actual != content_hash {
+            self.record_content_status(ContentRevisionStatus::Failed, self.revision_serial());
+            return Err(ContentRevisionError::ChangedAfterStaging {
+                expected: content_hash,
+                actual,
+            });
+        }
         let mut active = self
             .active
             .write()
             .map_err(|_| ContentRevisionError::Lock)?;
-        check_commit_base(base, active.serial)?;
+        if let Err(error) = check_commit_base(base, active.serial) {
+            drop(active);
+            self.record_content_status(ContentRevisionStatus::Failed, self.revision_serial());
+            return Err(error);
+        }
         let previous = std::mem::replace(
             &mut *active,
             ActiveRevision {
@@ -468,18 +785,26 @@ impl ProfileAssetReader {
                 serial,
             },
         );
+        drop(active);
+        self.record_content_status(ContentRevisionStatus::Applied, serial);
         Ok(CommittedContentRevision {
             serial,
             chain,
             archives,
             inputs,
+            package_id,
+            version,
+            content_hash,
+            actor_scope,
+            mode,
             previous,
         })
     }
 
-    /// Restore the revision a commit replaced, undoing the profile half of that commit. The
-    /// caller swaps the synchronous chain back with the returned chain in the same step. Refused
-    /// when another commit has landed since, so two reloads never mix revision state.
+    /// Restore the revision a commit replaced, undoing the profile half of that commit. The caller
+    /// swaps the synchronous chain back with the returned chain in the same step. Refused when
+    /// another commit has landed since, so two reloads never mix revision state. A reader that
+    /// already cloned the committed revision keeps reading it until it drops that clone.
     pub fn rollback_content_revision(
         &self,
         rollback: ContentRevisionRollback,
@@ -489,13 +814,18 @@ impl ProfileAssetReader {
             .write()
             .map_err(|_| ContentRevisionError::Lock)?;
         if active.serial != rollback.committed_serial {
-            return Err(ContentRevisionError::Superseded {
+            let error = ContentRevisionError::Superseded {
                 staged_base: rollback.committed_serial,
                 active: active.serial,
-            });
+            };
+            drop(active);
+            self.record_content_status(ContentRevisionStatus::Failed, self.revision_serial());
+            return Err(error);
         }
         let restored = rollback.previous.serial;
         *active = rollback.previous;
+        drop(active);
+        self.record_content_status(ContentRevisionStatus::Applied, restored);
         Ok(restored)
     }
 
@@ -607,6 +937,13 @@ fn validate_input_from(
     candidate: Status,
     read: impl FnOnce() -> std::result::Result<Vec<u8>, String>,
 ) -> std::result::Result<ValidatedContentInput, ContentRevisionError> {
+    if input.kind == ContentInputKind::Executable {
+        // Refuse before the no-regression shortcut: an executable module is never admissible,
+        // even when the active revision also cannot serve it.
+        return Err(ContentRevisionError::NativeCodeInContent {
+            path: PathBuf::from(&input.path),
+        });
+    }
     if !served_today {
         // The running revision cannot serve this input either, so requiring it of the candidate
         // would refuse every reload on a profile that never had it.
@@ -954,6 +1291,221 @@ mod tests {
             ContentInputKind::of_path("Interface\\FrameXML\\UIParent.xml"),
             ContentInputKind::Ui
         );
+        assert_eq!(
+            ContentInputKind::of_path("Interface\\FrameXML\\payload.dll"),
+            ContentInputKind::Executable
+        );
+        assert_eq!(
+            ContentInputKind::of_path("Data\\payload.DLL.mpq"),
+            ContentInputKind::Executable
+        );
+    }
+
+    /// A real profile for the staging/identity/rollback tests, or `None` where no install is
+    /// present. The manifest lists the install's root archives so `Profile::open` exercises the
+    /// same reader the reload seam uses.
+    fn installed_profile_reader(tag: &str) -> Option<(ProfileAssetReader, PathBuf, PathBuf)> {
+        let data = benilla_formats::wow_data_or_skip!(None);
+        let mut names: Vec<String> = std::fs::read_dir(&data)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.to_ascii_lowercase().ends_with(".mpq"))
+            .collect();
+        names.sort_by_key(|name| name.to_ascii_lowercase());
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("benilla-profile-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok()?;
+        let manifest = dir.join("manifest.txt");
+        let mut text = String::new();
+        for name in &names {
+            text.push_str("stock ");
+            text.push_str(name);
+            text.push('\n');
+        }
+        std::fs::write(&manifest, &text).ok()?;
+        ProfileAssetReader::open(&data, &manifest, "test")
+            .ok()
+            .map(|reader| (reader, dir, manifest))
+    }
+
+    #[test]
+    fn a_staged_revision_reports_identity_version_hash_and_scope() {
+        let Some((reader, dir, _manifest)) = installed_profile_reader("identity") else {
+            return;
+        };
+        let staged = reader
+            .stage_content_revision_for(&[], Some(42))
+            .expect("the installed profile stages");
+        assert!(!staged.package_id.is_empty());
+        assert!(staged.version.starts_with("sha1-"), "{}", staged.version);
+        assert_eq!(staged.content_hash.len(), 40);
+        assert!(staged.content_hash.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(staged.actor_scope, Some(42));
+        assert_eq!(staged.mode, ContentMode::DataUiOnly);
+        let provenance = staged.provenance();
+        assert!(provenance.contains(&staged.package_id), "{provenance}");
+        assert!(provenance.contains(&staged.version), "{provenance}");
+        assert!(provenance.contains(&staged.content_hash), "{provenance}");
+        assert!(provenance.contains("player 42"), "{provenance}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_changed_candidate_produces_a_different_content_hash() {
+        let Some((reader, dir, manifest)) = installed_profile_reader("changed") else {
+            return;
+        };
+        let first = reader
+            .stage_content_revision(&[])
+            .expect("the installed profile stages");
+        let mut text = std::fs::read_to_string(&manifest).expect("read the manifest");
+        text.push_str("# candidate changed after staging\n");
+        std::fs::write(&manifest, text).expect("rewrite the manifest");
+        let second = reader
+            .stage_content_revision(&[])
+            .expect("the changed candidate stages");
+        assert_ne!(first.content_hash, second.content_hash);
+        assert_ne!(first.version, second.version);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_candidate_changed_after_staging_is_refused_and_keeps_the_active_revision() {
+        let Some((reader, dir, manifest)) = installed_profile_reader("changed-commit") else {
+            return;
+        };
+        let active = reader.revision_serial();
+        let staged = reader
+            .stage_content_revision(&[])
+            .expect("the installed profile stages");
+        let mut text = std::fs::read_to_string(&manifest).expect("read the manifest");
+        text.push_str("# changed after the commit boundary\n");
+        std::fs::write(&manifest, text).expect("rewrite the manifest");
+        let error = match reader.commit_content_revision(staged) {
+            Ok(_) => panic!("a changed candidate cannot commit"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            ContentRevisionError::ChangedAfterStaging { .. }
+        ));
+        assert_eq!(reader.revision_serial(), active);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rollback_restores_the_previous_serial_and_profile() {
+        let Some((reader, dir, _manifest)) = installed_profile_reader("rollback") else {
+            return;
+        };
+        let previous = reader.revision_serial();
+        let committed = reader
+            .commit_content_revision(
+                reader
+                    .stage_content_revision(&[])
+                    .expect("candidate A->B stages"),
+            )
+            .expect("candidate A->B commits");
+        let committed_serial = committed.serial;
+        let (_, rollback) = committed.into_chain_and_rollback();
+        assert_eq!(reader.revision_serial(), committed_serial);
+        let restored = reader
+            .rollback_content_revision(rollback)
+            .expect("the rollback restores the previous revision");
+        assert_eq!(restored, previous);
+        assert_eq!(reader.revision_serial(), previous);
+        assert_eq!(
+            reader.content_status(),
+            Some((previous, ContentRevisionStatus::Applied))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rollback_after_a_second_commit_is_refused() {
+        let Some((reader, dir, _manifest)) = installed_profile_reader("rollback-superseded") else {
+            return;
+        };
+        let committed = reader
+            .commit_content_revision(
+                reader
+                    .stage_content_revision(&[])
+                    .expect("candidate A->B stages"),
+            )
+            .expect("candidate A->B commits");
+        let (_, first_rollback) = committed.into_chain_and_rollback();
+        let latest = reader
+            .commit_content_revision(
+                reader
+                    .stage_content_revision(&[])
+                    .expect("candidate B->C stages"),
+            )
+            .expect("candidate B->C commits");
+        let error = reader
+            .rollback_content_revision(first_rollback)
+            .expect_err("a rollback for a superseded commit is refused");
+        assert!(matches!(error, ContentRevisionError::Superseded { .. }));
+        assert_eq!(reader.revision_serial(), latest.serial);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_revision_with_an_executable_payload_is_refused_at_staging() {
+        let executable = validate_input_from(
+            ContentInput::new("Interface\\FrameXML\\payload.dll"),
+            false,
+            Status::Missing,
+            || panic!("an executable input is refused before any read"),
+        )
+        .expect_err("an executable input never stages");
+        assert!(matches!(
+            executable,
+            ContentRevisionError::NativeCodeInContent { .. }
+        ));
+        assert!(executable.to_string().contains("data/UI-only"));
+
+        let Some((reader, dir, _manifest)) = installed_profile_reader("mode-exe") else {
+            return;
+        };
+        let error = match reader.stage_content_revision(&["Interface\\FrameXML\\payload.dll"]) {
+            Ok(_) => panic!("the staging path applies the same gate"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            error,
+            ContentRevisionError::NativeCodeInContent { .. }
+        ));
+        assert_eq!(
+            reader.content_status().map(|(_, status)| status),
+            Some(ContentRevisionStatus::Failed)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stock_and_lua_revision_stages() {
+        let Some((reader, dir, _manifest)) = installed_profile_reader("mode-ok") else {
+            return;
+        };
+        let staged = reader
+            .stage_content_revision(&["Interface\\FrameXML\\GlobalStrings.lua"])
+            .expect("stock archives plus a Lua input stage");
+        assert_eq!(staged.mode, ContentMode::DataUiOnly);
+        assert!(staged
+            .archives()
+            .iter()
+            .all(|archive| matches!(archive.origin, Origin::Stock | Origin::Wm)));
+        assert_eq!(
+            reader.content_status().map(|(_, status)| status),
+            Some(ContentRevisionStatus::Validated)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A manifest naming an archive that is not on disk fails at open and names the file, so a

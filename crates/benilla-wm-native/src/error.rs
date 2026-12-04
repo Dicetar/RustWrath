@@ -17,6 +17,17 @@ pub enum Error {
     FrameTooLarge { len: usize, max: usize },
     /// A frame was not valid JSON for its declared shape.
     Json(serde_json::Error),
+    /// An offered content package violates its typed identity contract.
+    InvalidContentOffer(&'static str),
+    /// A content offer arrived before this sink had a published session/actor scope.
+    UnscopedContentOffer,
+    /// A content offer targets a session/actor other than this sink's last observation.
+    ContentOfferScopeMismatch {
+        expected_session_epoch: u64,
+        expected_player_guid: u64,
+        offered_session_epoch: u64,
+        offered_player_guid: u64,
+    },
     /// Socket I/O failed.
     Io(io::Error),
     /// The receiver did not answer the hello frame in time.
@@ -88,6 +99,23 @@ impl fmt::Display for Error {
                 write!(f, "frame is {len} bytes; maximum is {max}")
             }
             Self::Json(error) => write!(f, "invalid JSON frame: {error}"),
+            Self::InvalidContentOffer(message) => {
+                write!(f, "invalid content offer: {message}")
+            }
+            Self::UnscopedContentOffer => {
+                f.write_str("content offer has no published session/actor scope to match")
+            }
+            Self::ContentOfferScopeMismatch {
+                expected_session_epoch,
+                expected_player_guid,
+                offered_session_epoch,
+                offered_player_guid,
+            } => write!(
+                f,
+                "content offer scope (epoch {offered_session_epoch}, player {offered_player_guid}) \
+                 does not match the published scope (epoch {expected_session_epoch}, player \
+                 {expected_player_guid})"
+            ),
             Self::Io(error) => write!(f, "transport I/O error: {error}"),
             Self::HandshakeTimeout => f.write_str("timed out during WM native handshake"),
             Self::HandshakeRejected { code, message } => {
