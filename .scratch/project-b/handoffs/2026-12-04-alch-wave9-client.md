@@ -1,10 +1,10 @@
 # Alchemy wave 9 client pieces
 
-Status: CI pending
+Status: CI passed; ready to land
 Owner: Codex / GPT-6.1 Terra
 Branch: feat/alch-wave9-client
 Issue: none
-Next: push the corrected branch and inspect its CI result before landing.
+Next: land the CI-passed client work on main.
 
 Implemented the scoped registry and tint/black world overlay. The protocol is documented in
 `docs/architecture/alchemy-essence-mixing.md` under Wave 9 client protocol. Registered effects
@@ -14,6 +14,6 @@ resource and system, so the client needs a restart. Runtime behavior remains unv
 
 Main CI 47348433244 passed at 489e28a48. Branch CI 47359032891 failed on the
 `SessionEvent::Disconnected` pattern, corrected locally to include `{ .. }`. The module ordering
-format fix is included. Cargo and client runs were not run locally. The next branch CI result is
-pending. Runtime CFX tint and black remain unverified. A client restart is required for the new
-resource and system.
+format fix is included. Branch CI 47376447871 passed at e3d6bd9d2. Cargo and client runs were
+not run locally. Runtime CFX tint and black remain unverified. A client restart is required for the
+new resource and system.
