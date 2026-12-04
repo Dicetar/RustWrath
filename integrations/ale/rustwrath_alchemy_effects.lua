@@ -808,7 +808,21 @@ function E.apply(unit, brew)
         end
         local s = strength * factor
         local amt = s * (4 + 1.2 * level)
-        local fn = (mods.ward and def.ward) or def.apply
+        -- Ward picks the protective form. A HARMFUL effect without one does nothing under Ward:
+        -- falling back to its harmful form would land it on allies (Ward splashes reach friends;
+        -- found 2026-12-04). Helpful effects keep their own form under Ward.
+        local fn
+        if mods.ward then
+            fn = def.ward
+            if not fn and not (brew.is_harmful and brew.is_harmful(id)) then
+                fn = def.apply
+            end
+        else
+            fn = def.apply
+        end
+        if not fn then
+            return
+        end
         fn(u, s, amt, ms, brew)
     end
     local function once(u, scale)
