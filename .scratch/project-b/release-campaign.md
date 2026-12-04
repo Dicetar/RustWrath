@@ -223,12 +223,17 @@ the whole World applies rows by table, so a new kind of data is a function-body 
 rows need no client change. Installing it took one client restart.
 
 Follow-ups: quests themselves are still startup-only (a quest can reward a live-published item
-only if it already pointed at that slot at startup); live spells have no server-fed client row
-yet (`spell_dbc` arm in `server_rows::apply`); the character pane refreshes stats only on reopen;
-WM's `live_publish --summary` still prints "restart recommended" after a lane upsert. dx: a full
-rebuild relaunches the existing `benilla-<hash>.exe` copy instead of the new build, and files
-added after dx's first build are not in its patch filemap; delete the copy and relaunch the
-launcher after adding a file or a system.
+only if it already pointed at that slot at startup); WM's `live_publish --summary` still prints
+"restart recommended" after a lane upsert (wm-project); dx relaunches the existing
+`benilla-<hash>.exe` copy after a full rebuild and does not patch files added after its first
+build, so delete the copy and relaunch the launcher after adding a file or a system. Live spell
+and enchant rows and the character pane's live rating repaint are done: the bridge's
+`rw_native_live_spell` registry and `spell_rows` (e7ad60ea0), and `COMBAT_RATING_UPDATE` on a
+rating change (9ab424727).
+
+Test content left in place for the owner's cleanup, not a source item: item 810900 (enchanted, in
+Firna's bags), spells 857500/857501, enchant 100600, WM item 910016 (slot active, in Firna's
+bags).
 
 The rest of the release contract is unchanged; every package/route gate still needs the owner.
 
