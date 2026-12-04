@@ -893,7 +893,8 @@ local function servant(c, by, ms)
     if not running then
         st.faction = c:GetFaction() -- Unit:RestoreFaction is not registered in this ALE
     end
-    c:SetFaction(master:GetFaction())
+    st.lent = master:GetFaction()
+    c:SetFaction(st.lent)
     c:ClearThreatList()
     c:AttackStop()
     c:MoveFollow(master, 2, math.pi)
@@ -901,7 +902,12 @@ local function servant(c, by, ms)
         if x:IsDead() then
             return
         end
-        x:SetFaction(s2.faction)
+        -- Only while it still has the faction lent here: if another script (a thrall in
+        -- rustwrath_alchemy_w3_control.lua) has put its own original back meanwhile, that one stays.
+        -- A dead creature respawns with the faction it died with.
+        if x:GetFaction() == s2.lent then
+            x:SetFaction(s2.faction)
+        end
         local m = find(s2.by, x)
         if m and not m:IsDead() then
             m:Kill(x)

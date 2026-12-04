@@ -71,6 +71,7 @@ local C = {
     NOCANCEL = "(`Attributes` | 2147483648)",
     CC_BASE = 10000, -- the ctl_cc_* shapes' own duration (SpellDuration 1 = 10 s)
     HOLD_PHASE = 1048576, -- Eggshell's holding phase (bit 20)
+    BALL_PHASE = 536870912, -- Lost-Hope Ball's dance phase (bit 29, rustwrath_alchemy_w3_motion.lua)
     STAND = 0, SIT = 1, KNEEL = 8,
     EMOTE_NONE = 0, EMOTE_DANCE = 10, EMOTE_LAUGH = 392,
     FLEEING = 128, -- UNIT_STATE_FLEEING
@@ -909,7 +910,14 @@ function F.hold(c, field, tag, ms)
     end
     local h = o.f[field]
     if not h then
-        h = { orig = FIELDS[field].get(c), by = {} }
+        local orig = FIELDS[field].get(c)
+        -- Restless Foes (rustwrath_alchemy_w2_life.lua) switches a creature's regeneration off and
+        -- back on by its own timer: its "off" is not the original (the hatch would keep it for good).
+        local restless = shape_id("w2l_restless")
+        if field == "regen" and not orig and restless and c:HasAura(restless) then
+            orig = true
+        end
+        h = { orig = orig, by = {} }
         o.f[field] = h
     end
     h.by[tag] = now() + (ms or 600000)
@@ -989,9 +997,12 @@ end
 
 function F.can_bind(c)
     -- Never a pet, guardian or totem (anything with an owner), a charmed unit or one already bound
-    -- (or not yet let go).
+    -- (or not yet let go), nor a Second Breath servant (rustwrath_alchemy_w2_life.lua's "Turned"
+    -- marker): it swaps the faction too, and the hold would keep its borrowed faction for good.
+    local turned = shape_id("w2l_turned")
     return is_creature(c) and not c:IsDead() and not is_boss(c) and not c:IsCharmed() and not is_trigger(c)
         and active("bound", key(c)) == nil and not F.holds(c, "faction", "bound") and c:GetOwner() == nil
+        and not (turned and c:HasAura(turned))
 end
 
 -- A thrall: takes the master's faction, follows it and attacks what it attacks.
@@ -2224,10 +2235,12 @@ define("eggshell", function(u, s, amt, d, brew)
         return
     end
     local k = key(u)
-    -- Never a boss, a pet or guardian (anything with an owner), a charmed or bound unit, or one
-    -- still held in the shell.
+    -- Never a boss, a pet or guardian (anything with an owner), a charmed or bound unit, one still
+    -- held in the shell, or one mid-dance in Lost-Hope Ball's phase (w3_motion): the hatch would
+    -- restore the dance phase as the original and the unit would stay hidden for good.
     if is_boss(u) or is_trigger(u) or u:GetOwner() ~= nil or u:IsCharmed() or active("eggshell", k)
-        or active("bound", k) or F.holds(u, "phase", "eggshell") then
+        or active("bound", k) or F.holds(u, "phase", "eggshell")
+        or bit32.band(u:GetPhaseMask(), C.BALL_PHASE) ~= 0 then
         return
     end
     local ms = math.min(span(d), 20000)

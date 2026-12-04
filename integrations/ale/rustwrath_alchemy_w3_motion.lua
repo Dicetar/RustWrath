@@ -65,6 +65,7 @@ local C = {
     DEBUFF = "(`Attributes` | 67108864 | 2147483648)", -- AURA_IS_DEBUFF | NO_AURA_CANCEL
     NOCANCEL = "(`Attributes` | 2147483648)",
     BALL_PHASE = 536870912, -- phase bit 29: Lost-Hope Ball's private "dance floor"
+    EGG_PHASE = 1048576, -- phase bit 20: Eggshell's holding phase (rustwrath_alchemy_w3_control.lua)
     MOUND = 15712, -- creature_template "Dirt Mound": Earth Swim's TRANSFORM (display 15294)
     IN_FLIGHT = 256, -- UNIT_STATE_IN_FLIGHT (taxi)
     FOLLOW_MOTION = 14,
@@ -1260,6 +1261,12 @@ define("lost_hope_ball", function(u, s, amt, d)
     U.mark(u, "mot_mk_blink", ms)
     U.run(u, "lost_hope_ball", st, 500, function(x)
         if st.gone or now() < st.next then
+            return
+        end
+        -- Eggshell (w3_control) holds the unit in its own phase and puts the phase back when it
+        -- hatches: a dance now would save the egg's phase as the one to return to, and the unit
+        -- would stay hidden for good. It dances once it has hatched.
+        if bit32.band(x:GetPhaseMask(), C.EGG_PHASE) ~= 0 then
             return
         end
         st.next = now() + every_ms + away

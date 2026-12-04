@@ -2457,12 +2457,9 @@ local function on_login(_, player)
         end
         notice_once(p)
     end, 2000)
-    -- The shapes' auras and the throws' targeting, before the first use (not only when the
-    -- alchemy window opens): a throw needs its row for the client to raise the ground cursor.
-    local E = effects_api()
-    if E then
-        E.send_displays(player)
-    end
+    -- The shapes' auras and the throws' targeting go out on the window's HELLO, which a
+    -- RustWrath client sends on entering the world. Not here: with every wave that is ~540 rows,
+    -- and ~1500 playerbots log in at server start (they never send HELLO).
 end
 
 local function on_logout(_, player)
