@@ -258,7 +258,7 @@ local function critter_ok(entry)
     local v=F.critter_ok[entry]
     if v~=nil then return v end
     local q=WorldDBQuery(string.format("SELECT 1 FROM creature_template WHERE entry = %d AND KillCredit1 = 0 "
-        .. "AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' AND npcflag = 0 AND rank = 0", entry))
+        .. "AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' AND npcflag = 0 AND `rank` = 0", entry))
     v=q~=nil
     if v and WorldDBQuery(string.format("SELECT 1 FROM quest_template WHERE RequiredNpcOrGo1 = %d OR "
         .. "RequiredNpcOrGo2 = %d OR RequiredNpcOrGo3 = %d OR RequiredNpcOrGo4 = %d LIMIT 1", entry, entry,

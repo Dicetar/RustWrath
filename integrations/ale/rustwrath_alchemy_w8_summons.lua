@@ -802,7 +802,7 @@ function F.copy_ok(entry)
     end
     local ok = false
     local q = WorldDBQuery(string.format("SELECT 1 FROM creature_template WHERE entry = %d AND KillCredit1 = 0 "
-        .. "AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' AND npcflag = 0 AND rank = 0", entry))
+        .. "AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' AND npcflag = 0 AND `rank` = 0", entry))
     if q then
         ok = true
         if WorldDBQuery(string.format("SELECT 1 FROM quest_template WHERE RequiredNpcOrGo1 = %d OR "
@@ -825,7 +825,7 @@ function F.find_entry(names)
         table.insert(quoted, "'" .. n:gsub("'", "") .. "'")
     end
     local q = WorldDBQuery("SELECT entry FROM creature_template WHERE name IN (" .. table.concat(quoted, ",")
-        .. ") AND npcflag = 0 AND rank = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' "
+        .. ") AND npcflag = 0 AND `rank` = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' "
         .. "AND AIName = '' LIMIT 8")
     if not q then
         return nil
@@ -847,7 +847,7 @@ function F.find_like(names)
         table.insert(parts, "name LIKE '%" .. n:gsub("'", "") .. "%'")
     end
     local q = WorldDBQuery("SELECT entry FROM creature_template WHERE (" .. table.concat(parts, " OR ")
-        .. ") AND npcflag = 0 AND rank = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' "
+        .. ") AND npcflag = 0 AND `rank` = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' "
         .. "AND AIName = '' LIMIT 8")
     if not q then
         return nil
@@ -865,7 +865,7 @@ end
 
 function F.find_type(ctype)
     local q = WorldDBQuery(string.format("SELECT entry FROM creature_template WHERE type = %d AND npcflag = 0 "
-        .. "AND rank = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' LIMIT 8",
+        .. "AND `rank` = 0 AND KillCredit1 = 0 AND KillCredit2 = 0 AND ScriptName = '' AND AIName = '' LIMIT 8",
         ctype))
     if not q then
         return nil
