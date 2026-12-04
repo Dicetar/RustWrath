@@ -68,8 +68,11 @@ report must never be used as proof that the gameplay route passed.
 
 ## Resident interaction diagnostics
 
-The resident recorder exports an allowlisted JSONL bundle from the debug panel. Coverage
-is derived from the compiled vector registry, not an optimistic list: `hotpatch` is
+The resident recorder and its allowlisted JSONL export ship in every build, including
+`--no-default-features` player builds. A dev build's debug panel can request an export
+manually; the player build exports automatically when a retained incident appears (at most
+once per 10 seconds) and once on exit, so a player report carries the snapshot without a dev
+tool. Coverage is derived from the compiled vector registry, not an optimistic list: `hotpatch` is
 listed as instrumented only when that feature is compiled, and vectors that are not
 produced by source are listed under `not_yet_instrumented`. Every vector reports
 `absence_not_proof: true`; zero retained observations is not a healthy reading.
@@ -145,12 +148,17 @@ exporting quest text, title text or any body bytes. The fields live in the incid
 `terminal_stage`, so they still identify the decoder and reason after the evidence rows are
 evicted.
 
-Export is user-initiated, runs off the frame thread, writes to a temporary file, and
-renames with `create_new(true)` so an existing report is never overwritten. Unknown
+A manual export is user-initiated; the player build's incident and exit exports use the
+same path. Manual and incident exports run off the frame thread, the exit export writes
+synchronously within its bounded turn, and every export writes a temporary file then renames
+with `create_new(true)` so an existing report is never overwritten. Unknown
 schema versions are rejected by `validate_snapshot_header` before row decoding. Raw
 GUIDs, credentials, chat, free-form strings, paths, packet bodies and coordinates are
-not exported; NPC identity is a run-local numeric alias. Run ID and export/inspector
-support are compiled only with the `dev` feature; coverage states this explicitly.
+not exported; NPC identity is a run-local numeric alias. The run id, JSONL export and
+candidate identity header ship in every build; only the in-game inspector and the schema
+reader are `dev` instruments. Coverage's `export_compiled` is true in a player build,
+`inspector_compiled` is false, and the legacy `export_and_inspector_compiled` conjunction
+is false there.
 
 ### Evidence classes and class-aware retention
 

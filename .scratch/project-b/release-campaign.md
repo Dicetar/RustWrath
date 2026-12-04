@@ -19,8 +19,8 @@ been assembled or launched. `origin/main` at this record: `91d4f9388`.
 
 ## Gates still open
 
-- Assemble one candidate with a deliberate build choice (the diagnostic-capable build
-  needs the `dev` feature; see the warning below).
+- Assemble one candidate with a deliberate build choice (diagnostics now ship in the
+  player build; `dev` only adds the inspector/hotpatch tools; see the note below).
 - Package health: the packaged launcher now carries the startup-marker test itself
   (`-WaitForStartupMarker`, landed `c5d143bac`); the health demo is owner-run only.
 - First launch on a second Windows machine.
@@ -170,14 +170,16 @@ These make the owner run diagnosable. They do not prove it.
 - `tools/assemble-windows-release.tests.ps1`: **23 passed, 0 failed** (tools-only; not a CI job).
 - No Cargo, client, server, game data or package run was performed by this campaign.
 
-## Build-profile warning
+## Build-profile note (recorder now ships in the player build)
 
-The in-game InteractionDiagnostics snapshot, its JSONL export and the candidate identity fields
-are compiled only with the `dev` feature. A `--no-default-features` player build still writes
-stdout/stderr and `launch.txt`, so the collector produces a log-only report, but it has no
-action/loot/frame snapshot. `-BuildRelease` uses `--features hotpatch`, which enables `dev`;
-the owner must choose that diagnostic-capable build for the alpha, or first compile the recorder
-into the player feature set.
+The in-game InteractionDiagnostics recorder, its JSONL export, the run id and the candidate
+identity fields now compile in every build, including `--no-default-features`. The player build
+writes the action/loot/quest/frame snapshot automatically on a recorded incident (at most once
+per 10 seconds) and on exit, so the collector no longer needs a `dev`-capable build to produce
+more than the log report. The inspector, probes, hotpatch and capture services remain `dev`
+instruments. `-BuildRelease` still uses `--features hotpatch` and is therefore still a
+hotpatch-enabled build, not the minimal player build; that choice is now about hotpatch, not
+about whether diagnostics exist.
 
 ## Next agent-doable queue
 
