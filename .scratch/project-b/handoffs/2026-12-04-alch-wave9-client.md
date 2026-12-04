@@ -1,15 +1,16 @@
 # Alchemy wave 9 client pieces
 
-Status: parked
+Status: in progress
 Owner: Codex / GPT-6.1 Terra
 Branch: feat/alch-wave9-client
 Issue: none
-Next: implement the RWALCH registry in the chat receive path and connect it to local aura state and screen rendering.
+Next: merge origin/main, push once and read CI.
 
-No client implementation or protocol changes have been made. Addon messages enter through
-`crates/benilla-app/src/ui_chat/net.rs`; the cinematic cover is in `screen_fade.rs` and owns
-its own fade state. Registry delivery still needs self-whisper validation and lifecycle cleanup.
-All nine requested pieces and their protocol documentation remain open.
+Implemented the scoped registry and tint/black world overlay. The protocol is documented in
+`docs/architecture/alchemy-essence-mixing.md` under Wave 9 client protocol. Registered effects
+are gated on local auras, and are cleared on logout, disconnect or map change. The lowest spell
+ID wins when multiple registrations are active. Parsing tests are included. This introduces a
+resource and system, so the client needs a restart. Runtime behavior remains unverified.
 
-CI: not run. Cargo and client runs were not run. No client restart requirements have been
-established because no client code changed.
+CI: pending final push. Cargo and client runs were not run. The remaining wave 9 pieces are
+outside this task's scope.

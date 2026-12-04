@@ -125,6 +125,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::doodad_events::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)
+            .add(crate::alchemy_fx::AlchemyFxPlugin)
             // After PlayerPlugin, whose `control` it overrides in the same stage.
             .add(CinematicPlugin)
             .add(CursorPlugin)

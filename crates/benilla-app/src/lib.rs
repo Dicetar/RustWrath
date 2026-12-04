@@ -88,6 +88,7 @@ mod raid_marks;
 mod ranged_flex;
 mod realmlist;
 pub mod run_mode;
+mod alchemy_fx;
 mod screen_fade;
 mod screenshot;
 mod script_calls;

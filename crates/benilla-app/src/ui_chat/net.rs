@@ -33,6 +33,9 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ChannelNotify, on_channel_notify)
         .net_handler(K::RandomRoll, on_random_roll)
         .net_handler(K::Disconnected, on_session_end)
+        .net_handler(K::LoggedOut, on_fx_session_end)
+        .net_handler(K::Disconnected, on_fx_session_end)
+        .net_handler(K::Worldport, on_fx_worldport)
         .net_handler_in(
             K::ItemTemplate,
             crate::net::HandlerSlot::ItemHeldLines,
@@ -57,9 +60,43 @@ fn on_chat(
     social: Res<SocialState>,
     commands: Res<NetCommands>,
     mut server_said: MessageWriter<ServerSaidMessage>,
+    self_guid: Option<Res<crate::net::SelfGuid>>,
+    wrath: Option<Res<crate::wrath::WrathWorldView>>,
+    mut effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
 ) {
     if let SessionEvent::Chat(m) = ev {
+        if m.is_addon()
+            && m.chat_type == CHAT_MSG_WHISPER
+            && self_guid.as_ref().and_then(|guid| guid.0) == Some(m.sender_guid)
+            && m.sender_guid != 0
+        {
+            if let (Some(text), Some(effects)) = (m.text.strip_prefix("RWALCH\t"), effects.as_mut())
+            {
+                if let Some(world) = wrath.as_ref().filter(|world| world.player_guid != 0) {
+                    effects.worldport(world.map_id);
+                }
+                effects.receive(text);
+            }
+        }
         chat(m, &chat_log, &social, &commands, &mut server_said);
+    }
+}
+
+fn on_fx_session_end(
+    In(_): In<SessionEvent>,
+    effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
+) {
+    if let Some(mut effects) = effects {
+        effects.clear_session();
+    }
+}
+
+fn on_fx_worldport(
+    In(event): In<SessionEvent>,
+    effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
+) {
+    if let (SessionEvent::Worldport { map_id, .. }, Some(mut effects)) = (event, effects) {
+        effects.worldport(map_id);
     }
 }
 
