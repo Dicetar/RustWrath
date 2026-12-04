@@ -181,10 +181,13 @@ end
 
 -- A repeating poll per unit and tag. A new poll with the same tag replaces the old one. fn(unit, n)
 -- returning false stops it; `done(unit)` runs when it stops (by false, error or running out).
-local GEN = {}
+-- Generations come from one counter that is never reset: a timer left from an ended poll can never
+-- match a later one.
+local GEN, GEN_SEQ = {}, 0
 local function every(u, tag, ms, total, fn, done)
     local k = key(u) .. ":" .. tag
-    local gen = ((GEN[k] and GEN[k].gen) or 0) + 1
+    GEN_SEQ = GEN_SEQ + 1
+    local gen = GEN_SEQ
     GEN[k] = { gen = gen, until_ = now() + total + 10000 }
     local reps = math.max(1, math.floor(total / ms))
     local n = 0

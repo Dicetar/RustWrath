@@ -83,6 +83,8 @@ local W = {
     rake = {}, -- dead player's guid key -> { guid, got = { gatherer key -> pieces } }
     tithe_cd = {}, -- guid key -> time of the last Finger Tithe
     purge_cd = {}, -- guid key -> time of the last Blood Purge
+    gen_seq = 0, -- every state's generation comes from this one counter, never reset, so a timer
+    -- left from an ended state can never match a later one
 }
 
 -- The heal hub's hook runs after the heal has landed (see the header). If the engine ever moves
@@ -423,7 +425,8 @@ local function begin(eff, u, ms, marker, amount)
     local old = W.S[eff][k]
     local running = old and age(old.t0) < old.ms
     local s = running and old or {}
-    s.gen = ((old and old.gen) or 0) + 1
+    W.gen_seq = W.gen_seq + 1
+    s.gen = W.gen_seq
     s.t0, s.ms, s.guid, s.marker = GetCurrTime(), ms, u:GetGUID(), marker
     W.S[eff][k] = s
     if marker then
