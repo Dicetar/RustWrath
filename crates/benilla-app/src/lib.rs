@@ -52,6 +52,7 @@ pub mod hotpatch;
 /// Whole-client native patches into the running process; inert without `live_code`.
 mod live_code;
 
+mod alchemy_fx;
 mod doodad_events;
 mod entities;
 mod field_watch;

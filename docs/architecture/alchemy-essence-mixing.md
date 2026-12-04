@@ -171,6 +171,27 @@ No owner test per wave: each ships after a brief review by subagents, then goes 
 10. Hidden uniques, rare and legendary catalysts, the remaining modifiers, the simplified
     versions, a balance pass.
 
+## Wave 9 client protocol
+
+The server sends addon whispers to the local player using prefix `RWALCH`. The payload is
+TAB-separated, with exact, case-sensitive command and kind names:
+
+```text
+CFX<TAB>spell_id<TAB>tint<TAB>r,g,b,a
+CFX<TAB>spell_id<TAB>black
+CFX_CLEAR
+```
+
+`spell_id` is a nonzero decimal u32. Tint components are decimal bytes from 0 to 255,
+including alpha. `black` takes no parameters. A registration replaces any previous effect for
+that spell. Malformed or unknown messages are ignored. `CFX_CLEAR` removes all registrations.
+Only addon whispers whose sender GUID is the local player are accepted. Registrations clear on
+logout, disconnect and map change, so the server must send them again after those events. While
+the local player has registered auras, the effect for the lowest spell ID takes precedence. The
+screen effect covers the world beneath the UI, keeping the minimap and V-key nameplates visible.
+
+These additions introduce a resource and system and require a client restart.
+
 ## Wave 10 additions (built, 2026-12-04)
 
 - **Hidden unique recipes.** A data row with `unique = true` and four or five `essences` gets a
