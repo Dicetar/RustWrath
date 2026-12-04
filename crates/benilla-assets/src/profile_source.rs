@@ -1531,7 +1531,7 @@ mod tests {
     /// A real profile for the commit/rollback tests, or `None` where no install is present. The
     /// manifest lists the install's root archives so `Profile::open` exercises the same reader the
     /// reload seam uses.
-    fn installed_profile_reader(tag: &str) -> Option<(ProfileAssetReader, PathBuf)> {
+    fn installed_commit_reader(tag: &str) -> Option<(ProfileAssetReader, PathBuf)> {
         let data = benilla_formats::wow_data_or_skip!(None);
         let mut names: Vec<String> = std::fs::read_dir(&data)
             .ok()?
@@ -1595,7 +1595,7 @@ mod tests {
     /// A post-commit load failure restores the profile half of the commit.
     #[test]
     fn a_failed_load_after_commit_restores_the_previous_revision() {
-        let Some((reader, dir)) = installed_profile_reader("rollback") else {
+        let Some((reader, dir)) = installed_commit_reader("rollback") else {
             return;
         };
         let previous = reader.revision_serial();
@@ -1620,7 +1620,7 @@ mod tests {
     /// without applying it.
     #[test]
     fn a_successful_load_keeps_the_new_revision() {
-        let Some((reader, dir)) = installed_profile_reader("kept") else {
+        let Some((reader, dir)) = installed_commit_reader("kept") else {
             return;
         };
         let previous = reader.revision_serial();
