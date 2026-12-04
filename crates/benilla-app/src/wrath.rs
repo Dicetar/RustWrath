@@ -14796,7 +14796,7 @@ fn wrath_apply_world(world: &mut World) {
                 .is_some_and(|generation| generation.0 != remote.generation)
             {
                 index.0.remove(guid);
-                retire_wrath_generation(world, guid, entity);
+                retire_wrath_generation(world, *guid, entity);
                 world.despawn(entity);
                 existing = None;
             }
