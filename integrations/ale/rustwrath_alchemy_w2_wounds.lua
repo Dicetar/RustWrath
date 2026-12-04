@@ -3109,8 +3109,8 @@ RegisterPlayerEvent(5, function(_, player, spell)
     local id = spell:GetEntry()
     if id >= 858100 and id <= 858102 then
         local x, y = spell:GetTargetDest()
-        table.insert(L.throws, { guid = player:GetGUID(), map = player:GetMapId(), x = x or player:GetX(),
-            y = y or player:GetY(), t = now() })
+        table.insert(L.throws, { guid = player:GetGUID(), map = player:GetMapId(), x = type(x) == "number" and x or player:GetX(),
+            y = type(y) == "number" and y or player:GetY(), t = now() })
         if #L.throws > 50 then
             table.remove(L.throws, 1)
         end

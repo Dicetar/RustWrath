@@ -1691,7 +1691,8 @@ local function on_throw_cast(_, player, spell)
     end
     local px, py, pz = player:GetX(), player:GetY(), player:GetZ()
     local x, y, z = spell:GetTargetDest()
-    if not x then
+    -- ALE returns 3 leftover stack values (not nils) when the cast has no dest: check the type.
+    if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then
         local o = player:GetO()
         x, y, z = px + 8 * math.cos(o), py + 8 * math.sin(o), pz
     end
