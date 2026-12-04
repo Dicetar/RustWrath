@@ -41,8 +41,9 @@ has no `by` and its effects treat the unit itself as the applier. Effects that n
 Second Breath, Turned Rise, Mana Dye, Hunger Tax, Peacock Vines.
 
 Anything that could outlast the session is bounded by the effect's duration and undone at logout:
-blocked resurrection (True Death, Stone Wall), a taken ability (Finger Tithe, also recorded in the
-character table rw_alch2_w2_tithe and given back at the next login if the server stopped first),
+blocked resurrection (True Death, Stone Wall), a taken ability (Finger Tithe, recorded in the
+character table rw_alch2_w2_tithe before it is taken; given back at its end, or at the next login
+after a logout, crash or Lua reload),
 stripped buffs (Nigredo), changed factions (servants).
 
 Install: copy into the server's lua_scripts with the other alchemy files. It loads after
@@ -1143,8 +1144,9 @@ end, function(u, s, amt, d)
 end)
 
 -- B14 Grown Again: greenery is planted at the unit's feet. Dying in a forest zone or within 15 yd
--- of it, the unit regrows 20 yd away after 5 s at 50% health, once. Ward Withering Field: plant
--- creatures within 10 yd die (by name), and no one regrows within 20 yd of the ward's bearer.
+-- of it, the unit regrows 20 yd away after 5 s at 50% health, once. Ward Withering Field: hostile
+-- unowned plant creatures within 10 yd die (by name, not humanoids or bosses), and no one regrows
+-- within 20 yd of the ward's bearer.
 def("grown_again", function(u, s, amt, d)
     local st, running = begin("grown", u, d, "w2l_grown")
     if not running then
@@ -1160,8 +1162,11 @@ def("grown_again", function(u, s, amt, d)
 end, function(u, s, amt, d)
     begin("withering", u, d, "w2l_withering")
     every(u, "withering", 2000, function(x)
-        for _, c in ipairs(x:GetCreaturesInRange(10) or {}) do
-            if not c:IsDead() and c:GetEntry() ~= TRIGGER and not is_boss(c) then
+        -- Hostile wild creatures only: never pets, guardians or totems (owned), friendly or
+        -- neutral NPCs, or humanoids whose names merely contain a plant word.
+        for _, c in ipairs(x:GetUnfriendlyUnitsInRange(10) or {}) do
+            if is_creature(c) and not c:IsDead() and c:GetEntry() ~= TRIGGER and not is_boss(c)
+                and not c:GetOwner() and c:GetCreatureType() ~= 7 then
                 local name = string.lower(c:GetName() or "")
                 for _, w in ipairs(W.PLANT_WORDS) do
                     if string.find(name, w, 1, true) then
@@ -1358,47 +1363,88 @@ end)
 CharDBExecute("CREATE TABLE IF NOT EXISTS rw_alch2_w2_tithe (guid INT UNSIGNED NOT NULL, "
     .. "spell INT UNSIGNED NOT NULL, PRIMARY KEY (guid, spell))")
 
+-- Gives the spells back, saves the character (so character_spell holds them again) and only then
+-- drops the record: a crash in between relearns them at the next login instead of losing them.
+-- Not used at logout: AC saves the character BEFORE the logout hook (WorldSession::LogoutPlayer),
+-- so a relearn there is never saved; the record stays and the next login gives them back.
 local function tithe_restore(p, spells)
     for _, id in ipairs(spells or {}) do
         p:LearnSpell(id)
     end
+    p:SaveToDB()
     CharDBExecute("DELETE FROM rw_alch2_w2_tithe WHERE guid = " .. p:GetGUIDLow())
 end
 
+-- Spell effects and skill lines whose removal is not undone by LearnSpell: learn-spell effects
+-- (AC refuses to re-add them), skill and skill-step spells and languages (removing them resets the
+-- skill), and abilities whose skill AC resets on removal (lockpicking, runeforging), plus mounts
+-- and companions (not abilities).
+W.TITHE_BAD_EFFECTS = { 36, 39, 44, 118 }
+W.TITHE_BAD_SKILLS = { 633, 776, 777, 778 }
+
+local function tithe_candidate(id)
+    if W.TITHE_SKIP[id] then
+        return false
+    end
+    local info = GetSpellInfo(id)
+    if not info or info:IsPassive() or info:IsProfessionOrRiding() then
+        return false
+    end
+    for _, e in ipairs(W.TITHE_BAD_EFFECTS) do
+        if info:HasEffect(e) then
+            return false
+        end
+    end
+    for _, sk in ipairs(W.TITHE_BAD_SKILLS) do
+        if info:IsAbilityOfSkillType(sk) then
+            return false
+        end
+    end
+    return true
+end
+
 local function tithe_take(p, st)
-    p:SaveToDB() -- the snapshot below must hold every learned spell
     local low = p:GetGUIDLow()
-    local talents, have, pick = {}, {}, {}
+    -- Candidates: saved spells known in every spec (specMask 255). Talents and their extra ranks
+    -- are per spec, and LearnSpell gives those back to the active spec only.
+    local talents, pick = {}, {}
     local q = CharDBQuery("SELECT spell FROM character_talent WHERE guid = " .. low)
     if q then
         repeat
             talents[q:GetUInt32(0)] = true
         until not q:NextRow()
     end
-    q = CharDBQuery("SELECT spell FROM character_spell WHERE guid = " .. low)
+    q = CharDBQuery("SELECT spell FROM character_spell WHERE specMask = 255 AND guid = " .. low)
     if q then
         repeat
             local id = q:GetUInt32(0)
-            if p:HasSpell(id) then
-                table.insert(have, id)
-                local info = GetSpellInfo(id)
-                if info and not talents[id] and not W.TITHE_SKIP[id] and not info:IsPassive()
-                    and not info:IsProfessionOrRiding() then
-                    table.insert(pick, id)
-                end
+            if not talents[id] and p:HasSpell(id) and tithe_candidate(id) then
+                table.insert(pick, id)
             end
         until not q:NextRow()
     end
     if #pick == 0 then
         return
     end
+    -- What the player knows now, from memory (spells learned since the last save included):
+    -- RemoveSpell also takes every higher rank, and each one must be recorded to come back.
+    local have = {}
+    for _, s in ipairs(p:GetSpells() or {}) do
+        if p:HasSpell(s) then
+            table.insert(have, s)
+        end
+    end
     local id = pick[math.random(1, #pick)]
-    p:RemoveSpell(id)
     st.taken = st.taken or {}
+    local row = "REPLACE INTO rw_alch2_w2_tithe (guid, spell) VALUES (%d, %d)"
+    CharDBExecute(string.format(row, low, id)) -- recorded before it is taken
+    p:RemoveSpell(id)
     for _, s in ipairs(have) do
         if not p:HasSpell(s) then
             table.insert(st.taken, s)
-            CharDBExecute(string.format("REPLACE INTO rw_alch2_w2_tithe (guid, spell) VALUES (%d, %d)", low, s))
+            if s ~= id then
+                CharDBExecute(string.format(row, low, s))
+            end
         end
     end
     local info = GetSpellInfo(id)
@@ -1415,13 +1461,20 @@ def("finger_tithe", function(u, s, amt, d)
     st.saved = false
     heal(u, u, math.max(amt * 5, u:GetMaxHealth() * 0.5), false)
     if is_player(u) and not st.taken then
-        local ok, err = pcall(tithe_take, u, st)
-        if not ok then
-            log("finger tithe: taking an ability failed: " .. tostring(err))
-        end
+        st.taken = {} -- one payment per tithe, also while the deferred step below is pending
+        -- Taken from the player's own update, outside whatever hook applied the brew.
+        later(u, 1, function(p)
+            if state("tithe", k) ~= st then
+                return -- ended (or logged out) before the payment
+            end
+            local ok, err = pcall(tithe_take, p, st)
+            if not ok then
+                log("finger tithe: taking an ability failed: " .. tostring(err))
+            end
+        end)
     end
-    st.on_end = function(x, s2)
-        if is_player(x) and s2.taken then
+    st.on_end = function(x, s2, why)
+        if is_player(x) and s2.taken and #s2.taken > 0 and why ~= "logout" then
             tithe_restore(x, s2.taken)
             tell(x, "The tithe is lifted: your ability returns.")
         end
@@ -2014,8 +2067,11 @@ local function lethal(attacker, victim, amount, vk, ak)
             if not door.shade then
                 door.shade, door.healed = true, 0
                 later(victim, 1, function(x)
-                    cast(x, "w2l_shade", 0, left(door))
-                    tell(x, "You stand at death's door, a shade.")
+                    -- E.cast with no time left would make the aura permanent.
+                    if state("door", vk) == door and left(door) > 0 then
+                        cast(x, "w2l_shade", 0, left(door))
+                        tell(x, "You stand at death's door, a shade.")
+                    end
                 end)
                 return keep
             elseif math.random() >= door.kill_chance then
@@ -2028,7 +2084,10 @@ local function lethal(attacker, victim, amount, vk, ak)
             nt.refused = nt.refused + 1
             local cut = math.min(90, 10 * nt.refused)
             later(victim, 1, function(x)
-                cast(x, "w2l_not_today_cut", -cut, left(nt))
+                -- Ended in between: no cut (with no time left E.cast would make it permanent).
+                if state("not_today", vk) == nt and left(nt) > 0 then
+                    cast(x, "w2l_not_today_cut", -cut, left(nt))
+                end
                 tell(x, "Not today. (" .. nt.refused .. " refused)")
             end)
             return keep
@@ -2500,11 +2559,20 @@ RegisterPlayerEvent(5, function(_, player) -- PLAYER_EVENT_ON_SPELL_CAST
 end)
 
 -- Resurrection gate: True Death (only at the own corpse) and Stone Wall (no one within 20 yd);
--- Undying Anchor lets everything through. Returning nothing allows it.
+-- Undying Anchor lets everything through. ALE calls this hook with CallAllFunctionsBool and a
+-- default of FALSE (ALE::CanPlayerResurrect): returning nothing (or failing) refuses the
+-- resurrection for every player on the server, so this always returns an explicit boolean and
+-- allows on any error.
 RegisterPlayerEvent(59, function(_, player) -- PLAYER_EVENT_ON_CAN_RESURRECT
-    if player and rise_blocked(player) then
-        return false
+    if not player then
+        return true
     end
+    local ok, blocked = pcall(rise_blocked, player)
+    if not ok then
+        log("resurrection gate failed (allowed): " .. tostring(blocked))
+        return true
+    end
+    return not blocked
 end)
 
 RegisterPlayerEvent(73, function(_, player) -- PLAYER_EVENT_ON_RELEASED_GHOST
@@ -2513,8 +2581,10 @@ RegisterPlayerEvent(73, function(_, player) -- PLAYER_EVENT_ON_RELEASED_GHOST
     end
 end)
 
--- Login: give back abilities a Finger Tithe still holds (the server stopped before it ended).
-RegisterPlayerEvent(3, function(_, player) -- PLAYER_EVENT_ON_LOGIN
+-- Login: give back abilities a Finger Tithe still holds (logout, or the server stopped before it
+-- ended). Also run once at load for players already online: a Lua reload drops every state and
+-- timer, so their tithe would otherwise wait for the next login.
+local function tithe_recover(player)
     local q = CharDBQuery("SELECT spell FROM rw_alch2_w2_tithe WHERE guid = " .. player:GetGUIDLow())
     if not q then
         return
@@ -2525,7 +2595,22 @@ RegisterPlayerEvent(3, function(_, player) -- PLAYER_EVENT_ON_LOGIN
     until not q:NextRow()
     tithe_restore(player, spells)
     tell(player, "An old tithe is lifted: your abilities return.")
+end
+
+RegisterPlayerEvent(3, function(_, player) -- PLAYER_EVENT_ON_LOGIN
+    tithe_recover(player)
 end)
+
+do
+    local ok, err = pcall(function()
+        for _, p in ipairs(GetPlayersInWorld() or {}) do
+            tithe_recover(p)
+        end
+    end)
+    if not ok then
+        log("finger tithe: recovery at load failed: " .. tostring(err))
+    end
+end
 
 -- Logout: every state of this player ends now (its undo runs while the player is at hand).
 RegisterPlayerEvent(4, function(_, player) -- PLAYER_EVENT_ON_LOGOUT
@@ -2542,12 +2627,22 @@ RegisterPlayerEvent(4, function(_, player) -- PLAYER_EVENT_ON_LOGOUT
     W.ledger[k], W.raw[k], W.periodic[k], W.died[k], W.rake[k] = nil, nil, nil, nil, nil
 end)
 
--- Sweep: once a minute, drop state whose unit is gone (despawned creatures never end theirs).
+-- Sweep: once a minute, drop state whose unit is gone (despawned creatures never end theirs). A
+-- player still online whose end timer was lost gets its undo now (Finger Tithe's ability back).
 CreateLuaEvent(function()
     local ok, err = pcall(function()
-        for _, t in pairs(W.S) do
+        for eff, t in pairs(W.S) do
+            local stale = {}
             for k, s in pairs(t) do
                 if age(s.t0) > s.ms + 60000 then
+                    table.insert(stale, k)
+                end
+            end
+            for _, k in ipairs(stale) do
+                local p = GetPlayerByGUID(t[k].guid)
+                if p then
+                    finish(eff, k, p, "end")
+                else
                     t[k] = nil
                 end
             end
