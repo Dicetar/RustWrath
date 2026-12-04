@@ -5127,8 +5127,9 @@ fn wrath_pick_admission(
 
 /// Drains WM intents from the publisher worker, fences them against the adopted scope and
 /// deadline, maps them onto the existing `ClientCommand` owners and records them as in flight.
-/// Admission is answered `Accepted`; terminal states come from replies, scope loss or the
-/// deadline.
+/// Admission is answered `Accepted`; a non-cast intent is then answered `Sent` once its command
+/// owner accepts the mapped command (a cast's `Sent` comes from its observed START binding).
+/// Terminal states come from replies, scope loss or the deadline.
 fn wrath_wm_action_intake(
     mut actions: ResMut<WrathWmActions>,
     view: Res<WrathWorldView>,
@@ -5500,14 +5501,35 @@ fn wrath_wm_action_intake(
                 world_generation: request.world_generation,
             },
         );
+        // A cast is bound at its START edge by the native cast observer, so Sent comes later
+        // from that binding. Every other intent has no such edge; the command owner accepting
+        // the mapped command is its send milestone. Accepted remains admission, not success.
+        let cast = matches!(&request.intent, ActionIntent::Cast { .. });
+        let request_id = request.request_id;
         actions.answer(
-            request.request_id,
+            request_id.clone(),
             ActionStatus::Accepted,
             request.session_epoch,
             request.world_generation,
             revision,
             None,
         );
+        if !cast {
+            actions.answer_with_evidence(
+                request_id,
+                ActionStatus::Sent,
+                request.session_epoch,
+                request.world_generation,
+                revision,
+                Some(ActionEvidence {
+                    attempt_serial: None,
+                    cast_count: None,
+                    terminal: None,
+                    correlation: ActionCorrelation::Direct,
+                }),
+                Some("the command owner accepted the command".to_owned()),
+            );
+        }
     }
 
     // A dispatched intent with no authoritative reply by its deadline is Unknown, not success
@@ -22306,6 +22328,108 @@ mod scoped_delivery_tests {
             t::NONE,
             "COM/DEV have no donor tag"
         );
+    }
+}
+
+/// The typed WM action intake's send milestones. Source-level cases only: no build, client or
+/// server run is claimed here.
+#[cfg(test)]
+mod wm_action_intake_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn actions() -> (
+        WrathWmActions,
+        Sender<ActionRequest>,
+        Receiver<ActionResult>,
+    ) {
+        let (requests_tx, requests_rx) = crossbeam_channel::unbounded();
+        let (_cancels_tx, cancels_rx) = crossbeam_channel::unbounded::<String>();
+        let (results_tx, results_rx) = crossbeam_channel::unbounded();
+        (
+            WrathWmActions {
+                requests: requests_rx,
+                cancels: cancels_rx,
+                results: results_tx,
+                pending: BTreeMap::new(),
+                cancelled: Vec::new(),
+                last_cast_spell: None,
+                next_admission: 1,
+                received: 0,
+                refused: 0,
+                completed: 0,
+            },
+            requests_tx,
+            results_rx,
+        )
+    }
+
+    fn world(actions: WrathWmActions, commands: Sender<ClientCommand>) -> World {
+        let view = WrathWorldView {
+            phase: Some(Phase::InWorld),
+            session_epoch: 7,
+            world_generation: 3,
+            player_guid: 0x11,
+            state_revision: 9,
+            ..WrathWorldView::default()
+        };
+        let mut world = World::new();
+        world.insert_resource(actions);
+        world.insert_resource(view);
+        world.insert_resource(NetCommands(commands));
+        world
+    }
+
+    /// A non-cast intent reports the command owner's acceptance as `Sent` before any server
+    /// reply, with direct evidence and no cast attempt: the milestone is a dispatch witness, not
+    /// gameplay completion.
+    #[test]
+    fn wm_action_sent_milestone_non_cast() {
+        let (actions, requests, results) = actions();
+        let (commands_tx, commands_rx) = crossbeam_channel::unbounded();
+        let mut world = world(actions, commands_tx);
+
+        requests
+            .send(ActionRequest {
+                request_id: "attack-1".to_owned(),
+                session_epoch: 7,
+                world_generation: 3,
+                player_guid: 0x11,
+                deadline_unix_ms: 0,
+                intent: ActionIntent::AttackStart { guid: 0x22 },
+            })
+            .unwrap();
+        world
+            .run_system_once(wrath_wm_action_intake)
+            .expect("the intake runs");
+
+        assert!(
+            matches!(
+                commands_rx.try_recv(),
+                Ok(ClientCommand::AttackSwing { guid }) if guid == 0x22
+            ),
+            "the mapped command reached its owner"
+        );
+
+        let answers: Vec<ActionResult> = results.try_iter().collect();
+        assert_eq!(
+            answers.first().map(|answer| answer.status),
+            Some(ActionStatus::Accepted),
+            "admission is answered first"
+        );
+        let sent = answers
+            .iter()
+            .find(|answer| answer.status == ActionStatus::Sent)
+            .expect("the send milestone is answered");
+        assert_eq!(sent.request_id, "attack-1");
+        assert_eq!((sent.session_epoch, sent.world_generation), (7, 3));
+        assert_eq!(sent.observed_state_revision, Some(9));
+        let evidence = sent.evidence.as_ref().expect("Sent carries evidence");
+        assert_eq!(evidence.correlation, ActionCorrelation::Direct);
+        assert_eq!(evidence.attempt_serial, None);
+        assert_eq!(evidence.cast_count, None);
+        assert_eq!(evidence.terminal, None);
+        assert!(!ActionStatus::Sent.is_terminal());
     }
 }
 
