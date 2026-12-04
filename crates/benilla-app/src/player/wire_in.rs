@@ -11,7 +11,6 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use crate::creature_anim::{move_flags, wrap_pi};
-use crate::net::motion::MovementTolerance;
 use crate::net::{
     ClientCommand, ClientControlMessage, KnockBackMessage, MoveModeMessage, NetCommands,
     SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
@@ -583,17 +582,9 @@ pub(crate) fn regain_control_on_arrival(
     mut arrivals: MessageReader<crate::net::WorldEnterCascadeMessage>,
     mut player: ResMut<Player>,
     mut own_control: ResMut<OwnControlLost>,
-    tolerance: Option<Res<MovementTolerance>>,
-    mut commands: Commands,
 ) {
     if arrivals.read().next().is_none() {
         return;
-    }
-    // A new world scope is the live-comparison session start: keep the values a realm or the
-    // owner installed before entry, and otherwise load the recorded environment choice once,
-    // before the first correction can be judged. A malformed value keeps the reference default.
-    if tolerance.is_none() {
-        commands.insert_resource(MovementTolerance::from_env());
     }
     if own_control.0 || player.control_lost || player.foreign_mover.is_some() {
         own_control.0 = false;
@@ -776,14 +767,10 @@ mod tolerance_tests {
     /// `load` keeps every reference default rather than rejecting all poses.
     #[test]
     fn tolerance_defaults_stand_when_nothing_is_recorded() {
-        let mut app = harness();
-        app.world_mut().write_message(WorldEnterCascadeMessage);
-        app.update();
-        assert!(app.world().contains_resource::<MovementTolerance>());
-
         let default = MovementTolerance::default();
         assert_eq!(default.reconcile_tol_sq, 7.716e-4);
         assert_eq!(default.distance_buckets, [0.5, 2.0, 5.0]);
+        assert_eq!(MovementTolerance::load(None, None), default);
         assert_eq!(
             MovementTolerance::load(Some("not-a-number"), Some("0, 0, 0")),
             default

@@ -159,6 +159,10 @@ impl Plugin for NetPlugin {
             .add_message::<LoginQueuedMessage>()
             .add_message::<LoginFailedMessage>()
             .add_message::<DisconnectedMessage>()
+            // The movement tolerance record is read once at boot, before any correction can be
+            // judged; a realm may replace it before world entry. Loading it here rather than in the
+            // ordered control restore keeps that system free of commands (no extra sync point).
+            .insert_resource(crate::net::motion::MovementTolerance::from_env())
             .add_systems(
                 Update,
                 (
