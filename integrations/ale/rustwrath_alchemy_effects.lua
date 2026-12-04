@@ -777,7 +777,21 @@ end)
 -- members}... } } as stored with the item. Returns a list of chat notes (effects not live yet).
 -- Optional fields set by the callers: `only` ("helpful"), `ms` (duration override), `source`
 -- (the point Recoil and Gale push away from) and `scale` (a strength multiplier, Mirror's 0.5).
+-- Wave files that must stop a brew from landing on a unit (a haze that holds brews, a bearer
+-- that smoke misses) register a filter with E.before_apply(fn(unit, brew) -> false to block)
+-- instead of replacing E.apply. Filters run in registration order; an error allows the brew.
+local APPLY_FILTERS = {}
+function E.before_apply(fn)
+    table.insert(APPLY_FILTERS, fn)
+end
+
 function E.apply(unit, brew)
+    for _, f in ipairs(APPLY_FILTERS) do
+        local ok, verdict = pcall(f, unit, brew)
+        if ok and verdict == false then
+            return {}
+        end
+    end
     local base = E.BASES[brew.base] or E.BASES.potion
     local mods = {}
     for _, e in ipairs(brew.effects) do
