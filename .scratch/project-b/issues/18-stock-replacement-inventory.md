@@ -437,3 +437,19 @@ UNKNOWN until the owner's route log is read (owner queue, 2026-12-01 MH2O Liquid
 | `LiquidType.dbc` row whose `m_soundBank` is outside 0..=3 | Builds no surface. It is reported as `Mh2oDropReason::UnrenderedLiquidType { id, sound_bank }`. | same as the row above | `LiquidTypeRec.h` `m_soundBank` | UNSUPPORTED: it stays dry. Rows seen on the route: UNKNOWN. |
 | A row's own look: `m_texture[6]`, `m_materialID` (`LiquidMaterial.dbc`), `m_flags`, darken and particle columns | The catalog keeps `flags` and `material_id`, but the renderer ignores them. An MH2O surface draws with its bank's stock texture set: lake/ocean/lava/slime. | `benilla-formats/src/liquid_type.rs` (`LiquidTypeRow`); `benilla-world/src/terrain_stream.rs` `spawn_liquids` | `CMapChunk::CreateLiquids` with `LiquidMaterialRec` | PARTIAL: the kind is right, but a row with a custom texture or material (instance slime, coloured lava) draws the stock look. |
 | ADT `MDDF` doodad-set selection | Not a gap. `SMDoodadDef` (36 bytes) has no set field. Doodad sets exist only on WMO placements (`MODF` `doodad_set`), and those resolve. | `benilla-adt/src/lib.rs` `DoodadPlacement`; `benilla-world/src/terrain_stream.rs` (`doodad_set: 0` for M2); `terrain_stream/spawn/mod.rs` `resolve_wmo_doodads` | `WoW/Source/WorldClient/Map.h` `SMDoodadDef` vs `SMMapObjDef` | CLOSED: the issue-21 survey's "set-variant route doodads cannot be selected" misread the format. |
+
+## Route model and liquid coverage blockers (2026-12-04)
+
+These rows are the C05/C06 dependencies still unresolved at HEAD; they are not a route-gate
+claim. The issue 19 boot-refusal slice opened this record and cites it. Source facts only: no
+Cargo, client, server or archive census was run for this section.
+
+| Blocker | What is unresolved | Current source fact and evidence pointer | Status |
+|---|---|---|---|
+| C05 — M2 version/external-skin census of the wm-hd archives | No per-version or per-model census across `base` and `wm-hd` records which M2 versions the route actually reads. A model that parses in `base` can be overridden by a `wm-hd` copy whose version and external-skin set are unverified. | Parse gate `256..=264` at `crates/benilla-m2/src/lib.rs:46`; external skin is read only for a model whose version word is exactly 264 at `crates/benilla-assets/src/m2.rs:264-283`; the open census item is `docs/baseline/route-assets.md:38`; the winning archive for each required input is named at boot by `crates/benilla-world/src/route_assets.rs`. | UNKNOWN — no census run. |
+| C05 — external-skin presence per route model | The loader reads `<stem>00.skin` from the same asset source as the `.m2`, but no record lists which route M2s in `wm-hd` carry a sibling skin, whether that skin is version-compatible, or whether a `wm-hd` model replaces the sampled base one. | `crates/benilla-assets/src/m2.rs:264-283` (sibling skin read and parse); the 2026-10-26 checkpoint verified `HumanMale00.skin` for the sampled human male only (checkpoints/2026-10-26-oc-route-assets.md). | UNKNOWN — per-model list missing. |
+| C06 — per-route-tile MH2O/MCLQ coverage | Liquid coverage is proven for one sampled tile only: `Azeroth_31_48.adt` has MH2O and zero MCLQ (`docs/baseline/route-assets.md:24`). No per-tile census of the streamed 3x3 ring records which tiles carry MH2O, MCLQ or neither, or which MH2O `LiquidType` ids the route actually reaches. | `crates/benilla-formats/src/terrain.rs:467-483` appends built MH2O surfaces and keeps `TileMesh::dropped_liquids`; `crates/benilla-assets/src/adt.rs:149-159` names every dropped instance once per tile; drop variants at `crates/benilla-formats/src/liquid.rs:249-287`. | UNKNOWN — owner route log/census pending. |
+
+No row above claims the C04/C05/C06 gate. The rendered extent, height, transitions and collision
+remain the owner-run acceptance in issues 20 and 21.
+
