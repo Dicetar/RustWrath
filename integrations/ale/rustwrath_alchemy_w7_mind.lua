@@ -1069,7 +1069,8 @@ function F.summon(u, entry, ms)
             c:SetHealth(c:GetMaxHealth())
         end)
         c:MoveFollow(u, 2, 0)
-        F.summons[key(c)] = { guid = c:GetGUID(), owner = owner_key }
+        F.summons[key(c)] = { guid = c:GetGUID(), owner = owner_key,
+            map = u:GetMapId(), inst = u:GetInstanceId() }
     end
     return c
 end
@@ -1077,8 +1078,12 @@ end
 function F.clear_summons(owner_key)
     for summon_key, summon in pairs(F.summons) do
         if not owner_key or summon.owner == owner_key then
-            local c = find(summon.guid)
-            if c then pcall(function() c:DespawnOrUnsummon(0) end) end
+            -- The record carries the owner's map: a lookup without one finds no creature and the
+            -- summon would only be forgotten, never despawned.
+            local c = F.locate(summon.guid, summon.map, summon.inst)
+            if c and c:GetTypeId() == 3 then
+                pcall(function() c:DespawnOrUnsummon(0) end)
+            end
             F.summons[summon_key] = nil
         end
     end
