@@ -1921,7 +1921,12 @@ function F.packet_hooks(on)
     if on and not PKT then
         PKT = {}
         for _, op in ipairs({ C.OP.SPELL_START, C.OP.SPELL_GO, C.OP.MELEE, C.OP.HEALLOG, C.OP.NONMELEE }) do
-            table.insert(PKT, RegisterPacketEvent(op, C.PACKET_SEND, on_packet_send))
+            -- A registration that hands back no cancel function stays registered; on_packet_send
+            -- passes every packet through once nobody holds the effects.
+            local cancel = RegisterPacketEvent(op, C.PACKET_SEND, on_packet_send)
+            if cancel then
+                table.insert(PKT, cancel)
+            end
         end
     elseif not on and PKT then
         for _, cancel in ipairs(PKT) do
