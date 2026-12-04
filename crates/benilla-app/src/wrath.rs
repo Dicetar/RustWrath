@@ -17055,6 +17055,7 @@ fn run_recorded_session(
                         ),
                         None => benilla_wm_native::AurasObservation::unknown(),
                     };
+                    let (content_revision, content_status) = content_publication();
                     Ok(Some(SnapshotOwned {
                         casting: crate::wrath_native::cast_observation(self.native, player_guid),
                         channeling: crate::wrath_native::channel_observation(
@@ -17068,6 +17069,8 @@ fn run_recorded_session(
                             snapshot.world_generation,
                         ),
                         auras,
+                        content_revision,
+                        content_status,
                         snapshot,
                     }))
                 }
@@ -17085,6 +17088,8 @@ fn run_recorded_session(
         channeling: benilla_wm_native::ChannelObservation,
         last_cast_end: benilla_wm_native::LastCastEndObservation,
         auras: benilla_wm_native::AurasObservation,
+        content_revision: Option<u64>,
+        content_status: Option<benilla_wm_native::ContentStatus>,
     }
     impl benilla_wm_native::ProducerSnapshot for SnapshotOwned {
         fn session_epoch(&self) -> u64 {
@@ -17199,6 +17204,42 @@ fn run_recorded_session(
         fn area_id(&self) -> Option<u32> {
             self.snapshot.area_id
         }
+        fn content_revision(&self) -> Option<u64> {
+            self.content_revision
+        }
+        fn content_status(&self) -> Option<benilla_wm_native::ContentStatus> {
+            self.content_status
+        }
+    }
+
+    /// The content revision the running client actually serves, read from the same profile reader
+    /// the reload seam swaps. `None` when this route has no profile reader (the 1.12 path).
+    fn content_publication() -> (Option<u64>, Option<benilla_wm_native::ContentStatus>) {
+        let Some(reader) =
+            benilla_assets::ProfileAssetReader::registered(benilla_assets::MPQ_SOURCE)
+        else {
+            return (None, None);
+        };
+        let revision = reader.revision_serial();
+        if revision == 0 {
+            // A poisoned revision lock is not a publishable content identity.
+            return (None, None);
+        }
+        let status = reader.content_status().map(|(_, status)| match status {
+            benilla_assets::ContentRevisionStatus::Delivered => {
+                benilla_wm_native::ContentStatus::Delivered
+            }
+            benilla_assets::ContentRevisionStatus::Validated => {
+                benilla_wm_native::ContentStatus::Validated
+            }
+            benilla_assets::ContentRevisionStatus::Applied => {
+                benilla_wm_native::ContentStatus::Applied
+            }
+            benilla_assets::ContentRevisionStatus::Failed => {
+                benilla_wm_native::ContentStatus::Failed
+            }
+        });
+        (Some(revision), status)
     }
 
     if let Some(multiclass) = &multiclass {
@@ -18996,6 +19037,14 @@ fn run_recorded_session(
             }
             Some(Err(e)) => {
                 feed.push_event(WrathFeedEvent::ExportSkipped(format!("{e}")));
+            }
+        }
+        if let Some(publisher) = publisher.as_ref() {
+            for offer in publisher.take_content_offers() {
+                info!(
+                    "wrath: WM content offer {} version {} hash {} scope {:?} (intake only; not applied)",
+                    offer.package_id, offer.version, offer.content_hash, offer.scope
+                );
             }
         }
         if session.phase() != phase_before {

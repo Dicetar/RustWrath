@@ -34,6 +34,21 @@ pub enum Origin {
     Wm,
 }
 
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stock => "stock",
+            Self::Wm => "wm",
+        }
+    }
+
+    /// The origins a client-content revision may bind. Native modules are never a manifest
+    /// origin; they are a separate, owner-controlled delivery path.
+    pub fn is_content_origin(self) -> bool {
+        matches!(self, Self::Stock | Self::Wm)
+    }
+}
+
 /// A parsed manifest: the profile's name and its archives in ascending precedence.
 pub struct Manifest {
     pub profile: String,

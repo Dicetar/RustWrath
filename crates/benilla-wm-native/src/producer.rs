@@ -6,9 +6,9 @@
 
 use crate::error::Result;
 use crate::observation::{
-    AurasObservation, CastObservation, ChannelObservation, CombatObservation, DeathObservation,
-    LastCastEndObservation, Observation, Position, ResourceObservation, TargetObservation,
-    Visibility,
+    AurasObservation, CastObservation, ChannelObservation, CombatObservation, ContentStatus,
+    DeathObservation, LastCastEndObservation, Observation, Position, ResourceObservation,
+    TargetObservation, Visibility,
 };
 
 /// Producer position with bridge-facing orientation naming. GLM's `PositionSnapshot::o` maps here.
@@ -88,6 +88,16 @@ pub trait ProducerSnapshot {
     fn area_id(&self) -> Option<u32> {
         None
     }
+
+    /// The active client-content revision, when the producer owns a profile reader.
+    fn content_revision(&self) -> Option<u64> {
+        None
+    }
+
+    /// The last content-publication outcome; default unreported, never `Failed`.
+    fn content_status(&self) -> Option<ContentStatus> {
+        None
+    }
 }
 
 /// Converts one source snapshot into the bridge's versioned observation.
@@ -119,5 +129,7 @@ where
         source.last_cast_end(),
         source.auras(),
         source.visibility()?,
+        source.content_revision(),
+        source.content_status(),
     )
 }
