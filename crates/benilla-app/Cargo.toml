@@ -12,7 +12,9 @@ workspace = true
 # `dev` compiles in the instruments; the player build (`scripts/gates.sh`) has no defaults.
 default = ["dev"]
 # The asset, format and world crates default `dev` on, so they come in without it, forwarded here.
-dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev", "dep:bevy_egui", "dep:serde_json", "dep:tempfile"]
+# The interaction recorder and its JSONL export ship in every build (the alpha needs the snapshot),
+# so `serde_json` and `tempfile` are plain dependencies; only the inspector and dev tools stay here.
+dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev", "dep:bevy_egui"]
 tracy = ["bevy/trace_tracy"]
 # Writes every system's per-run span to `trace-<ts>.json` in the cwd.
 trace_chrome = ["bevy/trace_chrome"]
@@ -67,8 +69,10 @@ benilla-wm-native = { path = "../benilla-wm-native" }
 benilla-world = { path = "../benilla-world", default-features = false }
 # The CVar diff persisted in `benilla-config/config.toml`.
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", optional = true }
-tempfile = { version = "3", optional = true }
+# The interaction recorder's snapshot header and one-row-per-event JSONL export, in every build.
+serde_json = "1"
+# The export writes beside the target and persists atomically, in every build.
+tempfile = "3"
 toml = "0.8"
 sha1 = { workspace = true }
 # `test-support`'s schedule census (`game_plugins::schedule_tests`), as in the dev-dependencies.
