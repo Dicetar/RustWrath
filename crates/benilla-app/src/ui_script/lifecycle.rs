@@ -1550,7 +1550,7 @@ pub(crate) fn run_pending_reload(world: &mut World) {
 /// inputs the active revision serves today are enforced, so a profile that never had one is not
 /// refused forever. [`ReloadUiInputs`] adds the static asset paths a request names; they go through
 /// the same staging check.
-const RELOAD_CONTENT_INPUTS: &'static [&'static str] = &[
+const RELOAD_CONTENT_INPUTS: &[&str] = &[
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\ChatFrame.lua",
 ];
