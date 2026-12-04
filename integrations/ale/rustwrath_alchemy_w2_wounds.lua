@@ -187,6 +187,20 @@ local function units_near(c, r)
     return out
 end
 
+-- Every living player and creature hostile to `c` (by its faction) within `r`, without triggers.
+local function hostiles_near(c, r)
+    local out = {}
+    for _, p in ipairs(c:GetPlayersInRange(r, 1) or {}) do
+        table.insert(out, p)
+    end
+    for _, m in ipairs(c:GetCreaturesInRange(r, 0, 1) or {}) do
+        if m:GetEntry() ~= C.TRIGGER and not m:IsTrigger() then
+            table.insert(out, m)
+        end
+    end
+    return out
+end
+
 local function emote(u, text)
     if u and not u:IsDead() then
         u:SendUnitEmote(text)
@@ -214,6 +228,10 @@ end
 -- While > 0, damage and heals are our own: the dispatchers skip their handlers (the lethal check
 -- still runs, so a kill by our damage still sets off on-death effects).
 local EMIT = 0
+-- Units our own emit must not kill (FLOOR[key] = true while a "never lethal" nuke lands): the
+-- dispatcher clamps that damage to health - 1, since a self-cast nuke can still crit or meet a
+-- damage-taken aura.
+local FLOOR = {}
 
 local function emitting(fn, ...)
     EMIT = EMIT + 1
@@ -226,9 +244,16 @@ end
 
 -- Labelled damage: the unit casts the school's nuke shape on itself (fire, nature, shadow,
 -- physical, storm).
-local function nuke(u, school, amount)
+local function nuke(u, school, amount, nonlethal)
     amount = math.floor((amount or 0) + 0.5)
     if not u or u:IsDead() or amount < 1 then
+        return
+    end
+    if nonlethal then
+        local k = key(u)
+        FLOOR[k] = true
+        emitting(E.cast, u, "wnd_nuke_" .. school, amount)
+        FLOOR[k] = nil
         return
     end
     emitting(E.cast, u, "wnd_nuke_" .. school, amount)
@@ -253,6 +278,16 @@ local function pay(u, amount, from_guid)
     local from = from_guid and fetch(u, from_guid)
     if not from or from:IsDead() then
         from = u
+    end
+    -- Two players of the same side only hurt each other in a duel (or a free-for-all area): banked
+    -- duel damage must not come back as a raw kill by a friend once the duel is over. It lands as
+    -- the unit's own damage and stops at 1 health, as a duel would.
+    if from:GetTypeId() == 4 and u:GetTypeId() == 4 and key(from) ~= key(u) and from:IsAlliance() == u:IsAlliance() then
+        from = u
+        amount = math.min(amount, u:GetHealth() - 1)
+        if amount < 1 then
+            return
+        end
     end
     emitting(function()
         from:DealDamage(u, amount, false)
@@ -736,6 +771,12 @@ E.on_damage(function(a, v, amount)
                     out = math.max(0, math.floor(r + 0.5))
                 end
             end
+        end
+    end
+    if EMIT > 0 and out > 0 and next(FLOOR) then
+        vk = vk or key(v)
+        if FLOOR[vk] then
+            out = math.max(0, math.min(out, v:GetHealth() - 1))
         end
     end
     if out > 0 and any(DEATH_IDS) and out >= v:GetHealth() then
@@ -1646,21 +1687,13 @@ function F.mine(x, amt)
         if now() - born < 1000 then
             return
         end
-        local near = c:GetUnfriendlyUnitsInRange(2.5) or {}
-        local hit = false
-        for _, o in ipairs(near) do
-            if o:GetEntry() ~= C.TRIGGER then
-                hit = true
-                break
-            end
-        end
-        if not hit then
+        -- Hostile units only: "unfriendly" also takes in neutral town folk and critters, and the
+        -- sweat falls wherever its bearer runs.
+        if #hostiles_near(c, 2.5) == 0 then
             return
         end
-        for _, o in ipairs(c:GetUnfriendlyUnitsInRange(4) or {}) do
-            if o:GetEntry() ~= C.TRIGGER then
-                nuke(o, "fire", amt * 1.2)
-            end
+        for _, o in ipairs(hostiles_near(c, 4)) do
+            nuke(o, "fire", amt * 1.2)
         end
         c:RemoveEventById(ev)
         c:DespawnOrUnsummon(0)
@@ -2196,9 +2229,9 @@ on_heal({ "inner_snow" }, function(h, r, gain, hk, rk)
 end)
 
 -- A33 Plague Carrier ------------------------------------------------------------------------------
--- A trigger centre owns a 30 yd zone; every 4 s everyone in it but the carrier sickens. The carrier
--- is a random living creature within 30 yd of where the brew landed (bosses excluded), else the
--- unit itself; it coughs now and then. Its death (or the time running out) ends the plague. One
+-- A trigger centre owns a 30 yd zone; every 4 s everyone in it on the struck unit's side (its
+-- friends) but the carrier sickens. The carrier is a random living creature of that side within
+-- 30 yd (bosses excluded), else the unit itself; it coughs now and then. Its death (or the time running out) ends the plague. One
 -- plague per place: a unit inside a live zone is not given another.
 
 define("plague_carrier", function(u, s, amt, d)
@@ -2209,9 +2242,12 @@ define("plague_carrier", function(u, s, amt, d)
             return
         end
     end
+    -- The carrier is one of the struck unit's own side (its friends: never a creature the brewer's
+    -- side can't attack, such as a town NPC, a critter or a pet, which would leave the plague
+    -- running to the end with no way to lift it).
     local pool = {}
-    for _, c in ipairs(u:GetCreaturesInRange(30) or {}) do
-        if c:GetEntry() ~= C.TRIGGER and not c:IsTrigger() and not is_boss(c) then
+    for _, c in ipairs(u:GetFriendlyUnitsInRange(30) or {}) do
+        if c:GetTypeId() == 3 and c:GetEntry() ~= C.TRIGGER and not c:IsTrigger() and not is_boss(c) then
             table.insert(pool, c)
         end
     end
@@ -2223,6 +2259,9 @@ define("plague_carrier", function(u, s, amt, d)
     if not t then
         return
     end
+    -- The zone carries the struck unit's faction and sickens its friends: the plague is on the
+    -- struck side, not on every NPC (vendors, guards, quest givers) and player in 30 yd.
+    t:SetFaction(u:GetFaction())
     local tk = key(t)
     local p = { map = m, x = u:GetX(), y = u:GetY(), until_ = t0 + ms, carrier = carrier:GetGUID() }
     L.plagues[tk] = p
@@ -2242,8 +2281,8 @@ define("plague_carrier", function(u, s, amt, d)
             emote(car, "%s coughs.")
         end
         local ck = key(car)
-        for _, o in ipairs(units_near(c, 30)) do
-            if key(o) ~= ck then
+        for _, o in ipairs(c:GetFriendlyUnitsInRange(30) or {}) do
+            if o:GetEntry() ~= C.TRIGGER and key(o) ~= ck then
                 nuke(o, "nature", amt * 0.3)
             end
         end
@@ -2398,7 +2437,7 @@ define("halving_torment", function(u, s, amt, d)
     end
     local h = u:GetHealth()
     local dmg = math.min(math.floor(h * math.min(0.5, 0.15 + s * 0.04)), amt * 10, h - 1)
-    nuke(u, "shadow", dmg)
+    nuke(u, "shadow", dmg, true)
     E.cast(u, "stun", 0, 1000)
 end, function(u, s, amt, d)
     flag(u, "torment_ward", span(d))
@@ -2478,6 +2517,18 @@ end)
 -- Kills by the bearer, and a marked creature's own death, burst for a share of the corpse's max
 -- health (at most 4 x amount) on the corpse's allies within 8 yd.
 
+-- A player, or a unit a player owns (pet, guardian, totem).
+function F.player_side(u)
+    if not u then
+        return false
+    end
+    if u:GetTypeId() == 4 then
+        return true
+    end
+    local o = u:GetOwner()
+    return o ~= nil and o:GetTypeId() == 4
+end
+
 define("corpse_bloom", function(u, s, amt, d)
     local ms = span(d)
     begin("corpse_bloom", u, ms, { s = s, amt = amt })
@@ -2488,7 +2539,13 @@ end)
 
 on_death({ "corpse_bloom" }, function(vic, killer, blow, vk, ak)
     local st = ak ~= vk and active("corpse_bloom", ak) or nil
+    -- A marked creature's own death bursts only when players (or their pets) killed it: a friendly
+    -- pet or guard that caught the flask and fell to a monster must not blow up on its own side.
     local own = vic:GetTypeId() == 3 and active("corpse_bloom", vk) or nil
+    if own and not F.player_side(killer) then
+        finish("corpse_bloom", vk, own)
+        own = nil
+    end
     local use = st or own
     if not use or has_flag(vk, "cold_heart") then
         return
@@ -2764,12 +2821,16 @@ on_death({ "whole_family" }, function(vic, killer, blow, vk)
         return
     end
     local hit = 0
-    for _, c in ipairs(vic:GetMap():GetCreaturesByAreaId(vic:GetAreaId()) or {}) do
+    -- GetCreaturesByAreaId keys its table by spawn id (not a sequence: pairs, not ipairs). Kin are
+    -- of its own faction: a friendly NPC or tame beast of the same family is not family.
+    local faction = vic:GetFaction()
+    for _, c in pairs(vic:GetMap():GetCreaturesByAreaId(vic:GetAreaId()) or {}) do
         if hit >= 25 then
             break
         end
         local ck = key(c)
-        if ck ~= vk and not c:IsDead() and (c:GetEntry() == entry or (fam ~= 0 and c:GetCreatureFamily() == fam))
+        if ck ~= vk and not c:IsDead() and c:GetFaction() == faction
+            and (c:GetEntry() == entry or (fam ~= 0 and c:GetCreatureFamily() == fam))
             and not has_flag(ck, "orphan") then
             hit = hit + 1
             nuke(c, "shadow", share)
@@ -3035,6 +3096,10 @@ end
 
 -- Hooks (registered once) -------------------------------------------------------------------------
 
+-- Venom Kindling's ledgers (poison auras seen, last tick per poison) are kept only when this file
+-- runs that effect.
+local KINDLING = not SKIP.venom_kindling
+
 -- PLAYER_EVENT_ON_SPELL_CAST: throw spells mark the thrower (F.brewer); other casts are abilities.
 -- Our own shapes (858000-859999) and auto-repeat shots are not abilities.
 RegisterPlayerEvent(5, function(_, player, spell)
@@ -3078,8 +3143,11 @@ local function on_aura_apply(_, unit, aura)
     L.poison[k] = L.poison[k] or {}
     L.poison[k][id] = { name = si:GetName(), t = now() }
 end
-RegisterPlayerEvent(64, on_aura_apply) -- PLAYER_EVENT_ON_AURA_APPLY
-RegisterAllCreatureEvent(5, on_aura_apply) -- ALL_CREATURE_EVENT_ON_AURA_APPLY
+-- Every aura applied anywhere runs this: only while Venom Kindling is ours to run.
+if KINDLING then
+    RegisterPlayerEvent(64, on_aura_apply) -- PLAYER_EVENT_ON_AURA_APPLY
+    RegisterAllCreatureEvent(5, on_aura_apply) -- ALL_CREATURE_EVENT_ON_AURA_APPLY
+end
 
 -- Aura remove: Mandrake Shriek's torn-free roots.
 local function on_aura_remove(_, unit, aura, mode)
@@ -3100,7 +3168,9 @@ local function on_tick(_, attacker, target, damage, si)
     local t = now()
     if attacker and next(S.pinned_butterfly) then
         local ak = key(attacker)
-        if ak ~= tk and S.pinned_butterfly[ak] then
+        -- The core sends heal-over-time ticks (PERIODIC_HEAL 8, OBS_MOD_HEALTH 20) through this
+        -- hook too: a HoT on an ally is not a pinned butterfly.
+        if ak ~= tk and S.pinned_butterfly[ak] and not si:HasAura(8) and not si:HasAura(20) then
             L.dots[ak] = L.dots[ak] or {}
             L.dots[ak][tk] = t
         end
@@ -3110,7 +3180,7 @@ local function on_tick(_, attacker, target, damage, si)
         and (bit32.band(si:GetAllEffectsMechanicMask(), C.BLEED_MASK) ~= 0 or school == C.PHYSICAL) then
         L.bleed[tk] = t
     end
-    if school == C.NATURE or bit32.band(si:GetDispelMask(), C.POISON_MASK) ~= 0 then
+    if KINDLING and (school == C.NATURE or bit32.band(si:GetDispelMask(), C.POISON_MASK) ~= 0) then
         L.lasttick[tk] = L.lasttick[tk] or {}
         L.lasttick[tk][si:GetName()] = { amt = damage, t = t }
     end
