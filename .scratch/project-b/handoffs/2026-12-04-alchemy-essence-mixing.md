@@ -6,35 +6,74 @@ Owner: Claude Opus 5.5 (session started 2026-12-03). Design:
 
 ## State for the owner (read first)
 
-- **The worldserver was not running** when wave 1 was deployed (Server.log stopped at 23:44 on
-  2026-12-03; no crash dump; ServerAutoShutdown is disabled). I did not start it. Every Lua file
-  below is already copied into `run/lua_scripts`, so the new alchemy loads, and the **one-time
-  reset of the old alchemy runs, when you next start the server**. Check Server.log for
-  `[rustwrath_alchemy]` lines after start.
+- **The worldserver was not running** when I came to deploy (Server.log stopped at 23:44 on
+  2026-12-03; no crash dump; ServerAutoShutdown is disabled). I did not start it. Every alchemy Lua
+  file is copied into `run/lua_scripts` (byte-identical to the committed source), so the new
+  alchemy loads, and the **one-time reset of the old alchemy runs, when you next start the
+  server**. After start, look in Server.log for `[rustwrath_alchemy]` lines: `data v1: 13
+  essences, 318 effects, 318 recipes`, the reset line, and shapes `554 of 554 ready`.
 - **Backup of the old alchemy**: `D:\Projects\wow\backups\alchemy-v1-20261204-0028\` (tables, old
   item rows, characters' old items, old scripts, README); git tag `alchemy-v1-final` (local).
-- **Client**: wave 1 adds the new window and inline-texture icons; relaunch the client from dx.
+- **Client**: wave 1 adds the new window (form, 6 reagent, 5 catalyst slots, Preview, Still,
+  Notebook) and real inline-texture icons in UI text. It is on main and in the dx checkout;
+  **relaunch the client from dx** (layout change, not hot-patchable).
+- **Nothing has run live.** Everything passed syntax checks, per-file mock harnesses, an
+  independent review per file, and one combined load test of all 14 scripts together.
 
-## Waves
+## Waves shipped tonight
 
-| Wave | Content | State |
-|---|---|---|
-| 1 | Engine (13 essences, reagent profiles, stored seeded recipes, forming, tiers, caps, volatility, distillation into extracts, knowledge), window, tooltip icons, inline textures (Rust), 51 old qualities as effects, 12 common catalysts + Potent/Impotent, reset | landed (CI 47232557609 green); deployed to lua_scripts, not run |
-| 2 | Damage, decay, wounds (52) and healing, life (40) | committed; review of the life file running |
-| 3 | Movement and space; control and binding | building |
+| Wave | Content | Effects | Shapes | State |
+|---|---|---|---|---|
+| 1 | Engine: 13 essences, reagent profiles (authored main + seeded rest, category tilts, 1% hidden catalysts), stored seeded recipes, forming, tiers, skill caps, volatility, distillation into single-essence extracts, knowledge; window; tooltip icons; inline textures (Rust); 51 old qualities as effects; 12 common catalysts + Potent/Impotent; reset | 51 | (existing) | landed, CI 47232557609 green |
+| 2 | Damage, decay, wounds (A); healing, life, death (B) | 52 + 40 | 858200-288, 858300-370 | committed, reviewed, staged |
+| 3 | Movement and space (C); control and binding (D) | 50 + 48 | 858400-485, 858500-575 | committed, reviewed, staged |
+| 4 | Rules and conditions (H); time and fate (G) | 45 + 32 | 858600-696, 858700-770 | committed, reviewed, staged |
 
-## Fixes found on the way (all landed or committed)
+318 effects in all. Skipped on purpose: the GO+C rows (need client pieces, wave 9), HARD/NO rows.
+Waves 5-10 are not started.
 
-- Recipes were rolled in one pass in list order: adding a wave would have reshuffled discovered
-  recipes. Now rolled per effect from its own id and stored in `rw_alch2_recipe`; recipes may
-  share an essence set with different ratios, the pot's proportions pick the closest.
-- The heal hooks (65/6) fire after health changes; the effects engine's heal hub moves health
-  itself.
-- The `slow` shape (aura 33) was cast with positive amounts, which the core ignores: every slow
-  in the old effects did nothing. `cast()` now negates it.
-- Brews carry their user (`brew.by`); effect ids may be 32 characters.
+## Serious bugs the reviews caught before anything went live
 
-## Not verified
+- Wave 2b's can-resurrect hook returned nil, which ALE treats as **refuse: no one on the server
+  could have resurrected**.
+- Wave 3a's Pulse Markers made creatures recast player-only scripted spells (**server crash
+  risk**); teleports could strand players under terrain; Far Hand could open locked boss chests.
+- The old engine's `slow` shape was cast positive, which the core ignores: **every slow did
+  nothing** (Chill, Weight, Growth...). Fixed in `cast()`.
+- Under a Ward catalyst, a harmful effect without a Ward form fell back to its harmful form, and
+  Ward splashes reach allies: **warded flasks would have hurt your own party**. Fixed in E.apply.
+- Cross-file: two effects restoring the same creature field left creatures invisible, never
+  regenerating, or respawning friendly (until a server restart). Fixed.
+- At login the engine sent ~540 addon whispers per character; with ~1500 playerbots at server
+  start that was ~800k. Displays now go only on the window's HELLO.
+- Recipes would have reshuffled whenever a wave added effects; they are now rolled per effect and
+  stored in `rw_alch2_recipe` (a reload with added effects changes none).
 
-Nothing here has run on the live server yet: engine and wave files passed mock harnesses (ALE
-stubbed) and code reviews only.
+## Design narrowings for you to confirm
+
+- **Plague Carrier** (A): sickens only the struck unit's allies, carrier from its own side (was
+  "everyone nearby", which could hit a town forever).
+- **Courtroom** (H): crimes are murdering peaceful creatures, pickpocketing, robbing another
+  group's kill (as built, any looting was a crime).
+- **Moth-Wing Pattern** (D26) is helpful (sits on the bearer), the catalog said harmful.
+- Players are never moved or controlled by script: the "move a player" rows are creature-only,
+  with a knockback/root fallback on players.
+- Caps added for fairness: stun and stasis caps, a script-side diminishing-returns count for
+  player CC, Coincidence Road coins at most 10 per hour, Paradox resets only cooldowns <= 30 s,
+  Slot Weapon jackpot once per 10 min.
+
+## Known limits
+
+- ALE can't list auras or read amounts; effects that react to auras keep their own ledger, which
+  starts empty after each Lua reload.
+- Several hooks run for every aura or damage event server-wide (counted in the combined test);
+  they exit early, but watch the update time diff after start.
+- `rustwrath_souls.lua` sits at Lua's 200-local limit.
+- Lua 5.2 on the server vs 5.3 in the harness.
+
+## Where the harnesses are
+
+Session scratchpad (`F:\AI\tmp\claude\2b1444321612a35e\6e091f80-7b9e-4274-86fc-e287e30d85f8\scratchpad\`):
+`test_all.lua` (all 14 scripts together) and the per-file `test_alch_h01.lua`,
+`test_w2_*.lua`, `test_w3_*.lua`, `test_w4_*.lua`; run with `python -I run_lua.py <file>`. The
+scratchpad can be cleared; copy them into the repo if they should be kept.
