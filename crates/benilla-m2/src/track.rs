@@ -363,3 +363,153 @@ pub(crate) fn track_spline_f32(b: &[u8], track_ofs: usize) -> M2ScalarSplineTrac
         rd_spline(b, o, 4, |b, o| b.f32_at(o))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The fixture's track sits past the version word that track_read reads at +0x04.
+    const TRACK_OFS: usize = 0x40;
+
+    fn fixture(version: u32) -> Vec<u8> {
+        let mut b = vec![0u8; TRACK_OFS + 0x1c];
+        b[4..8].copy_from_slice(&version.to_le_bytes());
+        b
+    }
+
+    fn put(b: &mut [u8], ofs: usize, bytes: &[u8]) {
+        b[ofs..ofs + bytes.len()].copy_from_slice(bytes);
+    }
+
+    /// A Wrath M2Track record (0x14 bytes), timestamps and values as two-level arrays.
+    fn wrath_record(gseq: u16, timestamps: (u32, u32), values: (u32, u32)) -> Vec<u8> {
+        let mut t = vec![0u8; 0x14];
+        t[0..2].copy_from_slice(&1u16.to_le_bytes());
+        t[2..4].copy_from_slice(&gseq.to_le_bytes());
+        t[0x04..0x08].copy_from_slice(&timestamps.0.to_le_bytes());
+        t[0x08..0x0c].copy_from_slice(&timestamps.1.to_le_bytes());
+        t[0x0c..0x10].copy_from_slice(&values.0.to_le_bytes());
+        t[0x10..0x14].copy_from_slice(&values.1.to_le_bytes());
+        t
+    }
+
+    /// One fix16 track whose file layout is the v264 per-sequence one.
+    fn wrath_fix16_track(seqs: &[&[(u32, u16)]]) -> M2ScalarTrack {
+        let mut b = fixture(264);
+        let mut ts_desc = Vec::with_capacity(seqs.len());
+        let mut v_desc = Vec::with_capacity(seqs.len());
+        for seq in seqs {
+            let ts = b.len() as u32;
+            for (ms, _) in seq.iter() {
+                b.extend(ms.to_le_bytes());
+            }
+            ts_desc.push((seq.len() as u32, ts));
+            let vs = b.len() as u32;
+            for (_, value) in seq.iter() {
+                b.extend(value.to_le_bytes());
+            }
+            v_desc.push((seq.len() as u32, vs));
+        }
+        let ts_ofs = b.len() as u32;
+        for (count, ofs) in &ts_desc {
+            b.extend(count.to_le_bytes());
+            b.extend(ofs.to_le_bytes());
+        }
+        let v_ofs = b.len() as u32;
+        for (count, ofs) in &v_desc {
+            b.extend(count.to_le_bytes());
+            b.extend(ofs.to_le_bytes());
+        }
+        let record = wrath_record(
+            0xffff,
+            (seqs.len() as u32, ts_ofs),
+            (seqs.len() as u32, v_ofs),
+        );
+        put(&mut b, TRACK_OFS, &record);
+        track_fix16(&b, TRACK_OFS)
+    }
+
+    /// The v264 reader's window is per sequence: each band carries its own key count and timestamps,
+    /// not the flattened total. A two-sequence track with different counts catches a reader that
+    /// ends every window on the whole track.
+    #[test]
+    fn v264_track_keeps_each_sequences_keys_in_its_band() {
+        let first: &[(u32, u16)] = &[(0, 0x7fff), (100, 0x7fff), (250, 0x8001)];
+        let second: &[(u32, u16)] = &[(0, 0x8001), (80, 0x7fff)];
+        let track = wrath_fix16_track(&[first, second]);
+
+        assert_eq!(
+            track.keys.len(),
+            first.len() + second.len(),
+            "both sequences flatten in file order"
+        );
+        assert_eq!(
+            track.ranges,
+            vec![(0, 2), (3, 4)],
+            "one inclusive window per sequence"
+        );
+        for (i, seq) in [first, second].iter().enumerate() {
+            let (lo, hi) = track.ranges[i];
+            assert_eq!(
+                (hi - lo + 1) as usize,
+                seq.len(),
+                "sequence {i}'s window holds its own key count, not the flattened total"
+            );
+            let band: Vec<u32> = track.keys[lo as usize..=hi as usize]
+                .iter()
+                .map(|&(ms, _)| ms)
+                .collect();
+            assert_eq!(
+                band,
+                seq.iter().map(|&(ms, _)| ms).collect::<Vec<_>>(),
+                "sequence {i}'s window brackets only its own timestamps"
+            );
+        }
+        assert_eq!(
+            track.ranges[0].1 + 1,
+            track.ranges[1].0,
+            "the adjacent windows do not overlap or skip a sequence's keys"
+        );
+        assert!((track.keys[0].1 - 1.0).abs() < 1e-4);
+        assert!((track.keys[2].1 + 1.0).abs() < 1e-4);
+        assert!((track.keys[3].1 + 1.0).abs() < 1e-4);
+        assert!((track.keys[4].1 - 1.0).abs() < 1e-4);
+    }
+
+    /// A pre-Wrath M2Track record (0x1c bytes), timestamps and values as flat arrays.
+    fn pre_wrath_record(gseq: u16, timestamps: (u32, u32), values: (u32, u32)) -> Vec<u8> {
+        let mut t = vec![0u8; 0x1c];
+        t[0..2].copy_from_slice(&1u16.to_le_bytes());
+        t[2..4].copy_from_slice(&gseq.to_le_bytes());
+        t[0x0c..0x10].copy_from_slice(&timestamps.0.to_le_bytes());
+        t[0x10..0x14].copy_from_slice(&timestamps.1.to_le_bytes());
+        t[0x14..0x18].copy_from_slice(&values.0.to_le_bytes());
+        t[0x18..0x1c].copy_from_slice(&values.1.to_le_bytes());
+        t
+    }
+
+    /// Widening the reader to v264 must leave the v256 flat-array path intact.
+    #[test]
+    fn v256_track_still_parses() {
+        let mut b = fixture(256);
+        let ts_ofs = b.len() as u32;
+        b.extend(0u32.to_le_bytes());
+        b.extend(333u32.to_le_bytes());
+        let val_ofs = b.len() as u32;
+        b.extend(0x7fffu16.to_le_bytes());
+        b.extend(0x8001u16.to_le_bytes());
+        let record = pre_wrath_record(0xffff, (2, ts_ofs), (2, val_ofs));
+        put(&mut b, TRACK_OFS, &record);
+
+        let track = track_fix16(&b, TRACK_OFS);
+        assert!(
+            track.ranges.is_empty(),
+            "a flat track has no per-sequence windows"
+        );
+        assert_eq!(track.keys.len(), 2);
+        assert_eq!(track.keys[0].0, 0);
+        assert_eq!(track.keys[1].0, 333);
+        assert!((track.keys[0].1 - 1.0).abs() < 1e-4);
+        assert!((track.keys[1].1 + 1.0).abs() < 1e-4);
+    }
+}
