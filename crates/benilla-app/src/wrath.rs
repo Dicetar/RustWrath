@@ -7717,11 +7717,12 @@ fn translate_gameplay(
                     apply,
                 }],
                 None => {
-                    // Unsupported: gravity orders are for a vehicle or a scripted float, which
-                    // the shared mover does not model, so the order is neither applied nor acked.
+                    // Decoded but deferred: the reason is part of the forced-mode inventory,
+                    // because acking an order we cannot apply would tell the server a false state.
+                    let reason = wrath_move_mode_deferred_reason(mode);
                     warn!(
                         ?mode,
-                        apply, guid, "wrath: move mode has no mover owner; not acked"
+                        apply, guid, reason, "wrath: forced move mode deferred; not acked"
                     );
                     Vec::new()
                 }
@@ -7730,7 +7731,11 @@ fn translate_gameplay(
         WrathGameplayEvent::SplineMoveMode { mode, apply, guid } => match wrath_spline_mode(mode) {
             Some(mode) => vec![SessionEvent::SplineMoveMode { guid, mode, apply }],
             None => {
-                debug!(?mode, apply, guid, "wrath: spline mode has no motion owner");
+                let reason = wrath_spline_mode_deferred_reason(mode);
+                debug!(
+                    ?mode,
+                    apply, guid, reason, "wrath: forced spline mode deferred"
+                );
                 Vec::new()
             }
         },
@@ -7793,6 +7798,19 @@ fn wrath_move_mode(mode: gameplay::MoveMode) -> Option<benilla_protocol::message
     })
 }
 
+/// Why a mover order is decoded but not applied. Every deferred arm names a missing consumer, so
+/// the forced-mode inventory stays source-honest rather than silently acknowledging nothing.
+fn wrath_move_mode_deferred_reason(mode: gameplay::MoveMode) -> &'static str {
+    match mode {
+        gameplay::MoveMode::GravityDisabled => {
+            "MOVEFLAG_DISABLE_GRAVITY shares the shared LEVITATING bit, but the shared MoveMode \
+             has no gravity arm or CMSG_MOVE_GRAVITY_*_ACK builder; applying it would owe an ack \
+             the mover cannot send"
+        }
+        _ => "the shared mover has no owner for this forced mode",
+    }
+}
+
 /// The shared mode for a Wrath unit broadcast; `None` for flying and gravity.
 fn wrath_spline_mode(mode: gameplay::SplineMode) -> Option<benilla_protocol::messages::SplineMode> {
     use benilla_protocol::messages::SplineMode as Shared;
@@ -7806,6 +7824,22 @@ fn wrath_spline_mode(mode: gameplay::SplineMode) -> Option<benilla_protocol::mes
         Wrath::Swimming => Shared::Swimming,
         Wrath::Flying | Wrath::GravityDisabled => return None,
     })
+}
+
+/// Why a unit broadcast is decoded but not applied. A remote flyer still rides its own spline;
+/// neither arm has a reader in the selected Northshire scenario, and neither owes an ack.
+fn wrath_spline_mode_deferred_reason(mode: gameplay::SplineMode) -> &'static str {
+    match mode {
+        gameplay::SplineMode::Flying => {
+            "the shared SplineMode has no flying arm; a remote flyer's pose already rides its \
+             spline, and the selected scenario has no flying unit"
+        }
+        gameplay::SplineMode::GravityDisabled => {
+            "the shared SplineMode has no gravity arm; the broadcast has no ack and the selected \
+             scenario has no scripted float"
+        }
+        _ => "the shared mover has no owner for this forced mode",
+    }
 }
 
 fn wrath_group_member_flags(sub_group: u8, member_flags: u8) -> u8 {
@@ -15036,73 +15070,15 @@ fn wrath_apply_world(world: &mut World) {
                             }
                         }
                     }
-                } else if let (Some(pose), Some(server_flags)) =
-                    (remote.position, remote.move_flags)
-                {
-                    // Server correction is applied at rest only: while we are moving, the local
-                    // controller owns the pose and the next reduced stop/heartbeat reconciles it.
-                    const MOVING: u32 = W_FLAG_FORWARD
-                        | W_FLAG_BACKWARD
-                        | W_FLAG_STRAFE_LEFT
-                        | W_FLAG_STRAFE_RIGHT
-                        | W_FLAG_TURN_LEFT
-                        | W_FLAG_TURN_RIGHT
-                        | W_FLAG_FALLING;
-                    let local_flags = wrath_move_flags(
-                        world
-                            .get_resource::<crate::player::Player>()
-                            .map_or(0, crate::player::Player::move_flags),
-                    );
+                } else if let Some(pose) = remote.position {
                     // A reduced snapshot retains the last pose across unrelated field updates.
                     // Consume each new pose once, including while locally moving, so a later
                     // health/aura update cannot replay an old correction after terrain settling.
-                    let fresh_pose = consume_wrath_position(world, entity, pose);
-                    if fresh_pose && server_flags & MOVING == 0 && local_flags & MOVING == 0 {
-                        let bevy = wow_to_bevy([pose.x, pose.y, pose.z]);
-                        let current = world
-                            .get_resource::<crate::player::Player>()
-                            .map_or(Vec3::ZERO, |p| p.pos);
-                        if current.distance_squared(bevy) > 0.01 {
-                            let applied = if let Some(mut player) =
-                                world.get_resource_mut::<crate::player::Player>()
-                            {
-                                player.apply_server_pose(bevy, pose.o);
-                                true
-                            } else {
-                                false
-                            };
-                            if applied {
-                                if let Some(trace) =
-                                    world.get_resource::<crate::quest_trace::Source>()
-                                {
-                                    let scope = world
-                                        .get_resource::<WrathWorldView>()
-                                        .map(|v| (v.session_epoch, v.world_generation));
-                                    let distance = current.distance(bevy);
-                                    let distance_bucket = if distance <= 0.5 {
-                                        0
-                                    } else if distance <= 2.0 {
-                                        1
-                                    } else if distance <= 5.0 {
-                                        2
-                                    } else {
-                                        3
-                                    };
-                                    let (movement_seq, ambiguous) =
-                                        trace.movement_written_seq_unambiguous();
-                                    trace.clear_movement_writes_since_correction();
-                                    trace.observe(
-                                        scope,
-                                        None,
-                                        crate::quest_trace::Stage::MovementCorrectionApplied {
-                                            distance_bucket,
-                                            movement_seq,
-                                            ambiguous,
-                                        },
-                                    );
-                                }
-                            }
-                        }
+                    // The reference's update status writes a server-authored pose whether or not
+                    // the local controller is moving; the old rest-only gate dropped a near
+                    // teleport's correction while a movement key was held.
+                    if consume_wrath_position(world, entity, pose) {
+                        apply_self_server_pose(world, pose);
                     }
                 }
             }
@@ -15961,6 +15937,64 @@ fn consume_wrath_position(
     true
 }
 
+/// Adopt a server-authored pose for our own mover, moving or at rest.
+///
+/// The reference writes the status's pose into the live cell and the integrator base
+/// (`0x7c6420`); it does not consult the local motion word. The tolerance keeps a reduced echo
+/// inside `MovementTolerance::reconcile_tol_sq` from jittering the avatar, and the distance bucket
+/// is the session's configured one. Returns whether the pose was written.
+fn apply_self_server_pose(
+    world: &mut World,
+    pose: benilla_protocol_wrath::updates::PositionSnapshot,
+) -> bool {
+    let bevy = wow_to_bevy([pose.x, pose.y, pose.z]);
+    if !bevy.is_finite() || !pose.o.is_finite() {
+        warn!("wrath: ignoring a non-finite self pose {:?}", pose);
+        return false;
+    }
+    let Some(current) = world
+        .get_resource::<crate::player::Player>()
+        .map(|player| player.pos)
+    else {
+        return false;
+    };
+    let tolerance = world
+        .get_resource::<crate::net::motion::MovementTolerance>()
+        .copied()
+        .unwrap_or_default();
+    let distance_sq = current.distance_squared(bevy);
+    if distance_sq <= tolerance.reconcile_tol_sq {
+        return false;
+    }
+    let applied = if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+        player.apply_server_pose(bevy, pose.o);
+        true
+    } else {
+        false
+    };
+    if !applied {
+        return false;
+    }
+    if let Some(trace) = world.get_resource::<crate::quest_trace::Source>() {
+        let scope = world
+            .get_resource::<WrathWorldView>()
+            .map(|v| (v.session_epoch, v.world_generation));
+        let distance_bucket = tolerance.distance_bucket(distance_sq.sqrt());
+        let (movement_seq, ambiguous) = trace.movement_written_seq_unambiguous();
+        trace.clear_movement_writes_since_correction();
+        trace.observe(
+            scope,
+            None,
+            crate::quest_trace::Stage::MovementCorrectionApplied {
+                distance_bucket,
+                movement_seq,
+                ambiguous,
+            },
+        );
+    }
+    true
+}
+
 fn default_speeds() -> MoveSpeeds {
     MoveSpeeds {
         walk: 2.5,
@@ -15972,12 +16006,6 @@ fn default_speeds() -> MoveSpeeds {
     }
 }
 
-const W_FLAG_FORWARD: u32 = 0x1;
-const W_FLAG_BACKWARD: u32 = 0x2;
-const W_FLAG_STRAFE_LEFT: u32 = 0x4;
-const W_FLAG_STRAFE_RIGHT: u32 = 0x8;
-const W_FLAG_TURN_LEFT: u32 = 0x10;
-const W_FLAG_TURN_RIGHT: u32 = 0x20;
 /// 12340 `MOVEMENTFLAG_ONTRANSPORT` (0x0200); the 1.12 client uses 0x02000000 for it, which
 /// 3.3.5 names `MOVEMENTFLAG_FLYING`.
 const W_FLAG_ONTRANSPORT: u32 = 0x200;
@@ -19290,6 +19318,170 @@ mod tests {
         // A replacement entity must not inherit the previous entity's receipt.
         let replacement = world.spawn_empty().id();
         assert!(consume_wrath_position(&mut world, replacement, pose));
+    }
+
+    /// The reference's update status writes a server-authored pose into the live cell and the
+    /// integrator base without consulting the local motion word (`0x7c6420`); the old rest-only
+    /// gate dropped a near-teleport's correction for as long as a movement key was held. A moving
+    /// mover takes the pose on the same call, a reduced echo inside the session tolerance does not
+    /// jitter it, and the corrected distance is traced in the session's own bucket.
+    #[test]
+    fn a_moving_correction_snaps_pose_and_traces() {
+        use crate::net::motion::MovementTolerance;
+        use crate::player::Player;
+        use benilla_protocol_wrath::updates::PositionSnapshot;
+
+        let (source, mut history) = crate::quest_trace::new_pair();
+        let mut world = World::new();
+        let mut player = Player::default();
+        player.pos = Vec3::ZERO;
+        player.set_move_flags_for_test(crate::creature_anim::move_flags::FORWARD);
+        world.insert_resource(player);
+        world.insert_resource(source);
+        world.insert_resource(super::command_tap_tests::view(0x22));
+        {
+            let mut view = world.resource_mut::<WrathWorldView>();
+            view.session_epoch = 3;
+            view.world_generation = 4;
+        }
+        // A session-tuned record: 6 yd is bucket 2 here, bucket 3 under the 0.5/2/5 yd defaults.
+        world.insert_resource(MovementTolerance {
+            reconcile_tol_sq: 7.716e-4,
+            distance_buckets: [1.0, 3.0, 8.0],
+        });
+
+        let pose = PositionSnapshot {
+            x: 6.0,
+            y: 0.0,
+            z: 0.0,
+            o: 0.5,
+        };
+        assert!(
+            apply_self_server_pose(&mut world, pose),
+            "a moving mover takes the server pose, as the reference's update status does"
+        );
+        let player = world.resource::<Player>();
+        assert_eq!(player.pos, wow_to_bevy([6.0, 0.0, 0.0]));
+        assert!(
+            (player.facing() - 0.5).abs() < f32::EPSILON,
+            "the pose's facing comes with it"
+        );
+        assert_eq!(
+            player.move_flags(),
+            crate::creature_anim::move_flags::FORWARD,
+            "the local motion word is not a gate and is not rewritten"
+        );
+
+        // A reduced echo within the session tolerance arms nothing, so the avatar does not jitter.
+        let echo = PositionSnapshot { x: 6.01, ..pose };
+        assert!(
+            !apply_self_server_pose(&mut world, echo),
+            "a sub-tolerance echo is not a correction"
+        );
+        assert_eq!(world.resource::<Player>().pos, wow_to_bevy([6.0, 0.0, 0.0]));
+
+        for _ in 0..8 {
+            crate::quest_trace::drain_history(&mut history);
+        }
+        let rows = history.movement_correction_attribution();
+        assert!(
+            rows.iter().any(|row| row.contains("distance_bucket=2")),
+            "the correction is traced in the configured bucket, not the default: {rows:?}"
+        );
+        assert_eq!(
+            rows.len(),
+            1,
+            "the sub-tolerance echo adds no second correction: {rows:?}"
+        );
+    }
+
+    /// Every forced mode the 12340 decoder owns is either translated to the shared mover (applied,
+    /// and acked because the order carries a counter) or named as deferred with the consumer it is
+    /// missing. The classifiers list every variant without a wildcard, so a newly decoded opcode
+    /// cannot be silently ignored: it fails to compile until it is classified.
+    #[test]
+    fn each_forced_mode_opcode_decoded_and_acked_or_deferred() {
+        use benilla_protocol_wrath::gameplay::{MoveMode, SplineMode};
+
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum Class {
+            Applied,
+            Deferred,
+        }
+
+        fn move_mode_class(mode: MoveMode) -> Class {
+            match mode {
+                MoveMode::Root
+                | MoveMode::WaterWalk
+                | MoveMode::FeatherFall
+                | MoveMode::Hover
+                | MoveMode::CanFly => Class::Applied,
+                MoveMode::GravityDisabled => Class::Deferred,
+            }
+        }
+        fn spline_mode_class(mode: SplineMode) -> Class {
+            match mode {
+                SplineMode::Root
+                | SplineMode::WaterWalk
+                | SplineMode::FeatherFall
+                | SplineMode::Hover
+                | SplineMode::WalkMode
+                | SplineMode::Swimming => Class::Applied,
+                SplineMode::Flying | SplineMode::GravityDisabled => Class::Deferred,
+            }
+        }
+
+        for mode in [
+            MoveMode::Root,
+            MoveMode::WaterWalk,
+            MoveMode::FeatherFall,
+            MoveMode::Hover,
+            MoveMode::CanFly,
+            MoveMode::GravityDisabled,
+        ] {
+            let shared = wrath_move_mode(mode);
+            assert_eq!(
+                shared.is_some(),
+                move_mode_class(mode) == Class::Applied,
+                "a mode order owes an ack, so an unwritten one must be deferred: {mode:?}"
+            );
+            if shared.is_none() {
+                let reason = wrath_move_mode_deferred_reason(mode);
+                assert_ne!(
+                    reason, "the shared mover has no owner for this forced mode",
+                    "{mode:?} is deferred without naming its missing consumer"
+                );
+                assert!(
+                    reason.contains("ack"),
+                    "a deferred order must say why no ack is sent: {reason}"
+                );
+            }
+        }
+
+        for mode in [
+            SplineMode::Root,
+            SplineMode::WaterWalk,
+            SplineMode::FeatherFall,
+            SplineMode::Hover,
+            SplineMode::WalkMode,
+            SplineMode::Swimming,
+            SplineMode::Flying,
+            SplineMode::GravityDisabled,
+        ] {
+            let shared = wrath_spline_mode(mode);
+            assert_eq!(
+                shared.is_some(),
+                spline_mode_class(mode) == Class::Applied,
+                "a unit broadcast has no ack, so an unread one must be named: {mode:?}"
+            );
+            if shared.is_none() {
+                let reason = wrath_spline_mode_deferred_reason(mode);
+                assert_ne!(
+                    reason, "the shared mover has no owner for this forced mode",
+                    "{mode:?} is deferred without naming its missing reader"
+                );
+            }
+        }
     }
 
     fn wrath_swing(hit_info: u32, school: u32) -> WrathGameplayEvent {
