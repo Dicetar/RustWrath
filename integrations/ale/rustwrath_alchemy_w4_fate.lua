@@ -91,6 +91,8 @@ local F = {
     cd = {}, -- "what:guid key" -> { t, ms }: cooldowns
     coins = {}, -- player guid key -> { n, t }: Coincidence Road's coins this hour
     gen3 = {}, -- "guid key:shape id" -> generation of a multi-amount shape's removal timer
+    gen_seq = 0, -- every generation (states, gen3) comes from this one counter, never reset, so a
+    -- timer left from an ended state or shape can never match a later one
     failed = {}, -- hook name -> true once its failure was logged
 }
 
@@ -112,6 +114,8 @@ local C = {
     -- Love is in the Air, Noblegarden, Children's Week, Harvest Festival, Hallow's End, Brewfest,
     -- Pilgrim's Bounty.
     HOLIDAYS = { 1, 2, 7, 8, 9, 10, 11, 12, 24, 26 },
+    -- Attack, Auto Shot, Shoot (wand), Shoot: known spells but not acts (as wave 4a's NOT_ABILITY)
+    NOT_ABILITY = { [6603] = true, [75] = true, [5019] = true, [3018] = true },
 }
 
 -- Effect rows ------------------------------------------------------------------------------------
@@ -487,7 +491,8 @@ function F.put3(u, k, a0, a1, a2, ms)
         aura:SetDuration(ms)
     end
     local gk = key(u) .. ":" .. id
-    F.gen3[gk] = (F.gen3[gk] or 0) + 1
+    F.gen_seq = F.gen_seq + 1
+    F.gen3[gk] = F.gen_seq
     local gen = F.gen3[gk]
     u:RegisterEvent(function(_, _, _, x)
         if F.gen3[gk] == gen then
@@ -506,7 +511,8 @@ local function begin(eff, u, ms, mark, amount)
     local old = F.S[eff][k]
     local running = old and age(old.t0) < old.ms
     local s = running and old or {}
-    s.gen = ((old and old.gen) or 0) + 1
+    F.gen_seq = F.gen_seq + 1
+    s.gen = F.gen_seq
     s.t0, s.ms, s.guid, s.marker = now(), math.max(1, math.floor(ms)), u:GetGUID(), mark
     F.S[eff][k] = s
     if mark then
@@ -2697,7 +2703,9 @@ RegisterAllCreatureEvent(8, on_aura_remove) -- ALL_CREATURE_EVENT_ON_AURA_REMOVE
 
 -- A player's cast: Paradox's record (spells with a power cost only, so an item's use is never
 -- refunded), Dawdle's stalls, Probability Debt, Clockwork Limit. Triggered casts count for none.
-function F.on_cast(p, spell, skip)
+-- The hook's skipCheck is no triggered flag (Spell::prepare casts every instant with cast(true))
+-- and ALE's Spell has no IsTriggered: as wave 4a, only spells the player knows are acts.
+function F.on_cast(p, spell)
     local id = spell:GetEntry()
     if id >= C.SHAPE_LOW and id <= C.SHAPE_HIGH then
         return
@@ -2707,7 +2715,7 @@ function F.on_cast(p, spell, skip)
     if cost > 0 then
         F.last_cast[k] = { id = id, cost = cost, ptype = p:GetPowerType(), t = now() }
     end
-    if skip then
+    if C.NOT_ABILITY[id] or not p:HasSpell(id) then
         return
     end
     local dw = state("dawdle", k)
@@ -2727,9 +2735,9 @@ function F.on_cast(p, spell, skip)
     end
 end
 
-RegisterPlayerEvent(5, function(_, player, spell, skip) -- PLAYER_EVENT_ON_SPELL_CAST
+RegisterPlayerEvent(5, function(_, player, spell) -- PLAYER_EVENT_ON_SPELL_CAST
     if player and spell then
-        F.guard("cast hook", F.on_cast, player, spell, skip)
+        F.guard("cast hook", F.on_cast, player, spell)
     end
 end)
 

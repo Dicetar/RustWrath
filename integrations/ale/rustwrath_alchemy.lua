@@ -54,8 +54,9 @@ local TAG = "|cffb07cff[Alchemy]|r "
 -- Hooks and enums (ALE defines no CHAT_MSG_* globals).
 local EV = {
     ADDON_ON_MESSAGE = 30, PLAYER_ON_LOGIN = 3, PLAYER_ON_LOGOUT = 4, PLAYER_ON_SPELL_CAST = 5,
-    PLAYER_ON_KILL_CREATURE = 7, PLAYER_ON_COMMAND = 42, ITEM_ON_USE = 2,
+    PLAYER_ON_KILL_CREATURE = 7, PLAYER_ON_LOOT_ITEM = 32, PLAYER_ON_COMMAND = 42, ITEM_ON_USE = 2,
     CHAT_MSG_WHISPER = 7, GAMEOBJECT_TYPE_SPELL_FOCUS = 8, MAIL_STATIONERY_DEFAULT = 41,
+    TYPE_GAMEOBJECT = 5, -- Object:GetTypeId for a gameobject
 }
 
 -- Tunables ---------------------------------------------------------------------------------------
@@ -67,6 +68,9 @@ local K = {
 
     REAGENT_SLOTS = 6, MAX_UNITS = 5, CATALYST_SLOTS = 5,
     DISTIL_UNITS = 5, EXTRACT_FACTOR = 5,
+    -- Hidden uniques are written with four or five essences and form before the ordinary 3/2/1
+    -- recipes. No pot ever wakes more than MAX_ACTIVE effects, whatever the cap catalysts say.
+    UNIQUE_MIN = 4, UNIQUE_MAX = 5, MAX_RECIPE_SIZE = 5, MAX_ACTIVE = 8,
 
     -- Skill rows: { from Alchemy, active effects, highest tier, vessels per pot }.
     SKILL_ROWS = { { 300, 5, 5, 5 }, { 150, 4, 4, 3 }, { 0, 3, 3, 2 } },
@@ -107,8 +111,12 @@ local K = {
     MISFIRE_EXTRA_STRENGTH = 3,
     SLUDGE_STRENGTH = 1.5,
 
-    -- Potent and Impotent drops from rare and elite kills.
-    DROP_CHANCE = 0.02, DROP_LEVEL_GAP = 10, DROP_POTENT_SHARE = 0.5,
+    -- New rare and legendary catalysts drop from rare and elite kills. The rare roll is a whole
+    -- 2% shared by every rare catalyst (so each one stays scarce); the legendary roll is a tenth
+    -- of that and only rare elites and dungeon or raid bosses qualify.
+    DROP_CHANCE = 0.02, DROP_LEGENDARY_CHANCE = 0.002, DROP_LEVEL_GAP = 10,
+    DROP_LEGENDARY_RANKS = { [2] = true, [3] = true }, -- rare elite and world boss (not plain rare, rank 4)
+    DROP_GO_CHANCE = 0.01, -- per item looted from a chest or a fishing pool; rare catalysts only
 
     -- Item bands (spec "Ids").
     ITEM_RANGE = { brew = { 812000, 812899 }, sludge = { 812990, 812999 }, extract = { 813000, 813999 },
@@ -278,9 +286,100 @@ local function encode_recipe(essences, ratio)
     return table.concat(parts, ",")
 end
 
+-- A unique row writes its own recipe essences: four or five distinct, known ones (wave 10a).
+-- Anything else keeps the ordinary seeded 1-3 essence roll.
+local function unique_essences(eff, valid)
+    if eff.unique ~= true or type(eff.essences) ~= "table" then
+        return nil
+    end
+    local list, seen = {}, {}
+    for _, e in ipairs(eff.essences) do
+        if valid[e] and not seen[e] then
+            seen[e] = true
+            table.insert(list, e)
+        end
+    end
+    if #list < K.UNIQUE_MIN or #list > K.UNIQUE_MAX then
+        log("data: unique " .. eff.id .. " needs " .. K.UNIQUE_MIN .. "-" .. K.UNIQUE_MAX
+            .. " essences; it gets an ordinary recipe")
+        return nil
+    end
+    return list
+end
+
+-- A unique's ratios roll from its own id, like every other recipe. Eight unique rows share their
+-- essence set with another unique, so a shape already used by an equal set is skipped: the seeded
+-- roll first, then a bounded walk over every small ratio for the improbable all-collide case.
+local function roll_unique_ratio(eff, essences, used_shape)
+    local last
+    for try = 1, 200 do
+        local ratio = {}
+        for _, e in ipairs(essences) do
+            ratio[e] = randint(1, K.RATIO_MAX, "uratio", eff.id, e, try)
+        end
+        local _, shape = recipe_keys(essences, ratio)
+        if not used_shape[shape] then
+            return ratio
+        end
+        last = ratio
+    end
+    local ratio = {}
+    local function walk(i)
+        if i > #essences then
+            local _, shape = recipe_keys(essences, ratio)
+            return not used_shape[shape]
+        end
+        for n = 1, K.RATIO_MAX do
+            ratio[essences[i]] = n
+            if walk(i + 1) then
+                return true
+            end
+        end
+        return false
+    end
+    if walk(1) then
+        return ratio
+    end
+    return last
+end
+
+-- A stored recipe row: "essence:ratio,..." with exact, distinct essences.
+local function parse_recipe(text, valid)
+    local essences, ratio, ok = {}, {}, text ~= nil and text ~= ""
+    for pair in (text or ""):gmatch("[^,]+") do
+        local e, n = pair:match("^(%a+):(%d+)$")
+        if e and valid[e] and not ratio[e] then
+            table.insert(essences, e)
+            ratio[e] = tonumber(n)
+        else
+            ok = false
+        end
+    end
+    return ok, essences, ratio
+end
+
+local function same_essences(list, essences)
+    if #list ~= #essences then
+        return false
+    end
+    local want = {}
+    for _, e in ipairs(list) do
+        want[e] = true
+    end
+    for _, e in ipairs(essences) do
+        if not want[e] then
+            return false
+        end
+    end
+    return true
+end
+
 -- Stored recipes are used as they are; an effect without one rolls it from its own id (never from
 -- its place in the list, so adding effects can't change another's roll) and stores it. Free
 -- essence sets are tried first; when the anchor's sets run out, a used set with a new shape.
+-- Unique rows are the exception: their essences are authored, and a stored unique row that does
+-- not match them (or has fewer than four essences) is replaced. Uniques were never live, so no
+-- player ever saw the old row.
 local function build_recipes()
     local valid = {}
     for _, e in ipairs(C.essence_list) do
@@ -306,20 +405,26 @@ local function build_recipes()
         table.insert(C.by_size[recipe.size], recipe)
         C.recipe[eff.id] = recipe
     end
+    local function store(eff, essences, ratio, replace)
+        local sql = replace
+            and "REPLACE INTO `rw_alch2_recipe` (`effect`, `essences`) VALUES ('%s', '%s')"
+            or "INSERT IGNORE INTO `rw_alch2_recipe` (`effect`, `essences`) VALUES ('%s', '%s')"
+        WorldDBQuery(string.format(sql, eff.id, encode_recipe(essences, ratio)))
+    end
     -- Stored first, so the rolls below avoid them.
     local missing = {}
     for _, eff in ipairs(C.effect_list) do
-        local essences, ratio, ok = {}, {}, stored[eff.id] ~= nil
-        for pair in (stored[eff.id] or ""):gmatch("[^,]+") do
-            local e, n = pair:match("^(%a+):(%d+)$")
-            if e and valid[e] and not ratio[e] then
-                table.insert(essences, e)
-                ratio[e] = tonumber(n)
+        local uniques = unique_essences(eff, valid)
+        local ok, essences, ratio = parse_recipe(stored[eff.id], valid)
+        if uniques then
+            if ok and same_essences(uniques, essences) then
+                add(eff, essences, ratio)
             else
-                ok = false
+                ratio = roll_unique_ratio(eff, uniques, used_shape)
+                add(eff, uniques, ratio)
+                store(eff, uniques, ratio, true)
             end
-        end
-        if ok and #essences > 0 then
+        elseif ok and #essences > 0 then
             add(eff, essences, ratio)
         else
             table.insert(missing, eff)
@@ -358,8 +463,7 @@ local function build_recipes()
             end
         end
         add(eff, essences, ratio)
-        WorldDBQuery(string.format("INSERT IGNORE INTO `rw_alch2_recipe` (`effect`, `essences`) VALUES ('%s', '%s')",
-            eff.id, encode_recipe(essences, ratio)))
+        store(eff, essences, ratio, false)
     end
 end
 
@@ -373,7 +477,7 @@ local function catalog()
     end
     C = { data = data, essence = {}, essence_list = {}, category = {}, effect = {}, effect_list = {},
         base = {}, base_item = {}, cat = {}, modifier = data.modifiers, recipes = {}, recipe = {},
-        by_size = { {}, {}, {} } }
+        by_size = { {}, {}, {}, {}, {} } } -- sizes 1-5: 5 and 4 are the hidden uniques
     for _, cat in ipairs(data.categories) do
         C.category[cat.id] = cat
     end
@@ -398,13 +502,17 @@ local function catalog()
         local m = data.modifiers[c.modifier]
         if m then
             C.cat[c.entry] = { entry = c.entry, modifier = c.modifier, rarity = c.rarity, text = m.text,
-                brew = m.brew and true or false, new = c.new, clone = c.clone, name = c.name,
-                description = c.description }
+                brew = m.brew and true or false, legendary = c.rarity == "legendary",
+                new = c.new, clone = c.clone, name = c.name, description = c.description }
         end
     end
     build_recipes()
-    log(string.format("data v%d: %d essences, %d effects, %d recipes (%d/%d/%d by size)", data.version,
-        #C.essence_list, #C.effect_list, #C.recipes, #C.by_size[1], #C.by_size[2], #C.by_size[3]))
+    local sizes = {}
+    for size = 1, #C.by_size do
+        sizes[size] = #C.by_size[size]
+    end
+    log(string.format("data v%d: %d essences, %d effects, %d recipes (%s by size)", data.version,
+        #C.essence_list, #C.effect_list, #C.recipes, table.concat(sizes, "/")))
     return C
 end
 
@@ -599,6 +707,21 @@ do
         until not query:NextRow()
     end
     log(n .. " cooking fire and alchemy lab objects")
+end
+
+-- Chests and fishing pools: a small extra chance for a rare catalyst when one of their items is
+-- looted (type 3 is a chest, 25 a fishing hole).
+local LOOT_GO = {}
+do
+    local query = WorldDBQuery("SELECT `entry` FROM `gameobject_template` WHERE `type` = 3 OR `type` = 25")
+    local n = 0
+    if query then
+        repeat
+            LOOT_GO[query:GetUInt32(0)] = true
+            n = n + 1
+        until not query:NextRow()
+    end
+    log(n .. " chest and fishing-pool objects")
 end
 
 local function at_station(player)
@@ -1015,11 +1138,13 @@ local function tier_top(tier, single)
 end
 
 -- Forms a checked pot. Returns { formed = ranked { recipe, sets, tier, active }, active = {...},
--- mods = { id = true } (brew modifiers), vol, parts, leftover, negative }.
+-- mods = { id = true } (brew modifiers), pot_mods = { id = true } (cap and mixing catalysts),
+-- vol, parts, leftover, negative }.
 local function form_pot(pot, skill)
-    local r = { formed = {}, active = {}, mods = {}, mod_list = {}, redundant = {},
-        parts = { negative = 0, clamp = 0, overload = 0, leftover = 0 } }
-    -- Catalysts.
+    local r = { formed = {}, active = {}, mods = {}, mod_list = {}, redundant = {}, pot_mods = {},
+        cap_notes = {}, parts = { negative = 0, clamp = 0, overload = 0, leftover = 0, dropped = 0 } }
+    -- Catalysts: Potent and Impotent move the active cap; a legendary catalyst counts as Potent;
+    -- brew modifiers travel with the brew; the rest (cap and mixing catalysts) act here.
     local potent, seen = 0, {}
     for _, c in ipairs(pot.cats) do
         if c.modifier == "potent" then
@@ -1035,6 +1160,8 @@ local function form_pot(pot, skill)
                 if c.brew then
                     r.mods[c.modifier] = true
                     table.insert(r.mod_list, c.modifier)
+                else
+                    r.pot_mods[c.modifier] = true
                 end
             end
             if c.legendary then
@@ -1044,12 +1171,42 @@ local function form_pot(pot, skill)
     end
     table.sort(r.mod_list)
     r.stabiliser, r.wild = seen.stabiliser or false, seen.wild or false
+    local function has(id)
+        return r.pot_mods[id] == true
+    end
+
+    -- Mixing catalysts work on the essences before any recipe forms. Copper Mirror copies the
+    -- heaviest reagent and eats the lightest as its fee (only when there are two or more slots;
+    -- one slot has no other reagent to take).
+    local copy_slot, eat_slot
+    if has("copper_mirror") and #pot.reagents >= 2 then
+        local lo, hi = nil, nil
+        for i, slot in ipairs(pot.reagents) do
+            local weight = 0
+            for _, e in ipairs(slot.p.list) do
+                weight = weight + slot.units * math.max(0, e.amount)
+            end
+            if not lo or weight < lo.w then lo = { slot = i, w = weight } end
+            if not hi or weight > hi.w then hi = { slot = i, w = weight } end
+        end
+        copy_slot, eat_slot = hi.slot, lo.slot
+        if copy_slot == eat_slot then -- two equal weights: copy one and eat the other
+            eat_slot = (copy_slot == 1) and 2 or 1
+        end
+    end
     -- Totals.
     local totals, keys = {}, {}
-    for _, slot in ipairs(pot.reagents) do
+    for i, slot in ipairs(pot.reagents) do
         table.insert(keys, slot.entry .. "x" .. slot.units)
-        for _, e in ipairs(slot.p.list) do
-            totals[e.id] = (totals[e.id] or 0) + slot.units * e.amount
+        if i ~= eat_slot then
+            for _, e in ipairs(slot.p.list) do
+                totals[e.id] = (totals[e.id] or 0) + slot.units * e.amount
+            end
+            if i == copy_slot then -- a second helping of the same reagent
+                for _, e in ipairs(slot.p.list) do
+                    totals[e.id] = (totals[e.id] or 0) + slot.units * e.amount
+                end
+            end
         end
     end
     table.sort(keys)
@@ -1057,6 +1214,33 @@ local function form_pot(pot, skill)
         table.insert(keys, "c" .. c.entry)
     end
     local potkey = table.concat(keys, ",")
+
+    -- Double Essence doubles the largest total; Hinge Stone swaps the two largest. Both look at
+    -- magnitude, so a big negative (a canceller) is still the largest thing in the pot.
+    local function biggest(skip)
+        local best, magnitude = nil, -1
+        for _, e in ipairs(C.essence_list) do
+            local v = totals[e.id] or 0
+            if not (skip and skip[e.id]) and math.abs(v) > magnitude then
+                best, magnitude = e.id, math.abs(v)
+            end
+        end
+        return best
+    end
+    if has("double_essence") then
+        local e = biggest()
+        if e then
+            totals[e] = (totals[e] or 0) * 2
+        end
+    end
+    if has("hinge_stone") then
+        local a = biggest()
+        local b = a and biggest({ [a] = true })
+        if a and b then
+            totals[a], totals[b] = totals[b], totals[a]
+        end
+    end
+
     r.negative = {}
     for e, v in pairs(totals) do
         if v < 0 then
@@ -1065,9 +1249,10 @@ local function form_pot(pot, skill)
             totals[e] = 0
         end
     end
-    -- Recipes use essences up: three essences, then two, then one; within a size the one that
-    -- forms the most sets goes first. Recipes sharing an essence set compete on proportions: only
-    -- the shape closest to the pot's own mix of those essences may form.
+    -- Recipes use essences up: hidden uniques (five, then four essences), then three, two, one;
+    -- within a size the one that forms the most sets goes first. Recipes sharing an essence set
+    -- compete on proportions: only the shape closest to the pot's own mix of those essences may
+    -- form.
     local done = {}
     local function misfit(recipe)
         local have, want = 0, 0
@@ -1081,7 +1266,7 @@ local function form_pot(pot, skill)
         end
         return d
     end
-    for size = 3, 1, -1 do
+    for size = #C.by_size, 1, -1 do
         while true do
             local fit = {} -- essence set -> the closest-shaped recipe that can form
             for _, recipe in ipairs(C.by_size[size]) do
@@ -1125,7 +1310,7 @@ local function form_pot(pot, skill)
         end
     end
     -- Rank by sets; the top N activate.
-    table.sort(r.formed, function(a, b)
+    local function ranked(a, b)
         if a.sets ~= b.sets then
             return a.sets > b.sets
         end
@@ -1133,21 +1318,97 @@ local function form_pot(pot, skill)
             return a.recipe.size > b.recipe.size
         end
         return a.recipe.order < b.recipe.order
-    end)
+    end
+    table.sort(r.formed, ranked)
+
+    -- Cap catalysts change which formed effects the skill wakes. Every drop and merge happens
+    -- before activation, so the ranking, ties and the cap all see the final list.
+    local function note(text)
+        table.insert(r.cap_notes, text)
+    end
+    local function drop(f, why)
+        f.dropped = why
+        r.parts.dropped = r.parts.dropped + 1
+    end
+    if has("net_sieve") and #r.formed > 1 then
+        -- One random formed effect is sieved out; seeded by the pot, so the preview holds.
+        local pick, key = nil, nil
+        for _, f in ipairs(r.formed) do
+            local k = fnv(potkey .. "|sieve|" .. f.recipe.id)
+            if not key or k < key then
+                pick, key = f, k
+            end
+        end
+        if pick then
+            drop(pick, "net_sieve")
+            note("A Net Sieve drops one effect.")
+        end
+    end
+    if has("prune_ash") and #r.formed > 1 then
+        drop(r.formed[#r.formed], "prune_ash") -- the weakest by the ranking
+        note("Prune Ash drops the weakest effect and raises the rest.")
+    end
+    if has("fusing_salt") and #r.formed > 1 then
+        local keep, eat = nil, nil
+        for i = #r.formed, 1, -1 do
+            local f = r.formed[i]
+            if not f.dropped then
+                if not eat then
+                    eat = f
+                elseif not keep then
+                    keep = f
+                    break
+                end
+            end
+        end
+        if keep and eat then
+            eat.fused = true
+            keep.merged = (keep.merged or 1) + (eat.merged or 1)
+            keep.sets = keep.sets + eat.sets
+            keep.tier = tier_of(keep.sets, keep.single)
+            table.sort(r.formed, ranked)
+            note("Fusing Salt merges the two weakest effects into one.")
+        end
+    end
+
     local active_cap, tier_cap = skill_row(skill)
-    active_cap = math.max(1, active_cap + potent)
+    active_cap = active_cap + potent
+    if has("throne_crown") then
+        active_cap = active_cap - 1 -- the strongest takes a second slot
+        note("The Throne Room Crown gives the strongest effect a second slot.")
+    end
+    if has("kings_signet") then
+        active_cap = 1
+        note("The King's Court wakes only the strongest effect.")
+    end
+    if has("exhaust_crack") then
+        active_cap = active_cap + 2
+        note("Exhaust Crack wakes two more effects.")
+    end
+    if has("unravel_thread") then
+        active_cap = active_cap + 1 -- the lesser cousin takes an extra slot
+        note("Unravel Thread splits off a lesser cousin.")
+    end
+    active_cap = math.min(K.MAX_ACTIVE, math.max(1, active_cap))
     if r.wild then
         tier_cap = math.min(5, tier_cap + 1)
     end
     r.active_cap, r.tier_cap = active_cap, tier_cap
-    if #r.formed <= active_cap then
-        for _, f in ipairs(r.formed) do
+
+    local selectable = {}
+    for _, f in ipairs(r.formed) do
+        if not f.dropped and not f.fused then
+            table.insert(selectable, f)
+        end
+    end
+    if #selectable <= active_cap then
+        for _, f in ipairs(selectable) do
             f.active = true
         end
     else
-        local cut = r.formed[active_cap].sets
+        local cut = selectable[active_cap].sets
         local above, tied = 0, {}
-        for _, f in ipairs(r.formed) do
+        for _, f in ipairs(selectable) do
             if f.sets > cut then
                 f.active = true
                 above = above + 1
@@ -1161,10 +1422,16 @@ local function form_pot(pot, skill)
                 f.active = true
             end
         elseif skill >= K.OVERLOAD_AT then
+            -- Ties overload, but never past the hard ceiling: a pot wakes at most MAX_ACTIVE.
+            local activated = above
             for _, f in ipairs(tied) do
+                if activated >= K.MAX_ACTIVE then
+                    break
+                end
                 f.active = true
+                activated = activated + 1
             end
-            r.parts.overload = #tied - room
+            r.parts.overload = math.max(0, activated - active_cap)
         else
             -- One picked at random, the same pick for the same pot (so the preview holds).
             table.sort(tied, function(a, b)
@@ -1176,16 +1443,102 @@ local function form_pot(pot, skill)
             r.tie_picked = true
         end
     end
-    for _, f in ipairs(r.formed) do
+    local strongest = nil
+    for _, f in ipairs(selectable) do
         if f.active then
+            strongest = strongest or f
             if f.tier > tier_cap then
                 r.parts.clamp = r.parts.clamp + (f.sets - tier_top(tier_cap, f.single))
                 f.clamped = true
                 f.tier = tier_cap
             end
+            local bonus = 0
+            if has("prune_ash") then
+                bonus = bonus + 1
+            end
+            if f == strongest then
+                if has("throne_crown") then
+                    bonus = bonus + 1
+                end
+                if has("kings_signet") then
+                    bonus = bonus + 2
+                end
+            end
+            if bonus > 0 then
+                f.tier = math.min(tier_cap, f.tier + bonus)
+                f.boosted = bonus
+            end
             table.insert(r.active, f)
         end
     end
+
+    -- King's Court Signet is absolute: ties do not overload it, only the strongest wakes.
+    if has("kings_signet") then
+        for i = #r.active, 2, -1 do
+            r.active[i].active = false
+            r.active[i] = nil
+        end
+        r.parts.overload = 0
+    end
+
+    -- Unravel Thread: the strongest effect also wakes a lesser, unformed cousin that shares one
+    -- of its essences (never a hidden unique) in the extra slot.
+    if has("unravel_thread") and #r.active > 0 and #r.active < K.MAX_ACTIVE then
+        local top = r.active[1]
+        local want, formed_ids, cands = {}, {}, {}
+        for _, e in ipairs(top.recipe.essences) do
+            want[e] = true
+        end
+        for _, f in ipairs(r.formed) do
+            formed_ids[f.recipe.id] = true
+        end
+        for _, recipe in ipairs(C.recipes) do
+            if not formed_ids[recipe.id] and not recipe.effect.unique then
+                for _, e in ipairs(recipe.essences) do
+                    if want[e] then
+                        table.insert(cands, recipe)
+                        break
+                    end
+                end
+            end
+        end
+        if #cands > 0 then
+            local pick = cands[randint(1, #cands, "unravel", potkey)]
+            local f = { recipe = pick, sets = math.max(1, top.sets - 1), tier = math.max(1, top.tier - 2),
+                active = true, split = true }
+            table.insert(r.formed, f)
+            table.insert(r.active, f)
+        end
+    end
+
+    -- Dregs Salt: the biggest leftover essence wakes one extra minor effect at T1 (never a unique),
+    -- in a free slot.
+    if has("dregs_salt") and #r.active < K.MAX_ACTIVE then
+        local e, size = nil, 0
+        for id, v in pairs(r.leftover) do
+            if v > size then
+                e, size = id, v
+            end
+        end
+        if e then
+            local formed_ids, cands = {}, {}
+            for _, f in ipairs(r.formed) do
+                formed_ids[f.recipe.id] = true
+            end
+            for _, recipe in ipairs(C.recipes) do
+                if not formed_ids[recipe.id] and not recipe.effect.unique and recipe.ratio[e] then
+                    table.insert(cands, recipe)
+                end
+            end
+            if #cands > 0 then
+                local pick = cands[randint(1, #cands, "dregs", potkey, e)]
+                local f = { recipe = pick, sets = 1, tier = 1, active = true, dregs = true }
+                table.insert(r.formed, f)
+                table.insert(r.active, f)
+            end
+        end
+    end
+
     -- Volatility.
     local vol = r.parts.negative * K.VOL_NEGATIVE + r.parts.leftover * K.VOL_LEFTOVER
         + r.parts.clamp * K.VOL_CLAMP + r.parts.overload * K.VOL_OVERLOAD
@@ -1197,6 +1550,10 @@ local function form_pot(pot, skill)
     end
     if r.wild then
         vol = vol + K.VOL_WILD
+    end
+    if has("exhaust_crack") then
+        vol = math.min(vol, K.SLUDGE_AT - 1) -- it may still be volatile, but never turns to sludge
+        r.no_sludge = true
     end
     r.vol = vol
     r.vol_shown = math.floor(vol + 0.5)
@@ -1266,6 +1623,9 @@ local function outcome_text(r)
     end
     if r.parts.overload > 0 then
         table.insert(parts, "Overload: " .. r.parts.overload .. " more effect(s) than your cap.")
+    end
+    for _, line in ipairs(r.cap_notes or {}) do
+        table.insert(parts, line)
     end
     for _, c in ipairs(r.redundant) do
         table.insert(parts, "A second " .. (C.modifier[c.modifier] and C.modifier[c.modifier].name or c.modifier)
@@ -1526,12 +1886,14 @@ local function catx_item(hidden)
         K.CATX_TEMPLATE[hidden.rarity] or K.CATX_TEMPLATE.rare, item, data)
 end
 
--- Potent and Impotent: fixed entries, made once (world-update slot).
+-- Every fixed new catalyst item (Potent, Impotent, the wave 10b modifiers and the cap and
+-- mixing catalysts): made once, in the world-update slot. Rare items are blue, legendary orange.
 local function ensure_catalyst_items()
     if type(rw_native_apply) ~= "function" then
-        log("rw_native bridge missing: Potent and Impotent are not live")
+        log("rw_native bridge missing: the new catalyst items are not live")
         return
     end
+    local quality = { common = 2, uncommon = 2, rare = 3, legendary = 5 }
     local ready = true
     for entry, c in pairs(C.cat) do
         if c.new and not GetItemTemplate(entry) then
@@ -1540,7 +1902,7 @@ local function ensure_catalyst_items()
             if q then
                 ok, why = rw_native_apply("item_template", entry)
             else
-                ok, why = insert_template(entry, c.clone, c.name, c.description, 3, 0, 0)
+                ok, why = insert_template(entry, c.clone, c.name, c.description, quality[c.rarity] or 3, 0, 0)
             end
             if ok then
                 log("catalyst item " .. entry .. " (" .. c.name .. ") is live")
@@ -1818,9 +2180,12 @@ local function brew(player, pot)
         if vol_level > 0 then
             table.insert(lines, "It's volatile: it misfires " .. pct(K.MISFIRE[vol_level]) .. " of uses.")
         end
+        for _, line in ipairs(r.cap_notes or {}) do
+            table.insert(lines, line)
+        end
         local inactive = 0
         for _, f in ipairs(r.formed) do
-            if not f.active then
+            if not f.active and not f.fused then
                 inactive = inactive + 1
             end
         end
@@ -2045,8 +2410,11 @@ build_primer = function()
     page("Forming effects", {
         "Totals: units x amount for every essence in the pot, extracts included. A total below zero counts as"
             .. " zero, and the overshoot makes the pot volatile.",
-        "Recipes use essences up. The biggest recipes form first (three essences, then two, then one); within"
-            .. " a size, the one that can form the most sets goes first.",
+        "Recipes use essences up. The biggest recipes form first: a hidden unique of four or five essences,"
+            .. " then three essences, then two, then one. Within a size, the one that can form the most sets goes"
+            .. " first.",
+        "A few effects are hidden uniques. Their essences and exact proportions are fixed by the world, they"
+            .. " form before everything else, and they show as ??? until you discover one.",
         "A recipe forms as many whole sets as its ratio allows and takes them from the totals. What no recipe"
             .. " takes is left over, and leftovers make the pot volatile too (at half weight).",
         "Every effect has one essence its recipe always includes (Warmth always involves Heat). Its partners and"
@@ -2069,7 +2437,8 @@ build_primer = function()
     table.insert(lines, "Ties at the cut: below 300 one is picked at random; at 300 and up they all activate"
         .. " (an overload) and the brew turns volatile.")
     table.insert(lines, "Potent catalysts add one active effect each, Impotent ones take one away (at least one"
-        .. " stays).")
+        .. " stays). The rare cap catalysts can drop a named effect, merge two into one or split one into a"
+        .. " lesser cousin; no brew ever wakes more than " .. K.MAX_ACTIVE .. " effects.")
     table.insert(lines, string.format("Herbalism, Mining, Enchanting and Alchemy together at %d or more let"
         .. " distilling find hidden catalyst properties.", K.COMBINED_HIDDEN))
     page("Skill", lines)
@@ -2086,7 +2455,10 @@ build_primer = function()
     })
 
     lines = { "A catalyst's modifier changes every active effect of the brew. A second copy of the same modifier does"
-        .. " nothing; Potent and Impotent add up." }
+        .. " nothing; Potent and Impotent add up.",
+        "Mixing catalysts change the pot before its recipes form (Double Essence, Hinge Stone, Copper Mirror)."
+            .. " Cap catalysts change which formed effects wake (Net Sieve, Prune Ash, the crown and signet,"
+            .. " Exhaust Crack, Fusing Salt, Unravel Thread, Dregs Salt)." }
     local entries = {}
     for entry in pairs(C.cat) do
         table.insert(entries, entry)
@@ -2098,7 +2470,8 @@ build_primer = function()
         table.insert(lines, string.format("%s (%s): %s - %s.", c.name or item_name(entry), c.rarity,
             m and m.name or c.modifier, c.text))
     end
-    table.insert(lines, "Potent and Impotent catalysts drop from rare and elite creatures.")
+    table.insert(lines, "Rare and legendary catalysts drop from rare and elite creatures. Legendary ones"
+        .. " come only from rare elites and dungeon or raid bosses.")
     page("Catalysts", lines)
 
     page("Distilling and knowledge", {
@@ -2154,7 +2527,7 @@ build_primer = function()
     for _, anchor in ipairs(anchors) do
         lines = { "Every recipe here includes " .. essence_name(anchor) .. "." }
         for _, eff in ipairs(C.effect_list) do
-            if eff.anchor == anchor then
+            if eff.anchor == anchor and not eff.unique then -- hidden uniques stay hidden
                 local text = eff.name .. ": " .. eff.effect .. "."
                 if eff.ward then
                     text = text .. " With Ward: " .. eff.ward .. "."
@@ -2318,29 +2691,82 @@ local function reset_old()
     log("reset done: " .. removed .. " old items removed from online characters")
 end
 
--- Potent and Impotent drops ---------------------------------------------------------------------
+-- Catalyst drops --------------------------------------------------------------------------------
+-- Every new catalyst item can drop: Potent and Impotent, the wave 10b modifiers and the cap and
+-- mixing catalysts. Rare ones share a small chance on every rare or elite kill; legendary ones
+-- only drop from rare elites and dungeon or raid bosses, at a tenth of the chance.
+local function drop_lists()
+    local rare, legendary = {}, {}
+    for entry, c in pairs(C.cat) do
+        if c.new then
+            if c.rarity == "legendary" then
+                table.insert(legendary, entry)
+            elseif c.rarity == "rare" then
+                table.insert(rare, entry)
+            end
+        end
+    end
+    table.sort(rare) -- deterministic pick order across reloads
+    table.sort(legendary)
+    STATE.drop_rare, STATE.drop_legendary = rare, legendary
+end
 
 local function on_kill_creature(_, killer, killed)
-    if not STATE.cats_ready or not killer or not killed or math.random() >= K.DROP_CHANCE then
+    if not STATE.cats_ready or not killer or not killed then
         return
     end
     local rank = killed.GetRank and killed:GetRank() or 0
     if rank < 1 or killed:GetLevel() + K.DROP_LEVEL_GAP < killer:GetLevel() then
         return
     end
-    local wanted = math.random() < K.DROP_POTENT_SHARE and "potent" or "impotent"
-    local entry
-    for e, c in pairs(C.cat) do
-        if c.new and c.modifier == wanted then
-            entry = e
-        end
+    local boss = (killed.IsDungeonBoss and killed:IsDungeonBoss())
+        or (killed.IsWorldBoss and killed:IsWorldBoss())
+    if not STATE.drop_rare then
+        drop_lists()
     end
-    if not entry then
+    local roll = math.random()
+    local list, rarity
+    if (boss or K.DROP_LEGENDARY_RANKS[rank]) and roll < K.DROP_LEGENDARY_CHANCE then
+        list, rarity = STATE.drop_legendary, "legendary"
+    elseif roll < K.DROP_CHANCE then
+        list, rarity = STATE.drop_rare, "rare"
+    end
+    if not list or #list == 0 then
         return
     end
+    local entry = list[math.random(1, #list)]
     later(killer, function(p)
         give(p, entry, 1)
-        say(p, "Among the remains you find " .. item_name(entry) .. ": a catalyst.")
+        say(p, "Among the remains you find a " .. rarity .. " catalyst: " .. item_name(entry) .. ".")
+    end)
+end
+
+-- PLAYER_EVENT_ON_LOOT_ITEM fires for gameobject loot too and carries the loot source's GUID, so
+-- a chest or a fishing pool gives a small extra chance at a rare catalyst. Legendary ones stay a
+-- kill-only reward (rare elites and bosses). The hook exits on the first cheap check for every
+-- ordinary loot.
+local function on_loot_item(_, player, _, _, guid)
+    if not STATE.cats_ready or not player or not guid then
+        return
+    end
+    local go = player:GetMap():GetWorldObject(guid)
+    if not go or go:GetTypeId() ~= EV.TYPE_GAMEOBJECT or not LOOT_GO[go:GetEntry()] then
+        return
+    end
+    if math.random() >= K.DROP_GO_CHANCE then
+        return
+    end
+    if not STATE.drop_rare then
+        drop_lists()
+    end
+    local list = STATE.drop_rare
+    if not list or #list == 0 then
+        return
+    end
+    local entry = list[math.random(1, #list)]
+    later(player, function(p)
+        give(p, entry, 1)
+        say(p, "Inside you find a rare catalyst: " .. item_name(entry) .. ".")
     end)
 end
 
@@ -2475,6 +2901,7 @@ RegisterPlayerEvent(EV.PLAYER_ON_LOGIN, on_login)
 RegisterPlayerEvent(EV.PLAYER_ON_LOGOUT, on_logout)
 RegisterPlayerEvent(EV.PLAYER_ON_SPELL_CAST, on_throw_cast)
 RegisterPlayerEvent(EV.PLAYER_ON_KILL_CREATURE, on_kill_creature)
+RegisterPlayerEvent(EV.PLAYER_ON_LOOT_ITEM, on_loot_item)
 
 -- Setup, once every script has loaded (the effects file loads after this one): the reset, the
 -- known item types and their use handlers, Potent and Impotent, and the effect shapes

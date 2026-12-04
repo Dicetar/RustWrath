@@ -346,10 +346,32 @@ RUSTWRATH_ALCHEMY_DATA = {
         wild = { name = "Wild", text = "Adds 10 volatility - effects may form one tier above your skill's cap" },
         potent = { name = "Potent", text = "One more effect activates" },
         impotent = { name = "Impotent", text = "One fewer effect activates (at least one)" },
+
+        -- Cap catalysts: they change which formed effects the skill wakes (no `brew`: they act in
+        -- the pot, never on the brew). Rarity and drops follow the same rules as every catalyst.
+        net_sieve = { name = "Net Sieve", text = "Drops one random active effect" },
+        prune_ash = { name = "Prune Ash", text = "Drops the weakest active effect - the rest gain a tier" },
+        throne_crown = { name = "Throne Room Crown",
+            text = "The strongest effect takes a second slot and gains a tier" },
+        kings_signet = { name = "King's Court Signet",
+            text = "Only the strongest effect activates - two tiers stronger" },
+        exhaust_crack = { name = "Exhaust Crack",
+            text = "Two more effects activate past your cap - the pot never turns to sludge" },
+        fusing_salt = { name = "Fusing Salt", text = "The two weakest effects merge into one - freeing a slot" },
+        unravel_thread = { name = "Unravel Thread",
+            text = "The strongest effect also wakes a lesser cousin in an extra slot" },
+        dregs_salt = { name = "Dregs Salt", text = "Leftover essences form one extra minor effect at T1" },
+
+        -- Mixing catalysts: they change the essences before any recipe forms.
+        double_essence = { name = "Double Essence", text = "The largest essence counts twice in the mix" },
+        hinge_stone = { name = "Hinge Stone", text = "The two largest essences swap places in the mix" },
+        copper_mirror = { name = "Copper Mirror",
+            text = "The largest reagent counts twice - the smallest is eaten as the fee" },
     },
 
-    -- Catalysts. Common and uncommon ones are existing items with a new use; Potent and Impotent
-    -- are new items (made live by the engine) that drop from rare and elite creatures.
+    -- Catalysts. Common and uncommon ones are existing items with a new use. Rare and legendary
+    -- ones are new items, made live by the engine and dropped by rare and elite creatures
+    -- (Potent, Impotent, the wave 10b rows and the cap and mixing rows below).
     -- `clone`: for a new item, the stock item it is cloned from (class, icon, model).
     catalysts = {
         { entry = 17033, modifier = "ward", rarity = "common" }, -- Symbol of Divinity (reagent vendors)
@@ -368,6 +390,28 @@ RUSTWRATH_ALCHEMY_DATA = {
             name = "Potent Catalyst", description = "One more effect activates in the pot." },
         { entry = 814001, modifier = "impotent", rarity = "rare", new = true, clone = 11083,
             name = "Impotent Catalyst", description = "One fewer effect activates in the pot." },
+
+        -- Cap and mixing catalysts. Common and uncommon ones are existing trade goods; rare and
+        -- legendary ones are new items in 814300-814399, cloned from stock items and made live by
+        -- the engine.
+        { entry = 2592, modifier = "net_sieve", rarity = "common" }, -- Wool Cloth
+        { entry = 5500, modifier = "double_essence", rarity = "uncommon" }, -- Iridescent Pearl
+        { entry = 11137, modifier = "hinge_stone", rarity = "uncommon" }, -- Vision Dust
+        { entry = 4604, modifier = "dregs_salt", rarity = "uncommon" }, -- Forest Mushroom Cap
+        { entry = 814300, modifier = "prune_ash", rarity = "rare", new = true, clone = 11135,
+            name = "Prune Ash", description = "Drops the weakest effect and raises the rest." },
+        { entry = 814301, modifier = "throne_crown", rarity = "rare", new = true, clone = 11135,
+            name = "Throne Room Crown", description = "The strongest effect takes a second slot." },
+        { entry = 814302, modifier = "kings_signet", rarity = "legendary", new = true, clone = 14344,
+            name = "King's Court Signet", description = "Only the strongest effect activates, two tiers stronger." },
+        { entry = 814303, modifier = "exhaust_crack", rarity = "rare", new = true, clone = 11083,
+            name = "Exhaust Crack", description = "Two more effects activate and the pot never turns to sludge." },
+        { entry = 814304, modifier = "fusing_salt", rarity = "rare", new = true, clone = 11135,
+            name = "Fusing Salt", description = "Merges the two weakest effects into one." },
+        { entry = 814305, modifier = "unravel_thread", rarity = "rare", new = true, clone = 11135,
+            name = "Unravel Thread", description = "Splits a lesser cousin from the strongest effect." },
+        { entry = 814306, modifier = "copper_mirror", rarity = "rare", new = true, clone = 10978,
+            name = "Copper Mirror", description = "Copies the largest reagent and eats the smallest." },
     },
 
     -- Hidden catalyst properties (about 1% of reagent kinds): the modifiers they may carry.

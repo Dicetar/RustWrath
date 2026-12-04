@@ -777,7 +777,33 @@ end)
 -- members}... } } as stored with the item. Returns a list of chat notes (effects not live yet).
 -- Optional fields set by the callers: `only` ("helpful"), `ms` (duration override), `source`
 -- (the point Recoil and Gale push away from) and `scale` (a strength multiplier, Mirror's 0.5).
+-- Wave files that must stop a brew from landing on a unit (a haze that holds brews, a bearer
+-- that smoke misses) register a filter with E.before_apply(fn(unit, brew) -> false to block)
+-- instead of replacing E.apply. Filters run in registration order; an error allows the brew.
+local APPLY_FILTERS = {}
+function E.before_apply(fn)
+    table.insert(APPLY_FILTERS, fn)
+end
+
+-- Brew modifiers added by wave files (their catalysts carry `brew = true` in the data's
+-- `modifiers`). E.define_modifier(id, def), def fields, all optional, all pcalled:
+--   scale(ctx)                      before effects run; may change ctx.factor and ctx.ms
+--                                   (ctx = { unit, brew, mods, factor, ms })
+--   each(u, effect_id, s, ctx)      per effect; return a new strength, or false to skip it
+--   after(unit, brew, ctx)          once, after the effects were applied (or scheduled)
+-- The built-in modifiers (ward, linger, fierce, delay, echo, contagion, mirror) stay in E.apply.
+local MODIFIERS = {}
+function E.define_modifier(id, def)
+    MODIFIERS[id] = def
+end
+
 function E.apply(unit, brew)
+    for _, f in ipairs(APPLY_FILTERS) do
+        local ok, verdict = pcall(f, unit, brew)
+        if ok and verdict == false then
+            return {}
+        end
+    end
     local base = E.BASES[brew.base] or E.BASES.potion
     local mods = {}
     for _, e in ipairs(brew.effects) do
@@ -792,6 +818,24 @@ function E.apply(unit, brew)
     if mods.fierce then
         ms, factor = ms * 0.5, factor * 1.5
     end
+    local ctx = { unit = unit, brew = brew, mods = mods, factor = factor, ms = ms }
+    local extra = {}
+    for id in pairs(mods) do
+        local d = MODIFIERS[id]
+        if d then
+            table.insert(extra, d)
+            if d.scale then
+                pcall(d.scale, ctx)
+            end
+        end
+    end
+    if type(ctx.factor) == "number" and ctx.factor > 0 then
+        factor = ctx.factor
+    end
+    if type(ctx.ms) == "number" and ctx.ms > 0 then
+        ms = ctx.ms
+    end
+    ctx.factor, ctx.ms = factor, ms
     local notes = {}
     local level = unit:GetLevel()
     -- Area uses (flask, smoke, trap, oil) send helpful effects to friends and everything to foes:
@@ -817,6 +861,16 @@ function E.apply(unit, brew)
             return
         end
         local s = strength * factor
+        for _, d in ipairs(extra) do
+            if d.each then
+                local ok, v = pcall(d.each, u, id, s, ctx)
+                if ok and v == false then
+                    return
+                elseif ok and type(v) == "number" and v > 0 then
+                    s = v
+                end
+            end
+        end
         local amt = s * (4 + 1.2 * level)
         -- Ward picks the protective form. A HARMFUL effect without one does nothing under Ward:
         -- falling back to its harmful form would land it on allies (Ward splashes reach friends;
@@ -859,6 +913,11 @@ function E.apply(unit, brew)
     end
     if mods.contagion then
         contagion(unit, brew, delay + ms)
+    end
+    for _, d in ipairs(extra) do
+        if d.after then
+            pcall(d.after, unit, brew, ctx)
+        end
     end
     if mods.mirror then
         mirror(unit, brew, delay, ms)

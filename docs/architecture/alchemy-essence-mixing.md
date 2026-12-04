@@ -192,6 +192,35 @@ screen effect covers the world beneath the UI, keeping the minimap and V-key nam
 
 These additions introduce a resource and system and require a client restart.
 
+## Wave 10 additions (built, 2026-12-04)
+
+- **Hidden unique recipes.** A data row with `unique = true` and four or five `essences` gets a
+  recipe of exactly those essences; the ratios roll from the row's own id and are stored in
+  `rw_alch2_recipe` like every other recipe. A stored unique row that is short (under four
+  essences) or names a different set is re-rolled and replaced (uniques were never live). Sizes
+  4-5 form before the ordinary 3-, 2- and 1-essence recipes; tiers, leftovers, caps, ties and
+  volatility work as above. An undiscovered unique shows as ??? in the preview; the primer's
+  anchor pages leave uniques out, and the notebook shows one once it is discovered.
+- **Cap catalysts (act in the pot after the effects form).** Net Sieve (common, Wool Cloth) drops
+  one random effect; Prune Ash (rare, 814300) drops the weakest and raises the rest a tier;
+  Throne Room Crown (rare, 814301) gives the strongest a second slot and a tier; King's Court
+  Signet (legendary, 814302) wakes only the strongest, two tiers higher; Exhaust Crack (rare,
+  814303) wakes two more and never lets the pot turn to sludge; Fusing Salt (rare, 814304) merges
+  the two weakest into one; Unravel Thread (rare, 814305) adds a lesser cousin of the strongest;
+  Dregs Salt (uncommon, Forest Mushroom Cap) wakes one T1 effect from the biggest leftover. A pot
+  never wakes more than eight effects; a second copy of one cap catalyst does nothing.
+- **Mixing catalysts (act on the essences before forming).** Double Essence (uncommon, Iridescent
+  Pearl) doubles the largest essence; Hinge Stone (uncommon, Vision Dust) swaps the two largest;
+  Copper Mirror (rare, 814306) counts the largest reagent twice and eats the smallest as its fee
+  (only when there are two or more reagent slots). The new cap and mixing items use 814300-814306;
+  814000 and 814001 remain Potent and Impotent.
+- **Drop sources.** Every new rare catalyst item can drop (Potent, Impotent, the wave 10b rows
+  and the cap/mixing rows). Rare catalysts share a 2% roll on every rare or elite kill; legendary
+  ones share a 0.2% roll and only drop from rare elites and dungeon or raid bosses. The existing
+  level-gap rule (killer no more than 10 levels above the creature) still applies. Chests and
+  fishing pools also give a 1% chance at a rare catalyst per item looted (through
+  `PLAYER_EVENT_ON_LOOT_ITEM` and the loot source's GUID); they never give a legendary one.
+
 ## Wave 1 build spec
 
 ### Ids

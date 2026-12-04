@@ -1,10 +1,10 @@
 # Alchemy wave 9 client pieces
 
-Status: blocked
+Status: CI pending
 Owner: Codex / GPT-6.1 Terra
 Branch: feat/alch-wave9-client
 Issue: none
-Next: resolve the existing origin/main compile failure and publish the local formatting fix when another push is authorized.
+Next: push the corrected branch and inspect its CI result before landing.
 
 Implemented the scoped registry and tint/black world overlay. The protocol is documented in
 `docs/architecture/alchemy-essence-mixing.md` under Wave 9 client protocol. Registered effects
@@ -12,8 +12,8 @@ are gated on local auras, and are cleared on logout, disconnect or map change. T
 ID wins when multiple registrations are active. Parsing tests are included. This introduces a
 resource and system, so the client needs a restart. Runtime behavior remains unverified.
 
-CI 47333916931 failed. Its fmt step identified the module declaration ordering, corrected in a
-local follow-up commit. Both Windows check and live-code-check stopped at the merged main's
-`wrath.rs:14799`, passing `&u64` to `retire_wrath_generation`, which expects `u64`. Tests did not
-run. Cargo and client runs were not run locally. The owner requested one push and one CI run, so
-the formatting correction remains local. The remaining wave 9 pieces are outside this task's scope.
+Main CI 47348433244 passed at 489e28a48. Branch CI 47359032891 failed on the
+`SessionEvent::Disconnected` pattern, corrected locally to include `{ .. }`. The module ordering
+format fix is included. Cargo and client runs were not run locally. The next branch CI result is
+pending. Runtime CFX tint and black remain unverified. A client restart is required for the new
+resource and system.
