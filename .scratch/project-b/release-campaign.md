@@ -223,8 +223,10 @@ the whole World applies rows by table, so a new kind of data is a function-body 
 rows need no client change. Installing it took one client restart.
 
 Follow-ups: quests themselves are still startup-only (a quest can reward a live-published item
-only if it already pointed at that slot at startup); live spells have no server-fed client row
-yet (`spell_dbc` arm in `server_rows::apply`); the character pane refreshes stats only on reopen;
+only if it already pointed at that slot at startup); live spells get their client row on the
+apply path and at login (the bridge's `rw_native_live_spell` registry); the icon stays the UI
+fallback because the DB stores a `SpellIcon` id, not the texture path; the character pane
+refreshes stats only on reopen;
 WM's `live_publish --summary` still prints "restart recommended" after a lane upsert. dx: a full
 rebuild relaunches the existing `benilla-<hash>.exe` copy instead of the new build, and files
 added after dx's first build are not in its patch filemap; delete the copy and relaunch the

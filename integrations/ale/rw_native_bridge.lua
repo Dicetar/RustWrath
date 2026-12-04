@@ -111,12 +111,71 @@ local function enchant_rows(first, last)
     return rows
 end
 
+-- spell_dbc (H01-05): a live-added spell's name, description and the targeting fields the
+-- client's catalog draws. SpellIconID is an index into SpellIcon.dbc, not the texture path the
+-- client's row wants, so the icon is omitted and the UI keeps its fallback. The client's
+-- `spell_dbc` arm reads these exact keys (crates/benilla-app/src/server_rows.rs).
+local function spell_rows(first, last)
+    local rows = {}
+    local query = WorldDBQuery(string.format(
+        "SELECT ID, Name_Lang_enUS, SchoolMask, Description_Lang_enUS, Targets, " ..
+        "ImplicitTargetA_1, RangeIndex, EffectRadiusIndex_1 " ..
+        "FROM spell_dbc WHERE ID BETWEEN %d AND %d",
+        first, last))
+    if query then
+        repeat
+            local name = query:GetString(1)
+            if name and name ~= "" then
+                local description = query:GetString(3)
+                rows[#rows + 1] = row_text("spell_dbc", query:GetUInt32(0), {
+                    { "name", name },
+                    { "school_mask", query:GetUInt32(2) },
+                    { "description", description and description or "" },
+                    { "targets", query:GetUInt32(4) },
+                    { "implicit_target", query:GetUInt32(5) },
+                    { "range_index", query:GetUInt32(6) },
+                    { "radius_index", query:GetUInt32(7) },
+                })
+            end
+        until not query:NextRow()
+    end
+    return rows
+end
+
 -- The rows a just-applied upsert should send, if its table has a client-side store.
 local function rows_for(table_name, first, last)
     if table_name == "spellitemenchantment_dbc" then
         return enchant_rows(first, last)
     end
+    if table_name == "spell_dbc" then
+        return spell_rows(first, last)
+    end
     return {}
+end
+
+-- Live spells actually inserted at runtime, so a later login is told their row even though the
+-- client's Spell.dbc lacks them. The bridge writes only this registry and the cache epochs; a
+-- template row itself is never written here.
+WorldDBQuery("CREATE TABLE IF NOT EXISTS rw_native_live_spell (" ..
+    "spell_id INT UNSIGNED NOT NULL PRIMARY KEY)")
+
+local function remember_live_spell(id)
+    pcall(WorldDBQuery, string.format(
+        "INSERT IGNORE INTO rw_native_live_spell (spell_id) VALUES (%d)", id))
+end
+
+local function live_spell_rows()
+    local rows = {}
+    local query = WorldDBQuery("SELECT spell_id FROM rw_native_live_spell")
+    if query then
+        repeat
+            local id = query:GetUInt32(0)
+            for _, row in ipairs(spell_rows(id, id)) do
+                rows[#rows + 1] = row
+            end
+        until not query:NextRow()
+    end
+    return rows
 end
 
 -- Send one table's rows for an id range to a player (a resend, or a row the client asked about
@@ -160,7 +219,10 @@ RegisterPlayerEvent(3, function(_, player)
     end
     local rows = enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST)
     send_rows(player, rows)
-    PrintInfo("[rw_native] login: sent " .. #rows .. " enchant rows to " .. player:GetName())
+    local live = live_spell_rows()
+    send_rows(player, live)
+    PrintInfo("[rw_native] login: sent " .. #rows .. " enchant and " .. #live ..
+        " live spell rows to " .. player:GetName())
 end)
 
 -- The tables this build actually registered.
@@ -194,6 +256,9 @@ function rw_native_apply(table_name, entry)
         return nil, info
     end
 
+    if table_name == "spell_dbc" then
+        remember_live_spell(entry)
+    end
     send_rows_to_all(rows_for(table_name, entry, entry))
     notify(table_name, entry)
     return true, info
@@ -216,6 +281,11 @@ function rw_native_apply_range(table_name, first, last)
         return nil, info
     end
 
+    if table_name == "spell_dbc" then
+        for entry = first, last do
+            remember_live_spell(entry)
+        end
+    end
     send_rows_to_all(rows_for(table_name, first, last))
     for entry = first, last do
         notify(table_name, entry)
