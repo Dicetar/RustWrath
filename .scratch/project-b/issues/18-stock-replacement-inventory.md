@@ -437,3 +437,25 @@ UNKNOWN until the owner's route log is read (owner queue, 2026-12-01 MH2O Liquid
 | `LiquidType.dbc` row whose `m_soundBank` is outside 0..=3 | Builds no surface. It is reported as `Mh2oDropReason::UnrenderedLiquidType { id, sound_bank }`. | same as the row above | `LiquidTypeRec.h` `m_soundBank` | UNSUPPORTED: it stays dry. Rows seen on the route: UNKNOWN. |
 | A row's own look: `m_texture[6]`, `m_materialID` (`LiquidMaterial.dbc`), `m_flags`, darken and particle columns | The catalog keeps `flags` and `material_id`, but the renderer ignores them. An MH2O surface draws with its bank's stock texture set: lake/ocean/lava/slime. | `benilla-formats/src/liquid_type.rs` (`LiquidTypeRow`); `benilla-world/src/terrain_stream.rs` `spawn_liquids` | `CMapChunk::CreateLiquids` with `LiquidMaterialRec` | PARTIAL: the kind is right, but a row with a custom texture or material (instance slime, coloured lava) draws the stock look. |
 | ADT `MDDF` doodad-set selection | Not a gap. `SMDoodadDef` (36 bytes) has no set field. Doodad sets exist only on WMO placements (`MODF` `doodad_set`), and those resolve. | `benilla-adt/src/lib.rs` `DoodadPlacement`; `benilla-world/src/terrain_stream.rs` (`doodad_set: 0` for M2); `terrain_stream/spawn/mod.rs` `resolve_wmo_doodads` | `WoW/Source/WorldClient/Map.h` `SMDoodadDef` vs `SMMapObjDef` | CLOSED: the issue-21 survey's "set-variant route doodads cannot be selected" misread the format. |
+
+## Addon API gap inventory (2026-12-04, issue 12 slice)
+
+The full file:line audit is [addon-api-gaps.md](../../../docs/architecture/addon-api-gaps.md),
+branch `docs/addon-api-gaps` cut from local `origin/main` `5d4603341`. Every row below is
+SOURCE-OBSERVED on the installed addons at
+`D:\WOW\world of warcraft 3.3.5a hd\Interface\AddOns`. No Cargo, client, server or DB
+command was run; no addon was loaded.
+
+| Addon | Current source finding | Status |
+|---|---|---|
+| WMBridge 0.1.0 | `JoinTemporaryChannel` (`WMBridge.lua:118,521`) only claims an unconfirmed slot in `channel.rs:338-378`; it sends no join, and Wrath `GetChannelName` returns 0 until confirmation (`channel.rs:382-405`). HELLO/KILL/TOWM fall back to self-whisper unless the channel was already confirmed. `SendAddonMessage("CHANNEL")` is refused by both 12340 (`ChatFrame_Scripts.cpp:880-891`) and the host (`addon_message.rs:165-168`); that refusal is not a gap. | PARTIAL |
+| WM_Multiclass + loaded files | `MulticlassRequest`/`MulticlassPoll`, `UnitClass`, `UnitPower`/`UnitPowerMax` (including runic 6), `GetSpellInfo`/`GetSpellLink`/`GetSpellName`, spell tabs, `PickupSpell`, `InCombatLockdown`, container/item calls and table-form `hooksecurefunc` all have current owners. `RaidNotice_AddMessage` (BonusXp) and `UIDropDownMenu_*` are FrameXML. Secure action-button click execution is not proven. | NO RUST GAP FOUND / PARTIAL runtime |
+| WMQuestieCompat 0.1.0 | `ADDON_LOADED`/`PLAYER_LOGIN` monitor and pure-Lua `Questie.Error` patch; no native gap. | NO RUST GAP FOUND |
+| Bagnon 2.13.3 | `GetContainerItemInfo` 7 values, `GetItemInfo` 11, `GetContainerItemCooldown`, `GetContainerNumFreeSlots`, `GetContainerNumSlots` (-2..11), `GetNumBankSlots`, inventory texture/count, `GetItemFamily`, `GetContainerItemQuestInfo` and `GetItemQualityColor` match current source. `GetKeyRingSize` and `SetItemButton*` are FrameXML. | NO RUST GAP FOUND |
+| Bartender4 4.4.2-2 | `GetClickFrame` (`actionbutton.lua:40`; 12340 `UIBindings_Scripts.cpp:618-667`) is absent and blocks the first `Button:Create`. `SetBindingClick`, `SetOverrideBindingClick`, `ClearOverrideBindings`, `IsHelpfulSpell` and `IsHarmfulSpell` are absent. `WrapScript` bodies are stored but never dispatched (`secure.rs:566-610`); `_onstate-*` bodies are not run by `secure.rs:270-338`, so `_onstate-vis` and `_onstate-vehicle` do not execute. | BROKEN at source |
+| Questie-335 9.5.1 | Second-wave exact build; not re-audited in this slice. Existing rows above remain the evidence. | UNKNOWN |
+
+This addendum supersedes the 2026-11-29 line "execution is intentionally non-executing" for
+`RegisterStateDriver` only: the host now evaluates driver conditions and writes
+`state-<state>`, but it still does not run the addon's `_onstate-<state>` bodies. `WrapScript`
+remains store-only.

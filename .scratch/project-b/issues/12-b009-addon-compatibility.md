@@ -8,3 +8,25 @@
 
 - [ ] Each target addon: loads + one behavior-level check evidenced
 - [ ] API-surface gap list vs 3.3.5 maintained (benilla-lua is an in-house interpreter; extending it is our work)
+
+## Addon API gap list (2026-12-04 source slice)
+
+The current source audit is [docs/architecture/addon-api-gaps.md](../../../docs/architecture/addon-api-gaps.md).
+It covers WMBridge, WM_Multiclass (including its loaded Spellmaking/BonusXp/Hunt files),
+WMQuestieCompat, Bagnon and Bartender4, and names the second-wave Questie-335 status.
+
+What it settles from source:
+
+- WMBridge: `JoinTemporaryChannel` claims a slot but submits no join, so a cold-start
+  `GetChannelName` stays 0 and the addon falls back to self-whisper. The CHANNEL
+  `SendAddonMessage` refusal is the 3.3.5 contract, not a host gap.
+- Bartender4: `GetClickFrame` is missing and is a load-blocker at the first
+  `Button:Create`. `SetBindingClick`, `SetOverrideBindingClick`,
+  `ClearOverrideBindings`, `IsHelpfulSpell` and `IsHarmfulSpell` are also absent;
+  `WrapScript` bodies and `_onstate-*` handlers are stored but not run.
+- WM_Multiclass, WMQuestieCompat and Bagnon: no missing 3.3.5 native found in the
+  audited paths. Their FrameXML dependencies and secure-action click behavior remain
+  runtime-unverified.
+
+Source only: no addon, Cargo build, client, server or database run was made by this
+slice.
