@@ -11,6 +11,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use crate::creature_anim::{move_flags, wrap_pi};
+use crate::net::motion::MovementTolerance;
 use crate::net::{
     ClientCommand, ClientControlMessage, KnockBackMessage, MoveModeMessage, NetCommands,
     SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
@@ -582,9 +583,17 @@ pub(crate) fn regain_control_on_arrival(
     mut arrivals: MessageReader<crate::net::WorldEnterCascadeMessage>,
     mut player: ResMut<Player>,
     mut own_control: ResMut<OwnControlLost>,
+    tolerance: Option<Res<MovementTolerance>>,
+    mut commands: Commands,
 ) {
     if arrivals.read().next().is_none() {
         return;
+    }
+    // A new world scope is the live-comparison session start: keep the values a realm or the
+    // owner installed before entry, and otherwise load the recorded environment choice once,
+    // before the first correction can be judged. A malformed value keeps the reference default.
+    if tolerance.is_none() {
+        commands.insert_resource(MovementTolerance::from_env());
     }
     if own_control.0 || player.control_lost || player.foreign_mover.is_some() {
         own_control.0 = false;
@@ -719,6 +728,66 @@ mod session_end_tests {
             "the session is not over — the avatar is still ours"
         );
         assert!(p.modes.rooted, "and so is everything granted to its mover");
+    }
+}
+
+#[cfg(test)]
+mod tolerance_tests {
+    use super::*;
+    use crate::net::motion::MovementTolerance;
+    use crate::net::WorldEnterCascadeMessage;
+
+    fn harness() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_message::<WorldEnterCascadeMessage>()
+            .init_resource::<Player>()
+            .init_resource::<OwnControlLost>()
+            .add_systems(Update, regain_control_on_arrival);
+        app
+    }
+
+    /// The tolerance record is a session-start input: a realm's chosen values installed before
+    /// world entry are read back unchanged, and no later default replaces them. The defaults are
+    /// the reference's `0x80c744` and 0.5/2/5 yd buckets; `load` parses a recorded choice.
+    #[test]
+    fn tolerance_config_loads() {
+        let chosen = MovementTolerance::load(Some("0.0025"), Some("1,3,8"));
+        assert_eq!(chosen.reconcile_tol_sq, 0.0025);
+        assert_eq!(chosen.distance_buckets, [1.0, 3.0, 8.0]);
+
+        let mut app = harness();
+        app.insert_resource(chosen);
+        app.world_mut().write_message(WorldEnterCascadeMessage);
+        app.update();
+
+        let loaded = *app.world().resource::<MovementTolerance>();
+        assert_eq!(
+            loaded, chosen,
+            "the session-start read must see the selected resource, not a later default"
+        );
+        assert_eq!(loaded.distance_bucket(0.75), 0);
+        assert_eq!(loaded.distance_bucket(2.0), 1);
+        assert_eq!(loaded.distance_bucket(6.0), 2);
+        assert_eq!(loaded.distance_bucket(12.0), 3);
+    }
+
+    /// A session with no recorded choice still starts with a usable record, and a malformed
+    /// `load` keeps every reference default rather than rejecting all poses.
+    #[test]
+    fn tolerance_defaults_stand_when_nothing_is_recorded() {
+        let mut app = harness();
+        app.world_mut().write_message(WorldEnterCascadeMessage);
+        app.update();
+        assert!(app.world().contains_resource::<MovementTolerance>());
+
+        let default = MovementTolerance::default();
+        assert_eq!(default.reconcile_tol_sq, 7.716e-4);
+        assert_eq!(default.distance_buckets, [0.5, 2.0, 5.0]);
+        assert_eq!(
+            MovementTolerance::load(Some("not-a-number"), Some("0, 0, 0")),
+            default
+        );
     }
 }
 
