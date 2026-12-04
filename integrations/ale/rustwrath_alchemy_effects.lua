@@ -300,7 +300,17 @@ function E.ensure_shapes()
             i = i + 1
             last = missing[i]
         end
-        local ok, info = rw_native_apply_range("spell_dbc", first, last)
+        -- Straight through the module, not rw_native_apply_range: the bridge broadcasts spell rows
+        -- to every online player and replays them at every login (rw_native_live_spell, 2026-12-04),
+        -- which for ~550 shapes and ~1500 playerbots is a whisper storm, and its rows carry no
+        -- icon. Alchemy sends its own named, iconed rows on the window's HELLO (send_displays).
+        local sub = type(rw_native) == "table" and rw_native.spell_dbc
+        local ok, info
+        if sub and type(sub.upsert_range) == "function" then
+            ok, info = sub.upsert_range(first, last)
+        else
+            ok, info = rw_native_apply_range("spell_dbc", first, last)
+        end
         if ok then
             for id = first, last do
                 READY[id] = true

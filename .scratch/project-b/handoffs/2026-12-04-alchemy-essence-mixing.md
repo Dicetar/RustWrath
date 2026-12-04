@@ -70,10 +70,18 @@ Waves 5-10 are not started.
   they exit early, but watch the update time diff after start.
 - `rustwrath_souls.lua` sits at Lua's 200-local limit.
 - Lua 5.2 on the server vs 5.3 in the harness.
+- **Bridge interaction**: main gained `feat(h01): send spell_dbc rows from the bridge`
+  (e7ad60ea0, another agent): `rw_native_apply_range("spell_dbc", ...)` now broadcasts rows to all
+  players and records them in `rw_native_live_spell`, replayed at every login. Alchemy's ~550
+  shapes would have made that a whisper storm at server start (~1500 bots), with icon-less rows,
+  so alchemy now makes its shapes live through `rw_native.spell_dbc.upsert_range` directly and
+  sends its own iconed rows on HELLO. That new bridge is **not deployed** live (the older one is);
+  its owner deploys it. If the bridge ever records alchemy ids anyway, its login replay should
+  skip 858000-859999.
 
 ## Where the harnesses are
 
-Session scratchpad (`F:\AI\tmp\claude\2b1444321612a35e\6e091f80-7b9e-4274-86fc-e287e30d85f8\scratchpad\`):
-`test_all.lua` (all 14 scripts together) and the per-file `test_alch_h01.lua`,
-`test_w2_*.lua`, `test_w3_*.lua`, `test_w4_*.lua`; run with `python -I run_lua.py <file>`. The
-scratchpad can be cleared; copy them into the repo if they should be kept.
+`.scratch/project-b/alchemy-harness/` (copied from the session scratchpad; a few paths inside still
+point there): `test_all.lua` (all 14 scripts together) and the per-file `test_alch_h01.lua`,
+`test_w2_*.lua`, `test_w3_*.lua`, `test_w4_*.lua`; run with `python -I run_lua.py <file>`
+(`run_lua.py` loads a local Lua 5.3 DLL).
