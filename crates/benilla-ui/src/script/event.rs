@@ -176,7 +176,9 @@ pub(super) fn has_widget_handler(lua: &Lua, id: u32, script: &str) -> bool {
         Ok(Value::Table(per)) => matches!(per.get::<Value>(script), Ok(Value::Function(_))),
         _ => false,
     };
-    primary || has_script_hooks(lua, id, script)
+    primary
+        || has_script_hooks(lua, id, script)
+        || super::secure::has_wrap_for_script(lua, id, script)
 }
 
 /// The one firing path: `extra` is the `arg1..argN`. Holds no model borrow across the call. An
@@ -191,7 +193,8 @@ fn fire(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> mlua::Result<()>
         _ => None,
     };
     let hooks = script_hooks(lua, id, script)?;
-    if func.is_none() && hooks.is_empty() {
+    let wraps = super::secure::wraps_for_script(lua, id, script);
+    if func.is_none() && hooks.is_empty() && wraps.is_empty() {
         return Ok(());
     }
     if super::host::holding(lua) {
@@ -205,14 +208,345 @@ fn fire(lua: &Lua, id: u32, script: &str, extra: Vec<Value>) -> mlua::Result<()>
     // when the guard drops, unwinds included.
     let _fire =
         super::handler_prof::armed().then(|| super::handler_prof::Fire::open(lua, id, script));
-    invoke_with_hooks(
+    if wraps.is_empty() {
+        invoke_with_hooks(
+            lua,
+            wrapper,
+            func.as_ref(),
+            hooks,
+            extra,
+            script == "OnEvent",
+        )
+    } else {
+        invoke_wrapped(lua, script, wrapper, func.as_ref(), hooks, extra, wraps)
+    }
+}
+
+/// The 3.3.5a wrapped-handler kinds (`LOCAL_Wrap_Handlers`, `SecureHandlers.lua`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WrapKind {
+    Click,
+    ShowHide,
+    EnterLeave,
+    MouseWheel,
+    Drag,
+    Attribute,
+}
+
+fn wrap_kind(script: &str) -> Option<WrapKind> {
+    match script {
+        "OnClick" | "OnDoubleClick" | "PreClick" | "PostClick" => Some(WrapKind::Click),
+        "OnShow" | "OnHide" => Some(WrapKind::ShowHide),
+        "OnEnter" | "OnLeave" => Some(WrapKind::EnterLeave),
+        "OnMouseWheel" => Some(WrapKind::MouseWheel),
+        "OnDragStart" | "OnReceiveDrag" => Some(WrapKind::Drag),
+        "OnAttributeChanged" => Some(WrapKind::Attribute),
+        _ => None,
+    }
+}
+
+/// What a `preBody` decided: stop this wrapper (and everything inside it), or continue with the
+/// possibly changed arguments and the optional message that triggers `postBody`.
+enum WrapStep {
+    Halt,
+    Continue {
+        args: Vec<Value>,
+        message: Option<Value>,
+    },
+}
+
+/// Run the registered wraps and the original handler. `wraps` is in registration order; the
+/// newest wrapper is outermost, so it runs its `preBody` first and its `postBody` last.
+fn invoke_wrapped(
+    lua: &Lua,
+    script: &str,
+    wrapper: Table,
+    func: Option<&Function>,
+    hooks: Vec<Function>,
+    extra: Vec<Value>,
+    wraps: Vec<super::secure::DispatchWrap>,
+) -> mlua::Result<()> {
+    let Some(kind) = wrap_kind(script) else {
+        return invoke_with_hooks(lua, wrapper, func, hooks, extra, false);
+    };
+    let hook_extra = extra.clone();
+    let result = run_wrapped_level(lua, kind, &wrapper, func, &wraps, wraps.len() - 1, extra);
+    for hook in hooks {
+        if let Err(error) =
+            invoke_with_globals(lua, wrapper.clone(), &hook, hook_extra.clone(), false)
+        {
+            lua.app_data_mut::<Model>()
+                .expect("model")
+                .record_lua_error(&error);
+        }
+    }
+    result
+}
+
+fn run_wrapped_level(
+    lua: &Lua,
+    kind: WrapKind,
+    target: &Table,
+    func: Option<&Function>,
+    wraps: &[super::secure::DispatchWrap],
+    index: usize,
+    args: Vec<Value>,
+) -> mlua::Result<()> {
+    let wrap = &wraps[index];
+    let control = frame_wrapper(lua, wrap.owner_id)?;
+    let WrapStep::Continue { args, message } =
+        run_wrap_before(lua, kind, target, &control, wrap, args)?
+    else {
+        return Ok(());
+    };
+    if index == 0 {
+        // `SafeCallWrappedHandler` pcalls the wrapped script and reports its error without
+        // aborting the wrapper, so the post body still runs.
+        if let Some(func) = func {
+            if let Err(error) = invoke_with_globals(lua, target.clone(), func, args.clone(), false)
+            {
+                lua.app_data_mut::<Model>()
+                    .expect("model")
+                    .record_lua_error(&error);
+            }
+        }
+    } else {
+        run_wrapped_level(lua, kind, target, func, wraps, index - 1, args.clone())?;
+    }
+    if let Some(message) = message {
+        run_wrap_after(lua, kind, target, &control, wrap, message, &args)?;
+    }
+    Ok(())
+}
+
+fn run_wrap_before(
+    lua: &Lua,
+    kind: WrapKind,
+    target: &Table,
+    control: &Table,
+    wrap: &super::secure::DispatchWrap,
+    args: Vec<Value>,
+) -> mlua::Result<WrapStep> {
+    match kind {
+        WrapKind::Click => {
+            let out = run_restricted(
+                lua,
+                control,
+                target,
+                "self,button,down",
+                &wrap.before,
+                args.clone(),
+            )?;
+            let newbutton = out.front().cloned().unwrap_or(Value::Nil);
+            if matches!(&newbutton, Value::Boolean(false)) {
+                return Ok(WrapStep::Halt);
+            }
+            let mut next = args;
+            if !matches!(&newbutton, Value::Nil) {
+                let text = match newbutton {
+                    Value::String(s) => s.to_string_lossy(),
+                    other => lua
+                        .coerce_string(other)?
+                        .map(|s| s.to_string_lossy())
+                        .unwrap_or_default(),
+                };
+                if next.is_empty() {
+                    next.push(Value::Nil);
+                }
+                next[0] = Value::String(lua.create_string(&text)?);
+            }
+            Ok(WrapStep::Continue {
+                args: next,
+                message: message_at(&out, 1),
+            })
+        }
+        WrapKind::ShowHide | WrapKind::EnterLeave => {
+            let out = run_restricted(lua, control, target, "self", &wrap.before, Vec::new())?;
+            if vetoed(&out) {
+                return Ok(WrapStep::Halt);
+            }
+            Ok(WrapStep::Continue {
+                args,
+                message: message_at(&out, 1),
+            })
+        }
+        WrapKind::MouseWheel => {
+            let out = run_restricted(
+                lua,
+                control,
+                target,
+                "self,offset",
+                &wrap.before,
+                args.clone(),
+            )?;
+            if vetoed(&out) {
+                return Ok(WrapStep::Halt);
+            }
+            Ok(WrapStep::Continue {
+                args,
+                message: message_at(&out, 1),
+            })
+        }
+        WrapKind::Attribute => {
+            let name = args.first().cloned().unwrap_or(Value::Nil);
+            let hidden =
+                matches!(&name, Value::String(s) if s.to_str().is_ok_and(|s| s.starts_with('_')));
+            if hidden {
+                return Ok(WrapStep::Continue {
+                    args,
+                    message: None,
+                });
+            }
+            let out = run_restricted(
+                lua,
+                control,
+                target,
+                "self,name,value",
+                &wrap.before,
+                args.clone(),
+            )?;
+            if vetoed(&out) {
+                return Ok(WrapStep::Halt);
+            }
+            Ok(WrapStep::Continue {
+                args,
+                message: message_at(&out, 1),
+            })
+        }
+        WrapKind::Drag => run_drag_before(lua, target, control, wrap, args),
+    }
+}
+
+fn run_drag_before(
+    lua: &Lua,
+    target: &Table,
+    control: &Table,
+    wrap: &super::secure::DispatchWrap,
+    args: Vec<Value>,
+) -> mlua::Result<WrapStep> {
+    let button = args.first().cloned().unwrap_or(Value::Nil);
+    let mut pre_args = vec![button];
+    if let Ok(Value::Function(get_cursor)) = lua.globals().get::<Value>("GetCursorInfo") {
+        if let Ok(values) = get_cursor.call::<MultiValue>(()) {
+            pre_args.extend(values);
+        }
+    }
+    let out = run_restricted(
         lua,
-        wrapper,
-        func.as_ref(),
-        hooks,
-        extra,
-        script == "OnEvent",
+        control,
+        target,
+        "self,button,kind,value,...",
+        &wrap.before,
+        pre_args,
+    )?;
+    match out.front().cloned().unwrap_or(Value::Nil) {
+        Value::Boolean(false) => Ok(WrapStep::Halt),
+        Value::Nil => Ok(WrapStep::Continue {
+            args,
+            message: None,
+        }),
+        Value::String(kind) if kind.to_str().is_ok_and(|kind| kind == "message") => {
+            Ok(WrapStep::Continue {
+                args,
+                message: message_at(&out, 1),
+            })
+        }
+        other => {
+            if let Value::String(kind) = other {
+                let kind = kind.to_str()?.to_owned();
+                let target_value = out.get(1).cloned().unwrap_or(Value::Nil);
+                let detail = out.get(2).cloned().unwrap_or(Value::Nil);
+                let x2 = out.get(3).cloned().unwrap_or(Value::Nil);
+                let x3 = out.get(4).cloned().unwrap_or(Value::Nil);
+                pickup_any(lua, &kind, target_value, detail, x2, x3)?;
+            }
+            Ok(WrapStep::Halt)
+        }
+    }
+}
+
+fn run_wrap_after(
+    lua: &Lua,
+    kind: WrapKind,
+    target: &Table,
+    control: &Table,
+    wrap: &super::secure::DispatchWrap,
+    message: Value,
+    args: &[Value],
+) -> mlua::Result<()> {
+    let arg = |index: usize| args.get(index).cloned().unwrap_or(Value::Nil);
+    let (signature, post_args) = match kind {
+        WrapKind::Click => ("self,message,button,down", vec![message, arg(0), arg(1)]),
+        WrapKind::ShowHide | WrapKind::EnterLeave => ("self,message", vec![message]),
+        WrapKind::MouseWheel => ("self,message,offset", vec![message, arg(0)]),
+        WrapKind::Drag => ("self,message,button", vec![message, arg(0)]),
+        WrapKind::Attribute => ("self,message,name,value", vec![message, arg(0), arg(1)]),
+    };
+    run_restricted(lua, control, target, signature, &wrap.after, post_args).map(|_| ())
+}
+
+fn run_restricted(
+    lua: &Lua,
+    control: &Table,
+    target: &Table,
+    signature: &str,
+    body: &str,
+    args: Vec<Value>,
+) -> mlua::Result<MultiValue> {
+    super::wrath_security::run_restricted_args(
+        lua,
+        control,
+        target,
+        signature,
+        body,
+        MultiValue::from_vec(args),
     )
+}
+
+fn message_at(values: &MultiValue, index: usize) -> Option<Value> {
+    match values.get(index) {
+        Some(Value::Nil) | None => None,
+        Some(value) => Some(value.clone()),
+    }
+}
+
+fn vetoed(values: &MultiValue) -> bool {
+    matches!(values.front(), Some(Value::Boolean(false)))
+}
+
+/// `SecureHandlers.lua`'s `PickupAny`: the drag `preBody` return selects the cursor gesture and
+/// halts the wrapped handler. Missing verbs are named rather than silently ignored.
+fn pickup_any(
+    lua: &Lua,
+    kind: &str,
+    target: Value,
+    detail: Value,
+    x2: Value,
+    x3: Value,
+) -> mlua::Result<()> {
+    let (name, argc) = match kind {
+        "action" => ("PickupAction", 1),
+        "bag" => ("PickupBagFromSlot", 1),
+        "bagslot" => ("PickupContainerItem", 2),
+        "inventory" => ("PickupInventoryItem", 1),
+        "item" => ("PickupItem", 1),
+        "macro" => ("PickupMacro", 1),
+        "merchant" => ("PickupMerchantItem", 1),
+        "petaction" => ("PickupPetAction", 1),
+        "money" => ("PickupPlayerMoney", 1),
+        "spell" => ("PickupSpell", 2),
+        "companion" => ("PickupCompanion", 2),
+        "equipmentset" => ("PickupEquipmentSet", 1),
+        _ => return Ok(()),
+    };
+    let Value::Function(pickup) = lua.globals().get::<Value>(name)? else {
+        return Err(mlua::Error::runtime(format!(
+            "wrapped drag: {name} is not registered"
+        )));
+    };
+    let mut args = vec![target, detail, x2, x3];
+    args.truncate(argc);
+    pickup.call::<()>(MultiValue::from_vec(args))
 }
 
 pub(crate) fn invoke_onload(lua: &Lua, wrapper: Table, func: &Function) -> mlua::Result<()> {

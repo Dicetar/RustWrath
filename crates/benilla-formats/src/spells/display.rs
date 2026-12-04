@@ -403,6 +403,50 @@ impl SpellDisplay {
         })
     }
 
+    /// `SpellRec::IsHelpfulOrHarmful` (`0x007FE1B0`, the `IsHelpfulSpell`/`IsHarmfulSpell`
+    /// classifier): 1 helpful, 2 harmful, 0 neither. The ally flag `0x100` wins, then the enemy
+    /// flag `0x80`, then the enemy implicit targets, then the helpful ones (target 1 only when
+    /// its effect aura is not `SPELL_AURA_DUMMY`).
+    pub fn helpful_or_harmful(&self) -> u8 {
+        const ENEMY_TARGETS: [u32; 9] = [2, 6, 15, 16, 24, 28, 53, 54, 93];
+        const FRIENDLY_TARGETS: [u32; 19] = [
+            3, 4, 5, 20, 21, 27, 29, 30, 31, 33, 34, 35, 45, 56, 57, 58, 59, 61, 62,
+        ];
+        const SPELL_AURA_DUMMY: u32 = 4;
+        if self.targets & 0x100 != 0 {
+            return 1;
+        }
+        if self.targets & 0x80 != 0 {
+            return 2;
+        }
+        for i in 0..3 {
+            if ENEMY_TARGETS.contains(&self.effect_implicit_target_a[i])
+                || ENEMY_TARGETS.contains(&self.effect_implicit_target_b[i])
+            {
+                return 2;
+            }
+        }
+        for i in 0..3 {
+            if self.effect_implicit_target_a[i] == 1
+                && self.effect_apply_aura[i] != SPELL_AURA_DUMMY
+            {
+                return 1;
+            }
+            if FRIENDLY_TARGETS.contains(&self.effect_implicit_target_a[i]) {
+                return 1;
+            }
+            if self.effect_implicit_target_b[i] == 1
+                && self.effect_apply_aura[i] != SPELL_AURA_DUMMY
+            {
+                return 1;
+            }
+            if FRIENDLY_TARGETS.contains(&self.effect_implicit_target_b[i]) {
+                return 1;
+            }
+        }
+        0
+    }
+
     /// The ranged-stance gate, `AttributesEx2 & 0x20` or `Attributes & 0x2`, as tested at
     /// `0x6e78b6`/`0x6e78f3` (`SMSG_SPELL_START`) and `0x6e5930` (the cast send).
     pub fn ranged_attack(&self) -> bool {
@@ -811,6 +855,49 @@ mod tests {
         assert!(d.is_harmful(), "the enemy cone in the third effect");
         d.targets = 0x100;
         assert!(!d.is_harmful(), "the ally flag short-circuits the walk");
+    }
+
+    /// `SpellRec::IsHelpfulOrHarmful` (`0x007FE1B0`): the ally flag, the enemy flag, the enemy
+    /// implicit targets, then the helpful ones, with target 1 gated on a non-dummy aura.
+    #[test]
+    fn helpful_or_harmful_follows_the_client_classifier() {
+        let mut d = SpellDisplay::default();
+        assert_eq!(d.helpful_or_harmful(), 0, "an empty row targets nobody");
+        d.targets = 0x100;
+        assert_eq!(d.helpful_or_harmful(), 1, "the ally flag");
+        d.targets = 0x80;
+        assert_eq!(d.helpful_or_harmful(), 2, "the enemy flag");
+        d.targets = 0;
+        d.effect_implicit_target_a = [6, 0, 0];
+        assert_eq!(d.helpful_or_harmful(), 2, "an enemy implicit target");
+        d.effect_implicit_target_a = [93, 0, 0];
+        assert_eq!(
+            d.helpful_or_harmful(),
+            2,
+            "target 93 is in the reference's enemy table"
+        );
+        d.effect_implicit_target_a = [21, 0, 0];
+        assert_eq!(d.helpful_or_harmful(), 1, "a single-friend target");
+        d.effect_implicit_target_a = [0, 0, 0];
+        d.effect_implicit_target_b = [0, 0, 45];
+        assert_eq!(d.helpful_or_harmful(), 1, "a helpful B slot");
+        d.effect_implicit_target_b = [0, 0, 0];
+        d.effect_implicit_target_a = [1, 0, 0];
+        d.effect_apply_aura = [4, 0, 0];
+        assert_eq!(
+            d.helpful_or_harmful(),
+            0,
+            "target 1 with SPELL_AURA_DUMMY is not helpful"
+        );
+        d.effect_apply_aura = [0, 0, 0];
+        assert_eq!(d.helpful_or_harmful(), 1, "target 1 without a dummy aura");
+        d.effect_implicit_target_a = [6, 0, 0];
+        d.effect_implicit_target_b = [21, 0, 0];
+        assert_eq!(
+            d.helpful_or_harmful(),
+            2,
+            "the enemy walk runs before the helpful walk"
+        );
     }
 
     #[test]

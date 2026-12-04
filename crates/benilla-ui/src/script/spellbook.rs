@@ -485,6 +485,75 @@ pub(super) fn pickup_spell_id(lua: &Lua, spell_id: u32, texture: Option<String>)
     set_cursor(lua, true, |_| Some(payload))
 }
 
+/// `IsHelpfulSpell`/`IsHarmfulSpell` (`SpellBookFrame_Scripts.cpp:448,469`): resolve the
+/// `(id, bookType)` slot or the name/rank form through `GetSlotFromLua`, then ask the existing
+/// spell catalog's `SpellRec::IsHelpfulOrHarmful` (`0x007FE1B0`). A numeric slot that is empty
+/// answers nil; a name that resolves to no slot answers zero values, as the reference's failed
+/// `GetSlotFromLua` does; a bad argument raises the marshaller's `Invalid spell slot`.
+fn helpful_harmful(
+    lua: &Lua,
+    id: Value,
+    book_type: Value,
+    verb: &'static str,
+    want: u8,
+) -> mlua::Result<MultiValue> {
+    let invalid = || mlua::Error::runtime(format!("Invalid spell slot in {verb}"));
+    if lua.coerce_number(id.clone())?.is_some() {
+        if lua.coerce_string(book_type.clone())?.is_none() {
+            return Err(invalid());
+        }
+        let spell_id = match spell_slot_args(id.clone(), book_type.clone(), verb) {
+            Ok((id, book)) => {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                match book_slot(&model, id, &book) {
+                    Some(slot) => slot.spell_id,
+                    // An empty slot inside the range answers nil, not zero values
+                    // (`SpellBookFrame_Scripts.cpp:458` reads spell id 0, which has no record).
+                    None => return Ok(MultiValue::from_vec(vec![Value::Nil])),
+                }
+            }
+            // The host's Wrath action-bar fallback: `GetActionInfo` can hand back a raw spell id
+            // for a bar spell with no displayed book slot.
+            Err(err) => match action_bar_spell_reference(lua, id, book_type)? {
+                Some(spell_id) => spell_id,
+                None => return Err(err),
+            },
+        };
+        return classify_spell(lua, spell_id, want);
+    }
+    let Some(name) = lua.coerce_string(id)? else {
+        return Err(invalid());
+    };
+    let mut name = name.to_string_lossy();
+    let rank = lua.coerce_string(book_type)?;
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    if let Some(rank) = rank {
+        let rank = rank.to_string_lossy();
+        if !model.unit(&rank).is_some_and(|unit| unit.exists) {
+            name = format!("{name}({rank})");
+        }
+    }
+    let player_slots = if model.spell_list.is_empty() {
+        &model.spellbook.slots
+    } else {
+        &model.spell_list
+    };
+    let Some(spell) = resolve_spell_in_list(player_slots, &model.pet_book, &name) else {
+        return Ok(MultiValue::new());
+    };
+    classify_spell(lua, spell.spell_id, want)
+}
+
+/// One classification answer: 1 when the catalog says `want`, else nil.
+fn classify_spell(lua: &Lua, spell_id: u32, want: u8) -> mlua::Result<MultiValue> {
+    let classification =
+        super::host::with_host(lua, |host| host.spell_classification(spell_id)).flatten();
+    Ok(MultiValue::from_vec(vec![match classification {
+        Some(classification) if classification == want => flag(true),
+        _ => Value::Nil,
+    }]))
+}
+
 /// Register the spellbook globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -690,6 +759,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             })?,
         )?;
+    }
+
+    if wrath {
+        // 3.3.5a `IsHelpfulSpell`/`IsHarmfulSpell` (`SpellBookFrame_Scripts.cpp:448,469`):
+        // the `GetSlotFromLua` slot/name resolution over the existing spell catalog's
+        // `SpellRec::IsHelpfulOrHarmful`.
+        for (verb, want) in [("IsHelpfulSpell", 1), ("IsHarmfulSpell", 2)] {
+            g.set(
+                verb,
+                lua.create_function(move |lua, (id, book_type): (Value, Value)| {
+                    helpful_harmful(lua, id, book_type, verb, want)
+                })?,
+            )?;
+        }
     }
 
     // GetSpellCooldown(id, bookType) -> start, duration, enable in `GetTime` seconds, as
@@ -1016,7 +1099,7 @@ mod tests {
         pickup_spell, PetBookState, SpellBookState, SpellSlotView, SpellTabName, SpellTabView,
     };
     use crate::script::cursor::{CursorAction, CursorPayload};
-    use crate::script::UiScript;
+    use crate::script::{CallHost, CallTail, ScriptCall, UiScript, UiTarget};
 
     #[test]
     fn spell_is_targeting_answers_one_or_nil() {
@@ -2136,5 +2219,124 @@ mod tests {
             crate::script::host::test_support::applied_in_call(&mut s, "SpellStopTargeting()"),
             vec![ScriptCall::SpellStopTargeting]
         );
+    }
+
+    /// A host that classifies ids as the catalog would, for the two 3.3.5a natives.
+    struct ClassifyHost {
+        helpful: Vec<u32>,
+        harmful: Vec<u32>,
+    }
+
+    impl CallHost for ClassifyHost {
+        fn apply(&mut self, _script: &mut UiScript, _call: ScriptCall) -> Option<CallTail> {
+            None
+        }
+
+        fn spell_classification(&mut self, id: u32) -> Option<u8> {
+            if self.helpful.contains(&id) {
+                Some(1)
+            } else if self.harmful.contains(&id) {
+                Some(2)
+            } else {
+                Some(0)
+            }
+        }
+    }
+
+    fn classified_slot(spell_id: u32, name: &str) -> SpellSlotView {
+        SpellSlotView {
+            spell_id,
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    /// `IsHelpfulSpell(slot, bookType)` (`SpellBookFrame_Scripts.cpp:448`): the book slot's
+    /// spell id through the catalog classifier, with the reference's name form and empty-slot nil.
+    #[test]
+    fn is_helpful_spell_reads_the_book_slot_and_the_spell_owner() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_spell_list(vec![
+            classified_slot(133, "Fireball"),
+            classified_slot(78, "Heroic Strike"),
+        ]);
+        let mut host = ClassifyHost {
+            helpful: vec![133],
+            harmful: vec![78],
+        };
+        s.hosted(&mut host, |s| {
+            assert_eq!(
+                s.eval::<Option<i64>>("return IsHelpfulSpell(1, BOOKTYPE_SPELL)")
+                    .unwrap(),
+                Some(1)
+            );
+            assert!(
+                s.eval::<bool>("return IsHelpfulSpell(2, BOOKTYPE_SPELL) == nil")
+                    .unwrap(),
+                "a harmful spell is not helpful"
+            );
+            assert!(
+                s.eval::<bool>("return IsHelpfulSpell(3, BOOKTYPE_SPELL) == nil")
+                    .unwrap(),
+                "an empty book slot answers nil"
+            );
+            assert_eq!(
+                s.eval::<Option<i64>>(r#"return IsHelpfulSpell("Fireball")"#)
+                    .unwrap(),
+                Some(1),
+                "the name form resolves through the book"
+            );
+            assert!(
+                s.eval::<bool>(r#"return IsHelpfulSpell("Nope") == nil"#)
+                    .unwrap(),
+                "an unresolved name answers zero values, read as nil"
+            );
+            let err = s
+                .run("IsHelpfulSpell({}, BOOKTYPE_SPELL)")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Invalid spell slot in IsHelpfulSpell"),
+                "{err}"
+            );
+        });
+    }
+
+    /// `IsHarmfulSpell(slot, bookType)` (`SpellBookFrame_Scripts.cpp:469`): the harmful half of
+    /// the same classifier.
+    #[test]
+    fn is_harmful_spell_reads_the_book_slot_and_the_spell_owner() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_spell_list(vec![
+            classified_slot(133, "Fireball"),
+            classified_slot(78, "Heroic Strike"),
+        ]);
+        let mut host = ClassifyHost {
+            helpful: vec![133],
+            harmful: vec![78],
+        };
+        s.hosted(&mut host, |s| {
+            assert_eq!(
+                s.eval::<Option<i64>>("return IsHarmfulSpell(2, BOOKTYPE_SPELL)")
+                    .unwrap(),
+                Some(1)
+            );
+            assert!(
+                s.eval::<bool>("return IsHarmfulSpell(1, BOOKTYPE_SPELL) == nil")
+                    .unwrap(),
+                "a helpful spell is not harmful"
+            );
+            assert_eq!(
+                s.eval::<Option<i64>>(r#"return IsHarmfulSpell("Heroic Strike")"#)
+                    .unwrap(),
+                Some(1),
+                "the name form resolves through the book"
+            );
+            assert!(
+                s.eval::<bool>("return IsHarmfulSpell(3, BOOKTYPE_SPELL) == nil")
+                    .unwrap(),
+                "an empty book slot answers nil"
+            );
+        });
     }
 }

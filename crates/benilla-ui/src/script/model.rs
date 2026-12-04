@@ -617,8 +617,8 @@ pub enum WrathScopedCommand {
     },
 }
 
-/// One stored `WrapScript` body. The host keeps it for a future secure boundary but never runs it
-/// from Lua: the execution sandbox is not implemented (`secure::install` documents the refusal).
+/// One stored `WrapScript` body. `event::fire` runs it around the wrapped widget script in the
+/// frame's restricted environment; the host has no taint enforcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SecureWrap {
     /// `FrameHandle::fingerprint_bits` of the frame whose script is wrapped.
@@ -1189,10 +1189,11 @@ pub(crate) struct Model {
     /// Frames created with a native secure-handler template, keyed by
     /// [`crate::widget::FrameHandle::fingerprint_bits`]. `WrapScript` refuses an owner outside it.
     pub(crate) secure_frames: HashSet<u64>,
-    /// Validated `RegisterStateDriver(frame, state, condition)` rows. They are stored for a future
-    /// controller tick; no Lua path evaluates them.
+    /// Validated `RegisterStateDriver(frame, state, condition)` rows, re-evaluated by
+    /// `UiScript::tick`; a changed value runs `_onstate-<state>`.
     pub(crate) secure_drivers: HashMap<u64, HashMap<String, String>>,
-    /// Stored `WrapScript` bodies. They are never executed; snippets are bounded at admission.
+    /// Stored `WrapScript` bodies, run by `event::fire` around the wrapped script. Snippets are
+    /// bounded at admission.
     pub(crate) secure_wraps: HashMap<u64, Vec<SecureWrap>>,
     /// `PLAYER_LOGIN`'s one-shot, the reference's `[0xb4e260]`: armed by the UI load, spent by
     /// the next world-enter cascade ([`super::UiScript::fire_world_enter`]).

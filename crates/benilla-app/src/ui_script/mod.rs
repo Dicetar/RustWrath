@@ -400,6 +400,7 @@ impl Plugin for UiScriptPlugin {
             // A queued `ReloadUI()` runs in `PreUpdate`, a frame after its drain (the reference's
             // deferral, `0x495590`) and before every `Update` seed or feed.
             .init_resource::<ReloadUiPending>()
+            .init_resource::<ReloadUiInputs>()
             .init_resource::<glue::GlueRebuild>()
             // Both are exclusive edges on the VM and must not interleave.
             .add_systems(
@@ -598,8 +599,8 @@ mod lifecycle;
 pub use lifecycle::PendingEntryUiLoad;
 pub(crate) use lifecycle::WRATH_UI_CVARS;
 pub(crate) use lifecycle::{
-    ingame_ui_up, run_pending_reload, setup_script, strings_vm, AddOnIdentity, ReloadUiPending,
-    SessionEnd,
+    ingame_ui_up, run_pending_reload, setup_script, strings_vm, AddOnIdentity, ReloadUiInputs,
+    ReloadUiPending, SessionEnd,
 };
 /// The leave-world sweep `0x490a80`: its latch, its schedule and its legs' order.
 mod sweep;

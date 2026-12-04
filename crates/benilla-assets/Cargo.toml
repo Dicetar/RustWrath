@@ -23,3 +23,5 @@ benilla-profile = { path = "../benilla-profile" }
 # bytes, with no averaging to darken mid-tones.
 image = { version = "0.25", default-features = false }
 serde = { version = "1", features = ["derive"] }
+# Content-package identity: the staged revision digest that commit re-checks.
+sha1.workspace = true

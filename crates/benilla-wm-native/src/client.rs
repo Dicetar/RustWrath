@@ -6,8 +6,8 @@ use crate::action::{ActionRequest, ActionResult};
 use crate::auth::AuthToken;
 use crate::error::{Error, Result};
 use crate::frame::{
-    encode, read_frame, write_frame, ActionResultFrame, HealthFrame, HelloFrame, ObservationFrame,
-    ServerFrame, MAX_FRAME_BYTES, PROTOCOL_NAME, PROTOCOL_VERSION,
+    encode, read_frame, write_frame, ActionResultFrame, ContentOffer, ContentScope, HealthFrame,
+    HelloFrame, ObservationFrame, ServerFrame, MAX_FRAME_BYTES, PROTOCOL_NAME, PROTOCOL_VERSION,
 };
 use crate::health::SourceHealth;
 use crate::observation::{Observation, OBSERVATION_SCHEMA_VERSION};
@@ -22,6 +22,10 @@ const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 /// Local admission bound: the broker caps itself at 16, so 64 leaves headroom while keeping a
 /// misbehaving peer from growing the client queue without limit.
 const MAX_QUEUED_ACTIONS: usize = 64;
+
+/// Bound on content offers retained for the application caller. An offer is intake evidence, not
+/// an action queue: a peer that floods offers is refused rather than growing memory without limit.
+const MAX_QUEUED_CONTENT_OFFERS: usize = 16;
 
 /// Configuration for the one-shot, loopback-only sink.
 #[derive(Clone, Debug)]
@@ -126,6 +130,8 @@ pub struct LoopbackSink {
     actions: std::collections::VecDeque<ActionRequest>,
     /// Admission-level cancellations, newest after older intents.
     cancels: std::collections::VecDeque<String>,
+    /// Content offers that passed scope/identity intake. They are never applied here.
+    content_offers: std::collections::VecDeque<ContentOffer>,
 }
 
 impl LoopbackSink {
@@ -162,6 +168,11 @@ impl LoopbackSink {
             ServerFrame::ActionRequest { .. } | ServerFrame::ActionCancel { .. } => {
                 return Err(Error::UnexpectedServerFrame(
                     "action frame before hello_ack",
+                ));
+            }
+            ServerFrame::ContentOffer { .. } => {
+                return Err(Error::UnexpectedServerFrame(
+                    "content offer before hello_ack",
                 ));
             }
             ServerFrame::HelloAck {
@@ -213,6 +224,7 @@ impl LoopbackSink {
             broken: false,
             actions: std::collections::VecDeque::new(),
             cancels: std::collections::VecDeque::new(),
+            content_offers: std::collections::VecDeque::new(),
         })
     }
 
@@ -328,6 +340,19 @@ impl LoopbackSink {
                 }
                 ServerFrame::ActionRequest { request } => self.enqueue_action(request)?,
                 ServerFrame::ActionCancel { request_id } => self.enqueue_cancel(request_id),
+                ServerFrame::ContentOffer {
+                    package_id,
+                    version,
+                    content_hash,
+                    compatibility,
+                    scope,
+                } => self.enqueue_content_offer(ContentOffer {
+                    package_id,
+                    version,
+                    content_hash,
+                    compatibility,
+                    scope,
+                })?,
                 ServerFrame::Error { code, message } => {
                     self.broken = true;
                     return Err(Error::ReceiverRejected { code, message });
@@ -373,6 +398,19 @@ impl LoopbackSink {
                 }
                 ServerFrame::ActionRequest { request } => self.enqueue_action(request)?,
                 ServerFrame::ActionCancel { request_id } => self.cancels.push_back(request_id),
+                ServerFrame::ContentOffer {
+                    package_id,
+                    version,
+                    content_hash,
+                    compatibility,
+                    scope,
+                } => self.enqueue_content_offer(ContentOffer {
+                    package_id,
+                    version,
+                    content_hash,
+                    compatibility,
+                    scope,
+                })?,
                 ServerFrame::Error { code, message } => {
                     self.broken = true;
                     return Err(Error::ReceiverRejected { code, message });
@@ -413,6 +451,27 @@ impl LoopbackSink {
                 ServerFrame::ActionCancel { request_id } => {
                     self.enqueue_cancel(request_id);
                     Ok(PeerState::Alive)
+                }
+                ServerFrame::ContentOffer {
+                    package_id,
+                    version,
+                    content_hash,
+                    compatibility,
+                    scope,
+                } => {
+                    match self.enqueue_content_offer(ContentOffer {
+                        package_id,
+                        version,
+                        content_hash,
+                        compatibility,
+                        scope,
+                    }) {
+                        Ok(()) => Ok(PeerState::Alive),
+                        Err(error) => {
+                            self.broken = true;
+                            Err(error)
+                        }
+                    }
                 }
                 _ => {
                     self.broken = true;
@@ -460,6 +519,27 @@ impl LoopbackSink {
         let actions = self.actions.drain(..).collect();
         let cancels = self.cancels.drain(..).collect();
         (actions, cancels)
+    }
+
+    /// Drains content offers that passed identity and scope intake. The caller receives the offer
+    /// as data; this seam never stages it, opens an archive, loads a library or calls a DLL.
+    pub fn take_content_offers(&mut self) -> Vec<ContentOffer> {
+        self.content_offers.drain(..).collect()
+    }
+
+    fn enqueue_content_offer(&mut self, offer: ContentOffer) -> Result<()> {
+        let current = self
+            .last
+            .as_ref()
+            .and_then(|last| ContentScope::new(last.session_epoch, last.player_guid).ok());
+        crate::frame::validate_content_offer_for_scope(&offer, current)?;
+        if self.content_offers.len() >= MAX_QUEUED_CONTENT_OFFERS {
+            return Err(Error::InvalidContentOffer(
+                "too many pending content offers",
+            ));
+        }
+        self.content_offers.push_back(offer);
+        Ok(())
     }
 
     fn enqueue_action(&mut self, request: ActionRequest) -> Result<()> {

@@ -597,7 +597,7 @@ pub(crate) fn load_ingame_ui_on_world_entry(world: &mut World) {
 
 /// [`load_ingame_ui_on_world_entry`] under the `"player"` its edge has.
 fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
-    load_ingame_ui_seated_with(world, seat, None);
+    let _ = load_ingame_ui_seated_with(world, seat, None);
 }
 
 /// [`load_ingame_ui_seated`] with an already-built VM.
@@ -605,7 +605,14 @@ fn load_ingame_ui_seated(world: &mut World, seat: LoadSeat) {
 /// A `ReloadUI()` prepares its candidate VM before it tears anything down, so the load installs
 /// that VM instead of minting a second one after the tear-down. The VM that failed to start is
 /// then, by construction, the one that never replaced the live UI.
-fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Option<UiScript>) {
+///
+/// Returns the load's file/addon failures; an empty vector means it loaded cleanly. The reload
+/// path reads them to roll a committed content revision back, while world entry reports nothing.
+fn load_ingame_ui_seated_with(
+    world: &mut World,
+    seat: LoadSeat,
+    prepared: Option<UiScript>,
+) -> Vec<String> {
     // The parked VM goes back into the world, where the CVar fold reads it; a reload has none
     // parked and uses the live one.
     unpark_glue_vm(world);
@@ -616,7 +623,7 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
             world.remove_non_send_resource::<UiScript>();
         }
         drop(prepared);
-        return;
+        return Vec::new();
     }
     match prepared {
         Some(script) => {
@@ -626,7 +633,7 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
     }
     let Some(mut script) = world.remove_non_send_resource::<UiScript>() else {
         warn!("ui_script: entering the world with no VM — the in-game UI will not load");
-        return;
+        return Vec::new();
     };
     // The character whose AddOn enable state gates which addons run.
     let identity = world
@@ -798,9 +805,9 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
     // Each phase runs with a call host lent, built off the world as a system's would be, so a call
     // a file or an `ADDON_LOADED` or `VARIABLES_LOADED` handler makes applies inside its verb, as
     // the reference's do; the world reads between them are the load's own.
-    silenced_ui_load(&mut script, |script| {
-        crate::script_calls::lent_by_world(world, script, |script| {
-            let _ = load_ingame_ui(script, identity.as_ref(), &roster, version_check);
+    let failures = silenced_ui_load(&mut script, |script| {
+        let failures = crate::script_calls::lent_by_world(world, script, |script| {
+            let failures = load_ingame_ui(script, identity.as_ref(), &roster, version_check);
             crate::ui_chat::commands::register_dev_commands(
                 script,
                 crate::run_mode::dev_affordances(),
@@ -816,6 +823,7 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
             read_saved_variables(script, |script| {
                 crate::vplates::seat_legacy_settings(script, &legacy_plates)
             });
+            failures
         });
         // The chat cache restores after `VARIABLES_LOADED` and before any chat is routed: its
         // `UPDATE_CHAT_WINDOWS` registers each chat frame for its `CHAT_MSG_*` events
@@ -834,6 +842,7 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
             slot.0 = cache;
         }
         script.arm_player_login();
+        failures
     });
     // The load's record goes to `Logs\FrameXML.log` (`0x490187`-`0x4901b6`), after any
     // `LoadAddOn` block the load ran; nothing reaches chat.
@@ -888,6 +897,7 @@ fn load_ingame_ui_seated_with(world: &mut World, seat: LoadSeat, prepared: Optio
     {
         armed.arm();
     }
+    failures
 }
 
 /// The live player's seat off the world, through the unit feed's own builder; `None` before our
@@ -1256,6 +1266,14 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
 #[derive(Resource, Default)]
 pub(crate) struct ReloadUiPending(pub(crate) bool);
 
+/// The affected content inputs a pending `ReloadUI()` asks the staged revision to keep serving,
+/// beyond the UI files every reload validates. The request carries the list so a caller reloading
+/// a model, texture or DBC validates that asset during staging. Empty means the default UI scope.
+/// It is a static slice so the trace's `Copy` stage can carry the paths without retaining
+/// arbitrary strings in the ring.
+#[derive(Resource, Default)]
+pub(crate) struct ReloadUiInputs(pub(crate) &'static [&'static str]);
+
 /// Run a pending `ReloadUI()`: the reference's teardown and rebuild (`0x495664 call 0x490bd0`,
 /// `0x495669 call 0x48fbf0`), for us the session's shutdown then the load without leaving the
 /// world, so a `DisableAddOn` staged in the dying VM reaches `AddOns.txt` before the rebuild
@@ -1269,8 +1287,10 @@ pub(crate) struct ReloadUiPending(pub(crate) bool);
 /// The reload is staged before it is destructive. A candidate content revision and a candidate VM
 /// are prepared while the live UI still runs; only when both are ready does the single boundary
 /// below fire the old session's shutdown, swap the content revision and install the candidate. A
-/// refusal therefore costs nothing: the live VM, its addon enable state and its saved variables are
-/// exactly as they were, and [`UiReloadFailure`] says why (so a second attempt is diagnosable too).
+/// refusal before the boundary costs nothing: the live VM, its addon enable state and its saved
+/// variables are exactly as they were. A candidate that commits but then reports load failures is
+/// rolled back: the previous profile and chain are restored and a fresh VM is loaded on them.
+/// [`UiReloadFailure`] says why in either case, so a second attempt is diagnosable too.
 pub(crate) fn run_pending_reload(world: &mut World) {
     if !std::mem::take(&mut world.resource_mut::<ReloadUiPending>().0) {
         return;
@@ -1285,10 +1305,28 @@ pub(crate) fn run_pending_reload(world: &mut World) {
     }
     info!("ui_script: ReloadUI — staging a candidate session before the live one is touched");
 
+    // The affected scope the request carries: the default UI files plus any asset the caller
+    // named. The list is static so the trace can carry the paths in its `Copy` stage.
+    let requested_inputs = world
+        .get_resource_mut::<ReloadUiInputs>()
+        .map(|mut request| std::mem::take(&mut request.0))
+        .unwrap_or(&[]);
+    let affected_scope = if requested_inputs.is_empty() {
+        RELOAD_CONTENT_INPUTS
+    } else {
+        requested_inputs
+    };
+    let mut required_inputs: Vec<&str> = RELOAD_CONTENT_INPUTS.to_vec();
+    for input in affected_scope {
+        if !required_inputs.contains(input) {
+            required_inputs.push(*input);
+        }
+    }
+
     // 1. Content: staged and validated off to the side. Nothing live changes on a refusal.
     let staged_content =
         match benilla_assets::ProfileAssetReader::registered(benilla_assets::MPQ_SOURCE) {
-            Some(reader) => match reader.stage_content_revision(RELOAD_CONTENT_INPUTS) {
+            Some(reader) => match reader.stage_content_revision(&required_inputs) {
                 Ok(staged) => Some((reader, staged)),
                 Err(error) => {
                     refuse_reload(
@@ -1326,29 +1364,22 @@ pub(crate) fn run_pending_reload(world: &mut World) {
     let reload_scope = world
         .get_resource::<crate::wrath::WrathWorldView>()
         .map(|v| (v.session_epoch, v.world_generation));
+    let mut old_vm_session = None;
+    let mut old_reload_generation = None;
     if let Some(trace) = reload_trace.clone() {
         let rows = crate::script_calls::with_hosted_vm(world, |script| {
             script.map(|script| (script.session(), script.diagnostic_counters()))
         });
-        let old_vm_session = rows.as_ref().map(|(vm_session, _)| *vm_session);
+        old_vm_session = rows.as_ref().map(|(vm_session, _)| *vm_session);
         if let (Some((vm_session, rows)), Some(mut cursor)) = (
             rows,
             world.get_resource_mut::<crate::quest_trace::ScriptCursor>(),
         ) {
             trace.capture_script_counts(reload_scope, &mut cursor, vm_session, &rows);
         }
-        // Recorded before disposal: the old VM's rows, session and generation are the evidence
+        // Captured before disposal: the old VM's rows, session and generation are the evidence
         // that a later projection must not borrow.
-        let old_generation = trace.reload_generation();
-        trace.observe(
-            reload_scope,
-            None,
-            crate::quest_trace::Stage::UiReload {
-                old_vm_session,
-                old_reload_generation: Some(old_generation),
-                new_reload_generation: Some(old_generation.saturating_add(1)),
-            },
-        );
+        old_reload_generation = Some(trace.reload_generation());
     }
     // The old VM's pending quest presentation is superseded. Transport receipts remain the
     // recorder's evidence; they are not cancelled and never resent by the replacement VM, and the
@@ -1361,20 +1392,38 @@ pub(crate) fn run_pending_reload(world: &mut World) {
     close_ui_session(world, ShutdownRoot::Reload);
     // The content revision swaps here: after the old session's handlers ran on it, and before the
     // new VM reads a single file. The profile reader and the synchronous chain move together, so
-    // no read can see one revision's archive list with the other's bytes.
+    // no read can see one revision's archive list with the other's bytes. The previous chain is
+    // kept with the profile's rollback token until the new UI proves it loaded.
+    let mut adopted: Option<AdoptedContentRevision> = None;
+    let mut content_revision = None;
+    let mut committed_scope: &'static [&'static str] = &[];
     if let Some((reader, staged)) = staged_content {
         match reader.commit_content_revision(staged) {
             Ok(committed) => {
                 let provenance = committed.provenance();
-                let chain = committed.chain;
-                match world.get_resource::<benilla_assets::WorldAssets>() {
-                    Some(assets) => match assets.chain.lock() {
-                        Ok(mut active) => *active = chain,
-                        Err(poisoned) => *poisoned.into_inner() = chain,
-                    },
-                    None => warn!(
-                        "ui_script: ReloadUI adopted {provenance} but no world assets hold a chain to swap"
-                    ),
+                content_revision = Some(committed.serial);
+                committed_scope = affected_scope;
+                let (chain, rollback) = committed.into_chain_and_rollback();
+                match world.get_resource_mut::<benilla_assets::WorldAssets>() {
+                    Some(mut assets) => {
+                        let previous_chain = assets.swap_chain(chain);
+                        assets.evict_content_caches();
+                        adopted = Some(AdoptedContentRevision {
+                            reader,
+                            rollback,
+                            previous_chain: Some(previous_chain),
+                        });
+                    }
+                    None => {
+                        warn!(
+                            "ui_script: ReloadUI adopted {provenance} but no world assets hold a chain to swap"
+                        );
+                        adopted = Some(AdoptedContentRevision {
+                            reader,
+                            rollback,
+                            previous_chain: None,
+                        });
+                    }
                 }
                 info!("ui_script: ReloadUI adopted {provenance}");
             }
@@ -1385,11 +1434,86 @@ pub(crate) fn run_pending_reload(world: &mut World) {
             }
         }
     }
+    // Recorded after the commit, so the stage carries what actually became active. A refusal or
+    // a failed commit records no revision and no adopted scope.
+    if let Some(trace) = &reload_trace {
+        trace.observe(
+            reload_scope,
+            None,
+            crate::quest_trace::Stage::UiReload {
+                old_vm_session,
+                old_reload_generation,
+                new_reload_generation: old_reload_generation.map(|g| g.saturating_add(1)),
+                content_revision,
+                affected_inputs: committed_scope,
+            },
+        );
+    }
     if let Some(trace) = world.get_resource::<crate::quest_trace::Source>() {
         trace.advance_reload_generation();
     }
     // The single VM swap: the candidate replaces the shut-down live VM, and the load runs on it.
-    load_ingame_ui_seated_with(world, LoadSeat::Live, Some(candidate));
+    let load_failures = load_ingame_ui_seated_with(world, LoadSeat::Live, Some(candidate));
+    if !load_failures.is_empty() {
+        let count = load_failures.len();
+        let first = load_failures.first().cloned().unwrap_or_default();
+        let mut reason = format!("the new UI reported {count} load failure(s): {first}");
+        if let Some(AdoptedContentRevision {
+            reader,
+            rollback,
+            previous_chain,
+        }) = adopted
+        {
+            match reader.rollback_content_revision(rollback) {
+                Ok(restored) => {
+                    if let Some(chain) = previous_chain {
+                        match world.get_resource_mut::<benilla_assets::WorldAssets>() {
+                            Some(mut assets) => {
+                                assets.swap_chain(chain);
+                                assets.evict_content_caches();
+                            }
+                            None => warn!(
+                                "ui_script: ReloadUI restored content revision {restored} but no world assets hold a chain to swap back"
+                            ),
+                        }
+                    }
+                    // The failed candidate VM is replaced rather than left half-loaded. Build and
+                    // load a fresh VM on the restored revision; its own failures are reported too.
+                    match prepare_reload_vm(world) {
+                        Ok(previous_vm) => {
+                            let restored_failures =
+                                load_ingame_ui_seated_with(world, LoadSeat::Live, Some(previous_vm));
+                            reason.push_str(&format!(
+                                "; restored content revision {restored}; the restored UI reported {} failure(s)",
+                                restored_failures.len()
+                            ));
+                            if let Some(trace) = &reload_trace {
+                                let vm_session = world
+                                    .get_non_send_resource::<UiScript>()
+                                    .map(UiScript::session);
+                                trace.observe(
+                                    reload_scope,
+                                    None,
+                                    crate::quest_trace::Stage::UiReloadLoaded {
+                                        vm_session,
+                                        reload_generation: Some(trace.reload_generation()),
+                                    },
+                                );
+                            }
+                        }
+                        Err(error) => reason.push_str(&format!(
+                            "; restored content revision {restored} but the previous VM did not start: {error}"
+                        )),
+                    }
+                }
+                Err(error) => reason.push_str(&format!(
+                    "; restoring the previous content revision failed: {error}"
+                )),
+            }
+        }
+        refuse_reload(world, reason);
+        return;
+    }
     // The candidate is up: the refusal record no longer describes this UI.
     world.remove_resource::<UiReloadFailure>();
     // Separate evidence: the VM now installed reports its own session. A reload that ran does
@@ -1424,11 +1548,20 @@ pub(crate) fn run_pending_reload(world: &mut World) {
 /// command table. A candidate revision that cannot serve one of these would come up with dead
 /// error lines or dead `/sit`-style commands, so it is refused before the live UI is touched. Only
 /// inputs the active revision serves today are enforced, so a profile that never had one is not
-/// refused forever.
+/// refused forever. [`ReloadUiInputs`] adds the static asset paths a request names; they go through
+/// the same staging check.
 const RELOAD_CONTENT_INPUTS: &[&str] = &[
     "Interface\\FrameXML\\GlobalStrings.lua",
     "Interface\\FrameXML\\ChatFrame.lua",
 ];
+
+/// The content revision a reload committed, and the state needed to undo that commit when the
+/// post-commit UI load reports failures.
+struct AdoptedContentRevision {
+    reader: benilla_assets::ProfileAssetReader,
+    rollback: benilla_assets::ContentRevisionRollback,
+    previous_chain: Option<benilla_formats::Chain>,
+}
 
 /// A refused `ReloadUI()`: what was asked for, why it was refused, and how many refusals in a row
 /// the UI has seen. Kept until a reload succeeds, so a second failure is as diagnosable as the
@@ -1446,7 +1579,7 @@ fn refuse_reload(world: &mut World, reason: String) {
     failure.refused_attempts = failure.refused_attempts.saturating_add(1);
     failure.last_reason = Some(reason);
     error!(
-        "ui_script: ReloadUI refused (attempt {}): {} — the live UI is untouched",
+        "ui_script: ReloadUI refused (attempt {}): {} — the live UI is kept or restored",
         failure.refused_attempts,
         failure
             .last_reason

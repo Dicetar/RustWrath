@@ -14,9 +14,7 @@ use crossbeam_channel::{bounded, Receiver, Sender};
 #[cfg(feature = "dev")]
 use serde::Deserialize;
 use serde::Serialize;
-#[cfg(feature = "dev")]
 use std::sync::Condvar;
-#[cfg(feature = "dev")]
 use std::time::Duration;
 
 use crate::net::CommandDelivery;
@@ -136,6 +134,13 @@ pub(crate) enum Stage {
         old_vm_session: Option<u64>,
         old_reload_generation: Option<u64>,
         new_reload_generation: Option<u64>,
+        /// The content revision serial the reload committed, or `None` when it kept the
+        /// previous revision (staging refused, no profile route, or a failed commit).
+        content_revision: Option<u64>,
+        /// The input paths the committed revision was validated to keep serving. Always the
+        /// request's own static scope, so this `Copy` stage carries the paths without retaining
+        /// arbitrary strings in the trace ring.
+        affected_inputs: &'static [&'static str],
     },
     /// The new VM reported its identity after a reload load attempt. This is separate evidence
     /// from [`Stage::UiReload`]: the reload request may have run while the load itself failed.
@@ -1550,7 +1555,6 @@ fn same_physical_click(press: &UiDispatchToken, release: &UiDispatchToken) -> bo
 /// `launch.txt` already records these values, but a tester can send the in-game snapshot
 /// without it. The values are validated and bounded here: a malformed or oversized value is
 /// omitted rather than copied into a diagnostic report.
-#[cfg(feature = "dev")]
 #[derive(Debug, Clone, Default)]
 struct CandidateIdentity {
     package_version: Option<String>,
@@ -1560,7 +1564,6 @@ struct CandidateIdentity {
     addons_path: Option<String>,
 }
 
-#[cfg(feature = "dev")]
 fn identity_token(key: &str, max: usize) -> Option<String> {
     let value = std::env::var(key).ok()?;
     let value = value.trim();
@@ -1570,7 +1573,6 @@ fn identity_token(key: &str, max: usize) -> Option<String> {
     Some(value.to_owned())
 }
 
-#[cfg(feature = "dev")]
 fn identity_version(key: &str) -> Option<String> {
     let value = identity_token(key, 80)?;
     value
@@ -1579,7 +1581,6 @@ fn identity_version(key: &str) -> Option<String> {
         .then_some(value)
 }
 
-#[cfg(feature = "dev")]
 fn identity_mode(key: &str) -> Option<String> {
     let value = identity_token(key, 64)?;
     value
@@ -1588,7 +1589,6 @@ fn identity_mode(key: &str) -> Option<String> {
         .then_some(value)
 }
 
-#[cfg(feature = "dev")]
 fn identity_hash(key: &str) -> Option<String> {
     let value = std::env::var(key).ok()?;
     let value = value.trim();
@@ -1602,13 +1602,11 @@ fn identity_hash(key: &str) -> Option<String> {
     }
 }
 
-#[cfg(feature = "dev")]
 fn identity_path(key: &str) -> Option<String> {
     let value = identity_token(key, 512)?;
     (!value.eq_ignore_ascii_case("none")).then_some(value)
 }
 
-#[cfg(feature = "dev")]
 impl CandidateIdentity {
     fn from_env() -> Self {
         Self {
@@ -1646,15 +1644,10 @@ struct Ingress {
     ui_dispatch_counter: AtomicU64,
     ui_dispatches: Mutex<VecDeque<UiDispatchToken>>,
     origin: Instant,
-    #[cfg(feature = "dev")]
     run_id: String,
-    #[cfg(feature = "dev")]
     asset_profile: Option<String>,
-    #[cfg(feature = "dev")]
     candidate: CandidateIdentity,
-    #[cfg(feature = "dev")]
     export_gate: Mutex<ExportStatus>,
-    #[cfg(feature = "dev")]
     export_finished: Condvar,
 }
 
@@ -1666,7 +1659,6 @@ struct Ingress {
 /// can never interleave and a finished file always carries the header of the snapshot that
 /// actually wrote it. Dropping the writer without `finish` (a failed thread spawn, a panicking
 /// writer) releases the gate as `Failed`: a released gate never reports a success it did not see.
-#[cfg(feature = "dev")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExportStatus {
     Idle,
@@ -1676,16 +1668,13 @@ enum ExportStatus {
 }
 
 /// How long the exit snapshot waits for an in-flight writer before it gives that writer the turn.
-#[cfg(feature = "dev")]
 const EXPORT_EXIT_WAIT: Duration = Duration::from_secs(5);
 
-#[cfg(feature = "dev")]
 struct ExportWriter {
     ingress: Arc<Ingress>,
     result: ExportStatus,
 }
 
-#[cfg(feature = "dev")]
 impl ExportWriter {
     /// Take the gate. `wait` bounds the wait for an in-flight writer (`None` refuses at once).
     fn acquire(ingress: &Arc<Ingress>, wait: Option<Duration>) -> Result<Self, String> {
@@ -1730,7 +1719,6 @@ impl ExportWriter {
     }
 }
 
-#[cfg(feature = "dev")]
 impl Drop for ExportWriter {
     fn drop(&mut self) {
         *self
@@ -1744,7 +1732,6 @@ impl Drop for ExportWriter {
 
 /// Start the background snapshot's writer thread. The seam exists so a unit test can force the
 /// platform's spawn failure and prove the gate is released without a live thread.
-#[cfg(feature = "dev")]
 fn spawn_export_writer(
     job: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -1759,7 +1746,7 @@ fn spawn_export_writer(
 }
 
 // Thread-local so a test's forced failure cannot leak into a test running beside it.
-#[cfg(all(test, feature = "dev"))]
+#[cfg(test)]
 thread_local! {
     static FORCE_EXPORT_SPAWN_FAILURE: std::cell::Cell<bool> = std::cell::Cell::new(false);
 }
@@ -1838,8 +1825,8 @@ fn default_snapshot_version() -> u32 {
 
 /// Validate the first JSONL header line of an exported snapshot before decoding any event records.
 ///
-/// This is a dev/export-time reader: `serde_json` is an optional dependency of the `dev`
-/// feature, so the player build must not reference this function or its probe type.
+/// This test/export-reader stays a dev instrument; the recorder and the JSONL writer ship in every
+/// build, so only this reader and its probe type are `#[cfg(feature = "dev")]`.
 #[cfg(feature = "dev")]
 #[allow(dead_code)]
 pub(crate) fn validate_snapshot_header(line: &str) -> Result<u32, SnapshotVersionError> {
@@ -1882,6 +1869,11 @@ pub(crate) struct DiagnosticCoverage {
     pub paths_with_retained_evictions: Vec<String>,
     pub not_yet_instrumented: Vec<String>,
     pub hotpatch_compiled: bool,
+    /// The JSONL writer is compiled into the player build as well as dev.
+    pub export_compiled: bool,
+    /// The in-game inspector is a dev instrument; the recorder itself ships.
+    pub inspector_compiled: bool,
+    /// Conjunction kept for schema-v1 readers of the earlier single flag.
     pub export_and_inspector_compiled: bool,
     pub sampling: SamplingCoverage,
     /// Class-aware retention: exactly one row per `EvidenceClass`, including `unclassified`.
@@ -2903,6 +2895,16 @@ fn cast_interaction_list(interactions: &[u64]) -> String {
         .join(", ")
 }
 
+/// The affected-input paths a reload recorded, or an explicit marker when the request carried
+/// none. Paths are the static scope the reload passed to staging, never free-form trace text.
+fn affected_inputs_summary(inputs: &'static [&'static str]) -> String {
+    if inputs.is_empty() {
+        "none recorded".to_owned()
+    } else {
+        inputs.join(", ")
+    }
+}
+
 /// Whether a cast stage is a native (server/worker-observed) edge rather than a local request,
 /// admission, cancel or refusal. Only these edges are evidence about the server's outcome.
 fn is_native_cast_edge(edge: CastEdge) -> bool {
@@ -3090,7 +3092,14 @@ type RetainedTransfer = (
     u64,
     u64,
 );
-type RetainedReload = (u64, Option<u64>, Option<u64>, Option<u64>);
+type RetainedReload = (
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    &'static [&'static str],
+);
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RetainedSessionState {
@@ -4623,7 +4632,6 @@ fn loot_vendor_evidence_matches_action(action: &Subject, evidence: &Event) -> bo
 ///
 /// Derived only from the witness, so the inspector and the saved report cannot disagree with the
 /// row they describe. The variant set is closed: an unrecognised state cannot be invented.
-#[cfg(feature = "dev")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UiClickOutcome {
     /// No frame took the point. `clipped` names the rect-containing frame that effective hit
@@ -4641,7 +4649,6 @@ enum UiClickOutcome {
 }
 
 /// Classify one edge from its witness alone.
-#[cfg(feature = "dev")]
 fn click_outcome(witness: &UiHitEvidence) -> UiClickOutcome {
     // `handler_error` implies the slot reached a handler, so a raise is never reported as
     // "not run"; `blocked` may also read `HandlerError` in that case.
@@ -4681,7 +4688,6 @@ fn click_outcome(witness: &UiHitEvidence) -> UiClickOutcome {
 }
 
 /// What the outcome establishes, in the closed vocabulary.
-#[cfg(feature = "dev")]
 fn click_outcome_phrase(witness: &UiHitEvidence) -> String {
     match click_outcome(witness) {
         UiClickOutcome::NoHit { clipped: None } => {
@@ -4734,7 +4740,6 @@ fn click_outcome_phrase(witness: &UiHitEvidence) -> String {
 }
 
 /// Why a rect-containing frame did not take the point.
-#[cfg(feature = "dev")]
 fn block_reason_phrase(reason: UiBlockReason) -> &'static str {
     match reason {
         UiBlockReason::OutsideClip => "its scroll clip excluded the point",
@@ -4750,7 +4755,6 @@ fn block_reason_phrase(reason: UiBlockReason) -> &'static str {
 /// `HandlerMissing`/`HandlerError` are the slot's own verdicts, not gates; the capture invariant
 /// (`onclick_present` implies `onclick_ran` or a recorded gate) makes `None` here unreachable for
 /// a blocked edge, and the arm exists only so the match stays total.
-#[cfg(feature = "dev")]
 fn click_block_phrase(gate: UiClickBlock) -> &'static str {
     match gate {
         UiClickBlock::None => "no gate recorded",
@@ -4773,7 +4777,6 @@ fn click_block_phrase(gate: UiClickBlock) -> &'static str {
 }
 
 /// Rank an incident confidence so two claims can be composed by the weaker one.
-#[cfg(feature = "dev")]
 fn confidence_rank(confidence: IncidentConfidence) -> u8 {
     match confidence {
         IncidentConfidence::Exact => 5,
@@ -4787,7 +4790,6 @@ fn confidence_rank(confidence: IncidentConfidence) -> u8 {
 
 /// The weaker of two confidences: a later exact server report can never upgrade a weaker click
 /// link, and a click link can never upgrade an unverified refusal.
-#[cfg(feature = "dev")]
 fn weaker(a: IncidentConfidence, b: IncidentConfidence) -> IncidentConfidence {
     if confidence_rank(a) <= confidence_rank(b) {
         a
@@ -4801,7 +4803,6 @@ fn weaker(a: IncidentConfidence, b: IncidentConfidence) -> IncidentConfidence {
 /// A row is message identity: identical messages collapse across frames and the row time is a
 /// poll boundary. A message first retained after the click is a new appearance; one retained
 /// before the click is a repeat. Neither establishes that this click raised it.
-#[cfg(feature = "dev")]
 fn script_error_attachment(
     errors: &[(u64, u64, u64, u64)],
     vm_session: u64,
@@ -4832,7 +4833,6 @@ fn script_error_attachment(
     }
 }
 
-#[cfg(feature = "dev")]
 fn frame_stall_action(stage: &Stage) -> String {
     let label = match stage {
         Stage::UiClick { .. } => "UI click".to_owned(),
@@ -4849,7 +4849,6 @@ fn frame_stall_action(stage: &Stage) -> String {
     label.chars().take(160).collect()
 }
 
-#[cfg(feature = "dev")]
 impl History {
     /// A time-window association is a lead, not proof that a press caused a script error.
     ///
@@ -5279,6 +5278,7 @@ impl History {
         }
     }
 
+    #[cfg(feature = "dev")]
     pub fn inspector_snapshot(&mut self) -> &InspectorSnapshot {
         let stale = self
             .inspector_snapshot
@@ -6561,18 +6561,46 @@ impl History {
                     old_vm_session,
                     old_reload_generation,
                     new_reload_generation,
-                } => Some((old_vm_session, old_reload_generation, new_reload_generation)),
+                    content_revision,
+                    affected_inputs,
+                } => Some((
+                    old_vm_session,
+                    old_reload_generation,
+                    new_reload_generation,
+                    content_revision,
+                    affected_inputs,
+                )),
                 _ => None,
             });
         match (ring_reload, self.session_state.last_reload) {
-            (Some((old_vm_session, old_generation, new_generation)), _) => out.push(format!(
-                "last reload: old VM {:?}, generation {:?} -> {:?}",
-                old_vm_session, old_generation, new_generation
-            )),
-            (None, Some((seq, old_vm_session, old_generation, new_generation))) => {
+            (Some((old_vm_session, old_generation, new_generation, revision, scope)), _) => {
                 out.push(format!(
-                    "last reload: old VM {:?}, generation {:?} -> {:?} (recovered from bounded session state; row #{seq} evicted)",
-                    old_vm_session, old_generation, new_generation
+                    "last reload: old VM {:?}, generation {:?} -> {:?}, content revision {:?}, affected inputs: {}",
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    affected_inputs_summary(scope)
+                ))
+            }
+            (
+                None,
+                Some((
+                    seq,
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    scope,
+                )),
+            ) => {
+                out.push(format!(
+                    "last reload: old VM {:?}, generation {:?} -> {:?}, content revision {:?}, affected inputs: {} (recovered from bounded session state; row #{seq} evicted)",
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    affected_inputs_summary(scope)
                 ))
             }
             (None, None) => out.push("last reload: none retained".to_string()),
@@ -7249,6 +7277,8 @@ impl History {
                 .collect(),
             not_yet_instrumented,
             hotpatch_compiled: cfg!(feature = "hotpatch"),
+            export_compiled: true,
+            inspector_compiled: cfg!(feature = "dev"),
             export_and_inspector_compiled: cfg!(feature = "dev"),
             sampling: SamplingCoverage {
                 object_update_packets_seen: self.update_packets_seen(),
@@ -7795,7 +7825,6 @@ pub(crate) fn new_pair() -> (Source, History) {
         ui_dispatch_counter: AtomicU64::new(1),
         ui_dispatches: Mutex::new(VecDeque::with_capacity(8)),
         origin: Instant::now(),
-        #[cfg(feature = "dev")]
         run_id: format!(
             "{:x}-{:x}",
             std::time::SystemTime::now()
@@ -7803,7 +7832,6 @@ pub(crate) fn new_pair() -> (Source, History) {
                 .map_or(0, |duration| duration.as_nanos()),
             std::process::id()
         ),
-        #[cfg(feature = "dev")]
         asset_profile: if std::env::var_os("WM_ASSET_MANIFEST").is_some() {
             let name = std::env::var("WM_ASSET_PROFILE").unwrap_or_else(|_| "base".into());
             (!name.is_empty()
@@ -7815,11 +7843,8 @@ pub(crate) fn new_pair() -> (Source, History) {
         } else {
             Some("stock-discovery".into())
         },
-        #[cfg(feature = "dev")]
         candidate: CandidateIdentity::from_env(),
-        #[cfg(feature = "dev")]
         export_gate: Mutex::new(ExportStatus::Idle),
-        #[cfg(feature = "dev")]
         export_finished: Condvar::new(),
     }));
     let history = History {
@@ -7866,14 +7891,12 @@ pub(crate) fn install(app: &mut App) {
             )
                 .chain(),
         );
-    #[cfg(feature = "dev")]
     {
         app.add_systems(Last, auto_export_incidents.after(drain));
         crate::shutdown::on_app_exit(app, export_on_exit.after(drain).into_configs());
     }
 }
 
-#[cfg(feature = "dev")]
 fn resolve_protocol_mode(
     wrath_input: Option<&Res<crate::wrath::WrathInput>>,
     net_offline: Option<&Res<crate::net::NetOffline>>,
@@ -7887,14 +7910,12 @@ fn resolve_protocol_mode(
     }
 }
 
-#[cfg(feature = "dev")]
 #[derive(Default)]
 struct AutoExportState {
     last_exported_incidents_total: u64,
     last_export_secs: f64,
 }
 
-#[cfg(feature = "dev")]
 fn auto_export_incidents(
     history: Res<History>,
     stamp: Option<Res<benilla_world::build_id::BuildId>>,
@@ -7903,12 +7924,14 @@ fn auto_export_incidents(
     time: Res<Time<bevy::time::Real>>,
     mut state: Local<AutoExportState>,
 ) {
-    if crate::run_mode::unattended() || crate::local_state::home().is_none() {
-        return;
-    }
+    // Nothing recorded since the last export is the common frame: answer from the counter before
+    // touching the environment or the state root, so an idle player build pays one comparison.
     let total_incidents =
         (history.incidents.len() as u64).saturating_add(history.incidents_evicted);
     if total_incidents <= state.last_exported_incidents_total {
+        return;
+    }
+    if crate::run_mode::unattended() || crate::local_state::home().is_none() {
         return;
     }
     let now = time.elapsed_secs_f64();
@@ -7923,7 +7946,6 @@ fn auto_export_incidents(
     }
 }
 
-#[cfg(feature = "dev")]
 fn export_on_exit(
     mut history: ResMut<History>,
     stamp: Option<Res<benilla_world::build_id::BuildId>>,
@@ -8642,12 +8664,16 @@ pub(crate) fn drain_history(history: &mut History) {
                 old_vm_session,
                 old_reload_generation,
                 new_reload_generation,
+                content_revision,
+                affected_inputs,
             } => {
                 history.session_state.last_reload = Some((
                     seq,
                     old_vm_session,
                     old_reload_generation,
                     new_reload_generation,
+                    content_revision,
+                    affected_inputs,
                 ));
             }
             Stage::UiReloadLoaded {
@@ -9556,6 +9582,33 @@ mod tests {
         }
     }
 
+    /// A reload's trace row carries the committed content revision and the affected input paths,
+    /// and the human session summary prints both. The stage is separate from the VM-loaded row.
+    #[test]
+    fn a_reload_records_the_content_revision_and_scope() {
+        let (source, mut history) = new_pair();
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::UiReload {
+                old_vm_session: Some(7),
+                old_reload_generation: Some(0),
+                new_reload_generation: Some(1),
+                content_revision: Some(42),
+                affected_inputs: &["Interface\\FrameXML\\GlobalStrings.lua", "World\\Goober.m2"],
+            },
+        );
+        drain_all(&mut history);
+        let summary = history.session_transition_summaries();
+        let reload = summary
+            .iter()
+            .find(|line| line.starts_with("last reload:"))
+            .expect("the reload summary is retained");
+        assert!(reload.contains("Some(42)"), "{reload}");
+        assert!(reload.contains("GlobalStrings.lua"), "{reload}");
+        assert!(reload.contains("Goober.m2"), "{reload}");
+    }
+
     #[test]
     fn repeated_lua_rows_across_reload_reset_cursor_and_supersede_old_vm_projection() {
         let (source, mut history) = new_pair();
@@ -9583,6 +9636,8 @@ mod tests {
                 old_vm_session: Some(10),
                 old_reload_generation: Some(0),
                 new_reload_generation: Some(1),
+                content_revision: Some(7),
+                affected_inputs: &["Interface\\FrameXML\\GlobalStrings.lua"],
             },
         );
         source.advance_reload_generation();
@@ -10032,7 +10087,7 @@ mod tests {
 /// The one writer gate: a manual export, the `AppExit` export and a background export share it, so
 /// two snapshots can never interleave in the directory and the gate is never lost to a failed
 /// thread start. No sleeps: the writer handoffs are ordered by a barrier and channels.
-#[cfg(all(test, feature = "dev"))]
+#[cfg(test)]
 mod export_gate_tests {
     use super::*;
     use crate::local_state::test_env::{EnvGuard, ENV_LOCK};

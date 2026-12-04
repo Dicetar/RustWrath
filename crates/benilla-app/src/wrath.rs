@@ -5127,8 +5127,9 @@ fn wrath_pick_admission(
 
 /// Drains WM intents from the publisher worker, fences them against the adopted scope and
 /// deadline, maps them onto the existing `ClientCommand` owners and records them as in flight.
-/// Admission is answered `Accepted`; terminal states come from replies, scope loss or the
-/// deadline.
+/// Admission is answered `Accepted`; a non-cast intent is then answered `Sent` once its command
+/// owner accepts the mapped command (a cast's `Sent` comes from its observed START binding).
+/// Terminal states come from replies, scope loss or the deadline.
 fn wrath_wm_action_intake(
     mut actions: ResMut<WrathWmActions>,
     view: Res<WrathWorldView>,
@@ -5500,14 +5501,35 @@ fn wrath_wm_action_intake(
                 world_generation: request.world_generation,
             },
         );
+        // A cast is bound at its START edge by the native cast observer, so Sent comes later
+        // from that binding. Every other intent has no such edge; the command owner accepting
+        // the mapped command is its send milestone. Accepted remains admission, not success.
+        let cast = matches!(&request.intent, ActionIntent::Cast { .. });
+        let request_id = request.request_id;
         actions.answer(
-            request.request_id,
+            request_id.clone(),
             ActionStatus::Accepted,
             request.session_epoch,
             request.world_generation,
             revision,
             None,
         );
+        if !cast {
+            actions.answer_with_evidence(
+                request_id,
+                ActionStatus::Sent,
+                request.session_epoch,
+                request.world_generation,
+                revision,
+                Some(ActionEvidence {
+                    attempt_serial: None,
+                    cast_count: None,
+                    terminal: None,
+                    correlation: ActionCorrelation::Direct,
+                }),
+                Some("the command owner accepted the command".to_owned()),
+            );
+        }
     }
 
     // A dispatched intent with no authoritative reply by its deadline is Unknown, not success
@@ -7717,11 +7739,12 @@ fn translate_gameplay(
                     apply,
                 }],
                 None => {
-                    // Unsupported: gravity orders are for a vehicle or a scripted float, which
-                    // the shared mover does not model, so the order is neither applied nor acked.
+                    // Decoded but deferred: the reason is part of the forced-mode inventory,
+                    // because acking an order we cannot apply would tell the server a false state.
+                    let reason = wrath_move_mode_deferred_reason(mode);
                     warn!(
                         ?mode,
-                        apply, guid, "wrath: move mode has no mover owner; not acked"
+                        apply, guid, reason, "wrath: forced move mode deferred; not acked"
                     );
                     Vec::new()
                 }
@@ -7730,7 +7753,11 @@ fn translate_gameplay(
         WrathGameplayEvent::SplineMoveMode { mode, apply, guid } => match wrath_spline_mode(mode) {
             Some(mode) => vec![SessionEvent::SplineMoveMode { guid, mode, apply }],
             None => {
-                debug!(?mode, apply, guid, "wrath: spline mode has no motion owner");
+                let reason = wrath_spline_mode_deferred_reason(mode);
+                debug!(
+                    ?mode,
+                    apply, guid, reason, "wrath: forced spline mode deferred"
+                );
                 Vec::new()
             }
         },
@@ -7793,6 +7820,19 @@ fn wrath_move_mode(mode: gameplay::MoveMode) -> Option<benilla_protocol::message
     })
 }
 
+/// Why a mover order is decoded but not applied. Every deferred arm names a missing consumer, so
+/// the forced-mode inventory stays source-honest rather than silently acknowledging nothing.
+fn wrath_move_mode_deferred_reason(mode: gameplay::MoveMode) -> &'static str {
+    match mode {
+        gameplay::MoveMode::GravityDisabled => {
+            "MOVEFLAG_DISABLE_GRAVITY shares the shared LEVITATING bit, but the shared MoveMode \
+             has no gravity arm or CMSG_MOVE_GRAVITY_*_ACK builder; applying it would owe an ack \
+             the mover cannot send"
+        }
+        _ => "the shared mover has no owner for this forced mode",
+    }
+}
+
 /// The shared mode for a Wrath unit broadcast; `None` for flying and gravity.
 fn wrath_spline_mode(mode: gameplay::SplineMode) -> Option<benilla_protocol::messages::SplineMode> {
     use benilla_protocol::messages::SplineMode as Shared;
@@ -7806,6 +7846,22 @@ fn wrath_spline_mode(mode: gameplay::SplineMode) -> Option<benilla_protocol::mes
         Wrath::Swimming => Shared::Swimming,
         Wrath::Flying | Wrath::GravityDisabled => return None,
     })
+}
+
+/// Why a unit broadcast is decoded but not applied. A remote flyer still rides its own spline;
+/// neither arm has a reader in the selected Northshire scenario, and neither owes an ack.
+fn wrath_spline_mode_deferred_reason(mode: gameplay::SplineMode) -> &'static str {
+    match mode {
+        gameplay::SplineMode::Flying => {
+            "the shared SplineMode has no flying arm; a remote flyer's pose already rides its \
+             spline, and the selected scenario has no flying unit"
+        }
+        gameplay::SplineMode::GravityDisabled => {
+            "the shared SplineMode has no gravity arm; the broadcast has no ack and the selected \
+             scenario has no scripted float"
+        }
+        _ => "the shared mover has no owner for this forced mode",
+    }
 }
 
 fn wrath_group_member_flags(sub_group: u8, member_flags: u8) -> u8 {
@@ -14060,6 +14116,7 @@ fn apply_item_world(
             .is_some_and(|generation| generation.0 != remote.generation)
         {
             index.remove(&guid);
+            retire_wrath_generation(world, guid, entity);
             world.despawn(entity);
             existing = None;
         }
@@ -14149,6 +14206,26 @@ fn donor_unit_bytes_1(bytes_1: u32, bytes_2: u32) -> u32 {
 
 /// One 3.3.5 field delta: (guid, object type, [(field, value, mask)]).
 type FieldDiff = (u64, ObjectType, Vec<(u16, u32, u32)>);
+
+/// Retire the presentation bound to one object generation before its ECS entity is replaced.
+/// A GUID keeps its server identity across despawn/recreate, but the old object's presentation
+/// does not carry over: its aura anchors belong to the retired generation, the overhead name's
+/// plate is seated on the retired entity, and the target ring, hover, press pick and combat flash
+/// must stop naming it. Scope loss clears the same state wholesale (`changes.world_transferred`
+/// above); this is the per-entity edge. Only presentation is touched — the next digest creates
+/// the replacement under the same GUID.
+fn retire_wrath_generation(world: &mut World, guid: u64, entity: Entity) {
+    if let Some(mut anchors) = world.get_resource_mut::<WrathAuraAnchors>() {
+        anchors.by_guid.remove(&guid);
+    }
+    crate::target::retire_object_bindings(world, guid, entity);
+    let plate = world
+        .get_resource_mut::<crate::nameplates::Nameplates>()
+        .and_then(|mut plates| plates.forget_unit(entity));
+    if let Some(plate) = plate {
+        world.despawn(plate);
+    }
+}
 
 fn wrath_apply_world(world: &mut World) {
     let (
@@ -14719,6 +14796,7 @@ fn wrath_apply_world(world: &mut World) {
                 .is_some_and(|generation| generation.0 != remote.generation)
             {
                 index.0.remove(guid);
+                retire_wrath_generation(world, *guid, entity);
                 world.despawn(entity);
                 existing = None;
             }
@@ -15036,73 +15114,15 @@ fn wrath_apply_world(world: &mut World) {
                             }
                         }
                     }
-                } else if let (Some(pose), Some(server_flags)) =
-                    (remote.position, remote.move_flags)
-                {
-                    // Server correction is applied at rest only: while we are moving, the local
-                    // controller owns the pose and the next reduced stop/heartbeat reconciles it.
-                    const MOVING: u32 = W_FLAG_FORWARD
-                        | W_FLAG_BACKWARD
-                        | W_FLAG_STRAFE_LEFT
-                        | W_FLAG_STRAFE_RIGHT
-                        | W_FLAG_TURN_LEFT
-                        | W_FLAG_TURN_RIGHT
-                        | W_FLAG_FALLING;
-                    let local_flags = wrath_move_flags(
-                        world
-                            .get_resource::<crate::player::Player>()
-                            .map_or(0, crate::player::Player::move_flags),
-                    );
+                } else if let Some(pose) = remote.position {
                     // A reduced snapshot retains the last pose across unrelated field updates.
                     // Consume each new pose once, including while locally moving, so a later
                     // health/aura update cannot replay an old correction after terrain settling.
-                    let fresh_pose = consume_wrath_position(world, entity, pose);
-                    if fresh_pose && server_flags & MOVING == 0 && local_flags & MOVING == 0 {
-                        let bevy = wow_to_bevy([pose.x, pose.y, pose.z]);
-                        let current = world
-                            .get_resource::<crate::player::Player>()
-                            .map_or(Vec3::ZERO, |p| p.pos);
-                        if current.distance_squared(bevy) > 0.01 {
-                            let applied = if let Some(mut player) =
-                                world.get_resource_mut::<crate::player::Player>()
-                            {
-                                player.apply_server_pose(bevy, pose.o);
-                                true
-                            } else {
-                                false
-                            };
-                            if applied {
-                                if let Some(trace) =
-                                    world.get_resource::<crate::quest_trace::Source>()
-                                {
-                                    let scope = world
-                                        .get_resource::<WrathWorldView>()
-                                        .map(|v| (v.session_epoch, v.world_generation));
-                                    let distance = current.distance(bevy);
-                                    let distance_bucket = if distance <= 0.5 {
-                                        0
-                                    } else if distance <= 2.0 {
-                                        1
-                                    } else if distance <= 5.0 {
-                                        2
-                                    } else {
-                                        3
-                                    };
-                                    let (movement_seq, ambiguous) =
-                                        trace.movement_written_seq_unambiguous();
-                                    trace.clear_movement_writes_since_correction();
-                                    trace.observe(
-                                        scope,
-                                        None,
-                                        crate::quest_trace::Stage::MovementCorrectionApplied {
-                                            distance_bucket,
-                                            movement_seq,
-                                            ambiguous,
-                                        },
-                                    );
-                                }
-                            }
-                        }
+                    // The reference's update status writes a server-authored pose whether or not
+                    // the local controller is moving; the old rest-only gate dropped a near
+                    // teleport's correction while a movement key was held.
+                    if consume_wrath_position(world, entity, pose) {
+                        apply_self_server_pose(world, pose);
                     }
                 }
             }
@@ -15961,6 +15981,64 @@ fn consume_wrath_position(
     true
 }
 
+/// Adopt a server-authored pose for our own mover, moving or at rest.
+///
+/// The reference writes the status's pose into the live cell and the integrator base
+/// (`0x7c6420`); it does not consult the local motion word. The tolerance keeps a reduced echo
+/// inside `MovementTolerance::reconcile_tol_sq` from jittering the avatar, and the distance bucket
+/// is the session's configured one. Returns whether the pose was written.
+fn apply_self_server_pose(
+    world: &mut World,
+    pose: benilla_protocol_wrath::updates::PositionSnapshot,
+) -> bool {
+    let bevy = wow_to_bevy([pose.x, pose.y, pose.z]);
+    if !bevy.is_finite() || !pose.o.is_finite() {
+        warn!("wrath: ignoring a non-finite self pose {:?}", pose);
+        return false;
+    }
+    let Some(current) = world
+        .get_resource::<crate::player::Player>()
+        .map(|player| player.pos)
+    else {
+        return false;
+    };
+    let tolerance = world
+        .get_resource::<crate::net::motion::MovementTolerance>()
+        .copied()
+        .unwrap_or_default();
+    let distance_sq = current.distance_squared(bevy);
+    if distance_sq <= tolerance.reconcile_tol_sq {
+        return false;
+    }
+    let applied = if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
+        player.apply_server_pose(bevy, pose.o);
+        true
+    } else {
+        false
+    };
+    if !applied {
+        return false;
+    }
+    if let Some(trace) = world.get_resource::<crate::quest_trace::Source>() {
+        let scope = world
+            .get_resource::<WrathWorldView>()
+            .map(|v| (v.session_epoch, v.world_generation));
+        let distance_bucket = tolerance.distance_bucket(distance_sq.sqrt());
+        let (movement_seq, ambiguous) = trace.movement_written_seq_unambiguous();
+        trace.clear_movement_writes_since_correction();
+        trace.observe(
+            scope,
+            None,
+            crate::quest_trace::Stage::MovementCorrectionApplied {
+                distance_bucket,
+                movement_seq,
+                ambiguous,
+            },
+        );
+    }
+    true
+}
+
 fn default_speeds() -> MoveSpeeds {
     MoveSpeeds {
         walk: 2.5,
@@ -15972,12 +16050,6 @@ fn default_speeds() -> MoveSpeeds {
     }
 }
 
-const W_FLAG_FORWARD: u32 = 0x1;
-const W_FLAG_BACKWARD: u32 = 0x2;
-const W_FLAG_STRAFE_LEFT: u32 = 0x4;
-const W_FLAG_STRAFE_RIGHT: u32 = 0x8;
-const W_FLAG_TURN_LEFT: u32 = 0x10;
-const W_FLAG_TURN_RIGHT: u32 = 0x20;
 /// 12340 `MOVEMENTFLAG_ONTRANSPORT` (0x0200); the 1.12 client uses 0x02000000 for it, which
 /// 3.3.5 names `MOVEMENTFLAG_FLYING`.
 const W_FLAG_ONTRANSPORT: u32 = 0x200;
@@ -17055,6 +17127,7 @@ fn run_recorded_session(
                         ),
                         None => benilla_wm_native::AurasObservation::unknown(),
                     };
+                    let (content_revision, content_status) = content_publication();
                     Ok(Some(SnapshotOwned {
                         casting: crate::wrath_native::cast_observation(self.native, player_guid),
                         channeling: crate::wrath_native::channel_observation(
@@ -17068,6 +17141,8 @@ fn run_recorded_session(
                             snapshot.world_generation,
                         ),
                         auras,
+                        content_revision,
+                        content_status,
                         snapshot,
                     }))
                 }
@@ -17085,6 +17160,8 @@ fn run_recorded_session(
         channeling: benilla_wm_native::ChannelObservation,
         last_cast_end: benilla_wm_native::LastCastEndObservation,
         auras: benilla_wm_native::AurasObservation,
+        content_revision: Option<u64>,
+        content_status: Option<benilla_wm_native::ContentStatus>,
     }
     impl benilla_wm_native::ProducerSnapshot for SnapshotOwned {
         fn session_epoch(&self) -> u64 {
@@ -17199,6 +17276,42 @@ fn run_recorded_session(
         fn area_id(&self) -> Option<u32> {
             self.snapshot.area_id
         }
+        fn content_revision(&self) -> Option<u64> {
+            self.content_revision
+        }
+        fn content_status(&self) -> Option<benilla_wm_native::ContentStatus> {
+            self.content_status
+        }
+    }
+
+    /// The content revision the running client actually serves, read from the same profile reader
+    /// the reload seam swaps. `None` when this route has no profile reader (the 1.12 path).
+    fn content_publication() -> (Option<u64>, Option<benilla_wm_native::ContentStatus>) {
+        let Some(reader) =
+            benilla_assets::ProfileAssetReader::registered(benilla_assets::MPQ_SOURCE)
+        else {
+            return (None, None);
+        };
+        let revision = reader.revision_serial();
+        if revision == 0 {
+            // A poisoned revision lock is not a publishable content identity.
+            return (None, None);
+        }
+        let status = reader.content_status().map(|(_, status)| match status {
+            benilla_assets::ContentRevisionStatus::Delivered => {
+                benilla_wm_native::ContentStatus::Delivered
+            }
+            benilla_assets::ContentRevisionStatus::Validated => {
+                benilla_wm_native::ContentStatus::Validated
+            }
+            benilla_assets::ContentRevisionStatus::Applied => {
+                benilla_wm_native::ContentStatus::Applied
+            }
+            benilla_assets::ContentRevisionStatus::Failed => {
+                benilla_wm_native::ContentStatus::Failed
+            }
+        });
+        (Some(revision), status)
     }
 
     if let Some(multiclass) = &multiclass {
@@ -18998,6 +19111,14 @@ fn run_recorded_session(
                 feed.push_event(WrathFeedEvent::ExportSkipped(format!("{e}")));
             }
         }
+        if let Some(publisher) = publisher.as_ref() {
+            for offer in publisher.take_content_offers() {
+                info!(
+                    "wrath: WM content offer {} version {} hash {} scope {:?} (intake only; not applied)",
+                    offer.package_id, offer.version, offer.content_hash, offer.scope
+                );
+            }
+        }
         if session.phase() != phase_before {
             feed.push_event(WrathFeedEvent::Phase {
                 phase: session.phase(),
@@ -19290,6 +19411,170 @@ mod tests {
         // A replacement entity must not inherit the previous entity's receipt.
         let replacement = world.spawn_empty().id();
         assert!(consume_wrath_position(&mut world, replacement, pose));
+    }
+
+    /// The reference's update status writes a server-authored pose into the live cell and the
+    /// integrator base without consulting the local motion word (`0x7c6420`); the old rest-only
+    /// gate dropped a near-teleport's correction for as long as a movement key was held. A moving
+    /// mover takes the pose on the same call, a reduced echo inside the session tolerance does not
+    /// jitter it, and the corrected distance is traced in the session's own bucket.
+    #[test]
+    fn a_moving_correction_snaps_pose_and_traces() {
+        use crate::net::motion::MovementTolerance;
+        use crate::player::Player;
+        use benilla_protocol_wrath::updates::PositionSnapshot;
+
+        let (source, mut history) = crate::quest_trace::new_pair();
+        let mut world = World::new();
+        let mut player = Player::default();
+        player.pos = Vec3::ZERO;
+        player.set_move_flags_for_test(crate::creature_anim::move_flags::FORWARD);
+        world.insert_resource(player);
+        world.insert_resource(source);
+        world.insert_resource(super::command_tap_tests::view(0x22));
+        {
+            let mut view = world.resource_mut::<WrathWorldView>();
+            view.session_epoch = 3;
+            view.world_generation = 4;
+        }
+        // A session-tuned record: 6 yd is bucket 2 here, bucket 3 under the 0.5/2/5 yd defaults.
+        world.insert_resource(MovementTolerance {
+            reconcile_tol_sq: 7.716e-4,
+            distance_buckets: [1.0, 3.0, 8.0],
+        });
+
+        let pose = PositionSnapshot {
+            x: 6.0,
+            y: 0.0,
+            z: 0.0,
+            o: 0.5,
+        };
+        assert!(
+            apply_self_server_pose(&mut world, pose),
+            "a moving mover takes the server pose, as the reference's update status does"
+        );
+        let player = world.resource::<Player>();
+        assert_eq!(player.pos, wow_to_bevy([6.0, 0.0, 0.0]));
+        assert!(
+            (player.facing() - 0.5).abs() < f32::EPSILON,
+            "the pose's facing comes with it"
+        );
+        assert_eq!(
+            player.move_flags(),
+            crate::creature_anim::move_flags::FORWARD,
+            "the local motion word is not a gate and is not rewritten"
+        );
+
+        // A reduced echo within the session tolerance arms nothing, so the avatar does not jitter.
+        let echo = PositionSnapshot { x: 6.01, ..pose };
+        assert!(
+            !apply_self_server_pose(&mut world, echo),
+            "a sub-tolerance echo is not a correction"
+        );
+        assert_eq!(world.resource::<Player>().pos, wow_to_bevy([6.0, 0.0, 0.0]));
+
+        for _ in 0..8 {
+            crate::quest_trace::drain_history(&mut history);
+        }
+        let rows = history.movement_correction_attribution();
+        assert!(
+            rows.iter().any(|row| row.contains("distance_bucket=2")),
+            "the correction is traced in the configured bucket, not the default: {rows:?}"
+        );
+        assert_eq!(
+            rows.len(),
+            1,
+            "the sub-tolerance echo adds no second correction: {rows:?}"
+        );
+    }
+
+    /// Every forced mode the 12340 decoder owns is either translated to the shared mover (applied,
+    /// and acked because the order carries a counter) or named as deferred with the consumer it is
+    /// missing. The classifiers list every variant without a wildcard, so a newly decoded opcode
+    /// cannot be silently ignored: it fails to compile until it is classified.
+    #[test]
+    fn each_forced_mode_opcode_decoded_and_acked_or_deferred() {
+        use benilla_protocol_wrath::gameplay::{MoveMode, SplineMode};
+
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        enum Class {
+            Applied,
+            Deferred,
+        }
+
+        fn move_mode_class(mode: MoveMode) -> Class {
+            match mode {
+                MoveMode::Root
+                | MoveMode::WaterWalk
+                | MoveMode::FeatherFall
+                | MoveMode::Hover
+                | MoveMode::CanFly => Class::Applied,
+                MoveMode::GravityDisabled => Class::Deferred,
+            }
+        }
+        fn spline_mode_class(mode: SplineMode) -> Class {
+            match mode {
+                SplineMode::Root
+                | SplineMode::WaterWalk
+                | SplineMode::FeatherFall
+                | SplineMode::Hover
+                | SplineMode::WalkMode
+                | SplineMode::Swimming => Class::Applied,
+                SplineMode::Flying | SplineMode::GravityDisabled => Class::Deferred,
+            }
+        }
+
+        for mode in [
+            MoveMode::Root,
+            MoveMode::WaterWalk,
+            MoveMode::FeatherFall,
+            MoveMode::Hover,
+            MoveMode::CanFly,
+            MoveMode::GravityDisabled,
+        ] {
+            let shared = wrath_move_mode(mode);
+            assert_eq!(
+                shared.is_some(),
+                move_mode_class(mode) == Class::Applied,
+                "a mode order owes an ack, so an unwritten one must be deferred: {mode:?}"
+            );
+            if shared.is_none() {
+                let reason = wrath_move_mode_deferred_reason(mode);
+                assert_ne!(
+                    reason, "the shared mover has no owner for this forced mode",
+                    "{mode:?} is deferred without naming its missing consumer"
+                );
+                assert!(
+                    reason.contains("ack"),
+                    "a deferred order must say why no ack is sent: {reason}"
+                );
+            }
+        }
+
+        for mode in [
+            SplineMode::Root,
+            SplineMode::WaterWalk,
+            SplineMode::FeatherFall,
+            SplineMode::Hover,
+            SplineMode::WalkMode,
+            SplineMode::Swimming,
+            SplineMode::Flying,
+            SplineMode::GravityDisabled,
+        ] {
+            let shared = wrath_spline_mode(mode);
+            assert_eq!(
+                shared.is_some(),
+                spline_mode_class(mode) == Class::Applied,
+                "a unit broadcast has no ack, so an unread one must be named: {mode:?}"
+            );
+            if shared.is_none() {
+                let reason = wrath_spline_mode_deferred_reason(mode);
+                assert_ne!(
+                    reason, "the shared mover has no owner for this forced mode",
+                    "{mode:?} is deferred without naming its missing reader"
+                );
+            }
+        }
     }
 
     fn wrath_swing(hit_info: u32, school: u32) -> WrathGameplayEvent {
@@ -22309,9 +22594,112 @@ mod scoped_delivery_tests {
     }
 }
 
+/// The typed WM action intake's send milestones. Source-level cases only: no build, client or
+/// server run is claimed here.
+#[cfg(test)]
+mod wm_action_intake_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn actions() -> (
+        WrathWmActions,
+        Sender<ActionRequest>,
+        Receiver<ActionResult>,
+    ) {
+        let (requests_tx, requests_rx) = crossbeam_channel::unbounded();
+        let (_cancels_tx, cancels_rx) = crossbeam_channel::unbounded::<String>();
+        let (results_tx, results_rx) = crossbeam_channel::unbounded();
+        (
+            WrathWmActions {
+                requests: requests_rx,
+                cancels: cancels_rx,
+                results: results_tx,
+                pending: BTreeMap::new(),
+                cancelled: Vec::new(),
+                last_cast_spell: None,
+                next_admission: 1,
+                received: 0,
+                refused: 0,
+                completed: 0,
+            },
+            requests_tx,
+            results_rx,
+        )
+    }
+
+    fn world(actions: WrathWmActions, commands: Sender<ClientCommand>) -> World {
+        let view = WrathWorldView {
+            phase: Some(Phase::InWorld),
+            session_epoch: 7,
+            world_generation: 3,
+            player_guid: 0x11,
+            state_revision: 9,
+            ..WrathWorldView::default()
+        };
+        let mut world = World::new();
+        world.insert_resource(actions);
+        world.insert_resource(view);
+        world.insert_resource(NetCommands(commands));
+        world
+    }
+
+    /// A non-cast intent reports the command owner's acceptance as `Sent` before any server
+    /// reply, with direct evidence and no cast attempt: the milestone is a dispatch witness, not
+    /// gameplay completion.
+    #[test]
+    fn wm_action_sent_milestone_non_cast() {
+        let (actions, requests, results) = actions();
+        let (commands_tx, commands_rx) = crossbeam_channel::unbounded();
+        let mut world = world(actions, commands_tx);
+
+        requests
+            .send(ActionRequest {
+                request_id: "attack-1".to_owned(),
+                session_epoch: 7,
+                world_generation: 3,
+                player_guid: 0x11,
+                deadline_unix_ms: 0,
+                intent: ActionIntent::AttackStart { guid: 0x22 },
+            })
+            .unwrap();
+        world
+            .run_system_once(wrath_wm_action_intake)
+            .expect("the intake runs");
+
+        assert!(
+            matches!(
+                commands_rx.try_recv(),
+                Ok(ClientCommand::AttackSwing { guid }) if guid == 0x22
+            ),
+            "the mapped command reached its owner"
+        );
+
+        let answers: Vec<ActionResult> = results.try_iter().collect();
+        assert_eq!(
+            answers.first().map(|answer| answer.status),
+            Some(ActionStatus::Accepted),
+            "admission is answered first"
+        );
+        let sent = answers
+            .iter()
+            .find(|answer| answer.status == ActionStatus::Sent)
+            .expect("the send milestone is answered");
+        assert_eq!(sent.request_id, "attack-1");
+        assert_eq!((sent.session_epoch, sent.world_generation), (7, 3));
+        assert_eq!(sent.observed_state_revision, Some(9));
+        let evidence = sent.evidence.as_ref().expect("Sent carries evidence");
+        assert_eq!(evidence.correlation, ActionCorrelation::Direct);
+        assert_eq!(evidence.attempt_serial, None);
+        assert_eq!(evidence.cast_count, None);
+        assert_eq!(evidence.terminal, None);
+        assert!(!ActionStatus::Sent.is_terminal());
+    }
+}
+
 #[cfg(test)]
 mod field_audit_tests {
     use super::*;
+    use crate::target::Selection;
     use benilla_protocol_wrath::fields;
 
     /// The store's value at `index` only when it was delivered: `ObjectFields`' own reader is
@@ -22404,6 +22792,157 @@ mod field_audit_tests {
         p.extend(audit_pack_guid(guid));
         p.extend(audit_values_wire(values));
         p
+    }
+
+    fn audit_destroy_packet(guid: u64) -> Vec<u8> {
+        let mut p = guid.to_le_bytes().to_vec();
+        p.push(1); // on-death flag; the reducer does not use it here
+        p
+    }
+
+    /// A destroy and a create under the same GUID between two applies: the reducer advances the
+    /// GUID's generation while the ECS still holds the old object, which is exactly the
+    /// per-entity generation edge `wrath_apply_world` retires.
+    fn audit_generation_step(
+        session: &mut SessionState,
+        world: &mut World,
+        guid: u64,
+        create: &[u8],
+        at: i64,
+    ) -> (Entity, Entity) {
+        let old = world.resource::<GuidIndex>().0[&guid];
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_DESTROY_OBJECT,
+                &audit_destroy_packet(guid),
+                at,
+            )
+            .expect("destroy object");
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                create,
+                at + 1,
+            )
+            .expect("recreate object");
+        assert_eq!(session.world().generation_of(guid), 1);
+        audit_step(session, world);
+        let new = world.resource::<GuidIndex>().0[&guid];
+        (old, new)
+    }
+
+    /// A generation change retires the old object's presentation aura anchors. The replacement
+    /// under the same GUID starts with no anchor, rather than inheriting the retired generation's
+    /// `GetTime` instant.
+    #[test]
+    fn wrath_generation_change_clears_aura_anchors() {
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &create,
+                2,
+            )
+            .expect("reduce unit");
+        let mut world = audit_world();
+        world.init_resource::<WrathAuraAnchors>();
+        audit_step(&session, &mut world);
+        {
+            let mut anchors = world.resource_mut::<WrathAuraAnchors>();
+            anchors
+                .by_guid
+                .insert(UNIT, (0, BTreeMap::from([(0u8, (7u64, 42.5f64))])));
+        }
+        assert_eq!(
+            world.resource::<WrathAuraAnchors>().ui_received_at(UNIT, 0),
+            Some(42.5)
+        );
+
+        let (old, new) = audit_generation_step(&mut session, &mut world, UNIT, &create, 3);
+
+        assert!(
+            world.get_entity(old).is_err(),
+            "old generation is despawned"
+        );
+        assert_ne!(new, old, "the replacement is a fresh ECS entity");
+        assert_eq!(world.get::<WrathGeneration>(new).map(|g| g.0), Some(1));
+        assert_eq!(
+            world.resource::<WrathAuraAnchors>().ui_received_at(UNIT, 0),
+            None,
+            "the retired generation's anchor does not survive"
+        );
+        assert!(
+            !world
+                .resource::<WrathAuraAnchors>()
+                .by_guid
+                .contains_key(&UNIT),
+            "the GUID's anchor row is removed, not merely emptied"
+        );
+    }
+
+    /// The same edge clears the target ring, mouseover, press pick and combat flash bindings to
+    /// the retired entity, while the last-target gesture history survives.
+    #[test]
+    fn wrath_generation_change_clears_target_binding() {
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        const LAST: u64 = 0xF130_0000_0000_0099;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &create,
+                2,
+            )
+            .expect("reduce unit");
+        let mut world = audit_world();
+        world.init_resource::<Selection>();
+        world.init_resource::<crate::target::Hovered>();
+        world.init_resource::<crate::target::CombatFlash>();
+        audit_step(&session, &mut world);
+        let old = world.resource::<GuidIndex>().0[&UNIT];
+        *world.resource_mut::<Selection>() = Selection {
+            target: Some(old),
+            guid: Some(UNIT),
+            lit: Some(old),
+            last: Some(LAST),
+        };
+        *world.resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+            target: Some(old),
+            guid: Some(UNIT),
+            ..Default::default()
+        };
+        world.resource_mut::<crate::target::CombatFlash>().unit = Some(old);
+
+        let (retired, new) = audit_generation_step(&mut session, &mut world, UNIT, &create, 3);
+
+        assert!(world.get_entity(retired).is_err());
+        assert_ne!(new, retired, "the replacement is a fresh ECS entity");
+        let selection = *world.resource::<Selection>();
+        assert_eq!(selection.target, None, "the ring loses its old subject");
+        assert_eq!(selection.guid, None, "no rebind to the new generation");
+        assert_eq!(selection.lit, None, "the old highlight is not relit");
+        assert_eq!(
+            selection.last,
+            Some(LAST),
+            "the last-target history is not a presentation binding"
+        );
+        assert_eq!(world.resource::<crate::target::Hovered>().target, None);
+        assert_eq!(world.resource::<crate::target::CombatFlash>().unit, None);
     }
 
     fn audit_session(player_guid: u64) -> SessionState {

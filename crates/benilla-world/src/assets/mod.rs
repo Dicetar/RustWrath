@@ -83,14 +83,17 @@ fn open_world_assets(mut commands: Commands, device: Res<RenderDevice>) {
             if let Some(profile) = profile.as_deref() {
                 let report = crate::route_assets::required_inputs(
                     crate::route_assets::ROUTE_INPUTS,
-                    |path| {
-                        chain
-                            .find_file_archive(path)
-                            .and_then(|archive| archive.file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                    },
+                    |path| crate::route_assets::served_archive(&chain, path),
                 );
                 crate::route_assets::log_required_inputs(profile, &report);
+                if let Err(missing) = crate::route_assets::require_route_inputs(&report) {
+                    error!(
+                        "refusing profile `{profile}` before the world opens: {missing}; \
+                         the world stays closed rather than streaming partial route terrain. \
+                         Restore the named archive(s) or select a complete profile."
+                    );
+                    return;
+                }
             }
             commands.insert_resource(WorldAssets::open(chain, light_buf));
         }
