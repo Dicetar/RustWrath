@@ -578,6 +578,10 @@ impl CallHost for ScriptCallHost<'_, '_> {
         self.appliers.spell_queries().known(id, pet)
     }
 
+    fn spell_classification(&mut self, id: u32) -> Option<u8> {
+        self.appliers.spell_queries().classification(id)
+    }
+
     fn spell_cooldown(&mut self, id: u32, pet: bool) -> Option<(i64, u32, bool)> {
         self.appliers.spell_queries().cooldown(id, pet)
     }

@@ -258,6 +258,14 @@ impl SpellQueries<'_, '_> {
         }
     }
 
+    /// `SpellRec::IsHelpfulOrHarmful` (`0x007FE1B0`) for the existing `Spell.dbc` catalog:
+    /// 1 helpful, 2 harmful, 0 neither. `None` while the catalog is unavailable or the id is not
+    /// a row, which the native turns into nil.
+    pub(crate) fn classification(&self, id: u32) -> Option<u8> {
+        let spells = self.spells.as_deref()?;
+        Some(spells.catalog.get(id)?.helpful_or_harmful())
+    }
+
     /// `GetTradeSkillListLink(spellId)` (`0x5DB060`)'s inputs for our profession `id`, from the
     /// owners the open window reads ([`crate::ui_tradeskill::own_link_source`]).
     pub(crate) fn trade_skill_link_source(&self, id: u32) -> Option<TradeSkillLinkSource> {

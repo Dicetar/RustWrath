@@ -170,6 +170,7 @@ return function(is_frame_wrapper)
         "strsub", "strtrim", "strupper",
         "sort", "tinsert", "tremove", "tconcat", "wipe", "newtable", "scrub",
         "GetFrameHandle", "IsFrameHandle", "SecureCmdOptionParse",
+        "GetActionInfo", "IsHelpfulSpell", "IsHarmfulSpell",
         "GetActionBarPage", "GetBonusBarOffset", "GetShapeshiftForm", "HasAction",
         "IsShiftKeyDown", "IsControlKeyDown", "IsAltKeyDown", "IsModifierKeyDown",
         "IsMouseButtonDown", "IsMounted", "IsSwimming", "IsFlying", "IsFlyableArea",
@@ -724,6 +725,65 @@ mod tests {
             )
             .unwrap();
         assert!(ok);
+    }
+
+    /// The Bartender auto-assist snippet calls `GetActionInfo` and the two spell classifiers
+    /// inside the restricted environment, so all three must be on its allowlist.
+    #[test]
+    fn the_restricted_environment_exposes_the_auto_assist_queries() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        let ok: bool = s
+            .eval(
+                r#"
+                local f = CreateFrame("Frame", "RestrictedAssistFrame", nil, "SecureHandlerStateTemplate")
+                f:Execute([[
+                    assert(type(GetActionInfo) == "function")
+                    assert(type(IsHelpfulSpell) == "function")
+                    assert(type(IsHarmfulSpell) == "function")
+                ]])
+                return true
+                "#,
+            )
+            .unwrap();
+        assert!(ok);
+    }
+
+    /// The secure handle's `SetBindingClick`/`ClearBindings` helpers call the new
+    /// `SetOverrideBindingClick`/`ClearOverrideBindings` globals, so a secure bar's bindings
+    /// land in the binding owner instead of being silently dropped.
+    #[test]
+    fn a_secure_handle_set_binding_click_reaches_the_binding_owner() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.run(
+            r#"
+            local bar = CreateFrame("Frame", "HandleBindingBar", UIParent, "SecureHandlerStateTemplate")
+            local handle = GetFrameHandle(bar)
+            handle:SetBindingClick(false, "CTRL-5", "HandleBindingButton", "LeftButton")
+            "#,
+        )
+        .unwrap();
+        assert!(
+            s.binding_keys()
+                .iter()
+                .any(|(key, command)| key.as_str() == "CTRL-5"
+                    && command.as_str() == "CLICK HandleBindingButton:LeftButton"),
+            "{:?}",
+            s.binding_keys()
+        );
+        s.run(
+            r#"
+            local handle = GetFrameHandle(HandleBindingBar)
+            handle:ClearBindings()
+            "#,
+        )
+        .unwrap();
+        assert!(
+            !s.binding_keys()
+                .iter()
+                .any(|(key, _)| key.as_str() == "CTRL-5"),
+            "{:?}",
+            s.binding_keys()
+        );
     }
 
     #[test]
