@@ -4,10 +4,11 @@
 
 **Blocked by:** 01.
 
-**Status:** loader/sample pass done 2026-10-24; OPEN children: M2 external-skin implementation + version census, Northshire WMO/doodad pinning, neighbor-tile pinning, empirical client load-order verification
+**Status:** loader/sample pass done 2026-10-24; M2 version/external-skin route census done 2026-12-04 (docs/baseline/route-assets.md); OPEN children: M2 external-skin implementation, Northshire WMO/doodad pinning, neighbor-tile pinning, empirical client load-order verification
 
 - [x] Loader honors owner's .disabled toggles; never renames/deletes user patches
 - [x] Route asset dependency list closed (v1) (nothing silently missing)
 - [x] Sample-verified M2/skin layout findings recorded (v264, external skins) (embedded vs external)
+- [x] M2 version and external-skin census across base and wm-hd (2026-12-04; `docs/baseline/route-assets.md`)
 - [x] Elwynn liquid format established: MH2O only, no MCLQ
 - [x] Provenance-tagged resolution demoed (WMBridge = WmOnly) by classifying one deliberately introduced custom-patch asset
