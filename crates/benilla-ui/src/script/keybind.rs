@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use mlua::{Lua, MultiValue, Value};
+use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::bindings_xml::{Binding, ModifiedClick};
 
@@ -161,6 +161,71 @@ pub(crate) struct KeybindState {
     requests: Vec<KeybindRequest>,
     /// The 3.3.5a modified clicks, held per set beside the keys ([`clicks`]).
     pub(crate) clicks: clicks::ClickState,
+    /// The 3.3.5a override bindings, keyed by chord and owner ([`OverrideState`]).
+    overrides: OverrideState,
+}
+
+/// One override binding entry: the frame that owns it and the command it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OverrideEntry {
+    owner: u64,
+    command: String,
+}
+
+/// The 3.3.5a override bindings: per key, the two priority lists, each head-first. The active
+/// entry is the head of priority 1, else priority 0 (`OVERRIDEKEYBINDING::GetActiveBinding`,
+/// `0x0055E5E0`); `SetOverrideBinding` removes the owner's old entry from both lists before it
+/// adds the new one (`0x005603D0`), and `ClearOverrideBindings` walks every key
+/// (`0x005604F0`).
+#[derive(Clone, Default)]
+struct OverrideState {
+    by_key: HashMap<String, [Vec<OverrideEntry>; 2]>,
+}
+
+impl OverrideState {
+    /// `CGUIBindings::SetOverrideBinding` (`0x00563480`): a nil or empty command removes the
+    /// owner's entry on this key and adds nothing.
+    fn set(&mut self, owner: u64, priority: bool, key: &str, command: Option<&str>) {
+        let key = key.to_ascii_uppercase();
+        let lists = self.by_key.entry(key.clone()).or_default();
+        for list in lists.iter_mut() {
+            list.retain(|entry| entry.owner != owner);
+        }
+        if let Some(command) = command.filter(|command| !command.is_empty()) {
+            let priority = if priority { 1 } else { 0 };
+            lists[priority].insert(
+                0,
+                OverrideEntry {
+                    owner,
+                    command: command.to_owned(),
+                },
+            );
+        }
+        if lists.iter().all(Vec::is_empty) {
+            self.by_key.remove(&key);
+        }
+    }
+
+    /// `CGUIBindings::ClearOverrideBindings` (`0x005604F0`): every key's entry for `owner`.
+    fn clear(&mut self, owner: u64) {
+        for lists in self.by_key.values_mut() {
+            for list in lists.iter_mut() {
+                list.retain(|entry| entry.owner != owner);
+            }
+        }
+        self.by_key
+            .retain(|_, lists| lists.iter().any(|list| !list.is_empty()));
+    }
+
+    /// The key's active command: priority 1's head, else priority 0's.
+    fn active(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.by_key.iter().filter_map(|(key, lists)| {
+            lists[1]
+                .first()
+                .or_else(|| lists[0].first())
+                .map(|entry| (key.as_str(), entry.command.as_str()))
+        })
+    }
 }
 
 impl KeybindState {
@@ -406,9 +471,24 @@ impl super::UiScript {
         model.keybinds.signal_owed = true;
     }
 
-    /// The live keys as `(chord, command)` in bind order, for dispatch.
+    /// The keys the dispatcher probes as `(chord, command)`, in bind order: the live table, with
+    /// every active override binding laid over it. An override key with no base binding is added;
+    /// the reference's `GetKeyBinding` consults `m_overrideBindings` before the live set
+    /// (`0x00562140`).
     pub fn binding_keys(&self) -> Vec<KeyBinding> {
-        self.model_mut().keybinds.live.clone()
+        let model = self.model_mut();
+        let kb = &model.keybinds;
+        let mut out = kb.live.clone();
+        for (key, command) in kb.overrides.active() {
+            match out
+                .iter_mut()
+                .find(|(bound, _)| bound.eq_ignore_ascii_case(key))
+            {
+                Some((_, bound_command)) => *bound_command = command.to_owned(),
+                None => out.push((key.to_owned(), command.to_owned())),
+            }
+        }
+        out
     }
 
     /// The live table as `(command, chords)`: every declared command in registration order, then
@@ -532,6 +612,66 @@ fn action_for_key(lua: &Lua, key: &str) -> String {
         .to_string()
 }
 
+/// The frame a 3.3.5a click name resolves to, `GetClickFrame`'s lookup (`0x00564130`): the
+/// global's table when it is a live frame wrapper whose own name is `name`, else `None`. The
+/// reference caches the hit in `s_clickFrames`; the cache is only an optimisation, so the same
+/// frame is answered without it.
+fn click_frame(lua: &Lua, name: &str) -> Option<Table> {
+    let Value::Table(table) = lua.globals().raw_get::<Value>(name).ok()? else {
+        return None;
+    };
+    if !super::wrath_security::is_frame_wrapper(&Value::Table(table.clone())) {
+        return None;
+    }
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    match super::binding_abi::handle_name(&model, &table) {
+        Some(Some(frame_name)) if frame_name == name => Some(table),
+        _ => None,
+    }
+}
+
+/// `CGUIBindings::ExecKey`'s `CLICK <frame>:<button>` arm (`0x0055F860`, `0x00563150`): resolve the
+/// name with `GetClickFrame`, then run the button's click on the release. The host has no
+/// `OnLayerMouseDown`/`OnLayerMouseUp` pair, so its one click slot (`click_button`) runs on the
+/// release, where `OnClick` fires.
+pub(super) fn run_click_command(lua: &Lua, command: &str, down: bool) -> mlua::Result<bool> {
+    let Some(rest) = command.get(6..) else {
+        return Ok(false);
+    };
+    let Some((name, button)) = rest.split_once(':') else {
+        return Ok(false);
+    };
+    // The reference excludes the current world frame from a `CLICK` command
+    // (`0x00563150`, `frame != CGWorldFrame::s_currentWorldFrame`).
+    if name.eq_ignore_ascii_case("WorldFrame") {
+        return Ok(false);
+    }
+    let Some(table) = click_frame(lua, name) else {
+        return Ok(false);
+    };
+    if down {
+        return Ok(true);
+    }
+    let handle = super::object::frame_handle_of(lua, &table)?;
+    let id = lua
+        .app_data_mut::<Model>()
+        .expect("model app_data")
+        .frame_id(handle);
+    super::button::click_button(lua, id, button, false, false);
+    Ok(true)
+}
+
+/// The frame a `SetOverrideBinding*` owner argument names. The reference reads `[0]` as a
+/// `CSimpleFrame` and raises its usage line for anything else (`UIBindings_Scripts.cpp:200-214`);
+/// `resolve_frame_wrapper` also accepts the restricted handle the secure-handler helper passes.
+fn override_owner(lua: &Lua, value: Value, usage: &'static str) -> mlua::Result<u64> {
+    let Some(table) = super::wrath_security::resolve_frame_wrapper(lua, &value)? else {
+        return Err(mlua::Error::runtime(usage));
+    };
+    let handle = super::object::frame_handle_of(lua, &table)?;
+    Ok(handle.fingerprint_bits())
+}
+
 /// The binding globals. `GetBinding(i)` answers the row's name and then every key bound to it
 /// (`0x4b7f60`: `1 + matches` values), so a `HEADER_*` row answers its name alone, which the stock
 /// window reads as three names (`Blizzard_BindingUI.lua:84`, `:87`). Only `GetNumBindings` and
@@ -647,6 +787,90 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )?;
         clicks::install(lua)?;
+
+        // `GetClickFrame(name)` (`0x00564130`): the frame for the click name, nil when the
+        // global is absent, not a frame, or a frame under another name.
+        lua.globals().set(
+            "GetClickFrame",
+            lua.create_function(|lua, name: Value| {
+                let name =
+                    super::binding_abi::string_arg(lua, name, r#"Usage: GetClickFrame("name")"#)?;
+                Ok(click_frame(lua, &name))
+            })?,
+        )?;
+        // `SetBindingClick(key, buttonName[, mouseButton][, mode])` (`0x00563940`): stores the
+        // `CLICK <buttonName>:<mouseButton>` command on the current set, defaulting the mouse
+        // button to `LeftButton`, signals `UPDATE_BINDINGS`, and answers 1; a refused key
+        // answers nil. The host has one command per key, so the mode argument is not modelled.
+        lua.globals().set(
+            "SetBindingClick",
+            lua.create_function(
+                |lua, (key, button, mouse, _mode): (Value, Value, Option<Value>, Option<Value>)| {
+                    let usage =
+                        r#"Usage: SetBindingClick("KEY", "buttonName"[, "mouseButton"][, mode])"#;
+                    let key = super::binding_abi::string_arg(lua, key, usage)?;
+                    let button = super::binding_abi::string_arg(lua, button, usage)?;
+                    let mouse = mouse
+                        .as_ref()
+                        .and_then(|value| super::binding_abi::optional_string(lua, value))
+                        .unwrap_or_else(|| "LeftButton".to_string());
+                    let command = format!("CLICK {button}:{mouse}");
+                    let ok = super::tick::verb(lua, |model| {
+                        let ok = model.keybinds.set_binding(&key, Some(&command));
+                        if ok {
+                            KeybindState::signal(model);
+                        }
+                        ok
+                    });
+                    Ok(if ok { Some(1) } else { None })
+                },
+            )?,
+        )?;
+        // `SetOverrideBindingClick(owner, isPriority, key, buttonName[, mouseButton])`
+        // (`0x00563F10`): the override twin of `SetBindingClick`, with the owner's old entry on
+        // that key removed first (`0x005603D0`). Returns no values.
+        lua.globals().set(
+            "SetOverrideBindingClick",
+            lua.create_function(
+                |lua,
+                 (owner, priority, key, button, mouse): (
+                    Value,
+                    Option<Value>,
+                    Value,
+                    Value,
+                    Option<Value>,
+                )| {
+                    let usage = r#"Usage: SetOverrideBindingClick(owner, isPriority, "KEY", "buttonName"[, "mouseButton"])"#;
+                    let owner = override_owner(lua, owner, usage)?;
+                    let key = super::binding_abi::string_arg(lua, key, usage)?;
+                    let button = super::binding_abi::string_arg(lua, button, usage)?;
+                    let mouse = mouse
+                        .as_ref()
+                        .and_then(|value| super::binding_abi::optional_string(lua, value))
+                        .unwrap_or_else(|| "LeftButton".to_string());
+                    let priority = super::binding_abi::bool_or_default(priority.as_ref(), false);
+                    let command = format!("CLICK {button}:{mouse}");
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    model
+                        .keybinds
+                        .overrides
+                        .set(owner, priority, &key, Some(&command));
+                    model.keybinds.generation += 1;
+                    Ok(())
+                },
+            )?,
+        )?;
+        // `ClearOverrideBindings(owner)` (`0x005604F0`): every key's entry for that frame.
+        lua.globals().set(
+            "ClearOverrideBindings",
+            lua.create_function(|lua, owner: Value| {
+                let owner = override_owner(lua, owner, "Usage: ClearOverrideBindings(owner)")?;
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                model.keybinds.overrides.clear(owner);
+                model.keybinds.generation += 1;
+                Ok(())
+            })?,
+        )?;
     }
     // The set's copy into the live table (`0x4b8252` → `0x4b6310`, destination 3) signals
     // `UPDATE_BINDINGS` (`0x4b649d`) before the verb returns. The set is read by `tonumber`
@@ -1255,6 +1479,129 @@ mod tests {
         assert!(s.execute_binding("MOVEFORWARD", false).unwrap());
         assert!(!s.execute_binding("TOGGLESTATS", true).unwrap());
         assert_eq!(s.eval::<i64>("return JUMPS").unwrap(), 1);
+    }
+
+    /// The dispatch view of one chord: the base key or an active override, whichever wins.
+    fn command_for(s: &UiScript, key: &str) -> Option<String> {
+        s.binding_keys()
+            .into_iter()
+            .find(|(bound, _)| bound.eq_ignore_ascii_case(key))
+            .map(|(_, command)| command)
+    }
+
+    /// `GetClickFrame(name)` (`0x00564130`): the global's live frame when its own name matches,
+    /// nil for a missing or non-frame global, and the Wrath-only name.
+    #[test]
+    fn get_click_frame_answers_the_named_frame_and_nil_elsewhere() {
+        let s = wrath_script();
+        s.run(r#"CreateFrame("Frame", "ClickTarget") NotAFrame = 1"#)
+            .unwrap();
+        assert!(s
+            .eval::<bool>(r#"return GetClickFrame("ClickTarget") == ClickTarget"#)
+            .unwrap());
+        assert!(s
+            .eval::<bool>(r#"return GetClickFrame("Missing") == nil"#)
+            .unwrap());
+        assert!(s
+            .eval::<bool>(r#"return GetClickFrame("NotAFrame") == nil"#)
+            .unwrap());
+        let err = s.run("GetClickFrame()").unwrap_err().to_string();
+        assert!(err.contains(r#"Usage: GetClickFrame("name")"#), "{err}");
+        let vanilla = UiScript::new().unwrap();
+        assert!(
+            vanilla.eval::<bool>("return GetClickFrame == nil").unwrap(),
+            "the 1.12.1 surface has no click-frame verb"
+        );
+    }
+
+    /// `SetBindingClick` (`0x00563940`): stores `CLICK <button>:<mouse>`, defaults the mouse
+    /// button to `LeftButton`, signals and answers 1, and the stored command clicks the frame.
+    #[test]
+    fn set_binding_click_stores_and_dispatches_a_click_command() {
+        let s = wrath_script();
+        s.run(
+            r#"
+            ClickMe = CreateFrame("Button", "ClickMe")
+            Clicked = 0
+            ClickMe:SetScript("OnClick", function() Clicked = Clicked + 1 end)
+            R = SetBindingClick("CTRL-1", "ClickMe", "LeftButton")
+            R2 = SetBindingClick("CTRL-2", "ClickMe")
+            "#,
+        )
+        .unwrap();
+        assert_eq!(s.eval::<i64>("return R").unwrap(), 1);
+        assert_eq!(
+            s.eval::<Vec<String>>(r#"return { GetBindingKey("CLICK ClickMe:LeftButton") }"#)
+                .unwrap(),
+            vec!["CTRL-1".to_string(), "CTRL-2".to_string()],
+            "the explicit and default mouse button compose the same command"
+        );
+        assert!(s
+            .execute_binding("CLICK ClickMe:LeftButton", false)
+            .unwrap());
+        assert_eq!(s.eval::<i64>("return Clicked").unwrap(), 1);
+        assert!(
+            s.eval::<bool>(r#"return SetBindingClick("NOT A KEY", "ClickMe") == nil"#)
+                .unwrap(),
+            "a refused key answers nil, as SetBinding does"
+        );
+        let err = s.run("SetBindingClick('CTRL-3')").unwrap_err().to_string();
+        assert!(err.contains("Usage: SetBindingClick"), "{err}");
+    }
+
+    /// `SetOverrideBindingClick` (`0x00563F10`) and `ClearOverrideBindings` (`0x005604F0`):
+    /// the override lays over the live key, priority 1 beats priority 0, and clearing one owner
+    /// leaves the other's entry.
+    #[test]
+    fn override_click_bindings_overlay_dispatch_and_clear_per_owner() {
+        let s = wrath_script();
+        s.run(
+            r#"
+            Owner = CreateFrame("Frame", "OverrideOwner")
+            Other = CreateFrame("Frame", "OtherOwner")
+            First = CreateFrame("Button", "OverrideFirst")
+            Second = CreateFrame("Button", "OverrideSecond")
+            FirstClicks = 0
+            SecondClicks = 0
+            First:SetScript("OnClick", function() FirstClicks = FirstClicks + 1 end)
+            Second:SetScript("OnClick", function() SecondClicks = SecondClicks + 1 end)
+            SetOverrideBindingClick(Owner, false, "CTRL-3", "OverrideFirst", "LeftButton")
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            command_for(&s, "CTRL-3"),
+            Some("CLICK OverrideFirst:LeftButton".to_string()),
+            "an override key with no base binding joins the dispatch view"
+        );
+        s.run(r#"SetOverrideBindingClick(Other, true, "CTRL-3", "OverrideSecond", "LeftButton")"#)
+            .unwrap();
+        assert_eq!(
+            command_for(&s, "CTRL-3"),
+            Some("CLICK OverrideSecond:LeftButton".to_string()),
+            "priority 1 wins over priority 0"
+        );
+        assert!(s
+            .execute_binding("CLICK OverrideSecond:LeftButton", false)
+            .unwrap());
+        assert_eq!(s.eval::<i64>("return SecondClicks").unwrap(), 1);
+
+        s.run("ClearOverrideBindings(Other)").unwrap();
+        assert_eq!(
+            command_for(&s, "CTRL-3"),
+            Some("CLICK OverrideFirst:LeftButton".to_string()),
+            "clearing the priority owner uncovers the other owner's entry"
+        );
+        s.run("ClearOverrideBindings(Owner)").unwrap();
+        assert_eq!(command_for(&s, "CTRL-3"), None);
+
+        let err = s.run("ClearOverrideBindings({})").unwrap_err().to_string();
+        assert!(err.contains("Usage: ClearOverrideBindings(owner)"), "{err}");
+        let err = s
+            .run(r#"SetOverrideBindingClick({}, false, "CTRL-4", "OverrideFirst")"#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Usage: SetOverrideBindingClick"), "{err}");
     }
 }
 

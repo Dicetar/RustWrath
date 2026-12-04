@@ -149,6 +149,12 @@ impl UiScript {
     pub fn execute_binding(&self, command: &str, down: bool) -> mlua::Result<bool> {
         let _event = protected::raise(self.lua(), Event::Binding);
         super::host::unheld(&self.lua, || {
+            if command
+                .get(..6)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("CLICK "))
+            {
+                return super::keybind::run_click_command(&self.lua, command, down);
+            }
             super::keybind::run_command(&self.lua, command, down)
         })
     }

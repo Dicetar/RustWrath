@@ -66,6 +66,12 @@ pub trait CallHost {
         None
     }
 
+    /// `SpellRec::IsHelpfulOrHarmful` (`0x007FE1B0`) over the existing spell catalog: 1
+    /// helpful, 2 harmful, 0 neither. `None` with no spell owner behind this host.
+    fn spell_classification(&mut self, _id: u32) -> Option<u8> {
+        None
+    }
+
     /// What `CGTradeSkillInfo::GetTradeSkillListLink(spellId)` (`0x5DB060`) encodes for the
     /// active player's profession `spell_id`, whether or not its window is open: `None` where the
     /// reference answers false (no player, no record, `Effect[0]` not `SPELL_EFFECT_TRADE_SKILL`,
