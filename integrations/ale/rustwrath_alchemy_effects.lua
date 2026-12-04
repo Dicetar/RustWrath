@@ -276,7 +276,7 @@ function E.ensure_shapes()
     -- post-processing runs once per run instead of once per shape.
     local rows = {}
     for _, s in ipairs(SHAPES) do
-        table.insert(rows, { id = s.id, sql = shape_sql })
+        table.insert(rows, { id = s.id, sql = shape_sql, row = s })
     end
     for _, base in ipairs(THROW_BASES) do
         table.insert(rows, { id = THROWS[base].id, sql = throw_sql, row = THROWS[base] })
@@ -1114,4 +1114,89 @@ end
 
 E.NOT_LIVE = NOT_LIVE
 E.SHAPE_ID = SHAPE_ID
+
+-- Extension API for the wave files (rustwrath_alchemy_w<N>_*.lua): they load after this file
+-- (alphabetical) and before the engine's setup event, so what they register is in place when the
+-- shapes are made live and the recipes are built.
+--   E.define(id, apply, ward)  an effect's behaviour; apply/ward get (unit, strength, amount, ms,
+--                              brew) like the built-in ones. The effect's data row (name, texts,
+--                              anchor, harmful) goes into RUSTWRATH_ALCHEMY_DATA.effects.
+--   E.shape(s)                 a spell_dbc shape with a FIXED id (each wave file owns a block of
+--                              858200-859999; never positional, so load order can't move ids):
+--                              { id, key, from = E.CLONE.<kind>, aura, misc, school, set = {column =
+--                              value}, display = { name, icon } }. Cast it with E.cast(unit, key,
+--                              amount, ms).
+--   E.pct(s, per, cap), E.cast, E.knock(unit, s, brew, shift, forward), E.CLONE: shared helpers.
+E.define = q
+E.pct = pct
+E.cast = cast
+E.knock = knock
+E.CLONE = { self_aura = CLONE_SELF_AURA, dot = CLONE_DOT, hot = CLONE_HOT, nuke = CLONE_NUKE,
+    heal = CLONE_HEAL }
+
+-- Damage and heal hubs: every wave file adds its rewrite here instead of registering its own
+-- hook, so two effects on one hit chain cleanly (each sees the amount the previous one left).
+-- fn(attacker_or_healer, victim_or_receiver, amount) returns a new amount or nil. The hooks fire
+-- for every damage or heal that has a source (Unit::DealDamage / HealBySpell), before health
+-- changes; a failing fn is skipped and logged once.
+local DAMAGE_FNS, HEAL_FNS, FAILED = {}, {}, {}
+local function chain(list, a, b, amount)
+    local v = amount
+    for i, fn in ipairs(list) do
+        local ok, r = pcall(fn, a, b, v)
+        if ok then
+            if type(r) == "number" then
+                v = math.max(0, math.floor(r + 0.5))
+            end
+        elseif not FAILED[fn] then
+            FAILED[fn] = true
+            log("damage/heal hub: handler " .. i .. " failed: " .. tostring(r))
+        end
+    end
+    if v ~= amount then
+        return v
+    end
+end
+function E.on_damage(fn)
+    table.insert(DAMAGE_FNS, fn)
+end
+function E.on_heal(fn)
+    table.insert(HEAL_FNS, fn)
+end
+RegisterPlayerEvent(66, function(_, attacker, victim, damage) -- PLAYER_EVENT_ON_DAMAGE
+    if #DAMAGE_FNS > 0 then
+        return chain(DAMAGE_FNS, attacker, victim, damage)
+    end
+end)
+RegisterAllCreatureEvent(7, function(_, attacker, victim, damage) -- ALL_CREATURE_EVENT_ON_DAMAGE
+    if #DAMAGE_FNS > 0 then
+        return chain(DAMAGE_FNS, attacker, victim, damage)
+    end
+end)
+RegisterPlayerEvent(65, function(_, healer, receiver, gain) -- PLAYER_EVENT_ON_HEAL
+    if #HEAL_FNS > 0 then
+        return chain(HEAL_FNS, healer, receiver, gain)
+    end
+end)
+RegisterAllCreatureEvent(6, function(_, healer, receiver, gain) -- ALL_CREATURE_EVENT_ON_HEAL
+    if #HEAL_FNS > 0 then
+        return chain(HEAL_FNS, healer, receiver, gain)
+    end
+end)
+
+function E.shape(s)
+    if not s.id or not s.key or s.id < 858200 or s.id > 859999 then
+        log("shape refused (needs a key and a fixed id in 858200-859999): " .. tostring(s.key))
+        return
+    end
+    if SHAPE_ID[s.key] then
+        return -- already registered this load
+    end
+    table.insert(SHAPES, s)
+    SHAPE_ID[s.key] = s.id
+    if s.display then
+        DISPLAY[s.key] = s.display
+    end
+end
+
 return E
