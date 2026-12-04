@@ -337,7 +337,7 @@ fn run_wrap_before(
                 &wrap.before,
                 args.clone(),
             )?;
-            let newbutton = out.get(0).cloned().unwrap_or(Value::Nil);
+            let newbutton = out.front().cloned().unwrap_or(Value::Nil);
             if matches!(&newbutton, Value::Boolean(false)) {
                 return Ok(WrapStep::Halt);
             }
@@ -428,7 +428,7 @@ fn run_drag_before(
     let mut pre_args = vec![button];
     if let Ok(Value::Function(get_cursor)) = lua.globals().get::<Value>("GetCursorInfo") {
         if let Ok(values) = get_cursor.call::<MultiValue>(()) {
-            pre_args.extend(values.into_iter());
+            pre_args.extend(values);
         }
     }
     let out = run_restricted(
@@ -439,7 +439,7 @@ fn run_drag_before(
         &wrap.before,
         pre_args,
     )?;
-    match out.get(0).cloned().unwrap_or(Value::Nil) {
+    match out.front().cloned().unwrap_or(Value::Nil) {
         Value::Boolean(false) => Ok(WrapStep::Halt),
         Value::Nil => Ok(WrapStep::Continue {
             args,
@@ -511,7 +511,7 @@ fn message_at(values: &MultiValue, index: usize) -> Option<Value> {
 }
 
 fn vetoed(values: &MultiValue) -> bool {
-    matches!(values.get(0), Some(Value::Boolean(false)))
+    matches!(values.front(), Some(Value::Boolean(false)))
 }
 
 /// `SecureHandlers.lua`'s `PickupAny`: the drag `preBody` return selects the cursor gesture and

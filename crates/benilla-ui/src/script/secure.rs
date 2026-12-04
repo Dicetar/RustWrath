@@ -963,7 +963,7 @@ mod tests {
                     if self:GetAttribute("veto") then return false end
                     return nil, "after"
                 ]], [[
-                    self:SetAttribute("post-message", (select(1, ...)))
+                    self:SetAttribute("post-message", message)
                 ]])
                 "#,
             )
