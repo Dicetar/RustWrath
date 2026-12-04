@@ -1,5 +1,7 @@
 # 32 — WM publishes a client-content revision and rolls it back
 
+**Status (2026-12-04 audit):** Open — there is no content-delivery frame and no package identity/version/hash/scope: the inbound `ServerFrame` still handles only Ack/ActionRequest/ActionCancel/HealthAck/Error, and `stage_content_revision` computes no digest and retains no previous revision. The client-side tickets (identity, ContentOffer, status, rollback, mode gate) are all unlanded; the WM sender half is outside this repository.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C17. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

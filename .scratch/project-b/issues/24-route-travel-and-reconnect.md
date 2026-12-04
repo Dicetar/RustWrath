@@ -1,5 +1,7 @@
 # 24 — Complete route travel, chat and reconnect
 
+**Status (2026-12-04 audit):** Partly done — scope/reconnect handling is present (session reconnect merge `e8596f764`, bounded session delivery, worldport/loading discard) and WM publisher retirement exists. Open: the ten-minute route, water/structure/entity/selection/chat exercise, disconnect/return and a map transition all need the owner's live run; no raw scenario identity is recorded.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C09. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

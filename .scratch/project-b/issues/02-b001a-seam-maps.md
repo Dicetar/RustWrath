@@ -1,5 +1,7 @@
 # 02 — B-001A: three extension seam maps
 
+**Status (2026-12-04 audit):** Done — `docs/baseline/seam-maps.md` exists with all four checklist items (movement/building/spaces tables, quantified server rejection, missing hooks plus restart need).
+
 **What to build:** three one-page tables (movement, building, generated spaces) mapping each feature to existing owners: input/intent path, locomotion/collision owner, replication, persistence, WM observation, missing hook, restart need today. Movement owners to inspect: MovementHandler, WorldSession movement info, unit spline/granted-movement code. Building: wm_bridge spawn actions, GO templates, vmap/mmap pipeline (which GO types get server collision). Spaces: map/instance system, vmap/mmap generation path. Bounded: maps only, no designs, no implementation.
 
 **Blocked by:** 01 (identity pairing).

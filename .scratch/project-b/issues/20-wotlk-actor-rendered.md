@@ -1,5 +1,7 @@
 # 20 — Render and animate a route WotLK actor
 
+**Status (2026-12-04 audit):** Partly done — the base-profile Kobold Vermin display test landed (`943748272`, `c1d9fd830`; `crates/benilla-assets/src/lib.rs:618-690`) and external `.skin` loading is implemented (`crates/benilla-assets/src/m2.rs:272-283`), but all five acceptance items still need the owner's visual run. Source tickets remain: v264 track key windows, M2 error diagnostics and the M2 variant ledger. Several hashes cited in the body (`7948ff536`, `40301815c`, `a453bc19a`, `78622e362`, `15c0ff7aa`, `1893640a9`) are not on `origin/main`; cite the landed pair above.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C05. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

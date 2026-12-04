@@ -1,5 +1,7 @@
 # 30 — Change WM selection A to B and roll back live
 
+**Status (2026-12-04 audit):** Open — blocked by 29; `ActionIntent::SetActionSlot` and a logical-action→spell binding do not exist, and the WM binding/rollback/proof work lives in `D:/WOW/wm-project` outside this repository. No A/B/rollback or PID/binary-identity evidence.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C15. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

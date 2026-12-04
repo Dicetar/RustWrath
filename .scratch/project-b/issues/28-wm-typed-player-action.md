@@ -1,5 +1,7 @@
 # 28 — WM performs one typed player action with human override
 
+**Status (2026-12-04 audit):** Partly done — the typed `ActionIntent`/`ActionRequest`/`ActionStatus` path and scope/deadline/duplicate validation are wired in `benilla-wm-native` plus `crates/benilla-app/src/wrath.rs`. Open: non-cast actions have no `Sent` milestone (`ActionStatus::Sent` is emitted only by cast binding, `wrath.rs:1717`), and one real action plus one refusal still need the owner's server run.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C13. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

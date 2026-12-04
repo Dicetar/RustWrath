@@ -1,5 +1,7 @@
 # 29 — Publish one immutable Spellwright revision through WM
 
+**Status (2026-12-04 audit):** Open — no WM publication adapter exists: `ActionIntent` has no publication variant and the Rust tree has no Spellwright submission path. The previously cited `docs/opencode/live-change-integration.md` was retired as stale by `da654b846`; the source gaps must be re-grounded. The dispatcher is an owner decision (new native seam vs server rebuild).
+
 **Status:** ready-for-agent
 
 **Plan reference:** C14. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).
