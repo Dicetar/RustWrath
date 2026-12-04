@@ -2211,14 +2211,19 @@ local function on_damage(attacker, victim, amount)
         local k = key(victim)
         if not F.bruise_at["u" .. k] or age(F.bruise_at["u" .. k]) >= 1000 then
             F.bruise_at["u" .. k] = now()
-            soon(victim, 1, function(x) x:DurabilityPointLossForEquipSlot(math.random(0, 18)) end)
+            -- Durability is a Player method; creatures have no gear to wear down.
+            soon(victim, 1, function(x)
+                if x:IsPlayer() then x:DurabilityPointLossForEquipSlot(math.random(0, 18)) end
+            end)
         end
     end
     if (is_creature(attacker) or attacker_pvp) and state("unmake", key(attacker)) then
         local k = key(attacker)
         if not F.bruise_at["a" .. k] or age(F.bruise_at["a" .. k]) >= 1000 then
             F.bruise_at["a" .. k] = now()
-            soon(attacker, 1, function(x) x:DurabilityPointLossForEquipSlot(C.MAIN_HAND) end)
+            soon(attacker, 1, function(x)
+                if x:IsPlayer() then x:DurabilityPointLossForEquipSlot(C.MAIN_HAND) end
+            end)
         end
     end
     -- L36 Rupture Grass: now and then a weapon slips from a softened grip.
