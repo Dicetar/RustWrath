@@ -270,6 +270,8 @@ pub struct CommittedContentRevision {
     pub chain: benilla_formats::Chain,
     pub archives: Vec<ContentArchive>,
     pub inputs: Vec<ValidatedContentInput>,
+    /// The revision this commit replaced, kept until the caller proves the post-commit load.
+    previous: ActiveRevision,
 }
 
 impl CommittedContentRevision {
@@ -280,6 +282,32 @@ impl CommittedContentRevision {
             describe_archives(&self.archives)
         )
     }
+
+    /// Split the synchronous chain from the token that can restore the revision this commit
+    /// replaced. A caller that swaps the chain before loading takes this token so a load failure
+    /// can put both the profile and the chain back at one point.
+    pub fn into_chain_and_rollback(self) -> (benilla_formats::Chain, ContentRevisionRollback) {
+        let Self {
+            serial,
+            chain,
+            previous,
+            ..
+        } = self;
+        (
+            chain,
+            ContentRevisionRollback {
+                previous,
+                committed_serial: serial,
+            },
+        )
+    }
+}
+
+/// The revision a [`CommittedContentRevision`] replaced, and the serial it committed. Handed to
+/// [`ProfileAssetReader::rollback_content_revision`] when the post-commit UI load fails.
+pub struct ContentRevisionRollback {
+    previous: ActiveRevision,
+    committed_serial: u64,
 }
 
 fn describe_archives(archives: &[ContentArchive]) -> String {
@@ -433,16 +461,42 @@ impl ProfileAssetReader {
             .write()
             .map_err(|_| ContentRevisionError::Lock)?;
         check_commit_base(base, active.serial)?;
-        *active = ActiveRevision {
-            profile: Arc::new(profile),
-            serial,
-        };
+        let previous = std::mem::replace(
+            &mut *active,
+            ActiveRevision {
+                profile: Arc::new(profile),
+                serial,
+            },
+        );
         Ok(CommittedContentRevision {
             serial,
             chain,
             archives,
             inputs,
+            previous,
         })
+    }
+
+    /// Restore the revision a commit replaced, undoing the profile half of that commit. The
+    /// caller swaps the synchronous chain back with the returned chain in the same step. Refused
+    /// when another commit has landed since, so two reloads never mix revision state.
+    pub fn rollback_content_revision(
+        &self,
+        rollback: ContentRevisionRollback,
+    ) -> std::result::Result<u64, ContentRevisionError> {
+        let mut active = self
+            .active
+            .write()
+            .map_err(|_| ContentRevisionError::Lock)?;
+        if active.serial != rollback.committed_serial {
+            return Err(ContentRevisionError::Superseded {
+                staged_base: rollback.committed_serial,
+                active: active.serial,
+            });
+        }
+        let restored = rollback.previous.serial;
+        *active = rollback.previous;
+        Ok(restored)
     }
 
     /// Candidate-first reload: a failed reopen leaves the existing profile active.
@@ -920,5 +974,114 @@ mod tests {
             text.contains("common.mpq"),
             "the missing archive is named: {text}"
         );
+    }
+
+    /// A real profile for the commit/rollback tests, or `None` where no install is present. The
+    /// manifest lists the install's root archives so `Profile::open` exercises the same reader the
+    /// reload seam uses.
+    fn installed_profile_reader(tag: &str) -> Option<(ProfileAssetReader, PathBuf)> {
+        let data = benilla_formats::wow_data_or_skip!(None);
+        let mut names: Vec<String> = std::fs::read_dir(&data)
+            .ok()?
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.to_ascii_lowercase().ends_with(".mpq"))
+            .collect();
+        names.sort_by_key(|name| name.to_ascii_lowercase());
+        names.dedup();
+        if names.is_empty() {
+            return None;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("benilla-profile-{}-{tag}", std::process::id()));
+        std::fs::create_dir_all(&dir).ok()?;
+        let manifest = dir.join("manifest.txt");
+        let mut text = String::new();
+        for name in &names {
+            text.push_str("stock ");
+            text.push_str(name);
+            text.push('\n');
+        }
+        std::fs::write(&manifest, text).ok()?;
+        ProfileAssetReader::open(&data, &manifest, "test")
+            .ok()
+            .map(|reader| (reader, dir))
+    }
+
+    /// A corrupt asset in the request's affected scope is refused by the same
+    /// `ContentInputKind::check` staging uses, before the live UI is touched.
+    #[test]
+    fn a_corrupt_affected_asset_refuses_the_reload() {
+        let error = validate_input_from(
+            ContentInput::new("World\\Goober.m2"),
+            true,
+            found("patch-w.mpq", 4),
+            || Ok(b"XXXX".to_vec()),
+        )
+        .expect_err("a corrupt affected model refuses the revision");
+        assert!(matches!(error, ContentRevisionError::InvalidInput { .. }));
+        assert!(error.to_string().contains("World\\Goober.m2"), "{error}");
+        assert!(error.to_string().contains("MD20"), "{error}");
+    }
+
+    /// The same validation accepts a coherent affected model and reports the archive it came from.
+    #[test]
+    fn a_clean_affected_asset_stages() {
+        let ok = validate_input_from(
+            ContentInput::new("World\\Goober.m2"),
+            true,
+            found("patch-w.mpq", 8),
+            || Ok(b"MD20data".to_vec()),
+        )
+        .expect("a coherent affected model stages");
+        assert_eq!(ok.input.kind, ContentInputKind::Model);
+        assert_eq!(ok.input.path, "World\\Goober.m2");
+        assert!(ok.served.is_some(), "the winning archive is recorded");
+    }
+
+    /// A post-commit load failure restores the profile half of the commit.
+    #[test]
+    fn a_failed_load_after_commit_restores_the_previous_revision() {
+        let Some((reader, dir)) = installed_profile_reader("rollback") else {
+            return;
+        };
+        let previous = reader.revision_serial();
+        let staged = reader
+            .stage_content_revision(&[])
+            .expect("the installed profile stages");
+        let committed = reader
+            .commit_content_revision(staged)
+            .expect("the candidate commits");
+        let committed_serial = committed.serial;
+        let (_, rollback) = committed.into_chain_and_rollback();
+        assert_eq!(reader.revision_serial(), committed_serial);
+        let restored = reader
+            .rollback_content_revision(rollback)
+            .expect("the rollback restores the previous revision");
+        assert_eq!(restored, previous);
+        assert_eq!(reader.revision_serial(), previous);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A successful post-commit load leaves the new revision active: it drops the rollback token
+    /// without applying it.
+    #[test]
+    fn a_successful_load_keeps_the_new_revision() {
+        let Some((reader, dir)) = installed_profile_reader("kept") else {
+            return;
+        };
+        let previous = reader.revision_serial();
+        let staged = reader
+            .stage_content_revision(&[])
+            .expect("the installed profile stages");
+        let committed = reader
+            .commit_content_revision(staged)
+            .expect("the candidate commits");
+        let committed_serial = committed.serial;
+        assert_ne!(committed_serial, previous);
+        drop(committed.into_chain_and_rollback());
+        assert_eq!(reader.revision_serial(), committed_serial);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
