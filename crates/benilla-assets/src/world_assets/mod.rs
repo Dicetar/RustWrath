@@ -607,6 +607,17 @@ impl SpriteCaches {
         self.resample_sources.clear();
     }
 
+    /// Drop every decoded sprite after a content-revision commit: the paths now resolve through
+    /// the replacement chain, so a hit or miss from the old revision must not be served again.
+    fn clear(&mut self) {
+        self.sprites = Opened::default();
+        self.tiled = Opened::default();
+        self.resampled.clear();
+        self.resample_sources.clear();
+        self.portraits = Opened::default();
+        self.masks = Opened::default();
+    }
+
     /// Drop every miss and every `Interface\AddOns\` entry, when the AddOns folder changes: a path
     /// asked before it existed gets a second look, and a loose file shadows the chain's
     /// ([`read_loose_or_chain`]); any other hit came from the chain and stays.
@@ -666,6 +677,18 @@ impl<T> LockRecover<T> for Mutex<T> {
     }
 }
 
+/// Clear the decoded caches a content-revision commit makes stale. Split out from
+/// [`WorldAssets::evict_content_caches`] so the exact set is testable without a GPU-backed store.
+fn clear_decoded_caches(
+    textures: &mut SpatialCache<(String, bool, bool), Handle<Image>>,
+    model_materials: &mut SpatialCache<MaterialKey, Handle<WowModelMaterial>>,
+    cache: &mut SpriteCaches,
+) {
+    textures.clear();
+    model_materials.clear();
+    cache.clear();
+}
+
 impl WorldAssets {
     /// Open the store over an opened patch chain. `shared_light` is a raw `Buffer`, not the
     /// client's `SharedLightBuffer`, which keeps this crate below the renderer.
@@ -723,6 +746,29 @@ impl WorldAssets {
     fn sync_loose(&mut self) {
         let generation = self.loose.install.as_ref().map(|c| c.generation());
         self.cache.sync(generation);
+    }
+
+    /// Replace the open patch chain at a content-revision commit, returning the chain it replaced
+    /// so a post-commit load failure can swap it back. Readers already holding the old chain keep
+    /// reading it until they drop it.
+    pub fn swap_chain(&self, chain: Chain) -> Chain {
+        match self.chain.lock() {
+            Ok(mut active) => std::mem::replace(&mut *active, chain),
+            Err(poisoned) => std::mem::replace(&mut *poisoned.into_inner(), chain),
+        }
+    }
+
+    /// Drop the decoded GPU and dependency caches a content-revision commit invalidates. The
+    /// world textures and materials would otherwise keep serving the old archives, and the UI
+    /// sprite caches hold decoded hits and misses from them; both re-read through
+    /// [`Self::swap_chain`]'s new chain on the next request. Client-computed sprites do not come
+    /// from the chain and stay.
+    pub fn evict_content_caches(&mut self) {
+        clear_decoded_caches(
+            &mut self.textures,
+            &mut self.model_materials,
+            &mut self.cache,
+        );
     }
 
     /// Decode and upload a BLP once per path and wrap; later requests share the handle.
@@ -1794,5 +1840,55 @@ mod tests {
         }
         // One read each of the two files, and none of a name that is not there.
         assert_eq!(probe.header_reads.get(), 2);
+    }
+
+    /// A content commit drops the decoded world art, so the next request re-reads through the
+    /// replacement chain rather than serving a texture or material from the old revision.
+    #[test]
+    fn a_reload_evicts_the_texture_and_material_caches() {
+        let mut textures = SpatialCache::default();
+        textures.insert(
+            ("interface\\icons\\foo".to_string(), false, false),
+            Handle::<Image>::default(),
+        );
+        let mut materials = SpatialCache::default();
+        materials.insert(MaterialKey::Fallback(false), Handle::default());
+        let mut sprites = SpriteCaches::default();
+        clear_decoded_caches(&mut textures, &mut materials, &mut sprites);
+        assert!(textures.is_empty(), "decoded textures are dropped");
+        assert!(materials.is_empty(), "deduped materials are dropped");
+    }
+
+    /// The UI sprite caches hold hits and misses decoded from the chain; a commit drops every one
+    /// so a path resolved against the old archives is not served again.
+    #[test]
+    fn a_reload_drops_the_ui_sprite_caches() {
+        let mut cache = SpriteCaches::default();
+        let hit = Some(Handle::<Image>::default());
+        cache
+            .sprites
+            .insert("ui".into(), LooseOpen::Index, hit.clone());
+        cache
+            .tiled
+            .insert("tile".into(), LooseOpen::Index, hit.clone());
+        cache
+            .portraits
+            .insert("portrait".into(), LooseOpen::Index, hit.clone());
+        cache
+            .masks
+            .insert("mask".into(), LooseOpen::Archives, hit.clone());
+        cache.resampled.insert(("ui".into(), 4, 4), hit.clone());
+        cache
+            .resample_sources
+            .insert("ui".into(), Some((4, 4, vec![0; 64])));
+        let mut textures = SpatialCache::default();
+        let mut materials = SpatialCache::default();
+        clear_decoded_caches(&mut textures, &mut materials, &mut cache);
+        assert!(cache.sprites.get(&"ui".to_string()).is_none());
+        assert!(cache.tiled.get(&"tile".to_string()).is_none());
+        assert!(cache.portraits.get(&"portrait".to_string()).is_none());
+        assert!(cache.masks.get(&"mask".to_string()).is_none());
+        assert!(cache.resampled.is_empty());
+        assert!(cache.resample_sources.is_empty());
     }
 }

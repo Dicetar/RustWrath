@@ -134,6 +134,13 @@ pub(crate) enum Stage {
         old_vm_session: Option<u64>,
         old_reload_generation: Option<u64>,
         new_reload_generation: Option<u64>,
+        /// The content revision serial the reload committed, or `None` when it kept the
+        /// previous revision (staging refused, no profile route, or a failed commit).
+        content_revision: Option<u64>,
+        /// The input paths the committed revision was validated to keep serving. Always the
+        /// request's own static scope, so this `Copy` stage carries the paths without retaining
+        /// arbitrary strings in the trace ring.
+        affected_inputs: &'static [&'static str],
     },
     /// The new VM reported its identity after a reload load attempt. This is separate evidence
     /// from [`Stage::UiReload`]: the reload request may have run while the load itself failed.
@@ -2888,6 +2895,16 @@ fn cast_interaction_list(interactions: &[u64]) -> String {
         .join(", ")
 }
 
+/// The affected-input paths a reload recorded, or an explicit marker when the request carried
+/// none. Paths are the static scope the reload passed to staging, never free-form trace text.
+fn affected_inputs_summary(inputs: &'static [&'static str]) -> String {
+    if inputs.is_empty() {
+        "none recorded".to_owned()
+    } else {
+        inputs.join(", ")
+    }
+}
+
 /// Whether a cast stage is a native (server/worker-observed) edge rather than a local request,
 /// admission, cancel or refusal. Only these edges are evidence about the server's outcome.
 fn is_native_cast_edge(edge: CastEdge) -> bool {
@@ -3075,7 +3092,14 @@ type RetainedTransfer = (
     u64,
     u64,
 );
-type RetainedReload = (u64, Option<u64>, Option<u64>, Option<u64>);
+type RetainedReload = (
+    u64,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    Option<u64>,
+    &'static [&'static str],
+);
 
 #[derive(Clone, Copy, Debug, Default)]
 struct RetainedSessionState {
@@ -6537,18 +6561,46 @@ impl History {
                     old_vm_session,
                     old_reload_generation,
                     new_reload_generation,
-                } => Some((old_vm_session, old_reload_generation, new_reload_generation)),
+                    content_revision,
+                    affected_inputs,
+                } => Some((
+                    old_vm_session,
+                    old_reload_generation,
+                    new_reload_generation,
+                    content_revision,
+                    affected_inputs,
+                )),
                 _ => None,
             });
         match (ring_reload, self.session_state.last_reload) {
-            (Some((old_vm_session, old_generation, new_generation)), _) => out.push(format!(
-                "last reload: old VM {:?}, generation {:?} -> {:?}",
-                old_vm_session, old_generation, new_generation
-            )),
-            (None, Some((seq, old_vm_session, old_generation, new_generation))) => {
+            (Some((old_vm_session, old_generation, new_generation, revision, scope)), _) => {
                 out.push(format!(
-                    "last reload: old VM {:?}, generation {:?} -> {:?} (recovered from bounded session state; row #{seq} evicted)",
-                    old_vm_session, old_generation, new_generation
+                    "last reload: old VM {:?}, generation {:?} -> {:?}, content revision {:?}, affected inputs: {}",
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    affected_inputs_summary(scope)
+                ))
+            }
+            (
+                None,
+                Some((
+                    seq,
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    scope,
+                )),
+            ) => {
+                out.push(format!(
+                    "last reload: old VM {:?}, generation {:?} -> {:?}, content revision {:?}, affected inputs: {} (recovered from bounded session state; row #{seq} evicted)",
+                    old_vm_session,
+                    old_generation,
+                    new_generation,
+                    revision,
+                    affected_inputs_summary(scope)
                 ))
             }
             (None, None) => out.push("last reload: none retained".to_string()),
@@ -8612,12 +8664,16 @@ pub(crate) fn drain_history(history: &mut History) {
                 old_vm_session,
                 old_reload_generation,
                 new_reload_generation,
+                content_revision,
+                affected_inputs,
             } => {
                 history.session_state.last_reload = Some((
                     seq,
                     old_vm_session,
                     old_reload_generation,
                     new_reload_generation,
+                    content_revision,
+                    affected_inputs,
                 ));
             }
             Stage::UiReloadLoaded {
@@ -9526,6 +9582,33 @@ mod tests {
         }
     }
 
+    /// A reload's trace row carries the committed content revision and the affected input paths,
+    /// and the human session summary prints both. The stage is separate from the VM-loaded row.
+    #[test]
+    fn a_reload_records_the_content_revision_and_scope() {
+        let (source, mut history) = new_pair();
+        source.observe(
+            Some((1, 1)),
+            None,
+            Stage::UiReload {
+                old_vm_session: Some(7),
+                old_reload_generation: Some(0),
+                new_reload_generation: Some(1),
+                content_revision: Some(42),
+                affected_inputs: &["Interface\\FrameXML\\GlobalStrings.lua", "World\\Goober.m2"],
+            },
+        );
+        drain_all(&mut history);
+        let summary = history.session_transition_summaries();
+        let reload = summary
+            .iter()
+            .find(|line| line.starts_with("last reload:"))
+            .expect("the reload summary is retained");
+        assert!(reload.contains("Some(42)"), "{reload}");
+        assert!(reload.contains("GlobalStrings.lua"), "{reload}");
+        assert!(reload.contains("Goober.m2"), "{reload}");
+    }
+
     #[test]
     fn repeated_lua_rows_across_reload_reset_cursor_and_supersede_old_vm_projection() {
         let (source, mut history) = new_pair();
@@ -9553,6 +9636,8 @@ mod tests {
                 old_vm_session: Some(10),
                 old_reload_generation: Some(0),
                 new_reload_generation: Some(1),
+                content_revision: Some(7),
+                affected_inputs: &["Interface\\FrameXML\\GlobalStrings.lua"],
             },
         );
         source.advance_reload_generation();
