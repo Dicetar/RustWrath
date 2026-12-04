@@ -69,7 +69,7 @@ pub(super) fn run_restricted_args(
     call.push(Value::Table(target.clone()));
     call.push(Value::String(lua.create_string(signature)?));
     call.push(Value::String(lua.create_string(body)?));
-    call.extend(args.into_iter());
+    call.extend(args);
     runner.call::<MultiValue>(MultiValue::from_vec(call))
 }
 
