@@ -52,6 +52,7 @@ pub mod hotpatch;
 /// Whole-client native patches into the running process; inert without `live_code`.
 mod live_code;
 
+mod alchemy_fx;
 mod doodad_events;
 mod entities;
 mod field_watch;
@@ -88,7 +89,6 @@ mod raid_marks;
 mod ranged_flex;
 mod realmlist;
 pub mod run_mode;
-mod alchemy_fx;
 mod screen_fade;
 mod screenshot;
 mod script_calls;
