@@ -218,6 +218,61 @@ impl PressPick {
     }
 }
 
+/// Drop every presentation binding to an object whose ECS entity a server-GUID generation swap
+/// is about to despawn. The Wrath Net stage retires the old ECS entity before the replacement
+/// exists under the same GUID, so nothing may keep pointing at it: the ring's subject
+/// ([`Selection`]), the mouseover pick, the press pick and the combat flash. A later
+/// [`track::follow_selection_object`] would otherwise see the GUID's fresh object and quietly
+/// rebind the old selection to a new generation.
+///
+/// This clears presentation only. `last` is a targeting gesture's history, not a binding, and the
+/// server's own `UNIT_FIELD_TARGET` is untouched: the next selection command is still the
+/// client's to send when the player picks again.
+pub(crate) fn retire_object_bindings(world: &mut World, guid: u64, entity: Entity) {
+    if let Some(mut selection) = world.get_resource_mut::<Selection>() {
+        let bound = selection.guid == Some(guid)
+            || selection.target == Some(entity)
+            || selection.lit == Some(entity);
+        if bound {
+            let last = selection.last;
+            *selection = Selection {
+                last,
+                ..Selection::default()
+            };
+        }
+    }
+    if let Some(mut hovered) = world.get_resource_mut::<Hovered>() {
+        let bound = hovered.target == Some(entity)
+            || hovered.guid == Some(guid)
+            || hovered.corpse == Some(entity)
+            || hovered.corpse_guid == Some(guid);
+        if bound {
+            *hovered = Hovered::default();
+        }
+    }
+    if let Some(mut object) = world.get_resource_mut::<HoveredObject>() {
+        if object.target == Some(entity) || object.guid == Some(guid) {
+            *object = HoveredObject::default();
+        }
+    }
+    if let Some(mut press) = world.get_resource_mut::<PressPick>() {
+        let bound = press.hovered.target == Some(entity)
+            || press.hovered.guid == Some(guid)
+            || press.hovered.corpse == Some(entity)
+            || press.hovered.corpse_guid == Some(guid)
+            || press.object.target == Some(entity)
+            || press.object.guid == Some(guid);
+        if bound {
+            *press = PressPick::default();
+        }
+    }
+    if let Some(mut flash) = world.get_resource_mut::<CombatFlash>() {
+        if flash.unit == Some(entity) {
+            flash.unit = None;
+        }
+    }
+}
+
 /// Latch the frame's pick as a press begins. It must run at the head of the target chain: input has
 /// already engaged the look session on the press frame, and [`hover::update_hover`] is about to
 /// clear the hover, so what stands here is last frame's pick at the same cursor, the press's.

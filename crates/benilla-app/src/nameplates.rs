@@ -280,6 +280,14 @@ impl Nameplates {
     pub(crate) fn line_count(&self, unit: Entity) -> Option<usize> {
         self.live.get(&unit).map(|live| live.lines.len())
     }
+
+    /// Unbind `unit`'s overhead name and hand back the plate entity for the caller to despawn.
+    /// [`drive_nameplates`] would drop it on its next pass, but a unit retired for a new object
+    /// generation is gone before that pass: its plate must not stand at the old pose over the
+    /// replacement, and a later unit reusing the entity slot must not inherit the binding.
+    pub(crate) fn forget_unit(&mut self, unit: Entity) -> Option<Entity> {
+        self.live.remove(&unit).map(|live| live.plate)
+    }
 }
 
 /// Marker on a plate entity (a world-pass billboard mesh, root-level, following its unit).
