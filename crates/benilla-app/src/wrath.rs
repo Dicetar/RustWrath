@@ -14060,6 +14060,7 @@ fn apply_item_world(
             .is_some_and(|generation| generation.0 != remote.generation)
         {
             index.remove(&guid);
+            retire_wrath_generation(world, guid, entity);
             world.despawn(entity);
             existing = None;
         }
@@ -14149,6 +14150,26 @@ fn donor_unit_bytes_1(bytes_1: u32, bytes_2: u32) -> u32 {
 
 /// One 3.3.5 field delta: (guid, object type, [(field, value, mask)]).
 type FieldDiff = (u64, ObjectType, Vec<(u16, u32, u32)>);
+
+/// Retire the presentation bound to one object generation before its ECS entity is replaced.
+/// A GUID keeps its server identity across despawn/recreate, but the old object's presentation
+/// does not carry over: its aura anchors belong to the retired generation, the overhead name's
+/// plate is seated on the retired entity, and the target ring, hover, press pick and combat flash
+/// must stop naming it. Scope loss clears the same state wholesale (`changes.world_transferred`
+/// above); this is the per-entity edge. Only presentation is touched — the next digest creates
+/// the replacement under the same GUID.
+fn retire_wrath_generation(world: &mut World, guid: u64, entity: Entity) {
+    if let Some(mut anchors) = world.get_resource_mut::<WrathAuraAnchors>() {
+        anchors.by_guid.remove(&guid);
+    }
+    crate::target::retire_object_bindings(world, guid, entity);
+    let plate = world
+        .get_resource_mut::<crate::nameplates::Nameplates>()
+        .and_then(|mut plates| plates.forget_unit(entity));
+    if let Some(plate) = plate {
+        world.despawn(plate);
+    }
+}
 
 fn wrath_apply_world(world: &mut World) {
     let (
@@ -14719,6 +14740,7 @@ fn wrath_apply_world(world: &mut World) {
                 .is_some_and(|generation| generation.0 != remote.generation)
             {
                 index.0.remove(guid);
+                retire_wrath_generation(world, guid, entity);
                 world.despawn(entity);
                 existing = None;
             }
@@ -22312,6 +22334,7 @@ mod scoped_delivery_tests {
 #[cfg(test)]
 mod field_audit_tests {
     use super::*;
+    use crate::target::Selection;
     use benilla_protocol_wrath::fields;
 
     /// The store's value at `index` only when it was delivered: `ObjectFields`' own reader is
@@ -22404,6 +22427,157 @@ mod field_audit_tests {
         p.extend(audit_pack_guid(guid));
         p.extend(audit_values_wire(values));
         p
+    }
+
+    fn audit_destroy_packet(guid: u64) -> Vec<u8> {
+        let mut p = guid.to_le_bytes().to_vec();
+        p.push(1); // on-death flag; the reducer does not use it here
+        p
+    }
+
+    /// A destroy and a create under the same GUID between two applies: the reducer advances the
+    /// GUID's generation while the ECS still holds the old object, which is exactly the
+    /// per-entity generation edge `wrath_apply_world` retires.
+    fn audit_generation_step(
+        session: &mut SessionState,
+        world: &mut World,
+        guid: u64,
+        create: &[u8],
+        at: i64,
+    ) -> (Entity, Entity) {
+        let old = world.resource::<GuidIndex>().0[&guid];
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_DESTROY_OBJECT,
+                &audit_destroy_packet(guid),
+                at,
+            )
+            .expect("destroy object");
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                create,
+                at + 1,
+            )
+            .expect("recreate object");
+        assert_eq!(session.world().generation_of(guid), 1);
+        audit_step(session, world);
+        let new = world.resource::<GuidIndex>().0[&guid];
+        (old, new)
+    }
+
+    /// A generation change retires the old object's presentation aura anchors. The replacement
+    /// under the same GUID starts with no anchor, rather than inheriting the retired generation's
+    /// `GetTime` instant.
+    #[test]
+    fn wrath_generation_change_clears_aura_anchors() {
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &create,
+                2,
+            )
+            .expect("reduce unit");
+        let mut world = audit_world();
+        world.init_resource::<WrathAuraAnchors>();
+        audit_step(&session, &mut world);
+        {
+            let mut anchors = world.resource_mut::<WrathAuraAnchors>();
+            anchors
+                .by_guid
+                .insert(UNIT, (0, BTreeMap::from([(0u8, (7u64, 42.5f64))])));
+        }
+        assert_eq!(
+            world.resource::<WrathAuraAnchors>().ui_received_at(UNIT, 0),
+            Some(42.5)
+        );
+
+        let (old, new) = audit_generation_step(&mut session, &mut world, UNIT, &create, 3);
+
+        assert!(
+            world.get_entity(old).is_err(),
+            "old generation is despawned"
+        );
+        assert_ne!(new, old, "the replacement is a fresh ECS entity");
+        assert_eq!(world.get::<WrathGeneration>(new).map(|g| g.0), Some(1));
+        assert_eq!(
+            world.resource::<WrathAuraAnchors>().ui_received_at(UNIT, 0),
+            None,
+            "the retired generation's anchor does not survive"
+        );
+        assert!(
+            !world
+                .resource::<WrathAuraAnchors>()
+                .by_guid
+                .contains_key(&UNIT),
+            "the GUID's anchor row is removed, not merely emptied"
+        );
+    }
+
+    /// The same edge clears the target ring, mouseover, press pick and combat flash bindings to
+    /// the retired entity, while the last-target gesture history survives.
+    #[test]
+    fn wrath_generation_change_clears_target_binding() {
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        const LAST: u64 = 0xF130_0000_0000_0099;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &create,
+                2,
+            )
+            .expect("reduce unit");
+        let mut world = audit_world();
+        world.init_resource::<Selection>();
+        world.init_resource::<crate::target::Hovered>();
+        world.init_resource::<crate::target::CombatFlash>();
+        audit_step(&session, &mut world);
+        let old = world.resource::<GuidIndex>().0[&UNIT];
+        *world.resource_mut::<Selection>() = Selection {
+            target: Some(old),
+            guid: Some(UNIT),
+            lit: Some(old),
+            last: Some(LAST),
+        };
+        *world.resource_mut::<crate::target::Hovered>() = crate::target::Hovered {
+            target: Some(old),
+            guid: Some(UNIT),
+            ..Default::default()
+        };
+        world.resource_mut::<crate::target::CombatFlash>().unit = Some(old);
+
+        let (retired, new) = audit_generation_step(&mut session, &mut world, UNIT, &create, 3);
+
+        assert!(world.get_entity(retired).is_err());
+        assert_ne!(new, retired, "the replacement is a fresh ECS entity");
+        let selection = *world.resource::<Selection>();
+        assert_eq!(selection.target, None, "the ring loses its old subject");
+        assert_eq!(selection.guid, None, "no rebind to the new generation");
+        assert_eq!(selection.lit, None, "the old highlight is not relit");
+        assert_eq!(
+            selection.last,
+            Some(LAST),
+            "the last-target history is not a presentation binding"
+        );
+        assert_eq!(world.resource::<crate::target::Hovered>().target, None);
+        assert_eq!(world.resource::<crate::target::CombatFlash>().unit, None);
     }
 
     fn audit_session(player_guid: u64) -> SessionState {
