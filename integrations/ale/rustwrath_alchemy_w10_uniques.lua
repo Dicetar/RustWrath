@@ -657,9 +657,19 @@ function F.dismiss_owner(owner)
     end
 end
 
+-- Wave 8 asks every wave whether a unit is one of its summons (E.is_alchemy_summon).
+E.summon_checks = E.summon_checks or {}
+E.summon_checks.w10 = function(u)
+    return F.sums[key(u)] ~= nil
+end
+
 function F.spawn(owner, entry, x, y, z, ms, opts)
     opts = opts or {}
     if not owner or not entry or not F.copy_ok(entry) then
+        return nil
+    end
+    -- A summon never calls summons of its own (a cloud that catches them would chain).
+    if E.is_alchemy_summon and E.is_alchemy_summon(owner) then
         return nil
     end
     local owner_key = key(owner)

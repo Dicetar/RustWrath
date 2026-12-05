@@ -616,6 +616,11 @@ function F.spawn(owner, entry, x, y, z, ms, opts)
     if not F.copy_ok(entry) then
         return nil
     end
+    -- A summon never calls summons of its own: a cloud of Tsukumogami caught its own wisps, and
+    -- each wisp called another every pulse.
+    if E.is_alchemy_summon(owner) then
+        return nil
+    end
     -- Hostile summons are never made in a city, an inn, a sanctuary or an instance, nor on a
     -- low-level player.
     if not opts.ally and not F.hostile_ok(owner) then
@@ -639,13 +644,20 @@ function F.spawn(owner, entry, x, y, z, ms, opts)
     if not c then
         return nil
     end
-    c:SetLevel(math.max(1, math.min(83, math.floor(opts.level or owner:GetLevel()))))
-    c:SetLootMode(0)
-    c:SetDisableReputationGain(true)
-    if opts.ally then
-        c:SetFaction(owner:GetFaction())
-    else
-        c:SetFaction(C.MONSTER)
+    -- A failure here must not leave a creature that SUM never counts (the caps would miss it).
+    local set_ok, set_err = pcall(function()
+        c:SetLevel(math.max(1, math.min(83, math.floor(opts.level or owner:GetLevel()))))
+        c:SetLootMode(0)
+        c:SetDisableReputationGain(true)
+        if opts.ally then
+            c:SetFaction(owner:GetFaction())
+        else
+            c:SetFaction(C.MONSTER)
+        end
+    end)
+    if not set_ok then
+        pcall(function() c:DespawnOrUnsummon(0) end)
+        error(set_err, 0)
     end
     if opts.display then
         pcall(function() c:SetDisplayId(opts.display) end)
@@ -1067,6 +1079,25 @@ function F.kit(c, owner, o)
         end
     end
     return rec.hit
+end
+
+-- Is `u` a creature some alchemy wave summoned? Each wave registers its own table check, so the
+-- answer covers waves 8 and 10 whichever loads first.
+E.summon_checks = E.summon_checks or {}
+E.summon_checks.w8 = function(u)
+    return SUM[key(u)] ~= nil
+end
+E.is_alchemy_summon = function(u)
+    if not u then
+        return false
+    end
+    for _, check in pairs(E.summon_checks) do
+        local ok, yes = pcall(check, u)
+        if ok and yes then
+            return true
+        end
+    end
+    return false
 end
 
 -- For waves 7 and 10 (looked up at call time; they load before this file).
