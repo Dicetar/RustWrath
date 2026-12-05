@@ -150,6 +150,11 @@ local function load_custom_enchants()
             end
         end
         local name = query:GetString(7)
+        -- A script-driven enchant (no stat or spell effect, such as the T6/T7 weapon procs of
+        -- rustwrath_enchant_procs.lua) is known by its name up to the colon: "Seam Breaker: ...".
+        if #family == 0 and name ~= "" then
+            family[1] = "name:" .. (name:match("^(.-):") or name)
+        end
         ENCHANTS[query:GetUInt32(0)] = {
             name = name ~= "" and name or "?",
             family = table.concat(family, ","),

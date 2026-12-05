@@ -1,8 +1,10 @@
 # Souls strike delivery, the damage hub and the T6/T7 enchant batches
 
-**Status** — 2026-12-05. Part 1 is live. Part 3 batch 1 (stat tiers) is live: see "Batch 1 as built"
-below. Part 2 and batches 2-4 are the agreed design, not built. Owner decisions in this document
-are quoted from the 2026-12-05 review of the T6/T7 enchant draft
+**Status** — 2026-12-05. Part 1 is live. Part 2 (the combat hub) is live in a first version that
+owns damage calculation and landed hits; see "The hub as built". Part 3 batches 1 (stat tiers) and
+2 (weapon procs) are live: see "Batch 1 as built" and "Batch 2 as built". Batches 3-4 are the
+agreed design, not built. Owner decisions in this document are quoted from the 2026-12-05 review
+of the T6/T7 enchant draft
 ([`rustwrath-enchant-catalog.md`](rustwrath-enchant-catalog.md), Codex, 2026-12-04).
 
 ## Why
@@ -73,7 +75,7 @@ reports no off-hand swing yet. Souls owns 857600-857609.
   Wounds and Flurry proc; the combat log shows "Souls Strike" hits with the same numbers the
   `[souls] hit` trace prints.
 
-## 2. The damage hub (designed)
+## 2. The damage hub (first version live)
 
 ### The problem
 
@@ -120,7 +122,28 @@ at a time: Souls first (part 1's riposte multiplier in `on_damage_dealt`), then 
 files that hook 69 and 70, then the enchants. Alchemy and the enchant files belong to other
 sessions; each move is that owner's change.
 
-## 3. T6/T7 enchants in four batches (designed)
+### The hub as built (2026-12-05, live)
+
+`integrations/ale/rustwrath_combat_hub.lua`, global `RW_COMBAT`. It differs from the design above
+in what it owns so far, not in shape:
+
+- **Owned:** player damage calculation (69, 70) through `RW_COMBAT.modify` stages `base`, `flat`,
+  `percent_bonus`, `percent_penalty`, `caps`; and landed hits through `RW_COMBAT.on_hit` (the
+  `after` stage). Event 72 (`Unit::DealDamage`, same call stack, within 5 ms) confirms the
+  context from 69/70 for the same attacker and victim with direct damage above 0.
+- **Not yet:** heals (65, 71), creature attackers and damage taken, and the event-69 replay for
+  Souls swings. Souls and alchemy keep their own handlers; alchemy also keeps its own damage
+  and heal chain on 66/65 (`E.on_damage`, `E.on_heal` in `rustwrath_alchemy_effects.lua`). The
+  hub's handlers are one link of ALE's chain, in load order, until those move.
+- **Hand:** a Souls swing is 857600 main / 857601 off; a physical, non-ranged spell is a melee
+  weapon hit with the main hand, or the off hand when it has `REQUIRES_OFFHAND_WEAPON`; a white
+  swing is the main hand unless an off-hand weapon is worn. ALE's event 69 does not say which
+  hand swung, so a dual wielder's white swings have no hand.
+- **Cost:** a modifier or listener can give a `gate(player)`; the hub skips building a context
+  for a player no gate admits (every playerbot hit passes through these events).
+- `RW_COMBAT.defer(ctx, fn)` runs actions in the attacker's next update, out of `DealDamage`.
+
+## 3. T6/T7 enchants in four batches (1 and 2 live)
 
 The tier caps rise from 5 to 7 in the loot roller (`rustwrath_random_enchants.lua`) and the
 Enchant Bottle (`rustwrath_enchant_bottle.lua`), and both read the custom enchant rows
@@ -158,6 +181,33 @@ live, 8 added to the pool`.
 - Client (`EnchantBottle.xml`, needs a client rebuild): T6 and T7 colours, Gamble up to T7.
 - Owner check in game: a T6/T7 roll on an epic, the tooltip text from the bridge's login rows, and
   Empower from a stock +34 Haste enchant.
+
+### Batch 2 as built (2026-12-05, live)
+
+`integrations/ale/rustwrath_enchant_procs.lua`: enchants 100620-100631 (T6 even, T7 odd; WEAPON
+pool; levels 60/70) and effect spells 860000-860004 (Seam Breaker, Cinder Debt, First Light, Red
+Ledger: cloned from 856500 enemy direct damage; Predator's Shift: from 857000 ally direct heal).
+Server log on the first load: `T6/T7 weapon procs live: spells 860000-860004 (5 created),
+enchants 100620-100631 (12 created), 12 added to the pool`.
+
+- Values and rules are the catalog's (#1, #2, #3, #9, #10, #14). A hit is a landed melee weapon
+  hit from the hand whose weapon carries the enchant; two copies count once at the highest tier;
+  state resets on death, logout and a weapon or enchant change (checked every 3 s and on equip).
+- The effect spells are magic-class, `ALWAYS_HIT`, `CANT_CRIT` and
+  `IGNORE_CASTER_DAMAGE_MODIFIERS`, so the numbers stay flat and they never count as weapon hits.
+  They are cast from the attacker's next update, never inside `DealDamage`.
+- The enchant rows carry no effect (the core applies nothing); the bottle knows a script enchant
+  by its name up to the colon, so Empower stays within one family. None has a T5 precursor:
+  Empower goes T6 to T7.
+- Not attributed, so not triggering: a dual wielder's white swings (see the hub's hand rule).
+  Souls (ER) swings, single-weapon white swings and weapon spells trigger.
+- First Light reads the target's health before the hit; "first hit" is approximated by the 95%
+  test and the 20 s wearer cooldown.
+- Verified: a lupa mock run of each family's rule (chance and cooldown, hand attribution, health
+  costs, the 95% test, the fifth-hit count and its gap reset, Spirit Thread's 1000/1030/.../1150
+  sequence and expiry, Predator's Shift's count, leech and cap, the highest-tier rule). Owner check
+  in game: each proc on a target dummy in ER mode, the names in the combat log, and that a
+  dual-wield white swing does not proc.
 
 ## Ownership
 
