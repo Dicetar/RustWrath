@@ -208,12 +208,10 @@ pub fn import_kit(
             ));
             continue;
         }
-        let paired_weapon = ["Fist", "Claw"]
-            .iter()
-            .any(|name| weapon_name.eq_ignore_ascii_case(name));
-        if (kind_name.starts_with("Left") && (!options.off_hand || options.two_handed))
-            || (kind_name.starts_with("Paired")
-                && (!options.off_hand || options.two_handed || !paired_weapon))
+        // Left-hand and paired (power stance) rows are for a weapon held in one hand; the client
+        // swings the paired ones only with the same weapon type in both hands.
+        if (kind_name.starts_with("Left") || kind_name.starts_with("Paired"))
+            && (!options.off_hand || options.two_handed)
         {
             report.skipped.push((
                 kind_name.to_string(),
@@ -1541,7 +1539,13 @@ mod tests {
                 assert!(kit.action_named("JumpLight").is_some());
                 assert!(kit.action_named("JumpHeavy").is_some());
             }
-            assert!(kit.action_named("PairedLight1").is_none());
+            // Paired rows come with any one-handed weapon whose data has them (power stance),
+            // and never from another weapon's arm.
+            assert_eq!(
+                kit.action_named("PairedLight1").is_some(),
+                weapon == "Longsword",
+                "{weapon}"
+            );
         }
         let paired = fixture.replace("Longsword", "Fist");
         let (kit, _) = import_kit(

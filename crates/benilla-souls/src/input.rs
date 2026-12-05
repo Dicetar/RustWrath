@@ -270,15 +270,21 @@ fn kit_row(kit: &Kit, name: &str) -> Option<ActionId> {
 }
 
 /// The left-hand press: the running left-hand chain's next swing, else the chain's first
-/// (`LeftLight1`, else `PairedLight1`, as the kit importer names them).
-fn left_action(kit: &Kit, running: Option<ActionId>) -> Option<ActionId> {
+/// (`LeftLight1`, else `PairedLight1`, as the kit importer names them). In power stance (the same
+/// weapon type in both hands) the paired chain comes first.
+fn left_action(kit: &Kit, running: Option<ActionId>, power_stance: bool) -> Option<ActionId> {
     let left_chain = |name: &str| name.starts_with("LeftLight") || name.starts_with("PairedLight");
+    let (first, second) = if power_stance {
+        ("PairedLight1", "LeftLight1")
+    } else {
+        ("LeftLight1", "PairedLight1")
+    };
     running
         .and_then(|id| kit.action(id))
         .filter(|action| left_chain(action.name.as_str()))
         .and_then(|action| action.next_light)
-        .or_else(|| kit.action_named("LeftLight1").map(|action| action.id))
-        .or_else(|| kit_row(kit, "PairedLight1"))
+        .or_else(|| kit.action_named(first).map(|action| action.id))
+        .or_else(|| kit_row(kit, second))
 }
 
 /// Whether the running action is a dodge inside its i-frames.
@@ -404,6 +410,10 @@ pub(super) fn souls_input(
     let features = config.features;
     let binds = config.binds;
     let kit_now = current_kit(&kit, &profiles);
+    // Dual wielding, the guard bind swings the left hand instead (Elden Ring's left-hand button).
+    let dual = kit.dual_wielding();
+    let left_press = features.left_hand
+        && (input.just_pressed(binds.left) || (dual && input.just_pressed(binds.guard)));
     // Costs authored in kit points are scaled like the kit's own; the stock bar is unscaled.
     let scale = if kit_now.is_some() {
         STAMINA_SCALE.unsigned_abs()
@@ -529,6 +539,7 @@ pub(super) fn souls_input(
         .as_ref()
         .is_some_and(|engine| engine.active().is_none());
     let guard = features.guard
+        && !dual
         && input.down(binds.guard)
         && t >= souls.guard_broken_until
         && idle
@@ -710,7 +721,7 @@ pub(super) fn souls_input(
                 Some("JumpLightLand")
             } else if features.heavy && input.just_pressed(binds.heavy) {
                 Some("JumpHeavyLand")
-            } else if features.left_hand && input.just_pressed(binds.left) {
+            } else if left_press {
                 Some("PairedJumpLand")
             } else {
                 None
@@ -762,8 +773,8 @@ pub(super) fn souls_input(
         let id = kit_now.and_then(|kit| heavy_action(kit, active, run_attack, counter, &features));
         heavy_pressed = id;
         id
-    } else if features.left_hand && input.just_pressed(binds.left) {
-        kit_now.and_then(|kit| left_action(kit, active))
+    } else if left_press {
+        kit_now.and_then(|kit_now| left_action(kit_now, active, kit.power_stance()))
     } else if features.parry && input.just_pressed(binds.parry) {
         kit_now.and_then(|kit| kit_row(kit, "Parry"))
     } else {

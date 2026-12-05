@@ -20,8 +20,10 @@ Client -> server
   CROUCH <1|0>                   lower / restore the run speed; the crouch pose for others; out of
                                 combat, crouch stealth (see "Crouch stealth" below)
   ROLL <rate>                    run (forward and back) at <rate> times the run for a roll; 0 ends it
-  HIT <mv%> <guid,guid,...> [hands]   one hit window's struck units, nearest first; Elden Ring
-                                damage with cleave (hands 2: a one-handed weapon held in both)
+  HIT <mv%> <guid,guid,...> [hands] [off]   one hit window's struck units, nearest first; Elden
+                                Ring damage with cleave (hands 2: a one-handed weapon held in both;
+                                off: a dual wielder's off-hand hit, the off weapon's roll, cleave,
+                                rage and enchants through 857601)
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
@@ -217,10 +219,15 @@ local function angle_diff(a, b)
     return math.abs(d)
 end
 
--- A unit's stock weapon hit: its main-hand roll, attack power included.
-local function weapon_roll(unit)
-    local lo = unit:GetFloatValue(K.UNIT_FIELD_MINDAMAGE) or 0
-    local hi = unit:GetFloatValue(K.UNIT_FIELD_MAXDAMAGE) or lo
+-- The off hand's damage fields: the stock off-hand roll, its dual-wield penalty and talents in.
+K.UNIT_FIELD_MINOFFHANDDAMAGE = 6 + 0x42
+K.UNIT_FIELD_MAXOFFHANDDAMAGE = 6 + 0x43
+
+-- A unit's stock weapon hit: its main-hand roll (or, `off`, its off-hand roll), attack power
+-- included.
+local function weapon_roll(unit, off)
+    local lo = unit:GetFloatValue(off and K.UNIT_FIELD_MINOFFHANDDAMAGE or K.UNIT_FIELD_MINDAMAGE) or 0
+    local hi = unit:GetFloatValue(off and K.UNIT_FIELD_MAXOFFHANDDAMAGE or K.UNIT_FIELD_MAXDAMAGE) or lo
     if hi < lo then
         hi = lo
     end
@@ -234,7 +241,8 @@ end
 K.POWER_RAGE = 1
 K.RAGE_INCOME_RATE = 2           -- worldserver.conf Rate.Rage.Income
 K.ENDLESS_RAGE = 29623           -- the one SPELL_AURA_MOD_RAGE_FROM_DAMAGE_DEALT talent, +25 %
-local function reward_rage(player, damage, critical)
+-- An off-hand hit (`off`) uses the off hand's attack time and half the factor, as AC's does.
+local function reward_rage(player, damage, critical, off)
     if damage <= 0 or player:GetPowerType() ~= K.POWER_RAGE then
         return
     end
@@ -243,7 +251,8 @@ local function reward_rage(player, damage, critical)
     if level > 70 then
         conversion = conversion + 13.27 * (level - 70)
     end
-    local speed = math.floor((player:GetUInt32Value(K.UNIT_FIELD_BASEATTACKTIME) or 2000) / 1000 * 3.5)
+    local attack_time = player:GetUInt32Value(K.UNIT_FIELD_BASEATTACKTIME + (off and 1 or 0)) or 2000
+    local speed = math.floor(attack_time / 1000 * (off and 1.75 or 3.5))
     if critical then
         speed = speed * 2
     end
@@ -399,6 +408,12 @@ local function has_shield(player)
     return item ~= nil and item:GetClass() == K.ITEM_CLASS_ARMOR and item:GetSubClass() == K.ARMOR_SUBCLASS_SHIELD
 end
 
+-- A weapon in the off hand: what an off-hand hit (`HIT ... off`) is dealt with.
+local function has_offhand_weapon(player)
+    local item = player:GetEquippedItemBySlot(K.SLOT_OFFHAND)
+    return item ~= nil and item:GetClass() == K.ITEM_CLASS_WEAPON
+end
+
 -- Elden Ring's two-handing: only a one-handed weapon gains (a two-handed one always is held so).
 local function two_handing_one_hander(player)
     local item = player:GetEquippedItemBySlot(K.SLOT_MAINHAND)
@@ -406,8 +421,9 @@ local function two_handing_one_hander(player)
         and item:GetInventoryType() ~= K.INVTYPE_2HWEAPON
 end
 
-local function cleave_of(player)
-    local item = player:GetEquippedItemBySlot(K.SLOT_MAINHAND)
+-- The swinging weapon's cleave: the main hand's, or (`off`) the off hand's.
+local function cleave_of(player, off)
+    local item = player:GetEquippedItemBySlot(off and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
     if not item or item:GetClass() ~= K.ITEM_CLASS_WEAPON then
         return K.UNARMED[1], K.UNARMED[2]
     end
@@ -1064,10 +1080,17 @@ end
 -- judged the hit). It is cast non-triggered: a triggered cast marks its procs
 -- PROC_EX_INTERNAL_TRIGGERED, which most talent procs refuse. A cast that cannot go off (stunned,
 -- mid-cast, the spell not loaded) falls back to DealDamage, so a swing never loses its damage.
--- Main hand only: the client reports no off-hand swing; 857601 is kept for one.
+-- 857600 is the main hand's swing; 857601, the off hand's (a dual wielder's left-hand chain, every
+-- other paired hit), is the same row with REQUIRES_OFFHAND_WEAPON, which sets the core's attack
+-- type to the off hand: its weapon's enchants and procs.
 -- template: seeded shell "Enemy Direct Damage"; delivering: { key, landed } while the spell is
 -- cast.
-RUSTWRATH_SOULS.strike_spell = { spell = 857600, template = 856500, ready = false, delivering = nil }
+RUSTWRATH_SOULS.strike_spell = { spell = 857600, off_spell = 857601, template = 856500, ready = false,
+    off_ready = false, delivering = nil }
+RUSTWRATH_SOULS.strike_spell.off_row = {
+    Name_Lang_enUS = "'Souls Strike (off hand)'",
+    AttributesEx3 = tostring(0x00040000 + 0x01000000), -- ALWAYS_HIT, REQUIRES_OFFHAND_WEAPON
+}
 RUSTWRATH_SOULS.strike_spell.row = {
     Name_Lang_enUS = "'Souls Strike'",
     Description_Lang_enUS = "''",
@@ -1096,47 +1119,59 @@ RUSTWRATH_SOULS.strike_spell.row = {
     SpellVisualID_1 = "0",
 }
 
--- Creates the row and loads it live once; runs from a world-update event (rw_native contract).
-function RUSTWRATH_SOULS.strike_spell.ensure()
-    if GetSpellInfo(RUSTWRATH_SOULS.strike_spell.spell) then
-        RUSTWRATH_SOULS.strike_spell.ready = true
-        return
+-- Creates one strike row (the main row with `overrides` on top) and loads it live once. Returns
+-- whether the spell is loaded.
+local function ensure_strike_row(id, overrides, what)
+    local S = RUSTWRATH_SOULS.strike_spell
+    if GetSpellInfo(id) then
+        return true
     end
     if type(rw_native_apply) ~= "function" then
         PrintInfo("[souls] strike spell unavailable: the rw_native bridge is not loaded; swings stay raw damage")
-        return
+        return false
     end
-    if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. RUSTWRATH_SOULS.strike_spell.spell) then
+    if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. id) then
         local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
             .. "AND TABLE_NAME = 'spell_dbc' ORDER BY ORDINAL_POSITION")
         if not q then
             PrintInfo("[souls] strike spell unavailable: spell_dbc columns could not be read")
-            return
+            return false
         end
         local list = {}
         repeat
             local name = q:GetString(0)
-            list[#list + 1] = (name == "ID" and tostring(RUSTWRATH_SOULS.strike_spell.spell)) or RUSTWRATH_SOULS.strike_spell.row[name] or ("`" .. name .. "`")
+            list[#list + 1] = (name == "ID" and tostring(id)) or overrides[name] or S.row[name] or ("`" .. name .. "`")
         until not q:NextRow()
         WorldDBQuery(string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
-            table.concat(list, ", "), RUSTWRATH_SOULS.strike_spell.template))
+            table.concat(list, ", "), S.template))
     end
     -- ATTR0_CU_IGNORE_ARMOR: `defended` already took the victim's armour.
     WorldDBQuery(string.format("INSERT IGNORE INTO spell_custom_attr (spell_id, attributes) VALUES (%d, %d)",
-        RUSTWRATH_SOULS.strike_spell.spell, 0x00008000))
-    local ok, info = rw_native_apply("spell_dbc", RUSTWRATH_SOULS.strike_spell.spell)
-    RUSTWRATH_SOULS.strike_spell.ready = ok and GetSpellInfo(RUSTWRATH_SOULS.strike_spell.spell) and true or false
-    PrintInfo(string.format("[souls] strike spell %d: %s", RUSTWRATH_SOULS.strike_spell.spell,
-        RUSTWRATH_SOULS.strike_spell.ready and "loaded live; swings proc" or ("unavailable: " .. tostring(info))))
+        id, 0x00008000))
+    local ok, info = rw_native_apply("spell_dbc", id)
+    local ready = ok and GetSpellInfo(id) and true or false
+    PrintInfo(string.format("[souls] strike spell %d: %s", id,
+        ready and ("loaded live; " .. what .. " proc") or ("unavailable: " .. tostring(info))))
+    return ready
 end
 
--- Lands one swing's damage. `procs` false keeps the raw path (a queued strike already procced).
-function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs)
-    if procs and RUSTWRATH_SOULS.strike_spell.ready and not player:IsCasting() then
+-- Creates the rows and loads them live once; runs from a world-update event (rw_native contract).
+function RUSTWRATH_SOULS.strike_spell.ensure()
+    local S = RUSTWRATH_SOULS.strike_spell
+    S.ready = ensure_strike_row(S.spell, {}, "swings")
+    S.off_ready = S.ready and ensure_strike_row(S.off_spell, S.off_row, "off-hand swings")
+end
+
+-- Lands one swing's damage. `procs` false keeps the raw path (a queued strike already procced);
+-- `off` lands it as the off hand's.
+function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
+    local S = RUSTWRATH_SOULS.strike_spell
+    local spell = off and S.off_spell or S.spell
+    if procs and (off and S.off_ready or (not off and S.ready)) and not player:IsCasting() then
         local landing = { key = key(unit:GetGUID()), landed = false }
-        RUSTWRATH_SOULS.strike_spell.delivering = landing
+        S.delivering = landing
         local ok, err = pcall(function()
-            player:CastCustomSpell(unit, RUSTWRATH_SOULS.strike_spell.spell, false, damage)
+            player:CastCustomSpell(unit, spell, false, damage)
         end)
         RUSTWRATH_SOULS.strike_spell.delivering = nil
         if landing.landed then
@@ -1159,6 +1194,8 @@ local function on_hit(player, state, fields)
     end
     local mv = math.max(0, math.min(tonumber(fields[2]) or 100, 500)) / 100
     local grip = (fields[4] == "2" and two_handing_one_hander(player)) and K.TWO_HAND_BONUS or 1
+    -- A dual wielder's off-hand hit: the off weapon's roll, cleave, enchants and rage.
+    local off = fields[5] == "off" and has_offhand_weapon(player)
     local hostile = {}
     for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.HIT_REACH_YARDS) or {}) do
         hostile[key(unit:GetGUID())] = unit
@@ -1174,11 +1211,11 @@ local function on_hit(player, state, fields)
     if #units == 0 then
         return
     end
-    local strike = queued_strike(player, state)
+    local strike = (not off) and queued_strike(player, state) or nil
     table.sort(units, function(a, b)
         return player:GetDistance(a) < player:GetDistance(b)
     end)
-    local c, cap = cleave_of(player)
+    local c, cap = cleave_of(player, off)
     while #units > cap do
         table.remove(units)
     end
@@ -1201,7 +1238,7 @@ local function on_hit(player, state, fields)
     -- 2.0, so a light swing deals the stock hit; the kit's motion value scales it from there.
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
-    local roll = weapon_roll(player)
+    local roll = weapon_roll(player, off)
     local dealt = 0
     local hidden = state.hidden
     for i, unit in ipairs(units) do
@@ -1229,11 +1266,11 @@ local function on_hit(player, state, fields)
             m.parried_until = nil
             m.parried_by = nil
         end
-        trace("hit %s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
-            key(unit:GetGUID()), roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
+        trace("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
+            key(unit:GetGUID()), off and " (off hand)" or "", roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
             counter, riposte and " x riposte" or "", attack, through, share[i], damage)
         -- A swing a queued strike rode already procced through the strike's own cast.
-        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike)
+        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike, off)
         dealt = dealt + damage
         if m and not m.broken_until and unit:IsAlive() then
             local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)
@@ -1260,7 +1297,7 @@ local function on_hit(player, state, fields)
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing). A swing a
     -- strike rode earns none, as a stock on-next-swing hit does not.
     if not strike then
-        reward_rage(player, dealt, false)
+        reward_rage(player, dealt, false, off)
     end
     -- The attack landed: out of hiding (a swing that struck nothing never gets here).
     unhide(player, state, true)

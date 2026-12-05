@@ -9,8 +9,9 @@
 //!   server's `HELLO`/`MODE 1` answer raises [`SoulsLink::up`]. Turning either off sends `MODE 0`,
 //!   which hands the server's creatures back to stock melee and restores the run speed.
 //! - **Hits.** With the link up, [`super::targets`] reports each hit window's struck units as
-//!   `HIT <motion value %> <guid,...> <hands>` (nearest first; hands 2 when a one-handed weapon
-//!   is held in both) instead of starting stock melee; the server applies the cleave and the
+//!   `HIT <motion value %> <guid,...> <hands> [off]` (nearest first; hands 2 when a one-handed
+//!   weapon is held in both; `off` for a dual wielder's off-hand hit, [`swing_hand`]) instead of
+//!   starting stock melee; the server applies the cleave and the
 //!   Elden Ring damage: the weapon's roll times the motion value, the two-hand bonus, the counter
 //!   bonus and the defense curve. The action's start goes out as `SWING <action>`, which the
 //!   server relays to other Souls players, who play it on our body.
@@ -437,6 +438,28 @@ pub(crate) struct SoulsLink {
     bolts_due: Vec<(BoltArrival, f32)>,
 }
 
+/// The hand a hit was dealt with: the server rolls that weapon's damage and the hub gives the hit
+/// to that weapon's enchants.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Hand {
+    Main,
+    Off,
+}
+
+/// The hand of hit `index` (from 0) of the kit action `action`. Dual wielding, the left-hand chain
+/// is the off hand, and power stance's paired attacks alternate, the main hand first (an
+/// approximation: the kit does not say which blade each hit is). Otherwise every hit is the main
+/// hand, the left-hand chain of the main weapon's own kit included.
+pub(crate) fn swing_hand(action: &str, index: usize, dual_wielding: bool) -> Hand {
+    if dual_wielding
+        && (action.starts_with("Left") || (action.starts_with("Paired") && index % 2 == 1))
+    {
+        Hand::Off
+    } else {
+        Hand::Main
+    }
+}
+
 impl SoulsLink {
     /// Whether hits go to the server instead of the stock melee fallback.
     pub(crate) fn reporting(&self) -> bool {
@@ -444,17 +467,24 @@ impl SoulsLink {
     }
 
     /// Queue a hit window's struck units (nearest first) at `motion_value` thousandths, with the
-    /// grip it was swung in ([`PlayerKit::two_handing`]).
-    pub(crate) fn report_hit(&mut self, motion_value: i32, guids: &[u64], two_handing: bool) {
+    /// grip it was swung in ([`PlayerKit::two_handing`]) and, for an off-hand hit, `off` last.
+    pub(crate) fn report_hit(
+        &mut self,
+        motion_value: i32,
+        guids: &[u64],
+        two_handing: bool,
+        hand: Hand,
+    ) {
         if guids.is_empty() {
             return;
         }
         let list: Vec<String> = guids.iter().map(u64::to_string).collect();
         self.outbox.push(format!(
-            "HIT\t{}\t{}\t{}",
+            "HIT\t{}\t{}\t{}{}",
             (motion_value.max(0) + 5) / 10,
             list.join(","),
-            if two_handing { 2 } else { 1 }
+            if two_handing { 2 } else { 1 },
+            if hand == Hand::Off { "\toff" } else { "" }
         ));
     }
 
@@ -1270,13 +1300,32 @@ mod tests {
     #[test]
     fn hits_report_percent_and_guids() {
         let mut link = SoulsLink::default();
-        link.report_hit(1_250, &[42, 7], false);
-        link.report_hit(1_000, &[], true);
-        link.report_hit(900, &[5], true);
+        link.report_hit(1_250, &[42, 7], false, Hand::Main);
+        link.report_hit(1_000, &[], true, Hand::Main);
+        link.report_hit(900, &[5], true, Hand::Main);
+        link.report_hit(800, &[9], false, Hand::Off);
         assert_eq!(
             link.outbox,
-            vec!["HIT\t125\t42,7\t1".to_owned(), "HIT\t90\t5\t2".to_owned()]
+            vec![
+                "HIT\t125\t42,7\t1".to_owned(),
+                "HIT\t90\t5\t2".to_owned(),
+                "HIT\t80\t9\t1\toff".to_owned()
+            ]
         );
+    }
+
+    #[test]
+    fn dual_wielding_gives_the_left_chain_and_every_other_paired_hit_to_the_off_hand() {
+        assert_eq!(swing_hand("LeftLight2", 0, true), Hand::Off);
+        assert_eq!(
+            swing_hand("LeftLight2", 0, false),
+            Hand::Main,
+            "no off weapon"
+        );
+        assert_eq!(swing_hand("Light1", 1, true), Hand::Main);
+        assert_eq!(swing_hand("PairedLight1", 0, true), Hand::Main);
+        assert_eq!(swing_hand("PairedLight1", 1, true), Hand::Off);
+        assert_eq!(swing_hand("PairedJump", 1, false), Hand::Main);
     }
 
     /// A parry's window is the kit's i-frame row cut to 65 %, so its tick sits later than the

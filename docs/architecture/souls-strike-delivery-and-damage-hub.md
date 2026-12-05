@@ -61,9 +61,15 @@ handlers.
 
 The row is cloned from the seeded shell 856500 on the first load, the custom-attribute row is
 added, and `rw_native_apply("spell_dbc", 857600)` loads it live; the server log says
-`[souls] strike spell 857600: loaded live; swings proc`. 857601 is kept for an off-hand strike
-(`AttributesEx3` REQUIRES_OFF_HAND_WEAPON sets the core's attack type to the off hand); the client
-reports no off-hand swing yet. Souls owns 857600-857609.
+`[souls] strike spell 857600: loaded live; swings proc`. 857601 is the off-hand strike, the same
+row with `AttributesEx3` REQUIRES_OFF_HAND_WEAPON (the core's attack type becomes the off hand):
+a dual wielder's `HIT ... off` (the left-hand chain, every other paired hit) lands through it with
+the off hand's roll, cleave and rage, and the hub gives it hand "off". Souls owns 857600-857609.
+
+ALE's SpellInfo has no id getter: the hub knows the ids it acts on (857600/857601 and the enchant
+effect spells 860000-860099) by the SpellInfo's address (`tostring`), and every other spell is 0.
+Its `on_hit` listeners run in the confirming event (72, creature 7) with that event's own unit
+objects, because ALE invalidates an event's objects when the event returns.
 
 ### Still open after part 1
 

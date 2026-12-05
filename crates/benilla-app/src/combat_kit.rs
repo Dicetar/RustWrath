@@ -15,6 +15,11 @@
 //! (the Souls grip key, [`PlayerKit::toggle_grip`]): its `kits/{name}-twohand.kit`, the same
 //! weapon's two-handed moveset, and the server's two-hand damage bonus.
 //!
+//! **Dual wielding** ([`PlayerKit::dual_wielding`]): a weapon in each hand, the main one held in
+//! one hand. Two weapon types swing the off weapon's own left-hand chain, its kit's `LeftLight…`
+//! rows merged into the main kit ([`with_left_hand`]); the same type is power stance, the main
+//! kit's own `PairedLight…` rows first ([`PlayerKit::power_stance`]).
+//!
 //! **Presses** ([`resolve_press`]). A light press continues the running action's chain (its
 //! `next_light`: the next light, or a roll's or backstep's attack) and otherwise opens with
 //! `Light1`. A dodge press rolls in the held direction, forward and back before a strafe, and
@@ -33,8 +38,8 @@
 use std::collections::HashMap;
 
 use benilla_combat_core::{
-    ActionId, ActionKind, ActionRevision, ActionTable, Kit, KitError, Milli, StaminaConfig,
-    TickRate,
+    ActionId, ActionKind, ActionRevision, ActionTable, Kit, KitAction, KitError, Milli,
+    StaminaConfig, TickRate,
 };
 use bevy::prelude::*;
 
@@ -59,12 +64,21 @@ pub struct PlayerKit {
     selected_weapon: u64,
     /// The grip key's choice: hold a one-handed weapon in both hands.
     two_handing: bool,
+    /// The off hand's weapon `(class, subclass)`; a shield, a held-in-off-hand item or nothing is
+    /// `None`.
+    selected_off: Option<(u8, u8)>,
 }
 
 impl PlayerKit {
-    /// Read the file again; a changed result bumps the generation.
+    /// Read the file again; a changed result bumps the generation. Dual wielding two weapon types
+    /// takes the off-hand weapon's left-hand chain ([`with_left_hand`]).
     pub(crate) fn reload(&mut self) {
-        let kit = read_kit(self.selected_main, self.two_handing());
+        let mut kit = read_kit(self.selected_main, self.two_handing());
+        if self.dual_wielding() && !self.power_stance() {
+            if let Some(off) = read_off_kit(self.selected_off) {
+                kit = kit.map(|main| with_left_hand(main, &off));
+            }
+        }
         if kit != self.kit {
             self.kit = kit;
             self.generation = self.generation.wrapping_add(1);
@@ -80,6 +94,21 @@ impl PlayerKit {
     /// The weapon is in both hands: a two-handed one always, a one-handed one by the grip key.
     pub fn held_in_both_hands(&self) -> bool {
         weapon_row(self.selected_main).is_some_and(|row| row.two || self.two_handing)
+    }
+
+    /// A weapon in each hand, the main one held in one hand: the guard bind attacks with the
+    /// left hand instead of guarding, as Elden Ring's left-hand button does.
+    pub fn dual_wielding(&self) -> bool {
+        self.selected_off.is_some()
+            && self.selected_main.is_some()
+            && weapon_row(self.selected_main).is_some_and(|row| !row.two)
+            && !self.two_handing
+    }
+
+    /// Power stance: the same weapon type in both hands. The left hand then swings both weapons
+    /// (`PairedLight…` before `LeftLight…`).
+    pub fn power_stance(&self) -> bool {
+        self.dual_wielding() && self.selected_off == self.selected_main
     }
 
     /// The grip key: switch a one-handed weapon between one and both hands. Returns the new
@@ -169,6 +198,7 @@ pub(crate) fn select_player_kit(
 ) {
     let body = me.single().ok();
     let main = body.and_then(|(wielded, _)| fighting_weapon(wielded));
+    let off = body.and_then(|(wielded, _)| off_hand_weapon(wielded));
     let weapon = body.map_or(0, |(_, store)| {
         crate::wrath_inventory::PlayerInventory::new(
             &store.0,
@@ -177,11 +207,127 @@ pub(crate) fn select_player_kit(
         )
         .equipment(crate::items::EQUIPMENT_SLOT_MAINHAND)
     });
-    if main != kit.selected_main || weapon != kit.selected_weapon {
+    if main != kit.selected_main || weapon != kit.selected_weapon || off != kit.selected_off {
         kit.selected_main = main;
         kit.selected_weapon = weapon;
+        kit.selected_off = off;
         kit.reload();
     }
+}
+
+/// The off hand's weapon, when the main hand holds one too: what dual wielding swings. A shield
+/// (armour) or an off-hand frill is no weapon.
+fn off_hand_weapon(wielded: &crate::creature_anim::Wielded) -> Option<(u8, u8)> {
+    let weapon = |item: Option<(u8, u8)>| item.filter(|(class, _)| *class == ITEM_CLASS_WEAPON);
+    weapon(wielded.main).and(weapon(wielded.off))
+}
+
+/// The off-hand weapon's one-handed kit, for its left-hand chain.
+fn read_off_kit(off: Option<(u8, u8)>) -> Option<Kit> {
+    let row = weapon_row(off).filter(|_| off.is_some())?;
+    let kits = crate::local_state::player_kit_path()?
+        .parent()?
+        .join("kits");
+    read_kit_file(&kits.join(format!("{}.kit", row.name)), true)
+}
+
+/// The prefix of the left-hand chain's rows.
+const LEFT_CHAIN: &str = "LeftLight";
+/// The prefix of the power-stance rows, which only a matching pair swings.
+const PAIRED: &str = "Paired";
+
+/// `main` with `off`'s left-hand chain in place of its own: `main`'s `LeftLight…` and
+/// `Paired…` rows go, `off`'s `LeftLight…` rows come in under fresh ids. A link of an incoming row
+/// follows its target by name: to another incoming row, else to `main`'s row of that name, else
+/// nowhere. A kit at another frame rate, or one without a left-hand chain, leaves `main` as it is.
+fn with_left_hand(main: Kit, off: &Kit) -> Kit {
+    let incoming: Vec<&KitAction> = off
+        .actions
+        .iter()
+        .filter(|action| action.name.starts_with(LEFT_CHAIN))
+        .collect();
+    if incoming.is_empty() || off.frame_rate_hz != main.frame_rate_hz {
+        info!(
+            "souls kit: {} gives no left-hand chain to {}",
+            off.label, main.label
+        );
+        return main;
+    }
+    let mut merged = main.clone();
+    let next_id = merged
+        .actions
+        .iter()
+        .map(|action| action.id.0)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let dropped: Vec<KitAction> = merged
+        .actions
+        .iter()
+        .filter(|action| action.name.starts_with(LEFT_CHAIN) || action.name.starts_with(PAIRED))
+        .cloned()
+        .collect();
+    merged.actions.retain(|action| !dropped.contains(action));
+    let new_ids: HashMap<ActionId, ActionId> = incoming
+        .iter()
+        .zip(next_id..)
+        .map(|(action, id)| (action.id, ActionId(id)))
+        .collect();
+    // Where a link to the row named `name` goes in the merged kit.
+    let target = |name: &str| -> Option<ActionId> {
+        if name.starts_with(LEFT_CHAIN) {
+            off.action_named(name)
+                .and_then(|row| new_ids.get(&row.id).copied())
+        } else {
+            merged_ids(&merged.actions, name)
+        }
+    };
+    let off_link = |link: Option<ActionId>| target(&off.action(link?)?.name);
+    let mut added = Vec::with_capacity(incoming.len());
+    for action in &incoming {
+        let mut row = (*action).clone();
+        row.id = new_ids[&action.id];
+        row.next_light = off_link(action.next_light);
+        row.next_heavy = off_link(action.next_heavy);
+        added.push(row);
+    }
+    // `main`'s own rows keep their links, except into a dropped row, which follow its name.
+    let main_link = |link: Option<ActionId>| match dropped.iter().find(|row| Some(row.id) == link) {
+        Some(row) => target(&row.name),
+        None => link,
+    };
+    let main_links: Vec<(Option<ActionId>, Option<ActionId>)> = merged
+        .actions
+        .iter()
+        .map(|action| (main_link(action.next_light), main_link(action.next_heavy)))
+        .collect();
+    for (action, (light, heavy)) in merged.actions.iter_mut().zip(main_links) {
+        action.next_light = light;
+        action.next_heavy = heavy;
+    }
+    merged.actions.extend(added);
+    merged.label = format!("{} + {} left hand", main.label, off.label);
+    match merged.validate() {
+        Ok(()) => {
+            info!("souls kit: {}", merged.label);
+            merged
+        }
+        Err(error) => {
+            warn!(
+                "souls kit: {}'s left hand does not fit {}: {error}",
+                off.label, main.label
+            );
+            main
+        }
+    }
+}
+
+/// The id of the row named `name` among `actions`.
+fn merged_ids(actions: &[KitAction], name: &str) -> Option<ActionId> {
+    actions
+        .iter()
+        .find(|action| action.name == name)
+        .map(|action| action.id)
 }
 
 /// The weapon's kit (its two-handed one when `two_handing`), then the weapon's one-handed kit,
@@ -588,6 +734,124 @@ end
 
     fn kit() -> Kit {
         Kit::parse(KIT).expect("the authored kit reads")
+    }
+
+    /// One authored light attack row, for building kits in tests.
+    fn light_row(
+        id: u32,
+        name: &str,
+        source: &str,
+        light: Option<u32>,
+        heavy: Option<u32>,
+    ) -> String {
+        let mut row = format!(
+            "action {id} light\n  name {name}\n  source {source}\n  total 30\n  input 6 6\n  \
+             cancel 15 never 12 never 15 15 never\n  stamina 0\n"
+        );
+        if let Some(next) = light {
+            row += &format!("  next_light {next}\n");
+        }
+        if let Some(next) = heavy {
+            row += &format!("  next_heavy {next}\n");
+        }
+        row + "  hit 8 11 1 1 5 0 0.2\nend\n"
+    }
+
+    /// Dual wielding two types: the main kit's own left-hand and paired rows give way to the off
+    /// weapon's left-hand chain under fresh ids, every link following its row by name.
+    #[test]
+    fn the_off_hand_weapon_brings_its_left_hand_chain() {
+        let main_text = KIT.replace(
+            "  next_light 103\n  hit",
+            "  next_light 103\n  next_heavy 105\n  hit",
+        ) + &light_row(105, "LeftLight1", "main_l1", Some(106), None)
+            + &light_row(106, "LeftLight2", "main_l2", Some(105), None)
+            + &light_row(107, "PairedLight1", "main_p1", None, None);
+        let main = Kit::parse(&main_text).expect("main kit");
+        assert_eq!(
+            main.action(ActionId(104)).unwrap().next_heavy,
+            Some(ActionId(105))
+        );
+        let off_text = "rustwrath-kit 1\nlabel off kit\nframe_rate 30\n".to_string()
+            + &light_row(200, "LeftLight1", "off_l1", Some(201), None)
+            + &light_row(201, "LeftLight2", "off_l2", Some(200), Some(202))
+            + &light_row(202, "Light1", "off_r1", None, None);
+        let off = Kit::parse(&off_text).expect("off kit");
+
+        let merged = with_left_hand(main.clone(), &off);
+        assert!(merged.validate().is_ok());
+        assert!(
+            merged.action_named("PairedLight1").is_none(),
+            "no power stance"
+        );
+        let left1 = merged.action_named("LeftLight1").unwrap();
+        let left2 = merged.action_named("LeftLight2").unwrap();
+        assert_eq!((left1.id, left1.source.as_str()), (ActionId(108), "off_l1"));
+        assert_eq!((left2.id, left2.source.as_str()), (ActionId(109), "off_l2"));
+        assert_eq!(left1.next_light, Some(ActionId(109)));
+        assert_eq!(left2.next_light, Some(ActionId(108)));
+        assert_eq!(
+            left2.next_heavy,
+            Some(ActionId(103)),
+            "the off kit's Light1 is the main kit's"
+        );
+        assert_eq!(
+            merged.action(ActionId(104)).unwrap().next_heavy,
+            Some(ActionId(108)),
+            "a main row's link into its own left hand follows the name"
+        );
+        assert_eq!(merged.action_named("Light1").unwrap().source, "a003");
+
+        let slower = Kit::parse(&off_text.replace("frame_rate 30", "frame_rate 60")).unwrap();
+        assert_eq!(with_left_hand(main.clone(), &slower), main);
+        assert_eq!(
+            with_left_hand(main.clone(), &kit()),
+            main,
+            "no chain to give"
+        );
+    }
+
+    #[test]
+    fn dual_wielding_needs_a_one_handed_main_weapon_held_in_one_hand() {
+        let sword = Some((2, 7));
+        let dagger = Some((2, 15));
+        let kit = |main, off, two_handing| PlayerKit {
+            selected_main: main,
+            selected_off: off,
+            two_handing,
+            ..Default::default()
+        };
+        assert!(kit(sword, dagger, false).dual_wielding());
+        assert!(!kit(sword, dagger, false).power_stance());
+        assert!(kit(sword, sword, false).power_stance());
+        assert!(
+            !kit(sword, dagger, true).dual_wielding(),
+            "two-handing the main"
+        );
+        assert!(
+            !kit(sword, None, false).dual_wielding(),
+            "a shield or nothing"
+        );
+        assert!(
+            !kit(Some((2, 8)), dagger, false).dual_wielding(),
+            "a two-hander"
+        );
+        let wielded = |main, off| crate::creature_anim::Wielded {
+            main,
+            off,
+            ..Default::default()
+        };
+        assert_eq!(off_hand_weapon(&wielded(sword, dagger)), dagger);
+        assert_eq!(
+            off_hand_weapon(&wielded(sword, Some((4, 6)))),
+            None,
+            "a shield"
+        );
+        assert_eq!(
+            off_hand_weapon(&wielded(None, dagger)),
+            None,
+            "no main weapon"
+        );
     }
 
     /// A light press continues the running action's chain and otherwise opens it; a dodge press
