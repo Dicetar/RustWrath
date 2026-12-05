@@ -43,6 +43,7 @@ mod input;
 mod ranged;
 mod retarget;
 mod server;
+mod sfx;
 mod targets;
 
 use benilla_combat_core::{ActionKind, Kit, KitAction, Milli, TickRate};
@@ -138,6 +139,9 @@ fn combat_pass(world: &mut World) {
     live::run(world, server::drive_link);
     live::run(world, targets::hold_clip);
     live::run(world, hud::drive_hud);
+    // The server-described effects: in any combat mode, they are the world's.
+    live::run(world, sfx::receive);
+    live::run(world, sfx::draw);
 }
 
 /// Whether Souls combat is on: the requested mode is Experimental.

@@ -14,8 +14,28 @@ const INBOX_CAP: usize = 256;
 /// Inbound message bodies (the text after `RWSOULS\t`), filled by the chat handler.
 static INBOX: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
-/// Take an inbound addon text if it is the link's: `true` when it was (the chat log skips it).
+/// The addon prefix of the server-described effects (`benilla-souls`'s `sfx`).
+pub const SFX_PREFIX: &str = "RWSFX";
+/// The live-store name of the unread effect lines: a `Vec<String>` of the text after
+/// `RWSFX\t`, filled here and emptied by `sfx::receive`. In the live store, not a static of its
+/// own, so a live patch can add it and every later patch reads the same one.
+pub const SFX_INBOX: &str = "souls.sfx.inbox";
+
+/// Take an inbound addon text if it is the link's or an effect line: `true` when it was (the
+/// chat log skips it).
 pub fn tap_addon(text: &str) -> bool {
+    if let Some(line) = text
+        .strip_prefix(SFX_PREFIX)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        crate::live::with_var::<Vec<String>, _>(SFX_INBOX, |inbox| {
+            if inbox.len() >= INBOX_CAP {
+                inbox.remove(0);
+            }
+            inbox.push(line.to_owned());
+        });
+        return true;
+    }
     let Some(body) = text
         .strip_prefix(PREFIX)
         .and_then(|rest| rest.strip_prefix('\t'))

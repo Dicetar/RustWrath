@@ -2565,6 +2565,11 @@ def("mothers_hair", function(u, s, amt, d)
     st.amt, st.s = amt, s
     st.cd = {}
     E.cast(u, "w8_armor", s * u:GetLevel() * 3, ms)
+    -- The strands, waving about the bearer for as long as they guard it (rustwrath_sfx.lua). The
+    -- client holds a look ten minutes at most; a longer guard just stops waving.
+    if RUSTWRATH_SFX then
+        RUSTWRATH_SFX.strand("hair:" .. key(u), u, nil, "3a2416", math.min(600, ms / 1000), 7)
+    end
 end)
 
 -- The damage rewrite ------------------------------------------------------------------------------------
@@ -2672,6 +2677,12 @@ E.on_damage(function(a, v, amount)
                 local cur = active("hair", vk)
                 if cur and not x:IsDead() then
                     E.cast(x, "w8_root", 0, is_player(x) and 1500 or 2000)
+                    -- The lash: strands from the bearer to the one they wrap, for the root's length.
+                    local bearer = RUSTWRATH_SFX and cur.guid and x:GetMap() and x:GetMap():GetWorldObject(cur.guid)
+                    if bearer then
+                        RUSTWRATH_SFX.strand("hairlash:" .. vk .. ":" .. key(x), bearer, x, "3a2416",
+                            is_player(x) and 1.5 or 2, 5)
+                    end
                 end
             end)
         end

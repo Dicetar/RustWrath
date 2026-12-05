@@ -910,11 +910,36 @@ function F.go(zn, c, name, x, y, z, secs)
     return go
 end
 
+-- A zone's edge, drawn by the client (rustwrath_sfx.lua): a ring of the kind's colour (`look`, else
+-- red-orange for a harmful zone and green for a kind one), about the unit a following zone
+-- follows or at the zone's own spot. A kind marked `unseen` shows only to its owner, faintly: its
+-- point is that foes do not see it. Sent again every 5 s for whoever came near since; a line with
+-- the same id replaces the ring. Until now a zone was only its effect on whoever stepped in.
+Z.RING_EVERY_MS = 5000
+function F.zone_ring(zn, def, c, owner, follow)
+    local sfx = RUSTWRATH_SFX
+    if not sfx or def.ring == false then
+        return
+    end
+    local colour = def.look or (def.harm and "cc5533" or "55cc88")
+    local seconds = math.max(1, (zn.until_ - now()) / 1000)
+    local only = def.unseen and owner or nil
+    local id = "zone:" .. zn.id
+    if follow then
+        sfx.ring_on(id, follow, zn.r, colour, seconds, 0, only)
+    else
+        sfx.ring(id, c, zn.x, zn.y, zn.z, zn.r, colour, seconds, 0, only)
+    end
+end
+
 function Z.close(zn, c, map)
     if not zn or zn.closed then
         return
     end
     zn.closed = true
+    if RUSTWRATH_SFX and c then
+        RUSTWRATH_SFX.off("zone:" .. zn.id, c)
+    end
     Z.live[zn.kind] = math.max(0, (Z.live[zn.kind] or 1) - 1)
     local def = Z.def[zn.kind]
     if def.hub then
@@ -1066,6 +1091,7 @@ function Z.step(zn, t)
     if t >= zn.until_ then
         return Z.close(zn, c, map)
     end
+    local followed
     if zn.follow then
         local f = map:GetWorldObject(zn.follow)
         if not f or f:IsDead() or f:GetPhaseMask() ~= zn.phase then
@@ -1075,6 +1101,12 @@ function Z.step(zn, t)
             zn.x, zn.y, zn.z = f:GetX(), f:GetY(), f:GetZ()
             c:NearTeleport(zn.x, zn.y, zn.z, 0)
         end
+        followed = f
+    end
+    -- The zone's edge, first now and then every few seconds.
+    if t >= (zn.ring_at or 0) then
+        zn.ring_at = t + Z.RING_EVERY_MS
+        pcall(F.zone_ring, zn, Z.def[zn.kind], c, owner, followed)
     end
     if t < zn.next_ then
         return
@@ -2403,6 +2435,8 @@ end)
 -- J37 Meat Grinder -------------------------------------------------------------------------------------
 
 Z.kind("grinder", { name = "Meat Grinder", harm = true, r = 2.5, period = 500,
+    -- Unseen: only its owner sees where it lies, as a faint dark ring.
+    unseen = true, look = "661111",
     start = function(zn)
         zn.d.armed = now() + 1000
     end,
@@ -2417,6 +2451,12 @@ Z.kind("grinder", { name = "Meat Grinder", harm = true, r = 2.5, period = 500,
         zn.d.armed = t + 20000
         F.hurt(v, C.PHYSICAL, zn.amt * 5, 0.4)
         F.cc(v, "stun", 1000)
+        -- The catch, for everyone near: a spray off the victim and a stain where the jaws closed.
+        local sfx = RUSTWRATH_SFX
+        if sfx then
+            sfx.burst("grind:" .. zn.id, v, "aa1111", 0.9, 30)
+            sfx.ring("grindstain:" .. zn.id, c, zn.x, zn.y, zn.z, zn.r, "880000", 3, 0)
+        end
         tell(v, "Something unseen grinds you between its jaws.")
         tell(owner, "Your meat grinder catches " .. v:GetName() .. " and goes dormant.")
     end })

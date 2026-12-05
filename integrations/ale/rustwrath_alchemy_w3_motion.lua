@@ -851,9 +851,32 @@ function F.unbound(x)
     return has_flag(key(x), "unbound")
 end
 
+-- How each loop's edge looks (rustwrath_sfx.lua): a ring of this colour at the edge, and for the
+-- bamboo a fence of stalks round it. A loop was invisible: only the teleport back showed it.
+F.LOOP_LOOK = {
+    bamboo_loop = { colour = "55cc44", posts = true },
+    red_gate = { colour = "cc3333" },
+    wraparound_border = { colour = "66aaff" },
+    leshys_path = { colour = "7a9a3a" },
+}
+local function loop_ring(x, id, st)
+    local sfx, look = RUSTWRATH_SFX, F.LOOP_LOOK[id]
+    if not sfx or not look then
+        return
+    end
+    -- A stalk about every 3.5 yards of the edge.
+    local posts = look.posts and math.min(48, math.floor(2 * math.pi * st.r / 3.5)) or 0
+    sfx.ring(id .. ":" .. key(x), x, st.c.x, st.c.y, st.c.z, st.r, look.colour, rem(st) / 1000, posts)
+end
+
 -- A loop poll shared by C3-C6: `out(x, st, d)` runs when x is farther than st.r from st.c.
 function F.loop(u, id, st, out)
-    U.run(u, id, st, 500, function(x)
+    loop_ring(u, id, st)
+    U.run(u, id, st, 500, function(x, _, n)
+        -- Again every 5 s, for whoever came near since (a line with the same id replaces it).
+        if n % 10 == 0 then
+            loop_ring(x, id, st)
+        end
         if F.unbound(x) then
             return
         end
@@ -866,6 +889,9 @@ function F.loop(u, id, st, out)
         end
     end, function(x)
         U.unmark(x, st.marker)
+        if RUSTWRATH_SFX and F.LOOP_LOOK[id] then
+            RUSTWRATH_SFX.off(id .. ":" .. key(x), x)
+        end
     end)
 end
 
@@ -1384,19 +1410,114 @@ function F.clap_link(a, b, guid, ms)
     L.claps[a][b] = { guid = guid, until_ = now() + ms }
 end
 
+-- Whom a self-drunk Clap Swap may trade places with (owner rule, 2026-12-06: any ally). What
+-- U.may_displace allows (a groupmate, the bearer's own servant, a hostile creature), and any unit
+-- friendly to the bearer, world NPCs included; always alive, in range, in sight and movable. A
+-- swapped world NPC walks home afterwards (F.clap_home).
+local CLAP_RANGE = 40
+local CLAP_MARKS = 12 -- no more marked targets than this, the nearest first
+local CLAP_COLOUR = "66ccff"
+
+-- The units friendly to `p` within clap range, by key.
+function F.clap_friends(p)
+    local set = {}
+    local ok, list = pcall(function()
+        return p:GetFriendlyUnitsInRange(CLAP_RANGE)
+    end)
+    for _, o in ipairs(ok and list or {}) do
+        set[key(o)] = true
+    end
+    return set
+end
+
+function F.clap_ok(p, o, friends)
+    if not p or not o or key(p) == key(o) or o:IsDead() or p:GetDistance(o) > CLAP_RANGE then
+        return false
+    end
+    if U.may_displace(p, o) then
+        return true
+    end
+    friends = friends or F.clap_friends(p)
+    return friends[key(o)] == true and p:IsWithinLoS(o) and U.can_move(o, true)
+end
+
+-- Everything `p` could trade places with now, nearest first: its live clap links, and with the
+-- effect on itself, whatever F.clap_ok allows.
+function F.clap_targets(p)
+    local list, seen = {}, {}
+    local pk, t = key(p), now()
+    for bk, l in pairs(L.claps[pk] or {}) do
+        if l.until_ >= t then
+            local o = U.fetch(p, l.guid)
+            if o and not o:IsDead() and p:GetDistance(o) <= CLAP_RANGE then
+                seen[bk] = true
+                list[#list + 1] = o
+            end
+        end
+    end
+    if active("clap_swap", pk) then
+        local friends = F.clap_friends(p)
+        for _, o in ipairs(U.near(p, CLAP_RANGE)) do
+            if not seen[key(o)] and F.clap_ok(p, o, friends) then
+                list[#list + 1] = o
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        return p:GetDistance(a) < p:GetDistance(b)
+    end)
+    while #list > CLAP_MARKS do
+        table.remove(list)
+    end
+    return list
+end
+
+-- A world NPC moved by a swap goes back where it stands, once it is out of any fight.
+function F.clap_home(o)
+    if not o or o:GetTypeId() ~= 3 or U.owned_by_player(o) then
+        return
+    end
+    U.later(o, 8000, function(c)
+        if not c:IsDead() and not c:IsInCombat() then
+            pcall(function()
+                c:MoveHome()
+            end)
+        end
+    end)
+end
+
 define("clap_swap", function(u, s, amt, d, brew)
     local ms = span(d)
-    begin("clap_swap", u, ms, nil, true)
+    local st, kept = begin("clap_swap", u, ms, nil, true)
     U.mark(u, "mot_mk_clap", ms)
     local b = U.brewer(u, brew)
     local uk = key(u)
+    local sfx = RUSTWRATH_SFX
     if b and key(b) ~= uk then
         F.clap_link(key(b), uk, u:GetGUID(), ms)
         F.clap_link(uk, key(b), b:GetGUID(), ms)
         U.tell(b, "Clap to trade places with " .. u:GetName() .. ".")
         U.tell(u, "Clap to trade places with " .. b:GetName() .. ".")
+        -- Each sees the other marked for as long as the link lasts (a mark is for one player's
+        -- eyes: a creature at either end is shown nothing).
+        if sfx then
+            if b:GetTypeId() == 4 then
+                sfx.mark("clap:" .. key(b) .. ":" .. uk, u, CLAP_COLOUR, ms / 1000, b)
+            end
+            if u:GetTypeId() == 4 then
+                sfx.mark("clap:" .. uk .. ":" .. key(b), b, CLAP_COLOUR, ms / 1000, u)
+            end
+        end
     else
-        U.tell(u, "Clap at someone to trade places with them.")
+        U.tell(u, "Clap at someone to trade places with them. With no target, the nearest marked one.")
+    end
+    -- The bearer sees every unit it could trade places with marked, while the effect lasts.
+    if sfx and not kept and u:GetTypeId() == 4 then
+        U.run(u, "clap_swap", st, 1500, function(x)
+            for _, o in ipairs(F.clap_targets(x)) do
+                sfx.mark("clap:" .. key(x) .. ":" .. key(o), o, CLAP_COLOUR, 2.2, x)
+            end
+        end)
     end
 end)
 
@@ -1443,22 +1564,32 @@ on_emote(C.EMOTE.clap, function(p, target_guid)
         end
         chosen = chosen or best
     end
-    if not chosen and active("clap_swap", pk) and target_guid then
-        -- Drunk by yourself: a groupmate, your own servant or a hostile creature in sight; a world
-        -- NPC (vendor, guard, quest giver) or a stranger is never moved.
-        local o = U.fetch(p, target_guid)
-        if o and p:GetDistance(o) <= 40 and U.may_displace(p, o) then
+    if not chosen and active("clap_swap", pk) then
+        -- Drunk by yourself: the target, when it is one F.clap_ok allows; with no target (or one
+        -- that may not be moved), the nearest unit that is.
+        local o = target_guid and U.fetch(p, target_guid)
+        if o and F.clap_ok(p, o) then
             chosen = o
+        else
+            chosen = F.clap_targets(p)[1]
         end
     end
     if not chosen then
+        if active("clap_swap", pk) then
+            U.tell(p, "Nothing in sight to trade places with.")
+        end
         return
     end
     local cg = chosen:GetGUID()
     U.later(p, 1, function(x)
         local o = U.fetch(x, cg)
-        if o then
-            F.swap(x, o, false, true)
+        if o and F.swap(x, o, false, true) then
+            local sfx = RUSTWRATH_SFX
+            if sfx then
+                sfx.burst("clapa:" .. key(x), x, "aaddff", 0.6, 14)
+                sfx.burst("clapb:" .. key(x), o, "aaddff", 0.6, 14)
+            end
+            F.clap_home(o)
         end
     end)
 end)
