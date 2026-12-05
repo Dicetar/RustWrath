@@ -361,6 +361,13 @@ matter because a stock client needs a matching DBC patch row for new spells and 
   `"enchant <n> is already loaded; enchant replays are not supported"`.
 - **Refused**: id already in `sSpellItemEnchantmentStore`; no `spellitemenchantment_dbc` row;
   id 0 or a non-integer argument.
+- **`set_required_level(entry, level)`** (DLL 7, 2026-12-05): the one field of a loaded enchant
+  that changes live, RustWrath's band 100600-100999 only, level 0-255; returns `true, info`
+  (`before`, `required_level`) or `nil, reason`. The level only gates whether the core applies or
+  removes the enchant, and nothing caches it. The caller keeps applied stats consistent: the
+  bridge's `rw_native_set_enchant_levels(levels)` clears each equipped enchant whose gate flips
+  for its wearer before the change and sets it again after, updates the world DB row and resends
+  the rows to clients.
 - **info extra**: `required_level` (`RequiredLevel`), `effect_types` and `amounts` arrays.
 - **Band**: 100600-100999. WM's 100500-100599 is not ours.
 - **Client**: stock clients need a `SpellItemEnchantment.dbc` patch row for the tooltip text.

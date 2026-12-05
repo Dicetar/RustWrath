@@ -13,8 +13,13 @@ Global `RW_ENCHANT_ROWS`:
   ensure_enchants(families, first, last) -> made, pooled | nil, why
       families: { { ids = { [6] = id, [7] = id }, names = { [6] = "...", [7] = "..." },
                     class = "WEAPON" | "ARMOR" | "ANY" }, ... }
-      Inserts the missing enchant rows (no effects: the scripts do the work; required level 60 /
-      70), loads them live, adds them to the random-enchant pool and reloads the Enchant Bottle.
+      Inserts the missing enchant rows (no effects: the scripts do the work), loads them live,
+      adds them to the random-enchant pool and reloads the Enchant Bottle.
+  drop_levels(ids, roll) -> changed | nil, why
+      Owner, 2026-12-05: no required level on RustWrath's T6/T7 enchants; any character can use
+      one. The loot roller and the bottle still hand out T6 from level 60 and T7 from 70: they read
+      `RUSTWRATH_ENCHANT_ROLL_LEVEL[id]` (filled here from `roll`, id -> level) before the row's
+      MinLevel. Rows made before that change are set to level 0 live (rw_native 7).
 The defaults make the effect spells flat and certain: no reflection, no crit, no line of sight,
 always hit, and they ignore the caster's damage and healing modifiers.
 ]]
@@ -22,7 +27,22 @@ always hit, and they ignore the caster's damage and healing modifiers.
 local R = {}
 RW_ENCHANT_ROWS = R
 
+-- The level from which loot and the bottle hand out a tier; the enchants themselves need none.
 local LEVEL = { [6] = 60, [7] = 70 }
+RUSTWRATH_ENCHANT_ROLL_LEVEL = RUSTWRATH_ENCHANT_ROLL_LEVEL or {}
+
+-- Records each id's hand-out level and takes the required level off its row, live.
+function R.drop_levels(roll)
+    local zero = {}
+    for id, level in pairs(roll) do
+        RUSTWRATH_ENCHANT_ROLL_LEVEL[id] = level
+        zero[id] = 0
+    end
+    if type(rw_native_set_enchant_levels) ~= "function" then
+        return nil, "the rw_native bridge is not loaded"
+    end
+    return rw_native_set_enchant_levels(zero)
+end
 
 local DEFAULTS = {
     Description_Lang_enUS = "''",
@@ -124,7 +144,7 @@ local function insert_enchants(families)
             if not WorldDBQuery("SELECT 1 FROM `spellitemenchantment_dbc` WHERE `ID` = " .. id) then
                 WorldDBQuery(string.format(
                     "INSERT INTO `spellitemenchantment_dbc` (`ID`, `Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`)"
-                        .. " VALUES (%d, '%s', 16712190, %d)", id, (f.names[tier]:gsub("'", "''")), LEVEL[tier]))
+                        .. " VALUES (%d, '%s', 16712190, 0)", id, (f.names[tier]:gsub("'", "''"))))
                 made = made + 1
             end
         end
@@ -169,6 +189,18 @@ function R.ensure_enchants(families, first, last)
     local ok, why = load_enchants(first, last)
     if not ok then
         return nil, "enchants not loaded (" .. tostring(why) .. "); pool unchanged"
+    end
+    local roll = {}
+    for _, f in ipairs(families) do
+        for tier, id in pairs(f.ids) do
+            roll[id] = LEVEL[tier]
+        end
+    end
+    local dropped, drop_why = R.drop_levels(roll)
+    if not dropped then
+        PrintInfo("[rustwrath_enchant_rows] required levels kept: " .. tostring(drop_why))
+    elseif dropped > 0 then
+        PrintInfo(string.format("[rustwrath_enchant_rows] required level removed from %d enchants", dropped))
     end
     local pooled = add_pool_rows(families)
     if type(RUSTWRATH_ENCHANT_BOTTLE_RELOAD) == "function" then

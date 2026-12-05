@@ -81,7 +81,13 @@ end
 local ENCHANT_LEVEL = load_enchant_levels()
 
 -- An enchant's required level; a custom row added since load is read from the world DB once.
+-- RustWrath's T6/T7 enchants need no level to use, but are handed out from their tier's level
+-- (`RUSTWRATH_ENCHANT_ROLL_LEVEL`, rustwrath_enchant_rows.lua).
 local function enchant_level(id)
+    local roll = RUSTWRATH_ENCHANT_ROLL_LEVEL and RUSTWRATH_ENCHANT_ROLL_LEVEL[id]
+    if roll then
+        return roll
+    end
     local level = ENCHANT_LEVEL[id]
     if level == nil then
         local query = WorldDBQuery("SELECT `MinLevel` FROM `spellitemenchantment_dbc` WHERE `ID` = " .. id)

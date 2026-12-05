@@ -2,7 +2,7 @@
 
 **Approval draft — 4 December 2026.** The values below are proposed, untested design targets. No IDs are assigned yet. Each numbered catalog entry is a family with a T6 and T7 version. T6 and T7 bottle values are 32 and 64 charges respectively.
 
-**Status, 5 December 2026:** the owner accepted the values; every family except #20 Last Horizon (parked) is live on the server, with ids 100610-100657 and effect spells 860000-860019. What was built and where it differs from the notes below: [`souls-strike-delivery-and-damage-hub.md`](souls-strike-delivery-and-damage-hub.md) part 3.
+**Status, 5 December 2026:** the owner accepted the values; every family except #20 Last Horizon (parked) is live on the server, with ids 100610-100657 and effect spells 860000-860019. What was built and where it differs from the notes below: [`souls-strike-delivery-and-damage-hub.md`](souls-strike-delivery-and-damage-hub.md) part 3. Required levels removed 5 December 2026 (owner): any character can use them; loot and the Enchant Bottle still hand out T6 from level 60 and T7 from 70 (`RUSTWRATH_ENCHANT_ROLL_LEVEL`).
 
 ## Research notes
 

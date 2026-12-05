@@ -19,8 +19,9 @@ Enchant Bottle's Empower climbs to them from the stock T5 rows (+25-27 Strength,
 random pool has no crit+haste or defense+stamina enchant below T6, so those two ladders start at
 T6 and Empower only goes T6 to T7.
 
-Required levels (the core applies nothing below them, and the roller and the bottle never hand
-out an enchant above the player's level): T6 60, T7 70.
+Levels: the enchants have no required level (owner, 2026-12-05: any character can use them).
+The roller and the bottle still hand out T6 from level 60 and T7 from 70, through
+`RUSTWRATH_ENCHANT_ROLL_LEVEL` (`rustwrath_enchant_rows.lua`).
 
 On load, from a deferred world-update event (the rw_native contract's one safe slot):
 1. inserts each `spellitemenchantment_dbc` row that is missing (ids 100610-100617; band
@@ -73,8 +74,7 @@ local function insert_missing_rows()
                 values[#values + 1] = string.format("%d, %d, %d, %d", STAT_EFFECT, stat[2], stat[2], stat[1])
             end
             columns[#columns + 1] = "`Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`"
-            values[#values + 1] = string.format("'%s', 16712190, %d", (row.name:gsub("'", "''")),
-                row.tier == 6 and T6_LEVEL or T7_LEVEL)
+            values[#values + 1] = string.format("'%s', 16712190, 0", (row.name:gsub("'", "''")))
             WorldDBQuery(string.format("INSERT INTO `spellitemenchantment_dbc` (%s) VALUES (%s)",
                 table.concat(columns, ", "), table.concat(values, ", ")))
             added = added + 1
@@ -131,12 +131,23 @@ local function ensure()
         log(string.format("%d rows inserted; not loaded live (%s); pool unchanged", inserted, tostring(reason)))
         return
     end
+    local dropped, drop_why = 0, "rustwrath_enchant_rows.lua is not loaded"
+    if type(RW_ENCHANT_ROWS) == "table" then
+        local roll = {}
+        for _, row in ipairs(ROWS) do
+            roll[row.id] = row.tier == 6 and T6_LEVEL or T7_LEVEL
+        end
+        dropped, drop_why = RW_ENCHANT_ROWS.drop_levels(roll)
+    end
+    if not dropped then
+        log("required levels kept: " .. tostring(drop_why))
+    end
     local pooled = add_pool_rows()
     if type(RUSTWRATH_ENCHANT_BOTTLE_RELOAD) == "function" then
         RUSTWRATH_ENCHANT_BOTTLE_RELOAD()
     end
-    log(string.format("T6/T7 stat enchants %d-%d: %d rows inserted, %d loaded live, %d added to the pool",
-        FIRST, LAST, inserted, loaded, pooled))
+    log(string.format("T6/T7 stat enchants %d-%d: %d rows inserted, %d loaded live, %d added to the pool,"
+        .. " required level removed from %d", FIRST, LAST, inserted, loaded, pooled, dropped or 0))
 end
 
 CreateLuaEvent(ensure, 1000, 1)

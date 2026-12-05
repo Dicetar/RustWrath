@@ -318,4 +318,67 @@ function rw_native_refresh_all(table_name)
     return true, info
 end
 
+-- Change the required level of loaded RustWrath enchants (100600-100999) live, rw_native 7 and
+-- later. `levels` maps enchant id -> new level. The core applies or removes an enchant only when
+-- the wearer meets its level, so an equipped enchant whose gate flips for its wearer is cleared
+-- before the change and set again after it: stats given are taken back, and stats never given
+-- are not taken. ALE reaches enchant slots 0-6 (permanent, temporary, sockets, bonus,
+-- prismatic), the ones RustWrath's scripts write. The world DB row follows each change, and every
+-- client gets the new rows (their tooltips print an unmet level red).
+-- Returns the number changed | nil, reason. Same timing rule as rw_native_apply.
+function rw_native_set_enchant_levels(levels)
+    local sub = rw_native.spellitemenchantment_dbc
+    if type(sub) ~= "table" or type(sub.set_required_level) ~= "function" then
+        return nil, "this rw_native build cannot change an enchant's level (version 7 can)"
+    end
+    local old, ids = {}, {}
+    for id, level in pairs(levels) do
+        local query = WorldDBQuery("SELECT MinLevel FROM spellitemenchantment_dbc WHERE ID = " .. id)
+        if query and query:GetUInt32(0) ~= level then
+            old[id] = query:GetUInt32(0)
+            ids[#ids + 1] = id
+        end
+    end
+    if #ids == 0 then
+        return 0
+    end
+    table.sort(ids)
+
+    local redo = {}
+    for _, player in ipairs(GetPlayersInWorld()) do
+        local level = player:GetLevel()
+        for slot = 0, 18 do
+            local item = player:GetItemByPos(255, slot)
+            if item then
+                for enchant_slot = 0, 6 do
+                    local id = item:GetEnchantmentId(enchant_slot)
+                    if old[id] and (old[id] > level) ~= (levels[id] > level) then
+                        item:ClearEnchantment(enchant_slot)
+                        redo[#redo + 1] = { item = item, id = id, slot = enchant_slot }
+                    end
+                end
+            end
+        end
+    end
+
+    local changed, failed = 0, nil
+    for _, id in ipairs(ids) do
+        local ok, info = sub.set_required_level(id, levels[id])
+        if ok then
+            WorldDBQuery(string.format("UPDATE spellitemenchantment_dbc SET MinLevel = %d WHERE ID = %d", levels[id], id))
+            changed = changed + 1
+        else
+            failed = failed or (id .. ": " .. tostring(info))
+        end
+    end
+    for _, r in ipairs(redo) do
+        r.item:SetEnchantment(r.id, r.slot)
+    end
+    send_rows_to_all(rows_for("spellitemenchantment_dbc", ids[1], ids[#ids]))
+    if failed then
+        return nil, string.format("%d changed, then %s", changed, failed)
+    end
+    return changed
+end
+
 PrintInfo("[rw_native] bridge loaded; tables: " .. table.concat(rw_native_tables(), ", "))

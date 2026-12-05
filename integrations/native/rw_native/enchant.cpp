@@ -176,6 +176,50 @@ int UpsertRange(lua_State* L)
     return 2;
 }
 
+// `set_required_level(entry, level)`: the one field of a loaded enchant that may change live. The
+// required level only gates whether the core applies or removes the enchant (PlayerStorage's
+// ApplyEnchantment), and nothing caches it, so the row is edited in place. The caller keeps
+// applied stats consistent: an equipped enchant the old level blocked has to be cleared before
+// the change and set again after it, or removing it later takes off stats never given.
+// RustWrath's band only (100600-100999): stock and WM rows are not ours to change.
+int SetRequiredLevel(lua_State* L)
+{
+    if (!Ready())
+        return rw::table::fail(L, "spellitemenchantment_dbc is unavailable: missing symbols");
+
+    uint32 entry = 0;
+    std::string reason;
+    if (!rw::table::read_entry(L, 1, entry, reason))
+        return rw::table::fail(L, reason);
+    if (entry < 100600 || entry > 100999)
+        return rw::table::fail(L, "enchant " + std::to_string(entry) +
+                                      " is outside RustWrath's band 100600-100999");
+
+    rw::table::Lua& api = rw::table::lua();
+    int isNumber = 0;
+    std::int64_t level = api.type(L, 2) == 3 /* LUA_TNUMBER */ ? api.tointegerx(L, 2, &isNumber) : 0;
+    if (!isNumber || level < 0 || level > 255)
+        return rw::table::fail(L, "bad argument 2: level 0-255 expected");
+
+    SpellItemEnchantmentEntry const* row = g_store->LookupEntry(entry);
+    if (!row)
+        return rw::table::fail(L, "enchant " + std::to_string(entry) + " is not loaded");
+
+    uint32 const before = row->requiredLevel;
+    const_cast<SpellItemEnchantmentEntry*>(row)->requiredLevel = static_cast<uint32>(level);
+    rw::table::log_line("spellitemenchantment_dbc " + std::to_string(entry) + " required level " +
+                        std::to_string(before) + " -> " + std::to_string(level));
+
+    api.pushboolean(L, 1);
+    api.createtable(L, 0, 5);
+    rw::table::set_string(L, "table", "spellitemenchantment_dbc");
+    rw::table::set_int(L, "entry", entry);
+    rw::table::set_string(L, "action", "required_level");
+    rw::table::set_int(L, "before", before);
+    rw::table::set_int(L, "required_level", level);
+    return 2;
+}
+
 void Register(lua_State* L)
 {
     if (!Ready())
@@ -183,7 +227,8 @@ void Register(lua_State* L)
         rw_native::Log("spellitemenchantment_dbc is unavailable: missing symbols");
         return;
     }
-    rw::table::add_table(L, "spellitemenchantment_dbc", Upsert, UpsertRange);
+    rw::table::add_table(L, "spellitemenchantment_dbc", Upsert, UpsertRange,
+                         { { "set_required_level", SetRequiredLevel } });
 }
 }
 

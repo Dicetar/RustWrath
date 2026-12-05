@@ -228,6 +228,12 @@ local function class_name(item)
     return (class == ITEM_CLASS_WEAPON and "WEAPON") or (class == ITEM_CLASS_ARMOR and "ARMOR")
 end
 
+-- The level from which the bottle hands an enchant out: RustWrath's T6/T7 ones need no level to
+-- use, but keep their tier's (`RUSTWRATH_ENCHANT_ROLL_LEVEL`, rustwrath_enchant_rows.lua).
+local function hand_out_level(id)
+    return RUSTWRATH_ENCHANT_ROLL_LEVEL and RUSTWRATH_ENCHANT_ROLL_LEVEL[id] or ENCHANTS[id].level
+end
+
 local function fits(id, item, player)
     local entry = POOL[id]
     if not entry then
@@ -239,7 +245,7 @@ local function fits(id, item, player)
     if entry.sub ~= -1 and entry.sub ~= item:GetSubClass() then
         return false
     end
-    return ENCHANTS[id].level <= player:GetLevel()
+    return hand_out_level(id) <= player:GetLevel()
 end
 
 -- A random enchant of `tier` that fits the item; `want_family` keeps the same stat.
@@ -492,8 +498,8 @@ local function act_on(player, item, action, si)
     end
     if not fits(id, item, player) then
         return false, string.format("%s does not fit %s%s.", enchant_name(id), item:GetName(),
-            ENCHANTS[id].level > player:GetLevel()
-                and string.format(" (needs level %d)", ENCHANTS[id].level) or "")
+            hand_out_level(id) > player:GetLevel()
+                and string.format(" (needs level %d)", hand_out_level(id)) or "")
     end
     local cost = 2 * TIER_VALUE[tier_of(id)]
     local paid, refusal = pay(cost)
