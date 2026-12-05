@@ -41,7 +41,8 @@ fn(self, other) in the next update of the attacker (on = "attacker", the default
 
 The damage context:
   attacker (Unit), victim (Unit), attacker_player / victim_player (Player or nil), victim_guid,
-  attacker_guid, amount (number), event (69, 70, 10 or 11), spell (id, 0 for a white swing),
+  attacker_guid, amount (number), event (69, 70, 10 or 11), spell (the id of a Souls strike or an
+  enchant effect spell; 0 for a white swing or any other spell, as ALE gives no spell id),
   school (mask), class ("melee", "ranged", "magic" or "enchant"), souls_swing (spell 857600 or
   857601), hand ("main", "off" or nil when it cannot be known; player attackers only),
   victim_health_pct (before this hit), final (on_hit only: the damage dealt).
@@ -90,6 +91,43 @@ local FAILED = {}
 
 local function log(text)
     PrintInfo("[rustwrath_combat_hub] " .. text)
+end
+
+-- ALE's SpellInfo has no id getter, but its tostring is "SpellInfo: <address>" and a spell's
+-- SpellInfo lives as long as the server (rw_native only adds spells, never replaces one). So the
+-- hub knows the ids it acts on (the Souls strikes, the enchants' effect spells) by address; any
+-- other spell is 0. A spell rw_native loads later is learnt on a miss, at most every
+-- KNOWN_REFRESH_MS.
+local KNOWN_REFRESH_MS = 5000
+local KNOWN, known_at = {}, nil
+
+local function learn_spell_ids()
+    local known = {}
+    local function add(id)
+        local info = GetSpellInfo(id)
+        if info then
+            known[tostring(info)] = id
+        end
+    end
+    add(SOULS_MAIN)
+    add(SOULS_OFF)
+    for id = ENCHANT_SPELL_FIRST, ENCHANT_SPELL_LAST do
+        add(id)
+    end
+    KNOWN, known_at = known, GetCurrTime()
+end
+
+local function spell_id(spell_info)
+    local address = tostring(spell_info)
+    local id = KNOWN[address]
+    if id == nil then
+        local now = GetCurrTime()
+        if not known_at or now < known_at or now - known_at >= KNOWN_REFRESH_MS then
+            learn_spell_ids()
+            id = KNOWN[address]
+        end
+    end
+    return id or 0
 end
 
 local function by_order(a, b)
@@ -234,7 +272,7 @@ local function classify(ctx, spell_info, player)
         end
         return
     end
-    local id = spell_info:GetId()
+    local id = spell_id(spell_info)
     ctx.spell, ctx.school = id, spell_info:GetSchoolMask()
     if id >= ENCHANT_SPELL_FIRST and id <= ENCHANT_SPELL_LAST then
         ctx.class = "enchant"
@@ -308,6 +346,10 @@ RegisterPlayerEvent(PLAYER_EVENT_ON_DEAL_DAMAGE, function(_, player, victim, dam
         or tostring(victim:GetGUID()) ~= tostring(ctx.victim_guid) then
         return
     end
+    -- ALE invalidates an event's objects when it returns: the context's are from the calculation
+    -- event, so the listeners get this event's own.
+    ctx.attacker, ctx.attacker_player = player, player
+    ctx.victim, ctx.victim_player = victim, victim:ToPlayer()
     listen(ctx, damage)
 end)
 
@@ -351,6 +393,7 @@ RegisterAllCreatureEvent(ALL_CREATURE_EVENT_ON_DAMAGE, function(_, creature, vic
         or tostring(creature:GetGUID()) ~= tostring(ctx.attacker_guid) then
         return
     end
+    ctx.attacker, ctx.victim, ctx.victim_player = creature, victim, victim_player
     listen(ctx, damage)
 end)
 
@@ -380,14 +423,14 @@ RegisterPlayerEvent(PLAYER_EVENT_ON_MODIFY_HEAL_RECEIVED, function(_, receiver, 
     local healer_player = healer:ToPlayer()
     if #HEAL_LISTENERS > 0 and healer_player and spell_info and heal_entries_for(HEAL_LISTENERS, healer_player) then
         PENDING_HEAL[receiver:GetGUIDLow()] = { healer_guid = tostring(healer:GetGUID()), at = GetCurrTime(),
-            spell = spell_info:GetId(), direct = is_direct(spell_info) }
+            spell = spell_id(spell_info), direct = is_direct(spell_info) }
     end
     if #HEAL_MODIFIERS == 0 or not heal_entries_for(HEAL_MODIFIERS, receiver) then
         return
     end
     local h = { healer = healer, receiver = receiver, receiver_guid = receiver:GetGUID(), amount = heal }
     if spell_info then
-        h.spell, h.direct = spell_info:GetId(), is_direct(spell_info)
+        h.spell, h.direct = spell_id(spell_info), is_direct(spell_info)
     end
     for _, entry in ipairs(HEAL_MODIFIERS) do
         if not entry.gate or entry.gate(receiver) then
