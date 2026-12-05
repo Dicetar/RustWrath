@@ -83,7 +83,17 @@ impl ErControls {
         self.mouse.clear();
         self.remap.clear();
         let combat = binds.combat().map(|bind| bind.key);
-        let others = [binds.jump, binds.interact, binds.use_item, binds.walk];
+        let others = [
+            binds.jump,
+            binds.interact,
+            binds.use_item,
+            binds.walk,
+            // The framing keys: the arrows are WoW's second set of movement keys.
+            binds.cam_up,
+            binds.cam_down,
+            binds.cam_left,
+            binds.cam_right,
+        ];
         for key in combat.into_iter().chain(others) {
             match key {
                 SoulsKey::Key(code) => {

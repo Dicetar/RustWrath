@@ -131,6 +131,7 @@ pub(super) fn drive_controller(
     units: super::targets::Units,
     mut souls: ResMut<SoulsState>,
     mut player: ResMut<Player>,
+    framing: Res<super::controls::CameraFraming>,
 ) {
     if !souls_on(&view) {
         if player.souls != SoulsDrive::default() {
@@ -167,6 +168,12 @@ pub(super) fn drive_controller(
         orbit: er.hides_cursor(),
         // The ground mount's double jump ([`super::input`] decides `mount_moves`).
         air_jump: souls.mount_moves,
+        // The framing keys' offset, under the ER layout only.
+        cam_offset: if er.active() {
+            framing.offset
+        } else {
+            Vec2::ZERO
+        },
         ..SoulsDrive::default()
     };
 

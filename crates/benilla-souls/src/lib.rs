@@ -80,6 +80,7 @@ pub struct SoulsPlugin;
 impl Plugin for SoulsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<server::SoulsLink>()
+            .init_resource::<controls::CameraFraming>()
             .add_systems(Startup, (config::load_souls_config, hud::spawn_hud))
             .add_systems(
                 Update,
@@ -87,7 +88,7 @@ impl Plugin for SoulsPlugin {
             )
             .add_systems(
                 Update,
-                controls::interact_key
+                (controls::interact_key, controls::frame_camera)
                     .in_set(WorldStage::Input)
                     .in_set(crate::client_state::InWorldGated),
             )

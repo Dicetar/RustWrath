@@ -348,6 +348,10 @@ pub struct SoulsDrive {
     pub orbit: bool,
     /// Ease the camera's yaw toward this bearing (Bevy radians): the lock-on camera.
     pub cam_yaw: Option<f32>,
+    /// Move the point the camera orbits off the body by this much in the camera's own plane,
+    /// yards: `x` to the camera's right, `y` up. The body then sits off the middle of the screen
+    /// (the Souls framing keys).
+    pub cam_offset: Vec2,
     /// Souls mode is on this frame.
     pub active: bool,
     /// One more jump is allowed in the air (the Souls mount's double jump).

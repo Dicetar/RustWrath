@@ -274,9 +274,138 @@ pub(super) fn interact_key(
     }
 }
 
+/// The framing file, beside `souls.toml`: the offset as `right up`, yards.
+const FRAMING_FILE: &str = "camera-offset.txt";
+/// A held framing key moves the camera this fast, yards a second.
+const FRAMING_YARDS_PER_SECOND: f32 = 2.0;
+/// The camera goes no further to a side of the body than this, yards.
+const FRAMING_SIDE_YARDS: f32 = 3.0;
+/// And no further below or above its stock height than this, yards.
+const FRAMING_UP_YARDS: (f32, f32) = (-1.5, 4.0);
+
+/// The framing: how far off the body the camera's orbit centre sits, set with the framing keys
+/// (the arrows) and kept between sessions. Up moves the camera up, so the character sits lower
+/// on the screen; left moves it left, so the character sits to the right.
+#[derive(Resource, Default)]
+pub(super) struct CameraFraming {
+    /// Yards in the camera's own plane: `x` to its right, `y` up
+    /// ([`crate::player::SoulsDrive::cam_offset`]).
+    pub(super) offset: Vec2,
+    /// The saved offset was read.
+    loaded: bool,
+    /// The offset moved since it was last written.
+    unsaved: bool,
+}
+
+/// The offset inside its bounds.
+fn bounded_framing(offset: Vec2) -> Vec2 {
+    Vec2::new(
+        offset.x.clamp(-FRAMING_SIDE_YARDS, FRAMING_SIDE_YARDS),
+        offset.y.clamp(FRAMING_UP_YARDS.0, FRAMING_UP_YARDS.1),
+    )
+}
+
+/// The saved offset: two numbers, `right up`. Anything else is no offset.
+fn parse_framing(text: &str) -> Option<Vec2> {
+    let mut numbers = text.split_whitespace().map(str::parse::<f32>);
+    let (Some(Ok(right)), Some(Ok(up)), None) = (numbers.next(), numbers.next(), numbers.next())
+    else {
+        return None;
+    };
+    (right.is_finite() && up.is_finite()).then(|| bounded_framing(Vec2::new(right, up)))
+}
+
+/// One axis after a frame: a held key moves it `step`, the opposite pair held together puts it
+/// back on the body, and neither leaves it.
+fn framing_axis(value: f32, plus: bool, minus: bool, step: f32) -> f32 {
+    match (plus, minus) {
+        (true, true) => 0.0,
+        (true, false) => value + step,
+        (false, true) => value - step,
+        (false, false) => value,
+    }
+}
+
+/// The framing keys, under the ER layout: move the offset while held, and write it to the file
+/// once they are let go.
+pub(super) fn frame_camera(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    capture: Res<UiKeyboardCapture>,
+    time: Res<Time>,
+    config: Res<SoulsConfig>,
+    er: Res<ErControls>,
+    mut framing: ResMut<CameraFraming>,
+) {
+    let path = crate::local_state::souls_config_path().map(|p| p.with_file_name(FRAMING_FILE));
+    if !framing.loaded {
+        framing.loaded = true;
+        let saved = path
+            .as_deref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(|text| parse_framing(&text));
+        if let Some(offset) = saved {
+            framing.offset = offset;
+            info!("souls camera: framing {} right, {} up", offset.x, offset.y);
+        }
+    }
+    if !er.active() || capture.typing {
+        return;
+    }
+    let held = |key: SoulsKey| match key {
+        SoulsKey::Key(code) => keys.pressed(code),
+        SoulsKey::Mouse(button) => mouse.pressed(button),
+    };
+    let binds = config.binds;
+    let (up, down) = (held(binds.cam_up), held(binds.cam_down));
+    let (right, left) = (held(binds.cam_right), held(binds.cam_left));
+    let step = FRAMING_YARDS_PER_SECOND * time.delta_secs();
+    let offset = bounded_framing(Vec2::new(
+        framing_axis(framing.offset.x, right, left, step),
+        framing_axis(framing.offset.y, up, down, step),
+    ));
+    if offset != framing.offset {
+        framing.offset = offset;
+        framing.unsaved = true;
+    } else if framing.unsaved && !(up || down || left || right) {
+        framing.unsaved = false;
+        if let Some(path) = path {
+            match std::fs::write(&path, format!("{:.3} {:.3}\n", offset.x, offset.y)) {
+                Ok(()) => info!(
+                    "souls camera: framing {:.2} right, {:.2} up saved",
+                    offset.x, offset.y
+                ),
+                Err(error) => warn!(
+                    "souls camera: {} could not be written: {error}",
+                    path.display()
+                ),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The framing keys move an axis while held, the opposite pair puts it back, and the saved
+    /// offset reads back inside its bounds; a file that is not two numbers is no offset.
+    #[test]
+    fn framing_moves_resets_and_reads_back() {
+        assert_eq!(framing_axis(1.0, true, false, 0.25), 1.25);
+        assert_eq!(framing_axis(1.0, false, true, 0.25), 0.75);
+        assert_eq!(framing_axis(1.0, true, true, 0.25), 0.0);
+        assert_eq!(framing_axis(1.0, false, false, 0.25), 1.0);
+        assert_eq!(parse_framing("0.500 1.250\n"), Some(Vec2::new(0.5, 1.25)));
+        assert_eq!(
+            parse_framing("-9 9"),
+            Some(Vec2::new(-FRAMING_SIDE_YARDS, FRAMING_UP_YARDS.1)),
+            "held inside the bounds"
+        );
+        for bad in ["", "1.0", "1 2 3", "left up", "nan 1"] {
+            assert_eq!(parse_framing(bad), None, "{bad:?}");
+        }
+    }
 
     /// The default layout claims its keys and remaps, takes the side buttons but leaves the
     /// primary two to the orbit, and pairs the Shift binds; off, it claims nothing.

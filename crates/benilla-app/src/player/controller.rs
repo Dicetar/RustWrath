@@ -299,6 +299,10 @@ pub(super) fn control(
         focused,
         hold_orbit,
     );
+    // The Souls framing keys' offset of the orbit centre; zero with the mode off.
+    if rig.framing != player.souls.cam_offset {
+        rig.framing = player.souls.cam_offset;
+    }
     // The lock-on camera: ease the view round to the locked target's bearing, the shortest way.
     if let Some(bearing) = player.souls.cam_yaw {
         let delta = (bearing - cam.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)

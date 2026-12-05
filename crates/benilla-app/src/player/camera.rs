@@ -598,6 +598,9 @@ pub struct CameraControl {
     /// `[cam+0x90] & 0x30000`, written only by the solver `0x50e570`, [`SmartPivot`]'s sixth
     /// conjunct; the look session reads it a frame later, as `0x50fee0` (from `0x514446`) does.
     pub(super) clipped: bool,
+    /// The orbit centre's offset from the framing pivot in the camera's own plane, yards (right,
+    /// up): [`super::SoulsDrive::cam_offset`], zero in stock play.
+    pub(super) framing: Vec2,
 }
 
 impl CameraControl {
@@ -1327,7 +1330,15 @@ pub(super) fn seat_camera(
     };
     // `Transform::forward()` is exactly `rotation * -Z`; computed here so the write can be gated.
     let cam_fwd = arm_rotation * Vec3::NEG_Z;
-    let pivot = player_pos + Vec3::Y * cam_pivot_height;
+    let body_pivot = player_pos + Vec3::Y * cam_pivot_height;
+    // The Souls framing offset moves the orbit centre in the camera's own plane, so the body
+    // sits off the middle of the screen. The sweep below still starts at the head, so the arm
+    // cannot leave the room the body is in.
+    let pivot = if rig.framing == Vec2::ZERO {
+        body_pivot
+    } else {
+        body_pivot + arm_rotation * rig.framing.extend(0.0)
+    };
     let seat = pivot - cam_fwd * rig.distance;
     let boom = seat - head;
     let boom_len = boom.length().max(1.0e-3);
@@ -1413,7 +1424,8 @@ pub(super) fn seat_camera(
     // Fade by the realized camera-to-pivot distance from the seated eye, not the bobbed one, and
     // the live `nearclip`: the fade finishes where the near plane starts cutting.
     rig.self_fade_alpha = self_model_fade_alpha(
-        (seated - pivot).length(),
+        // From the body, not the offset orbit centre: the fade is about the eye entering it.
+        (seated - body_pivot).length(),
         dynamics.nearclip,
         SELF_FADE_WINDOW,
     );

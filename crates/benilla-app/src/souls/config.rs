@@ -55,7 +55,8 @@
 //! ranged = true       # the ranged key draws the ranged-slot weapon (bow, gun, crossbow, thrown,
 //!                     # wand); light then shoots the locked or nearest enemy in front
 //!
-//! [binds]             # key names: A-Z, 0-9, F1-F12, Space, Tab, Backquote, Escape, Enter,
+//! [binds]             # key names: A-Z, 0-9, F1-F12, Space, Tab, Backquote, Escape, Enter, Up,
+//!                     # Down, Left, Right,
 //! light = "MouseLeft" # LeftShift, LeftCtrl, LeftAlt, CapsLock, MouseLeft, MouseRight,
 //! heavy = "Shift+MouseLeft" # MouseMiddle, Mouse4, Mouse5 (BUTTON4/BUTTON5); the combat binds
 //! guard = "MouseRight" # take a "Shift+" prefix
@@ -64,6 +65,10 @@
 //! grip_right = "MouseRight" # held interact + this: the same switch (Elden Ring's chord)
 //! grip_left = "MouseLeft" # held interact + this: the left-hand weapon in both hands, or back
 //! pose_dump = "F9"    # writes the posed rig to benilla-config/combat/pose-dump.txt
+//! cam_up = "Up"       # the framing keys (arrow keys: Up, Down, Left, Right), with the ER
+//! cam_down = "Down"   # controls on: hold to move the camera off the body, so the character
+//! cam_left = "Left"   # sits lower, higher or to a side of the screen; an opposite pair held
+//! cam_right = "Right" # together puts that axis back. Kept in combat/camera-offset.txt
 //! left = "Mouse5"
 //! dodge = "Space"     # tap rolls, hold sprints
 //! lock_on = "Q"
@@ -193,6 +198,10 @@ struct BindNames {
     grip_right: String,
     grip_left: String,
     pose_dump: String,
+    cam_up: String,
+    cam_down: String,
+    cam_left: String,
+    cam_right: String,
     jump: String,
     interact: String,
     use_item: String,
@@ -217,6 +226,10 @@ impl Default for BindNames {
             grip_right: "MouseRight".into(),
             grip_left: "MouseLeft".into(),
             pose_dump: "F9".into(),
+            cam_up: "Up".into(),
+            cam_down: "Down".into(),
+            cam_left: "Left".into(),
+            cam_right: "Right".into(),
             jump: "F".into(),
             interact: "E".into(),
             use_item: "R".into(),
@@ -303,6 +316,12 @@ pub struct SoulsBinds {
     pub grip_left: SoulsKey,
     /// Writes the posed rig to a text file (the Souls crate's pose dump).
     pub pose_dump: SoulsKey,
+    /// The framing keys: held, each moves the camera's orbit centre off the body that way
+    /// ([`crate::player::SoulsDrive::cam_offset`]).
+    pub cam_up: SoulsKey,
+    pub cam_down: SoulsKey,
+    pub cam_left: SoulsKey,
+    pub cam_right: SoulsKey,
     /// Runs the `JUMP` binding while the layout is on.
     pub jump: SoulsKey,
     /// Interacts with what is in front ([`super::controls`]).
@@ -372,6 +391,10 @@ impl Default for SoulsConfig {
                 grip_right: Mouse(MouseButton::Right),
                 grip_left: Mouse(MouseButton::Left),
                 pose_dump: Key(KeyCode::F9),
+                cam_up: Key(KeyCode::ArrowUp),
+                cam_down: Key(KeyCode::ArrowDown),
+                cam_left: Key(KeyCode::ArrowLeft),
+                cam_right: Key(KeyCode::ArrowRight),
                 jump: Key(KeyCode::KeyF),
                 interact: Key(KeyCode::KeyE),
                 use_item: Key(KeyCode::KeyR),
@@ -480,6 +503,10 @@ fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
             grip_right: key("grip_right", &names.grip_right)?,
             grip_left: key("grip_left", &names.grip_left)?,
             pose_dump: key("pose_dump", &names.pose_dump)?,
+            cam_up: key("cam_up", &names.cam_up)?,
+            cam_down: key("cam_down", &names.cam_down)?,
+            cam_left: key("cam_left", &names.cam_left)?,
+            cam_right: key("cam_right", &names.cam_right)?,
             jump: keyboard("jump", &names.jump)?,
             interact: key("interact", &names.interact)?,
             use_item: keyboard("use_item", &names.use_item)?,
@@ -572,6 +599,10 @@ pub fn parse_key(name: &str) -> Option<SoulsKey> {
         "CAPSLOCK" => K::CapsLock,
         "ESCAPE" | "ESC" => K::Escape,
         "ENTER" | "RETURN" => K::Enter,
+        "UP" | "ARROWUP" => K::ArrowUp,
+        "DOWN" | "ARROWDOWN" => K::ArrowDown,
+        "LEFT" | "ARROWLEFT" => K::ArrowLeft,
+        "RIGHT" | "ARROWRIGHT" => K::ArrowRight,
         "RIGHTSHIFT" => K::ShiftRight,
         "RIGHTCTRL" => K::ControlRight,
         "RIGHTALT" => K::AltRight,
