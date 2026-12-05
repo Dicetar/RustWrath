@@ -2,20 +2,25 @@
 -- path) into one mock server state, runs the engine's setup event, checks cross-file contracts,
 -- then brews and uses pots end to end. Lua 5.3 runner (ALE is 5.2).
 io.stdout:setvbuf("no")
-local DIR = "D:/Projects/wow/worktrees/h01-finish/integrations/ale/"
-local SCR = "F:/AI/tmp/claude/2b1444321612a35e/6e091f80-7b9e-4274-86fc-e287e30d85f8/scratchpad/"
+-- Run from anywhere: python run_lua.py <this folder>/test_all.lua (paths follow this file).
+local HERE = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or "./"
+local DIR = HERE .. "../../../integrations/ale/"
+local SCR = HERE .. "data/"
 local FILES = {
     "rustwrath_alchemy.lua", "rustwrath_alchemy_data.lua", "rustwrath_alchemy_effects.lua",
+    -- ALE sorts by path: "w10" sorts before "w2" (1 < 2), so the wave 10 files load first.
+    "rustwrath_alchemy_w10_modifiers.lua", "rustwrath_alchemy_w10_uniques.lua",
     "rustwrath_alchemy_w2_life.lua", "rustwrath_alchemy_w2_wounds.lua", "rustwrath_alchemy_w3_control.lua",
-    "rustwrath_alchemy_w3_motion.lua", "rustwrath_alchemy_w4_fate.lua", "rustwrath_alchemy_w4_rules.lua",
+    "rustwrath_alchemy_w3_motion.lua", "rustwrath_alchemy_w4_fate.lua", "rustwrath_alchemy_w4_rules.lua", "rustwrath_alchemy_w5_bargains.lua", "rustwrath_alchemy_w5_magic.lua", "rustwrath_alchemy_w5_wards.lua", "rustwrath_alchemy_w6_area.lua", "rustwrath_alchemy_w6_chaos.lua", "rustwrath_alchemy_w6_stealth.lua", "rustwrath_alchemy_w7_body.lua", "rustwrath_alchemy_w7_mind.lua", "rustwrath_alchemy_w8_economy.lua", "rustwrath_alchemy_w8_summons.lua",
     "rustwrath_crafting.lua", "rustwrath_enchant_bottle.lua", "rustwrath_random_enchants.lua",
     "rustwrath_souls.lua", "rw_native_bridge.lua",
 }
 do -- ALE sorts by path: check the list is in byte order.
     for i = 2, #FILES do assert(FILES[i - 1] < FILES[i], "order " .. FILES[i]) end
 end
-local WAVES = { "rustwrath_alchemy_w2_life.lua", "rustwrath_alchemy_w2_wounds.lua", "rustwrath_alchemy_w3_control.lua",
-    "rustwrath_alchemy_w3_motion.lua", "rustwrath_alchemy_w4_fate.lua", "rustwrath_alchemy_w4_rules.lua" }
+local WAVES = { "rustwrath_alchemy_w10_modifiers.lua", "rustwrath_alchemy_w10_uniques.lua",
+    "rustwrath_alchemy_w2_life.lua", "rustwrath_alchemy_w2_wounds.lua", "rustwrath_alchemy_w3_control.lua",
+    "rustwrath_alchemy_w3_motion.lua", "rustwrath_alchemy_w4_fate.lua", "rustwrath_alchemy_w4_rules.lua", "rustwrath_alchemy_w5_bargains.lua", "rustwrath_alchemy_w5_magic.lua", "rustwrath_alchemy_w5_wards.lua", "rustwrath_alchemy_w6_area.lua", "rustwrath_alchemy_w6_chaos.lua", "rustwrath_alchemy_w6_stealth.lua", "rustwrath_alchemy_w7_body.lua", "rustwrath_alchemy_w7_mind.lua", "rustwrath_alchemy_w8_economy.lua", "rustwrath_alchemy_w8_summons.lua" }
 
 local function lines_of(p)
     local t = {}
@@ -145,6 +150,12 @@ local function WorldDBQuery(sql)
     n, v = s:match("^INSERT IGNORE INTO `rw_alch2_recipe` .-VALUES %('(.-)', '(.-)'%)")
     if n then
         if not DB.recipe[n] then DB.recipe[n] = v; DB.recipe_order[#DB.recipe_order + 1] = n end
+        return nil
+    end
+    n, v = s:match("^REPLACE INTO `rw_alch2_recipe` .-VALUES %('(.-)', '(.-)'%)")
+    if n then
+        if not DB.recipe[n] then DB.recipe_order[#DB.recipe_order + 1] = n end
+        DB.recipe[n] = v
         return nil
     end
     if s:find("^SELECT `entry`, `kind`, `form`, `data`, `name` FROM `rw_alch2_item`") then
@@ -729,7 +740,7 @@ function M.MoveConfused() end
 function M.MoveStop() end
 function M.SetFacing() end
 function M.SetFacingToObject() end
-function M.AttackStart() end
+function M.AttackStart(u, t) if t then rawset(u, "victim", t) end end
 function M.AttackStop() end
 function M.Attack() end
 function M.ClearThreatList() end
@@ -855,6 +866,22 @@ function M.GetNPCFlags() return 0 end
 function M.SetWalk() end
 function M.IsInEvadeMode() return false end
 function M.SetLootMode() end
+-- ALE has these (LuaFunctions.cpp); without stubs F.spawn threw after spawning, leaving summons
+-- the caps never counted.
+function M.SetDisableReputationGain() end
+function M.GetByteValue() return 0 end
+function M.InBattleground() return false end
+function M.InArena() return false end
+function M.IsFFAPvP() return false end
+function M.GetBattlegroundId() return 0 end
+function M.GetAttackers(u)
+    local o = {}
+    for _, x in pairs(UNITS) do
+        if x ~= u and rawget(x, "victim") == u and not rawget(x, "gone") and not x.dead then o[#o + 1] = x end
+    end
+    table.sort(o, function(a, b) return a.g < b.g end)
+    return o
+end
 function M.SetDeathState() end
 function M.SetUInt64Value() end
 
@@ -1237,8 +1264,8 @@ do
         data_ids[r.id] = true
     end
     print(string.format("  data rows: %d (duplicates: %s)", #DATA.effects, #dup > 0 and table.concat(dup, ",") or "none"))
-    print(string.format("  catalog: %d essences, %d effects, %d recipes (sizes %d/%d/%d)", #C.essence_list, #C.effect_list,
-        #C.recipes, #C.by_size[1], #C.by_size[2], #C.by_size[3]))
+    print(string.format("  catalog: %d essences, %d effects, %d recipes (sizes %d/%d/%d/%d/%d)", #C.essence_list, #C.effect_list,
+        #C.recipes, #C.by_size[1], #C.by_size[2], #C.by_size[3], #C.by_size[4] or 0, #C.by_size[5] or 0))
     local per = {}
     for id, f in pairs(DEFINES) do per[f] = (per[f] or 0) + 1 end
     local n1 = 0
@@ -1275,6 +1302,27 @@ do
     local shared = 0
     for _, n in pairs(sets) do if n > 1 then shared = shared + n end end
     print(string.format("  recipe shapes duplicated: %d; recipes on a shared essence set: %d", dupshape, shared))
+    -- Hidden uniques: each unique row has a recipe of exactly its four or five authored essences.
+    local unique_rows, unique_ok, unique_bad = 0, 0, {}
+    for _, row in ipairs(DATA.effects) do
+        if row.unique then
+            unique_rows = unique_rows + 1
+            local rec = C.recipe[row.id]
+            local ok = rec and rec.size >= 4 and rec.size <= 5
+            if ok then
+                local want, n = {}, 0
+                for _, e in ipairs(row.essences) do want[e] = true end
+                for _, e in ipairs(rec.essences) do if want[e] then n = n + 1 end end
+                ok = n == #rec.essences and n == #row.essences
+            end
+            if ok then unique_ok = unique_ok + 1 else unique_bad[#unique_bad + 1] = row.id end
+        end
+    end
+    print(string.format("  unique rows with 4-5 essence recipes: %d/%d %s", unique_ok, unique_rows,
+        #unique_bad > 0 and ("! " .. table.concat(unique_bad, ",")) or ""))
+    if #unique_bad > 0 then
+        note("UNIQUE", "unique rows without a 4-5 essence recipe: " .. table.concat(unique_bad, ","))
+    end
 end
 
 -- Recipes of load 1, as stored.
@@ -1395,7 +1443,17 @@ print_hooks(S)
 ---------------------------------------------------------------------------------------------------------
 -- Check 5: end to end
 ---------------------------------------------------------------------------------------------------------
-print("== end to end")
+-- The full 669-effect sweeps below take over an hour in this mock (the unit table grows with every
+-- summon and every tick walks it). Sweep every tenth effect plus every hidden unique: that keeps
+-- broad coverage, every new wave-10 effect, and a run that finishes. The wave files' own harnesses
+-- still cover each effect individually.
+local SWEEP_EFFECTS = {}
+for idx, eff in ipairs(C.effect_list) do
+    if idx % 10 == 0 or (DEFINES[eff.id] and DEFINES[eff.id]:find("w10_uniques", 1, true)) then
+        SWEEP_EFFECTS[#SWEEP_EFFECTS + 1] = eff
+    end
+end
+print("== end to end (" .. #SWEEP_EFFECTS .. " effects in the sweeps)")
 local addon = {}
 for _, h in ipairs(hooklist("SEV", 30)) do addon[#addon + 1] = h end
 local function req(player, line)
@@ -1547,6 +1605,8 @@ for _, id in ipairs(picks) do
     for _, form in ipairs(forms) do
         for _, ward in ipairs({ false, true }) do
             revive_all()
+            -- The mock stacks every item at 100; past 100 Ward brews the catalyst ran out.
+            if ward then P.items[17033] = 100 end
             local e, it = brew_for(id, form, 2, ward and { 17033 } or nil)
             if e then
                 made = made + 1
@@ -1619,7 +1679,7 @@ print("  item uses: " .. uses)
 -- potion on the player and a flask at the creature, with and without Ward; then hooks and timers.
 local SWEEP_ENTRY = 812700
 local sweep_n = 0
-for idx, eff in ipairs(C.effect_list) do
+for idx, eff in ipairs(SWEEP_EFFECTS) do
     for _, ward in ipairs({ false, true }) do
         for _, form in ipairs({ "potion", "flask" }) do
             SWEEP_ENTRY = SWEEP_ENTRY + 1
@@ -1648,7 +1708,7 @@ print("  sweep uses: " .. sweep_n)
 local sweep2 = 0
 local MODSETS = { { "contagion", "delay", "echo", "mirror" }, { "fierce", "spread", "sticky", "ward" },
     { "linger", "mirror", "contagion" } }
-for idx, eff in ipairs(C.effect_list) do
+for idx, eff in ipairs(SWEEP_EFFECTS) do
     for fi, form in ipairs({ "oil", "flask", "smoke", "trap" }) do
         SWEEP_ENTRY = SWEEP_ENTRY + 1
         local mods = MODSETS[(idx + fi) % #MODSETS + 1]
@@ -1718,6 +1778,13 @@ end
 print("== load 1 log lines mentioning failures")
 print_fail_logs(S1)
 for id in pairs(EVENTS) do if EVENTS[id].server == S1 then EVENTS[id] = nil end end
+-- A short stored unique recipe (a broken earlier build): load 2 must replace it with a 4-5
+-- essence row, and the replacement must keep the seeded shape (so changed stays 0).
+do
+    local id = "u_sorrowful_toll"
+    if not DB.recipe[id] then DB.recipe_order[#DB.recipe_order + 1] = id end
+    DB.recipe[id] = "life:1,law:1"
+end
 S = new_server("load2")
 for _, name in ipairs(FILES) do
     load_file(S, name)
@@ -1742,6 +1809,15 @@ print(string.format("  recipes load 1: %d, load 2: %d; changed: %d; missing: %d;
     #C2.recipes, #changed, missing2, C2.recipe.zz_fake and C2.recipe.zz_fake.shape or "none",
     C2.recipe.zz_fake2 and C2.recipe.zz_fake2.shape or "none"))
 for _, c in ipairs(changed) do print("  ! " .. c) end
+do -- the short stored unique row from before load 2 was replaced, not kept
+    local rec = C2.recipe.u_sorrowful_toll
+    local n = 0
+    if rec then for _ in ipairs(rec.essences) do n = n + 1 end end
+    local stored = DB.recipe.u_sorrowful_toll
+    local commas = stored and select(2, stored:gsub(",", "")) or 0
+    print("  short stored unique row replaced: " .. n .. " essences (stored " .. tostring(stored) .. ")")
+    if n < 4 or commas ~= 3 then note("UNIQUE", "short stored unique recipe was not replaced") end
+end
 do
     local s1, s2 = {}, 0
     for _, r in ipairs(C2.recipes) do
