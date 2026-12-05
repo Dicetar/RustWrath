@@ -714,6 +714,12 @@ function F.spawn(owner, entry, x, y, z, ms, opts)
     if opts.target then
         pcall(function() c:AttackStart(opts.target) end)
     end
+    -- Stats from the summoner and the brew's tier, and a skill or two: wave 8's summon kit, looked
+    -- up at call time (that file loads after this one). Kinds without a kit entry keep their stats.
+    if type(E.summon_kit) == "function" then
+        E.summon_kit(c, owner, { kind = "u_" .. tostring(opts.kind), ally = opts.ally, ms = ms,
+            s = opts.st and opts.st.s, maxhealth = opts.maxhealth, target = opts.target })
+    end
     return c
 end
 

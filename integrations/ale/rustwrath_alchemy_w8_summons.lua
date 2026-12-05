@@ -685,6 +685,12 @@ function F.spawn(owner, entry, x, y, z, ms, opts)
             end
         end)
     end
+    -- Stats from the summoner and the brew's tier, and the kind's skills (summon kit, below).
+    local ok, err = pcall(F.kit, c, owner, { kind = opts.kind, ally = opts.ally, ms = ms,
+        s = F.kit_strength(owner, opts), target = opts.target })
+    if not ok then
+        log("summon kit: " .. tostring(err))
+    end
     return c
 end
 
@@ -787,6 +793,288 @@ function F.summon_tick()
             end
         end
     end
+end
+
+-- Summon kit -----------------------------------------------------------------------------------------
+-- A summoned creature keeps its template's stats for the level it was made at: SetLevel moves only the
+-- number (Unit::SetLevel), so a level-5 wolf called by a level-80 brewer stayed a level-5 wolf with
+-- level-5 health and bite. The kit gives every alchemy summon stats from its summoner and the brew's
+-- tier, as timed auras on the summon (flat melee damage, health, armour, which survive any later stat
+-- update), and one or two skills run from the summon's own timer. Waves 7 and 10 use it through
+-- E.summon_kit; decoys, tokens and scripted walkers have no kit entry and keep their old stats.
+--
+-- lvl = the summon's level (its summoner's, or a copied creature's own), s = the brew's strength
+-- (1.5 at tier 1 up to 9 at tier 5):
+--   melee hit  5 x 1.07^lvl (about a same-level creature's swing: 10 at 10, 290 at 60, 1100 at 80)
+--              plus a tenth of a player summoner's best primary stat, x (0.35 + 0.07 s) x role;
+--   health     the summoner's max health (at most 350 x lvl) x role x (0.5 + 0.07 s), raised only;
+--   armour     (20 lvl + 0.012 lvl^3) x role x (0.5 + 0.07 s).
+-- Hostile summons (a curse's hunters) get 60 percent of all three. Skills strike through self-cast
+-- shapes (the victim casts the nuke on itself), so no creature casts a player spell, and an allied
+-- summon's skill only lands on a foe of its owner, a hostile one's only on the one it hunts.
+
+local KIT_ROLE = {
+    brute = { hp = 0.45, dmg = 1.0, armor = 1.0 },
+    guard = { hp = 0.7, dmg = 0.55, armor = 1.5 },
+    spirit = { hp = 0.3, dmg = 0.7, armor = 0.5 },
+    swarm = { hp = 0.15, dmg = 0.45, armor = 0.6 },
+    plant = { hp = 0.25, dmg = 0.7, armor = 1.2 },
+    copy = { hp = 0.35, dmg = 0.5, armor = 0.8 },
+    hunter = { hp = 0.35, dmg = 0.8, armor = 0.8 },
+    decoy = { hp = 0.4, dmg = 0, armor = 1.2 },
+}
+
+-- kind -> { role, skills }; `foe` is used instead when the summon is hostile. Kinds of wave 10 carry
+-- the prefix "u_", wave 7's verse spirit is "verse". A kind missing here gets no kit.
+local KIT = {
+    -- allies
+    shepherd = { role = "guard", skills = { "guard", "ward" } },
+    hunter_ward = { role = "brute", skills = { "bite", "hamstring" } },
+    howl_ward = { role = "swarm", skills = { "bite" } },
+    guilt_ward = { role = "guard", skills = { "guard" } },
+    okuri = { role = "brute", skills = { "bite", "hamstring" } },
+    nahual = { role = "guard", skills = { "bite", "mend" } },
+    tsuku = { role = "brute", skills = { "slash", "rend" } },
+    ghost = { role = "spirit", skills = { "shadow_bolt", "mend" } },
+    phone = { role = "brute", skills = { "slash", "rend" } },
+    well = { role = "copy", skills = { "slash" } },
+    arise = { role = "copy", skills = { "shadow_bolt" } },
+    laborer = { role = "guard", skills = { "guard" } },
+    brood = { role = "swarm", skills = { "venom" } },
+    thorn = { role = "plant", skills = { "grasp", "venom" } },
+    flask = { role = "copy", skills = { "bite" } },
+    parasite = { role = "swarm", skills = { "venom" }, foe = { role = "swarm", skills = { "venom" } } },
+    -- hostile hunters
+    hunter = { role = "hunter", skills = { "hamstring" } },
+    watcher = { role = "hunter", skills = { "drain" } },
+    howl = { role = "swarm", skills = { "bite" } },
+    glimmer = { role = "hunter", skills = { "shadow_bolt" } },
+    pursuer = { role = "hunter", skills = { "bite" } },
+    scream = { role = "hunter", skills = { "terror", "bite" } },
+    guilt = { role = "copy", skills = { "slash" } },
+    lake = { role = "hunter", skills = { "chill" } },
+    echo = { role = "copy", skills = { "slash" } },
+    nightmare = { role = "hunter", skills = { "terror" } },
+    doll = { role = "decoy" },
+    mimic = { role = "decoy" },
+    moulage = { role = "decoy" },
+    -- wave 10 uniques
+    u_shepherd = { role = "guard", skills = { "guard", "ward" } },
+    u_okuri = { role = "brute", skills = { "bite", "hamstring" } },
+    u_double = { role = "brute", skills = { "slash" }, foe = { role = "decoy" } },
+    u_gebbeth = { role = "spirit", skills = { "shadow_bolt" }, foe = { role = "hunter", skills = { "drain" } } },
+    -- wave 7: Summoned by Verse
+    verse = { role = "spirit", skills = { "holy_verse" } },
+}
+
+-- The summon's current foe if a skill may land on it, within `range`.
+local function kit_victim(c, rec, range)
+    local v = c:GetVictim()
+    if not v or v:IsDead() or is_trigger(v) or c:GetDistance(v) > range then
+        return nil
+    end
+    local owner = fetch(c, rec.owner)
+    if rec.ally then
+        if not owner or not F.foe_of(owner, v) then
+            return nil
+        end
+    else
+        local vk = key(v)
+        if vk ~= rec.owner_key and vk ~= rec.target_key then
+            return nil
+        end
+    end
+    return v, owner
+end
+
+-- Skills: `every` ms (a little jitter is added), `ally` = only an allied summon has it.
+local SKILL = {
+    bite = { every = 6000, fn = function(c, r)
+        local v = kit_victim(c, r, 5)
+        if v then
+            E.cast(v, "w8_nuke_physical", r.hit * 1.5)
+        end
+    end },
+    slash = { every = 5000, fn = function(c, r)
+        local v = kit_victim(c, r, 5)
+        if v then
+            E.cast(v, "w8_nuke_physical", r.hit * 1.3)
+        end
+    end },
+    rend = { every = 9000, fn = function(c, r)
+        local v = kit_victim(c, r, 5)
+        if v then
+            E.cast(v, "w8_kit_bleed", math.max(1, r.hit * 0.35), 9000)
+        end
+    end },
+    venom = { every = 8000, fn = function(c, r)
+        local v = kit_victim(c, r, 6)
+        if v then
+            E.cast(v, "dot_nature", math.max(1, r.hit * 0.3), 9000)
+        end
+    end },
+    hamstring = { every = 10000, fn = function(c, r)
+        local v = kit_victim(c, r, 5)
+        if v then
+            E.cast(v, "w8_slow", r.ally and 30 or 20, r.ally and 4000 or 3000)
+        end
+    end },
+    grasp = { every = 10000, fn = function(c, r)
+        local v = kit_victim(c, r, 8)
+        if v then
+            E.cast(v, "w8_root", 0, 2000)
+            E.cast(v, "nuke_nature", r.hit * 0.8)
+        end
+    end },
+    chill = { every = 8000, fn = function(c, r)
+        local v = kit_victim(c, r, 6)
+        if v then
+            E.cast(v, "nuke_frost", r.hit * 0.8)
+            E.cast(v, "w8_slow", 25, 3000)
+        end
+    end },
+    shadow_bolt = { every = 5000, fn = function(c, r)
+        local v = kit_victim(c, r, 30)
+        if v then
+            E.cast(v, "nuke_shadow", r.hit * 1.2)
+        end
+    end },
+    holy_verse = { every = 4000, fn = function(c, r)
+        local v = kit_victim(c, r, 30)
+        if v then
+            E.cast(v, "nuke_holy", r.hit * 1.3)
+        end
+    end },
+    drain = { every = 6000, fn = function(c, r)
+        local v = kit_victim(c, r, 30)
+        if v then
+            E.cast(v, "nuke_shadow", r.hit)
+            E.cast(c, "heal", r.hit)
+        end
+    end },
+    terror = { every = 15000, fn = function(c, r)
+        local v = kit_victim(c, r, 8)
+        if v then
+            E.cast(v, "w8_fear", 0, 1500)
+        end
+    end },
+    -- Owner support: heal when hurt, a shield in a fight, and pulling the owner's attackers.
+    mend = { every = 10000, ally = true, fn = function(c, r)
+        local o = fetch(c, r.owner)
+        if o and not o:IsDead() and o:GetHealthPct() < 90 and c:GetDistance(o) <= 30 then
+            E.cast(o, "heal", r.hit * 2)
+        end
+    end },
+    ward = { every = 15000, ally = true, fn = function(c, r)
+        local o = fetch(c, r.owner)
+        if o and not o:IsDead() and o:IsInCombat() and c:GetDistance(o) <= 30 then
+            E.cast(o, "w8_kit_ward", r.hit * 3, 8000)
+        end
+    end },
+    guard = { every = 4000, ally = true, fn = function(c, r)
+        local o = fetch(c, r.owner)
+        if not o or o:IsDead() then
+            return
+        end
+        for _, v in ipairs(o:GetAttackers() or {}) do
+            if is_creature(v) and not is_boss(v) and not v:IsDead() and c:GetDistance(v) <= 15
+                and F.foe_of(o, v) then
+                pcall(function() v:AddThreat(c, r.hit * 4) end)
+                if not c:GetVictim() then
+                    pcall(function() c:AttackStart(v) end)
+                end
+            end
+        end
+    end },
+}
+
+-- The brew strength a summon was made from: given, the state's, or read back from the state's amount
+-- (amt = s x (4 + 1.2 x level), the engine's formula); 3 (tier 2) when nothing says.
+function F.kit_strength(owner, opts)
+    local st = opts.st
+    local s = opts.s or (st and st.s)
+    if not s and st and st.amt and owner then
+        s = st.amt / (4 + 1.2 * math.max(1, owner:GetLevel()))
+    end
+    return math.max(1, math.min(10, tonumber(s) or 3))
+end
+
+-- Stats and skills for one summon. o = { kind, ally, s, ms, maxhealth (keep a fixed health), target }.
+-- Returns the per-hit amount it settled on, or nil when the kind has no kit.
+function F.kit(c, owner, o)
+    local def = o and KIT[o.kind]
+    if not def or not c or not owner or c:IsDead() then
+        return nil
+    end
+    if not o.ally and def.foe then
+        def = def.foe
+    end
+    local role = KIT_ROLE[def.role]
+    if not role then
+        return nil
+    end
+    local lvl = math.max(1, math.min(83, c:GetLevel()))
+    local s = math.max(1, math.min(10, o.s or 3))
+    local side = o.ally and 1 or 0.6
+    local tdmg, tbody = 0.35 + 0.07 * s, 0.5 + 0.07 * s
+    local power = 0
+    if is_player(owner) then
+        for _, stat in ipairs({ 0, 1, 3 }) do -- strength, agility, intellect
+            local ok, v = pcall(function() return owner:GetStat(stat) end)
+            if ok and type(v) == "number" and v > power then
+                power = v
+            end
+        end
+    end
+    local life = math.floor(o.ms or C.LIFE) + 2500
+    local hit = math.floor((5 * 1.07 ^ lvl + power * 0.1) * tdmg * role.dmg * side)
+    if hit > 0 then
+        E.cast(c, "w8_kit_might", hit, life)
+    end
+    if not o.maxhealth then
+        local want = math.floor(math.min(owner:GetMaxHealth(), lvl * 350) * role.hp * tbody * side)
+        local have = c:GetMaxHealth()
+        if want > have then
+            E.cast(c, "w8_kit_vigor", want - have, life)
+            c:SetHealth(c:GetMaxHealth())
+        end
+    end
+    local armor = math.floor((20 * lvl + 0.012 * lvl ^ 3) * role.armor * tbody * side)
+    if armor > 0 then
+        E.cast(c, "w8_kit_hide", armor, life)
+    end
+    local rec = {
+        hit = math.max(1, hit > 0 and hit or math.floor(5 * 1.07 ^ lvl * tdmg * side)),
+        ally = o.ally and true or false, owner = owner:GetGUID(), owner_key = key(owner),
+        target_key = o.target and key(o.target) or nil,
+    }
+    for _, name in ipairs(def.skills or {}) do
+        local sk = SKILL[name]
+        if sk and (rec.ally or not sk.ally) then
+            c:RegisterEvent(function(ev, _, _, x)
+                if x:IsDead() then
+                    x:RemoveEventById(ev)
+                    return
+                end
+                local ok, err = pcall(sk.fn, x, rec)
+                if not ok then
+                    log("summon skill " .. name .. ": " .. tostring(err))
+                    x:RemoveEventById(ev)
+                end
+            end, sk.every + math.random(0, 1500), 0)
+        end
+    end
+    return rec.hit
+end
+
+-- For waves 7 and 10 (looked up at call time; they load before this file).
+E.summon_kit = function(c, owner, o)
+    local ok, r = pcall(F.kit, c, owner, o or {})
+    if not ok then
+        log("summon kit: " .. tostring(r))
+        return nil
+    end
+    return r
 end
 
 -- Summon entries -------------------------------------------------------------------------------------
@@ -974,7 +1262,16 @@ aura(53, "w8_magnet", 96, 0, "Tethered", "Spell_Nature_GroundingTotem", false,
     { ProcCharges = "1", ImplicitTargetA_1 = "25" })
 aura(54, "w8_stats", 29, -1, "Drained", "Spell_Shadow_CurseOfSargeras", true)
 nuke(55, "w8_nuke_physical", C.PHYSICAL, "Bite", "Ability_Creature_Poison_01")
--- Next free: 859756.
+-- The summon kit (below): a summon's stats from its summoner, and the bleed and ward its skills use.
+-- Flat melee damage is SPELL_AURA_MOD_DAMAGE_DONE with the physical school: on a creature it is the
+-- TOTAL_VALUE of its weapon damage, added to every swing (Creature::CalculateMinMaxDamage).
+aura(56, "w8_kit_might", 13, C.PHYSICAL, "Summoner's Might", "Ability_Warrior_BattleShout", false)
+aura(57, "w8_kit_vigor", 34, 0, "Summoner's Vigor", "Spell_Holy_WordFortitude", false)
+aura(58, "w8_kit_hide", 22, C.PHYSICAL, "Summoner's Hide", "Spell_Nature_StoneSkinTotem", false)
+shape(59, "w8_kit_bleed", E.CLONE.dot, 3, nil, C.PHYSICAL, "Rend", "Ability_Gouge",
+    { Attributes = C.DEBUFF, Mechanic = "15" })
+aura(60, "w8_kit_ward", 69, C.ALL, "Guardian's Ward", "Spell_Holy_PowerWordShield", false)
+-- Next free: 859761.
 
 -- Data rows -------------------------------------------------------------------------------------------
 -- id (stable forever, at most 32 characters), anchor (the recipe idea's main essence; Blood -> life,
@@ -1184,7 +1481,7 @@ def("unavoidable_follower", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("follower_shepherd", u, ms, "w8_mark_follower")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.wisp then
         return
     end
@@ -1205,7 +1502,7 @@ end)
 def("highway_hunter", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("hunter", u, ms, "w8_mark_hunter")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.wolf or not F.hostile_ok(u) then
         return
     end
@@ -1228,7 +1525,7 @@ def("highway_hunter", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("hunter_ward", u, ms, "w8_mark_hunter")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.wolf then
         return
     end
@@ -1262,7 +1559,7 @@ end)
 def("lingering_watcher", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("watcher", u, ms, "w8_mark_watcher")
-    st.amt = amt
+    st.amt, st.s = amt, s
     local lx, ly = u:GetX(), u:GetY()
     local still = 0
     every(u, "watcher", 1000, function(x, cur)
@@ -1292,7 +1589,7 @@ end)
 def("hound_howl", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("howl", u, ms, "w8_mark_howl")
-    st.amt = amt
+    st.amt, st.s = amt, s
     every(u, "howl", 6000, function(x, cur)
         if not C.E.wisp or not F.hostile_ok(x) then
             return
@@ -1315,6 +1612,7 @@ def("hound_howl", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("howl_ward", u, ms, "w8_mark_howl")
+    st.s = s
     every(u, "howl_ward", 6000, function(x, cur)
         if not C.E.wisp then
             return
@@ -1329,7 +1627,7 @@ end)
 def("glimmer", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("glimmer", u, ms, "w8_mark_glimmer")
-    st.amt = amt
+    st.amt, st.s = amt, s
     E.cast(u, "w8_spell_power", s * 4 + u:GetLevel(), ms)
     E.cast(u, "w8_spell_crit", E.pct(s, 1, 10), ms)
     every(u, "glimmer", 10000, function(x, cur)
@@ -1342,6 +1640,7 @@ def("glimmer", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("glimmer_ward", u, ms, "w8_mark_glimmer")
+    st.s = s
     E.cast(u, "w8_spell_power", s * 4 + u:GetLevel(), ms)
     E.cast(u, "w8_spell_crit", E.pct(s, 1, 10), ms)
     every(u, "glimmer_ward", 10000, function(x, cur)
@@ -1361,6 +1660,7 @@ end)
 def("kinslayers_pursuit", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("kinslayer", u, ms, "w8_mark_kinslayer")
+    st.s = s
     st.amt, st.count = amt, 0
     st.on_end = function(x)
         if x then
@@ -1390,7 +1690,7 @@ end
 def("scream_made_flesh", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("scream", u, ms, "w8_mark_scream")
-    st.amt = amt
+    st.amt, st.s = amt, s
     local k = L.killer[key(u)]
     if not k or now() - k.t > 600000 or not C.E.wisp or not F.hostile_ok(u) then
         tell(u, "No death clings to you yet.")
@@ -1418,7 +1718,7 @@ end)
 def("haunting_guilt", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("guilt", u, ms, "w8_mark_guilt")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not F.hostile_ok(u) then
         tell(u, "Nothing rises here.")
         return
@@ -1443,7 +1743,7 @@ def("haunting_guilt", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("guilt_ward", u, ms, "w8_mark_guilt")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.wall = {}
     if not C.E.wisp then
         return
@@ -1462,7 +1762,7 @@ end)
 def("lake_follower", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("lake", u, ms, "w8_mark_lake")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.water or not F.hostile_ok(u) then
         return
     end
@@ -1494,7 +1794,7 @@ end)
 def("okuri_inu", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("okuri", u, ms, "w8_mark_okuri")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.turn = 0
     if not C.E.wolf then
         return
@@ -1541,7 +1841,7 @@ end)
 def("nahual_bond", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("nahual", u, ms, "w8_mark_nahual")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.spirit then
         return
     end
@@ -1571,7 +1871,7 @@ end)
 def("tsukumogami", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("tsuku", u, ms, "w8_mark_tsuku")
-    st.amt = amt
+    st.amt, st.s = amt, s
     -- Fights unarmed, but a bound: this effect can also land on a foe from a harmful splash.
     E.cast(u, "w8_disarm", 0, math.min(ms, 30000))
     if not C.E.wisp then
@@ -1591,7 +1891,7 @@ def("fusion", function(u, s, amt, d)
         return
     end
     local st = begin("fusion", u, ms, "w8_mark_fusion")
-    st.amt = amt
+    st.amt, st.s = amt, s
     local best
     for _, v in ipairs(u:GetCreaturesInRange(8, 0, 0, 1) or {}) do
         if v ~= u and not is_boss(v) and not v:GetOwner() and F.copy_ok(v:GetEntry()) then
@@ -1613,7 +1913,7 @@ end)
 def("gum_doll", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("doll", u, ms, "w8_mark_doll")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.critter or not F.hostile_ok(u) then
         return
     end
@@ -1650,7 +1950,7 @@ end)
 def("mimic_shell", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("mimic", u, ms, "w8_mark_mimic")
-    st.amt = amt
+    st.amt, st.s = amt, s
     E.cast(u, "w8_stealth", 0, ms)
     -- Rooted only while settling into cover: a control never lasts as long as the effect.
     E.cast(u, "w8_root", 0, math.min(ms, 8000))
@@ -1674,7 +1974,7 @@ end)
 def("tethered_ghost", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("ghost", u, ms, "w8_mark_ghost")
-    st.amt = amt
+    st.amt, st.s = amt, s
     if not C.E.wisp then
         return
     end
@@ -1789,7 +2089,7 @@ end
 
 def("ritual_echo", function(u, s, amt, d)
     local st = begin("ritual", u, span(d, C.LIFE_CAP), "w8_mark_ritual")
-    st.amt = amt
+    st.amt, st.s = amt, s
 end, function(u, s, amt, d)
     begin("ritual_ward", u, span(d, C.LIFE_CAP), "w8_mark_ritual")
 end)
@@ -1810,7 +2110,7 @@ end
 
 def("echo_in_the_well", function(u, s, amt, d)
     local st = begin("well", u, span(d, C.LIFE_CAP), "w8_mark_well")
-    st.amt = amt
+    st.amt, st.s = amt, s
 end, function(u, s, amt, d)
     begin("well_ward", u, span(d, C.LIFE_CAP), "w8_mark_well")
 end)
@@ -1834,7 +2134,7 @@ function F.arise(killer, killed, st)
 end
 
 def("arise_chances", function(u, s, amt, d)
-    begin("arise", u, span(d, C.LIFE_CAP), "w8_mark_arise")
+    begin("arise", u, span(d, C.LIFE_CAP), "w8_mark_arise").s = s
 end, function(u, s, amt, d)
     begin("arise_ward", u, span(d, C.LIFE_CAP), "w8_mark_arise")
 end)
@@ -1844,7 +2144,7 @@ end)
 def("laborers_mask", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("laborer", u, ms, "w8_mark_laborer")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.cd = {}
     if not C.E.humanoid then
         return
@@ -1882,7 +2182,7 @@ end)
 def("moulage_return", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("moulage", u, ms, "w8_mark_moulage")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.used = {}
     if not F.hostile_ok(u) then
         return
@@ -1922,7 +2222,7 @@ end)
 def("brood_host", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("brood", u, ms, "w8_mark_brood")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.used = {}
     every(u, "brood", 5000, function(x, cur)
         local n = 0
@@ -1966,7 +2266,7 @@ function F.parasite_start(u, s, amt, d, ally)
         for _ = 1, 2 do
             local lx, ly, lz = F.far_point(x, 2, 4)
             F.spawn(x, C.E.spider, lx, ly, lz, 12000,
-                { ally = ally, follow = ally and x or nil, target = ally and nil or x, kind = "parasite" })
+                { ally = ally, follow = ally and x or nil, target = ally and nil or x, kind = "parasite", s = cur.s })
         end
         tell(x, ally and "Loyal larvae hatch around you." or "Larvae burst out of you.")
     end
@@ -1983,7 +2283,7 @@ end)
 def("thornbloom", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("thorn", u, ms, "w8_mark_thorn")
-    st.amt = amt
+    st.amt, st.s = amt, s
     every(u, "thorn", 4000, function(x, cur)
         if not C.E.lasher then
             return
@@ -2014,7 +2314,7 @@ end)
 def("leaking_nightmare", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("nightmare", u, ms, "w8_mark_nightmare")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.cd = 0
     every(u, "nightmare", 2000, function(x, cur)
         if now() < cur.cd then
@@ -2088,7 +2388,7 @@ def("sealed_flask", function(u, s, amt, d, brew)
         return
     end
     local st = begin("flask", u, ms, "w8_mark_flask")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.sealed = sealed:GetGUID()
     st.entry = sealed:GetEntry()
     st.by = F.by(brew)
@@ -2112,7 +2412,7 @@ def("sealed_flask", function(u, s, amt, d, brew)
             return
         end
         local copy = F.spawn(brewer, cur.entry, bx, by, bz, 10000,
-            { ally = true, follow = brewer, kind = "flask", target = brewer:GetVictim() })
+            { ally = true, follow = brewer, kind = "flask", target = brewer:GetVictim(), s = cur.s })
         if copy then
             tell(brewer, "The flask is uncorked and what was inside fights for you.")
         end
@@ -2195,7 +2495,7 @@ end
 def("inner_voice", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("voice", u, ms, "w8_mark_voice")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.next = now() + 15000
     every(u, "voice", 1000, function(x, cur)
         if now() < cur.next then
@@ -2210,7 +2510,7 @@ def("inner_voice", function(u, s, amt, d)
 end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("voice_ward", u, ms, "w8_mark_voice")
-    st.amt = amt
+    st.amt, st.s = amt, s
     st.next = now() + 15000
     every(u, "voice_ward", 1000, function(x, cur)
         if now() < cur.next then

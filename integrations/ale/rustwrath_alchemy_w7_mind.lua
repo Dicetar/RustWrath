@@ -2205,8 +2205,15 @@ function F.chat(p, msg, kind)
             end
             local w = F.summon(x, C.SPIRIT or C.WISP, 15000)
             if w then
-                w:SetMaxHealth(math.min(1000, 200 + #msg * 20))
-                w:SetHealth(w:GetMaxHealth())
+                -- The line's length sets its strength: a short line calls half the brew's tier, a
+                -- long one (60+ letters) half again. Stats and its holy verse come from wave 8's
+                -- summon kit; without that file, the old fixed health.
+                local s = (sv.s or 3) * math.min(1.5, 0.5 + #msg / 60)
+                if type(E.summon_kit) ~= "function"
+                    or not E.summon_kit(w, x, { kind = "verse", ally = true, s = s, ms = 15000 }) then
+                    w:SetMaxHealth(math.min(1000, 200 + #msg * 20))
+                    w:SetHealth(w:GetMaxHealth())
+                end
                 local v = x:GetVictim()
                 if v and F.hostile_to(w, v) then
                     pcall(function() w:Attack(v, true) end)
