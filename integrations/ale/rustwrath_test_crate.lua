@@ -18,6 +18,12 @@ bank, keyring. A crate's time is its kit's (30 minutes by default); an item put 
 time. A sweep runs every 15 s and at login. A stackable item is not taken out while you carry the
 same item, so a test stack never merges into a real one.
 
+The test dummy: every crate holds a Test Dummy item (860001) in its first slot. Using it places
+a dummy (creature 820000, from the seeded pool) in front of you, at your level with 1,000,000
+health; using it again moves it, and it vanishes with the item. It takes real damage (procs and
+the combat hub see the hits) but cannot die, never fights back, and heals to full 5 s after the
+last hit. One dummy per character.
+
 Commands (GM rank 1 or more):
   .testkit                      lists the kits
   .testkit <kit> [minutes]      gives a crate holding that kit
@@ -38,10 +44,26 @@ local PREFIX = "RWCRATE"
 local ENCHANT_SLOTS = { 0, 1, 5 } -- PERM, TEMP, BONUS: the random enchants' slots
 local KIND_ITEM, KIND_CRATE = 0, 1
 
+local DUMMY_ITEM = 860001
+local DUMMY_ITEM_DISPLAY = 7918 -- "Target Dummy"'s icon
+local DUMMY_ITEM_SPELL = 18282 -- stock "Dummy Spell": gives the item a use; the script stops the cast
+local DUMMY = 820000 -- the first seeded pool creature (integrations/sql/DUMMY_POOLS.md)
+local DUMMY_DISPLAY = 3019 -- the Training Dummy model
+local DUMMY_HEALTH = 1000000
+local DUMMY_RESET_MS = 5000
+local DUMMY_FACTION = 7 -- neutral: attackable, never aggressive
+local TEMPSUMMON_TIMED_DESPAWN = 3
+
 local PLAYER_EVENT_ON_LOGIN = 3
 local PLAYER_EVENT_ON_COMMAND = 42
 local ADDON_EVENT_ON_MESSAGE = 30
 local CHAT_MSG_WHISPER = 7
+local ITEM_EVENT_ON_USE = 2
+local CREATURE_EVENT_ON_ENTER_COMBAT = 1
+local CREATURE_EVENT_ON_AIUPDATE = 7
+local CREATURE_EVENT_ON_DAMAGE_TAKEN = 9
+local CREATURE_EVENT_ON_PRE_COMBAT = 10
+local CREATURE_EVENT_ON_MOVE_IN_LOS = 27
 
 local TAG = "|cff66ccff[Test crate]|r "
 
@@ -415,6 +437,89 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     return false
 end
 
+-- The test dummy ------------------------------------------------------------------------------
+
+local DUMMY_OF = {} -- player low GUID -> the placed dummy's GUID
+local IDLE = {} -- dummy low GUID -> ms since the last hit
+
+local function placed_dummy(player)
+    local guid = DUMMY_OF[player:GetGUIDLow()]
+    if not guid then
+        return nil
+    end
+    local map = player:GetMap()
+    local dummy = map and map:GetWorldObject(guid)
+    if dummy and dummy:GetEntry() == DUMMY then
+        return dummy
+    end
+end
+
+local function remove_dummy(player)
+    local dummy = placed_dummy(player)
+    if dummy then
+        IDLE[dummy:GetGUIDLow()] = nil
+        dummy:DespawnOrUnsummon(0)
+    end
+    DUMMY_OF[player:GetGUIDLow()] = nil
+end
+
+local function place_dummy(player, item)
+    local row = tracked(item:GetGUIDLow())
+    if not row or row.owner ~= player:GetGUIDLow() then
+        say(player, "That dummy is not a test item of yours.")
+        return
+    end
+    local left = row.expires - now()
+    if left <= 0 then
+        return
+    end
+    remove_dummy(player)
+    local x, y, z = player:GetRelativePoint(3, 0)
+    local dummy = player:SpawnCreature(DUMMY, x, y, z, player:GetO() + math.pi, TEMPSUMMON_TIMED_DESPAWN, left * 1000)
+    if not dummy then
+        say(player, "The dummy cannot be placed here.")
+        return
+    end
+    dummy:SetDisplayId(DUMMY_DISPLAY)
+    dummy:SetFaction(DUMMY_FACTION)
+    dummy:SetNPCFlags(0)
+    dummy:SetLevel(player:GetLevel())
+    dummy:SetMaxHealth(DUMMY_HEALTH)
+    dummy:SetHealth(DUMMY_HEALTH)
+    dummy:SetRooted(true)
+    DUMMY_OF[player:GetGUIDLow()] = dummy:GetGUID()
+    IDLE[dummy:GetGUIDLow()] = 0
+    say(player, string.format("Test dummy placed: level %d, %d health. It cannot die, never fights back,"
+        .. " and heals to full %d s after the last hit.", player:GetLevel(), DUMMY_HEALTH, DUMMY_RESET_MS / 1000))
+end
+
+-- The dummy's AI: these replace ScriptedAI's for entry DUMMY, so it never chases or swings.
+local function dummy_damage_taken(_, dummy, _, damage)
+    IDLE[dummy:GetGUIDLow()] = 0
+    local hp = dummy:GetHealth()
+    if damage >= hp then
+        return true, math.max(0, hp - 1)
+    end
+    return true
+end
+
+local function dummy_update(_, dummy, diff)
+    local low = dummy:GetGUIDLow()
+    local idle = (IDLE[low] or 0) + diff
+    IDLE[low] = idle
+    if idle >= DUMMY_RESET_MS and (dummy:IsInCombat() or dummy:GetHealth() < dummy:GetMaxHealth()) then
+        dummy:ClearInCombat()
+        dummy:SetHealth(dummy:GetMaxHealth())
+        dummy:RemoveAllAuras()
+        dummy:SetRooted(true)
+    end
+    return true
+end
+
+local function stop_normal_action()
+    return true
+end
+
 -- Giving crates -------------------------------------------------------------------------------
 
 local function give_crate(player, label, items, minutes)
@@ -426,11 +531,13 @@ local function give_crate(player, label, items, minutes)
     local expires = now() + minutes * 60
     track(player, crate, expires, KIND_CRATE, label)
     local guid = crate:GetGUIDLow()
-    for slot, item in ipairs(items) do
-        if slot > MAX_ITEMS then
+    -- Slot 1 is always the test dummy.
+    store(guid, player:GetGUIDLow(), 1, DUMMY_ITEM, 1, { 0, 0, 0 }, expires)
+    for i, item in ipairs(items) do
+        if i + 1 > MAX_ITEMS then
             break
         end
-        store(guid, player:GetGUIDLow(), slot, item.entry, item.count or 1, item.ench, expires)
+        store(guid, player:GetGUIDLow(), i + 1, item.entry, item.count or 1, item.ench, expires)
     end
     if WINDOW[player:GetGUIDLow()] then
         send_listing(player, guid, true)
@@ -520,6 +627,7 @@ local function on_command(_, player, command)
         return false
     end
     if key == "clear" then
+        remove_dummy(player)
         local gone = sweep_player(player, true)
         say(player, string.format("Cleared %d test item%s and crates.", gone, gone == 1 and "" or "s"))
         return false
@@ -540,36 +648,91 @@ local function on_command(_, player, command)
     return false
 end
 
--- The crate item ------------------------------------------------------------------------------
+-- The items and the dummy creature ------------------------------------------------------------
 
-local function ensure_item()
-    if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. CRATE) then
-        WorldDBQuery(string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`, `SoundOverrideSubclass`,"
-            .. " `name`, `displayid`, `Quality`, `BuyCount`, `InventoryType`, `AllowableClass`, `AllowableRace`,"
-            .. " `ItemLevel`, `maxcount`, `stackable`, `bonding`, `description`, `Material`)"
-            .. " VALUES (%d, 15, 0, -1, 'Test Crate', %d, 7, 1, 0, -1, -1, 1, 0, 1, 1,"
-            .. " 'Holds test items. Use it to open. It and its items vanish when their time runs out.', 4)",
-            CRATE, CRATE_DISPLAY))
+-- Inserts the item row if it is missing and loads it live through the rw_native bridge.
+local function ensure_item(entry, insert)
+    if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. entry) then
+        WorldDBQuery(insert)
     end
-    if GetItemTemplate(CRATE) then
+    if GetItemTemplate(entry) then
         return true
     end
     if type(rw_native_apply) ~= "function" then
         return nil, "the rw_native bridge is not loaded"
     end
-    local ok, why = rw_native_apply("item_template", CRATE)
+    local ok, why = rw_native_apply("item_template", entry)
     if not ok then
         return nil, tostring(why)
     end
     return true
 end
 
+local function ensure_items()
+    local ok, why = ensure_item(CRATE, string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`,"
+        .. " `SoundOverrideSubclass`, `name`, `displayid`, `Quality`, `BuyCount`, `InventoryType`, `AllowableClass`,"
+        .. " `AllowableRace`, `ItemLevel`, `maxcount`, `stackable`, `bonding`, `description`, `Material`)"
+        .. " VALUES (%d, 15, 0, -1, 'Test Crate', %d, 7, 1, 0, -1, -1, 1, 0, 1, 1,"
+        .. " 'Holds test items. Use it to open. It and its items vanish when their time runs out.', 4)",
+        CRATE, CRATE_DISPLAY))
+    if not ok then
+        return nil, "the crate item " .. CRATE .. ": " .. tostring(why)
+    end
+    -- The usable pool items' shape (consumable "Other", stack 1, never used up).
+    ok, why = ensure_item(DUMMY_ITEM, string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`,"
+        .. " `SoundOverrideSubclass`, `name`, `displayid`, `Quality`, `BuyCount`, `InventoryType`, `AllowableClass`,"
+        .. " `AllowableRace`, `ItemLevel`, `maxcount`, `stackable`, `bonding`, `description`, `Material`,"
+        .. " `spellid_1`, `spelltrigger_1`, `spellcharges_1`, `spellcooldown_1`, `spellcategory_1`,"
+        .. " `spellcategorycooldown_1`)"
+        .. " VALUES (%d, 0, 8, -1, 'Test Dummy', %d, 7, 1, 0, -1, -1, 1, 0, 1, 1,"
+        .. " 'Places a training dummy in front of you. Use it again to move it.', 3, %d, 0, 0, -1, 0, -1)",
+        DUMMY_ITEM, DUMMY_ITEM_DISPLAY, DUMMY_ITEM_SPELL))
+    if not ok then
+        return nil, "the dummy item " .. DUMMY_ITEM .. ": " .. tostring(why)
+    end
+    return true
+end
+
+-- The pool creature's row becomes the dummy's; the row reloads live. What the row cannot carry
+-- once loaded (the model) is set on each spawn, with faction, level and health.
+local function ensure_dummy_creature()
+    local q = WorldDBQuery("SELECT `name` FROM `creature_template` WHERE `entry` = " .. DUMMY)
+    if not q then
+        return nil, "no creature_template row " .. DUMMY
+    end
+    if q:GetString(0) ~= "Test Dummy" then
+        WorldDBQuery(string.format("UPDATE `creature_template` SET `name` = 'Test Dummy', `subname` = 'RustWrath test',"
+            .. " `faction` = %d, `npcflag` = 0, `minlevel` = 80, `maxlevel` = 80, `type` = 9, `unit_flags` = 0,"
+            .. " `flags_extra` = %d, `RegenHealth` = 0, `AIName` = '', `ScriptName` = '' WHERE `entry` = %d",
+            DUMMY_FACTION, 0x40 + 0x40000, DUMMY)) -- no XP, no weapon skill gains
+        RunCommand("reload creature_template " .. DUMMY)
+    end
+    return true
+end
+
 local function ensure()
     ensure_tables()
-    local ok, why = ensure_item()
+    local ok, why = ensure_items()
     if not ok then
-        log("not live: the crate item " .. CRATE .. " could not be loaded (" .. tostring(why) .. ")")
+        log("not live: " .. tostring(why))
         return
+    end
+    local dummy_ok, dummy_why = ensure_dummy_creature()
+    if dummy_ok then
+        RegisterItemEvent(DUMMY_ITEM, ITEM_EVENT_ON_USE, function(_, player, item)
+            local ok2, err = pcall(place_dummy, player, item)
+            if not ok2 then
+                log("placing a dummy failed: " .. tostring(err))
+            end
+            return false -- no cast: the item's spell only makes it usable
+        end)
+        RegisterCreatureEvent(DUMMY, CREATURE_EVENT_ON_DAMAGE_TAKEN, dummy_damage_taken)
+        RegisterCreatureEvent(DUMMY, CREATURE_EVENT_ON_AIUPDATE, dummy_update)
+        RegisterCreatureEvent(DUMMY, CREATURE_EVENT_ON_ENTER_COMBAT, stop_normal_action)
+        RegisterCreatureEvent(DUMMY, CREATURE_EVENT_ON_PRE_COMBAT, stop_normal_action)
+        RegisterCreatureEvent(DUMMY, CREATURE_EVENT_ON_MOVE_IN_LOS, stop_normal_action)
+    else
+        log("the test dummy is not live: " .. tostring(dummy_why))
     end
     RegisterPlayerEvent(PLAYER_EVENT_ON_COMMAND, on_command)
     RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)
@@ -590,7 +753,8 @@ local function ensure()
         end
     end)
     CreateLuaEvent(sweep, SWEEP_MS, 0)
-    log(string.format("live: crate item %d, %d kits (%s)", CRATE, #KITS, kit_list()))
+    log(string.format("live: crate item %d, dummy item %d (creature %d%s), %d kits (%s)", CRATE, DUMMY_ITEM, DUMMY,
+        dummy_ok and "" or ", not live", #KITS, kit_list()))
 end
 
 CreateLuaEvent(ensure, 1000, 1)

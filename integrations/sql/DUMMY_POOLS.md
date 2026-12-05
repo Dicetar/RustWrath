@@ -60,6 +60,8 @@ Each pool says what stays fixed after load and what can be changed live.
 
 ### Creatures: `creature_template` 820000-824999
 
+- **Used:** 820000 is the test crate's Test Dummy (`integrations/ale/rustwrath_test_crate.lua`,
+  2026-12-05); its row was rewritten and reloaded live.
 - **Shape:** a friendly (faction 35) level-1 humanoid with the gossip flag, no AI, no loot, and
   the Northshire Guard model 3167. Named `Reserved Creature <entry>`.
 - **Live:**

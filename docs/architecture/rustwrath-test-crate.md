@@ -39,6 +39,24 @@ GM rank 1 or more:
 Minutes run from 1 to 1440. In the window, click an item to take it out to your bags, "Take all"
 to take out what fits, and drag a test item onto the window to put it back.
 
+## The test dummy
+
+Every crate's first slot is a Test Dummy item (860001), something to hit while testing the rest.
+Take it out and use it: a dummy appears 3 yards in front of you, facing you, at your level with
+1,000,000 health. Using the item again moves it; one dummy per character; it vanishes with the
+item (and with `.testkit clear`).
+
+Unlike the stock training dummies (`npc_training_dummy` sets every hit to 0), it takes real
+damage, so procs, the combat hub and health-percent effects see real hits. It cannot die (a
+killing hit leaves 1 health), never chases or swings, and 5 s after the last hit leaves combat,
+heals to full and drops its auras.
+
+- The creature is the first seeded pool creature, 820000 (`integrations/sql/DUMMY_POOLS.md`):
+  the script rewrites its `creature_template` row once and reloads it live; the model, faction,
+  level and health are set on each spawn. Its AI is ALE creature events by entry.
+- The item has the usable pool items' shape: stock spell 18282 ("Dummy Spell", instant, self)
+  makes it usable on any client, and the script stops the cast.
+
 ## Rules
 
 - Crates and the items taken out of them are soulbound and tracked (`rustwrath_test_items`).
