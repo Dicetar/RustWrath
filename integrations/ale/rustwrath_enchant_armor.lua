@@ -16,12 +16,12 @@ attackers), landed hits, heal modifiers and effective heals.
 | #8 Heavy Crown | +8% / +14% direct damage dealt, -10% / -15% movement speed while worn |
 | #11 Iron Memory | each direct hit taken: a stack for 10 s (refreshed, at most 5); your next direct hit spends them for 100 / 180 physical damage each |
 | #12 Kindled Mercy | every 5th effective direct heal on another player within 12 s: 450 / 800 more to that player; the count restarts |
-| #13 Unbound Form | a direct hit leaving you below 40%: 10 s of +12% / +20% damage dealt, then 10 s of +8% damage taken; 90 s cooldown |
-| #15 Scabbard's Promise | a direct hit leaving you alive below 30%: heal 8% / 14% of maximum health after it; 90 s cooldown |
-| #16 Mirror of the Storm | a direct hit taken: 20% chance to return 15% / 25% of it as Holy, at most 500 / 900; 8 s cooldown |
-| #17 Winter's Reprieve | a direct hit leaving you alive below 40%: slow the attacker 30% / 45% for 4 s; 45 s cooldown |
-| #18 Paired Oath Blade (weapon) | a hit with its weapon: 15% to mark the target for 8 s (10 s cooldown); your next direct hit on it spends the mark for 350 / 600 Holy, and heals you as much with Oathbound Mantle worn. The blade's tier sets both. |
-| #19 Oathbound Mantle | a direct hit taken: +300 / +500 armor for 8 s; 20 s cooldown |
+| #13 Unbound Form | a direct hit leaving you below 40%: 10 s of +12% / +20% damage dealt, then 10 s of +8% damage taken; not started again while its form or recoil runs |
+| #15 Scabbard's Promise | a direct hit leaving you alive below 30%: heal 8% / 14% of maximum health after it |
+| #16 Mirror of the Storm | a direct hit taken: 20% chance to return 15% / 25% of it as Holy, at most 500 / 900 |
+| #17 Winter's Reprieve | a direct hit leaving you alive below 40%: slow the attacker 30% / 45% for 4 s |
+| #18 Paired Oath Blade (weapon) | a hit with its weapon: 15% to mark the target for 8 s; your next direct hit on it spends the mark for 350 / 600 Holy, and heals you as much with Oathbound Mantle worn. The blade's tier sets both. |
+| #19 Oathbound Mantle | a direct hit taken: +300 / +500 armor for 8 s |
 
 Rules from the catalog: timers, stacks and cooldowns belong to the wearer and the family and reset
 on death, logout and an enchant change; two copies of a family count once, at the highest tier
@@ -99,21 +99,21 @@ local FAMILIES = {
     { key = "mercy", class = "ARMOR", ids = t(100644, 100645), every = 5, window = 12000, heal = t(450, 800),
         names = t("Kindled Mercy: 5th heal +450", "Kindled Mercy: 5th heal +800") },
     { key = "unbound", class = "ARMOR", ids = t(100646, 100647), below = 0.40, active = 10000, recoil = 10000,
-        cooldown = 90000, dealt = t(0.12, 0.20), taken = t(0.08, 0.08),
+        cooldown = 0, dealt = t(0.12, 0.20), taken = t(0.08, 0.08),
         names = t("Unbound Form: +12% dmg under 40%", "Unbound Form: +20% dmg under 40%") },
-    { key = "scabbard", class = "ARMOR", ids = t(100648, 100649), below = 0.30, cooldown = 90000,
+    { key = "scabbard", class = "ARMOR", ids = t(100648, 100649), below = 0.30, cooldown = 0,
         heal_pct = t(0.08, 0.14),
         names = t("Scabbard's Promise: 8% heal under 30%", "Scabbard's Promise: 14% heal under 30%") },
-    { key = "mirror", class = "ARMOR", ids = t(100650, 100651), chance = 20, cooldown = 8000,
+    { key = "mirror", class = "ARMOR", ids = t(100650, 100651), chance = 20, cooldown = 0,
         share = t(0.15, 0.25), cap = t(500, 900),
         names = t("Mirror of the Storm: 20% return 15%", "Mirror of the Storm: 20% return 25%") },
-    { key = "winter", class = "ARMOR", ids = t(100652, 100653), below = 0.40, cooldown = 45000, duration = 4000,
+    { key = "winter", class = "ARMOR", ids = t(100652, 100653), below = 0.40, cooldown = 0, duration = 4000,
         slow = t(30, 45),
         names = t("Winter's Reprieve: 30% slow under 40%", "Winter's Reprieve: 45% slow under 40%") },
-    { key = "oath", class = "WEAPON", ids = t(100654, 100655), chance = 15, cooldown = 10000, mark = 8000,
+    { key = "oath", class = "WEAPON", ids = t(100654, 100655), chance = 15, cooldown = 0, mark = 8000,
         damage = t(350, 600),
         names = t("Paired Oath Blade: mark for 350 Holy", "Paired Oath Blade: mark for 600 Holy") },
-    { key = "mantle", class = "ARMOR", ids = t(100656, 100657), cooldown = 20000, duration = 8000,
+    { key = "mantle", class = "ARMOR", ids = t(100656, 100657), cooldown = 0, duration = 8000,
         armor = t(300, 500),
         names = t("Oathbound Mantle: +300 armor when hit", "Oathbound Mantle: +500 armor when hit") },
 }
@@ -444,7 +444,9 @@ function TAKEN.iron(ctx, f, tr, s, now)
 end
 
 function TAKEN.unbound(ctx, f, tu, s, now)
-    if not ready(s, now) then
+    -- No cooldown (owner, 2026-12-05), but a form still running (its 10 s, then the recoil's) is
+    -- not started again: a second start would stack a second recoil onto the first form.
+    if not ready(s, now) or (s.recoil_until and now < s.recoil_until) then
         return
     end
     local left, fraction = health_after(ctx)

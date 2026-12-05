@@ -84,6 +84,12 @@ The bullets below are original game-design ideas prompted by the cited works, no
 
 Each row specifies T6 / T7 values. Proc chances are per eligible hit. ICD means internal cooldown.
 
+**Live: no ICDs** (owner, 2026-12-05). Every ICD in the table below is removed from the live
+enchants: procs roll on every eligible hit and the triggered armour effects fire on every
+qualifying hit. Unbound Form alone waits for its own 10 s form and 10 s recoil to end before it
+starts again, so two recoils never stack; Predator's Shift can build a new hunt as soon as one
+ends. The ICD values stay in the table as the design reference.
+
 | # | Name and inspiration | Slot | Trigger and exact effect | Build and feasibility |
 |---|---|---|---|---|
 | 1 | **Seam Breaker** — Black Flash's perfectly aligned impact. | WEAPON | 8% chance on hit, 8 s ICD. Deal 450 / 800 additional shadow damage. | Cloned direct-damage shape plus weapon-hit hook. Candidate live, subject to source-hand attribution. |

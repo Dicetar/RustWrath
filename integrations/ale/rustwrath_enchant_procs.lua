@@ -10,12 +10,12 @@ and came from the hand whose weapon carries the enchant.
 
 | Family | T6 / T7 |
 |---|---|
-| #1 Seam Breaker | 8% on hit, 8 s cooldown: 450 / 800 shadow damage |
-| #2 Cinder Debt | 10% on hit, 10 s cooldown: 700 / 1200 fire damage, costs 3% of current health (never below 1) |
-| #3 First Light | the first hit on a target at 95% health or more: 550 / 1000 holy damage; 20 s cooldown |
+| #1 Seam Breaker | 8% on hit: 450 / 800 shadow damage |
+| #2 Cinder Debt | 10% on hit: 700 / 1200 fire damage, costs 3% of current health (never below 1) |
+| #3 First Light | the first hit on a target at 95% health or more: 550 / 1000 holy damage |
 | #9 Red Ledger | every 5th hit, each within 8 s of the one before: 900 / 1600 shadow damage, costs 4% of current health; the count restarts |
 | #10 Spirit Thread | each hit adds a stack for 6 s (refreshed on hit, at most 5); each stack adds 2% / 3% to weapon hits; the bonus uses the stacks from before the hit |
-| #14 Predator's Shift | 8 hits within 12 s start an 8 s hunt: each hit heals 4% / 7% of its damage, at most 250 / 400 per hit; 60 s cooldown from the start |
+| #14 Predator's Shift | 8 hits within 12 s start an 8 s hunt: each hit heals 4% / 7% of its damage, at most 250 / 400 per hit; a new hunt can build as soon as one ends |
 
 Rules from the catalog: timers, stacks and cooldowns belong to the wearer and the family and reset
 on death, logout and a weapon change; two copies of a family count once, at the highest tier
@@ -47,13 +47,13 @@ local SPELL_FIRST, SPELL_LAST = 860000, 860004
 -- Families: enchant ids by tier, values by tier ([6], [7]), the name shown on the item (at most
 -- 40 characters: the bottle window cuts there).
 local FAMILIES = {
-    { key = "seam", ids = { [6] = 100620, [7] = 100621 }, chance = 8, cooldown = 8000,
+    { key = "seam", ids = { [6] = 100620, [7] = 100621 }, chance = 8, cooldown = 0,
         damage = { [6] = 450, [7] = 800 },
         names = { [6] = "Seam Breaker: 8% for 450 Shadow", [7] = "Seam Breaker: 8% for 800 Shadow" } },
-    { key = "cinder", ids = { [6] = 100622, [7] = 100623 }, chance = 10, cooldown = 10000,
+    { key = "cinder", ids = { [6] = 100622, [7] = 100623 }, chance = 10, cooldown = 0,
         damage = { [6] = 700, [7] = 1200 }, cost_pct = 3,
         names = { [6] = "Cinder Debt: 10% for 700 Fire, 3% HP", [7] = "Cinder Debt: 10% for 1200 Fire, 3% HP" } },
-    { key = "light", ids = { [6] = 100624, [7] = 100625 }, cooldown = 20000, health_pct = 95,
+    { key = "light", ids = { [6] = 100624, [7] = 100625 }, cooldown = 0, health_pct = 95,
         damage = { [6] = 550, [7] = 1000 },
         names = { [6] = "First Light: 550 Holy on fresh foes", [7] = "First Light: 1000 Holy on fresh foes" } },
     { key = "ledger", ids = { [6] = 100626, [7] = 100627 }, every = 5, window = 8000,
@@ -63,7 +63,7 @@ local FAMILIES = {
         per_stack = { [6] = 0.02, [7] = 0.03 },
         names = { [6] = "Spirit Thread: +2% per hit, 5 stacks", [7] = "Spirit Thread: +3% per hit, 5 stacks" } },
     { key = "predator", ids = { [6] = 100630, [7] = 100631 }, hits = 8, window = 12000, active = 8000,
-        cooldown = 60000, heal_pct = { [6] = 0.04, [7] = 0.07 }, cap = { [6] = 250, [7] = 400 },
+        cooldown = 0, heal_pct = { [6] = 0.04, [7] = 0.07 }, cap = { [6] = 250, [7] = 400 },
         names = { [6] = "Predator's Shift: 8 hits, 4% leech", [7] = "Predator's Shift: 8 hits, 7% leech" } },
 }
 local ENCHANT_FIRST, ENCHANT_LAST = 100620, 100631
