@@ -499,6 +499,11 @@
             RustWrathAlchemy_Render()
         end
 
+        -- Layout grid (page coordinates): six reagent columns 102 apart from x 4, each a 36 px
+        -- slot with its essence chips beside it and its unit stepper under it. The vessel sits in
+        -- column 1; the five catalysts run from column 4's x to column 6's x (51 apart), so both
+        -- rows of slots share their left and right edges. Its name and stepper line up with the
+        -- top and bottom of the vessel slot (y -18 to -54).
         local cauldronPage = make_page("cauldron")
         label(cauldronPage, "Vessel", 4, -2)
         local formSlot = item_slot("RustWrathAlchemyForm", cauldronPage, 4, -18, function(entry)
@@ -506,18 +511,18 @@
             changed()
         end)
         slot_tooltip(formSlot, "Drop a stack of vessels here: the vessel decides the brew's form.")
-        local formName = label(cauldronPage, "", 46, -20, "GameFontHighlightSmall")
-        formName:SetWidth(270)
-        local vesselStep = stepper(cauldronPage, "RustWrathAlchemyVessels", 46, -36,
+        local formName = label(cauldronPage, "", 46, -18, "GameFontHighlightSmall")
+        formName:SetWidth(254)
+        local vesselStep = stepper(cauldronPage, "RustWrathAlchemyVessels", 46, -34,
             function() return cauldron.vessels end, function(v) cauldron.vessels = v end, 1,
             function() return math.max(1, S.vessels) end, changed)
-        local vesselCap = label(cauldronPage, "", 146, -40, "GameFontDisableSmall")
-        vesselCap:SetWidth(170)
+        local vesselCap = label(cauldronPage, "", 142, -39, "GameFontDisableSmall")
+        vesselCap:SetWidth(160)
 
-        label(cauldronPage, "Catalysts", 330, -2)
+        label(cauldronPage, "Catalysts", 310, -2)
         local catSlots = {}
         for i = 1, CATALYST_SLOTS do
-            local slot = item_slot("RustWrathAlchemyCatalyst" .. i, cauldronPage, 330 + (i - 1) * 48, -18, function(entry)
+            local slot = item_slot("RustWrathAlchemyCatalyst" .. i, cauldronPage, 310 + (i - 1) * 51, -18, function(entry)
                 cauldron.catalysts[i] = entry
                 changed()
             end)
@@ -529,8 +534,8 @@
             slot.mark:Hide()
             catSlots[i] = slot
         end
-        local catWarn = label(cauldronPage, "", 330, -58, "GameFontNormalSmall")
-        catWarn:SetWidth(286)
+        local catWarn = label(cauldronPage, "", 310, -58, "GameFontNormalSmall")
+        catWarn:SetWidth(306)
 
         label(cauldronPage, "Reagents", 4, -74)
         label(cauldronPage, "1-5 units each; extracts count as reagents.", 84, -77, "GameFontDisableSmall")
@@ -556,12 +561,14 @@
             reagentSlots[i] = slot
         end
 
-        local clearButton = button("RustWrathAlchemyClear", cauldronPage, "Clear pot", 100)
+        -- Clear and Brew sit in reagent columns 1 and 2, the help text from column 3, centred on
+        -- the buttons' row (y -162 to -182).
+        local clearButton = button("RustWrathAlchemyClear", cauldronPage, "Clear pot", 98)
         clearButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 4, -162)
-        local brewButton = button("RustWrathAlchemyBrew", cauldronPage, "Brew", 100)
-        brewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 110, -162)
-        local brewHelp = label(cauldronPage, "", 216, -165, "GameFontDisableSmall")
-        brewHelp:SetWidth(400)
+        local brewButton = button("RustWrathAlchemyBrew", cauldronPage, "Brew", 98)
+        brewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 106, -162)
+        local brewHelp = label(cauldronPage, "", 212, -167, "GameFontDisableSmall")
+        brewHelp:SetWidth(404)
 
         -- The preview: one row per formed effect (essence icon, name, tier, sets, active mark),
         -- then a volatility bar. Hovering a row shows the effect's text once it is in the notebook.
@@ -622,10 +629,12 @@
             row:Hide()
             previewRows[i] = row
         end
+        -- "+N more" goes at the right end of the header line: under eight full rows it fell on
+        -- the volatility label (both at y -192 in the box).
         local previewMore = previewBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        previewMore:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 34, -24 - PREVIEW_ROWS * 21)
-        previewMore:SetWidth(300)
-        previewMore:SetJustifyH("LEFT")
+        previewMore:SetPoint("TOPRIGHT", previewBox, "TOPRIGHT", -10, -9)
+        previewMore:SetWidth(120)
+        previewMore:SetJustifyH("RIGHT")
         local volLabel = previewBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         volLabel:SetPoint("BOTTOMLEFT", previewBox, "BOTTOMLEFT", 10, 24)
         volLabel:SetWidth(340)
@@ -652,7 +661,7 @@
             RustWrathAlchemy_Render()
         end)
         slot_tooltip(stillSlot, "Drop a reagent here to distil it.")
-        local stillName = label(stillPage, "", 46, -20, "GameFontHighlightSmall")
+        local stillName = label(stillPage, "", 46, -18, "GameFontHighlightSmall")
         stillName:SetWidth(560)
         local stillInfo = label(stillPage, "Distilling uses " .. DISTIL_UNITS .. " units at a lab or a cooking fire. It"
             .. " picks one of the reagent's essences, reveals it with its amount, and gives an extract of exactly"
@@ -660,7 +669,7 @@
         stillInfo:SetWidth(560)
         local distil = button("RustWrathAlchemyDistil", stillPage, "Distil", 120)
         distil:SetPoint("TOPLEFT", stillPage, "TOPLEFT", 4, -70)
-        local stillHelp = label(stillPage, "", 136, -73, "GameFontDisableSmall")
+        local stillHelp = label(stillPage, "", 132, -75, "GameFontDisableSmall")
         stillHelp:SetWidth(470)
         local stillKnown = label(stillPage, "", 4, -100, "GameFontHighlightSmall")
         stillKnown:SetWidth(610)
@@ -684,10 +693,10 @@
         local searchBox = CreateFrame("EditBox", "RustWrathAlchemySearch", bookPage, "InputBoxTemplate")
         searchBox:SetWidth(170)
         searchBox:SetHeight(20)
-        searchBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 200, -2)
+        searchBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 197, -2)
         searchBox:SetAutoFocus(false)
         searchBox:SetMaxLetters(40)
-        local searchHint = label(bookPage, "Search", 206, -6, "GameFontDisableSmall")
+        local searchHint = label(bookPage, "Search", 199, -7, "GameFontDisableSmall")
         searchBox:SetScript("OnTextChanged", function()
             bookSearch = string.lower(searchBox:GetText() or "")
             bookScroll = 0
@@ -700,7 +709,7 @@
         end)
         searchBox:SetScript("OnEscapePressed", function() searchBox:ClearFocus() end)
         searchBox:SetScript("OnEnterPressed", function() searchBox:ClearFocus() end)
-        local bookCount = label(bookPage, "", 380, -6, "GameFontNormalSmall")
+        local bookCount = label(bookPage, "", 380, -7, "GameFontNormalSmall")
         bookCount:SetWidth(236)
 
         -- Essence filter (effects): an effect shows when its recipe holds that essence.
@@ -745,8 +754,11 @@
         end
 
         local bookBox = inset(bookPage, 0, -52, 620, BOOK_ROWS * 20 + 16)
-        local bookRange = bookBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        bookRange:SetPoint("BOTTOMRIGHT", bookBox, "BOTTOMRIGHT", -10, -12)
+        -- The shown range sits at the right end of the filter row (it used to hang under the list,
+        -- on top of the note line).
+        local bookRange = bookPage:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        bookRange:SetPoint("TOPRIGHT", bookPage, "TOPRIGHT", -4, -32)
+        bookRange:SetWidth(250)
         bookRange:SetJustifyH("RIGHT")
 
         local function effect_matches(id)
@@ -851,16 +863,19 @@
             bookScroll = math.min(math.max(bookScroll - delta, 0), most)
             RustWrathAlchemy_Render()
         end)
-        local noteTop = -(BOOK_ROWS * 20 + 16) - 60
+        -- The note line, 10 px under the list (which ends at -52 - its height): a label, then the
+        -- box and Save note on one row, Save note's right edge on the page's right margin (616).
+        -- InputBoxTemplate draws its border 5 px outside the box, so the box starts at x 9.
+        local noteTop = -52 - (BOOK_ROWS * 20 + 16) - 10
         local noteLabel = label(bookPage, "", 4, noteTop, "GameFontNormalSmall")
         local noteBox = CreateFrame("EditBox", "RustWrathAlchemyNote", bookPage, "InputBoxTemplate")
-        noteBox:SetWidth(490)
+        noteBox:SetWidth(492)
         noteBox:SetHeight(20)
-        noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 10, noteTop - 16)
+        noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 9, noteTop - 16)
         noteBox:SetAutoFocus(false)
         noteBox:SetMaxLetters(200)
         local saveNote = button("RustWrathAlchemySaveNote", bookPage, "Save note", 100)
-        saveNote:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 514, noteTop - 16)
+        saveNote:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 516, noteTop - 16)
         local function save_note()
             if not bookSel then
                 return
@@ -883,7 +898,7 @@
         prev:SetPoint("TOPLEFT", primerPage, "TOPLEFT", 4, -2)
         local nextPage = button("RustWrathAlchemyPrimerNext", primerPage, ">", 30)
         nextPage:SetPoint("TOPLEFT", primerPage, "TOPLEFT", 38, -2)
-        local primerTitle = label(primerPage, "", 80, -4, "GameFontNormal")
+        local primerTitle = label(primerPage, "", 80, -6, "GameFontNormal")
         primerTitle:SetWidth(520)
         local primerBox = inset(primerPage, 0, -30, 620, 386)
         local primerMore = primerBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
