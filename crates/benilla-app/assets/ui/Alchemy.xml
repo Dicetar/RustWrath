@@ -1058,8 +1058,11 @@
             return line
         end
 
-        function RustWrathAlchemy_Render()
-            local where = S.station == 1 and "|cff66ff66at a lab or a fire|r" or "|cffff6060not at a lab or a fire|r"
+        -- The render is split by page: the client's Lua allows a function 32 upvalues (60 in
+        -- the 5.1 dialect), and one function reading every widget went over that and stopped
+        -- the whole script from loading.
+        local function render_header()
+            local where =S.station == 1 and "|cff66ff66at a lab or a fire|r" or "|cffff6060not at a lab or a fire|r"
             if S.skill > 0 then
                 local text = string.format("Alchemy %d: %d active effects, up to T%d, %d vessels per pot. You are %s.",
                     S.skill, S.active, S.tier, S.vessels, where)
@@ -1084,8 +1087,9 @@
                     b:UnlockHighlight()
                 end
             end
+        end
 
-            -- Cauldron
+        local function render_cauldron()
             set_slot_item(formSlot, cauldron.form)
             formName:SetText(bag_text(cauldron.form, "Drop a vessel stack here"))
             vesselStep.refresh()
@@ -1135,8 +1139,9 @@
             end
             render_preview()
             cauldronResults:SetText(results_text())
+        end
 
-            -- Still
+        local function render_still()
             set_slot_item(stillSlot, still.entry)
             stillName:SetText(bag_text(still.entry, "Drop a reagent here"))
             if still.entry and not pending and S.skill > 0 then
@@ -1158,8 +1163,9 @@
                 stillKnown:SetText("")
             end
             stillResults:SetText(results_text())
+        end
 
-            -- Notebook
+        local function render_book()
             for id, b in pairs(modeButtons) do
                 if id == bookMode then
                     b:LockHighlight()
@@ -1253,8 +1259,9 @@
                 noteBox:Hide()
                 saveNote:Hide()
             end
+        end
 
-            -- Primer
+        local function render_primer()
             primerTitle:SetText(primer.title ~= "" and (primer.page .. "/" .. math.max(1, S.pages) .. "  " .. primer.title) or "")
             local shown = {}
             for i = primer.scroll + 1, math.min(table.getn(primer.lines), primer.scroll + PRIMER_LINES) do
@@ -1268,6 +1275,14 @@
             else
                 primerMore:SetText("")
             end
+        end
+
+        function RustWrathAlchemy_Render()
+            render_header()
+            render_cauldron()
+            render_still()
+            render_book()
+            render_primer()
         end
 
         -- Actions -----------------------------------------------------------------------------
