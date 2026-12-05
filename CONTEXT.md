@@ -23,7 +23,7 @@ drafts that preceded them were retired on 2026-11-27.
 - **12340 decomp reference** — preserved full-history Git checkout at `D:/Projects/wow/reference/wowdecomp-reference`, pin `e67b6ffef23655dc7da061cb2d36b7963f6ef71a`; reconstructed source used to investigate Wrath mechanisms before implementing. Distinct from the original-binary Oracle. Workflow: `docs/agents/12340-reference.md`.
 - **Profiles** — asset patch chains: `base` (stock archives) vs `wm-hd` (owner's lettered patches); loader is manifest-defined, provenance-tagged.
 - **WM** — the owner's Python orchestration service (D:/Projects/wow/server/wm-project); one brain, two transports (existing DB/SOAP bus; future native client channel).
-- **Spellwright v3** — deployed composable-spell system (wm_spellforge_* tables, WM_FORGE3 addon channel); the first live-change proof candidate.
+- **Spellwright** — the old composable-spell system (wm_spellforge_* tables, WM_FORGE/2/3 addon channels). Scrapped by the owner on 2026-12-05 (`docs/baseline/owner-decisions.md`); not a target and no longer the live-change proof candidate.
 - **Live change** — behavior relation change on a running server, no rebuild, no restart (owner requirement).
 - **Seam maps** — one-page owner/hook/gap tables for movement, building, generated spaces.
 - **Native client** — the Cargo workspace under crates/, launched as benilla.exe.

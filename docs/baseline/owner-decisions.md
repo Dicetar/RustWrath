@@ -13,7 +13,7 @@ The owner may override any row; later documents must not treat them as owner-con
 | # | Question | Adopted default | Basis |
 |---|---|---|---|
 | 1 | Maintenance boundary | Routine WM definitions/behaviors update live (proven lane). Rare *new native capabilities* (new C++ primitives, new wire framing) may use a declared, planned maintenance restart; goal is rarity, each preceded by a recorded gap. | GLM recommendation, response 02; Astra flagged as open owner question |
-| 2 | Addon compatibility targets | First: installed WM addons (WMBridge, WM_Multiclass, WMQuestieCompat, Spellwright flow). Then: owner to pick exact Bagnon/Bartender4/Questie-335 builds. | Plan rev 3 P5 |
+| 2 | Addon compatibility targets | First: installed WM addons (WMBridge, WM_Multiclass, WMQuestieCompat; the Spellwright flow was dropped 2026-12-05). Then: owner to pick exact Bagnon/Bartender4/Questie-335 builds. | Plan rev 3 P5 |
 | 3 | First route | Northshire → Elwynn tile boundary (Hogger stretch optional). | GLM R4 default |
 | 4 | Souls combat sequencing | Optional parallel work, never a gate prerequisite. | Astra correction, accepted |
 | 5 | Stock-client coexistence | Not a product goal. Fallback deployment retained; baseline-protocol invariant maintained as regression check. | Response 01 R8 / plan rev 3 |
@@ -97,3 +97,20 @@ disabled. Known consequence, accepted: the file defines `VoiceChatSpeakerTemplat
 `On`/`Flash` textures, so the undefined-template warnings and the `ChannelFrame.lua:716`
 nil-texture errors in `ChannelFrame_Desaturate` are expected under the skip. Do not suppress
 them or stub the textures; reopening the decision is the owner's call.
+
+2026-12-05 owner decision (**Spellwright is scrapped**): "scrap old Spellwright, its crap in ui and
+effects". The old composable-spell system (the `WM_Spellmaking`, `WM_SpellmakingAdvanced` and
+`WM_SpellmakingV3` windows, the `WM_FORGE`/`WM_FORGE2`/`WM_FORGE3` addon channels and the
+`wm_spellforge_*` tables) is no longer a target. Consequences:
+1. Issue 29 (publish a Spellwright revision through WM) is dropped, and issue 30 (A/B selection
+   and rollback) and issue 10 (the live-change proof) lose their candidate system. A live-change
+   proof needs another subject before either is picked up again.
+2. The client keeps no Spellwright-specific code; the `WM_FORGE3` whisper splitting was removed.
+   Row 2's addon-compatibility list no longer includes the Spellwright flow.
+3. The server module (`SpellmakingV3.cpp` in mod-multiclass) stays compiled into the running
+   worldserver, since the server is never rebuilt; with no client window it is unused.
+4. The owner also had the existing forged spells removed ("You can scrap existing spells as
+   well"). On 2026-12-05 Jecia's six v3 spells (980002-980007), her leftover v2 spell (948002),
+   their action-bar slot, bindings, modules and revisions were deleted from `acore_characters`,
+   and the three spellmaking files were taken out of `WM_Multiclass.toc` (installed copy and the
+   wm-project source). Backup: `D:/Projects/wow/backups/spellwright-scrap-2026-12-05/`.

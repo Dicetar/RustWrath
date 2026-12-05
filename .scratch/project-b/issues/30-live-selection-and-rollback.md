@@ -1,5 +1,7 @@
 # 30 — Change WM selection A to B and roll back live
 
+**Status (2026-12-05): Blocked, needs a new subject.** Its subject was a Spellwright revision (issue 29), and the owner scrapped Spellwright on 2026-12-05 (`docs/baseline/owner-decisions.md`). The A/B selection and rollback goal stands, but it needs another live-changeable behavior to select between before an agent can pick it up.
+
 **Status (2026-12-04 audit):** Open — blocked by 29; `ActionIntent::SetActionSlot` and a logical-action→spell binding do not exist, and the WM binding/rollback/proof work lives in `D:/WOW/wm-project` outside this repository. No A/B/rollback or PID/binary-identity evidence.
 
 **Status:** ready-for-agent

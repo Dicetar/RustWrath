@@ -393,11 +393,7 @@ fn resolve_glue_path() -> Option<std::path::PathBuf> {
         }
     }
     for root in crate::ui_script::addons::roots() {
-        for rel in [
-            "WM_Multiclass/multiclass_glue.lua",
-            "WM_SpellmakingV3/multiclass_glue.lua",
-            "multiclass_glue.lua",
-        ] {
+        for rel in ["WM_Multiclass/multiclass_glue.lua", "multiclass_glue.lua"] {
             let candidate = root.join(rel);
             if candidate.is_file() {
                 return Some(candidate);

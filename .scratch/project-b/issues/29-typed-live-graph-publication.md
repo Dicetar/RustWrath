@@ -1,5 +1,7 @@
 # 29 — Publish one immutable Spellwright revision through WM
 
+**Status (2026-12-05): Dropped by owner decision.** The owner scrapped Spellwright ("scrap old Spellwright, its crap in ui and effects"; `docs/baseline/owner-decisions.md`, 2026-12-05). Nothing below is to be built. Kept for history: the 2026-12-05 survey found the forge (`SpellmakingV3.cpp`) live in the running worldserver, so this would have been client-only work.
+
 **Status (2026-12-04 audit):** Open — no WM publication adapter exists: `ActionIntent` has no publication variant and the Rust tree has no Spellwright submission path. The previously cited `docs/opencode/live-change-integration.md` was retired as stale by `da654b846`; the source gaps must be re-grounded. The dispatcher is an owner decision (new native seam vs server rebuild).
 
 **Status:** ready-for-agent

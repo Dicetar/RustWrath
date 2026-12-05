@@ -1,5 +1,5 @@
-//! Wrath item queries over the existing template cache. The installed spellmaking UI reads
-//! icon at result 10; Bagnon reads item level at 4. Neither uses the donor nine-value tuple.
+//! Wrath item queries over the existing template cache. `GetItemInfo` returns the icon at
+//! result 10; Bagnon reads item level at 4. Neither uses the donor nine-value tuple.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -242,7 +242,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    // WM_SpellmakingV3.lua:250 queries a reagent icon directly from the same template view.
+    // 12340 `GetItemIcon` reads the icon directly from the same template view.
     lua.globals().set(
         "GetItemIcon",
         lua.create_function(|lua, arg: Value| {
