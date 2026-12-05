@@ -7,6 +7,7 @@
 //! link's whispers to [`tap_addon`]. [`SoulsStatePlugin`] inserts them, so the core runs the
 //! same with or without the systems on top.
 
+pub mod bolts;
 pub mod config;
 pub mod controls;
 pub mod server;
@@ -44,7 +45,8 @@ impl Plugin for SoulsStatePlugin {
         app.init_resource::<SoulsConfig>()
             .init_resource::<SoulsState>()
             .init_resource::<SwingMute>()
-            .init_resource::<ErControls>();
+            .init_resource::<ErControls>()
+            .init_resource::<bolts::IncomingBolts>();
     }
 }
 

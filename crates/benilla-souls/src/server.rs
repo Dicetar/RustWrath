@@ -24,6 +24,12 @@
 //!   verdict goes back as `VERDICT`; the server applies the damage, which the playback's hit path
 //!   then charges to the guard, poise or the running action. A parried creature opens a riposte
 //!   window ([`SoulsLink::riposte`]): the next hit on it deals the riposte damage.
+//! - **Enemy projectiles.** A creature's bolt, arrow or throw that reaches us (the core reports
+//!   it in [`IncomingBolts`]: a straight one only "near" when it landed on our body) is judged the
+//!   tolerance after its moment: off our body a miss, inside the i-frames a dodge, on a raised
+//!   guard facing its caster a guard, else a hit. The verdict goes back as
+//!   `BOLT <caster> <spell> <verdict>`; the server held the stock hit for it. `BOLTS <steer>
+//!   <ids>` sets how fast straight bolts steer and which spells home.
 //! - **Stance.** The server counts each creature's stance down with our hits; at zero it sends
 //!   `BROKEN`: the creature staggers (its stun stance) and the same riposte window opens.
 //! - **Crouch stealth.** Crouched out of combat, the server hides us and works each creature's
@@ -49,6 +55,7 @@ use crate::names::NameCache;
 use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::player::Player;
 use crate::query_cache::Ask;
+use benilla_app::souls::bolts::{BoltArrival, IncomingBolts};
 use benilla_app::souls::server::{drain_inbox, PREFIX};
 pub(crate) use benilla_app::souls::SwingMute;
 use benilla_combat_core::ActionKind;
@@ -74,6 +81,11 @@ const SNEAK_FLASH_SECONDS: f32 = 0.6;
 const REMOTE_MUTE_SECONDS: f32 = 3.0;
 /// At most this many strikes are tracked at once.
 const MAX_STRIKES: usize = 8;
+/// A raised guard takes a projectile whose caster is within this of our facing, either side: a
+/// 120 degree front. ESTIMATE.
+const BOLT_GUARD_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
+/// At most this many projectile arrivals wait for judgement at once.
+const MAX_BOLTS: usize = 16;
 /// `AnimationData` stand-ins for a relayed action on another player's body.
 const ANIM_ATTACK_1H: u16 = 17;
 const ANIM_PARRY_1H: u16 = 21;
@@ -165,6 +177,11 @@ enum Inbound {
         name: String,
         percent: u32,
         ms: u32,
+    },
+    /// The projectile tuning: a straight bolt's steer (yards a second) and the spells that home.
+    Bolts {
+        steer: f32,
+        homing: Vec<u32>,
     },
 }
 
@@ -325,6 +342,14 @@ fn parse(body: &str) -> Option<Inbound> {
             percent: next()?.parse().ok()?,
             ms: next()?.parse().ok()?,
         },
+        "BOLTS" => Inbound::Bolts {
+            steer: next()?.parse().ok()?,
+            homing: next()
+                .unwrap_or("")
+                .split(',')
+                .filter_map(|id| id.trim().parse().ok())
+                .collect(),
+        },
         _ => return None,
     })
 }
@@ -407,6 +432,9 @@ pub(crate) struct SoulsLink {
     pub(crate) regen_seen: Option<u32>,
     /// Fractional stamina owed by the Vigor bonus.
     pub(crate) regen_owed: f32,
+    /// Creature projectiles that reached the end of their flight at us, with when (app seconds):
+    /// judged [`DODGE_TOLERANCE_SECONDS`] later, so a roll pressed just late is seen.
+    bolts_due: Vec<(BoltArrival, f32)>,
 }
 
 impl SoulsLink {
@@ -454,6 +482,7 @@ impl SoulsLink {
             && self.poise.is_none()
             && self.aura == AuraMods::default()
             && self.regen_seen.is_none()
+            && self.bolts_due.is_empty()
     }
 }
 
@@ -521,6 +550,20 @@ fn verdict(in_reach: bool, in_cone: bool, defence: Defence) -> &'static str {
     }
 }
 
+/// A creature projectile on us: a straight bolt that landed off our body missed; else the roll's
+/// i-frames, then a raised guard facing its caster, else a hit. A projectile cannot be parried.
+fn bolt_verdict(missed: bool, dodging: bool, guarding_it: bool) -> &'static str {
+    if missed {
+        "miss"
+    } else if dodging {
+        "dodge"
+    } else if guarding_it {
+        "guard"
+    } else {
+        "hit"
+    }
+}
+
 /// The anim a relayed action plays on another player's body.
 fn relayed_anim(kit: Option<&benilla_combat_core::Kit>, action: &str) -> u16 {
     let row = super::retarget::relayed_row(kit, action);
@@ -575,6 +618,7 @@ pub(super) fn drive_link(
         Option<Res<NameCache>>,
         Option<Res<NetCommands>>,
         Commands,
+        ResMut<IncomingBolts>,
     ),
     bodies: Bodies,
     models: Query<&benilla_assets::ModelAnimations>,
@@ -584,7 +628,7 @@ pub(super) fn drive_link(
     mut play_seq: ResMut<PlaySeq>,
     mut actions: MessageWriter<ActionAnim>,
 ) {
-    let (self_guid, names, net, mut commands) = ids;
+    let (self_guid, names, net, mut commands, mut bolts) = ids;
     let on = souls_on(&view) && config.features.server && crate::wrath::selected_from_env();
     let t = time.elapsed_secs();
     // Whom the message goes to: ourselves, by name.
@@ -616,6 +660,9 @@ pub(super) fn drive_link(
             info!("souls link: mode off sent");
         }
         let _ = drain_inbox();
+        if bolts.judging || !bolts.arrivals.is_empty() {
+            bolts.stop();
+        }
         if !link.is_reset() {
             *link = SoulsLink::default();
         }
@@ -811,7 +858,29 @@ pub(super) fn drive_link(
                 info!("souls link: alchemy {name} {percent}% for {ms} ms");
                 link.aura.set(&name, percent, ms, t);
             }
+            Inbound::Bolts { steer, homing } => {
+                info!(
+                    "souls link: projectiles steer {steer} yd/s, {} homing spells",
+                    homing.len()
+                );
+                bolts.steer = steer.max(0.0);
+                bolts.homing = homing.into_iter().collect();
+            }
         }
+    }
+    // Creature bolts at us are ours to judge while the link is up; the server holds their hits.
+    let judging = link.up && config.features.enemy_projectiles;
+    if bolts.judging != judging {
+        bolts.judging = judging;
+    }
+    if !judging && !bolts.arrivals.is_empty() {
+        bolts.arrivals.clear();
+    }
+    for arrival in std::mem::take(&mut bolts.arrivals) {
+        if link.bolts_due.len() >= MAX_BOLTS {
+            link.bolts_due.remove(0);
+        }
+        link.bolts_due.push((arrival, t));
     }
     if link.sneak.is_some_and(|(_, until)| t >= until) {
         link.sneak = None;
@@ -906,6 +975,45 @@ pub(super) fn drive_link(
             verdicts.push(format!("VERDICT\t{}\t{said}", strike.id));
         }
     }
+    // Judge the creature bolts that reached us, the tolerance after their moment.
+    let mut due = Vec::new();
+    link.bolts_due.retain(|&(arrival, at)| {
+        let ready = t >= at + DODGE_TOLERANCE_SECONDS;
+        if ready {
+            due.push((arrival, at));
+        }
+        !ready
+    });
+    for (arrival, at) in due {
+        // A caster we cannot see is guarded against as if in front: the bolt came from somewhere
+        // the guard was facing more often than not.
+        let in_front = bodies
+            .iter()
+            .find(|(_, g, ..)| g.0 == arrival.caster)
+            .is_none_or(|(.., body)| {
+                off_facing(player.facing(), body.translation() - player.pos).abs()
+                    <= BOLT_GUARD_HALF_ANGLE
+            });
+        let said = bolt_verdict(
+            arrival.straight && !arrival.near,
+            dodged(iframes_span, at),
+            defence.guarding && in_front,
+        );
+        info!(
+            "souls: bolt {} from {:#x} judged {said} ({})",
+            arrival.spell_id,
+            arrival.caster,
+            if arrival.straight {
+                "straight"
+            } else {
+                "homing"
+            }
+        );
+        verdicts.push(format!(
+            "BOLT\t{}\t{}\t{said}",
+            arrival.caster, arrival.spell_id
+        ));
+    }
     link.shown = shown;
     link.outbox.extend(verdicts);
 
@@ -966,6 +1074,33 @@ mod tests {
             );
         }
         assert_eq!(strike_anim(|_| false), ANIM_ATTACK_1H);
+    }
+
+    #[test]
+    fn projectile_tuning_parses_with_or_without_a_homing_list() {
+        assert_eq!(
+            parse("BOLTS\t1.5\t116,133"),
+            Some(Inbound::Bolts {
+                steer: 1.5,
+                homing: vec![116, 133]
+            })
+        );
+        assert_eq!(
+            parse("BOLTS\t2"),
+            Some(Inbound::Bolts {
+                steer: 2.0,
+                homing: Vec::new()
+            })
+        );
+        assert_eq!(parse("BOLTS"), None);
+    }
+
+    #[test]
+    fn a_bolt_is_missed_then_dodged_then_guarded_else_hit() {
+        assert_eq!(bolt_verdict(true, true, true), "miss");
+        assert_eq!(bolt_verdict(false, true, true), "dodge");
+        assert_eq!(bolt_verdict(false, false, true), "guard");
+        assert_eq!(bolt_verdict(false, false, false), "hit");
     }
 
     #[test]

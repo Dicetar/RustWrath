@@ -1,0 +1,147 @@
+# Souls strike delivery, the damage hub and the T6/T7 enchant batches
+
+**Status** — 2026-12-05. Part 1 is live and in this commit; parts 2 and 3 are the agreed design,
+not built. Owner decisions in this document are quoted from the 2026-12-05 review of the T6/T7
+enchant draft (`rustwrath-enchant-catalog.md`, Codex, 2026-12-04).
+
+## Why
+
+The owner's review of the T6/T7 draft raised four points:
+
+1. "we need to fix it, its ruining ER combat also, so its p0 issue" — Souls (ER mode) swings
+   never triggered an on-hit effect.
+2. "fix it somehow. Come up with a solution" — several scripts rewrite the same damage, so the
+   result depends on load order.
+3. The T6/T7 power jump is accepted: "its ok".
+4. "split in manageble batches, like 3 or 4".
+
+The owner also widened every RustWrath id band at least five times ("for all types"); see
+[the rw_native contract](../../integrations/native/rw_native/CONTRACT.md#id-ranges).
+
+## 1. Strike delivery (P0, live)
+
+### The defect
+
+`rustwrath_souls.lua` landed every swing with `player:DealDamage(unit, damage, true)`. In ALE that
+call with no school is `Unit::DealDamage` plus a white-hit packet (mod-ale `UnitMethods.h`
+`DealDamage`). It skips everything the core does around a hit, so in ER mode:
+
+- weapon enchants and poisons never fired (Crusader, Berserking, Mongoose, Executioner): the core
+  calls `Player::CastItemCombatSpell` only from a real melee hit (`Unit.cpp`, `DealMeleeDamage`)
+  or a melee/ranged-class spell hit (`Spell.cpp`, after `ProcSkillsAndAuras`);
+- talent and aura procs never fired (Deep Wounds, Flurry, Windfury, seals, Omen of Clarity);
+- alchemy's melee effects never fired: seven wave files hook `PLAYER_EVENT_ON_MODIFY_MELEE_DAMAGE`
+  (69), which the core raises only inside `Unit::CalculateMeleeDamage`, the auto-attack.
+
+### The fix
+
+A swing now lands as **Souls Strike, spell 857600**: a melee-class (`DefenseType` 2) physical
+`SCHOOL_DAMAGE` spell carrying the damage `on_hit` computed (`CastCustomSpell` base points). Its
+hit runs the core's spell-hit path, which fires aura procs and item enchant procs the way Heroic
+Strike does.
+
+The row keeps the number exactly as `on_hit` computed it:
+
+| Need | How |
+|---|---|
+| ER already decided the hit | `AttributesEx3` ALWAYS_HIT, `Attributes` NO_ACTIVE_DEFENSE (no miss, dodge, parry, block) |
+| ER already applied armour (`defended`) | `spell_custom_attr` ATTR0_CU_IGNORE_ARMOR (0x8000) |
+| No second crit or % bonus | `AttributesEx2` CANT_CRIT, `AttributesEx6` IGNORE_CASTER_DAMAGE_MODIFIERS |
+| The client judged reach and facing | `RangeIndex` 13, `AttributesEx2` IGNORE_LINE_OF_SIGHT, `FacingCasterFlags` 0 |
+| Talent procs, not only enchants | cast **non-triggered**: a triggered cast marks its procs `PROC_EX_INTERNAL_TRIGGERED`, which most talent procs refuse |
+| A swing never loses its damage | if the player is casting, the spell is not loaded, or the cast does not land, `DealDamage` as before |
+| No double procs | a swing a queued strike (Heroic Strike, Cleave) rode keeps the raw path: the strike's own cast already procced |
+
+Victim-side effects now apply to swings as they do to any melee hit: absorbs, damage-taken
+modifiers (Shield Wall, Blessing of Sanctuary) and `PLAYER_EVENT_ON_MODIFY_SPELL_DAMAGE_TAKEN` (70)
+handlers.
+
+The row is cloned from the seeded shell 856500 on the first load, the custom-attribute row is
+added, and `rw_native_apply("spell_dbc", 857600)` loads it live; the server log says
+`[souls] strike spell 857600: loaded live; swings proc`. 857601 is kept for an off-hand strike
+(`AttributesEx3` REQUIRES_OFF_HAND_WEAPON sets the core's attack type to the off hand); the client
+reports no off-hand swing yet. Souls owns 857600-857609.
+
+### Still open after part 1
+
+- Alchemy's event-69 swing effects still do not see ER swings: the strike is a spell, so the core
+  raises 70, not 69. Part 2 fixes this.
+- Alchemy's event-70 handlers now see ER swings. Any that are meant for magic only must check the
+  spell's damage class; part 2 gives them that check in one place.
+- Owner check in game: with Crusader on the weapon in ER mode, Crusader procs; as a warrior, Deep
+  Wounds and Flurry proc; the combat log shows "Souls Strike" hits with the same numbers the
+  `[souls] hit` trace prints.
+
+## 2. The damage hub (designed)
+
+### The problem
+
+ALE passes each handler's returned damage to the next one, in registration order
+(mod-ale `PlayerHooks.cpp`, `ReplaceArgument`). Souls, about fifteen alchemy files and, next, the
+enchants all register the same damage and heal events, so the final number depends on which file
+loaded first, and a reload can reorder it.
+
+### The design
+
+A new `integrations/ale/rustwrath_combat_hub.lua` is the only file that registers the damage and
+heal events (player 65, 66, 69, 70, 71, 72; all-creature 6, 7, 10, 11, 12). Other scripts register
+modifiers with it:
+
+```lua
+RW_COMBAT.modify("damage", { stage = "percent_bonus", priority = 20, owner = "enchants",
+    fn = function(ctx) return ctx.amount * 1.10 end })
+```
+
+Each event becomes one context (`attacker`, `victim`, `amount`, `school`, `class` melee/ranged/
+magic/periodic, `spell`, `souls_swing`, `hand`) that runs through fixed stages:
+
+1. `base` — set the starting number (Souls)
+2. `flat` — add or subtract a fixed amount
+3. `percent_bonus` — multiply up
+4. `percent_penalty` — multiply down
+5. `caps` — clamp, floors, absorbs owned by scripts
+6. `after` — no change to the number: procs, marks, counters, reactions
+
+Within a stage, modifiers run by `priority`, then `owner`, never by load order. Percent stages
+multiply, so their order inside the stage does not change the result.
+
+`souls_swing` is true when the spell is 857600/857601. For those, the hub also runs the
+handlers registered for the "melee swing" event (69), which brings alchemy's swing effects back in
+ER mode. Handlers that only want magic test `ctx.class == "magic"`.
+
+A file reloading replaces its own modifiers by `owner`; the hub keeps no other script's state.
+
+### Migration
+
+The hub lands with a compatibility shim: until a file moves to `RW_COMBAT.modify`, its own
+`RegisterPlayerEvent` calls keep working, and the hub runs last (`caps`, `after`). Files move one
+at a time: Souls first (part 1's riposte multiplier in `on_damage_dealt`), then the alchemy wave
+files that hook 69 and 70, then the enchants. Alchemy and the enchant files belong to other
+sessions; each move is that owner's change.
+
+## 3. T6/T7 enchants in four batches (designed)
+
+The tier caps rise from 5 to 7 in the loot roller (`rustwrath_random_enchants.lua`) and the
+Enchant Bottle (`rustwrath_enchant_bottle.lua`), and both read the custom enchant rows
+(`spellitemenchantment_dbc` 100600-102999) as well as the stock DBC. Catalog numbers are the
+draft's.
+
+| Batch | Families | Needs |
+|---|---|---|
+| 1 — Stat tiers | #21 Titan's Measure, #22 Quickening, #23 Keen Covenant, #24 Keeper's Balance; the tier caps; the family map | nothing: stock stat effects, no hooks |
+| 2 — Weapon procs | #1 Seam Breaker, #2 Cinder Debt, #3 First Light, #9 Red Ledger, #10 Spirit Thread, #14 Predator's Shift | part 1 (live) and the hub; the hand comes from the strike spell |
+| 3 — Conditional armour | #4 Giant's Last Breath, #5 Crownbreaker, #6 Widow's Pursuit, #7 Oath of Ash, #8 Heavy Crown, #11 Iron Memory, #13 Unbound Form | the hub |
+| 4 — Defensive and paired | #12 Kindled Mercy, #15 Scabbard's Promise, #16 Mirror of the Storm, #17 Winter's Reprieve, #18 Blade of the Paired Oath, #19 Oathbound Mantle | the hub |
+
+#20 Last Horizon stays parked: no hook is known to catch every lethal hit before health changes.
+
+Values are the draft's, accepted by the owner. Enchant ids come from 100600-102999 and effect
+spells from 860000-899999, allocated per batch after checking the DB and the live stores.
+
+## Ownership
+
+- Souls (`rustwrath_souls.lua`): part 1. Another session is adding projectile defence in the same
+  file and in `rustwrath_souls_bolts.lua`; coordinate before editing.
+- Alchemy files: the alchemy session.
+- Enchant files (`rustwrath_enchant_bottle.lua`, `rustwrath_rating_enchants.lua`,
+  `rustwrath_random_enchants.lua`): the enchant session.

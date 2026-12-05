@@ -233,6 +233,10 @@ pub(crate) struct MissileSpawn {
     pub(crate) dest_tag: Option<u16>,
     /// `Spell.dbc` Speed; flight time is distance over speed (`0x61ceb0`).
     pub(crate) speed: f32,
+    /// `Spell.dbc` School (an index) and the client's harmful classifier: which bolts at us the
+    /// Souls judge takes, and which of them fly straight (`crate::souls::bolts`).
+    pub(crate) school: u32,
+    pub(crate) harmful: bool,
     /// One missile per listed unit, hits and misses.
     pub(crate) targets: Vec<MissileTarget>,
     /// The missiles at the GO's point, one per list that took the location arm, arriving as
@@ -1129,6 +1133,8 @@ pub(super) fn route_cast_visuals(
                     ammo_display_id: go.ammo_display_id,
                     dest_tag,
                     speed: display.speed,
+                    school: display.school,
+                    harmful: display.is_harmful(),
                     targets: shots.targets,
                     grounds: shots.grounds,
                     weapon_visual: wv,

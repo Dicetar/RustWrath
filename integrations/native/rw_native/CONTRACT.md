@@ -158,16 +158,19 @@ H01-01's.
 
 ## Id ranges
 
-RustWrath owns 800000-859999 (`integrations/sql/DUMMY_POOLS.md`). WM, Spellforge and Spellwright
-own 940000-997999; leave those alone.
+RustWrath owns 800000-899999 (`integrations/sql/DUMMY_POOLS.md`); 860000-899999 was added on
+2026-12-05 (owner: widen every band at least five times) and was empty in every table below. WM
+owns 900000-900999 and 910000-912999 (wm-project `data/specs/reserved_id_ranges.json`), WM's
+creatures sit at 915500-920140, and WM, Spellforge and Spellwright own 940000-997999; leave those
+alone. Tables are separate id spaces, so each table may use the whole of 860000-899999.
 
 | table | RustWrath band | notes |
 |---|---|---|
-| `item_template` | 800000-859999 | 800000-809999 is the seeded item pool; 810000-819999 and 835000-849999 are spare for new items |
-| `gameobject_template` | 830000-834999 | seeded pool |
-| `creature_template_model` | 820000-824999 | creature entry the model list belongs to |
-| `spell_dbc` | 850000-859999 | 850000-857499 is seeded shells; new behaviour spells use 857500-859999 |
-| `spellitemenchantment_dbc` | 100600-100999 | WM's is 100500-100599 |
+| `item_template` | 800000-859999, 860000-899999 | 800000-809999 is the seeded item pool; 810000-819999, 835000-849999 and 860000-899999 are spare for new items |
+| `gameobject_template` | 830000-834999, 860000-899999 | 830000-834999 is the seeded pool |
+| `creature_template_model` | 820000-829999, 860000-899999 | creature entry the model list belongs to; 820000-824999 is the seeded pool |
+| `spell_dbc` | 850000-859999, 860000-899999 | 850000-857499 is seeded shells; new behaviour spells use 857500-859999 and 860000-899999 (below the 998000 growth cap). 858000-859999 is alchemy's; Souls has 857600-857609 |
+| `spellitemenchantment_dbc` | 100600-102999 | WM's is 100500-100599 |
 
 The DLL does not police these bands for existing stock ids; the caller owns the id policy. Bands
 matter because a stock client needs a matching DBC patch row for new spells and enchants.
