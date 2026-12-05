@@ -102,15 +102,34 @@ Tier order holds: every amount and duration grows with strength, and strength gr
   and armour; curse hounds weaker than allied packmates; an allied wolf bites its owner's foe),
   wave 10 uniques 0 failures, wave 7 mind 0 failures, window 44 checks 0 failures (worst function
   25 upvalues, limit 32).
-- Full-load integration harness (`test_all_w10.lua`): load, hook registration and sweep 1 ran
-  (226 brews, 454 item uses, 404 sweep uses), then it hit the 10-minute timeout inside sweep 2
-  (modifiers). Not finished, so not proven. Two things are open: whether the origin/main base is
-  just as slow there (a side-by-side run was stopped early), and the "brew failed ... +ward" lines
-  in the end-to-end phase (not yet compared with the base).
+- Full-load integration harness (`.scratch/project-b/alchemy-harness/test_all.lua`, now in the
+  repo and covering waves 2-10): finishes in about 25 s, 252 brews, 506 item uses, 404 + 404
+  sweep uses, 0 errors on reload, 0 Lua errors. Before the fixes below it hung in sweep 2.
 - Skill timers now stop with the summon (they repeated forever and piled up in the harness).
 - Live: effects, w8_summons, w10_uniques and w7_mind copied to BridgeLab `run/lua_scripts` at
-  03:59. ALE reloaded all 34 scripts with no error: "[alchemy w8 summons] wave 8b ... shapes
-  859700-859799", "effect shapes ...: 5 created, 5 loaded live, 1285 of 1285 ready".
+  03:59, waves 8 and 10 again at 05:00 with the summon fix. ALE reloaded all 34 scripts with no
+  error both times: "[alchemy w8 summons] wave 8b ... shapes 859700-859799", "effect shapes ...:
+  5 created, 5 loaded live, 1285 of 1285 ready".
+
+## Summon chain fix (found by the full harness)
+
+The harness hang was a chain reaction: a Tsukumogami smoke cloud caught the wisps it had just
+called, and each wisp called another every pulse (thousands in the mock). Before this task the
+wisps died quickly; with the kit's health they lived long enough to chain. Two fixes:
+
+- A summon never calls summons of its own. Waves 8 and 10 each register a check in
+  `E.summon_checks`; `E.is_alchemy_summon(u)` asks them all, and both `F.spawn`s refuse such an
+  owner. Mock check: a spirit given Tsukumogami spawns nothing.
+- Wave 8's `F.spawn` set level, loot, reputation and faction after spawning but before recording
+  the summon; a throw there left a creature the owner cap (3) and server cap (40) never counted.
+  It now despawns the creature and rethrows. On the live server those calls exist, so this was
+  reached only in the mock (it lacked a `SetDisableReputationGain` stub), but no failure there can
+  now leak summons.
+
+The "brew failed ... +ward" lines were the mock's default stack of 100 running out of the Ward
+catalyst after 100 brews; the harness restocks it now. The mock also gained the stubs ALE has
+but it lacked: SetDisableReputationGain, GetByteValue, InBattleground, InArena, IsFFAPvP,
+GetBattlegroundId and GetAttackers (AttackStart records the victim, so Guard finds attackers).
 - Not run: Cargo, the client.
 
 ## Harness runner: no more Cheat Engine DLL
@@ -120,7 +139,9 @@ Tier order holds: every amount and duration grows with strength, and strength gr
 a process holds it: every abrupt BDO exit on 12-04..05 (8 of 9, from BDO's own logs) followed a
 run of these scripts by Claude or OpenCode, and the two long harness runs closed it about 6
 minutes in. Both scripts now use lupa's bundled Lua 5.3 (`pip install --user lupa`; same command
-line). The same 10-minute harness run on lupa at 04:01-04:11 left BDO running.
+line). The same 10-minute harness run on lupa at 04:01-04:11 left BDO running. The copies in the
+OpenCode worktrees (`~/.local/share/opencode/worktree/399553/*`) and in the alch-wave9-client and
+h01-finish worktrees were replaced with the lupa version too (left as uncommitted changes there).
 
 ## Not done or not proven
 
