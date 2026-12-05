@@ -1,5 +1,7 @@
 # 27 — Recover from death and reject invalid actions
 
+**Status (2026-12-04 audit):** Partly done — death/corpse/ghost/resurrect owners and refusal/cast-cancel paths are covered, and ledger rows D07 (instance-bound corpse) and D08 (pet death/revive) landed (`ede7c8d2f`). Open: live death→release→resurrect, dead-reconnect corpse re-query (no re-query on reconnect yet), and live refusal/resource evidence.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C12. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

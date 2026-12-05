@@ -1,5 +1,7 @@
 # 21 — Make route water and collision usable
 
+**Status (2026-12-04 audit):** Partly done — `LiquidType.dbc` resolution (`9ac3e8c7e`), named MH2O drop diagnostics (`ad3b05f50`), exterior-WMO ground type (`ec03f7bc5`) and the variant ledger (`4d34bee73`, issue 18) are landed; focused tests exist. Open: visible water extent/height/transitions and no-fall-through (owner run), and a base-vs-owner profile collision/visibility comparison.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C06. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

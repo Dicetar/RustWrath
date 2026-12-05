@@ -1,5 +1,7 @@
 # 23 — Walk, turn, jump and reconcile on one tile
 
+**Status (2026-12-04 audit):** Partly done — movement input/wire, speed/mode handling and near-teleport snapping landed (`cf56dd051` and the November flight/transport commits), and forced modes are decoded/applied in `crates/benilla-protocol-wrath/src/gameplay/mover_control.rs`. Open: the server-correction gate is still rest-only (`wrath.rs:15060`, `server_flags & MOVING == 0 && local_flags & MOVING == 0`), no configurable tolerance record exists, and the walk/stop/turn/jump + tolerance proof is owner-run.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C08. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

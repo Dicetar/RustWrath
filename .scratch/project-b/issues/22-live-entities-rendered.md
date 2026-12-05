@@ -1,5 +1,7 @@
 # 22 — Render the live player and nearby replicated entities
 
+**Status (2026-12-04 audit):** Partly done — the Wrath entity/visual pipeline is now connected: digest entities spawn with `WrathStreamed`/`NetEntity`/`GuidIndex`, per-entity removals despawn, and generation changes despawn (`crates/benilla-app/src/wrath.rs:14059-14320,14718`). Open: the owner-visible connected lifecycle, and generation-aware presentation cleanup beyond scope loss (aura anchors/target bindings).
+
 **Status:** ready-for-agent
 
 **Plan reference:** C07. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

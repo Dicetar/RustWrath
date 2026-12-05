@@ -1,5 +1,7 @@
 # 16 — Real session to native receiver
 
+**Status (2026-12-04 audit):** Partly done — GLM's bridge wiring is committed at `827ce851`, the Wrath feed adapter is in `crates/benilla-app/src/wrath.rs`, and the Python receiver/store/context code exists. Receiver handshake/store acceptance, stale rejection and disconnect invalidation are unrun (`docs/convergence/glm-producer.md`: receiver exercised = NO).
+
 **Status:** ready-for-agent
 
 **Plan reference:** C01. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

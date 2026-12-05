@@ -1,5 +1,7 @@
 # 26 — Complete a quest, loot and preserve the reward
 
+**Status (2026-12-04 audit):** Partly done — the gossip→accept→objective→loot→turn-in→reward source path is covered, the uncovered-quest-type inventory landed (`efdbf2a75`), and later fixes are in (`71374b9be`, `a82a94b34`, `1eef78f60`, `f755f93ac`). Open: every live-only check (slot add, loot window/bag, single reward, reconnect persistence).
+
 **Status:** ready-for-agent
 
 **Plan reference:** C11. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

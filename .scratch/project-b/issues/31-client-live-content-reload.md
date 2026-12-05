@@ -1,5 +1,7 @@
 # 31 — Reload a client asset and Lua behavior with rollback
 
+**Status (2026-12-04 audit):** Partly done — revisioned staging/commit and the `/reloadui` VM swap exist (`profile_source.rs`, `ui_script/lifecycle.rs`). Open: GPU/dependency cache eviction on commit, post-commit rollback to the previous revision, recording the revision serial/scope in `Stage::UiReload`, validating affected inputs beyond the two fixed UI files, and the visible asset/Lua proof.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C16. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

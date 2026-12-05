@@ -1,5 +1,7 @@
 # 17 — WM consumes native state with fallback
 
+**Status (2026-12-04 audit):** Partly done — `integrations/wm-native/src/wm_native/{receiver,store,runtime,context_adapter}.py` and the consumer contract exist, but the WM service does not start the receiver or inject the loader into its context/fallback lifecycle; there is no context-read evidence.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C02. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

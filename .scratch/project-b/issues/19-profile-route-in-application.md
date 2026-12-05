@@ -1,5 +1,7 @@
 # 19 — Render route terrain from a selected manifest profile
 
+**Status (2026-12-04 audit):** Partly done — executable route pins (`fa418a3f1`) and boot-time per-input archive provenance (`a34b45cc6`, `crates/benilla-world/src/route_assets.rs`, `assets/mod.rs`) are landed. Open: the visible base-profile render (owner run), refusing a profile that cannot serve required route inputs instead of logging and streaming empty, and the C05/C06 blocker record (M2 census/liquid coverage).
+
 **Status:** ready-for-agent
 
 **Plan reference:** C04. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).

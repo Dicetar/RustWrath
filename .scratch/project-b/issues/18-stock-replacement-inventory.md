@@ -1,5 +1,7 @@
 # 18 — Inventory the complete stock replacement gate
 
+**Status (2026-12-04 audit):** Partly done — the ledger exists and now has a fixed 32-row L2/L3 denominator plus later reconciliations, but the published state is WORKING 0 · PARTIAL 25 · BROKEN 3 · UNKNOWN 4 (2026-11-05) and all acceptance boxes remain unchecked; the 2026-11-29 and 12-02 sections close several rows at source without changing the live status.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C03. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).
