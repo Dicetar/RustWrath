@@ -192,6 +192,18 @@ function rw_native_send_row(player, table_name, id, fields)
     send_rows(player, { row_text(table_name, id, fields) })
 end
 
+-- A live spell this registry does not know: one loaded before the registry existed, or by a
+-- script that then found it already loaded and never applied it again. Remembers it for later
+-- logins and tells everyone in world now. Without its row a client has no record of the spell
+-- and floats no damage number for it (the Souls main-hand strike, 857600, was such a spell).
+-- Idempotent. Returns how many rows went out.
+function rw_native_announce_spell(id)
+    remember_live_spell(id)
+    local rows = spell_rows(id, id)
+    send_rows_to_all(rows)
+    return #rows
+end
+
 -- Cache epochs: after a table-wide reload (refresh_all) every client must drop what it saved for
 -- that table, including clients that were offline then. The epoch is kept in the world DB and
 -- repeated at login as "RWNATIVE <table> all <epoch>"; the client remembers the last epoch it

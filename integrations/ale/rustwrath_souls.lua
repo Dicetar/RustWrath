@@ -1137,6 +1137,12 @@ RUSTWRATH_SOULS.strike_spell.row = {
 local function ensure_strike_row(id, overrides, what)
     local S = RUSTWRATH_SOULS.strike_spell
     if GetSpellInfo(id) then
+        -- Loaded by an earlier run. The clients must still be told its row: the client floats a
+        -- spell's damage only for a spell it has a record of, and a spell this path found
+        -- already loaded was never registered for the login rows (857600 was not).
+        if type(rw_native_announce_spell) == "function" then
+            rw_native_announce_spell(id)
+        end
         return true
     end
     if type(rw_native_apply) ~= "function" then
