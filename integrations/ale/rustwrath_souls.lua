@@ -1049,6 +1049,102 @@ local function poise_text(creature, m)
         math.max(0, math.floor(m.stance)), math.floor(m.stance_max))
 end
 
+-- Strike delivery (owner P0, 2026-12-05). `DealDamage(unit, n, true)` subtracts health and shows a
+-- white hit and nothing else (ALE UnitMethods DealDamage), so no weapon enchant, poison, talent or
+-- aura proc ever fired from a Souls swing. A swing now lands as the strike spell (857600): a melee-class
+-- physical spell carrying the damage `on_hit` worked out, so the core's spell-hit path runs the
+-- procs (Spell.cpp: ProcSkillsAndAuras, and Player::CastItemCombatSpell for melee-class spells, the
+-- way Heroic Strike procs Crusader). The row keeps the number as computed: always hits and is
+-- never blocked (ATTR3_ALWAYS_HIT, ATTR0_NO_ACTIVE_DEFENSE), never crits (ATTR2_CANT_CRIT), takes
+-- no caster % damage modifiers (ATTR6_IGNORE_CASTER_DAMAGE_MODIFIERS), no armour a second time
+-- (spell_custom_attr ATTR0_CU_IGNORE_ARMOR), any range and no line of sight (the client already
+-- judged the hit). It is cast non-triggered: a triggered cast marks its procs
+-- PROC_EX_INTERNAL_TRIGGERED, which most talent procs refuse. A cast that cannot go off (stunned,
+-- mid-cast, the spell not loaded) falls back to DealDamage, so a swing never loses its damage.
+-- Main hand only: the client reports no off-hand swing; 857601 is kept for one.
+-- In the global table, not a new local: the main chunk is at Lua's 200-local limit.
+-- template: seeded shell "Enemy Direct Damage"; delivering: { key, landed } while the spell is
+-- cast.
+RUSTWRATH_SOULS.strike_spell = { spell = 857600, template = 856500, ready = false, delivering = nil }
+RUSTWRATH_SOULS.strike_spell.row = {
+    Name_Lang_enUS = "'Souls Strike'",
+    Description_Lang_enUS = "''",
+    Effect_1 = "2", -- SPELL_EFFECT_SCHOOL_DAMAGE, base points from the cast
+    EffectBasePoints_1 = "0",
+    EffectDieSides_1 = "0",
+    ImplicitTargetA_1 = "6", -- the target enemy
+    ImplicitTargetB_1 = "0",
+    SchoolMask = "1", -- physical
+    DefenseType = "2", -- SPELL_DAMAGE_CLASS_MELEE: melee procs and weapon enchants
+    PreventionType = "2", -- pacify stops it, silence does not
+    Attributes = tostring(0x00200000), -- NO_ACTIVE_DEFENSE
+    AttributesEx = tostring(0x00000080), -- NO_REFLECTION
+    AttributesEx2 = tostring(0x20000000 + 0x00000004), -- CANT_CRIT, IGNORE_LINE_OF_SIGHT
+    AttributesEx3 = tostring(0x00040000), -- ALWAYS_HIT
+    AttributesEx4 = "0",
+    AttributesEx5 = "0",
+    AttributesEx6 = tostring(0x20000000), -- IGNORE_CASTER_DAMAGE_MODIFIERS
+    AttributesEx7 = "0",
+    RangeIndex = "13", -- anywhere
+    CastingTimeIndex = "1",
+    DurationIndex = "0",
+    StartRecoveryCategory = "0",
+    StartRecoveryTime = "0",
+    FacingCasterFlags = "0",
+    SpellVisualID_1 = "0",
+}
+
+-- Creates the row and loads it live once; runs from a world-update event (rw_native contract).
+function RUSTWRATH_SOULS.strike_spell.ensure()
+    if GetSpellInfo(RUSTWRATH_SOULS.strike_spell.spell) then
+        RUSTWRATH_SOULS.strike_spell.ready = true
+        return
+    end
+    if type(rw_native_apply) ~= "function" then
+        PrintInfo("[souls] strike spell unavailable: the rw_native bridge is not loaded; swings stay raw damage")
+        return
+    end
+    if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. RUSTWRATH_SOULS.strike_spell.spell) then
+        local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+            .. "AND TABLE_NAME = 'spell_dbc' ORDER BY ORDINAL_POSITION")
+        if not q then
+            PrintInfo("[souls] strike spell unavailable: spell_dbc columns could not be read")
+            return
+        end
+        local list = {}
+        repeat
+            local name = q:GetString(0)
+            list[#list + 1] = (name == "ID" and tostring(RUSTWRATH_SOULS.strike_spell.spell)) or RUSTWRATH_SOULS.strike_spell.row[name] or ("`" .. name .. "`")
+        until not q:NextRow()
+        WorldDBQuery(string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
+            table.concat(list, ", "), RUSTWRATH_SOULS.strike_spell.template))
+    end
+    -- ATTR0_CU_IGNORE_ARMOR: `defended` already took the victim's armour.
+    WorldDBQuery(string.format("INSERT IGNORE INTO spell_custom_attr (spell_id, attributes) VALUES (%d, %d)",
+        RUSTWRATH_SOULS.strike_spell.spell, 0x00008000))
+    local ok, info = rw_native_apply("spell_dbc", RUSTWRATH_SOULS.strike_spell.spell)
+    RUSTWRATH_SOULS.strike_spell.ready = ok and GetSpellInfo(RUSTWRATH_SOULS.strike_spell.spell) and true or false
+    PrintInfo(string.format("[souls] strike spell %d: %s", RUSTWRATH_SOULS.strike_spell.spell,
+        RUSTWRATH_SOULS.strike_spell.ready and "loaded live; swings proc" or ("unavailable: " .. tostring(info))))
+end
+
+-- Lands one swing's damage. `procs` false keeps the raw path (a queued strike already procced).
+function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs)
+    if procs and RUSTWRATH_SOULS.strike_spell.ready and not player:IsCasting() then
+        local landing = { key = key(unit:GetGUID()), landed = false }
+        RUSTWRATH_SOULS.strike_spell.delivering = landing
+        local ok, err = pcall(function()
+            player:CastCustomSpell(unit, RUSTWRATH_SOULS.strike_spell.spell, false, damage)
+        end)
+        RUSTWRATH_SOULS.strike_spell.delivering = nil
+        if landing.landed then
+            return
+        end
+        trace("strike spell on %s did not land (%s); raw damage", landing.key, ok and "cast refused" or tostring(err))
+    end
+    player:DealDamage(unit, damage, true)
+end
+
 local function on_hit(player, state, fields)
     local now = now_ms()
     local second = math.floor(now / 1000)
@@ -1134,7 +1230,8 @@ local function on_hit(player, state, fields)
         trace("hit %s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
             key(unit:GetGUID()), roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
             counter, riposte and " x riposte" or "", attack, through, share[i], damage)
-        player:DealDamage(unit, damage, true)
+        -- A swing a queued strike rode already procced through the strike's own cast.
+        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike)
         dealt = dealt + damage
         if m and not m.broken_until and unit:IsAlive() then
             local cost = STANCE_PER_MOTION * mv * share[i] * (riposte and RIPOSTE_MULTIPLIER or 1)
@@ -1705,6 +1802,11 @@ local function on_damage_dealt(event, player, target, damage)
     end
     -- A queued strike resolving inside `on_hit` deals nothing of its own: its bonus rides the swing
     -- (`queued_strike`), which also takes any riposte, so the window stays open for it.
+    -- The strike spell landing: on_hit already took any riposte, so the number stays as sent.
+    if RUSTWRATH_SOULS.strike_spell.delivering and RUSTWRATH_SOULS.strike_spell.delivering.key == key(target:GetGUID()) then
+        RUSTWRATH_SOULS.strike_spell.delivering.landed = true
+        return
+    end
     local state = souls[key(player:GetGUID())]
     if state and state.strike then
         state.strike.hit[key(target:GetGUID())] = true
@@ -1897,3 +1999,4 @@ RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, on_logout)
 RegisterPlayerEvent(PLAYER_EVENT_ON_DAMAGE, on_damage_dealt)
 RegisterPacketEvent(CMSG_ATTACKSWING, PACKET_EVENT_ON_PACKET_RECEIVE, on_attack_swing)
 CreateLuaEvent(tick, TICK_MS, 0)
+CreateLuaEvent(RUSTWRATH_SOULS.strike_spell.ensure, 1000, 1)

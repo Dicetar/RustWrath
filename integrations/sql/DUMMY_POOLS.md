@@ -12,8 +12,11 @@ allocators leave them alone. Each ledger row's `NotesJSON` names its shape.
 | Game objects | 830000-834999 | 5,000 |
 | Spell shells | 850000-857499 | 7,500 |
 
-The whole 800000-859999 band is RustWrath's. The gaps (810000-819999, 825000-829999,
-835000-849999, 857500-859999) are spare room for more pools or more spell shapes.
+The whole 800000-899999 band is RustWrath's (860000-899999 added 2026-12-05; tables are separate
+id spaces, so items, creatures, objects and spells may each use all of it). The gaps
+(810000-819999, 825000-829999, 835000-849999, 857500-859999) and 860000-899999 are spare room for
+more pools, more spell shapes and new content. The per-table bands are in
+[the rw_native contract](../native/rw_native/CONTRACT.md#id-ranges).
 
 ## Why they exist
 
@@ -128,6 +131,7 @@ shapes (857500-859999).
 - **Enchants** (`spellitemenchantment_dbc`). An enchant's stats are fixed when the server loads it,
   and no Lua method changes them, so empty enchant rows are no use. Seed real enchants when they
   are designed, for example the tier-6+ enchants for epic items in `item_enchantment_random_tiers`.
+  - RustWrath's range is 100600-102999 (widened from 100600-100999 on 2026-12-05).
   - WM's range is 100500-100599. 100520, 100525 and 100530 are taken.
   - The client needs a matching SpellItemEnchantment.dbc patch row to show the tooltip text.
 - **Quests, gossip menus, npc text, loot, conditions and SmartAI.** These reload whole
@@ -135,7 +139,7 @@ shapes (857500-859999).
 
 ## Other custom ids already in use
 
-- **800000-859999:** these pools (above).
+- **800000-859999:** these pools (above); **860000-899999:** RustWrath's spare band.
 - The server Spell.dbc already holds about 26,000 custom spells, 940000-997999, but none are
   free:
   - Spellforge and Spellwright (mod-multiclass) own 947xxx and 948000-997999.

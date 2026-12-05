@@ -90,8 +90,8 @@ local function send_rows_to_all(rows)
 end
 
 -- spellitemenchantment_dbc (H01-06): live-added enchants, and the server-only bands
--- (WM 100500-100599, RustWrath 100600-100999) at login.
-local SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST = 100500, 100999
+-- (WM 100500-100599, RustWrath 100600-102999) at login.
+local SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST = 100500, 102999
 
 local function enchant_rows(first, last)
     local rows = {}
