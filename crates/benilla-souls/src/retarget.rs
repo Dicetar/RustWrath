@@ -2663,11 +2663,19 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<RemotePoses>()
         .add_systems(
             PostUpdate,
-            (drive_retarget, drive_remote_retarget, dump::dump_pose)
-                .chain()
+            // A dispatcher: a system added to its body is a patch, one added here a restart.
+            pose_pass
                 .in_set(benilla_world::rig_anim::PosePost)
                 .before(crate::creature_anim::apply_body_twist),
         );
+}
+
+/// After the stock pose is composed: the retarget of our own rig, of nearby Souls players, and
+/// the pose dump, in that order ([`crate::live::run`]).
+fn pose_pass(world: &mut World) {
+    crate::live::run(world, drive_retarget);
+    crate::live::run(world, drive_remote_retarget);
+    crate::live::run(world, dump::dump_pose);
 }
 
 #[cfg(test)]

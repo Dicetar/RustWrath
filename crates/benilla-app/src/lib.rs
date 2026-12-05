@@ -49,6 +49,8 @@ mod cvars;
 mod death;
 #[cfg(feature = "hotpatch")]
 pub mod hotpatch;
+/// Patch-proof forms for systems, state and settings a live patch adds.
+pub mod live;
 /// Whole-client native patches into the running process; inert without `live_code`.
 mod live_code;
 

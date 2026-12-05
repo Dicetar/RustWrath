@@ -55,6 +55,9 @@
 //! ranged = true       # the ranged key draws the ranged-slot weapon (bow, gun, crossbow, thrown,
 //!                     # wand); light then shoots the locked or nearest enemy in front
 //!
+//! [live]              # settings a live patch added, read by name; any name is accepted and
+//!                     # each has its default in code (true/false, a number, or a key name)
+//!
 //! [binds]             # key names: A-Z, 0-9, F1-F12, Space, Tab, Backquote, Escape, Enter, Up,
 //!                     # Down, Left, Right,
 //! light = "MouseLeft" # LeftShift, LeftCtrl, LeftAlt, CapsLock, MouseLeft, MouseRight,
@@ -268,6 +271,7 @@ struct SoulsFile {
     features: SoulsFeatures,
     binds: BindNames,
     controls: ControlNames,
+    live: std::collections::BTreeMap<String, toml::Value>,
 }
 
 /// A key or mouse button a Souls bind names.
@@ -370,6 +374,11 @@ pub struct SoulsConfig {
     pub features: SoulsFeatures,
     pub binds: SoulsBinds,
     pub controls: SoulsControls,
+    /// The `[live]` table, each value as its text: settings read by name, with their defaults
+    /// in code ([`Self::live_flag`], [`Self::live_number`], [`Self::live_key`]). A setting
+    /// added by a live patch goes here, since a new field above is a new layout
+    /// ([`crate::live`]). Any name is accepted: one nothing reads is only unused.
+    pub live: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for SoulsConfig {
@@ -406,11 +415,39 @@ impl Default for SoulsConfig {
                 quick_item: "ACTIONBUTTON12".into(),
                 cursor_keys: vec![KeyCode::Escape],
             },
+            live: Default::default(),
         })
     }
 }
 
 impl SoulsConfig {
+    /// The `[live]` switch `name`, or `default` when the file does not set it to `true` or
+    /// `false`.
+    pub fn live_flag(&self, name: &str, default: bool) -> bool {
+        self.live
+            .get(name)
+            .and_then(|text| text.parse().ok())
+            .unwrap_or(default)
+    }
+
+    /// The `[live]` number `name`, or `default` when the file does not set it to a finite number.
+    pub fn live_number(&self, name: &str, default: f32) -> f32 {
+        self.live
+            .get(name)
+            .and_then(|text| text.parse::<f32>().ok())
+            .filter(|number| number.is_finite())
+            .unwrap_or(default)
+    }
+
+    /// The `[live]` key `name` (a key name as in `[binds]`), or `default` when the file does not
+    /// set it to one.
+    pub fn live_key(&self, name: &str, default: SoulsKey) -> SoulsKey {
+        self.live
+            .get(name)
+            .and_then(|text| parse_key(text.as_str()))
+            .unwrap_or(default)
+    }
+
     /// Parse the file's text; an unknown key name, switch or section is an error naming it.
     pub fn from_text(text: &str) -> Result<Self, String> {
         let file: SoulsFile = toml::from_str(text).map_err(|error| error.to_string())?;
@@ -483,6 +520,14 @@ fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
             )),
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let live = file
+        .live
+        .into_iter()
+        .map(|(name, value)| match value {
+            toml::Value::String(text) => (name, text),
+            other => (name, other.to_string()),
+        })
+        .collect();
     let quick_item = file.controls.quick_item.trim().to_ascii_uppercase();
     if quick_item.is_empty() {
         return Err("controls.quick_item: empty binding name".into());
@@ -518,6 +563,7 @@ fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
             quick_item,
             cursor_keys,
         },
+        live,
     })
 }
 
@@ -659,5 +705,28 @@ mod tests {
         assert!(SoulsConfig::from_text("[binds]\nlight = \"Ctrl+E\"\n").is_err());
         let mouse_jump = SoulsConfig::from_text("[binds]\njump = \"MouseLeft\"\n").unwrap_err();
         assert!(mouse_jump.contains("keyboard"), "{mouse_jump}");
+
+        // The `[live]` table takes any name; each is read by name with its default in code.
+        let live = SoulsConfig::from_text(
+            "[live]\nnew_switch = true\nreach = 1.5\nsteps = 3\nkey = \"F8\"\n",
+        )
+        .expect("a live table");
+        assert!(live.live_flag("new_switch", false));
+        assert!(live.live_flag("absent", true), "the default");
+        assert_eq!(live.live_number("reach", 0.0), 1.5);
+        assert_eq!(live.live_number("steps", 0.0), 3.0);
+        assert_eq!(
+            live.live_number("key", 9.0),
+            9.0,
+            "not a number: the default"
+        );
+        assert_eq!(
+            live.live_key("key", SoulsKey::Key(KeyCode::KeyA)),
+            SoulsKey::Key(KeyCode::F8)
+        );
+        assert_eq!(
+            live.live_key("absent", SoulsKey::Key(KeyCode::KeyA)),
+            SoulsKey::Key(KeyCode::KeyA)
+        );
     }
 }

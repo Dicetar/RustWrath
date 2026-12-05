@@ -62,7 +62,7 @@ use benilla_app::souls_seam::{
     aura_visual, bindings, camera_shake, combat_kit, combat_mode, combat_playback, combat_profiles,
     creature_anim, entities, names, net, player, query_cache, target, ui_script, vplates,
 };
-use benilla_app::{client_state, local_state};
+use benilla_app::{client_state, live, local_state};
 
 /// The Wrath session's selection, under the path the server link names it by.
 mod wrath {
@@ -82,42 +82,60 @@ impl Plugin for SoulsPlugin {
         app.init_resource::<server::SoulsLink>()
             .init_resource::<controls::CameraFraming>()
             .add_systems(Startup, (config::load_souls_config, hud::spawn_hud))
+            // One dispatcher per place in the frame. The schedule is built once, so a system
+            // added here would need a restart; a system added to a dispatcher's body, or a
+            // system whose parameters change, is a patch ([`benilla_app::live::run`]).
+            .add_systems(Update, claim_pass.before(crate::ui_script::UiInput))
             .add_systems(
                 Update,
-                controls::claim_inputs.before(crate::ui_script::UiInput),
-            )
-            .add_systems(
-                Update,
-                (controls::interact_key, controls::frame_camera)
+                input_pass
                     .in_set(WorldStage::Input)
                     .in_set(crate::client_state::InWorldGated),
             )
             .add_systems(
                 Update,
-                drive::drive_controller
+                drive_pass
                     .in_set(WorldStage::Input)
                     .before(crate::player::PlayerControlSet)
                     .in_set(crate::client_state::InWorldGated),
             )
-            .add_systems(
-                Update,
-                (
-                    input::grip_toggle,
-                    input::grip_stow,
-                    input::souls_input,
-                    ranged::ranged_stance,
-                    targets::toggle_lock,
-                    targets::lock_follows_target,
-                    targets::resolve_hits,
-                    server::drive_link,
-                    targets::hold_clip,
-                    hud::drive_hud,
-                )
-                    .chain()
-                    .after(PlaybackSet),
-            );
+            .add_systems(Update, combat_pass.after(PlaybackSet));
         retarget::plugin(app);
     }
+}
+
+// The dispatchers: each runs its systems in order, one after another, each system's commands
+// applied before the next starts. To add a system, add its line to the dispatcher that runs
+// where it belongs in the frame.
+
+/// Before the UI's input feed: the ER layout's claims.
+fn claim_pass(world: &mut World) {
+    live::run(world, controls::claim_inputs);
+}
+
+/// In the world's input stage: the interact key and the camera framing keys.
+fn input_pass(world: &mut World) {
+    live::run(world, controls::interact_key);
+    live::run(world, controls::frame_camera);
+}
+
+/// In the world's input stage, before the player controller: what the mode asks of it.
+fn drive_pass(world: &mut World) {
+    live::run(world, drive::drive_controller);
+}
+
+/// After the action playback: the presses, the hits, the server link and the HUD.
+fn combat_pass(world: &mut World) {
+    live::run(world, input::grip_toggle);
+    live::run(world, input::grip_stow);
+    live::run(world, input::souls_input);
+    live::run(world, ranged::ranged_stance);
+    live::run(world, targets::toggle_lock);
+    live::run(world, targets::lock_follows_target);
+    live::run(world, targets::resolve_hits);
+    live::run(world, server::drive_link);
+    live::run(world, targets::hold_clip);
+    live::run(world, hud::drive_hud);
 }
 
 /// Whether Souls combat is on: the requested mode is Experimental.

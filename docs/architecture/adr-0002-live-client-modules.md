@@ -1133,7 +1133,8 @@ proposed above so `H03` is not blocked):
 | M2/SKIN/animation import | Reimport affected model family and rebind visuals | Next stage; current live caches do not implement this |
 | Terrain/WMO/ADT/collision | Staged affected-cell rebuild at a safe boundary | Planned; must coordinate render and collision revisions |
 | Any function body in a workspace crate the client links (systems, decoders, encoders, formats, rules) | Live code: patched `dx` patch on save | First build and launch ran. With stock dx, a patch below `benilla-app` failed to build, and the first patch that landed crashed the client (`__chkstk` stub). The next cross-crate patch landed and crashed on a thread-local (Windows TLS and exe-static reach). The latest dx patch is not compiled or run; acceptance pending |
-| Struct/enum layout, static or thread-local initializer, new/reordered system or plugin, new dependency | Restart (live code reports the patch but cannot apply it safely) | By design |
+| A new system, new parameters on a system, new state, a new setting, written in the patch-proof forms (`benilla_app::live`) | Live code | Forms added and the Souls crate moved onto them; not compiled or run |
+| Struct/enum layout of a type already held, static or thread-local initializer, new/reordered system or plugin outside a dispatcher, new dependency | Restart (live code reports the patch but cannot apply it safely) | By design |
 | New host interface, Bevy/wgpu upgrade, core component/schema changes | Declared maintenance rebuild/restart | Outside ABI 1 |
 
 An unchanged old executable cannot acquire this interface through `/reload`; the approved
@@ -1176,8 +1177,33 @@ select and back re-runs each world-entry deriver without a restart.
 **Restart.** Changes that cannot be patched safely still need a restart: a changed struct or
 enum layout (the old values in memory keep the old layout), a changed static or thread-local
 initializer, a new or reordered system, set, observer or plugin (the schedule is built once), a
+changed parameter list on a scheduled system (its parameter state was built for the old one), a
 new dependency, and a Bevy upgrade. dx reports a failed patch build in its window; the running
 client keeps the last code that loaded.
+
+**Patch-proof forms (`benilla_app::live`, not compiled, not run).** Three of those have a form a
+patch can always take, so work written in it needs no restart:
+
+- *Systems.* A dispatcher is one exclusive system registered at startup that calls its systems
+  through `live::run`. `run` keeps each system's parameter state by the function's type and
+  rebuilds it when the parameter list changed, so a new system is one more line in a
+  dispatcher's body and new parameters on a system are a rebuilt state (its `Local`s start
+  over). The Souls crate runs every one of its frame systems this way (`claim_pass`,
+  `input_pass`, `drive_pass`, `combat_pass`, `retarget::pose_pass`). A dispatcher is exclusive,
+  so its systems run one after another and never beside another system.
+- *State.* `live::var`, `set_var` and `with_var` keep values by name in a process-wide store, in
+  place of a new field on a resource or component. A stored value whose type no longer has the
+  shape it was stored with is forgotten unread and starts from its default; a struct declares
+  its shape with `live_state!`.
+- *Settings.* The `[live]` table of `souls.toml` takes any name, read with
+  `SoulsConfig::live_flag`, `live_number` and `live_key` and a default in code, in place of a
+  new field on the feature or bind structs.
+
+The rule for a change made while the owner's client is running: add systems to a dispatcher,
+state to the store and settings to `[live]`; do not add a field to a type the ECS already holds,
+and do not register anything in a plugin. The first build that has these forms is itself a
+restart. Code outside a dispatcher (the player controller, the camera, the equipment resolve)
+still cannot take new system parameters live; it can read the store, which needs none.
 
 **Which crates patch: the dx patch.** Stock dx 0.7.10 covers only `benilla` and `benilla-app`.
 The owner's first live session (2026-11-17) showed why. dx watches the tip crate's direct
