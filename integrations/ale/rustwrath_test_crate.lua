@@ -33,6 +33,11 @@ Commands (GM rank 1 or more):
                                 a crate holding the items you name (enchants go in the PERM,
                                 TEMP and BONUS slots, as the random enchants do)
 Minutes: 1 to 1440, default 30.
+
+Kits: stats, procs, armour (the T6/T7 enchants on base items) and alchemy. The alchemy kit holds
+every vessel, two reagents of each essence and the catalysts, and while its crate lasts its
+holder brews as a master with no lab or fire near (`rustwrath_test_alchemist`, asked by
+rustwrath_alchemy.lua): `.testkit alchemy`, then `.alch`.
 ]=]
 
 local CRATE = 860000
@@ -100,6 +105,77 @@ local KITS = {
         on(CHEST, 100641), on(CHEST, 100643), on(CHEST, 100645), on(CHEST, 100647),
         on(CHEST, 100649), on(CHEST, 100651), on(CHEST, 100653), on(CHEST, 100657) } },
 }
+
+-- The alchemy kit: everything a pot needs, read from the alchemy data when the kit is asked for
+-- (rustwrath_alchemy_data.lua, which may load after this file): every vessel, two reagents of
+-- each essence and the catalysts, a stack of each. While its crate lasts, the character also
+-- brews as a master with no lab or fire near (`rustwrath_test_alchemist`, which the alchemy
+-- script asks), so a character with no profession can try it anywhere. Window: `.alch`.
+local ALCHEMY_LABEL = "Alchemy brewing"
+local ALCHEMY_STACK = 20
+local ALCHEMY_REAGENTS_PER_ESSENCE = 2
+
+-- The most of `entry` one stack holds, at most `want` (a count past it would make loose stacks
+-- the crate does not track).
+local function stack_of(entry, want)
+    local q = WorldDBQuery("SELECT `stackable` FROM `item_template` WHERE `entry` = " .. entry)
+    if not q then
+        return nil
+    end
+    local n = q:GetInt32(0)
+    if n < 0 then
+        return want
+    end
+    return math.max(1, math.min(want, n))
+end
+
+local function alchemy_items()
+    local data = RUSTWRATH_ALCHEMY_DATA
+    if type(data) ~= "table" then
+        return nil
+    end
+    local items = {}
+    local function add(entry)
+        local count = stack_of(entry, ALCHEMY_STACK)
+        -- An item the world does not have (a new catalyst not made yet) is left out.
+        if count and #items + 1 < MAX_ITEMS then
+            items[#items + 1] = { entry = entry, count = count, ench = { 0, 0, 0 } }
+        end
+    end
+    for _, base in ipairs(data.bases or {}) do
+        add(base.item)
+    end
+    -- Reagents in entry order, so the kit is the same every time.
+    local entries = {}
+    for entry in pairs(data.reagents or {}) do
+        entries[#entries + 1] = entry
+    end
+    table.sort(entries)
+    local taken = {}
+    for _, entry in ipairs(entries) do
+        local main = data.reagents[entry].main
+        if main and (taken[main] or 0) < ALCHEMY_REAGENTS_PER_ESSENCE then
+            taken[main] = (taken[main] or 0) + 1
+            add(entry)
+        end
+    end
+    for _, catalyst in ipairs(data.catalysts or {}) do
+        add(catalyst.entry)
+    end
+    return items
+end
+
+KITS[#KITS + 1] = { key = "alchemy", label = ALCHEMY_LABEL, build = alchemy_items,
+    note = "Type .alch to open the cauldron. While the crate lasts you brew as a master, with no lab or fire near." }
+
+-- A kit's items: fixed, or built when asked for; nil when it cannot be built now.
+local function kit_items(kit)
+    if kit.build then
+        return kit.build()
+    end
+    return kit.items
+end
+
 local KIT = {}
 for _, kit in ipairs(KITS) do
     KIT[kit.key] = kit
@@ -575,9 +651,29 @@ end
 local function kit_list()
     local names = {}
     for _, kit in ipairs(KITS) do
-        names[#names + 1] = string.format("%s (%d items)", kit.key, #kit.items)
+        local items = kit_items(kit)
+        names[#names + 1] = items and string.format("%s (%d items)", kit.key, #items)
+            or (kit.key .. " (not available now)")
     end
     return table.concat(names, ", ")
+end
+
+-- For the alchemy script: this character holds an alchemy kit's crate whose time has not run
+-- out, so they brew as a master with no station near. Asked on every window action; the answer
+-- is kept for a few seconds per character.
+local ALCHEMIST = {}
+local ALCHEMIST_KEEP_SECONDS = 5
+function rustwrath_test_alchemist(player)
+    local guid = player:GetGUIDLow()
+    local kept = ALCHEMIST[guid]
+    if kept and kept.at + ALCHEMIST_KEEP_SECONDS > now() then
+        return kept.yes
+    end
+    local q = CharDBQuery(string.format("SELECT 1 FROM `rustwrath_test_items` WHERE `owner` = %d AND `kind` = %d"
+        .. " AND `label` = '%s' AND `expires` > %d LIMIT 1", guid, KIND_CRATE, ALCHEMY_LABEL, now()))
+    local yes = q ~= nil
+    ALCHEMIST[guid] = { at = now(), yes = yes }
+    return yes
 end
 
 local function on_command(_, player, command)
@@ -639,9 +735,20 @@ local function on_command(_, player, command)
         return false
     end
     for _, kit in ipairs(kits) do
-        local guid, why = give_crate(player, kit.label, kit.items, minutes)
-        say(player, guid and string.format("%s: a crate for %d minutes.", kit.label, minutes) or why)
-        if not guid then
+        local items = kit_items(kit)
+        local guid, why
+        if items then
+            guid, why = give_crate(player, kit.label, items, minutes)
+        else
+            why = kit.label .. ": not available now (its script is not loaded)."
+        end
+        say(player, guid and string.format("%s: a crate for %d minutes.%s", kit.label, minutes,
+            kit.note and (" " .. kit.note) or "") or why)
+        -- A fresh alchemy crate counts at once, not after the kept answer runs out.
+        if guid and kit.label == ALCHEMY_LABEL then
+            ALCHEMIST[player:GetGUIDLow()] = nil
+        end
+        if not guid and items then
             break
         end
     end

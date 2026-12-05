@@ -665,12 +665,21 @@ end
 
 -- Players ---------------------------------------------------------------------------------------
 
+-- A character holding an alchemy test kit's crate (rustwrath_test_crate.lua, `.testkit alchemy`)
+-- brews as a master with no station near, for as long as the crate lasts: testing the pot needs
+-- neither the profession nor a lab. Nothing is taught: the skill is only read as this.
+K.TEST_SKILL = 300
+local function testing(player)
+    return type(rustwrath_test_alchemist) == "function" and rustwrath_test_alchemist(player) == true
+end
+
 local function skill_of(player)
     local skill = C and C.data.skill or 171
-    if not player:HasSkill(skill) then
-        return 0
+    local known = player:HasSkill(skill) and player:GetSkillValue(skill) or 0
+    if testing(player) then
+        return math.max(known, K.TEST_SKILL)
     end
-    return player:GetSkillValue(skill)
+    return known
 end
 
 local function combined_skill(player)
@@ -726,6 +735,9 @@ do
 end
 
 local function at_station(player)
+    if testing(player) then
+        return true
+    end
     for _, go in ipairs(player:GetGameObjectsInRange(K.STATION_RANGE) or {}) do
         if STATION[go:GetEntry()] then
             return true
