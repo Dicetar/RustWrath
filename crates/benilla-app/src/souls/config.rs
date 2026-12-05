@@ -63,6 +63,7 @@
 //! grip = "G"          # the right-hand weapon: one hand / both hands (two_hand)
 //! grip_right = "MouseRight" # held interact + this: the same switch (Elden Ring's chord)
 //! grip_left = "MouseLeft" # held interact + this: the left-hand weapon in both hands, or back
+//! pose_dump = "F9"    # writes the posed rig to benilla-config/combat/pose-dump.txt
 //! left = "Mouse5"
 //! dodge = "Space"     # tap rolls, hold sprints
 //! lock_on = "Q"
@@ -191,6 +192,7 @@ struct BindNames {
     grip: String,
     grip_right: String,
     grip_left: String,
+    pose_dump: String,
     jump: String,
     interact: String,
     use_item: String,
@@ -214,6 +216,7 @@ impl Default for BindNames {
             grip: "G".into(),
             grip_right: "MouseRight".into(),
             grip_left: "MouseLeft".into(),
+            pose_dump: "F9".into(),
             jump: "F".into(),
             interact: "E".into(),
             use_item: "R".into(),
@@ -298,6 +301,8 @@ pub struct SoulsBinds {
     pub grip_right: SoulsKey,
     /// Pressed with [`Self::interact`] held: the left-hand weapon in both hands, or back.
     pub grip_left: SoulsKey,
+    /// Writes the posed rig to a text file (the Souls crate's pose dump).
+    pub pose_dump: SoulsKey,
     /// Runs the `JUMP` binding while the layout is on.
     pub jump: SoulsKey,
     /// Interacts with what is in front ([`super::controls`]).
@@ -366,6 +371,7 @@ impl Default for SoulsConfig {
                 grip: SoulsBind::plain(Key(KeyCode::KeyG)),
                 grip_right: Mouse(MouseButton::Right),
                 grip_left: Mouse(MouseButton::Left),
+                pose_dump: Key(KeyCode::F9),
                 jump: Key(KeyCode::KeyF),
                 interact: Key(KeyCode::KeyE),
                 use_item: Key(KeyCode::KeyR),
@@ -473,6 +479,7 @@ fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
             grip: bind("grip", &names.grip)?,
             grip_right: key("grip_right", &names.grip_right)?,
             grip_left: key("grip_left", &names.grip_left)?,
+            pose_dump: key("pose_dump", &names.pose_dump)?,
             jump: keyboard("jump", &names.jump)?,
             interact: key("interact", &names.interact)?,
             use_item: keyboard("use_item", &names.use_item)?,

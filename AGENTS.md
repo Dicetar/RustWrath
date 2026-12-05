@@ -49,7 +49,8 @@ do not authorize broad test runs, builds or live sessions.
   `build.rustc-wrapper = "sccache"` and CI installs it with `mozilla-actions/sccache-action`.
   If `sccache` is missing, install it with the wrapper bypassed for that command
   (`$env:RUSTC_WRAPPER=''; cargo install sccache --locked`) or set `RUSTC_WRAPPER` to its full
-  path before running Cargo; a missing wrapper is a build failure, not a reason to bypass it.
+  path before running Cargo (`tools\cargo.ps1 <cargo arguments>` sets it, and points `RUSTC` at
+  the pinned toolchain); a missing wrapper is a build failure, not a reason to bypass it.
   Selecting the wrapper does not prove a cache hit: check `sccache --show-stats` before claiming
   one, and use `CARGO_INCREMENTAL=0` when a build should populate the cache.
 - Use existing owners and real native contracts. Nil/constant returns and broad error

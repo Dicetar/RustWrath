@@ -53,6 +53,8 @@ use crate::creature_anim::{move_flags, AnimDriver, BodyTwist};
 use crate::entities::{BoneAttach, HandKeyBones};
 use crate::net::SelfPlayer;
 
+mod dump;
+
 /// The bake's rate.
 const CLIP_FPS: f32 = 30.0;
 /// Seconds back to the stock pose once nothing plays.
@@ -1565,6 +1567,8 @@ pub(super) struct Retarget {
     /// The rig the map was built for, its bone count, and the map (or why there is none).
     map: Option<(Entity, usize, Result<RigMap, String>)>,
     playing: Option<ClipKey>,
+    /// The ER pose the last frame's clip was sampled to, for the pose dump ([`dump`]).
+    sampled: Option<Pose>,
     /// The pose blended from at the last clip change, per bone; `None` blends from stock.
     from: Option<Vec<Transform>>,
     fade_at: f32,
@@ -2179,6 +2183,7 @@ pub(super) fn drive_retarget(
         let mut pose = clips.sample(clip, frame, looped);
         pose.shield_guard = shield_guard.filter(|_| matches!(key, ClipKey::Loco(_, GUARD)));
         pose.both_hands = join_hands;
+        r.sampled = Some(pose);
         map.pose(&pose, &rig.parents, rig.binds(), &mut work, !airborne);
         // Moving cut the last action short: its upper body settles over the running legs.
         let carried = r
@@ -2658,7 +2663,7 @@ pub(super) fn plugin(app: &mut App) {
         .init_resource::<RemotePoses>()
         .add_systems(
             PostUpdate,
-            (drive_retarget, drive_remote_retarget)
+            (drive_retarget, drive_remote_retarget, dump::dump_pose)
                 .chain()
                 .in_set(benilla_world::rig_anim::PosePost)
                 .before(crate::creature_anim::apply_body_twist),

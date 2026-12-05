@@ -139,7 +139,7 @@ impl<'a> KeyRead<'a> {
     }
 
     /// A key went down this frame, read raw behind the typing gate and the layout's claim.
-    fn key_just_pressed(&self, key: SoulsKey) -> bool {
+    pub(super) fn key_just_pressed(&self, key: SoulsKey) -> bool {
         !self.eaten(key)
             && match key {
                 SoulsKey::Key(code) => self.keys.just_pressed(code),

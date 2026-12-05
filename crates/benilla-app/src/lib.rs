@@ -265,8 +265,11 @@ pub mod souls_seam {
     }
     pub mod entities {
         pub use crate::entities::{
-            overhead_anchor, BoneAttach, GripStow, HandKeyBones, OverheadFallback,
+            overhead_anchor, BoneAttach, GripStow, HandKeyBones, HeldAttached, OverheadFallback,
         };
+        pub mod equipment {
+            pub use crate::entities::equipment::ATTACH_SLOT_NAMES;
+        }
         pub mod mount {
             pub use crate::entities::mount::MountChild;
         }
