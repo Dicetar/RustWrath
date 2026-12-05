@@ -2,6 +2,8 @@
 
 **Approval draft — 4 December 2026.** The values below are proposed, untested design targets. No IDs are assigned yet. Each numbered catalog entry is a family with a T6 and T7 version. T6 and T7 bottle values are 32 and 64 charges respectively.
 
+**Status, 5 December 2026:** the owner accepted the values; every family except #20 Last Horizon (parked) is live on the server, with ids 100610-100657 and effect spells 860000-860019. What was built and where it differs from the notes below: [`souls-strike-delivery-and-damage-hub.md`](souls-strike-delivery-and-damage-hub.md) part 3.
+
 ## Research notes
 
 The bullets below are original game-design ideas prompted by the cited works, not claims that the works contain these exact mechanics. Multiple ideas may come from the same source. The anime and myth references are thematic inspirations. The directly documented game mechanics are identified in the linked sources.

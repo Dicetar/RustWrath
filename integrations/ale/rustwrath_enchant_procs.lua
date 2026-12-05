@@ -31,7 +31,6 @@ cloned from the seeded shells (856500 enemy direct damage, 857000 ally direct he
 their enchant, and ignore the caster's damage and healing bonuses so the numbers stay flat.
 ]]
 
-local LEVEL = { [6] = 60, [7] = 70 }
 local SHADOW, FIRE, HOLY = 32, 4, 2
 
 -- Effect spells: id, name, shell, school.
@@ -294,149 +293,38 @@ local function thread_bonus(ctx)
     return ctx.amount * (1 + stacks * FAMILY.thread.per_stack[tier])
 end
 
--- Rows ------------------------------------------------------------------------------------
+-- Rows (rustwrath_enchant_rows.lua) and registration -------------------------------------
 
-local function spell_columns()
-    local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
-        .. "AND TABLE_NAME = 'spell_dbc' ORDER BY ORDINAL_POSITION")
+local function spell_list()
     local list = {}
-    if q then
-        repeat
-            list[#list + 1] = q:GetString(0)
-        until not q:NextRow()
+    for _, s in pairs(SPELLS) do
+        list[#list + 1] = s
     end
+    table.sort(list, function(a, b) return a.id < b.id end)
     return list
 end
-
-local function insert_spells()
-    local columns, made = nil, 0
-    for _, s in pairs(SPELLS) do
-        if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. s.id) then
-            columns = columns or spell_columns()
-            if #columns == 0 then
-                return nil, "spell_dbc columns could not be read"
-            end
-            local set = {
-                ID = tostring(s.id),
-                Name_Lang_enUS = "'" .. s.name:gsub("'", "''") .. "'",
-                Description_Lang_enUS = "''",
-                SchoolMask = tostring(s.school),
-                RangeIndex = "13", -- anywhere: the hit already decided the target
-                AttributesEx = tostring(0x00000080), -- NO_REFLECTION
-                AttributesEx2 = tostring(0x20000000 + 0x00000004), -- CANT_CRIT, IGNORE_LINE_OF_SIGHT
-                AttributesEx3 = tostring(0x00040000), -- ALWAYS_HIT
-                AttributesEx6 = tostring(0x20000000), -- IGNORE_CASTER_DAMAGE_MODIFIERS: flat numbers
-            }
-            local list = {}
-            for _, name in ipairs(columns) do
-                list[#list + 1] = set[name] or ("`" .. name .. "`")
-            end
-            WorldDBQuery(string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
-                table.concat(list, ", "), s.shell))
-            made = made + 1
-        end
-    end
-    return made
-end
-
-local function load_spells()
-    local missing = false
-    for id = SPELL_FIRST, SPELL_LAST do
-        if not GetSpellInfo(id) then
-            missing = true
-        end
-    end
-    if not missing then
-        return true
-    end
-    local ok, info = rw_native_apply_range("spell_dbc", SPELL_FIRST, SPELL_LAST)
-    if ok then
-        return true
-    end
-    for id = SPELL_FIRST, SPELL_LAST do
-        if not GetSpellInfo(id) then
-            local one, why = rw_native_apply("spell_dbc", id)
-            if not one then
-                return nil, string.format("spell %d: %s (range: %s)", id, tostring(why), tostring(info))
-            end
-        end
-    end
-    return true
-end
-
-local function insert_enchants()
-    local made = 0
-    for _, f in ipairs(FAMILIES) do
-        for tier, id in pairs(f.ids) do
-            if not WorldDBQuery("SELECT 1 FROM `spellitemenchantment_dbc` WHERE `ID` = " .. id) then
-                WorldDBQuery(string.format(
-                    "INSERT INTO `spellitemenchantment_dbc` (`ID`, `Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`)"
-                        .. " VALUES (%d, '%s', 16712190, %d)", id, (f.names[tier]:gsub("'", "''")), LEVEL[tier]))
-                made = made + 1
-            end
-        end
-    end
-    return made
-end
-
-local function load_enchants()
-    local ok = rw_native_apply_range("spellitemenchantment_dbc", ENCHANT_FIRST, ENCHANT_LAST)
-    if ok then
-        return true
-    end
-    for id = ENCHANT_FIRST, ENCHANT_LAST do
-        local one, why = rw_native_apply("spellitemenchantment_dbc", id)
-        if not one and not tostring(why):find("already loaded", 1, true) then
-            return nil, string.format("enchant %d: %s", id, tostring(why))
-        end
-    end
-    return true
-end
-
-local function add_pool_rows()
-    local added = 0
-    for _, f in ipairs(FAMILIES) do
-        for tier, id in pairs(f.ids) do
-            if not WorldDBQuery("SELECT 1 FROM `item_enchantment_random_tiers` WHERE `enchantID` = " .. id) then
-                WorldDBQuery(string.format(
-                    "INSERT INTO `item_enchantment_random_tiers` (`enchantID`, `tier`, `class`, `exclusiveSubClass`)"
-                        .. " VALUES (%d, %d, 'WEAPON', NULL)", id, tier))
-                added = added + 1
-            end
-        end
-    end
-    return added
-end
-
 
 local function ensure()
     if type(RW_COMBAT) ~= "table" then
         log("not live: the combat hub (rustwrath_combat_hub.lua) is not loaded")
         return
     end
-    if type(rw_native_apply) ~= "function" or type(rw_native_apply_range) ~= "function" then
-        log("not live: the rw_native bridge is not loaded")
+    if type(RW_ENCHANT_ROWS) ~= "table" then
+        log("not live: rustwrath_enchant_rows.lua is not loaded")
         return
     end
-    local spells_made, why = insert_spells()
+    local spells_made, why = RW_ENCHANT_ROWS.ensure_spells(spell_list(), SPELL_FIRST, SPELL_LAST)
     if not spells_made then
-        log("not live: " .. why)
+        log("not live: " .. tostring(why) .. "; pool unchanged")
         return
     end
-    local spells_ok, spell_why = load_spells()
-    if not spells_ok then
-        log(string.format("not live: effect spells not loaded (%s); pool unchanged", spell_why))
-        return
+    for _, f in ipairs(FAMILIES) do
+        f.class = "WEAPON"
     end
-    local enchants_made = insert_enchants()
-    local enchants_ok, enchant_why = load_enchants()
-    if not enchants_ok then
-        log(string.format("not live: enchants not loaded (%s); pool unchanged", enchant_why))
+    local enchants_made, pooled = RW_ENCHANT_ROWS.ensure_enchants(FAMILIES, ENCHANT_FIRST, ENCHANT_LAST)
+    if not enchants_made then
+        log("not live: " .. tostring(pooled))
         return
-    end
-    local pooled = add_pool_rows()
-    if type(RUSTWRATH_ENCHANT_BOTTLE_RELOAD) == "function" then
-        RUSTWRATH_ENCHANT_BOTTLE_RELOAD()
     end
     RW_COMBAT.on_hit({ owner = "enchants", name = "weapon procs", gate = gate, fn = on_hit })
     RW_COMBAT.modify({ owner = "enchants", name = "spirit thread", stage = "percent_bonus", priority = 20,

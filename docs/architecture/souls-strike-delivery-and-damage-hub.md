@@ -1,9 +1,9 @@
 # Souls strike delivery, the damage hub and the T6/T7 enchant batches
 
-**Status** — 2026-12-05. Part 1 is live. Part 2 (the combat hub) is live in a first version that
-owns damage calculation and landed hits; see "The hub as built". Part 3 batches 1 (stat tiers) and
-2 (weapon procs) are live: see "Batch 1 as built" and "Batch 2 as built". Batches 3-4 are the
-agreed design, not built. Owner decisions in this document are quoted from the 2026-12-05 review
+**Status** — 2026-12-05. Part 1 is live. Part 2 (the combat hub) is live: it owns direct damage
+dealt and taken (player and creature attackers), landed hits, heal modifiers and effective heals;
+see "The hub as built". Part 3 is live in all four batches: see "Batch 1 as built", "Batch 2 as
+built" and "Batches 3 and 4 as built". #20 Last Horizon stays parked. Owner decisions in this document are quoted from the 2026-12-05 review
 of the T6/T7 enchant draft
 ([`rustwrath-enchant-catalog.md`](rustwrath-enchant-catalog.md), Codex, 2026-12-04).
 
@@ -75,7 +75,7 @@ reports no off-hand swing yet. Souls owns 857600-857609.
   Wounds and Flurry proc; the combat log shows "Souls Strike" hits with the same numbers the
   `[souls] hit` trace prints.
 
-## 2. The damage hub (first version live)
+## 2. The damage hub (live)
 
 ### The problem
 
@@ -127,23 +127,37 @@ sessions; each move is that owner's change.
 `integrations/ale/rustwrath_combat_hub.lua`, global `RW_COMBAT`. It differs from the design above
 in what it owns so far, not in shape:
 
-- **Owned:** player damage calculation (69, 70) through `RW_COMBAT.modify` stages `base`, `flat`,
-  `percent_bonus`, `percent_penalty`, `caps`; and landed hits through `RW_COMBAT.on_hit` (the
-  `after` stage). Event 72 (`Unit::DealDamage`, same call stack, within 5 ms) confirms the
-  context from 69/70 for the same attacker and victim with direct damage above 0.
-- **Not yet:** heals (65, 71), creature attackers and damage taken, and the event-69 replay for
-  Souls swings. Souls and alchemy keep their own handlers; alchemy also keeps its own damage
-  and heal chain on 66/65 (`E.on_damage`, `E.on_heal` in `rustwrath_alchemy_effects.lua`). The
-  hub's handlers are one link of ALE's chain, in load order, until those move.
+- **Owned:** direct damage calculation through `RW_COMBAT.modify` stages `base`, `flat`,
+  `percent_bonus`, `percent_penalty`, `caps`, and landed hits through `RW_COMBAT.on_hit` (the
+  `after` stage). Each entry has a side: `dealt` (the attacker is the player) or `taken` (the
+  victim is the player). Player attackers: 69 and 70, confirmed by 72 (`Unit::DealDamage`, same
+  call stack, within 5 ms, same victim, damage above 0). Creature attackers hitting players:
+  ALL_CREATURE 10 and 11, confirmed by ALL_CREATURE 7 (`OnDamage`, also inside `DealDamage`),
+  because ALE never dispatches ALL_CREATURE 13: its `DealDamage` hook calls only the per-entry
+  creature event. A player hitting a player runs both sides on one context.
+- **Heals:** `RW_COMBAT.modify_heal` on 71 and `RW_COMBAT.on_heal` on 65. The core calls the
+  heal-received hook with healer and target swapped (`HealBySpell` passes `this`, the caster, as
+  the target), so ALE's 71 gives the receiver as its player and the caster as its target. 71
+  records the spell for the receiver; 65 (effective gain, healer first) confirms it. `direct` is
+  true for a spell with a heal effect and no heal-over-time aura, so a hybrid like Regrowth counts
+  as neither.
+- **Class `enchant`:** the enchants' own spells (860000-860099). Enchant scripts ignore them on
+  both sides, so an enchant never triggers or boosts another (no loop between two players'
+  Mirrors).
+- **Not yet:** damage over time, and the event-69 replay for Souls swings. Souls and alchemy keep
+  their own handlers; alchemy also keeps its own damage and heal chain on 66/65 (`E.on_damage`,
+  `E.on_heal` in `rustwrath_alchemy_effects.lua`). The hub's handlers are one link of ALE's chain,
+  in load order, until those move.
 - **Hand:** a Souls swing is 857600 main / 857601 off; a physical, non-ranged spell is a melee
   weapon hit with the main hand, or the off hand when it has `REQUIRES_OFFHAND_WEAPON`; a white
   swing is the main hand unless an off-hand weapon is worn. ALE's event 69 does not say which
   hand swung, so a dual wielder's white swings have no hand.
 - **Cost:** a modifier or listener can give a `gate(player)`; the hub skips building a context
   for a player no gate admits (every playerbot hit passes through these events).
-- `RW_COMBAT.defer(ctx, fn)` runs actions in the attacker's next update, out of `DealDamage`.
+- `RW_COMBAT.defer(ctx, fn, on)` runs actions in the next update of the attacker or (`on =
+  "victim"`) the victim, out of `DealDamage`.
 
-## 3. T6/T7 enchants in four batches (1 and 2 live)
+## 3. T6/T7 enchants in four batches (live)
 
 The tier caps rise from 5 to 7 in the loot roller (`rustwrath_random_enchants.lua`) and the
 Enchant Bottle (`rustwrath_enchant_bottle.lua`), and both read the custom enchant rows
@@ -208,6 +222,57 @@ enchants 100620-100631 (12 created), 12 added to the pool`.
   sequence and expiry, Predator's Shift's count, leech and cap, the highest-tier rule). Owner check
   in game: each proc on a target dummy in ER mode, the names in the combat log, and that a
   dual-wield white swing does not proc.
+
+### Batches 3 and 4 as built (2026-12-05, live)
+
+`integrations/ale/rustwrath_enchant_armor.lua`: enchants 100632-100657 (T6 even, T7 odd; levels
+60/70; ARMOR pool, Widow's Pursuit ANY, the Paired Oath Blade WEAPON) and effect spells
+860005-860019. The spell and enchant row code both scripts use is now
+`integrations/ale/rustwrath_enchant_rows.lua` (global `RW_ENCHANT_ROWS`). Server log on the first
+load: `T6/T7 armour and paired enchants live: spells 860005-860019 (15 created), enchants
+100632-100657 (26 created), 26 added to the pool`.
+
+| Spell | Shape (cloned from) |
+|---|---|
+| 860005 Iron Memory | physical direct damage (856500) |
+| 860006 Kindled Mercy, 860007 Scabbard's Promise, 860010 Paired Oath | direct heal (857000) |
+| 860008 Mirror of the Storm, 860009 Paired Oath | holy direct damage (856500) |
+| 860011 Widow's Pursuit | self speed, aura 31 (853000) |
+| 860012 Heavy Crown | self slow, aura 33, can't be cancelled (853000) |
+| 860013 Winter's Reprieve | enemy slow, aura 33 (855000) |
+| 860014 Oathbound Mantle | self armor, aura 22 (854000) |
+| 860015 Paired Oath Mark | enemy dummy aura (855000) |
+| 860016 Iron Memory (5 stacks), 860017 Unbound Form, 860018 Unbound Recoil, 860019 Crownbreaker | self dummy auras that show the state (853000) |
+
+- Values and rules are the catalog's (#4-#8, #11-#13, #15-#19). Armour families count on any
+  equipped item (all 19 slots, scanned every 3 s and on equip); two copies count once, at the
+  highest tier; state resets on death, logout and an enchant change.
+- The percent bonuses to damage dealt (Giant's Last Breath, Crownbreaker, Oath of Ash, Heavy
+  Crown, Unbound Form) add into one bonus; Oath of Ash and the Unbound recoil add into one
+  damage-taken penalty. Spirit Thread (batch 2) multiplies on top.
+- "Below N%" for the defensive families is health after the hit: the hit must leave the wearer
+  alive and under the line (Unbound Form, Scabbard's Promise, Winter's Reprieve). Giant's Last
+  Breath reads health at the moment of each hit or heal.
+- Timed auras take their duration from the script (shells are "until removed"), with a removal
+  timer as the backstop, the alchemy way. Slows are negative amounts (aura 33 counts only its most
+  negative amount). An attacker immune to the slow gets nothing.
+- A once-a-second world timer keeps Heavy Crown's slow on the wearer (off when the item comes off)
+  and counts Crownbreaker's foes: unfriendly living units within 10 yd in combat, creatures with
+  the wearer on their threat list, players while both are in combat.
+- Widow's Pursuit: a creature kill counts when the creature is above the killer's grey level and
+  is not a critter or totem (the level rule; `CREATURE_FLAG_EXTRA_NO_XP` is not checked); any
+  player kill counts.
+- Paired Oath: a mark from a hit of the weapon that carries the blade (the hub's hand rule); any
+  later direct hit of the wearer on that target spends it, never the hit that marked.
+- Verified: a lupa mock run of each family (bonuses and penalties, the heal cut, Crownbreaker's
+  count and its threat test, Widow's kill rules, Heavy Crown on and off, Iron Memory's stacks, spend,
+  cap and expiry, Kindled Mercy's fifth heal and its 12 s window without HoTs or self heals, Unbound
+  Form's form, recoil and cooldown, Scabbard's heal and the killing-hit case, Mirror's return,
+  cap, chance and the enchant-spell exclusion, Winter's slow and immunity, the Paired Oath mark,
+  spend, expiry and the mantle heal, the Mantle's armor and cooldown, the reset on death) and
+  batch 2's run again through the extended hub. Owner check in game: a few of them on a target
+  dummy and against mobs: the aura icons, Iron Memory's stack count, Winter's slow on a mob, and
+  Kindled Mercy in a group.
 
 ## Ownership
 
