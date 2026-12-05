@@ -294,6 +294,9 @@ pub mod souls_seam {
             pub use crate::player::camera::FlyCam;
         }
     }
+    pub mod items {
+        pub use crate::items::Items;
+    }
     pub mod query_cache {
         pub use crate::query_cache::Ask;
     }

@@ -45,8 +45,8 @@ use std::time::Duration;
 
 use benilla_assets::ModelAnimations;
 use benilla_combat_core::{
-    dodge_action, ActionEngine, ActionId, ActionRefusal, ActionSpec, ActionTable, EngineEvent,
-    ProfilePolicy, StaminaConfig, TickRate, Ticks, MAX_ADVANCE_SPAN_TICKS,
+    dodge_action, ActionEngine, ActionId, ActionKind, ActionRefusal, ActionSpec, ActionTable,
+    EngineEvent, ProfilePolicy, StaminaConfig, TickRate, Ticks, MAX_ADVANCE_SPAN_TICKS,
 };
 use benilla_world::schedule::WorldStage;
 use bevy::prelude::*;
@@ -131,8 +131,9 @@ pub struct CombatPlaybackState {
     pub guarded_hits: u32,
     /// Landed hits poise absorbed since the Souls systems last read them.
     pub poised_hits: u32,
-    /// Melee attack haste as per-mille of the authored speed (`None` is 1000): rage's ER bonus.
-    /// Only melee kit frames are scaled, so rolls, parries and i-frames keep their timing.
+    /// A per-mille scale on melee kit frames, apart from the clock (`None` is 1000). Unused since
+    /// attack speed runs the clock itself faster during a swing ([`Self::advance_clock`]); kept
+    /// so the state's layout is the one a running client has.
     pub attack_haste: Option<u32>,
 }
 
@@ -156,11 +157,18 @@ pub struct PlaybackSet;
 
 impl CombatPlaybackState {
     /// Advance the playback clock by one frame's delta, keeping the sub-millisecond remainder.
-    /// Owed hit-stop is paid first: that part of the frame does not advance the clock.
-    fn advance_clock(&mut self, delta: Duration) {
+    /// Owed hit-stop is paid first, in real time: that part of the frame does not advance the
+    /// clock. The rest runs at `per_mille` of real time (1000 is real time): attack speed.
+    fn advance_clock(&mut self, delta: Duration, per_mille: u32) {
         let frozen = delta.min(self.hit_stop);
         self.hit_stop -= frozen;
-        self.clock = self.clock.saturating_add(delta - frozen);
+        // Real time is exact: no trip through a float.
+        let run = if per_mille == 1000 {
+            delta - frozen
+        } else {
+            (delta - frozen).mul_f64(f64::from(per_mille) / 1000.0)
+        };
+        self.clock = self.clock.saturating_add(run);
     }
 
     /// The playback clock in whole milliseconds.
@@ -426,18 +434,38 @@ fn advance_playback(
     mut swings: MessageReader<SwingMessage>,
     mut actions: MessageWriter<ActionAnim>,
 ) {
-    state.advance_clock(time.delta());
-    // Rage's ER bonus: +0.15 % melee attack speed per point, so 0..100 reads 1000..1150 in
-    // per-mille. Only Experimental (F10) pays it, and only melee frames consume it.
-    state.attack_haste = mode
+    // Attack speed, Experimental (F10) only: while a melee swing is the running action the
+    // playback clock itself runs faster, so the swing, its hit, its chain window and its
+    // recovery all come sooner together. Rolls, parries and everything else keep real time.
+    // - Rage's ER bonus: +0.15 % per point, 0..100 reading 0..150 per-mille.
+    // - The body's haste: the share of it the Souls crate works out and publishes in the live
+    //   store as `souls.swing_haste`, per-mille of the authored speed.
+    let experimental = mode
         .as_deref()
-        .filter(|mode| mode.effective == CombatMode::Experimental)
-        .and(world.as_deref())
+        .is_some_and(|mode| mode.effective == CombatMode::Experimental);
+    let rage = world
+        .as_deref()
         .and_then(|world| world.self_observation.as_ref())
         .map(|observation| observation.resources)
         .filter(|resources| resources.power_type == Some(1))
         .and_then(|resources| resources.power)
-        .map(|power| 1000 + power.min(100) * 15 / 10);
+        .map_or(0, |power| power.min(100) * 15 / 10);
+    let swinging = state
+        .engine
+        .as_ref()
+        .and_then(|engine| engine.active())
+        .and_then(|id| profiles.table.as_ref()?.get(id))
+        .is_some_and(|spec| matches!(spec.kind, ActionKind::MeleeLight | ActionKind::MeleeHeavy));
+    let speed = if experimental && swinging {
+        (crate::live::var("souls.swing_haste", 1000_u32) + rage).clamp(700, 1500)
+    } else {
+        1000
+    };
+    state.advance_clock(time.delta(), speed);
+    // The frames are not scaled apart from the clock any more.
+    if state.attack_haste.is_some() {
+        state.attack_haste = None;
+    }
     let Ok(entity) = me.single() else {
         return;
     };
@@ -736,7 +764,7 @@ mod tests {
         let mut state = CombatPlaybackState::default();
         let frame = Duration::from_nanos(16_666_667);
         for _ in 0..600 {
-            state.advance_clock(frame);
+            state.advance_clock(frame, 1000);
         }
         assert_eq!(
             state.now_ms(),

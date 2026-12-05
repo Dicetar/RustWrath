@@ -37,6 +37,7 @@
 
 mod controls;
 mod drive;
+mod haste;
 mod hud;
 mod input;
 mod ranged;
@@ -60,7 +61,7 @@ use crate::combat_profiles::CombatProfiles;
 // `souls_seam` re-exports.
 use benilla_app::souls_seam::{
     aura_visual, bindings, camera_shake, combat_kit, combat_mode, combat_playback, combat_profiles,
-    creature_anim, entities, names, net, player, query_cache, target, ui_script, vplates,
+    creature_anim, entities, items, names, net, player, query_cache, target, ui_script, vplates,
 };
 use benilla_app::{client_state, live, local_state};
 
@@ -126,6 +127,7 @@ fn drive_pass(world: &mut World) {
 
 /// After the action playback: the presses, the hits, the server link and the HUD.
 fn combat_pass(world: &mut World) {
+    live::run(world, haste::swing_haste);
     live::run(world, input::grip_toggle);
     live::run(world, input::grip_stow);
     live::run(world, input::souls_input);
@@ -173,9 +175,10 @@ fn running_action<'a>(
     Some((instance, action, frame))
 }
 
-/// The frame a running action is presented at. Rage's ER bonus scales melee frames, so the swing
-/// animation and its hit contact come sooner together; rolls, parries and every other action keep
-/// the authored speed (their windows are engine ticks, and hasting those would desync them).
+/// The frame a running action is presented at, scaled by `haste` for a melee swing. Attack speed
+/// (rage's bonus and the body's haste, [`haste`]) now runs the playback clock itself faster
+/// while a swing is the running action, so `CombatPlaybackState::attack_haste` is `None` and
+/// this returns the frame as it is; the scaling stays for a caller that has its own haste.
 fn presented_frame(frame: Milli, haste: Option<u32>, kind: ActionKind) -> Milli {
     match haste {
         Some(per_mille) if matches!(kind, ActionKind::MeleeLight | ActionKind::MeleeHeavy) => {
