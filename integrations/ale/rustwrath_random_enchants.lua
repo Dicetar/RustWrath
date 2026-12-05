@@ -21,8 +21,10 @@ quality roll, and the query is fixed:
     AND (class=? OR class='ANY') ORDER BY RAND()
 and takes the first enchant whose `SpellItemEnchantment.RequiredLevel` is at most the higher of
 the player's level and the item's required level. ALE's DBC registry has no SpellItemEnchantment,
-so the levels are read once from the server's own `<DataDir>\dbc\SpellItemEnchantment.dbc`.
-Items rolled before keep their enchants.
+so the levels are read once from the server's own `<DataDir>\dbc\SpellItemEnchantment.dbc`, plus
+the custom rows of world table `spellitemenchantment_dbc` (the T6/T7 enchants of
+`rustwrath_enchant_tiers.lua`); a custom row added after this file loaded is looked up when it
+is first drawn. Items rolled before keep their enchants.
 ]]
 
 local PLAYER_EVENT_ON_LOOT_ITEM = 32
@@ -66,10 +68,30 @@ local function load_enchant_levels()
         local at = 20 + i * size
         levels[u32(data, at)] = u32(data, at + 37 * 4)
     end
+    -- The core loads world `spellitemenchantment_dbc` rows on top of the DBC file.
+    local query = WorldDBQuery("SELECT `ID`, `MinLevel` FROM `spellitemenchantment_dbc`")
+    if query then
+        repeat
+            levels[query:GetUInt32(0)] = query:GetUInt32(1)
+        until not query:NextRow()
+    end
     return levels
 end
 
 local ENCHANT_LEVEL = load_enchant_levels()
+
+-- An enchant's required level; a custom row added since load is read from the world DB once.
+local function enchant_level(id)
+    local level = ENCHANT_LEVEL[id]
+    if level == nil then
+        local query = WorldDBQuery("SELECT `MinLevel` FROM `spellitemenchantment_dbc` WHERE `ID` = " .. id)
+        if query then
+            level = query:GetUInt32(0)
+            ENCHANT_LEVEL[id] = level
+        end
+    end
+    return level
+end
 
 local function config_on(name, default)
     local value = GetConfigValue(name)
@@ -85,9 +107,10 @@ end
 
 -- Owner rule 2026-11-21: an item rolls a three-tier window starting at its quality (white 1-3,
 -- green 2-4, blue 3-5, epic 4-5, legendary 5), with a rare jackpot one tier above the window.
--- Steps past the highest tier fold into it. Raise MAX_TIER when custom tier-6+ enchants are
--- added to `item_enchantment_random_tiers`; epics then reach them without other changes.
-local MAX_TIER = 5
+-- Steps past the highest tier fold into it. Tiers 6 and 7 are the custom enchants of
+-- `rustwrath_enchant_tiers.lua` (2026-12-05): blues reach T6 on the jackpot, epics roll
+-- T4/T5/T6/T7 at 50/30/15/5 % and legendaries T5/T6/T7 at 50/30/20 %.
+local MAX_TIER = 7
 local TIER_STEPS = { -- {tiers above the item's base tier, percent}
     { 0, 50 },
     { 1, 30 },
@@ -121,7 +144,7 @@ local function pick_enchant(item, class_name, max_level)
     end
     repeat
         local id = query:GetUInt32(0)
-        local level = ENCHANT_LEVEL[id]
+        local level = enchant_level(id)
         if level and level <= max_level then
             return id
         end

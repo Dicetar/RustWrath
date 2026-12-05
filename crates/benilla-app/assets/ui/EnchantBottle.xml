@@ -18,7 +18,7 @@
     <Script><![CDATA[
         local PREFIX = "RWBOTTLE"
         local A_REROLL, A_GAMBLE, A_EMPOWER, A_AWAKEN, A_POUR, A_ABSORB = 1, 2, 3, 4, 5, 6
-        local TIER_COLOR = { "ffffffff", "ff1eff00", "ff0070dd", "ffa335ee", "ffff8000" }
+        local TIER_COLOR = { "ffffffff", "ff1eff00", "ff0070dd", "ffa335ee", "ffff8000", "ffe6cc80", "ff00ccff" }
         local SLOT_NAMES = { "Primary", "Secondary", "Bonus" }
         local COLS, SHOWN_ROWS, CELL = 8, 10, 31
         local ROW_HEIGHT = 54
@@ -217,7 +217,7 @@
             end
             for si = 1, 3 do
                 if item.slots[si].tier > 0 then
-                    return "Its random enchants are already at the highest tier."
+                    return "Its random enchants have no higher version to empower into."
                 end
             end
             return "It has no random enchant."
@@ -243,7 +243,7 @@
                 text = string.format("Rerolls %s into another random T%d enchant.", enchant_text(s), s.tier)
             elseif option.action == A_GAMBLE then
                 text = string.format("Rerolls %s: 25%% T%d, 50%% T%d, 25%% T%d.", enchant_text(s),
-                    math.max(s.tier - 1, 1), s.tier, math.min(s.tier + 1, 5))
+                    math.max(s.tier - 1, 1), s.tier, math.min(s.tier + 1, 7)) -- 7: the server's MAX_TIER
             elseif option.action == A_EMPOWER then
                 text = string.format("Raises %s to its T%d version, same stat.", enchant_text(s), s.tier + 1)
             elseif option.action == A_AWAKEN then

@@ -1,8 +1,9 @@
 # Souls strike delivery, the damage hub and the T6/T7 enchant batches
 
-**Status** — 2026-12-05. Part 1 is live and in this commit; parts 2 and 3 are the agreed design,
-not built. Owner decisions in this document are quoted from the 2026-12-05 review of the T6/T7
-enchant draft (`rustwrath-enchant-catalog.md`, Codex, 2026-12-04).
+**Status** — 2026-12-05. Part 1 is live. Part 3 batch 1 (stat tiers) is live: see "Batch 1 as built"
+below. Part 2 and batches 2-4 are the agreed design, not built. Owner decisions in this document
+are quoted from the 2026-12-05 review of the T6/T7 enchant draft
+([`rustwrath-enchant-catalog.md`](rustwrath-enchant-catalog.md), Codex, 2026-12-04).
 
 ## Why
 
@@ -137,6 +138,26 @@ draft's.
 
 Values are the draft's, accepted by the owner. Enchant ids come from 100600-102999 and effect
 spells from 860000-899999, allocated per batch after checking the DB and the live stores.
+
+### Batch 1 as built (2026-12-05, live)
+
+`integrations/ale/rustwrath_enchant_tiers.lua` inserts enchants 100610-100617, loads them with
+`rw_native_apply_range` and adds them to the pool (T6: 100610, 100612, 100614, 100616; T7: the odd
+ids). Server log on the first load: `T6/T7 stat enchants 100610-100617: 8 rows inserted, 8 loaded
+live, 8 added to the pool`.
+
+- The loot roller and the bottle cap at T7. Both read `spellitemenchantment_dbc` on top of the DBC
+  file; the roller looks up a custom row added after it loaded, and the bottle exposes
+  `RUSTWRATH_ENCHANT_BOTTLE_RELOAD()` for scripts that add rows. Bottle values: T6 32, T7 64.
+- Empower is offered only when the pool holds the same stat one tier up. The stock T5 strength
+  and haste rows climb into #21 and #22; the pool has no crit+haste or defense+stamina enchant
+  below T6, so #23 and #24 start at T6.
+- Required levels (agent's call, not in the draft): T6 60, T7 70.
+- Names fit the bottle window's 40-character cut: "Keen Covenant: +32 Crit and Haste",
+  "Keeper's Balance: +32 Defense, Stamina".
+- Client (`EnchantBottle.xml`, needs a client rebuild): T6 and T7 colours, Gamble up to T7.
+- Owner check in game: a T6/T7 roll on an epic, the tooltip text from the bridge's login rows, and
+  Empower from a stock +34 Haste enchant.
 
 ## Ownership
 

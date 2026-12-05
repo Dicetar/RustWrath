@@ -7,7 +7,7 @@ design, approved 2026-11-21 (`.scratch/project-b/prompts/brainstorm-enchant-bott
 
 Getting charges
 - Disenchant (spell 13262) an item: every random enchant on it (slots PERM 0, TEMP 1, BONUS 5)
-  adds its tier value, T1 1, T2 2, T3 4, T4 8, T5 16.
+  adds its tier value, T1 1, T2 2, T3 4, T4 8, T5 16, T6 32, T7 64.
 - Absorb (bottle menu): destroy a weapon or armor piece from your bags for the same charges. It
   works on any quality, white included: the core only disenchants green to epic items with a
   DisenchantID, and that check is C++.
@@ -19,12 +19,16 @@ the bags, the gossip menu worn items only)
 - Reroll: a random enchant of the same tier. Cost: the tier value.
 - Gamble: 25 % one tier down, 50 % the same tier, 25 % one tier up. Cost: the tier value.
 - Empower: the same stat one tier up (same effect types and stats in SpellItemEnchantment.dbc).
-  Cost: 2x the new tier's value.
+  Cost: 2x the new tier's value. Offered only when that stat has a version one tier up.
 - Awaken: fill an empty slot with a tier rolled from the item's quality window (as the loot
   roller does), lowered to the best tier your charges pay for. Cost: 1.5x the tier value.
 - Pour: put the stored enchant into an empty slot. Cost: 2x its tier value.
-Tiers go past the item's window up to 5 on any item. Results never use an enchant whose
+Tiers go past the item's window up to 7 on any item. Results never use an enchant whose
 required level is above the player's level, since the core applies nothing below it.
+
+Enchants are the stock SpellItemEnchantment.dbc plus world table `spellitemenchantment_dbc` (the
+core loads its rows on top of the DBC; the T6/T7 rows of `rustwrath_enchant_tiers.lua` live
+there). A script that adds enchants or pool rows calls `RUSTWRATH_ENCHANT_BOTTLE_RELOAD()`.
 
 Opening the bottle: the RustWrath client opens its own window when the bottle item is used (or on
 `/bottle`), without sending the use; the window talks to this script over addon whispers to
@@ -63,8 +67,8 @@ local INVENTORY_SLOT_BAG_0 = 255
 local BACKPACK_FIRST, BACKPACK_LAST = 23, 38
 local BAG_FIRST, BAG_LAST = 19, 22
 
-local MAX_TIER = 5
-local TIER_VALUE = { 1, 2, 4, 8, 16 }
+local MAX_TIER = 7
+local TIER_VALUE = { 1, 2, 4, 8, 16, 32, 64 }
 local TIER_STEPS = { { 0, 50 }, { 1, 30 }, { 2, 15 }, { 3, 5 } } -- same window as the loot roller
 
 local TAG = "|cff66ccff[Bottle]|r "
@@ -130,9 +134,40 @@ end
 
 local ENCHANTS = load_enchants()
 
--- The random pool: POOL[id] = {tier, class, sub}; BY_TIER[tier] = {ids}.
-local POOL, BY_TIER = {}, {}
+-- The core loads world `spellitemenchantment_dbc` rows on top of the DBC file: merge them.
+local function load_custom_enchants()
+    local query = WorldDBQuery("SELECT `ID`, `Effect_1`, `Effect_2`, `Effect_3`, `EffectArg_1`,"
+        .. " `EffectArg_2`, `EffectArg_3`, IFNULL(`Name_Lang_enUS`, ''), `MinLevel` FROM `spellitemenchantment_dbc`")
+    if not query then
+        return
+    end
+    repeat
+        local family = {}
+        for e = 0, 2 do
+            local kind = query:GetUInt32(1 + e)
+            if kind ~= 0 then
+                family[#family + 1] = kind .. ":" .. query:GetUInt32(4 + e)
+            end
+        end
+        local name = query:GetString(7)
+        ENCHANTS[query:GetUInt32(0)] = {
+            name = name ~= "" and name or "?",
+            family = table.concat(family, ","),
+            level = query:GetUInt32(8),
+        }
+    until not query:NextRow()
+end
+
+-- The random pool: POOL[id] = {tier, class, sub}; BY_TIER[tier] = {ids}; LADDER[family][tier]
+-- is true when the pool holds that family at that tier (Empower's next step exists).
+local POOL, BY_TIER, LADDER = {}, {}, {}
 local function load_pool()
+    for id in pairs(POOL) do
+        POOL[id] = nil
+    end
+    for family in pairs(LADDER) do
+        LADDER[family] = nil
+    end
     for t = 1, MAX_TIER do
         BY_TIER[t] = {}
     end
@@ -146,11 +181,23 @@ local function load_pool()
         if ENCHANTS and ENCHANTS[id] and BY_TIER[tier] then
             POOL[id] = { tier = tier, class = query:GetString(2), sub = query:GetInt32(3) }
             table.insert(BY_TIER[tier], id)
+            local family = ENCHANTS[id].family
+            LADDER[family] = LADDER[family] or {}
+            LADDER[family][tier] = true
         end
     until not query:NextRow()
 end
 if ENCHANTS then
+    load_custom_enchants()
     load_pool()
+end
+
+-- Rereads the custom enchants and the pool: for scripts that add either while the server runs.
+function RUSTWRATH_ENCHANT_BOTTLE_RELOAD()
+    if ENCHANTS then
+        load_custom_enchants()
+        load_pool()
+    end
 end
 
 local function enchant_name(id)
@@ -159,6 +206,14 @@ end
 
 local function tier_of(id)
     return POOL[id] and POOL[id].tier
+end
+
+-- Whether the pool holds this enchant's stat one tier up (the item and level checks come when
+-- Empower picks).
+local function has_next_tier(id)
+    local tier = tier_of(id)
+    local ladder = tier and LADDER[ENCHANTS[id].family]
+    return ladder and tier < MAX_TIER and ladder[tier + 1] or false
 end
 
 local function class_name(item)
@@ -546,7 +601,7 @@ local function show_slot(player, code)
         enchant_name(id), tier, value), S_ACT, A_REROLL * 256 + code)
     player:GossipMenuAddItem(4, string.format("Gamble: T%d-T%d (%d charges)",
         math.max(tier - 1, 1), math.min(tier + 1, MAX_TIER), value), S_ACT, A_GAMBLE * 256 + code)
-    if tier < MAX_TIER then
+    if has_next_tier(id) then
         player:GossipMenuAddItem(4, string.format("Empower to T%d, same stat (%d charges)",
             tier + 1, 2 * TIER_VALUE[tier + 1]), S_ACT, A_EMPOWER * 256 + code)
     end
@@ -655,7 +710,7 @@ local function send_item(player, bag, slot)
         fields[#fields + 1] = id
         fields[#fields + 1] = tier
         fields[#fields + 1] = tier > 0 and TIER_VALUE[tier] or 0
-        fields[#fields + 1] = (tier > 0 and tier < MAX_TIER) and 2 * TIER_VALUE[tier + 1] or 0
+        fields[#fields + 1] = has_next_tier(id) and 2 * TIER_VALUE[tier + 1] or 0
         fields[#fields + 1] = id ~= 0 and enchant_name(id):sub(1, 40) or ""
     end
     panel(player, table.concat(fields, "\t"))
@@ -775,7 +830,22 @@ local function on_spell_cast(_, player, spell)
 end
 
 local function on_command(_, player, command)
-    if not player or tostring(command):lower() ~= "bottle" then
+    if not player then
+        return
+    end
+    -- GM debug: `.bottle add <n>` adds n charges (negative takes them away, never below 0).
+    local add = tostring(command):lower():match("^bottle%s+add%s+(%-?%d+)$")
+    if add then
+        if player:GetGMRank() < 1 then
+            return
+        end
+        local s = state(player)
+        s.charges = math.max(0, s.charges + tonumber(add))
+        save(player, s)
+        say(player, string.format("Bottle charges: %d.", s.charges))
+        return false
+    end
+    if tostring(command):lower() ~= "bottle" then
         return
     end
     if player:GetItemCount(BOTTLE_GIVE, true) == 0 and not player:AddItem(BOTTLE_GIVE, 1) then
