@@ -8,8 +8,10 @@ seeded shells (integrations/sql/DUMMY_POOLS.md) with their aura type, misc value
 changed, and made live through RustWrath's rw_native spell_dbc insert (H01-05). A shape that
 already exists (from an earlier load or a restart) is kept.
 
-Amounts follow the design: damage and healing `strength x (4 + 1.2 x level)` per hit or 3 s tick,
-times the base's factor; percentages and ratings scale with strength alone.
+Amounts: damage and healing `strength x E.unit_amount(level)` (4 + 1.2 x level + 0.01 x level^2)
+per hit or 3 s tick, times the base's factor; percentages and ratings scale with strength alone.
+Each effect lasts the base's duration times E.tier_duration (92 percent at tier 1, 152 at tier 5),
+and controls (stun, fear, silence, disorient) last longer at higher strength.
 
 Visuals: every row carries a stock SpellVisual (SpellVisual.dbc), so the RustWrath client draws a
 real spell instead of the cloned aura. A shape whose essence is unambiguous gets that essence's
@@ -742,6 +744,23 @@ local function pct(s, per, cap)
     return math.min(cap or 80, s * per)
 end
 
+-- One strength's damage or healing per hit or 3 s tick at a unit's level. It was linear
+-- (4 + 1.2 x level), so high-level brews fell far behind high-level health pools (a level-80
+-- creature has about ten times a level-30 one's health, the old amount only 2.4 times). The square
+-- term lifts the top end and barely moves the low one: 16 -> 17 at 10, 76 -> 112 at 60,
+-- 100 -> 164 at 80. Wave files that compute an amount themselves use this too.
+function E.unit_amount(level)
+    level = math.max(1, level or 1)
+    return 4 + 1.2 * level + 0.01 * level * level
+end
+
+-- Higher tiers last longer: the brew's duration times 0.8 + 0.08 x tier strength, so tier 1 (1.5)
+-- lasts 92 percent, tier 2 (3) 104, tier 3 (5) 120, tier 4 (7) 136 and tier 5 (9) 152.
+function E.tier_duration(tier_s)
+    tier_s = math.max(1, math.min(10, tonumber(tier_s) or 3))
+    return 0.8 + 0.08 * tier_s
+end
+
 -- Knockback away from the effect's source (`brew.source`, a point: an area's centre, the oil
 -- wielder, the unit a Contagion jumped from, the holder a Mirror hit came off). Without one (a
 -- drunk potion, a salve) Recoil throws the unit backwards and Gale carries it forwards, which
@@ -830,8 +849,8 @@ q("frost", function(u, s, amt) cast(u, "nuke_frost", amt * 2) end,
     function(u, s, amt, d) cast(u, "absorb_frost", amt * 3, d) end)
 q("rime", function(u, s, amt, d) cast(u, "root", 0, math.min(d, 2000 + s * 500)) end,
     function(u, s, amt, d) cast(u, "immune_root", 0, d) end)
-q("brittle", function(u, s, amt, d) cast(u, "armor", -s * u:GetLevel() * 6, d) end,
-    function(u, s, amt, d) cast(u, "armor", s * u:GetLevel() * 6, d) end)
+q("brittle", function(u, s, amt, d) cast(u, "armor", -s * u:GetLevel() * 8, d) end,
+    function(u, s, amt, d) cast(u, "armor", s * u:GetLevel() * 12, d) end)
 q("numb", function(u, s, amt, d) cast(u, "dmg_done_pct", -pct(s, 3, 40), d) end,
     function(u, s, amt, d) cast(u, "dmg_taken_pct", -pct(s, 3, 40), d) end)
 
@@ -844,7 +863,7 @@ q("recoil", function(u, s, amt, d, brew) knock(u, s, brew) end, knock_ward)
 q("vitality", function(u, s, amt, d) cast(u, "hot", amt, d) end)
 q("mending", function(u, s, amt) cast(u, "heal", amt * 3) end)
 q("growth", function(u, s, amt, d)
-    cast(u, "max_health", s * u:GetLevel() * 3, d); cast(u, "scale", pct(s, 5, 50), d); cast(u, "slow", pct(s, 2, 20), d)
+    cast(u, "max_health", s * u:GetLevel() * 8, d); cast(u, "scale", pct(s, 5, 50), d); cast(u, "slow", pct(s, 2, 20), d)
 end)
 q("breath", function(u, s, amt, d) cast(u, "water_breathing", 0, d) end)
 
@@ -871,7 +890,7 @@ q("shrinking", function(u, s, amt, d)
 end, function() end)
 q("nausea", function(u, s, amt, d) cast(u, "melee_haste", -pct(s, 3, 40), d) end, function() end)
 
-q("stone", function(u, s, amt, d) cast(u, "armor", s * u:GetLevel() * 6, d) end)
+q("stone", function(u, s, amt, d) cast(u, "armor", s * u:GetLevel() * 12, d) end)
 q("weight", function(u, s, amt, d)
     cast(u, "slow", pct(s, 2, 20), d)
     -- Poise up (a creature's stance), and steady: RUSTWRATH_SOULS.steady(u) refuses a knockback.
@@ -899,13 +918,13 @@ q("sanctity", function(u, s, amt)
     local double = u:GetTypeId() == 3 and (u:GetCreatureType() == 6 or u:GetCreatureType() == 3)
     cast(u, "nuke_holy", amt * 2 * (double and 2 or 1))
 end, function(u, s, amt, d) cast(u, "resist_shadow", s * 12, d) end)
-q("glare", function(u, s, amt) cast(u, "confuse", 0, 3000) end,
+q("glare", function(u, s, amt) cast(u, "confuse", 0, 2000 + s * 300) end,
     function(u, s, amt, d) cast(u, "immune_disorient", 0, d) end)
 q("purity", function(u) u:CastSpell(u, 527, true) end)
-q("halo", function(u, s, amt, d) cast(u, "absorb", amt * 3, d) end)
+q("halo", function(u, s, amt, d) cast(u, "absorb", amt * 4, d) end)
 
 q("clarity", function(u, s, amt, d) cast(u, "mana_regen", math.floor(amt / 3), d) end)
-q("focus", function(u, s, amt, d) cast(u, "spell_power", s * 4 + u:GetLevel(), d); cast(u, "spell_crit", pct(s, 1, 10), d) end)
+q("focus", function(u, s, amt, d) cast(u, "spell_power", s * u:GetLevel() * 0.6 + u:GetLevel(), d); cast(u, "spell_crit", pct(s, 1, 10), d) end)
 q("frenzy", function(u, s, amt, d) cast(u, "dmg_done_pct", pct(s, 3, 40), d); cast(u, "dmg_taken_pct", pct(s, 2, 30), d) end,
     function() end)
 q("confusion", function(u, s, amt) cast(u, "confuse", 0, 2000 + s * 300) end,
@@ -917,16 +936,16 @@ q("slumber", function(u, s, amt) cast(u, "stun", 0, 2000 + s * 400) end,
 q("spark", function(u, s, amt) cast(u, "nuke_nature", amt * 2) end,
     function(u, s, amt, d) cast(u, "resist_nature", s * 12, d) end)
 q("charge", function(u, s, amt, d) cast(u, "thorns_nature", amt, d) end)
-q("static", function(u, s, amt) cast(u, "silence", 0, 2000) end,
+q("static", function(u, s, amt) cast(u, "silence", 0, 1500 + s * 300) end,
     function(u, s, amt, d) cast(u, "immune_silence", 0, d) end)
 -- Gale's push is one knockback tier lighter than Recoil's at the same strength.
 q("gale", function(u, s, amt, d, brew) cast(u, "swim_speed", pct(s, 8, 80), d); knock(u, s, brew, 1, true) end,
     knock_ward)
-q("thunder", function(u, s, amt) cast(u, "stun", 0, 1500) end,
+q("thunder", function(u, s, amt) cast(u, "stun", 0, 1000 + s * 200) end,
     function(u, s, amt, d) cast(u, "immune_stun", 0, d) end)
 
 q("gloom", gloom, gloom_ward)
-q("dread", function(u, s, amt) cast(u, "fear", 0, 3000) end,
+q("dread", function(u, s, amt) cast(u, "fear", 0, 2000 + s * 300) end,
     function(u, s, amt, d) cast(u, "immune_fear", 0, d) end)
 q("void", function(u, s, amt) cast(u, "nuke_shadow", amt * 2) end,
     function(u, s, amt, d) cast(u, "resist_shadow", s * 12, d) end)
@@ -1166,7 +1185,7 @@ function E.apply(unit, brew)
     end
     -- `u` is passed in rather than captured: Delay and Echo run later, from the unit's own event,
     -- when the object E.apply was given may no longer be valid.
-    local function run(u, id, strength)
+    local function run(u, id, strength, tier_s)
         local def = Q[id]
         if not wanted(id) then
             return
@@ -1189,7 +1208,7 @@ function E.apply(unit, brew)
                 end
             end
         end
-        local amt = s * (4 + 1.2 * level)
+        local amt = s * E.unit_amount(level)
         -- Ward picks the protective form. A HARMFUL effect without one does nothing under Ward:
         -- falling back to its harmful form would land it on allies (Ward splashes reach friends;
         -- found 2026-12-04). Helpful effects keep their own form under Ward.
@@ -1205,17 +1224,19 @@ function E.apply(unit, brew)
         if not fn then
             return
         end
-        fn(u, s, amt, ms, brew)
+        -- Higher tiers last longer: the effect's own tier strength (not Echo's or Mirror's scale)
+        -- stretches the brew's duration (E.tier_duration).
+        fn(u, s, amt, math.floor(ms * E.tier_duration(tier_s or strength)), brew)
     end
     local function once(u, scale)
         for _, e in ipairs(brew.effects) do
             local strength = e.strength or 1
             if e.kind == "quality" then
-                run(u, e.id, strength * scale)
+                run(u, e.id, strength * scale, strength)
             elseif e.kind == "synergy" then
                 local members = e.members or {}
                 for _, m in ipairs(members) do
-                    run(u, m, strength * scale / math.max(1, #members))
+                    run(u, m, strength * scale / math.max(1, #members), strength)
                 end
             end
         end

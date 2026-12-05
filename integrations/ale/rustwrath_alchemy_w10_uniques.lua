@@ -2569,7 +2569,7 @@ local function plague(u, s, d, brew, gentle)
         end
         for _, v in ipairs(x:GetUnfriendlyUnitsInRange(cur.r) or {}) do
             if not v:IsDead() and key(v) ~= key(carrier) then
-                E.cast(v, "dot_nature", math.max(1, math.floor(cur.s * (4 + 1.2 * v:GetLevel()) * 0.15)), 4000)
+                E.cast(v, "dot_nature", math.max(1, math.floor(cur.s * E.unit_amount(v:GetLevel()) * 0.15)), 4000)
             end
         end
     end)
@@ -2698,7 +2698,7 @@ local function rot(u, s, d, gentle)
         -- movement, so a descent counts for it.
         local moved = not is_player(x) or x:IsMoving()
         if moved and drop > 1 then
-            local amount = math.max(1, math.floor((4 + 1.2 * x:GetLevel()) * cur.s * math.min(1, drop / 5) * 0.25))
+            local amount = math.max(1, math.floor(E.unit_amount(x:GetLevel()) * cur.s * math.min(1, drop / 5) * 0.25))
             if cur.gentle then
                 F.heal(x, amount)
             else

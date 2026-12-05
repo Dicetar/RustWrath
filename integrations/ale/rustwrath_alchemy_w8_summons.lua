@@ -989,12 +989,12 @@ local SKILL = {
 }
 
 -- The brew strength a summon was made from: given, the state's, or read back from the state's amount
--- (amt = s x (4 + 1.2 x level), the engine's formula); 3 (tier 2) when nothing says.
+-- (amt = s x E.unit_amount(level), the engine's formula); 3 (tier 2) when nothing says.
 function F.kit_strength(owner, opts)
     local st = opts.st
     local s = opts.s or (st and st.s)
     if not s and st and st.amt and owner then
-        s = st.amt / (4 + 1.2 * math.max(1, owner:GetLevel()))
+        s = st.amt / E.unit_amount(owner:GetLevel())
     end
     return math.max(1, math.min(10, tonumber(s) or 3))
 end
