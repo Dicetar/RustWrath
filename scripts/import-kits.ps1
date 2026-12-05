@@ -19,13 +19,22 @@ foreach ($row in $rows) {
 }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
 foreach ($row in $rows) {
-    $kits = @(@{ Name = $row.name; Grip = $row.grip })
-    # A one-handed weapon can be held in both hands (the Souls grip key): its two-handed moveset.
-    if ($row.grip -eq 'one') { $kits += @{ Name = "$($row.name)-twohand"; Grip = 'two' } }
+    $kits = @(@{ Name = $row.name; Grip = $row.grip; Own = $true })
+    # The Souls grip holds any weapon in one hand or both: the other grip's moveset is its own
+    # kit, a one-handed weapon's two-handed one and a two-handed weapon's one-handed one.
+    if ($row.grip -eq 'one') {
+        $kits += @{ Name = "$($row.name)-twohand"; Grip = 'two'; Own = $false }
+    } else {
+        $kits += @{ Name = "$($row.name)-onehand"; Grip = 'one'; Own = $false }
+    }
     foreach ($kit in $kits) {
         $offHand = @()
         if ($kit.Grip -eq 'one') { $offHand += '--off-hand' }
         & $Importer --extracted $Extracted --weapon $row.weapon --grip $kit.Grip @offHand --out (Join-Path $Output "$($kit.Name).kit")
-        if ($LASTEXITCODE -ne 0) { throw "import_kit failed for $($kit.Name): $LASTEXITCODE" }
+        if ($LASTEXITCODE -ne 0) {
+            # Without the other grip's kit the client keeps the weapon's own for both grips.
+            if ($kit.Own) { throw "import_kit failed for $($kit.Name): $LASTEXITCODE" }
+            Write-Warning "import_kit failed for $($kit.Name): $LASTEXITCODE; the weapon keeps one moveset"
+        }
     }
 }

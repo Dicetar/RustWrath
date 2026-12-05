@@ -27,8 +27,10 @@
 //! jump_attacks = true # light/heavy in the air are the kit's jump attacks, when it has them
 //! left_hand = true    # the left key runs the kit's left-hand chain, when it has one
 //! parry = true        # the parry key runs the kit's Parry, when it has one
-//! two_hand = true     # the grip key holds a one-handed weapon in both hands (its two-handed
-//!                     # kit, kits/<name>-twohand.kit, and the server's two-hand bonus)
+//! two_hand = true     # the grip key and chords switch a weapon between one hand and both, as
+//!                     # in Elden Ring: a one-handed weapon in both hands (kits/<name>-twohand.kit
+//!                     # and the server's two-hand bonus), a two-handed one in one hand
+//!                     # (kits/<name>-onehand.kit), or the left-hand weapon in both hands
 //! server = true       # talk to the server script (integrations/ale/rustwrath_souls.lua): hits
 //!                     # are reported for Souls damage, sprint raises the run speed
 //! enemy_strikes = true # judge the server's telegraphed enemy strikes (dodge, guard, parry)
@@ -57,7 +59,9 @@
 //! heavy = "Shift+MouseLeft" # MouseMiddle, Mouse4, Mouse5 (BUTTON4/BUTTON5); the combat binds
 //! guard = "MouseRight" # take a "Shift+" prefix
 //! parry = "Shift+MouseRight"
-//! grip = "G"          # one hand / both hands (two_hand)
+//! grip = "G"          # the right-hand weapon: one hand / both hands (two_hand)
+//! grip_right = "MouseRight" # held interact + this: the same switch (Elden Ring's chord)
+//! grip_left = "MouseLeft" # held interact + this: the left-hand weapon in both hands, or back
 //! left = "Mouse5"
 //! dodge = "Space"     # tap rolls, hold sprints
 //! lock_on = "Q"
@@ -181,6 +185,8 @@ struct BindNames {
     left: String,
     parry: String,
     grip: String,
+    grip_right: String,
+    grip_left: String,
     jump: String,
     interact: String,
     use_item: String,
@@ -202,6 +208,8 @@ impl Default for BindNames {
             left: "Mouse5".into(),
             parry: "Shift+MouseRight".into(),
             grip: "G".into(),
+            grip_right: "MouseRight".into(),
+            grip_left: "MouseLeft".into(),
             jump: "F".into(),
             interact: "E".into(),
             use_item: "R".into(),
@@ -280,8 +288,12 @@ pub struct SoulsBinds {
     pub crouch: SoulsBind,
     pub left: SoulsBind,
     pub parry: SoulsBind,
-    /// One hand or both: [`crate::combat_kit::PlayerKit::toggle_grip`].
+    /// The right-hand weapon in one hand or both: [`crate::combat_kit::PlayerKit::switch_grip`].
     pub grip: SoulsBind,
+    /// Pressed with [`Self::interact`] held: the same switch, Elden Ring's chord.
+    pub grip_right: SoulsKey,
+    /// Pressed with [`Self::interact`] held: the left-hand weapon in both hands, or back.
+    pub grip_left: SoulsKey,
     /// Runs the `JUMP` binding while the layout is on.
     pub jump: SoulsKey,
     /// Interacts with what is in front ([`super::controls`]).
@@ -348,6 +360,8 @@ impl Default for SoulsConfig {
                 left: SoulsBind::plain(Mouse(MouseButton::Back)),
                 parry: SoulsBind::shifted(Mouse(MouseButton::Right)),
                 grip: SoulsBind::plain(Key(KeyCode::KeyG)),
+                grip_right: Mouse(MouseButton::Right),
+                grip_left: Mouse(MouseButton::Left),
                 jump: Key(KeyCode::KeyF),
                 interact: Key(KeyCode::KeyE),
                 use_item: Key(KeyCode::KeyR),
@@ -453,6 +467,8 @@ fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
             left: bind("left", &names.left)?,
             parry: bind("parry", &names.parry)?,
             grip: bind("grip", &names.grip)?,
+            grip_right: key("grip_right", &names.grip_right)?,
+            grip_left: key("grip_left", &names.grip_left)?,
             jump: keyboard("jump", &names.jump)?,
             interact: key("interact", &names.interact)?,
             use_item: keyboard("use_item", &names.use_item)?,

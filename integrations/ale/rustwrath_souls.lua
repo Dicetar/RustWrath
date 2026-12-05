@@ -414,9 +414,11 @@ local function has_offhand_weapon(player)
     return item ~= nil and item:GetClass() == K.ITEM_CLASS_WEAPON
 end
 
--- Elden Ring's two-handing: only a one-handed weapon gains (a two-handed one always is held so).
-local function two_handing_one_hander(player)
-    local item = player:GetEquippedItemBySlot(K.SLOT_MAINHAND)
+-- Elden Ring's two-handing: only a one-handed weapon gains (a two-handed one is made to be held
+-- so). The weapon is the swinging hand's: the main hand's, or (`off`) the off hand's, which the
+-- client's left-hand grip holds in both hands.
+local function two_handing_one_hander(player, off)
+    local item = player:GetEquippedItemBySlot(off and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
     return item ~= nil and item:GetClass() == K.ITEM_CLASS_WEAPON
         and item:GetInventoryType() ~= K.INVTYPE_2HWEAPON
 end
@@ -1193,9 +1195,10 @@ local function on_hit(player, state, fields)
         return
     end
     local mv = math.max(0, math.min(tonumber(fields[2]) or 100, 500)) / 100
-    local grip = (fields[4] == "2" and two_handing_one_hander(player)) and K.TWO_HAND_BONUS or 1
-    -- A dual wielder's off-hand hit: the off weapon's roll, cleave, enchants and rage.
+    -- An off-hand hit (a dual wielder's left hand, or the left-hand weapon held in both hands):
+    -- the off weapon's roll, cleave, enchants and rage.
     local off = fields[5] == "off" and has_offhand_weapon(player)
+    local grip = (fields[4] == "2" and two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
     local hostile = {}
     for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.HIT_REACH_YARDS) or {}) do
         hostile[key(unit:GetGUID())] = unit

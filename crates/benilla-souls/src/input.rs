@@ -18,13 +18,16 @@ use super::{
     SoulsState,
 };
 use crate::bindings::{BindingsState, Input};
-use crate::combat_kit::{resolve_dodge, resolve_press, roll_load, PlayerKit, Press, STAMINA_SCALE};
+use crate::combat_kit::{
+    resolve_dodge, resolve_press, roll_load, GripHand, PlayerKit, Press, STAMINA_SCALE,
+};
 use crate::combat_mode::CombatModeView;
 use crate::combat_playback::{
     play_clip, play_starts, stock_press, submit_and_play, ActionPhase, CombatPlaybackState, Defense,
 };
 use crate::combat_profiles::CombatProfiles;
 use crate::creature_anim::{move_flags, ActionAnim, PlaySeq};
+use crate::entities::GripStow;
 use crate::net::SelfPlayer;
 use crate::player::Player;
 use crate::ui_script::UiKeyboardCapture;
@@ -72,11 +75,17 @@ const ANIM_SHIELD_BLOCK: u16 = 24;
 /// - A `Shift+` bind's press needs Shift down; a plain bind whose key also has a `Shift+` bind
 ///   needs Shift up, for its press and its hold. A `Shift+` bind's hold ignores Shift, so letting
 ///   go of Shift mid-charge keeps the charge.
+///
+/// - With a chord key set ([`Self::without_chords`]) and held, the grip chords' two keys read as
+///   up: held interact + a mouse button switches the grip ([`grip_toggle`]) and must not also
+///   swing or raise the guard.
 pub(super) struct KeyRead<'a> {
     keys: &'a ButtonInput<KeyCode>,
     mouse: &'a ButtonInput<MouseButton>,
     capture: &'a UiKeyboardCapture,
     er: &'a ErControls,
+    /// The chord's held key and its two pressed keys.
+    chord: Option<(SoulsKey, [SoulsKey; 2])>,
 }
 
 impl<'a> KeyRead<'a> {
@@ -91,7 +100,28 @@ impl<'a> KeyRead<'a> {
             mouse,
             capture,
             er,
+            chord: None,
         }
+    }
+
+    /// The same read with the grip chords' keys taken out while interact is held; nothing
+    /// changes with the grip switch off.
+    pub(super) fn without_chords(mut self, config: &SoulsConfig) -> Self {
+        let binds = config.binds;
+        self.chord = config
+            .features
+            .two_hand
+            .then_some((binds.interact, [binds.grip_right, binds.grip_left]));
+        self
+    }
+
+    /// The chords' held key is down.
+    fn chord_held(&self, held: SoulsKey) -> bool {
+        !self.capture.typing
+            && match held {
+                SoulsKey::Key(code) => self.keys.pressed(code),
+                SoulsKey::Mouse(button) => self.mouse.pressed(button),
+            }
     }
 
     fn eaten(&self, key: SoulsKey) -> bool {
@@ -99,9 +129,21 @@ impl<'a> KeyRead<'a> {
             self.keys.pressed(KeyCode::SuperLeft) || self.keys.pressed(KeyCode::SuperRight);
         super_down
             || self.capture.typing
+            || self
+                .chord
+                .is_some_and(|(held, pressed)| pressed.contains(&key) && self.chord_held(held))
             || match key {
                 SoulsKey::Key(code) => self.capture.consumed.contains(&code),
                 SoulsKey::Mouse(button) => self.er.active() && !self.er.claims_mouse(button),
+            }
+    }
+
+    /// A key went down this frame, read raw behind the typing gate and the layout's claim.
+    fn key_just_pressed(&self, key: SoulsKey) -> bool {
+        !self.eaten(key)
+            && match key {
+                SoulsKey::Key(code) => self.keys.just_pressed(code),
+                SoulsKey::Mouse(button) => self.mouse.just_pressed(button),
             }
     }
 
@@ -320,9 +362,15 @@ pub(super) fn in_parry_window(kit: &Kit, playback: &CombatPlaybackState) -> bool
     })
 }
 
-/// The grip key: hold a one-handed weapon in both hands, or back in one. As in Elden Ring the
-/// switch waits for the hands to be free: nothing running, not guarding. The kit swaps to the
-/// weapon's two-handed moveset on the spot (the profiles recompile from the new generation).
+/// The grip switch, as Elden Ring's: any weapon in one hand or in both.
+///
+/// - The grip key, or held interact + `grip_right`: the right-hand weapon between one hand and
+///   both.
+/// - Held interact + `grip_left`: the left-hand weapon in both hands, or back.
+///
+/// The switch waits for the hands to be free: nothing running, not guarding. The kit swaps to the
+/// held weapon's moveset for that grip on the spot (the profiles recompile from the new
+/// generation), and [`grip_stow`] puts the other hand's item away.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn grip_toggle(
     raw: (
@@ -338,12 +386,19 @@ pub(super) fn grip_toggle(
     mut kit: ResMut<PlayerKit>,
 ) {
     let (keys, mouse, capture, er) = raw;
-    if !souls_on(&view)
-        || !config.features.two_hand
-        || !KeyRead::new(&keys, &mouse, &capture, &er).just_pressed(config.binds.grip)
-    {
+    if !souls_on(&view) || !config.features.two_hand {
         return;
     }
+    let binds = config.binds;
+    let input = KeyRead::new(&keys, &mouse, &capture, &er);
+    let chord = |key| input.chord_held(binds.interact) && input.key_just_pressed(key);
+    let hand = if input.just_pressed(binds.grip) || chord(binds.grip_right) {
+        GripHand::Right
+    } else if chord(binds.grip_left) {
+        GripHand::Left
+    } else {
+        return;
+    };
     let busy = souls.guarding
         || playback
             .engine
@@ -353,8 +408,29 @@ pub(super) fn grip_toggle(
         info!("souls: grip switch waits for free hands");
         return;
     }
-    if kit.toggle_grip().is_none() {
-        info!("souls: a two-handed weapon has only the one grip");
+    if !kit.switch_grip(hand) {
+        info!("souls: no weapon in that hand to switch the grip of");
+    }
+}
+
+/// Where the grip leaves our own hand items ([`PlayerKit::grip_stow`]), kept on the player for
+/// the equipment resolve; off with the mode, so stock play shows every item where it is worn.
+pub(super) fn grip_stow(
+    mut commands: Commands,
+    view: Res<CombatModeView>,
+    kit: Res<PlayerKit>,
+    me: Query<(Entity, Option<&GripStow>), With<SelfPlayer>>,
+) {
+    let Ok((entity, current)) = me.single() else {
+        return;
+    };
+    let wanted = if souls_on(&view) {
+        kit.grip_stow()
+    } else {
+        GripStow::default()
+    };
+    if current.copied().unwrap_or_default() != wanted {
+        commands.entity(entity).insert(wanted);
     }
 }
 
@@ -404,7 +480,7 @@ pub(super) fn souls_input(
     let Ok(entity) = me.single() else {
         return;
     };
-    let input = KeyRead::new(&keys, &mouse, &capture, &er);
+    let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
     let t = time.elapsed_secs();
     let dt = time.delta_secs();
     let features = config.features;

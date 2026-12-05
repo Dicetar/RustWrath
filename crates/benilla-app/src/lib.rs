@@ -242,7 +242,7 @@ pub mod souls_seam {
     }
     pub mod combat_kit {
         pub use crate::combat_kit::{
-            resolve_dodge, resolve_press, roll_load, PlayerKit, Press, STAMINA_SCALE,
+            resolve_dodge, resolve_press, roll_load, GripHand, PlayerKit, Press, STAMINA_SCALE,
         };
     }
     pub mod combat_mode {
@@ -264,7 +264,9 @@ pub mod souls_seam {
         };
     }
     pub mod entities {
-        pub use crate::entities::{overhead_anchor, BoneAttach, HandKeyBones, OverheadFallback};
+        pub use crate::entities::{
+            overhead_anchor, BoneAttach, GripStow, HandKeyBones, OverheadFallback,
+        };
         pub mod mount {
             pub use crate::entities::mount::MountChild;
         }

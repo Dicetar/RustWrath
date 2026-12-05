@@ -127,7 +127,7 @@ pub(super) fn ranged_stance(
         }
         return;
     }
-    let input = KeyRead::new(&keys, &mouse, &capture, &er);
+    let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
     if input.just_pressed(config.binds.ranged) {
         souls.ranged = !souls.ranged;
         let state = if souls.ranged {

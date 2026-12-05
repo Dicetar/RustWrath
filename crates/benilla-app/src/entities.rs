@@ -90,7 +90,7 @@ pub(crate) use attach::equip_slot;
 pub use equipment::HeldAttached;
 pub use equipment::ItemDisplays;
 pub(crate) use equipment::{attach_id, DressKey};
-pub use equipment::{BoneAttach, Equipment, HandKeyBones};
+pub use equipment::{BoneAttach, Equipment, GripStow, HandKeyBones};
 // Only the tests that build a `DressKey` name this type.
 #[cfg(test)]
 pub(crate) use equipment::ItemModelKind;

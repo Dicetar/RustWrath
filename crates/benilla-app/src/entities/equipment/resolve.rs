@@ -110,6 +110,8 @@ pub(in crate::entities) struct ResolveKey {
     visual_sheath: Option<[u8; 2]>,
     nocked: Option<u32>,
     latched: bool,
+    /// The Souls grip's placement of our own hand items.
+    grip: super::GripStow,
 }
 
 /// The item entries a player's resolve last looked up, by visible slot and by quiver bag slot.
@@ -201,7 +203,8 @@ pub(in crate::entities) fn resolve_equipment(
         Option<&HeldItems>,
         Option<&Wielded>,
         Option<&Equipment>,
-        Option<&VisualSheath>,
+        // Paired: a query tuple holds fifteen.
+        (Option<&VisualSheath>, Option<&super::GripStow>),
         Option<&crate::creature_anim::CommittedSheath>,
         Option<&NockedAmmo>,
         Has<NockLatch>,
@@ -252,7 +255,7 @@ pub(in crate::entities) fn resolve_equipment(
         current,
         current_wielded,
         current_equipment,
-        visual_sheath,
+        (visual_sheath, grip),
         committed_sheath,
         nocked,
         nock_latched,
@@ -277,6 +280,7 @@ pub(in crate::entities) fn resolve_equipment(
             visual_sheath: visual_sheath.map(|v| v.0),
             nocked: nocked.map(|n| n.display_id),
             latched: nock_latched,
+            grip: grip.copied().unwrap_or_default(),
         };
         if !caches_moved && !store.is_changed() && current_key == Some(&key) {
             continue;
@@ -490,6 +494,8 @@ pub(in crate::entities) fn resolve_equipment(
             // enchant raises a model event drawn or not and `visual` exists only for a placed slot.
             worn[slot] = Some((display, kind, enchant_fold(s, net_entity.kind, slot, read)));
             let live = placement(slot, inv_type, item_sheath, sheath_of(slot, inv_type));
+            // A weapon held in both hands puts the other hand's item away (the Souls grip).
+            let live = key.grip.place(slot, inv_type, item_sheath, live);
             // The hidden hand's weapon stays where the disarm reflex left it (`0x5ff580`).
             let attach = if hidden == Some(slot) {
                 if disarm_edge {
@@ -927,6 +933,38 @@ mod tests {
         assert_eq!(placement(0, 21, 3, 0), Some(attach_id::HIP_MAIN));
         assert_eq!(placement(1, 14, 4, 0), Some(attach_id::SHIELD_BACK));
         assert_eq!(placement(0, 21, 3, 1), Some(attach_id::HAND_RIGHT));
+    }
+
+    /// The Souls grip moves only what is drawn: the other hand's item goes where its sheath is,
+    /// and a left-hand weapon held in both hands goes to the right hand.
+    #[test]
+    fn the_souls_grip_puts_the_other_hands_item_away() {
+        use super::super::GripStow;
+        use attach_id::*;
+        let drawn = |slot, inv_type| placement(slot, inv_type, 3, 1);
+        // The right-hand weapon in both hands: a shield to the back, an off-hand sword to its hip.
+        let right = GripStow {
+            off: true,
+            ..Default::default()
+        };
+        assert_eq!(right.place(0, 21, 3, drawn(0, 21)), Some(HAND_RIGHT));
+        assert_eq!(right.place(1, 14, 4, Some(SHIELD)), Some(SHIELD_BACK));
+        assert_eq!(right.place(1, 22, 3, drawn(1, 22)), Some(HIP_OFF));
+        // The left-hand weapon in both hands: it takes the right hand, the other goes away.
+        let left = GripStow {
+            main: true,
+            off_right: true,
+            ..Default::default()
+        };
+        assert_eq!(left.place(0, 21, 3, drawn(0, 21)), Some(HIP_MAIN));
+        assert_eq!(left.place(1, 22, 3, drawn(1, 22)), Some(HAND_RIGHT));
+        // Sheathed, nothing moves; no grip, nothing moves.
+        assert_eq!(left.place(1, 22, 3, Some(HIP_OFF)), Some(HIP_OFF));
+        assert_eq!(left.place(0, 21, 3, None), None);
+        assert_eq!(
+            GripStow::default().place(1, 14, 4, Some(SHIELD)),
+            Some(SHIELD)
+        );
     }
 
     /// The 3.3.5 attach table, pinned per weapon class: `GEOCOMPONENTLINKS` `Types.h` and

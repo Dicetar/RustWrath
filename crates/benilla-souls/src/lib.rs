@@ -102,6 +102,7 @@ impl Plugin for SoulsPlugin {
                 Update,
                 (
                     input::grip_toggle,
+                    input::grip_stow,
                     input::souls_input,
                     ranged::ranged_stance,
                     targets::toggle_lock,

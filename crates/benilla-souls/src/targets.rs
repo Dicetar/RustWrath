@@ -444,7 +444,12 @@ pub(super) fn resolve_hits(
         if link.reporting() && !struck.is_empty() {
             struck.sort_by(|a, b| a.0.total_cmp(&b.0));
             let guids: Vec<u64> = struck.iter().map(|(_, guid)| *guid).collect();
-            let hand = super::server::swing_hand(&action.name, index, kit.dual_wielding());
+            // The left-hand weapon held in both hands swings every blow.
+            let hand = if kit.off_in_both_hands() {
+                super::server::Hand::Off
+            } else {
+                super::server::swing_hand(&action.name, index, kit.dual_wielding())
+            };
             link.report_hit(hit.motion_value.0, &guids, kit.two_handing(), hand);
         }
     }

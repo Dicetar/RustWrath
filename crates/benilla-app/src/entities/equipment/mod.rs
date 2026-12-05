@@ -203,6 +203,43 @@ pub struct HandKeyBones {
     pub thumbs: [Option<u16>; 2],
 }
 
+/// The Souls grip's say over where our own drawn hand items hang
+/// ([`crate::combat_kit::PlayerKit::grip_stow`]): with a weapon held in both hands the other
+/// hand's item is put away where its sheath is, as Elden Ring puts it on the back. Absent or
+/// default, the sheath state alone places them. The server is told nothing: it is a local pose.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct GripStow {
+    /// The main-hand item is put away.
+    pub main: bool,
+    /// The off-hand item is put away.
+    pub off: bool,
+    /// The off-hand weapon is in the right hand, where the two-handed clips hold a weapon.
+    pub off_right: bool,
+}
+
+impl GripStow {
+    /// A drawn hand item's attachment under this grip: `live` unless the grip moves it.
+    pub(in crate::entities) fn place(
+        self,
+        slot: usize,
+        inv_type: u32,
+        item_sheath: u8,
+        live: Option<u16>,
+    ) -> Option<u16> {
+        use attach_id::{HAND_LEFT, HAND_RIGHT, SHIELD};
+        // Only what is drawn: a stowed or frozen item is already where it belongs.
+        if !matches!(live, Some(HAND_RIGHT | HAND_LEFT | SHIELD)) {
+            return live;
+        }
+        match slot {
+            0 if self.main => placement(slot, inv_type, item_sheath, 0),
+            1 if self.off_right => Some(HAND_RIGHT),
+            1 if self.off => placement(slot, inv_type, item_sheath, 0),
+            _ => live,
+        }
+    }
+}
+
 /// The item models spawned for a unit: the [`HeldItems`] they were built from and each slot's root.
 #[derive(Component, Default)]
 pub struct HeldAttached {

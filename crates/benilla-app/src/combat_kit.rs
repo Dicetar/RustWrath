@@ -11,11 +11,16 @@
 //!
 //! **The weapon.** The weapon fought with ([`fighting_weapon`]: the main hand, else the ranged
 //! slot, else the fists) picks `kits/{name}.kit` from `scripts/combat-kits.csv`, which maps every
-//! WoW weapon subclass to an Elden Ring moveset. A one-handed weapon can be held in both hands
-//! (the Souls grip key, [`PlayerKit::toggle_grip`]): its `kits/{name}-twohand.kit`, the same
-//! weapon's two-handed moveset, and the server's two-hand damage bonus.
+//! WoW weapon subclass to an Elden Ring moveset.
 //!
-//! **Dual wielding** ([`PlayerKit::dual_wielding`]): a weapon in each hand, the main one held in
+//! **The grip** ([`PlayerKit::switch_grip`], the Souls grip chords). As in Elden Ring any weapon
+//! is held in one hand or in both. A one-handed weapon in both hands swings its
+//! `kits/{name}-twohand.kit`, the same weapon's two-handed moveset, with the server's two-hand
+//! damage bonus; a two-handed weapon in one hand swings its `kits/{name}-onehand.kit`. The
+//! left-hand weapon can be the one held in both hands: its kit is the moveset, every swing is the
+//! off hand's, and the right-hand weapon is put away ([`PlayerKit::grip_stow`]).
+//!
+//! **Dual wielding** ([`PlayerKit::dual_wielding`]): a weapon in each hand, each held in
 //! one hand. Two weapon types swing the off weapon's own left-hand chain, its kit's `LeftLight…`
 //! rows merged into the main kit ([`with_left_hand`]); the same type is power stance, the main
 //! kit's own `PairedLight…` rows first ([`PlayerKit::power_stance`]).
@@ -62,17 +67,28 @@ pub struct PlayerKit {
     /// The weapon fought with: `(class, subclass)` ([`fighting_weapon`]).
     selected_main: Option<(u8, u8)>,
     selected_weapon: u64,
-    /// The grip key's choice: hold a one-handed weapon in both hands.
-    two_handing: bool,
+    /// The right-hand weapon's chosen grip: both hands (`true`) or one. `None` is the grip the
+    /// weapon is made for.
+    right_grip: Option<bool>,
+    /// The left-hand weapon is the one held in both hands.
+    left_both: bool,
     /// What the off hand holds, `(class, subclass)`: a weapon, a shield (armour) or a held item.
     selected_off: Option<(u8, u8)>,
+}
+
+/// The hand whose weapon a grip chord switches ([`PlayerKit::switch_grip`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GripHand {
+    Right,
+    Left,
 }
 
 impl PlayerKit {
     /// Read the file again; a changed result bumps the generation. Dual wielding two weapon types
     /// takes the off-hand weapon's left-hand chain ([`with_left_hand`]).
     pub(crate) fn reload(&mut self) {
-        let mut kit = read_kit(self.selected_main, self.two_handing());
+        let (weapon, both) = self.wielded();
+        let mut kit = read_kit(weapon, both);
         if self.dual_wielding() && !self.power_stance() {
             if let Some(off) = read_off_kit(self.off_weapon()) {
                 kit = kit.map(|main| with_left_hand(main, &off));
@@ -84,24 +100,55 @@ impl PlayerKit {
         }
     }
 
-    /// A one-handed weapon held in both hands. A two-handed weapon is always held so, and is not
+    /// The weapon whose kit is swung, and whether it is in both hands.
+    fn wielded(&self) -> (Option<(u8, u8)>, bool) {
+        if self.off_in_both_hands() {
+            (self.off_weapon(), true)
+        } else {
+            (self.selected_main, self.main_in_both_hands())
+        }
+    }
+
+    /// The right-hand weapon (or the fists) is in both hands: by choice, else as it is made.
+    fn main_in_both_hands(&self) -> bool {
+        !self.off_in_both_hands()
+            && weapon_row(self.selected_main).is_some_and(|row| self.right_grip.unwrap_or(row.two))
+    }
+
+    /// The left-hand weapon is in both hands and swings: every hit is the off hand's
+    /// ([`Self::grip_stow`] puts the right-hand weapon away).
+    pub fn off_in_both_hands(&self) -> bool {
+        self.left_both && self.off_weapon().is_some()
+    }
+
+    /// A one-handed weapon held in both hands. A two-handed weapon held as it is made is not
     /// counted: the server's two-hand bonus is for the switch, as Elden Ring's is.
     pub fn two_handing(&self) -> bool {
-        self.two_handing && weapon_row(self.selected_main).is_some_and(|row| !row.two)
+        let (weapon, both) = self.wielded();
+        both && weapon_row(weapon).is_some_and(|row| !row.two)
     }
 
-    /// The weapon is in both hands: a two-handed one always, a one-handed one by the grip key.
+    /// A weapon is in both hands: the right-hand one or the left-hand one.
     pub fn held_in_both_hands(&self) -> bool {
-        weapon_row(self.selected_main).is_some_and(|row| row.two || self.two_handing)
+        self.wielded().1
     }
 
-    /// A weapon in each hand, the main one held in one hand: the guard bind attacks with the
-    /// left hand instead of guarding, as Elden Ring's left-hand button does.
+    /// A weapon in each hand, each held in one hand: the guard bind attacks with the left hand
+    /// instead of guarding, as Elden Ring's left-hand button does.
     pub fn dual_wielding(&self) -> bool {
-        self.off_weapon().is_some()
-            && self.selected_main.is_some()
-            && weapon_row(self.selected_main).is_some_and(|row| !row.two)
-            && !self.two_handing
+        self.off_weapon().is_some() && self.selected_main.is_some() && !self.held_in_both_hands()
+    }
+
+    /// Where the grip leaves the held items ([`crate::entities::GripStow`]): with a weapon in
+    /// both hands the other hand's item is put away, and a left-hand weapon so held moves to the
+    /// right hand, where the two-handed clips hold a weapon.
+    pub fn grip_stow(&self) -> crate::entities::GripStow {
+        let off_both = self.off_in_both_hands();
+        crate::entities::GripStow {
+            main: off_both,
+            off: self.main_in_both_hands() && self.selected_main.is_some(),
+            off_right: off_both,
+        }
     }
 
     /// The off hand's weapon; a shield, a held item or nothing is `None`.
@@ -123,22 +170,50 @@ impl PlayerKit {
         self.dual_wielding() || (self.selected_main.is_none() && self.selected_off.is_none())
     }
 
-    /// The grip key: switch a one-handed weapon between one and both hands. Returns the new
-    /// grip, or `None` when the weapon has only one (a two-handed weapon).
-    pub fn toggle_grip(&mut self) -> Option<bool> {
-        let row = weapon_row(self.selected_main).filter(|row| !row.two)?;
-        self.two_handing = !self.two_handing;
+    /// A grip chord, as Elden Ring's: `Right` switches the right-hand weapon between one hand and
+    /// both; `Left` takes the left-hand weapon in both hands, or lets it go. Taking one weapon in
+    /// both hands lets go of the other. `false` when that hand has no weapon to switch (a shield
+    /// or nothing in the left hand).
+    pub fn switch_grip(&mut self, hand: GripHand) -> bool {
+        if !self.set_grip(hand) {
+            return false;
+        }
         self.reload();
+        let (weapon, both) = self.wielded();
         info!(
             "souls: {} held {}",
-            row.weapon,
-            if self.two_handing {
-                "in both hands"
-            } else {
-                "in one hand"
+            weapon_row(weapon).map_or("weapon", |row| row.weapon),
+            match (both, self.off_in_both_hands()) {
+                (true, true) => "in both hands (the left-hand weapon)",
+                (true, false) => "in both hands",
+                (false, _) => "in one hand",
             }
         );
-        Some(self.two_handing)
+        true
+    }
+
+    /// [`Self::switch_grip`]'s choice, without the kit read.
+    fn set_grip(&mut self, hand: GripHand) -> bool {
+        match hand {
+            GripHand::Right => {
+                if weapon_row(self.selected_main).is_none() {
+                    return false;
+                }
+                // From the left-hand weapon in both hands, straight to the right-hand one.
+                let both = self.left_both || !self.main_in_both_hands();
+                self.left_both = false;
+                self.right_grip = Some(both);
+            }
+            GripHand::Left => {
+                if self.off_weapon().is_none() {
+                    return false;
+                }
+                self.left_both = !self.left_both;
+                // Either way the right-hand weapon goes back to the grip it is made for.
+                self.right_grip = None;
+            }
+        }
+        true
     }
 }
 
@@ -158,6 +233,8 @@ const WEAPON_KITS: &str = include_str!("../../../scripts/combat-kits.csv");
 const UNARMED: u8 = 255;
 /// The two-handed kit of a one-handed row is `{name}{TWO_HAND_SUFFIX}.kit`.
 const TWO_HAND_SUFFIX: &str = "-twohand";
+/// The one-handed kit of a two-handed row is `{name}{ONE_HAND_SUFFIX}.kit`.
+const ONE_HAND_SUFFIX: &str = "-onehand";
 
 /// A row of [`WEAPON_KITS`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -220,6 +297,10 @@ pub(crate) fn select_player_kit(
         .equipment(crate::items::EQUIPMENT_SLOT_MAINHAND)
     });
     if main != kit.selected_main || weapon != kit.selected_weapon || off != kit.selected_off {
+        // Another item in the left hand is not the one that was held in both.
+        if off != kit.selected_off {
+            kit.left_both = false;
+        }
         kit.selected_main = main;
         kit.selected_weapon = weapon;
         kit.selected_off = off;
@@ -335,23 +416,22 @@ fn merged_ids(actions: &[KitAction], name: &str) -> Option<ActionId> {
         .map(|action| action.id)
 }
 
-/// The weapon's kit (its two-handed one when `two_handing`), then the weapon's one-handed kit,
-/// then player.kit, then the stock profiles.
-fn read_kit(main: Option<(u8, u8)>, two_handing: bool) -> Option<Kit> {
+/// The weapon's kit for the grip (`both` hands or one), then the kit of the grip the weapon is
+/// made for, then player.kit, then the stock profiles.
+fn read_kit(weapon: Option<(u8, u8)>, both: bool) -> Option<Kit> {
     let fallback = crate::local_state::player_kit_path()?;
-    read_kit_at(main, two_handing, &fallback)
+    read_kit_at(weapon, both, &fallback)
 }
 
-fn read_kit_at(
-    main: Option<(u8, u8)>,
-    two_handing: bool,
-    fallback: &std::path::Path,
-) -> Option<Kit> {
+fn read_kit_at(weapon: Option<(u8, u8)>, both: bool, fallback: &std::path::Path) -> Option<Kit> {
     let kits = fallback.parent().map(|parent| parent.join("kits"));
     let mut paths = Vec::new();
-    if let (Some(row), Some(kits)) = (weapon_row(main), kits) {
-        if two_handing && !row.two {
-            paths.push(kits.join(format!("{}{TWO_HAND_SUFFIX}.kit", row.name)));
+    if let (Some(row), Some(kits)) = (weapon_row(weapon), kits) {
+        // The other grip's moveset is its own file beside the weapon's.
+        match (row.two, both) {
+            (false, true) => paths.push(kits.join(format!("{}{TWO_HAND_SUFFIX}.kit", row.name))),
+            (true, false) => paths.push(kits.join(format!("{}{ONE_HAND_SUFFIX}.kit", row.name))),
+            _ => {}
         }
         paths.push(kits.join(format!("{}.kit", row.name)));
     }
@@ -618,9 +698,17 @@ mod tests {
             Some("dagger-twohand")
         );
         assert_eq!(label(Some((2, 15)), false).as_deref(), Some("dagger"));
-        // A two-handed weapon has one grip: the switch does not look for a second kit.
+        // A two-handed weapon's own kit is its two-handed one; in one hand it takes its
+        // one-handed kit, when there is one.
         write("sword-two");
         write("sword-two-twohand");
+        assert_eq!(label(Some((2, 8)), true).as_deref(), Some("sword-two"));
+        assert_eq!(label(Some((2, 8)), false).as_deref(), Some("sword-two"));
+        write("sword-two-onehand");
+        assert_eq!(
+            label(Some((2, 8)), false).as_deref(),
+            Some("sword-two-onehand")
+        );
         assert_eq!(label(Some((2, 8)), true).as_deref(), Some("sword-two"));
         assert_eq!(label(Some((2, 7)), false).as_deref(), Some("test kit"));
         write("unarmed");
@@ -820,10 +908,10 @@ end
     fn dual_wielding_needs_a_one_handed_main_weapon_held_in_one_hand() {
         let sword = Some((2, 7));
         let dagger = Some((2, 15));
-        let kit = |main, off, two_handing| PlayerKit {
+        let kit = |main, off, two_handing: bool| PlayerKit {
             selected_main: main,
             selected_off: off,
-            two_handing,
+            right_grip: two_handing.then_some(true),
             ..Default::default()
         };
         assert!(kit(sword, dagger, false).dual_wielding());
@@ -849,6 +937,82 @@ end
         assert!(!left(sword, None), "an empty left hand");
         assert!(left(None, None), "the fists");
         assert!(!left(None, shield), "a shield and a bare right hand");
+    }
+
+    /// Elden Ring's grip: either hand's weapon in one hand or both, whatever it is made for.
+    #[test]
+    fn the_grip_chords_take_either_weapon_in_both_hands() {
+        use crate::entities::GripStow;
+        let (sword, dagger, greatsword) = (Some((2, 7)), Some((2, 15)), Some((2, 8)));
+        let shield = Some((4, 6));
+        let held = |main, off| PlayerKit {
+            selected_main: main,
+            selected_off: off,
+            ..Default::default()
+        };
+        // Sword and dagger: each in its hand.
+        let mut kit = held(sword, dagger);
+        assert_eq!(kit.wielded(), (sword, false));
+        assert_eq!(kit.grip_stow(), GripStow::default());
+        // The right chord: the sword in both hands, the dagger put away, the two-hand bonus.
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (sword, true));
+        assert!(kit.two_handing() && kit.held_in_both_hands() && !kit.dual_wielding());
+        assert_eq!(
+            kit.grip_stow(),
+            GripStow {
+                main: false,
+                off: true,
+                off_right: false
+            }
+        );
+        // The left chord from there: the dagger in both hands, in the right hand's place.
+        assert!(kit.set_grip(GripHand::Left));
+        assert_eq!(kit.wielded(), (dagger, true));
+        assert!(kit.off_in_both_hands() && kit.two_handing() && !kit.dual_wielding());
+        assert_eq!(
+            kit.grip_stow(),
+            GripStow {
+                main: true,
+                off: false,
+                off_right: true
+            }
+        );
+        // The right chord from there goes straight to the sword in both hands.
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (sword, true));
+        assert!(!kit.off_in_both_hands());
+        // And again: back to a weapon in each hand.
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (sword, false));
+        assert!(kit.dual_wielding());
+        // The left chord twice: taken and let go.
+        assert!(kit.set_grip(GripHand::Left));
+        assert!(kit.set_grip(GripHand::Left));
+        assert_eq!(kit.wielded(), (sword, false));
+        assert_eq!(kit.grip_stow(), GripStow::default());
+
+        // A shield or an empty left hand has nothing to take in both hands.
+        assert!(!held(sword, shield).set_grip(GripHand::Left));
+        assert!(!held(sword, None).set_grip(GripHand::Left));
+        // A shield goes away while the sword is in both hands.
+        let mut kit = held(sword, shield);
+        assert!(kit.set_grip(GripHand::Right));
+        assert!(kit.grip_stow().off);
+
+        // A two-handed weapon is made for both hands, with no bonus; the chord takes it in one.
+        let mut kit = held(greatsword, None);
+        assert_eq!(kit.wielded(), (greatsword, true));
+        assert!(!kit.two_handing());
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (greatsword, false));
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (greatsword, true));
+        // The fists, as before: both hands by the chord.
+        let mut kit = held(None, None);
+        assert!(kit.set_grip(GripHand::Right));
+        assert_eq!(kit.wielded(), (None, true));
+        assert!(!kit.grip_stow().off, "nothing to put away");
     }
 
     /// A light press continues the running action's chain and otherwise opens it; a dodge press
