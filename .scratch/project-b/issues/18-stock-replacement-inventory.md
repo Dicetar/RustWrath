@@ -336,6 +336,12 @@ Smallest missing rows:
 - World map quest objective display live verification: `QuestMapUpdateAllQuests` and `QuestPOIBlobFrame` are implemented in `crates/benilla-ui/src/script/quest_poi.rs`; live world-map blob rendering remains unverified.
 - GameObject objective names live verification: source coverage is landed (`oc/quest-go-name`); live quest log observation remains unverified.
 
+### 2026-12-02 combat-log swing reconciliation
+
+The former swing gap is already landed and is no longer an implementation slice. `SMSG_ATTACKERSTATEUPDATE` decodes to `ServerEvent::AttackerState` in `crates/benilla-protocol-wrath/src/gameplay.rs:2315-2331,4491`; `crates/benilla-app/src/wrath.rs:3978-4000` owns the scoped bounded `WrathSwing` queue and records overflow; and `crates/benilla-app/src/ui_script/wrath_combat_log_feed.rs:478-526,1665-1939` classifies rows and emits stock `SWING_DAMAGE` or `SWING_MISSED` tuples. Focused feed coverage exercises damage, block, absorb/resist, dodge, parry and retired melee-spell rows. This is SOURCE-OBSERVED plus focused-test evidence, with no new implementation or test run in this inventory pass.
+
+The remaining acceptance is runtime: observe filtered `COMBAT_LOG_EVENT` delivery and the stock `Blizzard_CombatLog.lua` history walk in the owner client. Class-specific combat outcomes and the separate aura `RAID` policy gap remain open.
+
 ### Chat, combat log, unit frames, social and guild
 
 | Stock feature | Status | Evidence | File or "missing" | What our host/consumer does |
@@ -345,7 +351,7 @@ Smallest missing rows:
 | Channel join/leave/list and numbered slots | WORKING | `ui_chat/channels.rs::an_ordinary_zone_joins_general_and_local_defense` | `crates/benilla-app/src/ui_chat/channels.rs`, `slots.rs`; stock `ChatFrame.lua` | Zone-driven auto-join, custom channel verbs, server `ChannelNotify` confirmation and slot reuse |
 | Whispers and offline targets | WORKING | `ui_chat/tests.rs::a_received_whisper_triggers_replying_to_tells` | `crates/benilla-app/src/ui_chat/net.rs` (`on_whisper_refusal`); stock `ChatFrame.lua` | Whisper refusal packets print the not-found/wrong-faction lines; ignored senders get `CMSG_CHAT_IGNORED` |
 | Chat filters, languages and addon lane | WORKING | `ui_chat/net.rs::addon_chat_never_reaches_the_chat_window` | `crates/benilla-app/src/ui_chat/net.rs` (`chat`), `language.rs`; stock `ChatFrame.lua` | Addon traffic fires `CHAT_MSG_ADDON` without rendering; language headers and GM mode are applied |
-| Combat log frame (COMBAT_LOG_EVENT_UNFILTERED) | PARTIAL | `wrath_combat_log_feed.rs::party_kill_event_has_the_eight_wrath_combat_log_values`; current `feed` | `crates/benilla-app/src/ui_script/wrath_combat_log_feed.rs`; stock `Blizzard_CombatLog/Blizzard_CombatLog.lua` | The feed now emits `PARTY_KILL`, `SWING_DAMAGE`, `SWING_MISSED`, `SPELL_DAMAGE`, `SPELL_MISSED`, `SPELL_HEAL`, and `SPELL_ENERGIZE` from decoded server rows. Source coverage is landed; rendered stock-frame behavior remains unproven without a live run. Evidence: `f902a884c`, `7e4628ca1`, `519095eb3`, `9b8ba646c`, `cd95c37d9`, `bdf7391cd`. |
+| Combat log frame (COMBAT_LOG_EVENT_UNFILTERED) | PARTIAL | `wrath_combat_log_feed.rs::party_kill_event_has_the_eight_wrath_combat_log_values`; focused swing tests; current `feed` | `crates/benilla-app/src/ui_script/wrath_combat_log_feed.rs`; stock `Blizzard_CombatLog/Blizzard_CombatLog.lua` | The feed emits `PARTY_KILL`, `SWING_DAMAGE`, `SWING_MISSED`, `SPELL_DAMAGE`, `SPELL_MISSED`, `SPELL_HEAL`, and `SPELL_ENERGIZE` from decoded server rows. Source producers and history API are landed; rendered stock-frame behavior remains unproven without a live run. Evidence: `f902a884c`, `7e4628ca1`, `519095eb3`, `9b8ba646c`, `cd95c37d9`, `bdf7391cd`, `oc/wrath-combat-log-swing` source and focused tests. |
 | Combat log filter and history API | PARTIAL | `benilla-ui/src/script/combat_log.rs::record_unfiltered`, `CombatLogState`; `benilla-ui/src/script/tick.rs::fire_event_into` | `crates/benilla-ui/src/script/combat_log.rs`; stock `Blizzard_CombatLog.lua` | `fire_event_into` records every unfiltered tuple; the `VecDeque` history, retention pruning, filtered count/cursor/current-entry queries, and GUID selector matching are source-backed. CI/runtime execution is absent, so the stock history walk remains unproven. Evidence: `681426a2b`, `8a78e95ef`. |
 | Combat log retention (combatLogRetentionTime) | WORKING | `combat_log.rs::retention_round_trips_from_the_stock_default` | `crates/benilla-ui/src/script/combat_log.rs`; stock `Blizzard_CombatLog.lua` | Getter/setter follow the registered CVar or the 300s fallback, including read-only refusal |
 | Player frame (health/power/level/class/status) | WORKING | SOURCE-OBSERVED | `crates/benilla-ui/src/script/unit.rs`, `wrath_unit.rs`, `crates/benilla-app/src/ui_unit/*`; stock `Interface/FrameXML/PlayerFrame.lua` | Unit tokens, GUIDs, health/power and power type come from the model and Wrath host getters |
@@ -369,9 +375,9 @@ Smallest remaining runtime checks:
 1. **GameObject objective names.** A GameObject objective's leaderboard line wears `...` in
    `crates/benilla-ui/src/script/quest_log.rs`; the app already owns the template name. Ticket
    `oc/quest-go-name`.
-2. **Combat-log swing damage/miss.** `wrath_combat_log_feed.rs` emits only `PARTY_KILL`; feed the
-   decoded `SMSG_ATTACKERSTATEUPDATE` as `SWING_DAMAGE`/`SWING_MISSED`. Ticket
-   `oc/wrath-combat-log-swing`; this is also the issue 25 combat-log gap.
+2. **Combat-log stock-frame runtime proof.** The swing producer and history API are source-backed;
+   owner runtime observation is still needed for filtered `COMBAT_LOG_EVENT` delivery and the
+   stock `Blizzard_CombatLog.lua` history walk.
 3. **Trade/mail/auction app-level UI coverage.** The inbound seams and verb tests exist, but the
    three stock frames have no app-level `ui_script` case like bags/bank/merchant. Ticket
    `oc/economy-ui-coverage`.
