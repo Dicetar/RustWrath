@@ -162,6 +162,46 @@ pub(super) struct Missile {
     /// The caster's ranged-weapon `SpellVisual`, resolved at GO, so a basic shot's impact kit
     /// resolves even if the caster despawns mid-flight.
     weapon_visual: Option<u32>,
+    /// A creature's bolt at us that the Souls judge takes (`crate::souls::bolts`); `None` flies
+    /// stock.
+    bolt: Option<BoltFlight>,
+    /// A straight bolt that missed flies on along its last heading for the seconds left, then
+    /// goes: its velocity and the time.
+    overshoot: Option<(Vec3, f32)>,
+}
+
+/// A judged bolt's flight: whose it is, and for a straight one the point it flies at, which
+/// drifts toward us no faster than [`crate::souls::bolts::IncomingBolts::steer`].
+#[derive(Clone, Copy)]
+struct BoltFlight {
+    caster: u64,
+    straight: Option<Vec3>,
+}
+
+/// A straight bolt that missed flies on this long before it goes.
+const OVERSHOOT_SECONDS: f32 = 0.5;
+
+/// Whether the Souls judge takes this shot: a creature's harmful bolt that hit us on the wire,
+/// while the judge is on. A straight one starts at `aim`, our body point at launch.
+fn bolt_flight(
+    spawn: &MissileSpawn,
+    target: Entity,
+    aim: Vec3,
+    out: &ArrivalOut,
+) -> Option<BoltFlight> {
+    let bolts = out.bolts.as_deref()?;
+    if !bolts.judging || !spawn.harmful || !out.me.contains(target) {
+        return None;
+    }
+    let caster = out.guids.get(spawn.caster).ok()?.0;
+    if !crate::souls::bolts::is_creature_guid(caster) {
+        return None;
+    }
+    let straight = bolts.straight(spawn.spell_id, spawn.school, spawn.speed);
+    Some(BoltFlight {
+        caster,
+        straight: straight.then_some(aim),
+    })
 }
 
 /// The unit-side inputs of an attachment or marker position read: the base frame, the tables and
@@ -266,6 +306,8 @@ impl PendingMissiles {
             ammo_display_id: None,
             dest_tag: None,
             speed: 40.0,
+            school: 0,
+            harmful: true,
             targets: Vec::new(),
             grounds: Vec::new(),
             weapon_visual: None,
@@ -426,6 +468,11 @@ pub(super) struct ArrivalOut<'w, 's> {
     words: MessageWriter<'w, MissileMiss>,
     /// The units' sequences, whose lengths time a launch's victim clip.
     clips: Query<'w, 's, &'static benilla_assets::ModelAnimations>,
+    /// The Souls judge's bridge: which bolts at us it takes, how straight ones steer, and where
+    /// their arrivals go.
+    bolts: Option<ResMut<'w, crate::souls::bolts::IncomingBolts>>,
+    guids: Query<'w, 's, &'static crate::net::Guid>,
+    me: Query<'w, 's, (), With<crate::net::SelfPlayer>>,
 }
 
 /// The arrival hand-off, by the arms of the reference's per-tick dispatch `0x61e1d0` (module docs).
@@ -559,6 +606,12 @@ fn launch_go(
         let Some(aim) = aim_point(aim_at, units, joints) else {
             continue; // target already gone
         };
+        let bolt = match aim_at {
+            Aim::Unit {
+                target, miss: None, ..
+            } => bolt_flight(&go.spawn, target, aim, out),
+            _ => None,
+        };
         let mut missile = Missile {
             spell_id: go.spawn.spell_id,
             caster: go.spawn.caster,
@@ -576,6 +629,8 @@ fn launch_go(
             // An invisible flight has no parts to wait on.
             parts_spawned: go.key.is_none(),
             weapon_visual: go.spawn.weapon_visual,
+            bolt,
+            overshoot: None,
         };
         launch_flight(&mut missile, launch, aim, out);
         let dir = (aim - launch).normalize_or(-Vec3::Z);
@@ -822,8 +877,19 @@ pub(super) fn move_missiles(
     mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
 ) {
     let dt = time.delta_secs();
+    let steer = out.bolts.as_deref().map_or(0.0, |b| b.steer.max(0.0));
     for (entity, mut missile, mut transform) in &mut missiles {
         missile.age += dt;
+        // A straight bolt that missed flies on, then goes.
+        if let Some((velocity, left)) = missile.overshoot {
+            transform.translation += velocity * dt;
+            if left <= dt {
+                commands.entity(entity).despawn();
+            } else {
+                missile.overshoot = Some((velocity, left - dt));
+            }
+            continue;
+        }
         // A blocked or deflected miss's victim clip, when its time comes (`0x61e30c`).
         if let Some((left, victim_state)) = missile.reaction {
             let left = left - dt;
@@ -845,12 +911,44 @@ pub(super) fn move_missiles(
             }
         };
         missile.last_aim = aim;
+        // A straight bolt flies at its own point, which drifts toward our live body no faster
+        // than the steer; `aim` stays the body, for the arrival's reach test.
+        let live = aim;
+        let at_unit = matches!(missile.aim, Aim::Unit { .. });
+        let aim = match missile.bolt.as_mut() {
+            Some(BoltFlight {
+                straight: Some(point),
+                ..
+            }) if at_unit => {
+                *point += (live - *point).clamp_length_max(steer * dt);
+                *point
+            }
+            _ => aim,
+        };
         let to_target = aim - transform.translation;
         if missile.arrive_in <= dt {
             transform.translation = aim;
             // The arrival stops the flight sound (`0x61e204`); a relaunch's first step starts it
             // again (`0x61e78f`).
             sounds.write(MissileSound::Stop { entity });
+            if let (Some(bolt), Aim::Unit { .. }) = (missile.bolt, missile.aim) {
+                let near = bolt.straight.is_none()
+                    || live.distance(aim) <= crate::souls::bolts::BOLT_HIT_RADIUS_YARDS;
+                if let Some(bolts) = out.bolts.as_deref_mut() {
+                    bolts.arrivals.push(crate::souls::bolts::BoltArrival {
+                        caster: bolt.caster,
+                        spell_id: missile.spell_id,
+                        straight: bolt.straight.is_some(),
+                        near,
+                    });
+                }
+                if !near {
+                    // Past us: no impact, it flies on along its heading and goes.
+                    let velocity = to_target.normalize_or_zero() * missile.speed;
+                    missile.overshoot = Some((velocity, OVERSHOOT_SECONDS));
+                    continue;
+                }
+            }
             if arrival_handoff(&mut missile, aim, &units, &joints, &mut out, &mut play_seq) {
                 if let Some(kit_sound) = missile.missile_sound {
                     sounds.write(MissileSound::Start {
@@ -938,6 +1036,8 @@ mod tests {
             ammo_display_id: None,
             dest_tag: None,
             speed: SPEED,
+            school: 2,
+            harmful: true,
             targets: vec![MissileTarget {
                 unit: target,
                 miss: None,

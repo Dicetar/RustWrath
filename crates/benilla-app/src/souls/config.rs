@@ -32,6 +32,8 @@
 //! server = true       # talk to the server script (integrations/ale/rustwrath_souls.lua): hits
 //!                     # are reported for Souls damage, sprint raises the run speed
 //! enemy_strikes = true # judge the server's telegraphed enemy strikes (dodge, guard, parry)
+//! enemy_projectiles = true # judge creature bolts, arrows and throws aimed at us (dodge, guard;
+//!                     # straight bolts can be side-stepped); the server holds their hit for it
 //! retarget = true     # kit actions pose the player's rig from the Elden Ring clip each row was
 //!                     # read from (benilla-config/combat/player_anims.bin)
 //! retarget_locomotion = true # idle, guard, walk, run, sprint, crouch and airborne play the
@@ -114,6 +116,7 @@ pub struct SoulsFeatures {
     pub two_hand: bool,
     pub server: bool,
     pub enemy_strikes: bool,
+    pub enemy_projectiles: bool,
     pub retarget: bool,
     pub retarget_locomotion: bool,
     pub er_controls: bool,
@@ -151,6 +154,7 @@ impl Default for SoulsFeatures {
             two_hand: true,
             server: true,
             enemy_strikes: true,
+            enemy_projectiles: true,
             retarget: true,
             retarget_locomotion: true,
             er_controls: true,
