@@ -234,6 +234,13 @@ impl Pose {
     }
 }
 
+/// The sign that makes each baked weapon's Y axis run from the grip to the tip, `[right, left]`.
+/// ER's `L_Weapon` mirrors `R_Weapon`: its Y runs toward the pommel while X, the bit, agrees. In
+/// the bake's idle the right shaft points ahead (0.93 along forward) and the left one behind
+/// (−0.87), each 0.9 along its hand's thumb side with opposite signs; read unturned, a left-hand
+/// weapon was held back to front.
+const SHAFT_SIGN: [f32; 2] = [1.0, -1.0];
+
 /// The bake's space (`+X` left, `+Y` up, `+Z` forward) to the model's: a half turn about up.
 fn er_to_model(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(-x, y, -z)
@@ -359,7 +366,9 @@ impl ErClips {
             p: std::array::from_fn(|k| v(self.at[k])),
             head_up: v(self.head_axes),
             head_fwd: v(self.head_axes + 6),
-            weapon_axes: self.weapon_axes.map(|at| at.map(|x| (v(x), v(x + 3)))),
+            weapon_axes: std::array::from_fn(|side| {
+                self.weapon_axes[side].map(|x| (v(x), v(x + 3) * SHAFT_SIGN[side]))
+            }),
         }
     }
 
@@ -2896,6 +2905,34 @@ mod tests {
         // Pelvis x 1.5 in the bake (+X left) is −1.5 in the model (+X right); z flips too.
         assert!((pose.at(J::Pelvis) - Vec3::new(-1.5, 0.5, -0.5)).length() < 1e-6);
         assert!(ErClips::parse(b"ERAX").is_err());
+    }
+
+    /// Both weapons' shafts read grip to tip: the left one's baked Y is turned round, its bit kept.
+    #[test]
+    fn the_left_weapon_shaft_is_turned_to_match_the_right() {
+        let mut bytes = b"ERAN".to_vec();
+        bytes.extend(u32::try_from(JOINTS).unwrap().to_le_bytes());
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        for name in JOINT_NAMES
+            .iter()
+            .chain(["Head", "R_Weapon", "L_Weapon"].iter())
+        {
+            bytes.push(u8::try_from(name.len()).unwrap());
+            bytes.extend(name.as_bytes());
+        }
+        let name = "a000_000000";
+        bytes.push(u8::try_from(name.len()).unwrap());
+        bytes.extend(name.as_bytes());
+        bytes.extend(10.0f32.to_le_bytes());
+        bytes.extend(1u32.to_le_bytes());
+        for _ in 0..JOINTS * 3 + 27 {
+            bytes.extend(0.5f32.to_le_bytes());
+        }
+        let clips = ErClips::parse(&bytes).expect("parses");
+        let pose = clips.sample(clips.named(IDLE).expect("the idle"), 0.0, false);
+        let v = Vec3::new(-0.5, 0.5, -0.5);
+        assert_eq!(pose.weapon_axes, [Some((v, v)), Some((v, -v))]);
     }
 
     #[test]
