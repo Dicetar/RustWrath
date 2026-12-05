@@ -23,7 +23,7 @@
 - [ ] Preserve owner disabled toggles and read-only source install behavior. Profile selection is explicit; no hidden discovery/reordering.
 - [ ] Render terrain from the base profile with correct scale/orientation; identify owner-profile differences through provenance.
 - [ ] Missing or invalid dependencies yield actionable diagnostics and do not replace a working active profile with partial state.
-- [ ] Record unresolved model/liquid dependencies as the blockers of C05/C06, without claiming the complete route gate.
+- [x] Record unresolved model/liquid dependencies as the blockers of C05/C06, without claiming the complete route gate. → [2026-12-01 census](../checkpoints/2026-12-01-route-model-liquid-census.md)
 
 ## Boundaries and handoff
 
@@ -76,6 +76,33 @@ benilla-wdt/src/lib.rs, benilla-assets/examples/glue_profile.rs. No Cargo, test,
    model — as the C05/C06 blockers in issue 19's note and the completion index, without claiming the
    route gate. Doc-only; no Cargo run; acceptance is the three named deps each carrying an evidence
    pointer and the C05/C06 rows referencing the same record.
+
+## Ticket 3 result (2026-12-01, `oc/c05-c06-blocker-record`)
+
+The resolved record is [the route model and liquid census](../checkpoints/2026-12-01-route-model-liquid-census.md),
+read-only from the stock `base` chain and the owner's `wm-hd` chain (no Cargo, client or game-data
+write). It names the three dependencies the ticket asked for, each with an evidence pointer:
+
+- **M2 version census** - all 75 `MMDX` models of tile `(32,48)` are `MD20` v264 in `wm-hd` and in
+  `base`; 76 of 83 roots are byte-identical across profiles and the 7 `wm-hd` HD replacements
+  (`GNOLLTENT02`, `ELWYNNBUSH09`, `ELWYNNTREECANOPY01/02/03/04`, `HUMANTENTLARGE`) resolve their
+  own stock textures in `base`.
+- **Per-route-tile `MH2O`/`MCLQ` coverage** - nine tiles, 2304 `MCNK`s, 313 active `MH2O`
+  subchunks over seven tiles, all `LiquidType` 5; **zero `MCLQ` and zero `MCSE`** anywhere, so the
+  legacy liquid branch is dead on this route.
+- **External-skin presence** - 75/75 `{stem}00.skin` in both profiles; 0/75 tile models need
+  external `.anim` (only the human male actor needs 22, all present in both profiles).
+- **Route actors** - the six Northshire NPC displays (Kobold Vermin, Young Wolf, the four
+  `HumanMale` NPCs) resolve their model, skin and display textures in both profiles; the owner
+  profile overrides `CreatureDisplayInfo.dbc` as well (8034 of 24262 rows differ), so actor
+  appearance is profile-specific even where the model path is not.
+
+The C05 and C06 rows in [the completion index](../completion-index.md) point at the same record.
+
+Unresolved and owner-gated, exactly as the record states: no client has rendered the 313 wet
+subchunks or a v264 external-skin model, no liquid-height/collision query has run against this
+route, and `CreatureModelData.dbc` differs between the two profiles. This does not close the
+route gate.
 
 `Blocked: needs owner run` — acceptance line 4's visible half (terrain rendered from the base
 profile at correct scale/orientation on screen, and the expected base-vs-owner visual deltas) and
