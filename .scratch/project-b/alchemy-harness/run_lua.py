@@ -1,25 +1,27 @@
-"""Runs a Lua file with Cheat Engine's Lua 5.3 DLL (standard libs), printing errors."""
-import ctypes
+"""Runs a Lua file with lupa's bundled Lua 5.3 (standard libs), printing errors.
+
+It used to load Cheat Engine's lua53-64.dll, which made Black Desert's anticheat close the game.
+Do not load anything from the Cheat Engine folder."""
+import site
 import sys
 
-lua = ctypes.CDLL(r"C:\Program Files\Cheat Engine 7.4\lua53-64.dll")
-lua.luaL_newstate.restype = ctypes.c_void_p
-lua.luaL_openlibs.argtypes = [ctypes.c_void_p]
-lua.luaL_loadbufferx.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_char_p]
-lua.lua_pcallk.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
-lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-lua.lua_tolstring.restype = ctypes.c_char_p
-lua.lua_close.argtypes = [ctypes.c_void_p]
+sys.path.append(site.getusersitepackages())  # lupa is a --user install; python -I hides that
+import lupa.lua53 as lupa53  # noqa: E402
 
 path = sys.argv[1]
 data = open(path, "rb").read()
-L = lua.luaL_newstate()
-lua.luaL_openlibs(L)
-status = lua.luaL_loadbufferx(L, data, len(data), ("@" + path).encode(), b"t")
-if status == 0:
-    status = lua.lua_pcallk(L, 0, 0, 0, None, None)
-if status != 0:
-    print("ERROR:", lua.lua_tolstring(L, -1, None).decode(errors="replace"))
+lua = lupa53.LuaRuntime(unpack_returned_tuples=True)
+run = lua.eval("""function(src, name)
+  local f, err = load(src, name, 't')
+  if not f then return false, err end
+  local ok, perr = pcall(f)
+  return ok, perr
+end""")
+ok, err = run(data, "@" + path)
 sys.stdout.flush()
-lua.lua_close(L)
-sys.exit(1 if status else 0)
+lua.execute("io.stdout:flush()")
+if not ok:
+    print("ERROR:", err if isinstance(err, str) else err.decode(errors="replace")
+          if isinstance(err, bytes) else str(err))
+sys.stdout.flush()
+sys.exit(0 if ok else 1)
