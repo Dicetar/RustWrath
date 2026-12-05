@@ -412,7 +412,9 @@ pub(super) fn souls_input(
     let kit_now = current_kit(&kit, &profiles);
     // Dual wielding, the guard bind swings the left hand instead (Elden Ring's left-hand button).
     let dual = kit.dual_wielding();
+    // A shield or an empty left hand beside a weapon has no left-hand attacks.
     let left_press = features.left_hand
+        && kit.left_hand_attacks()
         && (input.just_pressed(binds.left) || (dual && input.just_pressed(binds.guard)));
     // Costs authored in kit points are scaled like the kit's own; the stock bar is unscaled.
     let scale = if kit_now.is_some() {

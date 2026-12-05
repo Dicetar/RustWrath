@@ -64,8 +64,7 @@ pub struct PlayerKit {
     selected_weapon: u64,
     /// The grip key's choice: hold a one-handed weapon in both hands.
     two_handing: bool,
-    /// The off hand's weapon `(class, subclass)`; a shield, a held-in-off-hand item or nothing is
-    /// `None`.
+    /// What the off hand holds, `(class, subclass)`: a weapon, a shield (armour) or a held item.
     selected_off: Option<(u8, u8)>,
 }
 
@@ -75,7 +74,7 @@ impl PlayerKit {
     pub(crate) fn reload(&mut self) {
         let mut kit = read_kit(self.selected_main, self.two_handing());
         if self.dual_wielding() && !self.power_stance() {
-            if let Some(off) = read_off_kit(self.selected_off) {
+            if let Some(off) = read_off_kit(self.off_weapon()) {
                 kit = kit.map(|main| with_left_hand(main, &off));
             }
         }
@@ -99,16 +98,29 @@ impl PlayerKit {
     /// A weapon in each hand, the main one held in one hand: the guard bind attacks with the
     /// left hand instead of guarding, as Elden Ring's left-hand button does.
     pub fn dual_wielding(&self) -> bool {
-        self.selected_off.is_some()
+        self.off_weapon().is_some()
             && self.selected_main.is_some()
             && weapon_row(self.selected_main).is_some_and(|row| !row.two)
             && !self.two_handing
     }
 
+    /// The off hand's weapon; a shield, a held item or nothing is `None`.
+    fn off_weapon(&self) -> Option<(u8, u8)> {
+        self.selected_off
+            .filter(|(class, _)| *class == ITEM_CLASS_WEAPON)
+    }
+
     /// Power stance: the same weapon type in both hands. The left hand then swings both weapons
     /// (`PairedLight…` before `LeftLight…`).
     pub fn power_stance(&self) -> bool {
-        self.dual_wielding() && self.selected_off == self.selected_main
+        self.dual_wielding() && self.off_weapon() == self.selected_main
+    }
+
+    /// The left hand has attacks of its own: a weapon in it (dual wielding), or both hands bare
+    /// (the fists). A shield, a held item or an empty left hand beside a weapon has none, as in
+    /// Elden Ring; the main kit's own left-hand rows are that weapon in the left hand.
+    pub fn left_hand_attacks(&self) -> bool {
+        self.dual_wielding() || (self.selected_main.is_none() && self.selected_off.is_none())
     }
 
     /// The grip key: switch a one-handed weapon between one and both hands. Returns the new
@@ -198,7 +210,7 @@ pub(crate) fn select_player_kit(
 ) {
     let body = me.single().ok();
     let main = body.and_then(|(wielded, _)| fighting_weapon(wielded));
-    let off = body.and_then(|(wielded, _)| off_hand_weapon(wielded));
+    let off = body.and_then(|(wielded, _)| wielded.off);
     let weapon = body.map_or(0, |(_, store)| {
         crate::wrath_inventory::PlayerInventory::new(
             &store.0,
@@ -213,13 +225,6 @@ pub(crate) fn select_player_kit(
         kit.selected_off = off;
         kit.reload();
     }
-}
-
-/// The off hand's weapon, when the main hand holds one too: what dual wielding swings. A shield
-/// (armour) or an off-hand frill is no weapon.
-fn off_hand_weapon(wielded: &crate::creature_anim::Wielded) -> Option<(u8, u8)> {
-    let weapon = |item: Option<(u8, u8)>| item.filter(|(class, _)| *class == ITEM_CLASS_WEAPON);
-    weapon(wielded.main).and(weapon(wielded.off))
 }
 
 /// The off-hand weapon's one-handed kit, for its left-hand chain.
@@ -828,30 +833,22 @@ end
             !kit(sword, dagger, true).dual_wielding(),
             "two-handing the main"
         );
-        assert!(
-            !kit(sword, None, false).dual_wielding(),
-            "a shield or nothing"
-        );
+        let shield = Some((4, 6));
+        assert!(!kit(sword, shield, false).dual_wielding(), "a shield");
+        assert!(!kit(sword, None, false).dual_wielding(), "nothing");
         assert!(
             !kit(Some((2, 8)), dagger, false).dual_wielding(),
             "a two-hander"
         );
-        let wielded = |main, off| crate::creature_anim::Wielded {
-            main,
-            off,
-            ..Default::default()
-        };
-        assert_eq!(off_hand_weapon(&wielded(sword, dagger)), dagger);
-        assert_eq!(
-            off_hand_weapon(&wielded(sword, Some((4, 6)))),
-            None,
-            "a shield"
-        );
-        assert_eq!(
-            off_hand_weapon(&wielded(None, dagger)),
-            None,
-            "no main weapon"
-        );
+        assert!(!kit(None, dagger, false).dual_wielding(), "no main weapon");
+        // Left-hand attacks: a weapon in the left hand, or bare fists; not a shield beside a
+        // weapon, nor a weapon alone.
+        let left = |main, off| kit(main, off, false).left_hand_attacks();
+        assert!(left(sword, dagger));
+        assert!(!left(sword, shield), "a shield");
+        assert!(!left(sword, None), "an empty left hand");
+        assert!(left(None, None), "the fists");
+        assert!(!left(None, shield), "a shield and a bare right hand");
     }
 
     /// A light press continues the running action's chain and otherwise opens it; a dodge press

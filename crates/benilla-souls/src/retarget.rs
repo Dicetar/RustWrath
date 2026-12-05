@@ -426,8 +426,9 @@ enum Drive {
     },
     /// The bake's head axes.
     Head,
-    /// A whole hand frame: up from the ER hand to its middle knuckle, the side toward the thumb's
-    /// base; `bind_up` and `bind_side` are the same in the M2 bind pose.
+    /// A whole frame: up from the ER `hand` joint to `finger`, the side toward the thumb's base;
+    /// `bind_up` and `bind_side` are the same in the M2 bind pose. The wrist takes the hand to its
+    /// middle knuckle, the forearm its elbow to the hand (its roll from the same thumb).
     Hand {
         hand: J,
         finger: J,
@@ -1020,6 +1021,22 @@ impl RigMap {
                             finger: arm[4],
                             thumb: THUMBS[side],
                             bind_up: points[finger_i] - points[wrist_i],
+                            bind_side: piv[t] - piv[wrist],
+                        },
+                    ));
+                    continue;
+                }
+                // The bone above the wrist takes the ER forearm's roll, read from the hand's thumb
+                // side. Aimed alone it kept the upper arm's twist, and a raised guard laid a
+                // forearm-mounted shield (attachment 0) flat, face up.
+                if let (true, Some(t)) = (k + 1 == wrist_i && chain.len() >= 3, thumb) {
+                    driven.push((
+                        bone,
+                        Drive::Hand {
+                            hand: arm[2],
+                            finger: arm[3],
+                            thumb: THUMBS[side],
+                            bind_up: points[wrist_i] - points[k],
                             bind_side: piv[t] - piv[wrist],
                         },
                     ));
@@ -3196,6 +3213,6 @@ mod tests {
                 _ => {}
             }
         }
-        assert_eq!(hands, 2, "both wrists take the hand frame");
+        assert_eq!(hands, 4, "both wrists and both forearms take an ER frame");
     }
 }
