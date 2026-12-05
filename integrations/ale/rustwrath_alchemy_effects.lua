@@ -11,6 +11,13 @@ already exists (from an earlier load or a restart) is kept.
 Amounts follow the design: damage and healing `strength x (4 + 1.2 x level)` per hit or 3 s tick,
 times the base's factor; percentages and ratings scale with strength alone.
 
+Visuals: every row carries a stock SpellVisual (SpellVisual.dbc), so the RustWrath client draws a
+real spell instead of the cloned aura. A shape whose essence is unambiguous gets that essence's
+aura-state tint; shared shapes keep a neutral default; the ~40 headline effects get a hand-picked
+visual (SHAPE_VISUAL). A brew landing on a unit also plays one burst of its strongest effect's
+essence (dummy spells 858061-858073), at most once per unit per 500 ms; flask, smoke and trap play
+it once at the landing point instead.
+
 Knockback (Recoil, Gale's push) is a self-cast KNOCK_BACK_DEST shape aimed at the effect's
 source; Gloom shrinks a creature's aggro radius and drops the targets it can no longer see;
 Contagion and Mirror are brew modifiers handled in E.apply.
@@ -150,6 +157,197 @@ local DISPLAY = {
     gloom_ward = { "Clear Sight", "Spell_Holy_MindVision" },
 }
 
+-- Visuals (SpellVisual.dbc ids) ------------------------------------------------------------------
+-- Every alchemy row carries a real stock SpellVisual so the RustWrath client draws its own spell
+-- instead of the aura it was cloned from. `state` is an aura-state kit (SpellVisual field 4), drawn
+-- while an aura lives: all thirteen are pure tint rows (no cast or impact kit), so a shape cast as
+-- a one-shot leaves no extra flash. `impact` drives the burst spell shown when a brew lands. The
+-- picks and the stock spell each came from are named in the comments; retuning means editing here.
+local ARCANE = 64
+local ESSENCE_VISUAL = {
+    -- state 8605 / Fireball 67
+    heat = { state = 10139, impact = 67, icon = "Spell_Fire_Fire", school = FIRE },
+    -- state 3531 / Frostbolt 13
+    cold = { state = 6041, impact = 13, icon = "Spell_Frost_FrostBolt02", school = FROST },
+    -- Vertex Color Lt. Blue / Lightning Bolt 173
+    storm = { state = 6763, impact = 173, icon = "Spell_Nature_Lightning", school = NATURE },
+    -- brown Summon Duke tint / Earth Shock 3444
+    earth = { state = 7317, impact = 3444, icon = "Spell_Nature_EarthQuake", school = NATURE },
+    -- Valor / Rejuvenation 32
+    life = { state = 8209, impact = 32, icon = "Spell_Nature_Rejuvenation", school = NATURE },
+    -- Death Plague / Insect Swarm 7333
+    decay = { state = 12669, impact = 7333, icon = "Spell_Nature_CorrosiveBreath", school = NATURE },
+    -- Vertex Color Yellow / Blink 263
+    motion = { state = 9985, impact = 263, icon = "Ability_Rogue_Sprint", school = PHYSICAL },
+    -- gold Earthen Power / Flash of Light 6623
+    light = { state = 13720, impact = 6623, icon = "Spell_Holy_HolyBolt", school = HOLY },
+    -- Banish purple / Shadow Bolt 64
+    shadow = { state = 7324, impact = 64, icon = "Spell_Shadow_ShadowBolt", school = SHADOW },
+    -- pink Drain Life tint / Mind Blast 3057
+    mind = { state = 4400, impact = 3057, icon = "Spell_Shadow_Brainwash", school = SHADOW },
+    -- bronze Hallow's End Candy / Arcane Explosion 965
+    time = { state = 7332, impact = 965, icon = "Spell_Holy_BorrowedTime", school = ARCANE },
+    -- silver Defile tint / Hammer of Justice 322
+    law = { state = 7505, impact = 322, icon = "Spell_Holy_FistOfJustice", school = HOLY },
+    -- hot pink Ethereal Ring / Chaos Bolt 11240
+    chaos = { state = 9397, impact = 11240, icon = "Ability_Warlock_ChaosBolt", school = ARCANE },
+}
+-- The shared, generic shapes (and anything we cannot tie to one essence): no state kit. A grey
+-- body tint here (Defile 7506 was tried) would grey the body under about half of all alchemy
+-- auras; these effects still show their essence through the impact burst when they land.
+local DEFAULT_STATE = 0
+
+-- The shapes that belong to exactly one essence (keys only; the fixed-order list above stays
+-- untouched). Shapes not here and not in SHAPE_VISUAL take the essence of the one effect whose
+-- display name they carry, else the default.
+local SHAPE_ESSENCE = {
+    dot_fire = "heat", dot_frost = "cold", dot_nature = "decay", dot_shadow = "shadow",
+    dot_holy = "light", hot = "life", nuke_fire = "heat", nuke_frost = "cold", nuke_nature = "storm",
+    nuke_shadow = "shadow", nuke_holy = "light", heal = "life", cast_haste = "motion",
+    resist_fire = "heat", resist_frost = "cold", dmg_taken_fire_pct = "heat",
+    heal_taken_pct = "decay", spell_power = "mind", spell_crit = "mind", mana_regen = "mind",
+    absorb = "light", absorb_fire = "heat", absorb_frost = "cold", thorns_nature = "storm",
+    fear = "shadow", silence = "storm", water_breathing = "life", water_walk = "motion",
+    feather_fall = "motion", hit_chance = "heat", swim_speed = "storm", immune_fear = "shadow",
+    immune_silence = "storm", immune_sleep = "mind", immune_snare = "motion", knock_1 = "motion",
+    knock_2 = "motion", knock_3 = "motion", knock_4 = "motion", immune_knockback = "motion",
+    gloom = "shadow", gloom_ward = "shadow",
+}
+
+-- Headline effects get a visual of their own: the 39 uniques' markers (859801-859840), wave 9's
+-- screen shapes and the biggest wards. Value = SpellVisual id; the comment names the stock spell
+-- it belongs to. Easy to retune.
+local SHAPE_VISUAL = {
+    -- Uniques: one marker per unique, chosen for its theme.
+    u_m_toll = 280, -- Renew: a soft gold
+    u_m_fault = 7361, -- Stasis / Time Stop
+    u_m_clock = 68, -- Slow
+    u_m_domino = 7597, -- Chains of Naberius
+    u_m_moth = 7333, -- Insect Swarm
+    u_m_needle = 9764, -- Shadowform
+    u_m_night = 4999, -- Hibernate
+    u_m_follower = 12344, -- Ghost Visual
+    u_m_hat = 12978, -- Polymorph
+    u_m_interest = 7735, -- Evocation
+    u_m_border = 4302, -- Ice Barrier
+    u_m_clap = 263, -- Blink
+    u_m_fusion = 10452, -- Soul Separation
+    u_m_eggshell = 10648, -- Ice Block
+    u_m_snapback = 68, -- Slow (time crawls back)
+    u_m_double = 2046, -- Mirror Image
+    u_m_claimants = 1305, -- Banish
+    u_m_arbiter = 23590, -- Judgement
+    u_m_court = 322, -- Hammer of Justice
+    u_m_command = 5539, -- Repentance
+    u_m_clause = 302, -- Hand of Protection
+    u_m_thought = 158, -- Arcane Intellect
+    u_m_grinder = 223, -- Whirlwind
+    u_m_emission = 36, -- Chain Lightning
+    u_m_ripen = 58, -- Regrowth
+    u_m_word = 247, -- Psychic Scream
+    u_m_gilded = 824, -- Curse of Agony
+    u_m_wind = 218, -- Windfury
+    u_m_wordspirit = 137, -- Mind Control
+    u_m_okuri = 10440, -- Shadowform (blue)
+    u_m_gebbeth = 3619, -- Cloak of Shadows
+    u_m_dose = 11624, -- Plague Strike
+    u_m_plague = 12669, -- Death Plague
+    u_m_doll = 12978, -- Polymorph
+    u_m_wipe = 3057, -- Mind Blast
+    u_m_rot = 15155, -- Death and Decay
+    u_m_door = 7509, -- Defile (black)
+    u_m_fastest = 6, -- Sprint
+    u_m_nigredo = 7509, -- Defile (black)
+    u_m_summon = 2046, -- Mirror Image (a body arrives)
+    -- Wave 9: the screen shapes get the look of the screen they draw.
+    w9_cfx_black_blind = 7509, -- black
+    w9_cfx_black_sense = 9016, -- Shader (Black)
+    w9_cfx_black_lids = 9764, -- Shadowform
+    w9_cfx_tint_colour = 7505, -- grey Defile
+    w9_cfx_tint_pleroma = 5787, -- Stoneform gold
+    w9_cfx_tint_nightmare = 11020, -- Void Shifted red
+    w9_cfx_tint_dark = 1305, -- Banish violet
+    w9_cfx_tint_retro = 780, -- Damage Immunity: Shadow grey-blue
+    -- The biggest wards: a real shell instead of a faint tint.
+    w9_fear_ward = 302, -- Hand of Protection
+    w9_mk_lantern = 6623, -- Flash of Light
+    w9_mk_lids = 9764, -- Shadowform
+    w5w_mk_threshold = 4302, -- Ice Barrier
+    w5w_hide = 4681, -- Stoneshield
+    w5w_mk_hexproof = 302, -- Hand of Protection
+    w5w_fourth_wall = 127, -- Anti-Magic Shell
+    w5w_mk_closed = 302, -- Hand of Protection
+    w2l_stonewall = 4681, -- Stoneshield
+    u_immune_all = 127, -- Anti-Magic Shell
+    u_immune_root = 4302, -- Ice Barrier
+    u_immune_stun = 5539, -- Repentance
+    u_immune_fear = 302, -- Hand of Protection
+    u_immune_silence = 247, -- Psychic Scream
+    u_immune_snare = 6, -- Sprint
+    u_immune_disorient = 137, -- Mind Control
+}
+
+-- The 13 impact burst spells: one small self-cast dummy per essence, shown when a brew lands.
+-- Fixed ids in the free block 858061-858099 (the engine's own range; throws own 858100-858102,
+-- the wave files begin at 858200), so it never collides with a wave shape.
+local BURST_FIRST = 858061
+local BURST_ORDER = { "heat", "cold", "storm", "earth", "life", "decay", "motion", "light", "shadow",
+    "mind", "time", "law", "chaos" }
+local BURST, BURST_ID = {}, {}
+for i, essence in ipairs(BURST_ORDER) do
+    local e = ESSENCE_VISUAL[essence]
+    local b = { id = BURST_FIRST + i - 1, visual = e.impact, school = e.school, icon = e.icon,
+        name = "Alchemy " .. essence:sub(1, 1):upper() .. essence:sub(2) .. " Burst" }
+    BURST[essence] = b
+    BURST_ID[essence] = b.id
+end
+E.BURST_ID = BURST_ID
+
+-- Shape key -> essence, from the effect whose name the shape carries, when exactly one essence
+-- claims that name. Built lazily: the wave files append their effect rows as they load.
+local NAME_ANCHOR
+local function build_name_anchor()
+    NAME_ANCHOR = {}
+    local clash = {}
+    local data = RUSTWRATH_ALCHEMY_DATA
+    for _, row in ipairs((type(data) == "table" and data.effects) or {}) do
+        local name = row.name and row.name:lower()
+        if name and row.anchor then
+            local had = NAME_ANCHOR[name]
+            if had == nil then
+                NAME_ANCHOR[name] = row.anchor
+            elseif had ~= row.anchor then
+                clash[name] = true
+            end
+        end
+    end
+    for name in pairs(clash) do
+        NAME_ANCHOR[name] = nil
+    end
+end
+
+-- The SpellVisual id for one shape row. Cached by key: the whole table is read at load and sent
+-- once per HELLO, never on a hot path.
+local VISUAL = {}
+local function visual_of(s)
+    local v = VISUAL[s.key]
+    if v then
+        return v
+    end
+    v = SHAPE_VISUAL[s.key] or (SHAPE_ESSENCE[s.key] and ESSENCE_VISUAL[SHAPE_ESSENCE[s.key]]
+        and ESSENCE_VISUAL[SHAPE_ESSENCE[s.key]].state)
+    if not v and s.display and s.display[1] then
+        if not NAME_ANCHOR then
+            build_name_anchor()
+        end
+        local anchor = NAME_ANCHOR[s.display[1]:lower()]
+        v = anchor and ESSENCE_VISUAL[anchor] and ESSENCE_VISUAL[anchor].state
+    end
+    v = v or DEFAULT_STATE
+    VISUAL[s.key] = v
+    return v
+end
+
 local SHAPE_ID = {}
 for i, s in ipairs(SHAPES) do
     s.id = SHAPE_FIRST + i - 1
@@ -177,6 +375,82 @@ E.THROW_BASES = THROW_BASES
 E.THROW_SPEED = THROW_SPEED
 
 local READY = {} -- shape id -> true once the server has it
+
+-- The impact burst: one stock-visual dummy spell per essence, cast on the unit a brew lands on.
+-- At most one per unit per half second, so a pulsing cloud or a fast oil cannot machine-gun it.
+local BURST_AT = {} -- unit GUID string -> time of the last burst (ms)
+local BURST_EVERY = 500
+local BURST_N = 0 -- bursts played, for the periodic prune below
+
+local EFFECT_ANCHOR
+local function build_effect_anchor()
+    EFFECT_ANCHOR = {}
+    local data = RUSTWRATH_ALCHEMY_DATA
+    for _, row in ipairs((type(data) == "table" and data.effects) or {}) do
+        if row.id and row.anchor then
+            EFFECT_ANCHOR[row.id] = row.anchor
+        end
+    end
+end
+
+-- The anchor essence of the strongest effect the brew carries (a synergy counts once, at the
+-- strength its members share). Nil when nothing known is in the brew.
+local function strongest_essence(brew)
+    if not EFFECT_ANCHOR then
+        build_effect_anchor()
+    end
+    local best, essence
+    for _, e in ipairs(brew and brew.effects or {}) do
+        local anchor
+        if e.kind == "quality" then
+            anchor = EFFECT_ANCHOR[e.id]
+        elseif e.kind == "synergy" then
+            for _, member in ipairs(e.members or {}) do
+                anchor = EFFECT_ANCHOR[member]
+                if anchor then
+                    break
+                end
+            end
+        end
+        local strength = e.strength or 0
+        if anchor and (best == nil or strength > best) then
+            best, essence = strength, anchor
+        end
+    end
+    return essence
+end
+
+-- Plays one essence's impact burst on a unit (self-cast: the client shows the stock impact kit
+-- where the unit is). Bounded by READY and by BURST_EVERY.
+local function burst(unit, essence)
+    local b = essence and BURST[essence]
+    if not b or not READY[b.id] or not unit then
+        return false
+    end
+    if unit.IsDead and unit:IsDead() then
+        return false
+    end
+    local key = tostring(unit:GetGUID())
+    local now = GetCurrTime()
+    if BURST_AT[key] and now - BURST_AT[key] < BURST_EVERY then
+        return false
+    end
+    BURST_AT[key] = now
+    -- Keep the throttle table bounded: drop entries a minute old now and then.
+    BURST_N = BURST_N + 1
+    if BURST_N % 512 == 0 then
+        local cutoff = now - 60000
+        for k, t in pairs(BURST_AT) do
+            if t < cutoff then
+                BURST_AT[k] = nil
+            end
+        end
+    end
+    unit:CastSpell(unit, b.id, true)
+    return true
+end
+E.burst = burst
+E.strongest_essence = strongest_essence
 
 local function log(text)
     PrintInfo("[alchemy] " .. text)
@@ -235,6 +509,29 @@ local function throw_sql(t)
     }, CLONE_NUKE)
 end
 
+-- One INSERT ... SELECT for a burst spell: a self-cast dummy (no effect) whose only work is the
+-- stock impact visual. Precast/cast/impact kits all hang off SpellVisualID_1 in the client.
+local function burst_sql(b)
+    return clone_sql({
+        ID = tostring(b.id),
+        Name_Lang_enUS = sql_text(b.name),
+        Description_Lang_enUS = sql_text(""),
+        Targets = "0",
+        ImplicitTargetA_1 = "1",
+        ImplicitTargetB_1 = "0",
+        Effect_1 = "3", -- dummy: the visual is the whole spell
+        EffectAura_1 = "0",
+        EffectBasePoints_1 = "0",
+        EffectDieSides_1 = "0",
+        EffectRadiusIndex_1 = "0",
+        CastingTimeIndex = "1",
+        DurationIndex = "0",
+        SpellVisualID_1 = tostring(b.visual),
+        Speed = "0",
+        SchoolMask = tostring(b.school),
+    }, CLONE_NUKE)
+end
+
 -- One INSERT ... SELECT that copies the shell row with this shape's changes.
 local function shape_sql(s)
     local instant = s.from == CLONE_NUKE or s.from == CLONE_HEAL
@@ -258,6 +555,9 @@ local function shape_sql(s)
     for column, value in pairs(s.set or {}) do
         changes[column] = value
     end
+    -- The server row and the client row carry the same visual. Existing rows keep the one they
+    -- were created with; the RustWrath client takes its copy from E.send_displays on every HELLO.
+    changes.SpellVisualID_1 = tostring(visual_of(s))
     return clone_sql(changes, s.from or CLONE_SELF_AURA)
 end
 
@@ -277,6 +577,10 @@ function E.ensure_shapes()
     local rows = {}
     for _, s in ipairs(SHAPES) do
         table.insert(rows, { id = s.id, sql = shape_sql, row = s })
+    end
+    for _, essence in ipairs(BURST_ORDER) do
+        local b = BURST[essence]
+        table.insert(rows, { id = b.id, sql = burst_sql, row = b })
     end
     for _, base in ipairs(THROW_BASES) do
         table.insert(rows, { id = THROWS[base].id, sql = throw_sql, row = THROWS[base] })
@@ -325,8 +629,8 @@ function E.ensure_shapes()
     for _ in pairs(READY) do
         ready = ready + 1
     end
-    log(string.format("effect shapes and throws: %d created, %d loaded live, %d of %d ready", made, loaded,
-        ready, #rows))
+    log(string.format("effect shapes, bursts and throws: %d created, %d loaded live, %d of %d ready", made,
+        loaded, ready, #rows))
     return ready == #rows
 end
 
@@ -346,19 +650,28 @@ function E.throw_base(spell_id)
     end
 end
 
--- Sends every shape's name and icon to one RustWrath client (`RWROW spell_dbc`), so its aura bar
--- can draw them. Stock clients ignore the whisper.
+-- Sends every shape's name, icon and visual to one RustWrath client (`RWROW spell_dbc`), so its
+-- aura bar and spell effects can draw them. Stock clients ignore the whisper. Every shape is sent:
+-- a shape with no display row still needs its visual on the client.
 function E.send_displays(player)
     if type(rw_native_send_row) ~= "function" then
         return
     end
     for _, s in ipairs(SHAPES) do
         local d = DISPLAY[s.key]
-        if d then
-            rw_native_send_row(player, "spell_dbc", s.id, {
-                { "name", d[1] }, { "icon", ICON .. d[2] }, { "school_mask", s.school or 1 },
-            })
-        end
+        rw_native_send_row(player, "spell_dbc", s.id, {
+            { "name", d and d[1] or ("Alchemy " .. s.key) },
+            { "icon", ICON .. (d and d[2] or "INV_Misc_QuestionMark") },
+            { "school_mask", s.school or 1 },
+            { "visual", visual_of(s) },
+        })
+    end
+    for _, essence in ipairs(BURST_ORDER) do
+        local b = BURST[essence]
+        rw_native_send_row(player, "spell_dbc", b.id, {
+            { "name", b.name }, { "icon", ICON .. b.icon }, { "school_mask", b.school },
+            { "visual", b.visual },
+        })
     end
     E.send_throws(player)
 end
@@ -374,7 +687,7 @@ function E.send_throws(player)
         rw_native_send_row(player, "spell_dbc", t.id, {
             { "name", t.name }, { "icon", ICON .. t.icon }, { "school_mask", 1 },
             { "targets", 64 }, { "implicit_target", 87 }, { "range_index", t.range },
-            { "radius_index", t.radius }, { "description", t.text },
+            { "radius_index", t.radius }, { "description", t.text }, { "visual", THROW_VISUAL },
         })
     end
 end
@@ -804,6 +1117,11 @@ function E.apply(unit, brew)
             return {}
         end
     end
+    -- One impact burst per application, for the strongest essence the brew carries. Area uses
+    -- (flask, smoke, trap) set no_burst and play the same burst once at the landing point.
+    if not brew.no_burst then
+        burst(unit, strongest_essence(brew))
+    end
     local base = E.BASES[brew.base] or E.BASES.potion
     local mods = {}
     for _, e in ipairs(brew.effects) do
@@ -970,8 +1288,9 @@ local function pulse(t, brew, radius)
     local notes, friends, foes = {}, 0, 0
     -- The centre is what Recoil and Gale push away from.
     local source = { x = t:GetX(), y = t:GetY(), z = t:GetZ() }
-    local helpful = setmetatable({ only = "helpful", source = source }, { __index = brew })
-    local all = setmetatable({ source = source }, { __index = brew })
+    -- The splash gets one burst at the landing point, not one per unit it catches.
+    local helpful = setmetatable({ only = "helpful", source = source, no_burst = true }, { __index = brew })
+    local all = setmetatable({ source = source, no_burst = true }, { __index = brew })
     for _, u in ipairs(t:GetFriendlyUnitsInRange(radius) or {}) do
         if u:GetEntry() ~= TRIGGER then
             merge(notes, E.apply(u, helpful))
@@ -1004,7 +1323,10 @@ function E.flask(user, brew, x, y, z)
         return {}
     end
     local set, friends, foes = pulse(t, brew, radius)
-    t:DespawnOrUnsummon(0)
+    -- The throw's impact: the essence burst plays where the flask lands. The trigger stays long
+    -- enough for the kit to play (it is invisible and its summon lifetime is 2 s anyway).
+    burst(t, strongest_essence(brew))
+    t:DespawnOrUnsummon(1000)
     tell(user, string.format("The flask bursts: %d friendly and %d hostile caught in the splash.", friends, foes))
     return note_list(set)
 end
@@ -1020,6 +1342,7 @@ function E.smoke(user, brew, x, y, z)
     end
     local timed = setmetatable({ ms = 3500 }, { __index = brew })
     local set, friends, foes = pulse(t, timed, radius)
+    burst(t, strongest_essence(brew))
     t:RegisterEvent(function(_, _, _, cloud) pulse(cloud, timed, radius) end, 3000, math.floor(ms / 3000))
     tell(user, string.format("A cloud spreads for %d s: %d friendly and %d hostile inside now.",
         math.floor(ms / 1000), friends, foes))
@@ -1071,6 +1394,7 @@ function E.trap(user, brew, x, y, z)
         local near = trap:GetUnfriendlyUnitsInRange(3) or {}
         if #near > 0 then
             local _, friends, foes = pulse(trap, brew, radius)
+            burst(trap, strongest_essence(brew))
             tell(GetPlayerByGUID(owner_guid), string.format("Your trap goes off on %s: %d hostile and %d friendly caught.",
                 near[1]:GetName(), foes, friends))
             shots = shots - 1
