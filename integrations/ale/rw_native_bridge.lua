@@ -115,6 +115,16 @@ end
 -- client's catalog draws. SpellIconID is an index into SpellIcon.dbc, not the texture path the
 -- client's row wants, so the icon is omitted and the UI keeps its fallback. The client's
 -- `spell_dbc` arm reads these exact keys (crates/benilla-app/src/server_rows.rs).
+--
+-- `melee=1` is a client-only style, not a column: the spell's damage floats melee white instead
+-- of spell gold. A script marks its spell with rw_native_style_melee before the row goes out
+-- (the Souls strikes, which are weapon swings delivered as spells). Kept for this script load;
+-- the marking script marks again when it loads.
+local MELEE_STYLED = {}
+function rw_native_style_melee(id)
+    MELEE_STYLED[id] = true
+end
+
 local function spell_rows(first, last)
     local rows = {}
     local query = WorldDBQuery(string.format(
@@ -127,8 +137,10 @@ local function spell_rows(first, last)
             local name = query:GetString(1)
             if name and name ~= "" then
                 local description = query:GetString(3)
-                rows[#rows + 1] = row_text("spell_dbc", query:GetUInt32(0), {
+                local id = query:GetUInt32(0)
+                rows[#rows + 1] = row_text("spell_dbc", id, {
                     { "name", name },
+                    { "melee", MELEE_STYLED[id] and 1 or 0 },
                     { "school_mask", query:GetUInt32(2) },
                     { "description", description and description or "" },
                     { "targets", query:GetUInt32(4) },

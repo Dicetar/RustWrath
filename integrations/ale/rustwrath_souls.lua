@@ -1136,6 +1136,11 @@ RUSTWRATH_SOULS.strike_spell.row = {
 -- whether the spell is loaded.
 local function ensure_strike_row(id, overrides, what)
     local S = RUSTWRATH_SOULS.strike_spell
+    -- A strike is a weapon swing: its number floats white, like a melee hit's, not spell gold.
+    -- Marked before either path below sends the row.
+    if type(rw_native_style_melee) == "function" then
+        rw_native_style_melee(id)
+    end
     if GetSpellInfo(id) then
         -- Loaded by an earlier run. The clients must still be told its row: the client floats a
         -- spell's damage only for a spell it has a record of, and a spell this path found

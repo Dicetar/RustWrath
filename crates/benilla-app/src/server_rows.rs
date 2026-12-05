@@ -132,6 +132,11 @@ fn spell_display(row: &Row) -> Option<(benilla_formats::SpellDisplay, u32)> {
         effect_implicit_target_a: [implicit, 0, 0],
         range_index: row.number("range_index"),
         effect_radius_index: [row.number("radius_index"), 0, 0],
+        // `melee=1`: the spell's damage floats melee white, not spell gold (the Souls strike is
+        // a weapon swing delivered as a spell). The record's bit is the one the colour law
+        // reads, `AttributesEx3 & 0x8000`; nothing else reads it on a spell the client never
+        // casts.
+        attributes_ex3: if row.number("melee") != 0 { 0x8000 } else { 0 },
         ..Default::default()
     };
     Some((display, school_mask))
@@ -234,6 +239,19 @@ mod tests {
         assert_eq!(def.visual, 1229);
         assert_eq!(school_mask, 32);
         assert_eq!(def.school, 5);
+        assert!(!def.melee_white_damage(), "a spell's damage floats gold");
+    }
+
+    /// The Souls strike is a weapon swing delivered as a spell: `melee=1` floats its damage white.
+    #[test]
+    fn a_melee_styled_spell_row_floats_white() {
+        let row = parse("RWROW\tspell_dbc\t857600\tname=Souls Strike\tmelee=1\tschool_mask=1")
+            .expect("a row");
+        let (def, _) = spell_display(&row).expect("a display");
+        assert!(def.melee_white_damage());
+        let plain = parse("RWROW\tspell_dbc\t857600\tname=Souls Strike\tmelee=0\tschool_mask=1")
+            .expect("a row");
+        assert!(!spell_display(&plain).expect("a display").0.melee_white_damage());
     }
 
     #[test]
