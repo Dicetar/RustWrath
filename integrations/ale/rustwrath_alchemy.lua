@@ -37,12 +37,13 @@ Server to client:
   CATS <entry>:<modifier>:<rarity>:<text>|...   (several lines if long)
   KNOWN <entry> <essence>:<amount or ?>,...[;cat=<rarity>:<text>]
   KNOWN_END
-  PREVIEW_LINE <name or ???> <tier> <sets> <active 0/1>
+  PREVIEW_LINE <name or ???> <tier> <sets> <active 0/1> <effect id> <anchor essence>
+                                                (id and anchor empty for an undiscovered effect)
   PREVIEW_END <volatility> <outcome text>
   RESULT <ok 0/1> <text>
-  EFFECT <id> <name> <text>
+  EFFECT <id> <name> <text> <anchor essence> <recipe essences, comma-separated>
   NOTE <entry> <text>                           (the notebook's saved notes, before BOOK_END)
-  BOOK_END <count>
+  BOOK_END <count> <effects in the world>
   PAGE <page> <title> <lines>
   PLINE <page> <index> <text>
 The server is authoritative: everything the client sends is checked again here.
@@ -2310,8 +2311,12 @@ local function preview(player, pot)
     local r = form_pot(pot, skill_of(player))
     local k = know(player)
     for _, f in ipairs(r.formed) do
-        local name = k.effects[f.recipe.id] and f.recipe.effect.name or "???"
-        panel(player, table.concat({ "PREVIEW_LINE", name, f.tier, f.sets, f.active and 1 or 0 }, "\t"))
+        -- A discovered effect also names its id and anchor essence (the window's icon and
+        -- tooltip); an undiscovered one gives neither, so ??? reveals nothing new.
+        local found = k.effects[f.recipe.id] and true or false
+        local eff = f.recipe.effect
+        panel(player, table.concat({ "PREVIEW_LINE", found and eff.name or "???", f.tier, f.sets,
+            f.active and 1 or 0, found and eff.id or "", found and (eff.anchor or "") or "" }, "\t"))
     end
     panel(player, "PREVIEW_END\t" .. r.vol_shown .. "\t" .. plain(outcome_text(r)))
 end
@@ -2340,7 +2345,9 @@ local function send_book(player)
     for _, eff in ipairs(C.effect_list) do
         if k.effects[eff.id] then
             count = count + 1
-            panel(player, table.concat({ "EFFECT", eff.id, eff.name, plain(effect_text(eff), 200) }, "\t"))
+            local recipe = C.recipe[eff.id]
+            panel(player, table.concat({ "EFFECT", eff.id, eff.name, plain(effect_text(eff), 200),
+                eff.anchor or "", recipe and table.concat(recipe.essences, ",") or "" }, "\t"))
         end
     end
     local notes = CharDBQuery("SELECT `entry`, `text` FROM `rw_alch2_note` WHERE `guid` = " .. player:GetGUIDLow())
@@ -2349,7 +2356,7 @@ local function send_book(player)
             panel(player, "NOTE\t" .. notes:GetUInt32(0) .. "\t" .. plain(notes:GetString(1), 200))
         until not notes:NextRow()
     end
-    panel(player, "BOOK_END\t" .. count)
+    panel(player, "BOOK_END\t" .. count .. "\t" .. #C.effect_list)
 end
 
 local function save_note(player, entry, text)

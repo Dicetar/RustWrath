@@ -117,6 +117,9 @@ fn spell_display(row: &Row) -> Option<(benilla_formats::SpellDisplay, u32)> {
             .text("description")
             .filter(|d| !d.is_empty())
             .map(str::to_string),
+        // `SpellVisual.dbc` id (alchemy's essence and standout looks): the cast, impact and
+        // aura-state kits resolve from it like a stock spell's; 0 stays a silent spell.
+        visual: row.number("visual"),
         school: if school_mask == 0 {
             0
         } else {
@@ -220,6 +223,17 @@ mod tests {
         assert_eq!(def.range_index, 34);
         assert_eq!(def.effect_radius_index[0], 29);
         assert_eq!(crate::spell::cast_target::cast_target_mask(&def), 0x40);
+        assert_eq!(def.visual, 0, "no visual field keeps the spell silent");
+    }
+
+    #[test]
+    fn a_spell_row_carries_its_visual() {
+        let row = parse("RWROW\tspell_dbc\t859900\tname=Blindmind\ticon=Interface\\Icons\\Spell_Shadow_MindSteal\tschool_mask=32\tvisual=1229")
+            .expect("a row");
+        let (def, school_mask) = spell_display(&row).expect("a display");
+        assert_eq!(def.visual, 1229);
+        assert_eq!(school_mask, 32);
+        assert_eq!(def.school, 5);
     }
 
     #[test]

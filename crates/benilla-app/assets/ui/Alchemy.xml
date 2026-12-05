@@ -26,9 +26,13 @@
         local MAX_UNITS = 5
         local DISTIL_UNITS = 5
         local RESULT_LINES = 16
-        local PREVIEW_LINES = 14
-        local BOOK_ROWS = 15
+        local PREVIEW_ROWS = 8      -- at most 8 effects are active; more formed shows as "+N more"
+        local PREVIEW_DELAY = 0.5   -- the live preview asks this long after the last change
+        local BOOK_ROWS = 14
         local PRIMER_LINES = 18
+        -- Tier colours follow item quality: T1 common .. T5 legendary.
+        local TIER_COLOR = { "ffffff", "1eff00", "0070dd", "a335ee", "ff8000" }
+        local QUESTION_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
 
         -- The 13 essences (design doc, "Essences"): id -> name, category, colour, icon. The
         -- server keeps its own copy for its data; this one is what the window and tooltips draw.
@@ -67,13 +71,17 @@
         local cauldron = { form = nil, vessels = 1, reagents = {}, catalysts = {} }
         local still = { entry = nil }
         local results = {}
-        local preview = { lines = {}, done = false, stale = true }
+        -- The live preview: `lines` is what the window shows, `incoming` fills while the server
+        -- answers (swapped in at PREVIEW_END, so the rows never flicker empty), `countdown` is
+        -- the time left before the next ask after a change.
+        local preview = { lines = {}, incoming = {}, done = false, stale = true, countdown = nil }
         local cats = {}          -- entry -> { modifier, rarity, text }: the common catalysts
         local known = {}         -- entry -> { essences = { { id, amount or nil } }, cat = { rarity, text } }
         local knownOrder = {}
         local effects, effectOrder = {}, {}
         local notes = {}
         local bookMode, bookScroll, bookSel = "effects", 0, nil
+        local bookSearch, bookEssence, bookTotal = "", nil, 0 -- the notebook's filters
         local primer = { page = 1, title = "", lines = {}, scroll = 0 }
         local pending, waited = false, 0
         local tab = "cauldron"
@@ -109,6 +117,16 @@
 
         local function rarity_color(rarity)
             return RARITY[string.lower(rarity or "")] or "ffffff"
+        end
+
+        local function hex_rgb(hex)
+            return tonumber(string.sub(hex, 1, 2), 16) / 255, tonumber(string.sub(hex, 3, 4), 16) / 255,
+                tonumber(string.sub(hex, 5, 6), 16) / 255
+        end
+
+        local function essence_icon(id)
+            local e = ESSENCES[id or ""]
+            return e and e.icon or QUESTION_ICON
         end
 
         -- The item on the cursor, put back in the bags: its entry, or nil.
@@ -473,8 +491,11 @@
 
         -- Cauldron ----------------------------------------------------------------------------
 
+        -- Every pot change marks the preview stale and asks again PREVIEW_DELAY later (the
+        -- countdown restarts on each change, so a burst of clicks is one ask).
         local function changed()
             preview.stale = true
+            preview.countdown = PREVIEW_DELAY
             RustWrathAlchemy_Render()
         end
 
@@ -525,16 +546,101 @@
             slot.step = stepper(cauldronPage, "RustWrathAlchemyUnits" .. i, x, -132,
                 function() return cauldron.reagents[i].units end, function(v) cauldron.reagents[i].units = v end,
                 1, MAX_UNITS, changed)
+            -- The reagent's known essences as small icons beside the slot (? for none known).
+            slot.chips = cauldronPage:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            slot.chips:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", x + 40, -92)
+            slot.chips:SetWidth(58)
+            slot.chips:SetHeight(36)
+            slot.chips:SetJustifyH("LEFT")
+            slot.chips:SetJustifyV("TOP")
             reagentSlots[i] = slot
         end
 
-        local previewButton = button("RustWrathAlchemyPreview", cauldronPage, "Preview", 100)
-        previewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 4, -162)
+        local clearButton = button("RustWrathAlchemyClear", cauldronPage, "Clear pot", 100)
+        clearButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 4, -162)
         local brewButton = button("RustWrathAlchemyBrew", cauldronPage, "Brew", 100)
         brewButton:SetPoint("TOPLEFT", cauldronPage, "TOPLEFT", 110, -162)
         local brewHelp = label(cauldronPage, "", 216, -165, "GameFontDisableSmall")
         brewHelp:SetWidth(400)
-        local previewText = text_box(cauldronPage, 0, -188, 360, 228)
+
+        -- The preview: one row per formed effect (essence icon, name, tier, sets, active mark),
+        -- then a volatility bar. Hovering a row shows the effect's text once it is in the notebook.
+        local previewBox = inset(cauldronPage, 0, -188, 360, 228)
+        local previewHead = previewBox:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        previewHead:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 10, -9)
+        previewHead:SetWidth(340)
+        previewHead:SetJustifyH("LEFT")
+        local previewRows = {}
+        for i = 1, PREVIEW_ROWS do
+            local row = CreateFrame("Button", nil, previewBox)
+            row:SetWidth(340)
+            row:SetHeight(20)
+            row:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 10, -24 - (i - 1) * 21)
+            row.icon = row:CreateTexture(nil, "ARTWORK")
+            row.icon:SetWidth(18)
+            row.icon:SetHeight(18)
+            row.icon:SetPoint("LEFT", row, "LEFT", 0, 0)
+            row.name = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.name:SetPoint("LEFT", row, "LEFT", 24, 0)
+            row.name:SetWidth(190)
+            row.name:SetJustifyH("LEFT")
+            row.tier = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            row.tier:SetPoint("LEFT", row, "LEFT", 218, 0)
+            row.tier:SetWidth(26)
+            row.tier:SetJustifyH("LEFT")
+            row.sets = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+            row.sets:SetPoint("LEFT", row, "LEFT", 246, 0)
+            row.sets:SetWidth(56)
+            row.sets:SetJustifyH("LEFT")
+            row.state = row:CreateTexture(nil, "ARTWORK")
+            row.state:SetWidth(14)
+            row.state:SetHeight(14)
+            row.state:SetPoint("LEFT", row, "LEFT", 314, 0)
+            row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+            row:SetScript("OnEnter", function()
+                local p = row.p
+                if not p then
+                    return
+                end
+                GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                local e = p.id and effects[p.id]
+                if e then
+                    GameTooltip:SetText(e.name, 1, 0.82, 0)
+                    GameTooltip:AddLine(e.text, 1, 1, 1, 1)
+                elseif p.name ~= "???" then
+                    GameTooltip:SetText(p.name, 1, 0.82, 0)
+                else
+                    GameTooltip:SetText("An undiscovered effect", 0.6, 0.6, 0.6)
+                    GameTooltip:AddLine("Brew it to learn what it does; it then shows here and in the notebook.",
+                        0.8, 0.8, 0.8, 1)
+                end
+                GameTooltip:AddLine(string.format("Tier %d from %d sets of its recipe. %s", p.tier, p.sets,
+                    p.active and "It activates." or "Your skill's cap leaves it inactive."), 0.6, 0.6, 0.6, 1)
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            row:Hide()
+            previewRows[i] = row
+        end
+        local previewMore = previewBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        previewMore:SetPoint("TOPLEFT", previewBox, "TOPLEFT", 34, -24 - PREVIEW_ROWS * 21)
+        previewMore:SetWidth(300)
+        previewMore:SetJustifyH("LEFT")
+        local volLabel = previewBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        volLabel:SetPoint("BOTTOMLEFT", previewBox, "BOTTOMLEFT", 10, 24)
+        volLabel:SetWidth(340)
+        volLabel:SetJustifyH("LEFT")
+        local volBack = previewBox:CreateTexture(nil, "ARTWORK")
+        volBack:SetTexture("Interface\\Buttons\\WHITE8X8")
+        volBack:SetVertexColor(0.15, 0.15, 0.15, 0.9)
+        volBack:SetWidth(340)
+        volBack:SetHeight(8)
+        volBack:SetPoint("BOTTOMLEFT", previewBox, "BOTTOMLEFT", 10, 11)
+        local volBar = previewBox:CreateTexture(nil, "OVERLAY")
+        volBar:SetTexture("Interface\\Buttons\\WHITE8X8")
+        volBar:SetHeight(8)
+        volBar:SetPoint("BOTTOMLEFT", previewBox, "BOTTOMLEFT", 10, 11)
+
         local cauldronResults = text_box(cauldronPage, 366, -188, 254, 228)
 
         -- Still -------------------------------------------------------------------------------
@@ -574,16 +680,119 @@
             end)
             modeButtons[id] = b
         end
-        local bookCount = label(bookPage, "", 200, -6, "GameFontNormalSmall")
-        bookCount:SetWidth(410)
-        local bookBox = inset(bookPage, 0, -26, 620, BOOK_ROWS * 20 + 16)
-
-        -- The rows the notebook lists in its mode: effect ids or reagent entries.
-        local function book_list()
-            if bookMode == "effects" then
-                return effectOrder
+        -- Search: a name or a word of the text (effects), or a reagent's name.
+        local searchBox = CreateFrame("EditBox", "RustWrathAlchemySearch", bookPage, "InputBoxTemplate")
+        searchBox:SetWidth(170)
+        searchBox:SetHeight(20)
+        searchBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 200, -2)
+        searchBox:SetAutoFocus(false)
+        searchBox:SetMaxLetters(40)
+        local searchHint = label(bookPage, "Search", 206, -6, "GameFontDisableSmall")
+        searchBox:SetScript("OnTextChanged", function()
+            bookSearch = string.lower(searchBox:GetText() or "")
+            bookScroll = 0
+            if bookSearch == "" then
+                searchHint:Show()
+            else
+                searchHint:Hide()
             end
-            return knownOrder
+            RustWrathAlchemy_Render()
+        end)
+        searchBox:SetScript("OnEscapePressed", function() searchBox:ClearFocus() end)
+        searchBox:SetScript("OnEnterPressed", function() searchBox:ClearFocus() end)
+        local bookCount = label(bookPage, "", 380, -6, "GameFontNormalSmall")
+        bookCount:SetWidth(236)
+
+        -- Essence filter (effects): an effect shows when its recipe holds that essence.
+        local essenceButtons = {}
+        local allButton = button("RustWrathAlchemyBookAll", bookPage, "All", 36)
+        allButton:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 4, -27)
+        allButton:SetScript("OnClick", function()
+            bookEssence, bookScroll = nil, 0
+            RustWrathAlchemy_Render()
+        end)
+        for i, id in ipairs(ESSENCE_ORDER) do
+            local b = CreateFrame("Button", nil, bookPage)
+            b:SetWidth(20)
+            b:SetHeight(20)
+            b:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 46 + (i - 1) * 24, -27)
+            b.icon = b:CreateTexture(nil, "ARTWORK")
+            b.icon:SetAllPoints(b)
+            b.icon:SetTexture(ESSENCES[id].icon)
+            b.ring = b:CreateTexture(nil, "OVERLAY")
+            b.ring:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+            b.ring:SetBlendMode("ADD")
+            b.ring:SetAllPoints(b)
+            b.ring:Hide()
+            b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            b:SetScript("OnClick", function()
+                if bookEssence == id then
+                    bookEssence = nil
+                else
+                    bookEssence = id
+                end
+                bookScroll = 0
+                RustWrathAlchemy_Render()
+            end)
+            b:SetScript("OnEnter", function()
+                GameTooltip:SetOwner(b, "ANCHOR_TOP")
+                GameTooltip:SetText(ESSENCES[id].name, hex_rgb(ESSENCES[id].color))
+                GameTooltip:AddLine(ESSENCES[id].cat .. ". Show the effects whose recipe holds it.", 0.8, 0.8, 0.8, 1)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            essenceButtons[id] = b
+        end
+
+        local bookBox = inset(bookPage, 0, -52, 620, BOOK_ROWS * 20 + 16)
+        local bookRange = bookBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        bookRange:SetPoint("BOTTOMRIGHT", bookBox, "BOTTOMRIGHT", -10, -12)
+        bookRange:SetJustifyH("RIGHT")
+
+        local function effect_matches(id)
+            local e = effects[id]
+            if not e then
+                return false
+            end
+            if bookEssence then
+                local has = e.anchor == bookEssence
+                for _, x in ipairs(e.essences or {}) do
+                    has = has or x == bookEssence
+                end
+                if not has then
+                    return false
+                end
+            end
+            if bookSearch ~= "" then
+                local hay = string.lower(e.name .. " " .. (e.text or ""))
+                return string.find(hay, bookSearch, 1, true) ~= nil
+            end
+            return true
+        end
+
+        -- The rows the notebook lists in its mode and filters: effect ids or reagent entries.
+        local function book_list()
+            local out = {}
+            if bookMode == "effects" then
+                if bookSearch == "" and not bookEssence then
+                    return effectOrder
+                end
+                for _, id in ipairs(effectOrder) do
+                    if effect_matches(id) then
+                        table.insert(out, id)
+                    end
+                end
+                return out
+            end
+            if bookSearch == "" then
+                return knownOrder
+            end
+            for _, entry in ipairs(knownOrder) do
+                if string.find(string.lower(item_name(entry)), bookSearch, 1, true) then
+                    table.insert(out, entry)
+                end
+            end
+            return out
         end
 
         local bookRows = {}
@@ -592,9 +801,13 @@
             row:SetWidth(604)
             row:SetHeight(20)
             row:SetPoint("TOPLEFT", bookBox, "TOPLEFT", 8, -8 - (i - 1) * 20)
+            row.icon = row:CreateTexture(nil, "ARTWORK")
+            row.icon:SetWidth(16)
+            row.icon:SetHeight(16)
+            row.icon:SetPoint("LEFT", row, "LEFT", 2, 0)
             row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            row.text:SetPoint("LEFT", row, "LEFT", 4, 0)
-            row.text:SetWidth(596)
+            row.text:SetPoint("LEFT", row, "LEFT", 24, 0)
+            row.text:SetWidth(576)
             row.text:SetHeight(20)
             row.text:SetJustifyH("LEFT")
             row.mark = row:CreateTexture(nil, "BACKGROUND")
@@ -638,7 +851,7 @@
             bookScroll = math.min(math.max(bookScroll - delta, 0), most)
             RustWrathAlchemy_Render()
         end)
-        local noteTop = -(BOOK_ROWS * 20 + 16) - 34
+        local noteTop = -(BOOK_ROWS * 20 + 16) - 60
         local noteLabel = label(bookPage, "", 4, noteTop, "GameFontNormalSmall")
         local noteBox = CreateFrame("EditBox", "RustWrathAlchemyNote", bookPage, "InputBoxTemplate")
         noteBox:SetWidth(490)
@@ -673,10 +886,13 @@
         local primerTitle = label(primerPage, "", 80, -4, "GameFontNormal")
         primerTitle:SetWidth(520)
         local primerBox = inset(primerPage, 0, -30, 620, 386)
+        local primerMore = primerBox:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        primerMore:SetPoint("BOTTOMRIGHT", primerBox, "BOTTOMRIGHT", -10, 8)
+        primerMore:SetJustifyH("RIGHT")
         local primerText = primerBox:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         primerText:SetPoint("TOPLEFT", primerBox, "TOPLEFT", 10, -10)
         primerText:SetWidth(600)
-        primerText:SetHeight(366)
+        primerText:SetHeight(350)
         primerText:SetJustifyH("LEFT")
         primerText:SetJustifyV("TOP")
         local function turn(step)
@@ -740,33 +956,89 @@
             return "66ff66"
         end
 
-        local function preview_text()
-            if pending == "preview" then
-                return "|cff9d9d9dMixing in thought...|r"
+        local function pot_has_reagent()
+            for i = 1, REAGENT_SLOTS do
+                if cauldron.reagents[i].entry then
+                    return true
+                end
             end
-            if not preview.done then
-                return "|cff9d9d9dPreview shows what would form: discovered effects by name, the rest as ???,"
-                    .. " each with its tier and sets, and which the skill cap lets activate.|r"
+            return false
+        end
+
+        -- The preview panel: a head line, one row per formed effect, "+N more", volatility.
+        local function render_preview()
+            local busy = pending == "preview" or preview.countdown ~= nil
+            if not pot_has_reagent() then
+                previewHead:SetText("|cff9d9d9dAdd reagents: what would form shows here as you mix.|r")
+            elseif not preview.done then
+                previewHead:SetText("|cff9d9d9dMixing in thought...|r")
+            elseif table.getn(preview.lines) == 0 then
+                -- No rows: the server's reason (a missing reagent, too few units) or plain nothing.
+                local why = preview.outcome ~= nil and preview.outcome ~= "" and preview.outcome or "Nothing forms."
+                previewHead:SetText(busy and "|cff9d9d9dMixing in thought...|r" or ("|cffcccccc" .. why .. "|r"))
+            else
+                local active = 0
+                for _, p in ipairs(preview.lines) do
+                    if p.active then
+                        active = active + 1
+                    end
+                end
+                previewHead:SetText(string.format("%d formed, %d active%s", table.getn(preview.lines), active,
+                    busy and "  |cff9d9d9d(updating)|r" or ""))
             end
-            local lines = {}
-            if preview.stale then
-                table.insert(lines, "|cff9d9d9dThe pot changed since this preview.|r")
+            local show = pot_has_reagent() and preview.done
+            for i = 1, PREVIEW_ROWS do
+                local row, p = previewRows[i], show and preview.lines[i]
+                row.p = p or nil
+                if p then
+                    local found = p.name ~= "???"
+                    row.icon:SetTexture(found and essence_icon(p.anchor) or QUESTION_ICON)
+                    row.name:SetText(found and ("|cffffd100" .. p.name .. "|r") or "|cff9d9d9dan undiscovered effect|r")
+                    local t = math.max(1, math.min(5, p.tier))
+                    row.tier:SetText("|cff" .. TIER_COLOR[t] .. "T" .. p.tier .. "|r")
+                    row.sets:SetText(p.sets .. (p.sets == 1 and " set" or " sets"))
+                    row.state:SetTexture(p.active and "Interface\\RaidFrame\\ReadyCheck-Ready"
+                        or "Interface\\RaidFrame\\ReadyCheck-NotReady")
+                    row:SetAlpha((p.active and 1 or 0.55) * (busy and 0.7 or 1))
+                    row:Show()
+                else
+                    row:Hide()
+                end
             end
-            if table.getn(preview.lines) == 0 then
-                table.insert(lines, "|cffccccccNothing forms.|r")
+            local extra = show and (table.getn(preview.lines) - PREVIEW_ROWS) or 0
+            previewMore:SetText(extra > 0 and ("+" .. extra .. " more") or "")
+            if show and preview.volatility and table.getn(preview.lines) > 0 then
+                local v = preview.volatility
+                volLabel:SetText("|cff" .. volatility_color(v) .. "Volatility " .. v .. "|r  "
+                    .. "|cffcccccc" .. (preview.outcome or "") .. "|r")
+                volBar:SetVertexColor(hex_rgb(volatility_color(v)))
+                volBar:SetWidth(math.max(1, math.min(340, 340 * v / 50)))
+                volBar:Show()
+                volBack:Show()
+            else
+                volLabel:SetText("")
+                volBar:Hide()
+                volBack:Hide()
             end
-            for i = 1, math.min(PREVIEW_LINES, table.getn(preview.lines)) do
-                local p = preview.lines[i]
-                local name = p.name == "???" and ("|cff9d9d9d???|r") or ("|cffffd100" .. p.name .. "|r")
-                local state = p.active and "|cff66ff66active|r" or "|cff9d9d9dinactive|r"
-                table.insert(lines, string.format("%s  T%s  |cffcccccc%s sets|r  %s", name, p.tier, p.sets, state))
+        end
+
+        -- A reagent's known essences as icons, three to a line; ? when none is known yet.
+        local function chips_text(entry)
+            if not entry then
+                return ""
             end
-            if preview.volatility then
-                table.insert(lines, "")
-                table.insert(lines, "|cff" .. volatility_color(preview.volatility) .. "Volatility "
-                    .. preview.volatility .. "|r: " .. (preview.outcome or ""))
+            local k = known[entry]
+            if not k or table.getn(k.essences) == 0 then
+                return "|T" .. QUESTION_ICON .. ":14:14|t"
             end
-            return table.concat(lines, "\n")
+            local parts = {}
+            for i, e in ipairs(k.essences) do
+                table.insert(parts, "|T" .. essence_icon(e.id) .. ":14:14|t")
+                if i % 3 == 0 then
+                    table.insert(parts, "\n")
+                end
+            end
+            return table.concat(parts, " ")
         end
 
         local function effect_row(id)
@@ -821,6 +1093,7 @@
             for i = 1, REAGENT_SLOTS do
                 set_slot_item(reagentSlots[i], cauldron.reagents[i].entry)
                 reagentSlots[i].step.refresh()
+                reagentSlots[i].chips:SetText(chips_text(cauldron.reagents[i].entry))
             end
             local dup = duplicate_catalysts()
             local warn = {}
@@ -838,16 +1111,17 @@
             else
                 catWarn:SetText("")
             end
-            local any = false
-            for i = 1, REAGENT_SLOTS do
-                any = any or cauldron.reagents[i].entry ~= nil
+            local any = pot_has_reagent()
+            local anyCat = false
+            for i = 1, CATALYST_SLOTS do
+                anyCat = anyCat or cauldron.catalysts[i] ~= nil
             end
-            if pending or not any then
-                previewButton:Disable()
+            if any or anyCat then
+                clearButton:Enable()
             else
-                previewButton:Enable()
+                clearButton:Disable()
             end
-            if pending or not any or not cauldron.form or S.skill <= 0 then
+            if (pending and pending ~= "preview") or not any or not cauldron.form or S.skill <= 0 then
                 brewButton:Disable()
             else
                 brewButton:Enable()
@@ -859,7 +1133,7 @@
             else
                 brewHelp:SetText("Brew uses the reagents and catalysts, and one vessel per brew.")
             end
-            previewText:SetText(preview_text())
+            render_preview()
             cauldronResults:SetText(results_text())
 
             -- Still
@@ -895,9 +1169,38 @@
             end
             local list = book_list()
             if bookMode == "effects" then
-                bookCount:SetText(table.getn(effectOrder) .. " effects discovered")
+                if bookTotal > 0 then
+                    bookCount:SetText(table.getn(effectOrder) .. " of " .. bookTotal .. " effects discovered")
+                else
+                    bookCount:SetText(table.getn(effectOrder) .. " effects discovered")
+                end
             else
                 bookCount:SetText(table.getn(knownOrder) .. " reagents with known essences")
+            end
+            allButton:SetShown(bookMode == "effects")
+            for id, b in pairs(essenceButtons) do
+                b:SetShown(bookMode == "effects")
+                if bookEssence == id then
+                    b.ring:Show()
+                    b:SetAlpha(1)
+                else
+                    b.ring:Hide()
+                    b:SetAlpha(bookEssence and 0.45 or 1)
+                end
+            end
+            if bookEssence then
+                allButton:UnlockHighlight()
+            else
+                allButton:LockHighlight()
+            end
+            local n = table.getn(list)
+            if n > BOOK_ROWS then
+                bookRange:SetText(string.format("%d-%d of %d (scroll)", bookScroll + 1,
+                    math.min(n, bookScroll + BOOK_ROWS), n))
+            elseif n > 0 and (bookSearch ~= "" or bookEssence) then
+                bookRange:SetText(n .. " shown")
+            else
+                bookRange:SetText("")
             end
             for i = 1, BOOK_ROWS do
                 local row = bookRows[i]
@@ -905,10 +1208,13 @@
                 row.entry = entry
                 if entry then
                     if bookMode == "effects" then
+                        row.icon:SetTexture(essence_icon(effects[entry].anchor))
                         row.text:SetText(effect_row(entry))
                     else
+                        row.icon:SetTexture(item_icon(entry))
                         row.text:SetText(reagent_row(entry))
                     end
+                    row.icon:Show()
                     row:Show()
                     if bookMode == "reagents" and entry == bookSel then
                         row.mark:Show()
@@ -921,7 +1227,10 @@
             end
             if table.getn(list) == 0 then
                 bookRows[1].mark:Hide()
-                if bookMode == "effects" then
+                bookRows[1].icon:Hide()
+                if bookSearch ~= "" or (bookMode == "effects" and bookEssence) then
+                    bookRows[1].text:SetText("|cff9d9d9dNothing matches the filter.|r")
+                elseif bookMode == "effects" then
                     bookRows[1].text:SetText("|cff9d9d9dNothing yet. Every effect that forms in a pot is a discovery.|r")
                 else
                     bookRows[1].text:SetText("|cff9d9d9dNothing yet. Brew or distil to learn what your reagents hold.|r")
@@ -952,6 +1261,13 @@
                 table.insert(shown, primer.lines[i] or "")
             end
             primerText:SetText(table.concat(shown, "\n\n"))
+            if table.getn(primer.lines) > primer.scroll + PRIMER_LINES then
+                primerMore:SetText("more below: scroll")
+            elseif primer.page < S.pages and table.getn(primer.lines) > 0 then
+                primerMore:SetText("next page: >")
+            else
+                primerMore:SetText("")
+            end
         end
 
         -- Actions -----------------------------------------------------------------------------
@@ -990,19 +1306,34 @@
             return table.concat(fields, "\t")
         end
 
-        previewButton:SetScript("OnClick", function()
-            if pending then
+        -- The live preview's ask. The rows on show stay until the answer's PREVIEW_END swaps the
+        -- new ones in; an empty pot clears them without asking.
+        local function start_preview()
+            preview.countdown = nil
+            if not pot_has_reagent() then
+                preview.lines, preview.done, preview.stale = {}, false, false
+                preview.volatility, preview.outcome = nil, nil
+                RustWrathAlchemy_Render()
                 return
             end
-            preview.lines, preview.done, preview.stale = {}, false, false
-            preview.volatility, preview.outcome = nil, nil
+            preview.incoming, preview.stale = {}, false
             wait("preview")
             RustWrathAlchemy_Render()
             send(pot_message("PREVIEW"))
+        end
+
+        clearButton:SetScript("OnClick", function()
+            for i = 1, REAGENT_SLOTS do
+                cauldron.reagents[i].entry, cauldron.reagents[i].units = nil, 1
+            end
+            for i = 1, CATALYST_SLOTS do
+                cauldron.catalysts[i] = nil
+            end
+            changed()
         end)
 
         brewButton:SetScript("OnClick", function()
-            if pending or not cauldron.form then
+            if (pending and pending ~= "preview") or not cauldron.form then
                 return
             end
             add_result(true, "|cff9d9d9d-- Brewing " .. cauldron.vessels .. " " .. item_name(cauldron.form) .. "|r")
@@ -1070,23 +1401,34 @@
             elseif verb == "KNOWN_END" then
                 table.sort(knownOrder, function(a, b) return item_name(a) < item_name(b) end)
             elseif verb == "PREVIEW_LINE" then
-                table.insert(preview.lines, {
+                table.insert(preview.incoming, {
                     name = (f[2] ~= nil and f[2] ~= "") and f[2] or "???",
                     tier = tonumber(f[3]) or 0,
                     sets = tonumber(f[4]) or 0,
                     active = f[5] == "1",
+                    id = (f[6] ~= nil and f[6] ~= "") and f[6] or nil,
+                    anchor = (f[7] ~= nil and f[7] ~= "") and f[7] or nil,
                 })
             elseif verb == "PREVIEW_END" then
+                preview.lines, preview.incoming = preview.incoming, {}
                 preview.volatility = tonumber(f[2]) or 0
                 preview.outcome = f[3] or ""
                 preview.done = true
                 if pending == "preview" then
                     pending = false
                 end
+                -- The pot changed while the server answered: ask again for the pot as it is now.
+                if preview.stale and not preview.countdown then
+                    preview.countdown = 0
+                end
             elseif verb == "RESULT" then
                 add_result(f[2] == "1", f[3] or "")
                 if pending ~= "preview" then
                     pending = false
+                end
+                -- A brew or distil used reagents: the preview may have changed with the bags.
+                if pot_has_reagent() then
+                    preview.countdown = PREVIEW_DELAY
                 end
             elseif verb == "EFFECT" then
                 local id = f[2]
@@ -1094,9 +1436,17 @@
                     if not effects[id] then
                         table.insert(effectOrder, id)
                     end
-                    effects[id] = { name = f[3] or id, text = f[4] or "" }
+                    local essences = {}
+                    for x in ((f[6] or "") .. ","):gmatch("([^,]*),") do
+                        if x ~= "" then
+                            table.insert(essences, x)
+                        end
+                    end
+                    effects[id] = { name = f[3] or id, text = f[4] or "",
+                        anchor = (f[5] ~= nil and f[5] ~= "") and f[5] or nil, essences = essences }
                 end
             elseif verb == "BOOK_END" then
+                bookTotal = tonumber(f[3]) or bookTotal
                 table.sort(effectOrder, function(a, b) return effects[a].name < effects[b].name end)
             elseif verb == "NOTE" then
                 local entry = tonumber(f[2])
@@ -1125,8 +1475,15 @@
 
         -- A server that never answers (its script not loaded) does not lock the window.
         frame:SetScript("OnUpdate", function(_, elapsed)
+            elapsed = elapsed or arg1 or 0
+            if preview.countdown and not pending then
+                preview.countdown = preview.countdown - elapsed
+                if preview.countdown <= 0 then
+                    start_preview()
+                end
+            end
             if pending then
-                waited = waited + (elapsed or arg1 or 0)
+                waited = waited + elapsed
                 if waited > 5 then
                     pending = false
                     add_result(false, "The server did not answer. Is rustwrath_alchemy.lua loaded?")
@@ -1135,10 +1492,16 @@
             end
         end)
 
+        local bookAsked = false
         frame:SetScript("OnShow", function()
             RustWrathAlchemy_Render()
             send("OPEN")
-            if tab == "book" then
+            if pot_has_reagent() then
+                preview.countdown = PREVIEW_DELAY
+            end
+            -- The notebook's effects also name the preview's rows in their tooltips: ask once.
+            if tab == "book" or not bookAsked then
+                bookAsked = true
                 send("BOOK")
             elseif tab == "primer" then
                 send("PRIMER\t" .. primer.page)
