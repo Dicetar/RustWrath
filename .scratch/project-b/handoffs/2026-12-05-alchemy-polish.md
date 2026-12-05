@@ -1,10 +1,10 @@
 # Alchemy polish: summons, effect power, window alignment
 
-Status: ready to merge
+Status: landed
 Owner: Claude Code / Opus 5.5
 Branch: feat/alch-polish
 Issue: none
-Next: owner `/reloadui` and a look at the Cauldron and Notebook tabs; summon a wolf (Okuri-inu) at
+Next: landed on main; owner `/reloadui` and a look at the Cauldron and Notebook tabs; summon a wolf (Okuri-inu) at
 level 80 and see that it hits and bites.
 
 The owner asked to "polish some stuff like summons (stats and all that, i think we can give each
@@ -97,13 +97,30 @@ Tier order holds: every amount and duration grows with strength, and strength gr
 
 ## Checks run
 
-- Mock harnesses (Lua 5.3 runner, `run_lua.py`): wave 8 summons 0 failures (with new kit checks:
-  tier 5 beats tier 1 in hit, health and armour; curse hounds weaker than allied packmates; an
-  allied wolf bites its owner's foe), wave 10 uniques 0 failures, wave 7 mind 0 failures, window
-  44 checks 0 failures (worst function 25 upvalues, limit 32), full-load integration harness:
-  see the result below.
-- Live: files copied to BridgeLab `run/lua_scripts`; Server.log load result below.
-- Not run: Cargo, the client, CI (ALE-only and XML/asset pushes: see the landing note).
+- Mock harnesses (Lua 5.3 runner, `run_lua.py`), run on both the old and the new runner with the
+  same numbers: wave 8 summons 0 failures (with new kit checks: tier 5 beats tier 1 in hit, health
+  and armour; curse hounds weaker than allied packmates; an allied wolf bites its owner's foe),
+  wave 10 uniques 0 failures, wave 7 mind 0 failures, window 44 checks 0 failures (worst function
+  25 upvalues, limit 32).
+- Full-load integration harness (`test_all_w10.lua`): load, hook registration and sweep 1 ran
+  (226 brews, 454 item uses, 404 sweep uses), then it hit the 10-minute timeout inside sweep 2
+  (modifiers). Not finished, so not proven. Two things are open: whether the origin/main base is
+  just as slow there (a side-by-side run was stopped early), and the "brew failed ... +ward" lines
+  in the end-to-end phase (not yet compared with the base).
+- Skill timers now stop with the summon (they repeated forever and piled up in the harness).
+- Live: effects, w8_summons, w10_uniques and w7_mind copied to BridgeLab `run/lua_scripts` at
+  03:59. ALE reloaded all 34 scripts with no error: "[alchemy w8 summons] wave 8b ... shapes
+  859700-859799", "effect shapes ...: 5 created, 5 loaded live, 1285 of 1285 ready".
+- Not run: Cargo, the client.
+
+## Harness runner: no more Cheat Engine DLL
+
+`.scratch/project-b/alchemy-harness/run_lua.py` and `lua_syntax.py` loaded
+`C:\Program Files\Cheat Engine 7.4\lua53-64.dll`. Black Desert's anticheat closes the game while
+a process holds it: every abrupt BDO exit on 12-04..05 (8 of 9, from BDO's own logs) followed a
+run of these scripts by Claude or OpenCode, and the two long harness runs closed it about 6
+minutes in. Both scripts now use lupa's bundled Lua 5.3 (`pip install --user lupa`; same command
+line). The same 10-minute harness run on lupa at 04:01-04:11 left BDO running.
 
 ## Not done or not proven
 
