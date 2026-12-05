@@ -251,7 +251,10 @@ mod tests {
         assert!(def.melee_white_damage());
         let plain = parse("RWROW\tspell_dbc\t857600\tname=Souls Strike\tmelee=0\tschool_mask=1")
             .expect("a row");
-        assert!(!spell_display(&plain).expect("a display").0.melee_white_damage());
+        assert!(!spell_display(&plain)
+            .expect("a display")
+            .0
+            .melee_white_damage());
     }
 
     #[test]
