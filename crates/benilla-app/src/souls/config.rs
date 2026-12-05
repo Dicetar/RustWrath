@@ -18,7 +18,8 @@
 //! guard_counter = true # heavy right after a guarded hit is the guard counter
 //! iframes = true      # a hit inside a dodge's i-frames does not stagger
 //! hits = true         # the kit's hit windows test the blade's reach against attackable units
-//! hit_stop = true     # a landed hit freezes the action briefly and jolts the camera
+//! hit_stop = true     # a landed hit freezes the action briefly
+//! hit_shake = false   # and jolts the camera for as long (needs hit_stop)
 //! engage_on_hit = true # a landed hit starts stock melee on the target (without the server script)
 //! hud = true          # stamina bar, mode chip and lock-on marker
 //! turn_rate = true    # the kit's turn-rate windows cap how fast an attack turns
@@ -109,6 +110,7 @@ pub struct SoulsFeatures {
     pub iframes: bool,
     pub hits: bool,
     pub hit_stop: bool,
+    pub hit_shake: bool,
     pub engage_on_hit: bool,
     pub hud: bool,
     pub turn_rate: bool,
@@ -147,6 +149,8 @@ impl Default for SoulsFeatures {
             iframes: true,
             hits: true,
             hit_stop: true,
+            // Off: a jolt on every landed hit read as a stuttering camera in a melee.
+            hit_shake: false,
             engage_on_hit: true,
             hud: true,
             turn_rate: true,

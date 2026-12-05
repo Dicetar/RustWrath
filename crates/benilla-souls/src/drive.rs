@@ -3,13 +3,14 @@
 //! - **Root motion.** The running kit action's root motion (`motion_at`, cumulative left/forward
 //!   metres) is followed as a debt: each frame adds the action's own displacement since the last
 //!   frame and subtracts what the body actually moved along the facing. The controller is then
-//!   driven by the sign of the debt on each axis (at the stock run/strafe speed), which keeps the
-//!   predicted body where the animation puts it without a teleport, so the server sees ordinary
-//!   movement. Until the action's movement cancel, with no debt, the axes are held at zero: the
-//!   body does not walk out of an attack. Held movement past the cancel releases the action.
-//!   Airborne frames owe nothing: the jump arc, not the action, moves the body there.
-//!   A roll is driven at its debt's own pace ([`SoulsDrive::speed`]): the frame covers what the
-//!   clip moved, so the roll carries its whole distance while it plays.
+//!   driven by the sign of the debt on each axis, at the debt's own pace
+//!   ([`SoulsDrive::speed`]): the frame covers what the clip moved, which keeps the predicted
+//!   body where the animation puts it without a teleport, so the server sees ordinary movement.
+//!   An attack's step is no faster than a run ([`step_pace`]); a roll's is, so it carries its
+//!   whole distance while it plays. Until the action's movement cancel, with no debt, the axes
+//!   are held at zero: the body does not walk out of an attack. Held movement past the cancel
+//!   releases the action. Airborne frames owe nothing: the jump arc, not the action, moves the
+//!   body there.
 //! - **Unit collision** (`unit_collision`, ER controls on). WoW has no unit-to-unit collision, so
 //!   an attack's forward root motion would carry the body through the enemy it hits. The
 //!   attackable units near the body are handed to the controller, which slides the mover round
@@ -46,8 +47,15 @@ use crate::player::{Player, SoulsDrive};
 use crate::target::RelationWorld;
 pub(super) use benilla_app::souls::DriveTrack;
 
-/// Debt below this many yards on an axis is not chased (the controller would overshoot it).
-const DEADBAND_YARDS: f32 = 0.25;
+/// An attack's step moves at its clip's pace too ([`step_pace`]): the frame covers exactly what
+/// is owed, so nothing overshoots and the deadband only keeps float noise from moving the body.
+/// Chased at the run speed past a quarter-yard deadband, as it was, the body stood still while
+/// the debt built and then covered it in a frame or two at seven yards a second: every stepping
+/// swing moved in jolts, and the camera with it.
+const STEP_DEADBAND_YARDS: f32 = 0.01;
+/// An attack's step is no faster than this, yards a second: the stock run speed, so the wire
+/// shows nothing a run would not. A debt past it is carried over the next frames.
+const STEP_SPEED_CAP: f32 = 7.0;
 /// A roll moves at its own pace, so it chases its debt this close without overshooting it.
 const ROLL_DEADBAND_YARDS: f32 = 0.03;
 /// A roll's speed never exceeds this, yards a second (a blocked roll's debt does not fling it).
@@ -77,9 +85,21 @@ pub(super) fn yaw_toward(direction: Vec3) -> f32 {
     f32::atan2(-direction.x, -direction.z)
 }
 
-/// The axis value that chases `debt` yards: one step either way past the deadband.
-fn chase(debt: f32) -> i32 {
-    chase_within(debt, DEADBAND_YARDS)
+/// The controller axes (forward, strafe right) and speed, yards a second, that cover an attack's
+/// `debt` (left, forward yards) in a frame of `dt` seconds: the step moves at the pace its clip
+/// moves, no faster than [`STEP_SPEED_CAP`]. With both axes owed, the frame runs the diagonal as
+/// far as the smaller debt, so neither axis overshoots and the larger one finishes alone.
+fn step_pace(debt: Vec2, dt: f32) -> ((i32, i32), f32) {
+    let forward = chase_within(debt.y, STEP_DEADBAND_YARDS);
+    let left = chase_within(debt.x, STEP_DEADBAND_YARDS);
+    let owed = match (forward != 0, left != 0) {
+        (true, true) => debt.x.abs().min(debt.y.abs()) * std::f32::consts::SQRT_2,
+        (true, false) => debt.y.abs(),
+        (false, true) => debt.x.abs(),
+        (false, false) => 0.0,
+    };
+    // Right is positive on the controller's strafe axis; the debt's x is left.
+    ((forward, -left), (owed / dt).min(STEP_SPEED_CAP))
 }
 
 /// The axis toward a debt outside `deadband`.
@@ -271,8 +291,11 @@ pub(super) fn drive_controller(
                 track.debt.y = track.debt.y.min(gap.max(0.0));
             }
         }
-        // Right is positive on the controller's strafe axis; the debt's x is left.
-        drive.axes = Some((chase(track.debt.y), -chase(track.debt.x)));
+        // The step moves at the pace its clip moves, as a roll does.
+        let dt = time.delta_secs().max(MIN_FRAME_SECONDS);
+        let (axes, speed) = step_pace(track.debt, dt);
+        drive.axes = Some(axes);
+        drive.speed = Some(speed);
     } else {
         track.debt = Vec2::ZERO;
     }
@@ -392,9 +415,34 @@ mod tests {
         assert!((left - Vec3::new(-1.0, 0.0, 0.0)).length() < 1e-6);
         let (_, left) = basis(std::f32::consts::FRAC_PI_2);
         assert!((left - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6);
-        assert_eq!(chase(0.3), 1);
-        assert_eq!(chase(-0.3), -1);
-        assert_eq!(chase(0.1), 0);
+        assert_eq!(chase_within(0.3, 0.25), 1);
+        assert_eq!(chase_within(-0.3, 0.25), -1);
+        assert_eq!(chase_within(0.1, 0.25), 0);
+    }
+
+    /// An attack's step covers the frame's debt at the clip's own pace: one axis moves what it
+    /// owes; two move the smaller debt on both (a diagonal), so neither overshoots; a debt past
+    /// what a run covers in the frame moves at the run's speed; a debt inside the deadband holds
+    /// still.
+    #[test]
+    fn an_attacks_step_moves_at_its_clips_pace() {
+        let dt = 1.0 / 60.0;
+        // A swing stepping forward at 2 yards a second owes 0.033 yards this frame.
+        let (axes, speed) = step_pace(Vec2::new(0.0, 2.0 * dt), dt);
+        assert_eq!(axes, (1, 0));
+        assert!((speed - 2.0).abs() < 1e-4, "{speed}");
+        // Left is the debt's x and negative on the strafe axis.
+        let (axes, speed) = step_pace(Vec2::new(0.05, 0.0), dt);
+        assert_eq!(axes, (0, -1));
+        assert!((speed - 3.0).abs() < 1e-4, "{speed}");
+        // Both: the diagonal covers the smaller debt on each axis and leaves the rest.
+        let (axes, speed) = step_pace(Vec2::new(-0.04, 0.1), dt);
+        assert_eq!(axes, (1, 1));
+        let moved = speed * dt * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((moved - 0.04).abs() < 1e-4, "{moved}");
+        // No faster than a run, and still inside the deadband.
+        assert_eq!(step_pace(Vec2::new(0.0, 5.0), dt), ((1, 0), STEP_SPEED_CAP));
+        assert_eq!(step_pace(Vec2::new(0.005, -0.008), dt).0, (0, 0));
     }
 
     /// A body ahead stops the lunge at contact; one behind, off to the side or on another floor

@@ -18,6 +18,8 @@ foreach ($row in $rows) {
     }
 }
 New-Item -ItemType Directory -Force -Path $Output | Out-Null
+# Every row is tried: one moveset the reference lacks does not stop the kits after it.
+$failed = @()
 foreach ($row in $rows) {
     $kits = @(@{ Name = $row.name; Grip = $row.grip; Own = $true })
     # The Souls grip holds any weapon in one hand or both: the other grip's moveset is its own
@@ -33,8 +35,9 @@ foreach ($row in $rows) {
         & $Importer --extracted $Extracted --weapon $row.weapon --grip $kit.Grip @offHand --out (Join-Path $Output "$($kit.Name).kit")
         if ($LASTEXITCODE -ne 0) {
             # Without the other grip's kit the client keeps the weapon's own for both grips.
-            if ($kit.Own) { throw "import_kit failed for $($kit.Name): $LASTEXITCODE" }
-            Write-Warning "import_kit failed for $($kit.Name): $LASTEXITCODE; the weapon keeps one moveset"
+            Write-Warning "import_kit failed for $($kit.Name): $LASTEXITCODE"
+            if ($kit.Own) { $failed += $kit.Name }
         }
     }
 }
+if ($failed) { throw "import_kit failed for: $($failed -join ', ')" }

@@ -455,7 +455,9 @@ pub(super) fn resolve_hits(
     }
     if stop > Duration::ZERO {
         playback.hit_stop = playback.hit_stop.max(stop);
-        shakes.add_impact(player.pos, time.elapsed_secs(), stop.as_secs_f32());
+        if features.hit_shake {
+            shakes.add_impact(player.pos, time.elapsed_secs(), stop.as_secs_f32());
+        }
     }
     track.last_frame = Some(frame);
     souls.swing = track;

@@ -166,6 +166,12 @@ const HAND_ATTACH: [u16; 2] = [1, 2];
 /// The elbow attachment ids, `[right, left]`.
 const ELBOW_ATTACH: [u16; 2] = [3, 4];
 
+/// ESTIMATE: ER's wrists this near (metres) are two hands on one weapon, and the left hand is
+/// put where ER's is from the right ([`RigMap::join_hands`]); past [`JOIN_FAR`] they are apart
+/// and the arm keeps its direction. A two-handed idle holds them 0.15 to 0.2 apart.
+const JOIN_NEAR: f32 = 0.30;
+const JOIN_FAR: f32 = 0.50;
+
 /// The stand-still idle, the rest pose the mapping measures the ER skeleton in.
 const IDLE: u32 = 0;
 /// The one-handed guard, held still.
@@ -227,7 +233,12 @@ struct Pose {
     /// Baked (X, Y) directions in model space, indexed like `HAND_ATTACH`.
     weapon_axes: [Option<(Vec3, Vec3)>; 2],
     /// A guard held behind a shield on the left forearm: that forearm takes [`Self::shield_face`].
-    shield_guard: bool,
+    /// The side (as `HAND_ATTACH`) of the ER armament that is the shield: the left one, or the
+    /// right one when the shield is held in both hands (ER moves it to the right hand).
+    shield_guard: Option<usize>,
+    /// A weapon is held in both hands: the left hand is put where ER's is from the right
+    /// ([`RigMap::join_hands`]).
+    both_hands: bool,
 }
 
 impl Pose {
@@ -235,12 +246,14 @@ impl Pose {
         self.p[j as usize]
     }
 
-    /// Where the shield faces in a shield guard: the flat of ER's left armament (its X × Y; the
-    /// stored Y is turned by [`SHAFT_SIGN`]), stood upright. In the bake's guard that is 10
-    /// degrees left of straight ahead; its 17 degrees of downward slope are dropped.
+    /// Where the shield faces in a shield guard: the flat of the ER armament that is the shield
+    /// (its X × Y; the stored Y is turned by [`SHAFT_SIGN`]), stood upright. In the bake's
+    /// one-handed guard that is 10 degrees left of straight ahead, and its 17 degrees of downward
+    /// slope are dropped; held in both hands, 25 degrees right.
     fn shield_face(&self) -> Option<Vec3> {
-        let (x, y) = self.weapon_axes[1].filter(|_| self.shield_guard)?;
-        let face = y.cross(x);
+        let side = self.shield_guard?;
+        let (x, y) = self.weapon_axes[side]?;
+        let face = x.cross(y) * SHAFT_SIGN[side];
         Vec3::new(face.x, 0.0, face.z).try_normalize()
     }
 }
@@ -380,7 +393,8 @@ impl ErClips {
             weapon_axes: std::array::from_fn(|side| {
                 self.weapon_axes[side].map(|x| (v(x), v(x + 3) * SHAFT_SIGN[side]))
             }),
-            shield_guard: false,
+            shield_guard: None,
+            both_hands: false,
         }
     }
 
@@ -503,6 +517,9 @@ struct RigMap {
     /// Driven bones, parents first.
     driven: Vec<(usize, Drive)>,
     grips: [Option<PalmSocket>; 2],
+    /// Each arm's shoulder, elbow and wrist bones, `[right, left]`; `None` on an arm without a
+    /// bone at its elbow.
+    arms: [Option<[usize; 3]>; 2],
     pelvis: usize,
     /// Model units per ER metre.
     scale: f32,
@@ -902,6 +919,7 @@ impl RigMap {
 
         let mut driven = Vec::new();
         let mut grips = [None, None];
+        let mut arms = [None, None];
 
         // The spine, pelvis to Head.
         let mut spine: Vec<usize> = head_chain
@@ -1027,6 +1045,24 @@ impl RigMap {
             }
             anchors.push((wrist_i, hand_er));
             anchors.push((finger_i, er.len() - 1));
+            // The joints a reach is solved over ([`Self::join_hands`]): the elbow is the pinned
+            // bone, else the one nearest the middle of the arm.
+            let shoulder_i = usize::from(with_clavicle);
+            let reach_elbow = near.filter(|&e| e > shoulder_i).or_else(|| {
+                let lengths = arc(&points);
+                let middle = (lengths[shoulder_i] + lengths[wrist_i]) * 0.5;
+                (shoulder_i + 1..wrist_i).min_by(|&a, &b| {
+                    (lengths[a] - middle)
+                        .abs()
+                        .total_cmp(&(lengths[b] - middle).abs())
+                })
+            });
+            arms[side] = reach_elbow
+                .filter(|&e| {
+                    points[e].distance(points[shoulder_i]) > eps
+                        && points[e].distance(points[wrist_i]) > eps
+                })
+                .map(|e| [chain[shoulder_i], chain[e], wrist]);
             let mapped = map_chain(&points, er, rest, &anchors);
             for (k, &bone) in chain.iter().enumerate() {
                 // The clavicle keeps the stock pose. Aimed at ER's shoulder, which sits further
@@ -1175,6 +1211,7 @@ impl RigMap {
         Ok(Self {
             driven,
             grips,
+            arms,
             pelvis,
             scale: if legs.len() == 2 {
                 (legs[0].scale + legs[1].scale) * 0.5
@@ -1269,6 +1306,76 @@ impl RigMap {
         }
         for leg in &self.legs {
             leg.pose(pose, parents, binds, work, grounded);
+        }
+        if pose.both_hands {
+            self.join_hands(pose, parents, work);
+        }
+    }
+
+    /// A weapon held in both hands: the left wrist goes where ER's is from the right wrist.
+    ///
+    /// The arms are posed by direction, so on a rig with other shoulders and arm lengths the
+    /// hands end apart where ER's meet on one hilt (the left hand hung a hand's width under the
+    /// pommel). The weapon sits in the right hand along ER's own axes, so the ER offset between
+    /// the wrists, at the rig's scale, is on the same hilt here. The left arm is bent at the
+    /// elbow to that reach and swung at the shoulder onto it; the hand keeps its facing.
+    ///
+    /// Only while ER's hands are together: a roll or a one-armed swing lets go, and the arm keeps
+    /// its direction then ([`JOIN_NEAR`] to [`JOIN_FAR`]).
+    fn join_hands(&self, pose: &Pose, parents: &[i16], work: &mut [Transform]) {
+        let (Some([_, _, right]), Some([shoulder, elbow, wrist])) = (self.arms[0], self.arms[1])
+        else {
+            return;
+        };
+        let apart = pose.at(J::LHand) - pose.at(J::RHand);
+        let weight = 1.0
+            - smoothstep(((apart.length() - JOIN_NEAR) / (JOIN_FAR - JOIN_NEAR)).clamp(0.0, 1.0));
+        if weight <= 0.0 {
+            return;
+        }
+        let at = |work: &[Transform], bone: usize| {
+            model_parent(parents, work, bone).transform_point(work[bone].translation)
+        };
+        // A model-space turn of `bone` and all below it, about its own origin.
+        let turn = |work: &mut [Transform], bone: usize, by: Quat| {
+            let parent = parent_of(parents, bone)
+                .map_or(Quat::IDENTITY, |p| model_rotation(parents, work, p));
+            let local = (parent.inverse() * by * parent * work[bone].rotation).normalize();
+            if local.is_finite() {
+                work[bone].rotation = local;
+            }
+        };
+        let (s, e, w) = (at(work, shoulder), at(work, elbow), at(work, wrist));
+        let target = w.lerp(at(work, right) + apart * self.scale, weight);
+        let hand = model_rotation(parents, work, wrist);
+        let (upper, fore, reach) = (e - s, w - e, target - s);
+        let (a, b) = (upper.length(), fore.length());
+        if a <= f32::EPSILON || b <= f32::EPSILON {
+            return;
+        }
+        // The elbow: the angle between the two links that spans the reach.
+        let (u, v) = (-upper / a, fore / b);
+        let Some(hinge) = u.cross(v).try_normalize() else {
+            return;
+        };
+        let margin = a.min(b) * 0.0001;
+        let d = reach.length().clamp((a - b).abs() + margin, a + b - margin);
+        let wanted = ((a * a + b * b - d * d) / (2.0 * a * b))
+            .clamp(-1.0, 1.0)
+            .acos();
+        let bend = wanted - u.dot(v).clamp(-1.0, 1.0).acos();
+        turn(work, elbow, Quat::from_axis_angle(hinge, bend));
+        // The shoulder: the bent arm swung onto the line to the target.
+        let w = at(work, wrist);
+        let (Some(from), Some(to)) = ((w - s).try_normalize(), reach.try_normalize()) else {
+            return;
+        };
+        turn(work, shoulder, Quat::from_rotation_arc(from, to));
+        let parent =
+            parent_of(parents, wrist).map_or(Quat::IDENTITY, |p| model_rotation(parents, work, p));
+        let local = (parent.inverse() * hand).normalize();
+        if local.is_finite() {
+            work[wrist].rotation = local;
         }
     }
 
@@ -1850,8 +1957,16 @@ pub(super) fn drive_retarget(
     };
     let shield = melee_visible(1)
         && wielded.and_then(|w| w.armed_off()) == Some((ITEM_CLASS_ARMOR, ARMOR_SUBCLASS_SHIELD));
-    // The shield guards: its forearm turns the board to face ahead ([`Pose::shield_face`]).
-    let shield_guard = shield && !both_hands;
+    // The shield guards: its forearm turns the board to face ahead ([`Pose::shield_face`]). Held
+    // in both hands it is ER's right armament, and stays strapped to our left forearm, so the
+    // hands are not joined on it.
+    let shield_both = shield && kit.shield_in_both_hands();
+    let shield_guard = match (shield, shield_both, both_hands) {
+        (true, true, _) => Some(0),
+        (true, false, false) => Some(1),
+        _ => None,
+    };
+    let join_hands = both_hands && !shield_both;
     // Stowed, the hands are empty: the common bank.
     let drawn = melee_visible(0) && wielded.and_then(|w| w.armed_main()).is_some();
     let (loco_bank, guard_bank) = match stance.filter(|_| drawn) {
@@ -2062,7 +2177,8 @@ pub(super) fn drive_retarget(
     let stock_grips = map.grip_points(&work);
     if let (Some((key, frame, looped, clip)), Some(clips)) = (target, r.clips.as_ref()) {
         let mut pose = clips.sample(clip, frame, looped);
-        pose.shield_guard = shield_guard && matches!(key, ClipKey::Loco(_, GUARD));
+        pose.shield_guard = shield_guard.filter(|_| matches!(key, ClipKey::Loco(_, GUARD)));
+        pose.both_hands = join_hands;
         map.pose(&pose, &rig.parents, rig.binds(), &mut work, !airborne);
         // Moving cut the last action short: its upper body settles over the running legs.
         let carried = r
@@ -2081,7 +2197,8 @@ pub(super) fn drive_retarget(
             for b in map.bones() {
                 upper[b] = r.stock[b];
             }
-            let pose = clips.sample(clip, frame, false);
+            let mut pose = clips.sample(clip, frame, false);
+            pose.both_hands = join_hands;
             map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
             let lower = map.lower_bones(&rig.parents);
             blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, false);
@@ -2097,6 +2214,7 @@ pub(super) fn drive_retarget(
             }
             let mut pose = clips.sample(clip, now * CLIP_FPS, true);
             pose.shield_guard = shield_guard;
+            pose.both_hands = join_hands;
             map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
             let lower = map.lower_bones(&rig.parents);
             let weight = smoothstep(r.guard_upper);
@@ -3060,10 +3178,11 @@ mod tests {
             head_up: Vec3::Y,
             head_fwd: Vec3::NEG_Z,
             weapon_axes: [None, Some((x, y * SHAFT_SIGN[1]))],
-            shield_guard: false,
+            shield_guard: None,
+            both_hands: false,
         };
         assert_eq!(pose.shield_face(), None, "only in a shield guard");
-        pose.shield_guard = true;
+        pose.shield_guard = Some(1);
         let face = pose.shield_face().expect("a face");
         assert!(face.y == 0.0 && face.z < -0.95, "ahead and upright: {face}");
         let forearm = Vec3::new(0.50, 0.44, -0.75).normalize();
@@ -3082,6 +3201,7 @@ mod tests {
             // The blend reads only which bones are written; bone 1 stands for the torso.
             driven: vec![(1, Drive::Grip { side: 0 }), (2, Drive::Head)],
             grips: [None, None],
+            arms: [None, None],
             pelvis: 0,
             scale: 1.0,
             rest_pelvis: Vec3::ZERO,
@@ -3121,11 +3241,65 @@ mod tests {
         );
     }
 
+    /// A weapon in both hands: the left wrist is put where ER's is from the right wrist, the
+    /// hand keeps its facing, and hands that ER holds apart are left alone.
+    #[test]
+    fn two_hands_on_one_weapon_meet_as_ers_do() {
+        // Root; the right wrist; the left shoulder, elbow and wrist.
+        let parents = [-1, 0, 0, 2, 3];
+        let map = RigMap {
+            driven: Vec::new(),
+            grips: [None, None],
+            arms: [Some([1, 1, 1]), Some([2, 3, 4])],
+            pelvis: 0,
+            scale: 1.0,
+            rest_pelvis: Vec3::ZERO,
+            legs: Vec::new(),
+            stand_offset: 0.0,
+        };
+        let stock = [
+            Transform::IDENTITY,
+            Transform::from_xyz(0.1, 1.0, -0.2),
+            Transform::from_xyz(-0.2, 1.4, 0.0).with_rotation(Quat::from_rotation_z(0.2)),
+            Transform::from_xyz(0.0, -0.3, 0.0),
+            Transform::from_xyz(0.05, -0.2, -0.15).with_rotation(Quat::from_rotation_x(0.7)),
+        ];
+        let at = |work: &[Transform], bone: usize| {
+            model_parent(&parents, work, bone).transform_point(work[bone].translation)
+        };
+        let posed = |apart: Vec3| {
+            let mut p = [Vec3::ZERO; JOINTS];
+            p[J::LHand as usize] = apart;
+            let pose = Pose {
+                p,
+                head_up: Vec3::Y,
+                head_fwd: Vec3::NEG_Z,
+                weapon_axes: [None; 2],
+                shield_guard: None,
+                both_hands: true,
+            };
+            let mut work = stock;
+            map.join_hands(&pose, &parents, &mut work);
+            work
+        };
+        let apart = Vec3::new(-0.1, 0.0, 0.05);
+        let work = posed(apart);
+        let wrist = at(&work, 4);
+        let want = at(&stock, 1) + apart;
+        assert!(wrist.distance(want) < 1e-4, "{wrist} is not at {want}");
+        let hand = model_rotation(&parents, &work, 4);
+        assert!(hand.angle_between(model_rotation(&parents, &stock, 4)) < 1e-4);
+        assert_eq!(work[1], stock[1], "the right arm is not moved");
+        // Hands ER holds apart keep the arm's direction.
+        assert_eq!(posed(Vec3::new(-0.6, 0.0, 0.0)), stock);
+    }
+
     #[test]
     fn grip_aligns_the_hatchet_under_an_animated_helper() {
         let map = RigMap {
             driven: vec![(2, Drive::Grip { side: 1 })],
             grips: [None, None],
+            arms: [None, None],
             pelvis: 0,
             scale: 1.0,
             rest_pelvis: Vec3::ZERO,
@@ -3143,7 +3317,8 @@ mod tests {
                 head_up: Vec3::Y,
                 head_fwd: Vec3::NEG_Z,
                 weapon_axes: [None, axes],
-                shield_guard: false,
+                shield_guard: None,
+                both_hands: false,
             };
             let mut work = stock;
             map.pose(&pose, &[-1, 0, 1], &[Vec3::ZERO; 3], &mut work, true);
@@ -3178,7 +3353,8 @@ mod tests {
             head_up: Vec3::Y,
             head_fwd: Vec3::NEG_Z,
             weapon_axes: [None; 2],
-            shield_guard: false,
+            shield_guard: None,
+            both_hands: false,
         };
         let points = [
             Vec3::new(0.2, 2.0, 0.0),
@@ -3199,6 +3375,7 @@ mod tests {
         let map = RigMap {
             legs: Vec::new(),
             grips: [None, None],
+            arms: [None, None],
             stand_offset: 0.,
             driven: vec![(
                 1,
@@ -3310,7 +3487,8 @@ mod tests {
             head_up: Vec3::Y,
             head_fwd: Vec3::NEG_Z,
             weapon_axes: [None; 2],
-            shield_guard: false,
+            shield_guard: None,
+            both_hands: false,
         };
         let map = RigMap::build(
             &RigInput {

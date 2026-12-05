@@ -408,6 +408,17 @@ local function has_shield(player)
     return item ~= nil and item:GetClass() == K.ITEM_CLASS_ARMOR and item:GetSubClass() == K.ARMOR_SUBCLASS_SHIELD
 end
 
+-- A shield held in both hands bashes (`HIT ... off` with a shield in the off hand). A shield has
+-- no weapon damage, so the blow is its own. ESTIMATE: the shield's block value (which carries
+-- Strength) plus a share of Strength, within a tenth either way; about half a one-handed
+-- weapon's hit at level 20, as Elden Ring's shield is against its Longsword.
+K.SHIELD_BASH_STRENGTH = 0.3
+local function shield_roll(player)
+    local ok, block = pcall(function() return player:GetShieldBlockValue() end)
+    local base = (ok and tonumber(block) or 0) + K.SHIELD_BASH_STRENGTH * (player:GetStat(0) or 0)
+    return math.max(1, base) * (0.9 + 0.2 * math.random())
+end
+
 -- A weapon in the off hand: what an off-hand hit (`HIT ... off`) is dealt with.
 local function has_offhand_weapon(player)
     local item = player:GetEquippedItemBySlot(K.SLOT_OFFHAND)
@@ -1198,7 +1209,9 @@ local function on_hit(player, state, fields)
     -- An off-hand hit (a dual wielder's left hand, or the left-hand weapon held in both hands):
     -- the off weapon's roll, cleave, enchants and rage.
     local off = fields[5] == "off" and has_offhand_weapon(player)
-    local grip = (fields[4] == "2" and two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
+    -- The same report with a shield there: the shield held in both hands, bashing.
+    local bash = fields[5] == "off" and not off and has_shield(player)
+    local grip = (fields[4] == "2" and (bash or two_handing_one_hander(player, off))) and K.TWO_HAND_BONUS or 1
     local hostile = {}
     for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.HIT_REACH_YARDS) or {}) do
         hostile[key(unit:GetGUID())] = unit
@@ -1214,11 +1227,15 @@ local function on_hit(player, state, fields)
     if #units == 0 then
         return
     end
-    local strike = (not off) and queued_strike(player, state) or nil
+    -- A queued strike rides the main-hand weapon's swing only.
+    local strike = (not off and not bash) and queued_strike(player, state) or nil
     table.sort(units, function(a, b)
         return player:GetDistance(a) < player:GetDistance(b)
     end)
     local c, cap = cleave_of(player, off)
+    if bash then
+        c, cap = 0, 1
+    end
     while #units > cap do
         table.remove(units)
     end
@@ -1241,7 +1258,7 @@ local function on_hit(player, state, fields)
     -- 2.0, so a light swing deals the stock hit; the kit's motion value scales it from there.
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
-    local roll = weapon_roll(player, off)
+    local roll = bash and shield_roll(player) or weapon_roll(player, off)
     local dealt = 0
     local hidden = state.hidden
     for i, unit in ipairs(units) do
@@ -1270,10 +1287,11 @@ local function on_hit(player, state, fields)
             m.parried_by = nil
         end
         trace("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
-            key(unit:GetGUID()), off and " (off hand)" or "", roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
+            key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
             counter, riposte and " x riposte" or "", attack, through, share[i], damage)
-        -- A swing a queued strike rode already procced through the strike's own cast.
-        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike, off)
+        -- A swing a queued strike rode already procced through the strike's own cast, and a shield
+        -- bash is no weapon swing: both land raw, with no weapon procs.
+        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike and not bash, off)
         dealt = dealt + damage
         if m and not m.broken_until and unit:IsAlive() then
             local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)

@@ -103,7 +103,7 @@ impl PlayerKit {
     /// The weapon whose kit is swung, and whether it is in both hands.
     fn wielded(&self) -> (Option<(u8, u8)>, bool) {
         if self.off_in_both_hands() {
-            (self.off_weapon(), true)
+            (self.off_armament(), true)
         } else {
             (self.selected_main, self.main_in_both_hands())
         }
@@ -115,10 +115,22 @@ impl PlayerKit {
             && weapon_row(self.selected_main).is_some_and(|row| self.right_grip.unwrap_or(row.two))
     }
 
-    /// The left-hand weapon is in both hands and swings: every hit is the off hand's
+    /// The left-hand weapon or shield is in both hands and swings: every hit is the off hand's
     /// ([`Self::grip_stow`] puts the right-hand weapon away).
     pub fn off_in_both_hands(&self) -> bool {
-        self.left_both && self.off_weapon().is_some()
+        self.left_both && self.off_armament().is_some()
+    }
+
+    /// A shield is what is held in both hands: it bashes, and stays on its forearm.
+    pub fn shield_in_both_hands(&self) -> bool {
+        self.off_in_both_hands() && self.off_weapon().is_none()
+    }
+
+    /// What the left hand can take in both hands, as Elden Ring's can: a weapon or a shield (its
+    /// bashes are the reference's Shield moveset).
+    fn off_armament(&self) -> Option<(u8, u8)> {
+        self.selected_off
+            .filter(|&off| weapon_row(Some(off)).is_some())
     }
 
     /// A one-handed weapon held in both hands. A two-handed weapon held as it is made is not
@@ -141,13 +153,14 @@ impl PlayerKit {
 
     /// Where the grip leaves the held items ([`crate::entities::GripStow`]): with a weapon in
     /// both hands the other hand's item is put away, and a left-hand weapon so held moves to the
-    /// right hand, where the two-handed clips hold a weapon.
+    /// right hand, where the two-handed clips hold a weapon. A shield so held stays strapped to
+    /// its forearm.
     pub fn grip_stow(&self) -> crate::entities::GripStow {
         let off_both = self.off_in_both_hands();
         crate::entities::GripStow {
             main: off_both,
             off: self.main_in_both_hands() && self.selected_main.is_some(),
-            off_right: off_both,
+            off_right: off_both && self.off_weapon().is_some(),
         }
     }
 
@@ -171,9 +184,9 @@ impl PlayerKit {
     }
 
     /// A grip chord, as Elden Ring's: `Right` switches the right-hand weapon between one hand and
-    /// both; `Left` takes the left-hand weapon in both hands, or lets it go. Taking one weapon in
-    /// both hands lets go of the other. `false` when that hand has no weapon to switch (a shield
-    /// or nothing in the left hand).
+    /// both; `Left` takes the left-hand weapon or shield in both hands, or lets it go. Taking one
+    /// in both hands lets go of the other. `false` when that hand has nothing to switch (a held
+    /// item or nothing in the left hand).
     pub fn switch_grip(&mut self, hand: GripHand) -> bool {
         if !self.set_grip(hand) {
             return false;
@@ -205,7 +218,7 @@ impl PlayerKit {
                 self.right_grip = Some(both);
             }
             GripHand::Left => {
-                if self.off_weapon().is_none() {
+                if self.off_armament().is_none() {
                     return false;
                 }
                 self.left_both = !self.left_both;
@@ -231,6 +244,11 @@ const WEAPON_KITS: &str = include_str!("../../../scripts/combat-kits.csv");
 
 /// The table's row for no weapon at all: the Fist.
 const UNARMED: u8 = 255;
+/// The table's row for a shield, which is armour in `Item.dbc` ([`SHIELD_ITEM`]): the reference's
+/// Shield moveset, swung when the shield is held in both hands.
+const SHIELD: u8 = 254;
+/// `Item.dbc`: armour class, its shield subclass.
+const SHIELD_ITEM: (u8, u8) = (4, 6);
 /// The two-handed kit of a one-handed row is `{name}{TWO_HAND_SUFFIX}.kit`.
 const TWO_HAND_SUFFIX: &str = "-twohand";
 /// The one-handed kit of a two-handed row is `{name}{ONE_HAND_SUFFIX}.kit`.
@@ -246,10 +264,12 @@ struct WeaponRow {
     two: bool,
 }
 
-/// The row for the weapon fought with; `None` (no weapon) is [`UNARMED`].
+/// The row for the weapon fought with; `None` (no weapon) is [`UNARMED`], a shield is
+/// [`SHIELD`].
 fn weapon_row(weapon: Option<(u8, u8)>) -> Option<WeaponRow> {
     let subclass = match weapon {
         Some((ITEM_CLASS_WEAPON, subclass)) => subclass,
+        Some(SHIELD_ITEM) => SHIELD,
         Some(_) => return None,
         None => UNARMED,
     };
@@ -992,8 +1012,23 @@ end
         assert_eq!(kit.wielded(), (sword, false));
         assert_eq!(kit.grip_stow(), GripStow::default());
 
-        // A shield or an empty left hand has nothing to take in both hands.
-        assert!(!held(sword, shield).set_grip(GripHand::Left));
+        // A shield is taken in both hands too: its own moveset, the off hand's hits, and it stays
+        // on its forearm while the sword is put away.
+        let mut kit = held(sword, shield);
+        assert!(kit.set_grip(GripHand::Left));
+        assert_eq!(kit.wielded(), (shield, true));
+        assert!(kit.shield_in_both_hands() && kit.two_handing() && !kit.dual_wielding());
+        assert_eq!(
+            kit.grip_stow(),
+            GripStow {
+                main: true,
+                off: false,
+                off_right: false
+            }
+        );
+        assert_eq!(weapon_kit(shield), Some("shield"));
+        // A held item or an empty left hand has nothing to take in both hands.
+        assert!(!held(sword, Some((4, 0))).set_grip(GripHand::Left));
         assert!(!held(sword, None).set_grip(GripHand::Left));
         // A shield goes away while the sword is in both hands.
         let mut kit = held(sword, shield);
