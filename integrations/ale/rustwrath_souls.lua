@@ -45,83 +45,87 @@ Server -> client
 ESTIMATE values are marked; tune them in play.
 ]]
 
-local PREFIX = "RWSOULS"
-local VERSION = 1
-local CHAT_MSG_WHISPER = 7
-local CMSG_ATTACKSWING = 0x141
-local PACKET_EVENT_ON_PACKET_RECEIVE = 5
-local ADDON_EVENT_ON_MESSAGE = 30
-local ALE_EVENT_ON_LUA_STATE_CLOSE = 16
-local PLAYER_EVENT_ON_LOGOUT = 4
-local PLAYER_EVENT_ON_DAMAGE = 66
+-- The script's constants live in one table, so they take one of the main chunk's 200 locals (Lua's
+-- limit; the chunk once sat at it). New constants go here as `K.NAME = ...`.
+local K = {}
+
+K.PREFIX = "RWSOULS"
+K.VERSION = 1
+K.CHAT_MSG_WHISPER = 7
+K.CMSG_ATTACKSWING = 0x141
+K.PACKET_EVENT_ON_PACKET_RECEIVE = 5
+K.ADDON_EVENT_ON_MESSAGE = 30
+K.ALE_EVENT_ON_LUA_STATE_CLOSE = 16
+K.PLAYER_EVENT_ON_LOGOUT = 4
+K.PLAYER_EVENT_ON_DAMAGE = 66
 
 -- Update fields (AzerothCore UpdateFields.h, OBJECT_END = 6).
-local UNIT_FIELD_FLAGS = 6 + 0x35
-local UNIT_FIELD_BASEATTACKTIME = 6 + 0x38
-local UNIT_FIELD_COMBATREACH = 6 + 0x3C
-local UNIT_FIELD_MINDAMAGE = 6 + 0x40
-local UNIT_FIELD_MAXDAMAGE = 6 + 0x41
-local UNIT_FIELD_BYTES_1 = 6 + 0x44
-local UNIT_FIELD_RESISTANCES = 6 + 0x5D  -- the first is armour
-local UNIT_FLAG_PACIFIED = 0x00020000
-local BYTES_1_VIS_FLAG = 2          -- UNIT_BYTES_1_OFFSET_VIS_FLAG
-local STAND_FLAG_CREEP = 0x02       -- UNIT_STAND_FLAGS_CREEP (the stealth crouch pose)
+K.UNIT_FIELD_FLAGS = 6 + 0x35
+K.UNIT_FIELD_BASEATTACKTIME = 6 + 0x38
+K.UNIT_FIELD_COMBATREACH = 6 + 0x3C
+K.UNIT_FIELD_MINDAMAGE = 6 + 0x40
+K.UNIT_FIELD_MAXDAMAGE = 6 + 0x41
+K.UNIT_FIELD_BYTES_1 = 6 + 0x44
+K.UNIT_FIELD_RESISTANCES = 6 + 0x5D  -- the first is armour
+K.UNIT_FLAG_PACIFIED = 0x00020000
+K.BYTES_1_VIS_FLAG = 2          -- UNIT_BYTES_1_OFFSET_VIS_FLAG
+K.STAND_FLAG_CREEP = 0x02       -- UNIT_STAND_FLAGS_CREEP (the stealth crouch pose)
 
-local MOVE_RUN = 1
-local MOVE_RUN_BACK = 2
-local BASE_RUN_SPEED = 7.0
-local BASE_RUN_BACK_SPEED = 4.5
-local SLOT_MAINHAND = 15
-local SLOT_OFFHAND = 16
-local ITEM_CLASS_WEAPON = 2
-local ITEM_CLASS_ARMOR = 4
-local INVTYPE_2HWEAPON = 17
-local ARMOR_SUBCLASS_SHIELD = 6
-local SLOT_RANGED = 17
+K.MOVE_RUN = 1
+K.MOVE_RUN_BACK = 2
+K.BASE_RUN_SPEED = 7.0
+K.BASE_RUN_BACK_SPEED = 4.5
+K.SLOT_MAINHAND = 15
+K.SLOT_OFFHAND = 16
+K.ITEM_CLASS_WEAPON = 2
+K.ITEM_CLASS_ARMOR = 4
+K.INVTYPE_2HWEAPON = 17
+K.ARMOR_SUBCLASS_SHIELD = 6
+K.SLOT_RANGED = 17
 -- The equipment load the client picks its roll tier from: head, shoulders, chest, waist, legs,
 -- feet, wrists, hands score their armour type (cloth 1, leather 2, mail 3, plate 4)...
-local LOAD_ARMOR_SLOTS = { 0, 2, 4, 5, 6, 7, 8, 9 }
-local LOAD_BY_ARMOR = { [1] = 1, [2] = 2, [3] = 3, [4] = 4 }
+K.LOAD_ARMOR_SLOTS = { 0, 2, 4, 5, 6, 7, 8, 9 }
+K.LOAD_BY_ARMOR = { [1] = 1, [2] = 2, [3] = 3, [4] = 4 }
 -- ...each hand its weapon (mace 2, axe 1, a two-hander 1 more; a shield 1), the ranged slot a gun 1.
-local LOAD_BY_WEAPON = { [0] = 1, [1] = 1, [4] = 2, [5] = 2 }
-local WEAPON_SUBCLASS_GUN = 3
-local EMOTE_ONESHOT_WOUND = 33
-local EMOTE_ONESHOT_WOUND_CRITICAL = 34
-local EMOTE_STATE_NONE = 0
-local EMOTE_STATE_STUN = 64
+K.LOAD_BY_WEAPON = { [0] = 1, [1] = 1, [4] = 2, [5] = 2 }
+K.WEAPON_SUBCLASS_GUN = 3
+K.EMOTE_ONESHOT_WOUND = 33
+K.EMOTE_ONESHOT_WOUND_CRITICAL = 34
+K.EMOTE_STATE_NONE = 0
+K.EMOTE_STATE_STUN = 64
 
-local TICK_MS = 100
-local SPRINT_RATE = 1.4             -- ESTIMATE: ER's sprint over its run
-local CROUCH_RATE = 0.5             -- ESTIMATE: ER's crouch walk over its run
-local STEALTH_SPRINT_RATE = 1.0     -- a crouched sprint (the client's stealth_moves) is no faster than a run
+K.TICK_MS = 100
+K.SPRINT_RATE = 1.4             -- ESTIMATE: ER's sprint over its run
+K.CROUCH_RATE = 0.5             -- ESTIMATE: ER's crouch walk over its run
+K.STEALTH_SPRINT_RATE = 1.0     -- a crouched sprint (the client's stealth_moves) is no faster than a run
 local ROLL_RATE_MIN, ROLL_RATE_MAX = 0.5, 3.0   -- the client's roll rate, kept sane
-local WINDUP_SHARE = 0.4            -- decision 16: 40 % of the attack time...
-local WINDUP_MIN_MS = 600           -- ...clamped 0.6-1.5 s
-local WINDUP_MAX_MS = 1500
-local START_SLACK_YARDS = 0.3       -- a strike starts (and reaches) this far past the melee range
-local VERDICT_GRACE_MS = 500        -- wait this long past the windup for the client's verdict
-local CONE_HALF_RADIANS = math.pi / 3   -- decision 16: a 120 degree frontal cone
-local GUARD_TAKEN_NO_SHIELD = 0.4   -- ESTIMATE: a weapon guard lets 40 % through; a shield none
-local PARRY_STAGGER_MS = 2500       -- ESTIMATE: a parried creature's next strike waits this long
-local RIPOSTE_MS = 3000             -- ESTIMATE: a hit this soon after a parry is a riposte...
-local RIPOSTE_MULTIPLIER = 3.0      -- ...for this many times the damage
+K.WINDUP_SHARE = 0.4            -- decision 16: 40 % of the attack time...
+K.WINDUP_MIN_MS = 600           -- ...clamped 0.6-1.5 s
+K.WINDUP_MAX_MS = 1500
+K.START_SLACK_YARDS = 0.3       -- a strike starts (and reaches) this far past the melee range
+K.VERDICT_GRACE_MS = 500        -- wait this long past the windup for the client's verdict
+K.CONE_HALF_RADIANS = math.pi / 3   -- decision 16: a 120 degree frontal cone
+K.GUARD_TAKEN_NO_SHIELD = 0.4   -- ESTIMATE: a weapon guard lets 40 % through; a shield none
+K.PARRY_STAGGER_MS = 2500       -- ESTIMATE: a parried creature's next strike waits this long
+K.RIPOSTE_MS = 3000             -- ESTIMATE: a hit this soon after a parry is a riposte...
+K.RIPOSTE_MULTIPLIER = 3.0      -- ...for this many times the damage
 -- A parry's lesson is inverted from its quality: a perfect read teaches almost nothing, a flimsy
 -- early press teaches the most (up to 10 %). The chance accumulates with no cap and resets when a
 -- variant triggers.
-local PARRY_TIERS = {
+K.PARRY_TIERS = {
     { ms = 120, chance = 0.01 },   -- perfect: the blow landed in the window's first 120 ms
     { ms = 200, chance = 0.03 },
     { ms = 300, chance = 0.05 },
     { ms = 450, chance = 0.07 },
 }
-local PARRY_CHANCE_WORST = 0.10    -- anything later in the window (a spam press), or no age sent
-local KIND_DAMAGE = { thrust = 0.75, sweep = 1.0, slam = 1.7 }  -- ESTIMATE: weight per strike shape
-local ELITE_DAMAGE = 1.35           -- ESTIMATE: an elite's blows hit this much harder
-local ENRAGE_DAMAGE = 1.15
-local ENRAGE_MS = 6000
-local BROKEN_MULTIPLIER = 1.35   -- ESTIMATE: a stance-broken creature takes this much more
+K.PARRY_CHANCE_WORST = 0.10    -- anything later in the window (a spam press), or no age sent
+K.KIND_DAMAGE = { thrust = 0.75, sweep = 1.0, slam = 1.7 }  -- ESTIMATE: weight per strike shape
+K.ELITE_DAMAGE = 1.35           -- ESTIMATE: an elite's blows hit this much harder
+K.ENRAGE_DAMAGE = 1.15
+K.ENRAGE_MS = 6000
+K.BROKEN_MULTIPLIER = 1.35   -- ESTIMATE: a stance-broken creature takes this much more
 -- What a parried creature may learn, each with a weight so one never repeats back to back.
-local ADAPTATIONS = {
+K.ADAPTATIONS = {
     { name = "feint", weight = 26 },
     { name = "flurry", weight = 18 },
     { name = "enrage", weight = 16 },
@@ -135,29 +139,29 @@ local ADAPTATIONS = {
 }
 -- Elden Ring damage per hit (see `defended` and on_hit): the weapon's roll times the attack's
 -- motion value, the grip and counter bonuses, then the defense curve.
-local TWO_HAND_BONUS = 1.15         -- ESTIMATE: ER's two-handed Str x1.5 on a Str weapon's AR
-local COUNTER_BONUS = 1.15          -- ESTIMATE: ER's counter hit, landed during a windup
-local ARMOR_CAP = 0.75              -- WoW's armour reduction cap
+K.TWO_HAND_BONUS = 1.15         -- ESTIMATE: ER's two-handed Str x1.5 on a Str weapon's AR
+K.COUNTER_BONUS = 1.15          -- ESTIMATE: ER's counter hit, landed during a windup
+K.ARMOR_CAP = 0.75              -- WoW's armour reduction cap
 -- Stance (ER's enemy poise): each hit costs the creature stance; at zero it breaks, staggering it
 -- and opening a critical (riposte) window. It refills a while after the last hit.
-local STANCE_BASE = 30              -- ESTIMATE: a creature's stance is this...
-local STANCE_PER_LEVEL = 2          -- ...plus this a level...
-local STANCE_ELITE_MULTIPLIER = 2   -- ...times this for an elite
-local STANCE_PER_MOTION = 10        -- ESTIMATE: stance damage of a hit at 100 % motion value
-local STANCE_REFILL_MS = 8000       -- ESTIMATE: stance refills this long after the last hit
-local STANCE_BREAK_MS = 3000        -- ESTIMATE: a broken stance staggers and opens a riposte this long
-local HIT_REACH_YARDS = 12         -- a reported unit farther than this is refused
-local HITS_PER_SECOND = 12          -- a client sending more is throttled
-local MAX_TARGETS_REPORTED = 8
-local SWING_RELAY_YARDS = 60
-local MANAGE_RANGE_YARDS = 40
+K.STANCE_BASE = 30              -- ESTIMATE: a creature's stance is this...
+K.STANCE_PER_LEVEL = 2          -- ...plus this a level...
+K.STANCE_ELITE_MULTIPLIER = 2   -- ...times this for an elite
+K.STANCE_PER_MOTION = 10        -- ESTIMATE: stance damage of a hit at 100 % motion value
+K.STANCE_REFILL_MS = 8000       -- ESTIMATE: stance refills this long after the last hit
+K.STANCE_BREAK_MS = 3000        -- ESTIMATE: a broken stance staggers and opens a riposte this long
+K.HIT_REACH_YARDS = 12         -- a reported unit farther than this is refused
+K.HITS_PER_SECOND = 12          -- a client sending more is throttled
+K.MAX_TARGETS_REPORTED = 8
+K.SWING_RELAY_YARDS = 60
+K.MANAGE_RANGE_YARDS = 40
 -- Trace every managed creature's turn into the server log (PrintInfo: Server.log). On while the
 -- enemy strike cadence is being tuned; set false to quiet it.
-local TRACE = true
-local TRACE_HELD_MS = 2000          -- a creature held from striking is traced at most this often
+K.TRACE = true
+K.TRACE_HELD_MS = 2000          -- a creature held from striking is traced at most this often
 
 -- Decision 6: cleave falloff c and the target cap per main-hand weapon subclass.
-local CLEAVE = {
+K.CLEAVE = {
     [15] = { 0.25, 2 },  -- dagger
     [13] = { 0.30, 2 },  -- fist
     [4]  = { 0.40, 3 },  -- 1H mace
@@ -170,8 +174,8 @@ local CLEAVE = {
     [1]  = { 0.75, 5 },  -- 2H axe
     [3]  = { 0.35, 3 },  -- gun
 }
-local SINGLE_TARGET = { [2] = true, [16] = true, [18] = true, [19] = true }  -- bow, thrown, crossbow, wand
-local UNARMED = { 0.30, 2 }
+K.SINGLE_TARGET = { [2] = true, [16] = true, [18] = true, [19] = true }  -- bow, thrown, crossbow, wand
+K.UNARMED = { 0.30, 2 }
 
 -- Players in Souls mode, by guid string: { guid, sprint_rate, hit_second, hits }.
 local souls = {}
@@ -184,7 +188,7 @@ local function key(guid)
 end
 
 local function send(player, text)
-    player:SendAddonMessage(PREFIX, text, CHAT_MSG_WHISPER, player)
+    player:SendAddonMessage(K.PREFIX, text, K.CHAT_MSG_WHISPER, player)
 end
 
 local function split(text, separator)
@@ -200,7 +204,7 @@ local function now_ms()
 end
 
 local function trace(...)
-    if TRACE then
+    if K.TRACE then
         PrintInfo("[souls] " .. string.format(...))
     end
 end
@@ -215,8 +219,8 @@ end
 
 -- A unit's stock weapon hit: its main-hand roll, attack power included.
 local function weapon_roll(unit)
-    local lo = unit:GetFloatValue(UNIT_FIELD_MINDAMAGE) or 0
-    local hi = unit:GetFloatValue(UNIT_FIELD_MAXDAMAGE) or lo
+    local lo = unit:GetFloatValue(K.UNIT_FIELD_MINDAMAGE) or 0
+    local hi = unit:GetFloatValue(K.UNIT_FIELD_MAXDAMAGE) or lo
     if hi < lo then
         hi = lo
     end
@@ -227,11 +231,11 @@ end
 -- `Unit::RewardRage(damage, weaponSpeedHitFactor, true)` (Unit.cpp), with the speed factor
 -- `DealMeleeDamage` gives a main-hand hit (attack time in s x 3.5, doubled on a critical).
 -- `Unit:DealDamage` passes no CleanDamage, so AC itself grants none for these hits.
-local POWER_RAGE = 1
-local RAGE_INCOME_RATE = 2           -- worldserver.conf Rate.Rage.Income
-local ENDLESS_RAGE = 29623           -- the one SPELL_AURA_MOD_RAGE_FROM_DAMAGE_DEALT talent, +25 %
+K.POWER_RAGE = 1
+K.RAGE_INCOME_RATE = 2           -- worldserver.conf Rate.Rage.Income
+K.ENDLESS_RAGE = 29623           -- the one SPELL_AURA_MOD_RAGE_FROM_DAMAGE_DEALT talent, +25 %
 local function reward_rage(player, damage, critical)
-    if damage <= 0 or player:GetPowerType() ~= POWER_RAGE then
+    if damage <= 0 or player:GetPowerType() ~= K.POWER_RAGE then
         return
     end
     local level = player:GetLevel()
@@ -239,16 +243,16 @@ local function reward_rage(player, damage, critical)
     if level > 70 then
         conversion = conversion + 13.27 * (level - 70)
     end
-    local speed = math.floor((player:GetUInt32Value(UNIT_FIELD_BASEATTACKTIME) or 2000) / 1000 * 3.5)
+    local speed = math.floor((player:GetUInt32Value(K.UNIT_FIELD_BASEATTACKTIME) or 2000) / 1000 * 3.5)
     if critical then
         speed = speed * 2
     end
     local from_damage = damage / conversion * 7.5
     local rage = math.min((from_damage + speed) / 2, from_damage * 2)
-    if player:HasAura(ENDLESS_RAGE) then
+    if player:HasAura(K.ENDLESS_RAGE) then
         rage = rage * 1.25
     end
-    player:ModifyPower(math.floor(rage * RAGE_INCOME_RATE * 10), POWER_RAGE)
+    player:ModifyPower(math.floor(rage * K.RAGE_INCOME_RATE * 10), K.POWER_RAGE)
 end
 
 -- A queued on-next-swing strike (Heroic Strike, Cleave, Maul, Raptor Strike) rides the Souls swing
@@ -262,9 +266,9 @@ end
 -- Heroic Strike on a heavy swing land about half of the plain heavy.
 -- Returns nil when no strike went off (none queued, too little power, a failed cast: the swing
 -- lands plain), else { flat, pct, hit = the creatures its own hit landed on }.
-local CURRENT_MELEE_SPELL = 0
+K.CURRENT_MELEE_SPELL = 0
 local function queued_strike(player, state)
-    local spell = player:GetCurrentSpell(CURRENT_MELEE_SPELL)
+    local spell = player:GetCurrentSpell(K.CURRENT_MELEE_SPELL)
     if not spell then
         return nil
     end
@@ -315,8 +319,8 @@ end
 
 -- The unit's main-hand roll range midpoint: the size of a 100 % motion value hit.
 local function weapon_mean(unit)
-    local lo = unit:GetFloatValue(UNIT_FIELD_MINDAMAGE) or 0
-    local hi = unit:GetFloatValue(UNIT_FIELD_MAXDAMAGE) or lo
+    local lo = unit:GetFloatValue(K.UNIT_FIELD_MINDAMAGE) or 0
+    local hi = unit:GetFloatValue(K.UNIT_FIELD_MAXDAMAGE) or lo
     return math.max(1, (lo + math.max(lo, hi)) / 2)
 end
 
@@ -351,13 +355,13 @@ end
 
 -- WoW's armour reduction of the victim's armour against the attacker's level.
 local function armor_reduction(attacker, victim)
-    local armor = victim:GetUInt32Value(UNIT_FIELD_RESISTANCES) or 0
+    local armor = victim:GetUInt32Value(K.UNIT_FIELD_RESISTANCES) or 0
     if armor <= 0 or armor > 1000000 then
         return 0
     end
     local level = attacker:GetLevel() or 1
     local k = level < 60 and (400 + 85 * level) or (467.5 * level - 22167.5)
-    return math.min(ARMOR_CAP, armor / (armor + k))
+    return math.min(K.ARMOR_CAP, armor / (armor + k))
 end
 
 -- How much of a `damage` blow lands through the victim's armour, Elden Ring's way. The victim's
@@ -380,8 +384,8 @@ end
 -- Unit::GetMeleeRange: centre to centre, both bodies' reach already in it. Measure it with
 -- centre_distance, not GetDistance or IsWithinDist, which add both bodies' sizes again.
 local function melee_reach(attacker, victim)
-    local a = attacker:GetFloatValue(UNIT_FIELD_COMBATREACH) or 1.5
-    local b = victim:GetFloatValue(UNIT_FIELD_COMBATREACH) or 1.5
+    local a = attacker:GetFloatValue(K.UNIT_FIELD_COMBATREACH) or 1.5
+    local b = victim:GetFloatValue(K.UNIT_FIELD_COMBATREACH) or 1.5
     return math.max(5.0, a + b + 4.0 / 3.0)
 end
 
@@ -391,27 +395,27 @@ local function centre_distance(a, b)
 end
 
 local function has_shield(player)
-    local item = player:GetEquippedItemBySlot(SLOT_OFFHAND)
-    return item ~= nil and item:GetClass() == ITEM_CLASS_ARMOR and item:GetSubClass() == ARMOR_SUBCLASS_SHIELD
+    local item = player:GetEquippedItemBySlot(K.SLOT_OFFHAND)
+    return item ~= nil and item:GetClass() == K.ITEM_CLASS_ARMOR and item:GetSubClass() == K.ARMOR_SUBCLASS_SHIELD
 end
 
 -- Elden Ring's two-handing: only a one-handed weapon gains (a two-handed one always is held so).
 local function two_handing_one_hander(player)
-    local item = player:GetEquippedItemBySlot(SLOT_MAINHAND)
-    return item ~= nil and item:GetClass() == ITEM_CLASS_WEAPON
-        and item:GetInventoryType() ~= INVTYPE_2HWEAPON
+    local item = player:GetEquippedItemBySlot(K.SLOT_MAINHAND)
+    return item ~= nil and item:GetClass() == K.ITEM_CLASS_WEAPON
+        and item:GetInventoryType() ~= K.INVTYPE_2HWEAPON
 end
 
 local function cleave_of(player)
-    local item = player:GetEquippedItemBySlot(SLOT_MAINHAND)
-    if not item or item:GetClass() ~= ITEM_CLASS_WEAPON then
-        return UNARMED[1], UNARMED[2]
+    local item = player:GetEquippedItemBySlot(K.SLOT_MAINHAND)
+    if not item or item:GetClass() ~= K.ITEM_CLASS_WEAPON then
+        return K.UNARMED[1], K.UNARMED[2]
     end
     local sub = item:GetSubClass()
-    if SINGLE_TARGET[sub] then
+    if K.SINGLE_TARGET[sub] then
         return 0, 1
     end
-    local row = CLEAVE[sub] or { 0.50, 3 }
+    local row = K.CLEAVE[sub] or { 0.50, 3 }
     return row[1], row[2]
 end
 
@@ -457,11 +461,11 @@ end
 
 -- A rogue's Stealth, highest rank first. Its 30 % slow never applies in Souls mode (owner,
 -- 2026-11-21): the run rate seen without it (`free_rate`, kept by the tick) is held instead.
-local ROGUE_STEALTH = { 1787, 1786, 1785, 1784 }
-local CLASS_ROGUE = 4
+K.ROGUE_STEALTH = { 1787, 1786, 1785, 1784 }
+K.CLASS_ROGUE = 4
 
 local function rogue_stealth_aura(player)
-    for _, id in ipairs(ROGUE_STEALTH) do
+    for _, id in ipairs(K.ROGUE_STEALTH) do
         if player:HasAura(id) then
             return id
         end
@@ -474,19 +478,19 @@ local function natural_rate(player, state)
     if state.free_rate and rogue_stealth_aura(player) then
         return state.free_rate
     end
-    return player:GetSpeed(MOVE_RUN) / BASE_RUN_SPEED
+    return player:GetSpeed(K.MOVE_RUN) / K.BASE_RUN_SPEED
 end
 
 local function restore_back(player, state)
     if state.back_rate then
-        player:SetSpeed(MOVE_RUN_BACK, state.back_rate, true)
+        player:SetSpeed(K.MOVE_RUN_BACK, state.back_rate, true)
         state.back_rate = nil
     end
 end
 
 local function restore_speed(player, state)
     if state.sprint_rate then
-        player:SetSpeed(MOVE_RUN, state.sprint_rate, true)
+        player:SetSpeed(K.MOVE_RUN, state.sprint_rate, true)
         state.sprint_rate = nil
     end
     restore_back(player, state)
@@ -499,9 +503,9 @@ local function stance_factor(state)
         return state.roll
     end
     if state.sprint then
-        return state.crouch and STEALTH_SPRINT_RATE or SPRINT_RATE
+        return state.crouch and K.STEALTH_SPRINT_RATE or K.SPRINT_RATE
     end
-    return state.crouch and CROUCH_RATE or 1
+    return state.crouch and K.CROUCH_RATE or 1
 end
 
 -- The run speed for the client's stance: a roll runs at its own rate, sprinting raises it,
@@ -515,14 +519,14 @@ local function apply_speed(player, state)
     if not state.sprint_rate then
         state.sprint_rate = natural_rate(player, state)
     end
-    player:SetSpeed(MOVE_RUN, state.sprint_rate * factor, true)
+    player:SetSpeed(K.MOVE_RUN, state.sprint_rate * factor, true)
     -- A roll back carries as fast as one forward.
     if state.roll then
         if not state.back_rate then
-            state.back_rate = player:GetSpeed(MOVE_RUN_BACK) / BASE_RUN_BACK_SPEED
+            state.back_rate = player:GetSpeed(K.MOVE_RUN_BACK) / K.BASE_RUN_BACK_SPEED
         end
-        local back = state.sprint_rate * factor * BASE_RUN_SPEED / BASE_RUN_BACK_SPEED
-        player:SetSpeed(MOVE_RUN_BACK, back, true)
+        local back = state.sprint_rate * factor * K.BASE_RUN_SPEED / K.BASE_RUN_BACK_SPEED
+        player:SetSpeed(K.MOVE_RUN_BACK, back, true)
     else
         restore_back(player, state)
     end
@@ -531,13 +535,13 @@ end
 -- The crouch pose for everyone else: the stealth CREEP stand flag, only if we set it (a real
 -- stealth aura owns it otherwise).
 local function set_creep(player, state, on)
-    local flags = player:GetByteValue(UNIT_FIELD_BYTES_1, BYTES_1_VIS_FLAG) or 0
-    local has = flags % (2 * STAND_FLAG_CREEP) >= STAND_FLAG_CREEP
+    local flags = player:GetByteValue(K.UNIT_FIELD_BYTES_1, K.BYTES_1_VIS_FLAG) or 0
+    local has = flags % (2 * K.STAND_FLAG_CREEP) >= K.STAND_FLAG_CREEP
     if on and not has then
-        player:SetByteValue(UNIT_FIELD_BYTES_1, BYTES_1_VIS_FLAG, flags + STAND_FLAG_CREEP)
+        player:SetByteValue(K.UNIT_FIELD_BYTES_1, K.BYTES_1_VIS_FLAG, flags + K.STAND_FLAG_CREEP)
         state.creep_set = true
     elseif not on and has and state.creep_set then
-        player:SetByteValue(UNIT_FIELD_BYTES_1, BYTES_1_VIS_FLAG, flags - STAND_FLAG_CREEP)
+        player:SetByteValue(K.UNIT_FIELD_BYTES_1, K.BYTES_1_VIS_FLAG, flags - K.STAND_FLAG_CREEP)
     end
     if not on then
         state.creep_set = nil
@@ -564,7 +568,6 @@ end
 -- The newest of a name replaces the older one. A modifier set outside Souls mode is kept (it does
 -- nothing until the player turns Souls on within its time); it ends with its time, on death, on
 -- logout and on a reload.
--- The global table holds this state too, not new locals: the main chunk is at Lua's 200-local limit.
 RUSTWRATH_SOULS = {
     TYPEID_PLAYER = 4,
     AURA_NAMES = { "regen", "guard", "poise" },
@@ -702,47 +705,47 @@ end
 -- A rogue's own Stealth rides along (its openers work) without its slow, and creatures notice a
 -- rogue at half: half the view cone, half the noise, half the suspicion from what they see.
 -- The first hit landed from hiding on an unaware creature is a sneak attack.
-local HIDE_SPELL = 16122            -- "Phasing": aura 16 at 99999, 4 s, broken by damage taken
-local HIDE_REFRESH_MS = 2500        -- refresh the aura's 4 s once it has less than this left
-local STEALTH_COOLDOWN_MS = 4000    -- owner: about 4 s after a break
-local SNEAK_MULTIPLIER = 2.5        -- ESTIMATE: a sneak attack's damage before armour
-local STEALTH_EVERY_MS = 200        -- suspicion is worked this often
-local SUSPECT_SCAN_YARDS = 30
-local SIGHT_YARDS = 20              -- ESTIMATE: a level-matched creature sees a crouched player moving in daylight this far
-local SIGHT_HALF_ARC = math.pi / 3  -- ESTIMATE: a 120 degree view cone
-local SIGHT_STILL = 0.55            -- ESTIMATE: holding still shrinks the sight range to this share
-local SIGHT_RATE = 90               -- ESTIMATE: suspicion a second at point-blank sight...
-local SIGHT_FLOOR = 0.25            -- ...falling to this share of it at the range's edge
-local NOISE_MOVE_YARDS = 5          -- ESTIMATE: moving is heard this far in cloth or leather...
-local NOISE_ARMOR_YARDS = 10        -- ...and this much farther in full plate (full mail half)
-local NOISE_RATE = 45               -- ESTIMATE: suspicion a second from noise at point blank
-local ARMOR_SHINE = 0.25            -- ESTIMATE: full plate is seen this much farther
-local SUSPICION_DECAY = 12          -- a second, while nothing is seen or heard
-local STEALTH_SPRINT_NOISE = 2.0    -- ESTIMATE: a crouched sprint is heard this much farther...
-local STEALTH_SPRINT_SIGHT = 1.3    -- ...and seen this much farther
+K.HIDE_SPELL = 16122            -- "Phasing": aura 16 at 99999, 4 s, broken by damage taken
+K.HIDE_REFRESH_MS = 2500        -- refresh the aura's 4 s once it has less than this left
+K.STEALTH_COOLDOWN_MS = 4000    -- owner: about 4 s after a break
+K.SNEAK_MULTIPLIER = 2.5        -- ESTIMATE: a sneak attack's damage before armour
+K.STEALTH_EVERY_MS = 200        -- suspicion is worked this often
+K.SUSPECT_SCAN_YARDS = 30
+K.SIGHT_YARDS = 20              -- ESTIMATE: a level-matched creature sees a crouched player moving in daylight this far
+K.SIGHT_HALF_ARC = math.pi / 3  -- ESTIMATE: a 120 degree view cone
+K.SIGHT_STILL = 0.55            -- ESTIMATE: holding still shrinks the sight range to this share
+K.SIGHT_RATE = 90               -- ESTIMATE: suspicion a second at point-blank sight...
+K.SIGHT_FLOOR = 0.25            -- ...falling to this share of it at the range's edge
+K.NOISE_MOVE_YARDS = 5          -- ESTIMATE: moving is heard this far in cloth or leather...
+K.NOISE_ARMOR_YARDS = 10        -- ...and this much farther in full plate (full mail half)
+K.NOISE_RATE = 45               -- ESTIMATE: suspicion a second from noise at point blank
+K.ARMOR_SHINE = 0.25            -- ESTIMATE: full plate is seen this much farther
+K.SUSPICION_DECAY = 12          -- a second, while nothing is seen or heard
+K.STEALTH_SPRINT_NOISE = 2.0    -- ESTIMATE: a crouched sprint is heard this much farther...
+K.STEALTH_SPRINT_SIGHT = 1.3    -- ...and seen this much farther
 local NOTICE, INVESTIGATE, SPOTTED = 30, 65, 100
-local LEVEL_STEP = 0.06             -- each level the creature has over the player (five at most) stretches its ranges this much
+K.LEVEL_STEP = 0.06             -- each level the creature has over the player (five at most) stretches its ranges this much
 local NIGHT_SIGHT, DUSK_SIGHT, INDOOR_SIGHT = 0.6, 0.8, 0.75
-local ROOF_PROBE_YARDS = 30         -- no line of sight this far straight up: under a roof
-local ROGUE_SHARE = 0.5             -- owner: rogues are noticed at half
-local INVESTIGATE_REPATH_MS = 1500
-local INVESTIGATE_POINT_ID = 920800
-local EMOTE_ONESHOT_QUESTION = 6
-local EYE_STEP = 5                  -- the eye meter is sent in steps of this much suspicion
+K.ROOF_PROBE_YARDS = 30         -- no line of sight this far straight up: under a roof
+K.ROGUE_SHARE = 0.5             -- owner: rogues are noticed at half
+K.INVESTIGATE_REPATH_MS = 1500
+K.INVESTIGATE_POINT_ID = 920800
+K.EMOTE_ONESHOT_QUESTION = 6
+K.EYE_STEP = 5                  -- the eye meter is sent in steps of this much suspicion
 -- Armour weight past leather per armour slot (the load's eight; weapons, shields, back, jewellery
 -- do not count): mail 1, plate 2. Full leather weighs nothing; full plate weighs 1.
-local WEIGHT_BY_ARMOR = { [3] = 1, [4] = 2 }
-local WEIGHT_MAX = 2 * #LOAD_ARMOR_SLOTS
+K.WEIGHT_BY_ARMOR = { [3] = 1, [4] = 2 }
+K.WEIGHT_MAX = 2 * #K.LOAD_ARMOR_SLOTS
 
 local function armor_weight(player)
     local weight = 0
-    for _, slot in ipairs(LOAD_ARMOR_SLOTS) do
+    for _, slot in ipairs(K.LOAD_ARMOR_SLOTS) do
         local item = player:GetEquippedItemBySlot(slot)
-        if item and item:GetClass() == ITEM_CLASS_ARMOR then
-            weight = weight + (WEIGHT_BY_ARMOR[item:GetSubClass()] or 0)
+        if item and item:GetClass() == K.ITEM_CLASS_ARMOR then
+            weight = weight + (K.WEIGHT_BY_ARMOR[item:GetSubClass()] or 0)
         end
     end
-    return weight / WEIGHT_MAX
+    return weight / K.WEIGHT_MAX
 end
 
 -- How far creatures see by the light: night and dusk outdoors (server time), any dungeon or a roof
@@ -754,7 +757,7 @@ local function light_share(player, state, now)
     local share = 1
     local map = player:GetMap()
     if (map and map:IsDungeon())
-        or not player:IsWithinLoS(player:GetX(), player:GetY(), player:GetZ() + ROOF_PROBE_YARDS) then
+        or not player:IsWithinLoS(player:GetX(), player:GetY(), player:GetZ() + K.ROOF_PROBE_YARDS) then
         share = INDOOR_SIGHT
     else
         -- GetGameTime() is a 64-bit userdata that os.date refuses; the server's own clock is
@@ -771,10 +774,10 @@ local function light_share(player, state, now)
 end
 
 local function rogue_rank(player)
-    if player:GetClass() ~= CLASS_ROGUE then
+    if player:GetClass() ~= K.CLASS_ROGUE then
         return nil
     end
-    for _, id in ipairs(ROGUE_STEALTH) do
+    for _, id in ipairs(K.ROGUE_STEALTH) do
         if player:HasSpell(id) then
             return id
         end
@@ -785,7 +788,7 @@ end
 -- The eye meter: 0 standing, 1 hidden, 2 crouched but seen (cooldown or combat); the highest
 -- suspicion around and the creature holding it. Sent when any of it changes.
 local function send_eye(player, state, mode, level, ck)
-    level = math.floor(level / EYE_STEP + 0.5) * EYE_STEP
+    level = math.floor(level / K.EYE_STEP + 0.5) * K.EYE_STEP
     local text = string.format("EYE\t%d\t%d\t%s", mode, level, ck or "0")
     if state.eye_sent ~= text then
         state.eye_sent = text
@@ -794,7 +797,7 @@ local function send_eye(player, state, mode, level, ck)
 end
 
 local function hide(player, state)
-    local aura = player:AddAura(HIDE_SPELL, player)
+    local aura = player:AddAura(K.HIDE_SPELL, player)
     if not aura then
         return
     end
@@ -814,7 +817,7 @@ local function unhide(player, state, cooldown)
     if state.hidden then
         state.hidden = nil
         state.unhid_at = now
-        player:RemoveAura(HIDE_SPELL)
+        player:RemoveAura(K.HIDE_SPELL)
         if state.rogue_added then
             player:RemoveAura(state.rogue_added)
             state.rogue_added = nil
@@ -824,7 +827,7 @@ local function unhide(player, state, cooldown)
         apply_speed(player, state)
     end
     if cooldown then
-        state.hide_after = now + STEALTH_COOLDOWN_MS
+        state.hide_after = now + K.STEALTH_COOLDOWN_MS
     end
 end
 
@@ -853,14 +856,14 @@ local function react(creature, s, player, now)
     end
     if s.v >= INVESTIGATE then
         if now >= (s.path_at or 0) and not creature:IsRooted() then
-            s.path_at = now + INVESTIGATE_REPATH_MS
+            s.path_at = now + K.INVESTIGATE_REPATH_MS
             s.moved = true
-            creature:MoveTo(INVESTIGATE_POINT_ID, s.x, s.y, s.z)
+            creature:MoveTo(K.INVESTIGATE_POINT_ID, s.x, s.y, s.z)
         end
     elseif s.v >= NOTICE and not s.moved then
         if not s.noticed then
             s.noticed = true
-            creature:PerformEmote(EMOTE_ONESHOT_QUESTION)
+            creature:PerformEmote(K.EMOTE_ONESHOT_QUESTION)
         end
         if now >= (s.face_at or 0) then
             s.face_at = now + 1000
@@ -880,7 +883,7 @@ end
 local function work_suspicion(player, state, now)
     local dt = (now - (state.suspect_at or now)) / 1000
     if dt <= 0 or dt > 1 then
-        dt = STEALTH_EVERY_MS / 1000
+        dt = K.STEALTH_EVERY_MS / 1000
     end
     state.suspect_at = now
     state.suspects = state.suspects or {}
@@ -891,22 +894,22 @@ local function work_suspicion(player, state, now)
         local pk = key(player:GetGUID())
         local damp = RUSTWRATH_SOULS.mod(pk, "unseen") and 0
             or (RUSTWRATH_SOULS.mod(pk, "suspicion") or 1)
-        local share = player:GetClass() == CLASS_ROGUE and ROGUE_SHARE or 1
+        local share = player:GetClass() == K.CLASS_ROGUE and K.ROGUE_SHARE or 1
         local moving = player:IsMoving()
         local weight = armor_weight(player)
-        local sight_base = SIGHT_YARDS * light_share(player, state, now) * (moving and 1 or SIGHT_STILL)
-            * (1 + ARMOR_SHINE * weight)
-        local noise_base = moving and (NOISE_MOVE_YARDS + NOISE_ARMOR_YARDS * weight) * share or 0
+        local sight_base = K.SIGHT_YARDS * light_share(player, state, now) * (moving and 1 or K.SIGHT_STILL)
+            * (1 + K.ARMOR_SHINE * weight)
+        local noise_base = moving and (K.NOISE_MOVE_YARDS + K.NOISE_ARMOR_YARDS * weight) * share or 0
         if state.sprint then
-            noise_base = noise_base * STEALTH_SPRINT_NOISE
-            sight_base = sight_base * STEALTH_SPRINT_SIGHT
+            noise_base = noise_base * K.STEALTH_SPRINT_NOISE
+            sight_base = sight_base * K.STEALTH_SPRINT_SIGHT
         end
-        local arc = 2 * SIGHT_HALF_ARC * share
+        local arc = 2 * K.SIGHT_HALF_ARC * share
         local level = player:GetLevel()
-        for _, creature in ipairs(player:GetCreaturesInRange(SUSPECT_SCAN_YARDS, 0, 1, 1) or {}) do
+        for _, creature in ipairs(player:GetCreaturesInRange(K.SUSPECT_SCAN_YARDS, 0, 1, 1) or {}) do
             if not creature:IsInCombat() then
                 local lv = math.max(-5, math.min(5, creature:GetLevel() - level))
-                local stretch = 1 + LEVEL_STEP * lv
+                local stretch = 1 + K.LEVEL_STEP * lv
                 local d = creature:GetDistance(player)
                 local gain = 0
                 local ck = key(creature:GetGUID())
@@ -914,11 +917,11 @@ local function work_suspicion(player, state, now)
                 local sight = sight_base * stretch * (RUSTWRATH_SOULS.mod(ck, "glow") or 1)
                     * (RUSTWRATH_SOULS.mod(ck, "sight") or 1)
                 if d < sight and creature:IsInFront(player, arc) and creature:IsWithinLoS(player) then
-                    gain = gain + SIGHT_RATE * share * (SIGHT_FLOOR + (1 - SIGHT_FLOOR) * (1 - d / sight))
+                    gain = gain + K.SIGHT_RATE * share * (K.SIGHT_FLOOR + (1 - K.SIGHT_FLOOR) * (1 - d / sight))
                 end
                 local heard = noise_base * stretch
                 if d < heard then
-                    gain = gain + NOISE_RATE * (1 - d / heard)
+                    gain = gain + K.NOISE_RATE * (1 - d / heard)
                 end
                 gain = gain * damp
                 if gain > 0 then
@@ -942,7 +945,7 @@ local function work_suspicion(player, state, now)
     local top, top_key = 0, nil
     for ck, s in pairs(suspects) do
         if not heard_or_seen[ck] then
-            s.v = s.v - SUSPICION_DECAY * dt
+            s.v = s.v - K.SUSPICION_DECAY * dt
         end
         if s.v <= 0 then
             calm(player, s)
@@ -960,19 +963,19 @@ local function stealth_tick(player, state, now)
         and not player:IsInCombat() and not player:IsMounted()
         and not RUSTWRATH_SOULS.glowing(player)  -- alchemy's Radiance
     if state.hidden then
-        local aura = player:GetAura(HIDE_SPELL)
+        local aura = player:GetAura(K.HIDE_SPELL)
         if not want or not aura or (state.rogue_added and not player:HasAura(state.rogue_added)) then
             -- Damage taken, combat, a cast that ended the rogue's Stealth, sprint, roll, mount.
             -- Standing up alone (CROUCH 0) unhides before this, with no cooldown.
             unhide(player, state, true)
-        elseif aura:GetDuration() < HIDE_REFRESH_MS then
+        elseif aura:GetDuration() < K.HIDE_REFRESH_MS then
             aura:SetDuration(4000)
         end
     elseif want and now >= (state.hide_after or 0) then
         hide(player, state)
     end
     if now >= (state.stealth_at or 0) then
-        state.stealth_at = now + STEALTH_EVERY_MS
+        state.stealth_at = now + K.STEALTH_EVERY_MS
         if state.hidden or state.suspects then
             work_suspicion(player, state, now)
         else
@@ -985,7 +988,7 @@ end
 local function keep_speed(player, state)
     if not rogue_stealth_aura(player) then
         if not state.sprint_rate then
-            state.free_rate = player:GetSpeed(MOVE_RUN) / BASE_RUN_SPEED
+            state.free_rate = player:GetSpeed(K.MOVE_RUN) / K.BASE_RUN_SPEED
         end
         return
     end
@@ -995,8 +998,8 @@ local function keep_speed(player, state)
     else
         want = state.free_rate
     end
-    if want and math.abs(player:GetSpeed(MOVE_RUN) - want * BASE_RUN_SPEED) > 0.05 then
-        player:SetSpeed(MOVE_RUN, want, true)
+    if want and math.abs(player:GetSpeed(K.MOVE_RUN) - want * K.BASE_RUN_SPEED) > 0.05 then
+        player:SetSpeed(K.MOVE_RUN, want, true)
     end
 end
 
@@ -1025,9 +1028,9 @@ local function release(creature, ck)
     if not creature or not m then
         return
     end
-    creature:RemoveFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PACIFIED)
+    creature:RemoveFlag(K.UNIT_FIELD_FLAGS, K.UNIT_FLAG_PACIFIED)
     if m.broken_until then
-        creature:EmoteState(EMOTE_STATE_NONE)
+        creature:EmoteState(K.EMOTE_STATE_NONE)
     end
     if m.strike or m.broken_until then
         creature:SetRooted(false)
@@ -1062,7 +1065,6 @@ end
 -- PROC_EX_INTERNAL_TRIGGERED, which most talent procs refuse. A cast that cannot go off (stunned,
 -- mid-cast, the spell not loaded) falls back to DealDamage, so a swing never loses its damage.
 -- Main hand only: the client reports no off-hand swing; 857601 is kept for one.
--- In the global table, not a new local: the main chunk is at Lua's 200-local limit.
 -- template: seeded shell "Enemy Direct Damage"; delivering: { key, landed } while the spell is
 -- cast.
 RUSTWRATH_SOULS.strike_spell = { spell = 857600, template = 856500, ready = false, delivering = nil }
@@ -1152,19 +1154,19 @@ local function on_hit(player, state, fields)
         state.hit_second, state.hits = second, 0
     end
     state.hits = state.hits + 1
-    if state.hits > HITS_PER_SECOND then
+    if state.hits > K.HITS_PER_SECOND then
         return
     end
     local mv = math.max(0, math.min(tonumber(fields[2]) or 100, 500)) / 100
-    local grip = (fields[4] == "2" and two_handing_one_hander(player)) and TWO_HAND_BONUS or 1
+    local grip = (fields[4] == "2" and two_handing_one_hander(player)) and K.TWO_HAND_BONUS or 1
     local hostile = {}
-    for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(HIT_REACH_YARDS) or {}) do
+    for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.HIT_REACH_YARDS) or {}) do
         hostile[key(unit:GetGUID())] = unit
     end
     local units, seen = {}, {}
     for _, text in ipairs(split(fields[3], ",")) do
         local unit = hostile[text]
-        if unit and not seen[text] and unit:IsAlive() and #units < MAX_TARGETS_REPORTED then
+        if unit and not seen[text] and unit:IsAlive() and #units < K.MAX_TARGETS_REPORTED then
             seen[text] = true
             units[#units + 1] = unit
         end
@@ -1205,17 +1207,17 @@ local function on_hit(player, state, fields)
     for i, unit in ipairs(units) do
         local m = managed[key(unit:GetGUID())]
         local riposte = m and m.parried_until and now < m.parried_until
-        local counter = (m and m.strike) and COUNTER_BONUS or 1
+        local counter = (m and m.strike) and K.COUNTER_BONUS or 1
         -- A sneak attack: landed from hiding on a creature that has not caught on.
         local sneak = hidden and unaware(state, unit)
         local base = roll
         if boosted[key(unit:GetGUID())] then
             base = roll * strike.pct + strike.flat
         end
-        local attack = base * mv * grip * counter * (riposte and RIPOSTE_MULTIPLIER or 1)
-            * (sneak and SNEAK_MULTIPLIER or 1)
+        local attack = base * mv * grip * counter * (riposte and K.RIPOSTE_MULTIPLIER or 1)
+            * (sneak and K.SNEAK_MULTIPLIER or 1)
         if m and m.broken_until and now < m.broken_until then
-            attack = attack * BROKEN_MULTIPLIER
+            attack = attack * K.BROKEN_MULTIPLIER
         end
         if sneak then
             send(player, "SNEAK\t" .. key(unit:GetGUID()))
@@ -1234,7 +1236,7 @@ local function on_hit(player, state, fields)
         RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike)
         dealt = dealt + damage
         if m and not m.broken_until and unit:IsAlive() then
-            local cost = STANCE_PER_MOTION * mv * share[i] * (riposte and RIPOSTE_MULTIPLIER or 1)
+            local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)
             if m.stance_refill_at and now >= m.stance_refill_at then
                 m.stance = m.stance_max
                 send(player, poise_text(unit, m))
@@ -1246,7 +1248,7 @@ local function on_hit(player, state, fields)
             cost = cost * 100
                 / math.max(1, RUSTWRATH_SOULS.mod(key(unit:GetGUID()), "poise") or 100)
             m.stance = m.stance - cost
-            m.stance_refill_at = now + STANCE_REFILL_MS
+            m.stance_refill_at = now + K.STANCE_REFILL_MS
             send(player, poise_text(unit, m))
             if m.stance <= 0 then
                 break_stance(unit, key(unit:GetGUID()), m, now)
@@ -1271,7 +1273,7 @@ local function on_swing(player, fields)
     end
     local text = "SWING\t" .. key(player:GetGUID()) .. "\t" .. name
     local me = key(player:GetGUID())
-    for _, other in ipairs(player:GetPlayersInRange(SWING_RELAY_YARDS) or {}) do
+    for _, other in ipairs(player:GetPlayersInRange(K.SWING_RELAY_YARDS) or {}) do
         local ok = key(other:GetGUID())
         if ok ~= me and souls[ok] then
             send(other, text)
@@ -1301,7 +1303,7 @@ end
 local function announce_peer(player, state)
     local me = key(player:GetGUID())
     local text = "PEER\t" .. me .. "\t" .. (state.sprint and "1" or "0")
-    for _, other in ipairs(player:GetPlayersInRange(SWING_RELAY_YARDS) or {}) do
+    for _, other in ipairs(player:GetPlayersInRange(K.SWING_RELAY_YARDS) or {}) do
         local other_key = key(other:GetGUID())
         if other_key ~= me and souls[other_key] then
             send(other, text)
@@ -1314,25 +1316,25 @@ local on_critical
 -- The equipment load score (0-44): the client's roll tier and distance.
 local function load_of(player)
     local load = 0
-    for _, slot in ipairs(LOAD_ARMOR_SLOTS) do
+    for _, slot in ipairs(K.LOAD_ARMOR_SLOTS) do
         local item = player:GetEquippedItemBySlot(slot)
-        if item and item:GetClass() == ITEM_CLASS_ARMOR then
-            load = load + (LOAD_BY_ARMOR[item:GetSubClass()] or 0)
+        if item and item:GetClass() == K.ITEM_CLASS_ARMOR then
+            load = load + (K.LOAD_BY_ARMOR[item:GetSubClass()] or 0)
         end
     end
-    for _, slot in ipairs({ SLOT_MAINHAND, SLOT_OFFHAND }) do
+    for _, slot in ipairs({ K.SLOT_MAINHAND, K.SLOT_OFFHAND }) do
         local item = player:GetEquippedItemBySlot(slot)
-        if item and item:GetClass() == ITEM_CLASS_WEAPON then
-            load = load + (LOAD_BY_WEAPON[item:GetSubClass()] or 0)
-            if item:GetInventoryType() == INVTYPE_2HWEAPON then
+        if item and item:GetClass() == K.ITEM_CLASS_WEAPON then
+            load = load + (K.LOAD_BY_WEAPON[item:GetSubClass()] or 0)
+            if item:GetInventoryType() == K.INVTYPE_2HWEAPON then
                 load = load + 1
             end
-        elseif item and item:GetClass() == ITEM_CLASS_ARMOR and item:GetSubClass() == ARMOR_SUBCLASS_SHIELD then
+        elseif item and item:GetClass() == K.ITEM_CLASS_ARMOR and item:GetSubClass() == K.ARMOR_SUBCLASS_SHIELD then
             load = load + 1
         end
     end
-    local ranged = player:GetEquippedItemBySlot(SLOT_RANGED)
-    if ranged and ranged:GetClass() == ITEM_CLASS_WEAPON and ranged:GetSubClass() == WEAPON_SUBCLASS_GUN then
+    local ranged = player:GetEquippedItemBySlot(K.SLOT_RANGED)
+    if ranged and ranged:GetClass() == K.ITEM_CLASS_WEAPON and ranged:GetSubClass() == K.WEAPON_SUBCLASS_GUN then
         load = load + 1
     end
     return load
@@ -1349,19 +1351,19 @@ end
 
 -- A sprint or a roll breaks hiding with the cooldown. The client stands up for either, and its
 -- CROUCH 0 may arrive first (no cooldown), so a hide ended just before counts too.
-local BROKE_COVER_MS = 500
+K.BROKE_COVER_MS = 500
 local function broke_cover(player, state)
-    if state.hidden or now_ms() - (state.unhid_at or -BROKE_COVER_MS) < BROKE_COVER_MS then
+    if state.hidden or now_ms() - (state.unhid_at or -K.BROKE_COVER_MS) < K.BROKE_COVER_MS then
         unhide(player, state, true)
     end
 end
 
 local function on_addon(event, sender, msg_type, prefix, msg, target)
-    if prefix ~= PREFIX then
+    if prefix ~= K.PREFIX then
         return
     end
     -- Only a whisper to oneself is ours; anything else with the prefix is dropped.
-    if msg_type ~= CHAT_MSG_WHISPER or not target or key(target:GetGUID()) ~= key(sender:GetGUID()) then
+    if msg_type ~= K.CHAT_MSG_WHISPER or not target or key(target:GetGUID()) ~= key(sender:GetGUID()) then
         return false
     end
     local fields = split(msg, "\t")
@@ -1369,7 +1371,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
     local k = key(sender:GetGUID())
     local state = souls[k]
     if verb == "HELLO" then
-        send(sender, "HELLO\t" .. VERSION)
+        send(sender, "HELLO\t" .. K.VERSION)
     elseif verb == "MODE" then
         if fields[2] == "1" then
             if not state then
@@ -1447,7 +1449,7 @@ end
 
 local function strike_watchers(creature, strike)
     local out = {}
-    for _, other in ipairs(creature:GetPlayersInRange(MANAGE_RANGE_YARDS) or {}) do
+    for _, other in ipairs(creature:GetPlayersInRange(K.MANAGE_RANGE_YARDS) or {}) do
         if souls[key(other:GetGUID())] then
             out[#out + 1] = other
         end
@@ -1457,8 +1459,8 @@ end
 
 -- Authored entry policy: kobold workers/miners thrust; Harvest Golems slam.
 -- Everything else sweeps. No model/family guesses or extra server data required.
-local STRIKE_KIND_BY_ENTRY = { [6] = "thrust", [257] = "thrust", [36] = "slam", [114] = "slam" }
-local STRIKE_SHAPES = {
+K.STRIKE_KIND_BY_ENTRY = { [6] = "thrust", [257] = "thrust", [36] = "slam", [114] = "slam" }
+K.STRIKE_SHAPES = {
     sweep = { half_cone = math.rad(90), extra_reach = 0, windup_scale = 1 },
     thrust = { half_cone = math.rad(20), extra_reach = 1, windup_scale = 1 },
     slam = { half_cone = math.pi, extra_reach = 0, windup_scale = 1.5 },
@@ -1467,21 +1469,21 @@ local STRIKE_SHAPES = {
 -- What one parry teaches: a perfect read barely anything, a flimsy early press the most.
 local function parry_chance(age)
     if not age or age < 0 then
-        return PARRY_CHANCE_WORST
+        return K.PARRY_CHANCE_WORST
     end
-    for _, tier in ipairs(PARRY_TIERS) do
+    for _, tier in ipairs(K.PARRY_TIERS) do
         if age <= tier.ms then
             return tier.chance
         end
     end
-    return PARRY_CHANCE_WORST
+    return K.PARRY_CHANCE_WORST
 end
 
 -- One adaptation the creature learns from being parried: a weighted draw that never repeats the
 -- previous one. Each variant arms the creature's next blows and clears when consumed.
 local function pick_adaptation(m)
     local list, total = {}, 0
-    for _, a in ipairs(ADAPTATIONS) do
+    for _, a in ipairs(K.ADAPTATIONS) do
         if a.name ~= m.last_variant then
             list[#list + 1] = a
             total = total + a.weight
@@ -1510,19 +1512,19 @@ local function adapt(creature, ck, m, now)
     elseif name == "flurry" then
         m.flurry = 2
     elseif name == "enrage" then
-        m.enrage_until = now + ENRAGE_MS
+        m.enrage_until = now + K.ENRAGE_MS
     elseif name == "guard_break" then
         m.guard_break = true
         m.enrage_until = now + 4000
     elseif name == "poise_guard" then
         m.stance = m.stance_max
-        m.stance_guard_until = now + ENRAGE_MS
+        m.stance_guard_until = now + K.ENRAGE_MS
     elseif name == "swift" then
-        m.swift_until = now + ENRAGE_MS
+        m.swift_until = now + K.ENRAGE_MS
     elseif name == "heavy" then
         m.heavy_next = true
     elseif name == "ward" then
-        m.riposte_guard_until = now + ENRAGE_MS
+        m.riposte_guard_until = now + K.ENRAGE_MS
     elseif name == "lunge" then
         m.lunge_next = true
     elseif name == "mend" then
@@ -1540,7 +1542,7 @@ end
 local function start_strike(creature, ck, m, victim, now)
     -- AzerothCore keeps the attack time as a float (Unit::SetAttackTime); read as an integer it
     -- is the float's bits (2000.0 reads 1157234688), which put every next strike days away.
-    local attack_ms = creature:GetFloatValue(UNIT_FIELD_BASEATTACKTIME) or 2000
+    local attack_ms = creature:GetFloatValue(K.UNIT_FIELD_BASEATTACKTIME) or 2000
     if not (attack_ms >= 500 and attack_ms <= 10000) then
         attack_ms = 2000
     end
@@ -1553,8 +1555,8 @@ local function start_strike(creature, ck, m, victim, now)
     m.heavy_next = nil
     local lunge = m.lunge_next and true or false
     m.lunge_next = nil
-    local kind = heavy and "slam" or (STRIKE_KIND_BY_ENTRY[creature:GetEntry()] or "sweep")
-    local shape = STRIKE_SHAPES[kind]
+    local kind = heavy and "slam" or (K.STRIKE_KIND_BY_ENTRY[creature:GetEntry()] or "sweep")
+    local shape = K.STRIKE_SHAPES[kind]
     -- A feint shortens the windup and deals nothing; a flurry shortens the next two. Both are
     -- consumed here, so a learned variant arms exactly the blows it promises.
     local feint = m.feint and true or false
@@ -1569,13 +1571,13 @@ local function start_strike(creature, ck, m, victim, now)
         m.flurry = m.flurry - 1
         windup_scale = windup_scale * 0.7
     end
-    local windup = math.floor(math.max(WINDUP_MIN_MS, math.min(WINDUP_MAX_MS, attack_ms * WINDUP_SHARE)) * windup_scale)
+    local windup = math.floor(math.max(K.WINDUP_MIN_MS, math.min(K.WINDUP_MAX_MS, attack_ms * K.WINDUP_SHARE)) * windup_scale)
     local id = next_strike_id
     next_strike_id = next_strike_id + 1
     -- The stock chase stops inside the melee range; a strike reaches as far as it may start, so a
     -- victim who stays put is hit and one who steps back out of it is missed. It does not stretch
     -- to where the victim stands.
-    local reach = melee_reach(creature, victim) + START_SLACK_YARDS
+    local reach = melee_reach(creature, victim) + K.START_SLACK_YARDS
     if lunge then
         reach = reach + 3
     end
@@ -1606,7 +1608,7 @@ end
 
 -- The server's own judgement: inside reach and the frontal cone.
 local function area_check(creature, victim, strike)
-    local shape = STRIKE_SHAPES[strike.kind]
+    local shape = K.STRIKE_SHAPES[strike.kind]
     if centre_distance(creature, victim) > strike.reach + shape.extra_reach then
         return "miss"
     end
@@ -1632,12 +1634,12 @@ local function resolve_strike(creature, ck, m, now)
             outcome = "guard"
         end
         -- The shape's weight, then an elite's strength and any enrage.
-        local weight = KIND_DAMAGE[strike.kind] or 1
+        local weight = K.KIND_DAMAGE[strike.kind] or 1
         if creature:IsElite() then
-            weight = weight * ELITE_DAMAGE
+            weight = weight * K.ELITE_DAMAGE
         end
         if m.enrage_until and now < m.enrage_until then
-            weight = weight * ENRAGE_DAMAGE
+            weight = weight * K.ENRAGE_DAMAGE
         end
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
@@ -1648,7 +1650,7 @@ local function resolve_strike(creature, ck, m, now)
             -- that gets through shrinks with Stamina and armour; a shield stops far more than a
             -- weapon, and an unparryable blow is the creature's answer to a shield.
             local stamina = victim:GetStat(2) or 0
-            local armour = victim:GetUInt32Value(UNIT_FIELD_RESISTANCES) or 0
+            local armour = victim:GetUInt32Value(K.UNIT_FIELD_RESISTANCES) or 0
             local taken
             if has_shield(victim) then
                 taken = 0.55 * 120 / (120 + stamina) + 0.20 * 3000 / (3000 + armour)
@@ -1662,11 +1664,11 @@ local function resolve_strike(creature, ck, m, now)
             end
             creature:DealDamage(victim, math.floor(roll * taken + 0.5), false)
         elseif outcome == "parry" then
-            m.parried_until = now + RIPOSTE_MS
+            m.parried_until = now + K.RIPOSTE_MS
             m.parried_by = strike.victim_key
-            m.next_at = now + PARRY_STAGGER_MS
-            creature:PerformEmote(EMOTE_ONESHOT_WOUND)
-            send(victim, string.format("PARRIED\t%s\t%d", ck, RIPOSTE_MS))
+            m.next_at = now + K.PARRY_STAGGER_MS
+            creature:PerformEmote(K.EMOTE_ONESHOT_WOUND)
+            send(victim, string.format("PARRIED\t%s\t%d", ck, K.RIPOSTE_MS))
             -- A perfect read teaches almost nothing; a flimsy early press up to 10 %. Uncapped,
             -- and a triggered variant resets it.
             m.adapt_chance = (m.adapt_chance or 0) + parry_chance(strike.parry_age)
@@ -1684,23 +1686,23 @@ local function resolve_strike(creature, ck, m, now)
 end
 
 -- A hit reaction cannot chain-lock a creature: separate, per-creature cooldowns.
-local FLINCH_COOLDOWN_MS = 450
-local INTERRUPT_COOLDOWN_MS = 1800
+K.FLINCH_COOLDOWN_MS = 450
+K.INTERRUPT_COOLDOWN_MS = 1800
 react_to_hit = function(creature, m, cost, now)
     if m.strike and cost >= m.stance_max / 3 and now >= (m.can_interrupt_at or 0) then
         local strike = m.strike
         m.strike = nil
-        m.can_interrupt_at = now + INTERRUPT_COOLDOWN_MS
-        m.can_flinch_at = now + FLINCH_COOLDOWN_MS
+        m.can_interrupt_at = now + K.INTERRUPT_COOLDOWN_MS
+        m.can_flinch_at = now + K.FLINCH_COOLDOWN_MS
         for _, watcher in ipairs(strike_watchers(creature, strike)) do
             send(watcher, "RESOLVE\t" .. strike.id .. "\tinterrupted")
         end
         creature:SetRooted(false)
-        creature:PerformEmote(EMOTE_ONESHOT_WOUND_CRITICAL)
+        creature:PerformEmote(K.EMOTE_ONESHOT_WOUND_CRITICAL)
         trace("strike %d interrupted: %.1f stance damage", strike.id, cost)
     elseif now >= (m.can_flinch_at or 0) then
-        m.can_flinch_at = now + FLINCH_COOLDOWN_MS
-        creature:PerformEmote(EMOTE_ONESHOT_WOUND)
+        m.can_flinch_at = now + K.FLINCH_COOLDOWN_MS
+        creature:PerformEmote(K.EMOTE_ONESHOT_WOUND)
         trace("flinch %s: %.1f stance damage", key(creature:GetGUID()), cost)
     end
 end
@@ -1714,10 +1716,10 @@ break_stance = function(creature, ck, m, now)
         end
         m.strike = nil
     end
-    m.broken_until = now + STANCE_BREAK_MS
+    m.broken_until = now + K.STANCE_BREAK_MS
     m.parried_until = nil
     m.parried_by = nil
-    m.next_at = now + STANCE_BREAK_MS + 400
+    m.next_at = now + K.STANCE_BREAK_MS + 400
     m.stance = 0
     for _, watcher in ipairs(strike_watchers(creature, nil)) do
         send(watcher, poise_text(creature, m))
@@ -1727,26 +1729,26 @@ break_stance = function(creature, ck, m, now)
     creature:InterruptSpell(1)  -- CURRENT_GENERIC_SPELL
     creature:InterruptSpell(2)  -- CURRENT_CHANNELED_SPELL
     creature:SetRooted(true)
-    creature:EmoteState(EMOTE_STATE_STUN)
+    creature:EmoteState(K.EMOTE_STATE_STUN)
     trace("stance of %s broken", ck)
     for _, watcher in ipairs(strike_watchers(creature, nil)) do
-        send(watcher, string.format("BROKEN\t%s\t%d", ck, STANCE_BREAK_MS))
+        send(watcher, string.format("BROKEN\t%s\t%d", ck, K.STANCE_BREAK_MS))
     end
 end
 
 local function end_break(creature, m)
     m.broken_until = nil
-    creature:EmoteState(EMOTE_STATE_NONE)
+    creature:EmoteState(K.EMOTE_STATE_NONE)
     creature:SetRooted(false)
 end
 
-local CRITICAL_MULTIPLIER = 3 -- ESTIMATE: critical damage before armour.
+K.CRITICAL_MULTIPLIER = 3 -- ESTIMATE: critical damage before armour.
 on_critical = function(player, state, guid, back)
     local m = managed[guid]
     local now = now_ms()
     if back then
         if now < (state.next_backstab or 0) or not player:IsAlive() then return end
-        for _, creature in ipairs(player:GetUnfriendlyUnitsInRange(HIT_REACH_YARDS) or {}) do
+        for _, creature in ipairs(player:GetUnfriendlyUnitsInRange(K.HIT_REACH_YARDS) or {}) do
             if key(creature:GetGUID()) == guid and creature:GetObjectType() == "Creature"
                 and creature:IsAlive() and creature:IsWithinDist(player, melee_reach(creature, player)) then
                 local away = angle_diff(creature:GetO(), creature:GetAngle(player)) >= 3 * math.pi / 4
@@ -1754,7 +1756,7 @@ on_critical = function(player, state, guid, back)
                 local fighting_player = victim and key(victim:GetGUID()) == key(player:GetGUID())
                 if away and not fighting_player then
                     state.next_backstab = now + 1000
-                    local damage = defended(player, creature, weapon_roll(player) * CRITICAL_MULTIPLIER)
+                    local damage = defended(player, creature, weapon_roll(player) * K.CRITICAL_MULTIPLIER)
                     -- The crit is its own bonus: never let the riposte multiply it again.
                     if m then
                         m.parried_until, m.parried_by = nil, nil
@@ -1785,7 +1787,7 @@ on_critical = function(player, state, guid, back)
     for _, watcher in ipairs(strike_watchers(creature, nil)) do
         send(watcher, "BROKEN\t" .. guid .. "\t0")
     end
-    local damage = defended(player, creature, weapon_roll(player) * CRITICAL_MULTIPLIER)
+    local damage = defended(player, creature, weapon_roll(player) * K.CRITICAL_MULTIPLIER)
     -- The crit is its own bonus: never let the riposte multiply it again.
     m.parried_until, m.parried_by = nil, nil
     player:DealDamage(creature, math.max(1, math.floor(damage + 0.5)), true)
@@ -1822,12 +1824,12 @@ local function on_damage_dealt(event, player, target, damage)
     m.parried_until = nil
     m.parried_by = nil
     -- A warded creature protects its opening: its riposte bonus is cut, not removed.
-    local multiplier = RIPOSTE_MULTIPLIER
+    local multiplier = K.RIPOSTE_MULTIPLIER
     if m.riposte_guard_until and now_ms() < m.riposte_guard_until then
         multiplier = 1.5
     end
     if m.broken_until and now_ms() < m.broken_until then
-        multiplier = multiplier * BROKEN_MULTIPLIER
+        multiplier = multiplier * K.BROKEN_MULTIPLIER
     end
     local boosted = math.max(1, math.floor(damage * multiplier + 0.5))
     trace("riposte on %s: %d -> %d", key(target:GetGUID()), damage, boosted)
@@ -1839,10 +1841,10 @@ local function adopt(creature, now)
     if managed[ck] then
         return
     end
-    creature:SetFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_PACIFIED)
-    local stance = STANCE_BASE + STANCE_PER_LEVEL * creature:GetLevel()
+    creature:SetFlag(K.UNIT_FIELD_FLAGS, K.UNIT_FLAG_PACIFIED)
+    local stance = K.STANCE_BASE + K.STANCE_PER_LEVEL * creature:GetLevel()
     if creature:IsElite() then
-        stance = stance * STANCE_ELITE_MULTIPLIER
+        stance = stance * K.STANCE_ELITE_MULTIPLIER
     end
     managed[ck] = {
         guid = creature:GetGUID(),
@@ -1875,7 +1877,7 @@ local function tick()
         end
         if player and souls[k] and player:IsInCombat() then
             -- Hostile and neutral alike (0): a neutral creature fights back once struck.
-            for _, creature in ipairs(player:GetCreaturesInRange(MANAGE_RANGE_YARDS, 0, 0, 1) or {}) do
+            for _, creature in ipairs(player:GetCreaturesInRange(K.MANAGE_RANGE_YARDS, 0, 0, 1) or {}) do
                 local victim = creature:IsInCombat() and creature:GetVictim()
                 if victim and wanted(creature, victim) then
                     adopt(creature, now)
@@ -1902,15 +1904,15 @@ local function tick()
             elseif m.strike then
                 local strike = m.strike
                 local judged = strike.verdict ~= nil or souls[strike.victim_key] == nil
-                if (judged and now >= strike.resolve_at) or now >= strike.resolve_at + VERDICT_GRACE_MS then
+                if (judged and now >= strike.resolve_at) or now >= strike.resolve_at + K.VERDICT_GRACE_MS then
                     resolve_strike(creature, ck, m, now)
                 end
             elseif now >= m.next_at then
                 local casting = creature:IsCasting()
                 local reach = melee_reach(creature, victim)
-                if not casting and centre_distance(creature, victim) <= reach + START_SLACK_YARDS then
+                if not casting and centre_distance(creature, victim) <= reach + K.START_SLACK_YARDS then
                     start_strike(creature, ck, m, victim, now)
-                elseif not m.held_traced_at or now >= m.held_traced_at + TRACE_HELD_MS then
+                elseif not m.held_traced_at or now >= m.held_traced_at + K.TRACE_HELD_MS then
                     m.held_traced_at = now
                     trace("held %s: casting %s, %.1f yd from %s (reach %.1f)", ck, tostring(casting),
                         centre_distance(creature, victim), key(victim:GetGUID()), reach)
@@ -1970,7 +1972,7 @@ function RUSTWRATH_SOULS.stagger(unit, stance)
     end
     cost = cost * 100 / math.max(1, RUSTWRATH_SOULS.mod(ck, "poise") or 100)
     m.stance = m.stance - cost
-    m.stance_refill_at = now + STANCE_REFILL_MS
+    m.stance_refill_at = now + K.STANCE_REFILL_MS
     trace("quake on %s: %.1f stance damage", ck, cost)
     if m.stance <= 0 then
         break_stance(unit, ck, m, now)
@@ -1978,7 +1980,7 @@ function RUSTWRATH_SOULS.stagger(unit, stance)
         for _, watcher in ipairs(strike_watchers(unit, nil)) do
             send(watcher, poise_text(unit, m))
         end
-        unit:PerformEmote(EMOTE_ONESHOT_WOUND_CRITICAL)
+        unit:PerformEmote(K.EMOTE_ONESHOT_WOUND_CRITICAL)
     end
     return true
 end
@@ -1993,10 +1995,10 @@ function RUSTWRATH_SOULS.is_on(player)
     return player ~= nil and souls[key(player:GetGUID())] ~= nil
 end
 
-RegisterServerEvent(ADDON_EVENT_ON_MESSAGE, on_addon)
-RegisterServerEvent(ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
-RegisterPlayerEvent(PLAYER_EVENT_ON_LOGOUT, on_logout)
-RegisterPlayerEvent(PLAYER_EVENT_ON_DAMAGE, on_damage_dealt)
-RegisterPacketEvent(CMSG_ATTACKSWING, PACKET_EVENT_ON_PACKET_RECEIVE, on_attack_swing)
-CreateLuaEvent(tick, TICK_MS, 0)
+RegisterServerEvent(K.ADDON_EVENT_ON_MESSAGE, on_addon)
+RegisterServerEvent(K.ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, on_logout)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_DAMAGE, on_damage_dealt)
+RegisterPacketEvent(K.CMSG_ATTACKSWING, K.PACKET_EVENT_ON_PACKET_RECEIVE, on_attack_swing)
+CreateLuaEvent(tick, K.TICK_MS, 0)
 CreateLuaEvent(RUSTWRATH_SOULS.strike_spell.ensure, 1000, 1)
