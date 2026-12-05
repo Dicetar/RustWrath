@@ -1051,6 +1051,8 @@ function F.kit(c, owner, o)
     for _, name in ipairs(def.skills or {}) do
         local sk = SKILL[name]
         if sk and (rec.ally or not sk.ally) then
+            -- Bounded by the summon's life: the despawn ends the timer, this is the backstop.
+            local every_ms = sk.every + math.random(0, 1500)
             c:RegisterEvent(function(ev, _, _, x)
                 if x:IsDead() then
                     x:RemoveEventById(ev)
@@ -1061,7 +1063,7 @@ function F.kit(c, owner, o)
                     log("summon skill " .. name .. ": " .. tostring(err))
                     x:RemoveEventById(ev)
                 end
-            end, sk.every + math.random(0, 1500), 0)
+            end, every_ms, math.max(1, math.floor(life / every_ms)))
         end
     end
     return rec.hit
