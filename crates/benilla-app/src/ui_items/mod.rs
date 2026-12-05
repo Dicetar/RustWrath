@@ -934,6 +934,41 @@ fn open_enchant_bottle(script: &benilla_ui::script::UiScript) -> bool {
     true
 }
 
+/// The test crate's item entry (`integrations/ale/rustwrath_test_crate.lua`), loaded live by the
+/// server through the rw_native bridge.
+pub(crate) fn is_test_crate(entry: u32) -> bool {
+    entry == 860_000
+}
+
+/// Open, or when it already shows this crate close, the test crate window
+/// (`assets/ui/TestCrate.xml`) on the crate the item `guid` is. The server names each crate's
+/// store by the item guid's low 32 bits, the item counter. Answers whether the window ran; without
+/// the layer the use falls through to the stock path, where the crate has no spell and does
+/// nothing.
+fn open_test_crate(script: &benilla_ui::script::UiScript, guid: Option<u64>) -> bool {
+    let Some(guid) = guid else {
+        return false;
+    };
+    match script.eval::<bool>("return type(RustWrathCrate_Open) == 'function'") {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!("ui_items: the test crate window is not loaded (is the layer off?)");
+            return false;
+        }
+        Err(e) => {
+            warn!("ui_items: the test crate window cannot be asked for: {e}");
+            return false;
+        }
+    }
+    let low = guid & 0xffff_ffff;
+    if let Err(e) = script.eval::<()>(&format!("RustWrathCrate_Open({low})")) {
+        warn!("ui_items: the test crate window did not open: {e}");
+        return false;
+    }
+    debug!("ui_items: test crate {low} toggled its window");
+    true
+}
+
 /// Send what [`item_use_route`] decides; the only place a `CMSG_USE_ITEM` leaves benilla. The
 /// reference's cast tail calls `0x6e5a90`, whose body is `call 0x6e4b60`, `TryCast`: the function
 /// the spellbook, `/cast` and the action bar run, with the item as an argument no gate skips for
@@ -959,6 +994,11 @@ pub(crate) fn send_item_use(
     // server's gossip fallback. Every use (bags, bag addons, the doll, action bars, keybinds,
     // macros) comes through here, so the bottle opens its own window here instead.
     if is_enchant_bottle(it.entry) && open_enchant_bottle(script) {
+        return false;
+    }
+    // Deviation: RustWrath's test crate opens its own bag-like window; its store lives on the
+    // server, so the crate item itself has no spell and nothing to send.
+    if is_test_crate(it.entry) && open_test_crate(script, it.guid) {
         return false;
     }
     // `0x5d8d00`'s requirement check (`0x5d8e0e`) and control gate (`0x5d8eaa`), past the

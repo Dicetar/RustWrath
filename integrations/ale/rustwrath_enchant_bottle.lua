@@ -208,6 +208,8 @@ end
 local function enchant_name(id)
     return ENCHANTS and ENCHANTS[id] and ENCHANTS[id].name or ("enchant " .. id)
 end
+-- For other scripts (the test crate's window): an enchant's name, stock or custom.
+RUSTWRATH_ENCHANT_NAME = enchant_name
 
 local function tier_of(id)
     return POOL[id] and POOL[id].tier

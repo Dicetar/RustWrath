@@ -166,7 +166,7 @@ alone. Tables are separate id spaces, so each table may use the whole of 860000-
 
 | table | RustWrath band | notes |
 |---|---|---|
-| `item_template` | 800000-859999, 860000-899999 | 800000-809999 is the seeded item pool; 810000-819999, 835000-849999 and 860000-899999 are spare for new items |
+| `item_template` | 800000-859999, 860000-899999 | 800000-809999 is the seeded item pool; 810000-819999, 835000-849999 and 860000-899999 are spare for new items; 860000 is the test crate (`integrations/ale/rustwrath_test_crate.lua`) |
 | `gameobject_template` | 830000-834999, 860000-899999 | 830000-834999 is the seeded pool |
 | `creature_template_model` | 820000-829999, 860000-899999 | creature entry the model list belongs to; 820000-824999 is the seeded pool |
 | `spell_dbc` | 850000-859999, 860000-899999 | 850000-857499 is seeded shells; new behaviour spells use 857500-859999 and 860000-899999 (below the 998000 growth cap). 858000-859999 is alchemy's; Souls has 857600-857609; the T6/T7 enchants have 860000-860099 (860000-860019 used) |

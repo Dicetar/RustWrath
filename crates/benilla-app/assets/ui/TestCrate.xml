@@ -1,0 +1,354 @@
+<Ui>
+    <!--
+        RustWrath's test crate window (owner idea, 2026-12-05): a crate item that opens like a bag
+        and holds test items without taking bag slots. Click an item to take it out into your
+        bags; drag a test item onto the window to put it back.
+
+        The server script (`integrations/ale/rustwrath_test_crate.lua`) is authoritative and talks
+        to this window over addon whispers to oneself under the prefix RWCRATE; the protocol is
+        written out there. Each crate is its own store, named by the crate item's GUID (its low
+        32 bits). The client's item use (`ui_items::send_item_use`) calls `RustWrathCrate_Open`
+        with that number when a crate (item 860000) is used; the server's `.testkit` and
+        `.testcrate` open the new crate's window themselves.
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWCRATE"
+        local COLS, CELL = 8, 39
+        local MIN_ROWS, MAX_ROWS = 2, 8
+        local SLOT_NAMES = { "Primary", "Secondary", "Bonus" }
+
+        -- The crate shown, its label and time, and its items by slot as the server listed them.
+        local C = { guid = nil, label = "", left = nil, items = {}, listing = nil }
+        local picked = nil
+        local frame
+
+        local function split(text)
+            local fields = {}
+            for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+                table.insert(fields, field)
+            end
+            return fields
+        end
+
+        local function send(text)
+            SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
+        end
+
+        local function clock(seconds)
+            seconds = math.max(0, math.floor(seconds))
+            if seconds >= 3600 then
+                return string.format("%d:%02d:%02d", math.floor(seconds / 3600), math.floor(seconds / 60) % 60,
+                    seconds % 60)
+            end
+            return string.format("%d:%02d", math.floor(seconds / 60), seconds % 60)
+        end
+
+        -- The core numbers the backpack as bag 255, slots 23-38, the equipped bags 19-22 with
+        -- slots from 0, and the worn gear as bag 255, slots 0-18.
+        local function server_pos(pos)
+            if pos.kind == "worn" then
+                return 255, pos.id - 1
+            end
+            if pos.bag == 0 then
+                return 255, pos.slot + 22
+            end
+            return pos.bag + 18, pos.slot - 1
+        end
+
+        local function link_at(pos)
+            if pos.kind == "worn" then
+                return GetInventoryItemLink("player", pos.id)
+            end
+            return GetContainerItemLink(pos.bag, pos.slot)
+        end
+
+        local function entry_at(pos)
+            local link = link_at(pos)
+            return link and tonumber(link:match("item:(%d+)"))
+        end
+
+        local function icon_of(entry)
+            local icon = GetItemIcon and GetItemIcon(entry)
+            if icon then
+                return icon
+            end
+            local _, _, _, _, _, _, _, _, _, texture = GetItemInfo(entry)
+            return texture
+        end
+
+        -- The frame ---------------------------------------------------------------------------
+
+        frame = CreateFrame("Frame", "RustWrathCrateFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(COLS * CELL + 36)
+        frame:SetHeight(200)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 260, 40)
+        frame:SetFrameStrata("DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathCrateFrame")
+        end
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -18)
+        title:SetWidth(COLS * CELL - 30)
+        title:SetJustifyH("LEFT")
+
+        local close = CreateFrame("Button", "RustWrathCrateFrameClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local timer = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        timer:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+        timer:SetJustifyH("LEFT")
+
+        local cells = {}
+
+        local takeAll = CreateFrame("Button", "RustWrathCrateTakeAll", frame, "UIPanelButtonTemplate")
+        takeAll:SetWidth(90)
+        takeAll:SetHeight(22)
+        takeAll:SetText("Take all")
+
+        local status = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        status:SetWidth(COLS * CELL - 100)
+        status:SetJustifyH("LEFT")
+
+        -- Putting back: the position the last pickup took the cursor's item from.
+        local function take_cursor()
+            if not CursorHasItem() then
+                return false
+            end
+            local kind, id = GetCursorInfo()
+            local pos = picked
+            ClearCursor()
+            if kind ~= "item" or not pos or entry_at(pos) ~= id or not C.guid then
+                status:SetText("|cffff6060Drag a test item from your bags or your character.|r")
+                return true
+            end
+            local bag, slot = server_pos(pos)
+            status:SetText("|cff9d9d9dPutting back...|r")
+            send("PUT\t" .. C.guid .. "\t" .. bag .. "\t" .. slot)
+            return true
+        end
+
+        if hooksecurefunc then
+            hooksecurefunc("PickupContainerItem", function(bag, slot)
+                picked = { kind = "bag", bag = bag, slot = slot }
+            end)
+            hooksecurefunc("PickupInventoryItem", function(id)
+                picked = { kind = "worn", id = id }
+            end)
+        end
+
+        frame:SetScript("OnReceiveDrag", function() take_cursor() end)
+        frame:SetScript("OnMouseUp", function() take_cursor() end)
+
+        local function make_cell(i)
+            local cell = CreateFrame("Button", nil, frame)
+            cell:SetWidth(CELL - 3)
+            cell:SetHeight(CELL - 3)
+            cell:SetPoint("TOPLEFT", frame, "TOPLEFT",
+                18 + ((i - 1) % COLS) * CELL, -56 - math.floor((i - 1) / COLS) * CELL)
+            cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            local back = cell:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture("Interface\\Paperdoll\\UI-Backpack-EmptySlot")
+            back:SetAllPoints(cell)
+            cell.icon = cell:CreateTexture(nil, "ARTWORK")
+            cell.icon:SetAllPoints(cell)
+            cell.count = cell:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+            cell.count:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -2, 2)
+            cell:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            cell:SetScript("OnClick", function()
+                if take_cursor() then
+                    return
+                end
+                local item = cell.item
+                if item and C.guid then
+                    status:SetText("|cff9d9d9dTaking out...|r")
+                    send("TAKE\t" .. C.guid .. "\t" .. item.slot)
+                end
+            end)
+            cell:SetScript("OnReceiveDrag", function() take_cursor() end)
+            cell:SetScript("OnEnter", function()
+                local item = cell.item
+                if not item then
+                    return
+                end
+                GameTooltip:SetOwner(cell, "ANCHOR_RIGHT")
+                GameTooltip:SetHyperlink(string.format("item:%d:%d:0:0:0:0:0:0", item.entry, item.ench[1].id))
+                for e = 2, 3 do
+                    if item.ench[e].id ~= 0 then
+                        GameTooltip:AddLine(SLOT_NAMES[e] .. ": " .. item.ench[e].name, 0.1, 1, 0.1)
+                    end
+                end
+                GameTooltip:AddLine("Test item: vanishes in " .. clock(item.left) .. ".", 0.6, 0.6, 0.6)
+                GameTooltip:AddLine("Click to take it out.", 0.6, 0.6, 0.6)
+                GameTooltip:Show()
+            end)
+            cell:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            return cell
+        end
+        for i = 1, COLS * MAX_ROWS do
+            cells[i] = make_cell(i)
+        end
+
+        -- Rendering ---------------------------------------------------------------------------
+
+        local function sorted_items()
+            local list = {}
+            for _, item in pairs(C.items) do
+                table.insert(list, item)
+            end
+            table.sort(list, function(a, b) return a.slot < b.slot end)
+            return list
+        end
+
+        function RustWrathCrate_Render()
+            title:SetText(C.label ~= "" and ("Test Crate: " .. C.label) or "Test Crate")
+            if C.left == nil then
+                timer:SetText("")
+            elseif C.left > 0 then
+                timer:SetText("Vanishes in " .. clock(C.left))
+            else
+                timer:SetText("|cffff6060Its time ran out.|r")
+            end
+            local list = sorted_items()
+            local rows = math.min(MAX_ROWS, math.max(MIN_ROWS, math.ceil((table.getn(list) + 1) / COLS)))
+            for i = 1, COLS * MAX_ROWS do
+                local cell, item = cells[i], list[i]
+                if i <= rows * COLS then
+                    cell.item = item
+                    if item then
+                        cell.icon:SetTexture(icon_of(item.entry))
+                        cell.count:SetText(item.count > 1 and item.count or "")
+                    else
+                        cell.icon:SetTexture(nil)
+                        cell.count:SetText("")
+                    end
+                    cell:Show()
+                else
+                    cell.item = nil
+                    cell:Hide()
+                end
+            end
+            local height = 56 + rows * CELL + 44
+            frame:SetHeight(height)
+            takeAll:ClearAllPoints()
+            takeAll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -18, 16)
+            status:ClearAllPoints()
+            status:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20, 21)
+            if table.getn(list) > 0 then
+                takeAll:Enable()
+            else
+                takeAll:Disable()
+            end
+        end
+
+        takeAll:SetScript("OnClick", function()
+            if C.guid then
+                status:SetText("|cff9d9d9dTaking out...|r")
+                send("TAKEALL\t" .. C.guid)
+            end
+        end)
+
+        -- The server link ---------------------------------------------------------------------
+
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+        listener:SetScript("OnEvent", function(_, ev, prefix, msg)
+            ev = ev or event
+            if ev == "PLAYER_ENTERING_WORLD" then
+                send("HELLO")
+                return
+            end
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" then
+                return
+            end
+            local f = split(msg)
+            local verb = f[1]
+            if verb == "CRATE" then
+                -- A listing starts; items collect until END.
+                C.listing = { guid = tonumber(f[2]), left = tonumber(f[3]) or 0, show = f[4] == "1",
+                    label = f[5] or "", items = {} }
+            elseif verb == "ITEM" and C.listing and tonumber(f[2]) == C.listing.guid then
+                local item = { slot = tonumber(f[3]) or 0, entry = tonumber(f[4]) or 0, count = tonumber(f[5]) or 1,
+                    left = tonumber(f[6]) or 0, ench = {} }
+                for e = 1, 3 do
+                    item.ench[e] = { id = tonumber(f[5 + e * 2]) or 0, name = f[6 + e * 2] or "" }
+                end
+                C.listing.items[item.slot] = item
+            elseif verb == "END" and C.listing and tonumber(f[2]) == C.listing.guid then
+                local l = C.listing
+                C.listing = nil
+                if l.show or C.guid == l.guid then
+                    C.guid, C.label, C.left, C.items = l.guid, l.label, l.left, l.items
+                    if l.show then
+                        status:SetText("")
+                        frame:Show()
+                    end
+                end
+            elseif verb == "RESULT" then
+                if f[2] == "1" then
+                    status:SetText("|cff66ff66" .. (f[3] or "") .. "|r")
+                else
+                    status:SetText("|cffff6060" .. (f[3] or "") .. "|r")
+                end
+            else
+                return
+            end
+            if frame:IsShown() then
+                RustWrathCrate_Render()
+            end
+        end)
+
+        -- The clock, and icons that arrive once the item cache has them.
+        local tick = 0
+        frame:SetScript("OnUpdate", function(_, elapsed)
+            tick = tick + (elapsed or arg1 or 0)
+            if tick < 1 then
+                return
+            end
+            C.left = C.left and math.max(0, C.left - tick)
+            for _, item in pairs(C.items) do
+                item.left = math.max(0, item.left - tick)
+            end
+            tick = 0
+            RustWrathCrate_Render()
+        end)
+
+        frame:SetScript("OnShow", function() RustWrathCrate_Render() end)
+
+        -- Called by the client when a crate is used, with the crate item's GUID (low 32 bits):
+        -- opens that crate, or closes the window if it already shows it.
+        function RustWrathCrate_Open(guid)
+            guid = tonumber(guid)
+            if frame:IsShown() and C.guid == guid then
+                frame:Hide()
+                return
+            end
+            if C.guid ~= guid then
+                C.guid, C.label, C.left, C.items = guid, "", nil, {}
+            end
+            status:SetText("")
+            frame:Show()
+            send("LIST\t" .. guid)
+        end
+    ]]></Script>
+</Ui>

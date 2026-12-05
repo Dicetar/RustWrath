@@ -27,3 +27,5 @@ BackdropCompat.xml
 EnchantBottle.xml
 # RustWrath's experimental alchemy window, opened by `/alch` and `.alch`.
 Alchemy.xml
+# RustWrath's test crate window, opened by a test crate item and `.testkit`.
+TestCrate.xml

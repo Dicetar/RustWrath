@@ -134,6 +134,74 @@ fn the_alchemy_window_loads_and_opens() {
     assert!(after.is_empty(), "toggle errors: {after:#?}");
 }
 
+/// The test crate window loads without errors, opens on a crate, shows a server listing and
+/// closes when the same crate is used again.
+#[test]
+fn the_test_crate_window_loads_and_opens() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 80,
+            ..Default::default()
+        }),
+    );
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("TestCrate"))
+        .collect();
+    assert!(ours.is_empty(), "TestCrate load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+    s.run("RustWrathCrate_Open(4242)").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathCrateFrame ~= nil and RustWrathCrateFrame:IsShown() == 1")
+            .unwrap(),
+        "the crate window opens"
+    );
+    let addon = |s: &mut benilla_ui::script::UiScript, msg: &str| {
+        use benilla_ui::script::ScriptValue::Str;
+        s.fire_event(
+            "CHAT_MSG_ADDON",
+            vec![
+                Str("RWCRATE".into()),
+                Str(msg.into()),
+                Str("WHISPER".into()),
+                Str("Probefour".into()),
+            ],
+        );
+    };
+    addon(&mut s, "CRATE\t4242\t1800\t0\tT7 weapon procs");
+    addon(
+        &mut s,
+        "ITEM\t4242\t1\t2131\t1\t1800\t100621\tSeam Breaker\t0\t\t0\t",
+    );
+    addon(&mut s, "END\t4242");
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return (RustWrathCrateTakeAll:IsEnabled() or 0) == 1")
+            .unwrap(),
+        "the listed item enables Take all"
+    );
+    s.run("RustWrathCrate_Open(4242)").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathCrateFrame:IsShown() ~= 1")
+            .unwrap(),
+        "using the same crate again closes it"
+    );
+    let after: Vec<String> = s.errors().into_iter().skip(before).collect();
+    assert!(after.is_empty(), "crate window errors: {after:#?}");
+}
+
 /// Loading the UI makes no sound: a dropdown's OnLoad runs `UIDropDownMenu_Initialize`, which calls
 /// its init at once (`UIDropDownMenu.lua:50`), and a unit popup's init reaches `UnitPopup_ShowMenu`
 /// and its closing `PlaySound("igMainMenuOpen")` unless `UnitPopup_HideButtons` leaves only CANCEL
@@ -2129,6 +2197,9 @@ fn the_layer_does_not_grow() {
         "EnchantBottle.xml",
         // RustWrath's experimental alchemy window, another server feature's own window.
         "Alchemy.xml",
+        // RustWrath's test crate window: test items without bag space, a server feature's own
+        // window.
+        "TestCrate.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,
