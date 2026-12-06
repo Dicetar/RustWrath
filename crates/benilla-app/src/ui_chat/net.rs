@@ -89,7 +89,10 @@ fn on_fx_session_end(
     In(event): In<SessionEvent>,
     effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
 ) {
-    if matches!(event, SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }) {
+    if matches!(
+        event,
+        SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }
+    ) {
         crate::souls::server::clear_world_effects();
         if let Some(mut effects) = effects {
             effects.clear_session();
