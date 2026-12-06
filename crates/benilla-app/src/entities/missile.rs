@@ -182,11 +182,13 @@ struct BoltFlight {
 const OVERSHOOT_SECONDS: f32 = 0.5;
 
 /// Whether the Souls judge takes this shot: a creature's harmful bolt that hit us on the wire,
-/// while the judge is on. A straight one starts at `aim`, our body point at launch.
+/// while the judge is on. A straight one starts at `aim`, our body point at launch, led by our
+/// run over its `flight` seconds (`crate::souls::bolts::lead_point`).
 fn bolt_flight(
     spawn: &MissileSpawn,
     target: Entity,
     aim: Vec3,
+    flight: f32,
     out: &ArrivalOut,
 ) -> Option<BoltFlight> {
     let bolts = out.bolts.as_deref()?;
@@ -198,9 +200,20 @@ fn bolt_flight(
         return None;
     }
     let straight = bolts.straight(spawn.spell_id, spawn.school, spawn.speed);
+    // The lead comes through the live store: this system takes no Souls parameters, and Souls
+    // publishes our ground velocity (already times its lead share) and the cap each frame.
+    let point = crate::souls::bolts::lead_point(
+        aim,
+        crate::live::var(crate::souls::bolts::LEAD_VELOCITY, Vec3::ZERO),
+        flight,
+        crate::live::var(
+            crate::souls::bolts::LEAD_CAP,
+            crate::souls::bolts::DEFAULT_LEAD_CAP_YARDS,
+        ),
+    );
     Some(BoltFlight {
         caster,
-        straight: straight.then_some(aim),
+        straight: straight.then_some(point),
     })
 }
 
@@ -609,7 +622,11 @@ fn launch_go(
         let bolt = match aim_at {
             Aim::Unit {
                 target, miss: None, ..
-            } => bolt_flight(&go.spawn, target, aim, out),
+            } => {
+                // What is left of the flight when it launches (a queued GO has aged already).
+                let flight = launch.distance(aim) / go.spawn.speed.max(f32::EPSILON) - go.queued;
+                bolt_flight(&go.spawn, target, aim, flight, out)
+            }
             _ => None,
         };
         let mut missile = Missile {

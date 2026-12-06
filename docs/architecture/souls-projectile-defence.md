@@ -43,9 +43,13 @@ can't dodge or block projectiles. This design makes them answerable the Elden Ri
    - **Homing:** arcane spells, spells with no projectile (`Spell.dbc` Speed 0), and a chosen
      list (`BOLT_HOMING` in the server script). They lock on as in stock WoW; the player avoids
      them by timing: a roll whose i-frames cover the moment of impact.
-   - **Straight:** every other projectile. It flies at the spot the player stood on at launch,
-     with only a little steering ("a bit of homing but not much"). Stepping aside or outrunning
-     it makes it miss; rolling through it also works.
+   - **Straight:** every other projectile. It flies at a spot a little ahead of where the
+     player stood at launch (half of the way their run will carry them in its flight time, at
+     most 3 yd), with only a little steering. Since 2026-12-06 (owner: "seeking on projectiles
+     is a bit much. lets drop it by half and instead add a bit of target leading") the steer
+     is half what it was and the lead is new. Turning or stopping after the launch, stepping
+     aside from a standing start, or outrunning a long shot makes it miss; rolling through it
+     also works.
 2. **Guard blocks both.** Arrows and throws (physical) are guarded exactly like melee: the
    shield and weapon formulas of `resolve_strike`. Spell bolts taken on a guard are cut, not
    stopped: a shield lets about 30 % through, a weapon about 60 % (both ESTIMATE), and the
@@ -100,7 +104,7 @@ A separate script, so the melee script stays untouched; it reads `RUSTWRATH_SOUL
    `MODE 0`, logout or script close, every hold of that player lands as a hit.
 5. **Tuning sent to the client.** On `MODE 1` the server sends
    `BOLTS <steer yd/s> <homing ids, comma-separated>`: how fast a straight bolt's aim drifts
-   toward its target (ESTIMATE 1.5 yd/s) and the homing list. Edits are a hotpatch; clients get
+   toward its target (ESTIMATE 0.75 yd/s; 1.5 until 2026-12-06) and the homing list. Edits are a hotpatch; clients get
    them on their next MODE keepalive. Keep the list short: an addon message holds 255 bytes.
 
 ALE's `DealDamage` with a spell argument ignores the amount, so held damage goes through the
@@ -117,9 +121,14 @@ held hit.
 2. **Classify.** Homing if the school is arcane, Speed is 0, or the id is in the server's homing
    list; else straight.
 3. **Fly.** A homing bolt flies as before (`missile.rs`, arrives on time). A straight bolt aims at
-   our position at launch and its aim point drifts toward our live position at no more than the
-   steer rate, arriving at the same deadline. If it misses, it flies on past the spot for half a
-   second and goes, with no impact visual.
+   our position at launch moved by the lead (`souls::bolts::lead_point`: our smoothed ground
+   velocity times the lead share, over what is left of the flight, capped), and its aim point
+   drifts toward our live position at no more than the steer rate, arriving at the same
+   deadline. `benilla-souls` publishes the lead velocity and the cap through the live store
+   each frame (`server::bolt_lead`), because the missile system takes no Souls parameters; the
+   share and the cap are the `[live]` settings `bolt_lead` (0.5) and `bolt_lead_cap` (3 yd) of
+   `souls.toml`. If it misses, it flies on past the spot for half a second and goes, with no
+   impact visual.
 4. **Judge at the deadline** (plus `DODGE_TOLERANCE_SECONDS`), like a melee strike:
    - a straight bolt that ended farther than `BOLT_HIT_RADIUS_YARDS` (ESTIMATE 1.0) from us:
      `miss`;
@@ -150,7 +159,7 @@ held hit.
 - Spells that are instant and have no projectile give nothing to react to; they still go through
   the hold, so a roll that happens to cover them counts. No extra warning is drawn.
 - Homing bolts get no new HUD marker; the cast bar and the bolt itself are the tell.
-- The hit radius, steer rate, guard cone, guard shares and grace time are ESTIMATE values, tuned
+- The hit radius, steer rate, lead share and cap, guard cone, guard shares and grace time are ESTIMATE values, tuned
   in play.
 
 ## Verification

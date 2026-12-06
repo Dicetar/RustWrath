@@ -303,6 +303,14 @@ matter because a stock client needs a matching DBC patch row for new spells and 
     that links to the new spell);
   - `LoadEnchantCustomAttr` when the new spell enchants an item.
 
+  **Not computed** for a new id: the flags `ObjectMgr::InitializeSpellInfoPrecomputedData` sets
+  at startup (`SetStackableWithRanks`, `SetCritCapable`, `SetSpellValid`). They keep the
+  constructor's values, so a spell loaded live **never crits** (`SpellDoneCritChance` answers 0
+  when `IsCritCapable()` is false) and does not stack with ranks, until the server is started
+  again and loads its row with the others (found 2026-12-06 on the Souls strikes). A script can
+  tell the two apart with `SpellInfo:IsStackableWithRanks()` on a row for which it would be
+  true. Open: run the three computations for the new spells in `PostProcess`.
+
   **Not applied** for a new id; rows for it in these tables are ignored: `spell_ranks` and chains,
   `spell_required`, learn skills, skill-line abilities, spell groups and stack rules,
   `spell_area`, pet auras and pet level-up spells, mixology, jump distances. A spell that needs

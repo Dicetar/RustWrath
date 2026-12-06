@@ -60,6 +60,10 @@ K.ADDON_EVENT_ON_MESSAGE = 30
 K.ALE_EVENT_ON_LUA_STATE_CLOSE = 16
 K.PLAYER_EVENT_ON_LOGOUT = 4
 K.PLAYER_EVENT_ON_DAMAGE = 66
+-- PLAYER_CRIT_PERCENTAGE and PLAYER_OFFHAND_CRIT_PERCENTAGE (UNIT_END = OBJECT_END + 0x8E).
+K.PLAYER_CRIT_PERCENTAGE = 6 + 0x8E + 0x371
+K.PLAYER_OFFHAND_CRIT_PERCENTAGE = 6 + 0x8E + 0x373
+K.STRIKE_CRIT_MULTIPLIER = 2     -- a melee crit, as the core's own
 
 -- Update fields (AzerothCore UpdateFields.h, OBJECT_END = 6).
 K.UNIT_FIELD_FLAGS = 6 + 0x35
@@ -1191,11 +1195,42 @@ function RUSTWRATH_SOULS.strike_spell.ensure()
     S.off_ready = S.ready and ensure_strike_row(S.off_spell, S.off_row, "off-hand swings")
 end
 
+-- Whether the core itself rolls a strike spell's crit. It does only for a spell that was in
+-- spell_dbc when the server started: a spell's "can crit" mark is computed once, at startup
+-- (ObjectMgr::InitializeSpellInfoPrecomputedData), and a spell rw_native loads into a running
+-- server never gets it, so its crit chance is always 0 (found 2026-12-06: strikes on 857602 did
+-- not crit). ALE cannot read that mark, but it can read its sibling from the same startup pass,
+-- IsStackableWithRanks, which is true for these rows once computed and false until then.
+function RUSTWRATH_SOULS.strike_spell.core_crits(spell)
+    local info = GetSpellInfo(spell)
+    local ok, marked = pcall(function()
+        return info ~= nil and info:IsStackableWithRanks()
+    end)
+    return ok and marked == true
+end
+
+-- Until the core can (a server restart loads the rows at startup), the script rolls a weapon
+-- swing's crit itself, on the hand's own crit chance. Such a crit doubles the damage but is not
+-- marked as one on the wire: its number floats as a plain hit and on-crit procs do not fire.
+function RUSTWRATH_SOULS.strike_spell.roll_crit(player, spell, off)
+    if RUSTWRATH_SOULS.strike_spell.core_crits(spell) then
+        return false
+    end
+    local chance = player:GetFloatValue(off and K.PLAYER_OFFHAND_CRIT_PERCENTAGE or K.PLAYER_CRIT_PERCENTAGE)
+    return type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+end
+
 -- Lands one swing's damage. `procs` false keeps the raw path (a queued strike already procced);
--- `off` lands it as the off hand's.
+-- `off` lands it as the off hand's. Returns the damage it landed and whether the script's own
+-- roll made it a crit (a weapon swing only: not a bash, not a swing a queued strike rode).
 function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
     local S = RUSTWRATH_SOULS.strike_spell
     local spell = off and S.off_spell or S.spell
+    local crit = procs and S.roll_crit(player, spell, off) or false
+    if crit then
+        damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+        trace("critical strike on %s: %d", key(unit:GetGUID()), damage)
+    end
     if procs and (off and S.off_ready or (not off and S.ready)) and not player:IsCasting() then
         local landing = { key = key(unit:GetGUID()), landed = false }
         S.delivering = landing
@@ -1204,11 +1239,12 @@ function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
         end)
         RUSTWRATH_SOULS.strike_spell.delivering = nil
         if landing.landed then
-            return
+            return damage, crit
         end
         trace("strike spell on %s did not land (%s); raw damage", landing.key, ok and "cast refused" or tostring(err))
     end
     player:DealDamage(unit, damage, true)
+    return damage, crit
 end
 
 local function on_hit(player, state, fields)
@@ -1275,7 +1311,7 @@ local function on_hit(player, state, fields)
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
     local roll = bash and shield_roll(player) or weapon_roll(player, off)
-    local dealt = 0
+    local dealt, critical = 0, false
     local hidden = state.hidden
     for i, unit in ipairs(units) do
         local m = managed[key(unit:GetGUID())]
@@ -1307,8 +1343,10 @@ local function on_hit(player, state, fields)
             counter, riposte and " x riposte" or "", attack, through, share[i], damage)
         -- A swing a queued strike rode already procced through the strike's own cast, and a shield
         -- bash is no weapon swing: both land raw, with no weapon procs.
-        RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, not strike and not bash, off)
-        dealt = dealt + damage
+        local landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage,
+            not strike and not bash, off)
+        dealt = dealt + (landed_damage or damage)
+        critical = critical or crit == true
         if m and not m.broken_until and unit:IsAlive() then
             local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)
             if m.stance_refill_at and now >= m.stance_refill_at then
@@ -1334,7 +1372,7 @@ local function on_hit(player, state, fields)
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing). A swing a
     -- strike rode earns none, as a stock on-next-swing hit does not.
     if not strike then
-        reward_rage(player, dealt, false, off)
+        reward_rage(player, dealt, critical, off)
     end
     -- The attack landed: out of hiding (a swing that struck nothing never gets here).
     unhide(player, state, true)

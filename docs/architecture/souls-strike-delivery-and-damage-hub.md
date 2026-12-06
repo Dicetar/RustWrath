@@ -44,9 +44,24 @@ hit runs the core's spell-hit path, which fires aura procs and item enchant proc
 Strike does.
 
 The row keeps the number as `on_hit` computed it, but for a critical strike: since 2026-12-06
-(owner) the row no longer carries CANT_CRIT, so the core rolls the wielder's melee crit chance
-and a crit doubles the number. `on_hit`'s trace and the swing's rage use the number before the
-crit.
+(owner) the row no longer carries CANT_CRIT.
+
+Who rolls the crit depends on how the spell came to be loaded. The core computes a spell's
+"can crit" mark once, at startup (`ObjectMgr::InitializeSpellInfoPrecomputedData`), and a spell
+`rw_native` loads into a running server never gets it, so `SpellDoneCritChance` answers 0 for
+it: the new rows did not crit at all the day they were made. So:
+
+- **Until the next server start**, the script rolls the crit itself
+  (`strike_spell.roll_crit`: the hand's own crit chance, `PLAYER_CRIT_PERCENTAGE` or
+  `PLAYER_OFFHAND_CRIT_PERCENTAGE`) and doubles the damage it casts. Such a crit is not marked
+  on the wire: its number floats as a plain hit and on-crit procs do not fire. The swing's rage
+  counts it as a crit.
+- **After a server start**, the rows are loaded from `spell_dbc` with every other spell, the
+  mark is set, and the core rolls the wielder's melee crit, doubles the number and marks it.
+  The script sees that and rolls nothing (`strike_spell.core_crits`: ALE cannot read the crit
+  mark, but it can read `IsStackableWithRanks`, which the same startup pass sets and which is
+  true for these rows). `on_hit`'s trace and the swing's rage then use the number before the
+  crit.
 
 | Need | How |
 |---|---|

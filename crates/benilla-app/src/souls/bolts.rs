@@ -3,8 +3,9 @@
 //!
 //! The server script holds each such hit when it lands and waits for our verdict. `benilla-souls`
 //! raises [`IncomingBolts::judging`] while its link is up, and fills the tuning the server sends
-//! (`BOLTS`). The core then flies a *straight* bolt at the spot we stood on at launch, drifting
-//! toward us no faster than [`IncomingBolts::steer`] (`crate::entities::missile`), and reports
+//! (`BOLTS`). The core then flies a *straight* bolt at a spot a little ahead of where we stood
+//! at launch ([`lead_point`]: part of the way to where our run carries us in its flight time),
+//! drifting toward us no faster than [`IncomingBolts::steer`] (`crate::entities::missile`), and reports
 //! every arrival on us here as a [`BoltArrival`]. A *homing* bolt (an arcane spell, a listed
 //! one) flies as stock and always reaches us; a spell with no projectile arrives at its GO
 //! ([`note_instant_bolts`]). `benilla-souls` drains [`IncomingBolts::arrivals`] and judges them.
@@ -17,8 +18,21 @@ use crate::creature_anim::SpellGoTargets;
 use crate::net::{Guid, SelfPlayer};
 
 /// A straight bolt's aim drifts toward us at most this fast (yards a second) until the server
-/// sends its own. ESTIMATE: a sidestep beats a slow bolt, not a fast arrow.
-pub const DEFAULT_STEER_YARDS_PER_SECOND: f32 = 1.5;
+/// sends its own. ESTIMATE: a sidestep beats a slow bolt, not a fast arrow. Halved from 1.5
+/// (owner, 2026-12-06: the seeking was a bit much); the lead below took its place.
+pub const DEFAULT_STEER_YARDS_PER_SECOND: f32 = 0.75;
+/// Live-store name of the lead velocity (`Vec3`, yards a second, level): our ground velocity
+/// times the lead share. `benilla-souls` publishes it each frame; the missile launch reads it.
+pub const LEAD_VELOCITY: &str = "souls.bolt_lead_velocity";
+/// Live-store name of the cap on a bolt's lead, yards (`f32`).
+pub const LEAD_CAP: &str = "souls.bolt_lead_cap";
+/// ESTIMATE: a straight bolt is aimed this share of the way to where our run will have carried
+/// us when it arrives. Half: running on in a line still outruns a long shot, a short one
+/// catches a runner, and a turn or a stop after the launch beats both. `[live]` `bolt_lead`.
+pub const DEFAULT_LEAD_SHARE: f32 = 0.5;
+/// ESTIMATE: a bolt leads by no more than this, yards, however long its flight. `[live]`
+/// `bolt_lead_cap`.
+pub const DEFAULT_LEAD_CAP_YARDS: f32 = 3.0;
 /// A straight bolt landing farther than this from our body (its centre, at the attachment it
 /// aims at) misses, yards. ESTIMATE.
 pub const BOLT_HIT_RADIUS_YARDS: f32 = 1.0;
@@ -36,6 +50,16 @@ pub struct BoltArrival {
     /// It reached us: always for a homing one; a straight one when it landed within
     /// [`BOLT_HIT_RADIUS_YARDS`] of our body.
     pub near: bool,
+}
+
+/// Where a straight bolt is launched at: `aim` (our body at launch) moved by `lead_velocity`
+/// over the bolt's flight, by no more than `cap_yards`.
+pub fn lead_point(aim: Vec3, lead_velocity: Vec3, flight_seconds: f32, cap_yards: f32) -> Vec3 {
+    let lead = lead_velocity * flight_seconds.max(0.0);
+    if !lead.is_finite() {
+        return aim;
+    }
+    aim + lead.clamp_length_max(cap_yards.max(0.0))
 }
 
 /// The bridge between the core's flight and the Souls judge.
@@ -135,6 +159,34 @@ mod tests {
         assert!(!bolts.straight(589, 5, 0.0), "no projectile is homing");
         bolts.homing.insert(116);
         assert!(!bolts.straight(116, 4, 28.0), "a listed spell homes");
+    }
+
+    /// A bolt is aimed along our run for its flight time, never farther than the cap, and at
+    /// our body when we stand or the numbers are not usable.
+    #[test]
+    fn a_straight_bolt_leads_a_runner_up_to_the_cap() {
+        let aim = Vec3::new(10.0, 1.0, -4.0);
+        let run = Vec3::new(3.5, 0.0, 0.0); // half of a 7 yd/s run
+        assert_eq!(
+            lead_point(aim, Vec3::ZERO, 1.0, 3.0),
+            aim,
+            "standing: no lead"
+        );
+        assert_eq!(
+            lead_point(aim, run, 0.5, 3.0),
+            aim + Vec3::new(1.75, 0.0, 0.0)
+        );
+        assert!(
+            lead_point(aim, run, 2.0, 3.0).abs_diff_eq(aim + Vec3::new(3.0, 0.0, 0.0), 1e-4),
+            "capped"
+        );
+        assert_eq!(lead_point(aim, run, -1.0, 3.0), aim, "a bolt already due");
+        assert_eq!(
+            lead_point(aim, run, 1.0, 0.0),
+            aim,
+            "a zero cap turns it off"
+        );
+        assert_eq!(lead_point(aim, Vec3::splat(f32::NAN), 1.0, 3.0), aim);
     }
 
     #[test]

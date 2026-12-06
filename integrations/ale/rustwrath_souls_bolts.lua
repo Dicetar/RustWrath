@@ -33,7 +33,9 @@ local ARMOR_SUBCLASS_SHIELD = 6
 
 local TICK_MS = 100
 local BOLT_GRACE_MS = 600            -- ESTIMATE: wait this long for the client's verdict
-local BOLT_STEER_YARDS = 1.5         -- ESTIMATE: a straight bolt's aim drifts toward its target this fast
+-- ESTIMATE: a straight bolt's aim drifts toward its target this fast. 1.5 until 2026-12-06: the
+-- owner found the seeking a bit much, so it is halved and the client leads the target instead.
+local BOLT_STEER_YARDS = 0.75
 local BOLT_GUARD_SHIELD = 0.30       -- ESTIMATE: a spell bolt on a raised shield lets this share through...
 local BOLT_GUARD_WEAPON = 0.60       -- ...and on a weapon guard this share
 local BOLT_MAX_HELD = 24             -- per player; past this the oldest hold lands at once

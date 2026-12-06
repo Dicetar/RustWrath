@@ -136,6 +136,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, targets::toggle_lock);
     live::run(world, targets::lock_follows_target);
     live::run(world, targets::resolve_hits);
+    live::run(world, server::bolt_lead);
     live::run(world, server::drive_link);
     live::run(world, targets::hold_clip);
     live::run(world, hud::drive_hud);

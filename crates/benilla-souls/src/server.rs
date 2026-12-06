@@ -56,10 +56,76 @@ use crate::names::NameCache;
 use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::player::Player;
 use crate::query_cache::Ask;
-use benilla_app::souls::bolts::{BoltArrival, IncomingBolts};
+use benilla_app::souls::bolts::{
+    BoltArrival, IncomingBolts, DEFAULT_LEAD_CAP_YARDS, DEFAULT_LEAD_SHARE, LEAD_CAP, LEAD_VELOCITY,
+};
 use benilla_app::souls::server::{drain_inbox, PREFIX};
 pub(crate) use benilla_app::souls::SwingMute;
 use benilla_combat_core::ActionKind;
+
+/// Live-store name of [`LeadTrack`].
+const LEAD_TRACK: &str = "souls.bolt_lead_track";
+/// Our ground velocity is smoothed over about this long, so one frame's jitter or the first
+/// step of a turn does not swing a bolt's lead.
+const LEAD_SMOOTH_SECONDS: f32 = 0.15;
+/// A frame that moved us faster than this was a teleport, not a run: no velocity is read.
+const LEAD_JUMP_YARDS_PER_SECOND: f32 = 40.0;
+
+benilla_app::live_state! {
+    /// Where we stood last frame and the ground velocity read from our steps.
+    #[derive(Clone, Default)]
+    struct LeadTrack {
+        at: Option<Vec3>,
+        velocity: Vec3,
+    }
+}
+
+/// The smoothed ground velocity after a frame that moved us by `moved` in `dt` seconds. Height
+/// is left out: a jump does not pull a bolt up.
+fn lead_velocity(previous: Vec3, moved: Vec3, dt: f32) -> Vec3 {
+    if dt <= 0.0 {
+        return previous;
+    }
+    let raw = Vec3::new(moved.x, 0.0, moved.z) / dt;
+    if !raw.is_finite() || raw.length() > LEAD_JUMP_YARDS_PER_SECOND {
+        return Vec3::ZERO;
+    }
+    previous + (raw - previous) * (1.0 - (-dt / LEAD_SMOOTH_SECONDS).exp())
+}
+
+/// Publish how far ahead of us a creature's straight bolt is aimed: our ground velocity times
+/// the lead share ([`LEAD_VELOCITY`]) and the cap ([`LEAD_CAP`]), which the missile launch
+/// reads (`benilla_app::souls::bolts::lead_point`). Zero with the mode off. The share and the
+/// cap are the `[live]` settings `bolt_lead` and `bolt_lead_cap` of `souls.toml`.
+pub(super) fn bolt_lead(
+    time: Res<Time>,
+    view: Res<CombatModeView>,
+    config: Res<SoulsConfig>,
+    me: Query<&GlobalTransform, With<SelfPlayer>>,
+) {
+    let dt = time.delta_secs();
+    let here = me
+        .single()
+        .ok()
+        .filter(|_| souls_on(&view))
+        .map(GlobalTransform::translation);
+    let velocity = benilla_app::live::with_var::<LeadTrack, _>(LEAD_TRACK, |track| {
+        track.velocity = match (track.at, here) {
+            (Some(was), Some(now)) => lead_velocity(track.velocity, now - was, dt),
+            _ => Vec3::ZERO,
+        };
+        track.at = here;
+        track.velocity
+    });
+    let share = config
+        .live_number("bolt_lead", DEFAULT_LEAD_SHARE)
+        .clamp(0.0, 1.0);
+    let cap = config
+        .live_number("bolt_lead_cap", DEFAULT_LEAD_CAP_YARDS)
+        .max(0.0);
+    benilla_app::live::set_var(LEAD_VELOCITY, velocity * share);
+    benilla_app::live::set_var(LEAD_CAP, cap);
+}
 
 /// `MODE 1` (and `HELLO` until answered) goes out again this often.
 const KEEPALIVE_SECONDS: f32 = 10.0;
@@ -1326,6 +1392,37 @@ mod tests {
         assert_eq!(swing_hand("PairedLight1", 0, true), Hand::Main);
         assert_eq!(swing_hand("PairedLight1", 1, true), Hand::Off);
         assert_eq!(swing_hand("PairedJump", 1, false), Hand::Main);
+    }
+
+    /// A steady run reads as its ground speed within a few frames; height, a teleport and a
+    /// frame with no time read as nothing new.
+    #[test]
+    fn the_lead_velocity_follows_a_run_on_the_ground() {
+        let dt = 1.0 / 60.0;
+        let step = Vec3::new(7.0 * dt, 0.4, 0.0); // 7 yd/s east, and rising (a jump)
+        let mut velocity = Vec3::ZERO;
+        for _ in 0..60 {
+            velocity = lead_velocity(velocity, step, dt);
+        }
+        assert!(
+            (velocity.x - 7.0).abs() < 0.05,
+            "settles on the run: {velocity}"
+        );
+        assert_eq!(velocity.y, 0.0, "height is left out");
+        let first = lead_velocity(Vec3::ZERO, step, dt);
+        assert!(
+            first.x > 0.0 && first.x < 1.5,
+            "one frame is only a start: {first}"
+        );
+        assert_eq!(
+            lead_velocity(velocity, Vec3::new(50.0, 0.0, 0.0), dt),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            lead_velocity(velocity, step, 0.0),
+            velocity,
+            "no time passed"
+        );
     }
 
     /// A parry's window is the kit's i-frame row cut to 65 %, so its tick sits later than the
