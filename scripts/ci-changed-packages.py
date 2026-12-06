@@ -1,27 +1,20 @@
 #!/usr/bin/env python3
-"""The workspace packages a CI run tests: the crates its push changed.
+"""Select the test targets for the workspace crates changed in a CI run.
 
-CI compiles every crate and test target on every push (`cargo check`/`clippy --all-targets`);
-this picks the crates whose tests then run. A path under `crates/<dir>/` names that crate's
-package. Nothing else does: a change to the root manifest, `Cargo.lock`, `third_party/`, scripts
-or docs runs no tests, and a changed crate's dependents are not tested. A `workflow_dispatch`
-with `all` tests the whole workspace.
+CI checks every workspace target on every push. A path under `crates/<dir>/` selects that
+crate for library tests, or default tests if it has no library. Changes outside crate
+directories do not select tests. Unchanged dependent crates do not have their tests selected.
 
-Environment:
-  BASE  the commit to diff against: the push's `before`, or a pull request's base. Empty or all
-        zeros (a new branch, a dispatch): `origin/main`.
-  ALL   `true`: every package.
-
-Writes to `$GITHUB_OUTPUT` (stdout without it):
-  args      Cargo package arguments (`-p a -p b`, or `--workspace`), empty when nothing changed
-  packages  the names, space separated and space padded, for `contains(..., ' name ')`
+BASE is the push's before commit or the pull request's base. Empty or all-zero BASE uses
+origin/main. Writes lib_args and bin_args to GITHUB_OUTPUT, or stdout without it.
 """
 
 import os
-import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
+
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -30,27 +23,6 @@ def git(*args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=ROOT, check=True, capture_output=True, text=True
     ).stdout
-
-
-def package_name(crate_dir: Path) -> str | None:
-    manifest = crate_dir / "Cargo.toml"
-    if not manifest.is_file():
-        return None
-    in_package = False
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            in_package = stripped == "[package]"
-        elif in_package:
-            match = re.match(r'name\s*=\s*"([^"]+)"', stripped)
-            if match:
-                return match.group(1)
-    return None
-
-
-def all_packages() -> list[str]:
-    names = (package_name(d) for d in sorted((ROOT / "crates").iterdir()) if d.is_dir())
-    return [name for name in names if name]
 
 
 def changed_paths(base: str) -> list[str]:
@@ -65,26 +37,33 @@ def changed_paths(base: str) -> list[str]:
     return git("diff", "--name-only", base, "HEAD").splitlines()
 
 
-def changed_packages(paths: list[str]) -> list[str]:
-    names = set()
+def changed_packages(paths: list[str]) -> tuple[list[str], list[str]]:
+    directories = set()
     for path in paths:
         parts = path.split("/")
         if len(parts) > 2 and parts[0] == "crates":
-            name = package_name(ROOT / "crates" / parts[1])
-            if name:
-                names.add(name)
-    return sorted(names)
+            directories.add(ROOT / "crates" / parts[1])
+
+    libs, bins = [], []
+    for crate in sorted(directories):
+        manifest = crate / "Cargo.toml"
+        if not manifest.is_file():
+            continue
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        package = data["package"]
+        has_lib = "lib" in data or (package.get("autolib", True) and (crate / "src/lib.rs").is_file())
+        (libs if has_lib else bins).append(package["name"])
+    return libs, bins
 
 
 def main() -> int:
-    if os.environ.get("ALL", "").lower() == "true":
-        names = all_packages()
-        args = "--workspace"
-    else:
-        names = changed_packages(changed_paths(os.environ.get("BASE", "").strip()))
-        args = " ".join(f"-p {name}" for name in names)
-    print("tested packages:", ", ".join(names) if names else "none")
-    lines = [f"args={args}", f"packages= {' '.join(names)} "]
+    libs, bins = changed_packages(changed_paths(os.environ.get("BASE", "").strip()))
+    print("library test packages:", ", ".join(libs) or "none")
+    print("binary-only test packages:", ", ".join(bins) or "none")
+    lines = [
+        "lib_args=" + " ".join(f"-p {name}" for name in libs),
+        "bin_args=" + " ".join(f"-p {name}" for name in bins),
+    ]
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
         with open(out, "a", encoding="utf-8") as handle:

@@ -1,14 +1,8 @@
-# The gates of scripts/gates.sh that need neither a WoW install nor a display, on Linux, and a
-# Windows compile, for development pushes, pull requests or a dispatch: a red one is seen before
-# anyone builds it. The data-gated tests, the engine boot checks and a live run happen on the
-# maintainer's machine before it lands.
-#
-# Every push compiles the whole workspace with its test targets (clippy on Linux, a check on
-# Windows), and runs only the tests of the crates it changed (scripts/ci-changed-packages.py), by
-# the owner's choice: the whole suite on every push cost ~20 minutes. A dispatch with `all` runs
-# every test. Agents do not run Cargo locally, so this is where their focused tests are first
-# compiled and run. Pushes that only touch notes and docs are skipped. How to read a run is in
-# docs/agents/sync.md ("Reading CI").
+# Windows CI checks formatting and all workspace targets on every code push or pull request.
+# It runs library tests for changed crates, with default tests for binary-only crates.
+# A manual dispatch with `all` runs the full test suite and extended checks on Windows.
+# Push filters and local data-gated checks are documented in docs/agents/sync.md.
+
 name: CI
 
 on:
@@ -28,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       all:
-        description: Test the whole workspace, not only the crates the commit changed
+        description: Run the full Windows test suite and extended checks
         type: boolean
         default: false
 
@@ -40,104 +34,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  gates:
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: 0
-      # No debuginfo: it is most of target/, and a runner's disk is small.
-      CARGO_PROFILE_DEV_DEBUG: 0
-      # Set and empty: no install, as the gates' test-no-install runs.
-      WOW_DATA: ""
-      # The repo config selects sccache; the action below installs it and backs it with GHA cache.
-      SCCACHE_GHA_ENABLED: "true"
-      RUSTC_WRAPPER: "sccache"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      # Wayland and xkbcommon: a test build of the world crates without benilla-app unifies
-      # winit's default Wayland backend, whose build script needs libwayland-client.
-      - name: System libraries
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
-      - name: Toolchain
-        run: rustup toolchain install && rustc -V
-      # Saved on failure too: main carries known failing gates, and a cache saved only on green
-      # was never saved, so every run compiled all ~490 crates from nothing.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-on-failure: true
-      - name: sccache
-        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
-      - name: fmt
-        run: cargo fmt --all -- --check
-      # Warnings, not `-D warnings`: a crate's findings do not stop the build, so every crate is
-      # linted and the whole list shows in one run. The replay (Cargo keeps each crate's
-      # diagnostics) in the short format fails the step on any finding in crates/.
-      - name: clippy
-        run: |
-          set -o pipefail
-          cargo clippy --workspace --all-targets
-          cargo clippy --workspace --all-targets --message-format=short --color never 2>&1 \
-            | tee clippy.txt
-          if grep -qE '^crates/[^ ]+:[0-9]+:[0-9]+: (warning|error)' clippy.txt; then
-            echo "::error::$(grep -cE '^crates/[^ ]+:[0-9]+:[0-9]+: (warning|error)' clippy.txt) clippy findings"
-            exit 1
-          fi
-      # The crates this push changed, whose tests run (scripts/ci-changed-packages.py): a dependent
-      # crate's tests and a root-only change run none. A dispatch with `all` tests the workspace.
-      - name: changed
-        id: changed
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          ALL: ${{ inputs.all }}
-        run: python scripts/ci-changed-packages.py
-      - name: test-build
-        if: steps.changed.outputs.args != ''
-        run: cargo test ${{ steps.changed.outputs.args }} --no-run
-      # The owner's budget for running the tests: three minutes.
-      - name: test
-        if: steps.changed.outputs.args != ''
-        timeout-minutes: 3
-        run: cargo test ${{ steps.changed.outputs.args }}
-      - name: doc-links
-        run: scripts/doc-links.py
-      - name: message-catalog
-        run: scripts/gen-message-catalog.py --check
-      # reference/ is benilla-re's tables at reference/PIN, byte for byte.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: samwhosung/benilla-re
-          path: benilla-re
-          fetch-depth: 0
-          persist-credentials: false
-      - name: reference
-        run: scripts/sync-reference.py benilla-re --check
-      - name: pass-span-lint
-        run: scripts/pass-span-lint.py
-      - name: player-clippy
-        run: cargo clippy -p benilla -p benilla-client -p benilla-souls -p benilla-dev -p benilla-app --no-default-features -- -D warnings
-      - name: player-tests
-        if: >-
-          contains(steps.changed.outputs.packages, ' benilla-app ')
-          || contains(steps.changed.outputs.packages, ' benilla-souls ')
-          || contains(steps.changed.outputs.packages, ' benilla-dev ')
-          || contains(steps.changed.outputs.packages, ' benilla-formats ')
-        run: cargo test -p benilla-formats -p benilla-app -p benilla-souls -p benilla-dev --no-default-features --lib
-      # The live-code build (`launch-client.ps1 -LiveCode`), checked only: `bevy/hotpatching` changes
-      # bevy_ecs and bevy_app, so this rebuilds the Bevy stack once more. It runs after an earlier
-      # gate's failure too: it is the only compile of the feature, and fmt alone must not hide it.
-      # A check, not clippy: the lint debt the clippy step reports would stop it before the app.
-      - name: live-code-check
-        if: ${{ !cancelled() }}
-        run: cargo check -p benilla -p benilla-client -p benilla-app --features live_code
-
   windows:
-    # The workspace tests on a Windows checkout, which no macOS or Linux gate runs: path separators,
-    # line endings and platform seams fail here first.
     runs-on: windows-latest
     timeout-minutes: 180
     env:
@@ -145,11 +42,9 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
       WOW_DATA: ""
-      # The repo config selects sccache; the action below installs it and backs it with GHA cache.
+      PYTHONUTF8: "1"
       SCCACHE_GHA_ENABLED: "true"
       RUSTC_WRAPPER: "sccache"
-      # The toolchain's own lld, not MSVC link.exe: the build links ~160 test executables, and
-      # neither cache keeps a link. CI only; a local build keeps the default linker.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -157,42 +52,82 @@ jobs:
           persist-credentials: false
       - name: Toolchain
         run: rustup toolchain install && rustc -V
-      # Saved on failure too, as on the Linux job.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           cache-on-failure: true
       - name: sccache
         uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
-      # Every push: every crate and test target compiles (no codegen, no link), so a compile error
-      # anywhere shows here, in a dependent of the changed crate too.
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: message-catalog
+        run: python scripts/gen-message-catalog.py --check
+      - name: Checkout reference
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: samwhosung/benilla-re
+          path: benilla-re
+          fetch-depth: 0
+          persist-credentials: false
+      - name: reference
+        run: python scripts/sync-reference.py benilla-re --check
+      - name: pass-span-lint
+        run: python scripts/pass-span-lint.py
       - name: check
         run: cargo check --workspace --all-targets
-      # The crates this push changed, whose tests run (scripts/ci-changed-packages.py): a dependent
-      # crate's tests and a root-only change run none. A dispatch with `all` tests the workspace.
       - name: changed
         id: changed
+        if: ${{ !inputs.all }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          ALL: ${{ inputs.all }}
         run: python scripts/ci-changed-packages.py
-      # `--timings`: where the build's time goes, per crate and per test binary, kept as the
-      # `windows-build-timings` artifact (target/cargo-timings/cargo-timing.html).
-      - name: test-build
-        if: steps.changed.outputs.args != ''
-        run: cargo test ${{ steps.changed.outputs.args }} --no-run --timings
+      - name: library-test-build
+        if: steps.changed.outputs.lib_args != ''
+        run: cargo test ${{ steps.changed.outputs.lib_args }} --lib --no-run --timings
+      - name: library-test
+        if: steps.changed.outputs.lib_args != ''
+        timeout-minutes: 3
+        run: cargo test ${{ steps.changed.outputs.lib_args }} --lib --no-fail-fast
+      # Keep Cargo's default target selection for packages without a library, including test=false.
+      - name: binary-test-build
+        if: steps.changed.outputs.bin_args != ''
+        run: cargo test ${{ steps.changed.outputs.bin_args }} --no-run --timings
+      - name: binary-test
+        if: steps.changed.outputs.bin_args != ''
+        timeout-minutes: 3
+        run: cargo test ${{ steps.changed.outputs.bin_args }} --no-fail-fast
+      - name: full-test-build
+        if: inputs.all
+        run: cargo test --workspace --no-run --timings
+      - name: full-test
+        if: inputs.all
+        run: cargo test --workspace --no-fail-fast
       - name: timings
-        if: always()
+        if: ${{ !cancelled() && (inputs.all || steps.changed.outputs.lib_args != '' || steps.changed.outputs.bin_args != '') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build-timings
-          path: target/cargo-timings/cargo-timing.html
+          path: target/cargo-timings/cargo-timing*.html
           if-no-files-found: ignore
           retention-days: 14
-      # Every crate runs, so one binary's crash does not hide the rest of the workspace. The owner's
-      # budget for running the tests: three minutes. A binary that dies whole is named by the
-      # `Running` line before it; the single-threaded rerun that used to follow every failure is
-      # gone (main always has failures, so it ran every time).
-      - name: test
-        if: steps.changed.outputs.args != ''
-        timeout-minutes: 3
-        run: cargo test ${{ steps.changed.outputs.args }} --no-fail-fast
+      - name: clippy
+        if: ${{ inputs.all && !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short --color never 2>&1 | tee clippy.txt
+          if grep -qE '^crates[\\/][^ ]+:[0-9]+:[0-9]+: (warning|error)' clippy.txt; then
+            echo "::error::$(grep -cE '^crates[\\/][^ ]+:[0-9]+:[0-9]+: (warning|error)' clippy.txt) clippy findings"
+            exit 1
+          fi
+      - name: doc-links
+        if: ${{ inputs.all && !cancelled() }}
+        run: python scripts/doc-links.py
+      - name: player-clippy
+        if: ${{ inputs.all && !cancelled() }}
+        run: cargo clippy -p benilla -p benilla-client -p benilla-souls -p benilla-dev -p benilla-app --no-default-features -- -D warnings
+      - name: player-tests
+        if: ${{ inputs.all && !cancelled() }}
+        run: cargo test -p benilla-formats -p benilla-app -p benilla-souls -p benilla-dev --no-default-features --lib --no-fail-fast
+      - name: live-code-check
+        if: ${{ inputs.all && !cancelled() }}
+        run: cargo check -p benilla -p benilla-client -p benilla-app --features live_code

@@ -20,7 +20,7 @@ other agents, so the owner should never have to carry it between them by hand.
 4. **Write the task note first.** `.scratch/project-b/handoffs/<date>-<slug>.md`, committed on
    the branch, starting with the header below. Push it with the first commit.
 5. **Check in at every stopping point, pushing code once.** Commit your own paths locally when a
-   step is done. Every push of code starts a 25–40 minute CI run, and the owner allows **one CI
+   step is done. Every push of code starts a Windows CI run, and the owner allows **one CI
    run per task, at the end**: no code push per step, no extra branches, no pushed mid-task
    merges, no re-runs or dispatches. Note-only updates may be pushed any time (Markdown-only
    pushes run no CI). When the session or quota ends with the task unfinished, push the branch
@@ -62,11 +62,10 @@ update it in place rather than adding a new file per session.
 
 ## Reading CI
 
-Run CI once per task, on its final push (step 5 of [the loop](#the-loop)); verify locally before
-that. Every push of code to any branch runs [CI](../../.github/workflows/ci.yml) on GitHub: `fmt`,
-clippy and the workspace tests on Linux (`gates`), and the workspace tests on Windows
-(`windows`). Pushes that change only `.scratch/`, `docs/` or Markdown are skipped. This is the
-first place an agent's tests are compiled and run, and it uses no local Cargo slot.
+Run CI once per task, on its final push (step 5 of [the loop](#the-loop)). The single
+Windows job in [CI](../../.github/workflows/ci.yml) checks formatting and all workspace
+targets, verifies the message catalog and reference tables, and runs the pass-span lint.
+The workflow's path filters skip standalone documentation and the listed server and tooling paths.
 
 - After pushing code, read the run: `gh run list --branch <branch> -L 1`, then
   `gh run view <id> --log-failed`. A cloud agent without `gh` reads the branch's Actions page.
@@ -78,11 +77,13 @@ first place an agent's tests are compiled and run, and it uses no local Cargo sl
 - Write the result in the note's verification line: `CI <run id>: compiles; tests pass` (for the
   crates the run tested, named by its `changed` step) or `CI: not run yet`.
 - A branch whose code does not compile in CI is not `ready to merge`.
-- Every push compiles the whole workspace and its test targets, but runs only the tests of the
-  crates it changed (a path under `crates/<dir>/`); a dependent crate's tests do not run, and a
-  root-only change (`Cargo.toml`, `Cargo.lock`, `third_party/`) runs none. The run's `changed`
-  step names the tested crates. For the whole suite, dispatch the workflow with `all`:
-  `gh workflow run CI --ref <branch> -f all=true`.
+- The `changed` step selects library tests for crates changed under `crates/<dir>/` and uses
+  Cargo's default test targets for binary-only crates. Changes outside crate directories run no
+  tests. Unchanged dependent crates and the integration tests, examples, and binary tests of
+  library crates still get type-checked. Running those tests and doctests takes a manual `all` run.
+- A manual `all` run on Windows builds and runs the full workspace test suite, checks rustdoc
+  links, runs workspace and player Clippy and player tests without default features, and checks
+  the `live_code` build. The dispatch command is `gh workflow run CI --ref <branch> -f all=true`.
 - Every ref a commit is pushed to starts its own run. When landing, push `HEAD:main` alone, not
   the task branch in the same push.
 - Where the Windows build's time goes: the run's `windows-build-timings` artifact (Cargo's
