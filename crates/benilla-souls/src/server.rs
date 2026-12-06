@@ -555,9 +555,15 @@ impl SoulsLink {
     }
 
     /// Queue one shot of the ranged-slot weapon at `guid` (`SHOT`): the server rolls the ranged
-    /// damage and casts its own shot spell, which may be cast on the move.
-    pub(super) fn shot(&mut self, guid: u64) {
-        self.outbox.push(format!("SHOT\t{guid}"));
+    /// damage and casts its own shot spell, which may be cast on the move. `draw` is how far
+    /// the shot was drawn, 0 (a snap shot) to 1 (a full draw), sent in thousandths; `head`, that
+    /// the crosshair was on the target's head.
+    pub(super) fn shot(&mut self, guid: u64, draw: f32, head: bool) {
+        self.outbox.push(format!(
+            "SHOT\t{guid}\t{}\t{}",
+            (draw.clamp(0.0, 1.0) * 1000.0).round() as u32,
+            u8::from(head)
+        ));
     }
 
     pub(super) fn critical(&mut self, guid: u64, back: bool) {

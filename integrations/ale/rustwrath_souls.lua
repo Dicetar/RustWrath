@@ -236,10 +236,19 @@ K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
 -- Shoot (its damage is the wand's own school).
 K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
 K.SHOT_RANGE_YARDS = 200         -- five times the first 40 (owner, 2026-12-06); sight is the real limit
-K.SHOT_PACE = 0.6                -- ESTIMATE: one shot per this share of the weapon's attack time
-K.SHOT_MIN_MS = 500              -- ...and never faster than this
+-- ESTIMATE: a new draw may begin this share of the weapon's attack time after the last shot, and
+-- never sooner than the floor; the draw itself is the rest of a shot's time (0.6 and 500 ms
+-- until 2026-12-06, when a shot was a press).
+K.SHOT_PACE = 0.35
+K.SHOT_MIN_MS = 350
+-- How far a shot was drawn, 0 (a snap shot) to 1 (a full draw, K.SHOT_FULL_MS held), scales
+-- its roll between these (owner, 2026-12-06: "i cant draw it stronger", "damage is meh").
+K.SHOT_QUICK = 0.7
+K.SHOT_FULL = 1.7
+K.SHOT_FULL_MS = 1000
+K.SHOT_HEAD = 1.5                -- ESTIMATE: a headshot's bonus (the client's crosshair on the head)
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
-K.SHOT_SPEED = 50                -- the projectile's flight, yards a second
+K.SHOT_SPEED = 90                -- the projectile's flight, yards a second (50 on 857604)
 
 -- A unit's stock weapon hit: its main-hand roll (or, `off`, its off-hand roll), attack power
 -- included.
@@ -1135,7 +1144,8 @@ RUSTWRATH_SOULS.strike_spell.off_row = {
 -- The shot of the ranged stance (857604, `SHOT`): the same row as a ranged-class hit that
 -- flies, checks line of sight and is cast while moving. The stock Shoot and Auto Shot stop when
 -- the shooter moves, which an Elden Ring bow does not (owner, 2026-12-06).
-RUSTWRATH_SOULS.strike_spell.shot_spell = 857604
+-- 857604 was the first shot row (50 yd/s); a loaded row cannot change, so the faster one is 857605.
+RUSTWRATH_SOULS.strike_spell.shot_spell = 857605
 RUSTWRATH_SOULS.strike_spell.shot_ready = false
 RUSTWRATH_SOULS.strike_spell.shot_row = {
     Name_Lang_enUS = "'Souls Shot'",
@@ -1507,7 +1517,8 @@ local function broke_cover(player, state)
     end
 end
 
--- SHOT <target guid>: one shot of the ranged-slot weapon at a unit the client aimed at. The
+-- SHOT <target guid> <draw, thousandths> <head 0|1>: one shot of the ranged-slot weapon at a
+-- unit the client aimed at, drawn that far, with the crosshair on its head or not. The
 -- damage is the ranged roll (ammunition and attack power in) through the target's armour, cast
 -- as the shot spell, which flies, checks line of sight and may be cast on the move. Shots come
 -- no faster than K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
@@ -1547,10 +1558,18 @@ local function on_shot(player, state, fields)
             unit and "dead" or ("not an attackable unit within " .. K.SHOT_RANGE_YARDS .. " yd"))
         return
     end
+    local last = state.shot_at
     state.shot_at = now
     local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
     local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
     local roll = lo + math.random() * (hi - lo)
+    -- The draw: no further than the time since the last shot allows.
+    local draw = math.max(0, math.min(1, (tonumber(fields[3]) or 0) / 1000))
+    if last then
+        draw = math.min(draw, (now - last) / K.SHOT_FULL_MS)
+    end
+    local head = fields[4] == "1"
+    roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * draw) * (head and K.SHOT_HEAD or 1)
     -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
     local sneak = state.hidden and unaware(state, unit)
     if sneak then
@@ -1568,7 +1587,8 @@ local function on_shot(player, state, fields)
             damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
         end
     end
-    trace("shot %s: roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), roll, through,
+    trace("shot %s: drawn %.2f%s%s, roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), draw,
+        head and ", headshot" or "", sneak and ", sneak attack" or "", roll, through,
         crit and ", critical" or "", damage)
     -- Out of hiding, as a swing that landed.
     unhide(player, state, true)

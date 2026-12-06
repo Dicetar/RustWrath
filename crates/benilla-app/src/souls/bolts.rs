@@ -62,6 +62,39 @@ pub fn lead_point(aim: Vec3, lead_velocity: Vec3, flight_seconds: f32, cap_yards
     aim + lead.clamp_length_max(cap_yards.max(0.0))
 }
 
+/// The arrow shown on the string when no ammunition is selected: Rough Arrow's display.
+pub const DEFAULT_ARROW_DISPLAY: u32 = 5996;
+
+/// Nock an arrow on `entity`'s bow for a draw the Souls mode drives. The stock nock comes off a
+/// ranged spell's `SMSG_SPELL_START` (`spell::net`), which the Souls shot has none of: its
+/// spell is cast by the server at the release. The arrow shows, and the string bends to the
+/// hand, from the Load clip's `$BWP` key on, as for a stock shot (`drive_nock_latch`).
+pub fn nock(
+    commands: &mut Commands,
+    entity: Entity,
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) {
+    let display_id = store
+        .player_ammo_id()
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .map(|template| template.display_info_id)
+        .filter(|&display| display != 0)
+        .unwrap_or(DEFAULT_ARROW_DISPLAY);
+    commands
+        .entity(entity)
+        .try_insert(crate::creature_anim::NockedAmmo { display_id });
+}
+
+/// Take the arrow off the string again: a draw given up, or the bow put away.
+pub fn unnock(commands: &mut Commands, entity: Entity) {
+    commands.entity(entity).remove::<(
+        crate::creature_anim::NockedAmmo,
+        crate::creature_anim::NockLatch,
+    )>();
+}
+
 /// The bridge between the core's flight and the Souls judge.
 #[derive(Resource, Debug)]
 pub struct IncomingBolts {
