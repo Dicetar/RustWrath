@@ -498,7 +498,12 @@ pub(super) fn souls_input(
     } else {
         1
     };
-    let locked = features.lock_on && souls.lock.is_some();
+    // In the ranged stance a lock holds the body only while a draw is held ([`super::drive`]).
+    let locked = features.lock_on
+        && souls.lock.is_some()
+        && (!souls.ranged
+            || super::ranged::drawing()
+            || config.live_flag("ranged_lock_steers", false));
     let flags = held_flags(&bindings, locked, er.free_camera && !locked);
     let moving = flags != 0;
     let now = playback.ticks_at();
@@ -746,9 +751,10 @@ pub(super) fn souls_input(
         }
     }
 
-    // The crouch: its key toggles it; any accepted action stands back up. With `stealth_moves` a
-    // sprint and a roll keep it (the penalty is the sprint's drain and the server's noise),
-    // without them they stand up too.
+    // The crouch: its key toggles it; an accepted action stands back up, but a swing only when
+    // its hit lands (below, and `targets::resolve_hits`). With `stealth_moves` a sprint and a
+    // roll keep it (the penalty is the sprint's drain and the server's noise), without them
+    // they stand up too.
     let stands = !features.stealth_moves && (dodge_press || souls.sprinting);
     if !features.crouch || stands || mounted {
         souls.crouched = false;
@@ -924,15 +930,27 @@ pub(super) fn souls_input(
             }
             souls.sprinting = false;
             souls.sprint_ended_at = None;
-            // A roll keeps the crouch with `stealth_moves`, for a little more stamina; every other
-            // action stands up.
+            // A roll keeps the crouch with `stealth_moves`, for a little more stamina. A swing
+            // keeps it too (owner, 2026-12-06: hiding lasts through the wind-up and the swing,
+            // and a swing that strikes nothing or is cut short leaves it): standing up here
+            // told the server to end the hiding before the blow, so no swing was ever a sneak
+            // attack. The hit that lands stands the body up (`targets::resolve_hits`). Every
+            // other action stands up. The `crouch_swings` `[live]` switch off, a swing does
+            // too, as before.
+            let swing = !rolled
+                && config.live_flag("crouch_swings", true)
+                && kit_now
+                    .and_then(|kit| kit.action(action))
+                    .is_none_or(|row| {
+                        matches!(row.kind, ActionKind::MeleeLight | ActionKind::MeleeHeavy)
+                    });
             if rolled && features.stealth_moves && souls.crouched {
                 if let Some(engine) = playback.engine.as_mut() {
                     let extra = STEALTH_ROLL_EXTRA_POINTS.saturating_mul(scale);
                     let left = engine.stamina().saturating_sub(extra);
                     engine.set_stamina(left, now);
                 }
-            } else {
+            } else if !swing {
                 souls.crouched = false;
             }
             if counter && heavy_pressed.is_some() {

@@ -84,18 +84,24 @@ row with `AttributesEx3` REQUIRES_OFF_HAND_WEAPON (the core's attack type become
 a dual wielder's `HIT ... off` (the left-hand chain, every other paired hit) lands through it with
 the off hand's roll, cleave and rage, and the hub gives it hand "off". Souls owns 857600-857609.
 
-857605 is **Souls Shot**, the ranged stance's shot (`SHOT <target> <draw> <head>`, `on_shot`):
-the same row as a ranged-class hit (`DefenseType` 3) with a flight (`Speed` 90 yd/s) and a
-line-of-sight check (`AttributesEx2` 0); 857604 was its first row, at 50 yd/s, and is retired.
+857606 is **Souls Shot**, the ranged stance's shot (`SHOT <target> <draw> <head> [aimed]`,
+`on_shot`): the same row as a ranged-class hit (`DefenseType` 3), instant. The script does not
+cast it at the release: it checks line of sight then, holds the hit for the arrow's flight (the
+distance at 90 yd/s plus 120 ms for the release) and casts it when the arrow would arrive
+(`land_shot`), so the draw, the release and the flight neither break hiding nor start the fight;
+the hit that lands does both, and takes the sneak multiplier only if the player is still hidden
+then. A target that died or left meanwhile, or scenery in the way, is a miss that changes
+nothing. A shot not aimed reaches 40 yd, an aimed one 200. The client flies the arrow itself.
+857604 (50 yd/s) and 857605 (90 yd/s, cast at the release) were its earlier rows and are retired.
 Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with ammunition and attack
 power in), scaled by the draw (0.7 for a snap shot to 1.7 for a full one, no fuller than the
 time since the last shot allows), by 1.5 for a headshot the client reports and by the sneak
 multiplier from hiding, through the target's armour. A new shot is taken 0.35 of the weapon's
 attack time after the last. The attack time fields are floats on the server
 (`Unit::SetAttackTime`); only the wire carries integers. It exists because the stock Shoot and Auto Shot stop when the shooter moves. The
-bridge sends its row with `ranged=1` and `speed`, so the client flies it as a shot of the
-caster's own ranged weapon; the server's row does not carry the ranged attribute, which would
-ask for ammunition. The combat hub does not know it as a Souls swing: enchant procs keyed on the
+bridge does not style its row as a ranged spell for the client (857605's was): that would play
+the bow's cast clips on the shooter when the arrow lands. The server's row does not carry the
+ranged attribute, which would ask for ammunition. The combat hub does not know it as a Souls swing: enchant procs keyed on the
 swing do not fire from a shot.
 
 A loaded spell cannot be loaded again with a changed row (`rw_native_apply` answers "spell

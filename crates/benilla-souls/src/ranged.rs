@@ -3,10 +3,11 @@
 //!
 //! - **Drawing** is the stock sheath order (`CMSG_SETSHEATHED` 2 ranged, 1 back to melee), so the
 //!   weapon shows in hand for everyone and the stock draw clip plays.
-//! - **A shot** goes to the server script as `SHOT <target>` while its link is up: the script
-//!   rolls the ranged damage and casts its own shot spell, which flies, checks line of sight and
-//!   may be cast on the move, so the shooter walks, strafes and rolls between shots (the stock
-//!   Shoot and Auto Shot stop when the shooter moves). Shots come no faster than
+//! - **A shot** goes to the server script as `SHOT <target>` while its link is up. This side
+//!   flies the arrow (`bolts::fly_arrow`: the script's spell has no visual for the stock
+//!   launcher); the script holds the hit until the arrow would arrive and lands it then, so
+//!   the shooter walks, strafes and rolls between shots and stays hidden until an arrow lands
+//!   (the stock Shoot and Auto Shot stop when the shooter moves). Shots come no faster than
 //!   [`SHOT_PACE`] of the weapon's attack time. A wand, or a server without the script, casts
 //!   the stock ranged spell instead: Wand Shoot (5019), Throw (2764), Auto Shot (75) for a
 //!   hunter's bow, gun or crossbow, Shoot (3018) for anyone else's.
@@ -31,10 +32,20 @@
 //!   unit the shot would take. Let go, the body runs freely again with the bow in hand.
 //!   [`AIMING`] carries the state to the drive and the input. The `aim_hold` `[live]` switch
 //!   off, the stance always aims, as it did before.
-//! - **The target** is the lock-on target; aiming, it is the unit the crosshair is on
-//!   ([`crosshair_pick`]): the screen's centre, with a little aim assist. Not aiming (or with
-//!   the cursor out), it is the WoW target, else the nearest attackable unit in front of the
-//!   camera ([`AIM_DEGREES`] either side, [`RANGE_YARDS`] out).
+//! - **The target** (owner, 2026-12-06), three ways:
+//!   - *Manual aim* fires where the crosshair points, [`AIM_RANGE_FACTOR`] times as far as the
+//!     weapon's base range ([`RANGE_YARDS`]): the unit whose body the camera's line passes
+//!     through ([`crosshair_pick`]), else the scenery or the end of the reach.
+//!   - *A lock* (or, with none, the WoW target) is the enemy chosen outright: it comes before
+//!     the hip's assist and is shot wherever the body or the camera look, within the base
+//!     range. The camera and the body stay free under a lock in this stance
+//!     ([`super::drive`]); while a draw is held the body turns to the locked unit.
+//!   - *From the hip* an assist zone at the screen's centre picks ([`hip_pick`]): of the
+//!     enemies in sight within the base range and inside the zone, the one whose aim point is
+//!     nearest the centre. With none, the arrow flies level along the camera's line and
+//!     strikes nothing.
+//! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): it
+//!   strikes there and no shot is reported.
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -46,7 +57,7 @@ use bevy::prelude::*;
 
 use super::input::KeyRead;
 use super::server::SoulsLink;
-use super::targets::{attackable, off_facing, Units};
+use super::targets::{attackable, Units};
 use super::{current_kit, souls_on, ErControls, SoulsConfig, SoulsState};
 use crate::combat_kit::{PlayerKit, STAMINA_SCALE};
 use crate::combat_mode::CombatModeView;
@@ -81,10 +92,21 @@ const SPELL_WAND_SHOOT: u32 = 5019;
 /// `CMSG_SETSHEATHED` states.
 const SHEATH_MELEE: u32 = 1;
 const SHEATH_RANGED: u32 = 2;
-/// The aim picks a unit this far out at most (the stock ranged spells reach 30 to 35 yards).
-const RANGE_YARDS: f32 = 175.0;
-/// ...and this many degrees either side of the camera's line.
-const AIM_DEGREES: f32 = 25.0;
+/// The weapon's base range, yards: a shot from the hip or at a locked unit reaches this far
+/// (the stock ranged spells reach 30 to 35 yards; the script allows 40). `[live]` `shot_range`.
+const RANGE_YARDS: f32 = 35.0;
+/// A manually aimed shot reaches this many times as far (owner, 2026-12-06): 175 yards, about
+/// as far as the client shows units (the script allows 200).
+const AIM_RANGE_FACTOR: f32 = 5.0;
+/// ESTIMATE: the hip's assist zone, degrees either side of the camera's line across the screen
+/// and up and down it: the middle third of the view or so. `[live]` `hip_zone_across`,
+/// `hip_zone_up`.
+const HIP_ZONE_ACROSS_DEGREES: f32 = 14.0;
+const HIP_ZONE_UP_DEGREES: f32 = 10.0;
+/// The bow is held this far above the feet, yards: where a shot's line of sight starts.
+const CHEST_YARDS: f32 = 1.3;
+/// The arrow's flight, yards a second: the script's `K.SHOT_SPEED`, which times the hit.
+const ARROW_SPEED: f32 = 90.0;
 /// A shot's stamina, kit points (authored; ER's short bow draws cost about this).
 const SHOT_POINTS: u32 = 10;
 /// The bar flashes red this long after a shot refused for stamina.
@@ -100,8 +122,9 @@ const SHOT_PACE_FLOOR_SECONDS: f32 = 0.35;
 /// The crosshair takes a unit whose body the camera's line passes within this of, yards (its
 /// bounding radius when that is wider)...
 const AIM_BODY_YARDS: f32 = 0.8;
-/// ...plus this many degrees of assist, so a far target is not a pixel hunt.
-const AIM_ASSIST_DEGREES: f32 = 1.5;
+/// ...plus this many degrees of assist. None: manual aim fires where it points (owner,
+/// 2026-12-06); it was 1.5. `[live]` `aim_assist`.
+const AIM_ASSIST_DEGREES: f32 = 0.0;
 /// A body's centre is this far above its feet, yards (its bounding radius when that is more).
 const AIM_CENTRE_YARDS: f32 = 1.0;
 /// The reticle is drawn this far in front of the camera, yards: nearer than anything the camera
@@ -182,18 +205,55 @@ fn shot_pace(attack_ms: Option<u32>, share: f32) -> f32 {
     (attack * share.max(0.0)).max(SHOT_PACE_FLOOR_SECONDS)
 }
 
+/// A body's aim point: its centre, [`AIM_CENTRE_YARDS`] above the feet or its bounding radius.
+fn body_centre(feet: Vec3, radius: f32) -> Vec3 {
+    feet + Vec3::Y * radius.max(AIM_CENTRE_YARDS)
+}
+
+/// The level direction a yaw faces (the inverse of `drive::yaw_toward`).
+fn yaw_dir(yaw: f32) -> Vec3 {
+    Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
+}
+
+/// The hip's assist: of `bodies` (guid, feet, bounding radius), the one whose aim point is
+/// nearest the screen's centre, among those inside the zone there. The zone is `zone`, the
+/// tangents of its half-angles across and up the view of a camera at `origin` turned by
+/// `rotation`; a point's place in that view is its place on the screen whatever the field of
+/// view, so nearest in it is nearest on the screen. None behind the camera.
+fn hip_pick(
+    origin: Vec3,
+    rotation: Quat,
+    zone: Vec2,
+    bodies: impl Iterator<Item = (u64, Vec3, f32)>,
+) -> Option<u64> {
+    let to_view = rotation.inverse();
+    bodies
+        .filter_map(|(guid, feet, radius)| {
+            let seen = to_view * (body_centre(feet, radius) - origin);
+            let depth = -seen.z;
+            if depth <= 0.0 {
+                return None;
+            }
+            let at = Vec2::new(seen.x, seen.y) / depth;
+            (at.x.abs() <= zone.x && at.y.abs() <= zone.y).then_some((at.length_squared(), guid))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, guid)| guid)
+}
+
 /// The unit the crosshair is on: of `bodies` (guid, feet, bounding radius), the one the line
 /// from `origin` along `dir` (unit length) passes nearest by angle, among those it passes within
-/// a body's width plus the aim assist of. None behind the camera.
+/// a body's width plus `assist_degrees` of. None behind the camera.
 fn crosshair_pick(
     origin: Vec3,
     dir: Vec3,
+    assist_degrees: f32,
     bodies: impl Iterator<Item = (u64, Vec3, f32)>,
 ) -> Option<u64> {
-    let assist = AIM_ASSIST_DEGREES.to_radians().tan();
+    let assist = assist_degrees.max(0.0).to_radians().tan();
     bodies
         .filter_map(|(guid, feet, radius)| {
-            let centre = feet + Vec3::Y * radius.max(AIM_CENTRE_YARDS);
+            let centre = body_centre(feet, radius);
             let to = centre - origin;
             let along = to.dot(dir);
             if along <= 0.0 {
@@ -223,14 +283,26 @@ fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
     may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
-/// The attackable units within the shot's range of `me` (guid, feet, bounding radius), for
-/// [`crosshair_pick`].
-fn aim_bodies(units: &Units, relations: &RelationWorld, me: Vec3) -> Vec<(u64, Vec3, f32)> {
+/// Whether a draw is held: the drive turns the body to the shot while it is.
+pub(super) fn drawing() -> bool {
+    benilla_app::live::var(DRAW, BowDraw::default())
+        .since
+        .is_some()
+}
+
+/// The attackable units within `reach` yards of `me` (guid, feet, bounding radius), for the
+/// picks.
+fn aim_bodies(
+    units: &Units,
+    relations: &RelationWorld,
+    me: Vec3,
+    reach: f32,
+) -> Vec<(u64, Vec3, f32)> {
     units
         .iter()
         .filter_map(|(_, guid, store, at)| {
             let feet = at.translation();
-            (attackable(relations, guid.0, store) && (feet - me).xz().length() <= RANGE_YARDS)
+            (attackable(relations, guid.0, store) && (feet - me).xz().length() <= reach)
                 .then(|| (guid.0, feet, store.0.unit_bounding_radius()))
         })
         .collect()
@@ -262,10 +334,12 @@ pub(super) fn crosshair(
     };
     let (units, relations) = aim;
     let (origin, dir) = (cam.translation(), *cam.forward());
+    let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
     let on_target = crosshair_pick(
         origin,
         dir,
-        aim_bodies(&units, &relations, player.pos).into_iter(),
+        config.live_number("aim_assist", AIM_ASSIST_DEGREES),
+        aim_bodies(&units, &relations, player.pos, reach).into_iter(),
     );
     let colour = if on_target.is_some() {
         Color::srgb(1.0, 0.25, 0.2)
@@ -320,7 +394,11 @@ pub(super) fn ranged_stance(
     kit: Res<PlayerKit>,
     profiles: Res<CombatProfiles>,
     player: Res<Player>,
-    cams: (Query<&FlyCam>, Query<&GlobalTransform, With<WorldCamera>>),
+    cams: (
+        Query<&FlyCam>,
+        Query<&GlobalTransform, With<WorldCamera>>,
+        bolts::Scenery,
+    ),
     me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
     aim: (Units, RelationWorld, Res<Selection>),
     net: Option<Res<NetCommands>>,
@@ -344,7 +422,7 @@ pub(super) fn ranged_stance(
     mut last_shot: Local<f32>,
 ) {
     let (keys, mouse, capture, er, time) = raw;
-    let (cams, world_camera) = cams;
+    let (cams, world_camera, scenery) = cams;
     let (mut actions, mut play_seq, mut commands, items) = anim;
     let send = |command: ClientCommand| {
         if let Some(net) = net.as_deref() {
@@ -494,57 +572,82 @@ pub(super) fn ranged_stance(
         return;
     }
     let (units, relations, selection) = aim;
-    let in_range = |at: Vec3| (at - player.pos).xz().length() <= RANGE_YARDS;
-    let locked = souls.lock.and_then(|entity| units.get(entity).ok());
-    // The crosshair aims alone: the WoW target and the cone are for the cursor's camera.
-    let by_crosshair = crosshair_aims(&souls, &er);
-    let selected = selection
-        .target
-        .filter(|_| !by_crosshair)
-        .and_then(|entity| units.get(entity).ok());
-    let target = locked
-        .or(selected)
-        .filter(|(_, guid, store, at)| {
-            attackable(&relations, guid.0, store) && in_range(at.translation())
-        })
-        .map(|(_, guid, ..)| guid.0)
-        .or_else(|| {
-            if by_crosshair {
-                let cam = world_camera.single().ok()?;
-                return crosshair_pick(
-                    cam.translation(),
-                    *cam.forward(),
-                    aim_bodies(&units, &relations, player.pos).into_iter(),
-                );
-            }
-            let line = match cams.single() {
-                Ok(cam) if er.free_camera => cam.yaw(),
-                _ => player.facing(),
-            };
-            let cone = AIM_DEGREES.to_radians();
-            units
-                .iter()
-                .filter_map(|(_, guid, store, at)| {
-                    let to = at.translation() - player.pos;
-                    (attackable(&relations, guid.0, store)
-                        && in_range(at.translation())
-                        && off_facing(line, to).abs() <= cone)
-                        .then_some((to.xz().length(), guid.0))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
-                .map(|(_, guid)| guid)
-        });
-    let Some(target) = target else {
-        info!(
-            "souls ranged: nothing {}",
-            if by_crosshair {
-                "under the crosshair"
-            } else {
-                "to shoot in front"
-            }
+    let camera = world_camera.single().ok();
+    let chest = player.pos + Vec3::Y * CHEST_YARDS;
+    // Manual aim reaches past the weapon's base range; the hip and a chosen enemy do not.
+    let aimed = crosshair_aims(&souls, &er);
+    let base = config.live_number("shot_range", RANGE_YARDS);
+    let reach = if aimed { base * AIM_RANGE_FACTOR } else { base };
+    let bodies = aim_bodies(&units, &relations, player.pos, reach);
+    let within = |entity: Entity| {
+        let guid = units.get(entity).ok()?.1 .0;
+        bodies.iter().any(|body| body.0 == guid).then_some(guid)
+    };
+    // The enemy chosen outright comes before any assist: the lock, else the WoW target. Not
+    // while aiming, where the crosshair aims alone.
+    let chosen = if aimed {
+        None
+    } else {
+        souls
+            .lock
+            .and_then(&within)
+            .or_else(|| selection.target.and_then(&within))
+    };
+    let target = chosen.or_else(|| {
+        let cam = camera?;
+        if aimed {
+            return crosshair_pick(
+                cam.translation(),
+                *cam.forward(),
+                config.live_number("aim_assist", AIM_ASSIST_DEGREES),
+                bodies.iter().copied(),
+            );
+        }
+        // From the hip: the assist zone at the screen's centre, over the enemies in sight.
+        let zone = Vec2::new(
+            config
+                .live_number("hip_zone_across", HIP_ZONE_ACROSS_DEGREES)
+                .to_radians()
+                .tan(),
+            config
+                .live_number("hip_zone_up", HIP_ZONE_UP_DEGREES)
+                .to_radians()
+                .tan(),
         );
+        hip_pick(
+            cam.translation(),
+            cam.rotation(),
+            zone,
+            bodies.iter().copied().filter(|&(_, feet, radius)| {
+                scenery.struck(chest, body_centre(feet, radius)).is_none()
+            }),
+        )
+    });
+    let Some(strength) = drawn else {
+        // The stock spell needs a unit.
+        let Some(target) = target else {
+            info!("souls ranged: nothing to shoot");
+            return;
+        };
+        let now = playback.ticks_at();
+        if let Some(engine) = playback.engine.as_mut() {
+            let stamina = engine.stamina();
+            if stamina < cost {
+                souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+                return;
+            }
+            engine.set_stamina(stamina - cost, now);
+        }
+        *last_shot = t;
+        info!("souls ranged: shot {spell} at {target:#x}");
+        send(ClientCommand::CastSpell {
+            spell_id: spell,
+            target: Some(target),
+            trace: None,
+        });
         return;
     };
+    // The script's shot: an arrow is loosed whether or not anything is there to take it.
     let now = playback.ticks_at();
     if let Some(engine) = playback.engine.as_mut() {
         let stamina = engine.stamina();
@@ -555,45 +658,120 @@ pub(super) fn ranged_stance(
         engine.set_stamina(stamina - cost, now);
     }
     *last_shot = t;
-    if let Some(strength) = drawn {
-        // A headshot: aimed, with the crosshair's line through the target's head.
-        let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
-        let head = by_crosshair
-            && world_camera.single().is_ok_and(|cam| {
-                units
-                    .iter()
-                    .find(|(_, guid, ..)| guid.0 == target)
-                    .is_some_and(|(unit, _, _, at)| {
-                        let Ok(tf) = transforms.get(unit) else {
-                            return false;
-                        };
-                        let top = overhead_anchor(
-                            unit, tf, &attach, &poses, &fallbacks, &globals, &mounts,
-                        );
-                        headshot(cam.translation(), *cam.forward(), at.translation(), top)
-                    })
-            });
-        info!(
-            "souls ranged: shot at {target:#x}, drawn {strength:.2}{}",
-            if head { ", a headshot" } else { "" }
-        );
-        link.shot(target, strength, head);
-        return;
-    }
-    info!("souls ranged: shot {spell} at {target:#x}");
-    send(ClientCommand::CastSpell {
-        spell_id: spell,
-        target: Some(target),
-        trace: None,
+    // Where the arrow goes: at the unit, unless scenery stands between; with no unit, along the
+    // aim (the crosshair's line) or level along the camera's line (the hip) to the first scenery
+    // or the end of the reach.
+    let body = target.and_then(|guid| {
+        let (unit, ..) = units.iter().find(|(_, id, ..)| id.0 == guid)?;
+        let &(_, feet, radius) = bodies.iter().find(|body| body.0 == guid)?;
+        Some((unit, guid, feet, body_centre(feet, radius)))
     });
+    let (arrow, hit) = match body {
+        Some((unit, guid, feet, centre)) => match scenery.struck(chest, centre) {
+            Some(point) => (bolts::ArrowAim::Point(point), None),
+            None => (bolts::ArrowAim::Unit(unit), Some((unit, guid, feet))),
+        },
+        None => {
+            let (from, dir) = match camera {
+                Some(cam) if aimed => {
+                    // From where the line passes the body, not from the camera behind it.
+                    let (origin, dir) = (cam.translation(), *cam.forward());
+                    (origin + dir * (chest - origin).dot(dir).max(0.0), dir)
+                }
+                _ => {
+                    let yaw = match cams.single() {
+                        Ok(cam) if er.free_camera => cam.yaw(),
+                        _ => player.facing(),
+                    };
+                    (chest, yaw_dir(yaw))
+                }
+            };
+            let far = from + dir * reach;
+            (
+                bolts::ArrowAim::Point(scenery.struck(from, far).unwrap_or(far)),
+                None,
+            )
+        }
+    };
+    let display = match wielded.ranged {
+        Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
+        Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
+        _ => Some(bolts::arrow_display(&store.0, &items)),
+    };
+    if let Some(display) = display {
+        bolts::fly_arrow(&mut commands, entity, display, arrow, ARROW_SPEED);
+    }
+    let Some((unit, target, feet)) = hit else {
+        info!(
+            "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
+            if body.is_some() {
+                "scenery in the way"
+            } else {
+                "nothing"
+            }
+        );
+        return;
+    };
+    // A headshot: aimed, with the crosshair's line through the target's head.
+    let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
+    let head = aimed
+        && camera.is_some_and(|cam| {
+            let Ok(tf) = transforms.get(unit) else {
+                return false;
+            };
+            let top = overhead_anchor(unit, tf, &attach, &poses, &fallbacks, &globals, &mounts);
+            headshot(cam.translation(), *cam.forward(), feet, top)
+        });
+    info!(
+        "souls ranged: shot at {target:#x}, drawn {strength:.2}{}{}",
+        if aimed { ", aimed" } else { "" },
+        if head { ", a headshot" } else { "" }
+    );
+    link.shot(target, strength, head, aimed);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The hip's assist takes the enemy nearest the screen's centre among those inside its zone,
+    /// and none outside it or behind the camera.
+    #[test]
+    fn the_hip_picks_the_enemy_nearest_the_screens_centre_inside_its_zone() {
+        // A camera at the origin looking down -Z; the zone 14 degrees across, 10 up.
+        let origin = Vec3::ZERO;
+        let zone = Vec2::new(14_f32.to_radians().tan(), 10_f32.to_radians().tan());
+        let pick = |bodies: &[(u64, Vec3, f32)]| {
+            hip_pick(origin, Quat::IDENTITY, zone, bodies.iter().copied())
+        };
+        // Feet a yard under the aim point, so the points below are the aim points less a yard.
+        let at = |x: f32, y: f32, z: f32| Vec3::new(x, y - AIM_CENTRE_YARDS, z);
+        let near_centre = (1_u64, at(1.0, 0.0, -20.0), 0.5);
+        let off_centre = (2_u64, at(4.0, 0.0, -20.0), 0.5);
+        let outside = (3_u64, at(8.0, 0.0, -20.0), 0.5);
+        let too_high = (4_u64, at(0.0, 6.0, -20.0), 0.5);
+        let behind = (5_u64, at(0.0, 0.0, 10.0), 0.5);
+        assert_eq!(pick(&[off_centre, near_centre, outside]), Some(1));
+        assert_eq!(pick(&[off_centre, outside]), Some(2));
+        assert_eq!(pick(&[outside, too_high, behind]), None);
+        // Nearest on the screen, not nearest in the world: a far one dead ahead beats a near
+        // one off to the side.
+        let far_ahead = (6_u64, at(0.5, 0.0, -34.0), 0.5);
+        let near_aside = (7_u64, at(1.5, 0.0, -8.0), 0.5);
+        assert_eq!(pick(&[near_aside, far_ahead]), Some(6));
+        // The camera turned: the zone turns with it.
+        let turned = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let left = (8_u64, at(-20.0, 0.0, 0.0), 0.5);
+        assert_eq!(
+            hip_pick(origin, turned, zone, [left, near_centre].into_iter()),
+            Some(8)
+        );
+        assert_eq!(yaw_dir(0.0), Vec3::NEG_Z);
+        assert!((yaw_dir(std::f32::consts::FRAC_PI_2) - Vec3::NEG_X).length() < 1e-6);
+    }
+
     /// The crosshair takes the unit its line passes nearest by angle, within a body's width and
-    /// a little assist; nothing off the line, and nothing behind the camera.
+    /// whatever assist it is given; nothing off the line, and nothing behind the camera.
     #[test]
     fn the_crosshair_picks_the_unit_on_its_line() {
         let origin = Vec3::new(0.0, 1.0, 0.0);
@@ -602,9 +780,18 @@ mod tests {
         let far_dead_on = (2_u64, Vec3::new(0.0, 0.0, -30.0), 0.5);
         let wide = (3_u64, Vec3::new(6.0, 0.0, -20.0), 0.5);
         let behind = (4_u64, Vec3::new(0.0, 0.0, 12.0), 0.5);
-        let pick =
-            |bodies: &[(u64, Vec3, f32)]| crosshair_pick(origin, dir, bodies.iter().copied());
+        let pick = |bodies: &[(u64, Vec3, f32)]| {
+            crosshair_pick(origin, dir, AIM_ASSIST_DEGREES, bodies.iter().copied())
+        };
         assert_eq!(pick(&[near]), Some(1), "within a body's width");
+        // Assist widens the line with distance: 1.2 yards off at 30 is outside a body's width
+        // and inside two degrees.
+        let beside = (6_u64, Vec3::new(1.2, 0.0, -30.0), 0.5);
+        assert_eq!(pick(&[beside]), None, "no assist: beside the body");
+        assert_eq!(
+            crosshair_pick(origin, dir, 2.0, [beside].into_iter()),
+            Some(6)
+        );
         assert_eq!(
             pick(&[near, far_dead_on]),
             Some(2),
@@ -613,8 +800,9 @@ mod tests {
         assert_eq!(pick(&[wide]), None, "six yards off the line");
         assert_eq!(pick(&[behind]), None, "behind the camera");
         assert_eq!(pick(&[]), None);
-        // A big body is a big target: eight yards wide, three off the line.
-        assert_eq!(pick(&[(5, Vec3::new(3.0, 0.0, -20.0), 4.0)]), Some(5));
+        // A big body is a big target: eight yards wide, its centre (four yards up its feet, level
+        // with the line here) three off the line.
+        assert_eq!(pick(&[(5, Vec3::new(3.0, -3.0, -20.0), 4.0)]), Some(5));
     }
 
     /// A draw's strength runs from a snap shot to a full draw; each weapon draws with its own

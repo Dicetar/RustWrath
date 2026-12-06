@@ -24,6 +24,8 @@ Client -> server
                                 Ring damage with cleave (hands 2: a one-handed weapon held in both;
                                 off: a dual wielder's off-hand hit, the off weapon's roll, cleave,
                                 rage and enchants through 857603)
+  SHOT <guid> <draw 0-1000> <head 0|1> [aimed 0|1]   one shot of the ranged weapon at a unit,
+                                loosed now; it lands when its arrow arrives (see on_shot)
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
@@ -235,7 +237,11 @@ K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
 -- The Souls shot (`SHOT`): bows, guns, thrown weapons and crossbows. A wand keeps the stock
 -- Shoot (its damage is the wand's own school).
 K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
-K.SHOT_RANGE_YARDS = 200         -- five times the first 40 (owner, 2026-12-06); sight is the real limit
+-- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
+-- client's manual aim) five times that (owner, 2026-12-06). The client holds 35 and 175; these
+-- allow for the target's and the wire's drift.
+K.SHOT_HIP_RANGE_YARDS = 40
+K.SHOT_RANGE_YARDS = 200
 -- ESTIMATE: a new draw may begin this share of the weapon's attack time after the last shot, and
 -- never sooner than the floor; the draw itself is the rest of a shot's time (0.6 and 500 ms
 -- until 2026-12-06, when a shot was a press).
@@ -248,7 +254,9 @@ K.SHOT_FULL = 1.7
 K.SHOT_FULL_MS = 1000
 K.SHOT_HEAD = 1.5                -- ESTIMATE: a headshot's bonus (the client's crosshair on the head)
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
-K.SHOT_SPEED = 90                -- the projectile's flight, yards a second (50 on 857604)
+K.SHOT_SPEED = 90                -- the arrow's flight, yards a second (the client flies it as fast)
+K.SHOT_RELEASE_MS = 120          -- ESTIMATE: the fire clip looses the arrow this long after the release
+K.SHOT_FLIGHT_MAX_MS = 4000      -- no arrow is in the air longer
 
 -- A unit's stock weapon hit: its main-hand roll (or, `off`, its off-hand roll), attack power
 -- included.
@@ -761,7 +769,10 @@ end
 -- by darkness, a roof and holding still, stretched by plate) and from noise (all round, from
 -- moving, more in armour heavier than leather). At NOTICE it stops and looks, at INVESTIGATE it
 -- walks to where it last placed the player, at SPOTTED it attacks and the stealth breaks.
--- The stealth also breaks when one of the player's attacks lands, on damage taken, in combat,
+-- The stealth also breaks when one of the player's attacks lands (owner, 2026-12-06: on the
+-- first hit that lands and no sooner; a wind-up, a swing that strikes nothing, a draw, a
+-- release, an arrow in flight and an arrow that finds only scenery all keep it), on damage
+-- taken, in combat,
 -- rolling (ROLL) or mounted, and comes back STEALTH_COOLDOWN_MS later if they still crouch. A
 -- crouched sprint keeps it (the client's stealth_moves), at the penalty of a run's speed and more
 -- noise and sight (STEALTH_SPRINT_NOISE, STEALTH_SPRINT_SIGHT); a standing sprint breaks it.
@@ -1141,17 +1152,19 @@ RUSTWRATH_SOULS.strike_spell.off_row = {
     Name_Lang_enUS = "'Souls Strike (off hand)'",
     AttributesEx3 = tostring(0x00040000 + 0x01000000), -- ALWAYS_HIT, REQUIRES_OFFHAND_WEAPON
 }
--- The shot of the ranged stance (857604, `SHOT`): the same row as a ranged-class hit that
--- flies, checks line of sight and is cast while moving. The stock Shoot and Auto Shot stop when
--- the shooter moves, which an Elden Ring bow does not (owner, 2026-12-06).
--- 857604 was the first shot row (50 yd/s); a loaded row cannot change, so the faster one is 857605.
-RUSTWRATH_SOULS.strike_spell.shot_spell = 857605
+-- The shot of the ranged stance (`SHOT`): the same row as a ranged-class hit. It is cast when
+-- the arrow arrives (on_shot, land_shot), so it is instant and checks no line of sight of its
+-- own: the script checked it at the release, and the shooter may have stepped behind a wall
+-- since. The stock Shoot and Auto Shot stop when the shooter moves, which an Elden Ring bow
+-- does not (owner, 2026-12-06).
+-- A loaded row cannot change, so each change took the next id: 857604 flew at 50 yd/s, 857605
+-- at 90 and was cast at the release, which broke hiding and began the fight before the arrow
+-- had landed (owner, 2026-12-06: hiding breaks on the first hit that lands).
+RUSTWRATH_SOULS.strike_spell.shot_spell = 857606
 RUSTWRATH_SOULS.strike_spell.shot_ready = false
 RUSTWRATH_SOULS.strike_spell.shot_row = {
     Name_Lang_enUS = "'Souls Shot'",
     DefenseType = "3", -- SPELL_DAMAGE_CLASS_RANGED: ranged procs
-    AttributesEx2 = "0", -- line of sight is checked
-    Speed = tostring(K.SHOT_SPEED),
 }
 RUSTWRATH_SOULS.strike_spell.row = {
     Name_Lang_enUS = "'Souls Strike'",
@@ -1235,10 +1248,8 @@ function RUSTWRATH_SOULS.strike_spell.ensure()
     local S = RUSTWRATH_SOULS.strike_spell
     S.ready = ensure_strike_row(S.spell, {}, "swings")
     S.off_ready = S.ready and ensure_strike_row(S.off_spell, S.off_row, "off-hand swings")
-    -- The client draws the shot as its ranged weapon's own (marked before the row is sent).
-    if type(rw_native_style_ranged) == "function" then
-        rw_native_style_ranged(S.shot_spell)
-    end
+    -- Not styled as a ranged spell for the client: that would play the bow's cast clips on the
+    -- shooter when the arrow lands. The client flies the arrow and plays the draw itself.
     S.shot_ready = S.ready and ensure_strike_row(S.shot_spell, S.shot_row, "shots")
 end
 
@@ -1517,15 +1528,75 @@ local function broke_cover(player, state)
     end
 end
 
--- SHOT <target guid> <draw, thousandths> <head 0|1>: one shot of the ranged-slot weapon at a
--- unit the client aimed at, drawn that far, with the crosshair on its head or not. The
--- damage is the ranged roll (ammunition and attack power in) through the target's armour, cast
--- as the shot spell, which flies, checks line of sight and may be cast on the move. Shots come
--- no faster than K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
-local function on_shot(player, state, fields)
+-- An arrow of `state`'s player arrives on the unit it was loosed at. The damage is rolled now:
+-- the ranged roll (ammunition and attack power in) by the draw and the head, through the target's
+-- armour, cast as the shot spell. A creature that has not caught on takes a sneak attack, and
+-- the hit takes the player out of hiding: this is the first moment a shot does (owner,
+-- 2026-12-06). A target that died or left meanwhile is a miss, and a miss keeps the hiding.
+local function land_shot(player, state, shot)
     local S = RUSTWRATH_SOULS.strike_spell
-    if not S.shot_ready or player:IsMounted() then
-        trace("shot refused: %s", S.shot_ready and "mounted" or "the shot spell is not loaded")
+    local map = player:GetMap()
+    local unit = map and map:GetWorldObject(shot.guid)
+    if not unit or not unit:IsAlive() or not unit:IsInWorld() then
+        trace("shot at %s found nothing: the target is gone", shot.key)
+        return
+    end
+    local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
+    local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
+    local roll = lo + math.random() * (hi - lo)
+    roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * shot.draw) * (shot.head and K.SHOT_HEAD or 1)
+    -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
+    -- Judged as the arrow lands: a second arrow behind the one that gave the player away is none.
+    local sneak = state.hidden and unaware(state, unit)
+    if sneak then
+        roll = roll * K.SNEAK_MULTIPLIER
+        send(player, "SNEAK\t" .. shot.key)
+    end
+    local through = 1 - armor_reduction(player, unit)
+    local damage = math.max(1, math.floor(roll * through + 0.5))
+    -- The script's own crit while the core cannot roll it (strike_spell.core_crits).
+    local crit = false
+    if not S.core_crits(S.shot_spell) then
+        local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
+        crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+        if crit then
+            damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+        end
+    end
+    trace("shot %s lands: drawn %.2f%s%s, roll %.1f, armour lets %.2f%s -> %d", shot.key, shot.draw,
+        shot.head and ", headshot" or "", sneak and ", sneak attack" or "", roll, through,
+        crit and ", critical" or "", damage)
+    -- As a swing's (strike_spell.deliver): the spell, or the raw damage when it cannot be cast
+    -- (stunned, mid-cast, the row not loaded), so an arrow that arrives never loses its damage.
+    local landing = { key = shot.key, landed = false }
+    if S.shot_ready and not player:IsCasting() then
+        S.delivering = landing
+        local ok, err = pcall(function()
+            player:CastCustomSpell(unit, S.shot_spell, false, damage)
+        end)
+        RUSTWRATH_SOULS.strike_spell.delivering = nil
+        if not landing.landed then
+            trace("shot spell on %s did not land (%s); raw damage", shot.key, ok and "cast refused" or tostring(err))
+        end
+    end
+    if not landing.landed then
+        player:DealDamage(unit, damage, true)
+    end
+    -- The hit landed: out of hiding, as after a swing that landed.
+    unhide(player, state, true)
+end
+
+-- SHOT <target guid> <draw, thousandths> <head 0|1> [aimed 0|1]: one shot of the ranged-slot
+-- weapon at a unit the client aimed at, drawn that far, with the crosshair on its head or not.
+-- The client flies the arrow; this holds the hit until it would arrive (K.SHOT_SPEED) and lands
+-- it then (land_shot). Nothing here breaks hiding or starts the fight: the draw, the release and
+-- the flight keep both. A shot not aimed (from the hip, or at a locked target) reaches
+-- K.SHOT_HIP_RANGE_YARDS, an aimed one K.SHOT_RANGE_YARDS; a client that does not say is taken
+-- as aiming. A target out of sight behind scenery is not hit. Shots come no faster than
+-- K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
+local function on_shot(player, state, fields)
+    if player:IsMounted() then
+        trace("shot refused: mounted")
         return
     end
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
@@ -1546,8 +1617,9 @@ local function on_shot(player, state, fields)
         trace("shot refused: %d ms after the last, pace %d", now - state.shot_at, pace)
         return
     end
+    local reach = fields[5] == "0" and K.SHOT_HIP_RANGE_YARDS or K.SHOT_RANGE_YARDS
     local unit
-    for _, u in ipairs(player:GetUnfriendlyUnitsInRange(K.SHOT_RANGE_YARDS) or {}) do
+    for _, u in ipairs(player:GetUnfriendlyUnitsInRange(reach) or {}) do
         if key(u:GetGUID()) == fields[2] then
             unit = u
             break
@@ -1555,49 +1627,37 @@ local function on_shot(player, state, fields)
     end
     if not unit or not unit:IsAlive() then
         trace("shot refused: %s is %s", tostring(fields[2]),
-            unit and "dead" or ("not an attackable unit within " .. K.SHOT_RANGE_YARDS .. " yd"))
+            unit and "dead" or ("not an attackable unit within " .. reach .. " yd"))
         return
     end
     local last = state.shot_at
     state.shot_at = now
-    local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
-    local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
-    local roll = lo + math.random() * (hi - lo)
+    -- Scenery in the way takes the arrow: no hit, and the hiding stays.
+    if player:IsWithinLoS(unit) == false then
+        trace("shot at %s struck scenery: no line of sight", fields[2])
+        return
+    end
     -- The draw: no further than the time since the last shot allows.
     local draw = math.max(0, math.min(1, (tonumber(fields[3]) or 0) / 1000))
     if last then
         draw = math.min(draw, (now - last) / K.SHOT_FULL_MS)
     end
-    local head = fields[4] == "1"
-    roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * draw) * (head and K.SHOT_HEAD or 1)
-    -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
-    local sneak = state.hidden and unaware(state, unit)
-    if sneak then
-        roll = roll * K.SNEAK_MULTIPLIER
-        send(player, "SNEAK	" .. key(unit:GetGUID()))
-    end
-    local through = 1 - armor_reduction(player, unit)
-    local damage = math.max(1, math.floor(roll * through + 0.5))
-    -- The script's own crit while the core cannot roll it (strike_spell.core_crits).
-    local crit = false
-    if not S.core_crits(S.shot_spell) then
-        local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
-        crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
-        if crit then
-            damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+    local shot = { guid = unit:GetGUID(), key = fields[2], draw = draw, head = fields[4] == "1" }
+    local flight = math.max(1, math.floor(math.min(K.SHOT_FLIGHT_MAX_MS,
+        K.SHOT_RELEASE_MS + (player:GetDistance(unit) or 0) / K.SHOT_SPEED * 1000)))
+    trace("shot %s loosed: drawn %.2f%s, %d ms in the air", shot.key, draw,
+        shot.head and ", at the head" or "", flight)
+    local k = key(player:GetGUID())
+    CreateLuaEvent(function()
+        local st = souls[k]
+        local shooter = st and GetPlayerByGUID(st.guid)
+        if shooter and shooter:IsInWorld() and shooter:IsAlive() then
+            local ok, err = pcall(land_shot, shooter, st, shot)
+            if not ok then
+                trace("shot on %s failed: %s", shot.key, tostring(err))
+            end
         end
-    end
-    trace("shot %s: drawn %.2f%s%s, roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), draw,
-        head and ", headshot" or "", sneak and ", sneak attack" or "", roll, through,
-        crit and ", critical" or "", damage)
-    -- Out of hiding, as a swing that landed.
-    unhide(player, state, true)
-    local ok, err = pcall(function()
-        player:CastCustomSpell(unit, S.shot_spell, false, damage)
-    end)
-    if not ok then
-        trace("shot on %s failed: %s", key(unit:GetGUID()), tostring(err))
-    end
+    end, flight, 1)
 end
 
 local function on_addon(event, sender, msg_type, prefix, msg, target)
