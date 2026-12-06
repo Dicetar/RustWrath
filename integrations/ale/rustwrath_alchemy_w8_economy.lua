@@ -167,7 +167,7 @@ local ROWS = {
         effect = "When you die an essence rises that grants part of your power to whoever takes it",
         harmful = false },
     { id = "mana_crystallisation", anchor = "earth", name = "Mana Crystallisation",
-        effect = "Your maximum mana slowly shrinks and spent mana drops as crystal shards anyone can pick up",
+        effect = "Your maximum mana slowly shrinks and spent mana drops as crystal shards anyone can pick up (a creature loses mana to the brewer at once)",
         ward = "Fluid Veins - your maximum mana cannot be reduced", harmful = true },
     { id = "matter_eater", anchor = "earth", name = "Matter Eater",
         effect = "You can eat loose ground junk with /eat to restore a little health",
@@ -176,7 +176,7 @@ local ROWS = {
         effect = "Vendor food and drink give you nothing while player-made food gives double",
         harmful = false },
     { id = "soured_tongue", anchor = "decay", name = "Soured Tongue",
-        effect = "All food and drink you take turns vile and makes you sick",
+        effect = "All food and drink you take turns vile and makes you sick (a creature heals poorly and attacks slowly)",
         ward = "Sweetened - your food and drink buffs are stronger", harmful = true },
     { id = "fey_mood", anchor = "chaos", name = "Fey Mood",
         effect = "You fixate on one gatherable material - gathering it empowers you but ignoring it brings frenzy",
@@ -1373,8 +1373,23 @@ end
 def("conserved_essence", conserved)
 
 -- L19 Mana Crystallisation: maximum mana shrinks; spent mana drops as a shard.
-local function manacryst(u, s, amt, ms)
+local function manacryst(u, s, amt, ms, brew)
     if not is_player(u) then
+        -- A creature (it did nothing there until 2026-12-06): a share of its mana crystallises at
+        -- once, 10% of its pool per strength and at most 90%, and the shards go to the brewer as
+        -- mana. A creature without mana has nothing to crystallise.
+        if is_creature(u) and u:GetMaxPower(0) > 0 then
+            local take = math.min(u:GetPower(0), math.floor(u:GetMaxPower(0) * math.min(0.9, s * 0.1)))
+            if take > 0 then
+                u:ModifyPower(-take, 0)
+                local by = brew and (brew.by or brew.brewer)
+                local b = by and u:GetMap():GetWorldObject(by)
+                if b and is_player(b) then
+                    b:ModifyPower(take, 0)
+                    tell(b, "Its mana crystallises; you gather the shards.")
+                end
+            end
+        end
         return
     end
     local st = begin("cryst", u, ms)
@@ -1432,6 +1447,13 @@ def("hand_cooked_flavor", hand_cooked)
 -- L22 Soured Tongue: any food or drink taken turns into sickness.
 local function soured(u, s, amt, ms)
     if not is_player(u) then
+        -- A creature does not eat (it did nothing there until 2026-12-06): it is simply sick.
+        -- Healing does 6% less to it per strength, at most 60%, and it attacks 3% slower per
+        -- strength, at most 30%.
+        if is_creature(u) then
+            put(u, "heal_taken_pct", -math.min(60, s * 6), ms)
+            put(u, "melee_haste", -math.min(30, s * 3), ms)
+        end
         return
     end
     local st = begin("sour", u, ms)

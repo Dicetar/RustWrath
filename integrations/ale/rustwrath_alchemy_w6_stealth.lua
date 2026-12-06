@@ -405,7 +405,7 @@ local ROWS = {
     { id = "mirror_keep", anchor = "light", name = "Mirror Keep", effect = "Slips into a mirror layer with its group; the foe it has selected is dragged in unarmed" },
     { id = "ghostwalk", anchor = "shadow", name = "Ghostwalk", effect = "Spectral: attacks often miss it, but it cannot attack, loot or open anything", ward = "Mist Hook: hostile ghosts near you are pulled out of the mist" },
     { id = "shade_phase", anchor = "shadow", name = "Shade-Phase", effect = "Physical blows pass through it and its own pass through everything; staying thin strips its buffs", ward = "Corporeal: you cannot be phased, and phased foes near you become hittable" },
-    { id = "pillar_drift", anchor = "motion", name = "Pillar Drift", effect = "Every few seconds it slips into another version of the area with other foes in it", ward = "Anchored Here: you cannot be phased away", harmful = true },
+    { id = "pillar_drift", anchor = "motion", name = "Pillar Drift", effect = "Every few seconds it slips into another version of the area with other foes in it (a creature is banished a moment)", ward = "Anchored Here: you cannot be phased away", harmful = true },
     { id = "mystery_book", anchor = "motion", name = "Mystery Book", effect = "Pulled into a pocket room until it finds the hidden clue; a creature is banished a moment", harmful = true },
     { id = "shadow_toll", anchor = "shadow", name = "Shadow Toll", effect = "Safe in daylight, but heavy shadow damage every second indoors or at night", ward = "Shade Cloak: a shield that holds only indoors or at night", harmful = true },
     { id = "shadowless", anchor = "light", name = "Shadowless", effect = "Daylight, fires and holy spells burn it; indoors and at night it is safe and sees well", harmful = true },
@@ -422,7 +422,7 @@ local ROWS = {
     { id = "instant_disguise", anchor = "mind", name = "Instant Disguise", effect = "Looks like a keg, haystack, crate or barrel, ignored while still; each move swaps the prop" },
     { id = "shadowcrawl", anchor = "shadow", name = "Shadowcrawl", effect = "A fast, low shadow that cannot be noticed but cannot attack or cast" },
     { id = "ashen_kill", anchor = "shadow", name = "Ashen Kill", effect = "Creatures it kills crumble to ash once looted" },
-    { id = "clamour", anchor = "mind", name = "Clamour", effect = "Every action it takes makes noise, and creatures nearby come to look", ward = "Hush: your actions make no sound, and creatures notice you later", harmful = true },
+    { id = "clamour", anchor = "mind", name = "Clamour", effect = "Every action it takes makes noise, and creatures nearby come to look (a creature takes more damage)", ward = "Hush: your actions make no sound, and creatures notice you later", harmful = true },
     { id = "silent_casting", anchor = "shadow", name = "Silent Casting", effect = "Its spells show no cast bar or casting until they land", ward = "Loud Magic: you see and hear every silent cast" },
     { id = "wordless_flight", anchor = "motion", name = "Wordless Flight", effect = "Makes no sound: no chat, no combat text for others, and creatures notice it later" },
     { id = "black_dog_blood", anchor = "life", name = "Black Dog Blood", effect = "Stealth, invisibility, disguises and shapeshifts are torn off and cannot be put back on for a while", harmful = true },
@@ -1046,6 +1046,15 @@ end)
 -- one denizen, met the first time the player drifts into it.
 
 define("pillar_drift", function(u, s, amt, d)
+    if is_creature(u) then
+        -- A creature has no other version of the area to meet (it did nothing there until
+        -- 2026-12-06): it slips out of this one for a moment, banished as by Mystery Book, for 2 s
+        -- plus 0.4 s per strength and at most 6 s.
+        if not is_boss(u) and not is_trigger(u) then
+            cast(u, "w6s_banish", 0, math.min(6000, math.floor(2000 + s * 400)))
+        end
+        return
+    end
     if not is_player(u) or not F.phasable(u) then
         return
     end
@@ -1809,6 +1818,14 @@ end
 -- spot.
 
 define("clamour", function(u, s, amt, d)
+    if is_creature(u) then
+        -- A creature that cannot move quietly gives every blow away (it did nothing there until
+        -- 2026-12-06): it takes 3% more damage per strength, at most 30%.
+        if not is_trigger(u) then
+            cast(u, "dmg_taken_pct", math.min(30, s * 3), span(d, 30000))
+        end
+        return
+    end
     if not is_player(u) or in_instance(u) then
         return
     end

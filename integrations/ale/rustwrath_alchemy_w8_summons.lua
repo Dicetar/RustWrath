@@ -1661,7 +1661,7 @@ def("glimmer", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("glimmer", u, ms, "w8_mark_glimmer")
     st.amt, st.s = amt, s
-    E.cast(u, "w8_spell_power", s * 4 + u:GetLevel(), ms)
+    E.cast(u, "w8_spell_power", s * u:GetLevel() * 0.3 + u:GetLevel(), ms)
     E.cast(u, "w8_spell_crit", E.pct(s, 1, 10), ms)
     every(u, "glimmer", 10000, function(x, cur)
         if not C.E.wisp or not F.hostile_ok(x) then
@@ -1674,7 +1674,7 @@ end, function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("glimmer_ward", u, ms, "w8_mark_glimmer")
     st.s = s
-    E.cast(u, "w8_spell_power", s * 4 + u:GetLevel(), ms)
+    E.cast(u, "w8_spell_power", s * u:GetLevel() * 0.3 + u:GetLevel(), ms)
     E.cast(u, "w8_spell_crit", E.pct(s, 1, 10), ms)
     every(u, "glimmer_ward", 10000, function(x, cur)
         if not C.E.wisp then
@@ -2460,7 +2460,7 @@ def("chattering_ancients", function(u, s, amt, d)
     local ms = span(d, C.LIFE_CAP)
     local st = begin("ancients", u, ms, "w8_mark_ancients")
     st.amt, st.s = amt, s
-    E.cast(u, "w8_spell_power", s * 2, ms)
+    E.cast(u, "w8_spell_power", s * u:GetLevel() * 0.2, ms)
     E.cast(u, "w8_spell_crit", E.pct(s, 1, 10), ms)
     st.next_cast, st.next_whisper, st.next_argue = now() + 8000, now() + 20000, now() + 15000
     every(u, "ancients", 1000, function(x, cur)

@@ -28,9 +28,11 @@ Rows built (the tint/black part of each; the server-side half a row needed is si
 - E42 Retro Sight       grey-blue wash (pixelation left out).
 
 Rows that needed more than tint/black (E2, E3, E5, E8, E9, E11, HUD/minimap/nameplate rows) are
-not here. Every effect lands on players only: a creature has no client screen, so the harmful
-forms are no-ops on creatures. Harmful forms land on the brewer or a foe, never on another ally
-through a splash. All auras carry a real, bounded duration; a black screen on a player is at most
+not here. The screen half lands on players only: a creature has no client screen. So that the
+six harmful rows are worth throwing at a creature (they were no-ops there until 2026-12-06), a
+creature gets what losing that sense would do to it, through the engine's own shapes: blinded
+(misses), terrified (flees), lost (wanders), drowsy (attacks slowly) or dulled (hits weaker); see
+`on_creature`. Harmful forms land on the brewer or a foe, never on another ally through a splash. All auras carry a real, bounded duration; a black screen on a player is at most
 four seconds, and no aura ever blocks the UI or logging out.
 
 How it plugs in (the engine's Extension API, end of rustwrath_alchemy_effects.lua):
@@ -237,18 +239,18 @@ local ROWS = {
     { id = "pleroma_glimpse", anchor = "light", name = "Pleroma Glimpse",
         effect = "A gold flash of the true world; the illusions themselves stay (a server limit)" },
     { id = "blindmind", anchor = "shadow", name = "Blindmind",
-        effect = "Its eyes go black for a few seconds: it must act blind", harmful = true },
+        effect = "Its eyes go black for a few seconds: it must act blind (a creature misses most blows)", harmful = true },
     { id = "sense_cutoff", anchor = "shadow", name = "Sense Cutoff",
-        effect = "Sight, sound and nameplates are cut off; it must act blind", harmful = true,
+        effect = "Sight, sound and nameplates are cut off; it must act blind (a creature loses its targets and stands lost)", harmful = true,
         ward = "Lantern Mind: your sight cannot be blacked out" },
     { id = "nightmare_overlay", anchor = "mind", name = "Nightmare Overlay",
-        effect = "The world runs red and hellish for a while", harmful = true },
+        effect = "The world runs red and hellish for a while (a creature flees it)", harmful = true },
     { id = "dark_call", anchor = "mind", name = "Dark Call",
-        effect = "A distant mind overlays the world in violet (the drift is left out)", harmful = true },
+        effect = "A distant mind overlays the world in violet (a creature wanders after the call)", harmful = true },
     { id = "heavy_lids", anchor = "time", name = "Heavy Lids",
-        effect = "The screen blinks shut, more and more often, as if it has not slept", harmful = true },
+        effect = "The screen blinks shut, more and more often, as if it has not slept (a creature attacks slowly)", harmful = true },
     { id = "retro_sight", anchor = "chaos", name = "Retro Sight",
-        effect = "Colours wash out to a grey-blue haze (pixelation is left out)", harmful = true },
+        effect = "Colours wash out to a grey-blue haze (a creature hits weaker)", harmful = true },
 }
 
 local SKIP, HARMFUL = {}, {}
@@ -295,6 +297,16 @@ local function define(id, apply, ward)
     E.define(id, guarded(apply), ward and guarded(ward) or nil)
 end
 
+-- What a harmful screen effect does to a creature, which has no screen: the engine shape `k` at
+-- `amount`, for `ms`. Returns true when `u` is a creature (handled here).
+local function on_creature(u, k, amount, ms)
+    if not u or u:GetTypeId() ~= 3 then
+        return false
+    end
+    cast(u, k, amount, ms)
+    return true
+end
+
 -- E1: the grey wash lands on any player; fear and horror immunity only on the brewer's side.
 define("one_colour", function(u, s, amt, d, brew)
     if not is_player(u) then
@@ -316,6 +328,10 @@ define("pleroma_glimpse", function(u, s, amt, d, brew)
 end)
 
 define("blindmind", function(u, s, amt, d, brew)
+    -- A blinded creature swings wild: -8% to hit per strength, at most -75%.
+    if on_creature(u, "hit_chance", -math.min(75, s * 8), bounded(d, 4000, 12000)) then
+        return
+    end
     if not self_or_foe(u, brew) then
         return
     end
@@ -323,6 +339,12 @@ define("blindmind", function(u, s, amt, d, brew)
 end)
 
 define("sense_cutoff", function(u, s, amt, d, brew)
+    -- A creature cut off from its senses loses its targets and stands lost for a moment.
+    if u and u:GetTypeId() == 3 then
+        cast(u, "gloom", -math.min(30, s * 5), bounded(d, 4000, 15000))
+        cast(u, "confuse", 0, math.min(6000, 1500 + s * 400))
+        return
+    end
     if not self_or_foe(u, brew) or holds(u, "w9_mk_lantern") then
         return
     end
@@ -335,6 +357,10 @@ end, function(u, s, amt, d, brew)
 end)
 
 define("nightmare_overlay", function(u, s, amt, d, brew)
+    -- A creature in the nightmare flees it: 1.5 s plus 0.4 s per strength, at most 6 s.
+    if on_creature(u, "fear", 0, math.min(6000, 1500 + s * 400)) then
+        return
+    end
     if not self_or_foe(u, brew) then
         return
     end
@@ -342,6 +368,10 @@ define("nightmare_overlay", function(u, s, amt, d, brew)
 end)
 
 define("dark_call", function(u, s, amt, d, brew)
+    -- A creature that hears the call wanders after it: 1.5 s plus 0.4 s per strength, at most 6 s.
+    if on_creature(u, "confuse", 0, math.min(6000, 1500 + s * 400)) then
+        return
+    end
     if not self_or_foe(u, brew) then
         return
     end
@@ -362,6 +392,10 @@ local function wink(p, k, gen)
 end
 
 define("heavy_lids", function(u, s, amt, d, brew)
+    -- A drowsy creature attacks slowly: -6% attack speed per strength, at most -50%.
+    if on_creature(u, "melee_haste", -math.min(50, s * 6), bounded(d, 4000, 20000)) then
+        return
+    end
     if not self_or_foe(u, brew) then
         return
     end
@@ -384,6 +418,10 @@ define("heavy_lids", function(u, s, amt, d, brew)
 end)
 
 define("retro_sight", function(u, s, amt, d, brew)
+    -- A creature seeing the world washed out hits weaker: -4% damage per strength, at most -35%.
+    if on_creature(u, "dmg_done_pct", -math.min(35, s * 4), bounded(d, 4000, 20000)) then
+        return
+    end
     if not self_or_foe(u, brew) then
         return
     end

@@ -754,8 +754,8 @@ function E.unit_amount(level)
     return 4 + 1.2 * level + 0.01 * level * level
 end
 
--- Higher tiers last longer: the brew's duration times 0.8 + 0.08 x tier strength, so tier 1 (1.5)
--- lasts 92 percent, tier 2 (3) 104, tier 3 (5) 120, tier 4 (7) 136 and tier 5 (9) 152.
+-- Higher tiers last longer: the brew's duration times 0.8 + 0.08 x tier strength, so tier 1 (3)
+-- lasts 104 percent, tier 2 (4.5) 116, tier 3 (6) 128, tier 4 (7.5) 140 and tier 5 (9) 152.
 function E.tier_duration(tier_s)
     tier_s = math.max(1, math.min(10, tonumber(tier_s) or 3))
     return 0.8 + 0.08 * tier_s
@@ -777,7 +777,8 @@ local function knock(u, s, brew, shift, forward)
     if type(souls) == "table" and type(souls.steady) == "function" and souls.steady(u) then
         return
     end
-    local tier = (s < 2 and 1) or (s < 4 and 2) or (s < 7 and 3) or 4
+    -- By tier strength (3, 4.5, 6, 7.5, 9): tier 1 the shortest shove, tier 4 and 5 the longest.
+    local tier = (s < 3.75 and 1) or (s < 5.25 and 2) or (s < 6.75 and 3) or 4
     tier = math.max(1, tier - (shift or 0))
     local id = SHAPE_ID["knock_" .. tier]
     if not READY[id] or u:IsDead() then

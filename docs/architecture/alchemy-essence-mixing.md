@@ -250,7 +250,8 @@ Old band 811000-811999 is retired by the reset.
   Impotent drops (2% from rare and elite kills), and the reset of the old alchemy.
 - `rustwrath_alchemy_effects.lua` stays the effect engine; catalysts reach it as the brew's
   modifier entries (Ward, Linger, Fierce, Spread, Echo, Delay, Sticky, Contagion, Mirror,
-  Hidden), new tier t maps to strength `{1.5, 3, 5, 7, 9}[t]`.
+  Hidden), new tier t maps to strength `{3, 4.5, 6, 7.5, 9}[t]` (`{1.5, 3, 5, 7, 9}` until
+  2026-12-06; see "Tuning pass").
 - Character tables: `rw_alch2_reagent` (guid, entry, essence, amount_known), `rw_alch2_effect`
   (guid, effect), `rw_alch2_catalyst` (guid, entry), `rw_alch2_note` (guid, entry, text); world:
   `rw_alch2_world` (seed), `rw_alch2_item` (hash, entry, kind, form, data, name).
@@ -302,3 +303,43 @@ amount. Distillation costs **5 units** of the reagent at a station; the extract'
   and catalyst lines from `CATS`/`KNOWN`.
 - Rust: render inline textures `|T<path>:<h>[:<w>]|t` in UI text (3.3.5 behaviour; today the
   donor markup draws them as text), so the essence icons are real icons at ~14 px.
+
+## Tuning pass, 2026-12-06
+
+The owner tested brews and asked for every effect to be usable in at least some situation.
+
+- **Audit.** `integrations/ale/audit/` loads the real effect engine and every wave file in a mock
+  world (lupa, Lua 5.2), uses each of the 677 effects alone at tiers 1, 3 and 5 on a level 80
+  target (a potion drunk, or a flask on a hostile creature, with a second foe and a friend near),
+  runs 20-50 s of timers with a hit and a heal every 3 s, and records every cast, damage, heal,
+  message and look with its time. `python audit.py <ale dir> <out.tsv>`, then `audit_report.py`
+  (effects that did nothing, only talked, or acted late), `audit_compact.py <tsv> <wave>` and
+  `audit_line.py <tsv> <wave>...`. It measures what an effect does on use and in a plain fight;
+  an effect that waits for a spell cast, a kill, movement or a death shows only its marker.
+- **Tier strengths** are `{3, 4.5, 6, 7.5, 9}`. Tier 1 was a sixth of tier 5 (an 8% run speed, a
+  4% slow, a 4% miss chance) and is now a third (15%, 15%, 9%). Tier 5 is unchanged. Durations
+  follow: tier 1 lasts 104% of the base's time.
+- **Cooldowns are per brew.** Every brew's use spell is the same dummy (or its form's throw
+  spell) and the core keeps cooldowns per spell, so one potion put every brew on cooldown. The
+  script now keeps the cooldown per item entry (`K.BASE_COOLDOWN` x tier) and clears the shared
+  spell's cooldown after each cast. The item shows no cooldown sweep; using it early says how
+  long is left and keeps the item.
+- **A used brew says what it does**: one chat line per effect (name, tier, effect or ward text;
+  `K.ANNOUNCE_USE`).
+- **Every harmful effect does something to a creature.** Run a second time with a hostile player
+  as the target (`audit.py <ale dir> <out.tsv> - foe-player`), the audit named the harmful
+  effects that act on a player and not on a creature: ten of 290. The six screen effects of
+  wave 9: a blinded creature misses, a nightmare makes it flee, a call makes it wander, heavy
+  lids slow its attacks, washed-out sight weakens its blows, cut-off senses leave it lost. And
+  Pillar Drift (banished a moment), Clamour (takes more damage), Mana Crystallisation (loses mana
+  to the brewer) and Soured Tongue (heals poorly, attacks slowly). Their texts say so.
+- Glimmer's and Chattering Ancients' spell power scale with level (the latter was 6-18 at 80).
+
+Left as they are: 16 effects the audit saw do nothing and 10 that only say why they did
+nothing. The ones read (Many Gods' Prayer, Underdog Banner, Mounting Burden, Magic Drought,
+Unwritten Name, Mundane Bane, Venom Kindling, Sealed Flask, and Vigor, Grit and Shade, which
+act through Souls) wait for a condition the mock world does not offer: a spell cast, a stronger
+foe, a kind of creature, a poison already on the target, a summoned servant. The rest were not
+read one by one. Fusion, as a potion, works only on creatures. Damage and healing over time
+tick first after 3 s, as stock ones do. No effect's own numbers were changed beyond the ones
+named above: the tier lift moves all of them.

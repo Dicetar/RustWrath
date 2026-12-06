@@ -81,7 +81,12 @@ local K = {
     -- Tier bands: the least sets for T1..T5; a one-essence recipe needs about twice as many.
     TIER_MIN = { 1, 4, 8, 14, 22 },
     TIER_MIN_SINGLE = { 1, 8, 16, 28, 44 },
-    TIER_STRENGTH = { 1.5, 3, 5, 7, 9 }, -- what the effect engine gets per tier
+    -- What the effect engine gets per tier. Until 2026-12-06 it was { 1.5, 3, 5, 7, 9 }: a tier 1
+    -- brew was a sixth of a tier 5 one and too weak to notice (an 8% run speed, a 4% slow). The low
+    -- tiers are lifted so the weakest brew is a third of the strongest; tier 5 is unchanged.
+    TIER_STRENGTH = { 3, 4.5, 6, 7.5, 9 },
+    -- Using a brew says what each of its effects does (there are 677; nobody knows them by name).
+    ANNOUNCE_USE = true,
 
     -- Reagent amounts per unit.
     AMOUNT_MIN = -5, AMOUNT_MAX = 10,
@@ -1967,6 +1972,25 @@ local function report_not_live(player, notes)
     say(player, "Not live yet, so they did nothing: " .. table.concat(names, ", ") .. ".")
 end
 
+-- One chat line per effect of a brew that was just used: its name, tier and what it does (the
+-- ward text under the Ward modifier).
+local function describe_use(player, item)
+    if not K.ANNOUNCE_USE or item.kind ~= "brew" then
+        return
+    end
+    local warded = false
+    for _, m in ipairs(item.mods or {}) do
+        warded = warded or m == "ward"
+    end
+    for _, e in ipairs(item.effects or {}) do
+        local def = C.effect[e.id]
+        if def then
+            local text = warded and def.ward or def.effect
+            say(player, string.format("%s T%d%s", def.name or e.id, e.tier or 1, text and (": " .. text) or ""))
+        end
+    end
+end
+
 -- Cooldowns. Every brew shares one use spell (the self dummy, or its form's throw) and the core
 -- keeps a cooldown per spell, so one brew drunk put every brew on cooldown (owner, 2026-12-06).
 -- The cooldown is kept here instead, per brew, and the spell's own is cleared after each cast.
@@ -2070,6 +2094,7 @@ on_item_use = function(_, player, item_obj)
                 return false
             end
             PENDING[player:GetGUIDLow()] = { brew = brew, base = item.form, entry = entry }
+            describe_use(player, item)
             return
         elseif item.form == "flask" or item.form == "smoke" then
             local reach = item.form == "flask" and 25 or 20
@@ -2097,6 +2122,7 @@ on_item_use = function(_, player, item_obj)
             notes = E.apply(who, brew)
         end
     end
+    describe_use(player, item)
     start_cooldown(player, entry)
     if not THROWN[entry] then
         clear_use_spell(player, 18282)
