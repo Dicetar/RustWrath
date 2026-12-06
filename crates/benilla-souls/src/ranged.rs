@@ -21,8 +21,8 @@
 //!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
 //!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose
 //!   (`bolts::hold_draw`: the animation driver's cast-hold slot).
-//!   Letting go looses the shot with the stock fire clip. How long it was held past the draw
-//!   is its strength ([`draw_strength`]): none under [`QUICK_DRAW_SECONDS`], full at
+//!   Letting go looses the shot with the stock fire clip. How long it was held from the
+//!   press is its strength ([`draw_strength`]): none under [`QUICK_DRAW_SECONDS`], full at
 //!   [`FULL_DRAW_SECONDS`]; the script turns that into damage.
 //! - **The cycle** (owner, 2026-12-06): a shot is a whole draw, release and recovery, and no
 //!   other begins inside it. The Load clip plays out before anything is loosed: a tap looses
@@ -201,10 +201,12 @@ const RETICLE_YARDS: f32 = 1.0;
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
 
-/// A complete draw held no longer than this has no strength yet: a tap's shot.
+/// A draw held no longer than this from its press has no strength yet.
 const QUICK_DRAW_SECONDS: f32 = 0.2;
-/// ESTIMATE: a complete draw held this long is at full strength. Both are counted at the
-/// weapon's attack speed, from the moment the Load clip has run out.
+/// ESTIMATE: a draw held this long from its press is at full strength. The Load clip's own
+/// time counts: for two pushes on 2026-12-06 the count began only when that clip had run out,
+/// so an ordinary full draw came out at no strength (0.7 of the roll for 1.7; the owner: "bow
+/// damage dropped significantly"). Both are counted at the weapon's attack speed.
 const FULL_DRAW_SECONDS: f32 = 1.0;
 /// A Load or fire clip the model does not name runs this long, seconds, and looses its arrow
 /// this share of the way in.
@@ -318,7 +320,8 @@ pub(super) fn dodge_gate(t: f32) -> Option<bool> {
     draw.loosed.map(|_| t >= draw.cancel_at)
 }
 
-/// How far a complete draw held `held` seconds more was drawn: 0 for a tap, 1 for a full draw.
+/// How far a draw held `held` seconds from its press was drawn: 0 for none, 1 for a full
+/// draw. A tap is held as long as the Load clip runs, since a shot looses no sooner.
 fn draw_strength(held: f32) -> f32 {
     ((held - QUICK_DRAW_SECONDS) / (FULL_DRAW_SECONDS - QUICK_DRAW_SECONDS)).clamp(0.0, 1.0)
 }
@@ -909,10 +912,10 @@ pub(super) fn ranged_stance(
                 }
                 draw.hold_at = t + HOLD_CLIP_SECONDS;
             }
-            let Some(ready) = draw.ready.filter(|_| draw.let_go) else {
+            if draw.ready.is_none() || !draw.let_go {
                 benilla_app::live::set_var(DRAW, draw);
                 return;
-            };
+            }
             // Loosed: the fire clip plays whether or not anything is there to hit, its release key
             // takes the arrow off the string and sends the one arrow off, and the recovery runs.
             let (length, release) = clips
@@ -936,7 +939,9 @@ pub(super) fn ranged_stance(
             if let Some((.., fire)) = clips {
                 play(fire);
             }
-            drawn = Some(draw_strength((t - ready) * rate));
+            // The strength counts from the press, the draw's own clip included, at the
+            // weapon's attack speed (which that clip plays at).
+            drawn = Some(draw_strength((t - since) * rate));
         }
     } else if !input.just_pressed(light) || t - *last_shot < pace {
         return;
