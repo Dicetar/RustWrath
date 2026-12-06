@@ -441,6 +441,13 @@ pub(super) fn resolve_hits(
                 }
             }
         }
+        // A hit that lands stands a crouched body up, as the swing itself did before: the
+        // crouch (and the hiding the server keeps for it) lasts through the wind-up and a
+        // swing that strikes nothing. The report below is queued first, so the server takes
+        // the hit, a sneak attack, before it hears that the body stood.
+        if !struck.is_empty() && souls.crouched {
+            souls.crouched = false;
+        }
         if link.reporting() && !struck.is_empty() {
             struck.sort_by(|a, b| a.0.total_cmp(&b.0));
             let guids: Vec<u64> = struck.iter().map(|(_, guid)| *guid).collect();

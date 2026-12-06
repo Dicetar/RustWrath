@@ -75,13 +75,7 @@ pub fn nock(
     store: &benilla_protocol::ObjectFields,
     items: &crate::items::Items,
 ) {
-    let display_id = store
-        .player_ammo_id()
-        .filter(|&entry| entry != 0)
-        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
-        .map(|template| template.display_info_id)
-        .filter(|&display| display != 0)
-        .unwrap_or(DEFAULT_ARROW_DISPLAY);
+    let display_id = arrow_display(store, items);
     commands
         .entity(entity)
         .try_insert(crate::creature_anim::NockedAmmo { display_id });
@@ -134,6 +128,144 @@ pub fn release_draw(commands: &mut Commands, entity: Entity) {
             unit.remove::<CastHold>();
         }
     });
+}
+
+/// The display of the item `entry`, once its template is known.
+fn item_display(entry: Option<u32>, items: &crate::items::Items) -> Option<u32> {
+    entry
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .map(|template| template.display_info_id)
+        .filter(|&display| display != 0)
+}
+
+/// The display of the ammunition `store`'s player has chosen, if any: what a gun's shot flies.
+pub fn ammo_display(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) -> Option<u32> {
+    item_display(store.player_ammo_id(), items)
+}
+
+/// The display an arrow of `store`'s player flies and is nocked with: the ammunition's, else
+/// Rough Arrow's ([`DEFAULT_ARROW_DISPLAY`]).
+pub fn arrow_display(store: &benilla_protocol::ObjectFields, items: &crate::items::Items) -> u32 {
+    ammo_display(store, items).unwrap_or(DEFAULT_ARROW_DISPLAY)
+}
+
+/// The display of the weapon in `store`'s player's ranged slot: a thrown weapon flies itself.
+pub fn thrown_display(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) -> Option<u32> {
+    item_display(store.player_visible_item_entry(RANGED_SLOT), items)
+}
+
+/// `EQUIPMENT_SLOT_RANGED`.
+const RANGED_SLOT: u8 = 17;
+
+/// What an arrow the Souls mode looses flies at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ArrowAim {
+    /// A unit: the arrow follows it, and the unit flinches as it lands.
+    Unit(Entity),
+    /// A point: the scenery in its way, or the end of its reach.
+    Point(Vec3),
+}
+
+/// Fly an arrow from `shooter` at `aim`, `speed` yards a second, with the model of
+/// `display_id` (owner, 2026-12-06: "there is no arrows visible after the shoot"). It is for show
+/// alone: the Souls shot's damage is the server script's, landed when its own clock says the
+/// arrow has arrived, and the script's spell has no visual row for the stock launcher to fly.
+/// The arrow leaves at the fire clip's release key, as a stock shot's does, or when that clip
+/// ends without one (`crate::entities::missile`).
+pub fn fly_arrow(
+    commands: &mut Commands,
+    shooter: Entity,
+    display_id: u32,
+    aim: ArrowAim,
+    speed: f32,
+) {
+    use crate::creature_anim::spell_visual::{GroundShot, MissileTarget};
+    use crate::creature_anim::{GroundList, MissileSpawn};
+    commands.queue(move |world: &mut World| {
+        let (targets, grounds) = match aim {
+            ArrowAim::Unit(unit) => (
+                vec![MissileTarget {
+                    unit,
+                    miss: None,
+                    reflect: 0,
+                }],
+                Vec::new(),
+            ),
+            ArrowAim::Point(at) => (
+                Vec::new(),
+                vec![GroundShot {
+                    at,
+                    list: GroundList::Hits(Vec::new()),
+                }],
+            ),
+        };
+        world.write_message(MissileSpawn {
+            caster: shooter,
+            // No spell: the arrival plays no impact kit, only the struck unit's flinch.
+            spell_id: 0,
+            path: None,
+            ammo_display_id: Some(display_id),
+            dest_tag: None,
+            speed,
+            school: 0,
+            harmful: true,
+            targets,
+            grounds,
+            weapon_visual: None,
+            missile_sound: None,
+            awaits_release: true,
+        });
+    });
+}
+
+/// The scenery a shot's line can strike: terrain, building walls and static doodad hulls, the
+/// set the mouse pick's occlusion trace uses (`crate::target::hover`). Units are not in it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Scenery<'w, 's> {
+    spatial: avian3d::prelude::SpatialQuery<'w, 's>,
+    occluders: Query<'w, 's, (), With<benilla_world::collision::PickOccluder>>,
+}
+
+/// A shot's line may end this far inside scenery, yards: a target that stands against a wall or
+/// in a bush's hull is still hit.
+const SCENERY_END_SLACK_YARDS: f32 = 1.0;
+/// A hull the line starts inside (nearer than this, yards) is one the shooter stands in: it is
+/// passed over, and the line is tried again without it.
+const SCENERY_START_SLACK_YARDS: f32 = 0.05;
+
+impl Scenery<'_, '_> {
+    /// Where the line from `from` to `to` first strikes scenery, if it does before `to` (less
+    /// `SCENERY_END_SLACK_YARDS`).
+    pub fn struck(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let line = to - from;
+        let length = line.length() - SCENERY_END_SLACK_YARDS;
+        let dir = Dir3::new(line).ok()?;
+        if length <= 0.0 {
+            return None;
+        }
+        let filter = benilla_world::collision::WorldCollision::body_filter();
+        // The hulls the shooter stands in, found one try at a time.
+        let mut inside: Vec<Entity> = Vec::new();
+        for _ in 0..4 {
+            let hit =
+                self.spatial
+                    .cast_ray_predicate(from, dir, length, true, &filter, &|entity| {
+                        self.occluders.contains(entity) && !inside.contains(&entity)
+                    })?;
+            if hit.distance > SCENERY_START_SLACK_YARDS {
+                return Some(from + *dir * hit.distance);
+            }
+            inside.push(hit.entity);
+        }
+        None
+    }
 }
 
 /// The bridge between the core's flight and the Souls judge.

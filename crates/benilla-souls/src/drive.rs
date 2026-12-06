@@ -195,17 +195,24 @@ pub(super) fn drive_controller(
     };
 
     // Lock-on: face the target, the turn keys strafe.
+    // In the ranged stance the lock only names the enemy the shots go to (owner, 2026-12-06:
+    // the player keeps the camera, and the lock holds while the body turns and the camera
+    // looks away): the camera is not turned to it, and the body runs freely until a draw is
+    // held, which turns it to the target so the arrow leaves the way it faces. The
+    // `ranged_lock_steers` `[live]` switch gives the melee lock's hold back.
+    let drawing = souls.ranged && super::ranged::drawing();
+    let lock_steers = !souls.ranged || config.live_flag("ranged_lock_steers", false);
     let mut locked_on = false;
     // The line the held keys are read off while the body is held on a target or an aim: the
     // camera's under the free camera (what the screen shows), else the line to the target.
     let mut stance_line: Option<f32> = None;
-    if features.lock_on {
+    if features.lock_on && (lock_steers || drawing) {
         if let Some(target) = souls.lock.and_then(|entity| targets.get(entity).ok()) {
             let to = target.translation() - player.pos;
             if to.x * to.x + to.z * to.z > 0.01 {
                 let bearing = yaw_toward(to);
                 drive.face = Some(bearing);
-                if drive.free_camera {
+                if drive.free_camera && lock_steers {
                     drive.cam_yaw = Some(bearing);
                 }
             }
@@ -238,7 +245,9 @@ pub(super) fn drive_controller(
             config.live_number("aim_rise", AIM_RISE_YARDS),
         ) * aim_blend;
     }
-    if aiming && !locked_on && drive.free_camera {
+    // A draw from the hip turns the body to the camera's line as well: the assist zone is at
+    // the screen's centre, and the arrow leaves the way the body faces.
+    if (aiming || drawing) && !locked_on && drive.free_camera {
         if let Ok(cam) = cams.single() {
             drive.face = Some(cam.yaw());
             drive.turn_keys_strafe = true;
