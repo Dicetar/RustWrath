@@ -38,18 +38,21 @@ call with no school is `Unit::DealDamage` plus a white-hit packet (mod-ale `Unit
 
 ### The fix
 
-A swing now lands as **Souls Strike, spell 857600**: a melee-class (`DefenseType` 2) physical
+A swing now lands as **Souls Strike, spell 857602**: a melee-class (`DefenseType` 2) physical
 `SCHOOL_DAMAGE` spell carrying the damage `on_hit` computed (`CastCustomSpell` base points). Its
 hit runs the core's spell-hit path, which fires aura procs and item enchant procs the way Heroic
 Strike does.
 
-The row keeps the number exactly as `on_hit` computed it:
+The row keeps the number as `on_hit` computed it, but for a critical strike: since 2026-12-06
+(owner) the row no longer carries CANT_CRIT, so the core rolls the wielder's melee crit chance
+and a crit doubles the number. `on_hit`'s trace and the swing's rage use the number before the
+crit.
 
 | Need | How |
 |---|---|
 | ER already decided the hit | `AttributesEx3` ALWAYS_HIT, `Attributes` NO_ACTIVE_DEFENSE (no miss, dodge, parry, block) |
 | ER already applied armour (`defended`) | `spell_custom_attr` ATTR0_CU_IGNORE_ARMOR (0x8000) |
-| No second crit or % bonus | `AttributesEx2` CANT_CRIT, `AttributesEx6` IGNORE_CASTER_DAMAGE_MODIFIERS |
+| No % bonus applied twice | `AttributesEx6` IGNORE_CASTER_DAMAGE_MODIFIERS |
 | The client judged reach and facing | `RangeIndex` 13, `AttributesEx2` IGNORE_LINE_OF_SIGHT, `FacingCasterFlags` 0 |
 | Talent procs, not only enchants | cast **non-triggered**: a triggered cast marks its procs `PROC_EX_INTERNAL_TRIGGERED`, which most talent procs refuse |
 | A swing never loses its damage | if the player is casting, the spell is not loaded, or the cast does not land, `DealDamage` as before |
@@ -60,13 +63,18 @@ modifiers (Shield Wall, Blessing of Sanctuary) and `PLAYER_EVENT_ON_MODIFY_SPELL
 handlers.
 
 The row is cloned from the seeded shell 856500 on the first load, the custom-attribute row is
-added, and `rw_native_apply("spell_dbc", 857600)` loads it live; the server log says
-`[souls] strike spell 857600: loaded live; swings proc`. 857601 is the off-hand strike, the same
+added, and `rw_native_apply("spell_dbc", 857602)` loads it live; the server log says
+`[souls] strike spell 857602: loaded live; swings proc`. 857603 is the off-hand strike, the same
 row with `AttributesEx3` REQUIRES_OFF_HAND_WEAPON (the core's attack type becomes the off hand):
 a dual wielder's `HIT ... off` (the left-hand chain, every other paired hit) lands through it with
 the off hand's roll, cleave and rage, and the hub gives it hand "off". Souls owns 857600-857609.
 
-ALE's SpellInfo has no id getter: the hub knows the ids it acts on (857600/857601 and the enchant
+A loaded spell cannot be loaded again with a changed row (`rw_native_apply` answers "spell
+replays are not supported"), so a change to the strike rows takes the next pair of ids.
+857600/857601 were the first pair (they could not crit) and are retired; their rows stay in
+`spell_dbc` unused.
+
+ALE's SpellInfo has no id getter: the hub knows the ids it acts on (857602/857603 and the enchant
 effect spells 860000-860099) by the SpellInfo's address (`tostring`), and every other spell is 0.
 Its `on_hit` listeners run in the confirming event (72, creature 7) with that event's own unit
 objects, because ALE invalidates an event's objects when the event returns.
@@ -114,7 +122,7 @@ magic/periodic, `spell`, `souls_swing`, `hand`) that runs through fixed stages:
 Within a stage, modifiers run by `priority`, then `owner`, never by load order. Percent stages
 multiply, so their order inside the stage does not change the result.
 
-`souls_swing` is true when the spell is 857600/857601. For those, the hub also runs the
+`souls_swing` is true when the spell is 857602/857603. For those, the hub also runs the
 handlers registered for the "melee swing" event (69), which brings alchemy's swing effects back in
 ER mode. Handlers that only want magic test `ctx.class == "magic"`.
 
@@ -154,7 +162,7 @@ in what it owns so far, not in shape:
   their own handlers; alchemy also keeps its own damage and heal chain on 66/65 (`E.on_damage`,
   `E.on_heal` in `rustwrath_alchemy_effects.lua`). The hub's handlers are one link of ALE's chain,
   in load order, until those move.
-- **Hand:** a Souls swing is 857600 main / 857601 off; a physical, non-ranged spell is a melee
+- **Hand:** a Souls swing is 857602 main / 857603 off; a physical, non-ranged spell is a melee
   weapon hit with the main hand, or the off hand when it has `REQUIRES_OFFHAND_WEAPON`; a white
   swing is the main hand unless an off-hand weapon is worn. ALE's event 69 does not say which
   hand swung, so a dual wielder's white swings have no hand.

@@ -522,6 +522,7 @@ end
 local ITEMS = {} -- entry -> { kind, form, effects, mods, vol, essence, amount, modifier, rarity, name }
 local THROWN = {} -- entry -> true: a flask, smoke or trap whose use spell is the aimed throw
 local PENDING = {} -- player guid low -> { brew, base, entry }: a throw waiting for its cast's point
+local COOL = {} -- player guid low -> { [item entry] = when it may be used again (now_ms) }
 local WINDOW = {} -- player guid low -> true: the client said HELLO this session
 local KNOW = {} -- player guid low -> knowledge cache (know())
 local STATE = { cats_ready = false, old_entries = {}, reset_max_guid = 0 }
@@ -1966,12 +1967,61 @@ local function report_not_live(player, notes)
     say(player, "Not live yet, so they did nothing: " .. table.concat(names, ", ") .. ".")
 end
 
+-- Cooldowns. Every brew shares one use spell (the self dummy, or its form's throw) and the core
+-- keeps a cooldown per spell, so one brew drunk put every brew on cooldown (owner, 2026-12-06).
+-- The cooldown is kept here instead, per brew, and the spell's own is cleared after each cast.
+local function now_ms()
+    return GetCurrTime and GetCurrTime() or os.time() * 1000
+end
+
+local function brew_cooldown(item)
+    if item.kind == "sludge" then
+        return 10000
+    end
+    local top = 1
+    for _, e in ipairs(item.effects or {}) do
+        top = math.max(top, e.tier or 1)
+    end
+    return math.floor((K.BASE_COOLDOWN[item.form] or 30000) * (1 + 0.1 * (top - 1)))
+end
+
+-- Seconds until this brew may be used again, or nil when it is ready.
+local function cooling(player, entry)
+    local mine = COOL[player:GetGUIDLow()]
+    local left = mine and mine[entry] and mine[entry] - now_ms() or 0
+    if left > 0 then
+        return math.ceil(left / 1000)
+    end
+end
+
+local function start_cooldown(player, entry)
+    local item = ITEMS[entry]
+    if not item then
+        return
+    end
+    local guid = player:GetGUIDLow()
+    COOL[guid] = COOL[guid] or {}
+    COOL[guid][entry] = now_ms() + brew_cooldown(item)
+end
+
+-- The core starts the use spell's cooldown during the cast, which comes after both hooks.
+local function clear_use_spell(player, spell_id)
+    later(player, function(p)
+        p:ResetSpellCooldown(spell_id, true)
+    end, 1)
+end
+
 on_item_use = function(_, player, item_obj)
     local entry = item_obj:GetEntry()
     local item = ITEMS[entry]
     local E = effects_api()
     if not item or not E or not catalog() or (item.kind ~= "brew" and item.kind ~= "sludge") then
         return
+    end
+    local wait = cooling(player, entry)
+    if wait then
+        say(player, string.format("%s is not ready: %d s.", item.name or "That brew", wait))
+        return false -- no cast: the item is kept
     end
     PENDING[player:GetGUIDLow()] = nil
     local who = player
@@ -2047,6 +2097,10 @@ on_item_use = function(_, player, item_obj)
             notes = E.apply(who, brew)
         end
     end
+    start_cooldown(player, entry)
+    if not THROWN[entry] then
+        clear_use_spell(player, 18282)
+    end
     report_not_live(player, notes)
 end
 
@@ -2059,11 +2113,13 @@ local function on_throw_cast(_, player, spell)
     if not base then
         return
     end
+    clear_use_spell(player, spell:GetEntry())
     local parked = PENDING[player:GetGUIDLow()]
     PENDING[player:GetGUIDLow()] = nil
     if not parked or parked.base ~= base then
         return -- a misfire already went off at the player's feet
     end
+    start_cooldown(player, parked.entry)
     local px, py, pz = player:GetX(), player:GetY(), player:GetZ()
     local x, y, z = spell:GetTargetDest()
     -- ALE returns 3 leftover stack values (not nils) when the cast has no dest: check the type.
@@ -2890,6 +2946,7 @@ local function on_login(_, player)
     local guid = player:GetGUIDLow()
     WINDOW[guid] = nil
     PENDING[guid] = nil
+    COOL[guid] = nil
     KNOW[guid] = nil
     -- The old items, in memory (a character that was online during the reset, or one restored
     -- from a backup), and the one-time notice.
@@ -2912,6 +2969,7 @@ local function on_logout(_, player)
     KNOW[guid] = nil
     WINDOW[guid] = nil
     PENDING[guid] = nil
+    COOL[guid] = nil
 end
 
 RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)

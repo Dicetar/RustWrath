@@ -9,7 +9,7 @@ which hits and heals actually landed, with which weapon.
 What the hub owns (2026-12-05, built for the T6/T7 enchants):
 - Direct damage as it is calculated, from a player or a creature attacker:
   player attacker: event 69 (a white melee swing, before armour) and event 70 (a spell hit, after
-  class mitigation; Souls swings are spell 857600);
+  class mitigation; Souls swings are spell 857602);
   creature attacker hitting a player: ALL_CREATURE events 10 (melee) and 11 (spell).
   Each becomes one context and runs through the stages.
 - Landed hits: event 72 (Unit::DealDamage, the final amount) confirms a player attacker's context;
@@ -43,8 +43,8 @@ The damage context:
   attacker (Unit), victim (Unit), attacker_player / victim_player (Player or nil), victim_guid,
   attacker_guid, amount (number), event (69, 70, 10 or 11), spell (the id of a Souls strike or an
   enchant effect spell; 0 for a white swing or any other spell, as ALE gives no spell id),
-  school (mask), class ("melee", "ranged", "magic" or "enchant"), souls_swing (spell 857600 or
-  857601), hand ("main", "off" or nil when it cannot be known; player attackers only),
+  school (mask), class ("melee", "ranged", "magic" or "enchant"), souls_swing (spell 857602 or
+  857603), hand ("main", "off" or nil when it cannot be known; player attackers only),
   victim_health_pct (before this hit), final (on_hit only: the damage dealt).
 `hand` for a white swing: the main hand unless the player wields an off-hand weapon; while dual
 wielding ALE does not say which hand swung, so it is nil. A physical, non-ranged spell counts as
@@ -76,7 +76,7 @@ local ALL_CREATURE_EVENT_ON_DAMAGE = 7
 local ALL_CREATURE_EVENT_ON_MODIFY_MELEE_DAMAGE = 10
 local ALL_CREATURE_EVENT_ON_MODIFY_SPELL_DAMAGE_TAKEN = 11
 local DIRECT_DAMAGE, SPELL_DIRECT_DAMAGE = 0, 1
-local SOULS_MAIN, SOULS_OFF = 857600, 857601
+local SOULS_MAIN, SOULS_OFF = 857602, 857603
 local ENCHANT_SPELL_FIRST, ENCHANT_SPELL_LAST = 860000, 860099
 local SLOT_OFFHAND = 16
 local ITEM_CLASS_WEAPON = 2

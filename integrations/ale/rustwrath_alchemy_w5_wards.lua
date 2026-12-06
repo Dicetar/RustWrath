@@ -1028,7 +1028,9 @@ end
 
 -- The kind of control an aura is (stun, sleep, poly, fear, charm, root, snare), or nil.
 function F.control(info)
-    local m = info:GetAllEffectsMechanicMask() or 0
+    -- The mask comes back as a 64-bit userdata, which arithmetic refuses (the aura hook failed on
+    -- every apply, found 2026-12-06): through its text to a number.
+    local m = tonumber(tostring(info:GetAllEffectsMechanicMask() or 0)) or 0
     local function has(b)
         return math.floor(m / b) % 2 == 1
     end

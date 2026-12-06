@@ -23,7 +23,7 @@ Client -> server
   HIT <mv%> <guid,guid,...> [hands] [off]   one hit window's struck units, nearest first; Elden
                                 Ring damage with cleave (hands 2: a one-handed weapon held in both;
                                 off: a dual wielder's off-hand hit, the off weapon's roll, cleave,
-                                rage and enchants through 857601)
+                                rage and enchants through 857603)
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
@@ -1083,7 +1083,7 @@ end
 
 -- Strike delivery (owner P0, 2026-12-05). `DealDamage(unit, n, true)` subtracts health and shows a
 -- white hit and nothing else (ALE UnitMethods DealDamage), so no weapon enchant, poison, talent or
--- aura proc ever fired from a Souls swing. A swing now lands as the strike spell (857600): a melee-class
+-- aura proc ever fired from a Souls swing. A swing now lands as the strike spell (857602): a melee-class
 -- physical spell carrying the damage `on_hit` worked out, so the core's spell-hit path runs the
 -- procs (Spell.cpp: ProcSkillsAndAuras, and Player::CastItemCombatSpell for melee-class spells, the
 -- way Heroic Strike procs Crusader). The row keeps the number as computed: always hits and is
@@ -1093,12 +1093,15 @@ end
 -- judged the hit). It is cast non-triggered: a triggered cast marks its procs
 -- PROC_EX_INTERNAL_TRIGGERED, which most talent procs refuse. A cast that cannot go off (stunned,
 -- mid-cast, the spell not loaded) falls back to DealDamage, so a swing never loses its damage.
--- 857600 is the main hand's swing; 857601, the off hand's (a dual wielder's left-hand chain, every
+-- 857602 is the main hand's swing; 857603, the off hand's (a dual wielder's left-hand chain, every
 -- other paired hit), is the same row with REQUIRES_OFFHAND_WEAPON, which sets the core's attack
 -- type to the off hand: its weapon's enchants and procs.
 -- template: seeded shell "Enemy Direct Damage"; delivering: { key, landed } while the spell is
 -- cast.
-RUSTWRATH_SOULS.strike_spell = { spell = 857600, off_spell = 857601, template = 856500, ready = false,
+-- A loaded spell cannot be loaded again with a changed row ("spell replays are not supported"),
+-- so a change to the rows takes the next pair of ids: 857600/857601 were the strikes that could
+-- not crit and are retired.
+RUSTWRATH_SOULS.strike_spell = { spell = 857602, off_spell = 857603, template = 856500, ready = false,
     off_ready = false, delivering = nil }
 RUSTWRATH_SOULS.strike_spell.off_row = {
     Name_Lang_enUS = "'Souls Strike (off hand)'",
@@ -1117,7 +1120,9 @@ RUSTWRATH_SOULS.strike_spell.row = {
     PreventionType = "2", -- pacify stops it, silence does not
     Attributes = tostring(0x00200000), -- NO_ACTIVE_DEFENSE
     AttributesEx = tostring(0x00000080), -- NO_REFLECTION
-    AttributesEx2 = tostring(0x20000000 + 0x00000004), -- CANT_CRIT, IGNORE_LINE_OF_SIGHT
+    -- IGNORE_LINE_OF_SIGHT. Not CANT_CRIT (0x20000000): a strike rolls the wielder's melee crit
+    -- chance and a crit doubles it, as a weapon swing's does (owner, 2026-12-06).
+    AttributesEx2 = tostring(0x00000004),
     AttributesEx3 = tostring(0x00040000), -- ALWAYS_HIT
     AttributesEx4 = "0",
     AttributesEx5 = "0",
@@ -1144,7 +1149,7 @@ local function ensure_strike_row(id, overrides, what)
     if GetSpellInfo(id) then
         -- Loaded by an earlier run. The clients must still be told its row: the client floats a
         -- spell's damage only for a spell it has a record of, and a spell this path found
-        -- already loaded was never registered for the login rows (857600 was not).
+        -- already loaded was never registered for the login rows.
         if type(rw_native_announce_spell) == "function" then
             rw_native_announce_spell(id)
         end
