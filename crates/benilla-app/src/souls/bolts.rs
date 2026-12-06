@@ -14,7 +14,7 @@ use std::collections::HashSet;
 
 use bevy::prelude::*;
 
-use crate::creature_anim::SpellGoTargets;
+use crate::creature_anim::{CastHold, SpellGoTargets};
 use crate::net::{Guid, SelfPlayer};
 
 /// A straight bolt's aim drifts toward us at most this fast (yards a second) until the server
@@ -93,6 +93,47 @@ pub fn unnock(commands: &mut Commands, entity: Entity) {
         crate::creature_anim::NockedAmmo,
         crate::creature_anim::NockLatch,
     )>();
+}
+
+/// Hold `anim_id` (a Hold clip: HoldBow 109, HoldRifle 110, HoldThrown 111) on `entity` while a
+/// Souls draw lasts, in the animation driver's cast-hold slot: full-body while the unit stands,
+/// looped on the torso over the gait while it moves, and carried across starting and stopping
+/// (owner, 2026-12-06: "moving while drawing loses the pose"). A one-shot (the Load, the fire
+/// clip) plays over it and the hold comes back when it ends. A real cast's hold is left alone;
+/// call again while the draw lasts, as a cast that began and ended meanwhile took the slot.
+pub fn hold_draw(commands: &mut Commands, entity: Entity, anim_id: u16) {
+    commands.queue(move |world: &mut World| {
+        let Ok(mut unit) = world.get_entity_mut(entity) else {
+            return;
+        };
+        let held = unit.get::<CastHold>().copied();
+        if held.is_some_and(|hold| hold.spell_id != 0 || hold.anim_id == anim_id) {
+            return;
+        }
+        unit.insert(CastHold {
+            anim_id,
+            // No spell: the mark [`release_draw`] knows its own hold by.
+            spell_id: 0,
+            // No sheath is forced: the stance's key alone draws and stows, and a hold that
+            // outlived the stance by a frame must not draw the bow again.
+            ranged: false,
+        });
+    });
+}
+
+/// End [`hold_draw`]'s hold: the draw loosed or given up. A real cast's hold stays.
+pub fn release_draw(commands: &mut Commands, entity: Entity) {
+    commands.queue(move |world: &mut World| {
+        let Ok(mut unit) = world.get_entity_mut(entity) else {
+            return;
+        };
+        if unit
+            .get::<CastHold>()
+            .is_some_and(|hold| hold.spell_id == 0)
+        {
+            unit.remove::<CastHold>();
+        }
+    });
 }
 
 /// The bridge between the core's flight and the Souls judge.

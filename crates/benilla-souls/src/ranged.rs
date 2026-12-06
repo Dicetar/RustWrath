@@ -13,11 +13,15 @@
 //! - **The draw** (owner, 2026-12-06: "bows must at least have bowstring drawing animation",
 //!   "i cant draw it stronger"): the script's shot is drawn, not snapped. Pressing light
 //!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
-//!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose.
+//!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose
+//!   (`bolts::hold_draw`: the animation driver's cast-hold slot).
 //!   Letting go looses the shot with the stock fire clip. How long it was held is its strength
 //!   ([`draw_strength`]): a snap shot under [`QUICK_DRAW_SECONDS`], a full draw at
-//!   [`FULL_DRAW_SECONDS`]; the script turns that into damage. The clips are whole-body stock
-//!   clips: a body that walks while it draws shows its walk, not the draw.
+//!   [`FULL_DRAW_SECONDS`]; the script turns that into damage.
+//! - **Drawing on the move** (owner, 2026-12-06: "moving while drawing loses the pose - this
+//!   is bad"): standing, the clips are whole-body. Moving, the driver plays them on the torso
+//!   over the gait, the held draw carries across a start and a stop, and the retarget keeps
+//!   its Elden Ring legs under that stock upper body ([`draw_clip`], `retarget`).
 //! - **Headshots**: aiming, a shot whose crosshair line passes through the target's head
 //!   ([`headshot`], off the unit's overhead anchor) is reported as one, for the script's bonus.
 //! - **Aiming** (owner, 2026-12-06: "add aiming mode for bow on rmb hold"): with the stance
@@ -111,9 +115,8 @@ const RETICLE_TICK_DEGREES: f32 = 0.55;
 const QUICK_DRAW_SECONDS: f32 = 0.2;
 /// ESTIMATE: a draw held this long is a full draw (the stock LoadBow clip runs about as long).
 const FULL_DRAW_SECONDS: f32 = 1.0;
-/// The Load clip has run and the Hold clip takes over this long into a draw...
-const LOAD_CLIP_SECONDS: f32 = 1.0;
-/// ...and is played again this often, so a long hold keeps the pose.
+/// The held draw is asked of the driver again this often (`bolts::hold_draw`): a real cast
+/// that began and ended meanwhile took its slot.
 const HOLD_CLIP_SECONDS: f32 = 0.7;
 /// The head is this share of the body's height below the overhead anchor, and this share of
 /// the height in radius (not less than the floor, yards): a humanoid's is about a quarter yard.
@@ -125,7 +128,7 @@ const HEAD_RADIUS_FLOOR_YARDS: f32 = 0.22;
 const DRAW: &str = "souls.bow_draw";
 
 benilla_app::live_state! {
-    /// A draw in progress: when the press began it, and when the Hold clip is next due.
+    /// A draw in progress: when the press began it, and when its hold is next asked for.
     #[derive(Clone, Default)]
     struct BowDraw {
         since: Option<f32>,
@@ -144,6 +147,12 @@ fn draw_clips(ranged: Option<(u8, u8)>) -> Option<(u16, u16, u16)> {
     }
 }
 
+/// Whether `anim` is one of a draw's stock clips ([`draw_clips`]): on the torso over a moving
+/// body, the retarget keeps its own legs under it.
+pub(super) fn draw_clip(anim: u16) -> bool {
+    matches!(anim, 46 | 49 | 105..=107 | 109..=112)
+}
+
 /// How far a draw held for `held` seconds was drawn: 0 for a snap shot, 1 for a full draw.
 fn draw_strength(held: f32) -> f32 {
     ((held - QUICK_DRAW_SECONDS) / (FULL_DRAW_SECONDS - QUICK_DRAW_SECONDS)).clamp(0.0, 1.0)
@@ -160,9 +169,10 @@ fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
         && (to - dir * along).length() <= (height * HEAD_RADIUS).max(HEAD_RADIUS_FLOOR_YARDS)
 }
 
-/// Give up a draw: the state cleared and the arrow off the string.
+/// Give up a draw: the state cleared, the pose let go and the arrow off the string.
 fn end_draw(commands: &mut Commands, entity: Entity) {
     benilla_app::live::set_var(DRAW, BowDraw::default());
+    bolts::release_draw(commands, entity);
     bolts::unnock(commands, entity);
 }
 
@@ -444,11 +454,13 @@ pub(super) fn ranged_stance(
                 DRAW,
                 BowDraw {
                     since: Some(t),
-                    hold_at: t + LOAD_CLIP_SECONDS,
+                    hold_at: t + HOLD_CLIP_SECONDS,
                 },
             );
-            if let Some((load, ..)) = clips {
+            // The Load plays over the hold, which takes the pose when it ends.
+            if let Some((load, hold, _)) = clips {
                 play(load);
+                bolts::hold_draw(&mut commands, entity, hold);
             }
             if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
                 bolts::nock(&mut commands, entity, &store.0, &items);
@@ -458,7 +470,7 @@ pub(super) fn ranged_stance(
         if input.down(light) {
             if t >= draw.hold_at {
                 if let Some((_, hold, _)) = clips {
-                    play(hold);
+                    bolts::hold_draw(&mut commands, entity, hold);
                 }
                 benilla_app::live::set_var(
                     DRAW,
@@ -473,6 +485,7 @@ pub(super) fn ranged_stance(
         // Let go: the fire clip plays whether or not anything is there to hit, and its `$BWR`
         // key takes the arrow off the string.
         benilla_app::live::set_var(DRAW, BowDraw::default());
+        bolts::release_draw(&mut commands, entity);
         if let Some((.., fire)) = clips {
             play(fire);
         }
@@ -619,6 +632,19 @@ mod tests {
         assert_eq!(draw_clips(Some((2, THROWN))), Some((112, 111, 107)));
         assert_eq!(draw_clips(Some((2, WAND))), None);
         assert_eq!(draw_clips(None), None);
+    }
+
+    /// Every clip of a draw is one the retarget keeps its legs under, and no gait, ready stance
+    /// or melee swing is.
+    #[test]
+    fn a_draws_clips_are_known_to_the_retarget() {
+        for sub in [BOW, GUN, CROSSBOW, THROWN] {
+            let (load, hold, fire) = draw_clips(Some((2, sub))).expect("a drawn weapon");
+            assert!(draw_clip(load) && draw_clip(hold) && draw_clip(fire));
+        }
+        for other in [0_u16, 4, 5, 16, 17, 29, 48, 108, 113] {
+            assert!(!draw_clip(other), "{other}");
+        }
     }
 
     /// A line through the head is a headshot; one through the chest, over the head or pointing

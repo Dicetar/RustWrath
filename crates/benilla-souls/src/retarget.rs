@@ -67,6 +67,10 @@ const MIN_LOCO_BLEND_SECS: f32 = 0.18;
 /// ESTIMATE: the guard's arms rise over a moving body, and the stock draw/stow ceremony takes the
 /// arms, in this long; they let go as fast.
 const UPPER_BLEND_SECS: f32 = 0.15;
+/// Live-store name of how much of the upper body the stock pose has for a bow's draw played on
+/// the torso over the locomotion, 0 to 1 (`f32`). Not a [`Retarget`] field, which would be a new
+/// layout for a value the live store can hold.
+const DRAW_UPPER: &str = "souls.draw_upper";
 /// `Item.dbc`: armour class, its shield subclass.
 const ITEM_CLASS_ARMOR: u8 = 4;
 const ARMOR_SUBCLASS_SHIELD: u8 = 6;
@@ -2064,9 +2068,13 @@ pub(super) fn drive_retarget(
                 // The stock driver may still be finishing the clip of an action that already
                 // ended (its own swing or dodge): locomotion covers that, not another one-shot.
                 let own = |id: u16| profiles.anims.values().any(|&anim| anim == id);
+                // A bow's draw on the torso is no reason to give the legs up: the locomotion
+                // plays, and the stock upper body is laid over it below.
+                let draw = |id: u16| souls.ranged && super::ranged::draw_clip(id);
                 let stock_loco = driver.is_none_or(|d| {
                     let (base, overlay) = d.playing();
-                    overlay.is_none_or(own) && base.is_some_and(|b| stands_in_for(b) || own(b))
+                    overlay.is_none_or(|id| own(id) || draw(id))
+                        && base.is_some_and(|b| stands_in_for(b) || own(b))
                 });
                 if !features.retarget_locomotion || !stock_loco {
                     return None;
@@ -2127,6 +2135,7 @@ pub(super) fn drive_retarget(
         );
     }
 
+    let was_loco = matches!(r.playing, Some(ClipKey::Loco(..)));
     // A clip change starts a blend from what was last written.
     if key != r.playing {
         r.from = r.written.clone();
@@ -2161,6 +2170,21 @@ pub(super) fn drive_retarget(
         }
     };
     r.guard_upper = approach(r.guard_upper, in_loco && souls.guarding && moving);
+    // The bow's draw (its Load, Hold and fire clips), which the stock driver plays on the torso
+    // of a moving body: the stock upper body over the locomotion's legs. Coming from the stock
+    // pose (a draw begun standing, whole-body) it is there at once, so the arms never dip into
+    // the gait's on the way.
+    let draw_over = in_loco
+        && souls.ranged
+        && driver.is_some_and(|d| d.playing().1.is_some_and(super::ranged::draw_clip));
+    let draw_upper = benilla_app::live::with_var::<f32, _>(DRAW_UPPER, |weight| {
+        *weight = if draw_over && !was_loco {
+            1.0
+        } else {
+            approach(*weight, draw_over)
+        };
+        smoothstep(*weight)
+    });
     // The model loader assigns mask groups 0/1 to bones outside the right/left arm.
     // The stock driver can finish one arm's ceremony while the other is still playing.
     for (side, weight) in r.ceremony.iter_mut().enumerate() {
@@ -2225,6 +2249,23 @@ pub(super) fn drive_retarget(
             let weight = smoothstep(r.guard_upper);
             blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, true);
         }
+        // The draw: the stock upper body, facing as the stock pose has it, over the gait's legs.
+        if in_loco && draw_upper > 0.0 {
+            let mut upper: Vec<Transform> = rig.locals.clone();
+            for b in map.bones() {
+                upper[b] = r.stock[b];
+            }
+            let lower = map.lower_bones(&rig.parents);
+            blend_upper(
+                &mut work,
+                &upper,
+                map,
+                &lower,
+                &rig.parents,
+                draw_upper,
+                true,
+            );
+        }
     }
 
     // Blend and write.
@@ -2265,6 +2306,12 @@ pub(super) fn drive_retarget(
         }
     } else {
         [0.; 2]
+    };
+    // The draw's hands hold the bow and the string where the stock pose has them.
+    let grip_weights = if in_loco {
+        grip_weights.map(|w| w * (1. - draw_upper))
+    } else {
+        grip_weights
     };
     dirty |= map.blend_grips(
         &mut rig.locals,
