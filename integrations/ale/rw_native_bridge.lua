@@ -121,6 +121,13 @@ end
 -- (the Souls strikes, which are weapon swings delivered as spells). Kept for this script load;
 -- the marking script marks again when it loads.
 local MELEE_STYLED = {}
+-- Spells the client flies as a shot of the caster's ranged weapon: the arrow, bullet or thrown
+-- model and the shooting clip (`ranged=1` sets the record's `Attributes & 0x2`, which the
+-- client reads; the server's own row does not carry the bit, which would ask for ammunition).
+local RANGED_STYLED = {}
+function rw_native_style_ranged(id)
+    RANGED_STYLED[id] = true
+end
 function rw_native_style_melee(id)
     MELEE_STYLED[id] = true
 end
@@ -129,7 +136,7 @@ local function spell_rows(first, last)
     local rows = {}
     local query = WorldDBQuery(string.format(
         "SELECT ID, Name_Lang_enUS, SchoolMask, Description_Lang_enUS, Targets, " ..
-        "ImplicitTargetA_1, RangeIndex, EffectRadiusIndex_1 " ..
+        "ImplicitTargetA_1, RangeIndex, EffectRadiusIndex_1, Speed " ..
         "FROM spell_dbc WHERE ID BETWEEN %d AND %d",
         first, last))
     if query then
@@ -141,6 +148,9 @@ local function spell_rows(first, last)
                 rows[#rows + 1] = row_text("spell_dbc", id, {
                     { "name", name },
                     { "melee", MELEE_STYLED[id] and 1 or 0 },
+                    { "ranged", RANGED_STYLED[id] and 1 or 0 },
+                    -- Yards a second, whole: a projectile's flight (0 lands at once).
+                    { "speed", math.floor((query:GetFloat(8) or 0) + 0.5) },
                     { "school_mask", query:GetUInt32(2) },
                     { "description", description and description or "" },
                     { "targets", query:GetUInt32(4) },

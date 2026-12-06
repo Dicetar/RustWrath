@@ -812,7 +812,19 @@ pub(super) fn souls_input(
     } else if dodge_press {
         rolled = true;
         match kit_now {
-            Some(kit) => resolve_dodge(kit, flags, Some(roll_load(link.load))),
+            // Under a lock or the ranged aim the drive turns the body to the held direction
+            // (`drive::ROLL_YAW`), so any held key is the front roll, in any of eight
+            // directions, and none is the backstep. Before, the four side rolls kept the body on
+            // the target and a diagonal collapsed to one of them.
+            Some(kit) => {
+                let steered = locked || (souls.ranged && er.free_camera);
+                let held = if steered && flags != 0 {
+                    move_flags::FORWARD
+                } else {
+                    flags
+                };
+                resolve_dodge(kit, held, Some(roll_load(link.load)))
+            }
             None => Some(stock_press(Press::Dodge)),
         }
     } else if !melee {

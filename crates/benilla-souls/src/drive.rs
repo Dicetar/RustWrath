@@ -21,7 +21,11 @@
 //! - **Turn rate.** Inside the kit's turn-rate windows the controller caps the frame's turn at the
 //!   window's degrees a second, so an attack tracks a target only so fast.
 //! - **Lock-on.** With a lock, the facing follows the target's bearing and the turn keys strafe;
-//!   under the free camera the camera swings round behind the body toward the target too.
+//!   under the free camera the camera swings round behind the body toward the target too. A
+//!   sprint and a roll are not held to that: the body turns to the direction the keys name and
+//!   runs or rolls that way, the camera staying on the target (owner, 2026-12-06: "roll and
+//!   sprint must be always in the pressed movement direction"). The same under the ranged
+//!   stance's aim.
 //! - **Free camera** ([`super::ErControls`]). The camera orbits on its own and movement is
 //!   camera-relative: the held keys name a bearing off the camera, the body turns toward it (fast,
 //!   not instantly) and runs forward. An action's first frames snap the facing to that bearing, so
@@ -56,6 +60,10 @@ const STEP_DEADBAND_YARDS: f32 = 0.01;
 /// An attack's step is no faster than this, yards a second: the stock run speed, so the wire
 /// shows nothing a run would not. A debt past it is carried over the next frames.
 const STEP_SPEED_CAP: f32 = 7.0;
+/// Live-store name of the yaw a roll begun under a lock or an aim is held to (`Option<f32>`): the
+/// direction its keys named when it began. Not a [`DriveTrack`] field, which would be a new
+/// layout for a value already held.
+const ROLL_YAW: &str = "souls.roll_yaw";
 /// A roll moves at its own pace, so it chases its debt this close without overshooting it.
 const ROLL_DEADBAND_YARDS: f32 = 0.03;
 /// A roll's speed never exceeds this, yards a second (a blocked roll's debt does not fling it).
@@ -179,6 +187,9 @@ pub(super) fn drive_controller(
 
     // Lock-on: face the target, the turn keys strafe.
     let mut locked_on = false;
+    // The line the held keys are read off while the body is held on a target or an aim: the
+    // camera's under the free camera (what the screen shows), else the line to the target.
+    let mut stance_line: Option<f32> = None;
     if features.lock_on {
         if let Some(target) = souls.lock.and_then(|entity| targets.get(entity).ok()) {
             let to = target.translation() - player.pos;
@@ -191,6 +202,10 @@ pub(super) fn drive_controller(
             }
             drive.turn_keys_strafe = true;
             locked_on = true;
+            stance_line = match cams.single() {
+                Ok(cam) if drive.free_camera => Some(cam.yaw()),
+                _ => drive.face,
+            };
         }
     }
     // The ranged stance aims where the camera looks: without a lock the body faces the camera's
@@ -200,8 +215,11 @@ pub(super) fn drive_controller(
             drive.face = Some(cam.yaw());
             drive.turn_keys_strafe = true;
             locked_on = true;
+            stance_line = Some(cam.yaw());
         }
     }
+    // Where the held keys point off that line: a sprint runs there and a roll goes there.
+    let stance_bearing = stance_line.and_then(|line| run_bearing(&bindings, line));
 
     // The free camera's run: the bearing the held keys name off the camera, without a lock.
     let free_bearing = cams
@@ -216,12 +234,20 @@ pub(super) fn drive_controller(
         souls.drive = DriveTrack::default();
         if let Some(bearing) = free_bearing {
             free_run(&mut drive, bearing, free_turn);
+        } else if let (true, Some(bearing)) = (souls.sprinting, stance_bearing) {
+            // A sprint under a lock or an aim leaves the strafe: the body runs where the keys
+            // point, and the lock keeps the camera (`cam_yaw` above is untouched).
+            free_run(&mut drive, bearing, free_turn);
         }
         write_drive(&mut player, drive);
         return;
     };
+    // A roll carries as far as the equipment load lets it.
+    let roll = action.kind == ActionKind::Dodge && action.name.contains("Roll");
     let mut track = souls.drive;
     if track.instance != Some(instance) {
+        // A roll begun under a lock or an aim is held to the direction its keys named.
+        benilla_app::live::set_var(ROLL_YAW, stance_bearing.filter(|_| roll));
         track = DriveTrack {
             instance: Some(instance),
             last_motion: action.motion_at(Milli::ZERO),
@@ -259,8 +285,6 @@ pub(super) fn drive_controller(
         track.debt -= Vec2::new(moved.dot(left), moved.dot(forward));
     }
     let motion = action.motion_at(frame);
-    // A roll carries as far as the equipment load lets it.
-    let roll = action.kind == ActionKind::Dodge && action.name.contains("Roll");
     let reach = if roll {
         crate::combat_kit::roll_load(link.load).distance
     } else {
@@ -322,6 +346,15 @@ pub(super) fn drive_controller(
     // Turn rate: inside a turn-rate window the whole turn (lock-on tracking included) is capped.
     if features.turn_rate && !released {
         drive.turn_rate = turn_rate_at(action, frame);
+    }
+    // A roll under a lock or an aim: the body turns to the direction the keys named at once and
+    // keeps it to the end, over the lock-on bearing and the turn lock (which would hold the
+    // facing it started with, toward the target). The lock takes the facing back after it.
+    if roll && !released {
+        if let Some(yaw) = benilla_app::live::var::<Option<f32>>(ROLL_YAW, None) {
+            drive.face = Some(yaw);
+            drive.turn_rate = None;
+        }
     }
     // The free camera: released, the body runs off the camera again; inside the action its
     // first frames snap to the held bearing and the rest track it (never through a no-turn

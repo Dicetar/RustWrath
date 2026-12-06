@@ -226,6 +226,20 @@ end
 -- The off hand's damage fields: the stock off-hand roll, its dual-wield penalty and talents in.
 K.UNIT_FIELD_MINOFFHANDDAMAGE = 6 + 0x42
 K.UNIT_FIELD_MAXOFFHANDDAMAGE = 6 + 0x43
+-- The ranged slot's: its attack time (ms), its roll with ammunition and attack power in, and
+-- the wielder's ranged crit chance.
+K.UNIT_FIELD_RANGEDATTACKTIME = 6 + 0x3A
+K.UNIT_FIELD_MINRANGEDDAMAGE = 6 + 0x7B
+K.UNIT_FIELD_MAXRANGEDDAMAGE = 6 + 0x7C
+K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
+-- The Souls shot (`SHOT`): bows, guns, thrown weapons and crossbows. A wand keeps the stock
+-- Shoot (its damage is the wand's own school).
+K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
+K.SHOT_RANGE_YARDS = 40
+K.SHOT_PACE = 0.6                -- ESTIMATE: one shot per this share of the weapon's attack time
+K.SHOT_MIN_MS = 500              -- ...and never faster than this
+K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
+K.SHOT_SPEED = 50                -- the projectile's flight, yards a second
 
 -- A unit's stock weapon hit: its main-hand roll (or, `off`, its off-hand roll), attack power
 -- included.
@@ -1111,6 +1125,17 @@ RUSTWRATH_SOULS.strike_spell.off_row = {
     Name_Lang_enUS = "'Souls Strike (off hand)'",
     AttributesEx3 = tostring(0x00040000 + 0x01000000), -- ALWAYS_HIT, REQUIRES_OFFHAND_WEAPON
 }
+-- The shot of the ranged stance (857604, `SHOT`): the same row as a ranged-class hit that
+-- flies, checks line of sight and is cast while moving. The stock Shoot and Auto Shot stop when
+-- the shooter moves, which an Elden Ring bow does not (owner, 2026-12-06).
+RUSTWRATH_SOULS.strike_spell.shot_spell = 857604
+RUSTWRATH_SOULS.strike_spell.shot_ready = false
+RUSTWRATH_SOULS.strike_spell.shot_row = {
+    Name_Lang_enUS = "'Souls Shot'",
+    DefenseType = "3", -- SPELL_DAMAGE_CLASS_RANGED: ranged procs
+    AttributesEx2 = "0", -- line of sight is checked
+    Speed = tostring(K.SHOT_SPEED),
+}
 RUSTWRATH_SOULS.strike_spell.row = {
     Name_Lang_enUS = "'Souls Strike'",
     Description_Lang_enUS = "''",
@@ -1193,6 +1218,11 @@ function RUSTWRATH_SOULS.strike_spell.ensure()
     local S = RUSTWRATH_SOULS.strike_spell
     S.ready = ensure_strike_row(S.spell, {}, "swings")
     S.off_ready = S.ready and ensure_strike_row(S.off_spell, S.off_row, "off-hand swings")
+    -- The client draws the shot as its ranged weapon's own (marked before the row is sent).
+    if type(rw_native_style_ranged) == "function" then
+        rw_native_style_ranged(S.shot_spell)
+    end
+    S.shot_ready = S.ready and ensure_strike_row(S.shot_spell, S.shot_row, "shots")
 end
 
 -- Whether the core itself rolls a strike spell's crit. It does only for a spell that was in
@@ -1470,6 +1500,65 @@ local function broke_cover(player, state)
     end
 end
 
+-- SHOT <target guid>: one shot of the ranged-slot weapon at a unit the client aimed at. The
+-- damage is the ranged roll (ammunition and attack power in) through the target's armour, cast
+-- as the shot spell, which flies, checks line of sight and may be cast on the move. Shots come
+-- no faster than K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
+local function on_shot(player, state, fields)
+    local S = RUSTWRATH_SOULS.strike_spell
+    if not S.shot_ready or player:IsMounted() then
+        return
+    end
+    local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
+    if not weapon or weapon:GetClass() ~= K.ITEM_CLASS_WEAPON or not K.SHOT_SUBCLASS[weapon:GetSubClass()] then
+        return
+    end
+    local now = now_ms()
+    local attack_ms = player:GetUInt32Value(K.UNIT_FIELD_RANGEDATTACKTIME) or 0
+    if attack_ms <= 0 then
+        attack_ms = 2000
+    end
+    local pace = math.max(K.SHOT_MIN_MS, attack_ms * K.SHOT_PACE)
+    if state.shot_at and now - state.shot_at < pace - K.SHOT_SLACK_MS then
+        return
+    end
+    local unit
+    for _, u in ipairs(player:GetUnfriendlyUnitsInRange(K.SHOT_RANGE_YARDS) or {}) do
+        if key(u:GetGUID()) == fields[2] then
+            unit = u
+            break
+        end
+    end
+    if not unit or not unit:IsAlive() then
+        return
+    end
+    state.shot_at = now
+    local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
+    local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
+    local roll = lo + math.random() * (hi - lo)
+    local through = 1 - armor_reduction(player, unit)
+    local damage = math.max(1, math.floor(roll * through + 0.5))
+    -- The script's own crit while the core cannot roll it (strike_spell.core_crits).
+    local crit = false
+    if not S.core_crits(S.shot_spell) then
+        local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
+        crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+        if crit then
+            damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+        end
+    end
+    trace("shot %s: roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), roll, through,
+        crit and ", critical" or "", damage)
+    -- Out of hiding, as a swing that landed.
+    unhide(player, state, true)
+    local ok, err = pcall(function()
+        player:CastCustomSpell(unit, S.shot_spell, false, damage)
+    end)
+    if not ok then
+        trace("shot on %s failed: %s", key(unit:GetGUID()), tostring(err))
+    end
+end
+
 local function on_addon(event, sender, msg_type, prefix, msg, target)
     if prefix ~= K.PREFIX then
         return
@@ -1524,6 +1613,8 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         on_hit(sender, state, fields)
     elseif state and verb == "CRIT" then
         on_critical(sender, state, fields[2], fields[3] == "back")
+    elseif state and verb == "SHOT" then
+        on_shot(sender, state, fields)
     elseif state and verb == "SWING" then
         on_swing(sender, fields)
     elseif state and verb == "VERDICT" then

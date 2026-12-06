@@ -137,6 +137,11 @@ fn spell_display(row: &Row) -> Option<(benilla_formats::SpellDisplay, u32)> {
         // reads, `AttributesEx3 & 0x8000`; nothing else reads it on a spell the client never
         // casts.
         attributes_ex3: if row.number("melee") != 0 { 0x8000 } else { 0 },
+        // `ranged=1`: drawn as a shot of the caster's ranged weapon, its projectile and its
+        // shooting clip borrowed from the weapon (`SpellDisplay::ranged_slot`, `Attributes &
+        // 0x2`), and `speed` its flight in yards a second (the Souls shot).
+        attributes: if row.number("ranged") != 0 { 0x2 } else { 0 },
+        speed: row.number("speed") as f32,
         ..Default::default()
     };
     Some((display, school_mask))

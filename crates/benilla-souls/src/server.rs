@@ -554,6 +554,12 @@ impl SoulsLink {
         ));
     }
 
+    /// Queue one shot of the ranged-slot weapon at `guid` (`SHOT`): the server rolls the ranged
+    /// damage and casts its own shot spell, which may be cast on the move.
+    pub(super) fn shot(&mut self, guid: u64) {
+        self.outbox.push(format!("SHOT\t{guid}"));
+    }
+
     pub(super) fn critical(&mut self, guid: u64, back: bool) {
         let suffix = if back { "\tback" } else { "" };
         self.outbox.push(format!("CRIT\t{guid}{suffix}"));

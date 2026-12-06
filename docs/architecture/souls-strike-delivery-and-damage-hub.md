@@ -84,6 +84,16 @@ row with `AttributesEx3` REQUIRES_OFF_HAND_WEAPON (the core's attack type become
 a dual wielder's `HIT ... off` (the left-hand chain, every other paired hit) lands through it with
 the off hand's roll, cleave and rage, and the hub gives it hand "off". Souls owns 857600-857609.
 
+857604 is **Souls Shot**, the ranged stance's shot (`SHOT <target>`, `on_shot`): the same row as
+a ranged-class hit (`DefenseType` 3) with a flight (`Speed` 50 yd/s) and a line-of-sight check
+(`AttributesEx2` 0). Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with
+ammunition and attack power in) through the target's armour, at most one per 0.6 of the weapon's
+attack time. It exists because the stock Shoot and Auto Shot stop when the shooter moves. The
+bridge sends its row with `ranged=1` and `speed`, so the client flies it as a shot of the
+caster's own ranged weapon; the server's row does not carry the ranged attribute, which would
+ask for ammunition. The combat hub does not know it as a Souls swing: enchant procs keyed on the
+swing do not fire from a shot.
+
 A loaded spell cannot be loaded again with a changed row (`rw_native_apply` answers "spell
 replays are not supported"), so a change to the strike rows takes the next pair of ids.
 857600/857601 were the first pair (they could not crit) and are retired; their rows stay in
