@@ -1973,7 +1973,7 @@ local function report_not_live(player, notes)
 end
 
 -- One chat line per effect of a brew that was just used: its name, tier and what it does (the
--- ward text under the Ward modifier).
+-- ward text under the Ward modifier), then one per catalyst.
 local function describe_use(player, item)
     if not K.ANNOUNCE_USE or item.kind ~= "brew" then
         return
@@ -1987,6 +1987,14 @@ local function describe_use(player, item)
         if def then
             local text = warded and def.ward or def.effect
             say(player, string.format("%s T%d%s", def.name or e.id, e.tier or 1, text and (": " .. text) or ""))
+        end
+    end
+    -- The catalysts too: one that holds the effects back (Delay 3 s, Suspension Salt 6 s) reads
+    -- as a brew that did nothing unless it is said (owner, 2026-12-06).
+    for _, m in ipairs(item.mods or {}) do
+        local def = C.modifier[m]
+        if def and def.text then
+            say(player, string.format("%s: %s", def.name or m, def.text))
         end
     end
 end

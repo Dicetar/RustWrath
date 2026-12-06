@@ -334,6 +334,10 @@ The owner tested brews and asked for every effect to be usable in at least some 
   Pillar Drift (banished a moment), Clamour (takes more damage), Mana Crystallisation (loses mana
   to the brewer) and Soured Tongue (heals poorly, attacks slowly). Their texts say so.
 - Glimmer's and Chattering Ancients' spell power scale with level (the latter was 6-18 at 80).
+- **Every effect has a look**: the engine's automatic marks, strands and bursts
+  (`rustwrath-sfx.md`, "Automatic looks").
+- The use line also names each catalyst and what it does. A brew with Delay (3 s) or Suspension
+  Salt (6 s) lands late by design, and read as a slow or broken brew until it was said.
 
 Left as they are: 16 effects the audit saw do nothing and 10 that only say why they did
 nothing. The ones read (Many Gods' Prayer, Underdog Banner, Mounting Burden, Magic Drought,

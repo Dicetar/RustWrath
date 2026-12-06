@@ -699,6 +699,222 @@ end
 -- Timers per unit, so a reapplied shape's old removal does not cut the new one short.
 local GEN = {}
 
+-- Automatic looks ----------------------------------------------------------------------------
+-- Every effect gets a look without anyone drawing one (owner, 2026-12-06), through the server-
+-- described effects of rustwrath_sfx.lua (docs/architecture/rustwrath-sfx.md). All of it hangs on
+-- `cast`, which every lasting shape and every instant hit passes through:
+--   mark    a unit a shape settles on for 1.5 s or longer wears one turning ring, in the colour of
+--           the effect's essence, for as long as the longest such shape lasts;
+--   strand  when an effect borne by one unit puts a shape on another, a strand joins the two;
+--   burst   a damaging shape that lands after the application itself (a debt come due, a bomb, a
+--           bolt from a rod) throws a burst off its victim.
+-- Whose effect a cast belongs to is known during the application itself (`LOOK.ctx`, set round
+-- each effect in E.apply). A cast from a timer has no such context: it is given to the unit's own
+-- running application, else to the newest application running within 45 yd. With several brews
+-- at work near each other that guess can be wrong; it is only a look.
+-- E.LOOKS switches each layer; E.LOOK_PRIVATE(key) names shapes whose look only a player bearing
+-- them may see (a mark under a hidden player would give it away).
+E.LOOKS = { marks = true, strands = true, bursts = true }
+local LOOK = { ctx = nil, apps = {}, marked = {}, colour = {}, strand = {}, burst = {}, sends = 0, rows = -1 }
+local LOOK_DEFAULT = "b07cff" -- the [Alchemy] violet, when the essence is not known
+local LOOK_REACH = 45
+local LOOK_STRANDS = 6 -- strands one bearer keeps at a time
+local ESSENCE_COLOUR
+
+local function essence_colour(essence)
+    if not ESSENCE_COLOUR then
+        ESSENCE_COLOUR = {}
+        local data = RUSTWRATH_ALCHEMY_DATA
+        for _, row in ipairs((type(data) == "table" and data.essences) or {}) do
+            if row.id and row.color then
+                ESSENCE_COLOUR[row.id] = row.color
+            end
+        end
+    end
+    return essence and ESSENCE_COLOUR[essence] or LOOK_DEFAULT
+end
+
+local function effect_colour(id)
+    -- Wave files add their rows after this file loads: read the anchors again when rows arrive.
+    local data = RUSTWRATH_ALCHEMY_DATA
+    local n = type(data) == "table" and type(data.effects) == "table" and #data.effects or 0
+    if not EFFECT_ANCHOR or LOOK.rows ~= n then
+        build_effect_anchor()
+        LOOK.rows = n
+    end
+    return essence_colour(EFFECT_ANCHOR[id])
+end
+
+function E.LOOK_PRIVATE(key)
+    return key:find("^w6s_") ~= nil or key:find("stealth", 1, true) ~= nil or key:find("hide", 1, true) ~= nil
+        or key:find("burrow", 1, true) ~= nil
+end
+
+local SHAPE_FROM
+local function shape_from(key)
+    if not SHAPE_FROM or SHAPE_FROM.n ~= #SHAPES then
+        SHAPE_FROM = { n = #SHAPES }
+        for _, sh in ipairs(SHAPES) do
+            if sh.key then
+                SHAPE_FROM[sh.key] = sh.from or CLONE_SELF_AURA
+            end
+        end
+    end
+    return SHAPE_FROM[key]
+end
+
+-- Old entries out, now and then.
+local function look_prune(now)
+    LOOK.sends = LOOK.sends + 1
+    if LOOK.sends % 200 ~= 0 then
+        return
+    end
+    for g, m in pairs(LOOK.marked) do
+        if m.until_ + 60000 < now then
+            LOOK.marked[g] = nil
+        end
+    end
+    for g, at in pairs(LOOK.burst) do
+        if at + 60000 < now then
+            LOOK.burst[g] = nil
+        end
+    end
+    for g, reached in pairs(LOOK.strand) do
+        local any = false
+        for other, at in pairs(reached) do
+            if at + 60000 < now then
+                reached[other] = nil
+            else
+                any = true
+            end
+        end
+        if not any then
+            LOOK.strand[g] = nil
+        end
+    end
+end
+
+-- The application a contextless cast on `unit` belongs to: its own (second value) or, failing
+-- that, the newest one running near it (first value: that bearer, as a unit).
+local function look_source(unit, guid, now)
+    local apps = LOOK.apps
+    for i = #apps, 1, -1 do
+        if apps[i].until_ < now then
+            table.remove(apps, i)
+        end
+    end
+    for i = #apps, 1, -1 do
+        if apps[i].bearer == guid then
+            return nil, apps[i]
+        end
+    end
+    local map = unit:GetMap()
+    for i = #apps, 1, -1 do
+        local a = apps[i]
+        local bearer = map and a.map == unit:GetMapId() and map:GetWorldObject(a.guid)
+        if bearer and not bearer:IsDead() and unit:GetDistance(bearer) <= LOOK_REACH then
+            return bearer, a
+        end
+    end
+end
+
+-- `from`: the unit the shape came from, when the caller knows it (a wave file's own caster-to-
+-- target cast).
+local function look_cast(unit, key, ms, from)
+    local S, L = rawget(_G, "RUSTWRATH_SFX"), E.LOOKS
+    if type(S) ~= "table" or type(L) ~= "table" or not (L.marks or L.strands or L.bursts) then
+        return
+    end
+    local now = GetCurrTime()
+    local guid = tostring(unit:GetGUID())
+    local ctx = LOOK.ctx
+    local colour, source
+    if ctx then
+        colour = ctx.colour
+        LOOK.colour[key] = LOOK.colour[key] or colour
+        if ctx.bearer ~= guid then
+            source = ctx.unit
+        end
+    else
+        local near, app = look_source(unit, guid, now)
+        colour = (app and app.colour) or LOOK.colour[key] or LOOK_DEFAULT
+        source = near
+    end
+    if from and tostring(from:GetGUID()) ~= guid then
+        source = from
+    end
+    -- A hiding player's looks go to that player alone; a creature has nothing to give away.
+    local only
+    if unit:GetTypeId() == 4 and E.LOOK_PRIVATE(key) then
+        only, source = unit, nil
+    end
+    local lasting = ms ~= nil and ms >= 1500
+    if L.marks and lasting then
+        -- A short shape is usually renewed by a poll (a held root, a slow that follows a gaze):
+        -- its mark is drawn for at least 3 s, so it is sent half as often.
+        local shown = math.max(ms, 3000)
+        local until_ = now + shown
+        local m = LOOK.marked[guid]
+        -- The longest-running mark stays; a shorter cast neither recolours nor resends it, and a
+        -- renewal resends only once it reaches well past what the client already has.
+        if not m or m.until_ < now + 1500 or (until_ > m.until_ + 1500 and now - m.at >= 1000) then
+            LOOK.marked[guid] = { until_ = until_, at = now }
+            S.mark("alch:" .. guid, unit, colour, math.min(600, shown / 1000), only)
+            look_prune(now)
+        end
+    end
+    if L.strands and source then
+        local sguid = tostring(source:GetGUID())
+        local mine = LOOK.strand[sguid] or {}
+        LOOK.strand[sguid] = mine
+        local last, live = mine[guid], 0
+        for _, at in pairs(mine) do
+            if at + 3000 > now then
+                live = live + 1
+            end
+        end
+        -- A strand already shown is kept up every 1.5 s; a new one starts only while the bearer
+        -- has fewer than LOOK_STRANDS running.
+        if (last and last + 3000 > now and last + 1500 <= now) or ((not last or last + 3000 <= now) and live < LOOK_STRANDS) then
+            mine[guid] = now
+            S.strand("alch:" .. sguid .. ":" .. guid, source, unit, colour,
+                lasting and math.max(1.5, math.min(4, ms / 1000)) or 1.2, 3)
+            look_prune(now)
+        end
+    end
+    if L.bursts and not ctx and not lasting and shape_from(key) == CLONE_NUKE then
+        local last = LOOK.burst[guid]
+        if not last or last + 500 <= now then
+            LOOK.burst[guid] = now
+            S.burst("alch:b:" .. guid, unit, colour, 0.6, 10)
+            look_prune(now)
+        end
+    end
+end
+
+-- For wave files that cast a shape themselves instead of through E.cast: the same look.
+function E.look(unit, key, ms, from)
+    local ok, err = pcall(look_cast, unit, key, ms, from)
+    if not ok and not LOOK.failed then
+        LOOK.failed = true
+        log("automatic looks failed (said once): " .. tostring(err))
+    end
+end
+
+-- An application begins on `unit`: remembered while it can still be acting, for `look_source`.
+local function look_app(unit, brew, ms)
+    if type(rawget(_G, "RUSTWRATH_SFX")) ~= "table" then
+        return
+    end
+    local now = GetCurrTime()
+    local apps = LOOK.apps
+    if #apps >= 64 then
+        table.remove(apps, 1)
+    end
+    apps[#apps + 1] = { bearer = tostring(unit:GetGUID()), guid = unit:GetGUID(), map = unit:GetMapId(),
+        colour = essence_colour(strongest_essence(brew)), until_ = now + math.floor(ms * 1.6) + 6000 }
+end
+
 local function cast(unit, key, amount, duration_ms)
     local id = SHAPE_ID[key]
     if not id or not READY[id] or not unit or unit:IsDead() then
@@ -712,6 +928,13 @@ local function cast(unit, key, amount, duration_ms)
     end
     unit:RemoveAura(id)
     unit:CastCustomSpell(unit, id, true, amount)
+    do
+        local ok, err = pcall(look_cast, unit, key, duration_ms)
+        if not ok and not LOOK.failed then
+            LOOK.failed = true
+            log("automatic looks failed (said once): " .. tostring(err))
+        end
+    end
     if duration_ms and duration_ms > 0 then
         -- The shape's own duration is "until removed"; giving the aura its real duration lets the
         -- client draw a countdown. The timer below stays as the backstop.
@@ -1227,7 +1450,14 @@ function E.apply(unit, brew)
         end
         -- Higher tiers last longer: the effect's own tier strength (not Echo's or Mirror's scale)
         -- stretches the brew's duration (E.tier_duration).
-        fn(u, s, amt, math.floor(ms * E.tier_duration(tier_s or strength)), brew)
+        -- While the effect applies, its casts are known to be its own (automatic looks).
+        local before = LOOK.ctx
+        LOOK.ctx = { colour = effect_colour(id), bearer = tostring(u:GetGUID()), unit = u }
+        local ok, err = pcall(fn, u, s, amt, math.floor(ms * E.tier_duration(tier_s or strength)), brew)
+        LOOK.ctx = before
+        if not ok then
+            error(err, 0)
+        end
     end
     local function once(u, scale)
         for _, e in ipairs(brew.effects) do
@@ -1243,6 +1473,7 @@ function E.apply(unit, brew)
         end
     end
     local delay = mods.delay and 3000 or 0
+    pcall(look_app, unit, brew, delay + ms)
     if delay > 0 then
         unit:RegisterEvent(function(_, _, _, u) once(u, 1) end, delay, 1)
     else

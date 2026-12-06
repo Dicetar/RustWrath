@@ -370,6 +370,9 @@ function F.put3(u, k, a0, a1, a2, ms)
     end
     u:RemoveAura(id)
     u:CastCustomSpell(u, id, true, r(a0), r(a1), r(a2))
+    if E.look then
+        E.look(u, k, ms) -- the engine's automatic looks (this cast does not pass E.cast)
+    end
     local aura = u:GetAura(id)
     if aura then
         aura:SetMaxDuration(ms)

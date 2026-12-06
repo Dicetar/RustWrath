@@ -345,6 +345,9 @@ function F.cast_on(caster, target, k, amount, ms)
     if not ok then
         return false
     end
+    if E.look then
+        E.look(target, k, ms, caster) -- the engine's automatic looks (this cast does not pass E.cast)
+    end
     local a = target:GetAura(id)
     if a then
         a:SetMaxDuration(ms)
