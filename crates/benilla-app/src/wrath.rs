@@ -23422,7 +23422,11 @@ mod field_audit_tests {
             &[(fields::OBJECT_FIELD_ENTRY, 299)],
         );
         session
-            .reduce(benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT, &packet, 2)
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &packet,
+                2,
+            )
             .expect("reduce unit");
         let mut world = audit_world();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
@@ -23442,16 +23446,18 @@ mod field_audit_tests {
             let mut view = world.resource_mut::<WrathWorldView>();
             view.entities.get_mut(&UNIT).unwrap().auras = [(0, 2645), (1, 60503)]
                 .into_iter()
-                .map(|(slot, spell_id)| benilla_protocol_wrath::reducer::AuraSlot {
-                    slot,
-                    spell_id,
-                    flags: 0x11,
-                    level: 80,
-                    charges: 0,
-                    caster: 0,
-                    max_duration_ms: 0,
-                    duration_ms: 0,
-                })
+                .map(
+                    |(slot, spell_id)| benilla_protocol_wrath::reducer::AuraSlot {
+                        slot,
+                        spell_id,
+                        flags: 0x11,
+                        level: 80,
+                        charges: 0,
+                        caster: 0,
+                        max_duration_ms: 0,
+                        duration_ms: 0,
+                    },
+                )
                 .collect();
             view.last_changes.updated.push(UNIT);
         }
