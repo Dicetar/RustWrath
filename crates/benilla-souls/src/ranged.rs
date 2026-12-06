@@ -74,8 +74,8 @@
 //!   (`bolts::StuckArrow`, the missile's own model with its flight taken off), a little
 //!   shorter ([`STUCK_SCALE`]) and with [`STUCK_EMBED`] of its length in: it is placed by its
 //!   tip, since the model's origin is its tail ([`model_extent`] measures it). In scenery it
-//!   is fixed. In a unit [`stuck_arrows`] picks the bone nearest its line,
-//!   keeps its place and angle in that bone's frame and puts it back there every frame, so
+//!   is fixed. In a unit [`stuck_arrows`] picks the bone nearest its line and makes the
+//!   arrow a child of that bone's anchor, at its place and angle in the bone's frame, so
 //!   it moves with the model through its clips and its death. It goes with its host, after
 //!   [`STUCK_SECONDS`], far from the player, or as the oldest past [`STUCK_CAP`]. A bullet, a
 //!   thrown weapon and a wand's bolt leave nothing. Server-spawned objects (doors,
@@ -203,6 +203,12 @@ const ARROW_LENGTH_YARDS: f32 = 1.2;
 /// In a body the tip goes no further than this past the bone nearest its line, yards, however
 /// thick the body's capsule is: an arrow never comes out the far side.
 const STUCK_PAST_BONE_YARDS: f32 = 0.05;
+/// ESTIMATE: a body's own surface lies this share of its capsule's radius inside the capsule
+/// (the flight strikes the capsule, which a hunched or slender model does not fill), by no
+/// more than this many yards: the tip goes that much further before its share of the shaft
+/// counts as in. `[live]` `arrow_body_slack`.
+const STUCK_BODY_SLACK_SHARE: f32 = 0.5;
+const STUCK_BODY_SLACK_YARDS: f32 = 0.25;
 /// A bone is looked for no further than this along the arrow's line, yards.
 const STUCK_DEPTH_YARDS: f32 = 1.5;
 /// A missile model's forward in its own frame: -Z lies along the flight
@@ -388,28 +394,6 @@ fn tip_depth(embed: f32, pad: f32, bone: Option<f32>) -> f32 {
     let depth = pad.max(0.0) + embed.max(0.0);
     bone.map_or(depth, |along| depth.min(along + STUCK_PAST_BONE_YARDS))
         .max(0.0)
-}
-
-/// Each bone's pivot in the model's bind frame: its bind translation on top of its parent's
-/// (the bind pose has no rotations). A parent index out of the skeleton is the root.
-fn bind_pivots(parents: &[i16], binds: &[Vec3]) -> Vec<Vec3> {
-    (0..binds.len())
-        .map(|bone| {
-            let (mut at, mut pivot) = (bone, Vec3::ZERO);
-            // No chain is longer than the skeleton: a looped one stops there.
-            for _ in 0..binds.len() {
-                pivot += binds[at];
-                match parents
-                    .get(at)
-                    .and_then(|&parent| usize::try_from(parent).ok())
-                {
-                    Some(parent) if parent < binds.len() => at = parent,
-                    _ => break,
-                }
-            }
-            pivot
-        })
-        .collect()
 }
 
 /// The bone an arrow at `at` heading `dir` (unit length) is stuck in: of `pivots` (bone, where
@@ -1401,10 +1385,10 @@ pub(super) fn arrow_flight(
 /// The arrows left where they struck ([`bolts::StuckArrow`]). On its first pass here an arrow is
 /// made a little shorter and placed by its tip, a share of its length in: its model is measured
 /// off its parts' bounds (the origin of the stock arrows is the tail). One in scenery then stays.
-/// One in a unit is given the bone nearest its line, with its place and angle kept in that bone's
-/// frame; every frame after it is put back there, so it moves as part of the model. An arrow
-/// goes when its host does (or its host's rig is another one), after its time, far from the
-/// player, or as the oldest past the cap.
+/// One in a unit is made a child of the anchor of the bone nearest its line, at its place and
+/// angle in that bone's frame, so the rig carries it from then on as it carries a held weapon,
+/// through every clip and the fall of its death, and it goes when the unit does. An arrow also
+/// goes after its time, far from the player, or as the oldest past the cap.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn stuck_arrows(
     time: Res<Time>,
@@ -1412,9 +1396,9 @@ pub(super) fn stuck_arrows(
     player: Res<Player>,
     mut commands: Commands,
     mut arrows: Query<(Entity, &mut Transform, &mut bolts::StuckArrow)>,
-    hosts: Query<(
+    mut hosts: Query<(
         &GlobalTransform,
-        Option<&benilla_world::rig_anim::RigPose>,
+        Option<&mut benilla_world::rig_anim::RigPose>,
         Option<&ObjectStore>,
     )>,
     frames: Query<&GlobalTransform>,
@@ -1426,115 +1410,128 @@ pub(super) fn stuck_arrows(
     let cap = config.live_number("arrows_stuck", STUCK_CAP).max(0.0) as usize;
     let mut kept: Vec<(f32, Entity)> = Vec::new();
     for (entity, mut tf, mut stuck) in &mut arrows {
-        if now - stuck.born > life || tf.translation.distance(player.pos) > STUCK_FAR_YARDS {
+        // Where it is in the world: its own transform until it rides a bone, which makes that
+        // a place in the bone's frame.
+        let at = frames
+            .get(entity)
+            .map_or(tf.translation, |global| global.translation());
+        if now - stuck.born > life || at.distance(player.pos) > STUCK_FAR_YARDS {
             commands.entity(entity).despawn();
             continue;
         }
+        if stuck.local.is_some() {
+            // Placed already. One in a unit is carried by the rig, and goes with the unit.
+            if stuck.host.is_some_and(|host| !hosts.contains(host)) {
+                commands.entity(entity).despawn();
+                continue;
+            }
+            kept.push((stuck.born, entity));
+            continue;
+        }
+        // The first pass: shorter, and placed by its tip. `tip` is how far ahead of the model's
+        // origin its tip is, `embed` the length of it that is to be in.
         let dir = tf.rotation * ARROW_FORWARD;
-        // The first pass: shorter, and how far in its tip is to go. `tip` is how far ahead of
-        // the model's origin its tip is, `embed` the length of it that is to be in.
-        let placing = stuck.local.is_none().then(|| {
-            let scale = config
-                .live_number("arrow_stuck_scale", STUCK_SCALE)
-                .clamp(0.2, 2.0);
-            // Measured in the arrow's own frame, off last frame's transforms: the arrow and its
-            // parts moved together, so their offsets hold.
-            let measured = frames.get(entity).ok().and_then(|own| {
-                let to_own = own.affine().inverse();
-                let mut corners: Vec<Vec3> = Vec::new();
-                for part in parts.iter_descendants(entity) {
-                    let (Ok(aabb), Ok(global)) = (bounds.get(part), frames.get(part)) else {
-                        continue;
-                    };
-                    let to_own = to_own * global.affine();
-                    for corner in 0..8 {
-                        let sign = Vec3A::new(
-                            if corner & 1 == 0 { -1.0 } else { 1.0 },
-                            if corner & 2 == 0 { -1.0 } else { 1.0 },
-                            if corner & 4 == 0 { -1.0 } else { 1.0 },
-                        );
-                        let at = to_own.transform_point3a(aabb.center + aabb.half_extents * sign);
-                        corners.push(Vec3::from(at));
-                    }
+        let scale = config
+            .live_number("arrow_stuck_scale", STUCK_SCALE)
+            .clamp(0.2, 2.0);
+        // Measured in the arrow's own frame, off last frame's transforms: the arrow and its
+        // parts moved together, so their offsets hold.
+        let measured = frames.get(entity).ok().and_then(|own| {
+            let to_own = own.affine().inverse();
+            let mut corners: Vec<Vec3> = Vec::new();
+            for part in parts.iter_descendants(entity) {
+                let (Ok(aabb), Ok(global)) = (bounds.get(part), frames.get(part)) else {
+                    continue;
+                };
+                let to_own = to_own * global.affine();
+                for corner in 0..8 {
+                    let sign = Vec3A::new(
+                        if corner & 1 == 0 { -1.0 } else { 1.0 },
+                        if corner & 2 == 0 { -1.0 } else { 1.0 },
+                        if corner & 4 == 0 { -1.0 } else { 1.0 },
+                    );
+                    let corner = to_own.transform_point3a(aabb.center + aabb.half_extents * sign);
+                    corners.push(Vec3::from(corner));
                 }
-                model_extent(corners.into_iter())
-            });
-            let fallback = config.live_number("arrow_length", ARROW_LENGTH_YARDS);
-            let (length, tip) = measured.unwrap_or((fallback, fallback));
-            let embed = config
+            }
+            model_extent(corners.into_iter())
+        });
+        let fallback = config.live_number("arrow_length", ARROW_LENGTH_YARDS);
+        let (length, tip) = measured.unwrap_or((fallback, fallback));
+        let (length, tip) = (length * scale, tip * scale);
+        let embed = length
+            * config
                 .live_number("arrow_embed", STUCK_EMBED)
                 .clamp(0.0, 1.0);
+        tf.scale *= scale;
+        let Some(host) = stuck.host else {
+            // In scenery: placed once, then left.
+            tf.translation += dir * (tip_depth(embed, 0.0, None) - tip);
+            stuck.local = Some(Affine3A::IDENTITY);
             info!(
-                "souls ranged: an arrow stuck, {length:.2} yd long{}, kept at {scale:.2}",
+                "souls ranged: an arrow stuck in scenery, {length:.2} yd long{}",
                 if measured.is_some() {
                     ""
                 } else {
                     " (not measured)"
                 }
             );
-            (scale, tip * scale, length * scale * embed)
-        });
-        let Some(host) = stuck.host else {
-            // In scenery: placed once, then left.
-            if let Some((scale, tip, embed)) = placing {
-                tf.scale *= scale;
-                tf.translation += dir * (tip_depth(embed, 0.0, None) - tip);
-                stuck.local = Some(Affine3A::IDENTITY);
-            }
             kept.push((stuck.born, entity));
             continue;
         };
-        let Ok((whole, pose, store)) = hosts.get(host) else {
+        let Ok((whole, pose, store)) = hosts.get_mut(host) else {
             commands.entity(entity).despawn();
             continue;
         };
-        // The model's frame, for a host with a rig.
-        let rig = pose.and_then(|pose| Some((pose, frames.get(pose.joints_root).ok()?.affine())));
-        if let Some((scale, tip, embed)) = placing {
-            let pick = rig.and_then(|(pose, root)| {
-                let pivots = bind_pivots(&pose.parents, pose.binds());
-                nearest_bone(
-                    tf.translation,
-                    dir,
-                    pivots.iter().enumerate().filter_map(|(bone, &pivot)| {
-                        let posed = pose.model.get(bone)?.transform_point3(pivot);
-                        Some((bone, root.transform_point3(posed)))
-                    }),
-                )
-            });
-            // The flight's capsule is no thinner than `shot_body`: a thinner body's own surface
-            // lies that much further along.
-            let pad = store.map_or(0.0, |store| {
-                config.live_number("shot_body", SHOT_BODY_YARDS) - store.0.unit_bounding_radius()
-            });
-            let depth = tip_depth(embed, pad, pick.map(|(_, along)| along));
-            tf.scale *= scale;
-            let mut placed = tf.compute_affine();
-            placed.translation += Vec3A::from(dir * (depth - tip));
-            stuck.bone = pick.and_then(|(bone, _)| u16::try_from(bone).ok());
-            let frame = match (stuck.bone, rig) {
-                (Some(bone), Some((pose, root))) => root * pose.model[usize::from(bone)],
-                _ => whole.affine(),
-            };
-            stuck.local = Some(frame.inverse() * placed);
+        // The bone nearest its line. The rig's per-bone transform has its origin at the bone, in
+        // the model's frame.
+        let mut rig =
+            pose.and_then(|pose| Some((frames.get(pose.joints_root).ok()?.affine(), pose)));
+        let pick = rig.as_ref().and_then(|(root, pose)| {
+            nearest_bone(
+                tf.translation,
+                dir,
+                pose.model.iter().enumerate().map(|(bone, model)| {
+                    (bone, root.transform_point3(Vec3::from(model.translation)))
+                }),
+            )
+        });
+        // The flight struck the body's capsule, no thinner than `shot_body`; the body's own
+        // surface is taken to lie a little inside it.
+        let radius = store
+            .map_or(0.0, |store| store.0.unit_bounding_radius())
+            .max(config.live_number("shot_body", SHOT_BODY_YARDS));
+        let slack = (radius * STUCK_BODY_SLACK_SHARE)
+            .min(config.live_number("arrow_body_slack", STUCK_BODY_SLACK_YARDS));
+        let depth = tip_depth(embed, slack, pick.map(|(_, along)| along));
+        let mut placed = tf.compute_affine();
+        placed.translation += Vec3A::from(dir * (depth - tip));
+        // Onto the bone's anchor, which the rig seats on the bone every frame; a host with no
+        // rig carries it whole.
+        let bone = pick.and_then(|(bone, _)| u16::try_from(bone).ok());
+        let seat = bone.zip(rig.as_mut()).and_then(|(bone, (root, pose))| {
+            let frame = *root * *pose.model.get(usize::from(bone))?;
+            Some((pose.anchor_for(&mut commands, host, bone)?, frame))
+        });
+        let (parent, frame) = seat.unwrap_or((host, whole.affine()));
+        let local = frame.inverse() * placed;
+        if !local.is_finite() {
+            commands.entity(entity).despawn();
+            continue;
         }
-        // The bone's frame now; a rig that is no longer the one the bone was picked in ends it.
-        let frame = match (stuck.bone, rig) {
-            (Some(bone), Some((pose, root))) => {
-                pose.model.get(usize::from(bone)).map(|model| root * *model)
+        *tf = Transform::from_matrix(Mat4::from(local));
+        commands.entity(parent).add_child(entity);
+        stuck.bone = bone.filter(|_| seat.is_some());
+        stuck.local = Some(local);
+        info!(
+            "souls ranged: an arrow stuck in {host:?}, bone {:?}, {length:.2} yd long{}, tip {depth:.2} yd in",
+            stuck.bone,
+            if measured.is_some() {
+                ""
+            } else {
+                " (not measured)"
             }
-            (Some(_), None) => None,
-            (None, _) => Some(whole.affine()),
-        };
-        let world = frame
-            .zip(stuck.local)
-            .map(|(frame, local)| frame * local)
-            .filter(|world| world.is_finite());
-        let Some(world) = world else {
-            commands.entity(entity).despawn();
-            continue;
-        };
-        *tf = Transform::from_matrix(Mat4::from(world));
+        );
         kept.push((stuck.born, entity));
     }
     // The cap: the oldest go first.
@@ -1819,17 +1816,11 @@ mod tests {
         );
     }
 
-    /// A stuck arrow rides the bone nearest its line; a bone's pivot is its bind translation
-    /// on top of its parents'.
+    /// A stuck arrow rides the bone nearest its line.
     #[test]
     fn a_stuck_arrow_takes_the_bone_nearest_its_line() {
         // A root, a spine a yard up it, and an arm half a yard out from the spine.
-        let binds = [Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 0.0, 0.0)];
-        let pivots = bind_pivots(&[-1, 0, 1], &binds);
-        assert_eq!(pivots, vec![Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 1.0, 0.0)]);
-        // A parent outside the skeleton, and a looped chain, end at themselves.
-        assert_eq!(bind_pivots(&[7], &[Vec3::X]), vec![Vec3::X]);
-        assert_eq!(bind_pivots(&[0], &[Vec3::X]).len(), 1);
+        let pivots = [Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 1.0, 0.0)];
         // An arrow flying down -Z at chest height, half a yard before the body.
         let at = Vec3::new(0.0, 1.0, 0.5);
         let bones = || pivots.iter().copied().enumerate();
