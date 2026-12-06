@@ -915,7 +915,11 @@ fn send_spell_cast(
     // requires combo points" for a rogue (class byte 4, `6e4e98`), else 0x12. Like the button
     // greying, it reads no target. It runs for the active player alone (`0x6e4e5b`).
     if let (Some(d), Some(store), true) = (def, ctx.rel.self_store, player_caster) {
-        if d.needs_combo_points() && store.0.player_combo_points().unwrap_or(0) == 0 {
+        // Unless an aura stands in for the point (12340 `Spell_C.cpp:585`): Taste for Blood.
+        if d.needs_combo_points()
+            && store.0.player_combo_points().unwrap_or(0) == 0
+            && !validator::ignores_aura_state(d, &store.0)
+        {
             let reason = if store.0.unit_class() == Some(CLASS_ROGUE) {
                 0x46
             } else {

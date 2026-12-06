@@ -417,7 +417,13 @@ pub(crate) fn spell_usable(
     // test) fails while the caster's combo-point byte (`PLAYER_FIELD_BYTES` byte 1) is 0. It reads
     // no target, so a point banked on another mob leaves the button lit and the server refuses the
     // cast. No class gate, unlike Lua `GetComboPoints 0x51a190`: a warrior's Overpower greys here.
-    if d.needs_combo_points() && ctx.store.0.player_combo_points().unwrap_or(0) == 0 {
+    // 12340 lets an aura stand in for the point (`Spell_C.cpp:585`, `IgnoresAuraState`): Taste
+    // for Blood lights Overpower with none banked.
+    let ignores_state = super::validator::ignores_aura_state(d, &ctx.store.0);
+    if d.needs_combo_points()
+        && ctx.store.0.player_combo_points().unwrap_or(0) == 0
+        && !ignores_state
+    {
         return (false, false);
     }
     // Leg 6 (`0x612480`): the form's `SpellShapeshiftForm.dbc` stance flag decides whether it
@@ -435,13 +441,16 @@ pub(crate) fn spell_usable(
         return (false, false);
     }
     // Leg 8: not-in-combat spells grey under `UNIT_FLAG_IN_COMBAT`.
-    if d.attributes & ATTR_NOT_IN_COMBAT != 0 && ctx.store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0
+    if d.attributes & ATTR_NOT_IN_COMBAT != 0
+        && ctx.store.0.unit_flags() & UNIT_FLAG_IN_COMBAT != 0
+        && !ignores_state
     {
         return (false, false);
     }
     // Leg 9: the caster's own aura state.
     if d.caster_aura_state != 0
         && ctx.store.0.unit_aura_state() & (1 << (d.caster_aura_state - 1)) == 0
+        && !ignores_state
     {
         return (false, false);
     }
@@ -451,7 +460,7 @@ pub(crate) fn spell_usable(
         let Some((target_guid, target)) = ctx.target else {
             return (false, false);
         };
-        if target.0.unit_aura_state() & (1 << (d.target_aura_state - 1)) == 0 {
+        if target.0.unit_aura_state() & (1 << (d.target_aura_state - 1)) == 0 && !ignores_state {
             return (false, false);
         }
         // The caster is the active player's object; without its guid there is no unit to ask.

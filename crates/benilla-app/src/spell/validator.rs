@@ -9,6 +9,42 @@ use super::SpellModifiers;
 use benilla_formats::{CcExemption, RangeUnit, SpellDisplay, SpellRange};
 use benilla_protocol::ObjectFields;
 
+/// The 3.3.5a spells whose aura is `SPELL_AURA_ABILITY_IGNORE_AURASTATE` (262): the aura's
+/// spell, its `SpellFamilyName`, and that effect's `EffectSpellClassMask` words. Six rows are
+/// all `Spell.dbc` 12340 has (read off it 2026-12-06). They stand in for the class-mask
+/// columns, which [`SpellDisplay`] does not carry: adding them is a new layout for every
+/// spell held, so it waits for a restart-class change.
+const IGNORE_AURASTATE: [(u32, u32, [u32; 3]); 6] = [
+    (44544, 3, [0, 0x0010_0000, 0]), // Fingers of Frost: the frozen-target spells
+    (52437, 4, [0x2000_0000, 0, 0]), // Sudden Death: Execute
+    (57499, 4, [0x1, 0, 0]),         // Warbringer: Charge
+    (60503, 4, [0x4, 0, 0]),         // Taste for Blood: Overpower
+    (64976, 4, [0x1, 0, 0]),         // Juggernaut: Charge
+    (68051, 4, [0x4, 0, 0]),         // Overpower Ready!
+];
+
+/// `CGUnit_C::IgnoresAuraState` (`0x72aaf0`): whether one of the caster's live auras lets
+/// `spell` be used without the state it asks for. The reference's cast check consults it at the
+/// combo-point rung, the not-in-combat rung and every aura-state rung (`Spell_C.cpp:585`-`657`),
+/// so Taste for Blood readies Overpower with no combo point and Sudden Death readies Execute
+/// on a healthy target. An aura counts when its spell has the same family and its class mask
+/// meets the spell's family flags (`SpellRec::IsAffectedBy`). The reference walks to the
+/// caster's creator first; our callers pass the active player.
+pub(crate) fn ignores_aura_state(spell: &SpellDisplay, caster: &ObjectFields) -> bool {
+    let flags = [
+        spell.spell_family_flags as u32,
+        (spell.spell_family_flags >> 32) as u32,
+        spell.spell_family_flags_high,
+    ];
+    caster.unit_auras().any(|aura| {
+        IGNORE_AURASTATE.iter().any(|&(id, family, mask)| {
+            id == aura.spell_id
+                && family == spell.spell_family
+                && mask.iter().zip(flags).any(|(m, f)| m & f != 0)
+        })
+    })
+}
+
 /// The range refusals `CanTargetUnit 0x6e4440` emits: "Out of range." and "Target too close".
 pub(super) const ERR_OUT_OF_RANGE: u8 = 0x59;
 pub(super) const ERR_TOO_CLOSE: u8 = 0x76;
@@ -536,6 +572,7 @@ pub(crate) fn caster_refusal(
     }
     if attributes & ATTR_NOT_IN_COMBAT_ONLY_PEACEFUL != 0
         && fields.unit_flags() & crate::player::UNIT_FLAG_IN_COMBAT != 0
+        && !ignores_aura_state(d, fields)
     {
         // `SPELL_FAILED_AFFECTING_COMBAT`, reason 0 (`0x609ed0 xor dl,dl`).
         return Some(CasterRefusal::of(0));
@@ -543,6 +580,7 @@ pub(crate) fn caster_refusal(
     // `shl edx,cl` (`0x609ef9`) takes the count mod 32.
     if d.caster_aura_state != 0
         && fields.unit_aura_state() & 1u32.wrapping_shl(d.caster_aura_state - 1) == 0
+        && !ignores_aura_state(d, fields)
     {
         return Some(CasterRefusal::of(0x12));
     }
@@ -587,6 +625,44 @@ pub(crate) fn caster_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Taste for Blood (60503) stands in for Overpower's state, not for another warrior
+    /// spell's or another class's; Sudden Death (52437) does for Execute; a slot whose flags
+    /// are clear holds no aura.
+    #[test]
+    fn an_ignore_aurastate_aura_readies_the_spells_its_class_mask_names() {
+        use benilla_protocol::field::{FIELD_UNIT_AURA, FIELD_UNIT_AURAFLAGS};
+        let with = |aura: u32, live: bool| {
+            ObjectFields::from_pairs(&[
+                (FIELD_UNIT_AURA, aura),
+                (FIELD_UNIT_AURAFLAGS, if live { 0x9 | 0x2 } else { 0 }),
+            ])
+        };
+        let warrior = |flags: u64| SpellDisplay {
+            spell_family: 4,
+            spell_family_flags: flags,
+            ..Default::default()
+        };
+        let (overpower, execute) = (warrior(0x4), warrior(0x2000_0000));
+        let taste = with(60503, true);
+        assert!(ignores_aura_state(&overpower, &taste));
+        assert!(!ignores_aura_state(&execute, &taste), "not Execute");
+        assert!(ignores_aura_state(&execute, &with(52437, true)));
+        assert!(
+            !ignores_aura_state(&overpower, &with(60503, false)),
+            "a cleared slot"
+        );
+        assert!(
+            !ignores_aura_state(&overpower, &with(1459, true)),
+            "any other aura"
+        );
+        let rogue = SpellDisplay {
+            spell_family: 8,
+            spell_family_flags: 0x4,
+            ..Default::default()
+        };
+        assert!(!ignores_aura_state(&rogue, &taste), "another family's flag");
+    }
 
     fn spell_with_range(range_index: u32, attributes: u32) -> SpellDisplay {
         SpellDisplay {
