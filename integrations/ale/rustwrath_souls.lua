@@ -269,7 +269,14 @@ local function reward_rage(player, damage, critical, off)
     if level > 70 then
         conversion = conversion + 13.27 * (level - 70)
     end
-    local attack_time = player:GetUInt32Value(K.UNIT_FIELD_BASEATTACKTIME + (off and 1 or 0)) or 2000
+    -- The core keeps attack times as floats (Unit::SetAttackTime) and only the wire carries them
+    -- as integers: read as an integer here, the field gave the float's bits (about 1.1e9), the
+    -- speed term swamped the formula and every swing earned the cap, twice its damage's rage
+    -- (found 2026-12-06 through the shot's pace).
+    local attack_time = player:GetFloatValue(K.UNIT_FIELD_BASEATTACKTIME + (off and 1 or 0)) or 2000
+    if attack_time <= 0 then
+        attack_time = 2000
+    end
     local speed = math.floor(attack_time / 1000 * (off and 1.75 or 3.5))
     if critical then
         speed = speed * 2
@@ -1507,19 +1514,25 @@ end
 local function on_shot(player, state, fields)
     local S = RUSTWRATH_SOULS.strike_spell
     if not S.shot_ready or player:IsMounted() then
+        trace("shot refused: %s", S.shot_ready and "mounted" or "the shot spell is not loaded")
         return
     end
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
     if not weapon or weapon:GetClass() ~= K.ITEM_CLASS_WEAPON or not K.SHOT_SUBCLASS[weapon:GetSubClass()] then
+        trace("shot refused: the ranged slot holds %s", weapon
+            and string.format("class %d subclass %d", weapon:GetClass(), weapon:GetSubClass()) or "nothing")
         return
     end
     local now = now_ms()
-    local attack_ms = player:GetUInt32Value(K.UNIT_FIELD_RANGEDATTACKTIME) or 0
+    -- A float on the server (Unit::SetAttackTime); read as an integer it gave the float's bits
+    -- and a pace of days, so every shot after the first was refused (found 2026-12-06).
+    local attack_ms = player:GetFloatValue(K.UNIT_FIELD_RANGEDATTACKTIME) or 0
     if attack_ms <= 0 then
         attack_ms = 2000
     end
     local pace = math.max(K.SHOT_MIN_MS, attack_ms * K.SHOT_PACE)
     if state.shot_at and now - state.shot_at < pace - K.SHOT_SLACK_MS then
+        trace("shot refused: %d ms after the last, pace %d", now - state.shot_at, pace)
         return
     end
     local unit
@@ -1530,6 +1543,8 @@ local function on_shot(player, state, fields)
         end
     end
     if not unit or not unit:IsAlive() then
+        trace("shot refused: %s is %s", tostring(fields[2]),
+            unit and "dead" or ("not an attackable unit within " .. K.SHOT_RANGE_YARDS .. " yd"))
         return
     end
     state.shot_at = now
@@ -1578,6 +1593,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
             if not state then
                 souls[k] = { guid = sender:GetGUID(), hits = 0 }
                 sender:AttackStop()
+                trace("mode on for %s", k)
             end
             send(sender, "MODE\t1")
             announce_peer(sender, souls[k])

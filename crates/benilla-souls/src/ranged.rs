@@ -10,12 +10,17 @@
 //!   [`SHOT_PACE`] of the weapon's attack time. A wand, or a server without the script, casts
 //!   the stock ranged spell instead: Wand Shoot (5019), Throw (2764), Auto Shot (75) for a
 //!   hunter's bow, gun or crossbow, Shoot (3018) for anyone else's.
-//! - **The target** is the lock-on target; without a lock, under the free camera, it is the
-//!   unit the crosshair is on ([`crosshair_pick`]): the screen's centre, with a little aim
-//!   assist. [`crosshair`] draws the reticle, red on a unit it would hit. With the cursor out
-//!   (no free camera) it is the WoW target, else the nearest attackable unit in front
-//!   ([`AIM_DEGREES`] either side, [`RANGE_YARDS`] out). Without a lock the body faces the
-//!   camera while the stance is up ([`super::drive`]) and the movement keys strafe.
+//! - **Aiming** (owner, 2026-12-06: "add aiming mode for bow on rmb hold"): with the stance
+//!   up and no lock, holding the guard bind (the right mouse button) aims. The body turns to
+//!   the camera's line and the movement keys strafe, the camera moves over the shoulder
+//!   ([`super::drive`]), and [`crosshair`] draws a reticle at the screen's centre, red on a
+//!   unit the shot would take. Let go, the body runs freely again with the bow in hand.
+//!   [`AIMING`] carries the state to the drive and the input. The `aim_hold` `[live]` switch
+//!   off, the stance always aims, as it did before.
+//! - **The target** is the lock-on target; aiming, it is the unit the crosshair is on
+//!   ([`crosshair_pick`]): the screen's centre, with a little aim assist. Not aiming (or with
+//!   the cursor out), it is the WoW target, else the nearest attackable unit in front of the
+//!   camera ([`AIM_DEGREES`] either side, [`RANGE_YARDS`] out).
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -117,10 +122,21 @@ fn crosshair_pick(
         .map(|(_, guid)| guid)
 }
 
-/// Whether the crosshair aims the shot: the stance up with no lock, under the free camera with
-/// the cursor hidden (with the cursor out there is no screen centre to aim with).
-fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
+/// Live-store name of whether the bow is being aimed (`bool`): written by [`ranged_stance`]
+/// each frame, read by the drive (the body on the camera's line, the shoulder camera), the input
+/// (a roll goes where the keys point) and the reticle. Not a [`SoulsState`] field, which would be
+/// a new layout for a value already held.
+pub(super) const AIMING: &str = "souls.aiming";
+
+/// Whether the stance may aim at all: up with no lock, under the free camera with the cursor
+/// hidden (with the cursor out there is no screen centre to aim with).
+fn may_aim(souls: &SoulsState, er: &ErControls) -> bool {
     souls.ranged && souls.lock.is_none() && er.active() && er.free_camera && er.hides_cursor()
+}
+
+/// Whether the crosshair aims the shot: [`may_aim`], and the aim is held ([`AIMING`]).
+fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
+    may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
 /// The attackable units within the shot's range of `me` (guid, feet, bounding radius), for
@@ -245,6 +261,7 @@ pub(super) fn ranged_stance(
     let mounted = store.0.unit_mount_display_id() != 0;
     let usable = souls_on(&view) && config.features.ranged && spell.is_some() && !mounted;
     if !usable {
+        benilla_app::live::set_var(AIMING, false);
         if souls.ranged {
             souls.ranged = false;
             info!("souls ranged: stance dropped");
@@ -271,6 +288,11 @@ pub(super) fn ranged_stance(
         send(ClientCommand::SetSheathed { state });
         return;
     }
+    // The aim: the guard bind held (the guard itself is off in the stance), or always with the
+    // `aim_hold` switch off.
+    let aiming = may_aim(&souls, &er)
+        && (input.down(config.binds.guard) || !config.live_flag("aim_hold", true));
+    benilla_app::live::set_var(AIMING, aiming);
     let Some(spell) = spell.filter(|_| souls.ranged) else {
         return;
     };

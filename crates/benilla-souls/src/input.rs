@@ -817,7 +817,8 @@ pub(super) fn souls_input(
             // directions, and none is the backstep. Before, the four side rolls kept the body on
             // the target and a diagonal collapsed to one of them.
             Some(kit) => {
-                let steered = locked || (souls.ranged && er.free_camera);
+                let steered = locked
+                    || (souls.ranged && benilla_app::live::var(super::ranged::AIMING, false));
                 let held = if steered && flags != 0 {
                     move_flags::FORWARD
                 } else {
