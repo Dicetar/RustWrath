@@ -46,9 +46,13 @@
 //!   [`AIMING`] carries the state to the drive and the input. The `aim_hold` `[live]` switch
 //!   off, the stance always aims, as it did before.
 //! - **The target** (owner, 2026-12-06), three ways:
-//!   - *Manual aim* fires where the crosshair points, [`AIM_RANGE_FACTOR`] times as far as the
-//!     weapon's base range ([`RANGE_YARDS`]): the unit whose body the camera's line passes
-//!     through ([`crosshair_pick`]), else the scenery or the end of the reach.
+//!   - *Manual aim* is unguided (owner, 2026-12-06): no target is picked. The arrow leaves the
+//!     bow toward the point the reticle is on, at its own launch speed, and falls with its own
+//!     gravity ([`projectile`]); [`arrow_flight`] steps it and the first thing in its way
+//!     takes it, an enemy's body or the scenery, within [`AIM_RANGE_FACTOR`] times the
+//!     weapon's base range ([`RANGE_YARDS`]). A body struck is reported to the script then
+//!     (`LOOSE` at the release, `ARROW` at the hit). A wand keeps the stock spell, which
+//!     needs a unit: aiming, it takes the one under the crosshair ([`crosshair_pick`]).
 //!   - *A lock* (or, with none, the WoW target) is the enemy chosen outright: it comes before
 //!     the hip's assist and is shot wherever the body or the camera look, within the base
 //!     range. The camera and the body stay free under a lock in this stance
@@ -59,6 +63,12 @@
 //!     strikes nothing.
 //! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): it
 //!   strikes there and no shot is reported.
+//! - **What flies** ([`projectile`]): an arrow, a crossbow's bolt, a bullet and a thrown
+//!   weapon each have a launch speed and a gravity. Strength adds a little to a bow's speed
+//!   ([`strength_bonus`]); a gun's shot is flat and as fast as every shot was before. A shot
+//!   at a chosen enemy or from the hip flies at that speed too and homes, as before. A wand's
+//!   stock bolt has no gravity; its speed shown here follows Intelligence against what the
+//!   level expects ([`wand_speed`], `bolts::pace_wand`).
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -120,8 +130,42 @@ const HIP_ZONE_ACROSS_DEGREES: f32 = 14.0;
 const HIP_ZONE_UP_DEGREES: f32 = 10.0;
 /// The bow is held this far above the feet, yards: where a shot's line of sight starts.
 const CHEST_YARDS: f32 = 1.3;
-/// The arrow's flight, yards a second: the script's `K.SHOT_SPEED`, which times the hit.
-const ARROW_SPEED: f32 = 90.0;
+/// Gravity, yards a second squared (9.8 m/s²); a projectile's own scale multiplies it.
+const GRAVITY_YARDS: f32 = 10.72;
+/// ESTIMATE: what each projectile leaves at, yards a second, and its share of gravity. `[live]`
+/// `<name>_speed` and `<name>_gravity` for `arrow`, `bolt`, `bullet` and `thrown`. The bullet
+/// keeps the speed every shot had before (the script's `K.SHOT_SPEED`), and flies flat.
+const ARROW_FLIGHT: (f32, f32) = (85.0, 0.6);
+const BOLT_FLIGHT: (f32, f32) = (110.0, 0.4);
+const BULLET_FLIGHT: (f32, f32) = (90.0, 0.0);
+const THROWN_FLIGHT: (f32, f32) = (55.0, 1.0);
+/// ESTIMATE: Strength adds up to this share to a bow's launch speed, all of it at
+/// [`STRENGTH_PER_LEVEL_FULL`] Strength a level. `[live]` `bow_strength_bonus`.
+const BOW_STRENGTH_BONUS: f32 = 0.2;
+const STRENGTH_PER_LEVEL_FULL: f32 = 10.0;
+/// ESTIMATE: a wand's bolt flies this share faster for each whole multiple of the level's
+/// expected Intelligence the caster has over it (slower under it), by no more than the span
+/// either way. `[live]` `wand_speed_span`.
+const WAND_INTELLECT_SHARE: f32 = 0.25;
+const WAND_SPEED_SPAN: f32 = 0.15;
+/// `UNIT_FIELD_STAT0 + n`: Strength and Intelligence.
+const STAT_STRENGTH: u8 = 0;
+const STAT_INTELLECT: u8 = 3;
+/// The reticle's point is taken no nearer than this, yards: the bow is beside the camera's
+/// line, and an arrow sent at a point right in front of it would leave far across that line.
+const AIM_CONVERGE_MIN_YARDS: f32 = 4.0;
+/// An unguided arrow's body: it strikes a unit it passes within this of, yards (the unit's
+/// bounding radius when that is wider). `[live]` `shot_body`.
+const SHOT_BODY_YARDS: f32 = 0.5;
+/// An unguided arrow the bow has not let go this long after the release starts from the
+/// chest instead (the fire clip never played), seconds.
+const ARROW_LAUNCH_WAIT_SECONDS: f32 = 1.5;
+/// No arrow flies longer than this, seconds, and a landed one keeps its slot this long, so
+/// the mover has shown it land.
+const ARROW_LIFE_SECONDS: f32 = 8.0;
+const ARROW_LINGER_SECONDS: f32 = 0.5;
+/// Live-store name of how many unguided arrows have been loosed (`u32`): each one's token.
+const ARROW_COUNT: &str = "souls.arrow_count";
 /// A shot's stamina, kit points (authored; ER's short bow draws cost about this).
 const SHOT_POINTS: u32 = 10;
 /// The bar flashes red this long after a shot refused for stamina.
@@ -304,6 +348,104 @@ fn body_centre(feet: Vec3, radius: f32) -> Vec3 {
 /// The level direction a yaw faces (the inverse of `drive::yaw_toward`).
 fn yaw_dir(yaw: f32) -> Vec3 {
     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
+}
+
+/// What `ranged` (its `(class, subclass)`) looses: its name for the `[live]` settings, its
+/// launch speed in yards a second and its share of gravity. `None` for a wand, whose bolt is
+/// the stock spell's.
+fn projectile(ranged: Option<(u8, u8)>) -> Option<(&'static str, f32, f32)> {
+    let (name, (speed, gravity)) = match ranged? {
+        (ITEM_CLASS_WEAPON, BOW) => ("arrow", ARROW_FLIGHT),
+        (ITEM_CLASS_WEAPON, CROSSBOW) => ("bolt", BOLT_FLIGHT),
+        (ITEM_CLASS_WEAPON, GUN) => ("bullet", BULLET_FLIGHT),
+        (ITEM_CLASS_WEAPON, THROWN) => ("thrown", THROWN_FLIGHT),
+        _ => return None,
+    };
+    Some((name, speed, gravity))
+}
+
+/// The share Strength adds to a bow's launch speed: `cap` at [`STRENGTH_PER_LEVEL_FULL`]
+/// Strength a level and in proportion below it, never more and never less than nothing.
+fn strength_bonus(strength: u32, level: u32, cap: f32) -> f32 {
+    let full = level.max(1) as f32 * STRENGTH_PER_LEVEL_FULL;
+    (strength as f32 / full).min(1.0) * cap.max(0.0)
+}
+
+/// ESTIMATE: the Intelligence a caster of `level` is expected to have, gear in: 31 at level
+/// 10, 140 at 30, 440 at 60, 740 at 80.
+fn expected_intellect(level: u32) -> f32 {
+    let level = level.max(1) as f32;
+    20.0 + level + 0.1 * level * level
+}
+
+/// The share of its own speed a wand's bolt flies at for a caster of `intellect` at `level`:
+/// 1 at the level's expected Intelligence, faster over it and slower under it, by no more
+/// than `span` either way.
+fn wand_speed(intellect: u32, level: u32, span: f32) -> f32 {
+    let span = span.max(0.0);
+    let over = intellect as f32 / expected_intellect(level) - 1.0;
+    1.0 + (over * WAND_INTELLECT_SHARE).clamp(-span, span)
+}
+
+/// One step of an unguided flight: from `at` moving at `velocity` under `gravity` (yards a
+/// second squared, downward) for `dt` seconds. Returns where it is and how it moves after.
+fn arrow_step(at: Vec3, velocity: Vec3, gravity: f32, dt: f32) -> (Vec3, Vec3) {
+    let after = velocity - Vec3::Y * gravity * dt;
+    (at + (velocity + after) * 0.5 * dt, after)
+}
+
+/// The nearest points of the segments `p1..q1` and `p2..q2`, as how far along each they lie
+/// (0 to 1).
+fn nearest_on_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (f32, f32) {
+    const TINY: f32 = 1e-8;
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.length_squared(), d2.length_squared(), d2.dot(r));
+    if a <= TINY && e <= TINY {
+        return (0.0, 0.0);
+    }
+    if a <= TINY {
+        return (0.0, (f / e).clamp(0.0, 1.0));
+    }
+    let c = d1.dot(r);
+    if e <= TINY {
+        return ((-c / a).clamp(0.0, 1.0), 0.0);
+    }
+    let b = d1.dot(d2);
+    let denom = a * e - b * b;
+    let s = if denom > TINY {
+        ((b * f - c * e) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let t = (b * s + f) / e;
+    if t < 0.0 {
+        ((-c / a).clamp(0.0, 1.0), 0.0)
+    } else if t > 1.0 {
+        (((b - c) / a).clamp(0.0, 1.0), 1.0)
+    } else {
+        (s, t)
+    }
+}
+
+/// Whether a flight's step from `from` to `to` strikes a body standing at `feet`, `height`
+/// tall and `radius` thick (an upright capsule), and how far along the step (0 to 1) it does.
+fn step_strikes_body(from: Vec3, to: Vec3, feet: Vec3, height: f32, radius: f32) -> Option<f32> {
+    let height = height.max(2.0 * radius);
+    let (low, high) = (feet + Vec3::Y * radius, feet + Vec3::Y * (height - radius));
+    let (along, up) = nearest_on_segments(from, to, low, high);
+    let step = to - from;
+    let apart = (from + step * along).distance(low + (high - low) * up);
+    if apart > radius {
+        return None;
+    }
+    // The surface is met a little before the nearest point.
+    let length = step.length();
+    let back = (radius * radius - apart * apart).max(0.0).sqrt();
+    Some(if length > 0.0 {
+        (along - back / length).max(0.0)
+    } else {
+        0.0
+    })
 }
 
 /// The hip's assist: of `bodies` (guid, feet, bounding radius), the one whose aim point is
@@ -509,14 +651,6 @@ pub(super) fn ranged_stance(
         Commands,
         Res<Items>,
     ),
-    heads: (
-        Query<&Transform>,
-        Query<&BoneAttach>,
-        Query<&benilla_world::rig_anim::RigPose>,
-        Query<&OverheadFallback>,
-        Query<(), With<crate::entities::mount::MountChild>>,
-        Query<&GlobalTransform>,
-    ),
     mut playback: ResMut<CombatPlaybackState>,
     mut souls: ResMut<SoulsState>,
     mut last_shot: Local<f32>,
@@ -540,6 +674,7 @@ pub(super) fn ranged_stance(
     if !usable {
         benilla_app::live::set_var(AIMING, false);
         bolts::pace_draw(None, 1.0);
+        bolts::pace_wand(None, 1.0);
         if souls.ranged {
             end_draw(&mut commands, entity);
             souls.ranged = false;
@@ -575,9 +710,22 @@ pub(super) fn ranged_stance(
     benilla_app::live::set_var(AIMING, aiming);
     let Some(spell) = spell.filter(|_| souls.ranged) else {
         bolts::pace_draw(None, 1.0);
+        bolts::pace_wand(None, 1.0);
         return;
     };
     let t = time.elapsed_secs();
+    let level = store.0.unit_level().unwrap_or(1);
+    // A wand's stock bolt: its speed shown here follows Intelligence against the level's.
+    if wielded.ranged == Some((ITEM_CLASS_WEAPON, WAND)) {
+        let scale = wand_speed(
+            store.0.unit_stat(STAT_INTELLECT).unwrap_or(0),
+            level,
+            config.live_number("wand_speed_span", WAND_SPEED_SPAN),
+        );
+        bolts::pace_wand(Some(entity), scale);
+    } else {
+        bolts::pace_wand(None, 1.0);
+    }
     // The script's shot for everything but a wand, while its link is up; else the stock spell.
     let scripted = link.reporting() && wielded.ranged.is_some_and(|(_, sub)| sub != WAND);
     let pace = if scripted {
@@ -832,50 +980,112 @@ pub(super) fn ranged_stance(
         engine.set_stamina(stamina - cost, now);
     }
     *last_shot = t;
-    // Where the arrow goes: at the unit, unless scenery stands between; with no unit, along the
-    // aim (the crosshair's line) or level along the camera's line (the hip) to the first scenery
-    // or the end of the reach.
-    let body = target.and_then(|guid| {
-        let (unit, ..) = units.iter().find(|(_, id, ..)| id.0 == guid)?;
-        let &(_, feet, radius) = bodies.iter().find(|body| body.0 == guid)?;
-        Some((unit, guid, feet, body_centre(feet, radius)))
-    });
-    let (arrow, hit) = match body {
-        Some((unit, guid, feet, centre)) => match scenery.struck(chest, centre) {
-            Some(point) => (bolts::ArrowAim::Point(point), None),
-            None => (bolts::ArrowAim::Unit(unit), Some((unit, guid, feet))),
-        },
-        None => {
-            let (from, dir) = match camera {
-                Some(cam) if aimed => {
-                    // From where the line passes the body, not from the camera behind it.
-                    let (origin, dir) = (cam.translation(), *cam.forward());
-                    (origin + dir * (chest - origin).dot(dir).max(0.0), dir)
-                }
-                _ => {
-                    let yaw = match cams.single() {
-                        Ok(cam) if er.free_camera => cam.yaw(),
-                        _ => player.facing(),
-                    };
-                    (chest, yaw_dir(yaw))
-                }
-            };
-            let far = from + dir * reach;
-            (
-                bolts::ArrowAim::Point(scenery.struck(from, far).unwrap_or(far)),
-                None,
-            )
-        }
-    };
+    // What flies: its launch speed and its gravity, and what it looks like.
+    let (name, speed, gravity) = projectile(wielded.ranged).unwrap_or(("arrow", 90.0, 0.0));
+    let mut speed = config
+        .live_number(&format!("{name}_speed"), speed)
+        .clamp(10.0, 600.0);
+    let gravity = config
+        .live_number(&format!("{name}_gravity"), gravity)
+        .max(0.0)
+        * GRAVITY_YARDS;
+    if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
+        speed *= 1.0
+            + strength_bonus(
+                store.0.unit_stat(STAT_STRENGTH).unwrap_or(0),
+                level,
+                config.live_number("bow_strength_bonus", BOW_STRENGTH_BONUS),
+            );
+    }
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
         Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
         _ => Some(bolts::arrow_display(&store.0, &items)),
     };
-    if let Some(display) = display {
-        bolts::fly_arrow(&mut commands, entity, display, arrow, ARROW_SPEED);
+    // Manual aim is unguided: the arrow leaves toward the point the reticle is on (the first
+    // scenery or enemy body on the camera's line, else the end of the reach) and flies its own
+    // way from there ([`arrow_flight`]).
+    if let Some(cam) = camera.filter(|_| aimed) {
+        let (origin, dir) = (cam.translation(), *cam.forward());
+        // From where the line passes the body, not from the camera behind it.
+        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
+        let far = from + dir * reach;
+        let scenery_at = scenery
+            .first_hit(from, far, 0.05, 0.0)
+            .map(|point| point.distance(from));
+        let body_at = target
+            .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
+            .map(|&(_, feet, radius)| (body_centre(feet, radius) - from).dot(dir));
+        let toward = from
+            + dir
+                * [scenery_at, body_at]
+                    .into_iter()
+                    .flatten()
+                    .fold(reach, f32::min)
+                    .max(AIM_CONVERGE_MIN_YARDS);
+        // A free slot, else the one whose arrow has been out longest.
+        let slot = (0..bolts::ARROW_SLOTS)
+            .map(|slot| {
+                let arrow =
+                    benilla_app::live::var(&bolts::arrow_key(slot), bolts::Arrow::default());
+                (arrow.token != 0, arrow.born, slot)
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map_or(0, |(.., slot)| slot);
+        let count = benilla_app::live::var(ARROW_COUNT, 0_u32).wrapping_add(1);
+        benilla_app::live::set_var(ARROW_COUNT, count);
+        let token = bolts::arrow_token(slot, count);
+        benilla_app::live::set_var(
+            &bolts::arrow_key(slot),
+            bolts::Arrow {
+                token,
+                born: t,
+                toward,
+                speed,
+                gravity,
+                reach,
+                ..default()
+            },
+        );
+        bolts::fly_arrow(
+            &mut commands,
+            entity,
+            display,
+            bolts::ArrowAim::Point(toward),
+            speed,
+            token,
+        );
+        info!("souls ranged: loosed along the aim, drawn {strength:.2}, {speed:.0} yd/s");
+        link.loose(strength);
+        return;
     }
-    let Some((unit, target, feet)) = hit else {
+    // A chosen enemy or the hip's pick: the arrow flies at the unit, unless scenery stands
+    // between; with no unit, level along the camera's line to the first scenery or the end of
+    // the reach.
+    let body = target.and_then(|guid| {
+        let (unit, ..) = units.iter().find(|(_, id, ..)| id.0 == guid)?;
+        let &(_, feet, radius) = bodies.iter().find(|body| body.0 == guid)?;
+        Some((unit, guid, body_centre(feet, radius)))
+    });
+    let (arrow, hit) = match body {
+        Some((unit, guid, centre)) => match scenery.struck(chest, centre) {
+            Some(point) => (bolts::ArrowAim::Point(point), None),
+            None => (bolts::ArrowAim::Unit(unit), Some(guid)),
+        },
+        None => {
+            let yaw = match cams.single() {
+                Ok(cam) if er.free_camera => cam.yaw(),
+                _ => player.facing(),
+            };
+            let far = chest + yaw_dir(yaw) * reach;
+            (
+                bolts::ArrowAim::Point(scenery.struck(chest, far).unwrap_or(far)),
+                None,
+            )
+        }
+    };
+    bolts::fly_arrow(&mut commands, entity, display, arrow, speed, 0);
+    let Some(target) = hit else {
         info!(
             "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
             if body.is_some() {
@@ -886,22 +1096,129 @@ pub(super) fn ranged_stance(
         );
         return;
     };
-    // A headshot: aimed, with the crosshair's line through the target's head.
+    info!("souls ranged: shot at {target:#x}, drawn {strength:.2}, {speed:.0} yd/s");
+    link.shot(target, strength, false, false, speed);
+}
+
+/// The unguided arrows in flight ([`bolts::Arrow`], one a slot). Each waits for the bow to let
+/// it go (the mover says where), leaves toward the point the reticle was on, and is stepped
+/// under its gravity. The first thing in a step's way takes it: an enemy's body (an upright
+/// capsule from its feet to its overhead anchor), reported to the script as `ARROW`, with the
+/// head or not; or the scenery. It also ends at the end of its reach.
+#[allow(clippy::type_complexity)]
+pub(super) fn arrow_flight(
+    time: Res<Time>,
+    config: Res<SoulsConfig>,
+    player: Res<Player>,
+    aim: (Units, RelationWorld),
+    scenery: bolts::Scenery,
+    heads: (
+        Query<&Transform>,
+        Query<&BoneAttach>,
+        Query<&benilla_world::rig_anim::RigPose>,
+        Query<&OverheadFallback>,
+        Query<(), With<crate::entities::mount::MountChild>>,
+        Query<&GlobalTransform>,
+    ),
+    mut link: ResMut<SoulsLink>,
+) {
+    let (t, dt) = (time.elapsed_secs(), time.delta_secs());
+    let (units, relations) = aim;
     let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
-    let head = aimed
-        && camera.is_some_and(|cam| {
-            let Ok(tf) = transforms.get(unit) else {
-                return false;
+    let thick = config.live_number("shot_body", SHOT_BODY_YARDS);
+    for slot in 0..bolts::ARROW_SLOTS {
+        let key = bolts::arrow_key(slot);
+        let before = benilla_app::live::var(&key, bolts::Arrow::default());
+        if before.token == 0 {
+            continue;
+        }
+        let mut arrow = before.clone();
+        if let Some(landed) = arrow.landed {
+            if t - landed > ARROW_LINGER_SECONDS {
+                arrow = bolts::Arrow::default();
+            }
+        } else if !arrow.flying {
+            // Not let go yet: the mover names the place, or the chest does after a while.
+            let from = arrow.launched.or_else(|| {
+                (t - arrow.born > ARROW_LAUNCH_WAIT_SECONDS)
+                    .then(|| player.pos + Vec3::Y * CHEST_YARDS)
+            });
+            if let Some(from) = from {
+                let dir = (arrow.toward - from)
+                    .try_normalize()
+                    .unwrap_or_else(|| yaw_dir(player.facing()));
+                arrow.launched = Some(from);
+                arrow.at = from;
+                arrow.velocity = dir * arrow.speed;
+                arrow.flying = true;
+            }
+        } else if dt > 0.0 {
+            let (mut to, velocity) = arrow_step(arrow.at, arrow.velocity, arrow.gravity, dt);
+            let mut step = to - arrow.at;
+            let mut length = step.length();
+            // The last of its reach.
+            let spent = length >= arrow.reach;
+            if spent && length > 0.0 {
+                step *= arrow.reach / length;
+                length = arrow.reach;
+                to = arrow.at + step;
+            }
+            // A hull the bow itself stands in is passed over, on the first step alone.
+            let start_slack = if arrow.launched == Some(arrow.at) {
+                0.05
+            } else {
+                0.0
             };
-            let top = overhead_anchor(unit, tf, &attach, &poses, &fallbacks, &globals, &mounts);
-            headshot(cam.translation(), *cam.forward(), feet, top)
-        });
-    info!(
-        "souls ranged: shot at {target:#x}, drawn {strength:.2}{}{}",
-        if aimed { ", aimed" } else { "" },
-        if head { ", a headshot" } else { "" }
-    );
-    link.shot(target, strength, head, aimed);
+            let wall = scenery
+                .first_hit(arrow.at, to, start_slack, 0.0)
+                .map(|point| (point.distance(arrow.at) / length.max(f32::EPSILON), point));
+            let body = units
+                .iter()
+                .filter(|(_, _, _, at)| at.translation().distance(arrow.at) <= length + 15.0)
+                .filter(|(_, guid, store, _)| attackable(&relations, guid.0, store))
+                .filter_map(|(unit, guid, store, at)| {
+                    let feet = at.translation();
+                    let top = transforms.get(unit).ok().map(|tf| {
+                        overhead_anchor(unit, tf, &attach, &poses, &fallbacks, &globals, &mounts)
+                    })?;
+                    let radius = store.0.unit_bounding_radius().max(thick);
+                    let along = step_strikes_body(arrow.at, to, feet, top.y - feet.y, radius)?;
+                    Some((along, guid.0, feet, top))
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            match (body, wall) {
+                (Some((along, guid, feet, top)), wall)
+                    if wall.is_none_or(|(at, _)| along <= at) =>
+                {
+                    let head = step
+                        .try_normalize()
+                        .is_some_and(|dir| headshot(arrow.at, dir, feet, top));
+                    arrow.at += step * along;
+                    arrow.landed = Some(t);
+                    info!(
+                        "souls ranged: the arrow struck {guid:#x}{}",
+                        if head { ", in the head" } else { "" }
+                    );
+                    link.arrow(guid, head);
+                }
+                (_, Some((_, point))) => {
+                    arrow.at = point;
+                    arrow.landed = Some(t);
+                }
+                _ => {
+                    arrow.at = to;
+                    arrow.velocity = velocity;
+                    arrow.reach -= length;
+                    if spent || t - arrow.born > ARROW_LIFE_SECONDS {
+                        arrow.landed = Some(t);
+                    }
+                }
+            }
+        }
+        if arrow != before {
+            benilla_app::live::set_var(&key, arrow);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -977,6 +1294,121 @@ mod tests {
         // A big body is a big target: eight yards wide, its centre (four yards up its feet, level
         // with the line here) three off the line.
         assert_eq!(pick(&[(5, Vec3::new(3.0, -3.0, -20.0), 4.0)]), Some(5));
+    }
+
+    /// Each weapon looses its own projectile; a wand's is the stock spell's.
+    #[test]
+    fn each_weapon_has_its_own_projectile() {
+        assert_eq!(projectile(Some((2, BOW))), Some(("arrow", 85.0, 0.6)));
+        assert_eq!(projectile(Some((2, CROSSBOW))), Some(("bolt", 110.0, 0.4)));
+        assert_eq!(projectile(Some((2, THROWN))), Some(("thrown", 55.0, 1.0)));
+        // A gun: the speed every shot had before, and flat.
+        assert_eq!(projectile(Some((2, GUN))), Some(("bullet", 90.0, 0.0)));
+        assert_eq!(projectile(Some((2, WAND))), None);
+        assert_eq!(projectile(None), None);
+    }
+
+    /// Strength adds to a bow's speed in proportion, up to the cap; a wand's bolt is as fast
+    /// as the spell at the level's expected Intelligence, and a bounded little faster or
+    /// slower around it.
+    #[test]
+    fn stats_move_the_launch_speed_a_little() {
+        assert_eq!(strength_bonus(0, 80, 0.2), 0.0);
+        assert!(
+            (strength_bonus(400, 80, 0.2) - 0.1).abs() < 1e-6,
+            "half of full"
+        );
+        assert!((strength_bonus(800, 80, 0.2) - 0.2).abs() < 1e-6, "full");
+        assert!((strength_bonus(5000, 80, 0.2) - 0.2).abs() < 1e-6, "capped");
+        assert!((strength_bonus(50, 10, 0.2) - 0.1).abs() < 1e-6, "by level");
+        assert_eq!(strength_bonus(500, 0, 0.2), 0.2, "level 0 reads as 1");
+        assert_eq!(expected_intellect(80), 740.0);
+        assert_eq!(wand_speed(740, 80, 0.15), 1.0);
+        assert!(
+            (wand_speed(1036, 80, 0.15) - 1.1).abs() < 1e-5,
+            "40 % over: a tenth faster"
+        );
+        assert!(
+            (wand_speed(444, 80, 0.15) - 0.9).abs() < 1e-5,
+            "40 % under: a tenth slower"
+        );
+        assert!(
+            (wand_speed(9000, 80, 0.15) - 1.15).abs() < 1e-6,
+            "bounded above"
+        );
+        assert!(
+            (wand_speed(0, 80, 0.15) - 0.85).abs() < 1e-6,
+            "bounded below"
+        );
+        assert_eq!(wand_speed(5, 80, 0.0), 1.0, "no span, no change");
+    }
+
+    /// An unguided arrow falls under its gravity and flies straight with none.
+    #[test]
+    fn an_arrow_falls_as_it_flies() {
+        let (mut at, mut velocity) = (Vec3::ZERO, Vec3::new(0.0, 0.0, -80.0));
+        for _ in 0..100 {
+            (at, velocity) = arrow_step(at, velocity, 6.0, 0.01);
+        }
+        // A second of flight: 80 yards out, and half of 6 yd/s² down.
+        assert!(
+            (at.z + 80.0).abs() < 1e-3 && (at.y + 3.0).abs() < 1e-3,
+            "{at}"
+        );
+        assert!((velocity.y + 6.0).abs() < 1e-3);
+        let (flat, same) = arrow_step(Vec3::ZERO, Vec3::new(0.0, 0.0, -90.0), 0.0, 0.5);
+        assert_eq!(
+            (flat, same),
+            (Vec3::new(0.0, 0.0, -45.0), Vec3::new(0.0, 0.0, -90.0))
+        );
+    }
+
+    /// A step strikes a body it passes through, where it meets its surface; not one it passes
+    /// beside or over, nor one beyond the step's end.
+    #[test]
+    fn a_flights_step_strikes_the_body_in_its_way() {
+        // A two-yard body, half a yard thick, ten yards down -Z.
+        let feet = Vec3::new(0.0, 0.0, -10.0);
+        let strikes = |from: Vec3, to: Vec3| step_strikes_body(from, to, feet, 2.0, 0.5);
+        let chest = |x: f32, z: f32| Vec3::new(x, 1.0, z);
+        let along = strikes(chest(0.0, -8.0), chest(0.0, -12.0)).expect("through the middle");
+        assert!(
+            (along - 0.375).abs() < 1e-4,
+            "met at its front, 1.5 of 4 yards in: {along}"
+        );
+        assert!(
+            strikes(chest(0.4, -8.0), chest(0.4, -12.0)).is_some(),
+            "a graze"
+        );
+        assert_eq!(
+            strikes(chest(0.6, -8.0), chest(0.6, -12.0)),
+            None,
+            "beside it"
+        );
+        assert_eq!(
+            strikes(chest(0.0, -5.0), chest(0.0, -9.0)),
+            None,
+            "short of it"
+        );
+        let over = |z: f32| Vec3::new(0.0, 2.6, z);
+        assert_eq!(strikes(over(-8.0), over(-12.0)), None, "over its head");
+        let head = |z: f32| Vec3::new(0.0, 1.9, z);
+        assert!(
+            strikes(head(-8.0), head(-12.0)).is_some(),
+            "the head is part of it"
+        );
+        // Falling onto it from above.
+        assert!(strikes(Vec3::new(0.0, 4.0, -10.0), Vec3::new(0.0, 1.0, -10.0)).is_some());
+        // A step that begins inside it strikes at once.
+        assert_eq!(strikes(chest(0.0, -10.0), chest(0.0, -12.0)), Some(0.0));
+        // The nearest points of two crossing segments are where they cross.
+        let (s, t) = nearest_on_segments(
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 3.0, 0.0),
+        );
+        assert!((s - 0.5).abs() < 1e-6 && (t - 0.25).abs() < 1e-6);
     }
 
     /// Attack speed is the weapon's delay over its attack time now, inside its bounds; with

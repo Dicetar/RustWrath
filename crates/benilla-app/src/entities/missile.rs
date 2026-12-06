@@ -638,7 +638,9 @@ fn launch_go(
             reaction: None,
             last_aim: aim,
             list,
-            speed: go.spawn.speed.max(f32::EPSILON),
+            // The Souls mode paces its own wand's bolts (1 for every other missile).
+            speed: go.spawn.speed.max(f32::EPSILON)
+                * crate::souls::bolts::missile_speed(go.spawn.caster, go.spawn.spell_id),
             age: go.queued,
             missile_sound: go.spawn.missile_sound,
             path: go.key.clone(),
@@ -897,6 +899,26 @@ pub(super) fn move_missiles(
     let steer = out.bolts.as_deref().map_or(0.0, |b| b.steer.max(0.0));
     for (entity, mut missile, mut transform) in &mut missiles {
         missile.age += dt;
+        // An unguided Souls arrow is flown by the Souls mode (`crate::souls::bolts::Arrow`):
+        // here it is only shown where that flight has it, and goes when the flight lands, with
+        // no impact of its own (the flight reports what it struck).
+        match crate::souls::bolts::arrow_place(missile.spell_id, transform.translation) {
+            Some(crate::souls::bolts::ArrowPlace::Hold) => continue,
+            Some(crate::souls::bolts::ArrowPlace::At(at, velocity)) => {
+                transform.translation = at;
+                if let Some(dir) = velocity.try_normalize() {
+                    transform.rotation = missile_facing(dir);
+                }
+                continue;
+            }
+            Some(crate::souls::bolts::ArrowPlace::Landed(at)) => {
+                transform.translation = at;
+                sounds.write(MissileSound::Stop { entity });
+                commands.entity(entity).despawn();
+                continue;
+            }
+            None => {}
+        }
         // A straight bolt that missed flies on, then goes.
         if let Some((velocity, left)) = missile.overshoot {
             transform.translation += velocity * dt;

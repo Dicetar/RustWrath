@@ -91,7 +91,14 @@ distance at 90 yd/s plus 120 ms for the release) and casts it when the arrow wou
 (`land_shot`), so the draw, the release and the flight neither break hiding nor start the fight;
 the hit that lands does both, and takes the sneak multiplier only if the player is still hidden
 then. A target that died or left meanwhile, or scenery in the way, is a miss that changes
-nothing. A shot not aimed reaches 40 yd, an aimed one 200. The client flies the arrow itself.
+nothing. A shot not aimed reaches 40 yd, an aimed one 200. The client flies the arrow itself and
+names its speed in `SHOT`'s last field (an arrow, a bolt, a bullet and a thrown weapon each have
+their own; 90 yd/s when it names none, held inside 20 to 600).
+A manually aimed shot is unguided and has no target at the release: `LOOSE <draw>` counts it
+against the weapon's pace and keeps it (`on_loose`), and `ARROW <target> <head>` lands the oldest
+shot still in the air on the unit the client's flight struck (`on_arrow`, the same `land_shot`).
+A loosed shot lands once at most, within nine seconds, on a living unit within 200 yd; the
+client resolved the scenery, as it judges a swing's hit.
 857604 (50 yd/s) and 857605 (90 yd/s, cast at the release) were its earlier rows and are retired.
 Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with ammunition and attack
 power in), scaled by the draw (0.7 for a snap shot to 1.7 for a full one, no fuller than the

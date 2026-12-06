@@ -558,13 +558,31 @@ impl SoulsLink {
     /// lands its damage when the arrow would arrive. `draw` is how far the shot was drawn, 0 (a
     /// snap shot) to 1 (a full draw), sent in thousandths; `head`, that the crosshair was on
     /// the target's head; `aimed`, that it was manually aimed (the longer reach).
-    pub(super) fn shot(&mut self, guid: u64, draw: f32, head: bool, aimed: bool) {
+    pub(super) fn shot(&mut self, guid: u64, draw: f32, head: bool, aimed: bool, speed: f32) {
         self.outbox.push(format!(
-            "SHOT\t{guid}\t{}\t{}\t{}",
+            "SHOT\t{guid}\t{}\t{}\t{}\t{}",
             (draw.clamp(0.0, 1.0) * 1000.0).round() as u32,
             u8::from(head),
-            u8::from(aimed)
+            u8::from(aimed),
+            speed.round().clamp(1.0, 9999.0) as u32
         ));
+    }
+
+    /// An unguided shot was loosed (`LOOSE`), drawn `draw` (0 to 1, sent in thousandths): the
+    /// server counts the shot against the weapon's pace and expects at most one [`Self::arrow`]
+    /// for it.
+    pub(super) fn loose(&mut self, draw: f32) {
+        self.outbox.push(format!(
+            "LOOSE\t{}",
+            (draw.clamp(0.0, 1.0) * 1000.0).round() as u32
+        ));
+    }
+
+    /// An unguided arrow struck `guid` (`ARROW`), in the head or not: the server lands the
+    /// oldest loosed shot's damage on it now.
+    pub(super) fn arrow(&mut self, guid: u64, head: bool) {
+        self.outbox
+            .push(format!("ARROW\t{guid}\t{}", u8::from(head)));
     }
 
     pub(super) fn critical(&mut self, guid: u64, back: bool) {

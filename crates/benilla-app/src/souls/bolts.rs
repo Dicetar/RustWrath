@@ -220,18 +220,139 @@ pub enum ArrowAim {
     Point(Vec3),
 }
 
+crate::live_state! {
+    /// One unguided arrow in flight (owner, 2026-12-06: manual aim looses the shot along the
+    /// reticle's line, with a launch speed and a gravity of its own). The Souls mode flies it
+    /// (`benilla-souls`, `ranged::arrow_flight`): it steps the arrow under gravity and resolves what
+    /// it strikes. The missile mover only shows it: it tells the flight where the bow let the
+    /// arrow go (`arrow_place` writes `launched`), then puts the model where the flight says.
+    /// Neither side takes the other's parameters, so the arrow lives in the live store, in one of
+    /// [`ARROW_SLOTS`] slots ([`arrow_key`]), found by its `token`.
+    #[derive(Clone, Default, PartialEq, Debug)]
+    pub struct Arrow {
+        /// The flight's token, [`fly_arrow`]'s; 0 for a free slot.
+        pub token: u32,
+        /// When it was loosed, seconds.
+        pub born: f32,
+        /// The point the reticle was on: the arrow leaves the bow toward it.
+        pub toward: Vec3,
+        /// Its launch speed, yards a second, and its gravity, yards a second squared.
+        pub speed: f32,
+        pub gravity: f32,
+        /// How far it may still fly, yards.
+        pub reach: f32,
+        /// Where the bow let it go, once the mover has launched it.
+        pub launched: Option<Vec3>,
+        /// In flight: where it is and how fast it goes.
+        pub flying: bool,
+        pub at: Vec3,
+        pub velocity: Vec3,
+        /// It struck something or ran out of reach at `at`, at this time.
+        pub landed: Option<f32>,
+    }
+}
+
+/// How many unguided arrows may be in the air at once.
+pub const ARROW_SLOTS: u32 = 8;
+/// A flight's token is this, a count, and its slot in the low bits: far from any spell id.
+pub const ARROW_TOKEN_BASE: u32 = 0xF100_0000;
+
+/// The live-store name of arrow slot `slot`.
+pub fn arrow_key(slot: u32) -> String {
+    format!("souls.arrow.{}", slot % ARROW_SLOTS)
+}
+
+/// The token of the `count`-th flight in `slot`.
+pub fn arrow_token(slot: u32, count: u32) -> u32 {
+    ARROW_TOKEN_BASE | ((count & 0xFFFF) * ARROW_SLOTS) | (slot % ARROW_SLOTS)
+}
+
+/// What the mover does with a missile this frame, for an unguided arrow ([`arrow_place`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ArrowPlace {
+    /// Let go, and not flying yet: it stays where it is.
+    Hold,
+    /// In flight: here, heading this way.
+    At(Vec3, Vec3),
+    /// Landed here: it goes.
+    Landed(Vec3),
+}
+
+/// The missile mover's side of an unguided arrow: `token` is the missile's spell id and `here`
+/// where it is. The first call tells the flight where the bow let the arrow go. `None` for a
+/// missile that is no such arrow (or whose slot has gone to another), which flies as stock.
+pub(crate) fn arrow_place(token: u32, here: Vec3) -> Option<ArrowPlace> {
+    if token & 0xFF00_0000 != ARROW_TOKEN_BASE {
+        return None;
+    }
+    let key = arrow_key(token);
+    let mut arrow = crate::live::var(&key, Arrow::default());
+    if arrow.token != token {
+        return None;
+    }
+    if arrow.landed.is_some() {
+        return Some(ArrowPlace::Landed(arrow.at));
+    }
+    if arrow.flying {
+        return Some(ArrowPlace::At(arrow.at, arrow.velocity));
+    }
+    if arrow.launched.is_none() {
+        arrow.launched = Some(here);
+        crate::live::set_var(&key, arrow);
+    }
+    Some(ArrowPlace::Hold)
+}
+
+/// Live-store names of the unit whose wand bolts the Souls mode paces (`u64`, an entity's bits;
+/// 0 for none) and of the speed they fly at (`f32`, 1 the spell's own): [`pace_wand`] writes
+/// them, the missile launch reads them.
+pub const WAND_UNIT: &str = "souls.wand_unit";
+pub const WAND_SPEED: &str = "souls.wand_speed";
+/// Wand Shoot, the stock wand spell.
+const SPELL_WAND_SHOOT: u32 = 5019;
+
+/// Name `unit` as the one whose wand bolts fly at `scale` times the spell's own speed (owner,
+/// 2026-12-06: a little faster or slower with Intelligence); `None` gives the stock speed back.
+/// Only the flight shown here changes: the server lands the damage on the spell's own clock.
+pub fn pace_wand(unit: Option<Entity>, scale: f32) {
+    let bits = unit.map_or(0, Entity::to_bits);
+    if crate::live::var(WAND_UNIT, 0_u64) != bits {
+        crate::live::set_var(WAND_UNIT, bits);
+    }
+    if crate::live::var(WAND_SPEED, 1.0_f32) != scale {
+        crate::live::set_var(WAND_SPEED, scale);
+    }
+}
+
+/// The share of its own speed `caster`'s missile of `spell_id` flies at: [`pace_wand`]'s for
+/// its unit's wand bolts, held inside a half and twice the spell's speed; 1 for all else.
+pub(crate) fn missile_speed(caster: Entity, spell_id: u32) -> f32 {
+    if spell_id != SPELL_WAND_SHOOT || crate::live::var(WAND_UNIT, 0_u64) != caster.to_bits() {
+        return 1.0;
+    }
+    let scale = crate::live::var(WAND_SPEED, 1.0_f32);
+    if scale.is_finite() {
+        scale.clamp(0.5, 2.0)
+    } else {
+        1.0
+    }
+}
+
 /// Fly an arrow from `shooter` at `aim`, `speed` yards a second, with the model of
-/// `display_id` (owner, 2026-12-06: "there is no arrows visible after the shoot"). It is for show
-/// alone: the Souls shot's damage is the server script's, landed when its own clock says the
-/// arrow has arrived, and the script's spell has no visual row for the stock launcher to fly.
+/// `display_id` (owner, 2026-12-06: "there is no arrows visible after the shoot"); with no
+/// display it flies unseen. It is for show alone: the Souls shot's damage is the server
+/// script's, and the script's spell has no visual row for the stock launcher to fly.
 /// The arrow leaves at the fire clip's release key, as a stock shot's does, or when that clip
-/// ends without one (`crate::entities::missile`).
+/// ends without one (`crate::entities::missile`). `token` is 0 for an arrow that flies as a
+/// stock missile does, at its unit or its point; an unguided flight's token ([`arrow_token`],
+/// its [`Arrow`] already in its slot) has the mover follow that flight instead.
 pub fn fly_arrow(
     commands: &mut Commands,
     shooter: Entity,
-    display_id: u32,
+    display_id: Option<u32>,
     aim: ArrowAim,
     speed: f32,
+    token: u32,
 ) {
     use crate::creature_anim::spell_visual::{GroundShot, MissileTarget};
     use crate::creature_anim::{GroundList, MissileSpawn};
@@ -255,10 +376,11 @@ pub fn fly_arrow(
         };
         world.write_message(MissileSpawn {
             caster: shooter,
-            // No spell: the arrival plays no impact kit, only the struck unit's flinch.
-            spell_id: 0,
+            // No spell: the arrival plays no impact kit, only the struck unit's flinch. An
+            // unguided flight's token rides here, where the mover finds it.
+            spell_id: token,
             path: None,
-            ammo_display_id: Some(display_id),
+            ammo_display_id: display_id,
             dest_tag: None,
             speed,
             school: 0,
@@ -289,10 +411,24 @@ const SCENERY_START_SLACK_YARDS: f32 = 0.05;
 
 impl Scenery<'_, '_> {
     /// Where the line from `from` to `to` first strikes scenery, if it does before `to` (less
-    /// `SCENERY_END_SLACK_YARDS`).
+    /// `SCENERY_END_SLACK_YARDS`): a line of sight to a body.
     pub fn struck(&self, from: Vec3, to: Vec3) -> Option<Vec3> {
+        self.first_hit(from, to, SCENERY_START_SLACK_YARDS, SCENERY_END_SLACK_YARDS)
+    }
+
+    /// Where the line from `from` to `to` first strikes scenery, up to `end_slack` yards short
+    /// of `to`. A hull struck within `start_slack` yards of `from` is one the line began inside
+    /// and is passed over. With neither slack, one step of a flight: nothing is passed over,
+    /// so a wall met at a step's very start still stops the arrow.
+    pub fn first_hit(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        start_slack: f32,
+        end_slack: f32,
+    ) -> Option<Vec3> {
         let line = to - from;
-        let length = line.length() - SCENERY_END_SLACK_YARDS;
+        let length = line.length() - end_slack.max(0.0);
         let dir = Dir3::new(line).ok()?;
         if length <= 0.0 {
             return None;
@@ -306,7 +442,7 @@ impl Scenery<'_, '_> {
                     .cast_ray_predicate(from, dir, length, true, &filter, &|entity| {
                         self.occluders.contains(entity) && !inside.contains(&entity)
                     })?;
-            if hit.distance > SCENERY_START_SLACK_YARDS {
+            if start_slack <= 0.0 || hit.distance > start_slack {
                 return Some(from + *dir * hit.distance);
             }
             inside.push(hit.entity);
