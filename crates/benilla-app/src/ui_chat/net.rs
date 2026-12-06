@@ -70,6 +70,9 @@ fn on_chat(
             && self_guid.as_ref().and_then(|guid| guid.0) == Some(m.sender_guid)
             && m.sender_guid != 0
         {
+            if crate::souls::tap_addon(&m.text) {
+                return;
+            }
             if let (Some(text), Some(effects)) = (m.text.strip_prefix("RWALCH\t"), effects.as_mut())
             {
                 if let Some(world) = wrath.as_ref().filter(|world| world.player_guid != 0) {
@@ -86,10 +89,11 @@ fn on_fx_session_end(
     In(event): In<SessionEvent>,
     effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
 ) {
-    if let (SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }, Some(mut effects)) =
-        (event, effects)
-    {
-        effects.clear_session();
+    if matches!(event, SessionEvent::LoggedOut | SessionEvent::Disconnected { .. }) {
+        crate::souls::server::clear_world_effects();
+        if let Some(mut effects) = effects {
+            effects.clear_session();
+        }
     }
 }
 
@@ -97,8 +101,11 @@ fn on_fx_worldport(
     In(event): In<SessionEvent>,
     effects: Option<ResMut<crate::alchemy_fx::AlchemyFx>>,
 ) {
-    if let (SessionEvent::Worldport { map_id, .. }, Some(mut effects)) = (event, effects) {
-        effects.worldport(map_id);
+    if let SessionEvent::Worldport { map_id, .. } = event {
+        crate::souls::server::clear_world_effects();
+        if let Some(mut effects) = effects {
+            effects.worldport(map_id);
+        }
     }
 }
 
@@ -212,10 +219,6 @@ fn chat(
     // (`0x49d72d`), and needs no `CMSG_CHAT_IGNORED`: vmangos refuses addon whispers
     // (`ChatHandler.cpp:84-103`).
     if m.is_addon() {
-        // The Souls server script's channel (`souls::server`): never shown, never an addon event.
-        if crate::souls::tap_addon(&m.text) {
-            return;
-        }
         if !social.is_ignored(m.sender_guid) {
             debug!(
                 "net: addon chat [{:#04x}] from {:#x}: {:?} (suppressed — not a chat line)",

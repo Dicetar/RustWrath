@@ -21,6 +21,14 @@ pub const SFX_PREFIX: &str = "RWSFX";
 /// own, so a live patch can add it and every later patch reads the same one.
 pub const SFX_INBOX: &str = "souls.sfx.inbox";
 
+/// Discard unread effects from the old world and clear the renderer before any new effects.
+pub(crate) fn clear_world_effects() {
+    crate::live::with_var::<Vec<String>, _>(SFX_INBOX, |inbox| {
+        inbox.clear();
+        inbox.push("CLEAR".to_owned());
+    });
+}
+
 /// Take an inbound addon text if it is the link's or an effect line: `true` when it was (the
 /// chat log skips it).
 pub fn tap_addon(text: &str) -> bool {
@@ -30,7 +38,9 @@ pub fn tap_addon(text: &str) -> bool {
     {
         crate::live::with_var::<Vec<String>, _>(SFX_INBOX, |inbox| {
             if inbox.len() >= INBOX_CAP {
-                inbox.remove(0);
+                // A world reset must reach the renderer even if the new world fills the inbox.
+                let first_effect = usize::from(inbox.first().is_some_and(|line| line == "CLEAR"));
+                inbox.remove(first_effect);
             }
             inbox.push(line.to_owned());
         });

@@ -476,20 +476,25 @@ pub(super) fn drive_hud(
             };
             Some((at, poise.ratio()))
         });
-    let broken = link
+    let project_marker = |entity| {
+        let at = targets.get(entity).ok()?;
+        let (camera, _) = camera.single().ok()?;
+        let bounds = camera.logical_viewport_rect()?;
+        project(at.translation() + Vec3::Y * MARKER_HEIGHT_YARDS)
+            .filter(|point| bounds.contains(*point))
+    };
+    let broken_marker = link
         .broken
-        .and_then(|(guid, _)| index.0.get(&guid).copied());
-    let lock_color = if broken.is_some() || link.riposte.is_some() {
+        .filter(|_| on)
+        .and_then(|(guid, _)| index.0.get(&guid).copied())
+        .and_then(project_marker);
+    let lock_color = if broken_marker.is_some() || link.riposte.is_some() {
         Color::srgb(0.95, 0.8, 0.2)
     } else {
         Color::srgb(0.9, 0.15, 0.1)
     };
     // The marker: the locked unit projected through the world camera.
-    let marker = broken
-        .or(souls.lock)
-        .filter(|_| on)
-        .and_then(|entity| targets.get(entity).ok())
-        .and_then(|at| project(at.translation() + Vec3::Y * MARKER_HEIGHT_YARDS));
+    let marker = broken_marker.or_else(|| souls.lock.filter(|_| on).and_then(project_marker));
 
     // The eye meter, while crouched: the track's colour by the stealth (white for a sneak
     // attack's flash), the fill by the suspicion, and the dot over the creature holding it.
