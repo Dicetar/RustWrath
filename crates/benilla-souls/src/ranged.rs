@@ -10,12 +10,27 @@
 //!   [`SHOT_PACE`] of the weapon's attack time. A wand, or a server without the script, casts
 //!   the stock ranged spell instead: Wand Shoot (5019), Throw (2764), Auto Shot (75) for a
 //!   hunter's bow, gun or crossbow, Shoot (3018) for anyone else's.
-//! - **The target** is the lock-on target; without a lock, under the free camera, it is the
-//!   unit the crosshair is on ([`crosshair_pick`]): the screen's centre, with a little aim
-//!   assist. [`crosshair`] draws the reticle, red on a unit it would hit. With the cursor out
-//!   (no free camera) it is the WoW target, else the nearest attackable unit in front
-//!   ([`AIM_DEGREES`] either side, [`RANGE_YARDS`] out). Without a lock the body faces the
-//!   camera while the stance is up ([`super::drive`]) and the movement keys strafe.
+//! - **The draw** (owner, 2026-12-06: "bows must at least have bowstring drawing animation",
+//!   "i cant draw it stronger"): the script's shot is drawn, not snapped. Pressing light
+//!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
+//!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose.
+//!   Letting go looses the shot with the stock fire clip. How long it was held is its strength
+//!   ([`draw_strength`]): a snap shot under [`QUICK_DRAW_SECONDS`], a full draw at
+//!   [`FULL_DRAW_SECONDS`]; the script turns that into damage. The clips are whole-body stock
+//!   clips: a body that walks while it draws shows its walk, not the draw.
+//! - **Headshots**: aiming, a shot whose crosshair line passes through the target's head
+//!   ([`headshot`], off the unit's overhead anchor) is reported as one, for the script's bonus.
+//! - **Aiming** (owner, 2026-12-06: "add aiming mode for bow on rmb hold"): with the stance
+//!   up and no lock, holding the guard bind (the right mouse button) aims. The body turns to
+//!   the camera's line and the movement keys strafe, the camera moves over the shoulder
+//!   ([`super::drive`]), and [`crosshair`] draws a reticle at the screen's centre, red on a
+//!   unit the shot would take. Let go, the body runs freely again with the bow in hand.
+//!   [`AIMING`] carries the state to the drive and the input. The `aim_hold` `[live]` switch
+//!   off, the stance always aims, as it did before.
+//! - **The target** is the lock-on target; aiming, it is the unit the crosshair is on
+//!   ([`crosshair_pick`]): the screen's centre, with a little aim assist. Not aiming (or with
+//!   the cursor out), it is the WoW target, else the nearest attackable unit in front of the
+//!   camera ([`AIM_DEGREES`] either side, [`RANGE_YARDS`] out).
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -34,11 +49,15 @@ use crate::combat_mode::CombatModeView;
 use crate::combat_playback::CombatPlaybackState;
 use crate::combat_profiles::CombatProfiles;
 use crate::creature_anim::Wielded;
+use crate::creature_anim::{ActionAnim, PlaySeq};
+use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
+use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::camera::FlyCam;
 use crate::player::Player;
 use crate::target::{RelationWorld, Selection};
 use crate::ui_script::UiKeyboardCapture;
+use benilla_app::souls::bolts;
 
 /// `ITEM_CLASS_WEAPON`.
 const ITEM_CLASS_WEAPON: u8 = 2;
@@ -59,7 +78,7 @@ const SPELL_WAND_SHOOT: u32 = 5019;
 const SHEATH_MELEE: u32 = 1;
 const SHEATH_RANGED: u32 = 2;
 /// The aim picks a unit this far out at most (the stock ranged spells reach 30 to 35 yards).
-const RANGE_YARDS: f32 = 35.0;
+const RANGE_YARDS: f32 = 175.0;
 /// ...and this many degrees either side of the camera's line.
 const AIM_DEGREES: f32 = 25.0;
 /// A shot's stamina, kit points (authored; ER's short bow draws cost about this).
@@ -68,11 +87,12 @@ const SHOT_POINTS: u32 = 10;
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// One shot per this long at most: a held or bounced key does not spam the server.
 const SHOT_INTERVAL_SECONDS: f32 = 0.35;
-/// ESTIMATE: a Souls shot per this share of the weapon's attack time (the script holds the same
-/// pace, `K.SHOT_PACE`): a 2.8 s bow looses every 1.7 s. `[live]` `shot_pace`.
-const SHOT_PACE: f32 = 0.6;
-/// ...and never faster than this, seconds.
-const SHOT_PACE_FLOOR_SECONDS: f32 = 0.5;
+/// ESTIMATE: a new draw may begin this share of the weapon's attack time after the last shot
+/// (the script holds the same pace, `K.SHOT_PACE`): a 2.8 s bow every second. The draw itself
+/// is the rest of a shot's time. `[live]` `shot_pace`.
+const SHOT_PACE: f32 = 0.35;
+/// ...and never sooner than this, seconds.
+const SHOT_PACE_FLOOR_SECONDS: f32 = 0.35;
 /// The crosshair takes a unit whose body the camera's line passes within this of, yards (its
 /// bounding radius when that is wider)...
 const AIM_BODY_YARDS: f32 = 0.8;
@@ -86,6 +106,65 @@ const RETICLE_YARDS: f32 = 1.0;
 /// The reticle's ticks: the gap from the centre and their length, degrees of view.
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
+
+/// A draw let go before this is a snap shot: no strength at all.
+const QUICK_DRAW_SECONDS: f32 = 0.2;
+/// ESTIMATE: a draw held this long is a full draw (the stock LoadBow clip runs about as long).
+const FULL_DRAW_SECONDS: f32 = 1.0;
+/// The Load clip has run and the Hold clip takes over this long into a draw...
+const LOAD_CLIP_SECONDS: f32 = 1.0;
+/// ...and is played again this often, so a long hold keeps the pose.
+const HOLD_CLIP_SECONDS: f32 = 0.7;
+/// The head is this share of the body's height below the overhead anchor, and this share of
+/// the height in radius (not less than the floor, yards): a humanoid's is about a quarter yard.
+const HEAD_DROP: f32 = 0.12;
+const HEAD_RADIUS: f32 = 0.13;
+const HEAD_RADIUS_FLOOR_YARDS: f32 = 0.22;
+
+/// Live-store name of the draw in progress ([`BowDraw`]).
+const DRAW: &str = "souls.bow_draw";
+
+benilla_app::live_state! {
+    /// A draw in progress: when the press began it, and when the Hold clip is next due.
+    #[derive(Clone, Default)]
+    struct BowDraw {
+        since: Option<f32>,
+        hold_at: f32,
+    }
+}
+
+/// The stock clips of a draw with `ranged` (its `(class, subclass)`): Load, Hold and the fire
+/// clip, `AnimationData.dbc` ids. A wand and anything unknown has none.
+fn draw_clips(ranged: Option<(u8, u8)>) -> Option<(u16, u16, u16)> {
+    match ranged? {
+        (ITEM_CLASS_WEAPON, BOW) => Some((105, 109, 46)), // LoadBow, HoldBow, AttackBow
+        (ITEM_CLASS_WEAPON, GUN | CROSSBOW) => Some((106, 110, 49)), // ...Rifle
+        (ITEM_CLASS_WEAPON, THROWN) => Some((112, 111, 107)), // ...Thrown
+        _ => None,
+    }
+}
+
+/// How far a draw held for `held` seconds was drawn: 0 for a snap shot, 1 for a full draw.
+fn draw_strength(held: f32) -> f32 {
+    ((held - QUICK_DRAW_SECONDS) / (FULL_DRAW_SECONDS - QUICK_DRAW_SECONDS)).clamp(0.0, 1.0)
+}
+
+/// Whether the line from `origin` along `dir` (unit length) passes through the head of a body
+/// standing at `feet` whose overhead anchor is `top`.
+fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
+    let height = (top.y - feet.y).max(0.5);
+    let centre = top - Vec3::Y * (height * HEAD_DROP);
+    let to = centre - origin;
+    let along = to.dot(dir);
+    along > 0.0
+        && (to - dir * along).length() <= (height * HEAD_RADIUS).max(HEAD_RADIUS_FLOOR_YARDS)
+}
+
+/// Give up a draw: the state cleared and the arrow off the string.
+fn end_draw(commands: &mut Commands, entity: Entity) {
+    benilla_app::live::set_var(DRAW, BowDraw::default());
+    bolts::unnock(commands, entity);
+}
 
 /// Seconds between Souls shots for a weapon that attacks every `attack_ms`.
 fn shot_pace(attack_ms: Option<u32>, share: f32) -> f32 {
@@ -117,10 +196,21 @@ fn crosshair_pick(
         .map(|(_, guid)| guid)
 }
 
-/// Whether the crosshair aims the shot: the stance up with no lock, under the free camera with
-/// the cursor hidden (with the cursor out there is no screen centre to aim with).
-fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
+/// Live-store name of whether the bow is being aimed (`bool`): written by [`ranged_stance`]
+/// each frame, read by the drive (the body on the camera's line, the shoulder camera), the input
+/// (a roll goes where the keys point) and the reticle. Not a [`SoulsState`] field, which would be
+/// a new layout for a value already held.
+pub(super) const AIMING: &str = "souls.aiming";
+
+/// Whether the stance may aim at all: up with no lock, under the free camera with the cursor
+/// hidden (with the cursor out there is no screen centre to aim with).
+fn may_aim(souls: &SoulsState, er: &ErControls) -> bool {
     souls.ranged && souls.lock.is_none() && er.active() && er.free_camera && er.hides_cursor()
+}
+
+/// Whether the crosshair aims the shot: [`may_aim`], and the aim is held ([`AIMING`]).
+fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
+    may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
 /// The attackable units within the shot's range of `me` (guid, feet, bounding radius), for
@@ -213,24 +303,39 @@ pub(super) fn ranged_stance(
         Res<ButtonInput<MouseButton>>,
         Res<UiKeyboardCapture>,
         Res<ErControls>,
+        Res<Time>,
     ),
-    time: Res<Time>,
     view: Res<CombatModeView>,
     config: Res<SoulsConfig>,
     kit: Res<PlayerKit>,
     profiles: Res<CombatProfiles>,
     player: Res<Player>,
     cams: (Query<&FlyCam>, Query<&GlobalTransform, With<WorldCamera>>),
-    me: Query<(&Wielded, &ObjectStore), With<SelfPlayer>>,
+    me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
     aim: (Units, RelationWorld, Res<Selection>),
     net: Option<Res<NetCommands>>,
     mut link: ResMut<SoulsLink>,
+    anim: (
+        MessageWriter<ActionAnim>,
+        ResMut<PlaySeq>,
+        Commands,
+        Res<Items>,
+    ),
+    heads: (
+        Query<&Transform>,
+        Query<&BoneAttach>,
+        Query<&benilla_world::rig_anim::RigPose>,
+        Query<&OverheadFallback>,
+        Query<(), With<crate::entities::mount::MountChild>>,
+        Query<&GlobalTransform>,
+    ),
     mut playback: ResMut<CombatPlaybackState>,
     mut souls: ResMut<SoulsState>,
     mut last_shot: Local<f32>,
 ) {
-    let (keys, mouse, capture, er) = raw;
+    let (keys, mouse, capture, er, time) = raw;
     let (cams, world_camera) = cams;
+    let (mut actions, mut play_seq, mut commands, items) = anim;
     let send = |command: ClientCommand| {
         if let Some(net) = net.as_deref() {
             if net.0.send(command).is_err() {
@@ -238,14 +343,16 @@ pub(super) fn ranged_stance(
             }
         }
     };
-    let Ok((wielded, store)) = me.single() else {
+    let Ok((entity, wielded, store)) = me.single() else {
         return;
     };
     let spell = shot_spell(wielded.ranged, store.0.unit_class());
     let mounted = store.0.unit_mount_display_id() != 0;
     let usable = souls_on(&view) && config.features.ranged && spell.is_some() && !mounted;
     if !usable {
+        benilla_app::live::set_var(AIMING, false);
         if souls.ranged {
+            end_draw(&mut commands, entity);
             souls.ranged = false;
             info!("souls ranged: stance dropped");
             if souls_on(&view) {
@@ -269,8 +376,14 @@ pub(super) fn ranged_stance(
             if souls.ranged { "drawn" } else { "put away" }
         );
         send(ClientCommand::SetSheathed { state });
+        end_draw(&mut commands, entity);
         return;
     }
+    // The aim: the guard bind held (the guard itself is off in the stance), or always with the
+    // `aim_hold` switch off.
+    let aiming = may_aim(&souls, &er)
+        && (input.down(config.binds.guard) || !config.live_flag("aim_hold", true));
+    benilla_app::live::set_var(AIMING, aiming);
     let Some(spell) = spell.filter(|_| souls.ranged) else {
         return;
     };
@@ -285,7 +398,86 @@ pub(super) fn ranged_stance(
     } else {
         SHOT_INTERVAL_SECONDS
     };
-    if !input.just_pressed(config.binds.light) || t - *last_shot < pace {
+    // The shot's stamina, scaled like the kit's own costs.
+    let scale = if current_kit(&kit, &profiles).is_some() {
+        STAMINA_SCALE.unsigned_abs()
+    } else {
+        1
+    };
+    let cost = SHOT_POINTS.saturating_mul(scale);
+    let light = config.binds.light;
+    // The script's shot is drawn: the press begins the draw, the hold keeps it, the release looses
+    // it at the strength it reached. The stock spell is a press, as it was.
+    let mut drawn: Option<f32> = None;
+    if !scripted
+        && benilla_app::live::var(DRAW, BowDraw::default())
+            .since
+            .is_some()
+    {
+        // The link dropped mid-draw: a draw left standing would loose itself later.
+        end_draw(&mut commands, entity);
+    }
+    if scripted {
+        let clips = draw_clips(wielded.ranged);
+        let mut play = |anim_id: u16| {
+            actions.write(ActionAnim {
+                entity,
+                contact_in: None,
+                anim_id,
+                seq: play_seq.next(),
+            });
+        };
+        let draw = benilla_app::live::var(DRAW, BowDraw::default());
+        let Some(since) = draw.since else {
+            if !input.just_pressed(light) || t - *last_shot < pace {
+                return;
+            }
+            if playback
+                .engine
+                .as_ref()
+                .is_some_and(|engine| engine.stamina() < cost)
+            {
+                souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+                return;
+            }
+            benilla_app::live::set_var(
+                DRAW,
+                BowDraw {
+                    since: Some(t),
+                    hold_at: t + LOAD_CLIP_SECONDS,
+                },
+            );
+            if let Some((load, ..)) = clips {
+                play(load);
+            }
+            if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
+                bolts::nock(&mut commands, entity, &store.0, &items);
+            }
+            return;
+        };
+        if input.down(light) {
+            if t >= draw.hold_at {
+                if let Some((_, hold, _)) = clips {
+                    play(hold);
+                }
+                benilla_app::live::set_var(
+                    DRAW,
+                    BowDraw {
+                        since: Some(since),
+                        hold_at: t + HOLD_CLIP_SECONDS,
+                    },
+                );
+            }
+            return;
+        }
+        // Let go: the fire clip plays whether or not anything is there to hit, and its `$BWR`
+        // key takes the arrow off the string.
+        benilla_app::live::set_var(DRAW, BowDraw::default());
+        if let Some((.., fire)) = clips {
+            play(fire);
+        }
+        drawn = Some(draw_strength(t - since));
+    } else if !input.just_pressed(light) || t - *last_shot < pace {
         return;
     }
     let (units, relations, selection) = aim;
@@ -340,13 +532,6 @@ pub(super) fn ranged_stance(
         );
         return;
     };
-    // The draw's stamina, scaled like the kit's own costs.
-    let scale = if current_kit(&kit, &profiles).is_some() {
-        STAMINA_SCALE.unsigned_abs()
-    } else {
-        1
-    };
-    let cost = SHOT_POINTS.saturating_mul(scale);
     let now = playback.ticks_at();
     if let Some(engine) = playback.engine.as_mut() {
         let stamina = engine.stamina();
@@ -357,9 +542,29 @@ pub(super) fn ranged_stance(
         engine.set_stamina(stamina - cost, now);
     }
     *last_shot = t;
-    if scripted {
-        info!("souls ranged: shot at {target:#x}");
-        link.shot(target);
+    if let Some(strength) = drawn {
+        // A headshot: aimed, with the crosshair's line through the target's head.
+        let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
+        let head = by_crosshair
+            && world_camera.single().is_ok_and(|cam| {
+                units
+                    .iter()
+                    .find(|(_, guid, ..)| guid.0 == target)
+                    .is_some_and(|(unit, _, _, at)| {
+                        let Ok(tf) = transforms.get(unit) else {
+                            return false;
+                        };
+                        let top = overhead_anchor(
+                            unit, tf, &attach, &poses, &fallbacks, &globals, &mounts,
+                        );
+                        headshot(cam.translation(), *cam.forward(), at.translation(), top)
+                    })
+            });
+        info!(
+            "souls ranged: shot at {target:#x}, drawn {strength:.2}{}",
+            if head { ", a headshot" } else { "" }
+        );
+        link.shot(target, strength, head);
         return;
     }
     info!("souls ranged: shot {spell} at {target:#x}");
@@ -397,6 +602,37 @@ mod tests {
         assert_eq!(pick(&[]), None);
         // A big body is a big target: eight yards wide, three off the line.
         assert_eq!(pick(&[(5, Vec3::new(3.0, 0.0, -20.0), 4.0)]), Some(5));
+    }
+
+    /// A draw's strength runs from a snap shot to a full draw; each weapon draws with its own
+    /// stock clips, a wand with none.
+    #[test]
+    fn a_draw_grows_from_a_snap_shot_to_a_full_draw() {
+        assert_eq!(draw_strength(0.0), 0.0);
+        assert_eq!(draw_strength(QUICK_DRAW_SECONDS), 0.0);
+        assert!((draw_strength(0.6) - 0.5).abs() < 1e-4);
+        assert_eq!(draw_strength(FULL_DRAW_SECONDS), 1.0);
+        assert_eq!(draw_strength(9.0), 1.0);
+        assert_eq!(draw_clips(Some((2, BOW))), Some((105, 109, 46)));
+        assert_eq!(draw_clips(Some((2, GUN))), Some((106, 110, 49)));
+        assert_eq!(draw_clips(Some((2, CROSSBOW))), Some((106, 110, 49)));
+        assert_eq!(draw_clips(Some((2, THROWN))), Some((112, 111, 107)));
+        assert_eq!(draw_clips(Some((2, WAND))), None);
+        assert_eq!(draw_clips(None), None);
+    }
+
+    /// A line through the head is a headshot; one through the chest, over the head or pointing
+    /// away is not.
+    #[test]
+    fn a_line_through_the_head_is_a_headshot() {
+        // A two-yard body ten yards ahead: its head sits about 1.76 yd up.
+        let (feet, top) = (Vec3::new(0.0, 0.0, -10.0), Vec3::new(0.0, 2.0, -10.0));
+        let at = |height: f32| Vec3::new(0.0, height, 0.0);
+        assert!(headshot(at(1.76), Vec3::NEG_Z, feet, top));
+        assert!(headshot(at(1.6), Vec3::NEG_Z, feet, top), "the chin");
+        assert!(!headshot(at(1.0), Vec3::NEG_Z, feet, top), "the chest");
+        assert!(!headshot(at(2.4), Vec3::NEG_Z, feet, top), "over the head");
+        assert!(!headshot(at(1.76), Vec3::Z, feet, top), "pointing away");
     }
 
     /// Shots come at a share of the weapon's attack time, never faster than the floor; an

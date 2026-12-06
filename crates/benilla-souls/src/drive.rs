@@ -60,6 +60,15 @@ const STEP_DEADBAND_YARDS: f32 = 0.01;
 /// An attack's step is no faster than this, yards a second: the stock run speed, so the wire
 /// shows nothing a run would not. A debt past it is carried over the next frames.
 const STEP_SPEED_CAP: f32 = 7.0;
+/// Live-store name of how far the camera has moved over the shoulder for the bow's aim, 0 to 1
+/// (`f32`).
+const AIM_BLEND: &str = "souls.aim_blend";
+/// The shoulder camera eases in and out over this long.
+const AIM_BLEND_SECONDS: f32 = 0.18;
+/// ESTIMATE: aiming, the camera's orbit centre sits this far to the right of the body and this
+/// far up, yards.
+const AIM_SHOULDER_YARDS: f32 = 0.7;
+const AIM_RISE_YARDS: f32 = 0.2;
 /// Live-store name of the yaw a roll begun under a lock or an aim is held to (`Option<f32>`): the
 /// direction its keys named when it began. Not a [`DriveTrack`] field, which would be a new
 /// layout for a value already held.
@@ -208,9 +217,28 @@ pub(super) fn drive_controller(
             };
         }
     }
-    // The ranged stance aims where the camera looks: without a lock the body faces the camera's
-    // line and the movement keys strafe, as an Elden Ring bow's aim does.
-    if souls.ranged && !locked_on && drive.free_camera {
+    // The ranged stance's aim (the guard bind held, `ranged::AIMING`): without a lock the body
+    // faces the camera's line and the movement keys strafe, as an Elden Ring bow's aim does.
+    // Not aiming, the body runs freely with the bow in hand.
+    let aiming = souls.ranged && benilla_app::live::var(super::ranged::AIMING, false);
+    // The camera moves over the shoulder while aiming, eased both ways, so the body is not in
+    // front of the reticle. `[live]` `aim_shoulder` and `aim_rise`, yards.
+    let aim_blend = benilla_app::live::with_var::<f32, _>(AIM_BLEND, |blend| {
+        let step = time.delta_secs() / AIM_BLEND_SECONDS;
+        *blend = if aiming {
+            (*blend + step).min(1.0)
+        } else {
+            (*blend - step).max(0.0)
+        };
+        *blend
+    });
+    if er.active() && aim_blend > 0.0 {
+        drive.cam_offset += Vec2::new(
+            config.live_number("aim_shoulder", AIM_SHOULDER_YARDS),
+            config.live_number("aim_rise", AIM_RISE_YARDS),
+        ) * aim_blend;
+    }
+    if aiming && !locked_on && drive.free_camera {
         if let Ok(cam) = cams.single() {
             drive.face = Some(cam.yaw());
             drive.turn_keys_strafe = true;

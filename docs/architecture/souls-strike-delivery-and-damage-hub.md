@@ -84,11 +84,15 @@ row with `AttributesEx3` REQUIRES_OFF_HAND_WEAPON (the core's attack type become
 a dual wielder's `HIT ... off` (the left-hand chain, every other paired hit) lands through it with
 the off hand's roll, cleave and rage, and the hub gives it hand "off". Souls owns 857600-857609.
 
-857604 is **Souls Shot**, the ranged stance's shot (`SHOT <target>`, `on_shot`): the same row as
-a ranged-class hit (`DefenseType` 3) with a flight (`Speed` 50 yd/s) and a line-of-sight check
-(`AttributesEx2` 0). Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with
-ammunition and attack power in) through the target's armour, at most one per 0.6 of the weapon's
-attack time. It exists because the stock Shoot and Auto Shot stop when the shooter moves. The
+857605 is **Souls Shot**, the ranged stance's shot (`SHOT <target> <draw> <head>`, `on_shot`):
+the same row as a ranged-class hit (`DefenseType` 3) with a flight (`Speed` 90 yd/s) and a
+line-of-sight check (`AttributesEx2` 0); 857604 was its first row, at 50 yd/s, and is retired.
+Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with ammunition and attack
+power in), scaled by the draw (0.7 for a snap shot to 1.7 for a full one, no fuller than the
+time since the last shot allows), by 1.5 for a headshot the client reports and by the sneak
+multiplier from hiding, through the target's armour. A new shot is taken 0.35 of the weapon's
+attack time after the last. The attack time fields are floats on the server
+(`Unit::SetAttackTime`); only the wire carries integers. It exists because the stock Shoot and Auto Shot stop when the shooter moves. The
 bridge sends its row with `ranged=1` and `speed`, so the client flies it as a shot of the
 caster's own ranged weapon; the server's row does not carry the ranged attribute, which would
 ask for ammunition. The combat hub does not know it as a Souls swing: enchant procs keyed on the

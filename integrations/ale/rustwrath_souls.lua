@@ -235,11 +235,20 @@ K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
 -- The Souls shot (`SHOT`): bows, guns, thrown weapons and crossbows. A wand keeps the stock
 -- Shoot (its damage is the wand's own school).
 K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
-K.SHOT_RANGE_YARDS = 40
-K.SHOT_PACE = 0.6                -- ESTIMATE: one shot per this share of the weapon's attack time
-K.SHOT_MIN_MS = 500              -- ...and never faster than this
+K.SHOT_RANGE_YARDS = 200         -- five times the first 40 (owner, 2026-12-06); sight is the real limit
+-- ESTIMATE: a new draw may begin this share of the weapon's attack time after the last shot, and
+-- never sooner than the floor; the draw itself is the rest of a shot's time (0.6 and 500 ms
+-- until 2026-12-06, when a shot was a press).
+K.SHOT_PACE = 0.35
+K.SHOT_MIN_MS = 350
+-- How far a shot was drawn, 0 (a snap shot) to 1 (a full draw, K.SHOT_FULL_MS held), scales
+-- its roll between these (owner, 2026-12-06: "i cant draw it stronger", "damage is meh").
+K.SHOT_QUICK = 0.7
+K.SHOT_FULL = 1.7
+K.SHOT_FULL_MS = 1000
+K.SHOT_HEAD = 1.5                -- ESTIMATE: a headshot's bonus (the client's crosshair on the head)
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
-K.SHOT_SPEED = 50                -- the projectile's flight, yards a second
+K.SHOT_SPEED = 90                -- the projectile's flight, yards a second (50 on 857604)
 
 -- A unit's stock weapon hit: its main-hand roll (or, `off`, its off-hand roll), attack power
 -- included.
@@ -269,7 +278,14 @@ local function reward_rage(player, damage, critical, off)
     if level > 70 then
         conversion = conversion + 13.27 * (level - 70)
     end
-    local attack_time = player:GetUInt32Value(K.UNIT_FIELD_BASEATTACKTIME + (off and 1 or 0)) or 2000
+    -- The core keeps attack times as floats (Unit::SetAttackTime) and only the wire carries them
+    -- as integers: read as an integer here, the field gave the float's bits (about 1.1e9), the
+    -- speed term swamped the formula and every swing earned the cap, twice its damage's rage
+    -- (found 2026-12-06 through the shot's pace).
+    local attack_time = player:GetFloatValue(K.UNIT_FIELD_BASEATTACKTIME + (off and 1 or 0)) or 2000
+    if attack_time <= 0 then
+        attack_time = 2000
+    end
     local speed = math.floor(attack_time / 1000 * (off and 1.75 or 3.5))
     if critical then
         speed = speed * 2
@@ -1128,7 +1144,8 @@ RUSTWRATH_SOULS.strike_spell.off_row = {
 -- The shot of the ranged stance (857604, `SHOT`): the same row as a ranged-class hit that
 -- flies, checks line of sight and is cast while moving. The stock Shoot and Auto Shot stop when
 -- the shooter moves, which an Elden Ring bow does not (owner, 2026-12-06).
-RUSTWRATH_SOULS.strike_spell.shot_spell = 857604
+-- 857604 was the first shot row (50 yd/s); a loaded row cannot change, so the faster one is 857605.
+RUSTWRATH_SOULS.strike_spell.shot_spell = 857605
 RUSTWRATH_SOULS.strike_spell.shot_ready = false
 RUSTWRATH_SOULS.strike_spell.shot_row = {
     Name_Lang_enUS = "'Souls Shot'",
@@ -1500,26 +1517,33 @@ local function broke_cover(player, state)
     end
 end
 
--- SHOT <target guid>: one shot of the ranged-slot weapon at a unit the client aimed at. The
+-- SHOT <target guid> <draw, thousandths> <head 0|1>: one shot of the ranged-slot weapon at a
+-- unit the client aimed at, drawn that far, with the crosshair on its head or not. The
 -- damage is the ranged roll (ammunition and attack power in) through the target's armour, cast
 -- as the shot spell, which flies, checks line of sight and may be cast on the move. Shots come
 -- no faster than K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
 local function on_shot(player, state, fields)
     local S = RUSTWRATH_SOULS.strike_spell
     if not S.shot_ready or player:IsMounted() then
+        trace("shot refused: %s", S.shot_ready and "mounted" or "the shot spell is not loaded")
         return
     end
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
     if not weapon or weapon:GetClass() ~= K.ITEM_CLASS_WEAPON or not K.SHOT_SUBCLASS[weapon:GetSubClass()] then
+        trace("shot refused: the ranged slot holds %s", weapon
+            and string.format("class %d subclass %d", weapon:GetClass(), weapon:GetSubClass()) or "nothing")
         return
     end
     local now = now_ms()
-    local attack_ms = player:GetUInt32Value(K.UNIT_FIELD_RANGEDATTACKTIME) or 0
+    -- A float on the server (Unit::SetAttackTime); read as an integer it gave the float's bits
+    -- and a pace of days, so every shot after the first was refused (found 2026-12-06).
+    local attack_ms = player:GetFloatValue(K.UNIT_FIELD_RANGEDATTACKTIME) or 0
     if attack_ms <= 0 then
         attack_ms = 2000
     end
     local pace = math.max(K.SHOT_MIN_MS, attack_ms * K.SHOT_PACE)
     if state.shot_at and now - state.shot_at < pace - K.SHOT_SLACK_MS then
+        trace("shot refused: %d ms after the last, pace %d", now - state.shot_at, pace)
         return
     end
     local unit
@@ -1530,12 +1554,28 @@ local function on_shot(player, state, fields)
         end
     end
     if not unit or not unit:IsAlive() then
+        trace("shot refused: %s is %s", tostring(fields[2]),
+            unit and "dead" or ("not an attackable unit within " .. K.SHOT_RANGE_YARDS .. " yd"))
         return
     end
+    local last = state.shot_at
     state.shot_at = now
     local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
     local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
     local roll = lo + math.random() * (hi - lo)
+    -- The draw: no further than the time since the last shot allows.
+    local draw = math.max(0, math.min(1, (tonumber(fields[3]) or 0) / 1000))
+    if last then
+        draw = math.min(draw, (now - last) / K.SHOT_FULL_MS)
+    end
+    local head = fields[4] == "1"
+    roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * draw) * (head and K.SHOT_HEAD or 1)
+    -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
+    local sneak = state.hidden and unaware(state, unit)
+    if sneak then
+        roll = roll * K.SNEAK_MULTIPLIER
+        send(player, "SNEAK	" .. key(unit:GetGUID()))
+    end
     local through = 1 - armor_reduction(player, unit)
     local damage = math.max(1, math.floor(roll * through + 0.5))
     -- The script's own crit while the core cannot roll it (strike_spell.core_crits).
@@ -1547,7 +1587,8 @@ local function on_shot(player, state, fields)
             damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
         end
     end
-    trace("shot %s: roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), roll, through,
+    trace("shot %s: drawn %.2f%s%s, roll %.1f, armour lets %.2f%s -> %d", key(unit:GetGUID()), draw,
+        head and ", headshot" or "", sneak and ", sneak attack" or "", roll, through,
         crit and ", critical" or "", damage)
     -- Out of hiding, as a swing that landed.
     unhide(player, state, true)
@@ -1578,6 +1619,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
             if not state then
                 souls[k] = { guid = sender:GetGUID(), hits = 0 }
                 sender:AttackStop()
+                trace("mode on for %s", k)
             end
             send(sender, "MODE\t1")
             announce_peer(sender, souls[k])

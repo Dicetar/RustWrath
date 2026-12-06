@@ -36,9 +36,15 @@ pub(crate) fn ignores_aura_state(spell: &SpellDisplay, caster: &ObjectFields) ->
         (spell.spell_family_flags >> 32) as u32,
         spell.spell_family_flags_high,
     ];
-    caster.unit_auras().any(|aura| {
+    // The slots' ids as they are, not `unit_auras`: that one takes a slot for live only with an
+    // effect-index bit above the first (`AURAFLAGS & 0x0E`), and the Wrath translation writes the
+    // three effect bits from bit 0 (`push_aura_fields`), so a one-effect aura such as Taste for
+    // Blood read as an empty slot and the exception never applied (owner, 2026-12-06). The
+    // translation rewrites every slot's id, so none is stale; the listed spells exist in 3.3.5a
+    // alone.
+    caster.unit_aura_ids().any(|aura| {
         IGNORE_AURASTATE.iter().any(|&(id, family, mask)| {
-            id == aura.spell_id
+            id == aura
                 && family == spell.spell_family
                 && mask.iter().zip(flags).any(|(m, f)| m & f != 0)
         })
@@ -627,16 +633,14 @@ mod tests {
     use super::*;
 
     /// Taste for Blood (60503) stands in for Overpower's state, not for another warrior
-    /// spell's or another class's; Sudden Death (52437) does for Execute; a slot whose flags
-    /// are clear holds no aura.
+    /// spell's or another class's; Sudden Death (52437) does for Execute. The slot's flags are
+    /// not asked: the Wrath translation gives a one-effect aura the lowest bit alone.
     #[test]
     fn an_ignore_aurastate_aura_readies_the_spells_its_class_mask_names() {
         use benilla_protocol::field::{FIELD_UNIT_AURA, FIELD_UNIT_AURAFLAGS};
-        let with = |aura: u32, live: bool| {
-            ObjectFields::from_pairs(&[
-                (FIELD_UNIT_AURA, aura),
-                (FIELD_UNIT_AURAFLAGS, if live { 0x9 | 0x2 } else { 0 }),
-            ])
+        // Flag 0x1: effect 0 alone, as the Wrath translation writes a one-effect aura.
+        let with = |aura: u32| {
+            ObjectFields::from_pairs(&[(FIELD_UNIT_AURA, aura), (FIELD_UNIT_AURAFLAGS, 0x1)])
         };
         let warrior = |flags: u64| SpellDisplay {
             spell_family: 4,
@@ -644,16 +648,13 @@ mod tests {
             ..Default::default()
         };
         let (overpower, execute) = (warrior(0x4), warrior(0x2000_0000));
-        let taste = with(60503, true);
+        let taste = with(60503);
         assert!(ignores_aura_state(&overpower, &taste));
         assert!(!ignores_aura_state(&execute, &taste), "not Execute");
-        assert!(ignores_aura_state(&execute, &with(52437, true)));
+        assert!(ignores_aura_state(&execute, &with(52437)));
+        assert!(!ignores_aura_state(&overpower, &with(0)), "an empty slot");
         assert!(
-            !ignores_aura_state(&overpower, &with(60503, false)),
-            "a cleared slot"
-        );
-        assert!(
-            !ignores_aura_state(&overpower, &with(1459, true)),
+            !ignores_aura_state(&overpower, &with(1459)),
             "any other aura"
         );
         let rogue = SpellDisplay {
