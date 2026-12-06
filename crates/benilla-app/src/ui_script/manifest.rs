@@ -287,6 +287,9 @@ fn load_layer(script: &UiScript) -> Vec<String> {
     if script.target() == benilla_ui::script::UiTarget::Wrath335 {
         // The 3.3.5a interface has its own options, key bindings, menus and fixes, so the layer's
         // 1.12 adapters stay off it; a RustWrath server feature's own window loads on both.
+        if let Err(e) = install_hidden_slots(script) {
+            error!("ui_script: the hidden-slot functions did not install: {e}");
+        }
         let files: Vec<String> = layer
             .toc
             .files
@@ -299,6 +302,27 @@ fn load_layer(script: &UiScript) -> Vec<String> {
     layer.load_files(script, &layer.toc.files)
 }
 
+/// `RustWrathSlotHidden(slot)` and `RustWrathSetSlotHidden(slot, hidden)` for `HiddenSlots.xml`:
+/// whether one of our own equipment slots (`EQUIPMENT_SLOT`, 0 head to 18 tabard) is not drawn,
+/// and the setter, which keeps the choice (`entities::equipment::hidden_slots`). The store is
+/// process-wide, so the functions need nothing of the world.
+fn install_hidden_slots(script: &UiScript) -> benilla_ui::mlua::Result<()> {
+    use crate::entities::equipment::hidden_slots;
+    let lua = script.lua();
+    let g = lua.globals();
+    g.set(
+        "RustWrathSlotHidden",
+        lua.create_function(|_, slot: u8| Ok(hidden_slots::hidden(slot)))?,
+    )?;
+    g.set(
+        "RustWrathSetSlotHidden",
+        lua.create_function(|_, (slot, hide): (u8, bool)| {
+            Ok(hidden_slots::set(slot, hide) & (1_u32 << slot.min(31)) != 0)
+        })?,
+    )?;
+    Ok(())
+}
+
 /// The [`LAYER_MANIFEST`] entries the Wrath target loads: windows for RustWrath's own server
 /// features, which the stock 3.3.5a interface has no counterpart for. Each is written in closures
 /// that read neither `this` nor `self`, so it runs in either dialect.
@@ -307,6 +331,7 @@ pub(super) const WRATH_LAYER: &[&str] = &[
     "EnchantBottle.xml",
     "Alchemy.xml",
     "TestCrate.xml",
+    "HiddenSlots.xml",
 ];
 
 /// The in-game UI, the core, then the layer unless [`layer_enabled`] says no, then every
@@ -369,6 +394,7 @@ mod tests {
                 "EnchantBottle.xml",
                 "Alchemy.xml",
                 "TestCrate.xml",
+                "HiddenSlots.xml",
             ]
         );
         let files = Addon::layer().toc.files;

@@ -1849,6 +1849,9 @@ fn feed_units(
                 gate.audit("feed_units", "the worn-display pair");
                 memo.worn_hidden = Some(hidden);
                 script.set_worn_display(!hidden.0, !hidden.1);
+                // The Wrath wire's flip is sent as a wanted state, read off these.
+                crate::live::set_var(crate::wrath::WORN_HELM_HIDDEN, hidden.0);
+                crate::live::set_var(crate::wrath::WORN_CLOAK_HIDDEN, hidden.1);
             }
         }
 

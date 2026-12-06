@@ -282,15 +282,32 @@ pub(in crate::entities) fn resolve_equipment(
             latched: nock_latched,
             grip: grip.copied().unwrap_or_default(),
         };
-        if !caches_moved && !store.is_changed() && current_key == Some(&key) {
+        // Our own slots the player chose not to draw (`super::hidden_slots`): local, our body
+        // only. A changed choice moves no store field or cache, so it is its own reason to
+        // resolve again.
+        let hidden = if is_self {
+            super::hidden_slots::mask()
+        } else {
+            0
+        };
+        let hides = |slot: u8| hidden & (1 << slot) != 0;
+        let hidden_moved =
+            is_self && hidden != crate::live::var(super::hidden_slots::APPLIED, 0_u32);
+        if !caches_moved && !store.is_changed() && current_key == Some(&key) && !hidden_moved {
             continue;
+        }
+        if hidden_moved {
+            crate::live::set_var(super::hidden_slots::APPLIED, hidden);
         }
         if current_key != Some(&key) {
             commands.entity(entity).insert(key);
         }
         // `PLAYER_FLAGS`' `HIDE_HELM 0x400` and `HIDE_CLOAK 0x800` are public, so another player's
         // choice shows here; a hidden piece is display id 0, so its model and `0x4799a0` masks go.
-        let (hide_helm, hide_cloak) = (s.player_hides_helm(), s.player_hides_cloak());
+        let (hide_helm, hide_cloak) = (
+            s.player_hides_helm() || hides(0),
+            s.player_hides_cloak() || hides(14),
+        );
         let prev = looked_up.copied().unwrap_or_default();
         let visible_or_inv_entry = |slot: u8| -> Option<u32> {
             s.player_visible_item_entry(slot)
@@ -346,6 +363,12 @@ pub(in crate::entities) fn resolve_equipment(
                 match reads.worn(0, entry) {
                     Some(display) => eq.helm = display,
                     None => eq.settled = false,
+                }
+            }
+            // A hidden body slot is looked up and zeroed after, like the cloak and the helm.
+            for (slot, idx) in COMPOSITE_SLOTS {
+                if hides(slot) {
+                    eq.bodyslots[idx] = 0;
                 }
             }
             if hide_cloak {
@@ -639,7 +662,7 @@ pub(in crate::entities) fn resolve_equipment(
                 };
                 // Zero when hidden, the id the geoset half got, so the two cannot disagree.
                 let helm = if hide_helm { 0 } else { resolve(0) };
-                let shoulder = resolve(2);
+                let shoulder = if hides(2) { 0 } else { resolve(2) };
                 Some((helm, shoulder, race, sex))
             }
             EntityKind::Unit => net_entity
@@ -677,6 +700,12 @@ pub(in crate::entities) fn resolve_equipment(
         }
         if net_entity.kind == EntityKind::Player && looked_up != Some(&reads.now) {
             commands.entity(entity).insert(reads.now);
+        }
+        // A hidden hand item is resolved as ever (`Wielded`, the dress key) and only not hung.
+        for (i, slot) in PLAYER_HELD_SLOTS.into_iter().enumerate() {
+            if hides(slot) {
+                slots[i] = None;
+            }
         }
         let next = HeldItems { slots };
         // A weapon at a hand's attachment closes that hand (`0x60b590`); a forearm shield does not.

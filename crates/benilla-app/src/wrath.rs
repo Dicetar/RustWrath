@@ -8436,6 +8436,21 @@ fn wrath_auction_entry(
     }
 }
 
+/// Live-store names of whether our helm and our cloak are hidden (`bool`): `PLAYER_FLAGS`'
+/// `HIDE_HELM` and `HIDE_CLOAK` as last seen (`ui_unit` writes them on the flags' edge), moved
+/// ahead by [`worn_flip_byte`] when a flip is sent.
+pub(crate) const WORN_HELM_HIDDEN: &str = "worn.helm_hidden";
+pub(crate) const WORN_CLOAK_HIDDEN: &str = "worn.cloak_hidden";
+
+/// The body of `CMSG_SHOWING_HELM` or `_CLOAK` for one flip: 1 (show) when the piece is hidden
+/// now, 0 (hide) when it shows. The held state moves with it, so a second flip sent before the
+/// server answers asks for the other state; the flags' edge then sets it to the wire's truth.
+fn worn_flip_byte(held: &str) -> u8 {
+    let hidden = crate::live::var(held, false);
+    crate::live::set_var(held, !hidden);
+    u8::from(hidden)
+}
+
 /// The action/UI commands the stock 1.12 net thread would have consumed, translated to the
 /// 3.3.5 wire. The stock UI remains the only producer and its existing handlers remain the
 /// only consumers of replies.
@@ -9776,12 +9791,18 @@ fn wrath_tap_commands(
             ClientCommand::TogglePvp => {
                 Some((benilla_protocol_wrath::opcode::CMSG_TOGGLE_PVP, Vec::new()))
             }
-            ClientCommand::ToggleHelm => {
-                Some((benilla_protocol_wrath::opcode::CMSG_SHOWING_HELM, vec![1]))
-            }
-            ClientCommand::ToggleCloak => {
-                Some((benilla_protocol_wrath::opcode::CMSG_SHOWING_CLOAK, vec![1]))
-            }
+            // AzerothCore's `CMSG_SHOWING_HELM` is not a flip: its byte is the state wanted
+            // (`HandleShowingHelmOpcode` clears the hide flag on 1 and sets it on 0). A constant
+            // 1 asked to show every time, so the box could never hide (owner, 2026-12-06). The
+            // command is still a flip, so the byte is the opposite of what we hold now.
+            ClientCommand::ToggleHelm => Some((
+                benilla_protocol_wrath::opcode::CMSG_SHOWING_HELM,
+                vec![worn_flip_byte(WORN_HELM_HIDDEN)],
+            )),
+            ClientCommand::ToggleCloak => Some((
+                benilla_protocol_wrath::opcode::CMSG_SHOWING_CLOAK,
+                vec![worn_flip_byte(WORN_CLOAK_HIDDEN)],
+            )),
             ClientCommand::Emote { emote } => Some((
                 benilla_protocol_wrath::opcode::CMSG_EMOTE,
                 emote.to_le_bytes().to_vec(),

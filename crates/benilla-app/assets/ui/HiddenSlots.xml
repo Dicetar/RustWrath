@@ -1,0 +1,182 @@
+<Ui>
+    <!--
+        RustWrath's Hide Equipment window (owner, 2026-12-06: "add options to hide any slot").
+
+        The stock interface can hide the helm and the cloak, which the server keeps and every
+        client honours (`ShowHelm`, `ShowCloak`). This window has a box for every worn slot that
+        draws something. Head and Back are those two stock switches; the rest are local: the
+        client does not draw the piece on our own body and other players still see it
+        (`RustWrathSlotHidden`, `RustWrathSetSlotHidden`; the choice is kept in
+        benilla-config/hidden-slots.txt).
+
+        Opened by `/hideslots` and by the Hide Equipment button beside Show Cloak in the stock
+        display options. `/hideslot <name>` flips one slot without the window.
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        -- EQUIPMENT_SLOT, the name `/hideslot` takes, and the label.
+        local SLOTS = {
+            { 0, "head", "Head" },
+            { 2, "shoulders", "Shoulders" },
+            { 14, "back", "Back" },
+            { 4, "chest", "Chest" },
+            { 3, "shirt", "Shirt" },
+            { 18, "tabard", "Tabard" },
+            { 8, "wrists", "Wrists" },
+            { 9, "hands", "Hands" },
+            { 5, "waist", "Waist" },
+            { 6, "legs", "Legs" },
+            { 7, "feet", "Feet" },
+            { 15, "mainhand", "Main Hand" },
+            { 16, "offhand", "Off Hand" },
+            { 17, "ranged", "Ranged" },
+        }
+        local ROW, COLUMN = 24, 150
+        local PER_COLUMN = 7
+
+        local function say(text)
+            if DEFAULT_CHAT_FRAME then
+                DEFAULT_CHAT_FRAME:AddMessage("|cffb07cff[Hide Equipment]|r " .. text)
+            end
+        end
+
+        -- The helm and the cloak are the server's own switches; every other slot is ours.
+        local function hidden(slot)
+            if slot == 0 then
+                return not ShowingHelm()
+            elseif slot == 14 then
+                return not ShowingCloak()
+            end
+            return RustWrathSlotHidden ~= nil and RustWrathSlotHidden(slot) or false
+        end
+
+        local function set_hidden(slot, hide)
+            if slot == 0 then
+                ShowHelm(not hide)
+            elseif slot == 14 then
+                ShowCloak(not hide)
+            elseif RustWrathSetSlotHidden then
+                RustWrathSetSlotHidden(slot, hide)
+            end
+        end
+
+        -- The frame ---------------------------------------------------------------------------
+
+        local frame = CreateFrame("Frame", "RustWrathHideSlotsFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(COLUMN * 2 + 44)
+        frame:SetHeight(PER_COLUMN * ROW + 92)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 60)
+        frame:SetFrameStrata("DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathHideSlotsFrame")
+        end
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -18)
+        title:SetText("Hide Equipment")
+
+        local close = CreateFrame("Button", "RustWrathHideSlotsClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local note = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        note:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20, 18)
+        note:SetWidth(COLUMN * 2)
+        note:SetJustifyH("LEFT")
+        note:SetText("A ticked slot is not drawn. Head and Back are hidden for everyone; "
+            .. "the others only on your own screen.")
+
+        local boxes = {}
+        for i, row in ipairs(SLOTS) do
+            local slot, label = row[1], row[3]
+            local box = CreateFrame("CheckButton", "RustWrathHideSlot" .. slot, frame, "UICheckButtonTemplate")
+            box:SetWidth(24)
+            box:SetHeight(24)
+            local column = math.floor((i - 1) / PER_COLUMN)
+            box:SetPoint("TOPLEFT", frame, "TOPLEFT", 18 + column * COLUMN,
+                -40 - ((i - 1) % PER_COLUMN) * ROW)
+            local text = getglobal("RustWrathHideSlot" .. slot .. "Text")
+            if text then
+                text:SetText(label)
+            end
+            box:SetScript("OnClick", function()
+                set_hidden(slot, box:GetChecked() and true or false)
+            end)
+            boxes[i] = box
+        end
+
+        local function refresh()
+            for i, row in ipairs(SLOTS) do
+                boxes[i]:SetChecked(hidden(row[1]) and 1 or nil)
+            end
+        end
+        frame:SetScript("OnShow", refresh)
+
+        function RustWrathHideSlots_Toggle()
+            if frame:IsShown() then
+                frame:Hide()
+            else
+                frame:Show()
+            end
+        end
+
+        -- The slash commands ------------------------------------------------------------------
+
+        SLASH_RUSTWRATHHIDESLOTS1 = "/hideslots"
+        SlashCmdList["RUSTWRATHHIDESLOTS"] = function()
+            RustWrathHideSlots_Toggle()
+        end
+
+        SLASH_RUSTWRATHHIDESLOT1 = "/hideslot"
+        SlashCmdList["RUSTWRATHHIDESLOT"] = function(msg)
+            local want = string.lower(string.gsub(msg or "", "%s+", ""))
+            if want == "" then
+                RustWrathHideSlots_Toggle()
+                return
+            end
+            for _, row in ipairs(SLOTS) do
+                if row[2] == want then
+                    local hide = not hidden(row[1])
+                    set_hidden(row[1], hide)
+                    say(row[3] .. (hide and " hidden." or " shown."))
+                    if frame:IsShown() then
+                        refresh()
+                    end
+                    return
+                end
+            end
+            local names = {}
+            for _, row in ipairs(SLOTS) do
+                table.insert(names, row[2])
+            end
+            say("No slot '" .. want .. "'. Slots: " .. table.concat(names, ", ") .. ".")
+        end
+
+        -- A way in from the stock display options, beside Show Cloak --------------------------
+
+        if InterfaceOptionsDisplayPanel and InterfaceOptionsDisplayPanelShowCloak then
+            local open = CreateFrame("Button", "RustWrathHideSlotsOpen", InterfaceOptionsDisplayPanel,
+                "UIPanelButtonTemplate")
+            open:SetWidth(120)
+            open:SetHeight(22)
+            open:SetText("Hide Equipment")
+            open:SetPoint("LEFT", InterfaceOptionsDisplayPanelShowCloak, "RIGHT", 110, 0)
+            open:SetScript("OnClick", function() frame:Show() end)
+        end
+    ]]></Script>
+</Ui>

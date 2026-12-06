@@ -29,3 +29,5 @@ EnchantBottle.xml
 Alchemy.xml
 # RustWrath's test crate window, opened by a test crate item and `.testkit`.
 TestCrate.xml
+# RustWrath's Hide Equipment window (`/hideslots`): any worn slot not drawn on our own body.
+HiddenSlots.xml

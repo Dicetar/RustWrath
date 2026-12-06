@@ -19,6 +19,136 @@ pub(super) use resolve::{resolve_corpse_equipment, resolve_equipment};
 mod spawn;
 pub(super) use spawn::attach_held_items;
 
+/// Our own equipment slots the player chose not to draw ("hide any slot", owner 2026-12-06).
+///
+/// The server keeps a hide bit for the helm and the cloak alone (`PLAYER_FLAGS`), which every
+/// client honours. This is the same for every other slot, but local: a mask of equipment slots,
+/// bit `n` for `EQUIPMENT_SLOT` `n`, that [`resolve_equipment`] zeroes on our own body only.
+/// Other players still see the pieces. The mask lives in the live store (the resolve system
+/// takes no new parameter for it) and in `hidden-slots.txt` beside `config.toml`, one slot name
+/// a line. The interface sets it through `RustWrathSetSlotHidden` (`ui_script::manifest`).
+pub(crate) mod hidden_slots {
+    /// Live-store name of the mask, `None` until the file was read.
+    const MASK: &str = "worn.hidden_slots";
+    /// Live-store name of the mask the resolve last applied to our body: a difference is a
+    /// change no descriptor field or cache announces.
+    pub(crate) const APPLIED: &str = "worn.hidden_slots_applied";
+    const FILE: &str = "hidden-slots.txt";
+
+    /// The slots that draw something, by `EQUIPMENT_SLOT` and the name the file and the
+    /// interface use, in the interface's order.
+    pub(crate) const SLOTS: [(u8, &str); 14] = [
+        (0, "head"),
+        (2, "shoulders"),
+        (14, "back"),
+        (4, "chest"),
+        (3, "shirt"),
+        (18, "tabard"),
+        (8, "wrists"),
+        (9, "hands"),
+        (5, "waist"),
+        (6, "legs"),
+        (7, "feet"),
+        (15, "mainhand"),
+        (16, "offhand"),
+        (17, "ranged"),
+    ];
+
+    fn path() -> Option<std::path::PathBuf> {
+        crate::local_state::config_path().map(|p| p.with_file_name(FILE))
+    }
+
+    /// The mask a file's text names: one slot name a line, unknown names and blanks skipped.
+    pub(crate) fn parse(text: &str) -> u32 {
+        text.lines()
+            .filter_map(|line| {
+                let name = line.trim().to_ascii_lowercase();
+                SLOTS
+                    .iter()
+                    .find(|(_, n)| *n == name)
+                    .map(|(slot, _)| 1_u32 << slot)
+            })
+            .fold(0, |mask, bit| mask | bit)
+    }
+
+    /// The file's text for a mask.
+    pub(crate) fn text(mask: u32) -> String {
+        SLOTS
+            .iter()
+            .filter(|(slot, _)| mask & (1 << slot) != 0)
+            .map(|(_, name)| format!("{name}\n"))
+            .collect()
+    }
+
+    /// The slots hidden on our own body, read from the file the first time.
+    pub(crate) fn mask() -> u32 {
+        crate::live::with_var::<Option<u32>, _>(MASK, |mask| {
+            *mask.get_or_insert_with(|| {
+                // A test's bodies are not dressed by the developer's own choices.
+                if cfg!(test) {
+                    return 0;
+                }
+                path()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map_or(0, |text| parse(&text))
+            })
+        })
+    }
+
+    /// Whether `slot` is one of [`SLOTS`] and hidden.
+    pub(crate) fn hidden(slot: u8) -> bool {
+        slot < 32 && mask() & (1 << slot) != 0
+    }
+
+    /// Hide or show `slot` and keep the choice; a slot that draws nothing is refused. Returns the
+    /// new mask.
+    pub(crate) fn set(slot: u8, hide: bool) -> u32 {
+        let known = SLOTS.iter().any(|(s, _)| *s == slot);
+        let before = mask();
+        let after = match (known, hide) {
+            (false, _) => before,
+            (true, true) => before | (1 << slot),
+            (true, false) => before & !(1 << slot),
+        };
+        if after != before {
+            crate::live::set_var(MASK, Some(after));
+            if let Some(path) = path() {
+                if let Err(e) = crate::local_state::write_atomic(&path, &text(after)) {
+                    bevy::log::warn!("hidden slots: {} not written: {e}", path.display());
+                }
+            }
+        }
+        after
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The file is slot names, a line each; a name we do not know and a blank line are
+        /// skipped, and writing a mask back names the same slots.
+        #[test]
+        fn the_file_names_the_hidden_slots() {
+            let mask = parse("shoulders\n\n  Chest \nnecklace\nmainhand\n");
+            assert_eq!(mask, (1 << 2) | (1 << 4) | (1 << 15));
+            assert_eq!(text(mask), "shoulders\nchest\nmainhand\n");
+            assert_eq!(parse(&text(mask)), mask);
+            assert_eq!(parse(""), 0);
+        }
+
+        /// Every listed slot is a real equipment slot, listed once.
+        #[test]
+        fn the_slots_are_distinct_equipment_slots() {
+            let mut seen = 0_u32;
+            for (slot, name) in SLOTS {
+                assert!(slot < 19, "{name} is no equipment slot");
+                assert_eq!(seen & (1 << slot), 0, "{name} is listed twice");
+                seen |= 1 << slot;
+            }
+        }
+    }
+}
+
 /// The held-item descriptor slots, in vmangos `WeaponAttackType` order: mainhand, offhand, ranged.
 const HELD_SLOTS: usize = 3;
 

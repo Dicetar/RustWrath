@@ -134,6 +134,46 @@ fn the_alchemy_window_loads_and_opens() {
     assert!(after.is_empty(), "toggle errors: {after:#?}");
 }
 
+/// The Hide Equipment window loads with the stock 3.3.5a interface and opens with a box for
+/// every slot that draws something.
+#[test]
+fn the_hide_equipment_window_loads_and_opens() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("HiddenSlots"))
+        .collect();
+    assert!(ours.is_empty(), "HiddenSlots load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+    s.run("RustWrathHideSlots_Toggle()").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathHideSlotsFrame:IsShown() == 1")
+            .unwrap(),
+        "the window opens"
+    );
+    // A box for every slot that draws something, none ticked: nothing is hidden in a test.
+    assert!(
+        s.eval::<bool>(
+            "for _, slot in ipairs({0, 2, 14, 4, 3, 18, 8, 9, 5, 6, 7, 15, 16, 17}) do \n                 local box = getglobal('RustWrathHideSlot' .. slot) \n                 if not box or box:GetChecked() then return false end \n             end \n             return type(RustWrathSlotHidden) == 'function' and RustWrathSlotHidden(2) == false"
+        )
+        .unwrap(),
+        "fourteen boxes, all clear"
+    );
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:?}",
+        s.errors()
+    );
+}
+
 /// The test crate window loads without errors, opens on a crate, shows a server listing and
 /// closes when the same crate is used again.
 #[test]
@@ -2200,6 +2240,9 @@ fn the_layer_does_not_grow() {
         // RustWrath's test crate window: test items without bag space, a server feature's own
         // window.
         "TestCrate.xml",
+        // RustWrath's Hide Equipment window: the stock interface can hide the helm and the
+        // cloak only, and has no counterpart for the other slots.
+        "HiddenSlots.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,
