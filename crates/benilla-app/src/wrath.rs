@@ -14060,10 +14060,10 @@ fn push_aura_fields(
         }
         ids[slot] = aura.spell_id;
         let effects = aura.flags & 0x07;
-        // Keep the old cancel bit for slots the donor already treated as live. Effect 0 alone
-        // establishes liveness but gives us no information about whether the aura can be canceled.
-        let cancelable = if effects & 0x06 != 0 {
-            effects & benilla_protocol::messages::AURA_FLAG_CANCELABLE
+        // 12340 active-spell cancellation tests POSITIVE (0x10); NEGATIVE (0x80) is harmful.
+        // The world projection checks the spell's cancellation restrictions after packing.
+        let cancelable = if aura.flags & 0x90 == 0x10 {
+            benilla_protocol::messages::AURA_FLAG_CANCELABLE
         } else {
             0
         };
@@ -14774,7 +14774,35 @@ fn wrath_apply_world(world: &mut World) {
             }
         }
         if matches!(kind, EntityKind::Unit | EntityKind::Player) && !remote.auras.is_empty() {
+            use benilla_protocol::messages::{AURA_FLAG_CANCELABLE, UNIT_AURA_SLOTS};
+
+            let slot_count = usize::from(UNIT_AURA_SLOTS);
+            let flag_words = pairs.len() + slot_count;
             push_aura_fields(&remote.auras, &mut pairs);
+            let catalog = world
+                .get_resource::<crate::ui_action::Spells>()
+                .map(|spells| &spells.catalog);
+            for aura in &remote.auras {
+                let slot = usize::from(aura.slot);
+                if slot >= slot_count {
+                    continue;
+                }
+                let flags = &mut pairs[flag_words + (slot >> 3)].1;
+                let cancel_bit = u32::from(AURA_FLAG_CANCELABLE) << ((slot & 7) * 4);
+                if *flags & cancel_bit == 0 {
+                    continue;
+                }
+                // AzerothCore rejects NO_AURA_CANCEL before checking channels. Passive spells
+                // cannot be removed as buffs, but a channel can be interrupted.
+                let spell = catalog.and_then(|catalog| catalog.get(aura.spell_id));
+                let cancelable = spell.is_some_and(|spell| {
+                    spell.attributes & 0x8000_0000 == 0
+                        && (!spell.passive || spell.attributes_ex & 0x44 != 0)
+                });
+                if !cancelable {
+                    *flags &= !cancel_bit;
+                }
+            }
         }
         // The live field table, then the live translation script, run last so a data rule or
         // the script can add or override any 1.12 word.
@@ -22492,9 +22520,9 @@ mod scoped_delivery_tests {
     fn push_aura_fields_projects_spell_flags_levels_and_applications_into_object_fields() {
         let auras = vec![
             benilla_protocol_wrath::reducer::AuraSlot {
-                slot: 0,
-                spell_id: 17,
-                flags: 0x05,
+                slot: 32,
+                spell_id: 172,
+                flags: 0x85,
                 level: 60,
                 charges: 3,
                 caster: 0,
@@ -22525,11 +22553,12 @@ mod scoped_delivery_tests {
         let mut pairs = Vec::new();
         push_aura_fields(&auras, &mut pairs);
         let fields = ObjectFields::from_pairs(&pairs).into_created(ObjectType::Unit);
-        let a0 = fields.unit_aura(0).expect("slot 0 aura");
-        assert_eq!(a0.spell_id, 17);
-        assert_eq!(a0.flags, 0x0B);
-        assert_eq!(a0.level, 60);
-        assert_eq!(a0.stacks, 3);
+        let debuff = fields.unit_aura(32).expect("multi-effect debuff");
+        assert_eq!(debuff.spell_id, 172);
+        assert_eq!(debuff.flags, 0x0A);
+        assert!(!debuff.is_cancelable());
+        assert_eq!(debuff.level, 60);
+        assert_eq!(debuff.stacks, 3);
 
         let a3 = fields.unit_aura(3).expect("slot 3 aura");
         assert_eq!(a3.spell_id, 139);
@@ -22542,7 +22571,8 @@ mod scoped_delivery_tests {
             .find(|aura| aura.spell_id == 60503)
             .expect("an aura with only effect 0");
         assert_eq!(taste_for_blood.slot, 4);
-        assert_eq!(taste_for_blood.flags, 0x02);
+        assert_eq!(taste_for_blood.flags, 0x03);
+        assert!(taste_for_blood.is_cancelable());
     }
 
     #[test]
@@ -23379,6 +23409,57 @@ mod field_audit_tests {
             Some(5678),
             "non-zero NATIVEDISPLAYID -> 132"
         );
+    }
+
+    #[test]
+    fn wrath_aura_projection_honors_spell_cancel_restrictions() {
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        let mut session = audit_session(1);
+        let packet = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((10.0, 20.0, 30.0, 1.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        session
+            .reduce(benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT, &packet, 2)
+            .expect("reduce unit");
+        let mut world = audit_world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        for (id, attributes) in [(2645, 0), (60503, 0x8000_0000)] {
+            spells.catalog.insert_display(
+                benilla_formats::SpellDisplay {
+                    id,
+                    attributes,
+                    ..Default::default()
+                },
+                0,
+            );
+        }
+        world.insert_resource(spells);
+        audit_step(&session, &mut world);
+        {
+            let mut view = world.resource_mut::<WrathWorldView>();
+            view.entities.get_mut(&UNIT).unwrap().auras = [(0, 2645), (1, 60503)]
+                .into_iter()
+                .map(|(slot, spell_id)| benilla_protocol_wrath::reducer::AuraSlot {
+                    slot,
+                    spell_id,
+                    flags: 0x11,
+                    level: 80,
+                    charges: 0,
+                    caster: 0,
+                    max_duration_ms: 0,
+                    duration_ms: 0,
+                })
+                .collect();
+            view.last_changes.updated.push(UNIT);
+        }
+        wrath_apply_world(&mut world);
+        let entity = world.resource::<GuidIndex>().0[&UNIT];
+        let store = &world.get::<ObjectStore>(entity).expect("unit store").0;
+        assert!(store.unit_aura(0).expect("Ghost Wolf").is_cancelable());
+        assert!(!store.unit_aura(1).expect("protected buff").is_cancelable());
     }
 
     /// Synthetic Player update block projects skills, quests (20 donor + 25 WrathQuestSlots),

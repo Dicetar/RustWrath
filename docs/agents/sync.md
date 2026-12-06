@@ -77,8 +77,10 @@ The workflow's path filters skip standalone documentation and the listed server 
 - Write the result in the note's verification line: `CI <run id>: compiles; tests pass` (for the
   crates the run tested, named by its `changed` step) or `CI: not run yet`.
 - A branch whose code does not compile in CI is not `ready to merge`.
-- The `changed` step selects library tests for crates changed under `crates/<dir>/` and uses
-  Cargo's default test targets for binary-only crates. Changes outside crate directories run no
+- On a push, the `changed` step diffs from the latest successful CI commit on that branch
+  that is an ancestor of the pushed commit. It uses the push's prior commit if none is found.
+  Pull requests still use their base. The step selects library tests for crates changed under
+  `crates/<dir>/` and uses Cargo's default test targets for binary-only crates. Changes outside crate directories run no
   tests. Unchanged dependent crates and the integration tests, examples, and binary tests of
   library crates still get type-checked. Running those tests and doctests takes a manual `all` run.
 - A manual `all` run on Windows builds and runs the full workspace test suite, checks rustdoc

@@ -27,6 +27,7 @@ on:
         default: false
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -79,6 +80,7 @@ jobs:
         if: ${{ !inputs.all }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: python scripts/ci-changed-packages.py
       - name: library-test-build
         if: steps.changed.outputs.lib_args != ''
