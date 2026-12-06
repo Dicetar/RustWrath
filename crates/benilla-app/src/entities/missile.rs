@@ -900,8 +900,8 @@ pub(super) fn move_missiles(
     for (entity, mut missile, mut transform) in &mut missiles {
         missile.age += dt;
         // An unguided Souls arrow is flown by the Souls mode (`crate::souls::bolts::Arrow`):
-        // here it is only shown where that flight has it, and goes when the flight lands, with
-        // no impact of its own (the flight reports what it struck).
+        // here it is only shown where that flight has it, and goes when the flight lands,
+        // playing the hit on the unit the flight says it struck.
         match crate::souls::bolts::arrow_place(missile.spell_id, transform.translation) {
             Some(crate::souls::bolts::ArrowPlace::Hold) => continue,
             Some(crate::souls::bolts::ArrowPlace::At(at, velocity)) => {
@@ -911,9 +911,23 @@ pub(super) fn move_missiles(
                 }
                 continue;
             }
-            Some(crate::souls::bolts::ArrowPlace::Landed(at)) => {
+            Some(crate::souls::bolts::ArrowPlace::Landed(at, struck)) => {
                 transform.translation = at;
                 sounds.write(MissileSound::Stop { entity });
+                // On a unit: its flinch, and the impact of the spell the flight names.
+                if let Some((unit, spell_id)) = struck {
+                    out.impacts.write(CastEvent {
+                        entity: unit,
+                        spell_id,
+                        kind: CastEventKind::Impact {
+                            weapon_visual: missile.weapon_visual,
+                            wound: true,
+                        },
+                        cast_flags: 0,
+                        item_cast: false,
+                        seq: play_seq.next(),
+                    });
+                }
                 commands.entity(entity).despawn();
                 continue;
             }

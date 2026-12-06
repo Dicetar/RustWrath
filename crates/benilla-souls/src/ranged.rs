@@ -8,9 +8,14 @@
 //!   launcher); the script holds the hit until the arrow would arrive and lands it then, so
 //!   the shooter walks, strafes and rolls between shots and stays hidden until an arrow lands
 //!   (the stock Shoot and Auto Shot stop when the shooter moves). Shots come no faster than
-//!   [`SHOT_PACE`] of the weapon's attack time. A wand, or a server without the script, casts
-//!   the stock ranged spell instead: Wand Shoot (5019), Throw (2764), Auto Shot (75) for a
-//!   hunter's bow, gun or crossbow, Shoot (3018) for anyone else's.
+//!   [`SHOT_PACE`] of the weapon's attack time. A server without the script gets the stock
+//!   ranged spell instead: Wand Shoot (5019), Throw (2764), Auto Shot (75) for a hunter's bow,
+//!   gun or crossbow, Shoot (3018) for anyone else's.
+//! - **A wand** (owner, 2026-12-06) is the script's shot too, so its manual aim can be
+//!   unguided. It has no draw: the press casts it. `bolts::fly_wand_bolt` plays the wand's own
+//!   cast clip and flies its own bolt (the look the stock Shoot borrows from the wand), that
+//!   clip is the cycle's recovery, and the script lands the wand's roll in the wand's school.
+//!   The `wand_script` `[live]` switch off, a wand casts the stock Shoot as before.
 //! - **The draw** (owner, 2026-12-06: "bows must at least have bowstring drawing animation",
 //!   "i cant draw it stronger"): the script's shot is drawn, not snapped. Pressing light
 //!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
@@ -51,8 +56,9 @@
 //!     gravity ([`projectile`]); [`arrow_flight`] steps it and the first thing in its way
 //!     takes it, an enemy's body or the scenery, within [`AIM_RANGE_FACTOR`] times the
 //!     weapon's base range ([`RANGE_YARDS`]). A body struck is reported to the script then
-//!     (`LOOSE` at the release, `ARROW` at the hit). A wand keeps the stock spell, which
-//!     needs a unit: aiming, it takes the one under the crosshair ([`crosshair_pick`]).
+//!     (`LOOSE` at the release, `ARROW` at the hit). The stock spell, when it is cast
+//!     instead, needs a unit: aiming, it takes the one under the crosshair
+//!     ([`crosshair_pick`]).
 //!   - *A lock* (or, with none, the WoW target) is the enemy chosen outright: it comes before
 //!     the hip's assist and is shot wherever the body or the camera look, within the base
 //!     range. The camera and the body stay free under a lock in this stance
@@ -67,8 +73,8 @@
 //!   weapon each have a launch speed and a gravity. Strength adds a little to a bow's speed
 //!   ([`strength_bonus`]); a gun's shot is flat and as fast as every shot was before. A shot
 //!   at a chosen enemy or from the hip flies at that speed too and homes, as before. A wand's
-//!   stock bolt has no gravity; its speed shown here follows Intelligence against what the
-//!   level expects ([`wand_speed`], `bolts::pace_wand`).
+//!   bolt has no gravity, and its speed follows Intelligence against what the level expects
+//!   ([`wand_speed`]; for the stock Shoot's bolt, shown alone, `bolts::pace_wand`).
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -139,6 +145,8 @@ const ARROW_FLIGHT: (f32, f32) = (85.0, 0.6);
 const BOLT_FLIGHT: (f32, f32) = (110.0, 0.4);
 const BULLET_FLIGHT: (f32, f32) = (90.0, 0.0);
 const THROWN_FLIGHT: (f32, f32) = (55.0, 1.0);
+/// A wand's bolt: no gravity. `[live]` `wand_speed` (and `wand_gravity`, 0).
+const WAND_FLIGHT: (f32, f32) = (45.0, 0.0);
 /// ESTIMATE: Strength adds up to this share to a bow's launch speed, all of it at
 /// [`STRENGTH_PER_LEVEL_FULL`] Strength a level. `[live]` `bow_strength_bonus`.
 const BOW_STRENGTH_BONUS: f32 = 0.2;
@@ -263,7 +271,7 @@ fn draw_clips(ranged: Option<(u8, u8)>) -> Option<(u16, u16, u16)> {
 /// Whether `anim` is one of a draw's stock clips ([`draw_clips`]): on the torso over a moving
 /// body, the retarget keeps its own legs under it.
 pub(super) fn draw_clip(anim: u16) -> bool {
-    bolts::is_draw_clip(anim)
+    bolts::is_shot_clip(anim)
 }
 
 /// The rate a shot's clips play at: the weapon's attack speed, its own `delay_ms` over the
@@ -351,14 +359,14 @@ fn yaw_dir(yaw: f32) -> Vec3 {
 }
 
 /// What `ranged` (its `(class, subclass)`) looses: its name for the `[live]` settings, its
-/// launch speed in yards a second and its share of gravity. `None` for a wand, whose bolt is
-/// the stock spell's.
+/// launch speed in yards a second and its share of gravity. `None` for no ranged weapon.
 fn projectile(ranged: Option<(u8, u8)>) -> Option<(&'static str, f32, f32)> {
     let (name, (speed, gravity)) = match ranged? {
         (ITEM_CLASS_WEAPON, BOW) => ("arrow", ARROW_FLIGHT),
         (ITEM_CLASS_WEAPON, CROSSBOW) => ("bolt", BOLT_FLIGHT),
         (ITEM_CLASS_WEAPON, GUN) => ("bullet", BULLET_FLIGHT),
         (ITEM_CLASS_WEAPON, THROWN) => ("thrown", THROWN_FLIGHT),
+        (ITEM_CLASS_WEAPON, WAND) => ("wand", WAND_FLIGHT),
         _ => return None,
     };
     Some((name, speed, gravity))
@@ -715,19 +723,22 @@ pub(super) fn ranged_stance(
     };
     let t = time.elapsed_secs();
     let level = store.0.unit_level().unwrap_or(1);
-    // A wand's stock bolt: its speed shown here follows Intelligence against the level's.
-    if wielded.ranged == Some((ITEM_CLASS_WEAPON, WAND)) {
-        let scale = wand_speed(
-            store.0.unit_stat(STAT_INTELLECT).unwrap_or(0),
-            level,
-            config.live_number("wand_speed_span", WAND_SPEED_SPAN),
-        );
-        bolts::pace_wand(Some(entity), scale);
+    let wand = wielded.ranged == Some((ITEM_CLASS_WEAPON, WAND));
+    // A wand's bolt follows Intelligence against the level's: this share of its speed.
+    let wand_scale = wand_speed(
+        store.0.unit_stat(STAT_INTELLECT).unwrap_or(0),
+        level,
+        config.live_number("wand_speed_span", WAND_SPEED_SPAN),
+    );
+    // The script's shot while its link is up; else the stock spell. A wand's with the
+    // `wand_script` switch on.
+    let scripted = link.reporting() && (!wand || config.live_flag("wand_script", true));
+    // The stock Shoot's bolt is flown by the core at the spell's own speed: paced there.
+    if wand && !scripted {
+        bolts::pace_wand(Some(entity), wand_scale);
     } else {
         bolts::pace_wand(None, 1.0);
     }
-    // The script's shot for everything but a wand, while its link is up; else the stock spell.
-    let scripted = link.reporting() && wielded.ranged.is_some_and(|(_, sub)| sub != WAND);
     let pace = if scripted {
         shot_pace(
             store.0.unit_ranged_attack_time(),
@@ -793,7 +804,12 @@ pub(super) fn ranged_stance(
         // The recovery: over when the driver stops showing the fire clip (it ran out, or a roll
         // or another clip took its place), when it never showed it, or at the deadline.
         if let Some(loosed) = draw.loosed {
-            let showing = clips.is_some_and(|(.., fire)| shows(fire));
+            // A draw's fire clip, or the clip the wand was cast with (known a frame after).
+            let fire = clips.map(|(.., fire)| fire).or_else(|| {
+                Some(benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
+                    .filter(|&anim| wand && anim != 0)
+            });
+            let showing = fire.is_some_and(&shows);
             draw.shown |= showing;
             let over = acting
                 || (draw.shown && !showing)
@@ -806,7 +822,10 @@ pub(super) fn ranged_stance(
             draw = BowDraw::default();
             benilla_app::live::set_var(DRAW, draw.clone());
         }
-        let Some(since) = draw.since else {
+        if wand {
+            // A wand has no draw: the press casts it, and its cast clip is the recovery. The
+            // clip's own length is not known here (the look is resolved as the bolt is sent), so
+            // the windows go by the fallback length.
             if !input.just_pressed(light) || t - *last_shot < pace {
                 return;
             }
@@ -818,78 +837,107 @@ pub(super) fn ranged_stance(
                 souls.refused_until = t + REFUSAL_FLASH_SECONDS;
                 return;
             }
+            let cancel_from = dodge_cancel_from(
+                CLIP_FALLBACK_SECONDS,
+                None,
+                config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
+            );
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {
-                    since: Some(t),
-                    hold_at: t + HOLD_CLIP_SECONDS,
+                    loosed: Some(t),
+                    cancel_at: t + cancel_from / rate,
+                    over_at: t + CLIP_FALLBACK_SECONDS / rate + PHASE_SLACK_SECONDS,
                     ..default()
                 },
             );
-            // The Load plays over the hold, which takes the pose when it ends.
-            if let Some((load, hold, _)) = clips {
-                play(load);
-                bolts::hold_draw(&mut commands, entity, hold);
+            drawn = Some(1.0);
+        } else {
+            let Some(since) = draw.since else {
+                if !input.just_pressed(light) || t - *last_shot < pace {
+                    return;
+                }
+                if playback
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.stamina() < cost)
+                {
+                    souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+                    return;
+                }
+                benilla_app::live::set_var(
+                    DRAW,
+                    BowDraw {
+                        since: Some(t),
+                        hold_at: t + HOLD_CLIP_SECONDS,
+                        ..default()
+                    },
+                );
+                // The Load plays over the hold, which takes the pose when it ends.
+                if let Some((load, hold, _)) = clips {
+                    play(load);
+                    bolts::hold_draw(&mut commands, entity, hold);
+                }
+                if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
+                    bolts::nock(&mut commands, entity, &store.0, &items);
+                }
+                return;
+            };
+            // A roll during the draw gives it up: no arrow.
+            if acting {
+                end_draw(&mut commands, entity);
+                return;
             }
-            if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
-                bolts::nock(&mut commands, entity, &store.0, &items);
+            // The draw is complete when the Load clip has run out: the driver showed it and shows it
+            // no more, or its own length has passed.
+            if draw.ready.is_none() {
+                let showing = clips.is_some_and(|(load, ..)| shows(load));
+                draw.shown |= showing;
+                let length = clips
+                    .and_then(|(load, ..)| clip_times(anims, load))
+                    .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
+                    / rate;
+                let slack = if draw.shown { PHASE_SLACK_SECONDS } else { 0.0 };
+                if (draw.shown && !showing) || t - since >= length + slack {
+                    draw.ready = Some(t);
+                }
             }
-            return;
-        };
-        // A roll during the draw gives it up: no arrow.
-        if acting {
-            end_draw(&mut commands, entity);
-            return;
-        }
-        // The draw is complete when the Load clip has run out: the driver showed it and shows it
-        // no more, or its own length has passed.
-        if draw.ready.is_none() {
-            let showing = clips.is_some_and(|(load, ..)| shows(load));
-            draw.shown |= showing;
-            let length = clips
-                .and_then(|(load, ..)| clip_times(anims, load))
-                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
-                / rate;
-            let slack = if draw.shown { PHASE_SLACK_SECONDS } else { 0.0 };
-            if (draw.shown && !showing) || t - since >= length + slack {
-                draw.ready = Some(t);
+            draw.let_go |= !input.down(light);
+            if t >= draw.hold_at {
+                if let Some((_, hold, _)) = clips {
+                    bolts::hold_draw(&mut commands, entity, hold);
+                }
+                draw.hold_at = t + HOLD_CLIP_SECONDS;
             }
-        }
-        draw.let_go |= !input.down(light);
-        if t >= draw.hold_at {
-            if let Some((_, hold, _)) = clips {
-                bolts::hold_draw(&mut commands, entity, hold);
+            let Some(ready) = draw.ready.filter(|_| draw.let_go) else {
+                benilla_app::live::set_var(DRAW, draw);
+                return;
+            };
+            // Loosed: the fire clip plays whether or not anything is there to hit, its release key
+            // takes the arrow off the string and sends the one arrow off, and the recovery runs.
+            let (length, release) = clips
+                .and_then(|(.., fire)| clip_times(anims, fire))
+                .unwrap_or((CLIP_FALLBACK_SECONDS, None));
+            let cancel_from = dodge_cancel_from(
+                length,
+                release,
+                config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
+            );
+            benilla_app::live::set_var(
+                DRAW,
+                BowDraw {
+                    loosed: Some(t),
+                    cancel_at: t + cancel_from / rate,
+                    over_at: t + length / rate + PHASE_SLACK_SECONDS,
+                    ..default()
+                },
+            );
+            bolts::release_draw(&mut commands, entity);
+            if let Some((.., fire)) = clips {
+                play(fire);
             }
-            draw.hold_at = t + HOLD_CLIP_SECONDS;
+            drawn = Some(draw_strength((t - ready) * rate));
         }
-        let Some(ready) = draw.ready.filter(|_| draw.let_go) else {
-            benilla_app::live::set_var(DRAW, draw);
-            return;
-        };
-        // Loosed: the fire clip plays whether or not anything is there to hit, its release key
-        // takes the arrow off the string and sends the one arrow off, and the recovery runs.
-        let (length, release) = clips
-            .and_then(|(.., fire)| clip_times(anims, fire))
-            .unwrap_or((CLIP_FALLBACK_SECONDS, None));
-        let cancel_from = dodge_cancel_from(
-            length,
-            release,
-            config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
-        );
-        benilla_app::live::set_var(
-            DRAW,
-            BowDraw {
-                loosed: Some(t),
-                cancel_at: t + cancel_from / rate,
-                over_at: t + length / rate + PHASE_SLACK_SECONDS,
-                ..default()
-            },
-        );
-        bolts::release_draw(&mut commands, entity);
-        if let Some((.., fire)) = clips {
-            play(fire);
-        }
-        drawn = Some(draw_strength((t - ready) * rate));
     } else if !input.just_pressed(light) || t - *last_shot < pace {
         return;
     }
@@ -997,10 +1045,21 @@ pub(super) fn ranged_stance(
                 config.live_number("bow_strength_bonus", BOW_STRENGTH_BONUS),
             );
     }
+    if wand {
+        speed *= wand_scale;
+    }
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
         Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
         _ => Some(bolts::arrow_display(&store.0, &items)),
+    };
+    // A wand casts its own bolt with its own clip; everything else flies its ammunition.
+    let fly = |commands: &mut Commands, aim: bolts::ArrowAim, token: u32| {
+        if wand {
+            bolts::fly_wand_bolt(commands, entity, aim, speed, token);
+        } else {
+            bolts::fly_arrow(commands, entity, display, aim, speed, token);
+        }
     };
     // Manual aim is unguided: the arrow leaves toward the point the reticle is on (the first
     // scenery or enemy body on the camera's line, else the end of the reach) and flies its own
@@ -1044,17 +1103,12 @@ pub(super) fn ranged_stance(
                 speed,
                 gravity,
                 reach,
+                // A wand's bolt lands with the stock Shoot's impact.
+                impact: if wand { bolts::SPELL_WAND_SHOOT } else { 0 },
                 ..default()
             },
         );
-        bolts::fly_arrow(
-            &mut commands,
-            entity,
-            display,
-            bolts::ArrowAim::Point(toward),
-            speed,
-            token,
-        );
+        fly(&mut commands, bolts::ArrowAim::Point(toward), token);
         info!("souls ranged: loosed along the aim, drawn {strength:.2}, {speed:.0} yd/s");
         link.loose(strength);
         return;
@@ -1084,7 +1138,7 @@ pub(super) fn ranged_stance(
             )
         }
     };
-    bolts::fly_arrow(&mut commands, entity, display, arrow, speed, 0);
+    fly(&mut commands, arrow, 0);
     let Some(target) = hit else {
         info!(
             "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
@@ -1183,11 +1237,11 @@ pub(super) fn arrow_flight(
                     })?;
                     let radius = store.0.unit_bounding_radius().max(thick);
                     let along = step_strikes_body(arrow.at, to, feet, top.y - feet.y, radius)?;
-                    Some((along, guid.0, feet, top))
+                    Some((along, guid.0, feet, top, unit))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             match (body, wall) {
-                (Some((along, guid, feet, top)), wall)
+                (Some((along, guid, feet, top, unit)), wall)
                     if wall.is_none_or(|(at, _)| along <= at) =>
                 {
                     let head = step
@@ -1195,6 +1249,7 @@ pub(super) fn arrow_flight(
                         .is_some_and(|dir| headshot(arrow.at, dir, feet, top));
                     arrow.at += step * along;
                     arrow.landed = Some(t);
+                    arrow.struck = Some(unit);
                     info!(
                         "souls ranged: the arrow struck {guid:#x}{}",
                         if head { ", in the head" } else { "" }
@@ -1296,7 +1351,7 @@ mod tests {
         assert_eq!(pick(&[(5, Vec3::new(3.0, -3.0, -20.0), 4.0)]), Some(5));
     }
 
-    /// Each weapon looses its own projectile; a wand's is the stock spell's.
+    /// Each weapon looses its own projectile.
     #[test]
     fn each_weapon_has_its_own_projectile() {
         assert_eq!(projectile(Some((2, BOW))), Some(("arrow", 85.0, 0.6)));
@@ -1304,7 +1359,8 @@ mod tests {
         assert_eq!(projectile(Some((2, THROWN))), Some(("thrown", 55.0, 1.0)));
         // A gun: the speed every shot had before, and flat.
         assert_eq!(projectile(Some((2, GUN))), Some(("bullet", 90.0, 0.0)));
-        assert_eq!(projectile(Some((2, WAND))), None);
+        // A wand's bolt has no gravity.
+        assert_eq!(projectile(Some((2, WAND))), Some(("wand", 45.0, 0.0)));
         assert_eq!(projectile(None), None);
     }
 

@@ -99,6 +99,14 @@ against the weapon's pace and keeps it (`on_loose`), and `ARROW <target> <head>`
 shot still in the air on the unit the client's flight struck (`on_arrow`, the same `land_shot`).
 A loosed shot lands once at most, within nine seconds, on a living unit within 200 yd; the
 client resolved the scenery, as it judges a swing's hit.
+A wand (weapon subclass 19) is shot through the same three messages since 2026-12-06. Its hit is
+not the shot spell: `land_shot` rolls the wand's own damage (the ranged damage fields, no draw
+scaling; the headshot, the sneak attack and the script's ranged crit as for an arrow) and deals
+it in the wand's school with `DealDamage(unit, damage, false, school)`, which takes the
+target's resistance and absorbs from it and shows as a hit of that school. The school is
+`item_template.dmg_type1` (`wand_school`, read once an entry; arcane when it cannot be read).
+`DealDamage`'s sixth argument, a spell id, is left out: mod-ale's branch for it never fills the
+damage in and deals 0.
 857604 (50 yd/s) and 857605 (90 yd/s, cast at the release) were its earlier rows and are retired.
 Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with ammunition and attack
 power in), scaled by the draw (0.7 for a snap shot to 1.7 for a full one, no fuller than the

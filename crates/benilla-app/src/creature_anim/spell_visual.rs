@@ -319,6 +319,51 @@ fn ranged_weapon_visual(
     (visual != 0).then_some(visual)
 }
 
+/// What a unit's ranged weapon shows when it shoots, off the weapon's own `SpellVisual` row (a
+/// wand's: its cast clip, its bolt and the bolt's sound). For a shot no spell packet starts:
+/// the Souls mode's wand bolt (`crate::souls::bolts::fly_wand_bolt`).
+pub(crate) struct RangedLook {
+    /// The weapon's `SpellVisual` id, which resolves the impact kit at arrival.
+    pub(crate) visual: u32,
+    /// The cast kit's clip, when it plays one.
+    pub(crate) cast_anim: Option<u16>,
+    /// The missile's model, as [`MissileSpawn::path`] has it.
+    pub(crate) model: Option<String>,
+    pub(crate) sound: Option<u32>,
+    pub(crate) dest_tag: Option<u16>,
+}
+
+/// [`RangedLook`] of `unit`'s ranged weapon; `None` when it has none or the weapon has no
+/// visual row.
+pub(crate) fn ranged_look(world: &World, unit: Entity) -> Option<RangedLook> {
+    let store = world.get::<ObjectStore>(unit)?;
+    let visual = ranged_weapon_visual(
+        world.get::<NetEntity>(unit),
+        store,
+        world.get_resource::<Items>(),
+        world.get_resource::<ItemDisplays>(),
+    )?;
+    let visuals = &world.get_resource::<SpellVisuals>()?.0;
+    let stages = visuals.stages(visual)?;
+    Some(RangedLook {
+        visual,
+        cast_anim: (stages.cast != 0)
+            .then(|| visuals.kit(stages.cast))
+            .flatten()
+            .and_then(|kit| kit.positive_anim()),
+        model: (stages.missile_model >= 1).then(|| {
+            visuals
+                .effect_path(stages.missile_model)
+                .unwrap_or(ERROR_CUBE)
+                .to_string()
+        }),
+        sound: stages.missile_sound,
+        dest_tag: MISSILE_ATTACH_TABLE
+            .get(stages.missile_attach as usize)
+            .copied(),
+    })
+}
+
 /// Whether `0x6ec220` starts its precast: the caster is a unit (`0x6ec245`, type mask bit 3)
 /// and the spell resolves a visual for it (`0x60d450` returns a row, else `0x6ec2a9`). A caster
 /// with no [`NetEntity`] counts as a unit.

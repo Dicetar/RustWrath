@@ -119,7 +119,7 @@ pub fn pace_draw(unit: Option<Entity>, rate: f32) {
 
 /// Whether `anim` on `entity` is a draw clip the Souls mode paces ([`pace_draw`]).
 pub(crate) fn paces(entity: Entity, anim: u16) -> bool {
-    is_draw_clip(anim) && crate::live::var(DRAW_UNIT, 0_u64) == entity.to_bits()
+    is_shot_clip(anim) && crate::live::var(DRAW_UNIT, 0_u64) == entity.to_bits()
 }
 
 /// The rate `anim` plays at on `entity`: [`pace_draw`]'s for its unit's draw clips, held inside
@@ -249,6 +249,10 @@ crate::live_state! {
         pub velocity: Vec3,
         /// It struck something or ran out of reach at `at`, at this time.
         pub landed: Option<f32>,
+        /// The unit it struck, if it struck one: the mover plays the hit on it (its flinch,
+        /// and the impact of `impact`, a spell id, when that is not 0: a wand's bolt).
+        pub struck: Option<Entity>,
+        pub impact: u32,
     }
 }
 
@@ -274,8 +278,9 @@ pub(crate) enum ArrowPlace {
     Hold,
     /// In flight: here, heading this way.
     At(Vec3, Vec3),
-    /// Landed here: it goes.
-    Landed(Vec3),
+    /// Landed here: it goes. On a unit, the unit and the spell whose impact plays there (0 for
+    /// the flinch alone).
+    Landed(Vec3, Option<(Entity, u32)>),
 }
 
 /// The missile mover's side of an unguided arrow: `token` is the missile's spell id and `here`
@@ -291,7 +296,10 @@ pub(crate) fn arrow_place(token: u32, here: Vec3) -> Option<ArrowPlace> {
         return None;
     }
     if arrow.landed.is_some() {
-        return Some(ArrowPlace::Landed(arrow.at));
+        return Some(ArrowPlace::Landed(
+            arrow.at,
+            arrow.struck.map(|unit| (unit, arrow.impact)),
+        ));
     }
     if arrow.flying {
         return Some(ArrowPlace::At(arrow.at, arrow.velocity));
@@ -309,7 +317,17 @@ pub(crate) fn arrow_place(token: u32, here: Vec3) -> Option<ArrowPlace> {
 pub const WAND_UNIT: &str = "souls.wand_unit";
 pub const WAND_SPEED: &str = "souls.wand_speed";
 /// Wand Shoot, the stock wand spell.
-const SPELL_WAND_SHOOT: u32 = 5019;
+pub const SPELL_WAND_SHOOT: u32 = 5019;
+/// Live-store name of the clip the Souls mode's last wand bolt was cast with (`u16`, an
+/// `AnimationData.dbc` id; 0 for none): [`fly_wand_bolt`] writes it, and the clip is paced and
+/// watched as a draw's fire clip is ([`is_shot_clip`]).
+pub const WAND_CAST_ANIM: &str = "souls.wand_cast_anim";
+
+/// Whether `anim` is a clip of the Souls mode's shot: a draw clip ([`is_draw_clip`]), or the
+/// clip its wand was last cast with.
+pub fn is_shot_clip(anim: u16) -> bool {
+    is_draw_clip(anim) || (anim != 0 && anim == crate::live::var(WAND_CAST_ANIM, 0_u16))
+}
 
 /// Name `unit` as the one whose wand bolts fly at `scale` times the spell's own speed (owner,
 /// 2026-12-06: a little faster or slower with Intelligence); `None` gives the stock speed back.
@@ -354,26 +372,9 @@ pub fn fly_arrow(
     speed: f32,
     token: u32,
 ) {
-    use crate::creature_anim::spell_visual::{GroundShot, MissileTarget};
-    use crate::creature_anim::{GroundList, MissileSpawn};
+    use crate::creature_anim::MissileSpawn;
     commands.queue(move |world: &mut World| {
-        let (targets, grounds) = match aim {
-            ArrowAim::Unit(unit) => (
-                vec![MissileTarget {
-                    unit,
-                    miss: None,
-                    reflect: 0,
-                }],
-                Vec::new(),
-            ),
-            ArrowAim::Point(at) => (
-                Vec::new(),
-                vec![GroundShot {
-                    at,
-                    list: GroundList::Hits(Vec::new()),
-                }],
-            ),
-        };
+        let (targets, grounds) = aim_lists(aim);
         world.write_message(MissileSpawn {
             caster: shooter,
             // No spell: the arrival plays no impact kit, only the struck unit's flinch. An
@@ -390,6 +391,84 @@ pub fn fly_arrow(
             weapon_visual: None,
             missile_sound: None,
             awaits_release: true,
+        });
+    });
+}
+
+/// The missile lists that fly one projectile at `aim`.
+fn aim_lists(
+    aim: ArrowAim,
+) -> (
+    Vec<crate::creature_anim::spell_visual::MissileTarget>,
+    Vec<crate::creature_anim::spell_visual::GroundShot>,
+) {
+    use crate::creature_anim::spell_visual::{GroundShot, MissileTarget};
+    match aim {
+        ArrowAim::Unit(unit) => (
+            vec![MissileTarget {
+                unit,
+                miss: None,
+                reflect: 0,
+            }],
+            Vec::new(),
+        ),
+        ArrowAim::Point(at) => (
+            Vec::new(),
+            vec![GroundShot {
+                at,
+                list: crate::creature_anim::GroundList::Hits(Vec::new()),
+            }],
+        ),
+    }
+}
+
+/// Cast `shooter`'s wand for the Souls shot (owner, 2026-12-06: a wand's manual aim is
+/// unguided too, which the stock Shoot, a spell at a unit, cannot be): the wand's own cast
+/// clip plays and its own bolt flies at `aim`, `speed` yards a second, as [`fly_arrow`] flies
+/// an arrow, with the same `token`. The look is the wand's `SpellVisual` row, the one the
+/// stock Shoot borrows; a bolt at a unit lands with Shoot's impact. The clip's id goes to
+/// [`WAND_CAST_ANIM`] for the cycle to watch. A wand with no visual row casts nothing seen.
+pub fn fly_wand_bolt(
+    commands: &mut Commands,
+    shooter: Entity,
+    aim: ArrowAim,
+    speed: f32,
+    token: u32,
+) {
+    use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
+    commands.queue(move |world: &mut World| {
+        let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
+        let cast = look.as_ref().and_then(|look| look.cast_anim);
+        crate::live::set_var(WAND_CAST_ANIM, cast.unwrap_or(0));
+        if let Some(anim_id) = cast {
+            let seq = world
+                .get_resource_mut::<PlaySeq>()
+                .map_or(0, |mut seq| seq.next());
+            world.write_message(ActionAnim {
+                entity: shooter,
+                contact_in: None,
+                anim_id,
+                seq,
+            });
+        }
+        let (targets, grounds) = aim_lists(aim);
+        world.write_message(MissileSpawn {
+            caster: shooter,
+            // Shoot's id resolves the impact kit through the wand's visual; an unguided
+            // flight's token rides here instead, and the flight names the impact.
+            spell_id: if token == 0 { SPELL_WAND_SHOOT } else { token },
+            path: look.as_ref().and_then(|look| look.model.clone()),
+            ammo_display_id: None,
+            dest_tag: look.as_ref().and_then(|look| look.dest_tag),
+            speed,
+            school: 0,
+            harmful: true,
+            targets,
+            grounds,
+            weapon_visual: look.as_ref().map(|look| look.visual),
+            missile_sound: look.as_ref().and_then(|look| look.sound),
+            // With no cast clip nothing would release it: it leaves at once.
+            awaits_release: cast.is_some(),
         });
     });
 }

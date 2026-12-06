@@ -239,9 +239,12 @@ K.UNIT_FIELD_RANGEDATTACKTIME = 6 + 0x3A
 K.UNIT_FIELD_MINRANGEDDAMAGE = 6 + 0x7B
 K.UNIT_FIELD_MAXRANGEDDAMAGE = 6 + 0x7C
 K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
--- The Souls shot (`SHOT`): bows, guns, thrown weapons and crossbows. A wand keeps the stock
--- Shoot (its damage is the wand's own school).
-K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
+-- The Souls shot (`SHOT`, `LOOSE`/`ARROW`): bows, guns, thrown weapons, crossbows and, since
+-- 2026-12-06, wands (owner: manual aim is unguided for a wand too, which the stock Shoot, a
+-- spell at a unit, cannot be). A wand's hit is its own roll in its own school (land_shot).
+K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true, [19] = true }
+K.SUBCLASS_WAND = 19
+K.SCHOOL_ARCANE = 6               -- a wand whose school cannot be read strikes as this
 -- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
 -- client's manual aim) five times that (owner, 2026-12-06). The client holds 35 and 175; these
 -- allow for the target's and the wire's drift.
@@ -1541,6 +1544,28 @@ local function broke_cover(player, state)
     end
 end
 
+-- The damage school of the wand `entry` (item_template.dmg_type1: 1 holy, 2 fire, 3 nature,
+-- 4 frost, 5 shadow, 6 arcane), read once an entry. Physical or unreadable reads as arcane: a
+-- wand's bolt is never taken by armour.
+RUSTWRATH_SOULS.wand_schools = RUSTWRATH_SOULS.wand_schools or {}
+function RUSTWRATH_SOULS.wand_school(entry)
+    entry = math.floor(tonumber(entry) or 0)
+    local known = RUSTWRATH_SOULS.wand_schools[entry]
+    if known then
+        return known
+    end
+    local school = K.SCHOOL_ARCANE
+    local q = WorldDBQuery("SELECT dmg_type1 FROM item_template WHERE entry = " .. entry)
+    if q then
+        local read = q:GetUInt32(0)
+        if type(read) == "number" and read >= 1 and read <= 6 then
+            school = read
+        end
+    end
+    RUSTWRATH_SOULS.wand_schools[entry] = school
+    return school
+end
+
 -- An arrow of `state`'s player arrives on the unit it was loosed at. The damage is rolled now:
 -- the ranged roll (ammunition and attack power in) by the draw and the head, through the target's
 -- armour, cast as the shot spell. A creature that has not caught on takes a sneak attack, and
@@ -1557,6 +1582,30 @@ local function land_shot(player, state, shot)
     local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
     local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
     local roll = lo + math.random() * (hi - lo)
+    -- A wand's bolt: no draw to scale it, and its damage is the wand's own school, which the
+    -- target's resistance and absorbs take from (no armour, no shot spell).
+    local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
+    if weapon and weapon:GetClass() == K.ITEM_CLASS_WEAPON and weapon:GetSubClass() == K.SUBCLASS_WAND then
+        roll = roll * (shot.head and K.SHOT_HEAD or 1)
+        local sneak = state.hidden and unaware(state, unit)
+        if sneak then
+            roll = roll * K.SNEAK_MULTIPLIER
+            send(player, "SNEAK\t" .. shot.key)
+        end
+        local damage = math.max(1, math.floor(roll + 0.5))
+        local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
+        local crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+        if crit then
+            damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+        end
+        local school = RUSTWRATH_SOULS.wand_school(weapon:GetEntry())
+        trace("wand bolt %s lands%s%s, school %d, roll %.1f%s -> %d", shot.key,
+            shot.head and ", headshot" or "", sneak and ", sneak attack" or "", school, roll,
+            crit and ", critical" or "", damage)
+        player:DealDamage(unit, damage, false, school)
+        unhide(player, state, true)
+        return
+    end
     roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * shot.draw) * (shot.head and K.SHOT_HEAD or 1)
     -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
     -- Judged as the arrow lands: a second arrow behind the one that gave the player away is none.
