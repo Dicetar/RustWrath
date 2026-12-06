@@ -71,8 +71,10 @@
 //! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): the
 //!   shot is loosed unguided at the unit it cannot reach, and strikes what is in the way.
 //! - **Stuck arrows** (owner, 2026-12-06): an arrow or a bolt that strikes stays there
-//!   (`bolts::StuckArrow`, the missile's own model with its flight taken off). In scenery it
-//!   is fixed, sunk in a little. In a unit [`stuck_arrows`] picks the bone nearest its line,
+//!   (`bolts::StuckArrow`, the missile's own model with its flight taken off), a little
+//!   shorter ([`STUCK_SCALE`]) and with [`STUCK_EMBED`] of its length in: it is placed by its
+//!   tip, since the model's origin is its tail ([`model_extent`] measures it). In scenery it
+//!   is fixed. In a unit [`stuck_arrows`] picks the bone nearest its line,
 //!   keeps its place and angle in that bone's frame and puts it back there every frame, so
 //!   it moves with the model through its clips and its death. It goes with its host, after
 //!   [`STUCK_SECONDS`], far from the player, or as the oldest past [`STUCK_CAP`]. A bullet, a
@@ -92,6 +94,7 @@
 
 use benilla_assets::ModelAnimations;
 use benilla_world::view::WorldCamera;
+use bevy::camera::primitives::Aabb;
 use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 
@@ -188,12 +191,19 @@ const STUCK_SECONDS: f32 = 300.0;
 const STUCK_CAP: f32 = 40.0;
 /// A stuck arrow this far from the player is gone (another map, or long out of sight), yards.
 const STUCK_FAR_YARDS: f32 = 300.0;
-/// ESTIMATE: an arrow in scenery is sunk this far along its flight, yards. `[live]`
-/// `arrow_sink`.
-const STUCK_SINK_YARDS: f32 = 0.1;
-/// ESTIMATE: an arrow in a body goes in toward the bone nearest its line and stops this far
-/// short of it, yards (`[live]` `arrow_flesh`), and no deeper than the depth whatever the bone.
-const STUCK_FLESH_YARDS: f32 = 0.1;
+/// A stuck arrow is this share of its flying size (owner, 2026-12-06: "a bit shorter") and
+/// this share of its length is in what it struck ("stuck at 40% in"). `[live]`
+/// `arrow_stuck_scale`, `arrow_embed`.
+const STUCK_SCALE: f32 = 0.75;
+const STUCK_EMBED: f32 = 0.4;
+/// ESTIMATE: an arrow model whose parts cannot be measured is this long, yards, with its
+/// origin at its tail (what the stock arrows showed in game: planted by its origin, the whole
+/// shaft went through and out the far side). `[live]` `arrow_length`.
+const ARROW_LENGTH_YARDS: f32 = 1.2;
+/// In a body the tip goes no further than this past the bone nearest its line, yards, however
+/// thick the body's capsule is: an arrow never comes out the far side.
+const STUCK_PAST_BONE_YARDS: f32 = 0.05;
+/// A bone is looked for no further than this along the arrow's line, yards.
 const STUCK_DEPTH_YARDS: f32 = 1.5;
 /// A missile model's forward in its own frame: -Z lies along the flight
 /// (`entities::missile`'s facing).
@@ -351,6 +361,33 @@ pub(super) fn dodge_gate(t: f32) -> Option<bool> {
 /// the Load clip runs, since a shot looses no sooner.
 fn draw_progress(held: f32, full: f32) -> f32 {
     (held / full.max(0.05)).clamp(0.0, 1.0)
+}
+
+/// A model's extent along its flight from the `points` of its parts, in the model's own frame
+/// (forward is [`ARROW_FORWARD`]): its length, and how far ahead of its origin its tip is.
+/// `None` for no points, or a length or a tip no arrow has.
+fn model_extent(points: impl Iterator<Item = Vec3>) -> Option<(f32, f32)> {
+    let (back, front) = points
+        .map(|point| point.dot(ARROW_FORWARD))
+        .filter(|along| along.is_finite())
+        .fold(
+            (f32::INFINITY, f32::NEG_INFINITY),
+            |(back, front), along| (back.min(along), front.max(along)),
+        );
+    let length = front - back;
+    ((0.2..=4.0).contains(&length) && (0.0..=length + 0.2).contains(&front))
+        .then_some((length, front))
+}
+
+/// How far past the point it struck a stuck arrow's tip goes, yards. `embed` is the length
+/// of it that is to be in; `pad` is how far outside the body the struck point lies (the
+/// capsule is at least a set thickness, a thin body's own surface is inside that); `bone` is
+/// how far along the line the nearest bone is, past which the tip goes only
+/// [`STUCK_PAST_BONE_YARDS`] (a shot that homed on its unit struck at the bone already).
+fn tip_depth(embed: f32, pad: f32, bone: Option<f32>) -> f32 {
+    let depth = pad.max(0.0) + embed.max(0.0);
+    bone.map_or(depth, |along| depth.min(along + STUCK_PAST_BONE_YARDS))
+        .max(0.0)
 }
 
 /// Each bone's pivot in the model's bind frame: its bind translation on top of its parent's
@@ -1361,20 +1398,28 @@ pub(super) fn arrow_flight(
     }
 }
 
-/// The arrows left where they struck ([`bolts::StuckArrow`]). One in scenery is sunk in once and
-/// stays. One in a unit is given its bone on its first pass here, the one nearest its line, with
-/// its place and angle kept in that bone's frame; every frame after it is put back there, so it
-/// moves as part of the model. An arrow goes when its host does (or its host's rig is another
-/// one), after its time, far from the player, or as the oldest past the cap.
-#[allow(clippy::type_complexity)]
+/// The arrows left where they struck ([`bolts::StuckArrow`]). On its first pass here an arrow is
+/// made a little shorter and placed by its tip, a share of its length in: its model is measured
+/// off its parts' bounds (the origin of the stock arrows is the tail). One in scenery then stays.
+/// One in a unit is given the bone nearest its line, with its place and angle kept in that bone's
+/// frame; every frame after it is put back there, so it moves as part of the model. An arrow
+/// goes when its host does (or its host's rig is another one), after its time, far from the
+/// player, or as the oldest past the cap.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn stuck_arrows(
     time: Res<Time>,
     config: Res<SoulsConfig>,
     player: Res<Player>,
     mut commands: Commands,
     mut arrows: Query<(Entity, &mut Transform, &mut bolts::StuckArrow)>,
-    hosts: Query<(&GlobalTransform, Option<&benilla_world::rig_anim::RigPose>)>,
+    hosts: Query<(
+        &GlobalTransform,
+        Option<&benilla_world::rig_anim::RigPose>,
+        Option<&ObjectStore>,
+    )>,
     frames: Query<&GlobalTransform>,
+    parts: Query<&Children>,
+    bounds: Query<&Aabb>,
 ) {
     let now = time.elapsed_secs();
     let life = config.live_number("arrow_stuck_seconds", STUCK_SECONDS);
@@ -1386,23 +1431,66 @@ pub(super) fn stuck_arrows(
             continue;
         }
         let dir = tf.rotation * ARROW_FORWARD;
+        // The first pass: shorter, and how far in its tip is to go. `tip` is how far ahead of
+        // the model's origin its tip is, `embed` the length of it that is to be in.
+        let placing = stuck.local.is_none().then(|| {
+            let scale = config
+                .live_number("arrow_stuck_scale", STUCK_SCALE)
+                .clamp(0.2, 2.0);
+            // Measured in the arrow's own frame, off last frame's transforms: the arrow and its
+            // parts moved together, so their offsets hold.
+            let measured = frames.get(entity).ok().and_then(|own| {
+                let to_own = own.affine().inverse();
+                let mut corners: Vec<Vec3> = Vec::new();
+                for part in parts.iter_descendants(entity) {
+                    let (Ok(aabb), Ok(global)) = (bounds.get(part), frames.get(part)) else {
+                        continue;
+                    };
+                    let to_own = to_own * global.affine();
+                    for corner in 0..8 {
+                        let sign = Vec3A::new(
+                            if corner & 1 == 0 { -1.0 } else { 1.0 },
+                            if corner & 2 == 0 { -1.0 } else { 1.0 },
+                            if corner & 4 == 0 { -1.0 } else { 1.0 },
+                        );
+                        let at = to_own.transform_point3a(aabb.center + aabb.half_extents * sign);
+                        corners.push(Vec3::from(at));
+                    }
+                }
+                model_extent(corners.into_iter())
+            });
+            let fallback = config.live_number("arrow_length", ARROW_LENGTH_YARDS);
+            let (length, tip) = measured.unwrap_or((fallback, fallback));
+            let embed = config
+                .live_number("arrow_embed", STUCK_EMBED)
+                .clamp(0.0, 1.0);
+            info!(
+                "souls ranged: an arrow stuck, {length:.2} yd long{}, kept at {scale:.2}",
+                if measured.is_some() {
+                    ""
+                } else {
+                    " (not measured)"
+                }
+            );
+            (scale, tip * scale, length * scale * embed)
+        });
         let Some(host) = stuck.host else {
-            // In scenery: sunk in once, then left.
-            if stuck.local.is_none() {
-                tf.translation += dir * config.live_number("arrow_sink", STUCK_SINK_YARDS);
+            // In scenery: placed once, then left.
+            if let Some((scale, tip, embed)) = placing {
+                tf.scale *= scale;
+                tf.translation += dir * (tip_depth(embed, 0.0, None) - tip);
                 stuck.local = Some(Affine3A::IDENTITY);
             }
             kept.push((stuck.born, entity));
             continue;
         };
-        let Ok((whole, pose)) = hosts.get(host) else {
+        let Ok((whole, pose, store)) = hosts.get(host) else {
             commands.entity(entity).despawn();
             continue;
         };
         // The model's frame, for a host with a rig.
         let rig = pose.and_then(|pose| Some((pose, frames.get(pose.joints_root).ok()?.affine())));
-        if stuck.local.is_none() {
-            let mut placed = tf.compute_affine();
+        if let Some((scale, tip, embed)) = placing {
             let pick = rig.and_then(|(pose, root)| {
                 let pivots = bind_pivots(&pose.parents, pose.binds());
                 nearest_bone(
@@ -1414,12 +1502,15 @@ pub(super) fn stuck_arrows(
                     }),
                 )
             });
-            if let Some((_, along)) = pick {
-                // In toward the bone, short of it.
-                let flesh = config.live_number("arrow_flesh", STUCK_FLESH_YARDS);
-                let sink = (along - flesh).clamp(0.0, STUCK_DEPTH_YARDS);
-                placed.translation += Vec3A::from(dir * sink);
-            }
+            // The flight's capsule is no thinner than `shot_body`: a thinner body's own surface
+            // lies that much further along.
+            let pad = store.map_or(0.0, |store| {
+                config.live_number("shot_body", SHOT_BODY_YARDS) - store.0.unit_bounding_radius()
+            });
+            let depth = tip_depth(embed, pad, pick.map(|(_, along)| along));
+            tf.scale *= scale;
+            let mut placed = tf.compute_affine();
+            placed.translation += Vec3A::from(dir * (depth - tip));
             stuck.bone = pick.and_then(|(bone, _)| u16::try_from(bone).ok());
             let frame = match (stuck.bone, rig) {
                 (Some(bone), Some((pose, root))) => root * pose.model[usize::from(bone)],
@@ -1691,6 +1782,41 @@ mod tests {
             "a key past the end"
         );
         assert_eq!(clip_times(None, 46), None);
+    }
+
+    /// A stuck arrow is placed by its tip: the model is measured along its flight, and the tip
+    /// goes a share of the length in, never past the bone it rides.
+    #[test]
+    fn a_stuck_arrow_is_placed_by_its_tip() {
+        // A stock arrow: its origin at the tail, a yard and a fifth of shaft ahead (-Z).
+        let arrow = [Vec3::new(-0.05, -0.05, 0.0), Vec3::new(0.05, 0.05, -1.2)];
+        let (length, tip) = model_extent(arrow.into_iter()).expect("an arrow");
+        assert!((length - 1.2).abs() < 1e-6 && (tip - 1.2).abs() < 1e-6);
+        // One whose origin is its middle: the tip is half its length ahead.
+        let centred = [Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.0, 0.0, -0.5)];
+        assert_eq!(model_extent(centred.into_iter()), Some((1.0, 0.5)));
+        // Nothing to measure, or a thing no arrow is.
+        assert_eq!(model_extent(std::iter::empty()), None);
+        let speck = [Vec3::ZERO, Vec3::new(0.0, 0.0, -0.01)];
+        assert_eq!(model_extent(speck.into_iter()), None);
+        let trail = [Vec3::ZERO, Vec3::new(0.0, 0.0, -30.0)];
+        assert_eq!(model_extent(trail.into_iter()), None);
+        // In scenery the tip goes the embedded length in. With the tip 0.9 ahead of the origin
+        // and 0.36 to be in, the origin sits 0.54 back from where it struck.
+        assert!((tip_depth(0.36, 0.0, None) - 0.9 + 0.54).abs() < 1e-6);
+        // In a body: past the padding of a thin body's capsule, and no further than the bone.
+        assert!((tip_depth(0.36, 0.11, Some(2.0)) - 0.47).abs() < 1e-6);
+        assert!(
+            (tip_depth(0.36, 0.11, Some(0.3)) - 0.35).abs() < 1e-6,
+            "the bone stops it"
+        );
+        // A shot that homed struck at the bone already: the tip stays there.
+        assert!((tip_depth(0.36, 0.0, Some(0.0)) - 0.05).abs() < 1e-6);
+        assert_eq!(
+            tip_depth(0.36, -3.0, Some(-0.3)),
+            0.0,
+            "never out of the back"
+        );
     }
 
     /// A stuck arrow rides the bone nearest its line; a bone's pivot is its bind translation
