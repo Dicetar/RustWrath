@@ -31,7 +31,7 @@ use crate::vplates::{gx_px, plate_basis, VPlates, PLATE_H, PLATE_LIFT};
 
 const BAR_WIDTH: f32 = 320.0;
 const BAR_HEIGHT: f32 = 10.0;
-const BAR_BOTTOM: f32 = 96.0;
+const BAR_BOTTOM: f32 = 172.0;
 const CHIP: f32 = 14.0;
 const MARKER: f32 = 10.0;
 /// The marker sits this far above the locked unit's feet, yards.
