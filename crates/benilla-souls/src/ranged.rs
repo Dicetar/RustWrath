@@ -800,8 +800,9 @@ mod tests {
         assert_eq!(pick(&[wide]), None, "six yards off the line");
         assert_eq!(pick(&[behind]), None, "behind the camera");
         assert_eq!(pick(&[]), None);
-        // A big body is a big target: eight yards wide, three off the line.
-        assert_eq!(pick(&[(5, Vec3::new(3.0, 0.0, -20.0), 4.0)]), Some(5));
+        // A big body is a big target: eight yards wide, its centre (four yards up its feet, level
+        // with the line here) three off the line.
+        assert_eq!(pick(&[(5, Vec3::new(3.0, -3.0, -20.0), 4.0)]), Some(5));
     }
 
     /// A draw's strength runs from a snap shot to a full draw; each weapon draws with its own
