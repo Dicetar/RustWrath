@@ -14042,7 +14042,7 @@ fn push_item_fields(
 /// The 1.12 unit-aura descriptor window (`UNIT_FIELD_AURA`, fields 47-94, the six `AURAFLAGS`
 /// nibble words at 95-100, the twelve `AURALEVELS` byte words at 101-112, and the twelve
 /// `AURAAPPLICATIONS` byte words at 113-124) from 12340's visible slots. Slots 48 and up have no
-/// 1.12 field and drop; the flags' low three bits are the effect indices the nibble carries.
+/// 1.12 field and drop. Wrath effect bits 0-2 map to donor nibble bits 1-3.
 fn push_aura_fields(
     auras: &[benilla_protocol_wrath::reducer::AuraSlot],
     pairs: &mut Vec<(u16, u32)>,
@@ -14059,7 +14059,16 @@ fn push_aura_fields(
             continue;
         }
         ids[slot] = aura.spell_id;
-        flags[slot >> 3] |= u32::from(aura.flags & 0x7) << ((slot & 7) * 4);
+        let effects = aura.flags & 0x07;
+        // Keep the old cancel bit for slots the donor already treated as live. Effect 0 alone
+        // establishes liveness but gives us no information about whether the aura can be canceled.
+        let cancelable = if effects & 0x06 != 0 {
+            effects & benilla_protocol::messages::AURA_FLAG_CANCELABLE
+        } else {
+            0
+        };
+        let nibble = (effects << 1) | cancelable;
+        flags[slot >> 3] |= u32::from(nibble) << ((slot & 7) * 4);
         let shift = (slot & 3) * 8;
         levels[slot >> 2] |= u32::from(aura.level) << shift;
         applications[slot >> 2] |= u32::from(aura.charges.saturating_sub(1)) << shift;
@@ -22480,7 +22489,6 @@ mod scoped_delivery_tests {
     }
 
     #[test]
-    #[ignore = "known failure on main (2026-11-18 CI baseline); run with --ignored"]
     fn push_aura_fields_projects_spell_flags_levels_and_applications_into_object_fields() {
         let auras = vec![
             benilla_protocol_wrath::reducer::AuraSlot {
@@ -22503,21 +22511,38 @@ mod scoped_delivery_tests {
                 max_duration_ms: 0,
                 duration_ms: 0,
             },
+            benilla_protocol_wrath::reducer::AuraSlot {
+                slot: 4,
+                spell_id: 60503,
+                flags: 0x11,
+                level: 80,
+                charges: 0,
+                caster: 0,
+                max_duration_ms: 0,
+                duration_ms: 0,
+            },
         ];
         let mut pairs = Vec::new();
         push_aura_fields(&auras, &mut pairs);
         let fields = ObjectFields::from_pairs(&pairs).into_created(ObjectType::Unit);
         let a0 = fields.unit_aura(0).expect("slot 0 aura");
         assert_eq!(a0.spell_id, 17);
-        assert_eq!(a0.flags, 0x05);
+        assert_eq!(a0.flags, 0x0B);
         assert_eq!(a0.level, 60);
-        assert_eq!(a0.stacks, 2); // charges(3) - 1 = 2 additional applications
+        assert_eq!(a0.stacks, 3);
 
         let a3 = fields.unit_aura(3).expect("slot 3 aura");
         assert_eq!(a3.spell_id, 139);
-        assert_eq!(a3.flags, 0x02);
+        assert_eq!(a3.flags, 0x04);
         assert_eq!(a3.level, 80);
-        assert_eq!(a3.stacks, 0);
+        assert_eq!(a3.stacks, 1);
+
+        let taste_for_blood = fields
+            .unit_auras()
+            .find(|aura| aura.spell_id == 60503)
+            .expect("an aura with only effect 0");
+        assert_eq!(taste_for_blood.slot, 4);
+        assert_eq!(taste_for_blood.flags, 0x02);
     }
 
     #[test]
