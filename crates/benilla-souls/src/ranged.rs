@@ -21,9 +21,10 @@
 //!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
 //!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose
 //!   (`bolts::hold_draw`: the animation driver's cast-hold slot).
-//!   Letting go looses the shot with the stock fire clip. How long it was held from the
-//!   press is its strength ([`draw_strength`]): none under [`QUICK_DRAW_SECONDS`], full at
-//!   [`FULL_DRAW_SECONDS`]; the script turns that into damage.
+//!   Letting go looses the shot with the stock fire clip. The draw's progress at the release
+//!   ([`draw_progress`]: the time held from the press, at the weapon's attack speed, over
+//!   [`FULL_DRAW_SECONDS`]; it stays at 1 while the draw is held on) goes to the script, whose
+//!   curve turns it into damage: 0.8 of a draw is exactly the roll, a full draw the bonus.
 //! - **The cycle** (owner, 2026-12-06): a shot is a whole draw, release and recovery, and no
 //!   other begins inside it. The Load clip plays out before anything is loosed: a tap looses
 //!   at its end, a held button holds the draw. The fire clip then plays out, the arrow leaves
@@ -67,8 +68,16 @@
 //!     enemies in sight within the base range and inside the zone, the one whose aim point is
 //!     nearest the centre. With none, the arrow flies level along the camera's line and
 //!     strikes nothing.
-//! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): it
-//!   strikes there and no shot is reported.
+//! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): the
+//!   shot is loosed unguided at the unit it cannot reach, and strikes what is in the way.
+//! - **Stuck arrows** (owner, 2026-12-06): an arrow or a bolt that strikes stays there
+//!   (`bolts::StuckArrow`, the missile's own model with its flight taken off). In scenery it
+//!   is fixed, sunk in a little. In a unit [`stuck_arrows`] picks the bone nearest its line,
+//!   keeps its place and angle in that bone's frame and puts it back there every frame, so
+//!   it moves with the model through its clips and its death. It goes with its host, after
+//!   [`STUCK_SECONDS`], far from the player, or as the oldest past [`STUCK_CAP`]. A bullet, a
+//!   thrown weapon and a wand's bolt leave nothing. Server-spawned objects (doors,
+//!   transports) are not in the flight's scenery, so nothing sticks in them yet.
 //! - **What flies** ([`projectile`]): an arrow, a crossbow's bolt, a bullet and a thrown
 //!   weapon each have a launch speed and a gravity. Strength adds a little to a bow's speed
 //!   ([`strength_bonus`]); a gun's shot is flat and as fast as every shot was before. A shot
@@ -83,6 +92,7 @@
 
 use benilla_assets::ModelAnimations;
 use benilla_world::view::WorldCamera;
+use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 
 use super::input::KeyRead;
@@ -172,6 +182,22 @@ const ARROW_LAUNCH_WAIT_SECONDS: f32 = 1.5;
 /// the mover has shown it land.
 const ARROW_LIFE_SECONDS: f32 = 8.0;
 const ARROW_LINGER_SECONDS: f32 = 0.5;
+/// A stuck arrow stays this long, seconds, and no more than this many are kept (the oldest go
+/// first). `[live]` `arrow_stuck_seconds`, `arrows_stuck`; `arrows_stick` off, none stay.
+const STUCK_SECONDS: f32 = 300.0;
+const STUCK_CAP: f32 = 40.0;
+/// A stuck arrow this far from the player is gone (another map, or long out of sight), yards.
+const STUCK_FAR_YARDS: f32 = 300.0;
+/// ESTIMATE: an arrow in scenery is sunk this far along its flight, yards. `[live]`
+/// `arrow_sink`.
+const STUCK_SINK_YARDS: f32 = 0.1;
+/// ESTIMATE: an arrow in a body goes in toward the bone nearest its line and stops this far
+/// short of it, yards (`[live]` `arrow_flesh`), and no deeper than the depth whatever the bone.
+const STUCK_FLESH_YARDS: f32 = 0.1;
+const STUCK_DEPTH_YARDS: f32 = 1.5;
+/// A missile model's forward in its own frame: -Z lies along the flight
+/// (`entities::missile`'s facing).
+const ARROW_FORWARD: Vec3 = Vec3::NEG_Z;
 /// Live-store name of how many unguided arrows have been loosed (`u32`): each one's token.
 const ARROW_COUNT: &str = "souls.arrow_count";
 /// A shot's stamina, kit points (authored; ER's short bow draws cost about this).
@@ -201,9 +227,9 @@ const RETICLE_YARDS: f32 = 1.0;
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
 
-/// A draw held no longer than this from its press has no strength yet.
-const QUICK_DRAW_SECONDS: f32 = 0.2;
-/// ESTIMATE: a draw held this long from its press is at full strength. The Load clip's own
+/// ESTIMATE: a draw held this long from its press is a full draw (`[live]`
+/// `full_draw_seconds`); the progress sent to the script is the share of it held, and the
+/// script's curve makes the damage of that (0.8 the roll itself). The Load clip's own
 /// time counts: for two pushes on 2026-12-06 the count began only when that clip had run out,
 /// so an ordinary full draw came out at no strength (0.7 of the roll for 1.7; the owner: "bow
 /// damage dropped significantly"). Both are counted at the weapon's attack speed.
@@ -320,10 +346,51 @@ pub(super) fn dodge_gate(t: f32) -> Option<bool> {
     draw.loosed.map(|_| t >= draw.cancel_at)
 }
 
-/// How far a draw held `held` seconds from its press was drawn: 0 for none, 1 for a full
-/// draw. A tap is held as long as the Load clip runs, since a shot looses no sooner.
-fn draw_strength(held: f32) -> f32 {
-    ((held - QUICK_DRAW_SECONDS) / (FULL_DRAW_SECONDS - QUICK_DRAW_SECONDS)).clamp(0.0, 1.0)
+/// The draw's progress, 0 to 1: `held` seconds from the press (at the weapon's attack speed)
+/// of the `full` a full draw takes. Held on past that it stays at 1. A tap is held as long as
+/// the Load clip runs, since a shot looses no sooner.
+fn draw_progress(held: f32, full: f32) -> f32 {
+    (held / full.max(0.05)).clamp(0.0, 1.0)
+}
+
+/// Each bone's pivot in the model's bind frame: its bind translation on top of its parent's
+/// (the bind pose has no rotations). A parent index out of the skeleton is the root.
+fn bind_pivots(parents: &[i16], binds: &[Vec3]) -> Vec<Vec3> {
+    (0..binds.len())
+        .map(|bone| {
+            let (mut at, mut pivot) = (bone, Vec3::ZERO);
+            // No chain is longer than the skeleton: a looped one stops there.
+            for _ in 0..binds.len() {
+                pivot += binds[at];
+                match parents
+                    .get(at)
+                    .and_then(|&parent| usize::try_from(parent).ok())
+                {
+                    Some(parent) if parent < binds.len() => at = parent,
+                    _ => break,
+                }
+            }
+            pivot
+        })
+        .collect()
+}
+
+/// The bone an arrow at `at` heading `dir` (unit length) is stuck in: of `pivots` (bone, where
+/// its pivot is now), the one nearest the arrow's line from a little behind `at` to
+/// [`STUCK_DEPTH_YARDS`] past it. Returns the bone and how far along the line it is.
+fn nearest_bone(
+    at: Vec3,
+    dir: Vec3,
+    pivots: impl Iterator<Item = (usize, Vec3)>,
+) -> Option<(usize, f32)> {
+    pivots
+        .filter(|(_, pivot)| pivot.is_finite())
+        .map(|(bone, pivot)| {
+            let along = (pivot - at).dot(dir).clamp(-0.3, STUCK_DEPTH_YARDS);
+            ((at + dir * along).distance(pivot), along, bone)
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)))
+        .map(|(_, along, bone)| (bone, along))
 }
 
 /// Whether the line from `origin` along `dir` (unit length) passes through the head of a body
@@ -941,7 +1008,10 @@ pub(super) fn ranged_stance(
             }
             // The strength counts from the press, the draw's own clip included, at the
             // weapon's attack speed (which that clip plays at).
-            drawn = Some(draw_strength((t - since) * rate));
+            drawn = Some(draw_progress(
+                (t - since) * rate,
+                config.live_number("full_draw_seconds", FULL_DRAW_SECONDS),
+            ));
         }
     } else if !input.just_pressed(light) || t - *last_shot < pace {
         return;
@@ -1066,27 +1136,13 @@ pub(super) fn ranged_stance(
             bolts::fly_arrow(commands, entity, display, aim, speed, token);
         }
     };
-    // Manual aim is unguided: the arrow leaves toward the point the reticle is on (the first
-    // scenery or enemy body on the camera's line, else the end of the reach) and flies its own
-    // way from there ([`arrow_flight`]).
-    if let Some(cam) = camera.filter(|_| aimed) {
-        let (origin, dir) = (cam.translation(), *cam.forward());
-        // From where the line passes the body, not from the camera behind it.
-        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
-        let far = from + dir * reach;
-        let scenery_at = scenery
-            .first_hit(from, far, 0.05, 0.0)
-            .map(|point| point.distance(from));
-        let body_at = target
-            .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
-            .map(|&(_, feet, radius)| (body_centre(feet, radius) - from).dot(dir));
-        let toward = from
-            + dir
-                * [scenery_at, body_at]
-                    .into_iter()
-                    .flatten()
-                    .fold(reach, f32::min)
-                    .max(AIM_CONVERGE_MIN_YARDS);
+    // An arrow or a bolt stays where it strikes. A bullet and a wand's bolt leave nothing, and
+    // a thrown weapon's model tumbles for as long as it is shown.
+    let sticks = matches!(wielded.ranged, Some((ITEM_CLASS_WEAPON, BOW | CROSSBOW)))
+        && config.live_flag("arrows_stick", true);
+    benilla_app::live::set_var(bolts::ARROW_STICKS, sticks);
+    // An unguided flight toward a point, for at most the reach ([`arrow_flight`] flies it).
+    let loose_toward = |commands: &mut Commands, toward: Vec3| {
         // A free slot, else the one whose arrow has been out longest.
         let slot = (0..bolts::ARROW_SLOTS)
             .map(|slot| {
@@ -1110,53 +1166,75 @@ pub(super) fn ranged_stance(
                 reach,
                 // A wand's bolt lands with the stock Shoot's impact.
                 impact: if wand { bolts::SPELL_WAND_SHOOT } else { 0 },
+                sticks,
                 ..default()
             },
         );
-        fly(&mut commands, bolts::ArrowAim::Point(toward), token);
+        fly(commands, bolts::ArrowAim::Point(toward), token);
+    };
+    // Manual aim is unguided: the arrow leaves toward the point the reticle is on (the first
+    // scenery or enemy body on the camera's line, else the end of the reach) and flies its own
+    // way from there.
+    if let Some(cam) = camera.filter(|_| aimed) {
+        let (origin, dir) = (cam.translation(), *cam.forward());
+        // From where the line passes the body, not from the camera behind it.
+        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
+        let far = from + dir * reach;
+        let scenery_at = scenery
+            .first_hit(from, far, 0.05, 0.0)
+            .map(|point| point.distance(from));
+        let body_at = target
+            .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
+            .map(|&(_, feet, radius)| (body_centre(feet, radius) - from).dot(dir));
+        let toward = from
+            + dir
+                * [scenery_at, body_at]
+                    .into_iter()
+                    .flatten()
+                    .fold(reach, f32::min)
+                    .max(AIM_CONVERGE_MIN_YARDS);
+        loose_toward(&mut commands, toward);
         info!("souls ranged: loosed along the aim, drawn {strength:.2}, {speed:.0} yd/s");
         link.loose(strength);
         return;
     }
-    // A chosen enemy or the hip's pick: the arrow flies at the unit, unless scenery stands
-    // between; with no unit, level along the camera's line to the first scenery or the end of
-    // the reach.
+    // A chosen enemy or the hip's pick, in sight: the arrow homes on the unit.
     let body = target.and_then(|guid| {
         let (unit, ..) = units.iter().find(|(_, id, ..)| id.0 == guid)?;
         let &(_, feet, radius) = bodies.iter().find(|body| body.0 == guid)?;
         Some((unit, guid, body_centre(feet, radius)))
     });
-    let (arrow, hit) = match body {
-        Some((unit, guid, centre)) => match scenery.struck(chest, centre) {
-            Some(point) => (bolts::ArrowAim::Point(point), None),
-            None => (bolts::ArrowAim::Unit(unit), Some(guid)),
-        },
+    if let Some((unit, guid, centre)) = body {
+        if scenery.struck(chest, centre).is_none() {
+            fly(&mut commands, bolts::ArrowAim::Unit(unit), 0);
+            info!("souls ranged: shot at {guid:#x}, drawn {strength:.2}, {speed:.0} yd/s");
+            link.shot(guid, strength, false, false, speed);
+            return;
+        }
+    }
+    // Nothing to home on: scenery stands before the unit, or the hip found none. The arrow is
+    // loosed unguided, at that unit or level along the camera's line, and strikes what is in its
+    // way (and so can stay there).
+    let toward = match body {
+        Some((.., centre)) => centre,
         None => {
             let yaw = match cams.single() {
                 Ok(cam) if er.free_camera => cam.yaw(),
                 _ => player.facing(),
             };
-            let far = chest + yaw_dir(yaw) * reach;
-            (
-                bolts::ArrowAim::Point(scenery.struck(chest, far).unwrap_or(far)),
-                None,
-            )
+            chest + yaw_dir(yaw) * reach
         }
     };
-    fly(&mut commands, arrow, 0);
-    let Some(target) = hit else {
-        info!(
-            "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
-            if body.is_some() {
-                "scenery in the way"
-            } else {
-                "nothing"
-            }
-        );
-        return;
-    };
-    info!("souls ranged: shot at {target:#x}, drawn {strength:.2}, {speed:.0} yd/s");
-    link.shot(target, strength, false, false, speed);
+    loose_toward(&mut commands, toward);
+    info!(
+        "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
+        if body.is_some() {
+            "scenery in the way"
+        } else {
+            "nothing"
+        }
+    );
+    link.loose(strength);
 }
 
 /// The unguided arrows in flight ([`bolts::Arrow`], one a slot). Each waits for the bow to let
@@ -1255,6 +1333,7 @@ pub(super) fn arrow_flight(
                     arrow.at += step * along;
                     arrow.landed = Some(t);
                     arrow.struck = Some(unit);
+                    arrow.hit = true;
                     info!(
                         "souls ranged: the arrow struck {guid:#x}{}",
                         if head { ", in the head" } else { "" }
@@ -1264,6 +1343,7 @@ pub(super) fn arrow_flight(
                 (_, Some((_, point))) => {
                     arrow.at = point;
                     arrow.landed = Some(t);
+                    arrow.hit = true;
                 }
                 _ => {
                     arrow.at = to;
@@ -1277,6 +1357,100 @@ pub(super) fn arrow_flight(
         }
         if arrow != before {
             benilla_app::live::set_var(&key, arrow);
+        }
+    }
+}
+
+/// The arrows left where they struck ([`bolts::StuckArrow`]). One in scenery is sunk in once and
+/// stays. One in a unit is given its bone on its first pass here, the one nearest its line, with
+/// its place and angle kept in that bone's frame; every frame after it is put back there, so it
+/// moves as part of the model. An arrow goes when its host does (or its host's rig is another
+/// one), after its time, far from the player, or as the oldest past the cap.
+#[allow(clippy::type_complexity)]
+pub(super) fn stuck_arrows(
+    time: Res<Time>,
+    config: Res<SoulsConfig>,
+    player: Res<Player>,
+    mut commands: Commands,
+    mut arrows: Query<(Entity, &mut Transform, &mut bolts::StuckArrow)>,
+    hosts: Query<(&GlobalTransform, Option<&benilla_world::rig_anim::RigPose>)>,
+    frames: Query<&GlobalTransform>,
+) {
+    let now = time.elapsed_secs();
+    let life = config.live_number("arrow_stuck_seconds", STUCK_SECONDS);
+    let cap = config.live_number("arrows_stuck", STUCK_CAP).max(0.0) as usize;
+    let mut kept: Vec<(f32, Entity)> = Vec::new();
+    for (entity, mut tf, mut stuck) in &mut arrows {
+        if now - stuck.born > life || tf.translation.distance(player.pos) > STUCK_FAR_YARDS {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        let dir = tf.rotation * ARROW_FORWARD;
+        let Some(host) = stuck.host else {
+            // In scenery: sunk in once, then left.
+            if stuck.local.is_none() {
+                tf.translation += dir * config.live_number("arrow_sink", STUCK_SINK_YARDS);
+                stuck.local = Some(Affine3A::IDENTITY);
+            }
+            kept.push((stuck.born, entity));
+            continue;
+        };
+        let Ok((whole, pose)) = hosts.get(host) else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        // The model's frame, for a host with a rig.
+        let rig = pose.and_then(|pose| Some((pose, frames.get(pose.joints_root).ok()?.affine())));
+        if stuck.local.is_none() {
+            let mut placed = tf.compute_affine();
+            let pick = rig.and_then(|(pose, root)| {
+                let pivots = bind_pivots(&pose.parents, pose.binds());
+                nearest_bone(
+                    tf.translation,
+                    dir,
+                    pivots.iter().enumerate().filter_map(|(bone, &pivot)| {
+                        let posed = pose.model.get(bone)?.transform_point3(pivot);
+                        Some((bone, root.transform_point3(posed)))
+                    }),
+                )
+            });
+            if let Some((_, along)) = pick {
+                // In toward the bone, short of it.
+                let flesh = config.live_number("arrow_flesh", STUCK_FLESH_YARDS);
+                let sink = (along - flesh).clamp(0.0, STUCK_DEPTH_YARDS);
+                placed.translation += Vec3A::from(dir * sink);
+            }
+            stuck.bone = pick.and_then(|(bone, _)| u16::try_from(bone).ok());
+            let frame = match (stuck.bone, rig) {
+                (Some(bone), Some((pose, root))) => root * pose.model[usize::from(bone)],
+                _ => whole.affine(),
+            };
+            stuck.local = Some(frame.inverse() * placed);
+        }
+        // The bone's frame now; a rig that is no longer the one the bone was picked in ends it.
+        let frame = match (stuck.bone, rig) {
+            (Some(bone), Some((pose, root))) => {
+                pose.model.get(usize::from(bone)).map(|model| root * *model)
+            }
+            (Some(_), None) => None,
+            (None, _) => Some(whole.affine()),
+        };
+        let world = frame
+            .zip(stuck.local)
+            .map(|(frame, local)| frame * local)
+            .filter(|world| world.is_finite());
+        let Some(world) = world else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        *tf = Transform::from_matrix(Mat4::from(world));
+        kept.push((stuck.born, entity));
+    }
+    // The cap: the oldest go first.
+    if kept.len() > cap {
+        kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for &(_, entity) in &kept[..kept.len() - cap] {
+            commands.entity(entity).despawn();
         }
     }
 }
@@ -1519,15 +1693,59 @@ mod tests {
         assert_eq!(clip_times(None, 46), None);
     }
 
-    /// A draw's strength runs from a tap to a full draw; each weapon draws with its own
-    /// stock clips, a wand with none.
+    /// A stuck arrow rides the bone nearest its line; a bone's pivot is its bind translation
+    /// on top of its parents'.
+    #[test]
+    fn a_stuck_arrow_takes_the_bone_nearest_its_line() {
+        // A root, a spine a yard up it, and an arm half a yard out from the spine.
+        let binds = [Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 0.0, 0.0)];
+        let pivots = bind_pivots(&[-1, 0, 1], &binds);
+        assert_eq!(pivots, vec![Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 1.0, 0.0)]);
+        // A parent outside the skeleton, and a looped chain, end at themselves.
+        assert_eq!(bind_pivots(&[7], &[Vec3::X]), vec![Vec3::X]);
+        assert_eq!(bind_pivots(&[0], &[Vec3::X]).len(), 1);
+        // An arrow flying down -Z at chest height, half a yard before the body.
+        let at = Vec3::new(0.0, 1.0, 0.5);
+        let bones = || pivots.iter().copied().enumerate();
+        let (bone, along) = nearest_bone(at, Vec3::NEG_Z, bones()).expect("a bone");
+        assert_eq!(bone, 1, "the spine is on its line");
+        assert!((along - 0.5).abs() < 1e-6, "half a yard in");
+        // One aimed at the arm takes the arm.
+        let at = Vec3::new(0.45, 1.0, 0.5);
+        assert_eq!(
+            nearest_bone(at, Vec3::NEG_Z, bones()).map(|pick| pick.0),
+            Some(2)
+        );
+        // A bone far past the depth is measured from the depth's end, not ridden through.
+        let far = [
+            (0_usize, Vec3::new(0.0, 0.0, -9.0)),
+            (1, Vec3::new(0.4, 0.0, -1.0)),
+        ];
+        let pick = nearest_bone(Vec3::ZERO, Vec3::NEG_Z, far.into_iter());
+        assert_eq!(pick.map(|pick| pick.0), Some(1));
+        assert_eq!(
+            nearest_bone(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty()),
+            None
+        );
+    }
+
+    /// A draw's progress is the share of a full draw held, and stays full when held on; each
+    /// weapon draws with its own stock clips, a wand with none.
     #[test]
     fn a_draw_grows_from_a_snap_shot_to_a_full_draw() {
-        assert_eq!(draw_strength(0.0), 0.0);
-        assert_eq!(draw_strength(QUICK_DRAW_SECONDS), 0.0);
-        assert!((draw_strength(0.6) - 0.5).abs() < 1e-4);
-        assert_eq!(draw_strength(FULL_DRAW_SECONDS), 1.0);
-        assert_eq!(draw_strength(9.0), 1.0);
+        assert_eq!(draw_progress(0.0, 1.0), 0.0);
+        assert!(
+            (draw_progress(0.8, 1.0) - 0.8).abs() < 1e-6,
+            "the roll itself"
+        );
+        assert!((draw_progress(0.6, 1.2) - 0.5).abs() < 1e-6);
+        assert_eq!(draw_progress(FULL_DRAW_SECONDS, FULL_DRAW_SECONDS), 1.0);
+        assert_eq!(draw_progress(9.0, 1.0), 1.0, "held on, it stays full");
+        assert_eq!(
+            draw_progress(1.0, 0.0),
+            1.0,
+            "no full length is a full draw"
+        );
         assert_eq!(draw_clips(Some((2, BOW))), Some((105, 109, 46)));
         assert_eq!(draw_clips(Some((2, GUN))), Some((106, 110, 49)));
         assert_eq!(draw_clips(Some((2, CROSSBOW))), Some((106, 110, 49)));

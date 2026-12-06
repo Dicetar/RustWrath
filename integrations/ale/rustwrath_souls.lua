@@ -255,10 +255,16 @@ K.SHOT_RANGE_YARDS = 200
 -- until 2026-12-06, when a shot was a press).
 K.SHOT_PACE = 0.35
 K.SHOT_MIN_MS = 350
--- How far a shot was drawn, 0 (a snap shot) to 1 (a full draw, K.SHOT_FULL_MS held), scales
--- its roll between these (owner, 2026-12-06: "i cant draw it stronger", "damage is meh").
+-- How far a shot was drawn, 0 to 1 (the client's draw progress at the release), scales its
+-- roll (owner, 2026-12-06): K.SHOT_BASE_DRAW of a draw is exactly the roll, a full draw is
+-- K.SHOT_FULL of it (the full-draw bonus), and no draw at all K.SHOT_QUICK of it. Between
+-- them the share of the way is raised to a power: K.SHOT_DRAW_CURVE below the base draw,
+-- K.SHOT_OVERDRAW_CURVE above it (1 a straight line; more keeps the gain for the end).
 K.SHOT_QUICK = 0.7
+K.SHOT_BASE_DRAW = 0.8
 K.SHOT_FULL = 1.7
+K.SHOT_DRAW_CURVE = 1
+K.SHOT_OVERDRAW_CURVE = 1
 K.SHOT_FULL_MS = 1000
 K.SHOT_HEAD = 1.5                -- ESTIMATE: a headshot's bonus (the client's crosshair on the head)
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
@@ -1544,6 +1550,21 @@ local function broke_cover(player, state)
     end
 end
 
+-- What a draw of `draw` (0 to 1) makes of the ranged roll: K.SHOT_QUICK at none, exactly 1 at
+-- K.SHOT_BASE_DRAW, K.SHOT_FULL at a full draw, each stretch along its own curve.
+function RUSTWRATH_SOULS.draw_multiplier(draw)
+    draw = math.max(0, math.min(1, tonumber(draw) or 0))
+    local base = math.max(0.01, math.min(0.99, K.SHOT_BASE_DRAW))
+    if draw >= 1 then
+        return K.SHOT_FULL
+    elseif draw == base then
+        return 1
+    elseif draw < base then
+        return K.SHOT_QUICK + (1 - K.SHOT_QUICK) * (draw / base) ^ K.SHOT_DRAW_CURVE
+    end
+    return 1 + (K.SHOT_FULL - 1) * ((draw - base) / (1 - base)) ^ K.SHOT_OVERDRAW_CURVE
+end
+
 -- The damage school of the wand `entry` (item_template.dmg_type1: 1 holy, 2 fire, 3 nature,
 -- 4 frost, 5 shadow, 6 arcane), read once an entry. Physical or unreadable reads as arcane: a
 -- wand's bolt is never taken by armour.
@@ -1606,7 +1627,7 @@ local function land_shot(player, state, shot)
         unhide(player, state, true)
         return
     end
-    roll = roll * (K.SHOT_QUICK + (K.SHOT_FULL - K.SHOT_QUICK) * shot.draw) * (shot.head and K.SHOT_HEAD or 1)
+    roll = roll * RUSTWRATH_SOULS.draw_multiplier(shot.draw) * (shot.head and K.SHOT_HEAD or 1)
     -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
     -- Judged as the arrow lands: a second arrow behind the one that gave the player away is none.
     local sneak = state.hidden and unaware(state, unit)

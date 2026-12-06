@@ -253,6 +253,10 @@ crate::live_state! {
         /// and the impact of `impact`, a spell id, when that is not 0: a wand's bolt).
         pub struck: Option<Entity>,
         pub impact: u32,
+        /// It is an arrow or a bolt, which stays where it strikes ([`StuckArrow`]), and it
+        /// did strike something (a body or the scenery) and did not just run out of reach.
+        pub sticks: bool,
+        pub hit: bool,
     }
 }
 
@@ -278,9 +282,9 @@ pub(crate) enum ArrowPlace {
     Hold,
     /// In flight: here, heading this way.
     At(Vec3, Vec3),
-    /// Landed here: it goes. On a unit, the unit and the spell whose impact plays there (0 for
-    /// the flinch alone).
-    Landed(Vec3, Option<(Entity, u32)>),
+    /// Landed here. On a unit, the unit and the spell whose impact plays there (0 for the
+    /// flinch alone). The flag: it stays where it struck ([`StuckArrow`]); else it goes.
+    Landed(Vec3, Option<(Entity, u32)>, bool),
 }
 
 /// The missile mover's side of an unguided arrow: `token` is the missile's spell id and `here`
@@ -299,6 +303,7 @@ pub(crate) fn arrow_place(token: u32, here: Vec3) -> Option<ArrowPlace> {
         return Some(ArrowPlace::Landed(
             arrow.at,
             arrow.struck.map(|unit| (unit, arrow.impact)),
+            arrow.sticks && arrow.hit,
         ));
     }
     if arrow.flying {
@@ -309,6 +314,53 @@ pub(crate) fn arrow_place(token: u32, here: Vec3) -> Option<ArrowPlace> {
         crate::live::set_var(&key, arrow);
     }
     Some(ArrowPlace::Hold)
+}
+
+/// An arrow left where it struck (owner, 2026-12-06): the missile's own entity, its model
+/// still on it, with the flight taken off. In scenery it stays put. In a unit it rides the bone
+/// it struck: the Souls mode's follower (`benilla-souls`, `ranged::stuck_arrows`) picks the
+/// bone on its first pass, keeps the arrow's place and angle in that bone's frame, and puts it
+/// back there every frame, so it moves with the model through its clips and its death. The
+/// follower also ends it: with its host, after its time, far from the player, or as the oldest
+/// past the cap.
+#[derive(Component, Clone, Debug)]
+pub struct StuckArrow {
+    /// When it struck, seconds.
+    pub born: f32,
+    /// The unit it is in; `None` in scenery.
+    pub host: Option<Entity>,
+    /// The bone it rides, once picked; a host without a rig is ridden whole.
+    pub bone: Option<u16>,
+    /// Its place in that bone's (or the host's) frame, once picked. For an arrow in scenery,
+    /// only the mark that it has been sunk in.
+    pub local: Option<bevy::math::Affine3A>,
+}
+
+impl StuckArrow {
+    /// An arrow that struck `host` (or scenery) at `born`, its place not yet picked.
+    pub fn new(born: f32, host: Option<Entity>) -> Self {
+        Self {
+            born,
+            host,
+            bone: None,
+            local: None,
+        }
+    }
+}
+
+/// Live-store name of whether the Souls mode's last shot was one that stays where it strikes
+/// (`bool`: an arrow or a bolt, not a bullet, a thrown weapon or a wand's bolt). Read at the
+/// arrival of a shot that homed on its unit ([`arrow_sticks`]); an unguided flight carries its
+/// own flag ([`Arrow::sticks`]).
+pub const ARROW_STICKS: &str = "souls.arrow_sticks";
+
+/// Whether `caster`'s missile of `spell_id`, arriving on its unit, stays in it: a Souls arrow
+/// ([`fly_arrow`] with no token flies spell 0, which no other missile does) of the paced unit
+/// ([`pace_draw`]), of a kind that sticks.
+pub(crate) fn arrow_sticks(caster: Entity, spell_id: u32) -> bool {
+    spell_id == 0
+        && crate::live::var(DRAW_UNIT, 0_u64) == caster.to_bits()
+        && crate::live::var(ARROW_STICKS, false)
 }
 
 /// Live-store names of the unit whose wand bolts the Souls mode paces (`u64`, an entity's bits;

@@ -911,7 +911,7 @@ pub(super) fn move_missiles(
                 }
                 continue;
             }
-            Some(crate::souls::bolts::ArrowPlace::Landed(at, struck)) => {
+            Some(crate::souls::bolts::ArrowPlace::Landed(at, struck, sticks)) => {
                 transform.translation = at;
                 sounds.write(MissileSound::Stop { entity });
                 // On a unit: its flinch, and the impact of the spell the flight names.
@@ -928,7 +928,18 @@ pub(super) fn move_missiles(
                         seq: play_seq.next(),
                     });
                 }
-                commands.entity(entity).despawn();
+                // An arrow stays where it struck: the flight comes off and the model stays, for
+                // the Souls follower to keep (`StuckArrow`). One whose model never built goes.
+                if sticks && missile.parts_spawned && missile.path.is_some() {
+                    commands.entity(entity).remove::<Missile>().insert(
+                        crate::souls::bolts::StuckArrow::new(
+                            time.elapsed_secs(),
+                            struck.map(|(unit, _)| unit),
+                        ),
+                    );
+                } else {
+                    commands.entity(entity).despawn();
+                }
                 continue;
             }
             None => {}
@@ -1010,6 +1021,21 @@ pub(super) fn move_missiles(
                         pos: aim,
                     });
                 }
+            } else if let (
+                true,
+                Aim::Unit {
+                    target, miss: None, ..
+                },
+            ) = (
+                crate::souls::bolts::arrow_sticks(missile.caster, missile.spell_id)
+                    && missile.parts_spawned
+                    && missile.path.is_some(),
+                missile.aim,
+            ) {
+                // A Souls arrow that homed on its unit stays in it, as an unguided one does.
+                commands.entity(entity).remove::<Missile>().insert(
+                    crate::souls::bolts::StuckArrow::new(time.elapsed_secs(), Some(target)),
+                );
             } else {
                 commands.entity(entity).despawn();
             }

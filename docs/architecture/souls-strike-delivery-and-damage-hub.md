@@ -109,8 +109,9 @@ target's resistance and absorbs from it and shows as a hit of that school. The s
 damage in and deals 0.
 857604 (50 yd/s) and 857605 (90 yd/s, cast at the release) were its earlier rows and are retired.
 Its damage is the ranged roll (`UNIT_FIELD_MINRANGEDDAMAGE`/`MAX`, with ammunition and attack
-power in), scaled by the draw (0.7 for a snap shot to 1.7 for a full one, no fuller than the
-time since the last shot allows), by 1.5 for a headshot the client reports and by the sneak
+power in), scaled by the draw's progress through `draw_multiplier` (0.7 at no draw, exactly 1 at
+0.8 of a draw, 1.7 at a full draw, each stretch along its own power; no fuller than the time
+since the last shot allows), by 1.5 for a headshot the client reports and by the sneak
 multiplier from hiding, through the target's armour. A new shot is taken 0.35 of the weapon's
 attack time after the last. The attack time fields are floats on the server
 (`Unit::SetAttackTime`); only the wire carries integers. It exists because the stock Shoot and Auto Shot stop when the shooter moves. The
