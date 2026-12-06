@@ -89,6 +89,53 @@ pub fn unnock(commands: &mut Commands, entity: Entity) {
     )>();
 }
 
+/// Live-store name of the unit whose draw clips the Souls mode paces (`u64`, an entity's bits; 0
+/// for none): [`pace_draw`] writes it, the animation driver reads it.
+pub const DRAW_UNIT: &str = "souls.draw_unit";
+/// Live-store name of the rate that unit's draw clips play at (`f32`, 1 the authored speed).
+pub const DRAW_RATE: &str = "souls.draw_rate";
+
+/// Whether `anim` is one of a ranged draw's stock clips: Load (105 bow, 106 rifle, 112 thrown),
+/// Hold (109, 110, 111) or the fire clip (46, 49, 107).
+pub fn is_draw_clip(anim: u16) -> bool {
+    matches!(anim, 46 | 49 | 105..=107 | 109..=112)
+}
+
+/// Name `unit` as the one whose draw clips the Souls mode paces, at `rate` times their authored
+/// speed (owner, 2026-12-06: attack speed shortens the whole cycle); `None` hands every unit's
+/// clips back to the stock driver. While a unit is named, its draw clips also ride a start of
+/// movement: the driver lifts one playing whole-body onto the torso where it stands in the clip,
+/// as it does a cast or a swing, so a step neither cuts the draw nor the recovery short. The
+/// driver takes no Souls parameters, so both come through the live store.
+pub fn pace_draw(unit: Option<Entity>, rate: f32) {
+    let bits = unit.map_or(0, Entity::to_bits);
+    if crate::live::var(DRAW_UNIT, 0_u64) != bits {
+        crate::live::set_var(DRAW_UNIT, bits);
+    }
+    if crate::live::var(DRAW_RATE, 1.0_f32) != rate {
+        crate::live::set_var(DRAW_RATE, rate);
+    }
+}
+
+/// Whether `anim` on `entity` is a draw clip the Souls mode paces ([`pace_draw`]).
+pub(crate) fn paces(entity: Entity, anim: u16) -> bool {
+    is_draw_clip(anim) && crate::live::var(DRAW_UNIT, 0_u64) == entity.to_bits()
+}
+
+/// The rate `anim` plays at on `entity`: [`pace_draw`]'s for its unit's draw clips, held inside
+/// a quarter and four times the authored speed; 1 for everything else.
+pub(crate) fn draw_rate(entity: Entity, anim: u16) -> f32 {
+    if !paces(entity, anim) {
+        return 1.0;
+    }
+    let rate = crate::live::var(DRAW_RATE, 1.0_f32);
+    if rate.is_finite() {
+        rate.clamp(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
 /// Hold `anim_id` (a Hold clip: HoldBow 109, HoldRifle 110, HoldThrown 111) on `entity` while a
 /// Souls draw lasts, in the animation driver's cast-hold slot: full-body while the unit stands,
 /// looped on the torso over the gait while it moves, and carried across starting and stopping

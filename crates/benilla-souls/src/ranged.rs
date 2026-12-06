@@ -16,9 +16,22 @@
 //!   starts the draw: the weapon's stock Load clip plays (LoadBow, LoadRifle, LoadThrown), an
 //!   arrow is nocked on a bow so the string bends to the hand, and the Hold clip keeps the pose
 //!   (`bolts::hold_draw`: the animation driver's cast-hold slot).
-//!   Letting go looses the shot with the stock fire clip. How long it was held is its strength
-//!   ([`draw_strength`]): a snap shot under [`QUICK_DRAW_SECONDS`], a full draw at
+//!   Letting go looses the shot with the stock fire clip. How long it was held past the draw
+//!   is its strength ([`draw_strength`]): none under [`QUICK_DRAW_SECONDS`], full at
 //!   [`FULL_DRAW_SECONDS`]; the script turns that into damage.
+//! - **The cycle** (owner, 2026-12-06): a shot is a whole draw, release and recovery, and no
+//!   other begins inside it. The Load clip plays out before anything is loosed: a tap looses
+//!   at its end, a held button holds the draw. The fire clip then plays out, the arrow leaves
+//!   at its release key, and only when the driver stops showing it may the next draw begin;
+//!   presses in between are dropped. The weapon's attack speed (its own delay over its
+//!   attack time now, [`shot_rate`]) is the rate all three clips play at (`bolts::pace_draw`),
+//!   so haste shortens the whole cycle. Nothing can leave the bow locked: a roll, the stance
+//!   put away or dropped and a lost link clear the cycle, a clip the driver never showed is
+//!   not waited for, and each phase has a deadline off its clip's own length.
+//! - **The dodge cancel** (owner, 2026-12-06): after the arrow has left, a share of the rest
+//!   of the fire clip in ([`DODGE_CANCEL_SHOT`]), a dodge ends the recovery
+//!   ([`dodge_gate`], read by [`super::input`]); pressed sooner it waits for that moment.
+//!   A roll during the draw gives the draw up, with no arrow.
 //! - **Drawing on the move** (owner, 2026-12-06: "moving while drawing loses the pose - this
 //!   is bad"): standing, the clips are whole-body. Moving, the driver plays them on the torso
 //!   over the gait, the held draw carries across a start and a stop, and the retarget keeps
@@ -52,6 +65,7 @@
 //! Mounted, or with the ranged weapon gone, the stance drops. The melee presses are off while it is
 //! up (the dodge still rolls); [`super::input`] reads [`SoulsState::ranged`].
 
+use benilla_assets::ModelAnimations;
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
@@ -64,12 +78,13 @@ use crate::combat_mode::CombatModeView;
 use crate::combat_playback::CombatPlaybackState;
 use crate::combat_profiles::CombatProfiles;
 use crate::creature_anim::Wielded;
-use crate::creature_anim::{ActionAnim, PlaySeq};
+use crate::creature_anim::{ActionAnim, AnimDriver, PlaySeq};
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::items::Items;
 use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::camera::FlyCam;
 use crate::player::Player;
+use crate::query_cache::Ask;
 use crate::target::{RelationWorld, Selection};
 use crate::ui_script::UiKeyboardCapture;
 use benilla_app::souls::bolts;
@@ -134,10 +149,30 @@ const RETICLE_YARDS: f32 = 1.0;
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
 
-/// A draw let go before this is a snap shot: no strength at all.
+/// A complete draw held no longer than this has no strength yet: a tap's shot.
 const QUICK_DRAW_SECONDS: f32 = 0.2;
-/// ESTIMATE: a draw held this long is a full draw (the stock LoadBow clip runs about as long).
+/// ESTIMATE: a complete draw held this long is at full strength. Both are counted at the
+/// weapon's attack speed, from the moment the Load clip has run out.
 const FULL_DRAW_SECONDS: f32 = 1.0;
+/// A Load or fire clip the model does not name runs this long, seconds, and looses its arrow
+/// this share of the way in.
+const CLIP_FALLBACK_SECONDS: f32 = 1.0;
+const RELEASE_FALLBACK_SHARE: f32 = 0.3;
+/// A clip the driver has not shown this long after it was asked for is not coming (a request
+/// the driver dropped): the cycle goes by the clip's length alone.
+const CLIP_START_GRACE_SECONDS: f32 = 0.35;
+/// A phase is over this long past its clip's own length whatever the driver shows, seconds.
+const PHASE_SLACK_SECONDS: f32 = 0.4;
+/// ESTIMATE: a dodge may end a shot's recovery once this share of the fire clip's remainder
+/// after the arrow's release has played. `[live]` `dodge_cancel_shot`.
+const DODGE_CANCEL_SHOT: f32 = 0.35;
+/// Attack speed plays the cycle no slower and no faster than this.
+const SHOT_RATE_MIN: f32 = 0.5;
+const SHOT_RATE_MAX: f32 = 2.5;
+/// `EQUIPMENT_SLOT_RANGED`.
+const RANGED_SLOT: u8 = 17;
+/// The clip keys that loose a projectile (`entities::missile`'s release idents).
+const RELEASE_KEYS: [[u8; 4]; 4] = [*b"$CSL", *b"$CSR", *b"$CST", *b"$BWR"];
 /// The held draw is asked of the driver again this often (`bolts::hold_draw`): a real cast
 /// that began and ended meanwhile took its slot.
 const HOLD_CLIP_SECONDS: f32 = 0.7;
@@ -151,11 +186,22 @@ const HEAD_RADIUS_FLOOR_YARDS: f32 = 0.22;
 const DRAW: &str = "souls.bow_draw";
 
 benilla_app::live_state! {
-    /// A draw in progress: when the press began it, and when its hold is next asked for.
+    /// A shot's cycle. Drawing: `since` is when the press began it, `hold_at` when its hold is
+    /// next asked of the driver, `ready` when the Load clip ran out (the draw is complete and
+    /// its strength builds from there) and `let_go` that the button came up meanwhile, so it
+    /// looses the moment it is complete. Recovering: `loosed` is when the shot went, `cancel_at`
+    /// when a dodge may end the rest and `over_at` when it is over whatever the driver shows.
+    /// `shown`: the driver has shown the phase's clip (the Load, then the fire clip).
     #[derive(Clone, Default)]
     struct BowDraw {
         since: Option<f32>,
         hold_at: f32,
+        ready: Option<f32>,
+        let_go: bool,
+        shown: bool,
+        loosed: Option<f32>,
+        cancel_at: f32,
+        over_at: f32,
     }
 }
 
@@ -173,10 +219,54 @@ fn draw_clips(ranged: Option<(u8, u8)>) -> Option<(u16, u16, u16)> {
 /// Whether `anim` is one of a draw's stock clips ([`draw_clips`]): on the torso over a moving
 /// body, the retarget keeps its own legs under it.
 pub(super) fn draw_clip(anim: u16) -> bool {
-    matches!(anim, 46 | 49 | 105..=107 | 109..=112)
+    bolts::is_draw_clip(anim)
 }
 
-/// How far a draw held for `held` seconds was drawn: 0 for a snap shot, 1 for a full draw.
+/// The rate a shot's clips play at: the weapon's attack speed, its own `delay_ms` over the
+/// `attack_ms` the server now gives it (haste shortens that, a slow lengthens it), `share` of
+/// the way from the authored speed, inside [`SHOT_RATE_MIN`] to [`SHOT_RATE_MAX`]. 1 while
+/// either is unknown.
+fn shot_rate(delay_ms: Option<u32>, attack_ms: Option<u32>, share: f32) -> f32 {
+    match (delay_ms, attack_ms) {
+        (Some(delay), Some(attack)) if delay > 0 && attack > 0 => {
+            let haste = delay as f32 / attack as f32 - 1.0;
+            (1.0 + haste * share.max(0.0)).clamp(SHOT_RATE_MIN, SHOT_RATE_MAX)
+        }
+        _ => 1.0,
+    }
+}
+
+/// How long the model's clip `anim` runs at its authored speed, seconds, and how far in its
+/// release key is, when it has one. `None` for a clip the model does not name.
+fn clip_times(anims: Option<&ModelAnimations>, anim: u16) -> Option<(f32, Option<f32>)> {
+    let clip = anims?.clips.iter().find(|clip| clip.anim_id == anim)?;
+    let release = clip
+        .events
+        .iter()
+        .filter(|event| RELEASE_KEYS.contains(&event.ident))
+        .map(|event| event.time)
+        .min_by(f32::total_cmp);
+    (clip.duration > 0.0).then_some((clip.duration, release))
+}
+
+/// When a dodge may end a shot's recovery, seconds after the fire clip began at its authored
+/// speed: `share` of the way from the arrow's release to the clip's end.
+fn dodge_cancel_from(length: f32, release: Option<f32>, share: f32) -> f32 {
+    let release = release
+        .unwrap_or(length * RELEASE_FALLBACK_SHARE)
+        .clamp(0.0, length);
+    release + (length - release) * share.clamp(0.0, 1.0)
+}
+
+/// A dodge against the shot's cycle at time `t`: `None` outside a shot's recovery (the roll is
+/// the input's own business; during a draw it gives the draw up), `Some(false)` while the
+/// recovery is still owed, `Some(true)` once its cancel window is open.
+pub(super) fn dodge_gate(t: f32) -> Option<bool> {
+    let draw = benilla_app::live::var(DRAW, BowDraw::default());
+    draw.loosed.map(|_| t >= draw.cancel_at)
+}
+
+/// How far a complete draw held `held` seconds more was drawn: 0 for a tap, 1 for a full draw.
 fn draw_strength(held: f32) -> f32 {
     ((held - QUICK_DRAW_SECONDS) / (FULL_DRAW_SECONDS - QUICK_DRAW_SECONDS)).clamp(0.0, 1.0)
 }
@@ -192,7 +282,8 @@ fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
         && (to - dir * along).length() <= (height * HEAD_RADIUS).max(HEAD_RADIUS_FLOOR_YARDS)
 }
 
-/// Give up a draw: the state cleared, the pose let go and the arrow off the string.
+/// Give up a shot's cycle wherever it is: the state cleared (so the next press draws), the
+/// pose let go and the arrow off the string.
 fn end_draw(commands: &mut Commands, entity: Entity) {
     benilla_app::live::set_var(DRAW, BowDraw::default());
     bolts::release_draw(commands, entity);
@@ -283,11 +374,11 @@ fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
     may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
-/// Whether a draw is held: the drive turns the body to the shot while it is.
+/// Whether a shot's cycle runs (its draw or its recovery): the drive turns the body to the
+/// shot while it does.
 pub(super) fn drawing() -> bool {
-    benilla_app::live::var(DRAW, BowDraw::default())
-        .since
-        .is_some()
+    let draw = benilla_app::live::var(DRAW, BowDraw::default());
+    draw.since.is_some() || draw.loosed.is_some()
 }
 
 /// The attackable units within `reach` yards of `me` (guid, feet, bounding radius), for the
@@ -399,7 +490,16 @@ pub(super) fn ranged_stance(
         Query<&GlobalTransform, With<WorldCamera>>,
         bolts::Scenery,
     ),
-    me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
+    me: Query<
+        (
+            Entity,
+            &Wielded,
+            &ObjectStore,
+            Option<&AnimDriver>,
+            Option<&ModelAnimations>,
+        ),
+        With<SelfPlayer>,
+    >,
     aim: (Units, RelationWorld, Res<Selection>),
     net: Option<Res<NetCommands>>,
     mut link: ResMut<SoulsLink>,
@@ -431,7 +531,7 @@ pub(super) fn ranged_stance(
             }
         }
     };
-    let Ok((entity, wielded, store)) = me.single() else {
+    let Ok((entity, wielded, store, driver, anims)) = me.single() else {
         return;
     };
     let spell = shot_spell(wielded.ranged, store.0.unit_class());
@@ -439,6 +539,7 @@ pub(super) fn ranged_stance(
     let usable = souls_on(&view) && config.features.ranged && spell.is_some() && !mounted;
     if !usable {
         benilla_app::live::set_var(AIMING, false);
+        bolts::pace_draw(None, 1.0);
         if souls.ranged {
             end_draw(&mut commands, entity);
             souls.ranged = false;
@@ -473,6 +574,7 @@ pub(super) fn ranged_stance(
         && (input.down(config.binds.guard) || !config.live_flag("aim_hold", true));
     benilla_app::live::set_var(AIMING, aiming);
     let Some(spell) = spell.filter(|_| souls.ranged) else {
+        bolts::pace_draw(None, 1.0);
         return;
     };
     let t = time.elapsed_secs();
@@ -494,19 +596,43 @@ pub(super) fn ranged_stance(
     };
     let cost = SHOT_POINTS.saturating_mul(scale);
     let light = config.binds.light;
-    // The script's shot is drawn: the press begins the draw, the hold keeps it, the release looses
-    // it at the strength it reached. The stock spell is a press, as it was.
+    // The script's shot is a whole cycle: the press begins the draw, the Load clip plays out, a
+    // held button holds it, the release looses it at the strength it reached, and the fire clip
+    // plays out before another may begin. The stock spell is a press, as it was.
     let mut drawn: Option<f32> = None;
-    if !scripted
-        && benilla_app::live::var(DRAW, BowDraw::default())
-            .since
-            .is_some()
-    {
-        // The link dropped mid-draw: a draw left standing would loose itself later.
-        end_draw(&mut commands, entity);
+    let cycle = benilla_app::live::var(DRAW, BowDraw::default());
+    if !scripted {
+        bolts::pace_draw(None, 1.0);
+        if cycle.since.is_some() || cycle.loosed.is_some() {
+            // The link dropped mid-cycle: a draw left standing would loose itself later.
+            end_draw(&mut commands, entity);
+        }
     }
     if scripted {
         let clips = draw_clips(wielded.ranged);
+        // Attack speed: the weapon's own delay over its attack time now, the rate of all three
+        // clips. `[live]` `shot_haste_share` (1: all of it).
+        let delay_ms = store
+            .0
+            .player_visible_item_entry(RANGED_SLOT)
+            .and_then(|entry| items.template(entry, 0, Ask::Read))
+            .map(|template| template.delay_ms);
+        let rate = shot_rate(
+            delay_ms,
+            store.0.unit_ranged_attack_time(),
+            config.live_number("shot_haste_share", 1.0),
+        );
+        bolts::pace_draw(Some(entity), rate);
+        let shows = |anim: u16| {
+            driver.is_some_and(|driver| {
+                let (base, overlay) = driver.playing();
+                base == Some(anim) || overlay == Some(anim)
+            })
+        };
+        // A kit action (the roll) took the body.
+        let acting = current_kit(&kit, &profiles)
+            .and_then(|kit| super::running_action(kit, &playback))
+            .is_some();
         let mut play = |anim_id: u16| {
             actions.write(ActionAnim {
                 entity,
@@ -515,7 +641,23 @@ pub(super) fn ranged_stance(
                 seq: play_seq.next(),
             });
         };
-        let draw = benilla_app::live::var(DRAW, BowDraw::default());
+        let mut draw = cycle;
+        // The recovery: over when the driver stops showing the fire clip (it ran out, or a roll
+        // or another clip took its place), when it never showed it, or at the deadline.
+        if let Some(loosed) = draw.loosed {
+            let showing = clips.is_some_and(|(.., fire)| shows(fire));
+            draw.shown |= showing;
+            let over = acting
+                || (draw.shown && !showing)
+                || (!draw.shown && t - loosed > CLIP_START_GRACE_SECONDS)
+                || t >= draw.over_at;
+            if !over {
+                benilla_app::live::set_var(DRAW, draw);
+                return;
+            }
+            draw = BowDraw::default();
+            benilla_app::live::set_var(DRAW, draw.clone());
+        }
         let Some(since) = draw.since else {
             if !input.just_pressed(light) || t - *last_shot < pace {
                 return;
@@ -533,6 +675,7 @@ pub(super) fn ranged_stance(
                 BowDraw {
                     since: Some(t),
                     hold_at: t + HOLD_CLIP_SECONDS,
+                    ..default()
                 },
             );
             // The Load plays over the hold, which takes the pose when it ends.
@@ -545,29 +688,60 @@ pub(super) fn ranged_stance(
             }
             return;
         };
-        if input.down(light) {
-            if t >= draw.hold_at {
-                if let Some((_, hold, _)) = clips {
-                    bolts::hold_draw(&mut commands, entity, hold);
-                }
-                benilla_app::live::set_var(
-                    DRAW,
-                    BowDraw {
-                        since: Some(since),
-                        hold_at: t + HOLD_CLIP_SECONDS,
-                    },
-                );
-            }
+        // A roll during the draw gives it up: no arrow.
+        if acting {
+            end_draw(&mut commands, entity);
             return;
         }
-        // Let go: the fire clip plays whether or not anything is there to hit, and its `$BWR`
-        // key takes the arrow off the string.
-        benilla_app::live::set_var(DRAW, BowDraw::default());
+        // The draw is complete when the Load clip has run out: the driver showed it and shows it
+        // no more, or its own length has passed.
+        if draw.ready.is_none() {
+            let showing = clips.is_some_and(|(load, ..)| shows(load));
+            draw.shown |= showing;
+            let length = clips
+                .and_then(|(load, ..)| clip_times(anims, load))
+                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
+                / rate;
+            let slack = if draw.shown { PHASE_SLACK_SECONDS } else { 0.0 };
+            if (draw.shown && !showing) || t - since >= length + slack {
+                draw.ready = Some(t);
+            }
+        }
+        draw.let_go |= !input.down(light);
+        if t >= draw.hold_at {
+            if let Some((_, hold, _)) = clips {
+                bolts::hold_draw(&mut commands, entity, hold);
+            }
+            draw.hold_at = t + HOLD_CLIP_SECONDS;
+        }
+        let Some(ready) = draw.ready.filter(|_| draw.let_go) else {
+            benilla_app::live::set_var(DRAW, draw);
+            return;
+        };
+        // Loosed: the fire clip plays whether or not anything is there to hit, its release key
+        // takes the arrow off the string and sends the one arrow off, and the recovery runs.
+        let (length, release) = clips
+            .and_then(|(.., fire)| clip_times(anims, fire))
+            .unwrap_or((CLIP_FALLBACK_SECONDS, None));
+        let cancel_from = dodge_cancel_from(
+            length,
+            release,
+            config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
+        );
+        benilla_app::live::set_var(
+            DRAW,
+            BowDraw {
+                loosed: Some(t),
+                cancel_at: t + cancel_from / rate,
+                over_at: t + length / rate + PHASE_SLACK_SECONDS,
+                ..default()
+            },
+        );
         bolts::release_draw(&mut commands, entity);
         if let Some((.., fire)) = clips {
             play(fire);
         }
-        drawn = Some(draw_strength(t - since));
+        drawn = Some(draw_strength((t - ready) * rate));
     } else if !input.just_pressed(light) || t - *last_shot < pace {
         return;
     }
@@ -805,7 +979,54 @@ mod tests {
         assert_eq!(pick(&[(5, Vec3::new(3.0, -3.0, -20.0), 4.0)]), Some(5));
     }
 
-    /// A draw's strength runs from a snap shot to a full draw; each weapon draws with its own
+    /// Attack speed is the weapon's delay over its attack time now, inside its bounds; with
+    /// either unknown the clips keep their authored speed.
+    #[test]
+    fn attack_speed_is_the_rate_of_the_shots_clips() {
+        assert_eq!(shot_rate(Some(2800), Some(2800), 1.0), 1.0);
+        assert!(
+            (shot_rate(Some(2800), Some(2000), 1.0) - 1.4).abs() < 1e-4,
+            "hasted"
+        );
+        assert!(
+            (shot_rate(Some(2000), Some(2500), 1.0) - 0.8).abs() < 1e-4,
+            "slowed"
+        );
+        assert!(
+            (shot_rate(Some(2800), Some(2000), 0.5) - 1.2).abs() < 1e-4,
+            "half of it"
+        );
+        assert_eq!(shot_rate(Some(3000), Some(500), 1.0), SHOT_RATE_MAX);
+        assert_eq!(shot_rate(Some(1000), Some(9000), 1.0), SHOT_RATE_MIN);
+        assert_eq!(shot_rate(None, Some(2000), 1.0), 1.0);
+        assert_eq!(shot_rate(Some(2000), Some(0), 1.0), 1.0);
+    }
+
+    /// A dodge may end the recovery a share of the way from the arrow's release to the fire
+    /// clip's end; a clip with no release key is taken to loose three tenths in.
+    #[test]
+    fn the_dodge_cancel_opens_after_the_release() {
+        assert!((dodge_cancel_from(1.0, Some(0.2), 0.5) - 0.6).abs() < 1e-6);
+        assert!(
+            (dodge_cancel_from(1.0, Some(0.2), 0.0) - 0.2).abs() < 1e-6,
+            "at the release"
+        );
+        assert!(
+            (dodge_cancel_from(1.0, Some(0.2), 1.0) - 1.0).abs() < 1e-6,
+            "never early"
+        );
+        assert!(
+            (dodge_cancel_from(2.0, None, 0.5) - 1.3).abs() < 1e-6,
+            "no key"
+        );
+        assert!(
+            (dodge_cancel_from(1.0, Some(3.0), 0.5) - 1.0).abs() < 1e-6,
+            "a key past the end"
+        );
+        assert_eq!(clip_times(None, 46), None);
+    }
+
+    /// A draw's strength runs from a tap to a full draw; each weapon draws with its own
     /// stock clips, a wand with none.
     #[test]
     fn a_draw_grows_from_a_snap_shot_to_a_full_draw() {

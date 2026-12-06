@@ -196,7 +196,14 @@ fn transplant_up(
     entity: Entity,
     id: u16,
 ) -> bool {
-    if drv.overlay.is_some() || !(select::is_cast_anim(id) || select::is_combat_anim(id)) {
+    // The Souls mode's own draw (its Load and fire clips, `crate::souls::bolts::pace_draw`) rides
+    // too: a step must not cut the draw or the shot's recovery short. The reference moves
+    // neither, and no other unit's are moved.
+    if drv.overlay.is_some()
+        || !(select::is_cast_anim(id)
+            || select::is_combat_anim(id)
+            || crate::souls::bolts::paces(entity, id))
+    {
         return false;
     }
     let Some(node) = tr.get_main_animation() else {
@@ -1050,7 +1057,9 @@ pub(super) fn drive_animations(
                         contact.max(0.001) / seconds
                     })
                 })
-                .unwrap_or(1.0);
+                .unwrap_or(1.0)
+                // The Souls mode's draw clips at its attack speed (1 for every other clip).
+                * crate::souls::bolts::draw_rate(entity, id);
             let upper = masked
                 .then(|| picked.and_then(|(c, r)| c.upper_node.map(|n| (n, r))))
                 .flatten();

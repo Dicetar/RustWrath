@@ -9,7 +9,9 @@
 //! The raw keys run through the binding dispatch's typing gate ([`UiKeyboardCapture`]): a focused
 //! EditBox eats every key and a shown keyboard frame eats the key it consumed.
 
-use benilla_combat_core::{ActionId, ActionKind, ActionRefusal, EngineEvent, Kit, Milli};
+use benilla_combat_core::{
+    ActionId, ActionKind, ActionRefusal, EngineEvent, Kit, KitAction, Milli,
+};
 use bevy::prelude::*;
 
 use super::config::{SoulsBind, SoulsFeatures, SoulsKey};
@@ -54,6 +56,11 @@ const GUARD_HIT_POINTS: u32 = 25;
 const GUARD_BREAK_SECONDS: f32 = 1.0;
 /// A guarded hit opens the guard counter for this long.
 const GUARD_COUNTER_SECONDS: f32 = 1.0;
+/// Live-store name of when a dodge was last pressed against a recovery whose cancel window had
+/// not opened yet (`Option<f32>`, seconds): it goes when the window opens ([`late_dodge`]).
+const DODGE_WISH: &str = "souls.dodge_wish";
+/// ...if that is within this long of the press; after it the press is forgotten.
+const DODGE_WISH_SECONDS: f32 = 0.4;
 /// The bar flashes red this long after a press refused for stamina.
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// Full poise, authored points (ER's medium-armour range).
@@ -299,6 +306,44 @@ fn light_action(
         }
     }
     resolve_press(kit, running, Press::Light, 0)
+}
+
+/// Whether a swing's tunable dodge cancel is open at `frame`: `share` of the way through the
+/// recovery after its last hit (0 at the hit's end, 1 at the action's). `None` when `share` is
+/// negative (the kit's own cancel frame stands) or the action is no swing with a hit. Frames
+/// are the action's own, so the window keeps its place when attack speed runs the action
+/// faster.
+fn melee_cancel_open(action: &KitAction, frame: Milli, share: f32) -> Option<bool> {
+    if share < 0.0 || !matches!(action.kind, ActionKind::MeleeLight | ActionKind::MeleeHeavy) {
+        return None;
+    }
+    let last = action.hits.iter().map(|hit| hit.to.0).max()?;
+    let recovery = (action.total.0 - last).max(0) as f32;
+    Some(frame.0 as f32 >= last as f32 + recovery * share.min(1.0))
+}
+
+/// A dodge press against a recovery's cancel window `gate` (`None`: no recovery with a window
+/// of its own is running; `Some(open)`: one is). `pressed` is this frame's press and `wished`
+/// when an earlier one was held back. Returns whether a dodge goes this frame, whether it ends
+/// a recovery to do so, and the press still waiting.
+fn late_dodge(
+    gate: Option<bool>,
+    pressed: bool,
+    wished: Option<f32>,
+    t: f32,
+) -> (bool, bool, Option<f32>) {
+    let wished = if pressed {
+        Some(t)
+    } else {
+        wished.filter(|at| t - at <= DODGE_WISH_SECONDS)
+    };
+    match gate {
+        Some(true) if wished.is_some() => (true, true, None),
+        Some(_) => (false, false, wished),
+        // Nothing is owed: a press goes at once, and so does one that was waiting when its
+        // recovery ended by itself.
+        None => (wished.is_some(), false, None),
+    }
 }
 
 /// The kit row `name`, for the presses that need a row of their own (jump attacks, the crouch
@@ -703,9 +748,32 @@ pub(super) fn souls_input(
         souls.dodge_down_at = None;
     }
 
+    let running = kit_now.and_then(|kit| running_action(kit, &playback));
+    // The late-recovery dodge cancel (owner, 2026-12-06). A shot's recovery has a window after
+    // the arrow's release (`ranged::dodge_gate`), and a swing's recovery one after its last
+    // hit when `dodge_cancel_melee` sets it ([`melee_cancel_open`]; unset, the kit's own
+    // cancel frame stands and the engine holds the press as before). A dodge pressed before
+    // the window waits for it; in it, the dodge ends the rest of the recovery and rolls.
+    let gate = super::ranged::dodge_gate(t).or_else(|| {
+        let (_, action, frame) = running.as_ref()?;
+        melee_cancel_open(
+            action,
+            *frame,
+            config.live_number("dodge_cancel_melee", -1.0),
+        )
+    });
+    let (dodge_press, late_cancel, wish) = late_dodge(
+        gate,
+        dodge_press,
+        benilla_app::live::var(DODGE_WISH, None::<f32>),
+        t,
+    );
+    if benilla_app::live::var(DODGE_WISH, None::<f32>) != wish {
+        benilla_app::live::set_var(DODGE_WISH, wish);
+    }
+
     // The charge release: released inside the charge window, the charged heavy is swapped for
     // its uncharged swing (its cost refunded, the uncharged one's spent).
-    let running = kit_now.and_then(|kit| running_action(kit, &playback));
     if let Some(mut hold) = souls.charge {
         if !input.down(binds.heavy) {
             hold.released = true;
@@ -878,6 +946,20 @@ pub(super) fn souls_input(
         None
     };
     if let Some(action) = request {
+        // A dodge in a recovery's late cancel window ends what is left of the running action
+        // first, so the roll starts now. Not with an empty bar: the roll would be refused and
+        // the recovery would have been skipped for nothing.
+        if rolled && late_cancel {
+            if let Some(engine) = playback
+                .engine
+                .as_mut()
+                .filter(|engine| engine.stamina() > 0)
+            {
+                if let Err(error) = engine.release(now) {
+                    warn!("souls: the late dodge cancel could not end the action: {error}");
+                }
+            }
+        }
         let events = submit_and_play(
             &mut playback,
             action,
@@ -1091,6 +1173,87 @@ mod tests {
                 action(119, "GuardCounter", ActionKind::MeleeHeavy, None),
             ],
         }
+    }
+
+    /// A swing's tunable dodge cancel opens a share of the way through the recovery after its
+    /// last hit; unset, or for anything that is no swing with a hit, the kit's own frame stands.
+    #[test]
+    fn a_swings_dodge_cancel_opens_in_its_recovery() {
+        let hit = |from: i32, to: i32| benilla_combat_core::KitHit {
+            from: Milli(from),
+            to: Milli(to),
+            motion_value: Milli(1_000),
+            guard_damage: Milli::ZERO,
+            stamina: Milli::ZERO,
+            hit_stop: Milli::ZERO,
+            radius: Milli::ZERO,
+            blade: Vec::new(),
+        };
+        // Thirty frames, two hits, the last over at frame 14: sixteen frames of recovery.
+        let mut swing = action(1, "Light1", ActionKind::MeleeLight, None);
+        swing.hits = vec![hit(6_000, 9_000), hit(11_000, 14_000)];
+        let open = |frame: i32, share: f32| melee_cancel_open(&swing, Milli(frame), share);
+        assert_eq!(open(20_000, -1.0), None, "unset: the kit's own cancel");
+        assert_eq!(open(13_000, 0.0), Some(false), "the last hit is still out");
+        assert_eq!(
+            open(14_000, 0.0),
+            Some(true),
+            "share 0: from the last hit's end"
+        );
+        assert_eq!(open(21_000, 0.5), Some(false));
+        assert_eq!(open(22_000, 0.5), Some(true), "half the recovery in");
+        assert_eq!(open(29_000, 1.0), Some(false));
+        assert_eq!(open(30_000, 9.0), Some(true), "never past the action's end");
+        let roll = action(2, "RollFront", ActionKind::Dodge, None);
+        assert_eq!(melee_cancel_open(&roll, Milli(20_000), 0.5), None);
+        let hitless = action(3, "Parry", ActionKind::MeleeLight, None);
+        assert_eq!(melee_cancel_open(&hitless, Milli(20_000), 0.5), None);
+    }
+
+    /// A dodge pressed before a recovery's cancel window waits for it and then ends the
+    /// recovery; pressed in the window it goes at once; a press too old is forgotten; with no
+    /// such recovery a press is a press.
+    #[test]
+    fn a_dodge_waits_for_the_recoverys_cancel_window() {
+        // Nothing owed.
+        assert_eq!(late_dodge(None, true, None, 10.0), (true, false, None));
+        assert_eq!(late_dodge(None, false, None, 10.0), (false, false, None));
+        // Pressed too soon: held, not sent.
+        assert_eq!(
+            late_dodge(Some(false), true, None, 10.0),
+            (false, false, Some(10.0))
+        );
+        assert_eq!(
+            late_dodge(Some(false), false, Some(10.0), 10.2),
+            (false, false, Some(10.0))
+        );
+        // The window opens while it waits: the roll, ending the recovery.
+        assert_eq!(
+            late_dodge(Some(true), false, Some(10.0), 10.3),
+            (true, true, None)
+        );
+        // Pressed in the window.
+        assert_eq!(late_dodge(Some(true), true, None, 10.0), (true, true, None));
+        // The window open and nothing pressed.
+        assert_eq!(
+            late_dodge(Some(true), false, None, 10.0),
+            (false, false, None)
+        );
+        // Too old a press is forgotten, in the recovery and after it.
+        assert_eq!(
+            late_dodge(
+                Some(true),
+                false,
+                Some(10.0),
+                10.0 + DODGE_WISH_SECONDS + 0.01
+            ),
+            (false, false, None)
+        );
+        // The recovery ended by itself while the press waited: it goes now.
+        assert_eq!(
+            late_dodge(None, false, Some(10.0), 10.1),
+            (true, false, None)
+        );
     }
 
     /// The heavy press follows the ER rules: running heavy while sprinting, the guard counter in
