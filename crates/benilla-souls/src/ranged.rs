@@ -64,7 +64,7 @@ const SPELL_WAND_SHOOT: u32 = 5019;
 const SHEATH_MELEE: u32 = 1;
 const SHEATH_RANGED: u32 = 2;
 /// The aim picks a unit this far out at most (the stock ranged spells reach 30 to 35 yards).
-const RANGE_YARDS: f32 = 35.0;
+const RANGE_YARDS: f32 = 175.0;
 /// ...and this many degrees either side of the camera's line.
 const AIM_DEGREES: f32 = 25.0;
 /// A shot's stamina, kit points (authored; ER's short bow draws cost about this).

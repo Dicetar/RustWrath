@@ -235,7 +235,7 @@ K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
 -- The Souls shot (`SHOT`): bows, guns, thrown weapons and crossbows. A wand keeps the stock
 -- Shoot (its damage is the wand's own school).
 K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true }
-K.SHOT_RANGE_YARDS = 40
+K.SHOT_RANGE_YARDS = 200         -- five times the first 40 (owner, 2026-12-06); sight is the real limit
 K.SHOT_PACE = 0.6                -- ESTIMATE: one shot per this share of the weapon's attack time
 K.SHOT_MIN_MS = 500              -- ...and never faster than this
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
@@ -1551,6 +1551,12 @@ local function on_shot(player, state, fields)
     local lo = player:GetFloatValue(K.UNIT_FIELD_MINRANGEDDAMAGE) or 0
     local hi = math.max(lo, player:GetFloatValue(K.UNIT_FIELD_MAXRANGEDDAMAGE) or lo)
     local roll = lo + math.random() * (hi - lo)
+    -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
+    local sneak = state.hidden and unaware(state, unit)
+    if sneak then
+        roll = roll * K.SNEAK_MULTIPLIER
+        send(player, "SNEAK	" .. key(unit:GetGUID()))
+    end
     local through = 1 - armor_reduction(player, unit)
     local damage = math.max(1, math.floor(roll * through + 0.5))
     -- The script's own crit while the core cannot roll it (strike_spell.core_crits).
