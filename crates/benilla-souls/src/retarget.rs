@@ -76,6 +76,14 @@ const ITEM_CLASS_ARMOR: u8 = 4;
 const ARMOR_SUBCLASS_SHIELD: u8 = 6;
 /// The file's name, next to `souls.toml`.
 const CLIP_FILE: &str = "player_anims.bin";
+/// ESTIMATE: the legs' common forward bend against the pelvis (radians) the HD hip root leaves
+/// alone ([`RigMap::hip_root_bend`]). The bake's idle stands at 14 to 18 degrees; its crouch
+/// idle at 72 and 110 under a pelvis tilted 24 degrees forward.
+const HIP_ROOT_FREE: f32 = 25.0 * std::f32::consts::PI / 180.0;
+/// ESTIMATE: the share of the bend past [`HIP_ROOT_FREE`] the hip root takes, and its limit:
+/// the crouch idle's root bends about 26 degrees.
+const HIP_ROOT_SHARE: f32 = 0.4;
+const HIP_ROOT_MAX: f32 = 40.0 * std::f32::consts::PI / 180.0;
 /// Fade a released swing into the gait over the last part of its authored recovery.
 const CARRY_FADE_SECS: f32 = 0.15;
 
@@ -1310,12 +1318,58 @@ impl RigMap {
         if translation.is_finite() {
             work[self.pelvis].translation = translation;
         }
+        if let Some((root, angle)) = self.hip_root_bend(pose, parents, work) {
+            work[root].rotation = Quat::from_rotation_x(angle) * work[root].rotation;
+        }
         for leg in &self.legs {
             leg.pose(pose, parents, binds, work, grounded);
         }
         if pose.both_hands {
             self.join_hands(pose, parents, work);
         }
+    }
+
+    /// The HD hip root both legs hang from, straight under the pelvis, and how far (radians,
+    /// about the pelvis' side axis) it bends forward with the legs.
+    ///
+    /// That bone carries the buttocks and keeps its stock local. ER's crouch bends both hips
+    /// past 90 degrees against a pelvis tilted forward with the lean, which the stock stealth
+    /// helpers were never authored for: the skin between the pelvis and the thighs creased
+    /// under a ball. The root takes [`HIP_ROOT_SHARE`] of the legs' common bend past
+    /// [`HIP_ROOT_FREE`], so the fold is spread over two joints. A stride, one leg forward and
+    /// one back, has little common bend and stays stock. A rig whose legs hang straight from
+    /// the pelvis (classic models) has no such bone.
+    fn hip_root_bend(
+        &self,
+        pose: &Pose,
+        parents: &[i16],
+        work: &[Transform],
+    ) -> Option<(usize, f32)> {
+        let root = self.hip_root(parents)?;
+        let [a, b] = &self.legs[..] else {
+            return None;
+        };
+        let into_pelvis = model_rotation(parents, work, self.pelvis).inverse();
+        let flex = |leg: &Leg| {
+            let thigh = into_pelvis * (pose.at(leg.joints[1]) - pose.at(leg.joints[0]));
+            (-thigh.z).atan2(-thigh.y)
+        };
+        let common = (flex(a) + flex(b)) * 0.5;
+        let angle = ((common - HIP_ROOT_FREE).max(0.) * HIP_ROOT_SHARE).min(HIP_ROOT_MAX);
+        (angle.is_finite() && angle > 0.).then_some((root, angle))
+    }
+
+    /// The bone both mapped legs hang from when it is not the pelvis but its child: an HD
+    /// rig's hip root, which [`Self::hip_root_bend`] bends and the pass therefore writes.
+    fn hip_root(&self, parents: &[i16]) -> Option<usize> {
+        let [a, b] = &self.legs[..] else {
+            return None;
+        };
+        let root = parent_of(parents, a.bones[0])?;
+        (root != self.pelvis
+            && parent_of(parents, b.bones[0]) == Some(root)
+            && parent_of(parents, root) == Some(self.pelvis))
+        .then_some(root)
     }
 
     /// A weapon held in both hands: the left wrist goes where ER's is from the right wrist.
@@ -1422,6 +1476,7 @@ impl RigMap {
     fn lower_bones(&self, parents: &[i16]) -> Vec<usize> {
         let mut lower = ancestors(parents, self.pelvis);
         lower.extend(self.legs.iter().flat_map(|leg| leg.bones));
+        lower.extend(self.hip_root(parents));
         lower
     }
 
@@ -1433,12 +1488,13 @@ impl RigMap {
     }
 
     /// The bones the pass writes.
-    fn bones(&self) -> impl Iterator<Item = usize> + '_ {
+    fn bones<'a>(&'a self, parents: &[i16]) -> impl Iterator<Item = usize> + 'a {
         self.driven
             .iter()
             .map(|&(b, _)| b)
             .chain(self.legs.iter().flat_map(|leg| leg.bones))
             .chain(std::iter::once(self.pelvis))
+            .chain(self.hip_root(parents))
     }
 }
 
@@ -1732,7 +1788,7 @@ fn blend_upper(
     weight: f32,
     keep_facing: bool,
 ) {
-    let blended: Vec<usize> = map.bones().filter(|b| !lower.contains(b)).collect();
+    let blended: Vec<usize> = map.bones(parents).filter(|b| !lower.contains(b)).collect();
     let head = map.head_bone();
     let mut faced: Vec<(usize, usize, Quat)> = blended
         .iter()
@@ -2126,7 +2182,7 @@ pub(super) fn drive_retarget(
     if r.stock.len() != bones {
         r.stock = rig.locals.clone();
     }
-    for b in map.bones() {
+    for b in map.bones(&rig.parents) {
         capture_stock(
             &mut r.stock[b],
             rig.locals[b],
@@ -2199,7 +2255,7 @@ pub(super) fn drive_retarget(
     }
 
     let mut work: Vec<Transform> = rig.locals.clone();
-    for b in map.bones() {
+    for b in map.bones(&rig.parents) {
         work[b] = r.stock[b];
     }
     let stock_grips = map.grip_points(&work);
@@ -2223,7 +2279,7 @@ pub(super) fn drive_retarget(
             });
         if let Some((weight, clip, frame)) = carried {
             let mut upper: Vec<Transform> = rig.locals.clone();
-            for b in map.bones() {
+            for b in map.bones(&rig.parents) {
                 upper[b] = r.stock[b];
             }
             let mut pose = clips.sample(clip, frame, false);
@@ -2238,7 +2294,7 @@ pub(super) fn drive_retarget(
             .flatten();
         if let Some(clip) = guard_clip {
             let mut upper: Vec<Transform> = rig.locals.clone();
-            for b in map.bones() {
+            for b in map.bones(&rig.parents) {
                 upper[b] = r.stock[b];
             }
             let mut pose = clips.sample(clip, now * CLIP_FPS, true);
@@ -2252,7 +2308,7 @@ pub(super) fn drive_retarget(
         // The draw: the stock upper body, facing as the stock pose has it, over the gait's legs.
         if in_loco && draw_upper > 0.0 {
             let mut upper: Vec<Transform> = rig.locals.clone();
-            for b in map.bones() {
+            for b in map.bones(&rig.parents) {
                 upper[b] = r.stock[b];
             }
             let lower = map.lower_bones(&rig.parents);
@@ -2275,7 +2331,7 @@ pub(super) fn drive_retarget(
         .map(|(_, model)| model.pose.bone_masks.as_slice());
     let mut written = r.written.take().unwrap_or_else(|| rig.locals.clone());
     let mut dirty = false;
-    for b in map.bones() {
+    for b in map.bones(&rig.parents) {
         let base = r.from.as_ref().map_or(r.stock[b], |from| from[b]);
         let mut out = Transform {
             translation: base.translation.lerp(work[b].translation, k),
@@ -2527,7 +2583,7 @@ fn drive_remote_retarget(
                 || loco_on && peer.is_some_and(|p| now < p.until);
         };
         let mut work = rig.locals.clone();
-        for b in map.bones() {
+        for b in map.bones(&rig.parents) {
             capture_stock(
                 &mut state.stock[b],
                 work[b],
@@ -2646,7 +2702,7 @@ fn drive_remote_retarget(
             (playing, carried, clips)
         {
             upper.clone_from(&rig.locals);
-            for b in map.bones() {
+            for b in map.bones(&rig.parents) {
                 upper[b] = state.stock[b];
             }
             map.pose(
@@ -2671,7 +2727,7 @@ fn drive_remote_retarget(
         }
         let blend = smoothstep(((now - state.fade_at) / fade_len).clamp(0.0, 1.0));
         let mut written = rig.locals.clone();
-        for b in map.bones() {
+        for b in map.bones(&rig.parents) {
             let from = state.from[b];
             let out = Transform {
                 translation: from.translation.lerp(work[b].translation, blend),
@@ -3591,6 +3647,26 @@ mod tests {
         for b in helpers {
             assert_eq!(work[b].rotation, twist, "overwrote stock deform helper {b}");
         }
+        // The hip root takes a share of the legs' common bend: the right thigh 58 degrees
+        // forward, the left 26.6, over an upright pelvis.
+        let common = (0.4f32.atan2(0.25) + 0.2f32.atan2(0.4)) * 0.5;
+        let want = Quat::from_rotation_x((common - HIP_ROOT_FREE) * HIP_ROOT_SHARE);
+        assert!(
+            work[2].rotation.angle_between(want) < 1e-3,
+            "hip root {:?}, not {want:?}",
+            work[2].rotation
+        );
+        // Standing, it keeps its stock local.
+        let mut stand: Vec<Transform> = binds
+            .iter()
+            .map(|&t| Transform::from_translation(t))
+            .collect();
+        map.pose(&rest, &parents, &binds, &mut stand, true);
+        assert_eq!(
+            stand[2].rotation,
+            Quat::IDENTITY,
+            "a standing hip root bent"
+        );
         let mut hands = 0;
         for &(bone, drive) in &map.driven {
             let model = ancestors(&parents, bone)
