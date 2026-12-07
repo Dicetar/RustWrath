@@ -929,7 +929,6 @@ pub const SMSG_BATTLEFIELD_MGR_EJECTED: u16 = 0x4E6; // Opcodes.h:1284
 pub const CMSG_BATTLEFIELD_MGR_EXIT_REQUEST: u32 = 0x4E7; // Opcodes.h:1285
 pub const SMSG_BATTLEFIELD_MGR_STATE_CHANGE: u16 = 0x4E8; // Opcodes.h:1286
 
-
 /// Ticket 04 pass 2 (`docs/baseline/opcode-ledger-v0.md` §5): the login-burst and movement
 /// messages that had no probed wire id. Values are the local AC `Opcodes.h` lines in the
 /// comments. Only `SMSG_INSTANCE_DIFFICULTY` has a decoder today
@@ -1002,8 +1001,17 @@ mod tests {
         assert_eq!(MSG_MOVE_SET_COLLISION_HGT, 0x518); // Opcodes.h:1334
 
         // The ids these blocks sit beside: a probe must not share one with a neighbour.
-        assert_ne!(u32::from(SMSG_FEATURE_SYSTEM_STATUS), MSG_MOVE_SET_COLLISION_HGT);
-        assert_ne!(u32::from(SMSG_LEARNED_DANCE_MOVES), CMSG_MOVE_CHNG_TRANSPORT);
-        assert_ne!(u32::from(SMSG_INSTANCE_DIFFICULTY), SMSG_MOVE_SET_COLLISION_HGT);
+        assert_ne!(
+            u32::from(SMSG_FEATURE_SYSTEM_STATUS),
+            MSG_MOVE_SET_COLLISION_HGT
+        );
+        assert_ne!(
+            u32::from(SMSG_LEARNED_DANCE_MOVES),
+            CMSG_MOVE_CHNG_TRANSPORT
+        );
+        assert_ne!(
+            u32::from(SMSG_INSTANCE_DIFFICULTY),
+            SMSG_MOVE_SET_COLLISION_HGT
+        );
     }
 }
