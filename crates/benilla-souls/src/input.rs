@@ -617,7 +617,11 @@ pub(super) fn souls_input(
             } else {
                 engine.set_stamina(stamina - cost, now);
                 if features.guard_counter {
-                    souls.counter_until = t + GUARD_COUNTER_SECONDS;
+                    // `[live]` `guard_counter_seconds` tunes the window in game (0.2..3 s).
+                    let window = config
+                        .live_number("guard_counter_seconds", GUARD_COUNTER_SECONDS)
+                        .clamp(0.2, 3.0);
+                    souls.counter_until = t + window;
                 }
                 // The retarget holds the stance's own guard; the stock one is a shield's.
                 if !features.retarget_locomotion {
