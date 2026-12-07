@@ -85,6 +85,8 @@ local function make_player(bot)
         AddItem = function(s, e, n) for _ = 1, n do if not s.store(e, 1) then break end end end,
         ModifyMoney = function(s, m) s.money = math.max(0, s.money + m) end,
         SaveToDB = function() end,
+        GetSelection = function(s) return s.sel end,
+        GetDistance = function(_, u) return u.dist end,
     } })
 end
 function GetPlayerByGUID() return P end
@@ -203,5 +205,49 @@ loot(878, 1)
 tick()
 local sent = table.concat(P.addon, "|")
 check("window updates: " .. sent, sent:find("BAG\t16\t1") ~= nil and sent:find("ITEMS\t1:878:1") ~= nil)
+
+-- The window's hand verbs: PUT (drag a bag item onto the Junk view), MOVE, SELL.
+local function say_(text)
+    SERVER[30](30, P, 7, "RWJUNK", text, P)
+    tick()
+end
+
+fresh()
+local it = new_item(1411, 1, 255, 24) -- backpack slot 2 (client numbering)
+P.inv[it.guid] = it
+local white = new_item(25, 1, 255, 25)
+P.inv[white.guid] = white
+say_("PUT\t0\t2")
+say_("PUT\t0\t3")
+check("PUT: grey in, white refused", P:GetItemCount(1411) == 0 and J.count(P, 1411) == 1
+    and P:GetItemCount(25) == 1 and J.count(P, 25) == 0)
+
+fresh()
+loot(555, 15)
+loot(555, 10) -- slots 1 (20) and 2 (5)
+say_("MOVE\t2\t1") -- slot 1 is full: a swap
+say_("MOVE\t1\t5") -- into an empty slot
+say_("MOVE\t2\t5") -- 20 onto 5: 15 merge, 5 stay
+local sent2 = table.concat(P.addon, "|")
+check("MOVE: swap, move, merge", J.count(P, 555) == 25 and sent2:find("ITEMS\t2:555:5,5:555:20") ~= nil)
+
+fresh()
+loot(878, 3)
+say_("SELL\t1")
+local refused = P.money == 0 and J.count(P, 878) == 3
+P.sel = { dist = 4, ToCreature = function(s) return s end, GetNPCFlags = function() return 128 + 1 end }
+say_("SELL\t1")
+check("SELL: only at a vendor", refused and P.money == 168 and J.count(P, 878) == 0)
+
+-- Quiet: a kept item says nothing; a real sale is reported once, worded as the module words it.
+fresh()
+loot(878, 2)
+loot(1411, 1)
+loot(1418, 1)
+local all = table.concat(P.addon, "|")
+check("quiet: no chat, SOLD only for real sales: " .. all, #P.msgs == 0
+    and all:find("SOLD\t%[Withered Staff%] sold for 68 copper%.") ~= nil
+    and all:find("SOLD\t%[Worn Leather Belt%]") ~= nil
+    and all:find("Spinneret") == nil)
 
 return table.concat(results, "\n")

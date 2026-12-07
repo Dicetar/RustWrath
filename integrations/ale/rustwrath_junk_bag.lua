@@ -31,11 +31,19 @@ Client to server:
   HELLO                 -> BAG, ITEMS..., END
   TAKE <slot>           the slot's stack into the regular bags (as much as fits)
   COLLECT               every grey item in the regular bags that is not sellable, into the Junk Bag
+  PUT <bag> <slot>      one grey stack from the regular bags (client numbering: bag 0-4, slot
+                        from 1) into the Junk Bag, as much as fits
+  MOVE <from> <to>      Junk Bag slot to slot: a move, a swap, or a merge by the stack rules
+  SELL <slot>           the slot's stack to the vendor the player has selected (within reach)
 Server to client:
   BAG <capacity> <used slots>
   ITEMS <slot>:<entry>:<count>,...   (several lines if long)
   END
-  MSG <text>
+  SOLD <text>           a real sale, worded as mod-junk-to-gold words it (the UI layer hides the
+                        module's own line and prints this one, so a reversed sale shows nothing)
+  ERR <text>            a red error line, as the stock bags give one
+  MSG <text>            an answer to `/junk collect`
+Nothing else goes to chat: a kept grey item lands in the Junk Bag silently, as loot lands in a bag.
 Chat commands: `.junk` (what is in it), `.junk take <slot|all>`, `.junk collect`.
 
 Alchemy reads the Junk Bag through the global `RustWrathJunkBag` (count, take).
@@ -54,7 +62,8 @@ local K = {
     QUALITY_POOR = 0, CLASS_WEAPON = 2, CLASS_ARMOR = 4,
     BACKPACK_SLOTS = 16, INVENTORY_SLOT_BAG_0 = 255, BAG_SLOT_FIRST = 19, BAG_SLOT_LAST = 22,
     ITEMS_PER_LINE = 12, -- slot:entry:count triples per ITEMS line, under the 255-byte message cap
-    ANNOUNCE = true, -- a chat line for each item collected, kept or sold
+    NPC_FLAG_VENDOR = 128, -- UNIT_NPC_FLAG_VENDOR
+    VENDOR_REACH = 15, -- yards from the selected vendor for SELL
 }
 
 local function log(text)
@@ -93,16 +102,6 @@ end
 local function link(entry)
     local ok, text = pcall(GetItemLink, entry)
     return ok and text or ("item " .. entry)
-end
-
-local function money_text(c)
-    local g, s = math.floor(c / 10000), math.floor(c / 100) % 100
-    c = c % 100
-    local parts = {}
-    if g > 0 then table.insert(parts, g .. "g") end
-    if s > 0 then table.insert(parts, s .. "s") end
-    if c > 0 or #parts == 0 then table.insert(parts, c .. "c") end
-    return table.concat(parts, " ")
 end
 
 -- The world-update slot, for anything that changes items (rw_native contract, as alchemy does).
@@ -370,10 +369,27 @@ send_bag = function(player)
     panel(player, "END")
 end
 
-local function notify(player, text)
-    if K.ANNOUNCE then
-        say(player, text)
+-- A red error line, as the stock bags give ("That bag is full."), through the UI layer.
+local function err(player, text)
+    panel(player, "ERR	" .. text)
+end
+
+-- The "sold for" line, worded as mod-junk-to-gold words it. The UI layer hides that module's own
+-- line (it cannot tell a sale this script reverses from a real one) and shows this one instead, so
+-- only real sales are reported and a kept item just lands in the Junk Bag, as loot lands in a bag.
+local function sold_line(player, entry, n, price)
+    local g, s, c = math.floor(price / 10000), math.floor(price / 100) % 100, price % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. " gold" end
+    if s > 0 then parts[#parts + 1] = s .. " silver" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. " copper" end
+    local money = parts[1]
+    if #parts == 2 then
+        money = parts[1] .. " and " .. parts[2]
+    elseif #parts == 3 then
+        money = parts[1] .. ", " .. parts[2] .. " and " .. parts[3]
     end
+    panel(player, string.format("SOLD	%s%s sold for %s.", link(entry), n > 1 and ("x" .. n) or "", money))
 end
 
 -- Withdraws a slot's stack into the regular bags, as much as fits.
@@ -392,7 +408,7 @@ local function withdraw(player, slot)
         player:SaveToDB()
     end
     if got == 0 then
-        say(player, "Your bags are full.")
+        err(player, "Your bags are full.")
     end
     return got
 end
@@ -403,14 +419,6 @@ local function collect_item(player, item)
     local stored = put(player, entry, n)
     if stored > 0 then
         player:RemoveItem(item, stored)
-    end
-    if stored == n then
-        notify(player, link(entry) .. (n > 1 and ("x" .. n) or "") .. " went into your Junk Bag.")
-    elseif stored > 0 then
-        notify(player, string.format("%sx%d went into your Junk Bag; it is full, so %d stay in your bags.",
-            link(entry), stored, n - stored))
-    else
-        notify(player, "Your Junk Bag is full: " .. link(entry) .. " stays in your bags.")
     end
     return stored
 end
@@ -437,6 +445,89 @@ local function sweep(player)
     return moved
 end
 
+-- The client's bag numbering (bag 0 = backpack, 1-4 = equipped bags; slots from 1) to the server's.
+local function server_pos(bag, slot)
+    if bag == 0 and slot >= 1 and slot <= K.BACKPACK_SLOTS then
+        return K.INVENTORY_SLOT_BAG_0, 22 + slot -- the backpack's slots are 23-38
+    elseif bag >= 1 and bag <= 4 and slot >= 1 then
+        return K.BAG_SLOT_FIRST + bag - 1, slot - 1
+    end
+    return nil
+end
+
+-- A grey stack the player put in by hand (dragged onto the Junk Bag view).
+local function put_by_hand(player, bag, slot)
+    local b, s = server_pos(bag, slot)
+    local item = b and player:GetItemByPos(b, s)
+    if not item then
+        return 0
+    end
+    if not is_grey(item:GetEntry()) then
+        err(player, "Only grey items go in the Junk Bag.")
+        return 0
+    end
+    local stored = collect_item(player, item)
+    if stored == 0 then
+        err(player, "Your Junk Bag is full.")
+    end
+    return stored
+end
+
+-- Junk Bag slot to slot, as the regular bags do: into an empty slot, a merge of the same item by
+-- the stack rules (what does not fit stays), or a swap.
+local function move(player, from, to)
+    local bag = bag_of(player)
+    local a = bag[from]
+    if not a or from == to or to < 1 or to > capacity(player) then
+        return false
+    end
+    local b = bag[to]
+    if not b then
+        bag[to], bag[from] = a, nil
+    elseif b.entry == a.entry then
+        local room = max_stack(a.entry) - b.count
+        if room <= 0 then
+            bag[to], bag[from] = a, b
+        else
+            local n = math.min(room, a.count)
+            b.count = b.count + n
+            a.count = a.count - n
+        end
+    else
+        bag[to], bag[from] = a, b
+    end
+    write_slot(player, bag, from)
+    write_slot(player, bag, to)
+    return true
+end
+
+-- Sells a slot's stack to the selected vendor, as a right-click on a bag item at a vendor does.
+-- No buyback: the stack is gone.
+local function sell_slot(player, slot)
+    local bag = bag_of(player)
+    local s = bag[slot]
+    if not s then
+        return 0
+    end
+    local unit = player:GetSelection()
+    local vendor = unit and unit.ToCreature and unit:ToCreature()
+    if not vendor or (vendor:GetNPCFlags() % (2 * K.NPC_FLAG_VENDOR)) < K.NPC_FLAG_VENDOR
+        or player:GetDistance(vendor) > K.VENDOR_REACH then
+        err(player, "Talk to a vendor to sell from your Junk Bag.")
+        return 0
+    end
+    local price = sell_price(s.entry) * s.count
+    if price <= 0 then
+        err(player, "The merchant doesn't want that item.")
+        return 0
+    end
+    local entry, n = s.entry, s.count
+    s.count = 0
+    write_slot(player, bag, slot)
+    player:ModifyMoney(price)
+    return price
+end
+
 -- New items -------------------------------------------------------------------------------------
 
 -- mod-junk-to-gold sold a stack that is not sellable: take the money back, keep the stack.
@@ -455,8 +546,6 @@ local function reverse(player, rec)
         SendMail("Junk Bag", "Your bags were full, so this came by mail.", player:GetGUIDLow(), 0,
             EV.MAIL_STATIONERY_DEFAULT, 0, 0, 0, rec.entry, rest)
     end
-    local where = stored == rec.stack and "your Junk Bag" or (stored > 0 and "your Junk Bag and bags" or "your bags")
-    notify(player, string.format("%s is kept in %s, not sold (%s returned).", link(rec.entry), where, money_text(price)))
 end
 
 local function sell_self(player, item, rec)
@@ -466,7 +555,7 @@ local function sell_self(player, item, rec)
     if price > 0 then
         player:ModifyMoney(price)
     end
-    notify(player, string.format("%s%s sold for %s.", link(rec.entry), n > 1 and ("x" .. n) or "", money_text(price)))
+    sold_line(player, rec.entry, n, price)
 end
 
 local function settle(player)
@@ -487,6 +576,9 @@ local function settle(player)
             end
         elseif rec.loot > 0 and not sell then
             reverse(player, rec)
+        elseif rec.loot > 0 then
+            -- The module sold it, as it should; its own line is hidden, so report it here.
+            sold_line(player, rec.entry, rec.loot, sell_price(rec.entry) * rec.loot)
         end
     end
 end
@@ -564,6 +656,24 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         later(sender, function(p)
             local n = sweep(p)
             panel(p, "MSG\t" .. (n > 0 and (n .. " items went into your Junk Bag.") or "Nothing to collect."))
+            send_bag(p)
+        end)
+    elseif verb == "PUT" then
+        local bag, slot = math.floor(tonumber(f[2]) or -1), math.floor(tonumber(f[3]) or 0)
+        later(sender, function(p)
+            put_by_hand(p, bag, slot)
+            send_bag(p)
+        end)
+    elseif verb == "MOVE" then
+        local from, to = math.floor(tonumber(f[2]) or 0), math.floor(tonumber(f[3]) or 0)
+        later(sender, function(p)
+            move(p, from, to)
+            send_bag(p)
+        end)
+    elseif verb == "SELL" then
+        local slot = math.floor(tonumber(f[2]) or 0)
+        later(sender, function(p)
+            sell_slot(p, slot)
             send_bag(p)
         end)
     end

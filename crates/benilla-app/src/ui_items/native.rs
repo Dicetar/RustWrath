@@ -121,6 +121,15 @@ impl NativeBagWindow {
             }
             let size = window_size(part_count, self.columns, self.rows);
             let origin = panel_origin(viewport, size, panel, index, self.split);
+            if index == 0
+                && tab_at(
+                    &junk_tabs(origin.x.round(), origin.y.round(), size.y),
+                    cursor,
+                )
+                .is_some()
+            {
+                return true;
+            }
             cursor.x >= origin.x
                 && cursor.x < origin.x + size.x
                 && cursor.y >= origin.y
@@ -243,6 +252,117 @@ fn slots(bags: &std::collections::HashMap<i64, ContainerState>) -> Vec<BagSlot> 
         .filter_map(|bag| bags.get(bag).map(|state| (*bag, state.num_slots)))
         .flat_map(|(bag, count)| (1..=count).map(move |slot| BagSlot { bag, slot }))
         .collect()
+}
+
+// The Junk Bag view (owner request, 2026-12-07; task note
+// `.scratch/project-b/handoffs/2026-12-07-junk-bag.md`). Two tabs over the first panel switch the
+// window between the regular bags and the Junk Bag, a server-side store of grey items
+// (`integrations/ale/rustwrath_junk_bag.lua`). The UI layer's `JunkBag.xml` holds what the server
+// listed and does every action; this window draws its list in the same grid, sorted the same way,
+// and hands it the slot clicks. Kept in the live store, not in `NativeBagWindow`, so a running
+// client takes it as a patch.
+const JUNK_VIEW: &str = "bags.junk_view";
+const JUNK_LIST: &str = "bags.junk_list";
+const JUNK_TAB_HOVER: &str = "bags.junk_tab_hover";
+const TAB_WIDTH: f32 = 30.0;
+const TAB_HEIGHT: f32 = 22.0;
+const TAB_GAP: f32 = 4.0;
+const BAGS_TAB_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_08";
+const JUNK_TAB_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_09";
+
+fn junk_view() -> bool {
+    crate::live::var(JUNK_VIEW, false)
+}
+
+/// The Junk Bag as one bag (key 0) of `cap` slots, and the slot the UI layer has picked up, from
+/// `RustWrathJunkBag_View()`: a first line `cap;held`, then `slot;entry;count;quality;texture`.
+fn parse_junk_list(text: &str) -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
+    let mut lines = text.lines();
+    let mut head = lines.next().unwrap_or("").split(';');
+    let cap = head
+        .next()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0_u32);
+    let held = head
+        .next()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|v| *v > 0);
+    let mut state = ContainerState {
+        name: Some("Junk Bag".to_string()),
+        num_slots: cap,
+        ..Default::default()
+    };
+    for line in lines {
+        let mut fields = line.splitn(5, ';');
+        let mut number = || fields.next().and_then(|v| v.trim().parse::<u32>().ok());
+        let (Some(slot), Some(entry), Some(count), quality) =
+            (number(), number(), number(), number())
+        else {
+            continue;
+        };
+        if slot == 0 || slot > cap || count == 0 {
+            continue;
+        }
+        let texture = fields.next().map(str::trim).filter(|t| !t.is_empty());
+        state.slots.insert(
+            slot,
+            ContainerSlot {
+                texture: Some(
+                    texture
+                        .unwrap_or("Interface\\Icons\\INV_Misc_QuestionMark")
+                        .to_string(),
+                ),
+                count,
+                quality: Some(quality.unwrap_or(0)),
+                item_id: entry,
+                ..Default::default()
+            },
+        );
+    }
+    let mut bags = std::collections::HashMap::new();
+    bags.insert(0, state);
+    (bags, held)
+}
+
+/// What the window shows: the regular bags, or the Junk Bag as last listed.
+fn view_bags(
+    bags: &std::collections::HashMap<i64, ContainerState>,
+) -> std::borrow::Cow<'_, std::collections::HashMap<i64, ContainerState>> {
+    if junk_view() {
+        std::borrow::Cow::Owned(parse_junk_list(&crate::live::var(JUNK_LIST, String::new())).0)
+    } else {
+        std::borrow::Cow::Borrowed(bags)
+    }
+}
+
+/// The Bags (0) and Junk (1) tabs of the first panel: above it, or below when it sits at the top.
+fn junk_tabs(left: f32, top: f32, height: f32) -> [Rect; 2] {
+    let y = if top >= TAB_HEIGHT {
+        top - TAB_HEIGHT
+    } else {
+        top + height
+    };
+    [0, 1].map(|index| {
+        let x = left + PADDING + index as f32 * (TAB_WIDTH + TAB_GAP);
+        Rect::new(x, y, x + TAB_WIDTH, y + TAB_HEIGHT)
+    })
+}
+
+fn tab_at(tabs: &[Rect; 2], cursor: Vec2) -> Option<usize> {
+    tabs.iter().position(|tab| tab.contains(cursor))
+}
+
+/// Calls `RustWrathJunkBag_<name>(<args>)` from `JunkBag.xml`, if the UI layer has it.
+fn junk_call(hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>, name: &str, args: &str) {
+    hosted_vm.run(|script| {
+        if let Some(script) = script {
+            let call =
+                format!("if RustWrathJunkBag_{name} then RustWrathJunkBag_{name}({args}) end");
+            if let Err(error) = script.run(&call) {
+                warn!("junk bag action failed: {error}");
+            }
+        }
+    });
 }
 
 fn grid_rows(count: usize, columns: usize, minimum_rows: usize) -> usize {
@@ -434,9 +554,14 @@ fn append_native_bag_window(
     if !state.open {
         return;
     }
-    let all_entries = sorted_slots(bags.snapshot(), state.sort, |slot| {
-        template_data(&items, slot)
-    });
+    let junk = junk_view();
+    let held = if junk {
+        parse_junk_list(&crate::live::var(JUNK_LIST, String::new())).1
+    } else {
+        None
+    };
+    let view = view_bags(bags.snapshot());
+    let all_entries = sorted_slots(&view, state.sort, |slot| template_data(&items, slot));
     let part_size = all_entries.len().div_ceil(state.split.max(1));
     let viewport = window.single().map_or(Vec2::new(1024.0, 768.0), |w| {
         Vec2::new(w.width(), w.height())
@@ -472,10 +597,72 @@ fn append_native_bag_window(
         ));
         quads.overlays.push(quad(
             Rect::new(left + 1.0, top + 1.0, left + size.x - 1.0, top + 3.0),
-            [0.75, 0.55, 0.22, 1.0],
+            if junk {
+                [0.62, 0.62, 0.62, 1.0]
+            } else {
+                [0.75, 0.55, 0.22, 1.0]
+            },
             native_bag_z(2),
             None,
         ));
+        if panel_index == 0 {
+            let hover = crate::live::var(JUNK_TAB_HOVER, -1_i64);
+            for (index, tab) in junk_tabs(left, top, size.y).into_iter().enumerate() {
+                let active = (index == 1) == junk;
+                let hovered = hover == index as i64;
+                quads.overlays.push(quad(
+                    tab,
+                    if active {
+                        [0.12, 0.15, 0.16, 1.0]
+                    } else if hovered {
+                        [0.09, 0.11, 0.12, 1.0]
+                    } else {
+                        [0.055, 0.07, 0.075, 0.97]
+                    },
+                    native_bag_z(1),
+                    None,
+                ));
+                let accent = if index == 1 {
+                    [0.62, 0.62, 0.62, 1.0]
+                } else {
+                    [0.75, 0.55, 0.22, 1.0]
+                };
+                if active {
+                    quads.overlays.push(quad(
+                        Rect::new(tab.min.x, tab.min.y, tab.max.x, tab.min.y + 2.0),
+                        accent,
+                        native_bag_z(2),
+                        None,
+                    ));
+                }
+                let icon = if index == 1 {
+                    JUNK_TAB_ICON
+                } else {
+                    BAGS_TAB_ICON
+                };
+                if let Some(handle) = assets
+                    .as_deref_mut()
+                    .and_then(|a| a.sprite_texture(icon, &mut images))
+                {
+                    let shade = if active || hovered { 1.0 } else { 0.55 };
+                    quads.overlays.push(quad(
+                        Rect::new(
+                            tab.min.x + 7.0,
+                            tab.min.y + 3.0,
+                            tab.max.x - 7.0,
+                            tab.max.y - 3.0,
+                        ),
+                        if index == 1 {
+                            [shade * 0.8, shade * 0.8, shade * 0.8, 1.0]
+                        } else {
+                            [shade, shade, shade, 1.0]
+                        },
+                        native_bag_z(3),
+                        Some(handle),
+                    ));
+                }
+            }
+        }
         let control_y = top + 9.0;
         let active_sort = sort_mode_index(state.sort);
         for index in 0..SORT_BUTTONS {
@@ -661,10 +848,9 @@ fn append_native_bag_window(
             let x = left + PADDING + col as f32 * (SLOT + GAP);
             let y = top + 32.0 + PADDING + row as f32 * (SLOT + GAP);
             let rect = Rect::new(x, y, x + SLOT, y + SLOT);
-            let item = bags
-                .snapshot()
-                .get(&cell.bag)
-                .and_then(|b| b.slots.get(&cell.slot));
+            let item = view.get(&cell.bag).and_then(|b| b.slots.get(&cell.slot));
+            // The Junk Bag stack the UI layer has picked up shows dimmed, as a locked bag item does.
+            let dim = if held == Some(cell.slot) { 0.45 } else { 1.0 };
             let quality = item.and_then(|v| v.quality).unwrap_or(0).min(6) as usize;
             let colors = [
                 [0.28, 0.30, 0.30, 1.0],
@@ -699,7 +885,7 @@ fn append_native_bag_window(
             {
                 quads.overlays.push(quad(
                     Rect::new(x + 4.0, y + 4.0, x + SLOT - 4.0, y + SLOT - 4.0),
-                    [1.0, 1.0, 1.0, 1.0],
+                    [dim, dim, dim, 1.0],
                     native_bag_z(10),
                     Some(handle),
                 ));
@@ -847,15 +1033,18 @@ fn native_bag_hover(
     let previous = state.hovered;
     let modifiers = modifier_mask(&keys);
     let mut hovered = None;
+    let junk = junk_view();
+    let previous_tab = crate::live::var(JUNK_TAB_HOVER, -1_i64);
+    let mut tab_hovered = -1_i64;
     if state.open {
         if !state.loaded {
             load_layout(&mut state);
         }
         if let Ok(window) = window.single() {
             if let Some(cursor) = window.cursor_position() {
-                let all_entries = sorted_slots(bags.snapshot(), state.sort, |slot| {
-                    template_data(&items, slot)
-                });
+                let view = view_bags(bags.snapshot());
+                let all_entries =
+                    sorted_slots(&view, state.sort, |slot| template_data(&items, slot));
                 let part_size = all_entries.len().div_ceil(state.split.max(1));
                 let viewport = Vec2::new(window.width(), window.height());
                 'panels: for panel_index in 0..state.split {
@@ -871,6 +1060,13 @@ fn native_bag_hover(
                         .collect();
                     let size = window_size(entries.len(), state.columns, state.rows);
                     let origin = panel_origin(viewport, size, panel, panel_index, state.split);
+                    if panel_index == 0 {
+                        let tabs = junk_tabs(origin.x.round(), origin.y.round(), size.y);
+                        if let Some(tab) = tab_at(&tabs, cursor) {
+                            tab_hovered = tab as i64;
+                            break 'panels;
+                        }
+                    }
                     let x = cursor.x - origin.x - PADDING;
                     let y = cursor.y - origin.y - TITLE_HEIGHT - PADDING;
                     if x < 0.0 || y < 0.0 || y >= size.y - PADDING * 2.0 - TITLE_HEIGHT {
@@ -886,8 +1082,7 @@ fn native_bag_hover(
                         continue;
                     }
                     if let Some(cell) = entries.get(row * state.columns + col) {
-                        if bags
-                            .snapshot()
+                        if view
                             .get(&cell.bag)
                             .and_then(|bag| bag.slots.get(&cell.slot))
                             .is_some()
@@ -908,11 +1103,35 @@ fn native_bag_hover(
     // tooltip's `OnTooltipSetItem` compare (`IsModifiedClick("COMPAREITEMS")`) and a release
     // hides it. This window owns the tooltip through `UIParent`, which has no `UpdateTooltip`:
     // without a rebuild on a modifier change the compare never shows.
+    if tab_hovered != previous_tab {
+        crate::live::set_var(JUNK_TAB_HOVER, tab_hovered);
+        match tab_hovered {
+            0 | 1 => junk_call(&mut hosted_vm, "TabTooltip", &tab_hovered.to_string()),
+            _ if hovered.is_none() => hosted_vm.run(|script| {
+                if let Some(script) = script {
+                    let _ = script.run("GameTooltip:Hide()");
+                }
+            }),
+            _ => {}
+        }
+    }
     if previous == hovered && (hovered.is_none() || modifiers == state.hover_modifiers) {
         return;
     }
     state.hovered = hovered;
     state.hover_modifiers = modifiers;
+    if junk {
+        match hovered {
+            Some(cell) => junk_call(&mut hosted_vm, "Tooltip", &cell.slot.to_string()),
+            None if previous.is_some() && tab_hovered < 0 => hosted_vm.run(|script| {
+                if let Some(script) = script {
+                    let _ = script.run("GameTooltip:Hide()");
+                }
+            }),
+            None => {}
+        }
+        return;
+    }
     hosted_vm.run(|script| {
         if let Some(script) = script {
             match hovered {
@@ -922,7 +1141,7 @@ fn native_bag_hover(
                         cell.bag, cell.slot
                     ));
                 }
-                None if previous.is_some() => {
+                None if previous.is_some() && tab_hovered < 0 => {
                     let _ = script.run("GameTooltip:Hide()");
                 }
                 None => {}
@@ -962,7 +1181,9 @@ fn native_bag_input(
         state.dirty = true;
         hosted_vm.run(|script| {
             if let Some(script) = script {
-                let _ = script.run("CloseAllBags()");
+                let _ = script.run(
+                    "CloseAllBags(); if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end",
+                );
             }
         });
         return;
@@ -984,7 +1205,9 @@ fn native_bag_input(
             if let Some(script) = script {
                 // Keep the compatibility API and its event behavior, but remove stock container
                 // frames before the native combined window becomes visible.
-                let _ = script.run("CloseAllBags()");
+                let _ = script.run(
+                    "CloseAllBags(); if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end",
+                );
             }
         });
     }
@@ -1001,6 +1224,20 @@ fn native_bag_input(
             state.currency = script.wrath_currency_view();
         }
     });
+    let junk = junk_view();
+    if junk {
+        // What the UI layer last heard from the server, for this frame and the next draw.
+        let list = hosted_vm.run(|script| {
+            script.and_then(|script| {
+                script
+                    .eval::<String>(
+                        "return RustWrathJunkBag_View and RustWrathJunkBag_View() or '0'",
+                    )
+                    .ok()
+            })
+        });
+        crate::live::set_var(JUNK_LIST, list.unwrap_or_default());
+    }
     let Ok(window) = window.single() else { return };
     let Some(cursor) = window.cursor_position() else {
         return;
@@ -1008,9 +1245,8 @@ fn native_bag_input(
     if !state.loaded {
         load_layout(&mut state);
     }
-    let all_entries = sorted_slots(bags.snapshot(), state.sort, |slot| {
-        template_data(&items, slot)
-    });
+    let view = view_bags(bags.snapshot());
+    let all_entries = sorted_slots(&view, state.sort, |slot| template_data(&items, slot));
     let part_size = all_entries.len().div_ceil(state.split.max(1));
     let viewport = Vec2::new(window.width(), window.height());
     let wheel_delta: f32 = wheel.read().map(|event| event.y).sum();
@@ -1034,6 +1270,27 @@ fn native_bag_input(
         );
         let left = origin.x.round();
         let top = origin.y.round();
+        if panel_index == 0 {
+            if let Some(tab) = tab_at(&junk_tabs(left, top, size.y), cursor) {
+                press.0 = true;
+                let to_junk = tab == 1;
+                if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
+                    if to_junk != junk {
+                        crate::live::set_var(JUNK_VIEW, to_junk);
+                        state.hovered = None;
+                        junk_call(
+                            &mut hosted_vm,
+                            "SetView",
+                            if to_junk { "true" } else { "false" },
+                        );
+                    }
+                } else if buttons.just_released(MouseButton::Left) && payload_held.0 && to_junk {
+                    // A bag item dropped on the Junk tab goes into the Junk Bag.
+                    junk_call(&mut hosted_vm, "Click", "0, \"LeftButton\"");
+                }
+                return;
+            }
+        }
         let inside = cursor.x >= left
             && cursor.x < left + size.x
             && cursor.y >= top
@@ -1148,6 +1405,27 @@ fn native_bag_input(
         let Some(cell) = entries.get(index).copied() else {
             return;
         };
+        if junk {
+            // The Junk Bag's slots act as bag slots: `JunkBag.xml` picks up, drops, moves, takes
+            // out, sells at a vendor, links, and takes in a bag item off the cursor.
+            // As in the bags: a press picks up, a release with a bag item on the cursor places it.
+            if (buttons.just_pressed(MouseButton::Left) && !payload_held.0)
+                || (buttons.just_released(MouseButton::Left) && payload_held.0)
+            {
+                junk_call(
+                    &mut hosted_vm,
+                    "Click",
+                    &format!("{}, \"LeftButton\"", cell.slot),
+                );
+            } else if buttons.just_pressed(MouseButton::Right) {
+                junk_call(
+                    &mut hosted_vm,
+                    "Click",
+                    &format!("{}, \"RightButton\"", cell.slot),
+                );
+            }
+            return;
+        }
         if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
             let chat_linked = hosted_vm.run(|script| {
                 let Some(script) = script else { return false };
@@ -1384,5 +1662,40 @@ mod tests {
         );
         assert_eq!(digit_segment_rect(1).2, DIGIT_SEGMENT);
         assert!(digit_segment_rect(4).1 > digit_segment_rect(0).1);
+    }
+
+    #[test]
+    fn the_junk_list_becomes_one_bag_of_its_capacity() {
+        let (bags, held) = super::parse_junk_list(
+            "16;4\n1;878;3;0;Icon878\n4;555;20;0;Icon555\n17;1;1;0;Beyond\n2;9;0;0;Empty\nbad",
+        );
+        assert_eq!(held, Some(4));
+        let junk = &bags[&0];
+        assert_eq!(junk.num_slots, 16);
+        assert_eq!(
+            junk.slots.len(),
+            2,
+            "beyond the capacity, empty and bad lines are dropped"
+        );
+        assert_eq!(junk.slots[&1].item_id, 878);
+        assert_eq!(junk.slots[&1].count, 3);
+        assert_eq!(junk.slots[&4].texture.as_deref(), Some("Icon555"));
+        assert_eq!(slots(&bags).len(), 16, "the grid shows every Junk Bag slot");
+        let (_, none) = super::parse_junk_list("16;0");
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn the_tabs_sit_above_the_window_or_below_it_at_the_top() {
+        let above = super::junk_tabs(100.0, 200.0, 300.0);
+        assert_eq!(above[0].max.y, 200.0);
+        assert!(above[1].min.x > above[0].max.x);
+        let below = super::junk_tabs(100.0, 0.0, 300.0);
+        assert_eq!(below[0].min.y, 300.0);
+        assert_eq!(
+            super::tab_at(&above, Vec2::new(above[1].center().x, 190.0)),
+            Some(1)
+        );
+        assert_eq!(super::tab_at(&above, Vec2::new(150.0, 250.0)), None);
     }
 }

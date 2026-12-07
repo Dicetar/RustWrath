@@ -1,16 +1,18 @@
 <Ui>
     <!--
         RustWrath's Junk Bag (owner request, 2026-12-07): a second set of bag slots, as many as the
-        regular bags, where the server puts every grey item it does not sell on loot. A "Junk"
-        button beside the backpack switches the open bag windows between the regular bags and the
-        Junk Bag; the same grid shows Junk Bag slot N where regular slot N is (the backpack's
-        slots first, then each equipped bag's).
+        regular bags, where the server puts every grey item it does not sell on loot, silently, as
+        loot lands in a bag. The client's own bag window (`ui_items/native.rs`) has Bags and Junk
+        tabs; the Junk tab shows the Junk Bag in the same grid and hands its slot clicks to
+        `RustWrathJunkBag_Click` below. With the stock bag frames (`-StockUi`), a "Junk" button
+        beside the backpack switches the open bag windows the same way.
 
-        In the Junk Bag view:
-          - right-click a slot: its stack goes back into your regular bags (as much as fits);
-          - left-click a slot: pick it up, then drop it on an alchemy pot slot (or click any bag
-            slot in the regular view to take it out). Right-click anywhere on the bags, switching
-            views, closing the bags or 15 seconds drop it again;
+        In the Junk Bag view, as in the bags:
+          - left-click a slot: pick it up; left-click another Junk slot to move, swap or merge it,
+            a bag slot to take it out, or an alchemy pot slot to use it. It stays on the
+            cursor across a tab switch; right-click, closing the bags or 15 seconds put it back;
+          - drop a bag item on a Junk slot or on the Junk tab: it goes in (grey items only);
+          - right-click a slot: the stack goes into your bags, or at a vendor it is sold;
           - shift-click a slot: link it in chat.
 
         The server script (`integrations/ale/rustwrath_junk_bag.lua`) is authoritative and talks to
@@ -184,26 +186,12 @@
         end
 
         local function junk_click(button, which)
-            local slot, s = junk_of(button)
+            local slot = junk_of(button)
             if not slot then
                 return
             end
-            if which == "RightButton" then
-                if held then
-                    drop()
-                elseif s then
-                    send("TAKE\t" .. slot)
-                end
-            elseif s and IsShiftKeyDown() then
-                local _, link = GetItemInfo(s.entry)
-                if link and ChatEdit_InsertLink then
-                    ChatEdit_InsertLink(link)
-                end
-            elseif held and held.slot == slot then
-                drop()
-            elseif s then
-                pick(slot, s.entry)
-            end
+            -- The same slot actions as the native window's Junk tab (defined below).
+            RustWrathJunkBag_Click(slot, which)
             refresh()
         end
 
@@ -372,10 +360,172 @@
                 if J.junk_view then
                     refresh()
                 end
+            elseif verb == "SOLD" then
+                -- A real sale, in the system colour, where the module's own line would have been.
+                local info = ChatTypeInfo and ChatTypeInfo["SYSTEM"]
+                DEFAULT_CHAT_FRAME:AddMessage(f[2] or "", info and info.r or 1, info and info.g or 1,
+                    info and info.b or 0)
+            elseif verb == "ERR" then
+                if UIErrorsFrame then
+                    UIErrorsFrame:AddMessage(f[2] or "", 1.0, 0.1, 0.1, 1.0)
+                end
             elseif verb == "MSG" then
                 DEFAULT_CHAT_FRAME:AddMessage("|cff9d9d9d[Junk Bag]|r " .. (f[2] or ""))
             end
         end)
+
+        -- mod-junk-to-gold's own "<item> sold for <money>." line is hidden: it cannot tell a sale
+        -- the server script reverses (the item went into the Junk Bag) from a real one. The server
+        -- sends real sales again as SOLD, worded the same.
+        if ChatFrame_AddMessageEventFilter then
+            ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, msg)
+                msg = msg or arg1
+                if type(msg) == "string" and msg:find("^|cff9d9d9d|Hitem:%d+.-|h|r.- sold for .+%.$") then
+                    return true
+                end
+                return false
+            end)
+        end
+
+        -- The native bag window (`ui_items/native.rs`) ------------------------------------------
+        -- Its Junk tab shows the Junk Bag in the same grid as the bags and hands the slot clicks
+        -- here, so the Junk Bag acts as a bag: left-click picks a stack up and a second left-click
+        -- puts it down (another Junk slot moves, swaps or merges it; a bag slot takes it out), a
+        -- bag item dropped on it goes in, right-click takes it out (at a vendor, sells it),
+        -- shift-click links it.
+
+        -- The slot of the bag item on the game's cursor: the locked one holding that item.
+        local function cursor_bag_slot()
+            local kind, id = game_cursor_info()
+            if kind ~= "item" then
+                return nil
+            end
+            for b = 0, (NUM_BAG_FRAMES or 4) do
+                for s = 1, (GetContainerNumSlots(b) or 0) do
+                    local _, _, locked = GetContainerItemInfo(b, s)
+                    local link = locked and GetContainerItemLink(b, s)
+                    if link and link:find("item:" .. id .. ":", 1, true) then
+                        return b, s
+                    end
+                end
+            end
+            return nil
+        end
+
+        local function insert_link(entry)
+            local _, link = GetItemInfo(entry)
+            if not link then
+                return
+            end
+            if ChatEdit_InsertLink then
+                ChatEdit_InsertLink(link)
+            else
+                local e = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow() or ChatFrameEditBox
+                if e then
+                    e:Insert(link)
+                end
+            end
+        end
+
+        -- `cap;held`, then `slot;entry;count;quality;texture` per used slot.
+        function RustWrathJunkBag_View()
+            local out = { J.cap .. ";" .. (held and held.slot or 0) }
+            for slot, s in pairs(J.slots) do
+                local _, _, quality = GetItemInfo(s.entry)
+                out[#out + 1] = slot .. ";" .. s.entry .. ";" .. s.count .. ";" .. (quality or 0) .. ";"
+                    .. item_icon(s.entry)
+            end
+            return table.concat(out, "\n")
+        end
+
+        -- A picked-up stack stays on the cursor across the switch, so it can be put on a bag slot.
+        function RustWrathJunkBag_SetView(junk)
+            if junk then
+                send("HELLO")
+            end
+        end
+
+        function RustWrathJunkBag_Drop()
+            drop()
+        end
+
+        -- `slot` 0 is the Junk tab itself: only a bag item can be dropped there.
+        function RustWrathJunkBag_Click(slot, which)
+            slot = tonumber(slot) or 0
+            local s = J.slots[slot]
+            if game_has_item() then
+                local b, bs = cursor_bag_slot()
+                game_clear()
+                if b then
+                    send("PUT\t" .. b .. "\t" .. bs)
+                end
+                return
+            end
+            if slot == 0 then
+                return
+            end
+            if which == "RightButton" then
+                if held then
+                    drop()
+                elseif s then
+                    send((MerchantFrame and MerchantFrame:IsShown() and "SELL\t" or "TAKE\t") .. slot)
+                end
+            elseif s and IsShiftKeyDown() then
+                insert_link(s.entry)
+            elseif held then
+                if held.slot ~= slot then
+                    send("MOVE\t" .. held.slot .. "\t" .. slot)
+                end
+                drop()
+            elseif s then
+                pick(slot, s.entry)
+            end
+        end
+
+        function RustWrathJunkBag_Tooltip(slot)
+            local s = J.slots[tonumber(slot) or 0]
+            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+            if s then
+                GameTooltip:SetHyperlink("item:" .. s.entry)
+            else
+                GameTooltip:SetText("Junk Bag", 0.62, 0.62, 0.62)
+            end
+            GameTooltip:Show()
+        end
+
+        function RustWrathJunkBag_TabTooltip(tab)
+            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+            if tonumber(tab) == 1 then
+                local n = 0
+                for _ in pairs(J.slots) do
+                    n = n + 1
+                end
+                GameTooltip:SetText("Junk Bag")
+                GameTooltip:AddLine(string.format("%d/%d slots", n, J.cap), 1, 1, 1)
+            else
+                GameTooltip:SetText("Bags")
+            end
+            GameTooltip:Show()
+        end
+
+        -- A picked-up Junk Bag stack put down on a bag slot comes out into the bags; a right-click
+        -- on a bag slot puts it back, as with a bag item on the cursor.
+        local game_pickup, game_use = PickupContainerItem, UseContainerItem
+        function PickupContainerItem(...)
+            if held and not game_has_item() then
+                send("TAKE\t" .. held.slot)
+                drop()
+                return
+            end
+            return game_pickup(...)
+        end
+        function UseContainerItem(...)
+            if held and not game_has_item() then
+                drop()
+                return
+            end
+            return game_use(...)
+        end
 
         -- `/junk`: switch the view (and open the bags); `/junk collect`: sweep the regular bags.
         SLASH_RUSTWRATHJUNK1 = "/junk"
