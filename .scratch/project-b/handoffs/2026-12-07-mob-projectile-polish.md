@@ -70,4 +70,4 @@ pick occluders: transports and some doodads), or a spell missile whose model nam
 - No on-screen "Dodged" / "Guarded" word: floating text on oneself is gated off in the client,
   and the block clip and pass-through are the cue for now.
 
-CI: see the run recorded below.
+CI: main run 47870074614 on 17ce19206, success (check and the new tests).
