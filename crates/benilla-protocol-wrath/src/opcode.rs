@@ -929,6 +929,24 @@ pub const SMSG_BATTLEFIELD_MGR_EJECTED: u16 = 0x4E6; // Opcodes.h:1284
 pub const CMSG_BATTLEFIELD_MGR_EXIT_REQUEST: u32 = 0x4E7; // Opcodes.h:1285
 pub const SMSG_BATTLEFIELD_MGR_STATE_CHANGE: u16 = 0x4E8; // Opcodes.h:1286
 
+
+/// Ticket 04 pass 2 (`docs/baseline/opcode-ledger-v0.md` §5): the login-burst and movement
+/// messages that had no probed wire id. Values are the local AC `Opcodes.h` lines in the
+/// comments. Only `SMSG_INSTANCE_DIFFICULTY` has a decoder today
+/// (`crate::gameplay::wrath_systems::read_instance_difficulty`); the rest are pinned here so a
+/// later decode or a capture check cannot pick a neighbouring id. `SMSG_FEATURE_SYSTEM_STATUS`,
+/// `SMSG_LEARNED_DANCE_MOVES` and `SMSG_SEND_UNLEARN_SPELLS` arrive in the login burst and are
+/// safe to ignore until decoded; the two `CMSG_MOVE_*` probes are server-bound and are not sent
+/// by this client yet.
+pub const SMSG_FEATURE_SYSTEM_STATUS: u16 = 0x3C9; // Opcodes.h:999
+pub const SMSG_SEND_UNLEARN_SPELLS: u16 = 0x41E; // Opcodes.h:1084
+pub const SMSG_LEARNED_DANCE_MOVES: u16 = 0x455; // Opcodes.h:1139
+pub const CMSG_MOVE_FALL_RESET: u32 = 0x2CA; // Opcodes.h:744
+pub const CMSG_MOVE_CHNG_TRANSPORT: u32 = 0x38D; // Opcodes.h:939
+/// The `MSG_` member of the collision-height pair; the server sends `SMSG_MOVE_SET_COLLISION_HGT`
+/// (0x516) and the answer is `CMSG_MOVE_SET_COLLISION_HGT_ACK` (0x517).
+pub const MSG_MOVE_SET_COLLISION_HGT: u32 = 0x518; // Opcodes.h:1334
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -963,5 +981,29 @@ mod tests {
             MSG_BATTLEGROUND_PLAYER_POSITIONS
         );
         assert_ne!(CMSG_MOVE_TIME_SKIPPED, MSG_MOVE_TIME_SKIPPED);
+    }
+
+    /// Ticket 04 pass 2: the messages the pass-1 ledger left unprobed. Values are `Opcodes.h`
+    /// lines in the local AC tree; `SMSG_INSTANCE_DIFFICULTY` is the one with a decoder
+    /// (`read_instance_difficulty`), the others are pinned so a later decode cannot drift onto a
+    /// neighbouring id.
+    #[test]
+    fn pass2_opcode_probes_match_the_azerothcore_table() {
+        assert_eq!(SMSG_INSTANCE_DIFFICULTY, 0x33B); // Opcodes.h:857
+        assert_eq!(CMSG_MOVE_FALL_RESET, 0x2CA); // Opcodes.h:744
+        assert_eq!(CMSG_MOVE_TIME_SKIPPED, 0x2CE); // Opcodes.h:748
+        assert_eq!(CMSG_MOVE_NOT_ACTIVE_MOVER, 0x2D1); // Opcodes.h:751
+        assert_eq!(CMSG_MOVE_CHNG_TRANSPORT, 0x38D); // Opcodes.h:939
+        assert_eq!(SMSG_FEATURE_SYSTEM_STATUS, 0x3C9); // Opcodes.h:999
+        assert_eq!(SMSG_SEND_UNLEARN_SPELLS, 0x41E); // Opcodes.h:1084
+        assert_eq!(SMSG_LEARNED_DANCE_MOVES, 0x455); // Opcodes.h:1139
+        assert_eq!(SMSG_MOVE_SET_COLLISION_HGT, 0x516); // Opcodes.h:1332
+        assert_eq!(CMSG_MOVE_SET_COLLISION_HGT_ACK, 0x517); // Opcodes.h:1333
+        assert_eq!(MSG_MOVE_SET_COLLISION_HGT, 0x518); // Opcodes.h:1334
+
+        // The ids these blocks sit beside: a probe must not share one with a neighbour.
+        assert_ne!(u32::from(SMSG_FEATURE_SYSTEM_STATUS), MSG_MOVE_SET_COLLISION_HGT);
+        assert_ne!(u32::from(SMSG_LEARNED_DANCE_MOVES), CMSG_MOVE_CHNG_TRANSPORT);
+        assert_ne!(u32::from(SMSG_INSTANCE_DIFFICULTY), SMSG_MOVE_SET_COLLISION_HGT);
     }
 }
