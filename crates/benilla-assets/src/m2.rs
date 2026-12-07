@@ -262,7 +262,7 @@ impl AssetLoader for M2ModelLoader {
         };
         // Creature skins fill at the spawn site, so no skin directory or list is passed. Wrath
         // models store geometry in a sibling `Foo00.skin`; the actor route uses LOD 0.
-        let subs = if bytes.get(4..8) == Some(&264u32.to_le_bytes()) {
+        let mut subs = if bytes.get(4..8) == Some(&264u32.to_le_bytes()) {
             let path = ctx.path().path().to_path_buf();
             let stem = path
                 .file_stem()
@@ -284,6 +284,12 @@ impl AssetLoader for M2ModelLoader {
         } else {
             parse_m2_render_submeshes(&bytes, "", &[]).map_err(to_io)?
         };
+        let mut skeleton_raw = parse_m2_skeleton(&bytes).unwrap_or_default();
+        // A playable female body takes the shape of her race's bake, when there is one, and a
+        // bone in each buttock and breast, appended after the file's own: before anything is
+        // built from the skeleton or the skin.
+        let soft_rig = crate::body_shape::female_race(&model_path)
+            .and_then(|race| crate::body_shape::reshape(race, &mut skeleton_raw, &mut subs));
         let bounds = parse_m2_bounds(&bytes).ok();
         // One owner bound for every effect: the reference draws them all after the batches.
         let owner_reach = benilla_formats::m2_owner_reach(&subs);
@@ -358,8 +364,6 @@ impl AssetLoader for M2ModelLoader {
         }
         // The spawn site keeps the casting point lights (`M2Light::casts`).
         let light_defs = parse_m2_lights(&bytes);
-
-        let skeleton_raw = parse_m2_skeleton(&bytes).unwrap_or_default();
 
         let mut emitters: Vec<ModelEmitter> = parse_m2_particle_emitters(&bytes)
             .unwrap_or_else(|e| {
@@ -443,6 +447,15 @@ impl AssetLoader for M2ModelLoader {
             })
             .collect();
         let (skeleton, inverse_bindposes) = build_skeleton(&skeleton_raw);
+        if let Some(rig) = soft_rig {
+            let parents: Vec<i16> = skeleton.joints.iter().map(|j| j.parent).collect();
+            let binds: Vec<Vec3> = skeleton
+                .joints
+                .iter()
+                .map(|j| j.local_translation)
+                .collect();
+            crate::body_shape::register(&parents, &binds, rig);
+        }
         let inverse_bindposes = ctx.add_labeled_asset(
             "inverse_bindposes".to_string(),
             SkinnedMeshInverseBindposes::from(inverse_bindposes),

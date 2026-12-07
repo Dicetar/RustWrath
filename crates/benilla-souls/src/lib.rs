@@ -43,6 +43,7 @@ mod input;
 mod ranged;
 mod retarget;
 mod server;
+mod soft_body;
 mod sfx;
 mod targets;
 
