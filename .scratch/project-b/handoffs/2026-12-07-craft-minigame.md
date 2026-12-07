@@ -199,4 +199,7 @@ Known limits:
 
 ## Verification
 
-CI: pending (the result goes here after the one push).
+CI 47855259612 (commit 37ca65759, origin/main merged in): success. It compiles and the tests
+pass: benilla-app library tests, 6982 passed, 0 failed, 52 ignored. The new
+`the_anvil_window_loads` reports ok, but it is data-gated, so without game data on CI it skips
+rather than loading the window.
