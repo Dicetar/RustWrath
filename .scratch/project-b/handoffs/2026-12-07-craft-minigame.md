@@ -234,6 +234,6 @@ Known limits:
 - Landed: main 42f298bec..4fd3ca2a4 (2026-12-07). Its own main run 47941814977 and the next one
   were cancelled by newer main pushes. The newest run containing it, CI 47943572851 on
   53bce2015, succeeded: benilla-app library tests 6990 passed, 0 failed, 52 ignored.
-- Server: `rustwrath_forge.lua` in `WM_BridgeLabun\lua_scripts` is identical to this branch's
+- Server: `rustwrath_forge.lua` in `WM_BridgeLab/run/lua_scripts` is identical to this branch's
   copy. Server.log: `[rustwrath_forge] 296 anvil objects`, `[rustwrath_forge] loaded`. Nothing
   about the Anvil in Errors.log or ALE.log.
