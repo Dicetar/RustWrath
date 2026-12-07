@@ -67,7 +67,9 @@ pub use collision_height::CollisionHeight;
 /// Spell missiles: the projectile a cast with a `Spell.dbc` Speed above 0 flies at each target.
 mod missile;
 use missile::{attach_missile_models, clear_missiles_at, move_missiles, spawn_missiles};
-pub(crate) use missile::{ClearMissilesAt, MissileMiss, MissileSound, PendingMissiles};
+pub(crate) use missile::{
+    missile_facing, ClearMissilesAt, MissileMiss, MissileSound, PendingMissiles,
+};
 
 /// A WMO-display GameObject's doodad props (a ship's sails), parented under it to ride a transport.
 mod wmo_props;

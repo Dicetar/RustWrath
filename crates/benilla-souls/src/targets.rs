@@ -429,7 +429,13 @@ pub(super) fn resolve_hits(
                 distance.max(0.0)
             );
             if features.hit_stop {
-                let millis = u64::from(hit.hit_stop.0.max(0).unsigned_abs());
+                // The kit's own freeze for this hit, scaled and floored by `[live]`
+                // `hit_stop_scale` (0..3, 1 keeps it) and `hit_stop_min_ms` (0..200, 0 keeps it),
+                // so a hit the kit gives no freeze can still be felt.
+                let scale = config.live_number("hit_stop_scale", 1.0).clamp(0.0, 3.0);
+                let floor = config.live_number("hit_stop_min_ms", 0.0).clamp(0.0, 200.0);
+                let kit_ms = hit.hit_stop.0.max(0) as f32;
+                let millis = (kit_ms * scale).max(floor).round() as u64;
                 stop = stop.max(Duration::from_millis(millis));
             }
             if !link.reporting() && features.engage_on_hit && souls.engaged != Some(guid.0) {

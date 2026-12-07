@@ -20,8 +20,9 @@ random pool has no crit+haste or defense+stamina enchant below T6, so those two 
 T6 and Empower only goes T6 to T7.
 
 Levels: the enchants have no required level (owner, 2026-12-05: any character can use them).
-The roller and the bottle still hand out T6 from level 60 and T7 from 70, through
-`RUSTWRATH_ENCHANT_ROLL_LEVEL` (`rustwrath_enchant_rows.lua`).
+The roller and the bottle hand the full rows out from level 60 (T6) and 70 (T7), and the early
+rows (a third of the stats) from 10 and 20 until then, through `RUSTWRATH_ENCHANT_ROLL_LEVEL` and
+`RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL` (`rustwrath_enchant_rows.lua`, "Early access").
 
 On load, from a deferred world-update event (the rw_native contract's one safe slot):
 1. inserts each `spellitemenchantment_dbc` row that is missing (ids 100610-100617; band
@@ -34,8 +35,6 @@ On load, from a deferred world-update event (the rw_native contract's one safe s
 The loot roller (`rustwrath_random_enchants.lua`) and the bottle (`rustwrath_enchant_bottle.lua`)
 roll up to T7. Running this file again changes nothing.
 ]]
-
-local T6_LEVEL, T7_LEVEL = 60, 70
 
 -- Stat arguments (ItemModType): 4 strength, 7 stamina, 12 defense rating, 32 crit rating,
 -- 36 haste rating. Effects are listed in the same order on both tiers of a family, since the
@@ -54,8 +53,29 @@ local ROWS = {
         stats = { { DEFENSE, 32 }, { STAMINA, 32 } } },
     { id = 100617, tier = 7, class = "ARMOR", name = "Keeper's Balance: +48 Defense, Stamina",
         stats = { { DEFENSE, 48 }, { STAMINA, 48 } } },
+    -- Early rows (rustwrath_enchant_rows.lua, "Early access"): a stat cannot grow with the wearer,
+    -- so these carry a third of the full stats and are handed out from level 10 (T6) and 20 (T7)
+    -- until the full rows take over at 60 and 70. Same stats as the full rows, so the bottle's
+    -- Reroll, Gamble and Empower treat them as the same family.
+    { id = 100674, tier = 6, kind = "early", class = "ANY", name = "Titan's Measure: +16 Strength",
+        stats = { { STRENGTH, 16 } } },
+    { id = 100675, tier = 7, kind = "early", class = "ANY", name = "Titan's Measure: +24 Strength",
+        stats = { { STRENGTH, 24 } } },
+    { id = 100676, tier = 6, kind = "early", class = "ANY", name = "Quickening: +16 Haste Rating",
+        stats = { { HASTE, 16 } } },
+    { id = 100677, tier = 7, kind = "early", class = "ANY", name = "Quickening: +24 Haste Rating",
+        stats = { { HASTE, 24 } } },
+    { id = 100678, tier = 6, kind = "early", class = "ANY", name = "Keen Covenant: +11 Crit and Haste",
+        stats = { { CRIT, 11 }, { HASTE, 11 } } },
+    { id = 100679, tier = 7, kind = "early", class = "ANY", name = "Keen Covenant: +16 Crit and Haste",
+        stats = { { CRIT, 16 }, { HASTE, 16 } } },
+    { id = 100680, tier = 6, kind = "early", class = "ARMOR", name = "Keeper's Balance: +11 Defense, Stamina",
+        stats = { { DEFENSE, 11 }, { STAMINA, 11 } } },
+    { id = 100681, tier = 7, kind = "early", class = "ARMOR", name = "Keeper's Balance: +16 Defense, Stamina",
+        stats = { { DEFENSE, 16 }, { STAMINA, 16 } } },
 }
-local FIRST, LAST = 100610, 100617
+-- The id ranges loaded live: the full rows, then the early rows.
+local RANGES = { { 100610, 100617 }, { 100674, 100681 } }
 
 local STAT_EFFECT = 5 -- ITEM_ENCHANTMENT_TYPE_STAT
 
@@ -90,8 +110,13 @@ local function load_live()
         return nil, "the rw_native bridge is not loaded"
     end
     if type(rw_native_apply_range) == "function" then
-        local ok = rw_native_apply_range("spellitemenchantment_dbc", FIRST, LAST)
-        if ok then
+        local all = true
+        for _, r in ipairs(RANGES) do
+            if not rw_native_apply_range("spellitemenchantment_dbc", r[1], r[2]) then
+                all = false
+            end
+        end
+        if all then
             return #ROWS
         end
     end
@@ -135,7 +160,8 @@ local function ensure()
     if type(RW_ENCHANT_ROWS) == "table" then
         local roll = {}
         for _, row in ipairs(ROWS) do
-            roll[row.id] = row.tier == 6 and T6_LEVEL or T7_LEVEL
+            local first, last = RW_ENCHANT_ROWS.hand_out(row.tier, row.kind)
+            roll[row.id] = last and { first, last } or first
         end
         dropped, drop_why = RW_ENCHANT_ROWS.drop_levels(roll)
     end
@@ -146,8 +172,9 @@ local function ensure()
     if type(RUSTWRATH_ENCHANT_BOTTLE_RELOAD) == "function" then
         RUSTWRATH_ENCHANT_BOTTLE_RELOAD()
     end
-    log(string.format("T6/T7 stat enchants %d-%d: %d rows inserted, %d loaded live, %d added to the pool,"
-        .. " required level removed from %d", FIRST, LAST, inserted, loaded, pooled, dropped or 0))
+    log(string.format("T6/T7 stat enchants %d-%d and early %d-%d: %d rows inserted, %d loaded live, %d added"
+        .. " to the pool, required level removed from %d", RANGES[1][1], RANGES[1][2], RANGES[2][1], RANGES[2][2],
+        inserted, loaded, pooled, dropped or 0))
 end
 
 CreateLuaEvent(ensure, 1000, 1)

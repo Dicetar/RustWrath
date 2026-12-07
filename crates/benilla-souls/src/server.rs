@@ -57,7 +57,8 @@ use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, ObjectStore, SelfGu
 use crate::player::Player;
 use crate::query_cache::Ask;
 use benilla_app::souls::bolts::{
-    BoltArrival, IncomingBolts, DEFAULT_LEAD_CAP_YARDS, DEFAULT_LEAD_SHARE, LEAD_CAP, LEAD_VELOCITY,
+    BoltArrival, BoltDefence, IncomingBolts, BOLT_DEFENCE, DEFAULT_LEAD_CAP_YARDS,
+    DEFAULT_LEAD_SHARE, LEAD_CAP, LEAD_VELOCITY,
 };
 use benilla_app::souls::server::{drain_inbox, PREFIX};
 pub(crate) use benilla_app::souls::SwingMute;
@@ -149,8 +150,8 @@ const REMOTE_MUTE_SECONDS: f32 = 3.0;
 /// At most this many strikes are tracked at once.
 const MAX_STRIKES: usize = 8;
 /// A raised guard takes a projectile whose caster is within this of our facing, either side: a
-/// 120 degree front. ESTIMATE.
-const BOLT_GUARD_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
+/// 120 degree front. ESTIMATE. The flight's look uses the same (`bolts::guard_covers`).
+const BOLT_GUARD_HALF_ANGLE: f32 = benilla_app::souls::bolts::BOLT_GUARD_HALF_ANGLE;
 /// At most this many projectile arrivals wait for judgement at once.
 const MAX_BOLTS: usize = 16;
 /// `AnimationData` stand-ins for a relayed action on another player's body.
@@ -1048,6 +1049,19 @@ pub(super) fn drive_link(
         dodging: false,
         guarding: config.features.guard && souls.guarding,
     };
+    // What a creature bolt arriving now meets, for the flight's look: it passes through the roll
+    // and is blocked by a raised guard, as the judge will most likely say a moment later.
+    let shown_defence = if judging {
+        BoltDefence {
+            dodging: dodged(iframes_span, t),
+            guard_yaw: defence.guarding.then(|| player.facing()),
+        }
+    } else {
+        BoltDefence::default()
+    };
+    if benilla_app::live::var(BOLT_DEFENCE, BoltDefence::default()) != shown_defence {
+        benilla_app::live::set_var(BOLT_DEFENCE, shown_defence);
+    }
     let mut verdicts = Vec::new();
     let mut shown = Vec::new();
     link.strikes
@@ -1156,7 +1170,13 @@ pub(super) fn drive_link(
             "BOLT\t{}\t{}\t{said}",
             arrival.caster, arrival.spell_id
         ));
+        // The server deals a hit or a guard as a melee swing: the swing handler takes it as
+        // this bolt's hit, not a blow (`bolts::take_bolt_landing`).
+        if matches!(said, "hit" | "guard") {
+            benilla_app::souls::bolts::expect_bolt_landing(arrival.caster, t);
+        }
     }
+    benilla_app::souls::bolts::expire_bolt_landings(t);
     link.shown = shown;
     link.outbox.extend(verdicts);
 

@@ -127,9 +127,26 @@ held hit.
    deadline. `benilla-souls` publishes the lead velocity and the cap through the live store
    each frame (`server::bolt_lead`), because the missile system takes no Souls parameters; the
    share and the cap are the `[live]` settings `bolt_lead` (0.5) and `bolt_lead_cap` (3 yd) of
-   `souls.toml`. If it misses, it flies on past the spot for half a second and goes, with no
-   impact visual.
-4. **Judge at the deadline** (plus `DODGE_TOLERANCE_SECONDS`), like a melee strike:
+   `souls.toml`.
+4. **Show it as the judge will say** (2026-12-07). The verdict reaches the server a moment after
+   the arrival, so the flight shows the likely verdict at once (`souls::bolts::bolt_look`), from
+   the defence `benilla-souls` publishes each frame (`souls.bolt_defence`: the i-frame span with
+   the tolerance, and the guard's facing while one is up):
+   - **off our body, or into the roll's i-frames:** no impact and no flinch. It flies on along
+     its heading (`souls::bolts::LooseBolt`, flown by `fly_loose_bolts` in the Souls dispatcher)
+     until its line meets the scenery: an arrow (ammunition, or a missile model named as an
+     arrow) falls under gravity and stays stuck where it lands, as the player's own do; a spell's
+     bolt bursts there (its ground impact). One that meets nothing in `loose_bolt_seconds`
+     (2 s) goes.
+   - **a raised guard facing its caster:** the shield block clip and the spell's impact with no
+     flinch. An arrow glances off the guard, tumbles and sticks where it falls; a spell's bolt
+     is spent.
+   - **a hit:** the stock impact and flinch, and an arrow stays in us, riding the bone it struck
+     (`StuckArrow`, the same follower as the player's arrows in creatures).
+   - A miss the wire already reported keeps the stock arrival on our body.
+   `[live]` settings: `loose_bolt_seconds` (2), `loose_arrow_gravity` (9 yd/s²); the stuck
+   arrows share `arrow_stuck_seconds` and `arrows_stuck` with the player's.
+5. **Judge at the deadline** (plus `DODGE_TOLERANCE_SECONDS`), like a melee strike:
    - a straight bolt that ended farther than `BOLT_HIT_RADIUS_YARDS` (ESTIMATE 1.0) from us:
      `miss`;
    - then `dodge` if the i-frame span covered the arrival;
@@ -143,11 +160,17 @@ held hit.
   dodge or miss removes it up to `BOLT_GRACE_MS` later. Entering combat and losing stealth come
   from the stock hit and are not undone. Stripping riders at once and re-adding them on a hit
   would refresh their durations and need an id the hook doesn't get, so it was not done.
+- **A held hit lands a round trip after the bolt** (the judge's 0.1 s tolerance, then the
+  verdict's trip to the server), up to `BOLT_GRACE_MS` when the verdict is lost. ALE's
+  `DealDamage` sends it as a melee swing; the client notes each `hit`/`guard` verdict it sends
+  and takes that caster's next swing on us as the bolt's hit (`bolts::take_bolt_landing`): no
+  swing clip on the caster, no second flinch (2026-12-07).
 - **Held hits show a 0-damage line in the combat log**, then the real hit as a plain school hit.
   Floating combat text on oneself is not drawn by the client, so nothing flashes on screen.
 - **A miss or resist the server rolls before the hook stays stock**: no hold, nothing to judge.
-- **Homing and instant impacts and the flinch play before the judgement** (the visual is the
-  stock arrival); only the damage waits.
+- **The look is a prediction.** It follows the defence at the arrival; a roll begun within the
+  tolerance after it still judges `dodge` while the bolt was shown striking. Instant spells with
+  no projectile keep the stock impact.
 - **Any creature single-target spell damage goes through the hold**, procs and power burns
   included. Ones the client never saw a missile or GO for get no verdict and land after the
   timeout, up to 600 ms late.

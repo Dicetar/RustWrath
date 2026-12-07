@@ -134,6 +134,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, input::souls_input);
     live::run(world, ranged::ranged_stance);
     live::run(world, ranged::arrow_flight);
+    live::run(world, benilla_app::souls::bolts::fly_loose_bolts);
     live::run(world, ranged::stuck_arrows);
     live::run(world, ranged::crosshair);
     live::run(world, targets::toggle_lock);

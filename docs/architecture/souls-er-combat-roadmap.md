@@ -111,9 +111,9 @@ cursor_keys = ["Escape", "B", "C", "P", "M", "L", "N", "O", "I", "K", "U", "H", 
 | I-frames: an incoming hit in a dodge's i-frames does not stagger | done; with the server script a strike in them is a dodge (no damage) | `combat_playback.rs` | `iframes` |
 | Stagger: an incoming hit interrupts until the attack's first hit | done (kit slice) | `combat_playback.rs` | — |
 | Guard: hold to block, stamina per guarded hit, guard break at zero | done; with the server script a guarded strike deals 30 % | `souls/input.rs` | `guard` |
-| Guard counter: heavy right after a guarded hit | done | `souls/input.rs` | `guard_counter` |
+| Guard counter: heavy right after a guarded hit; the window is 1 s from the guarded hit (`[live]` `guard_counter_seconds`, 0.2..3, owner tuning 2026-12-07) | done | `souls/input.rs` | `guard_counter`; `[live]` `guard_counter_seconds` |
 | Hit detection from the kit's blade (reach, arc, per-hit windows) | done (client test) | `souls/targets.rs` | `hits` |
-| Hit-stop; the player's clips pause for the stop | done | `souls/targets.rs` | `hit_stop` |
+| Hit-stop; the player's clips pause for the stop. The kit's own freeze per hit, times `[live]` `hit_stop_scale` (1) and at least `[live]` `hit_stop_min_ms` (0), so a hit the kit gives no freeze can still be felt (2026-12-07) | done | `souls/targets.rs` | `hit_stop`; `[live]` `hit_stop_scale`, `hit_stop_min_ms` |
 | Camera jolt on a landed hit, for the length of the hit-stop | done; off by default (a jolt on every hit read as a stuttering camera in a melee) | `souls/targets.rs`, `camera_shake.rs` | `hit_shake` |
 | Attack steps at the clip's pace | done, not yet checked in game: an attack's root motion moves the body at the pace its clip moves, no faster than a run (`drive::step_pace`). It was chased at run speed past a quarter-yard deadband, so every stepping swing moved in jolts and the camera with it | `souls/drive.rs` | `root_motion` |
 | Damage: weapon roll × motion value, cleave falloff, blob share | done by the server script; without it a landed hit starts stock melee | `souls/targets.rs`, `souls/server.rs`, `integrations/ale/rustwrath_souls.lua` | `server` (`engage_on_hit` without it) |

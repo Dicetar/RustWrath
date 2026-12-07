@@ -85,7 +85,7 @@ const INFLIGHT_ANIM: u16 = 144;
 /// The missile's orientation for flight direction `f`, the reference's frame (`0x61e2a0`): model
 /// +X along the flight, side = up × dir, up = dir × side, so it never rolls however the flight
 /// pitches. In Bevy, local −Z (wow +X) maps to `f` and local +Y (wow +Z) to that up.
-fn missile_facing(f: Vec3) -> Quat {
+pub(crate) fn missile_facing(f: Vec3) -> Quat {
     let side = Vec3::Y.cross(f);
     if side.length_squared() < 1e-6 {
         // Straight up or down: any roll will do.
@@ -166,7 +166,8 @@ pub(super) struct Missile {
     /// stock.
     bolt: Option<BoltFlight>,
     /// A straight bolt that missed flies on along its last heading for the seconds left, then
-    /// goes: its velocity and the time.
+    /// goes: its velocity and the time. No longer set (a bolt that comes loose of us is a
+    /// `crate::souls::bolts::LooseBolt` now); kept so a live patch keeps this type's layout.
     overshoot: Option<(Vec3, f32)>,
 }
 
@@ -178,8 +179,9 @@ struct BoltFlight {
     straight: Option<Vec3>,
 }
 
-/// A straight bolt that missed flies on this long before it goes.
-const OVERSHOOT_SECONDS: f32 = 0.5;
+/// A creature bolt that comes loose of us flies on at least this fast, yards a second, so a
+/// flight fitted to a near-zero speed still leaves.
+const LOOSE_MIN_SPEED: f32 = 8.0;
 
 /// Whether the Souls judge takes this shot: a creature's harmful bolt that hit us on the wire,
 /// while the judge is on. A straight one starts at `aim`, our body point at launch, led by our
@@ -995,7 +997,8 @@ pub(super) fn move_missiles(
             // The arrival stops the flight sound (`0x61e204`); a relaunch's first step starts it
             // again (`0x61e78f`).
             sounds.write(MissileSound::Stop { entity });
-            if let (Some(bolt), Aim::Unit { .. }) = (missile.bolt, missile.aim) {
+            if let (Some(bolt), Aim::Unit { target, miss, .. }) = (missile.bolt, missile.aim) {
+                use crate::souls::bolts::{BoltLook, LooseBolt};
                 let near = bolt.straight.is_none()
                     || live.distance(aim) <= crate::souls::bolts::BOLT_HIT_RADIUS_YARDS;
                 if let Some(bolts) = out.bolts.as_deref_mut() {
@@ -1006,11 +1009,81 @@ pub(super) fn move_missiles(
                         near,
                     });
                 }
-                if !near {
-                    // Past us: no impact, it flies on along its heading and goes.
-                    let velocity = to_target.normalize_or_zero() * missile.speed;
-                    missile.overshoot = Some((velocity, OVERSHOOT_SECONDS));
-                    continue;
+                // Shown as the judge will most likely judge it (`crate::souls::bolts::bolt_look`).
+                // A miss the wire already reported keeps the stock arrival on our body.
+                let caster_at = units
+                    .get(missile.caster)
+                    .ok()
+                    .map(|(at, ..)| at.translation());
+                let look = match crate::souls::bolts::bolt_look(near, live, caster_at) {
+                    BoltLook::Passed => BoltLook::Passed,
+                    _ if miss.is_some() => BoltLook::Hit,
+                    look => look,
+                };
+                let sticks = missile.parts_spawned
+                    && crate::souls::bolts::sticks_like_arrow(missile.path.as_deref());
+                let heading = to_target
+                    .try_normalize()
+                    .unwrap_or(transform.rotation * Vec3::NEG_Z);
+                let loose = LooseBolt {
+                    born: time.elapsed_secs(),
+                    velocity: heading * missile.speed.max(LOOSE_MIN_SPEED),
+                    spell_id: missile.spell_id,
+                    caster: missile.caster,
+                    sticks,
+                };
+                match look {
+                    BoltLook::Passed => {
+                        // Past us, or through the roll: no impact. It flies on along its heading
+                        // and lands where its line meets the scenery.
+                        commands.entity(entity).remove::<Missile>().insert(loose);
+                        continue;
+                    }
+                    BoltLook::Guarded => {
+                        // The guard takes it: the shield block and the spell's impact, with no
+                        // flinch. An arrow glances off and falls; a spell's bolt is spent.
+                        out.defenses.write(DefenseAnim {
+                            victim: target,
+                            victim_state: BLOCKS,
+                        });
+                        out.impacts.write(CastEvent {
+                            entity: target,
+                            spell_id: missile.spell_id,
+                            kind: CastEventKind::Impact {
+                                weapon_visual: missile.weapon_visual,
+                                wound: false,
+                            },
+                            cast_flags: 0,
+                            item_cast: false,
+                            seq: play_seq.next(),
+                        });
+                        if sticks {
+                            let velocity = crate::souls::bolts::glance_velocity(loose.velocity);
+                            commands
+                                .entity(entity)
+                                .remove::<Missile>()
+                                .insert(LooseBolt { velocity, ..loose });
+                        } else {
+                            commands.entity(entity).despawn();
+                        }
+                        continue;
+                    }
+                    BoltLook::Hit if sticks && miss.is_none() => {
+                        // It strikes, and an arrow stays in us, riding the bone it struck.
+                        arrival_handoff(
+                            &mut missile,
+                            aim,
+                            &units,
+                            &joints,
+                            &mut out,
+                            &mut play_seq,
+                        );
+                        commands.entity(entity).remove::<Missile>().insert(
+                            crate::souls::bolts::StuckArrow::new(time.elapsed_secs(), Some(target)),
+                        );
+                        continue;
+                    }
+                    BoltLook::Hit => {}
                 }
             }
             if arrival_handoff(&mut missile, aim, &units, &joints, &mut out, &mut play_seq) {
