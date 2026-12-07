@@ -145,10 +145,12 @@ const SPELL_WAND_SHOOT: u32 = 5019;
 const SHEATH_MELEE: u32 = 1;
 const SHEATH_RANGED: u32 = 2;
 /// The weapon's base range, yards: a shot from the hip or at a locked unit reaches this far
-/// (the stock ranged spells reach 30 to 35 yards; the script allows 40). `[live]` `shot_range`.
-const RANGE_YARDS: f32 = 35.0;
-/// A manually aimed shot reaches this many times as far (owner, 2026-12-06): 175 yards, about
-/// as far as the client shows units (the script allows 200).
+/// (the stock ranged spells reach 30 to 35 yards). Doubled from 35 (owner, 2026-12-08: "increase
+/// max range for aimed shots and quick shots by x2"); the script allows 80. `[live]`
+/// `shot_range`.
+const RANGE_YARDS: f32 = 70.0;
+/// A manually aimed shot reaches this many times as far (owner, 2026-12-06): 350 yards since the
+/// base was doubled, past what the client shows (the script allows 400).
 const AIM_RANGE_FACTOR: f32 = 5.0;
 /// ESTIMATE: the hip's assist zone, degrees either side of the camera's line across the screen
 /// and up and down it: the middle third of the view or so. `[live]` `hip_zone_across`,
@@ -172,6 +174,10 @@ const WAND_FLIGHT: (f32, f32) = (45.0, 0.0);
 /// [`STRENGTH_PER_LEVEL_FULL`] Strength a level. `[live]` `bow_strength_bonus`.
 const BOW_STRENGTH_BONUS: f32 = 0.2;
 const STRENGTH_PER_LEVEL_FULL: f32 = 10.0;
+/// ESTIMATE: a full draw with full Strength and ammunition of the shooter's level falls with
+/// this much less gravity; a bare full draw with half of it ([`draw_lift`]). `[live]`
+/// `draw_lift`.
+const DRAW_LIFT: f32 = 0.4;
 /// ESTIMATE: a wand's bolt flies this share faster for each whole multiple of the level's
 /// expected Intelligence the caster has over it (slower under it), by no more than the span
 /// either way. `[live]` `wand_speed_span`.
@@ -504,16 +510,41 @@ fn projectile(ranged: Option<(u8, u8)>) -> Option<(&'static str, f32, f32)> {
 /// What `ranged` looses for the character of `store` now: its launch speed, yards a second
 /// (the `[live]` setting, a bow's Strength and a wand's Intelligence in), and its gravity,
 /// yards a second squared. The shot and the reticle's sight of it go by the same numbers.
-fn launch(config: &SoulsConfig, ranged: Option<(u8, u8)>, store: &ObjectStore) -> (f32, f32) {
+fn launch(
+    config: &SoulsConfig,
+    ranged: Option<(u8, u8)>,
+    store: &ObjectStore,
+    items: &Items,
+    drawn: f32,
+) -> (f32, f32) {
     let (name, speed, gravity) = projectile(ranged).unwrap_or(("arrow", 90.0, 0.0));
     let mut speed = config
         .live_number(&format!("{name}_speed"), speed)
         .clamp(10.0, 600.0);
+    let level = store.0.unit_level().unwrap_or(1);
+    // What flies: the ammunition, or a thrown weapon itself.
+    let flown = match ranged {
+        Some((_, THROWN)) => store.0.player_visible_item_entry(RANGED_SLOT),
+        _ => store.0.player_ammo_id(),
+    };
+    let tier = flown
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, Ask::Read))
+        .map_or(0.0, |template| {
+            template.item_level as f32 / level.max(1) as f32
+        });
+    let strength = store.0.unit_stat(STAT_STRENGTH).unwrap_or(0) as f32
+        / (level.max(1) as f32 * STRENGTH_PER_LEVEL_FULL);
     let gravity = config
         .live_number(&format!("{name}_gravity"), gravity)
         .max(0.0)
-        * GRAVITY_YARDS;
-    let level = store.0.unit_level().unwrap_or(1);
+        * GRAVITY_YARDS
+        * draw_lift(
+            drawn,
+            strength,
+            tier,
+            config.live_number("draw_lift", DRAW_LIFT),
+        );
     match ranged {
         Some((ITEM_CLASS_WEAPON, BOW)) => {
             speed *= 1.0
@@ -595,6 +626,17 @@ fn flight_strike(
         }
     }
     None
+}
+
+/// The share of its gravity a shot drawn `drawn` (0 to 1) keeps: a full draw flies flatter
+/// (owner, 2026-12-08: "give a full draw a bit less curve ... with str and arrow type/level"). A
+/// full draw sheds half of `cap` for itself, and up to a quarter more each for `strength` (the
+/// share of [`STRENGTH_PER_LEVEL_FULL`] Strength a level) and for `tier` (the ammunition's,
+/// or the thrown weapon's, item level over the shooter's), both capped at 1. A weaker draw
+/// sheds in proportion.
+fn draw_lift(drawn: f32, strength: f32, tier: f32, cap: f32) -> f32 {
+    let share = 0.5 + 0.25 * strength.clamp(0.0, 1.0) + 0.25 * tier.clamp(0.0, 1.0);
+    1.0 - drawn.clamp(0.0, 1.0) * cap.clamp(0.0, 0.9) * share
 }
 
 /// The share Strength adds to a bow's launch speed: `cap` at [`STRENGTH_PER_LEVEL_FULL`]
@@ -808,6 +850,7 @@ pub(super) fn crosshair(
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     aim: (Units, RelationWorld),
     me: Query<(&Wielded, &ObjectStore), With<SelfPlayer>>,
+    items: Res<Items>,
     scenery: bolts::Scenery,
     heads: (
         Query<&Transform>,
@@ -885,7 +928,13 @@ pub(super) fn crosshair(
             .map(|point| point.distance(from));
         let toward = aim_toward(from, dir, reach, [scenery_at, body_at]);
         let (speed, gravity) = me.single().map_or((90.0, 0.0), |(wielded, store)| {
-            launch(&config, wielded.ranged, store)
+            launch(
+                &config,
+                wielded.ranged,
+                store,
+                &items,
+                progress.unwrap_or(0.0),
+            )
         });
         // The bodies as the flight strikes them: upright capsules, feet to overhead anchor.
         let capsules: Vec<(Vec3, f32, f32)> = units
@@ -1390,7 +1439,7 @@ pub(super) fn ranged_stance(
     }
     *last_shot = t;
     // What flies: its launch speed and its gravity, and what it looks like.
-    let (speed, gravity) = launch(&config, wielded.ranged, store);
+    let (speed, gravity) = launch(&config, wielded.ranged, store, &items, strength);
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
         Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
@@ -1924,6 +1973,29 @@ mod tests {
             "bounded below"
         );
         assert_eq!(wand_speed(5, 80, 0.0), 1.0, "no span, no change");
+    }
+
+    /// A fuller draw falls less, and more so with Strength and better ammunition.
+    #[test]
+    fn a_full_draw_flies_flatter() {
+        assert_eq!(
+            draw_lift(0.0, 1.0, 1.0, 0.4),
+            1.0,
+            "a snap shot falls as it did"
+        );
+        assert!(
+            (draw_lift(1.0, 0.0, 0.0, 0.4) - 0.8).abs() < 1e-6,
+            "a bare full draw"
+        );
+        assert!(
+            (draw_lift(1.0, 1.0, 1.0, 0.4) - 0.6).abs() < 1e-6,
+            "all of it"
+        );
+        assert!((draw_lift(1.0, 5.0, 3.0, 0.4) - 0.6).abs() < 1e-6, "capped");
+        assert!(
+            (draw_lift(0.5, 0.0, 0.0, 0.4) - 0.9).abs() < 1e-6,
+            "half a draw"
+        );
     }
 
     /// An unguided arrow falls under its gravity and flies straight with none.

@@ -247,10 +247,10 @@ K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true, [19] = tru
 K.SUBCLASS_WAND = 19
 K.SCHOOL_ARCANE = 6               -- a wand whose school cannot be read strikes as this
 -- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
--- client's manual aim) five times that (owner, 2026-12-06). The client holds 35 and 175; these
--- allow for the target's and the wire's drift.
-K.SHOT_HIP_RANGE_YARDS = 40
-K.SHOT_RANGE_YARDS = 200
+-- client's manual aim) five times that (owner, 2026-12-06). Both doubled 2026-12-08 (owner): the
+-- client holds 70 and 350; these allow for the target's and the wire's drift.
+K.SHOT_HIP_RANGE_YARDS = 80
+K.SHOT_RANGE_YARDS = 400
 -- ESTIMATE: a new draw may begin this share of the weapon's attack time after the last shot, and
 -- never sooner than the floor; the draw itself is the rest of a shot's time (0.6 and 500 ms
 -- until 2026-12-06, when a shot was a press).
