@@ -1,5 +1,7 @@
 # 20 — Render and animate a route WotLK actor
 
+**Status (2026-12-07 variant-ledger completion):** Partly done — the three source tickets are landed and re-verified on `origin/main` `19bfaddd4`: v264 per-sequence track windows (`crates/benilla-m2/src/track.rs:436,493` tests), M2 parse diagnostics (`crates/benilla-m2/src/error.rs:41`), and the compatibility ledger, now extended with the route actor/player-variant rows and a diagnostics section (`docs/architecture/m2-variant-ledger.md`). Only the owner's base-profile visual run remains.
+
 **Status (2026-12-04 audit):** Partly done — the base-profile Kobold Vermin display test landed (`943748272`, `c1d9fd830`; `crates/benilla-assets/src/lib.rs:618-690`) and external `.skin` loading is implemented (`crates/benilla-assets/src/m2.rs:272-283`), but all five acceptance items still need the owner's visual run. Source tickets remain: v264 track key windows, M2 error diagnostics and the M2 variant ledger. Several hashes cited in the body (`7948ff536`, `40301815c`, `a453bc19a`, `78622e362`, `15c0ff7aa`, `1893640a9`) are not on `origin/main`; cite the landed pair above.
 
 **Status:** ready-for-agent
