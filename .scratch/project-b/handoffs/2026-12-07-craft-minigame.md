@@ -90,6 +90,30 @@ with every chance landing the best Finish is 70 (Masterwork just reachable); tak
 is 44 (Fine). With two scrap folds the numbers were 85 and 60. So Fine is a matter of play and
 Masterwork needs a gamble or scrap and a gamble.
 
+### The window (owner request 2026-12-07: an action bar and gauges)
+
+The owner asked for the window to look like FFXIV's crafting window. Its art, icons and exact
+layout can't be copied, so the owner picked "an action bar and gauges in our game's style":
+
+- Top: the icon of the item the current Finish would make (hover for its tooltip) with the tier
+  name, and a step counter.
+- Two large gauges: Shape and Finish. Finish has tier marks with the tier names under them, lit
+  once reached. The hovered or picked action's gain shows as a lighter strip after the fill.
+- Side panel: Integrity as pips (one per 10). The pips the previewed action would cost turn red,
+  and the pips it would mend show faint green. Grit as a bar, with the cost shown beside it. Heat
+  as a three-segment strip from dark red to yellow-white. Scrap folded and held.
+- A preview panel: the hovered action, else the picked one. It shows the costs, then the state
+  after a hit and after a miss, and whether it finishes or cracks the piece.
+- The action bar: eight square icon buttons (stock WoW item and spell icons: Blacksmith Hammer,
+  Heavy Copper Maul, grinding and sharpening stones, Copper Bar, frost and fire, Broken Cog). Each
+  shows its Grit cost and its chance. A rim marks it:
+  - green: it would finish the piece;
+  - orange: it finishes on a hit;
+  - red: it could crack the piece;
+  - gold: it is the picked action.
+  Unusable actions are greyed. The action's name sits under its button.
+- One click picks an action. Strike (or a second click on the same action) sends it.
+
 ### Messages (addon whispers to oneself, prefix RWFORGE)
 
 - Client → server: `HELLO`/`OPEN` (recipes and the open piece), `START <recipe>`,
@@ -145,6 +169,9 @@ nothing goes in `server-rebuild-batch.md`.
   refusals (short a bar, low skill, no anvil) and QUIT; scrap from the Junk Bag and its limit; and
   the exhaustive tuning search. The mock models ALE's calls as the other scripts use them, not
   the real server.
+- The window's Lua, run in lupa against no-op stub widgets (a scratch harness, not committed),
+  goes through recipe, state, hover, pick, a second-click strike, a new state and DONE with no
+  runtime error, and sends `ACT <sid> 1 sledge`.
 - Lua syntax: `rustwrath_forge.lua` and the Lua inside `Forge.xml` compile in Lua 5.2 (lupa);
   `Forge.xml` parses as XML. `rustfmt --check` is clean on the two Rust files.
 - **Not run:** the server (nothing deployed), the client, Cargo locally. CI result below.
@@ -182,7 +209,8 @@ Known limits:
 3. Walk to an anvil (e.g. in Goldshire or Stormwind's Dwarven District), `/forge` again: Start is
    on. Click it: the bars and stone leave the bags (Junk Bag first). The window shows Shape 0/60,
    Finish 0/100 with two tier marks, Integrity 60/60, Grit 100/100 and Heat white-hot.
-4. Click Sledge Strike without striking: the box below reads "80% it lands: Shape 30/60 ...
+4. Hover Sledge Strike: the Shape gauge shows a lighter strip for +30, two Integrity pips turn
+   red and Grit shows -10. Click it once (gold rim), and the preview box reads "80% it lands: Shape 30/60 ...
    / 20% it misses: Shape 0/60 ...". Nothing changes until you click Strike.
 5. Strike a few actions. Each changes the meters, and a log line says what happened ("Planish
    glances off: Finish +3."). Rows that would finish the piece read "finishes the piece"; rows that
