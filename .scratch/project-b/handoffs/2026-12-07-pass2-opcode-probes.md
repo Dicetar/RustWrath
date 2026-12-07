@@ -35,8 +35,12 @@ the external `wow_world_messages` crate, which no agent in this loop can run.
   its line in the code comment and the test.
 - `read_instance_difficulty` and `InstanceDifficulty` read directly before writing the fixture;
   the test module's `u32b` helper and the derive set confirmed.
-- Not compiled locally and not run: no `cargo`, no client, no server. The single push runs CI;
-  its result is recorded below once read.
+- Not compiled locally and not run: no local `cargo`, no client, no server. CI run
+  `47735746323` (the final push) compiles and passes `benilla-protocol-wrath`'s library tests:
+  176 passed, 0 failed, 1 ignored, including `opcode::tests::pass2_opcode_probes_match_the_azerothcore_table`
+  and `gameplay::wrath_systems::tests::instance_difficulty_reads_both_words_and_refuses_a_short_body`.
+  The first two runs failed on rustfmt and on a `u16`/`u32` compare in the new test; both were
+  fixed on this branch (runs `47734930761` and `47735174579`, kept as history).
 
 ## What is left
 
