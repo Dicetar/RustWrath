@@ -1,5 +1,7 @@
 # 18 — Inventory the complete stock replacement gate
 
+**Status (2026-12-07 ledger re-check):** Partly done — the fixed 32-row denominator was re-read against `origin/main` `19bfaddd4`: **WORKING 0 · PARTIAL 31 · BROKEN 1** (D03: Spellwright, retired by the owner on 2026-12-05) **· UNKNOWN 0**. Per-row current evidence and the exact missing piece are in "2026-12-07 ledger re-check" below. No acceptance box is checked: no row has owner-recorded visible or receiver evidence.
+
 **Status (2026-12-04 audit):** Partly done — the ledger exists and now has a fixed 32-row L2/L3 denominator plus later reconciliations, but the published state is WORKING 0 · PARTIAL 25 · BROKEN 3 · UNKNOWN 4 (2026-11-05) and all acceptance boxes remain unchecked; the 2026-11-29 and 12-02 sections close several rows at source without changing the live status.
 
 **Status:** ready-for-agent
@@ -36,6 +38,74 @@ Execution checks described above are acceptance requirements, not authorization.
 
 Handoff: exact source identity and changed paths; externally visible behavior; evidence actually collected; unresolved acceptance; next dependent slice. Close only after acceptance is supported. See [the completion plan](D:/WOW/PROJECT_B_COMPLETION_PLAN.md) for the mandatory full stock-client replacement release gate.
 
+## 2026-12-07 ledger re-check (32 rows)
+
+Read-only re-check of the fixed 32-row denominator (F01–F17, D01–D15) against `origin/main` at
+`19bfaddd4`, after the 2026-11-05 addendum and the 2026-11-29/12-02 reconciliations. Source was
+read; no Cargo, client, server or database command was run. **Counts now: WORKING 0 · PARTIAL 31 ·
+BROKEN 1 · UNKNOWN 0 of 32.** The 2026-11-05 headline (PARTIAL 25 · BROKEN 3 · UNKNOWN 4) is
+superseded: the same 32 rows were reconciled to PARTIAL 32 on 2026-11-10 in the release matrix's
+Wave 1/2 delta, and this pass corrects the one row that can no longer be PARTIAL.
+
+No row becomes WORKING here: none has owner-recorded visible or receiver evidence. Every PARTIAL
+row below has an integrated source path; each missing piece is the named owner-run or two-client
+check.
+
+Paths: `app/` = `crates/benilla-app/src`, `wire/` = `crates/benilla-protocol-wrath/src`,
+`ui/` = `crates/benilla-ui/src/script`.
+
+| Row | Behavior | State | Current source evidence | Exact missing piece |
+|---|---|---|---|---|
+| F01 | Startup, account, character | PARTIAL | `app/wrath.rs:4907` `wrath_login_admission`, `:1514` `wrath_pick_admission`, `:197` `login_generation`; `wire/world.rs:159` `auth_session`; `wire/gameplay.rs:6536` `parse_char_enum`; `app/wrath.rs:16424` `roster_from` | Owner run: wrong password, realm select, roster refresh, create/cancel, relog; one selected GUID and a fresh world. |
+| F02 | Replicated world and appearance | PARTIAL | `wire/reducer.rs:324` `reduce_update_object`; `app/wrath.rs:17403` `build_digest`, `:14260` `wrath_apply_world`; `WrathStreamed` spawned `:14199`, consumed `:14303`; `app/entities/equipment/spawn.rs:214` `spawn_slot` | Owner run: create/update/remove/target/visibility on screen, and reconnect restores body and gear. |
+| F03 | Assets, rendering and audio | PARTIAL | `benilla-assets/src/profile_source.rs:1055` `open_profile_chain` (the old `read_profile_sync` no longer exists); `benilla-world/src/terrain_stream.rs:245,433,898` colliders; `app/sound/liquid_loop.rs:114` `drive_liquid_loops` | Owner run: same-coordinate base vs wm-hd screenshot/audio; missing asset shows a diagnosable fallback. |
+| F04 | Input and movement | PARTIAL | `app/player/movement_net.rs:122` `stream_self_movement`; `app/wrath.rs:16245` `wrath_move_packet`, `:16029` `consume_wrath_position`; `wire/session.rs:613` `take_pending_teleport_acks` | Owner run: walk/stop/turn/jump, forced root/knockback/port, reconnect at the server pose. |
+| F05 | Combat, resources and death | PARTIAL | `app/spell/cast_send.rs:732` `send_spell_cast`; `wire/gameplay.rs:4938` `read_cast_failed`, `:5060` `read_spell_start_payloads`, `:5087` `read_spell_go_payloads`; `app/wrath.rs:8927` `repop_request`, `:8946` `resurrect_response`; `app/ui_script/mod.rs:453` power feed | Owner run: one pinned fight and spell, a refused cast, death → release → resurrect, XP on relog. |
+| F06 | Pets, possession and companions | PARTIAL | `wire/gameplay.rs:995` `encode_pet_action`; `app/ui_talent.rs:404` `build_pet_talent_views`; `ui/wrath_natives.rs:3833` `GetPossessInfo` is now state-backed (the 2026-11-21 "empty possession" note is stale) | Owner run: pet follow/attack/dismiss, stable swap, reconnect; mind-control/charm for the possession bar. |
+| F07 | Items, services and economy | PARTIAL | `app/wrath_inventory.rs` 28 bank slots/bags 5–11; `app/wrath.rs:13935` `push_player_inventory_fields`, `:8372` `wrath_mail_list`, `:8339` `wrath_trade_extended`; `wire/gameplay/economy.rs:197` `socket_enchant` | Two-client/receiver check: bank slot 28 and seventh bag, a 12-attachment mail, a socketed trade, relog. |
+| F08 | Character progression | PARTIAL | `wire/gameplay.rs:971` `encode_learn_talent`, `:711` glyph word; `app/ui_talent.rs:40` `WrathTalentState`; `ui/talent.rs:136` `WrathTalentUiState` | Owner run: talent spend/refusal, spec switch, glyphs, and XP award/rollover on relog. |
+| F09 | Professions | PARTIAL | `app/ui_tradeskill.rs:43` `open_trade_skill`, `:157` `drain_trade_skill`, `:106` `reset_crafts_on_world_enter`, `:84` `fold_dying_vm_repeat` | Owner run: learn, gather, craft, shortage refusal, interrupted repeat, reconnect. |
+| F10 | Quests, loot, world interaction | PARTIAL | `wire/gameplay.rs:523` `questgiver_accept`, `:5914` `read_quest_details`, `:6280` `read_loot_response`, `:572` `autostore_loot_item`; `app/ui_quest/net.rs:25` `on_objective_kill` | Owner run: McBride, Kobold Camp Cleanup, first loot, one reward, refusal, reconnect persistence. |
+| F11 | Social and group | PARTIAL | `app/wrath.rs:5617` `chat_type_112`, `:7959` `wrath_party_stats`, `:7930` `wrath_group_list_events`; `app/ui_social/mod.rs:722` `WhoisText` | Two-client check: message/refusal, party form/leader/ready check/leave, whois and guild. |
+| F12 | Instances, queues and PvP | PARTIAL | `ui/wrath_natives.rs:3577` `SetLFGDungeon` and the LFG/vehicle command set; `wire/gameplay/wrath_systems.rs:711` `LfgProposalUpdate`; tests `ui/wrath_natives.rs:6293,7055` | Two-client check: Dungeon Finder join/decline/accept/enter, leave, reconnect; BG queue and score. |
+| F13 | Expansion mechanics | PARTIAL | `ui/wrath_natives.rs:2896` `CalendarGetDate`, `:3337` `GetRuneType`; `wire/gameplay/wrath_systems.rs:1865` vehicle seat/exit; tests `:7085–7149` | Owner run: DK runes, calendar invite/refresh, vehicle seat/exit. |
+| F14 | Stock UI and addon host | PARTIAL | `app/ui_script/lifecycle.rs:495` `run_pending_reload`; `ui/secure.rs:5,29` secure templates, `:7` `RegisterStateDriver` | Owner run: `/reloadui` with saved variables, a disabled addon, a protected action and a pending reward. |
+| F15 | Controls, macros and settings | PARTIAL | `wire/gameplay.rs:963` `set_action_button`; `app/ui_action/drain.rs:542`; `app/spell/net.rs:51` `ActionButtonsPending`, tests `:4577,4582` | Owner run: high slot set/clear, spec switch, macro, binding change, relog two characters. |
+| F16 | Installed extensions, WM and live changes | PARTIAL | `ui/addon_message.rs:110` WHISPER/`SELF_WHISPER`; `app/wrath.rs:11261` `MulticlassRequest`/`MulticlassPoll`, `ui/multiclass.rs:47`; WMBridge channel join in `ui/channel.rs`. Spellwright is **retired** (owner decision 2026-12-05, `docs/baseline/owner-decisions.md:101`): `WM_FORGE3` and its chunking are gone | Live receiver round-trips for WMBridge, WM_Multiclass and WMQuestieCompat; the Spellwright half is no longer a target. |
+| F17 | Operational quality and Windows delivery | PARTIAL | `tools/launch-client.ps1`; `app/quest_trace.rs:7778` `History::export` | Owner run: cold/offline start, clean install, upgrade, interrupted activation, rollback, route. |
+| D01 | WMBridge HELLO/TOWM/stone, self-whisper, kill reporting | PARTIAL | `ui/addon_message.rs:600` `wmbridge_self_whisper_hello_and_kill_events`; `app/ui_script/wrath_combat_log_feed.rs` | Live receiver capture of HELLO/KILL on the installed server. |
+| D02 | WM_Multiclass request/poll contract | PARTIAL | `ui/wrath_natives.rs:5717` world/glue round-trip test, `:6449` installed-contract test | Live round-trip against `MulticlassTransport.cpp`. |
+| D03 | Spellwright quote/purchase/configure and painted buttons | **BROKEN** | Retired by the owner on 2026-12-05: `docs/baseline/owner-decisions.md:101-109`; `WM_FORGE3` and `wm_spellmaking_self_whisper_round_trip` no longer exist | Not a build target. The row should be removed from the denominator by the owner/integrator, or replaced by a new live-change subject (tickets 10/30). |
+| D04 | WMQuestieCompat over Questie-335 9.5.1 | PARTIAL | `ui/wrath_natives.rs:6494` suppression test; `ui/quest_log.rs` 3.3.5 `GetQuestLogTitle` order | Live `/reload` check with Questie loaded. |
+| D05 | Bagnon 2.13.3 inventory/bank | PARTIAL | `ui/wrath_natives.rs:6556` seven-tuple test; `ui/container.rs` seven values | Live Bagnon bank/bag check. |
+| D06 | Bartender4 action/stance/pet bars | PARTIAL | `ui/secure.rs:923` `bartender4_secure_state_driver_surface`; `ui/action.rs`, `ui/shapeshift.rs`, `ui/pet.rs` | Live Bartender4 load, bar visibility, stance and drag. |
+| D07 | Action slots 1–144 and dual-spec state 0/1/2 | PARTIAL | `app/spell/net.rs:4577` state-two test, `:4582` 144-cap test; `ActionButtonsPending` `:51` | Live spec switch and relog. |
+| D08 | Account vs per-character keybindings and 18+18 macros | PARTIAL | `app/bindings/store.rs:158` diff round-trip test; `app/macros.rs`, `app/ui_macro/store.rs` | Relog two characters; one account binding, one character override, one macro per scope. |
+| D09 | `ReloadUI`, SavedVariables, addon enable state | PARTIAL | `app/ui_script/addons.rs:3017` enable-state test, `:3147` saved-variables test; save order in `app/ui_script/lifecycle.rs` | Reload with Bagnon/Bartender saved variables, one disabled addon and a pending quest. |
+| D10 | Pet, talent and stable inbound | PARTIAL | `app/ui_talent.rs:1003` talents test, `:1076` pet talent tab; `ui/wrath_natives.rs:6164` dual-spec/glyph test | Live spec switch and pet order. |
+| D11 | Economy inbound: bank, trade, mail, auction | PARTIAL | `wire/gameplay/economy.rs:1019` `mail_list_reads_rows_bodies_and_attachments` (the earlier app-level test name is gone; the app mapper test is `app/lib.rs:616`); `app/lib.rs:685` trade extended test | Two-client receiver check: 12-attachment mail and a socketed trade. |
+| D12 | Social inbound: party, who, friend, channel, guild | PARTIAL | `wire/gameplay/social.rs:1305` `party_member_stats_full_reads_every_defined_bit` (renamed from the 32-bit-HP test name); `app/ui_social/mod.rs:722` whois | Two-client party check. |
+| D13 | LFG and battleground wire | PARTIAL | `ui/wrath_natives.rs:6293` LFG/vehicle state test, `:7055` `lfg_join_sends_from_the_lfd_frame`; `wire/gameplay/wrath_systems.rs` LFG readers | Two-client Dungeon Finder queue. |
+| D14 | Calendar, rune and vehicle wire and natives | PARTIAL | `ui/wrath_natives.rs:7085` calendar test, `:7104` rune test, `:7124` vehicle test | Live DK rune, calendar and vehicle verification. |
+| D15 | `wrath_natives.rs` real state vs stubs | PARTIAL | `ui/wrath_natives.rs:7146` rune/calendar/vehicle test, `:4694` real player/pet/title test; tracked achievements now real (`:4824`) | `GetArenaTeam` is still an intentional empty shape (`ui/wrath_natives.rs:928`, nil + 21 zeros) until arena-team roster packets exist. |
+
+### Corrections this pass makes to the older text
+
+- The 2026-11-05 counts (25/3/4) predate the 2026-11-10 Wave 1/2 reconciliation of the same rows.
+  The current answer is 0 WORKING, 31 PARTIAL, 1 BROKEN, 0 UNKNOWN.
+- F03: `read_profile_sync` no longer exists anywhere under `crates/`; `open_profile_chain`
+  (`benilla-assets/src/profile_source.rs:1055`) and `Profile::open` are the reader entry points.
+- F06: the "possession empty" wording is stale; `GetPossessInfo` and `IsPossessBarVisible` are
+  state-backed (`ui/wrath_natives.rs:3833`), and `build_wrath_talent_views` is now
+  `build_pet_talent_views` (`app/ui_talent.rs:404`).
+- F16/D03: Spellwright is retired, not merely unverified. `WM_FORGE3` and
+  `wm_spellmaking_self_whisper_round_trip` are absent from the tree (grep, whole `crates/`).
+- D11/D12: the app-level test names the 2026-11-05 table cites no longer exist; the covering
+  tests moved into `benilla-protocol-wrath` and were renamed (`mail_list_reads_rows_bodies_and_attachments`,
+  `party_member_stats_full_reads_every_defined_bit`). The rows still have focused coverage.
+- F17: `History::export` is at `app/quest_trace.rs:7778`, not the older line the matrix implied.
+- D15: tracked achievements have real state; `GetArenaTeam` is the one remaining named stub.
+
 ## Inventory family (R06)
 
 Source-level package A (2026-11-05, stacked on `47cba738`): the typed Wrath inventory owner
@@ -53,8 +123,8 @@ Evidence: SOURCE-OBSERVED only. Not compiled, not focused-checked, not receiver-
 visible gameplay. Acceptance boxes stay unchecked. Runtime acceptance needs an owned character
 with an item in bank slot 25 and a bag in bank bag slot 7 (seven purchased bank-bag slots); no
 server/DB change was made. Contract and 18-row ledger:
-[lossless Wrath inventory](../architecture/rfc-lossless-wrath-inventory.md) and
-[traceability](../architecture/architecture-traceability.md).
+[lossless Wrath inventory](../../../docs/architecture/rfc-lossless-wrath-inventory.md) and
+[traceability](../../../docs/architecture/architecture-traceability.md).
 
 ## Wave 1/2 compatibility addendum — U1–U3, L2–L3 (2026-11-05, base `906a0812`)
 
@@ -65,9 +135,11 @@ actual install at `D:\WOW\world of warcraft 3.3.5a hd\Interface\AddOns`; hashes 
 hex digits of SHA-256 and identify the file only, not a release decision. The `patch-z.mpq` copy of
 `WMBridge` was not hashed, and no loose-vs-archive winner is inferred.
 
-**Fixed L2/L3 denominator.** 17 F rows in
-[release-matrix-2026-11-05.md](../../docs/architecture/release-matrix-2026-11-05.md) + 15 D rows
-there = **32**. Status: **WORKING 0 · PARTIAL 25 · BROKEN 3 · UNKNOWN 4**. This addendum's
+**Fixed L2/L3 denominator.** 17 F rows and 15 D rows from the release matrix = **32**. That
+document was retired by `da654b846` and last existed at commit `838b03f89` as
+`docs/architecture/release-matrix-2026-11-05.md`; its F/D row definitions survive only as this
+ticket's diagnostic tables A–F, so this paragraph is the fixed denominator. Status: **WORKING 0 ·
+PARTIAL 25 · BROKEN 3 · UNKNOWN 4**. This addendum's
 family tables are diagnostic detail under those 32 rows, not extra denominator entries.
 
 ### A. Installed build inventory
@@ -321,7 +393,7 @@ Smallest missing rows:
 | World map frame and navigation (WorldMapFrame) | PARTIAL | SOURCE-OBSERVED + `the_engine_selects_the_players_zone_on_first_world_enter` | `crates/benilla-ui/src/script/worldmap.rs`; `crates/benilla-app/src/ui_world_map.rs`; stock `WorldMapFrame.xml/.lua` | Catalog, selection, overlays, landmarks, player/party/raid/corpse positions, clicks, instance maps |
 | World map explored overlays and zone hover/click | PARTIAL | SOURCE-OBSERVED + `the_zone_level_icon_gate_drops_rows_without_flags_0x80` | same files; stock `WorldMapFrame.lua` | Revealed overlays by explore bits, hit rects, hover names, continent/zone drill-down |
 | World map POI/landmarks (AreaPOI.dbc plus SMSG_GOSSIP_POI guard marker) | PARTIAL | SOURCE-OBSERVED + `gossip_poi_wire_and_event` | `crates/benilla-ui/src/script/worldmap.rs` (`GetMapLandmarkInfo`); `crates/benilla-app/src/ui_world_map.rs`; stock `WorldMapFrame.lua` | Landmark sources projected onto the displayed map; gossip directions marker is ungated |
-| World map quest objective display (QuestMapUpdateAllQuests) | PARTIAL | SOURCE-OBSERVED + `quest_poi.rs` (`quest_poi_update_and_blob_draw_follow_watched_log_entries`) | `crates/benilla-ui/src/script/quest_poi.rs`; `crates/benilla-app/src/ui_quest_poi.rs`; stock `WorldMapFrame.lua` | `QuestMapUpdateAllQuests`, `QuestPOIUpdateIcons`, `QuestPOIGetQuestIDByVisibleIndex`, `QuestPOIGetIconInfo`, and `QuestPOIBlobFrame` methods project server `SMSG_QUEST_POI_QUERY_RESPONSE` points onto the world map |
+| World map quest objective display (QuestMapUpdateAllQuests) | PARTIAL | SOURCE-OBSERVED + `quest_poi.rs` (`quest_poi_update_and_blob_draw_follow_watched_log_entries`) | `crates/benilla-ui/src/script/quest_poi.rs`; `crates/benilla-app/src/ui_quest_log.rs` (holds the POI answers) and `crates/benilla-protocol-wrath/src/quest_poi.rs` (decoder) — the `ui_quest_poi.rs` this row used to name never existed on `main`; stock `WorldMapFrame.lua` | `QuestMapUpdateAllQuests`, `QuestPOIUpdateIcons`, `QuestPOIGetQuestIDByVisibleIndex`, `QuestPOIGetIconInfo`, and `QuestPOIBlobFrame` methods project server `SMSG_QUEST_POI_QUERY_RESPONSE` points onto the world map |
 | Minimap and zoom/tracking (MinimapFrame) | PARTIAL | SOURCE-OBSERVED + `minimap_zoom_api_and_extract` | `crates/benilla-ui/src/script/minimap.rs`; `crates/benilla-app/src/minimap/mod.rs`; stock `Minimap.xml` | Zoom levels, engine children, tracking cvar `minimapTrackedInfo`, trivial-quest gating |
 | Minimap quest/POI blips and tracking menu | PARTIAL | SOURCE-OBSERVED | `crates/benilla-app/src/minimap/blips/mod.rs`; `crates/benilla-ui/src/script/minimap_tracking.rs`; stock `Minimap.xml` | Blips for units and POIs; tracking menu low-level quests gate marker display |
 | Gossip frame (GossipFrame): text, options, quest rows, close | PARTIAL | SOURCE-OBSERVED + `gossip_snapshot_reads_and_selects_queue` | `crates/benilla-ui/src/script/gossip.rs`; `crates/benilla-app/src/ui_gossip/mod.rs`; stock `GossipFrame.xml/.lua` | Menu pushed only after greeting; flat text/type pairs; Wrath 5/4-field strides; reset and close |

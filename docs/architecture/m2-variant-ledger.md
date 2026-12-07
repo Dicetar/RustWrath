@@ -21,6 +21,35 @@ exercised.
 | Cubic camera tracks | Step, linear, Bézier and Hermite interpolation (`interp` 0–3) over value/in/out tangent keys; scalar tracks use step/linear | `crates/benilla-m2/src/track.rs` |
 | Version 257 texture combiners | `0x101` reads the header `0x144` preset array by stage; every other version uses the material blend table | `crates/benilla-m2/src/model.rs`, `lib.rs` |
 
+
+## Route actor and player variant (2026-12-07)
+
+Ticket 20 acceptance names one required creature and the selected player's model variant. The
+source-level selection is fixed by the route census; neither actor has been rendered.
+
+| Variant | Model and dependencies | State |
+|---|---|---|
+| Kobold Vermin (display 10913) | `Creature\Kobold\Kobold.mdx` → v264, `Kobold00.skin`, `koboldskinNormal` (base) plus `Kobold2_Hat01` (wm-hd); test `route_kobold_display_loads_from_the_base_profile` (`crates/benilla-assets/src/lib.rs:626`) | SOURCE-OBSERVED; no owner visual run recorded |
+| Player body, human male | `Character\Human\Male\HumanMale.m2` → v264, `HumanMale00.skin`, 22 external `HumanMaleNNNN-00.anim`, all resolving in both profiles | SOURCE-OBSERVED; never rendered |
+| Northshire NPCs | Garrick Padfoot, Eagan Peltskinner, Marshal McBride and Deputy Willem all use `Character\Human\Male\HumanMale.mdx` | SOURCE-OBSERVED; no owner visual run recorded |
+
+Evidence: [the route model and liquid census](../../.scratch/project-b/checkpoints/2026-12-01-route-model-liquid-census.md)
+(M2 version census, the per-display table and the per-profile archive winners). Whether the
+selected variant, its texture and its bone/animation set look right on screen stays with the
+owner's base-profile run.
+
+## Diagnostics (2026-12-07)
+
+`crates/benilla-m2/src/error.rs` names every parse refusal: `Error::NotMd20` ("not an MD20
+model"), `Error::NotSkin` ("not a SKIN profile"), `Error::UnsupportedVersion(v)`
+("unsupported M2 version N (expected 256..=264)") and `Error::Truncated` ("truncated M2").
+`m2_parse_errors_name_the_failure` (`error.rs:41`) checks the three strings a caller sees;
+`v264_track_keeps_each_sequences_keys_in_its_band` (`track.rs:436`) and
+`v256_track_still_parses` (`track.rs:493`) cover the track windows. `parse_external_skin`
+returns the same `NotSkin`/`Truncated` errors for a malformed `.skin`. A missing or
+incomplete `.anim` sibling is the exception: it omits that sequence with a loader warning
+(the known-gap row above), so it does not fail the model load.
+
 ## Known gaps (not universal support)
 
 | Variant | Current behavior | Gap |

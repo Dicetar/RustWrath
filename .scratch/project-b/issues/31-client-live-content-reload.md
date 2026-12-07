@@ -1,5 +1,7 @@
 # 31 — Reload a client asset and Lua behavior with rollback
 
+**Status (2026-12-07 revalidation):** all four source slices landed (`c7e0f448c`); re-read on `origin/main` `93aceedce`: cache eviction on commit (`a_reload_evicts_the_texture_and_material_caches`, `a_reload_drops_the_ui_sprite_caches` at `crates/benilla-assets/src/world_assets/mod.rs:1848,1865`), post-commit rollback (`rollback_content_revision`, `crates/benilla-assets/src/profile_source.rs:808`; tests `:1403,1597`), revision serial and affected inputs in `Stage::UiReload` (`crates/benilla-app/src/quest_trace.rs:133,143`; test `:9588`), and affected-input validation (`crates/benilla-app/src/ui_script/lifecycle.rs:1315,1448`; tests `profile_source.rs:1567,1582`). Open: the live asset and Lua reload proof.
+
 **Status (2026-12-04 audit):** Partly done — revisioned staging/commit and the `/reloadui` VM swap exist (`profile_source.rs`, `ui_script/lifecycle.rs`). Open: GPU/dependency cache eviction on commit, post-commit rollback to the previous revision, recording the revision serial/scope in `Stage::UiReload`, validating affected inputs beyond the two fixed UI files, and the visible asset/Lua proof.
 
 **Status:** ready-for-agent
@@ -40,7 +42,9 @@ Handoff: exact source identity and changed paths; externally visible behavior; e
 Method: read the issue, `AGENTS.md`, `docs/agents/sync.md`, issue 15, handoffs
 `2026-11-05-autoswarm-waves.md` (Wave 3), `2026-10-28-oc-session-handoff.md`,
 `2026-10-31-astra-hotpatch-to-oc.md`, `2026-11-09-modular-hotpatch-closure.md`,
-`2026-11-21-oc-gap-19.md`, `2026-11-21-oc-gap-21.md`, `docs/opencode/route-asset-handoff.md`,
+`2026-11-21-oc-gap-19.md`, `2026-11-21-oc-gap-21.md`, the route-asset facts now in
+[`docs/baseline/route-assets.md`](../../../docs/baseline/route-assets.md) (the cited
+`docs/opencode/route-asset-handoff.md` was retired by `da654b846`, last content `838b03f89`),
 `docs/profiles/*.mpqlist`, and the owning source: `crates/benilla-assets/src/profile_source.rs`,
 `crates/benilla-assets/src/world_assets/mod.rs`, `crates/benilla-profile/src/lib.rs`,
 `crates/benilla-app/src/ui_script/{lifecycle,manifest,mod,addons}.rs`, `.../ui_saved.rs`,

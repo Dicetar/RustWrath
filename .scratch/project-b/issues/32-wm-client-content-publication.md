@@ -1,5 +1,7 @@
 # 32 — WM publishes a client-content revision and rolls it back
 
+**Status (2026-12-07 revalidation):** the client-side slices landed (`72354ab2c`); re-read on `origin/main` `93aceedce`: package identity/version/hash (`crates/benilla-assets/src/profile_source.rs:330,335`; tests `:1338,1360`), inbound `ContentOffer` (`crates/benilla-wm-native/src/frame.rs:273,309`; consumed in `publisher.rs:459`), content status and serial in observations (`crates/benilla-wm-native/src/observation.rs:1225,1242`), previous-revision rollback (`profile_source.rs:1403,1431`), and the data/UI-only mode gate (`profile_source.rs:1459,1492`). Open: the WM sender half in `D:/WOW/wm-project` and the live proof.
+
 **Status (2026-12-04 audit):** Open — there is no content-delivery frame and no package identity/version/hash/scope: the inbound `ServerFrame` still handles only Ack/ActionRequest/ActionCancel/HealthAck/Error, and `stage_content_revision` computes no digest and retains no previous revision. The client-side tickets (identity, ContentOffer, status, rollback, mode gate) are all unlanded; the WM sender half is outside this repository.
 
 **Status:** ready-for-agent
@@ -46,10 +48,13 @@ shape; issues 31 and 15 plus `.scratch/project-b/completion-index.md` (C17); han
 `crates/benilla-wm-native/src/{frame,client,publisher,observation,pump,lib}.rs`,
 `crates/benilla-wm-driver/src/main.rs`, `crates/benilla-hotpatch/src/lib.rs`,
 `docs/architecture/adr-0001-wrath-compatibility-boundary.md`, `docs/architecture/adr-0002-live-client-modules.md`
-and `docs/opencode/live-change-integration.md`. I also read the read-only WM project under
-`D:/WOW/wm-project/src/wm/{content,live,proofs}` (a separate repository); no client layout question
-required the pinned e67b6ffe reference. No Cargo, cargo fmt, clippy, test, client or server run; no
-file outside this worktree was written.
+and the retired `docs/opencode/live-change-integration.md` (`da654b846`; last content at
+commit `838b03f89`). Its Spellwright subject was scrapped on 2026-12-05, so the current wire and
+health contract is
+[bridge-health-contract-v2.1.md](../../../docs/opencode/bridge-health-contract-v2.1.md). I also
+read the read-only WM project under `D:/WOW/wm-project/src/wm/{content,live,proofs}` (a separate
+repository); no client layout question required the pinned e67b6ffe reference. No Cargo, cargo
+fmt, clippy, test, client or server run; no file outside this worktree was written.
 
 | Acceptance line | Source that meets it | Gap |
 |---|---|---|

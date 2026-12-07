@@ -1,5 +1,7 @@
 # 10 — B-001B-2: run the live-change proof (A→B on running server)
 
+**Status (2026-12-07 proposal):** Proposed, for owner decision — [a live-change subject](../../../docs/architecture/live-change-item-subject.md): an `item_template` row replace on spare entry 861000 (A → B → A) carried by the H01 live loader and WM's live-publish lane. The note states what it proves (apply, rollback, PID/binary identity, refused invalid B) and the read-through limit it cannot prove. No run yet; the owner decides the subject and the sanctioned WM selector.
+
 **Status (2026-12-05): Blocked, needs a new subject.** The proof was to run on Spellwright revisions (issues 29 and 30); the owner scrapped Spellwright on 2026-12-05 (`docs/baseline/owner-decisions.md`). The no-restart A→B→rollback proof still stands as a goal and needs another subject.
 
 **Status (2026-12-04 audit):** Open — no live A→B→rollback proof exists. The executable route is now 29 (publish) → 30 (select/rollback); both remain open and the proof needs an owner-run lab session. No PID/binary-identity or invalid-B evidence has been filed.
