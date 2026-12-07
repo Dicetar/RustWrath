@@ -1,5 +1,7 @@
 # 22 — Render the live player and nearby replicated entities
 
+**Status (2026-12-07 revalidation):** the generation-aware presentation cleanup landed (`a247485e9`, `b694cf355`); re-read on `origin/main` `93aceedce`: `retire_wrath_generation` (`crates/benilla-app/src/wrath.rs:14247`) drops the retired GUID's `WrathAuraAnchors` entry, calls `crate::target::retire_object_bindings` and forgets its nameplate; `wrath_generation_change_clears_aura_anchors` (`wrath.rs:22914`) and `wrath_generation_change_clears_target_binding` (`wrath.rs:22970`) cover it. Open: only the owner-visible connected lifecycle.
+
 **Status (2026-12-04 audit):** Partly done — the Wrath entity/visual pipeline is now connected: digest entities spawn with `WrathStreamed`/`NetEntity`/`GuidIndex`, per-entity removals despawn, and generation changes despawn (`crates/benilla-app/src/wrath.rs:14059-14320,14718`). Open: the owner-visible connected lifecycle, and generation-aware presentation cleanup beyond scope loss (aura anchors/target bindings).
 
 **Status:** ready-for-agent

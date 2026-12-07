@@ -1,5 +1,7 @@
 # 28 — WM performs one typed player action with human override
 
+**Status (2026-12-07 revalidation):** the non-cast `Sent` milestone landed (`0f854e212`); re-read on `origin/main` `93aceedce`: a non-cast intent answers `Sent` once its command owner accepts the mapped command (`crates/benilla-app/src/wrath.rs:5130`, `:5520`), with `wm_action_sent_milestone_non_cast` (`wrath.rs:22726`) covering it. Open: one live action and one live refusal.
+
 **Status (2026-12-04 audit):** Partly done — the typed `ActionIntent`/`ActionRequest`/`ActionStatus` path and scope/deadline/duplicate validation are wired in `benilla-wm-native` plus `crates/benilla-app/src/wrath.rs`. Open: non-cast actions have no `Sent` milestone (`ActionStatus::Sent` is emitted only by cast binding, `wrath.rs:1717`), and one real action plus one refusal still need the owner's server run.
 
 **Status:** ready-for-agent

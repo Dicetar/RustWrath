@@ -1,5 +1,7 @@
 # 23 — Walk, turn, jump and reconcile on one tile
 
+**Status (2026-12-07 revalidation):** the source slices landed (`4722c2d02`, `53b27c659`); re-read on `origin/main` `93aceedce`: a server-authored pose is adopted "moving or at rest" (`crates/benilla-app/src/wrath.rs:16042`), `MovementTolerance` is a resource loaded at boot (`crates/benilla-app/src/net/motion/remote.rs:239`, `crates/benilla-app/src/net.rs:165`), and the forced-mode audit is the test `each_forced_mode_opcode_decoded_and_acked_or_deferred` (`wrath.rs:19554`); focused tests `a_moving_correction_snaps_pose_and_traces` (`wrath.rs:19480`) and `tolerance_config_loads` (`crates/benilla-app/src/player/wire_in.rs:745`) exist. Open: the owner walk/stop/turn/jump and tolerance run.
+
 **Status (2026-12-04 audit):** Partly done — movement input/wire, speed/mode handling and near-teleport snapping landed (`cf56dd051` and the November flight/transport commits), and forced modes are decoded/applied in `crates/benilla-protocol-wrath/src/gameplay/mover_control.rs`. Open: the server-correction gate is still rest-only (`wrath.rs:15060`, `server_flags & MOVING == 0 && local_flags & MOVING == 0`), no configurable tolerance record exists, and the walk/stop/turn/jump + tolerance proof is owner-run.
 
 **Status:** ready-for-agent

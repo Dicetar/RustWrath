@@ -1,5 +1,7 @@
 # 31 — Reload a client asset and Lua behavior with rollback
 
+**Status (2026-12-07 revalidation):** all four source slices landed (`c7e0f448c`); re-read on `origin/main` `93aceedce`: cache eviction on commit (`a_reload_evicts_the_texture_and_material_caches`, `a_reload_drops_the_ui_sprite_caches` at `crates/benilla-assets/src/world_assets/mod.rs:1848,1865`), post-commit rollback (`rollback_content_revision`, `crates/benilla-assets/src/profile_source.rs:808`; tests `:1403,1597`), revision serial and affected inputs in `Stage::UiReload` (`crates/benilla-app/src/quest_trace.rs:133,143`; test `:9588`), and affected-input validation (`crates/benilla-app/src/ui_script/lifecycle.rs:1315,1448`; tests `profile_source.rs:1567,1582`). Open: the live asset and Lua reload proof.
+
 **Status (2026-12-04 audit):** Partly done — revisioned staging/commit and the `/reloadui` VM swap exist (`profile_source.rs`, `ui_script/lifecycle.rs`). Open: GPU/dependency cache eviction on commit, post-commit rollback to the previous revision, recording the revision serial/scope in `Stage::UiReload`, validating affected inputs beyond the two fixed UI files, and the visible asset/Lua proof.
 
 **Status:** ready-for-agent
