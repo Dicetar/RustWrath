@@ -1,5 +1,7 @@
 # 30 — Change WM selection A to B and roll back live
 
+**Status (2026-12-07 proposal):** Proposed, for owner decision — [a live-change subject](../../../docs/architecture/live-change-item-subject.md): an `item_template` row replace on spare entry 861000 (A → B → A) carried by the H01 live loader and WM's live-publish lane. The note states what it proves (apply, rollback, PID/binary identity, refused invalid B) and the read-through limit it cannot prove. No run yet; the owner decides the subject and the sanctioned WM selector.
+
 **Status (2026-12-05): Blocked, needs a new subject.** Its subject was a Spellwright revision (issue 29), and the owner scrapped Spellwright on 2026-12-05 (`docs/baseline/owner-decisions.md`). The A/B selection and rollback goal stands, but it needs another live-changeable behavior to select between before an agent can pick it up.
 
 **Status (2026-12-04 audit):** Open — blocked by 29; `ActionIntent::SetActionSlot` and a logical-action→spell binding do not exist, and the WM binding/rollback/proof work lives in `D:/WOW/wm-project` outside this repository. No A/B/rollback or PID/binary-identity evidence.
