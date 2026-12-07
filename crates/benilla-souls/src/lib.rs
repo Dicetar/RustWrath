@@ -44,6 +44,7 @@ mod ranged;
 mod retarget;
 mod server;
 mod sfx;
+mod soft_body;
 mod targets;
 
 use benilla_combat_core::{ActionKind, Kit, KitAction, Milli, TickRate};

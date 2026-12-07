@@ -26,6 +26,7 @@ pub(crate) mod glue_scene;
 mod input;
 /// The server alert's fetch and `LaunchURL`'s browser, for the stock glue screens.
 pub(crate) mod server_alert;
+mod soft_body_slider;
 mod wrath_aura_feed;
 mod wrath_barber_feed;
 mod wrath_cast;
@@ -546,6 +547,15 @@ impl Plugin for UiScriptPlugin {
                     .before(crate::glue_session::login::LoginPolicy)
                     .after(WorldStage::Net),
             );
+
+        // The character select's chest slider, and its per-race strengths for the model loader.
+        app.add_systems(
+            Update,
+            (
+                soft_body_slider::install_soft_body_slider.in_set(UiFeed),
+                soft_body_slider::copy_chest_values,
+            ),
+        );
 
         // A UI capture's synthetic unit snapshots, after the real feed so they win.
         app.add_systems(
