@@ -101,7 +101,7 @@ the owner named, from those notes and a read of `souls/ranged.rs`:
 - `python -I .scratch/project-b/alchemy-harness/lua_syntax.py`: all changed scripts parse.
 - `python -I integrations/ale/audit/enchant_early_test.py`: 15 PASS. It covers the strength curve,
   the hand-out windows and the live level clearing.
-- Rust (`benilla-souls` `input.rs`, `targets.rs`): not compiled here. CI on the final push.
+- CI 47855904474: compiles; tests pass (`benilla-souls` among the changed crates). Not run in game.
 - Nothing deployed, no client or server run.
 
 ## Deploy (owner)
