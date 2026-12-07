@@ -174,6 +174,28 @@ fn the_hide_equipment_window_loads_and_opens() {
     );
 }
 
+/// The Junk Bag view loads with the stock 3.3.5a interface: its switch and `/junk` exist, and its
+/// own cursor is empty, so the game's cursor calls answer as before.
+#[test]
+fn the_junk_bag_view_loads() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures.iter().filter(|f| f.contains("JunkBag")).collect();
+    assert!(ours.is_empty(), "JunkBag load errors: {ours:#?}");
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathJunkToggle ~= nil and type(SlashCmdList.RUSTWRATHJUNK) == 'function' \n             and not CursorHasItem() and GetCursorInfo() == nil \n             and RustWrathJunkBag_Count(1411) == 0"
+        )
+        .unwrap(),
+        "the switch, the slash command and an empty cursor"
+    );
+}
+
 /// The test crate window loads without errors, opens on a crate, shows a server listing and
 /// closes when the same crate is used again.
 #[test]
@@ -2243,6 +2265,9 @@ fn the_layer_does_not_grow() {
         // RustWrath's Hide Equipment window: the stock interface can hide the helm and the
         // cloak only, and has no counterpart for the other slots.
         "HiddenSlots.xml",
+        // RustWrath's Junk Bag view over the bag windows: a second set of bag slots the server
+        // keeps, which the stock interface has no counterpart for.
+        "JunkBag.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,
