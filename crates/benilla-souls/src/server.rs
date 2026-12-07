@@ -1170,7 +1170,13 @@ pub(super) fn drive_link(
             "BOLT\t{}\t{}\t{said}",
             arrival.caster, arrival.spell_id
         ));
+        // The server deals a hit or a guard as a melee swing: the swing handler takes it as
+        // this bolt's hit, not a blow (`bolts::take_bolt_landing`).
+        if matches!(said, "hit" | "guard") {
+            benilla_app::souls::bolts::expect_bolt_landing(arrival.caster, t);
+        }
     }
+    benilla_app::souls::bolts::expire_bolt_landings(t);
     link.shown = shown;
     link.outbox.extend(verdicts);
 

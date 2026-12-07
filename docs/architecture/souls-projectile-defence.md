@@ -160,6 +160,11 @@ held hit.
   dodge or miss removes it up to `BOLT_GRACE_MS` later. Entering combat and losing stealth come
   from the stock hit and are not undone. Stripping riders at once and re-adding them on a hit
   would refresh their durations and need an id the hook doesn't get, so it was not done.
+- **A held hit lands a round trip after the bolt** (the judge's 0.1 s tolerance, then the
+  verdict's trip to the server), up to `BOLT_GRACE_MS` when the verdict is lost. ALE's
+  `DealDamage` sends it as a melee swing; the client notes each `hit`/`guard` verdict it sends
+  and takes that caster's next swing on us as the bolt's hit (`bolts::take_bolt_landing`): no
+  swing clip on the caster, no second flinch (2026-12-07).
 - **Held hits show a 0-damage line in the combat log**, then the real hit as a plain school hit.
   Floating combat text on oneself is not drawn by the client, so nothing flashes on screen.
 - **A miss or resist the server rolls before the hook stays stock**: no hold, nothing to judge.

@@ -157,8 +157,13 @@ fn on_attacker_state(
             .0
             .get(&s.attacker)
             .is_some_and(|&e| swing_mute.as_deref().is_some_and(|mute| mute.muted(e)));
+        // A Souls bolt's held hit, dealt by the server script as a swing on us.
+        let held_bolt = self_guid.0 == Some(s.victim)
+            && crate::souls::bolts::is_creature_guid(s.attacker)
+            && crate::souls::bolts::take_bolt_landing(s.attacker);
         attacker_state(
             muted,
+            held_bolt,
             tutorials.as_deref(),
             s,
             &index,
@@ -285,8 +290,10 @@ fn ai_reaction(
 /// One melee swing (`SMSG_ATTACKERSTATEUPDATE`): the attacker's swing plays now and the victim's
 /// feedback waits for the clip's attack-hit key (`0x6247d0`); the combat-log line and its
 /// `COMBAT_TEXT_UPDATE` word come off the same packet in [`crate::combat_log`], after this.
+#[allow(clippy::too_many_arguments)]
 fn attacker_state(
     muted: bool,
+    held_bolt: bool,
     tutorials: Option<&crate::tutorial::Tutorials>,
     s: AttackerState,
     index: &GuidIndex,
@@ -331,6 +338,26 @@ fn attacker_state(
         displayed: s.displayed(),
         seq,
     };
+    if held_bolt {
+        // A Souls bolt's held hit (`crate::souls::bolts::take_bolt_landing`): the caster cast,
+        // it did not swing, and its impact and our flinch played when the bolt arrived. Only
+        // the numbers come now, and the caster draws no melee weapon.
+        let swing = SwingMessage {
+            attacker: index
+                .0
+                .get(&s.attacker)
+                .copied()
+                .unwrap_or(Entity::PLACEHOLDER),
+            ..swing
+        };
+        sinks.fire(SwingImpact {
+            swing,
+            text_only: true,
+            natural: None,
+            pos: None,
+        });
+        return;
+    }
     if let Some(&e) = index.0.get(&s.attacker) {
         // A resolved attacker draws melee (`0x625829` → `SetSheatheState(1)` at `0x62583a`) before
         // any hit-info handling, even when `HitInfo & 0x10000` suppresses the swing's animation;

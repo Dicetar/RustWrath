@@ -688,6 +688,64 @@ pub fn is_creature_guid(guid: u64) -> bool {
     matches!(guid >> 48, 0xF130 | 0xF150)
 }
 
+crate::live_state! {
+    /// A held bolt's hit the server is about to deal (owner, 2026-12-07: "shadowbolt deals its
+    /// damage after a delay, and the caster swings its attack animation to deal it"). The server
+    /// script deals a held hit with ALE's `DealDamage`, which sends it as a melee swing
+    /// (`SMSG_ATTACKERSTATEUPDATE`). `benilla-souls` notes each `hit` or `guard` verdict it sends;
+    /// the swing handler takes the caster's next swing on us as that hit
+    /// ([`take_bolt_landing`]): no swing clip on the caster and no second flinch on us, the
+    /// numbers and the line as they come.
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    pub struct BoltLanding {
+        /// The caster's guid.
+        pub caster: u64,
+        /// The note goes at this time, seconds: the server deals within a round trip.
+        pub until: f32,
+    }
+}
+
+/// Live-store name of the [`BoltLanding`]s waiting (`Vec<BoltLanding>`).
+pub const BOLT_LANDINGS: &str = "souls.bolt_landings";
+/// A note waits this long for its hit, seconds: a round trip and the server's tick, with room.
+pub const BOLT_LANDING_SECONDS: f32 = 1.5;
+
+/// Note that `caster`'s held hit on us is about to land (a `hit` or `guard` verdict sent at
+/// `now`), and drop notes past their time.
+pub fn expect_bolt_landing(caster: u64, now: f32) {
+    crate::live::with_var::<Vec<BoltLanding>, _>(BOLT_LANDINGS, |list| {
+        list.retain(|landing| landing.until > now);
+        list.push(BoltLanding {
+            caster,
+            until: now + BOLT_LANDING_SECONDS,
+        });
+    });
+}
+
+/// Drop the notes past their time.
+pub fn expire_bolt_landings(now: f32) {
+    if crate::live::var(BOLT_LANDINGS, Vec::<BoltLanding>::new()).is_empty() {
+        return;
+    }
+    crate::live::with_var::<Vec<BoltLanding>, _>(BOLT_LANDINGS, |list| {
+        list.retain(|landing| landing.until > now);
+    });
+}
+
+/// Whether a melee swing from `attacker` is a held bolt's hit landing: it takes the oldest note
+/// for that caster.
+pub(crate) fn take_bolt_landing(attacker: u64) -> bool {
+    crate::live::with_var::<Vec<BoltLanding>, _>(BOLT_LANDINGS, |list| {
+        match list.iter().position(|landing| landing.caster == attacker) {
+            Some(at) => {
+                list.remove(at);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
 /// A creature's harmful spell with no projectile that landed on us arrives at its GO: a homing
 /// arrival, judged on the roll's timing alone. Ground-aimed and multi-target GOs are area spells,
 /// which stay stock.
@@ -1012,6 +1070,19 @@ mod tests {
         let g = glance_velocity(v);
         assert!(g.z < 0.0 && g.z.abs() < v.z, "back, slower");
         assert!(g.y > 0.0, "lifted");
+    }
+
+    /// A sent verdict notes its caster's coming hit once: the next swing from that caster is
+    /// taken, a second is a blow; a note past its time is gone.
+    #[test]
+    fn a_held_hit_is_taken_once_and_expires() {
+        let caster = 0xF130_0000_0000_BEEF;
+        expect_bolt_landing(caster, 10.0);
+        assert!(take_bolt_landing(caster));
+        assert!(!take_bolt_landing(caster), "one note, one hit");
+        expect_bolt_landing(caster, 20.0);
+        expire_bolt_landings(20.0 + BOLT_LANDING_SECONDS + 0.1);
+        assert!(!take_bolt_landing(caster), "too late: a blow");
     }
 
     #[test]
