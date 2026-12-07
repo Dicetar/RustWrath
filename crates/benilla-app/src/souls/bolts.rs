@@ -728,6 +728,187 @@ pub(crate) fn note_instant_bolts(
     }
 }
 
+// ── How a creature bolt at us is shown (owner, 2026-12-07: "polish mob projectiles, how they
+// work and how they are shown") ──
+//
+// The judge's verdict reaches the server a moment after the bolt arrives, so the flight cannot
+// wait for it. The mover shows what the judge will most likely say instead, from the defence
+// `benilla-souls` publishes each frame ([`BoltDefence`]): a bolt that lands off our body or
+// meets the roll's i-frames flies on through and lands where its line meets the scenery
+// ([`LooseBolt`]); one that meets a raised guard facing its caster plays the shield block and,
+// an arrow, glances off and falls; one that hits plays its impact and flinch, and an arrow stays
+// in us ([`StuckArrow`]).
+
+crate::live_state! {
+    /// The defence a creature bolt arriving now meets, for the mover's look ([`bolt_look`]).
+    /// `benilla-souls` writes it each frame while it judges bolts, and the default otherwise.
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    pub struct BoltDefence {
+        /// The roll's i-frames cover this moment, with the judge's tolerance either side.
+        pub dodging: bool,
+        /// The yaw the raised guard faces (0 faces −Z, as `benilla-souls` measures facing);
+        /// `None` while no guard is up.
+        pub guard_yaw: Option<f32>,
+    }
+}
+
+/// Live-store name of [`BoltDefence`].
+pub const BOLT_DEFENCE: &str = "souls.bolt_defence";
+/// A raised guard takes a bolt whose caster is within this angle of where it faces, radians.
+/// The judge uses the same.
+pub const BOLT_GUARD_HALF_ANGLE: f32 = std::f32::consts::FRAC_PI_3;
+
+/// What a creature bolt's arrival on us is shown as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoltLook {
+    /// It strikes: its impact and the flinch.
+    Hit,
+    /// It goes past or through us (off our body, or into the roll): it flies on.
+    Passed,
+    /// A raised guard facing its caster takes it: the block, no flinch.
+    Guarded,
+}
+
+/// How the bolt from `caster` (its position, if it is still seen) that reached `me` is shown.
+/// One that landed off our body (`near` false) passes, whatever the defence.
+pub(crate) fn bolt_look(near: bool, me: Vec3, caster: Option<Vec3>) -> BoltLook {
+    if !near {
+        return BoltLook::Passed;
+    }
+    let defence = crate::live::var(BOLT_DEFENCE, BoltDefence::default());
+    look_for(defence, me, caster)
+}
+
+/// [`bolt_look`] for a bolt on our body, given the defence.
+fn look_for(defence: BoltDefence, me: Vec3, caster: Option<Vec3>) -> BoltLook {
+    if defence.dodging {
+        return BoltLook::Passed;
+    }
+    match defence.guard_yaw {
+        // A caster we cannot see is guarded against as if in front, as the judge does.
+        Some(yaw) if caster.is_none_or(|at| guard_covers(yaw, at - me)) => BoltLook::Guarded,
+        _ => BoltLook::Hit,
+    }
+}
+
+/// Whether a guard facing `yaw` covers a bolt from the direction `to_caster` (level is enough).
+pub fn guard_covers(yaw: f32, to_caster: Vec3) -> bool {
+    let toward = f32::atan2(-to_caster.x, -to_caster.z);
+    let off = (toward - yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    off.abs() <= BOLT_GUARD_HALF_ANGLE
+}
+
+/// Whether a missile flying the model `path` (the missile's model key: an M2 path, or `ammo:`
+/// and an item display) is an arrow or a bolt that stays where it strikes: ammunition, or a
+/// spell missile whose model is an arrow. A spell's bolt of fire or frost is not.
+pub(crate) fn sticks_like_arrow(path: Option<&str>) -> bool {
+    path.is_some_and(|path| {
+        path.starts_with("ammo:") || path.to_ascii_lowercase().contains("arrow")
+    })
+}
+
+/// A creature bolt that did not stay on us, flying on: past us, through a roll, or glanced off
+/// a guard. The missile's own entity and model, with the flight taken off; [`fly_loose_bolts`]
+/// flies it on its line (an arrow under gravity) until it meets the scenery. There an arrow
+/// stays ([`StuckArrow`]) and a spell's bolt plays its impact on the ground; one that meets
+/// nothing in its time goes.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LooseBolt {
+    /// When it came loose, seconds.
+    pub born: f32,
+    /// Yards a second.
+    pub velocity: Vec3,
+    /// The spell it flies for, whose ground impact plays where a spell's bolt lands.
+    pub spell_id: u32,
+    /// Its caster: a ground impact plays on it (`CastEventKind::GroundImpact`), and an arrow
+    /// rings its ranged weapon's impact sound.
+    pub caster: Entity,
+    /// An arrow or a bolt with a model ([`sticks_like_arrow`]): it falls, and stays where it
+    /// lands.
+    pub sticks: bool,
+}
+
+/// ESTIMATE: a loose bolt that meets no scenery in this long goes, seconds. `[live]`
+/// `loose_bolt_seconds`.
+pub const LOOSE_BOLT_SECONDS: f32 = 2.0;
+/// ESTIMATE: a loose arrow falls this fast, yards a second squared. `[live]`
+/// `loose_arrow_gravity`.
+pub const LOOSE_ARROW_GRAVITY: f32 = 9.0;
+/// A glanced arrow keeps this share of its speed, turned back off the guard.
+pub const GLANCE_SPEED_SHARE: f32 = 0.25;
+/// And is thrown up this fast, yards a second, so it tumbles off the guard before it falls.
+pub const GLANCE_LIFT: f32 = 3.0;
+
+/// The velocity of an arrow that glanced off a guard: back the way it came at a share of its
+/// speed, a little to the side, and lifted.
+pub fn glance_velocity(velocity: Vec3) -> Vec3 {
+    let back = -velocity * GLANCE_SPEED_SHARE;
+    let side = Vec3::Y.cross(velocity).normalize_or_zero() * velocity.length() * 0.1;
+    back + side + Vec3::Y * GLANCE_LIFT
+}
+
+/// Fly the [`LooseBolt`]s on, and land each where its line meets the scenery. Run by the Souls
+/// mode's dispatcher (`benilla-souls`), which also places the arrows it leaves
+/// (`ranged::stuck_arrows`) right after.
+pub fn fly_loose_bolts(
+    time: Res<Time>,
+    config: Option<Res<crate::souls::SoulsConfig>>,
+    mut commands: Commands,
+    mut bolts: Query<(Entity, &mut Transform, &mut LooseBolt)>,
+    scenery: Scenery,
+    mut impacts: MessageWriter<crate::creature_anim::CastEvent>,
+    mut play_seq: ResMut<crate::creature_anim::PlaySeq>,
+) {
+    let dt = time.delta_secs();
+    let now = time.elapsed_secs();
+    let number = |name: &str, default: f32| {
+        config
+            .as_deref()
+            .map_or(default, |config| config.live_number(name, default))
+    };
+    let life = number("loose_bolt_seconds", LOOSE_BOLT_SECONDS).clamp(0.2, 10.0);
+    let gravity = number("loose_arrow_gravity", LOOSE_ARROW_GRAVITY).clamp(0.0, 40.0);
+    for (entity, mut tf, mut bolt) in &mut bolts {
+        if bolt.sticks {
+            bolt.velocity.y -= gravity * dt;
+        }
+        let from = tf.translation;
+        let to = from + bolt.velocity * dt;
+        let Some(at) = scenery.first_hit(from, to, 0.0, 0.0) else {
+            if now - bolt.born > life || !to.is_finite() {
+                commands.entity(entity).despawn();
+                continue;
+            }
+            tf.translation = to;
+            if let Some(dir) = bolt.velocity.try_normalize() {
+                tf.rotation = crate::entities::missile_facing(dir);
+            }
+            continue;
+        };
+        tf.translation = at;
+        if bolt.sticks {
+            // An arrow stays where it struck, for the Souls follower to sink and keep.
+            impact_sound_at(&mut commands, bolt.caster, at);
+            commands
+                .entity(entity)
+                .remove::<LooseBolt>()
+                .insert(StuckArrow::new(now, None));
+        } else {
+            // A spell's bolt bursts where it struck, as one flown at a point does.
+            impacts.write(crate::creature_anim::CastEvent {
+                entity: bolt.caster,
+                spell_id: bolt.spell_id,
+                kind: crate::creature_anim::CastEventKind::GroundImpact { pos: at },
+                cast_flags: 0,
+                item_cast: false,
+                seq: play_seq.next(),
+            });
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,6 +949,69 @@ mod tests {
             "a zero cap turns it off"
         );
         assert_eq!(lead_point(aim, Vec3::splat(f32::NAN), 1.0, 3.0), aim);
+    }
+
+    /// A bolt on our body passes through the roll, is taken by a guard facing its caster (or
+    /// an unseen one), and strikes otherwise; one off our body always passes.
+    #[test]
+    fn a_bolt_is_shown_as_the_judge_will_say() {
+        let me = Vec3::ZERO;
+        let ahead = Some(Vec3::new(0.0, 0.0, -10.0)); // yaw 0 faces −Z
+        let behind = Some(Vec3::new(0.0, 0.0, 10.0));
+        let open = BoltDefence::default();
+        let rolling = BoltDefence {
+            dodging: true,
+            guard_yaw: Some(0.0),
+        };
+        let guard = BoltDefence {
+            dodging: false,
+            guard_yaw: Some(0.0),
+        };
+        assert_eq!(look_for(open, me, ahead), BoltLook::Hit);
+        assert_eq!(
+            look_for(rolling, me, ahead),
+            BoltLook::Passed,
+            "i-frames first"
+        );
+        assert_eq!(look_for(guard, me, ahead), BoltLook::Guarded);
+        assert_eq!(look_for(guard, me, behind), BoltLook::Hit, "from behind");
+        assert_eq!(
+            look_for(guard, me, None),
+            BoltLook::Guarded,
+            "unseen caster"
+        );
+        assert_eq!(
+            bolt_look(false, me, ahead),
+            BoltLook::Passed,
+            "off our body"
+        );
+        // The guard's front is 120 degrees: 50 degrees off is in, 70 is out.
+        let off = |deg: f32| {
+            let r = deg.to_radians();
+            Vec3::new(-r.sin(), 0.0, -r.cos())
+        };
+        assert!(guard_covers(0.0, off(50.0)) && guard_covers(0.0, off(-50.0)));
+        assert!(!guard_covers(0.0, off(70.0)));
+        assert!(
+            guard_covers(3.0, off(3.5_f32.to_degrees())),
+            "wraps past pi"
+        );
+    }
+
+    /// Ammunition and arrow models stay where they strike; spell bolts and none do not. A glanced
+    /// arrow goes back the way it came, slower, and up.
+    #[test]
+    fn arrows_stick_and_glance() {
+        assert!(sticks_like_arrow(Some("ammo:5996")));
+        assert!(sticks_like_arrow(Some(
+            "Spells\\Missile_Arrow_Fire.m2" // a spell missile drawn as an arrow
+        )));
+        assert!(!sticks_like_arrow(Some("Spells\\Frostbolt.m2")));
+        assert!(!sticks_like_arrow(None));
+        let v = Vec3::new(0.0, 0.0, 20.0);
+        let g = glance_velocity(v);
+        assert!(g.z < 0.0 && g.z.abs() < v.z, "back, slower");
+        assert!(g.y > 0.0, "lifted");
     }
 
     #[test]
