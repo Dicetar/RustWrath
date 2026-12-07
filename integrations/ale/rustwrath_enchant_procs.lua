@@ -377,6 +377,17 @@ local function ensure()
     else
         log("early rows not live: " .. tostring(early_pooled))
     end
+    if type(RW_ENCHANT_ROWS.display) == "function" then
+        -- Stock SpellVisual ids: Shadow Bolt 64, Fireball 67, Flash of Light 6623, Rejuvenation 32.
+        RW_ENCHANT_ROWS.display({
+            { id = SPELLS.seam.id, name = "Seam Breaker", icon = "Spell_Shadow_ShadowBolt", school = SHADOW, visual = 64 },
+            { id = SPELLS.cinder.id, name = "Cinder Debt", icon = "Spell_Fire_Fire", school = FIRE, visual = 67 },
+            { id = SPELLS.light.id, name = "First Light", icon = "Spell_Holy_HolyBolt", school = HOLY, visual = 6623 },
+            { id = SPELLS.ledger.id, name = "Red Ledger", icon = "Spell_Shadow_ShadowBolt", school = SHADOW, visual = 64 },
+            { id = SPELLS.predator.id, name = "Predator's Shift", icon = "Spell_Nature_Rejuvenation", school = HOLY,
+                visual = 32 },
+        })
+    end
     RW_COMBAT.on_hit({ owner = "enchants", name = "weapon procs", gate = gate, fn = on_hit })
     RW_COMBAT.modify({ owner = "enchants", name = "spirit thread", stage = "percent_bonus", priority = 20,
         gate = gate, fn = thread_bonus })

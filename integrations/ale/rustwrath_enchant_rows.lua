@@ -97,6 +97,43 @@ function R.drop_levels(roll)
     return rw_native_set_enchant_levels(zero)
 end
 
+-- How the RustWrath client draws the effect spells (owner, 2026-12-07: enchant procs had no
+-- look, so a proc could not be told from a plain hit). Sent as `RWROW spell_dbc` rows with the
+-- stock SpellVisual of a spell of the same school and kind; the client draws its impact when the
+-- spell lands. Stock clients ignore the whisper. Each script registers its spells with
+-- `R.display({ { id, name, icon, school, visual }, ... })`.
+local DISPLAYS = {}
+local ICONS = "Interface\\Icons\\"
+
+local function send_displays(player)
+    if type(rw_native_send_row) ~= "function" or not player then
+        return
+    end
+    for _, d in ipairs(DISPLAYS) do
+        rw_native_send_row(player, "spell_dbc", d.id, {
+            { "name", d.name }, { "icon", ICONS .. d.icon }, { "school_mask", d.school },
+            { "visual", d.visual },
+        })
+    end
+end
+
+function R.display(list)
+    for _, d in ipairs(list) do
+        DISPLAYS[#DISPLAYS + 1] = d
+    end
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        send_displays(player)
+    end
+end
+
+-- At login, a little after the bridge's own rows (`rw_native_bridge.lua` sends the live spells
+-- without a visual), so these are the ones the client keeps.
+RegisterPlayerEvent(3, function(_, player)
+    player:RegisterEvent(function(_, _, _, p)
+        send_displays(p)
+    end, 3000, 1)
+end)
+
 local DEFAULTS = {
     Description_Lang_enUS = "''",
     RangeIndex = "13", -- anywhere: the script already chose the target

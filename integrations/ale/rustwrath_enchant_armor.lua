@@ -741,6 +741,18 @@ local function ensure()
     else
         log("early rows not live: " .. tostring(early_pooled))
     end
+    if type(RW_ENCHANT_ROWS.display) == "function" then
+        -- Stock SpellVisual ids: Hammer of Justice 322, Flash of Light 6623, Rejuvenation 32.
+        RW_ENCHANT_ROWS.display({
+            { id = SPELL.iron_hit, name = "Iron Memory", icon = "Ability_Warrior_Sunder", school = PHYSICAL, visual = 322 },
+            { id = SPELL.mercy, name = "Kindled Mercy", icon = "Spell_Holy_FlashHeal", school = HOLY, visual = 6623 },
+            { id = SPELL.scabbard, name = "Scabbard's Promise", icon = "Spell_Nature_Rejuvenation", school = HOLY,
+                visual = 32 },
+            { id = SPELL.mirror, name = "Mirror of the Storm", icon = "Spell_Holy_HolyBolt", school = HOLY, visual = 6623 },
+            { id = SPELL.oath_hit, name = "Paired Oath", icon = "Spell_Holy_HolyBolt", school = HOLY, visual = 6623 },
+            { id = SPELL.oath_heal, name = "Paired Oath", icon = "Spell_Holy_FlashHeal", school = HOLY, visual = 32 },
+        })
+    end
     RW_COMBAT.modify({ owner = "enchants", name = "armor dealt", stage = "percent_bonus", priority = 30,
         gate = gate, fn = dealt_bonus })
     RW_COMBAT.modify({ owner = "enchants", name = "armor taken", stage = "percent_penalty", priority = 30,

@@ -1,6 +1,8 @@
 -- Checks rustwrath_enchant_rows.lua's early-access helpers (no server). Run enchant_early_test.py.
 function PrintInfo() end
 function WorldDBQuery() return nil end
+function RegisterPlayerEvent() end
+function GetPlayersInWorld() return {} end
 local SET = {}
 function rw_native_set_enchant_levels(t)
     local n = 0
