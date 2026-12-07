@@ -1,6 +1,6 @@
 # H01-08 — WM publishes items and spells through the live upsert
 
-Status: source done on wm-project branch `feat/h01-08-wm-live-publisher` (typed ALE lane); lands after the DLL is live. Priority: P0 (series H01, see H01-01). Work happens in wm-project
+Status: accepted live and landed on `origin/main` 2026-12-07; source branch was `feat/h01-08-wm-live-publisher`, and the typed ALE lane plus item/spell/link/quest-reward proof are recorded in `handoffs/2026-12-03-h01-finish.md`. Priority: P0 (series H01, see H01-01). Work happens in wm-project
 (`D:\Projects\wow\server\wm-project`, `Dicetar/wow-wm-project`).
 Blocked by: H01-02 (contract). Live proof is blocked by H01-03 (items) and H01-05 (spells).
 
