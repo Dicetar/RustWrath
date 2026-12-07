@@ -2,8 +2,6 @@
 
 **Status (2026-12-04 audit):** Partly done — GLM's bridge wiring is committed at `827ce851`, the Wrath feed adapter is in `crates/benilla-app/src/wrath.rs`, and the Python receiver/store/context code exists. Receiver handshake/store acceptance, stale rejection and disconnect invalidation are unrun (`docs/convergence/glm-producer.md`: receiver exercised = NO).
 
-**Status (2026-12-07 receiver slice):** Ready to merge — added four focused loopback pytest cases for authenticated ACK/store acceptance, stale rejection, disconnect invalidation and unchanged-revision timestamp rejection. The required pytest command was attempted but blocked because pytest is unavailable in all installed Python interpreters; no dependency was installed. Real producer/receiver and WM lifecycle proof remains owner-run.
-
 **Status:** ready-for-agent
 
 **Plan reference:** C01. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).
