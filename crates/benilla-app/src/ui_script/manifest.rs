@@ -333,6 +333,7 @@ pub(super) const WRATH_LAYER: &[&str] = &[
     "TestCrate.xml",
     "HiddenSlots.xml",
     "JunkBag.xml",
+    "Forge.xml",
 ];
 
 /// The in-game UI, the core, then the layer unless [`layer_enabled`] says no, then every
@@ -397,6 +398,7 @@ mod tests {
                 "TestCrate.xml",
                 "HiddenSlots.xml",
                 "JunkBag.xml",
+                "Forge.xml",
             ]
         );
         let files = Addon::layer().toc.files;
