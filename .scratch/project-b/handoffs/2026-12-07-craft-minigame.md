@@ -1,10 +1,10 @@
 # The Anvil: a turn-based forging minigame for Blacksmithing
 
-Status: ready to merge (server script and tests run locally; client window not run)
+Status: landed on main (4fd3ca2a4); server script live; client window not yet seen in game
 Owner: Claude Code / Opus 5.5 (side session of the 2026-12-07 project handoff session)
 Branch: feat/craft-minigame
 Issue: none
-Next: Owner: deploy the server script, build and launch the client, then run "In-game check".
+Next: Owner: pull main into the client checkout, build and relaunch, then run "In-game check".
 
 ## What the owner asked for (2026-12-07)
 
@@ -231,3 +231,9 @@ Known limits:
 - CI 47935111455 (the action-bar window, origin/main merged in again): success. benilla-app
   library tests: 6985 passed, 0 failed, 52 ignored. `the_anvil_window_loads` reports ok, but it
   is data-gated, so without game data on CI it skips rather than loading the window.
+- Landed: main 42f298bec..4fd3ca2a4 (2026-12-07). Its own main run 47941814977 and the next one
+  were cancelled by newer main pushes. The newest run containing it, CI 47943572851 on
+  53bce2015, succeeded: benilla-app library tests 6990 passed, 0 failed, 52 ignored.
+- Server: `rustwrath_forge.lua` in `WM_BridgeLabun\lua_scripts` is identical to this branch's
+  copy. Server.log: `[rustwrath_forge] 296 anvil objects`, `[rustwrath_forge] loaded`. Nothing
+  about the Anvil in Errors.log or ALE.log.
