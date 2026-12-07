@@ -1,0 +1,654 @@
+--[[
+RustWrath Junk Bag: which grey items are sold on loot, and where the rest go. ALE (Eluna) Lua 5.2,
+live: no core rebuild, no restart. Task note: `.scratch/project-b/handoffs/2026-12-07-junk-bag.md`.
+
+The rule (owner, 2026-12-07). A grey (quality 0) item is sold on loot only when all three hold:
+  - it is a weapon (class 2) or armor (class 4),
+  - a vendor buys it (SellPrice > 0),
+  - alchemy has no use for it (not a reagent, catalyst, vessel or alchemy-made item; see
+    `alchemy_use`). While alchemy's tables are not loaded nothing counts as sellable.
+Every other new grey item, from loot or anywhere else (quest reward, vendor, mail, AddItem), goes
+into the character's Junk Bag. The Junk Bag has as many slots as the regular bags (the backpack
+plus the four equipped bags) and keeps the item's stack size. When it is full the item stays in
+the regular bags, and when those are full too the stock "inventory is full" behaviour applies
+(loot stays on the corpse). A full bag never makes an item sellable.
+
+The server's C++ module mod-junk-to-gold still sells every grey item on loot, and the server is
+not rebuilt (owner rule, 2026-11-20). ALE's loot hook runs before that module's (mod-ale registers
+its PlayerScript first), so every item is looked at again one world tick later, by its GUID:
+  - item gone, and it was not sellable: the module sold it. The sale is reversed (the same money
+    is taken back) and the stack it destroyed goes into the Junk Bag.
+  - item still there, and it is sellable: the module is gone. This script sells it.
+  - item still there otherwise: it goes into the Junk Bag.
+The script so needs no change when the module is removed (`.scratch/project-b/server-rebuild-batch.md`).
+
+Storage: characters DB table `rw_junk_bag` (one row per used slot), created here at load and kept
+in memory per character while it is online. Items in the Junk Bag are kept as entry and count:
+durability, enchantments and random properties are not kept (grey items have none worth keeping).
+
+Window protocol: addon whispers to oneself, prefix RWJUNK, TAB-separated.
+Client to server:
+  HELLO                 -> BAG, ITEMS..., END
+  TAKE <slot>           the slot's stack into the regular bags (as much as fits)
+  COLLECT               every grey item in the regular bags that is not sellable, into the Junk Bag
+Server to client:
+  BAG <capacity> <used slots>
+  ITEMS <slot>:<entry>:<count>,...   (several lines if long)
+  END
+  MSG <text>
+Chat commands: `.junk` (what is in it), `.junk take <slot|all>`, `.junk collect`.
+
+Alchemy reads the Junk Bag through the global `RustWrathJunkBag` (count, take).
+]]
+
+local PREFIX = "RWJUNK"
+local TAG = "|cff9d9d9d[Junk Bag]|r "
+
+local EV = {
+    ADDON_ON_MESSAGE = 30, PLAYER_ON_LOGIN = 3, PLAYER_ON_LOGOUT = 4, PLAYER_ON_LOOT_ITEM = 32,
+    PLAYER_ON_COMMAND = 42, PLAYER_ON_STORE_NEW_ITEM = 53, CHAT_MSG_WHISPER = 7,
+    MAIL_STATIONERY_DEFAULT = 41,
+}
+
+local K = {
+    QUALITY_POOR = 0, CLASS_WEAPON = 2, CLASS_ARMOR = 4,
+    BACKPACK_SLOTS = 16, INVENTORY_SLOT_BAG_0 = 255, BAG_SLOT_FIRST = 19, BAG_SLOT_LAST = 22,
+    ITEMS_PER_LINE = 12, -- slot:entry:count triples per ITEMS line, under the 255-byte message cap
+    ANNOUNCE = true, -- a chat line for each item collected, kept or sold
+}
+
+local function log(text)
+    PrintInfo("[rustwrath_junk_bag] " .. text)
+end
+
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_junk_bag` ("
+    .. "`guid` INT UNSIGNED NOT NULL, `slot` SMALLINT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL,"
+    .. " `count` INT UNSIGNED NOT NULL, PRIMARY KEY (`guid`, `slot`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath Junk Bag: grey items kept apart from the bags'")
+
+local BAG = {} -- player guid low -> { [slot] = { entry, count } } (slots from 1)
+local WINDOW = {} -- player guid low -> true: the client said HELLO this session
+local PENDING = {} -- player guid low -> { [item guid low] = { guid, entry, stack, loot } }
+local SUPPRESS = {} -- player guid low -> true while this script adds items itself
+local DIRTY = {} -- player guid low -> true: an update is due to the window
+local STACK = {} -- entry -> max stack size
+
+-- Helpers ---------------------------------------------------------------------------------------
+
+local function is_bot(p)
+    local ok, bot = pcall(function()
+        return p.IsBot ~= nil and p:IsBot()
+    end)
+    return ok and bot == true
+end
+
+local function say(player, text)
+    player:SendBroadcastMessage(TAG .. text)
+end
+
+local function panel(player, line)
+    player:SendAddonMessage(PREFIX, line, EV.CHAT_MSG_WHISPER, player)
+end
+
+local function link(entry)
+    local ok, text = pcall(GetItemLink, entry)
+    return ok and text or ("item " .. entry)
+end
+
+local function money_text(c)
+    local g, s = math.floor(c / 10000), math.floor(c / 100) % 100
+    c = c % 100
+    local parts = {}
+    if g > 0 then table.insert(parts, g .. "g") end
+    if s > 0 then table.insert(parts, s .. "s") end
+    if c > 0 or #parts == 0 then table.insert(parts, c .. "c") end
+    return table.concat(parts, " ")
+end
+
+-- The world-update slot, for anything that changes items (rw_native contract, as alchemy does).
+local function later(player, fn, ms)
+    local guid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(guid)
+        if p then
+            fn(p)
+        end
+    end, ms or 1, 1)
+end
+
+local function max_stack(entry)
+    local n = STACK[entry]
+    if n then
+        return n
+    end
+    n = 1
+    local q = WorldDBQuery(string.format("SELECT `stackable` FROM `item_template` WHERE `entry` = %d", entry))
+    if q then
+        n = math.max(1, math.min(q:GetInt32(0), 1000000))
+    end
+    STACK[entry] = n
+    return n
+end
+
+-- The rule --------------------------------------------------------------------------------------
+
+local ALCH_SETS = { data = nil, set = nil }
+
+-- Whether alchemy uses `entry`: true, false, or nil when alchemy is not loaded (then nothing is
+-- sellable). The same tests alchemy's own pot and distiller apply (rustwrath_alchemy.lua
+-- `profile`, `C.base_item`, `C.cat`, its own items), read from what that script exports.
+local function alchemy_use(entry)
+    local A, D = RustWrathAlchemy, RUSTWRATH_ALCHEMY_DATA
+    if type(A) ~= "table" or type(A.profile) ~= "function" or type(A.catalog) ~= "function"
+        or type(D) ~= "table" or not A.catalog() then
+        return nil
+    end
+    if ALCH_SETS.data ~= D then
+        local set = {}
+        for _, b in ipairs(D.bases or {}) do
+            set[b.item] = true
+        end
+        for _, c in ipairs(D.catalysts or {}) do
+            set[c.entry] = true
+        end
+        ALCH_SETS.data, ALCH_SETS.set = D, set
+    end
+    if ALCH_SETS.set[entry] or (type(A.items) == "table" and A.items[entry] ~= nil) then
+        return true
+    end
+    return A.profile(entry) ~= nil
+end
+
+local function is_grey(entry)
+    local t = GetItemTemplate(entry)
+    return t ~= nil and t:GetQuality() == K.QUALITY_POOR
+end
+
+-- Sold on loot: grey, weapon or armor, a sell price, and no alchemy use.
+local function sellable(entry)
+    local t = GetItemTemplate(entry)
+    if not t or t:GetQuality() ~= K.QUALITY_POOR then
+        return false
+    end
+    local class = t:GetClass()
+    if class ~= K.CLASS_WEAPON and class ~= K.CLASS_ARMOR then
+        return false
+    end
+    if (t:GetSellPrice() or 0) <= 0 then
+        return false
+    end
+    return alchemy_use(entry) == false
+end
+
+local function sell_price(entry)
+    local t = GetItemTemplate(entry)
+    return t and (t:GetSellPrice() or 0) or 0
+end
+
+-- The bag ---------------------------------------------------------------------------------------
+
+local function bag_of(player)
+    local guid = player:GetGUIDLow()
+    local bag = BAG[guid]
+    if bag then
+        return bag
+    end
+    bag = {}
+    local q = CharDBQuery(string.format("SELECT `slot`, `entry`, `count` FROM `rw_junk_bag` WHERE `guid` = %d", guid))
+    if q then
+        repeat
+            local slot, entry, count = q:GetUInt32(0), q:GetUInt32(1), q:GetUInt32(2)
+            if count > 0 then
+                bag[slot] = { entry = entry, count = count }
+            end
+        until not q:NextRow()
+    end
+    BAG[guid] = bag
+    return bag
+end
+
+-- As many slots as the regular bags: the backpack and every equipped bag.
+local function capacity(player)
+    local n = K.BACKPACK_SLOTS
+    for slot = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        local item = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, slot)
+        if item then
+            n = n + (item:GetBagSize() or 0)
+        end
+    end
+    return n
+end
+
+local function used(bag)
+    local n = 0
+    for _ in pairs(bag) do
+        n = n + 1
+    end
+    return n
+end
+
+local function write_slot(player, bag, slot)
+    local guid = player:GetGUIDLow()
+    local s = bag[slot]
+    if s and s.count > 0 then
+        CharDBExecute(string.format("REPLACE INTO `rw_junk_bag` (`guid`, `slot`, `entry`, `count`) VALUES (%d, %d, %d, %d)",
+            guid, slot, s.entry, s.count))
+    else
+        bag[slot] = nil
+        CharDBExecute(string.format("DELETE FROM `rw_junk_bag` WHERE `guid` = %d AND `slot` = %d", guid, slot))
+    end
+    DIRTY[guid] = true
+end
+
+local send_bag -- defined below
+
+local function mark_dirty(player)
+    local guid = player:GetGUIDLow()
+    if not WINDOW[guid] then
+        return
+    end
+    later(player, function(p)
+        if DIRTY[guid] then
+            send_bag(p)
+        end
+    end, 50)
+end
+
+-- Puts up to `n` of `entry` in the Junk Bag by the stack rules: existing stacks first, then empty
+-- slots within capacity. Returns how many went in.
+local function put(player, entry, n)
+    if n <= 0 then
+        return 0
+    end
+    local bag, max = bag_of(player), max_stack(entry)
+    local left = n
+    local slots = {}
+    for slot in pairs(bag) do
+        table.insert(slots, slot)
+    end
+    table.sort(slots)
+    for _, slot in ipairs(slots) do
+        local s = bag[slot]
+        if left > 0 and s.entry == entry and s.count < max then
+            local add = math.min(max - s.count, left)
+            s.count = s.count + add
+            left = left - add
+            write_slot(player, bag, slot)
+        end
+    end
+    local cap = capacity(player)
+    for slot = 1, cap do
+        if left <= 0 then
+            break
+        end
+        if not bag[slot] then
+            local add = math.min(max, left)
+            bag[slot] = { entry = entry, count = add }
+            left = left - add
+            write_slot(player, bag, slot)
+        end
+    end
+    if left < n then
+        mark_dirty(player)
+    end
+    return n - left
+end
+
+local function count(player, entry)
+    local total = 0
+    for _, s in pairs(bag_of(player)) do
+        if s.entry == entry then
+            total = total + s.count
+        end
+    end
+    return total
+end
+
+-- Takes up to `n` of `entry` out of the Junk Bag (the last slots first). Returns how many.
+local function take(player, entry, n)
+    local bag = bag_of(player)
+    local slots = {}
+    for slot, s in pairs(bag) do
+        if s.entry == entry then
+            table.insert(slots, slot)
+        end
+    end
+    table.sort(slots, function(a, b) return a > b end)
+    local left = n
+    for _, slot in ipairs(slots) do
+        if left <= 0 then
+            break
+        end
+        local s = bag[slot]
+        local sub = math.min(s.count, left)
+        s.count = s.count - sub
+        left = left - sub
+        write_slot(player, bag, slot)
+    end
+    if left < n then
+        mark_dirty(player)
+    end
+    return n - left
+end
+
+-- Adds to the regular bags without the store hook collecting it again. Returns how many fit.
+local function add_regular(player, entry, n)
+    local guid = player:GetGUIDLow()
+    local before = player:GetItemCount(entry, true)
+    SUPPRESS[guid] = true
+    local ok, err = pcall(player.AddItem, player, entry, n)
+    SUPPRESS[guid] = nil
+    if not ok then
+        log("AddItem " .. entry .. " x" .. n .. " failed: " .. tostring(err))
+    end
+    return math.max(0, player:GetItemCount(entry, true) - before)
+end
+
+-- The window ------------------------------------------------------------------------------------
+
+send_bag = function(player)
+    DIRTY[player:GetGUIDLow()] = nil
+    local bag = bag_of(player)
+    panel(player, "BAG\t" .. capacity(player) .. "\t" .. used(bag))
+    local slots = {}
+    for slot in pairs(bag) do
+        table.insert(slots, slot)
+    end
+    table.sort(slots)
+    local line = {}
+    for _, slot in ipairs(slots) do
+        local s = bag[slot]
+        table.insert(line, slot .. ":" .. s.entry .. ":" .. s.count)
+        if #line >= K.ITEMS_PER_LINE then
+            panel(player, "ITEMS\t" .. table.concat(line, ","))
+            line = {}
+        end
+    end
+    if #line > 0 then
+        panel(player, "ITEMS\t" .. table.concat(line, ","))
+    end
+    panel(player, "END")
+end
+
+local function notify(player, text)
+    if K.ANNOUNCE then
+        say(player, text)
+    end
+end
+
+-- Withdraws a slot's stack into the regular bags, as much as fits.
+local function withdraw(player, slot)
+    local bag = bag_of(player)
+    local s = bag[slot]
+    if not s then
+        return 0
+    end
+    local got = add_regular(player, s.entry, s.count)
+    if got > 0 then
+        s.count = s.count - got
+        write_slot(player, bag, slot)
+        mark_dirty(player)
+        -- The bag row is gone now; save the character so a crash cannot lose the item.
+        player:SaveToDB()
+    end
+    if got == 0 then
+        say(player, "Your bags are full.")
+    end
+    return got
+end
+
+-- Moves a stack in the regular bags into the Junk Bag, as much as fits.
+local function collect_item(player, item)
+    local entry, n = item:GetEntry(), item:GetCount()
+    local stored = put(player, entry, n)
+    if stored > 0 then
+        player:RemoveItem(item, stored)
+    end
+    if stored == n then
+        notify(player, link(entry) .. (n > 1 and ("x" .. n) or "") .. " went into your Junk Bag.")
+    elseif stored > 0 then
+        notify(player, string.format("%sx%d went into your Junk Bag; it is full, so %d stay in your bags.",
+            link(entry), stored, n - stored))
+    else
+        notify(player, "Your Junk Bag is full: " .. link(entry) .. " stays in your bags.")
+    end
+    return stored
+end
+
+-- Every grey item in the backpack and equipped bags that is not sellable, into the Junk Bag.
+local function sweep(player)
+    local moved = 0
+    local function look(bag, slot)
+        local item = player:GetItemByPos(bag, slot)
+        if item and is_grey(item:GetEntry()) and not sellable(item:GetEntry()) then
+            moved = moved + collect_item(player, item)
+        end
+    end
+    for slot = 23, 38 do -- INVENTORY_SLOT_ITEM_START .. END - 1: the backpack
+        look(K.INVENTORY_SLOT_BAG_0, slot)
+    end
+    for bag_slot = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        local bag = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag_slot)
+        local size = bag and bag:GetBagSize() or 0
+        for slot = 0, size - 1 do
+            look(bag_slot, slot)
+        end
+    end
+    return moved
+end
+
+-- New items -------------------------------------------------------------------------------------
+
+-- mod-junk-to-gold sold a stack that is not sellable: take the money back, keep the stack.
+local function reverse(player, rec)
+    local price = sell_price(rec.entry) * rec.loot
+    if price > 0 then
+        player:ModifyMoney(-price)
+    end
+    local stored = put(player, rec.entry, rec.stack)
+    local rest = rec.stack - stored
+    if rest > 0 then
+        rest = rest - add_regular(player, rec.entry, rest)
+    end
+    if rest > 0 then
+        -- The stack's own slot was just freed, so this is a safety net that should never run.
+        SendMail("Junk Bag", "Your bags were full, so this came by mail.", player:GetGUIDLow(), 0,
+            EV.MAIL_STATIONERY_DEFAULT, 0, 0, 0, rec.entry, rest)
+    end
+    local where = stored == rec.stack and "your Junk Bag" or (stored > 0 and "your Junk Bag and bags" or "your bags")
+    notify(player, string.format("%s is kept in %s, not sold (%s returned).", link(rec.entry), where, money_text(price)))
+end
+
+local function sell_self(player, item, rec)
+    local n = math.min(rec.loot, item:GetCount())
+    local price = sell_price(rec.entry) * n
+    player:RemoveItem(item, n)
+    if price > 0 then
+        player:ModifyMoney(price)
+    end
+    notify(player, string.format("%s%s sold for %s.", link(rec.entry), n > 1 and ("x" .. n) or "", money_text(price)))
+end
+
+local function settle(player)
+    local guid = player:GetGUIDLow()
+    local list = PENDING[guid]
+    PENDING[guid] = nil
+    if not list then
+        return
+    end
+    for _, rec in pairs(list) do
+        local sell = rec.loot > 0 and sellable(rec.entry)
+        local item = player:GetItemByGUID(rec.guid)
+        if item then
+            if sell then
+                sell_self(player, item, rec)
+            else
+                collect_item(player, item)
+            end
+        elseif rec.loot > 0 and not sell then
+            reverse(player, rec)
+        end
+    end
+end
+
+local function note(player, item)
+    local guid = player:GetGUIDLow()
+    local list = PENDING[guid]
+    if not list then
+        list = {}
+        PENDING[guid] = list
+        later(player, settle)
+    end
+    local key = item:GetGUIDLow()
+    local rec = list[key]
+    if not rec then
+        rec = { guid = item:GetGUID(), entry = item:GetEntry(), stack = 0, loot = 0 }
+        list[key] = rec
+    end
+    rec.stack = item:GetCount()
+    local max = item:GetMaxStackCount()
+    if max and max > 0 then
+        STACK[rec.entry] = max
+    end
+    return rec
+end
+
+local function wanted(player, item)
+    return player and item and not is_bot(player) and not SUPPRESS[player:GetGUIDLow()]
+        and is_grey(item:GetEntry())
+end
+
+local function on_store_new_item(_, player, item, _)
+    if wanted(player, item) then
+        note(player, item)
+    end
+end
+
+local function on_loot_item(_, player, item, n)
+    if wanted(player, item) then
+        local rec = note(player, item)
+        rec.loot = rec.loot + (n or 0)
+    end
+end
+
+-- Links -----------------------------------------------------------------------------------------
+
+local function split(text)
+    local fields = {}
+    for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+        fields[#fields + 1] = field
+    end
+    return fields
+end
+
+local function on_addon(_, sender, msg_type, prefix, msg, target)
+    if prefix ~= PREFIX then
+        return
+    end
+    if msg_type ~= EV.CHAT_MSG_WHISPER or not target or not sender
+        or target:GetGUIDLow() ~= sender:GetGUIDLow() then
+        return false
+    end
+    WINDOW[sender:GetGUIDLow()] = true
+    local f = split(msg or "")
+    local verb = f[1]
+    if verb == "HELLO" then
+        send_bag(sender)
+    elseif verb == "TAKE" then
+        local slot = math.floor(tonumber(f[2]) or 0)
+        later(sender, function(p)
+            withdraw(p, slot)
+            send_bag(p)
+        end)
+    elseif verb == "COLLECT" then
+        later(sender, function(p)
+            local n = sweep(p)
+            panel(p, "MSG\t" .. (n > 0 and (n .. " items went into your Junk Bag.") or "Nothing to collect."))
+            send_bag(p)
+        end)
+    end
+    return false
+end
+
+local function on_command(_, player, command)
+    if not player then
+        return
+    end
+    local words = {}
+    for w in tostring(command):lower():gmatch("%S+") do
+        table.insert(words, w)
+    end
+    if words[1] ~= "junk" then
+        return
+    end
+    if words[2] == "take" then
+        later(player, function(p)
+            local bag = bag_of(p)
+            local slots = {}
+            if words[3] == "all" then
+                for slot in pairs(bag) do
+                    table.insert(slots, slot)
+                end
+                table.sort(slots)
+            else
+                table.insert(slots, math.floor(tonumber(words[3]) or 0))
+            end
+            local got = 0
+            for _, slot in ipairs(slots) do
+                got = got + withdraw(p, slot)
+            end
+            say(p, got .. " items taken out of your Junk Bag.")
+        end)
+    elseif words[2] == "collect" then
+        later(player, function(p)
+            say(p, sweep(p) .. " items went into your Junk Bag.")
+        end)
+    else
+        local bag = bag_of(player)
+        say(player, string.format("%d of %d slots used. `.junk take <slot|all>`, `.junk collect`.",
+            used(bag), capacity(player)))
+        local slots = {}
+        for slot in pairs(bag) do
+            table.insert(slots, slot)
+        end
+        table.sort(slots)
+        for i, slot in ipairs(slots) do
+            if i > 20 then
+                say(player, "... and " .. (#slots - 20) .. " more.")
+                break
+            end
+            say(player, string.format("%d: %sx%d", slot, link(bag[slot].entry), bag[slot].count))
+        end
+    end
+    return false
+end
+
+local function forget(guid)
+    BAG[guid], WINDOW[guid], PENDING[guid], SUPPRESS[guid], DIRTY[guid] = nil, nil, nil, nil, nil
+end
+
+local function on_login(_, player)
+    forget(player:GetGUIDLow())
+end
+
+local function on_logout(_, player)
+    forget(player:GetGUIDLow())
+end
+
+RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)
+RegisterPlayerEvent(EV.PLAYER_ON_COMMAND, on_command)
+RegisterPlayerEvent(EV.PLAYER_ON_LOGIN, on_login)
+RegisterPlayerEvent(EV.PLAYER_ON_LOGOUT, on_logout)
+RegisterPlayerEvent(EV.PLAYER_ON_STORE_NEW_ITEM, on_store_new_item)
+RegisterPlayerEvent(EV.PLAYER_ON_LOOT_ITEM, on_loot_item)
+
+-- Alchemy and the console read the Junk Bag through this.
+RustWrathJunkBag = {
+    count = count, -- (player, entry) -> how many of entry the Junk Bag holds
+    take = function(player, entry, n) -- (player, entry, n) -> how many it took out (<= n)
+        return take(player, entry, n)
+    end,
+    sellable = sellable, alchemy_use = alchemy_use, capacity = capacity, tunables = K,
+}
+
+log("loaded")

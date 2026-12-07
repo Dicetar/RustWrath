@@ -31,3 +31,5 @@ Alchemy.xml
 TestCrate.xml
 # RustWrath's Hide Equipment window (`/hideslots`): any worn slot not drawn on our own body.
 HiddenSlots.xml
+# RustWrath's Junk Bag view over the bag windows (the "Junk" button beside the backpack, `/junk`).
+JunkBag.xml

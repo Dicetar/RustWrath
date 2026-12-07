@@ -204,6 +204,24 @@ Owner request 2026-11-20: disenchanting a good roll should not waste it.
 - **Check now (live):** a Warrior at 0 rage gains rage per Souls hit. A queued Heroic Strike
   fires on the next Souls hit and spends its rage; with too little rage the hit lands plainly.
 
+### 9. Grey autosell: drop mod-junk-to-gold (not live; the live rule is in ALE)
+
+- **What:** `src/modules/mod-junk-to-gold` sells every grey item on loot (`OnPlayerLootItem`,
+  quality 0, `SellPrice * count`, then `DestroyItem` of the stack's slot). It has no config
+  switch. The owner's rule (2026-12-07) sells only grey weapons and armor with a sell price and
+  no alchemy use, and keeps every other grey item in a Junk Bag.
+- **Live now:** `integrations/ale/rustwrath_junk_bag.lua` does the whole rule. ALE's loot hook
+  runs before the module's (mod-ale is registered first in `ModulesLoader.cpp`), and the script
+  looks at each new grey item one tick later by GUID: when the module sold an item the rule
+  keeps, it takes the same money back and keeps the stack. The player sees the module's
+  "sold for" line and then the script's "kept, not sold" line.
+- **At a rebuild:** remove `mod-junk-to-gold` from the build (delete or move the module folder,
+  `cmake .` in `build`, rebuild). Nothing else: the script notices the module is gone (the item is
+  still there a tick later) and sells sellable greys itself. Patching the module to repeat the
+  rule in C++ is not wanted: the alchemy test lives in Lua and would drift.
+- **Known module bug, gone with it:** when loot merges into an existing stack, the module destroys
+  the whole stack and pays for the looted count only (the script restores the whole stack).
+
 ### 3. Spellmaking submit shim (live rules)
 
 `docs/live-rules/B-001B-1-contract.md` §5 (a): an exported `SpellmakingV3::SubmitCommand(Player*,
