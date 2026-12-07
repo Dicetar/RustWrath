@@ -1011,7 +1011,7 @@ mod tests {
         );
         assert_ne!(
             u32::from(SMSG_INSTANCE_DIFFICULTY),
-            SMSG_MOVE_SET_COLLISION_HGT
+            u32::from(SMSG_MOVE_SET_COLLISION_HGT)
         );
     }
 }
