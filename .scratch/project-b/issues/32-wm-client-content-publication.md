@@ -1,5 +1,7 @@
 # 32 — WM publishes a client-content revision and rolls it back
 
+**Status (2026-12-07 revalidation):** the client-side slices landed (`72354ab2c`); re-read on `origin/main` `93aceedce`: package identity/version/hash (`crates/benilla-assets/src/profile_source.rs:330,335`; tests `:1338,1360`), inbound `ContentOffer` (`crates/benilla-wm-native/src/frame.rs:273,309`; consumed in `publisher.rs:459`), content status and serial in observations (`crates/benilla-wm-native/src/observation.rs:1225,1242`), previous-revision rollback (`profile_source.rs:1403,1431`), and the data/UI-only mode gate (`profile_source.rs:1459,1492`). Open: the WM sender half in `D:/WOW/wm-project` and the live proof.
+
 **Status (2026-12-04 audit):** Open — there is no content-delivery frame and no package identity/version/hash/scope: the inbound `ServerFrame` still handles only Ack/ActionRequest/ActionCancel/HealthAck/Error, and `stage_content_revision` computes no digest and retains no previous revision. The client-side tickets (identity, ContentOffer, status, rollback, mode gate) are all unlanded; the WM sender half is outside this repository.
 
 **Status:** ready-for-agent
