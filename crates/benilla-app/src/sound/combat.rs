@@ -388,8 +388,26 @@ fn combat_sounds(
         if ev.ident != *b"$CSS" {
             continue;
         }
-        let Some(swing) = last.0.get(&ev.entity) else {
-            continue; // an attack anim without a tracked swing (e.g. spawned mid-fight)
+        // A Souls body's swing is its kit clip, which no swing packet announces (and the one
+        // that lands is a spell): every such swing whooshes as a connecting one, by its weight.
+        let souls_swing;
+        let swing = if crate::souls::server::souls_swinger(ev.entity) {
+            souls_swing = SwingMessage {
+                attacker: ev.entity,
+                victim: None,
+                hit_info: 0,
+                victim_state: 1,
+                damage: 0,
+                school: 0,
+                displayed: false,
+                seq: 0,
+            };
+            &souls_swing
+        } else {
+            let Some(swing) = last.0.get(&ev.entity) else {
+                continue; // an attack anim without a tracked swing (e.g. spawned mid-fight)
+            };
+            swing
         };
         let Ok((attacker_tr, wielded, _, _, _)) = units.get(ev.entity) else {
             continue;
