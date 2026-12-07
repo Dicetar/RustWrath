@@ -23,7 +23,7 @@ Base for every branch: `origin/main` at the time it was cut (19bfaddd4 for the f
 ## Queue items that needed no branch
 
 - **Queue 6, the latent aura bug** — already closed on `main`: `push_aura_fields`
-  (`crates/benilla-app/src/wrath.rs:14061`) maps Wrath effect bits 0..2 to donor bits 1..3
+  (`crates/benilla-app/src/wrath.rs:14046`) maps Wrath effect bits 0..2 to donor bits 1..3
   (`effects << 1`), and `unit_aura()` tests `AURA_FLAG_EFF_INDEX_MASK = 0x0E`
   (`crates/benilla-protocol/src/messages/update_object/fields/mod.rs:153`). Nothing to fix.
 - Tickets 13, 14, 29, the G06 series, H01-08 and the excluded areas were left alone as instructed.
