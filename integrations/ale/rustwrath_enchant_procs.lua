@@ -68,14 +68,53 @@ local FAMILIES = {
 }
 local ENCHANT_FIRST, ENCHANT_LAST = 100620, 100631
 
--- enchant id -> family key, tier
+-- Early access (rustwrath_enchant_rows.lua, "Early access"). Spirit Thread and Predator's Shift
+-- are percent families: their rows are handed out at full strength from level 10 / 20. The four
+-- flat-damage families keep their full rows for level 60 / 70 and get early rows, handed out from
+-- level 10 / 20, whose damage is the full damage times the wearer's early strength.
+local PERCENT = { thread = true, predator = true }
+local EARLY = {
+    { key = "seam", ids = { [6] = 100658, [7] = 100659 },
+        names = { [6] = "Seam Breaker: 8% Shadow, grows to 450", [7] = "Seam Breaker: 8% Shadow, grows to 800" } },
+    { key = "cinder", ids = { [6] = 100660, [7] = 100661 },
+        names = { [6] = "Cinder Debt: 10% Fire, 3% HP, to 700", [7] = "Cinder Debt: 10% Fire, 3% HP, to 1200" } },
+    { key = "light", ids = { [6] = 100662, [7] = 100663 },
+        names = { [6] = "First Light: Holy on fresh foes, to 550", [7] = "First Light: Holy on fresh foes, to 1000" } },
+    { key = "ledger", ids = { [6] = 100664, [7] = 100665 },
+        names = { [6] = "Red Ledger: 5th hit grows to 900, 4% HP", [7] = "Red Ledger: 5th hit grows to 1600, 4% HP" } },
+}
+local EARLY_FIRST, EARLY_LAST = 100658, 100665
+
+-- enchant id -> family key, rank. A full row's rank is its tier; an early row's is its tier less a
+-- half, so a full copy of the same tier wins and an early T7 still beats a full T6.
 local BY_ENCHANT = {}
 local FAMILY = {}
 for _, f in ipairs(FAMILIES) do
     FAMILY[f.key] = f
+    f.kind = PERCENT[f.key] and "percent" or "full"
     for tier, id in pairs(f.ids) do
         BY_ENCHANT[id] = { key = f.key, tier = tier }
     end
+end
+for _, f in ipairs(EARLY) do
+    f.kind = "early"
+    for tier, id in pairs(f.ids) do
+        BY_ENCHANT[id] = { key = f.key, tier = tier - 0.5 }
+    end
+end
+
+-- The tier and the strength a rank gives: an early rank scales with the wearer's level.
+local function strength(rank, player)
+    local tier = math.ceil(rank)
+    if tier ~= rank then
+        return tier, RW_ENCHANT_ROWS.scale(player:GetLevel())
+    end
+    return tier, 1
+end
+
+-- A flat amount at a strength, never below 1.
+local function at(amount, mult)
+    return math.max(1, math.floor(amount * mult + 0.5))
 end
 
 local SLOT_MAINHAND, SLOT_OFFHAND = 15, 16
@@ -197,28 +236,28 @@ end
 
 local HANDLERS = {}
 
-function HANDLERS.seam(ctx, f, tier, s, now)
+function HANDLERS.seam(ctx, f, tier, s, now, mult)
     if ready(s, now) and math.random(100) <= f.chance then
         s.cooldown_until = now + f.cooldown
-        cast(ctx, SPELLS.seam, f.damage[tier])
+        cast(ctx, SPELLS.seam, at(f.damage[tier], mult))
     end
 end
 
-function HANDLERS.cinder(ctx, f, tier, s, now)
+function HANDLERS.cinder(ctx, f, tier, s, now, mult)
     if ready(s, now) and math.random(100) <= f.chance then
         s.cooldown_until = now + f.cooldown
-        cast(ctx, SPELLS.cinder, f.damage[tier], f.cost_pct)
+        cast(ctx, SPELLS.cinder, at(f.damage[tier], mult), f.cost_pct)
     end
 end
 
-function HANDLERS.light(ctx, f, tier, s, now)
+function HANDLERS.light(ctx, f, tier, s, now, mult)
     if ready(s, now) and ctx.victim_health_pct >= f.health_pct then
         s.cooldown_until = now + f.cooldown
-        cast(ctx, SPELLS.light, f.damage[tier])
+        cast(ctx, SPELLS.light, at(f.damage[tier], mult))
     end
 end
 
-function HANDLERS.ledger(ctx, f, tier, s, now)
+function HANDLERS.ledger(ctx, f, tier, s, now, mult)
     if s.last and now - s.last <= f.window then
         s.count = (s.count or 0) + 1
     else
@@ -227,7 +266,7 @@ function HANDLERS.ledger(ctx, f, tier, s, now)
     s.last = now
     if s.count >= f.every then
         s.count = 0
-        cast(ctx, SPELLS.ledger, f.damage[tier], f.cost_pct)
+        cast(ctx, SPELLS.ledger, at(f.damage[tier], mult), f.cost_pct)
     end
 end
 
@@ -269,9 +308,10 @@ local function on_hit(ctx)
     local g = gear(ctx.attacker)
     local now = GetCurrTime()
     for _, key in ipairs(HIT_ORDER) do
-        local tier = tier_for(ctx, g, key)
-        if tier then
-            HANDLERS[key](ctx, FAMILY[key], tier, state(ctx.attacker, key), now)
+        local rank = tier_for(ctx, g, key)
+        if rank then
+            local tier, mult = strength(rank, ctx.attacker)
+            HANDLERS[key](ctx, FAMILY[key], tier, state(ctx.attacker, key), now, mult)
         end
     end
 end
@@ -281,10 +321,11 @@ local function thread_bonus(ctx)
     if not eligible(ctx) then
         return nil
     end
-    local tier = tier_for(ctx, gear(ctx.attacker), "thread")
-    if not tier then
+    local rank = tier_for(ctx, gear(ctx.attacker), "thread")
+    if not rank then
         return nil
     end
+    local tier = math.ceil(rank) -- a percent family: no early rows, always a whole tier
     local s = state(ctx.attacker, "thread")
     local stacks = (s.until_ms and GetCurrTime() <= s.until_ms) and (s.stacks or 0) or 0
     if stacks == 0 then
@@ -325,6 +366,16 @@ local function ensure()
     if not enchants_made then
         log("not live: " .. tostring(pooled))
         return
+    end
+    for _, f in ipairs(EARLY) do
+        f.class = "WEAPON"
+    end
+    local early_made, early_pooled = RW_ENCHANT_ROWS.ensure_enchants(EARLY, EARLY_FIRST, EARLY_LAST)
+    if early_made then
+        log(string.format("early rows %d-%d: %d created, %d added to the pool", EARLY_FIRST, EARLY_LAST,
+            early_made, early_pooled))
+    else
+        log("early rows not live: " .. tostring(early_pooled))
     end
     RW_COMBAT.on_hit({ owner = "enchants", name = "weapon procs", gate = gate, fn = on_hit })
     RW_COMBAT.modify({ owner = "enchants", name = "spirit thread", stage = "percent_bonus", priority = 20,

@@ -20,22 +20,75 @@ Global `RW_ENCHANT_ROWS`:
       one. The loot roller and the bottle still hand out T6 from level 60 and T7 from 70: they read
       `RUSTWRATH_ENCHANT_ROLL_LEVEL[id]` (filled here from `roll`, id -> level) before the row's
       MinLevel. Rows made before that change are set to level 0 live (rw_native 7).
+  hand_out(tier, kind) -> first level, last level | nil
+  scale(level) -> early strength, 0..1
 The defaults make the effect spells flat and certain: no reflection, no crit, no line of sight,
 always hit, and they ignore the caster's damage and healing modifiers.
+
+Early access (owner, 2026-12-07: early-level characters get a real way to T6 and T7). Each family
+is one of three kinds:
+- "full" (the default): a flat-number family (450 Shadow, +48 Strength). Its rows keep the
+  level-80 numbers and are handed out from level 60 (T6) and 70 (T7), as before.
+- "percent": every number is a percent of something that already grows with level (damage,
+  health, speed). Its rows are handed out at full strength from level 10 (T6) and 20 (T7).
+- "early": the early version of a flat family, a row of its own with the family's name before the
+  colon (so the bottle's Reroll, Gamble and Empower treat it as the same family). Handed out from
+  10 (T6) and 20 (T7) until the full row takes over: up to level 59 (T6) and 69 (T7). A scripted
+  early row's numbers are the full numbers times `scale(wearer level)`, so they grow with the
+  wearer and reach the full numbers at 80; a stat early row has fixed lower stats.
+`RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL[id]` holds the last level an early row is handed out at.
 ]]
 
 local R = {}
 RW_ENCHANT_ROWS = R
 
--- The level from which loot and the bottle hand out a tier; the enchants themselves need none.
+-- The levels from which loot and the bottle hand out a tier; the enchants themselves need none.
 local LEVEL = { [6] = 60, [7] = 70 }
+local EARLY_LEVEL = { [6] = 10, [7] = 20 }
 RUSTWRATH_ENCHANT_ROLL_LEVEL = RUSTWRATH_ENCHANT_ROLL_LEVEL or {}
+RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL = RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL or {}
 
--- Records each id's hand-out level and takes the required level off its row, live.
+-- The first and last level a row of `kind` ("full", "percent", "early") and `tier` is handed out.
+function R.hand_out(tier, kind)
+    if kind == "percent" then
+        return EARLY_LEVEL[tier], nil
+    elseif kind == "early" then
+        return EARLY_LEVEL[tier], LEVEL[tier] - 1
+    end
+    return LEVEL[tier], nil
+end
+
+-- Early strength: the share of the level-80 numbers an early row gives at `level`. It follows how
+-- creature health grows with level (a level-10 creature has about 3 % of a level-80 one's), so an
+-- early proc takes about the same bite out of a same-level enemy at any level.
+local SCALE = { { 1, 0.02 }, { 10, 0.03 }, { 20, 0.07 }, { 30, 0.12 }, { 40, 0.18 }, { 50, 0.25 },
+    { 60, 0.33 }, { 70, 0.55 }, { 80, 1.0 } }
+function R.scale(level)
+    level = tonumber(level) or 1
+    if level <= SCALE[1][1] then
+        return SCALE[1][2]
+    end
+    for i = 2, #SCALE do
+        local a, b = SCALE[i - 1], SCALE[i]
+        if level <= b[1] then
+            return a[2] + (b[2] - a[2]) * (level - a[1]) / (b[1] - a[1])
+        end
+    end
+    return 1.0
+end
+
+-- Records each id's hand-out levels and takes the required level off its row, live. `roll` maps
+-- id -> first level, or id -> { first, last }.
 function R.drop_levels(roll)
     local zero = {}
     for id, level in pairs(roll) do
-        RUSTWRATH_ENCHANT_ROLL_LEVEL[id] = level
+        if type(level) == "table" then
+            RUSTWRATH_ENCHANT_ROLL_LEVEL[id] = level[1]
+            RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL[id] = level[2]
+        else
+            RUSTWRATH_ENCHANT_ROLL_LEVEL[id] = level
+            RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL[id] = nil
+        end
         zero[id] = 0
     end
     if type(rw_native_set_enchant_levels) ~= "function" then
@@ -193,7 +246,8 @@ function R.ensure_enchants(families, first, last)
     local roll = {}
     for _, f in ipairs(families) do
         for tier, id in pairs(f.ids) do
-            roll[id] = LEVEL[tier]
+            local first, last = R.hand_out(tier, f.kind)
+            roll[id] = last and { first, last } or first
         end
     end
     local dropped, drop_why = R.drop_levels(roll)

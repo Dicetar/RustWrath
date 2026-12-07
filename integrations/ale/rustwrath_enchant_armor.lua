@@ -119,11 +119,37 @@ local FAMILIES = {
 }
 local ENCHANT_FIRST, ENCHANT_LAST = 100632, 100657
 
+-- Early access (rustwrath_enchant_rows.lua, "Early access"). Iron Memory, Kindled Mercy, the
+-- Paired Oath Blade and Oathbound Mantle have flat numbers: their full rows stay at level 60 / 70
+-- and early rows, handed out from level 10 / 20, give the full numbers times the wearer's early
+-- strength. Every other family here is in percent and is handed out at full strength from 10 / 20.
+local FLAT = { iron = true, mercy = true, oath = true, mantle = true }
+local EARLY = {
+    { key = "iron", class = "ARMOR", ids = t(100666, 100667),
+        names = t("Iron Memory: grows to 100 per hit taken", "Iron Memory: grows to 180 per hit taken") },
+    { key = "mercy", class = "ARMOR", ids = t(100668, 100669),
+        names = t("Kindled Mercy: 5th heal, grows to +450", "Kindled Mercy: 5th heal, grows to +800") },
+    { key = "oath", class = "WEAPON", ids = t(100670, 100671),
+        names = t("Paired Oath Blade: mark, to 350 Holy", "Paired Oath Blade: mark, to 600 Holy") },
+    { key = "mantle", class = "ARMOR", ids = t(100672, 100673),
+        names = t("Oathbound Mantle: armor when hit, to 300", "Oathbound Mantle: armor when hit, to 500") },
+}
+local EARLY_FIRST, EARLY_LAST = 100666, 100673
+
+-- enchant id -> family key, rank: a full row's rank is its tier, an early row's its tier less a
+-- half (a full copy of the same tier wins; an early T7 still beats a full T6).
 local FAMILY, BY_ENCHANT = {}, {}
 for _, f in ipairs(FAMILIES) do
     FAMILY[f.key] = f
+    f.kind = FLAT[f.key] and "full" or "percent"
     for tier, id in pairs(f.ids) do
         BY_ENCHANT[id] = { key = f.key, tier = tier }
+    end
+end
+for _, f in ipairs(EARLY) do
+    f.kind = "early"
+    for tier, id in pairs(f.ids) do
+        BY_ENCHANT[id] = { key = f.key, tier = tier - 0.5 }
     end
 end
 
@@ -194,7 +220,25 @@ local function gear(player)
     if g and g.sig ~= sig then
         STATE[low] = nil -- an enchant change resets the families' timers and counters
     end
-    g = { at = now, best = best, main = main, off = off, any = next(best) ~= nil, sig = sig }
+    -- Ranks to tiers: an early row (rank = tier - 0.5) gives the full numbers times the wearer's
+    -- early strength (`mult`), read at each refresh so it follows the wearer's level.
+    local mult, scale = {}, nil
+    for key, rank in pairs(best) do
+        local whole = math.ceil(rank)
+        if whole ~= rank then
+            scale = scale or RW_ENCHANT_ROWS.scale(player:GetLevel())
+            mult[key] = scale
+        else
+            mult[key] = 1
+        end
+        best[key] = whole
+    end
+    for _, side in ipairs({ main, off }) do
+        for key, rank in pairs(side) do
+            side[key] = math.ceil(rank)
+        end
+    end
+    g = { at = now, best = best, main = main, off = off, mult = mult, any = next(best) ~= nil, sig = sig }
     GEAR[low] = g
     return g
 end
@@ -363,7 +407,7 @@ local function iron_spend(ctx, g, now)
         return
     end
     s.stacks, s.until_ms = 0, nil
-    local damage = stacks * FAMILY.iron.per_stack[tr]
+    local damage = math.max(1, math.floor(stacks * FAMILY.iron.per_stack[tr] * g.mult.iron + 0.5))
     RW_COMBAT.defer(ctx, function(player, victim)
         player:RemoveAura(SPELL.iron_stacks)
         if player:IsAlive() and victim and victim:IsAlive() then
@@ -383,7 +427,7 @@ local function oath_hit(ctx, g, now)
     -- Spend a mark first, so the hit that marks never spends its own mark.
     if s.mark_guid == victim_key and now <= s.mark_until then
         s.mark_guid = nil
-        local amount = f.damage[to]
+        local amount = math.max(1, math.floor(f.damage[to] * g.mult.oath + 0.5))
         local with_mantle = g.best.mantle ~= nil
         RW_COMBAT.defer(ctx, function(player, victim)
             if victim then
@@ -521,7 +565,7 @@ function TAKEN.mantle(ctx, f, tm, s, now)
     end
     s.cooldown_until = now + f.cooldown
     later(ctx.victim_player, function(player)
-        apply(player, player, SPELL.mantle, f.armor[tm], f.duration)
+        apply(player, player, SPELL.mantle, math.max(1, f.armor[tm] * (gear(player).mult.mantle or 1)), f.duration)
     end)
 end
 
@@ -576,7 +620,8 @@ local function on_heal(h)
         return
     end
     s.heals = {}
-    local guid, amount = h.receiver_guid, f.heal[tm]
+    local guid = h.receiver_guid
+    local amount = math.max(1, math.floor(f.heal[tm] * (gear(healer).mult.mercy or 1) + 0.5))
     later(healer, function(player)
         local map = player:GetMap()
         local target = map and map:GetWorldObject(guid)
@@ -688,6 +733,13 @@ local function ensure()
     if not enchants_made then
         log("not live: " .. tostring(pooled))
         return
+    end
+    local early_made, early_pooled = RW_ENCHANT_ROWS.ensure_enchants(EARLY, EARLY_FIRST, EARLY_LAST)
+    if early_made then
+        log(string.format("early rows %d-%d: %d created, %d added to the pool", EARLY_FIRST, EARLY_LAST,
+            early_made, early_pooled))
+    else
+        log("early rows not live: " .. tostring(early_pooled))
     end
     RW_COMBAT.modify({ owner = "enchants", name = "armor dealt", stage = "percent_bonus", priority = 30,
         gate = gate, fn = dealt_bonus })

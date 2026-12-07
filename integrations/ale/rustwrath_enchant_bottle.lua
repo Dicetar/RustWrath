@@ -245,7 +245,11 @@ local function fits(id, item, player)
     if entry.sub ~= -1 and entry.sub ~= item:GetSubClass() then
         return false
     end
-    return hand_out_level(id) <= player:GetLevel()
+    -- An early T6/T7 row is handed out only until its full row takes over
+    -- (`RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL`, rustwrath_enchant_rows.lua "Early access").
+    local level = player:GetLevel()
+    local last = RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL and RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL[id]
+    return hand_out_level(id) <= level and (not last or level <= last)
 end
 
 -- A random enchant of `tier` that fits the item; `want_family` keeps the same stat.

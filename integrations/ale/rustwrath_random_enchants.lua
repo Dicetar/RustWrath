@@ -135,11 +135,41 @@ local function roll_tier(quality)
     return math.min(quality, MAX_TIER)
 end
 
-local function pick_enchant(item, class_name, max_level)
-    local tier = roll_tier(item:GetQuality())
-    if not tier then
+-- Early access (owner, 2026-12-07): below epic, an item's window stops short of T6 and T7, so a
+-- levelling character would never see them. Each enchant slot of a white, green or blue item
+-- first gets a "spark" roll: on a hit the slot rolls T7 or T6 instead of its window (percent per
+-- slot below). T6 sparks from level 10 and T7 from 20, the levels their early rows are handed
+-- out (`rustwrath_enchant_rows.lua`, "Early access"); a spark with no enchant that fits falls back
+-- to the window. Epic and legendary items keep their window, which already reaches T6 and T7.
+local SPARK = { -- quality -> { T7 percent, T6 percent }
+    [1] = { 0.1, 0.5 },
+    [2] = { 0.25, 1.0 },
+    [3] = { 0.5, 2.0 },
+}
+local SPARK_LEVEL = { [6] = 10, [7] = 20 }
+
+local function spark_tier(quality, level)
+    local odds = SPARK[quality]
+    if not odds then
         return nil
     end
+    local r = math.random() * 100
+    if level >= SPARK_LEVEL[7] and r < odds[1] then
+        return 7
+    end
+    if level >= SPARK_LEVEL[6] and r < odds[1] + odds[2] then
+        return 6
+    end
+    return nil
+end
+
+local function fits_level(id, level)
+    local first = enchant_level(id)
+    local last = RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL and RUSTWRATH_ENCHANT_ROLL_MAX_LEVEL[id]
+    return first and first <= level and (not last or level <= last)
+end
+
+local function pick_at(item, class_name, tier, level)
     local query = WorldDBQuery(string.format(
         "SELECT `enchantID` FROM `item_enchantment_random_tiers` WHERE `tier` = %d"
             .. " AND (`exclusiveSubClass` IS NULL OR `exclusiveSubClass` = %d)"
@@ -150,12 +180,26 @@ local function pick_enchant(item, class_name, max_level)
     end
     repeat
         local id = query:GetUInt32(0)
-        local level = enchant_level(id)
-        if level and level <= max_level then
+        if fits_level(id, level) then
             return id
         end
     until not query:NextRow()
     return nil
+end
+
+-- An enchant for one slot and whether it came from a spark. `level` is the higher of the player's
+-- and the item's required level, as the module did.
+local function pick_enchant(item, class_name, level)
+    local quality = item:GetQuality()
+    local spark = spark_tier(quality, level)
+    if spark then
+        local id = pick_at(item, class_name, spark, level)
+        if id then
+            return id, spark
+        end
+    end
+    local tier = roll_tier(quality)
+    return tier and pick_at(item, class_name, tier, level), nil
 end
 
 local function roll(player, item)
@@ -176,21 +220,26 @@ local function roll(player, item)
         chance("RandomEnchants.EnchantChance2", 65),
         chance("RandomEnchants.EnchantChance3", 60),
     }
-    local applied = 0
+    local applied, sparked = 0, nil
     for i, slot in ipairs(SLOTS) do
         if math.random() * 100 >= chances[i] then
             break
         end
-        local id = pick_enchant(item, class_name, max_level)
+        local id, spark = pick_enchant(item, class_name, max_level)
         if not id or not item:SetEnchantment(id, slot) then
             break
         end
         applied = applied + 1
+        sparked = math.max(sparked or 0, spark or 0)
     end
     if applied > 0 then
         player:SendBroadcastMessage(string.format(
             "Newly Acquired |cffFF0000 %s |rhas received|cffFF0000 %d |rrandom enchantment%s!",
             item:GetName(), applied, applied > 1 and "s" or ""))
+    end
+    if sparked and sparked > 0 then
+        player:SendBroadcastMessage(string.format("|cffff8000A spark: %s rolled a T%d enchant.|r",
+            item:GetName(), sparked))
     end
 end
 

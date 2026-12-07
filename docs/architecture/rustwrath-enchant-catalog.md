@@ -2,7 +2,16 @@
 
 **Approval draft — 4 December 2026.** The values below are proposed, untested design targets. No IDs are assigned yet. Each numbered catalog entry is a family with a T6 and T7 version. T6 and T7 bottle values are 32 and 64 charges respectively.
 
-**Status, 5 December 2026:** the owner accepted the values; every family except #20 Last Horizon (parked) is live on the server, with ids 100610-100657 and effect spells 860000-860019. What was built and where it differs from the notes below: [`souls-strike-delivery-and-damage-hub.md`](souls-strike-delivery-and-damage-hub.md) part 3. Required levels removed 5 December 2026 (owner): any character can use them; loot and the Enchant Bottle still hand out T6 from level 60 and T7 from 70 (`RUSTWRATH_ENCHANT_ROLL_LEVEL`).
+**Status, 5 December 2026:** the owner accepted the values; every family except #20 Last Horizon (parked) is live on the server, with ids 100610-100657 and effect spells 860000-860019. What was built and where it differs from the notes below: [`souls-strike-delivery-and-damage-hub.md`](souls-strike-delivery-and-damage-hub.md) part 3. Required levels removed 5 December 2026 (owner): any character can use them.
+
+**Early access, 7 December 2026** (owner: early-level characters get a real way to T6 and T7;
+`rustwrath_enchant_rows.lua`, "Early access"):
+
+- **Levels.** T6 is handed out from level 10 and T7 from 20.
+- **Percent families** (#4-#8, #10, #13-#17) are handed out at full strength from 10 / 20: every number is a share of something that already grows with level.
+- **Flat families** (#1-#3, #9, #11, #12, #18, #19, #21-#24) keep their full rows for level 60 / 70 and gain early rows (enchants 100658-100681), handed out from 10 / 20 until 59 / 69. A scripted early row deals the full number times the wearer's early strength (3 % at 10, 7 % at 20, 33 % at 60, 100 % at 80, following creature health), so it grows into the full row. The early stat rows (#21-#24) carry a third of the stats.
+- **Loot.** White, green and blue items get a spark roll per enchant slot before their window: T7 at 0.1 / 0.25 / 0.5 % and T6 at 0.5 / 1 / 2 %. The chat says "A spark".
+- **Enchant Bottle.** The same windows apply to Reroll, Gamble, Empower and Awaken. An early row shares its full row's family, so Empower climbs from an early T6 to the early T7, and a Reroll after level 60 / 70 reaches the full row.
 
 ## Research notes
 
