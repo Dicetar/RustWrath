@@ -77,6 +77,17 @@ Victim-side effects now apply to swings as they do to any melee hit: absorbs, da
 modifiers (Shield Wall, Blessing of Sanctuary) and `PLAYER_EVENT_ON_MODIFY_SPELL_DAMAGE_TAKEN` (70)
 handlers.
 
+The client's sounds (owner, 2026-12-07: "ER strikes produce no hit sound effects", "And no swing
+sound also"). A white hit played the weapon's impact sound, the wound vocal and the blood
+through its melee impact; a strike spell plays none of them. The combat log notes each
+857602/857603 damage line (`souls::server::strike_landing`), and the Souls combat pass fires
+the same melee impact for it (`strike_impacts`): the weapon's hit sound on the victim's
+material, a crit's heavier one, the wound vocal, blood and the melee flinch. The swing whoosh
+(`$CSS`) needed the swing packet's record, which a Souls swing never has: a Souls body
+(`SwingMute`, copied to the live store as `souls.swing_bodies`) now whooshes every swing as a
+connecting one, by its main-hand weapon's weight. Not yet heard in game: the whoosh needs the
+kit clip to carry the `$CSS` key, as the stock attack clips do.
+
 The row is cloned from the seeded shell 856500 on the first load, the custom-attribute row is
 added, and `rw_native_apply("spell_dbc", 857602)` loads it live; the server log says
 `[souls] strike spell 857602: loaded live; swings proc`. 857603 is the off-hand strike, the same

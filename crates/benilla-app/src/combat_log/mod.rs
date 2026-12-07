@@ -162,6 +162,13 @@ fn on_attacker_state(In(ev): In<SessionEvent>, c: Ctx, l: Sinks) {
 
 fn on_spell_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
     if let SessionEvent::SpellDamageLog(s) = ev {
+        // A Souls strike lands as a spell: its melee impact (hit sound, wound, blood) fires from
+        // the Souls combat pass (`souls::server::strike_impacts`).
+        if let Some(landing) = crate::souls::server::strike_landing(
+            s.spell_id, s.attacker, s.target, s.damage, s.absorb, s.hit_info, s.periodic,
+        ) {
+            crate::souls::server::note_strike_landing(landing);
+        }
         let ctx = c.ctx();
         chat::spell_damage_log(s, &ctx, &l.stores, &l.poses, &l.log);
         text::spell_damage_log(
