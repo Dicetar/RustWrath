@@ -557,10 +557,24 @@ impl SoulsLink {
     /// Queue one shot of the ranged-slot weapon at `guid` (`SHOT`), loosed now: the server
     /// lands its damage when the arrow would arrive. `draw` is how far the shot was drawn, 0 (a
     /// snap shot) to 1 (a full draw), sent in thousandths; `head`, that the crosshair was on
-    /// the target's head; `aimed`, that it was manually aimed (the longer reach).
-    pub(super) fn shot(&mut self, guid: u64, draw: f32, head: bool, aimed: bool, speed: f32) {
+    /// the target's head; `aimed`, that it was manually aimed (the longer reach). `speed` is the
+    /// arrow's, yards a second, and `release` how long after this the fire clip lets it go,
+    /// seconds (`None`: the server's own guess), so the hit lands as the arrow shown arrives.
+    pub(super) fn shot(
+        &mut self,
+        guid: u64,
+        draw: f32,
+        head: bool,
+        aimed: bool,
+        speed: f32,
+        release: Option<f32>,
+    ) {
+        let release = release
+            .filter(|seconds| seconds.is_finite())
+            .map(|seconds| format!("\t{}", (seconds.clamp(0.0, 5.0) * 1000.0).round() as u32))
+            .unwrap_or_default();
         self.outbox.push(format!(
-            "SHOT\t{guid}\t{}\t{}\t{}\t{}",
+            "SHOT\t{guid}\t{}\t{}\t{}\t{}{release}",
             (draw.clamp(0.0, 1.0) * 1000.0).round() as u32,
             u8::from(head),
             u8::from(aimed),
@@ -570,19 +584,21 @@ impl SoulsLink {
 
     /// An unguided shot was loosed (`LOOSE`), drawn `draw` (0 to 1, sent in thousandths): the
     /// server counts the shot against the weapon's pace and expects at most one [`Self::arrow`]
-    /// for it.
-    pub(super) fn loose(&mut self, draw: f32) {
+    /// for it, naming the same `id` (the flight's token).
+    pub(super) fn loose(&mut self, draw: f32, id: u32) {
         self.outbox.push(format!(
-            "LOOSE\t{}",
+            "LOOSE\t{}\t{id}",
             (draw.clamp(0.0, 1.0) * 1000.0).round() as u32
         ));
     }
 
-    /// An unguided arrow struck `guid` (`ARROW`), in the head or not: the server lands the
-    /// oldest loosed shot's damage on it now.
-    pub(super) fn arrow(&mut self, guid: u64, head: bool) {
+    /// The unguided arrow `id` struck `guid` (`ARROW`), in the head or not: the server lands
+    /// that loosed shot's damage on it now. The id pairs the arrow with its own shot: without
+    /// it the server took the oldest shot kept, which after a miss was the missed arrow's, at
+    /// that one's draw.
+    pub(super) fn arrow(&mut self, guid: u64, head: bool, id: u32) {
         self.outbox
-            .push(format!("ARROW\t{guid}\t{}", u8::from(head)));
+            .push(format!("ARROW\t{guid}\t{}\t{id}", u8::from(head)));
     }
 
     pub(super) fn critical(&mut self, guid: u64, back: bool) {

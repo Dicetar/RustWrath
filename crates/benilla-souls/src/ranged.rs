@@ -57,7 +57,8 @@
 //!     gravity ([`projectile`]); [`arrow_flight`] steps it and the first thing in its way
 //!     takes it, an enemy's body or the scenery, within [`AIM_RANGE_FACTOR`] times the
 //!     weapon's base range ([`RANGE_YARDS`]). A body struck is reported to the script then
-//!     (`LOOSE` at the release, `ARROW` at the hit). The stock spell, when it is cast
+//!     (`LOOSE` at the release, `ARROW` at the hit, both naming the flight's token so each
+//!     arrow lands its own shot). The stock spell, when it is cast
 //!     instead, needs a unit: aiming, it takes the one under the crosshair
 //!     ([`crosshair_pick`]).
 //!   - *A lock* (or, with none, the WoW target) is the enemy chosen outright: it comes before
@@ -253,6 +254,15 @@ const RETICLE_SLACK: f32 = 2.6;
 const BASE_DRAW: f32 = 0.8;
 /// A hit is marked on the reticle for this long, seconds.
 const HIT_MARK_SECONDS: f32 = 0.22;
+/// The reticle's sight of a shot ([`flight_strike`]): the flight is tried in steps this long,
+/// seconds, for no more than this many, and the scenery along it in legs of this many steps
+/// (a tenth of a second: an arrow's arc is a hundredth of a yard off such a chord).
+const SIGHT_STEP_SECONDS: f32 = 0.025;
+const SIGHT_MAX_STEPS: usize = 400;
+const SIGHT_LEG_STEPS: usize = 4;
+/// A homing shot's hit is marked this long after the release when the fire clip's own release
+/// time is not known, seconds (the script's `K.SHOT_RELEASE_MS`).
+const RELEASE_GUESS_SECONDS: f32 = 0.12;
 /// Live-store name of the last hit to mark ([`HitMark`]).
 const HIT_MARK: &str = "souls.hit_mark";
 /// The reticle's ticks: the gap from the centre and their length, degrees of view.
@@ -491,6 +501,102 @@ fn projectile(ranged: Option<(u8, u8)>) -> Option<(&'static str, f32, f32)> {
     Some((name, speed, gravity))
 }
 
+/// What `ranged` looses for the character of `store` now: its launch speed, yards a second
+/// (the `[live]` setting, a bow's Strength and a wand's Intelligence in), and its gravity,
+/// yards a second squared. The shot and the reticle's sight of it go by the same numbers.
+fn launch(config: &SoulsConfig, ranged: Option<(u8, u8)>, store: &ObjectStore) -> (f32, f32) {
+    let (name, speed, gravity) = projectile(ranged).unwrap_or(("arrow", 90.0, 0.0));
+    let mut speed = config
+        .live_number(&format!("{name}_speed"), speed)
+        .clamp(10.0, 600.0);
+    let gravity = config
+        .live_number(&format!("{name}_gravity"), gravity)
+        .max(0.0)
+        * GRAVITY_YARDS;
+    let level = store.0.unit_level().unwrap_or(1);
+    match ranged {
+        Some((ITEM_CLASS_WEAPON, BOW)) => {
+            speed *= 1.0
+                + strength_bonus(
+                    store.0.unit_stat(STAT_STRENGTH).unwrap_or(0),
+                    level,
+                    config.live_number("bow_strength_bonus", BOW_STRENGTH_BONUS),
+                );
+        }
+        Some((ITEM_CLASS_WEAPON, WAND)) => {
+            speed *= wand_speed(
+                store.0.unit_stat(STAT_INTELLECT).unwrap_or(0),
+                level,
+                config.live_number("wand_speed_span", WAND_SPEED_SPAN),
+            );
+        }
+        _ => {}
+    }
+    (speed, gravity)
+}
+
+/// Where a manually aimed shot is sent: along `dir` from `from` (where the camera's line passes
+/// the body) to the nearest of what the reticle is on (`nearer`: the scenery and the body
+/// under the line, yards along it), else to the end of the `reach`; never nearer than
+/// [`AIM_CONVERGE_MIN_YARDS`].
+fn aim_toward(from: Vec3, dir: Vec3, reach: f32, nearer: [Option<f32>; 2]) -> Vec3 {
+    from + dir
+        * nearer
+            .into_iter()
+            .flatten()
+            .fold(reach, f32::min)
+            .max(AIM_CONVERGE_MIN_YARDS)
+}
+
+/// What an arrow loosed now would strike: flown from `from` toward `toward` at `speed` under
+/// `gravity` for `reach` yards, as [`arrow_flight`] flies one, against `bodies` (feet, height,
+/// radius). Returns the body struck (its place in `bodies`) and the flight's path to the
+/// strike, a point every [`SIGHT_LEG_STEPS`] steps, for the scenery to be tried along; `None`
+/// when it strikes no body.
+fn flight_strike(
+    from: Vec3,
+    toward: Vec3,
+    speed: f32,
+    gravity: f32,
+    reach: f32,
+    bodies: &[(Vec3, f32, f32)],
+) -> Option<(usize, Vec<Vec3>)> {
+    if !(speed.is_finite() && speed > 0.0) {
+        return None;
+    }
+    let mut velocity = (toward - from).try_normalize()? * speed;
+    let (mut at, mut left) = (from, reach);
+    let mut path = vec![from];
+    for step in 1..=SIGHT_MAX_STEPS {
+        let (mut to, after) = arrow_step(at, velocity, gravity, SIGHT_STEP_SECONDS);
+        let length = at.distance(to);
+        if length > left && length > 0.0 {
+            to = at + (to - at) * (left / length);
+        }
+        let struck = bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(body, &(feet, height, radius))| {
+                Some((step_strikes_body(at, to, feet, height, radius)?, body))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        if let Some((along, body)) = struck {
+            path.push(at + (to - at) * along);
+            return Some((body, path));
+        }
+        left -= length;
+        if left <= 0.0 {
+            return None;
+        }
+        at = to;
+        velocity = after;
+        if step % SIGHT_LEG_STEPS == 0 {
+            path.push(at);
+        }
+    }
+    None
+}
+
 /// The share Strength adds to a bow's launch speed: `cap` at [`STRENGTH_PER_LEVEL_FULL`]
 /// Strength a level and in proportion below it, never more and never less than nothing.
 fn strength_bonus(strength: u32, level: u32, cap: f32) -> f32 {
@@ -684,13 +790,14 @@ fn aim_bodies(
         .collect()
 }
 
-/// The reticle at the screen's centre: four ticks and a dot, red on a unit under its line. It
+/// The reticle at the screen's centre: four ticks and a dot, red when the shot loosed now
+/// would strike an enemy ([`flight_strike`]: its fall and the scenery in its way count). It
 /// is drawn while the crosshair aims, and while a draw is held from the hip. The ticks show the
 /// draw: wide for an undrawn bow, closing in as it fills, gold from the share of a draw that is
 /// the roll itself ([`BASE_DRAW`]) and bright at a full one. A hit is marked with a cross for a
 /// moment, red for the head ([`HitMark`]). Gizmo lines just in front of the camera (the
 /// `crosshair` `[live]` switch turns it off).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn crosshair(
     time: Res<Time>,
     view: Res<CombatModeView>,
@@ -700,6 +807,16 @@ pub(super) fn crosshair(
     player: Res<Player>,
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     aim: (Units, RelationWorld),
+    me: Query<(&Wielded, &ObjectStore), With<SelfPlayer>>,
+    scenery: bolts::Scenery,
+    heads: (
+        Query<&Transform>,
+        Query<&BoneAttach>,
+        Query<&benilla_world::rig_anim::RigPose>,
+        Query<&OverheadFallback>,
+        Query<(), With<crate::entities::mount::MountChild>>,
+        Query<&GlobalTransform>,
+    ),
     mut gizmos: Gizmos,
 ) {
     if !souls_on(&view)
@@ -742,17 +859,58 @@ pub(super) fn crosshair(
     if !aiming && progress.is_none() {
         return;
     }
-    // Red on a unit under the aim's line; else the draw's colour.
+    // Red when the shot, loosed now, would strike an enemy; else the draw's colour. The shot is
+    // sighted as it would fly ([`flight_strike`]): sent where [`ranged_stance`] sends it, at
+    // its own speed and under its own gravity, and stopped by the scenery in its way. Before
+    // 2026-12-07 the reticle went red on the unit under the camera's line, which an arrow
+    // falls short of at range (some 14 yards at 175) and which may stand behind a wall.
     let on_target = aiming && {
         let (units, relations) = aim;
+        let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
         let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
-        crosshair_pick(
+        let thick = config.live_number("shot_body", SHOT_BODY_YARDS);
+        let chest = player.pos + Vec3::Y * CHEST_YARDS;
+        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
+        let bodies = aim_bodies(&units, &relations, player.pos, reach);
+        let body_at = crosshair_pick(
             origin,
             dir,
             config.live_number("aim_assist", AIM_ASSIST_DEGREES),
-            aim_bodies(&units, &relations, player.pos, reach).into_iter(),
+            bodies.iter().copied(),
         )
-        .is_some()
+        .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
+        .map(|&(_, feet, radius)| (body_centre(feet, radius) - from).dot(dir));
+        let scenery_at = scenery
+            .first_hit(from, from + dir * reach, 0.05, 0.0)
+            .map(|point| point.distance(from));
+        let toward = aim_toward(from, dir, reach, [scenery_at, body_at]);
+        let (speed, gravity) = me.single().map_or((90.0, 0.0), |(wielded, store)| {
+            launch(&config, wielded.ranged, store)
+        });
+        // The bodies as the flight strikes them: upright capsules, feet to overhead anchor.
+        let capsules: Vec<(Vec3, f32, f32)> = units
+            .iter()
+            .filter(|(_, guid, store, _)| attackable(&relations, guid.0, store))
+            .filter_map(|(unit, _, store, at)| {
+                let feet = at.translation();
+                if (feet - player.pos).xz().length() > reach {
+                    return None;
+                }
+                let top = transforms.get(unit).ok().map(|tf| {
+                    overhead_anchor(unit, tf, &attach, &poses, &fallbacks, &globals, &mounts)
+                })?;
+                let radius = store.0.unit_bounding_radius().max(thick);
+                Some((feet, top.y - feet.y, radius))
+            })
+            .collect();
+        flight_strike(chest, toward, speed, gravity, reach, &capsules).is_some_and(|(_, path)| {
+            path.windows(2).enumerate().all(|(leg, ends)| {
+                let start_slack = if leg == 0 { 0.05 } else { 0.0 };
+                scenery
+                    .first_hit(ends[0], ends[1], start_slack, 0.0)
+                    .is_none()
+            })
+        })
     };
     let colour = match progress {
         _ if on_target => Color::srgb(1.0, 0.25, 0.2),
@@ -894,6 +1052,16 @@ pub(super) fn ranged_stance(
         bolts::pace_wand(None, 1.0);
         return;
     };
+    // The dead and the ghosts shoot nothing, and a draw held at the death is given up: its
+    // button let go would have loosed an arrow from the corpse.
+    if store.0.unit_health().is_some_and(|health| health == 0) || store.0.player_is_ghost() {
+        bolts::pace_draw(None, 1.0);
+        bolts::pace_wand(None, 1.0);
+        if drawing() {
+            end_draw(&mut commands, entity);
+        }
+        return;
+    }
     let t = time.elapsed_secs();
     let level = store.0.unit_level().unwrap_or(1);
     let wand = wielded.ranged == Some((ITEM_CLASS_WEAPON, WAND));
@@ -932,6 +1100,8 @@ pub(super) fn ranged_stance(
     // held button holds it, the release looses it at the strength it reached, and the fire clip
     // plays out before another may begin. The stock spell is a press, as it was.
     let mut drawn: Option<f32> = None;
+    // How long after the release the fire clip lets the arrow go, seconds, when that is known.
+    let mut release_in: Option<f32> = None;
     let cycle = benilla_app::live::var(DRAW, BowDraw::default());
     if !scripted {
         bolts::pace_draw(None, 1.0);
@@ -999,6 +1169,12 @@ pub(super) fn ranged_stance(
             // A wand has no draw: the press casts it, and its cast clip is the recovery. The
             // clip's own length is not known here (the look is resolved as the bolt is sent), so
             // the windows go by the fallback length.
+            if draw.since.is_some() {
+                // A bow's draw was held when the wand took its place: given up, pose and
+                // nocked arrow with it.
+                end_draw(&mut commands, entity);
+                return;
+            }
             if !input.just_pressed(light) || t - *last_shot < pace {
                 return;
             }
@@ -1092,9 +1268,12 @@ pub(super) fn ranged_stance(
             }
             // Loosed: the fire clip plays whether or not anything is there to hit, its release key
             // takes the arrow off the string and sends the one arrow off, and the recovery runs.
-            let (length, release) = clips
-                .and_then(|(.., fire)| clip_times(anims, fire))
-                .unwrap_or((CLIP_FALLBACK_SECONDS, None));
+            let fire_times = clips.and_then(|(.., fire)| clip_times(anims, fire));
+            // The arrow leaves at the clip's release key; a clip without one lets it go as it
+            // ends (`entities::missile`).
+            release_in = fire_times
+                .map(|(length, release)| release.map_or(length, |at| at.clamp(0.0, length)) / rate);
+            let (length, release) = fire_times.unwrap_or((CLIP_FALLBACK_SECONDS, None));
             let cancel_from = dodge_cancel_from(
                 length,
                 release,
@@ -1201,37 +1380,17 @@ pub(super) fn ranged_stance(
         });
         return;
     };
-    // The script's shot: an arrow is loosed whether or not anything is there to take it.
+    // The script's shot: an arrow is loosed whether or not anything is there to take it. The
+    // press that began the cycle found the stamina for it; by now the fire clip is playing, so
+    // the shot goes and takes what is left (refused here, the bow let go and loosed nothing).
     let now = playback.ticks_at();
     if let Some(engine) = playback.engine.as_mut() {
         let stamina = engine.stamina();
-        if stamina < cost {
-            souls.refused_until = t + REFUSAL_FLASH_SECONDS;
-            return;
-        }
-        engine.set_stamina(stamina - cost, now);
+        engine.set_stamina(stamina.saturating_sub(cost), now);
     }
     *last_shot = t;
     // What flies: its launch speed and its gravity, and what it looks like.
-    let (name, speed, gravity) = projectile(wielded.ranged).unwrap_or(("arrow", 90.0, 0.0));
-    let mut speed = config
-        .live_number(&format!("{name}_speed"), speed)
-        .clamp(10.0, 600.0);
-    let gravity = config
-        .live_number(&format!("{name}_gravity"), gravity)
-        .max(0.0)
-        * GRAVITY_YARDS;
-    if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
-        speed *= 1.0
-            + strength_bonus(
-                store.0.unit_stat(STAT_STRENGTH).unwrap_or(0),
-                level,
-                config.live_number("bow_strength_bonus", BOW_STRENGTH_BONUS),
-            );
-    }
-    if wand {
-        speed *= wand_scale;
-    }
+    let (speed, gravity) = launch(&config, wielded.ranged, store);
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
         Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
@@ -1280,6 +1439,8 @@ pub(super) fn ranged_stance(
             },
         );
         fly(commands, bolts::ArrowAim::Point(toward), token);
+        // The flight's token names the shot to the script too (`LOOSE`, then `ARROW`).
+        token
     };
     // Manual aim is unguided: the arrow leaves toward the point the reticle is on (the first
     // scenery or enemy body on the camera's line, else the end of the reach) and flies its own
@@ -1295,16 +1456,10 @@ pub(super) fn ranged_stance(
         let body_at = target
             .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
             .map(|&(_, feet, radius)| (body_centre(feet, radius) - from).dot(dir));
-        let toward = from
-            + dir
-                * [scenery_at, body_at]
-                    .into_iter()
-                    .flatten()
-                    .fold(reach, f32::min)
-                    .max(AIM_CONVERGE_MIN_YARDS);
-        loose_toward(&mut commands, toward);
+        let toward = aim_toward(from, dir, reach, [scenery_at, body_at]);
+        let token = loose_toward(&mut commands, toward);
         info!("souls ranged: loosed along the aim, drawn {strength:.2}, {speed:.0} yd/s");
-        link.loose(strength);
+        link.loose(strength, token);
         return;
     }
     // A chosen enemy or the hip's pick, in sight: the arrow homes on the unit.
@@ -1316,16 +1471,18 @@ pub(super) fn ranged_stance(
     if let Some((unit, guid, centre)) = body {
         if scenery.struck(chest, centre).is_none() {
             fly(&mut commands, bolts::ArrowAim::Unit(unit), 0);
-            // It homes, so it lands: marked on the reticle when its flight is over.
+            // It homes, so it lands: marked on the reticle when its flight is over, which
+            // begins when the fire clip lets the arrow go.
+            let release = release_in.unwrap_or(RELEASE_GUESS_SECONDS);
             benilla_app::live::set_var(
                 HIT_MARK,
                 HitMark {
-                    at: Some(t + chest.distance(centre) / speed),
+                    at: Some(t + release + chest.distance(centre) / speed),
                     head: false,
                 },
             );
             info!("souls ranged: shot at {guid:#x}, drawn {strength:.2}, {speed:.0} yd/s");
-            link.shot(guid, strength, false, false, speed);
+            link.shot(guid, strength, false, false, speed, release_in);
             return;
         }
     }
@@ -1342,7 +1499,7 @@ pub(super) fn ranged_stance(
             chest + yaw_dir(yaw) * reach
         }
     };
-    loose_toward(&mut commands, toward);
+    let token = loose_toward(&mut commands, toward);
     info!(
         "souls ranged: an arrow loosed at {}, drawn {strength:.2}",
         if body.is_some() {
@@ -1351,7 +1508,7 @@ pub(super) fn ranged_stance(
             "nothing"
         }
     );
-    link.loose(strength);
+    link.loose(strength, token);
 }
 
 /// The unguided arrows in flight ([`bolts::Arrow`], one a slot). Each waits for the bow to let
@@ -1457,7 +1614,7 @@ pub(super) fn arrow_flight(
                         "souls ranged: the arrow struck {guid:#x}{}",
                         if head { ", in the head" } else { "" }
                     );
-                    link.arrow(guid, head);
+                    link.arrow(guid, head, arrow.token);
                     benilla_app::live::set_var(HIT_MARK, HitMark { at: Some(t), head });
                 }
                 (_, Some((_, point))) => {
@@ -2038,5 +2195,76 @@ mod tests {
         assert_eq!(shot_spell(Some((2, 7)), warrior), None, "a sword");
         assert_eq!(shot_spell(Some((4, 1)), warrior), None, "armour");
         assert_eq!(shot_spell(None, hunter), None);
+    }
+
+    /// A manually aimed shot is sent at the nearest thing the reticle is on, else at the end
+    /// of its reach, and never at a point right in front of the bow.
+    #[test]
+    fn an_aimed_shot_is_sent_at_what_the_reticle_is_on() {
+        let (from, dir) = (Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Z);
+        let along = |nearer| (aim_toward(from, dir, 175.0, nearer) - from).dot(dir);
+        assert!((along([None, None]) - 175.0).abs() < 1e-3, "the reach");
+        assert!((along([Some(60.0), Some(40.0)]) - 40.0).abs() < 1e-3);
+        assert!((along([Some(60.0), None]) - 60.0).abs() < 1e-3);
+        assert!((along([None, Some(1.0)]) - AIM_CONVERGE_MIN_YARDS).abs() < 1e-3);
+    }
+
+    /// The reticle's sight of a flat shot: the nearer of the bodies on its line, struck at its
+    /// surface, with the path to it; nothing past the reach, and nothing with no speed or no
+    /// way to go.
+    #[test]
+    fn a_flat_shot_is_sighted_to_the_first_body_on_its_line() {
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let toward = Vec3::new(0.0, 1.0, -100.0);
+        let body = |z: f32| (Vec3::new(0.0, 0.0, z), 2.0, 0.5);
+        let bodies = [body(-50.0), body(-30.0)];
+        let (struck, path) =
+            flight_strike(from, toward, 90.0, 0.0, 175.0, &bodies).expect("a body on the line");
+        assert_eq!(struck, 1, "the nearer one");
+        assert_eq!(path.first(), Some(&from));
+        let at = *path.last().expect("the strike");
+        assert!(
+            (at.z + 29.5).abs() < 0.25 && (at.y - 1.0).abs() < 1e-3,
+            "{at}"
+        );
+        assert!(path.len() > 2, "a point every few steps on the way");
+        assert!(path.windows(2).all(|ends| ends[1].z < ends[0].z));
+        let far = [body(-200.0)];
+        assert!(flight_strike(from, toward, 90.0, 0.0, 175.0, &far).is_none());
+        assert!(flight_strike(from, toward, 90.0, 0.0, 250.0, &far).is_some());
+        assert!(flight_strike(from, toward, 0.0, 0.0, 175.0, &bodies).is_none());
+        assert!(flight_strike(from, from, 90.0, 0.0, 175.0, &bodies).is_none());
+        assert!(flight_strike(from, toward, 90.0, 0.0, 175.0, &[]).is_none());
+    }
+
+    /// An arrow falls: sighted straight at a body a hundred yards off it lands short, and held
+    /// over by its drop it strikes.
+    #[test]
+    fn an_arrow_is_sighted_along_its_fall() {
+        let from = Vec3::new(0.0, 1.0, 0.0);
+        let bodies = [(Vec3::new(0.0, 0.0, -100.0), 2.0, 0.5)];
+        let gravity = ARROW_FLIGHT.1 * GRAVITY_YARDS;
+        let sight = |up: f32| {
+            let toward = Vec3::new(0.0, 1.0 + up, -100.0);
+            flight_strike(from, toward, ARROW_FLIGHT.0, gravity, 175.0, &bodies)
+        };
+        assert!(sight(0.0).is_none(), "straight at it falls short");
+        let (struck, path) = sight(4.6).expect("held over, it strikes");
+        assert_eq!(struck, 0);
+        let at = *path.last().expect("the strike");
+        assert!(
+            (0.0..=2.0).contains(&at.y) && (at.z + 99.5).abs() < 0.3,
+            "{at}"
+        );
+        // A flat shot at the same body strikes it straight on.
+        let flat = flight_strike(
+            from,
+            Vec3::new(0.0, 1.0, -100.0),
+            BULLET_FLIGHT.0,
+            0.0,
+            175.0,
+            &bodies,
+        );
+        assert!(flat.is_some());
     }
 }

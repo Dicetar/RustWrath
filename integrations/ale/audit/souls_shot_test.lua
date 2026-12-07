@@ -191,7 +191,7 @@ NOW = NOW + 800
 msg("SHOT\t777\t1000\t0\t1")
 land()
 assert(#CASTS == n + 2, "after the pace (0.35 of a 2 s weapon) the next goes")
-assert(CASTS[n + 2].damage == 200, "a draw is no fuller than its time allows (0.8 s, exactly the roll): " .. tostring(CASTS[n + 2].damage))
+assert(CASTS[n + 2].damage == 340, "0.8 s after the last shot a hasted draw may be a full one: " .. tostring(CASTS[n + 2].damage))
 NOW = NOW + 5000
 msg("SHOT\t999\t1000\t0\t1")
 assert(land() == 0 and #CASTS == n + 2, "a unit that is not there is not shot")
@@ -293,7 +293,7 @@ assert(AURAS[HIDE], "hidden again after the cooldown")
 before = sneaks()
 msg("SHOT\t777\t1000\t0\t0")
 NOW = NOW + 800
-msg("SHOT\t777\t1000\t0\t0")
+msg("SHOT\t777\t800\t0\t0")
 assert(#TIMERS == 2 and AURAS[HIDE], "two arrows in the air, still hidden")
 c = #CASTS
 land()
@@ -377,4 +377,79 @@ msg("ARROW\t777\t0")
 assert(#CASTS == c + 2 and CASTS[c + 2].damage == 350, "a tap from hiding (0.7 x 2.5): "
     .. tostring(CASTS[c + 2] and CASTS[c + 2].damage))
 assert(sneaks() == before + 1 and not AURAS[HIDE], "the hit is a sneak attack and ends the hiding")
+
+-- The client names its fire clip's release time: 400 ms, then two yards at 40 yd/s.
+msg("CROUCH\t0")
+NOW = NOW + 6000
+TIMERS = {}
+msg("SHOT\t777\t1000\t0\t0\t40\t400")
+assert(#TIMERS == 1 and TIMERS[1].ms == 450, "the release is the client's: " .. tostring(TIMERS[1] and TIMERS[1].ms))
+land()
+NOW = NOW + 6000
+msg("SHOT\t777\t1000\t0\t0\t40\t99999")
+assert(TIMERS[1].ms == 1550, "a wild release is bounded: " .. tostring(TIMERS[1] and TIMERS[1].ms))
+land()
+
+-- Each arrow lands its own shot: a weak one that is still in the air does not lend its draw to
+-- the full one that strikes first, and each lands once.
+NOW = NOW + 6000
+c = #CASTS
+msg("LOOSE\t300\t11")
+NOW = NOW + 6000
+msg("LOOSE\t1000\t12")
+msg("ARROW\t777\t0\t12")
+assert(#CASTS == c + 1 and CASTS[c + 1].damage == 340, "the second arrow lands its own full draw: "
+    .. tostring(CASTS[c + 1] and CASTS[c + 1].damage))
+msg("ARROW\t777\t0\t12")
+assert(#CASTS == c + 1, "an arrow lands once")
+msg("ARROW\t777\t0\t99")
+assert(#CASTS == c + 1, "an arrow whose shot was never loosed lands nothing")
+msg("ARROW\t777\t0\t11")
+assert(#CASTS == c + 2 and CASTS[c + 2].damage == 163, "the first arrow lands its own weak draw: "
+    .. tostring(CASTS[c + 2] and CASTS[c + 2].damage))
+-- A shot refused for the pace keeps nothing, so its arrow takes no other shot's place.
+NOW = NOW + 6000
+msg("LOOSE\t1000\t21")
+msg("LOOSE\t1000\t22")
+msg("ARROW\t777\t0\t22")
+assert(#CASTS == c + 2, "the refused shot's arrow lands nothing")
+msg("ARROW\t777\t0\t21")
+assert(#CASTS == c + 3, "the shot that was taken still lands")
+-- A hasted bow's full draw is a full one: 500 ms after the last shot, at up to 2.5 times the speed.
+NOW = NOW + 6000
+msg("LOOSE\t1000\t31")
+msg("ARROW\t777\t0\t31")
+NOW = NOW + 700
+msg("LOOSE\t1000\t32")
+msg("ARROW\t777\t0\t32")
+assert(#CASTS == c + 5 and CASTS[c + 5].damage == 340, "a fast full draw is not cut down: "
+    .. tostring(CASTS[c + 5] and CASTS[c + 5].damage))
+-- A draw is still no fuller than its time allows at the fastest: a 1 s weapon's shot 320 ms
+-- after the last is 0.8 of a draw, exactly the roll.
+NOW = NOW + 6000
+TAB = string.char(9)
+FIELDS[6 + 0x3A] = 1000
+msg("LOOSE" .. TAB .. "1000" .. TAB .. "35")
+msg("ARROW" .. TAB .. "777" .. TAB .. "0" .. TAB .. "35")
+NOW = NOW + 320
+msg("LOOSE" .. TAB .. "1000" .. TAB .. "36")
+msg("ARROW" .. TAB .. "777" .. TAB .. "0" .. TAB .. "36")
+FIELDS[6 + 0x3A] = 2000
+assert(#CASTS == c + 7 and CASTS[c + 7].damage == 200, "a draw is no fuller than its time allows: "
+    .. tostring(CASTS[c + 7] and CASTS[c + 7].damage))
+c = c + 2
+-- The dead loose nothing, and an arrow in the air when its shooter died lands nothing.
+NOW = NOW + 6000
+msg("LOOSE\t1000\t41")
+player.IsAlive = function() return false end
+msg("ARROW\t777\t0\t41")
+assert(#CASTS == c + 5, "a dead shooter's arrow lands nothing")
+NOW = NOW + 6000
+TIMERS = {}
+msg("SHOT\t777\t1000\t0\t0\t40")
+msg("LOOSE\t1000\t42")
+assert(#TIMERS == 0, "the dead loose no shot")
+player.IsAlive = function() return true end
+msg("ARROW\t777\t0\t42")
+assert(#CASTS == c + 5, "nor was the dead one's LOOSE kept")
 print("souls shot: all ok")

@@ -40,6 +40,13 @@ Ranged stance (`crates/benilla-souls/src/ranged.rs`, `crates/benilla-app/src/sou
 - **Sounds and reticle** (2026-12-07). The weapon's own pull, release, flight loop and hit
   sounds, read off its visual row (`bolts::shot_sound`, `fly_arrow`, `impact_sound_at`); the
   reticle shows the draw filling and marks a hit. Unheard and unseen in game.
+- **Review fixes** (2026-12-07, after `19bfaddd4`). `LOOSE` and `ARROW` name the flight's
+  token, so an arrow lands its own shot (it took the oldest kept: after a miss, the missed
+  arrow's draw). `SHOT` names the fire clip's release time, so a homing hit lands with the
+  arrow shown. The reticle goes red only when the shot as it would fly strikes an enemy (its
+  fall and scenery count). The dead and ghosts loose nothing. A shot whose stamina ran out
+  during the draw still goes (it played its release and loosed nothing). The script's check
+  of a draw against the time since the last shot allows a hasted draw. Unseen in game.
 - **Dodge cancel** (`486780da4`). After the arrow's release a dodge ends the shot's recovery
   0.35 of the way through the rest of the fire clip; a swing keeps the kit's own cancel frame
   unless `dodge_cancel_melee` sets one.
@@ -94,9 +101,8 @@ Known gaps I left:
   damage in), so the school form without a spell is used.
 - Manual aim is unavailable while a lock is held (`ranged::may_aim`).
 - A jump from standing shows the jump alone, without the draw.
-- The reticle goes red on the unit under its line, but an arrow drops: at 175 yd about 14 yd.
-- The script times a homing shot's hit at the release plus a fixed 120 ms
-  (`K.SHOT_RELEASE_MS`); the clip's release key moves with attack speed.
+- The reticle's sight of a shot (`ranged::flight_strike`) starts at the chest, not at the bow
+  hand the mover launches from, and a wand's release time is not sent (the script's 120 ms).
 - No ammunition is spent.
 - Spell casts are no action of the Souls engine, so the dodge cancel does nothing for them: a
   dodge already goes at any time.

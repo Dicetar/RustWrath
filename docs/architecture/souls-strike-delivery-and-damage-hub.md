@@ -92,11 +92,16 @@ distance at 90 yd/s plus 120 ms for the release) and casts it when the arrow wou
 the hit that lands does both, and takes the sneak multiplier only if the player is still hidden
 then. A target that died or left meanwhile, or scenery in the way, is a miss that changes
 nothing. A shot not aimed reaches 40 yd, an aimed one 200. The client flies the arrow itself and
-names its speed in `SHOT`'s last field (an arrow, a bolt, a bullet and a thrown weapon each have
-their own; 90 yd/s when it names none, held inside 20 to 600).
-A manually aimed shot is unguided and has no target at the release: `LOOSE <draw>` counts it
-against the weapon's pace and keeps it (`on_loose`), and `ARROW <target> <head>` lands the oldest
-shot still in the air on the unit the client's flight struck (`on_arrow`, the same `land_shot`).
+names its speed in `SHOT`'s fifth field (an arrow, a bolt, a bullet and a thrown weapon each have
+their own; 90 yd/s when it names none, held inside 20 to 600) and, in the sixth, how long after
+the release its fire clip lets the arrow go (the clip's release key at the weapon's attack speed;
+120 ms when it names none, no more than 1500), so the hit lands as the arrow shown arrives.
+A manually aimed shot is unguided and has no target at the release: `LOOSE <draw> <id>` counts it
+against the weapon's pace and keeps it (`on_loose`), and `ARROW <target> <head> <id>` lands that
+shot on the unit the client's flight struck (`on_arrow`, the same `land_shot`). The id is the
+client's token for the flight: before 2026-12-07 an arrow took the oldest shot kept, which after
+a miss was the missed arrow's, at that one's draw. An arrow whose `LOOSE` was refused lands
+nothing. A message with no id falls back to the oldest. The dead loose and land nothing.
 A loosed shot lands once at most, within nine seconds, on a living unit within 200 yd; the
 client resolved the scenery, as it judges a swing's hit.
 A wand (weapon subclass 19) is shot through the same three messages since 2026-12-06. Its hit is

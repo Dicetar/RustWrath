@@ -24,13 +24,14 @@ Client -> server
                                 Ring damage with cleave (hands 2: a one-handed weapon held in both;
                                 off: a dual wielder's off-hand hit, the off weapon's roll, cleave,
                                 rage and enchants through 857603)
-  SHOT <guid> <draw 0-1000> <head 0|1> [aimed 0|1] [speed yd/s]   one shot of the ranged
-                                weapon at a unit, loosed now; it lands when its arrow, flying
-                                at that speed, arrives (see on_shot)
-  LOOSE <draw 0-1000>            an unguided shot was loosed (manual aim): it counts against
+  SHOT <guid> <draw 0-1000> <head 0|1> [aimed 0|1] [speed yd/s] [release ms]   one shot of
+                                the ranged weapon at a unit, loosed now; it lands when its
+                                arrow, let go that long after and flying at that speed, arrives
+                                (see on_shot)
+  LOOSE <draw 0-1000> [id]       an unguided shot was loosed (manual aim): it counts against
                                 the weapon's pace and may land once (see on_loose)
-  ARROW <guid> <head 0|1>        an unguided arrow struck that unit: the oldest loosed shot
-                                lands on it now (see on_arrow)
+  ARROW <guid> <head 0|1> [id]   an unguided arrow struck that unit: the loosed shot of that id
+                                (with none, the oldest) lands on it now (see on_arrow)
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
@@ -266,10 +267,17 @@ K.SHOT_FULL = 1.7
 K.SHOT_DRAW_CURVE = 1
 K.SHOT_OVERDRAW_CURVE = 1
 K.SHOT_FULL_MS = 1000
+-- The client plays the draw at the weapon's attack speed, up to this many times as fast (its
+-- SHOT_RATE_MAX): a hasted full draw takes that much less than K.SHOT_FULL_MS, and the check
+-- of a draw against the time since the last shot allows for it (drawn).
+K.SHOT_RATE_MAX = 2.5
 K.SHOT_HEAD = 1.5                -- ESTIMATE: a headshot's bonus (the client's crosshair on the head)
 K.SHOT_SLACK_MS = 80             -- a shot this early is still taken (frame and wire jitter)
 K.SHOT_SPEED = 90                -- the arrow's flight, yards a second (the client flies it as fast)
-K.SHOT_RELEASE_MS = 120          -- ESTIMATE: the fire clip looses the arrow this long after the release
+-- The fire clip lets the arrow go this long after the release. The client names its own clip's
+-- time (its release key, at the weapon's attack speed); this is for one that names none.
+K.SHOT_RELEASE_MS = 120
+K.SHOT_RELEASE_MAX_MS = 1500
 K.SHOT_FLIGHT_MAX_MS = 4000      -- no arrow is in the air longer
 -- The client names its projectile's speed (an arrow, a bolt, a bullet and a thrown weapon each
 -- fly at their own); taken inside these, yards a second.
@@ -1673,6 +1681,10 @@ end
 -- ranged slot, and K.SHOT_PACE of the weapon's attack time since the last shot. Returns the
 -- time when they may, else nil (the refusal is traced).
 local function may_shoot(player, state)
+    if not player:IsAlive() then
+        trace("shot refused: dead")
+        return nil
+    end
     if player:IsMounted() then
         trace("shot refused: mounted")
         return nil
@@ -1699,11 +1711,12 @@ local function may_shoot(player, state)
 end
 
 -- How far a shot was drawn, 0 to 1, from the client's thousandths: no further than the time
--- since the last shot (`last`, nil for none) allows.
+-- since the last shot (`last`, nil for none) allows the fastest draw there is (a hasted bow's:
+-- K.SHOT_RATE_MAX; held to the unhasted time, a fast bow's full draw came out a weak one).
 local function drawn(text, now, last)
     local draw = math.max(0, math.min(1, (tonumber(text) or 0) / 1000))
     if last then
-        draw = math.min(draw, (now - last) / K.SHOT_FULL_MS)
+        draw = math.min(draw, (now - last) * math.max(1, K.SHOT_RATE_MAX) / K.SHOT_FULL_MS)
     end
     return draw
 end
@@ -1718,9 +1731,10 @@ local function shot_target(player, guid_key, reach)
     return nil
 end
 
--- SHOT <target guid> <draw, thousandths> <head 0|1> [aimed 0|1] [speed yd/s]: one shot of the
--- ranged-slot weapon at a unit the client chose (a locked enemy, or the hip's pick), drawn that
--- far. The client flies the arrow at the speed it names (K.SHOT_SPEED when it names none); this
+-- SHOT <target guid> <draw, thousandths> <head 0|1> [aimed 0|1] [speed yd/s] [release ms]: one
+-- shot of the ranged-slot weapon at a unit the client chose (a locked enemy, or the hip's pick),
+-- drawn that far. The client's fire clip lets the arrow go the release time after this
+-- (K.SHOT_RELEASE_MS when it names none) and flies it at the speed it names (K.SHOT_SPEED); this
 -- holds the hit until it would arrive and lands it then (land_shot). Nothing here breaks hiding
 -- or starts the fight: the draw, the release and the flight keep both. A shot not aimed reaches
 -- K.SHOT_HIP_RANGE_YARDS, an aimed one K.SHOT_RANGE_YARDS; a client that does not say is taken
@@ -1747,8 +1761,9 @@ local function on_shot(player, state, fields)
     local shot = { guid = unit:GetGUID(), key = fields[2], draw = drawn(fields[3], now, last),
         head = fields[4] == "1" }
     local speed = math.max(K.SHOT_SPEED_MIN, math.min(K.SHOT_SPEED_MAX, tonumber(fields[6]) or K.SHOT_SPEED))
+    local release = math.max(0, math.min(K.SHOT_RELEASE_MAX_MS, tonumber(fields[7]) or K.SHOT_RELEASE_MS))
     local flight = math.max(1, math.floor(math.min(K.SHOT_FLIGHT_MAX_MS,
-        K.SHOT_RELEASE_MS + (player:GetDistance(unit) or 0) / speed * 1000)))
+        release + (player:GetDistance(unit) or 0) / speed * 1000)))
     trace("shot %s loosed: drawn %.2f%s, %d ms in the air", shot.key, shot.draw,
         shot.head and ", at the head" or "", flight)
     local k = key(player:GetGUID())
@@ -1764,11 +1779,13 @@ local function on_shot(player, state, fields)
     end, flight, 1)
 end
 
--- LOOSE <draw, thousandths>: an unguided shot was loosed (the client's manual aim). The client
--- flies the arrow itself, under its own speed and gravity, and resolves what it strikes; when
--- that is a unit it says so with ARROW. This counts the shot against the weapon's pace and keeps
--- it, drawn that far, for the one hit it may land. Like SHOT it breaks no hiding and starts no
--- fight.
+-- LOOSE <draw, thousandths> [id]: an unguided shot was loosed (the client's manual aim). The
+-- client flies the arrow itself, under its own speed and gravity, and resolves what it strikes;
+-- when that is a unit it says so with ARROW. This counts the shot against the weapon's pace and
+-- keeps it, drawn that far, for the one hit it may land. The id is the client's name for this
+-- arrow, which its ARROW repeats: without it an arrow that struck took the oldest shot kept,
+-- which after a miss was the missed arrow's, at that one's draw (seen 2026-12-07: loosed at
+-- 0.98, landed as 1.00). Like SHOT it breaks no hiding and starts no fight.
 local function on_loose(player, state, fields)
     local now = may_shoot(player, state)
     if not now then
@@ -1782,23 +1799,38 @@ local function on_loose(player, state, fields)
     while loosed[1] and (now - loosed[1].at > K.LOOSE_LIFE_MS or #loosed >= K.LOOSE_MAX) do
         table.remove(loosed, 1)
     end
-    loosed[#loosed + 1] = { at = now, draw = drawn(fields[2], now, last) }
+    loosed[#loosed + 1] = { at = now, draw = drawn(fields[2], now, last), id = tonumber(fields[3]) }
     trace("shot loosed along the aim: drawn %.2f", loosed[#loosed].draw)
 end
 
--- ARROW <target guid> <head 0|1>: an unguided arrow struck that unit, in the head or not. The
--- oldest shot still in the air (LOOSE) lands on it now, as a SHOT's does on arrival (land_shot):
--- the hit, a sneak attack from hiding, and out of hiding. With no shot in the air nothing lands.
--- The client resolved the scenery; the unit must be alive and within K.SHOT_RANGE_YARDS.
+-- ARROW <target guid> <head 0|1> [id]: an unguided arrow struck that unit, in the head or not.
+-- Its own shot (the LOOSE of that id; with no id, the oldest still in the air) lands on it now,
+-- as a SHOT's does on arrival (land_shot): the hit, a sneak attack from hiding, and out of
+-- hiding. An arrow whose shot is not kept (refused for the pace, landed already, too old) lands
+-- nothing. The client resolved the scenery; the shooter and the unit must be alive, the unit
+-- within K.SHOT_RANGE_YARDS.
 local function on_arrow(player, state, fields)
     local now = now_ms()
     local loosed = state.loosed or {}
     while loosed[1] and now - loosed[1].at > K.LOOSE_LIFE_MS do
         table.remove(loosed, 1)
     end
-    local arrow = table.remove(loosed, 1)
+    local id = tonumber(fields[4])
+    local at = id == nil and 1 or nil
+    for i = 1, id and #loosed or 0 do
+        if loosed[i].id == id then
+            at = i
+            break
+        end
+    end
+    local arrow = at and table.remove(loosed, at)
     if not arrow then
-        trace("arrow on %s refused: no shot is in the air", tostring(fields[2]))
+        trace("arrow on %s refused: %s", tostring(fields[2]),
+            id and string.format("shot %s is not in the air", tostring(fields[4])) or "no shot is in the air")
+        return
+    end
+    if not player:IsAlive() then
+        trace("arrow on %s refused: the shooter is dead", tostring(fields[2]))
         return
     end
     local unit = shot_target(player, fields[2], K.SHOT_RANGE_YARDS)
