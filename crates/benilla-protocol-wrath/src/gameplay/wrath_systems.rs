@@ -3142,4 +3142,20 @@ mod tests {
         .concat();
         assert_eq!(body, expected);
     }
+
+    /// Ticket 04 pass 2 fixture: `SMSG_INSTANCE_DIFFICULTY` is `u32 difficulty, u32 dynamic`,
+    /// exactly eight bytes; a short body is refused rather than defaulted.
+    #[test]
+    fn instance_difficulty_reads_both_words_and_refuses_a_short_body() {
+        let mut body = u32b(2);
+        body.extend(u32b(1));
+        assert_eq!(
+            read_instance_difficulty(&body).unwrap(),
+            InstanceDifficulty {
+                difficulty: 2,
+                dynamic: 1,
+            }
+        );
+        assert!(read_instance_difficulty(&body[..7]).is_err());
+    }
 }

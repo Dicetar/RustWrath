@@ -83,9 +83,29 @@ Implication for Project B extension allocation: any new fork opcode must avoid 0
 
 ## 5. Open items (pass 2 — during B-003 implementation)
 
-- [ ] Full AfterAddToMap send list (conditional messages) once captures exist
-- [ ] Probe pass 2 for: SMSG_FEATURE_SYSTEM_STATUS, SMSG_LEARNED_DANCE_MOVES, SMSG_INSTANCE_DIFFICULTY, SMSG_SEND_UNLEARN_SPELLS, CMSG_MOVE_TIME_SKIPPED, CMSG_MOVE_NOT_ACTIVE_MOVER, CMSG_MOVE_FALL_RESET, CMSG_MOVE_CHNG_TRANSPORT, MSG_MOVE_SET_COLLISION_HGT, remaining MSG_MOVE family
-- [ ] addon-message channel handling (SMSG_MESSAGECHAT LANG_ADDON — the WM_FORGE2/3 transport) in the fork
+**2026-12-07.** The pass-2 wire ids are now pinned in source, each with its `Opcodes.h` line, and
+`SMSG_INSTANCE_DIFFICULTY` has a decode fixture. The compile probe against `wow_world_messages`
+0.3 and any live capture stay owner-run: no agent in this loop has Cargo or a server session.
+
+- [x] Wire ids pinned in `crates/benilla-protocol-wrath/src/opcode.rs` and asserted by
+  `pass2_opcode_probes_match_the_azerothcore_table`: SMSG_FEATURE_SYSTEM_STATUS 0x3C9
+  (`Opcodes.h:999`), SMSG_SEND_UNLEARN_SPELLS 0x41E (`:1084`), SMSG_LEARNED_DANCE_MOVES 0x455
+  (`:1139`), CMSG_MOVE_FALL_RESET 0x2CA (`:744`), CMSG_MOVE_CHNG_TRANSPORT 0x38D (`:939`),
+  SMSG/CMSG/MSG_MOVE_SET_COLLISION_HGT 0x516/0x517/0x518 (`:1332-1334`),
+  SMSG_INSTANCE_DIFFICULTY 0x33B (`:857`).
+- [x] `SMSG_INSTANCE_DIFFICULTY` decode fixture:
+  `instance_difficulty_reads_both_words_and_refuses_a_short_body` (eight bytes, short body refused).
+- [x] addon-message channel handling (LANG_ADDON): an inbound `CMSG_MESSAGECHAT` with language
+  `0xFFFFFFFF` fires `CHAT_MSG_ADDON` (`crates/benilla-app/src/ui_chat/net.rs`,
+  `crates/benilla-ui/src/script/addon_message.rs`); the receiver round-trip is owner-run.
+- [ ] Decoders/fixtures for SMSG_FEATURE_SYSTEM_STATUS, SMSG_SEND_UNLEARN_SPELLS,
+  SMSG_LEARNED_DANCE_MOVES, CMSG_MOVE_FALL_RESET and CMSG_MOVE_CHNG_TRANSPORT. None is needed for
+  the route (an undecoded login-burst message is ignored), but capture them before claiming the
+  family.
+- [ ] Full AfterAddToMap send list (conditional messages) once captures exist.
+- [ ] Owner-run compile probe of `wow_world_messages` 0.3 for the messages with no local decoder,
+  and a live capture for the movement acks (`CMSG_MOVE_TIME_SKIPPED`,
+  `CMSG_MOVE_NOT_ACTIVE_MOVER`, the collision-height pair).
 
 ### Equipment manager (added 2026-11-21, `pi/equipment-manager`)
 
