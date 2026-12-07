@@ -117,6 +117,11 @@ K.WINDUP_SHARE = 0.4            -- decision 16: 40 % of the attack time...
 K.WINDUP_MIN_MS = 600           -- ...clamped 0.6-1.5 s
 K.WINDUP_MAX_MS = 1500
 K.START_SLACK_YARDS = 0.3       -- a strike starts (and reaches) this far past the melee range
+-- Pacified (its stock melee swing is this script's strike), a creature cannot use a physical
+-- ranged ability either: Throw and Shoot carry the pacify prevention type, so axe throwers and
+-- archers stood at range doing nothing (owner, 2026-12-08: "enemy axe throwers not working").
+-- Farther than this past its melee range it is let off, and pacified again as it comes back.
+K.RANGED_FREE_YARDS = 3.0
 K.VERDICT_GRACE_MS = 500        -- wait this long past the windup for the client's verdict
 K.CONE_HALF_RADIANS = math.pi / 3   -- decision 16: a 120 degree frontal cone
 K.GUARD_TAKEN_NO_SHIELD = 0.4   -- ESTIMATE: a weapon guard lets 40 % through; a shield none
@@ -2389,25 +2394,42 @@ local function tick()
                 trace("released %s: alive %s, in combat %s, victim %s", ck, tostring(creature:IsAlive()),
                     tostring(creature:IsInCombat()), victim and key(victim:GetGUID()) or "none")
                 release(creature, ck)
-            elseif m.broken_until then
-                if now >= m.broken_until then
-                    end_break(creature, m)
-                end
-            elseif m.strike then
-                local strike = m.strike
-                local judged = strike.verdict ~= nil or souls[strike.victim_key] == nil
-                if (judged and now >= strike.resolve_at) or now >= strike.resolve_at + K.VERDICT_GRACE_MS then
-                    resolve_strike(creature, ck, m, now)
-                end
-            elseif now >= m.next_at then
-                local casting = creature:IsCasting()
+            else
                 local reach = melee_reach(creature, victim)
-                if not casting and centre_distance(creature, victim) <= reach + K.START_SLACK_YARDS then
-                    start_strike(creature, ck, m, victim, now)
-                elseif not m.held_traced_at or now >= m.held_traced_at + K.TRACE_HELD_MS then
-                    m.held_traced_at = now
-                    trace("held %s: casting %s, %.1f yd from %s (reach %.1f)", ck, tostring(casting),
-                        centre_distance(creature, victim), key(victim:GetGUID()), reach)
+                local distance = centre_distance(creature, victim)
+                -- Out past its melee range (and not mid-strike or broken), its ranged abilities
+                -- are let off the pacify (K.RANGED_FREE_YARDS).
+                local far = not m.strike and not m.broken_until
+                    and distance > reach + K.RANGED_FREE_YARDS
+                if far ~= (m.ranged_free == true) then
+                    if far then
+                        creature:RemoveFlag(K.UNIT_FIELD_FLAGS, K.UNIT_FLAG_PACIFIED)
+                    else
+                        creature:SetFlag(K.UNIT_FIELD_FLAGS, K.UNIT_FLAG_PACIFIED)
+                    end
+                    m.ranged_free = far
+                    trace("%s %s: %.1f yd from %s", far and "freed" or "pacified", ck, distance,
+                        key(victim:GetGUID()))
+                end
+                if m.broken_until then
+                    if now >= m.broken_until then
+                        end_break(creature, m)
+                    end
+                elseif m.strike then
+                    local strike = m.strike
+                    local judged = strike.verdict ~= nil or souls[strike.victim_key] == nil
+                    if (judged and now >= strike.resolve_at) or now >= strike.resolve_at + K.VERDICT_GRACE_MS then
+                        resolve_strike(creature, ck, m, now)
+                    end
+                elseif now >= m.next_at then
+                    local casting = creature:IsCasting()
+                    if not casting and distance <= reach + K.START_SLACK_YARDS then
+                        start_strike(creature, ck, m, victim, now)
+                    elseif not m.held_traced_at or now >= m.held_traced_at + K.TRACE_HELD_MS then
+                        m.held_traced_at = now
+                        trace("held %s: casting %s, %.1f yd from %s (reach %.1f)", ck, tostring(casting),
+                            distance, key(victim:GetGUID()), reach)
+                    end
                 end
             end
         end
