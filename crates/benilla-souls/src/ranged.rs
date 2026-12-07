@@ -163,10 +163,11 @@ const CHEST_YARDS: f32 = 1.3;
 const GRAVITY_YARDS: f32 = 10.72;
 /// ESTIMATE: what each projectile leaves at, yards a second, and its share of gravity. `[live]`
 /// `<name>_speed` and `<name>_gravity` for `arrow`, `bolt`, `bullet` and `thrown`. The bullet
-/// keeps the speed every shot had before (the script's `K.SHOT_SPEED`), and flies flat.
+/// flies flat and far faster than an arrow (owner, 2026-12-08: "a lot faster and straighter";
+/// 90 before).
 const ARROW_FLIGHT: (f32, f32) = (85.0, 0.6);
 const BOLT_FLIGHT: (f32, f32) = (110.0, 0.4);
-const BULLET_FLIGHT: (f32, f32) = (90.0, 0.0);
+const BULLET_FLIGHT: (f32, f32) = (220.0, 0.0);
 const THROWN_FLIGHT: (f32, f32) = (55.0, 1.0);
 /// A wand's bolt: no gravity. `[live]` `wand_speed` (and `wand_gravity`, 0).
 const WAND_FLIGHT: (f32, f32) = (45.0, 0.0);
@@ -1442,7 +1443,7 @@ pub(super) fn ranged_stance(
     let (speed, gravity) = launch(&config, wielded.ranged, store, &items, strength);
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
-        Some((_, GUN)) => bolts::ammo_display(&store.0, &items),
+        Some((_, GUN)) => Some(bolts::bullet_display(&store.0, &items)),
         _ => Some(bolts::arrow_display(&store.0, &items)),
     };
     // A wand casts its own bolt with its own clip; everything else flies its ammunition.
@@ -1934,7 +1935,7 @@ mod tests {
         assert_eq!(projectile(Some((2, CROSSBOW))), Some(("bolt", 110.0, 0.4)));
         assert_eq!(projectile(Some((2, THROWN))), Some(("thrown", 55.0, 1.0)));
         // A gun: the speed every shot had before, and flat.
-        assert_eq!(projectile(Some((2, GUN))), Some(("bullet", 90.0, 0.0)));
+        assert_eq!(projectile(Some((2, GUN))), Some(("bullet", 220.0, 0.0)));
         // A wand's bolt has no gravity.
         assert_eq!(projectile(Some((2, WAND))), Some(("wand", 45.0, 0.0)));
         assert_eq!(projectile(None), None);

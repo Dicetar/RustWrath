@@ -194,10 +194,40 @@ pub fn ammo_display(
     item_display(store.player_ammo_id(), items)
 }
 
-/// The display an arrow of `store`'s player flies and is nocked with: the ammunition's, else
-/// Rough Arrow's ([`DEFAULT_ARROW_DISPLAY`]).
+/// `ITEM_CLASS_PROJECTILE` and its arrow and bullet subclasses.
+const ITEM_CLASS_PROJECTILE: u32 = 6;
+const PROJECTILE_ARROW: u32 = 2;
+const PROJECTILE_BULLET: u32 = 3;
+/// The bullet shown when no bullets are selected: Light Shot's display.
+pub const DEFAULT_BULLET_DISPLAY: u32 = 5998;
+
+/// The display of the ammunition `store`'s player has chosen when it is of `subclass`.
+fn ammo_of(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+    subclass: u32,
+) -> Option<u32> {
+    store
+        .player_ammo_id()
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .filter(|t| t.class == ITEM_CLASS_PROJECTILE && t.subclass == subclass)
+        .map(|template| template.display_info_id)
+        .filter(|&display| display != 0)
+}
+
+/// The display an arrow of `store`'s player flies and is nocked with (a bow's and a
+/// crossbow's: the game has no bolt): the chosen arrows', else Rough Arrow's
+/// ([`DEFAULT_ARROW_DISPLAY`]). Bullets chosen as ammunition never fly from a bow (owner,
+/// 2026-12-08: "give arrows to bows, bolts to crossbows, bullets to guns").
 pub fn arrow_display(store: &benilla_protocol::ObjectFields, items: &crate::items::Items) -> u32 {
-    ammo_display(store, items).unwrap_or(DEFAULT_ARROW_DISPLAY)
+    ammo_of(store, items, PROJECTILE_ARROW).unwrap_or(DEFAULT_ARROW_DISPLAY)
+}
+
+/// The display a gun's shot flies: the chosen bullets', else Light Shot's
+/// ([`DEFAULT_BULLET_DISPLAY`]); arrows chosen as ammunition never fly from a gun.
+pub fn bullet_display(store: &benilla_protocol::ObjectFields, items: &crate::items::Items) -> u32 {
+    ammo_of(store, items, PROJECTILE_BULLET).unwrap_or(DEFAULT_BULLET_DISPLAY)
 }
 
 /// The display of the weapon in `store`'s player's ranged slot: a thrown weapon flies itself.
