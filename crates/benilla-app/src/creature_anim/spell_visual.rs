@@ -331,6 +331,12 @@ pub(crate) struct RangedLook {
     pub(crate) model: Option<String>,
     pub(crate) sound: Option<u32>,
     pub(crate) dest_tag: Option<u16>,
+    /// The sounds of its precast, cast and impact kits: a bow's pull (BowPrecastOneshot),
+    /// its release (BowRelease) and its arrow's hit (ArrowThrowHit); a gun's cock and shot; a
+    /// wand's launch.
+    pub(crate) precast_sound: Option<u32>,
+    pub(crate) cast_sound: Option<u32>,
+    pub(crate) impact_sound: Option<u32>,
 }
 
 /// [`RangedLook`] of `unit`'s ranged weapon; `None` when it has none or the weapon has no
@@ -345,6 +351,12 @@ pub(crate) fn ranged_look(world: &World, unit: Entity) -> Option<RangedLook> {
     )?;
     let visuals = &world.get_resource::<SpellVisuals>()?.0;
     let stages = visuals.stages(visual)?;
+    let kit_sound = |kit: u32| {
+        (kit != 0)
+            .then(|| visuals.kit(kit))
+            .flatten()
+            .and_then(|kit| kit.sound)
+    };
     Some(RangedLook {
         visual,
         cast_anim: (stages.cast != 0)
@@ -361,6 +373,9 @@ pub(crate) fn ranged_look(world: &World, unit: Entity) -> Option<RangedLook> {
         dest_tag: MISSILE_ATTACH_TABLE
             .get(stages.missile_attach as usize)
             .copied(),
+        precast_sound: kit_sound(stages.precast),
+        cast_sound: kit_sound(stages.cast),
+        impact_sound: kit_sound(stages.impact),
     })
 }
 

@@ -354,11 +354,11 @@ impl StuckArrow {
 /// own flag ([`Arrow::sticks`]).
 pub const ARROW_STICKS: &str = "souls.arrow_sticks";
 
-/// Whether `caster`'s missile of `spell_id`, arriving on its unit, stays in it: a Souls arrow
-/// ([`fly_arrow`] with no token flies spell 0, which no other missile does) of the paced unit
-/// ([`pace_draw`]), of a kind that sticks.
+/// Whether `caster`'s missile of `spell_id`, arriving on its unit, stays in it: a basic shot
+/// (Shoot, Auto Shot, or none: what [`fly_arrow`] flies a homing Souls arrow as) of the paced
+/// unit ([`pace_draw`]), of a kind that sticks.
 pub(crate) fn arrow_sticks(caster: Entity, spell_id: u32) -> bool {
-    spell_id == 0
+    matches!(spell_id, 0 | SPELL_AUTO_SHOT | SPELL_SHOOT)
         && crate::live::var(DRAW_UNIT, 0_u64) == caster.to_bits()
         && crate::live::var(ARROW_STICKS, false)
 }
@@ -368,6 +368,9 @@ pub(crate) fn arrow_sticks(caster: Entity, spell_id: u32) -> bool {
 /// them, the missile launch reads them.
 pub const WAND_UNIT: &str = "souls.wand_unit";
 pub const WAND_SPEED: &str = "souls.wand_speed";
+/// The stock basic shots of a bow, gun or crossbow.
+const SPELL_AUTO_SHOT: u32 = 75;
+const SPELL_SHOOT: u32 = 3018;
 /// Wand Shoot, the stock wand spell.
 pub const SPELL_WAND_SHOOT: u32 = 5019;
 /// Live-store name of the clip the Souls mode's last wand bolt was cast with (`u16`, an
@@ -416,6 +419,10 @@ pub(crate) fn missile_speed(caster: Entity, spell_id: u32) -> f32 {
 /// ends without one (`crate::entities::missile`). `token` is 0 for an arrow that flies as a
 /// stock missile does, at its unit or its point; an unguided flight's token ([`arrow_token`],
 /// its [`Arrow`] already in its slot) has the mover follow that flight instead.
+///
+/// It sounds as a stock shot does: the weapon's own visual row gives the flight loop
+/// (ArrowLoop) and, through `shot_spell` (the stock basic shot of this weapon, which borrows
+/// that row), the impact on the unit it reaches (its flinch and ArrowThrowHit).
 pub fn fly_arrow(
     commands: &mut Commands,
     shooter: Entity,
@@ -423,27 +430,73 @@ pub fn fly_arrow(
     aim: ArrowAim,
     speed: f32,
     token: u32,
+    shot_spell: u32,
 ) {
     use crate::creature_anim::MissileSpawn;
     commands.queue(move |world: &mut World| {
+        let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
         let (targets, grounds) = aim_lists(aim);
         world.write_message(MissileSpawn {
             caster: shooter,
-            // No spell: the arrival plays no impact kit, only the struck unit's flinch. An
-            // unguided flight's token rides here, where the mover finds it.
-            spell_id: token,
+            // The stock shot's id resolves the impact kit through the weapon's visual. An
+            // unguided flight's token rides here instead, where the mover finds it, and the
+            // flight names the impact.
+            spell_id: if token == 0 { shot_spell } else { token },
             path: None,
             ammo_display_id: display_id,
-            dest_tag: None,
+            dest_tag: look.as_ref().and_then(|look| look.dest_tag),
             speed,
             school: 0,
             harmful: true,
             targets,
             grounds,
-            weapon_visual: None,
-            missile_sound: None,
+            weapon_visual: look.as_ref().map(|look| look.visual),
+            missile_sound: look.as_ref().and_then(|look| look.sound),
             awaits_release: true,
         });
+    });
+}
+
+/// A moment of a Souls shot that the weapon's own visual row has a sound for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotSound {
+    /// The draw begins: the precast kit's (a bow's pull, a gun's cock).
+    Draw,
+    /// The release: the cast kit's (the bowstring, the gunshot, a thrown weapon's whoosh).
+    Loose,
+}
+
+/// Ring `shooter`'s ranged weapon's own sound for `moment` on it (owner, 2026-12-07:
+/// "appropriate sound effects"). The stock client rings these from the shot spell's kits;
+/// the Souls shot is no spell packet, so nothing rang them. A weapon whose row has no such
+/// sound is silent.
+pub fn shot_sound(commands: &mut Commands, shooter: Entity, moment: ShotSound) {
+    use crate::creature_anim::SpellKitSound;
+    commands.queue(move |world: &mut World| {
+        let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
+        let kit_sound = look.and_then(|look| match moment {
+            ShotSound::Draw => look.precast_sound,
+            ShotSound::Loose => look.cast_sound,
+        });
+        if let Some(kit_sound) = kit_sound {
+            world.write_message(SpellKitSound::Play {
+                entity: shooter,
+                spell_id: 0,
+                kit_sound,
+            });
+        }
+    });
+}
+
+/// Ring `shooter`'s ranged weapon's impact sound at the point `at`: an unguided arrow that
+/// struck scenery (one that strikes a unit rings it there, with the unit's flinch).
+pub fn impact_sound_at(commands: &mut Commands, shooter: Entity, at: Vec3) {
+    use crate::creature_anim::SpellKitSound;
+    commands.queue(move |world: &mut World| {
+        let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
+        if let Some(kit_sound) = look.and_then(|look| look.impact_sound) {
+            world.write_message(SpellKitSound::PlayAt { pos: at, kit_sound });
+        }
     });
 }
 
@@ -492,6 +545,14 @@ pub fn fly_wand_bolt(
         let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
         let cast = look.as_ref().and_then(|look| look.cast_anim);
         crate::live::set_var(WAND_CAST_ANIM, cast.unwrap_or(0));
+        // The launch, as the stock Shoot's cast kit rings it (ShootWandLaunchFire and its kin).
+        if let Some(kit_sound) = look.as_ref().and_then(|look| look.cast_sound) {
+            world.write_message(crate::creature_anim::SpellKitSound::Play {
+                entity: shooter,
+                spell_id: 0,
+                kit_sound,
+            });
+        }
         if let Some(anim_id) = cast {
             let seq = world
                 .get_resource_mut::<PlaySeq>()

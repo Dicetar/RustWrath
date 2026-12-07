@@ -86,6 +86,13 @@
 //!   at a chosen enemy or from the hip flies at that speed too and homes, as before. A wand's
 //!   bolt has no gravity, and its speed follows Intelligence against what the level expects
 //!   ([`wand_speed`]; for the stock Shoot's bolt, shown alone, `bolts::pace_wand`).
+//! - **Sounds and feedback** (owner, 2026-12-07). The Souls shot is no spell packet, so none
+//!   of a stock shot's sounds rang. They are the weapon's own, off its visual row: the pull at
+//!   the draw and the release at the loose (`bolts::shot_sound`), the arrow's loop in flight
+//!   and its hit on a unit (`bolts::fly_arrow`), its hit on scenery (`bolts::impact_sound_at`),
+//!   a wand's launch (`bolts::fly_wand_bolt`). [`crosshair`] shows the draw: its ticks close in
+//!   as the draw fills, turn gold at 0.8 of a draw (the roll itself) and bright at a full one,
+//!   from the hip too; and it marks a hit with a cross, red for the head ([`HitMark`]).
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -239,6 +246,15 @@ const AIM_CENTRE_YARDS: f32 = 1.0;
 /// The reticle is drawn this far in front of the camera, yards: nearer than anything the camera
 /// keeps clear of, so nothing hides it.
 const RETICLE_YARDS: f32 = 1.0;
+/// An undrawn bow's ticks stand this many times as far from the centre as a full draw's.
+const RETICLE_SLACK: f32 = 2.6;
+/// The script's `K.SHOT_BASE_DRAW`: this share of a draw is the roll itself, and the ticks
+/// say so.
+const BASE_DRAW: f32 = 0.8;
+/// A hit is marked on the reticle for this long, seconds.
+const HIT_MARK_SECONDS: f32 = 0.22;
+/// Live-store name of the last hit to mark ([`HitMark`]).
+const HIT_MARK: &str = "souls.hit_mark";
 /// The reticle's ticks: the gap from the centre and their length, degrees of view.
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
@@ -288,6 +304,7 @@ benilla_app::live_state! {
     /// looses the moment it is complete. Recovering: `loosed` is when the shot went, `cancel_at`
     /// when a dodge may end the rest and `over_at` when it is over whatever the driver shows.
     /// `shown`: the driver has shown the phase's clip (the Load, then the fire clip).
+    /// `full_at`: when the draw is a full one, for the reticle.
     #[derive(Clone, Default)]
     struct BowDraw {
         since: Option<f32>,
@@ -298,6 +315,17 @@ benilla_app::live_state! {
         loosed: Option<f32>,
         cancel_at: f32,
         over_at: f32,
+        full_at: f32,
+    }
+}
+
+benilla_app::live_state! {
+    /// A hit for the reticle to mark: when it lands (a shot that homes lands a flight later)
+    /// and whether it is on the head.
+    #[derive(Clone, Default)]
+    struct HitMark {
+        at: Option<f32>,
+        head: bool,
     }
 }
 
@@ -615,6 +643,22 @@ fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
     may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
+/// The progress of the draw being held at time `t`, 0 to 1; `None` with no draw held.
+fn draw_now(t: f32) -> Option<f32> {
+    let draw = benilla_app::live::var(DRAW, BowDraw::default());
+    let since = draw.since?;
+    Some(draw_progress(t - since, draw.full_at - since))
+}
+
+/// How far from the centre the reticle's ticks stand for a draw at `progress` (`None`: no
+/// draw is held), as a multiple of their gap at a full draw: wide for an undrawn bow, closing
+/// in evenly to 1.
+fn reticle_spread(progress: Option<f32>) -> f32 {
+    progress.map_or(1.0, |progress| {
+        1.0 + (RETICLE_SLACK - 1.0) * (1.0 - progress.clamp(0.0, 1.0))
+    })
+}
+
 /// Whether a shot's cycle runs (its draw or its recovery): the drive turns the body to the
 /// shot while it does.
 pub(super) fn drawing() -> bool {
@@ -640,11 +684,15 @@ fn aim_bodies(
         .collect()
 }
 
-/// The reticle at the screen's centre while the crosshair aims: four ticks and a dot, white, red
-/// on a unit the shot would take. Gizmo lines just in front of the camera (the `crosshair`
-/// `[live]` switch turns it off).
+/// The reticle at the screen's centre: four ticks and a dot, red on a unit under its line. It
+/// is drawn while the crosshair aims, and while a draw is held from the hip. The ticks show the
+/// draw: wide for an undrawn bow, closing in as it fills, gold from the share of a draw that is
+/// the roll itself ([`BASE_DRAW`]) and bright at a full one. A hit is marked with a cross for a
+/// moment, red for the head ([`HitMark`]). Gizmo lines just in front of the camera (the
+/// `crosshair` `[live]` switch turns it off).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn crosshair(
+    time: Res<Time>,
     view: Res<CombatModeView>,
     config: Res<SoulsConfig>,
     er: Res<ErControls>,
@@ -656,7 +704,7 @@ pub(super) fn crosshair(
 ) {
     if !souls_on(&view)
         || !config.features.ranged
-        || !crosshair_aims(&souls, &er)
+        || !souls.ranged
         || !config.live_flag("crosshair", true)
     {
         return;
@@ -664,26 +712,60 @@ pub(super) fn crosshair(
     let Ok(cam) = camera.single() else {
         return;
     };
-    let (units, relations) = aim;
+    let t = time.elapsed_secs();
     let (origin, dir) = (cam.translation(), *cam.forward());
-    let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
-    let on_target = crosshair_pick(
-        origin,
-        dir,
-        config.live_number("aim_assist", AIM_ASSIST_DEGREES),
-        aim_bodies(&units, &relations, player.pos, reach).into_iter(),
-    );
-    let colour = if on_target.is_some() {
-        Color::srgb(1.0, 0.25, 0.2)
-    } else {
-        Color::srgba(1.0, 1.0, 1.0, 0.85)
-    };
     let centre = origin + dir * RETICLE_YARDS;
+    let (right, up) = (*cam.right(), *cam.up());
+    // A hit: a cross through the centre, whatever else is drawn.
+    let mark = benilla_app::live::var(HIT_MARK, HitMark::default());
+    if mark
+        .at
+        .is_some_and(|at| (at..at + HIT_MARK_SECONDS).contains(&t))
+    {
+        let colour = if mark.head {
+            Color::srgb(1.0, 0.25, 0.2)
+        } else {
+            Color::WHITE
+        };
+        let reach = RETICLE_YARDS
+            * (RETICLE_GAP_DEGREES + RETICLE_TICK_DEGREES)
+                .to_radians()
+                .tan();
+        for diagonal in [right + up, right - up] {
+            let arm = diagonal.normalize_or_zero() * reach;
+            gizmos.line(centre + arm * 0.35, centre + arm, colour);
+            gizmos.line(centre - arm * 0.35, centre - arm, colour);
+        }
+    }
+    let aiming = crosshair_aims(&souls, &er);
+    let progress = draw_now(t);
+    if !aiming && progress.is_none() {
+        return;
+    }
+    // Red on a unit under the aim's line; else the draw's colour.
+    let on_target = aiming && {
+        let (units, relations) = aim;
+        let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
+        crosshair_pick(
+            origin,
+            dir,
+            config.live_number("aim_assist", AIM_ASSIST_DEGREES),
+            aim_bodies(&units, &relations, player.pos, reach).into_iter(),
+        )
+        .is_some()
+    };
+    let colour = match progress {
+        _ if on_target => Color::srgb(1.0, 0.25, 0.2),
+        Some(progress) if progress >= 1.0 => Color::srgb(1.0, 0.95, 0.55),
+        Some(progress) if progress >= BASE_DRAW => Color::srgb(1.0, 0.8, 0.3),
+        _ => Color::srgba(1.0, 1.0, 1.0, 0.85),
+    };
     let gap = RETICLE_YARDS * RETICLE_GAP_DEGREES.to_radians().tan();
+    let spread = gap * reticle_spread(progress);
     let tick = RETICLE_YARDS * RETICLE_TICK_DEGREES.to_radians().tan();
-    for axis in [*cam.right(), *cam.up()] {
+    for axis in [right, up] {
         for side in [1.0, -1.0] {
-            let from = centre + axis * (side * gap);
+            let from = centre + axis * (side * spread);
             gizmos.line(from, from + axis * (side * tick), colour);
         }
         // The dot: a short stroke each way through the centre.
@@ -961,6 +1043,8 @@ pub(super) fn ranged_stance(
                     BowDraw {
                         since: Some(t),
                         hold_at: t + HOLD_CLIP_SECONDS,
+                        full_at: t + config.live_number("full_draw_seconds", FULL_DRAW_SECONDS)
+                            / rate,
                         ..default()
                     },
                 );
@@ -969,6 +1053,8 @@ pub(super) fn ranged_stance(
                     play(load);
                     bolts::hold_draw(&mut commands, entity, hold);
                 }
+                // The weapon's own pull (a bow's creak, a gun's cock).
+                bolts::shot_sound(&mut commands, entity, bolts::ShotSound::Draw);
                 if wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
                     bolts::nock(&mut commands, entity, &store.0, &items);
                 }
@@ -1027,6 +1113,8 @@ pub(super) fn ranged_stance(
             if let Some((.., fire)) = clips {
                 play(fire);
             }
+            // The weapon's own release (the bowstring, the gunshot).
+            bolts::shot_sound(&mut commands, entity, bolts::ShotSound::Loose);
             // The strength counts from the press, the draw's own clip included, at the
             // weapon's attack speed (which that clip plays at).
             drawn = Some(draw_progress(
@@ -1154,7 +1242,7 @@ pub(super) fn ranged_stance(
         if wand {
             bolts::fly_wand_bolt(commands, entity, aim, speed, token);
         } else {
-            bolts::fly_arrow(commands, entity, display, aim, speed, token);
+            bolts::fly_arrow(commands, entity, display, aim, speed, token, spell);
         }
     };
     // An arrow or a bolt stays where it strikes. A bullet and a wand's bolt leave nothing, and
@@ -1185,8 +1273,8 @@ pub(super) fn ranged_stance(
                 speed,
                 gravity,
                 reach,
-                // A wand's bolt lands with the stock Shoot's impact.
-                impact: if wand { bolts::SPELL_WAND_SHOOT } else { 0 },
+                // It lands with the stock shot's impact: the weapon's own hit sound.
+                impact: spell,
                 sticks,
                 ..default()
             },
@@ -1228,6 +1316,14 @@ pub(super) fn ranged_stance(
     if let Some((unit, guid, centre)) = body {
         if scenery.struck(chest, centre).is_none() {
             fly(&mut commands, bolts::ArrowAim::Unit(unit), 0);
+            // It homes, so it lands: marked on the reticle when its flight is over.
+            benilla_app::live::set_var(
+                HIT_MARK,
+                HitMark {
+                    at: Some(t + chest.distance(centre) / speed),
+                    head: false,
+                },
+            );
             info!("souls ranged: shot at {guid:#x}, drawn {strength:.2}, {speed:.0} yd/s");
             link.shot(guid, strength, false, false, speed);
             return;
@@ -1263,11 +1359,13 @@ pub(super) fn ranged_stance(
 /// under its gravity. The first thing in a step's way takes it: an enemy's body (an upright
 /// capsule from its feet to its overhead anchor), reported to the script as `ARROW`, with the
 /// head or not; or the scenery. It also ends at the end of its reach.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn arrow_flight(
     time: Res<Time>,
     config: Res<SoulsConfig>,
     player: Res<Player>,
+    mut commands: Commands,
+    me: Query<Entity, With<SelfPlayer>>,
     aim: (Units, RelationWorld),
     scenery: bolts::Scenery,
     heads: (
@@ -1360,11 +1458,16 @@ pub(super) fn arrow_flight(
                         if head { ", in the head" } else { "" }
                     );
                     link.arrow(guid, head);
+                    benilla_app::live::set_var(HIT_MARK, HitMark { at: Some(t), head });
                 }
                 (_, Some((_, point))) => {
                     arrow.at = point;
                     arrow.landed = Some(t);
                     arrow.hit = true;
+                    // The weapon's own hit sound, where it struck.
+                    if let Ok(shooter) = me.single() {
+                        bolts::impact_sound_at(&mut commands, shooter, point);
+                    }
                 }
                 _ => {
                     arrow.at = to;
@@ -1844,6 +1947,18 @@ mod tests {
             nearest_bone(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty()),
             None
         );
+    }
+
+    /// The reticle's ticks stand wide for an undrawn bow and close in evenly to their place at
+    /// a full draw; with no draw held they are at that place.
+    #[test]
+    fn the_reticle_closes_in_as_the_draw_fills() {
+        assert_eq!(reticle_spread(None), 1.0);
+        assert_eq!(reticle_spread(Some(0.0)), RETICLE_SLACK);
+        assert_eq!(reticle_spread(Some(1.0)), 1.0);
+        assert!((reticle_spread(Some(0.5)) - (1.0 + RETICLE_SLACK) / 2.0).abs() < 1e-6);
+        assert_eq!(reticle_spread(Some(4.0)), 1.0, "held on, it stays closed");
+        assert_eq!(reticle_spread(Some(-1.0)), RETICLE_SLACK);
     }
 
     /// A draw's progress is the share of a full draw held, and stays full when held on; each

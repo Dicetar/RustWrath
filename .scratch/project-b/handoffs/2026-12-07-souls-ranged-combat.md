@@ -37,6 +37,9 @@ Ranged stance (`crates/benilla-souls/src/ranged.rs`, `crates/benilla-app/src/sou
   fixed in scenery, a child of the struck bone's anchor in a unit. Five minutes, a cap of 40.
 - **Draw damage** (`48cbc129d`). The client sends the draw's progress; the script's
   `draw_multiplier` makes 0.8 of a draw exactly the ranged roll and a full draw 1.7.
+- **Sounds and reticle** (2026-12-07). The weapon's own pull, release, flight loop and hit
+  sounds, read off its visual row (`bolts::shot_sound`, `fly_arrow`, `impact_sound_at`); the
+  reticle shows the draw filling and marks a hit. Unheard and unseen in game.
 - **Dodge cancel** (`486780da4`). After the arrow's release a dodge ends the shot's recovery
   0.35 of the way through the rest of the fire clip; a swing keeps the kit's own cancel frame
   unless `dodge_cancel_melee` sets one.
