@@ -46,10 +46,13 @@ shape; issues 31 and 15 plus `.scratch/project-b/completion-index.md` (C17); han
 `crates/benilla-wm-native/src/{frame,client,publisher,observation,pump,lib}.rs`,
 `crates/benilla-wm-driver/src/main.rs`, `crates/benilla-hotpatch/src/lib.rs`,
 `docs/architecture/adr-0001-wrath-compatibility-boundary.md`, `docs/architecture/adr-0002-live-client-modules.md`
-and `docs/opencode/live-change-integration.md`. I also read the read-only WM project under
-`D:/WOW/wm-project/src/wm/{content,live,proofs}` (a separate repository); no client layout question
-required the pinned e67b6ffe reference. No Cargo, cargo fmt, clippy, test, client or server run; no
-file outside this worktree was written.
+and the retired `docs/opencode/live-change-integration.md` (`da654b846`; last content at
+commit `838b03f89`). Its Spellwright subject was scrapped on 2026-12-05, so the current wire and
+health contract is
+[bridge-health-contract-v2.1.md](../../../docs/opencode/bridge-health-contract-v2.1.md). I also
+read the read-only WM project under `D:/WOW/wm-project/src/wm/{content,live,proofs}` (a separate
+repository); no client layout question required the pinned e67b6ffe reference. No Cargo, cargo
+fmt, clippy, test, client or server run; no file outside this worktree was written.
 
 | Acceptance line | Source that meets it | Gap |
 |---|---|---|

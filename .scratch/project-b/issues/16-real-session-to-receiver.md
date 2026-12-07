@@ -45,12 +45,16 @@ Handoff: exact source identity and changed paths; externally visible behavior; e
 Phase A implemented: R1 knowledge-transition change detection, atomic two-word target knowledge,
 R2 real transfer lifecycle (`SMSG_TRANSFER_PENDING`/`SMSG_NEW_WORLD`/worldport-ack with a
 loading-phase discard window and `world_generation` scope), session `Phase` state machine,
-near-teleport standalone movement. Phase B published:
-[producer-proposal-r3-r4.md](../../docs/convergence/producer-proposal-r3-r4.md) (relayed to
-`D:/WOW/PROJECT_B_GLM_PHASE_B_PROPOSAL.md`). Phase C feed adapter:
+near-teleport standalone movement. Phase B published the R3/R4 producer proposal (GLM,
+2026-10-25; relayed to `D:/WOW/PROJECT_B_GLM_PHASE_B_PROPOSAL.md`). That document was retired by
+`da654b846` and last existed at commit `838b03f89` as
+`docs/convergence/producer-proposal-r3-r4.md`; its content is now adopted by
+[bridge-health-contract-v2.1.md](../../../docs/opencode/bridge-health-contract-v2.1.md) —
+per-group validity, `world_generation`, the four delivery counters and the receiver ack frame.
+Phase C feed adapter:
 `benilla-app/src/wrath.rs` with the R5 scheduling contract (see issue 22).
 
 Still open on this ticket: receiver handshake/store acceptance with a real receiver run (requires
 starting WM-side processes — not authorized in this session), stale-rejection and
-disconnect-invalidation cases on the wire, and the R4 ack-channel proposal's implementation by
-OpenCode (see the Phase B proposal §4).
+disconnect-invalidation cases on the wire, and the R4 ack-channel implementation by
+OpenCode (the receiver ack frame in the health contract above; §4 of the retired proposal).

@@ -1,38 +1,49 @@
 # Repair retired references in the issue tickets
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / DeepSeek
 Branch: docs/ticket-reference-repair
 Issue: none
-Next: Patch the dead links in issues 16, 18, 22, 23, 30, 31 and 32, record 19/20/21 as already clean, push, and append the audit update.
+Next: Integrator reads the diff and lands it; no owner action and no code follow-up.
 
 ## What this is
 
-Queue item 1 of the 2026-12-07 ticket run: tickets that cite documents deleted by `da654b846`
+Queue item 1 of the 2026-12-07 ticket run: tickets that cited documents deleted by `da654b846`
 or paths/commits that are not on `origin/main`. Base: `origin/main` at `19bfaddd4` ("Souls
-shot: the weapon's own sounds..."). Docs-only: no code, no Cargo, no client, no server.
+shot: the weapon's own sounds..."). Docs-only; no crate, launcher or server file changed.
 
-## Findings (before edits)
+## What changed
 
-| Ticket | Dead reference | Current home / action |
+| Ticket | Before | Now |
 |---|---|---|
-| 16 | `docs/convergence/producer-proposal-r3-r4.md` (deleted) | Content adopted by `docs/opencode/bridge-health-contract-v2.1.md`; last content at `838b03f89`. Repoint. |
-| 18 | `docs/architecture/release-matrix-2026-11-05.md` (deleted) | F/D row definitions exist only as this ticket's diagnostic tables; last content at `838b03f89`. Replace the link with a summary. |
-| 19 | none found | Grep for every file deleted by `da654b846`: no citation remains. Nothing to change. |
-| 20 | six hashes not on `main` | Already annotated in the 2026-12-04 audit status lines; the body no longer cites them as landed evidence. Nothing further. |
-| 21 | none found | Same as 19. |
-| 22 | `crates/benilla-app/src/preflight.rs` | Moved to `crates/benilla-dev/src/preflight.rs` by `62fe30b05`. Repoint. |
-| 23 | `crates/benilla-app/src/net/gameplay{,/mover_control}.rs` | Moved to `crates/benilla-protocol-wrath/src/gameplay{,/mover_control}.rs`. Repoint. |
-| 30 | `docs/opencode/live-change-integration.md` (deleted) | No current home: its subject (Spellwright) was scrapped 2026-12-05 (`docs/baseline/owner-decisions.md:101`). Summarize the content and name the last commit. |
-| 31 | `docs/opencode/route-asset-handoff.md` (deleted) | Route asset facts live in `docs/baseline/route-assets.md`. Repoint. |
-| 32 | `docs/opencode/live-change-integration.md` (deleted) | Same as 30; the current wire/health contract is `docs/opencode/bridge-health-contract-v2.1.md`. Repoint. |
+| 16 | Broken link to `docs/convergence/producer-proposal-r3-r4.md` | Names the retirement (`da654b846`), the last commit with content (`838b03f89`), and points at `docs/opencode/bridge-health-contract-v2.1.md`, which carries the R3/R4 policy (`world_generation`, four counters, receiver ack). |
+| 18 | Broken link to `docs/architecture/release-matrix-2026-11-05.md` | Same retirement and last-commit note; says the F/D row definitions survive only as this ticket's tables A–F, so the 32-row denominator lives here. Also fixes the row that named the never-existing `crates/benilla-app/src/ui_quest_poi.rs` (`ui_quest_log.rs` + the protocol `quest_poi.rs` are the real owners) and two pre-existing shallow relative links. |
+| 20 | Six hashes not on `main` | Already annotated by the 2026-12-04 audit status lines; the body no longer cites them as landed. Left unchanged. |
+| 22 | `crates/benilla-app/src/preflight.rs` | `crates/benilla-dev/src/preflight.rs` (moved by `62fe30b05`). |
+| 23 | `crates/benilla-app/src/net/gameplay{,/mover_control}.rs` | `crates/benilla-protocol-wrath/src/gameplay{,/mover_control}.rs`. |
+| 30 | Three citations of the deleted `docs/opencode/live-change-integration.md` | A reference-repair block says the document is retired (last content `838b03f89`) and has no current home because Spellwright was scrapped (owner decision 2026-12-05); the inline citations are marked historical and the current contract is named. |
+| 31 | Method line cited `docs/opencode/route-asset-handoff.md` | Points at the current route-asset facts, `docs/baseline/route-assets.md`, with the retirement/last-commit note. |
+| 32 | Method line cited the deleted `docs/opencode/live-change-integration.md` | Retirement + last-commit note; current wire/health contract named. |
+| AUDIT-2026-12-04 | Cross-cutting finding said these citations remained | Dated 2026-12-07 update records the repair and the two tickets (19, 21) that turned out not to cite any retired document. |
 
-Ticket 29 also cites the deleted document heavily, but 29 is dropped (owner decision 2026-12-05)
-and out of scope for this run; it stays as historical text.
+Ticket 29 still cites the retired document in several places, but 29 was dropped on 2026-12-05 and
+is out of scope for this run; it is left as historical text.
 
 ## Checks run
 
-- `git show da654b846 --stat` and `git log --all -- <path>` for each deleted document.
-- `Test-Path` for every cited source path; grep of all issue files for the 19 filenames the
-  commit deleted.
-- Source and history review only. Not compiled, not run.
+- `git show da654b846 --stat`, `git log --all --oneline -- <path>` for each deleted document, and
+  `git log --follow` for the moved source paths.
+- `Test-Path` on every source path touched; grep of all issue files for the 19 filenames the
+  retirement commit deleted; a relative-link resolution pass over every `.md` in
+  `.scratch/project-b/issues/` (all resolve after the edits).
+- One mistake to record: I ran `scripts/doc-links.py` once before noticing it shells out to
+  `cargo doc`. It exited 0 ("doc-links ok"), but it is a doc build and the run should not have
+  happened under the no-Cargo rule. Nothing else invoked Cargo, and no client/server ran.
+- Not compiled, not run beyond that: no `cargo check/test`, no launcher, no `worldserver`/
+  `authserver`, no client. Markdown-only push, so no CI run is expected.
+
+## What is left
+
+Nothing on this task. The owner-run halves of tickets 16-32 are unchanged; this branch only
+repairs their references. Ticket 29's retired citations are a candidate for a later docs sweep if
+the owner ever revives it.
