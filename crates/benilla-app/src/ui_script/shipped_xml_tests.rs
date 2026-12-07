@@ -184,10 +184,7 @@ fn the_junk_bag_view_loads() {
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     let failures = super::load_default_ui(&s);
-    let ours: Vec<&String> = failures
-        .iter()
-        .filter(|f| f.contains("JunkBag"))
-        .collect();
+    let ours: Vec<&String> = failures.iter().filter(|f| f.contains("JunkBag")).collect();
     assert!(ours.is_empty(), "JunkBag load errors: {ours:#?}");
     s.resolve();
     assert!(
