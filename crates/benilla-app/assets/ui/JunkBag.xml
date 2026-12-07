@@ -2,16 +2,16 @@
     <!--
         RustWrath's Junk Bag (owner request, 2026-12-07): a second set of bag slots, as many as the
         regular bags, where the server puts every grey item it does not sell on loot, silently, as
-        loot lands in a bag. The client's own bag window (`ui_items/native.rs`) has Bags and Junk
-        tabs; the Junk tab shows the Junk Bag in the same grid and hands its slot clicks to
-        `RustWrathJunkBag_Click` below. With the stock bag frames (`-StockUi`), a "Junk" button
-        beside the backpack switches the open bag windows the same way.
+        loot lands in a bag. The client's own bag window (`ui_items/native.rs`) has a Junk button in
+        its title bar, after the sort buttons (or `/junk`): it switches the window to the Junk Bag,
+        drawn in the same grid, and hands its slot clicks to `RustWrathJunkBag_Click` below. The
+        stock bag frames are not used.
 
         In the Junk Bag view, as in the bags:
           - left-click a slot: pick it up; left-click another Junk slot to move, swap or merge it,
             a bag slot to take it out, or an alchemy pot slot to use it. It stays on the
-            cursor across a tab switch; right-click, closing the bags or 15 seconds put it back;
-          - drop a bag item on a Junk slot or on the Junk tab: it goes in (grey items only);
+            cursor across a switch; right-click, closing the bags or 15 seconds put it back;
+          - drop a bag item on a Junk slot or on the Junk button: it goes in (grey items only);
           - right-click a slot: the stack goes into your bags, or at a vendor it is sold;
           - shift-click a slot: link it in chat.
 
@@ -31,9 +31,8 @@
         local HOLD_SECONDS = 15
 
         -- What the server listed: capacity and slots { [slot] = { entry, count } } (slots from 1).
-        local J = { cap = 0, slots = {}, listing = nil, junk_view = false }
+        local J = { cap = 0, slots = {}, listing = nil }
         local held = nil -- { slot, entry, left }: the Junk Bag pick-up
-        local wrapped = {} -- item button -> its own scripts, saved before ours went on
 
         local function split(text)
             local fields = {}
@@ -53,18 +52,6 @@
                 texture = GetItemIcon(entry)
             end
             return texture or "Interface\\Icons\\INV_Misc_QuestionMark"
-        end
-
-        -- Junk Bag slot of a regular bag slot: the backpack's slots, then each equipped bag's.
-        local function junk_slot(bag, slot)
-            if bag < 0 or bag > (NUM_BAG_FRAMES or 4) then
-                return nil
-            end
-            local offset = 0
-            for b = 0, bag - 1 do
-                offset = offset + (GetContainerNumSlots(b) or 0)
-            end
-            return offset + slot
         end
 
         -- The pick-up ------------------------------------------------------------------------
@@ -122,212 +109,6 @@
             return game_clear()
         end
 
-        -- The grid ---------------------------------------------------------------------------
-
-        local function paint(frame)
-            local bag = frame:GetID()
-            if not junk_slot(bag, 1) then
-                return -- the bank's bags and the keyring have no Junk Bag view
-            end
-            local name = frame:GetName()
-            local title = _G[name .. "Name"]
-            if J.junk_view then
-                if title then
-                    title:SetText(bag == 0 and "Junk Bag" or ("Junk Bag " .. (bag + 1)))
-                end
-            else
-                if title and GetBagName then
-                    title:SetText(GetBagName(bag) or "")
-                end
-                return
-            end
-            for j = 1, (frame.size or 0) do
-                local button = _G[name .. "Item" .. j]
-                if button then
-                    local s = J.slots[junk_slot(bag, button:GetID())]
-                    SetItemButtonTexture(button, s and item_icon(s.entry) or nil)
-                    SetItemButtonCount(button, s and s.count or 0)
-                    SetItemButtonDesaturated(button, held ~= nil and s ~= nil and held.entry == s.entry, 0.5, 0.5, 0.5)
-                    local quest = _G[button:GetName() .. "IconQuestTexture"]
-                    if quest then
-                        quest:Hide()
-                    end
-                    local cooldown = _G[button:GetName() .. "Cooldown"]
-                    if cooldown then
-                        cooldown:Hide()
-                    end
-                end
-            end
-        end
-
-        local function each_bag_frame(fn)
-            for i = 1, (NUM_CONTAINER_FRAMES or 13) do
-                local frame = _G["ContainerFrame" .. i]
-                if frame and frame:IsShown() then
-                    fn(frame)
-                end
-            end
-        end
-
-        local function refresh()
-            each_bag_frame(function(frame)
-                if ContainerFrame_Update then
-                    ContainerFrame_Update(frame)
-                else
-                    paint(frame)
-                end
-            end)
-        end
-
-        local function junk_of(button)
-            local frame = button:GetParent()
-            local slot = frame and junk_slot(frame:GetID(), button:GetID())
-            return slot, slot and J.slots[slot]
-        end
-
-        local function junk_click(button, which)
-            local slot = junk_of(button)
-            if not slot then
-                return
-            end
-            -- The same slot actions as the native window's Junk tab (defined below).
-            RustWrathJunkBag_Click(slot, which)
-            refresh()
-        end
-
-        local function junk_enter(button)
-            local _, s = junk_of(button)
-            GameTooltip:SetOwner(button, "ANCHOR_LEFT")
-            if s then
-                GameTooltip:SetHyperlink("item:" .. s.entry)
-                GameTooltip:AddLine("Junk Bag: right-click to put it in your bags, left-click to pick it up.",
-                    0.6, 0.6, 0.6, 1)
-            else
-                GameTooltip:SetText("Junk Bag", 0.62, 0.62, 0.62)
-            end
-            GameTooltip:Show()
-        end
-
-        local function in_junk_grid(button)
-            local frame = button:GetParent()
-            return J.junk_view and frame and junk_slot(frame:GetID(), 1) ~= nil
-        end
-
-        -- Our scripts over the item button's own, which still run in the regular view.
-        local function wrap(button)
-            if wrapped[button] then
-                return
-            end
-            local own = {
-                OnClick = button:GetScript("OnClick"),
-                OnEnter = button:GetScript("OnEnter"),
-                OnDragStart = button:GetScript("OnDragStart"),
-                OnReceiveDrag = button:GetScript("OnReceiveDrag"),
-            }
-            wrapped[button] = own
-            local function call(name, ...)
-                if own[name] then
-                    own[name](button, ...)
-                end
-            end
-            button:SetScript("OnClick", function(_, which, down)
-                which = which or arg1
-                if in_junk_grid(button) then
-                    junk_click(button, which)
-                elseif held and not game_has_item() then
-                    -- The pick-up dropped on the regular bags: take it out.
-                    if which ~= "RightButton" then
-                        send("TAKE\t" .. held.slot)
-                    end
-                    drop()
-                    refresh()
-                else
-                    call("OnClick", which, down)
-                end
-            end)
-            button:SetScript("OnEnter", function(...)
-                if in_junk_grid(button) then
-                    junk_enter(button)
-                else
-                    call("OnEnter", select(2, ...))
-                end
-            end)
-            button:SetScript("OnDragStart", function(...)
-                if not in_junk_grid(button) then
-                    call("OnDragStart", select(2, ...))
-                end
-            end)
-            button:SetScript("OnReceiveDrag", function(...)
-                if not in_junk_grid(button) then
-                    call("OnReceiveDrag", select(2, ...))
-                end
-            end)
-        end
-
-        -- The switch -------------------------------------------------------------------------
-
-        local toggle = CreateFrame("Button", "RustWrathJunkToggle", UIParent, "UIPanelButtonTemplate")
-        toggle:SetWidth(52)
-        toggle:SetHeight(20)
-        toggle:SetText("Junk")
-        toggle:Hide()
-
-        local function set_view(junk)
-            J.junk_view = junk
-            drop()
-            toggle:SetText(junk and "Bags" or "Junk")
-            if junk then
-                send("HELLO")
-            end
-            refresh()
-        end
-
-        toggle:SetScript("OnClick", function()
-            set_view(not J.junk_view)
-        end)
-        toggle:SetScript("OnEnter", function()
-            GameTooltip:SetOwner(toggle, "ANCHOR_LEFT")
-            if J.junk_view then
-                GameTooltip:SetText("Show your regular bags")
-            else
-                GameTooltip:SetText("Show your Junk Bag")
-                GameTooltip:AddLine(string.format("%d of %d slots used", (function()
-                    local n = 0
-                    for _ in pairs(J.slots) do n = n + 1 end
-                    return n
-                end)(), J.cap), 0.6, 0.6, 0.6)
-            end
-            GameTooltip:Show()
-        end)
-        toggle:SetScript("OnLeave", function() GameTooltip:Hide() end)
-
-        if hooksecurefunc and ContainerFrame_Update then
-            hooksecurefunc("ContainerFrame_Update", function(frame)
-                local name = frame:GetName()
-                for j = 1, (frame.size or 0) do
-                    local button = _G[name .. "Item" .. j]
-                    if button then
-                        wrap(button)
-                    end
-                end
-                if frame:GetID() == 0 then
-                    toggle:SetParent(frame)
-                    toggle:ClearAllPoints()
-                    toggle:SetPoint("TOPRIGHT", frame, "TOPLEFT", 2, -8)
-                    toggle:Show()
-                end
-                paint(frame)
-            end)
-        end
-        if hooksecurefunc and ContainerFrame_OnHide then
-            hooksecurefunc("ContainerFrame_OnHide", function(frame)
-                frame = frame or this
-                if frame and frame.GetID and frame:GetID() == 0 then
-                    drop()
-                end
-            end)
-        end
-
         -- The server link --------------------------------------------------------------------
 
         local listener = CreateFrame("Frame")
@@ -357,9 +138,6 @@
                 if held and not (J.slots[held.slot] and J.slots[held.slot].entry == held.entry) then
                     drop()
                 end
-                if J.junk_view then
-                    refresh()
-                end
             elseif verb == "SOLD" then
                 -- A real sale, in the system colour, where the module's own line would have been.
                 local info = ChatTypeInfo and ChatTypeInfo["SYSTEM"]
@@ -388,7 +166,7 @@
         end
 
         -- The native bag window (`ui_items/native.rs`) ------------------------------------------
-        -- Its Junk tab shows the Junk Bag in the same grid as the bags and hands the slot clicks
+        -- Its Junk button shows the Junk Bag in the same grid as the bags and hands the slot clicks
         -- here, so the Junk Bag acts as a bag: left-click picks a stack up and a second left-click
         -- puts it down (another Junk slot moves, swaps or merges it; a bag slot takes it out), a
         -- bag item dropped on it goes in, right-click takes it out (at a vendor, sells it),
@@ -449,7 +227,7 @@
             drop()
         end
 
-        -- `slot` 0 is the Junk tab itself: only a bag item can be dropped there.
+        -- `slot` 0 is the Junk button itself: only a bag item can be dropped there.
         function RustWrathJunkBag_Click(slot, which)
             slot = tonumber(slot) or 0
             local s = J.slots[slot]
@@ -493,18 +271,15 @@
             GameTooltip:Show()
         end
 
-        function RustWrathJunkBag_TabTooltip(tab)
-            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
-            if tonumber(tab) == 1 then
-                local n = 0
-                for _ in pairs(J.slots) do
-                    n = n + 1
-                end
-                GameTooltip:SetText("Junk Bag")
-                GameTooltip:AddLine(string.format("%d/%d slots", n, J.cap), 1, 1, 1)
-            else
-                GameTooltip:SetText("Bags")
+        function RustWrathJunkBag_ButtonTooltip()
+            local n = 0
+            for _ in pairs(J.slots) do
+                n = n + 1
             end
+            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+            GameTooltip:SetText("Junk Bag")
+            GameTooltip:AddLine(string.format("%d/%d slots. Click to switch between your bags and the Junk Bag.",
+                n, J.cap), 1, 1, 1, 1)
             GameTooltip:Show()
         end
 
@@ -527,17 +302,15 @@
             return game_use(...)
         end
 
-        -- `/junk`: switch the view (and open the bags); `/junk collect`: sweep the regular bags.
+        -- `/junk`: open the bag window on the other view (the window polls the request);
+        -- `/junk collect`: sweep the regular bags.
         SLASH_RUSTWRATHJUNK1 = "/junk"
         SlashCmdList["RUSTWRATHJUNK"] = function(text)
             if text and string.lower(text) == "collect" then
                 send("COLLECT")
                 return
             end
-            if OpenBackpack then
-                OpenBackpack()
-            end
-            set_view(not J.junk_view)
+            RustWrathJunkBag_Request = true
         end
 
         -- For other windows: how many of `entry` the Junk Bag holds, as last listed.

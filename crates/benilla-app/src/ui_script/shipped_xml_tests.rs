@@ -189,10 +189,10 @@ fn the_junk_bag_view_loads() {
     s.resolve();
     assert!(
         s.eval::<bool>(
-            "return RustWrathJunkToggle ~= nil and type(SlashCmdList.RUSTWRATHJUNK) == 'function' \n             and not CursorHasItem() and GetCursorInfo() == nil \n             and RustWrathJunkBag_Count(1411) == 0"
+            "return type(RustWrathJunkBag_Click) == 'function' and type(SlashCmdList.RUSTWRATHJUNK) == 'function' \n             and RustWrathJunkBag_View() == '0;0' \n             and not CursorHasItem() and GetCursorInfo() == nil \n             and RustWrathJunkBag_Count(1411) == 0"
         )
         .unwrap(),
-        "the switch, the slash command and an empty cursor"
+        "the bag window's calls, the slash command, an empty list and an empty cursor"
     );
 }
 

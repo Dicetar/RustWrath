@@ -121,15 +121,6 @@ impl NativeBagWindow {
             }
             let size = window_size(part_count, self.columns, self.rows);
             let origin = panel_origin(viewport, size, panel, index, self.split);
-            if index == 0
-                && tab_at(
-                    &junk_tabs(origin.x.round(), origin.y.round(), size.y),
-                    cursor,
-                )
-                .is_some()
-            {
-                return true;
-            }
             cursor.x >= origin.x
                 && cursor.x < origin.x + size.x
                 && cursor.y >= origin.y
@@ -255,20 +246,19 @@ fn slots(bags: &std::collections::HashMap<i64, ContainerState>) -> Vec<BagSlot> 
 }
 
 // The Junk Bag view (owner request, 2026-12-07; task note
-// `.scratch/project-b/handoffs/2026-12-07-junk-bag.md`). Two tabs over the first panel switch the
-// window between the regular bags and the Junk Bag, a server-side store of grey items
-// (`integrations/ale/rustwrath_junk_bag.lua`). The UI layer's `JunkBag.xml` holds what the server
-// listed and does every action; this window draws its list in the same grid, sorted the same way,
-// and hands it the slot clicks. Kept in the live store, not in `NativeBagWindow`, so a running
-// client takes it as a patch.
+// `.scratch/project-b/handoffs/2026-12-07-junk-bag.md`). A button in each panel's title bar, after
+// the sort buttons, switches the window between the regular bags and the Junk Bag, a server-side
+// store of grey items (`integrations/ale/rustwrath_junk_bag.lua`). The UI layer's `JunkBag.xml`
+// holds what the server listed and does every action; this window draws its list in the same
+// grid, sorted the same way, and hands it the slot clicks. Kept in the live store, not in
+// `NativeBagWindow`, so a running client takes it as a patch.
 const JUNK_VIEW: &str = "bags.junk_view";
 const JUNK_LIST: &str = "bags.junk_list";
-const JUNK_TAB_HOVER: &str = "bags.junk_tab_hover";
-const TAB_WIDTH: f32 = 30.0;
-const TAB_HEIGHT: f32 = 22.0;
-const TAB_GAP: f32 = 4.0;
-const BAGS_TAB_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_08";
-const JUNK_TAB_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_09";
+const JUNK_BUTTON_HOVER: &str = "bags.junk_button_hover";
+const JUNK_BUTTON_GAP: f32 = 8.0;
+const JUNK_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_09";
+/// The fewest columns that leave room for the Junk button between the sort and layout buttons.
+const JUNK_MIN_COLS: usize = 5;
 
 fn junk_view() -> bool {
     crate::live::var(JUNK_VIEW, false)
@@ -335,21 +325,23 @@ fn view_bags(
     }
 }
 
-/// The Bags (0) and Junk (1) tabs of the first panel: above it, or below when it sits at the top.
-fn junk_tabs(left: f32, top: f32, height: f32) -> [Rect; 2] {
-    let y = if top >= TAB_HEIGHT {
-        top - TAB_HEIGHT
-    } else {
-        top + height
-    };
-    [0, 1].map(|index| {
-        let x = left + PADDING + index as f32 * (TAB_WIDTH + TAB_GAP);
-        Rect::new(x, y, x + TAB_WIDTH, y + TAB_HEIGHT)
-    })
+/// Shows the Junk Bag (`to_junk`) or the bags, and has the UI layer ask the server for a fresh list.
+fn switch_view(
+    state: &mut NativeBagWindow,
+    hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>,
+    to_junk: bool,
+) {
+    crate::live::set_var(JUNK_VIEW, to_junk);
+    state.hovered = None;
+    junk_call(hosted_vm, "SetView", if to_junk { "true" } else { "false" });
 }
 
-fn tab_at(tabs: &[Rect; 2], cursor: Vec2) -> Option<usize> {
-    tabs.iter().position(|tab| tab.contains(cursor))
+/// The Junk button of a panel whose left edge and top are `left`, `top`: in the title bar's
+/// button row, after the five sort buttons and a gap.
+fn junk_button(left: f32, top: f32) -> Rect {
+    let x = sort_button_x(left, SORT_BUTTONS) - SORT_BUTTON_GAP + JUNK_BUTTON_GAP;
+    let y = top + 9.0;
+    Rect::new(x, y, x + BAG_BUTTON, y + BAG_BUTTON)
 }
 
 /// Calls `RustWrathJunkBag_<name>(<args>)` from `JunkBag.xml`, if the UI layer has it.
@@ -605,60 +597,53 @@ fn append_native_bag_window(
             native_bag_z(2),
             None,
         ));
-        if panel_index == 0 {
-            let hover = crate::live::var(JUNK_TAB_HOVER, -1_i64);
-            for (index, tab) in junk_tabs(left, top, size.y).into_iter().enumerate() {
-                let active = (index == 1) == junk;
-                let hovered = hover == index as i64;
+        {
+            // The Junk button: lit grey while the Junk Bag shows, as the active sort button is
+            // lit gold; the Junk Bag icon inside, or a drawn bag if the icon is missing.
+            let button = junk_button(left, top);
+            let hovered = crate::live::var(JUNK_BUTTON_HOVER, -1_i64) == panel_index as i64;
+            quads.overlays.push(quad(
+                button,
+                if junk {
+                    [0.78, 0.78, 0.76, 1.0]
+                } else if hovered {
+                    [0.42, 0.48, 0.49, 1.0]
+                } else {
+                    [0.28, 0.34, 0.35, 1.0]
+                },
+                native_bag_z(3),
+                None,
+            ));
+            let inner = Rect::new(
+                button.min.x + 1.5,
+                button.min.y + 1.5,
+                button.max.x - 1.5,
+                button.max.y - 1.5,
+            );
+            if let Some(handle) = assets
+                .as_deref_mut()
+                .and_then(|a| a.sprite_texture(JUNK_BUTTON_ICON, &mut images))
+            {
+                let shade = if junk || hovered { 1.0 } else { 0.7 };
                 quads.overlays.push(quad(
-                    tab,
-                    if active {
-                        [0.12, 0.15, 0.16, 1.0]
-                    } else if hovered {
-                        [0.09, 0.11, 0.12, 1.0]
-                    } else {
-                        [0.055, 0.07, 0.075, 0.97]
-                    },
-                    native_bag_z(1),
-                    None,
+                    inner,
+                    [shade, shade, shade, 1.0],
+                    native_bag_z(4),
+                    Some(handle),
                 ));
-                let accent = if index == 1 {
-                    [0.62, 0.62, 0.62, 1.0]
-                } else {
-                    [0.75, 0.55, 0.22, 1.0]
-                };
-                if active {
+            } else {
+                let (x, y) = (button.min.x, button.min.y);
+                for (dx, dy, width, height) in [
+                    (3.0, 5.0, 8.0, 6.0),
+                    (5.0, 3.0, 4.0, 1.5),
+                    (5.0, 3.0, 1.5, 3.0),
+                    (7.5, 3.0, 1.5, 3.0),
+                ] {
                     quads.overlays.push(quad(
-                        Rect::new(tab.min.x, tab.min.y, tab.max.x, tab.min.y + 2.0),
-                        accent,
-                        native_bag_z(2),
+                        Rect::new(x + dx, y + dy, x + dx + width, y + dy + height),
+                        [0.04, 0.05, 0.05, 1.0],
+                        native_bag_z(4),
                         None,
-                    ));
-                }
-                let icon = if index == 1 {
-                    JUNK_TAB_ICON
-                } else {
-                    BAGS_TAB_ICON
-                };
-                if let Some(handle) = assets
-                    .as_deref_mut()
-                    .and_then(|a| a.sprite_texture(icon, &mut images))
-                {
-                    let shade = if active || hovered { 1.0 } else { 0.55 };
-                    quads.overlays.push(quad(
-                        Rect::new(
-                            tab.min.x + 7.0,
-                            tab.min.y + 3.0,
-                            tab.max.x - 7.0,
-                            tab.max.y - 3.0,
-                        ),
-                        if index == 1 {
-                            [shade * 0.8, shade * 0.8, shade * 0.8, 1.0]
-                        } else {
-                            [shade, shade, shade, 1.0]
-                        },
-                        native_bag_z(3),
-                        Some(handle),
                     ));
                 }
             }
@@ -1034,7 +1019,7 @@ fn native_bag_hover(
     let modifiers = modifier_mask(&keys);
     let mut hovered = None;
     let junk = junk_view();
-    let previous_tab = crate::live::var(JUNK_TAB_HOVER, -1_i64);
+    let previous_tab = crate::live::var(JUNK_BUTTON_HOVER, -1_i64);
     let mut tab_hovered = -1_i64;
     if state.open {
         if !state.loaded {
@@ -1060,12 +1045,9 @@ fn native_bag_hover(
                         .collect();
                     let size = window_size(entries.len(), state.columns, state.rows);
                     let origin = panel_origin(viewport, size, panel, panel_index, state.split);
-                    if panel_index == 0 {
-                        let tabs = junk_tabs(origin.x.round(), origin.y.round(), size.y);
-                        if let Some(tab) = tab_at(&tabs, cursor) {
-                            tab_hovered = tab as i64;
-                            break 'panels;
-                        }
+                    if junk_button(origin.x.round(), origin.y.round()).contains(cursor) {
+                        tab_hovered = panel_index as i64;
+                        break 'panels;
                     }
                     let x = cursor.x - origin.x - PADDING;
                     let y = cursor.y - origin.y - TITLE_HEIGHT - PADDING;
@@ -1104,9 +1086,9 @@ fn native_bag_hover(
     // hides it. This window owns the tooltip through `UIParent`, which has no `UpdateTooltip`:
     // without a rebuild on a modifier change the compare never shows.
     if tab_hovered != previous_tab {
-        crate::live::set_var(JUNK_TAB_HOVER, tab_hovered);
+        crate::live::set_var(JUNK_BUTTON_HOVER, tab_hovered);
         match tab_hovered {
-            0 | 1 => junk_call(&mut hosted_vm, "TabTooltip", &tab_hovered.to_string()),
+            0.. => junk_call(&mut hosted_vm, "ButtonTooltip", ""),
             _ if hovered.is_none() => hosted_vm.run(|script| {
                 if let Some(script) = script {
                     let _ = script.run("GameTooltip:Hide()");
@@ -1211,8 +1193,34 @@ fn native_bag_input(
             }
         });
     }
+    let asked = hosted_vm.run(|script| {
+        script.is_some_and(|script| {
+            script
+                .eval::<bool>(
+                    "local r = RustWrathJunkBag_Request == true; RustWrathJunkBag_Request = nil; return r",
+                )
+                .unwrap_or(false)
+        })
+    });
+    if asked {
+        // `/junk`: open the window on the other view.
+        if !state.open {
+            state.open = true;
+            let split = state.split;
+            for panel in state.panels.iter_mut().take(split) {
+                panel.open = true;
+            }
+            state.dirty = true;
+        }
+        let to_junk = !junk_view();
+        switch_view(&mut state, &mut hosted_vm, to_junk);
+    }
     if !state.open {
         return;
+    }
+    if state.columns < JUNK_MIN_COLS {
+        state.columns = JUNK_MIN_COLS;
+        state.dirty = true;
     }
     state.money = player
         .single()
@@ -1270,26 +1278,15 @@ fn native_bag_input(
         );
         let left = origin.x.round();
         let top = origin.y.round();
-        if panel_index == 0 {
-            if let Some(tab) = tab_at(&junk_tabs(left, top, size.y), cursor) {
-                press.0 = true;
-                let to_junk = tab == 1;
-                if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
-                    if to_junk != junk {
-                        crate::live::set_var(JUNK_VIEW, to_junk);
-                        state.hovered = None;
-                        junk_call(
-                            &mut hosted_vm,
-                            "SetView",
-                            if to_junk { "true" } else { "false" },
-                        );
-                    }
-                } else if buttons.just_released(MouseButton::Left) && payload_held.0 && to_junk {
-                    // A bag item dropped on the Junk tab goes into the Junk Bag.
-                    junk_call(&mut hosted_vm, "Click", "0, \"LeftButton\"");
-                }
-                return;
+        if junk_button(left, top).contains(cursor) {
+            press.0 = true;
+            if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
+                switch_view(&mut state, &mut hosted_vm, !junk);
+            } else if buttons.just_released(MouseButton::Left) && payload_held.0 {
+                // A bag item dropped on the Junk button goes into the Junk Bag.
+                junk_call(&mut hosted_vm, "Click", "0, \"LeftButton\"");
             }
+            return;
         }
         let inside = cursor.x >= left
             && cursor.x < left + size.x
@@ -1359,7 +1356,7 @@ fn native_bag_input(
                 && (-100.0..=-86.0).contains(&relative_x)
                 && !payload_held.0
             {
-                state.columns = (state.columns - 1).max(MIN_COLS);
+                state.columns = (state.columns - 1).max(MIN_COLS.max(JUNK_MIN_COLS));
                 state.dirty = true;
             } else if buttons.just_pressed(MouseButton::Left)
                 && (-80.0..=-66.0).contains(&relative_x)
@@ -1686,16 +1683,19 @@ mod tests {
     }
 
     #[test]
-    fn the_tabs_sit_above_the_window_or_below_it_at_the_top() {
-        let above = super::junk_tabs(100.0, 200.0, 300.0);
-        assert_eq!(above[0].max.y, 200.0);
-        assert!(above[1].min.x > above[0].max.x);
-        let below = super::junk_tabs(100.0, 0.0, 300.0);
-        assert_eq!(below[0].min.y, 300.0);
-        assert_eq!(
-            super::tab_at(&above, Vec2::new(above[1].center().x, 190.0)),
-            Some(1)
+    fn the_junk_button_sits_in_the_title_bar_between_the_button_groups() {
+        let button = super::junk_button(100.0, 200.0);
+        let last_sort = super::sort_button_x(100.0, SORT_BUTTONS - 1) + super::BAG_BUTTON;
+        assert!(button.min.x > last_sort, "after the sort buttons");
+        assert_eq!(button.min.y, 209.0, "in the sort buttons' row");
+        assert!(
+            button.max.y < 200.0 + super::TITLE_HEIGHT,
+            "inside the title bar"
         );
-        assert_eq!(super::tab_at(&above, Vec2::new(150.0, 250.0)), None);
+        let narrowest = window_size(0, super::JUNK_MIN_COLS, DEFAULT_ROWS).x;
+        assert!(
+            button.max.x < super::layout_button_x(100.0, narrowest, 0),
+            "clear of the layout buttons at the fewest columns"
+        );
     }
 }

@@ -77,13 +77,17 @@ ok("bag item dropped on Junk: PUT, cursor cleared", SENT[1] == "PUT\t0\t7" and C
 SENT = {}
 CUR = { 1411, 0, 2 }
 RustWrathJunkBag_Click(0, "LeftButton")
-ok("dropped on the Junk tab: PUT", SENT[1] == "PUT\t0\t2")
+ok("dropped on the Junk button: PUT", SENT[1] == "PUT\t0\t2")
 local f = FILTERS["CHAT_MSG_SYSTEM"]
 ok("module line hidden", f(nil, "CHAT_MSG_SYSTEM", "|cff9d9d9d|Hitem:878::::::::80:::::|h[Fist-sized Spinneret]|h|rx2 sold for 1 silver and 12 copper.") == true)
 ok("other system lines kept", f(nil, "CHAT_MSG_SYSTEM", "You have learned a new spell.") == false)
 EVENT("CHAT_MSG_ADDON", "RWJUNK", "SOLD\t[Withered Staff] sold for 68 copper.")
 EVENT("CHAT_MSG_ADDON", "RWJUNK", "ERR\tYour Junk Bag is full.")
 ok("SOLD to chat, ERR to errors", CHAT[#CHAT] == "[Withered Staff] sold for 68 copper." and ERRS[1] == "Your Junk Bag is full.")
+SENT = {}
+SlashCmdList["RUSTWRATHJUNK"]("")
+SlashCmdList["RUSTWRATHJUNK"]("collect")
+ok("/junk asks the bag window to switch; /junk collect sweeps", RustWrathJunkBag_Request == true and SENT[1] == "COLLECT")
 return table.concat(out, "\n")
 '''
 out = rt.execute(test)
