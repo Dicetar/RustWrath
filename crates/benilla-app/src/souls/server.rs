@@ -80,3 +80,171 @@ impl SwingMute {
         self.0.contains(&entity)
     }
 }
+
+/// The Souls strike spells: a swing's main-hand and off-hand blows land as these, not as a melee
+/// swing (`integrations/ale/rustwrath_souls.lua`, `strike_spell`).
+pub const STRIKE_SPELL: u32 = 857602;
+/// The off hand's strike spell.
+pub const OFF_STRIKE_SPELL: u32 = 857603;
+/// Live-store name of the strikes landed since the last [`strike_impacts`]
+/// (`Vec<StrikeLanding>`).
+pub const STRIKE_LANDINGS: &str = "souls.strike_landings";
+/// No more notes than this wait; the oldest go first.
+const STRIKE_LANDINGS_CAP: usize = 32;
+
+/// `SMSG_SPELLNONMELEEDAMAGELOG`'s crit bit.
+const SPELL_HIT_CRIT: u32 = 0x2;
+/// The melee swing's `HitInfo` bits a strike's impact carries.
+const HITINFO_AFFECTS_VICTIM: u32 = 0x2;
+const HITINFO_LEFTSWING: u32 = 0x4;
+const HITINFO_ABSORB: u32 = 0x20;
+const HITINFO_CRITICAL: u32 = 0x80;
+/// The swing's `VictimState` for a plain hit.
+const VICTIM_HIT: u32 = 1;
+
+crate::live_state! {
+    /// A Souls strike's damage, as the server logged it (owner, 2026-12-07: "ER strikes produce
+    /// no hit sound effects"). A swing used to land as a white melee hit, whose impact played
+    /// the weapon's hit sound, the wound vocal and the blood; since the strike spell
+    /// (2026-12-05) it lands as a spell, which plays none of that. The combat log notes each
+    /// strike ([`note_strike_landing`]) and [`strike_impacts`] fires the melee impact for it,
+    /// as the muted white hit still does.
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    pub struct StrikeLanding {
+        pub attacker: u64,
+        pub target: u64,
+        pub damage: u32,
+        /// The impact's melee `HitInfo`.
+        pub hit_info: u32,
+    }
+}
+
+/// The melee impact a strike spell's damage log stands for, or `None` for any other spell.
+pub(crate) fn strike_landing(
+    spell_id: u32,
+    attacker: u64,
+    target: u64,
+    damage: u32,
+    absorb: u32,
+    spell_hit_info: u32,
+    periodic: bool,
+) -> Option<StrikeLanding> {
+    if periodic || !matches!(spell_id, STRIKE_SPELL | OFF_STRIKE_SPELL) {
+        return None;
+    }
+    let mut hit_info = HITINFO_AFFECTS_VICTIM;
+    if spell_id == OFF_STRIKE_SPELL {
+        hit_info |= HITINFO_LEFTSWING;
+    }
+    if spell_hit_info & SPELL_HIT_CRIT != 0 {
+        hit_info |= HITINFO_CRITICAL;
+    }
+    if absorb > 0 && damage == 0 {
+        hit_info |= HITINFO_ABSORB;
+    }
+    Some(StrikeLanding {
+        attacker,
+        target,
+        damage,
+        hit_info,
+    })
+}
+
+/// Note a strike for [`strike_impacts`].
+pub(crate) fn note_strike_landing(landing: StrikeLanding) {
+    crate::live::with_var::<Vec<StrikeLanding>, _>(STRIKE_LANDINGS, |list| {
+        if list.len() >= STRIKE_LANDINGS_CAP {
+            list.remove(0);
+        }
+        list.push(landing);
+    });
+}
+
+/// Live-store name of the bodies whose swings are Souls kit clips (`Vec<Entity>`): a
+/// copy of [`SwingMute`] the combat sounds read, so a Souls swing whooshes though no melee swing
+/// packet announced it ([`souls_swinger`]).
+pub const SWING_BODIES: &str = "souls.swing_bodies";
+
+/// Whether `entity`'s swings are Souls kit clips, which no melee swing packet announces.
+pub(crate) fn souls_swinger(entity: Entity) -> bool {
+    crate::live::var(SWING_BODIES, Vec::<Entity>::new()).contains(&entity)
+}
+
+/// Fire the melee impact of each strike noted since the last run: the attacker's weapon hit
+/// sound, the victim's wound vocal, blood and flinch, as a landed white hit fires them. An
+/// attacker not streamed plays from the victim. Also publish [`SWING_BODIES`]. Run in
+/// `benilla-souls`'s combat pass.
+pub fn strike_impacts(mute: Res<SwingMute>, mut commands: Commands) {
+    let bodies = mute.0.clone();
+    if crate::live::var(SWING_BODIES, Vec::<Entity>::new()) != bodies {
+        crate::live::set_var(SWING_BODIES, bodies);
+    }
+    if crate::live::var(STRIKE_LANDINGS, Vec::<StrikeLanding>::new()).is_empty() {
+        return;
+    }
+    let landings = crate::live::with_var::<Vec<StrikeLanding>, _>(STRIKE_LANDINGS, std::mem::take);
+    commands.queue(move |world: &mut World| {
+        let found: Vec<(Option<Entity>, Option<Entity>)> = {
+            let Some(index) = world.get_resource::<crate::net::GuidIndex>() else {
+                return;
+            };
+            landings
+                .iter()
+                .map(|l| {
+                    (
+                        index.0.get(&l.attacker).copied(),
+                        index.0.get(&l.target).copied(),
+                    )
+                })
+                .collect()
+        };
+        for (landing, (attacker, victim)) in landings.iter().zip(found) {
+            let Some(attacker) = attacker.or(victim) else {
+                continue;
+            };
+            world.write_message(crate::creature_anim::SwingImpact {
+                swing: crate::creature_anim::SwingMessage {
+                    attacker,
+                    victim,
+                    hit_info: landing.hit_info,
+                    victim_state: VICTIM_HIT,
+                    damage: landing.damage,
+                    school: 0,
+                    // The spell's own line and number are already shown.
+                    displayed: false,
+                    seq: 0,
+                },
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strike_logs_as_a_melee_impact() {
+        let main = strike_landing(STRIKE_SPELL, 1, 2, 40, 0, 0, false).unwrap();
+        assert_eq!(main.hit_info, HITINFO_AFFECTS_VICTIM);
+        assert_eq!((main.attacker, main.target, main.damage), (1, 2, 40));
+        let off = strike_landing(OFF_STRIKE_SPELL, 1, 2, 40, 0, SPELL_HIT_CRIT, false).unwrap();
+        assert_eq!(
+            off.hit_info,
+            HITINFO_AFFECTS_VICTIM | HITINFO_LEFTSWING | HITINFO_CRITICAL
+        );
+        let soaked = strike_landing(STRIKE_SPELL, 1, 2, 0, 40, 0, false).unwrap();
+        assert_ne!(soaked.hit_info & HITINFO_ABSORB, 0, "all absorbed");
+        assert!(
+            strike_landing(133, 1, 2, 40, 0, 0, false).is_none(),
+            "any other spell"
+        );
+        assert!(
+            strike_landing(STRIKE_SPELL, 1, 2, 40, 0, 0, true).is_none(),
+            "a tick"
+        );
+    }
+}

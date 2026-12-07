@@ -2778,6 +2778,8 @@ pub(super) fn plugin(app: &mut App) {
 fn pose_pass(world: &mut World) {
     crate::live::run(world, drive_retarget);
     crate::live::run(world, drive_remote_retarget);
+    // After both retargets, whose pose carries the soft regions.
+    crate::live::run(world, crate::soft_body::drive_soft_bodies);
     crate::live::run(world, dump::dump_pose);
 }
 
