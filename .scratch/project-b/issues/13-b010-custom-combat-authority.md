@@ -6,6 +6,8 @@
 
 **Blocked by:** 09.
 
+**Status (2026-12-07 re-scope):** For owner decision — the original server-authoritative dodge/stamina acceptance is superseded by `docs/architecture/souls-combat-client-authority.md`. Recommendation: close this ticket as superseded and open a narrow “Souls verdict transport and stock damage fallback” ticket if implementation tracking is needed. See `.scratch/project-b/handoffs/2026-12-07-ticket-13-rescope.md`; no code until the owner decides.
+
 **Status:** ready-for-agent
 
 - [ ] Call-graph deliverable with decision point chosen per path
