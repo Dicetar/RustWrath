@@ -40,7 +40,9 @@ Handoff: exact source identity and changed paths; externally visible behavior; e
 Method: read the issue, `AGENTS.md`, `docs/agents/sync.md`, issue 15, handoffs
 `2026-11-05-autoswarm-waves.md` (Wave 3), `2026-10-28-oc-session-handoff.md`,
 `2026-10-31-astra-hotpatch-to-oc.md`, `2026-11-09-modular-hotpatch-closure.md`,
-`2026-11-21-oc-gap-19.md`, `2026-11-21-oc-gap-21.md`, `docs/opencode/route-asset-handoff.md`,
+`2026-11-21-oc-gap-19.md`, `2026-11-21-oc-gap-21.md`, the route-asset facts now in
+[`docs/baseline/route-assets.md`](../../../docs/baseline/route-assets.md) (the cited
+`docs/opencode/route-asset-handoff.md` was retired by `da654b846`, last content `838b03f89`),
 `docs/profiles/*.mpqlist`, and the owning source: `crates/benilla-assets/src/profile_source.rs`,
 `crates/benilla-assets/src/world_assets/mod.rs`, `crates/benilla-profile/src/lib.rs`,
 `crates/benilla-app/src/ui_script/{lifecycle,manifest,mod,addons}.rs`, `.../ui_saved.rs`,

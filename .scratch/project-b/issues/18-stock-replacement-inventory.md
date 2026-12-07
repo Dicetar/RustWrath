@@ -53,8 +53,8 @@ Evidence: SOURCE-OBSERVED only. Not compiled, not focused-checked, not receiver-
 visible gameplay. Acceptance boxes stay unchecked. Runtime acceptance needs an owned character
 with an item in bank slot 25 and a bag in bank bag slot 7 (seven purchased bank-bag slots); no
 server/DB change was made. Contract and 18-row ledger:
-[lossless Wrath inventory](../architecture/rfc-lossless-wrath-inventory.md) and
-[traceability](../architecture/architecture-traceability.md).
+[lossless Wrath inventory](../../../docs/architecture/rfc-lossless-wrath-inventory.md) and
+[traceability](../../../docs/architecture/architecture-traceability.md).
 
 ## Wave 1/2 compatibility addendum — U1–U3, L2–L3 (2026-11-05, base `906a0812`)
 
@@ -65,9 +65,11 @@ actual install at `D:\WOW\world of warcraft 3.3.5a hd\Interface\AddOns`; hashes 
 hex digits of SHA-256 and identify the file only, not a release decision. The `patch-z.mpq` copy of
 `WMBridge` was not hashed, and no loose-vs-archive winner is inferred.
 
-**Fixed L2/L3 denominator.** 17 F rows in
-[release-matrix-2026-11-05.md](../../docs/architecture/release-matrix-2026-11-05.md) + 15 D rows
-there = **32**. Status: **WORKING 0 · PARTIAL 25 · BROKEN 3 · UNKNOWN 4**. This addendum's
+**Fixed L2/L3 denominator.** 17 F rows and 15 D rows from the release matrix = **32**. That
+document was retired by `da654b846` and last existed at commit `838b03f89` as
+`docs/architecture/release-matrix-2026-11-05.md`; its F/D row definitions survive only as this
+ticket's diagnostic tables A–F, so this paragraph is the fixed denominator. Status: **WORKING 0 ·
+PARTIAL 25 · BROKEN 3 · UNKNOWN 4**. This addendum's
 family tables are diagnostic detail under those 32 rows, not extra denominator entries.
 
 ### A. Installed build inventory
@@ -321,7 +323,7 @@ Smallest missing rows:
 | World map frame and navigation (WorldMapFrame) | PARTIAL | SOURCE-OBSERVED + `the_engine_selects_the_players_zone_on_first_world_enter` | `crates/benilla-ui/src/script/worldmap.rs`; `crates/benilla-app/src/ui_world_map.rs`; stock `WorldMapFrame.xml/.lua` | Catalog, selection, overlays, landmarks, player/party/raid/corpse positions, clicks, instance maps |
 | World map explored overlays and zone hover/click | PARTIAL | SOURCE-OBSERVED + `the_zone_level_icon_gate_drops_rows_without_flags_0x80` | same files; stock `WorldMapFrame.lua` | Revealed overlays by explore bits, hit rects, hover names, continent/zone drill-down |
 | World map POI/landmarks (AreaPOI.dbc plus SMSG_GOSSIP_POI guard marker) | PARTIAL | SOURCE-OBSERVED + `gossip_poi_wire_and_event` | `crates/benilla-ui/src/script/worldmap.rs` (`GetMapLandmarkInfo`); `crates/benilla-app/src/ui_world_map.rs`; stock `WorldMapFrame.lua` | Landmark sources projected onto the displayed map; gossip directions marker is ungated |
-| World map quest objective display (QuestMapUpdateAllQuests) | PARTIAL | SOURCE-OBSERVED + `quest_poi.rs` (`quest_poi_update_and_blob_draw_follow_watched_log_entries`) | `crates/benilla-ui/src/script/quest_poi.rs`; `crates/benilla-app/src/ui_quest_poi.rs`; stock `WorldMapFrame.lua` | `QuestMapUpdateAllQuests`, `QuestPOIUpdateIcons`, `QuestPOIGetQuestIDByVisibleIndex`, `QuestPOIGetIconInfo`, and `QuestPOIBlobFrame` methods project server `SMSG_QUEST_POI_QUERY_RESPONSE` points onto the world map |
+| World map quest objective display (QuestMapUpdateAllQuests) | PARTIAL | SOURCE-OBSERVED + `quest_poi.rs` (`quest_poi_update_and_blob_draw_follow_watched_log_entries`) | `crates/benilla-ui/src/script/quest_poi.rs`; `crates/benilla-app/src/ui_quest_log.rs` (holds the POI answers) and `crates/benilla-protocol-wrath/src/quest_poi.rs` (decoder) — the `ui_quest_poi.rs` this row used to name never existed on `main`; stock `WorldMapFrame.lua` | `QuestMapUpdateAllQuests`, `QuestPOIUpdateIcons`, `QuestPOIGetQuestIDByVisibleIndex`, `QuestPOIGetIconInfo`, and `QuestPOIBlobFrame` methods project server `SMSG_QUEST_POI_QUERY_RESPONSE` points onto the world map |
 | Minimap and zoom/tracking (MinimapFrame) | PARTIAL | SOURCE-OBSERVED + `minimap_zoom_api_and_extract` | `crates/benilla-ui/src/script/minimap.rs`; `crates/benilla-app/src/minimap/mod.rs`; stock `Minimap.xml` | Zoom levels, engine children, tracking cvar `minimapTrackedInfo`, trivial-quest gating |
 | Minimap quest/POI blips and tracking menu | PARTIAL | SOURCE-OBSERVED | `crates/benilla-app/src/minimap/blips/mod.rs`; `crates/benilla-ui/src/script/minimap_tracking.rs`; stock `Minimap.xml` | Blips for units and POIs; tracking menu low-level quests gate marker display |
 | Gossip frame (GossipFrame): text, options, quest rows, close | PARTIAL | SOURCE-OBSERVED + `gossip_snapshot_reads_and_selects_queue` | `crates/benilla-ui/src/script/gossip.rs`; `crates/benilla-app/src/ui_gossip/mod.rs`; stock `GossipFrame.xml/.lua` | Menu pushed only after greeting; flat text/type pairs; Wrath 5/4-field strides; reset and close |
