@@ -196,6 +196,28 @@ fn the_junk_bag_view_loads() {
     );
 }
 
+/// The Anvil window loads with the stock 3.3.5a interface: its frame, `/forge` and its renderer
+/// exist, and it stays hidden until the server or the player opens it.
+#[test]
+fn the_anvil_window_loads() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures.iter().filter(|f| f.contains("Forge")).collect();
+    assert!(ours.is_empty(), "Forge load errors: {ours:#?}");
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathForgeFrame ~= nil and not RustWrathForgeFrame:IsShown() \n             and type(SlashCmdList.RUSTWRATHFORGE) == 'function' \n             and type(RustWrathForge_Render) == 'function'"
+        )
+        .unwrap(),
+        "the frame, hidden, the slash command and the renderer"
+    );
+}
+
 /// The test crate window loads without errors, opens on a crate, shows a server listing and
 /// closes when the same crate is used again.
 #[test]
@@ -2268,6 +2290,9 @@ fn the_layer_does_not_grow() {
         // RustWrath's Junk Bag view over the bag windows: a second set of bag slots the server
         // keeps, which the stock interface has no counterpart for.
         "JunkBag.xml",
+        // RustWrath's Anvil window, the forging minigame (`/forge`): a server feature's own
+        // window, which the stock interface has no counterpart for.
+        "Forge.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,

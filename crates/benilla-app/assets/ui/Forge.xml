@@ -1,0 +1,550 @@
+<Ui>
+    <!--
+        RustWrath's Anvil window (owner request 2026-12-07): a turn-based forging minigame for
+        Blacksmithing. Opened by `/forge` and the server's `.forge`.
+
+        The server script (`integrations/ale/rustwrath_forge.lua`) owns the piece and computes
+        every action's preview; this window draws what it is sent and never works anything out on
+        its own. It talks to the server over addon whispers to oneself under the prefix RWFORGE;
+        the protocol is written out in the script.
+
+        Picking an action only shows what it would do (costs, gains, the chance, and whether the
+        piece would be finished or crack). Nothing is sent until "Strike".
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWFORGE"
+        local WIDTH = 470
+        local COLS, ROW_H, ROW_W = 2, 40, 212
+
+        local GOOD, BAD, WARN, DIM = "|cff66ff66", "|cffff6060", "|cffffb040", "|cff9d9d9d"
+        local HEAT_NAME = { [0] = "cold", [1] = "dull red", [2] = "hot", [3] = "white-hot" }
+
+        -- What the server last sent.
+        local F = { recipe = nil, piece = nil, opts = {}, incoming = nil, selected = nil, log = {},
+            done = nil, confirm_quit = false, waiting = false }
+
+        local function split(text)
+            local fields = {}
+            for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+                table.insert(fields, field)
+            end
+            return fields
+        end
+
+        local function send(text)
+            SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
+        end
+
+        local function item_label(entry)
+            local name = GetItemInfo(entry)
+            return name or ("item " .. entry)
+        end
+
+        -- The frame ---------------------------------------------------------------------------
+
+        local frame = CreateFrame("Frame", "RustWrathForgeFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(WIDTH)
+        frame:SetHeight(470)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        frame:SetFrameStrata("DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathForgeFrame")
+        end
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -18)
+        title:SetWidth(WIDTH - 60)
+        title:SetJustifyH("LEFT")
+
+        local close = CreateFrame("Button", "RustWrathForgeFrameClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local function text_line(parent, template, x, y, width)
+            local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
+            fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            fs:SetWidth(width or (WIDTH - 40))
+            fs:SetJustifyH("LEFT")
+            return fs
+        end
+
+        local function button(name, parent, text, width)
+            local b = CreateFrame("Button", name, parent, "UIPanelButtonTemplate")
+            b:SetWidth(width or 100)
+            b:SetHeight(22)
+            b:SetText(text)
+            return b
+        end
+
+        -- The recipe page: what it needs, what each tier makes, and Start.
+        local recipePage = CreateFrame("Frame", nil, frame)
+        recipePage:SetAllPoints(frame)
+        local recipeText = text_line(recipePage, "GameFontHighlight", 22, -48)
+        recipeText:SetHeight(330)
+        recipeText:SetJustifyV("TOP")
+        local startButton = button("RustWrathForgeStart", recipePage, "Start", 110)
+        startButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 18)
+        local recipeStatus = recipePage:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        recipeStatus:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 22, 24)
+        recipeStatus:SetWidth(WIDTH - 170)
+        recipeStatus:SetJustifyH("LEFT")
+
+        -- The work page: meters, the actions, the preview, Strike.
+        local workPage = CreateFrame("Frame", nil, frame)
+        workPage:SetAllPoints(frame)
+
+        local function meter(label, y, r, g, b)
+            local m = {}
+            m.label = text_line(workPage, "GameFontNormalSmall", 22, y, 80)
+            m.label:SetText(label)
+            m.back = workPage:CreateTexture(nil, "ARTWORK")
+            m.back:SetTexture("Interface\\Buttons\\WHITE8X8")
+            m.back:SetVertexColor(0.12, 0.12, 0.12, 0.9)
+            m.back:SetWidth(250)
+            m.back:SetHeight(10)
+            m.back:SetPoint("TOPLEFT", workPage, "TOPLEFT", 100, y - 1)
+            m.bar = workPage:CreateTexture(nil, "OVERLAY")
+            m.bar:SetTexture("Interface\\Buttons\\WHITE8X8")
+            m.bar:SetVertexColor(r, g, b, 0.9)
+            m.bar:SetHeight(10)
+            m.bar:SetPoint("TOPLEFT", workPage, "TOPLEFT", 100, y - 1)
+            m.value = text_line(workPage, "GameFontHighlightSmall", 356, y, 100)
+            m.marks = {}
+            return m
+        end
+
+        local function set_meter(m, value, max, text)
+            local width = max > 0 and math.floor(250 * math.max(0, math.min(1, value / max))) or 0
+            if width < 1 then
+                m.bar:Hide()
+            else
+                m.bar:SetWidth(width)
+                m.bar:Show()
+            end
+            m.value:SetText(text or (value .. " / " .. max))
+        end
+
+        local shapeMeter = meter("Shape", -46, 0.85, 0.55, 0.2)
+        local finishMeter = meter("Finish", -62, 0.55, 0.75, 1)
+        local integrityMeter = meter("Integrity", -78, 0.4, 0.85, 0.4)
+        local gritMeter = meter("Grit", -94, 0.9, 0.85, 0.35)
+        local heatLine = text_line(workPage, "GameFontNormalSmall", 22, -110, 420)
+        local tierLine = text_line(workPage, "GameFontHighlightSmall", 22, -124, 420)
+
+        -- The Finish meter's tier marks, from the recipe's tiers.
+        local function place_marks()
+            for _, mark in ipairs(finishMeter.marks) do
+                mark:Hide()
+            end
+            local r, p = F.recipe, F.piece
+            if not r or not p then
+                return
+            end
+            for i, t in ipairs(r.tiers) do
+                if t.from > 0 then
+                    local mark = finishMeter.marks[i]
+                    if not mark then
+                        mark = workPage:CreateTexture(nil, "OVERLAY")
+                        mark:SetTexture("Interface\\Buttons\\WHITE8X8")
+                        mark:SetVertexColor(1, 1, 1, 0.8)
+                        mark:SetWidth(2)
+                        mark:SetHeight(14)
+                        finishMeter.marks[i] = mark
+                    end
+                    mark:ClearAllPoints()
+                    mark:SetPoint("TOPLEFT", workPage, "TOPLEFT", 100 + math.floor(250 * t.from / p.finish_max) - 1, -61)
+                    mark:Show()
+                end
+            end
+        end
+
+        local rows = {}
+        local function make_row(i)
+            local row = CreateFrame("Button", nil, workPage)
+            row:SetWidth(ROW_W)
+            row:SetHeight(ROW_H - 4)
+            row:SetPoint("TOPLEFT", workPage, "TOPLEFT",
+                20 + ((i - 1) % COLS) * (ROW_W + 6), -144 - math.floor((i - 1) / COLS) * ROW_H)
+            row.back = row:CreateTexture(nil, "BACKGROUND")
+            row.back:SetTexture("Interface\\Buttons\\WHITE8X8")
+            row.back:SetAllPoints(row)
+            row:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            row.name:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -4)
+            row.name:SetWidth(ROW_W - 12)
+            row.name:SetJustifyH("LEFT")
+            row.info = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            row.info:SetPoint("TOPLEFT", row, "TOPLEFT", 6, -20)
+            row.info:SetWidth(ROW_W - 12)
+            row.info:SetJustifyH("LEFT")
+            row:SetScript("OnClick", function()
+                if row.opt then
+                    F.selected = row.opt.id
+                    F.confirm_quit = false
+                    RustWrathForge_Render()
+                end
+            end)
+            row:SetScript("OnEnter", function()
+                local o = row.opt
+                if not o then
+                    return
+                end
+                GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(o.name)
+                GameTooltip:AddLine(o.text, 1, 1, 1, true)
+                if not o.usable then
+                    GameTooltip:AddLine(o.reason, 1, 0.4, 0.4, true)
+                end
+                GameTooltip:Show()
+            end)
+            row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            return row
+        end
+        for i = 1, 8 do
+            rows[i] = make_row(i)
+        end
+
+        local previewText = text_line(workPage, "GameFontHighlightSmall", 22, -312, WIDTH - 44)
+        previewText:SetHeight(58)
+        previewText:SetJustifyV("TOP")
+        local logText = text_line(workPage, "GameFontHighlightSmall", 22, -374, WIDTH - 44)
+        logText:SetHeight(42)
+        logText:SetJustifyV("TOP")
+
+        local strikeButton = button("RustWrathForgeStrike", workPage, "Strike", 110)
+        strikeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 18)
+        local quitButton = button("RustWrathForgeQuit", workPage, "Walk away", 110)
+        quitButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 20, 18)
+        local againButton = button("RustWrathForgeAgain", workPage, "Back to the recipe", 150)
+        againButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -20, 18)
+
+        -- Words ---------------------------------------------------------------------------------
+
+        local function ending_word(e)
+            if e == "done" then
+                return GOOD .. "finishes the piece|r"
+            elseif e == "fail" then
+                return BAD .. "cracks the piece|r"
+            end
+            return nil
+        end
+
+        -- The row's two lines: what it costs, what it does.
+        local function row_info(o)
+            local costs = {}
+            if o.grit > 0 then
+                table.insert(costs, "Grit " .. o.grit)
+            end
+            local p = F.piece
+            local wear = p.integrity - o.integrity
+            if wear > 0 then
+                table.insert(costs, "Integrity -" .. wear)
+            elseif wear < 0 then
+                table.insert(costs, "Integrity +" .. (-wear))
+            end
+            if o.id == "scrap" then
+                table.insert(costs, "1 scrap")
+            end
+            local gains = {}
+            if o.shape > 0 then
+                table.insert(gains, "Shape +" .. o.shape)
+            end
+            if o.finish > 0 then
+                table.insert(gains, "Finish +" .. o.finish)
+            end
+            if o.heat ~= p.heat then
+                table.insert(gains, "Heat: " .. HEAT_NAME[o.heat])
+            end
+            local text = (#costs > 0 and table.concat(costs, ", ") or "Free")
+                .. "  |  " .. (#gains > 0 and table.concat(gains, ", ") or "-")
+            if o.chance < 100 then
+                text = text .. " (" .. o.chance .. "%)"
+            end
+            return text
+        end
+
+        local function after_text(o, shape, finish)
+            local p = F.piece
+            return string.format("Shape %d/%d, Finish %d, Integrity %d, Grit %d, Heat %s",
+                p.shape + shape, p.target, p.finish + finish, math.max(0, o.integrity), p.grit - o.grit,
+                HEAT_NAME[o.heat] or "?")
+        end
+
+        local function preview_text(o)
+            if not o then
+                return DIM .. "Pick an action to see what it would do. Nothing happens until you strike.|r"
+            end
+            local lines = { "|cffffd100" .. o.name .. "|r: " .. o.text }
+            if not o.usable then
+                table.insert(lines, BAD .. o.reason .. "|r")
+                return table.concat(lines, "\n")
+            end
+            local hit = o.chance < 100 and (o.chance .. "% it lands: ") or "Then: "
+            local e = ending_word(o.end_hit)
+            table.insert(lines, hit .. after_text(o, o.shape, o.finish) .. (e and (" - " .. e) or ""))
+            if o.chance < 100 then
+                local m = ending_word(o.end_miss)
+                table.insert(lines, (100 - o.chance) .. "% it misses: "
+                    .. after_text(o, o.miss_shape, o.miss_finish) .. (m and (" - " .. m) or ""))
+            end
+            return table.concat(lines, "\n")
+        end
+
+        local function recipe_text()
+            local r = F.recipe
+            if not r then
+                return DIM .. "Waiting for the server... (is rustwrath_forge.lua loaded?)|r"
+            end
+            local lines = { "|cffffd100" .. r.name .. "|r   " .. DIM .. "Blacksmithing " .. r.skill .. "|r", "",
+                "Ingredients (from your bags and the Junk Bag):" }
+            for _, n in ipairs(r.needs) do
+                local color = n.have >= n.count and GOOD or BAD
+                table.insert(lines, "   " .. color .. n.have .. "/" .. n.count .. "|r  " .. item_label(n.entry))
+            end
+            table.insert(lines, "")
+            table.insert(lines, "What the Finish makes:")
+            for _, t in ipairs(r.tiers) do
+                table.insert(lines, "   " .. t.name .. " (Finish " .. t.from .. "+): " .. item_label(t.entry)
+                    .. (t.name == "Masterwork" and " and metal saved" or ""))
+            end
+            table.insert(lines, "")
+            table.insert(lines, DIM .. "Reach full Shape before Integrity runs out, or the piece cracks and"
+                .. " the metal is lost. Hammering cools the metal; white-hot metal moves more, cold metal less.|r")
+            return table.concat(lines, "\n")
+        end
+
+        -- Rendering -------------------------------------------------------------------------------
+
+        function RustWrathForge_Render()
+            local r, p = F.recipe, F.piece
+            title:SetText("The Anvil" .. (r and (": " .. r.name) or ""))
+            if not p and not F.done then
+                workPage:Hide()
+                recipePage:Show()
+                recipeText:SetText(recipe_text())
+                if r and r.can_start and not F.waiting then
+                    startButton:Enable()
+                else
+                    startButton:Disable()
+                end
+                if r and not r.can_start then
+                    recipeStatus:SetText(BAD .. r.reason .. "|r")
+                end
+                return
+            end
+            recipePage:Hide()
+            workPage:Show()
+            if p then
+                set_meter(shapeMeter, p.shape, p.target)
+                set_meter(finishMeter, p.finish, p.finish_max)
+                set_meter(integrityMeter, p.integrity, p.integrity_max)
+                set_meter(gritMeter, p.grit, p.grit_max)
+                place_marks()
+                local pips = string.rep("|cffff7020#|r", p.heat) .. string.rep(DIM .. "#|r", p.heat_max - p.heat)
+                heatLine:SetText("Heat " .. pips .. "  " .. HEAT_NAME[p.heat]
+                    .. (p.heat == 3 and " (gains +25%)" or p.heat == 0 and " (gains halved)" or "")
+                    .. DIM .. "     Scrap folded " .. p.scrap_used .. "/" .. p.scrap_max .. ", held " .. p.scrap_held .. "|r")
+                tierLine:SetText("Tier now: |cffffd100" .. p.tier .. "|r"
+                    .. (p.next_at > 0 and (DIM .. "  (next at Finish " .. p.next_at .. ")|r") or ""))
+            end
+            local chosen = nil
+            for i = 1, 8 do
+                local row, o = rows[i], F.opts[i]
+                row.opt = o
+                if o and p and not F.done then
+                    row.name:SetText((o.usable and "" or DIM) .. o.name .. (o.usable and "" or "|r"))
+                    local e = o.usable and (ending_word(o.end_hit) or ending_word(o.end_miss))
+                    row.info:SetText((o.usable and "" or DIM) .. row_info(o) .. (o.usable and "" or "|r"))
+                    if o.id == F.selected then
+                        chosen = o
+                        row.back:SetVertexColor(0.45, 0.32, 0.1, 0.8)
+                    elseif e then
+                        row.back:SetVertexColor(0.2, 0.12, 0.08, 0.7)
+                    else
+                        row.back:SetVertexColor(0.08, 0.08, 0.08, 0.6)
+                    end
+                    row:Show()
+                else
+                    row:Hide()
+                end
+            end
+            logText:SetText(table.concat(F.log, "\n"))
+            if F.done then
+                previewText:SetText((F.done.ok and GOOD or BAD) .. F.done.text .. "|r")
+                strikeButton:Hide()
+                quitButton:Hide()
+                againButton:Show()
+                return
+            end
+            againButton:Hide()
+            strikeButton:Show()
+            quitButton:Show()
+            previewText:SetText(preview_text(chosen))
+            if chosen and chosen.usable and not F.waiting then
+                strikeButton:Enable()
+            else
+                strikeButton:Disable()
+            end
+            quitButton:SetText(F.confirm_quit and "Really?" or "Walk away")
+        end
+
+        startButton:SetScript("OnClick", function()
+            if F.recipe then
+                F.waiting = true
+                F.log = {}
+                recipeStatus:SetText(DIM .. "Laying the metal on the anvil...|r")
+                send("START\t" .. F.recipe.id)
+                RustWrathForge_Render()
+            end
+        end)
+
+        strikeButton:SetScript("OnClick", function()
+            local p = F.piece
+            if p and F.selected and not F.waiting then
+                F.waiting = true
+                send("ACT\t" .. p.sid .. "\t" .. p.turn .. "\t" .. F.selected)
+                RustWrathForge_Render()
+            end
+        end)
+
+        quitButton:SetScript("OnClick", function()
+            local p = F.piece
+            if not p then
+                return
+            end
+            if not F.confirm_quit then
+                F.confirm_quit = true
+            else
+                F.confirm_quit = false
+                send("QUIT\t" .. p.sid)
+            end
+            RustWrathForge_Render()
+        end)
+
+        againButton:SetScript("OnClick", function()
+            F.done, F.piece, F.selected, F.opts = nil, nil, nil, {}
+            recipeStatus:SetText("")
+            send("OPEN")
+            RustWrathForge_Render()
+        end)
+
+        -- The server link ---------------------------------------------------------------------
+
+        local function num(x)
+            return tonumber(x) or 0
+        end
+
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:SetScript("OnEvent", function(_, ev, prefix, msg)
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" then
+                return
+            end
+            local f = split(msg)
+            local verb = f[1]
+            if verb == "SHOW" then
+                frame:Show()
+            elseif verb == "RECIPE" then
+                local r = { id = f[2], name = f[3] or "", skill = num(f[4]), needs = {}, tiers = {},
+                    can_start = f[7] == "1", reason = f[8] or "" }
+                for entry, count, held in (f[5] or ""):gmatch("(%d+):(%d+):(%d+)") do
+                    table.insert(r.needs, { entry = tonumber(entry), count = tonumber(count), have = tonumber(held) })
+                end
+                for name, from, entry in (f[6] or ""):gmatch("([^:,]+):(%d+):(%d+)") do
+                    table.insert(r.tiers, { name = name, from = tonumber(from), entry = tonumber(entry) })
+                end
+                F.recipe = r
+                if r.can_start and not F.waiting then
+                    recipeStatus:SetText("")
+                end
+            elseif verb == "IDLE" then
+                F.piece = nil
+                F.waiting = false
+            elseif verb == "STATE" then
+                F.piece = { sid = f[2], turn = num(f[3]), shape = num(f[5]), target = num(f[6]),
+                    finish = num(f[7]), finish_max = num(f[8]), integrity = num(f[9]), integrity_max = num(f[10]),
+                    grit = num(f[11]), grit_max = num(f[12]), heat = num(f[13]), heat_max = num(f[14]),
+                    scrap_used = num(f[15]), scrap_max = num(f[16]), scrap_held = num(f[17]), tier = f[18] or "",
+                    next_at = num(f[19]) }
+                F.done = nil
+                F.incoming = {}
+                return
+            elseif verb == "OPT" and F.incoming then
+                table.insert(F.incoming, { id = f[2], name = f[3] or "", usable = f[4] == "1", reason = f[5] or "",
+                    grit = num(f[6]), integrity = num(f[7]), heat = num(f[8]), shape = num(f[9]), finish = num(f[10]),
+                    chance = num(f[11]), miss_shape = num(f[12]), miss_finish = num(f[13]), end_hit = f[14] or "",
+                    end_miss = f[15] or "", text = f[16] or "" })
+                return
+            elseif verb == "OPT_END" then
+                F.opts = F.incoming or {}
+                F.incoming = nil
+                F.waiting = false
+                local still = false
+                for _, o in ipairs(F.opts) do
+                    if o.id == F.selected and o.usable then
+                        still = true
+                    end
+                end
+                if not still then
+                    F.selected = nil
+                end
+                frame:Show()
+            elseif verb == "LOG" then
+                table.insert(F.log, f[2] or "")
+                while table.getn(F.log) > 3 do
+                    table.remove(F.log, 1)
+                end
+            elseif verb == "DONE" then
+                F.done = { ok = f[3] == "1", tier = f[4] or "", text = f[5] or "" }
+                F.waiting = false
+                frame:Show()
+            elseif verb == "RESULT" then
+                F.waiting = false
+                local text = (f[2] == "1" and GOOD or BAD) .. (f[3] or "") .. "|r"
+                if F.piece then
+                    table.insert(F.log, text)
+                    while table.getn(F.log) > 3 do
+                        table.remove(F.log, 1)
+                    end
+                else
+                    recipeStatus:SetText(text)
+                end
+            else
+                return
+            end
+            if frame:IsShown() then
+                RustWrathForge_Render()
+            end
+        end)
+
+        frame:SetScript("OnShow", function() RustWrathForge_Render() end)
+
+        SLASH_RUSTWRATHFORGE1 = "/forge"
+        SlashCmdList["RUSTWRATHFORGE"] = function()
+            if frame:IsShown() then
+                frame:Hide()
+                return
+            end
+            frame:Show()
+            send("OPEN")
+        end
+    ]]></Script>
+</Ui>

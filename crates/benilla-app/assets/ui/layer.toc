@@ -33,3 +33,5 @@ TestCrate.xml
 HiddenSlots.xml
 # RustWrath's Junk Bag view over the bag windows (the "Junk" button beside the backpack, `/junk`).
 JunkBag.xml
+# RustWrath's Anvil window, the forging minigame (`/forge` and `.forge`).
+Forge.xml
