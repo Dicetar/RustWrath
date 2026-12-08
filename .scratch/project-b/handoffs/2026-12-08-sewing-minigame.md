@@ -1,10 +1,10 @@
 # The Sewing Table: the crafting minigame for Tailoring
 
-Status: in progress (see "Verification")
+Status: landed on main (17970fa31); server script live; client window not yet seen in game
 Owner: Claude Code / Opus 5.5 (side session of the 2026-12-07 project handoff session)
 Branch: feat/sewing-minigame
 Issue: none
-Next: Owner: build and relaunch the client, then run "In-game check".
+Next: Owner: pull main into the client checkout, build and relaunch, then run "In-game check".
 
 ## What the owner asked for (2026-12-08)
 
@@ -149,4 +149,9 @@ reconnect that skips settled ids.
 
 ## Verification
 
-CI: pending.
+- CI 48139598186 on main (17970fa31): success. benilla-app library tests: 6990 passed, 0 failed,
+  52 ignored. The window load test reports ok, but it is data-gated, so without game data on CI it
+  skips rather than loading the window.
+- Server: deployed 2026-12-08 over the Anvil version, which was checked to be the previous
+  commit's copy first. Server.log: `[rustwrath_forge] 296 station objects for focus 1`,
+  `[rustwrath_forge] loaded`. No forge lines in Errors.log.
