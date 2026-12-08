@@ -53,4 +53,9 @@ Follows `2026-12-08-craft-quality-slot.md`. Owner (2026-12-08): "Lets work on th
 
 ## Verification
 
-(filled at landing)
+- Landed on main at b9d2d0402.
+- CI 48163365031: success, 6992 passed, 0 failed; both crafted-quality tests ok.
+- Server: the live script matched main before it was replaced. Server.log: "quality enchants:
+  0 rows made, 4 live" (the four existing rows were reused by content).
+- Characters DB: the mail and auction grade queries run (0 crafted pieces exist yet).
+- In game: not seen.
