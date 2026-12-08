@@ -66,4 +66,12 @@ stat line at least +1.
 
 ## Verification
 
-(filled at landing)
+- Landed on main at a565f1508 (no other commits to merge).
+- CI 48158150974 on a565f1508: success, 6991 passed, 0 failed;
+  `a_crafted_quality_enchant_raises_the_grade` ok.
+- Server: the live script matched main before it was replaced. After the copy, Server.log shows
+  "[rustwrath_forge] loaded" and "quality enchants: 4 rows made, 4 live".
+- World DB rows: 100700 "Fine: +15 Armor", 100750 "Masterwork: +31 Armor" (Copper Chain Belt,
+  61 armor, white), 100701 "Fine: +4 Armor", 100751 "Masterwork: +8 Armor" (Brown Linen Vest,
+  15 armor, white). Both items have armor only, so each enchant has one line.
+- In game: not seen.
