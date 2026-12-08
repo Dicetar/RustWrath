@@ -1020,7 +1020,8 @@ fn resolve_slot(
             .and_then(|d| d.icon.clone()),
         count,
         durability,
-        quality: Some(t.quality),
+        // A crafted piece's grade from its quality enchant: the bag border and the tooltip name.
+        quality: Some(crate::items::crafted_quality(read, t.quality)),
         inventory_type: t.inventory_type,
         item_id: entry,
         // `GetContainerItemLink` links the object (`0x4f997f` → `0x52ae00`); the tooltip reads its

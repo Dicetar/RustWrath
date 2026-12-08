@@ -1247,7 +1247,8 @@ pub(crate) fn object_link_item(
                 roll,
                 seed,
                 &object_name_item(read, t, rolls),
-                t.quality,
+                // A crafted piece's grade from its quality enchant (the forge minigames).
+                crate::items::crafted_quality(read, t.quality),
             )
         }
         None => {
@@ -1282,7 +1283,9 @@ pub(crate) fn object_link_in_target_item(
     let name = template
         .map(|template| object_name_item(read, template, rolls))
         .unwrap_or_default();
-    let quality = template.map_or(1, |template| template.quality);
+    let quality = template.map_or(1, |template| {
+        crate::items::crafted_quality(read, template.quality)
+    });
     // AzerothCore 12340 SharedDefines.h: heirlooms share Artifact's light yellow.
     let color = quality_color(if quality == 7 { 6 } else { quality });
     // HyperlinkTags.cpp item::StoreTo: the fourth gem word is reserved; the property is signed.

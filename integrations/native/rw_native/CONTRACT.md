@@ -170,7 +170,7 @@ alone. Tables are separate id spaces, so each table may use the whole of 860000-
 | `gameobject_template` | 830000-834999, 860000-899999 | 830000-834999 is the seeded pool |
 | `creature_template_model` | 820000-829999, 860000-899999 | creature entry the model list belongs to; 820000-824999 is the seeded pool |
 | `spell_dbc` | 850000-859999, 860000-899999 | 850000-857499 is seeded shells; new behaviour spells use 857500-859999 and 860000-899999 (below the 998000 growth cap). 858000-859999 is alchemy's; Souls has 857600-857609; the T6/T7 enchants have 860000-860099 (860000-860019 used) |
-| `spellitemenchantment_dbc` | 100600-102999 | WM's is 100500-100599 |
+| `spellitemenchantment_dbc` | 100600-102999 | WM's is 100500-100599. 100700-100799 is the craft minigames' quality enchants (`integrations/ale/rustwrath_forge.lua`): 100700-100749 Fine, 100750-100799 Masterwork; the client raises an item's grade from these ids in slot 7 (`crates/benilla-app/src/items.rs` `craft_quality_bump`), so nothing else may use them |
 
 The DLL does not police these bands for existing stock ids; the caller owns the id policy. Bands
 matter because a stock client needs a matching DBC patch row for new spells and enchants.

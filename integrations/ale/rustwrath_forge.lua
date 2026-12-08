@@ -10,7 +10,9 @@ once, from the bags and the Junk Bag), then worked turn by turn on five tracks. 
 are first, the Sewing Table's second:
 
 - progress   (Shape / Seam)       reach the recipe's target to finish the piece.
-- quality    (Finish / Fit)       decides the tier: Plain, Fine or Masterwork, each its own item.
+- quality    (Finish / Fit)       decides the tier: Plain, Fine or Masterwork. The recipe makes one
+                                  item; a Fine or Masterwork piece carries a quality enchant that
+                                  multiplies its stats and raises its grade ("Crafted quality").
 - durability (Integrity / Cloth)  every working action wears it; at 0 before the target the piece
                                   is ruined and the attempt fails.
 - points     (Grit / Patience)    what the careful actions cost.
@@ -161,28 +163,32 @@ for _, c in pairs(CRAFTS) do
     end
 end
 
--- The recipes. `needs`: { entry, count }. `tiers`: from the lowest; `from` is the quality needed,
--- `give` the items the tier makes.
+-- The recipes. `needs`: { entry, count }. `makes`: the one item every finished piece is. `tiers`:
+-- from the lowest; `from` is the quality needed, `mult` what the tier multiplies the item's stats
+-- and armor by, `enchant` the id of the tier's quality enchant (see "Crafted quality" below),
+-- `extra` items given beside the piece.
 local RECIPES = {
     girdle = {
         id = "girdle", craft = "smith", name = "Riveted Copper Girdle", skill = 30,
         needs = { { 2840, 4 }, { 2835, 1 }, { 2589, 1 } }, -- Copper Bar, Rough Stone, Linen Cloth
+        makes = 2851, -- Copper Chain Belt
         shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
-            { name = "Plain", from = 0, give = { { 2851, 1 } } }, -- Copper Chain Belt
-            { name = "Fine", from = 35, give = { { 2857, 1 } } }, -- Runed Copper Belt
+            { name = "Plain", from = 0 },
+            { name = "Fine", from = 35, mult = 1.25, enchant = 100700 },
             -- A masterwork wastes less metal: two Copper Bars come back.
-            { name = "Masterwork", from = 70, give = { { 2857, 1 }, { 2840, 2 } } },
+            { name = "Masterwork", from = 70, mult = 1.5, enchant = 100750, extra = { { 2840, 2 } } },
         },
     },
     vest = {
         id = "vest", craft = "tailor", name = "Hemmed Linen Vest", skill = 30,
         needs = { { 2996, 3 }, { 2320, 1 } }, -- Bolt of Linen Cloth, Coarse Thread
+        makes = 2568, -- Brown Linen Vest
         shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
-            { name = "Plain", from = 0, give = { { 2568, 1 } } }, -- Brown Linen Vest (white)
-            { name = "Fine", from = 35, give = { { 6240, 1 } } }, -- Blue Linen Vest (green, item level 12)
-            { name = "Masterwork", from = 70, give = { { 2578, 1 } } }, -- Barbaric Linen Vest (green, 14)
+            { name = "Plain", from = 0 },
+            { name = "Fine", from = 35, mult = 1.25, enchant = 100701 },
+            { name = "Masterwork", from = 70, mult = 1.5, enchant = 100751 },
         },
     },
 }
@@ -337,6 +343,7 @@ CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_forge_session` ("
     .. " `tier` VARCHAR(16) NOT NULL DEFAULT '', `updated` INT UNSIGNED NOT NULL, KEY `guid_status` (`guid`, `status`)"
     .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath crafting minigames: pieces, one open per character'")
 
+local OWED_TEXT = "Your bags are full: the piece waits for you. Make room and open the window again."
 local SESSION = {} -- guid -> the open piece (state + sid), loaded from the DB at login
 local SETTLED = {} -- sid -> { ok, tier, text }: every piece settled since the script loaded
 local SERIAL = 0
@@ -444,6 +451,142 @@ local function give(player, c, entry, count)
     end
 end
 
+-- Crafted quality (owner, 2026-12-08) --------------------------------------------------------------
+-- A recipe makes one item. A Fine or Masterwork piece carries a quality enchant in
+-- PROP_ENCHANTMENT_SLOT_0 (7), a slot crafted items never use for a random property: its effects
+-- are the item's own stats and armor times the tier's `mult`, less the item's own (every line at
+-- least +1), at most three lines (the largest). The RustWrath client raises the piece's grade from
+-- the enchant id (crates/benilla-app/src/items.rs `craft_quality_bump`): 100700-100749 Fine,
+-- one grade; 100750-100799 Masterwork, two. Stock clients and the server keep the template's.
+--
+-- ALE's Item:SetEnchantment refuses slots past 6, and slot 6 (PRISMATIC) would give the piece a
+-- free gem socket, so the id is written straight into the item's field while the new item is in the
+-- bags: Player::_ApplyItemMods applies every slot's enchant when it is equipped, and the item's
+-- first save (the player save in `settle`) stores it with the rest of its enchantments.
+local QUALITY = {
+    SLOT = 7,
+    FIELD = 6 + 0x10 + 7 * 3, -- ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END + 0x10) + slot * 3
+    EFFECT_STAT = 5, -- ITEM_ENCHANTMENT_TYPE_STAT, arg ItemModType
+    EFFECT_ARMOR = 4, -- ITEM_ENCHANTMENT_TYPE_RESISTANCE, arg 0 (UNIT_MOD_ARMOR)
+    MAX_EFFECTS = 3,
+}
+local QUALITY_LIVE = {} -- enchant id -> true once the running server has the row
+local STAT_NAMES = { [0] = "Mana", [1] = "Health", [3] = "Agility", [4] = "Strength", [5] = "Intellect",
+    [6] = "Spirit", [7] = "Stamina", [12] = "Defense Rating", [13] = "Dodge Rating", [14] = "Parry Rating",
+    [15] = "Block Rating", [31] = "Hit Rating", [32] = "Critical Strike Rating", [35] = "Resilience Rating",
+    [36] = "Haste Rating", [37] = "Expertise Rating", [38] = "Attack Power", [43] = "Mana per 5 sec.",
+    [45] = "Spell Power", [47] = "Spell Penetration", [48] = "Block Value" }
+
+-- The quality enchant's effects and name for an item `base` ({ armor = n, stats = { { type, value },
+-- ... } }) at `tier`. No server calls: the tests call it directly.
+local function quality_effects(base, tier)
+    local lines = {}
+    local function add(effect, arg, value, label)
+        if value and value > 0 then
+            local bonus = math.max(1, math.floor(value * (tier.mult - 1) + 0.5))
+            lines[#lines + 1] = { effect = effect, arg = arg, amount = bonus, label = label, order = #lines }
+        end
+    end
+    for _, st in ipairs(base.stats or {}) do
+        add(QUALITY.EFFECT_STAT, st[1], st[2], STAT_NAMES[st[1]] or ("stat " .. st[1]))
+    end
+    add(QUALITY.EFFECT_ARMOR, 0, base.armor, "Armor")
+    table.sort(lines, function(a, b)
+        if a.amount ~= b.amount then
+            return a.amount > b.amount
+        end
+        return a.order < b.order
+    end)
+    while #lines > QUALITY.MAX_EFFECTS do
+        table.remove(lines)
+    end
+    local parts = {}
+    for _, l in ipairs(lines) do
+        parts[#parts + 1] = "+" .. l.amount .. " " .. l.label
+    end
+    return lines, tier.name .. ": " .. (#parts > 0 and table.concat(parts, ", ") or "well made")
+end
+
+local function item_base(entry)
+    local cols = { "`armor`" }
+    for i = 1, 10 do
+        cols[#cols + 1] = "`stat_type" .. i .. "`, `stat_value" .. i .. "`"
+    end
+    local q = WorldDBQuery("SELECT " .. table.concat(cols, ", ") .. " FROM `item_template` WHERE `entry` = " .. entry)
+    if not q then
+        return nil
+    end
+    local base = { armor = q:GetInt32(0), stats = {} }
+    for i = 1, 10 do
+        local value = q:GetInt32(2 * i)
+        if value > 0 then
+            base.stats[#base.stats + 1] = { q:GetUInt32(2 * i - 1), value }
+        end
+    end
+    return base
+end
+
+-- Inserts each tier's enchant row that is missing (insert only: a loaded enchant cannot be
+-- replaced live) and loads it into the running server through the rw_native bridge.
+local function ensure_quality()
+    local made, live, failed = 0, 0, {}
+    for _, id in ipairs(RECIPE_ORDER) do
+        local r = RECIPES[id]
+        for _, tier in ipairs(r.tiers) do
+            if tier.enchant then
+                if not WorldDBQuery("SELECT 1 FROM `spellitemenchantment_dbc` WHERE `ID` = " .. tier.enchant) then
+                    local base = item_base(r.makes)
+                    if base then
+                        local lines, name = quality_effects(base, tier)
+                        local columns, values = { "`ID`" }, { tostring(tier.enchant) }
+                        for e, l in ipairs(lines) do
+                            columns[#columns + 1] = string.format(
+                                "`Effect_%d`, `EffectPointsMin_%d`, `EffectPointsMax_%d`, `EffectArg_%d`", e, e, e, e)
+                            values[#values + 1] = string.format("%d, %d, %d, %d", l.effect, l.amount, l.amount, l.arg)
+                        end
+                        columns[#columns + 1] = "`Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`"
+                        values[#values + 1] = string.format("'%s', 16712190, 0", (name:gsub("'", "''")))
+                        WorldDBQuery(string.format("INSERT INTO `spellitemenchantment_dbc` (%s) VALUES (%s)",
+                            table.concat(columns, ", "), table.concat(values, ", ")))
+                        made = made + 1
+                    else
+                        failed[#failed + 1] = tier.enchant .. ": no item_template row " .. r.makes
+                    end
+                end
+                if type(rw_native_apply) == "function" then
+                    local ok, info = rw_native_apply("spellitemenchantment_dbc", tier.enchant)
+                    if ok or tostring(info):find("already loaded", 1, true) then
+                        QUALITY_LIVE[tier.enchant] = true
+                        live = live + 1
+                    else
+                        failed[#failed + 1] = tier.enchant .. ": " .. tostring(info)
+                    end
+                else
+                    failed[#failed + 1] = tier.enchant .. ": the rw_native bridge is not loaded"
+                end
+            end
+        end
+    end
+    PrintInfo(string.format("[rustwrath_forge] quality enchants: %d rows made, %d live%s", made, live,
+        #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
+end
+
+-- Puts the finished piece in the bags with its tier's quality enchant. False when the bags are
+-- full (nothing given; the caller keeps the piece owed).
+local function give_piece(player, r, tier)
+    local item = player:AddItem(r.makes, 1)
+    if not item then
+        return false
+    end
+    if tier.enchant and QUALITY_LIVE[tier.enchant] then
+        item:SetUInt32Value(QUALITY.FIELD, tier.enchant)
+    elseif tier.enchant then
+        PrintInfo(string.format("[rustwrath_forge] %s %s given without its quality enchant %d (not live)",
+            tier.name, r.id, tier.enchant))
+    end
+    return true
+end
+
 local function gm(player)
     return player.IsGM ~= nil and player:IsGM() == true
 end
@@ -509,7 +652,7 @@ local function send_recipe(player, r)
         needs[#needs + 1] = need[1] .. ":" .. need[2] .. ":" .. have(player, need[1])
     end
     for _, t in ipairs(r.tiers) do
-        tiers[#tiers + 1] = t.name .. ":" .. t.from .. ":" .. t.give[1][1]
+        tiers[#tiers + 1] = t.name .. ":" .. t.from .. ":" .. r.makes
     end
     local problem = start_problem(player, r)
     local names = {}
@@ -554,17 +697,24 @@ local function settle(player, s)
     if s.status == "done" then
         local _, tier = tier_of(r, s.finish)
         s.tier = tier.name
-        local names = {}
-        for _, g in ipairs(tier.give) do
+        local names = { item_name(r.makes) }
+        for _, g in ipairs(tier.extra or {}) do
             names[#names + 1] = (g[2] > 1 and (g[2] .. " ") or "") .. item_name(g[1])
         end
-        d = { ok = true, tier = tier.name, text = tier.name .. " work: " .. table.concat(names, " and ") .. "." }
+        local text = tier.name .. " work: " .. table.concat(names, " and ") .. "."
+        d = { ok = true, tier = tier.name, text = text }
         SETTLED[s.sid] = d
         save(s, guid) -- the end is written before anything is given
         if SESSION[guid] == s then
             SESSION[guid] = nil
         end
-        for _, g in ipairs(tier.give) do
+        if not give_piece(player, r, tier) then
+            -- Full bags: the piece waits, owed, until there is room (`deliver_owed`).
+            s.status = "owed"
+            save(s, guid)
+            d.text = text .. " " .. OWED_TEXT
+        end
+        for _, g in ipairs(tier.extra or {}) do
             give(player, c, g[1], g[2])
         end
         if player:HasSkill(c.skill_id) and player:GetSkillValue(c.skill_id) < player:GetMaxSkillValue(c.skill_id) then
@@ -583,6 +733,40 @@ local function settle(player, s)
     say(player, c, r.name .. ": " .. d.text)
     done_line(player, s.sid, d)
     return true
+end
+
+-- Gives the pieces a full bag held back (status 'owed'), oldest first, while there is room. The
+-- row turns 'done' before the player is saved with the piece, as `settle` writes the end first.
+local function deliver_owed(player)
+    local guid = player:GetGUIDLow()
+    local q = CharDBQuery("SELECT `id`, `recipe`, `tier` FROM `rw_forge_session` WHERE `guid` = " .. guid
+        .. " AND `status` = 'owed' ORDER BY `updated`")
+    if not q then
+        return
+    end
+    local owed = {}
+    repeat
+        owed[#owed + 1] = { q:GetString(0), q:GetString(1), q:GetString(2) }
+    until not q:NextRow()
+    for _, o in ipairs(owed) do
+        local r = RECIPES[o[2]]
+        local tier
+        for _, t in ipairs(r and r.tiers or {}) do
+            if t.name == o[3] then
+                tier = t
+            end
+        end
+        if tier then
+            if not give_piece(player, r, tier) then
+                result(player, false, OWED_TEXT)
+                return
+            end
+            CharDBQuery(string.format("UPDATE `rw_forge_session` SET `status` = 'done', `updated` = %d"
+                .. " WHERE `id` = '%s' AND `status` = 'owed'", os.time(), sql_text(o[1])))
+            player:SaveToDB()
+            say(player, craft_of(r), r.name .. ": the waiting " .. tier.name .. " piece is in your bags.")
+        end
+    end
 end
 
 local function start(player, recipe_id)
@@ -726,6 +910,7 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     local verb = f[1]
     if verb == "HELLO" or verb == "OPEN" then
         hello(sender, f[2] ~= "" and f[2] or nil)
+        later(sender, deliver_owed)
     elseif verb == "START" then
         local id = f[2]
         later(sender, function(p) start(p, id) end)
@@ -751,12 +936,14 @@ local function on_command(_, player, command)
     end
     panel(player, "SHOW\t" .. craft)
     hello(player, craft)
+    later(player, deliver_owed)
     return false
 end
 
 local function on_login(_, player)
     local guid = player:GetGUIDLow()
     SESSION[guid] = load_open(guid)
+    later(player, deliver_owed)
 end
 
 local function on_logout(_, player)
@@ -779,6 +966,10 @@ RustWrathForge = {
     new_state = new_state, option = option, options = options, apply = apply, tier_of = tier_of,
     roll = function() return math.random(1, 100) end,
     sessions = SESSION, settled = SETTLED, settle = settle,
+    quality = QUALITY, quality_effects = quality_effects, quality_live = QUALITY_LIVE,
 }
+
+-- The quality enchants, from a deferred world-update event (the rw_native contract's safe slot).
+CreateLuaEvent(ensure_quality, 1000, 1)
 
 log("loaded")

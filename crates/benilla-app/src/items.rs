@@ -259,6 +259,36 @@ pub(crate) fn enchant_lines(
     lines
 }
 
+/// The crafted-quality slot: the craft minigames (`integrations/ale/rustwrath_forge.lua`) put a
+/// Fine or Masterwork piece's quality enchant in `PROP_ENCHANTMENT_SLOT_0`, which crafted items
+/// never use for a random property. The enchant carries the extra stats; the client raises the
+/// piece's grade from it.
+pub(crate) const CRAFT_QUALITY_SLOT: u8 = 7;
+
+/// How many grades a quality enchant raises its piece: the forge's band of
+/// `spellitemenchantment_dbc` ids (CONTRACT.md), 100700-100749 Fine (+1), 100750-100799
+/// Masterwork (+2). Any other id raises nothing.
+pub(crate) fn craft_quality_bump(enchant_id: i32) -> u32 {
+    match enchant_id {
+        100_700..=100_749 => 1,
+        100_750..=100_799 => 2,
+        _ => 0,
+    }
+}
+
+/// The grade an item object shows: the template's quality raised by its crafted-quality enchant,
+/// up to Epic (4). Only our client draws it; the server and stock clients keep the template's.
+/// Heirloom and artifact grades are never moved.
+pub(crate) fn crafted_quality(read: crate::wrath_item::ItemRead<'_>, base: u32) -> u32 {
+    if base >= 4 {
+        return base;
+    }
+    let bump = read
+        .enchant(CRAFT_QUALITY_SLOT)
+        .map_or(0, craft_quality_bump);
+    (base + bump).min(4)
+}
+
 /// The name behind a wrapped item's `ITEM_WRAPPED_BY` line: only an item carrying WRAPPED `0x8`
 /// takes the gift arm (`0x52b789`, `0x52e1b9`), which reads `ITEM_FIELD_GIFTCREATOR` (`0x52e32a`)
 /// and asks the name cache (`0x52e29d`). A zero guid, an unwrapped item or a name not yet

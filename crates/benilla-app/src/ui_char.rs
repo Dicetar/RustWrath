@@ -517,7 +517,8 @@ fn slot_view(
             let name = crate::ui_items::object_name_item(read, t, rolls);
             (
                 Some(name.clone()),
-                t.quality as i32,
+                // A crafted piece's grade from its quality enchant (the forge minigames).
+                crate::items::crafted_quality(read, t.quality) as i32,
                 t.display_info_id,
                 Some(object_link.clone()),
                 find_equip_slot(t.inventory_type, has_relic_slot),

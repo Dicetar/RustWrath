@@ -458,6 +458,29 @@ mod tests {
         assert_eq!(row.enchant(12), None, "the 3.3.5 array ends at twelve");
     }
 
+    /// The forge's quality enchant in slot 7 raises the piece's grade: Fine one, Masterwork two,
+    /// capped at Epic; another enchant there, or none, leaves the template's.
+    #[test]
+    fn a_crafted_quality_enchant_raises_the_grade() {
+        let donor = ObjectFields::from_pairs(&[]);
+        let slot7 =
+            fields::ITEM_FIELD_ENCHANTMENT_1_1 + 3 * u16::from(crate::items::CRAFT_QUALITY_SLOT);
+        let grade = |id: u32, base: u32| {
+            let row = row(&[(slot7, id)]);
+            crate::items::crafted_quality(ItemRead::new(&donor, Some(&row)), base)
+        };
+        assert_eq!(grade(100_700, 1), 2, "Fine: white to green");
+        assert_eq!(grade(100_750, 1), 3, "Masterwork: white to blue");
+        assert_eq!(grade(100_799, 3), 4, "capped at Epic");
+        assert_eq!(grade(100_610, 1), 1, "another enchant raises nothing");
+        assert_eq!(grade(0, 1), 1, "no enchant");
+        assert_eq!(grade(100_750, 7), 7, "an heirloom keeps its grade");
+        assert_eq!(
+            crate::items::crafted_quality(ItemRead::new(&donor, None), 2),
+            2
+        );
+    }
+
     #[test]
     fn create_played_time_is_stored_but_never_projected() {
         let row = row(&[(fields::ITEM_FIELD_CREATE_PLAYED_TIME, 1234)]);

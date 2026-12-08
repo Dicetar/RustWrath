@@ -4,10 +4,47 @@ local NAMES = { [2840] = "Copper Bar", [2835] = "Rough Stone", [2589] = "Linen C
     [2857] = "Runed Copper Belt", [813] = "Broken Cog", [5370] = "Bent Spoon" }
 local EVENTS, HOOKS, SERVER, MAIL = {}, {}, {}, {}
 local ROWS = {} -- rw_forge_session by id
-function PrintInfo() end
-function WorldDBQuery(sql) -- the anvil list: one anvil, entry 1
-    if not sql:find("gameobject_template", 1, true) then return nil end
-    return { GetUInt32 = function() return 1 end, NextRow = function() return false end }
+local ENCHANTS = {} -- spellitemenchantment_dbc rows inserted, by id: the INSERT text
+local APPLIED = {} -- ids loaded live through the rw_native bridge
+-- item_template: armor, then (stat type, value) pairs.
+local TEMPLATES = { [2851] = { 14, { 7, 1 } }, [2568] = { 8 } }
+local LOG = {}
+function PrintInfo(t) LOG[#LOG + 1] = t end
+local function query(cols)
+    return { GetUInt32 = function(_, i) return cols[i + 1] or 0 end, GetInt32 = function(_, i) return cols[i + 1] or 0 end,
+        GetString = function(_, i) return tostring(cols[i + 1]) end, NextRow = function() return false end }
+end
+function WorldDBQuery(sql)
+    if sql:find("gameobject_template", 1, true) then -- the anvil list: one anvil, entry 1
+        return query({ 1 })
+    end
+    local entry = sql:match("FROM `item_template` WHERE `entry` = (%d+)")
+    if entry then
+        local t = TEMPLATES[tonumber(entry)]
+        if not t then return nil end
+        local cols = { t[1] }
+        for i = 1, 10 do
+            local st = t[i + 1]
+            cols[#cols + 1] = st and st[1] or 0
+            cols[#cols + 1] = st and st[2] or 0
+        end
+        return query(cols)
+    end
+    local id = sql:match("FROM `spellitemenchantment_dbc` WHERE `ID` = (%d+)")
+    if id then
+        return ENCHANTS[tonumber(id)] and query({ 1 }) or nil
+    end
+    id = sql:match("INSERT INTO `spellitemenchantment_dbc` .- VALUES %((%d+),")
+    if id then
+        ENCHANTS[tonumber(id)] = sql
+    end
+    return nil
+end
+function rw_native_apply(table_name, id)
+    assert(table_name == "spellitemenchantment_dbc")
+    if not ENCHANTS[id] then return nil, "no row" end
+    APPLIED[id] = true
+    return true
 end
 function CharDBQuery(sql)
     local id, guid, recipe, status, turn, state, tier = sql:match(
@@ -15,6 +52,22 @@ function CharDBQuery(sql)
     if id then
         ROWS[id] = { id = id, guid = tonumber(guid), recipe = recipe, status = status, turn = tonumber(turn),
             state = state, tier = tier }
+        return nil
+    end
+    local owed_guid = sql:match("WHERE `guid` = (%d+) AND `status` = 'owed'")
+    if owed_guid then
+        local list = {}
+        for _, r in pairs(ROWS) do
+            if r.guid == tonumber(owed_guid) and r.status == "owed" then list[#list + 1] = r end
+        end
+        if #list == 0 then return nil end
+        local at = 1
+        return { GetString = function(_, i) local r = list[at]; return ({ r.id, r.recipe, r.tier })[i + 1] end,
+            NextRow = function() at = at + 1; return at <= #list end }
+    end
+    local done_id = sql:match("SET `status` = 'done'.-WHERE `id` = '([^']*)' AND `status` = 'owed'")
+    if done_id then
+        if ROWS[done_id] and ROWS[done_id].status == "owed" then ROWS[done_id].status = "done" end
         return nil
     end
     local g = sql:match("WHERE `guid` = (%d+) AND `status` = 'open'")
@@ -38,7 +91,8 @@ function GetPlayersInWorld() return {} end
 
 local P
 local function make_player()
-    local p = { bags = {}, junk = {}, addon = {}, msgs = {}, skill = 50, saves = 0, gm = false }
+    local p = { bags = {}, junk = {}, addon = {}, msgs = {}, skill = 50, saves = 0, gm = false, items = {},
+        full = false }
     return setmetatable(p, { __index = {
         GetGUIDLow = function() return 7 end, GetGUID = function() return 7 end,
         IsGM = function(s) return s.gm end,
@@ -52,7 +106,15 @@ local function make_player()
             assert((s.bags[e] or 0) >= n, "removing more than held")
             s.bags[e] = s.bags[e] - n
         end,
-        AddItem = function(s, e, n) s.bags[e] = (s.bags[e] or 0) + n end,
+        -- Returns the new item, as ALE does; nil when the bags are full.
+        AddItem = function(s, e, n)
+            if s.full then return nil end
+            s.bags[e] = (s.bags[e] or 0) + n
+            local item = { entry = e, fields = {} }
+            item.SetUInt32Value = function(it, index, value) it.fields[index] = value end
+            s.items[#s.items + 1] = item
+            return item
+        end,
         SaveToDB = function(s) s.saves = s.saves + 1 end,
         GetGameObjectsInRange = function() return { { GetEntry = function() return 1 end } } end,
     } })
@@ -76,6 +138,7 @@ local function tick()
 end
 
 dofile(SCRIPT)
+tick() -- the deferred quality-enchant load
 local F = RustWrathForge
 local ROLL = 1
 F.roll = function() return ROLL end
@@ -171,9 +234,10 @@ case("success: Masterwork, ingredients from both bags used once, the items given
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
     eq(d[4], "Masterwork", "tier")
-    eq(P.bags[2857], 1, "Runed Copper Belt")
+    eq(P.bags[2851], 1, "one Copper Chain Belt")
+    eq(P.items[1].fields[43], 100750, "with the Masterwork enchant in slot 7")
     eq(P.bags[2840], 3, "two bars back")
-    eq(P.bags[2851], nil, "no plain belt")
+    eq(#P.items, 2, "the belt and the bars, nothing else")
     eq(P.skill, 51, "a skill point")
     eq(ROWS[d[2]].status, "done", "the DB row says done")
 end)
@@ -187,11 +251,11 @@ case("double settle: a repeated ACT, a QUIT and a second settle call give nothin
     send("QUIT\t" .. sid)
     eq(done_count(), before + 3, "each gets the same DONE line back")
     eq(fields(last("DONE"))[4], "Masterwork", "the same result")
-    eq(P.bags[2857], 1, "still one belt")
+    eq(P.bags[2851], 1, "still one belt")
     eq(P.bags[2840], 3, "still three bars")
     eq(F.settle(P, { sid = sid, status = "done", recipe = "girdle", finish = 100 }), false,
         "settle refuses a settled id")
-    eq(P.bags[2857], 1, "still one belt")
+    eq(P.bags[2851], 1, "still one belt")
 end)
 
 case("reconnect after the end: the settled piece is not loaded again, even from a stale row", function()
@@ -213,7 +277,8 @@ case("safe route: Fine without any chance taken", function()
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
     eq(d[4], "Fine", "tier")
-    eq(P.bags[2857], 1, "Runed Copper Belt")
+    eq(P.bags[2851], 1, "Copper Chain Belt")
+    eq(P.items[1].fields[43], 100700, "with the Fine enchant")
 end)
 
 case("fail: integrity runs out first; nothing made, the metal stays used, settled once", function()
@@ -223,7 +288,7 @@ case("fail: integrity runs out first; nothing made, the metal stays used, settle
     local d = fields(last("DONE"))
     eq(d[3], "0", "failed")
     eq(P.bags[2851], nil, "no belt")
-    eq(P.bags[2857], nil, "no runed belt")
+    eq(#P.items, 0, "nothing given")
     eq(P.bags[2840], 0, "bars used")
     eq(ROWS[d[2]].status, "failed", "the DB row says failed")
     send("ACT\t" .. d[2] .. "\t7\tblow")
@@ -325,9 +390,10 @@ case("sewing: Masterwork vest, rags from the Junk Bag, settled once", function()
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
     eq(d[4], "Masterwork", "tier")
-    eq(P.bags[2578], 1, "Barbaric Linen Vest")
+    eq(P.bags[2568], 1, "Brown Linen Vest")
+    eq(P.items[1].fields[43], 100751, "with the vest's Masterwork enchant")
     send("ACT\t" .. d[2] .. "\t11\tlongstitch")
-    eq(P.bags[2578], 1, "still one vest")
+    eq(P.bags[2568], 1, "still one vest")
 end)
 
 case("sewing: the cloth tears; one piece at a time across crafts", function()
@@ -341,6 +407,59 @@ case("sewing: the cloth tears; one piece at a time across crafts", function()
     eq(d[3], "0", "failed")
     eq(d[5], "The cloth tore. The linen is lost.", "tailoring's words")
     eq(P.bags[2568], nil, "no vest")
+end)
+
+case("quality enchants: four rows made from the items' stats and loaded live", function()
+    for _, id in ipairs({ 100700, 100750, 100701, 100751 }) do
+        assert(ENCHANTS[id], "row " .. id)
+        assert(APPLIED[id], "live " .. id)
+    end
+    -- Belt: 14 armor, +1 Stamina. Fine x1.25: +4 Armor (3.5 rounds up), +1 Stamina (at least one).
+    assert(ENCHANTS[100700]:find("5, 1, 1, 7", 1, true) or ENCHANTS[100700]:find("4, 4, 4, 0", 1, true), "fine effects")
+    assert(ENCHANTS[100700]:find("'Fine: +4 Armor, +1 Stamina'", 1, true), "fine name: " .. ENCHANTS[100700])
+    assert(ENCHANTS[100750]:find("'Masterwork: +7 Armor, +1 Stamina'", 1, true), "masterwork name")
+    assert(ENCHANTS[100751]:find("'Masterwork: +4 Armor'", 1, true), "vest masterwork: " .. ENCHANTS[100751])
+    local lines = F.quality_effects({ armor = 100, stats = { { 4, 10 }, { 7, 20 }, { 5, 2 }, { 6, 1 } } },
+        { name = "Fine", mult = 1.25 })
+    eq(#lines, 3, "at most three lines")
+    eq(lines[1].amount, 25, "armor first, the largest")
+    eq(lines[2].arg, 7, "then stamina")
+    eq(lines[3].arg, 4, "then strength; the +1s left out")
+end)
+
+case("plain: the item with no quality enchant", function()
+    fresh()
+    send("START\tgirdle")
+    route("blow blow blow stoke blow blow") -- 15+12+12, stoke, 15+12 = 66: done, no Finish
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "done")
+    eq(d[4], "Plain", "tier")
+    eq(P.bags[2851], 1, "the belt")
+    eq(P.items[1].fields[43], nil, "no enchant")
+end)
+
+case("full bags: the piece is owed, then given once when there is room", function()
+    fresh({ [2996] = 3, [2320] = 1 })
+    send("START\tvest")
+    ROLL = 1
+    P.full = true
+    route(LUCKY_SEW)
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "done")
+    assert(d[5]:find("bags are full", 1, true), "told it waits")
+    eq(ROWS[d[2]].status, "owed", "the row says owed")
+    eq(#P.items, 0, "nothing given yet")
+    send("OPEN\ttailor")
+    eq(#P.items, 0, "still full")
+    P.full = false
+    send("OPEN\ttailor")
+    eq(P.bags[2568], 1, "given")
+    eq(P.items[1].fields[43], 100751, "with its Masterwork enchant")
+    eq(ROWS[d[2]].status, "done", "the row says done")
+    send("OPEN\ttailor")
+    HOOKS[3](3, P)
+    tick()
+    eq(P.bags[2568], 1, "given once")
 end)
 
 case("search: best Finish with every chance landing, and with none taken", function()
