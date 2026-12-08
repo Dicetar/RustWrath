@@ -13,6 +13,9 @@
 //! - `spell_dbc` (H01-05): `name`, `icon`, `school_mask`, `description`, and the targeting
 //!   fields `targets`, `implicit_target`, `range_index`, `radius_index` (alchemy's aimed throws
 //!   raise the ground cursor from them).
+//! - `craft_grade_mail`, `craft_grade_auction` (the forge minigames): `bump`, a crafted piece's
+//!   grade raise for a mail attachment (id: item guid) or an auction row (id: auction id), whose
+//!   packets carry no enchant slot 7 ([`crate::items::GradeKey`]).
 
 use std::collections::HashMap;
 
@@ -95,6 +98,19 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
                 return false;
             };
             spells.catalog.insert_display(display, school_mask);
+            true
+        }
+        // A crafted piece's grade raise for a list that carries no enchant slot 7 (the forge
+        // minigames): the id is a mail attachment's item guid or an auction id; `bump` 1 (Fine)
+        // or 2 (Masterwork). Two tables, so the two id spaces never share an applied-row key.
+        "craft_grade_mail" => {
+            let key = crate::items::GradeKey::Mail(row.id);
+            crate::items::set_craft_grade(key, row.number("bump"));
+            true
+        }
+        "craft_grade_auction" => {
+            let key = crate::items::GradeKey::Auction(row.id);
+            crate::items::set_craft_grade(key, row.number("bump"));
             true
         }
         _ => false,
@@ -280,5 +296,31 @@ mod tests {
         let enchants = world.resource::<crate::items::Enchants>();
         assert_eq!(enchants.0.name(100_600), Some("+5 Haste Rating"));
         assert!(enchants.0.has_row(100_600));
+    }
+
+    /// The forge's grade rows raise a mail attachment and an auction row by their own ids, and
+    /// the two id spaces stay apart.
+    #[test]
+    fn craft_grade_rows_raise_mail_and_auction_items() {
+        use crate::items::{crafted_quality_by, GradeKey};
+        let mut world = World::new();
+        let mail = parse("RWROW\tcraft_grade_mail\t914001\tbump=2").expect("a row");
+        let auction = parse("RWROW\tcraft_grade_auction\t914002\tbump=1").expect("a row");
+        assert!(apply(&mut world, &mail));
+        assert!(apply(&mut world, &auction));
+        assert_eq!(crafted_quality_by(GradeKey::Mail(914_001), 1), 3);
+        assert_eq!(crafted_quality_by(GradeKey::Auction(914_002), 1), 2);
+        assert_eq!(
+            crafted_quality_by(GradeKey::Auction(914_001), 1),
+            1,
+            "another id space"
+        );
+        let forget = parse("RWROW\tcraft_grade_mail\t914001\tbump=0").expect("a row");
+        assert!(apply(&mut world, &forget));
+        assert_eq!(
+            crafted_quality_by(GradeKey::Mail(914_001), 1),
+            1,
+            "forgotten"
+        );
     }
 }

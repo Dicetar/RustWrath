@@ -758,7 +758,13 @@ fn resolve_row(
     let bid = row_bid(list, entry, arrived_ms, self_guid, names);
     let roll = entry.random_property_id as u32;
     let name = template.map(|t| rolls.name(&t.name, roll));
-    let quality = template.map(|t| t.quality);
+    // A crafted piece's grade, which the server sends (the row carries no enchant slot 7).
+    let quality = template.map(|t| {
+        crate::items::crafted_quality_by(
+            crate::items::GradeKey::Auction(entry.auction_id),
+            t.quality,
+        )
+    });
     let level = template.map_or(0, |t| t.required_level);
     let texture = crate::ui_items::item_icon(icons, template.map_or(0, |t| t.display_info_id));
     let link = name.as_ref().map(|n| {

@@ -429,7 +429,13 @@ fn resolve_row(
         .map(|att| {
             let template = items.template(att.entry, 0, ask);
             let name = template.map(|t| rolls.name(&t.name, att.random_prop_id));
-            let quality = template.map(|t| t.quality);
+            // A crafted piece's grade, which the server sends (the list carries no slot 7).
+            let quality = template.map(|t| {
+                crate::items::crafted_quality_by(
+                    crate::items::GradeKey::Mail(att.guid_low),
+                    t.quality,
+                )
+            });
             let texture = template
                 .and_then(|t| icons.and_then(|i| i.catalog.get(t.display_info_id)))
                 .and_then(|d| d.icon.clone());
@@ -465,7 +471,12 @@ fn resolve_row(
         Some(att) => {
             let template = items.template(att.entry, 0, ask);
             let name = template.map(|t| rolls.name(&t.name, att.random_prop_id));
-            let quality = template.map(|t| t.quality);
+            let quality = template.map(|t| {
+                crate::items::crafted_quality_by(
+                    crate::items::GradeKey::Mail(att.guid_low),
+                    t.quality,
+                )
+            });
             let display_id = template.map(|t| t.display_info_id).unwrap_or(0);
             let texture = icons
                 .and_then(|i| i.catalog.get(display_id))

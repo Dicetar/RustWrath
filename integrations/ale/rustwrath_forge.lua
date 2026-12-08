@@ -165,8 +165,8 @@ end
 
 -- The recipes. `needs`: { entry, count }. `makes`: the one item every finished piece is. `tiers`:
 -- from the lowest; `from` is the quality needed, `mult` what the tier multiplies the item's stats
--- and armor by, `enchant` the id of the tier's quality enchant (see "Crafted quality" below),
--- `extra` items given beside the piece.
+-- and armor by (its quality enchants, see "Crafted quality" below; a tier's name picks its id
+-- band), `extra` items given beside the piece.
 local RECIPES = {
     girdle = {
         id = "girdle", craft = "smith", name = "Riveted Copper Girdle", skill = 30,
@@ -175,9 +175,9 @@ local RECIPES = {
         shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
             { name = "Plain", from = 0 },
-            { name = "Fine", from = 35, mult = 1.25, enchant = 100700 },
+            { name = "Fine", from = 35, mult = 1.25 },
             -- A masterwork wastes less metal: two Copper Bars come back.
-            { name = "Masterwork", from = 70, mult = 1.5, enchant = 100750, extra = { { 2840, 2 } } },
+            { name = "Masterwork", from = 70, mult = 1.5, extra = { { 2840, 2 } } },
         },
     },
     vest = {
@@ -187,8 +187,8 @@ local RECIPES = {
         shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
             { name = "Plain", from = 0 },
-            { name = "Fine", from = 35, mult = 1.25, enchant = 100701 },
-            { name = "Masterwork", from = 70, mult = 1.5, enchant = 100751 },
+            { name = "Fine", from = 35, mult = 1.25 },
+            { name = "Masterwork", from = 70, mult = 1.5 },
         },
     },
 }
@@ -452,33 +452,47 @@ local function give(player, c, entry, count)
 end
 
 -- Crafted quality (owner, 2026-12-08) --------------------------------------------------------------
--- A recipe makes one item. A Fine or Masterwork piece carries a quality enchant in
--- PROP_ENCHANTMENT_SLOT_0 (7), a slot crafted items never use for a random property: its effects
+-- A recipe makes one item. A Fine or Masterwork piece carries quality enchants in the item's
+-- PROP_ENCHANTMENT slots 7-11, which crafted items never use for a random property. Their effects
 -- are the item's own stats and armor times the tier's `mult`, less the item's own (every line at
--- least +1), at most three lines (the largest). The RustWrath client raises the piece's grade from
--- the enchant id (crates/benilla-app/src/items.rs `craft_quality_bump`): 100700-100749 Fine,
--- one grade; 100750-100799 Masterwork, two. Stock clients and the server keep the template's.
+-- least +1), three lines per enchant, the largest first: slot 7 holds the first three, slot 8 the
+-- next three, and so on. The RustWrath client raises the piece's grade from the slot-7 id
+-- (crates/benilla-app/src/items.rs `craft_quality_bump`): the tier's band, 100700-100749 Fine (one
+-- grade) and 100750-100799 Masterwork (two). Stock clients and the server keep the template's.
+--
+-- Rows are content-addressed: each wanted enchant (name and effects) reuses the band's row with
+-- the same content, or takes the band's next free id. A changed item or multiplier therefore gets
+-- new rows live, with no restart, while pieces made before keep their old rows (a loaded enchant
+-- is never replaced; the rw_native contract refuses it).
 --
 -- ALE's Item:SetEnchantment refuses slots past 6, and slot 6 (PRISMATIC) would give the piece a
--- free gem socket, so the id is written straight into the item's field while the new item is in the
--- bags: Player::_ApplyItemMods applies every slot's enchant when it is equipped, and the item's
--- first save (the player save in `settle`) stores it with the rest of its enchantments.
+-- free gem socket, so the ids are written straight into the item's fields while the new item is in
+-- the bags: Player::_ApplyItemMods applies every slot's enchant when it is equipped, and the item's
+-- first save (the player save in `settle`) stores them with the rest of its enchantments.
+--
+-- Mail and auction lists carry only enchant slots 0-6 (MAX_INSPECTED_ENCHANTMENT_SLOT), so when a
+-- player asks for either list this script sends the grade of each crafted piece in it first
+-- (`RWROW craft_grade_mail` by item guid, `craft_grade_auction` by auction id).
 local QUALITY = {
-    SLOT = 7,
-    FIELD = 6 + 0x10 + 7 * 3, -- ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END + 0x10) + slot * 3
+    FIRST_SLOT = 7, LAST_SLOT = 11,
+    FIELD_SLOT_0 = 6 + 0x10, -- ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END + 0x10); slot s at + s * 3
     EFFECT_STAT = 5, -- ITEM_ENCHANTMENT_TYPE_STAT, arg ItemModType
     EFFECT_ARMOR = 4, -- ITEM_ENCHANTMENT_TYPE_RESISTANCE, arg 0 (UNIT_MOD_ARMOR)
-    MAX_EFFECTS = 3,
+    LINES_PER_ENCHANT = 3,
+    BANDS = { Fine = { 100700, 100749, bump = 1 }, Masterwork = { 100750, 100799, bump = 2 } },
+    CMSG_GET_MAIL_LIST = 0x23A, CMSG_AUCTION_LIST_ITEMS = 0x258, CMSG_AUCTION_LIST_OWNER_ITEMS = 0x259,
+    CMSG_AUCTION_LIST_BIDDER_ITEMS = 0x264, PACKET_RECEIVE = 5,
 }
-local QUALITY_LIVE = {} -- enchant id -> true once the running server has the row
+local QUALITY_IDS = {} -- recipe id -> tier name -> { enchant id per slot from 7 }, once all are live
 local STAT_NAMES = { [0] = "Mana", [1] = "Health", [3] = "Agility", [4] = "Strength", [5] = "Intellect",
     [6] = "Spirit", [7] = "Stamina", [12] = "Defense Rating", [13] = "Dodge Rating", [14] = "Parry Rating",
     [15] = "Block Rating", [31] = "Hit Rating", [32] = "Critical Strike Rating", [35] = "Resilience Rating",
     [36] = "Haste Rating", [37] = "Expertise Rating", [38] = "Attack Power", [43] = "Mana per 5 sec.",
     [45] = "Spell Power", [47] = "Spell Penetration", [48] = "Block Value" }
 
--- The quality enchant's effects and name for an item `base` ({ armor = n, stats = { { type, value },
--- ... } }) at `tier`. No server calls: the tests call it directly.
+-- The quality enchants for an item `base` ({ armor = n, stats = { { type, value }, ... } }) at
+-- `tier`: a list of { name, lines = { { effect, arg, amount }, ... } }, at most three lines each and
+-- one enchant per free slot. No server calls: the tests call it directly.
 local function quality_effects(base, tier)
     local lines = {}
     local function add(effect, arg, value, label)
@@ -497,14 +511,55 @@ local function quality_effects(base, tier)
         end
         return a.order < b.order
     end)
-    while #lines > QUALITY.MAX_EFFECTS do
-        table.remove(lines)
+    local enchants = {}
+    local slots = QUALITY.LAST_SLOT - QUALITY.FIRST_SLOT + 1
+    for at = 1, math.max(#lines, 1), QUALITY.LINES_PER_ENCHANT do
+        if #enchants == slots then
+            break
+        end
+        local part, words = {}, {}
+        for i = at, math.min(at + QUALITY.LINES_PER_ENCHANT - 1, #lines) do
+            part[#part + 1] = lines[i]
+            words[#words + 1] = "+" .. lines[i].amount .. " " .. lines[i].label
+        end
+        local head = #enchants == 0 and tier.name or (tier.name .. ", more")
+        enchants[#enchants + 1] = { lines = part,
+            name = head .. ": " .. (#words > 0 and table.concat(words, ", ") or "well made") }
     end
-    local parts = {}
-    for _, l in ipairs(lines) do
-        parts[#parts + 1] = "+" .. l.amount .. " " .. l.label
+    return enchants
+end
+
+-- An enchant's identity: its name and effects, as stored.
+local function enchant_key(name, lines)
+    local parts = { name }
+    for i = 1, QUALITY.LINES_PER_ENCHANT do
+        local l = lines[i]
+        parts[#parts + 1] = l and string.format("%d:%d:%d", l.effect, l.amount, l.arg) or "0:0:0"
     end
-    return lines, tier.name .. ": " .. (#parts > 0 and table.concat(parts, ", ") or "well made")
+    return table.concat(parts, "|")
+end
+
+-- The band's rows: key -> id, and the highest id used.
+local function band_rows(band)
+    local rows, top = {}, band[1] - 1
+    local q = WorldDBQuery(string.format("SELECT `ID`, `Name_Lang_enUS`, `Effect_1`, `EffectPointsMin_1`,"
+        .. " `EffectArg_1`, `Effect_2`, `EffectPointsMin_2`, `EffectArg_2`, `Effect_3`, `EffectPointsMin_3`,"
+        .. " `EffectArg_3` FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN %d AND %d", band[1], band[2]))
+    if q then
+        repeat
+            local id = q:GetUInt32(0)
+            local lines = {}
+            for i = 1, QUALITY.LINES_PER_ENCHANT do
+                local effect = q:GetUInt32(3 * i - 1)
+                if effect ~= 0 then
+                    lines[i] = { effect = effect, amount = q:GetUInt32(3 * i), arg = q:GetUInt32(3 * i + 1) }
+                end
+            end
+            rows[enchant_key(q:GetString(1), lines)] = rows[enchant_key(q:GetString(1), lines)] or id
+            top = math.max(top, id)
+        until not q:NextRow()
+    end
+    return rows, top
 end
 
 local function item_base(entry)
@@ -526,43 +581,67 @@ local function item_base(entry)
     return base
 end
 
--- Inserts each tier's enchant row that is missing (insert only: a loaded enchant cannot be
--- replaced live) and loads it into the running server through the rw_native bridge.
+-- The id holding enchant `e` in `band`: the row with the same content, else a new row.
+local function enchant_id(band, e)
+    local rows, top = band_rows(band)
+    local key = enchant_key(e.name, e.lines)
+    if rows[key] then
+        return rows[key], false
+    end
+    local id = top + 1
+    if id > band[2] then
+        return nil, string.format("band %d-%d is full", band[1], band[2])
+    end
+    local columns, values = { "`ID`" }, { tostring(id) }
+    for i, l in ipairs(e.lines) do
+        columns[#columns + 1] = string.format("`Effect_%d`, `EffectPointsMin_%d`, `EffectPointsMax_%d`, `EffectArg_%d`",
+            i, i, i, i)
+        values[#values + 1] = string.format("%d, %d, %d, %d", l.effect, l.amount, l.amount, l.arg)
+    end
+    columns[#columns + 1] = "`Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`"
+    values[#values + 1] = string.format("'%s', 16712190, 0", (e.name:gsub("'", "''")))
+    WorldDBQuery(string.format("INSERT INTO `spellitemenchantment_dbc` (%s) VALUES (%s)",
+        table.concat(columns, ", "), table.concat(values, ", ")))
+    return id, true
+end
+
+-- Finds or makes every tier's enchant rows and loads them into the running server through the
+-- rw_native bridge (one already loaded counts as live).
 local function ensure_quality()
     local made, live, failed = 0, 0, {}
-    for _, id in ipairs(RECIPE_ORDER) do
-        local r = RECIPES[id]
+    for _, recipe_id in ipairs(RECIPE_ORDER) do
+        local r = RECIPES[recipe_id]
+        QUALITY_IDS[recipe_id] = {}
+        local base = item_base(r.makes)
         for _, tier in ipairs(r.tiers) do
-            if tier.enchant then
-                if not WorldDBQuery("SELECT 1 FROM `spellitemenchantment_dbc` WHERE `ID` = " .. tier.enchant) then
-                    local base = item_base(r.makes)
-                    if base then
-                        local lines, name = quality_effects(base, tier)
-                        local columns, values = { "`ID`" }, { tostring(tier.enchant) }
-                        for e, l in ipairs(lines) do
-                            columns[#columns + 1] = string.format(
-                                "`Effect_%d`, `EffectPointsMin_%d`, `EffectPointsMax_%d`, `EffectArg_%d`", e, e, e, e)
-                            values[#values + 1] = string.format("%d, %d, %d, %d", l.effect, l.amount, l.amount, l.arg)
-                        end
-                        columns[#columns + 1] = "`Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`"
-                        values[#values + 1] = string.format("'%s', 16712190, 0", (name:gsub("'", "''")))
-                        WorldDBQuery(string.format("INSERT INTO `spellitemenchantment_dbc` (%s) VALUES (%s)",
-                            table.concat(columns, ", "), table.concat(values, ", ")))
-                        made = made + 1
+            local band = QUALITY.BANDS[tier.name]
+            if tier.mult and band then
+                local ids, ok = {}, base ~= nil
+                if not base then
+                    failed[#failed + 1] = recipe_id .. " " .. tier.name .. ": no item_template row " .. r.makes
+                end
+                for _, e in ipairs(base and quality_effects(base, tier) or {}) do
+                    local id, new = enchant_id(band, e)
+                    if not id then
+                        failed[#failed + 1] = recipe_id .. " " .. tier.name .. ": " .. tostring(new)
+                        ok = false
+                        break
+                    end
+                    made = made + (new and 1 or 0)
+                    local applied, info = nil, "the rw_native bridge is not loaded"
+                    if type(rw_native_apply) == "function" then
+                        applied, info = rw_native_apply("spellitemenchantment_dbc", id)
+                    end
+                    if applied or tostring(info):find("already loaded", 1, true) then
+                        live = live + 1
+                        ids[#ids + 1] = id
                     else
-                        failed[#failed + 1] = tier.enchant .. ": no item_template row " .. r.makes
+                        failed[#failed + 1] = id .. ": " .. tostring(info)
+                        ok = false
                     end
                 end
-                if type(rw_native_apply) == "function" then
-                    local ok, info = rw_native_apply("spellitemenchantment_dbc", tier.enchant)
-                    if ok or tostring(info):find("already loaded", 1, true) then
-                        QUALITY_LIVE[tier.enchant] = true
-                        live = live + 1
-                    else
-                        failed[#failed + 1] = tier.enchant .. ": " .. tostring(info)
-                    end
-                else
-                    failed[#failed + 1] = tier.enchant .. ": the rw_native bridge is not loaded"
+                if ok then
+                    QUALITY_IDS[recipe_id][tier.name] = ids
                 end
             end
         end
@@ -571,21 +650,94 @@ local function ensure_quality()
         #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
--- Puts the finished piece in the bags with its tier's quality enchant. False when the bags are
+-- Puts the finished piece in the bags with its tier's quality enchants. False when the bags are
 -- full (nothing given; the caller keeps the piece owed).
 local function give_piece(player, r, tier)
     local item = player:AddItem(r.makes, 1)
     if not item then
         return false
     end
-    if tier.enchant and QUALITY_LIVE[tier.enchant] then
-        item:SetUInt32Value(QUALITY.FIELD, tier.enchant)
-    elseif tier.enchant then
-        PrintInfo(string.format("[rustwrath_forge] %s %s given without its quality enchant %d (not live)",
-            tier.name, r.id, tier.enchant))
+    local ids = tier.mult and (QUALITY_IDS[r.id] or {})[tier.name]
+    if ids then
+        for i, id in ipairs(ids) do
+            item:SetUInt32Value(QUALITY.FIELD_SLOT_0 + (QUALITY.FIRST_SLOT + i - 1) * 3, id)
+        end
+    elseif tier.mult then
+        PrintInfo(string.format("[rustwrath_forge] %s %s given without its quality enchants (not live)",
+            tier.name, r.id))
     end
     return true
 end
+
+-- The grade raise a stored item carries: its slot-7 id's band, from item_instance.enchantments
+-- ("id duration charges" per slot).
+local function stored_bump(enchantments)
+    local n, slot7 = 0, nil
+    for word in tostring(enchantments):gmatch("%S+") do
+        n = n + 1
+        if n == QUALITY.FIRST_SLOT * 3 + 1 then
+            slot7 = tonumber(word)
+            break
+        end
+    end
+    for _, band in pairs(QUALITY.BANDS) do
+        if slot7 and slot7 >= band[1] and slot7 <= band[2] then
+            return band.bump
+        end
+    end
+    return 0
+end
+
+local SLOT7_SQL = "CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(ii.`enchantments`, ' ', 22), ' ', -1) AS UNSIGNED)"
+local SENT_AUCTIONS = {} -- player guid -> auction id -> true: each grade goes once a session
+
+local function send_grades(player, table_name, sql, seen)
+    if type(rw_native_send_row) ~= "function" then
+        return
+    end
+    local q = CharDBQuery(sql)
+    if not q then
+        return
+    end
+    repeat
+        local id, bump = q:GetUInt32(0), stored_bump(q:GetString(1))
+        if bump > 0 and not (seen and seen[id]) then
+            rw_native_send_row(player, table_name, id, { { "bump", bump } })
+            if seen then
+                seen[id] = true
+            end
+        end
+    until not q:NextRow()
+end
+
+local function on_mail_list(_, _, player)
+    if player then
+        send_grades(player, "craft_grade_mail", string.format("SELECT mi.`item_guid`, ii.`enchantments`"
+            .. " FROM `mail_items` mi JOIN `item_instance` ii ON ii.`guid` = mi.`item_guid`"
+            .. " WHERE mi.`receiver` = %d AND %s BETWEEN 100700 AND 100799", player:GetGUIDLow(), SLOT7_SQL))
+    end
+    return true
+end
+
+local function on_auction_list(_, _, player)
+    if player then
+        local guid = player:GetGUIDLow()
+        SENT_AUCTIONS[guid] = SENT_AUCTIONS[guid] or {}
+        send_grades(player, "craft_grade_auction", "SELECT a.`id`, ii.`enchantments` FROM `auctionhouse` a"
+            .. " JOIN `item_instance` ii ON ii.`guid` = a.`itemguid` WHERE " .. SLOT7_SQL
+            .. " BETWEEN 100700 AND 100799", SENT_AUCTIONS[guid])
+    end
+    return true
+end
+
+if type(RegisterPacketEvent) == "function" then
+    RegisterPacketEvent(QUALITY.CMSG_GET_MAIL_LIST, QUALITY.PACKET_RECEIVE, on_mail_list)
+    for _, op in ipairs({ QUALITY.CMSG_AUCTION_LIST_ITEMS, QUALITY.CMSG_AUCTION_LIST_OWNER_ITEMS,
+        QUALITY.CMSG_AUCTION_LIST_BIDDER_ITEMS }) do
+        RegisterPacketEvent(op, QUALITY.PACKET_RECEIVE, on_auction_list)
+    end
+end
+
 
 local function gm(player)
     return player.IsGM ~= nil and player:IsGM() == true
@@ -948,6 +1100,7 @@ end
 
 local function on_logout(_, player)
     SESSION[player:GetGUIDLow()] = nil
+    SENT_AUCTIONS[player:GetGUIDLow()] = nil -- a new login starts a new client session
 end
 
 RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)
@@ -966,7 +1119,8 @@ RustWrathForge = {
     new_state = new_state, option = option, options = options, apply = apply, tier_of = tier_of,
     roll = function() return math.random(1, 100) end,
     sessions = SESSION, settled = SETTLED, settle = settle,
-    quality = QUALITY, quality_effects = quality_effects, quality_live = QUALITY_LIVE,
+    quality = QUALITY, quality_effects = quality_effects, quality_ids = QUALITY_IDS, stored_bump = stored_bump,
+    ensure_quality = ensure_quality,
 }
 
 -- The quality enchants, from a deferred world-update event (the rw_native contract's safe slot).

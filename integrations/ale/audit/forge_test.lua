@@ -14,6 +14,22 @@ local function query(cols)
     return { GetUInt32 = function(_, i) return cols[i + 1] or 0 end, GetInt32 = function(_, i) return cols[i + 1] or 0 end,
         GetString = function(_, i) return tostring(cols[i + 1]) end, NextRow = function() return false end }
 end
+-- A result of several rows (a list of column lists), nil when empty, as ALE gives.
+function rows_query(list)
+    if #list == 0 then return nil end
+    local at = 1
+    local q = {}
+    q.GetUInt32 = function(_, i) return list[at][i + 1] or 0 end
+    q.GetInt32 = q.GetUInt32
+    q.GetString = function(_, i) return tostring(list[at][i + 1]) end
+    q.NextRow = function() at = at + 1; return at <= #list end
+    return q
+end
+local SENT_ROWS = {} -- rw_native_send_row calls: { table, id, bump }
+function rw_native_send_row(_, table_name, id, fields) SENT_ROWS[#SENT_ROWS + 1] = { table_name, id, fields[1][2] } end
+local PACKETS = {}
+function RegisterPacketEvent(op, kind, fn) assert(kind == 5); PACKETS[op] = fn end
+local GRADE_ROWS = { mail = {}, auction = {} } -- what the mail and auction grade queries answer
 function WorldDBQuery(sql)
     if sql:find("gameobject_template", 1, true) then -- the anvil list: one anvil, entry 1
         return query({ 1 })
@@ -30,13 +46,33 @@ function WorldDBQuery(sql)
         end
         return query(cols)
     end
-    local id = sql:match("FROM `spellitemenchantment_dbc` WHERE `ID` = (%d+)")
-    if id then
-        return ENCHANTS[tonumber(id)] and query({ 1 }) or nil
+    local lo, hi = sql:match("FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN (%d+) AND (%d+)")
+    if lo then -- ID, name, then (effect, amount, arg) x3
+        local list = {}
+        for id, e in pairs(ENCHANTS) do
+            if id >= tonumber(lo) and id <= tonumber(hi) then
+                local cols = { id, e.name }
+                for i = 1, 3 do
+                    local l = e.lines[i]
+                    cols[#cols + 1] = l and l[1] or 0
+                    cols[#cols + 1] = l and l[2] or 0
+                    cols[#cols + 1] = l and l[3] or 0
+                end
+                list[#list + 1] = cols
+            end
+        end
+        return rows_query(list)
     end
-    id = sql:match("INSERT INTO `spellitemenchantment_dbc` .- VALUES %((%d+),")
-    if id then
-        ENCHANTS[tonumber(id)] = sql
+    local vals = sql:match("INSERT INTO `spellitemenchantment_dbc` .- VALUES %((.*)%)$")
+    if vals then
+        local pre, name = vals:match("^(.-)'(.*)'")
+        local nums = {}
+        for n in pre:gmatch("%d+") do nums[#nums + 1] = tonumber(n) end
+        local e = { name = name:gsub("''", "'"), lines = {}, sql = sql }
+        for i = 2, #nums, 4 do -- effect, min, max, arg
+            e.lines[#e.lines + 1] = { nums[i], nums[i + 1], nums[i + 3] }
+        end
+        ENCHANTS[nums[1]] = e
     end
     return nil
 end
@@ -64,6 +100,13 @@ function CharDBQuery(sql)
         local at = 1
         return { GetString = function(_, i) local r = list[at]; return ({ r.id, r.recipe, r.tier })[i + 1] end,
             NextRow = function() at = at + 1; return at <= #list end }
+    end
+    if sql:find("FROM `mail_items`", 1, true) then
+        assert(sql:find("`receiver` = 7", 1, true), "the player's own mail")
+        return rows_query(GRADE_ROWS.mail)
+    end
+    if sql:find("FROM `auctionhouse`", 1, true) then
+        return rows_query(GRADE_ROWS.auction)
     end
     local done_id = sql:match("SET `status` = 'done'.-WHERE `id` = '([^']*)' AND `status` = 'owed'")
     if done_id then
@@ -415,16 +458,30 @@ case("quality enchants: four rows made from the items' stats and loaded live", f
         assert(APPLIED[id], "live " .. id)
     end
     -- Belt: 14 armor, +1 Stamina. Fine x1.25: +4 Armor (3.5 rounds up), +1 Stamina (at least one).
-    assert(ENCHANTS[100700]:find("5, 1, 1, 7", 1, true) or ENCHANTS[100700]:find("4, 4, 4, 0", 1, true), "fine effects")
-    assert(ENCHANTS[100700]:find("'Fine: +4 Armor, +1 Stamina'", 1, true), "fine name: " .. ENCHANTS[100700])
-    assert(ENCHANTS[100750]:find("'Masterwork: +7 Armor, +1 Stamina'", 1, true), "masterwork name")
-    assert(ENCHANTS[100751]:find("'Masterwork: +4 Armor'", 1, true), "vest masterwork: " .. ENCHANTS[100751])
-    local lines = F.quality_effects({ armor = 100, stats = { { 4, 10 }, { 7, 20 }, { 5, 2 }, { 6, 1 } } },
+    eq(ENCHANTS[100700].name, "Fine: +4 Armor, +1 Stamina", "fine name")
+    eq(table.concat(ENCHANTS[100700].lines[1], ","), "4,4,0", "armor line: resistance, 4, school 0")
+    eq(table.concat(ENCHANTS[100700].lines[2], ","), "5,1,7", "stamina line: stat, 1, stamina")
+    eq(ENCHANTS[100750].name, "Masterwork: +7 Armor, +1 Stamina", "masterwork name")
+    eq(ENCHANTS[100751].name, "Masterwork: +4 Armor", "vest masterwork")
+    -- Running it again (a reload) finds the same rows: nothing new.
+    local before = 0
+    for _ in pairs(ENCHANTS) do before = before + 1 end
+    F.ensure_quality()
+    local after = 0
+    for _ in pairs(ENCHANTS) do after = after + 1 end
+    eq(after, before, "the same rows reused")
+end)
+
+case("quality enchants: no line cap, three lines per enchant, the largest first", function()
+    local parts = F.quality_effects({ armor = 100, stats = { { 4, 10 }, { 7, 20 }, { 5, 2 }, { 6, 1 } } },
         { name = "Fine", mult = 1.25 })
-    eq(#lines, 3, "at most three lines")
-    eq(lines[1].amount, 25, "armor first, the largest")
-    eq(lines[2].arg, 7, "then stamina")
-    eq(lines[3].arg, 4, "then strength; the +1s left out")
+    eq(#parts, 2, "two enchants for five lines")
+    eq(#parts[1].lines, 3, "three in the first")
+    eq(parts[1].lines[1].amount, 25, "armor first, the largest")
+    eq(parts[1].lines[2].arg, 7, "then stamina")
+    eq(parts[1].lines[3].arg, 4, "then strength")
+    eq(parts[1].name, "Fine: +25 Armor, +5 Stamina, +3 Strength", "first name")
+    eq(parts[2].name, "Fine, more: +1 Intellect, +1 Spirit", "second name")
 end)
 
 case("plain: the item with no quality enchant", function()
@@ -460,6 +517,48 @@ case("full bags: the piece is owed, then given once when there is room", functio
     HOOKS[3](3, P)
     tick()
     eq(P.bags[2568], 1, "given once")
+end)
+
+case("grades for mail and auction lists: sent before the list, auctions once a session", function()
+    eq(F.stored_bump("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100751 0 0 "), 2, "slot 7 Masterwork")
+    eq(F.stored_bump("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100700 0 0 "), 1, "slot 7 Fine")
+    eq(F.stored_bump("100751 0 0"), 0, "slot 0 is not the quality slot")
+    fresh()
+    local slot7 = string.rep("0 ", 21) .. "100750 0 0 "
+    GRADE_ROWS.mail = { { 5001, slot7 } }
+    GRADE_ROWS.auction = { { 61, slot7 }, { 62, string.rep("0 ", 21) .. "100701 0 0 " } }
+    SENT_ROWS = {}
+    eq(PACKETS[0x23A](5, {}, P), true, "the mail list goes on")
+    eq(SENT_ROWS[1][1] .. " " .. SENT_ROWS[1][2] .. " " .. SENT_ROWS[1][3], "craft_grade_mail 5001 2", "mail row")
+    PACKETS[0x258](5, {}, P)
+    eq(#SENT_ROWS, 3, "two auction rows")
+    eq(SENT_ROWS[3][1] .. " " .. SENT_ROWS[3][2] .. " " .. SENT_ROWS[3][3], "craft_grade_auction 62 1", "fine row")
+    PACKETS[0x259](5, {}, P)
+    eq(#SENT_ROWS, 3, "auctions already sent this session")
+    HOOKS[4](4, P) -- logout: a new client session needs them again
+    PACKETS[0x264](5, {}, P)
+    eq(#SENT_ROWS, 5, "sent again after a new login")
+end)
+
+case("an item changed: new rows live, no restart; old pieces keep theirs; overflow into slot 8", function()
+    TEMPLATES[2568] = { 20, { 7, 4 }, { 4, 4 }, { 3, 4 }, { 5, 2 } } -- the vest gains stats
+    F.ensure_quality()
+    local ids = F.quality_ids.vest.Masterwork
+    eq(#ids, 2, "two enchants")
+    eq(ids[1], 100752, "a new Masterwork row; 100751 stays for the vests made before")
+    eq(ids[2], 100753, "and its second part")
+    eq(ENCHANTS[100751].name, "Masterwork: +4 Armor", "the old row untouched")
+    eq(ENCHANTS[100752].name, "Masterwork: +10 Armor, +2 Stamina, +2 Strength", "new first part")
+    eq(ENCHANTS[100753].name, "Masterwork, more: +2 Agility, +1 Intellect", "new second part")
+    assert(APPLIED[100752] and APPLIED[100753], "loaded live")
+    eq(F.quality_ids.girdle.Masterwork[1], 100750, "the belt keeps its row")
+    fresh({ [2996] = 3, [2320] = 1 })
+    send("START\tvest")
+    ROLL = 1
+    route(LUCKY_SEW)
+    eq(P.items[1].fields[43], 100752, "slot 7")
+    eq(P.items[1].fields[46], 100753, "slot 8")
+    TEMPLATES[2568] = { 8 }
 end)
 
 case("search: best Finish with every chance landing, and with none taken", function()

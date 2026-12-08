@@ -289,6 +289,48 @@ pub(crate) fn crafted_quality(read: crate::wrath_item::ItemRead<'_>, base: u32) 
     (base + bump).min(4)
 }
 
+/// What a server-sent grade is keyed by: the packets that list items the client holds no object
+/// for (mail, auction) carry only enchant slots 0..6 (AzerothCore `MAX_INSPECTED_ENCHANTMENT_SLOT`),
+/// never slot 7, so the forge script sends each such crafted piece's grade raise itself
+/// (`RWROW craft_grade`, [`crate::server_rows`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GradeKey {
+    /// A mail attachment, by its item guid (low part).
+    Mail(u32),
+    /// An auction row, by auction id.
+    Auction(u32),
+}
+
+/// The server-sent grade raises for the session. A static, not a resource, so the live-code
+/// client takes it without a restart; ids are unique, so stale entries change nothing.
+static CRAFT_GRADES: std::sync::Mutex<std::collections::BTreeMap<GradeKey, u32>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Records a server-sent grade raise (0 forgets it).
+pub(crate) fn set_craft_grade(key: GradeKey, bump: u32) {
+    let mut grades = CRAFT_GRADES.lock().unwrap_or_else(|e| e.into_inner());
+    if bump == 0 {
+        grades.remove(&key);
+    } else {
+        grades.insert(key, bump.min(2));
+    }
+}
+
+/// The grade of an item the client knows only by `key`: the template's raised by what the server
+/// sent, by the same rule as [`crafted_quality`].
+pub(crate) fn crafted_quality_by(key: GradeKey, base: u32) -> u32 {
+    if base >= 4 {
+        return base;
+    }
+    let bump = CRAFT_GRADES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied()
+        .unwrap_or(0);
+    (base + bump).min(4)
+}
+
 /// The name behind a wrapped item's `ITEM_WRAPPED_BY` line: only an item carrying WRAPPED `0x8`
 /// takes the gift arm (`0x52b789`, `0x52e1b9`), which reads `ITEM_FIELD_GIFTCREATOR` (`0x52e32a`)
 /// and asks the name cache (`0x52e29d`). A zero guid, an unwrapped item or a name not yet
