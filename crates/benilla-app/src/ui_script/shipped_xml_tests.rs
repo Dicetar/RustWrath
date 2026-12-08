@@ -196,8 +196,8 @@ fn the_junk_bag_view_loads() {
     );
 }
 
-/// The Anvil window loads with the stock 3.3.5a interface: its frame, `/forge` and its renderer
-/// exist, and it stays hidden until the server or the player opens it.
+/// The crafting window loads with the stock 3.3.5a interface: its frame, `/forge`, `/sew` and
+/// its renderer exist, and it stays hidden until the server or the player opens it.
 #[test]
 fn the_anvil_window_loads() {
     benilla_formats::wow_data_or_skip!();
@@ -211,10 +211,10 @@ fn the_anvil_window_loads() {
     s.resolve();
     assert!(
         s.eval::<bool>(
-            "return RustWrathForgeFrame ~= nil and not RustWrathForgeFrame:IsShown() \n             and type(SlashCmdList.RUSTWRATHFORGE) == 'function' \n             and type(RustWrathForge_Render) == 'function'"
+            "return RustWrathForgeFrame ~= nil and not RustWrathForgeFrame:IsShown() \n             and type(SlashCmdList.RUSTWRATHFORGE) == 'function' \n             and type(SlashCmdList.RUSTWRATHSEW) == 'function' \n             and type(RustWrathForge_Render) == 'function'"
         )
         .unwrap(),
-        "the frame, hidden, the slash command and the renderer"
+        "the frame, hidden, both slash commands and the renderer"
     );
 }
 

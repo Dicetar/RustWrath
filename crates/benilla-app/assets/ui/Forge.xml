@@ -1,7 +1,10 @@
 <Ui>
     <!--
-        RustWrath's Anvil window (owner request 2026-12-07): a turn-based forging minigame for
-        Blacksmithing. Opened by `/forge` and the server's `.forge`.
+        RustWrath's crafting minigame window (owner requests 2026-12-07 and 2026-12-08): the Anvil
+        for Blacksmithing (`/forge`, the server's `.forge`) and the Sewing Table for Tailoring
+        (`/sew`, `.sew`). One window serves every craft: the words on it (the five tracks, the
+        title, the hint, the commit button), the track's names and colours and the action icons
+        are the craft's own, sent by the server with each recipe.
 
         Layout (owner request 2026-12-07, "an action bar and gauges"), top to bottom:
         - the piece's icon for the tier it would make now, the step counter;
@@ -29,8 +32,15 @@
         local BUTTON, GAP = 46, 8
 
         local GOOD, BAD, WARN, DIM, GOLD = "|cff66ff66", "|cffff6060", "|cffffb040", "|cff9d9d9d", "|cffffd100"
-        local HEAT_NAME = { [0] = "cold", [1] = "dull red", [2] = "hot", [3] = "white-hot" }
-        local HEAT_COLOR = { { 0.55, 0.12, 0.05 }, { 0.85, 0.3, 0.05 }, { 1, 0.65, 0.15 } }
+        -- Until a recipe says otherwise, the Anvil's words.
+        local DEFAULT_WORDS = { "Shape", "Finish", "Integrity", "Grit", "Heat", "Scrap" }
+        local DEFAULT_TRACK = { [0] = "cold", [1] = "dull red", [2] = "hot", [3] = "white-hot" }
+        local TRACK_COLOR = {
+            smith = { { 0.55, 0.12, 0.05 }, { 0.85, 0.3, 0.05 }, { 1, 0.65, 0.15 } },
+            tailor = { { 0.35, 0.3, 0.6 }, { 0.55, 0.45, 0.85 }, { 0.8, 0.7, 1 } },
+        }
+        local VERB = { smith = "Strike", tailor = "Sew" }
+        local SLASH_CRAFT = { smith = "/forge", tailor = "/sew" }
 
         -- Each action's icon: a stock item's icon, else a stock spell icon when the item is not
         -- in the item cache yet.
@@ -43,12 +53,48 @@
             quench = { nil, "Interface\\Icons\\Spell_Frost_FrostBolt02" },
             stoke = { nil, "Interface\\Icons\\Spell_Fire_Fire" },
             scrap = { 813, "Interface\\Icons\\INV_Enchant_Disenchant" }, -- Broken Cog
+            stitch = { 2320, "Interface\\Icons\\Spell_Holy_FistOfJustice" }, -- Coarse Thread
+            longstitch = { 4305, "Interface\\Icons\\Ability_Rogue_Sprint" }, -- Bolt of Silk Cloth
+            press = { 2996, "Interface\\Icons\\Spell_Holy_HolyBolt" }, -- Bolt of Linen Cloth
+            needlework = { 2321, "Interface\\Icons\\Spell_Holy_BorrowedTime" }, -- Fine Thread
+            tack = { 2589, "Interface\\Icons\\Spell_Nature_EarthQuake" }, -- Linen Cloth
+            patch = { 2591, "Interface\\Icons\\Spell_Frost_FrostBolt02" }, -- Dirty Trogg Cloth
+            rethread = { nil, "Interface\\Icons\\Spell_Nature_Rejuvenation" },
+            rags = { 6150, "Interface\\Icons\\INV_Enchant_Disenchant" }, -- A Frayed Knot
         }
         local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 
         -- What the server last sent.
-        local F = { recipe = nil, piece = nil, opts = {}, incoming = nil, selected = nil, hovered = nil,
-            log = {}, done = nil, confirm_quit = false, waiting = false, missing_icons = false }
+        -- `recipe` is the one the window shows: the open piece's, else the craft's first.
+        local F = { recipes = {}, order = {}, craft = "smith", recipe = nil, piece = nil, opts = {}, incoming = nil,
+            selected = nil, hovered = nil, log = {}, done = nil, confirm_quit = false, waiting = false,
+            missing_icons = false }
+
+        local function words()
+            return F.recipe and F.recipe.words or DEFAULT_WORDS
+        end
+
+        local function track_name(i)
+            local names = F.recipe and F.recipe.track or DEFAULT_TRACK
+            return names[i] or "?"
+        end
+
+        local function pick_recipe()
+            local p = F.piece
+            if p and F.recipes[p.recipe_id] then
+                F.recipe = F.recipes[p.recipe_id]
+                F.craft = F.recipe.craft
+                return
+            end
+            F.recipe = nil
+            for _, id in ipairs(F.order) do
+                local r = F.recipes[id]
+                if r.craft == F.craft then
+                    F.recipe = r
+                    return
+                end
+            end
+        end
 
         local function split(text)
             local fields = {}
@@ -399,7 +445,7 @@
             if e == "done" then
                 return GOOD .. "finishes the piece|r"
             elseif e == "fail" then
-                return BAD .. "cracks the piece|r"
+                return BAD .. "ruins the piece|r"
             end
             return nil
         end
@@ -416,26 +462,29 @@
         local function costs_text(o)
             local p = F.piece
             local parts = {}
-            table.insert(parts, o.grit > 0 and ("Grit " .. o.grit) or "No Grit")
+            local w = words()
+            table.insert(parts, o.grit > 0 and (w[4] .. " " .. o.grit) or ("No " .. w[4]))
             local wear = p.integrity - o.integrity
             if wear > 0 then
-                table.insert(parts, BAD .. "Integrity -" .. wear .. "|r")
+                table.insert(parts, BAD .. w[3] .. " -" .. wear .. "|r")
             elseif wear < 0 then
-                table.insert(parts, GOOD .. "Integrity +" .. (-wear) .. "|r")
+                table.insert(parts, GOOD .. w[3] .. " +" .. (-wear) .. "|r")
             end
             if o.heat ~= p.heat then
-                table.insert(parts, "Heat to " .. HEAT_NAME[o.heat])
+                table.insert(parts, w[5] .. " to " .. track_name(o.heat))
             end
-            if o.id == "scrap" then
-                table.insert(parts, "1 scrap")
+            if o.id == "scrap" or o.id == "rags" then
+                table.insert(parts, "1 " .. string.lower(w[6]))
             end
             return table.concat(parts, "   ")
         end
 
         local function after_text(o, shape, finish)
             local p = F.piece
-            return string.format("Shape %d/%d, Finish %d, Integrity %d, Grit %d",
-                math.min(p.target, p.shape + shape), p.target, p.finish + finish, math.max(0, o.integrity), p.grit - o.grit)
+            local w = words()
+            return string.format("%s %d/%d, %s %d, %s %d, %s %d", w[1],
+                math.min(p.target, p.shape + shape), p.target, w[2], p.finish + finish, w[3], math.max(0, o.integrity),
+                w[4], p.grit - o.grit)
         end
 
         local function preview_text(o, picked)
@@ -465,21 +514,20 @@
             if not r then
                 return DIM .. "Waiting for the server... (is rustwrath_forge.lua loaded?)|r"
             end
-            local lines = { GOLD .. r.name .. "|r   " .. DIM .. "Blacksmithing " .. r.skill .. "|r", "",
+            local lines = { GOLD .. r.name .. "|r   " .. DIM .. r.skill_name .. " " .. r.skill .. "|r", "",
                 "Ingredients (from your bags and the Junk Bag):" }
             for _, n in ipairs(r.needs) do
                 local color = n.have >= n.count and GOOD or BAD
                 table.insert(lines, "   " .. color .. n.have .. "/" .. n.count .. "|r  " .. item_label(n.entry))
             end
             table.insert(lines, "")
-            table.insert(lines, "What the Finish makes:")
+            table.insert(lines, "What the " .. words()[2] .. " makes:")
             for _, t in ipairs(r.tiers) do
-                table.insert(lines, "   " .. t.name .. " (Finish " .. t.from .. "+): " .. item_label(t.entry)
-                    .. (t.name == "Masterwork" and " and metal saved" or ""))
+                table.insert(lines, "   " .. t.name .. " (" .. words()[2] .. " " .. t.from .. "+): " .. item_label(t.entry)
+                    .. ((t.name == "Masterwork" and r.craft == "smith") and " and metal saved" or ""))
             end
             table.insert(lines, "")
-            table.insert(lines, DIM .. "Reach full Shape before Integrity runs out, or the piece cracks and"
-                .. " the metal is lost. Hammering cools the metal; white-hot metal moves more, cold metal less.|r")
+            table.insert(lines, DIM .. r.hint .. "|r")
             return table.concat(lines, "\n")
         end
 
@@ -510,7 +558,10 @@
             local count = math.min(10, math.ceil(p.integrity_max / 10))
             local now = math.ceil(math.max(0, p.integrity) / 10)
             local after = shown and shown.usable and math.ceil(math.max(0, shown.integrity) / 10) or now
-            integrityLabel:SetText("Integrity " .. p.integrity .. " / " .. p.integrity_max)
+            local w = words()
+            shapeGauge.label:SetText(w[1])
+            finishGauge.label:SetText(w[2])
+            integrityLabel:SetText(w[3] .. " " .. p.integrity .. " / " .. p.integrity_max)
             for i = 1, 10 do
                 local pip = pips[i]
                 if i > count then
@@ -532,7 +583,7 @@
                     end
                 end
             end
-            gritLabel:SetText("Grit " .. p.grit .. " / " .. p.grit_max
+            gritLabel:SetText(w[4] .. " " .. p.grit .. " / " .. p.grit_max
                 .. ((shown and shown.usable and shown.grit > 0) and (BAD .. "  -" .. shown.grit .. "|r") or ""))
             local gw = p.grit_max > 0 and math.floor(118 * math.max(0, p.grit) / p.grit_max) or 0
             if gw < 1 then
@@ -541,17 +592,17 @@
                 gritBar:SetWidth(gw)
                 gritBar:Show()
             end
-            heatLabel:SetText("Heat: " .. HEAT_NAME[p.heat]
+            heatLabel:SetText(w[5] .. ": " .. track_name(p.heat)
                 .. (p.heat == 3 and (GOOD .. "  +25%|r") or p.heat == 0 and (BAD .. "  half|r") or ""))
             for i = 1, 3 do
                 if i <= p.heat then
-                    local c = HEAT_COLOR[i]
+                    local c = (TRACK_COLOR[F.craft] or TRACK_COLOR.smith)[i]
                     heatSegs[i]:SetVertexColor(c[1], c[2], c[3], 1)
                 else
                     heatSegs[i]:SetVertexColor(0.15, 0.15, 0.15, 1)
                 end
             end
-            scrapLabel:SetText("Scrap " .. p.scrap_used .. "/" .. p.scrap_max .. " folded, " .. p.scrap_held .. " held")
+            scrapLabel:SetText(w[6] .. " " .. p.scrap_used .. "/" .. p.scrap_max .. " used, " .. p.scrap_held .. " held")
         end
 
         local function render_bar()
@@ -593,9 +644,10 @@
         end
 
         function RustWrathForge_Render()
+            pick_recipe()
             local r, p = F.recipe, F.piece
             F.missing_icons = false
-            title:SetText("The Anvil" .. (r and (": " .. r.name) or ""))
+            title:SetText((r and r.title or "The Anvil") .. (r and (": " .. r.name) or ""))
             if not p and not F.done then
                 workPage:Hide()
                 recipePage:Show()
@@ -634,10 +686,10 @@
             previewText:SetText(preview_text(shown, shown ~= nil and shown == picked))
             if picked and picked.usable and not F.waiting then
                 strikeButton:Enable()
-                strikeButton:SetText("Strike: " .. picked.name)
+                strikeButton:SetText((VERB[F.craft] or "Strike") .. ": " .. picked.name)
             else
                 strikeButton:Disable()
-                strikeButton:SetText("Strike")
+                strikeButton:SetText(VERB[F.craft] or "Strike")
             end
             strikeButton:SetWidth(picked and 170 or 120)
             quitButton:SetText(F.confirm_quit and "Really?" or "Walk away")
@@ -680,7 +732,7 @@
         againButton:SetScript("OnClick", function()
             F.done, F.piece, F.selected, F.hovered, F.opts = nil, nil, nil, nil, {}
             recipeStatus:SetText("")
-            send("OPEN")
+            send("OPEN\t" .. F.craft)
             RustWrathForge_Render()
         end)
 
@@ -708,17 +760,39 @@
             local f = split(msg)
             local verb = f[1]
             if verb == "SHOW" then
+                if f[2] and f[2] ~= "" then
+                    F.craft = f[2]
+                end
                 frame:Show()
             elseif verb == "RECIPE" then
                 local r = { id = f[2], name = f[3] or "", skill = num(f[4]), needs = {}, tiers = {},
-                    can_start = f[7] == "1", reason = f[8] or "" }
+                    can_start = f[7] == "1", reason = f[8] or "", craft = f[9] ~= "" and f[9] or "smith",
+                    title = f[10] or "The Anvil", words = {}, track = {}, hint = f[13] or "",
+                    skill_name = f[14] or "" }
+                for word in (f[11] or ""):gmatch("[^,]+") do
+                    table.insert(r.words, word)
+                end
+                if table.getn(r.words) < 6 then
+                    r.words = DEFAULT_WORDS
+                end
+                local i = 0
+                for name in (f[12] or ""):gmatch("[^,]+") do
+                    r.track[i] = name
+                    i = i + 1
+                end
+                if i < 4 then
+                    r.track = DEFAULT_TRACK
+                end
                 for entry, count, held in (f[5] or ""):gmatch("(%d+):(%d+):(%d+)") do
                     table.insert(r.needs, { entry = tonumber(entry), count = tonumber(count), have = tonumber(held) })
                 end
                 for name, from, entry in (f[6] or ""):gmatch("([^:,]+):(%d+):(%d+)") do
                     table.insert(r.tiers, { name = name, from = tonumber(from), entry = tonumber(entry) })
                 end
-                F.recipe = r
+                if not F.recipes[r.id] then
+                    table.insert(F.order, r.id)
+                end
+                F.recipes[r.id] = r
                 if r.can_start and not F.waiting then
                     recipeStatus:SetText("")
                 end
@@ -730,9 +804,10 @@
                     finish = num(f[7]), finish_max = num(f[8]), integrity = num(f[9]), integrity_max = num(f[10]),
                     grit = num(f[11]), grit_max = num(f[12]), heat = num(f[13]), heat_max = num(f[14]),
                     scrap_used = num(f[15]), scrap_max = num(f[16]), scrap_held = num(f[17]), tier = f[18] or "",
-                    next_at = num(f[19]) }
+                    next_at = num(f[19]), recipe_id = f[20] or "" }
                 F.done = nil
                 F.incoming = {}
+                pick_recipe()
                 return
             elseif verb == "OPT" and F.incoming then
                 table.insert(F.incoming, { id = f[2], name = f[3] or "", usable = f[4] == "1", reason = f[5] or "",
@@ -786,14 +861,22 @@
             end
         end)
 
-        SLASH_RUSTWRATHFORGE1 = "/forge"
-        SlashCmdList["RUSTWRATHFORGE"] = function()
-            if frame:IsShown() then
+        -- `/forge` and `/sew` open the window on that craft (or close it when it already shows it).
+        local function open_craft(craft)
+            if frame:IsShown() and F.craft == craft then
                 frame:Hide()
                 return
             end
+            F.craft = craft
+            if not F.piece then
+                F.done, F.selected, F.hovered, F.opts = nil, nil, nil, {}
+            end
             frame:Show()
-            send("OPEN")
+            send("OPEN\t" .. craft)
         end
+        SLASH_RUSTWRATHFORGE1 = SLASH_CRAFT.smith
+        SlashCmdList["RUSTWRATHFORGE"] = function() open_craft("smith") end
+        SLASH_RUSTWRATHSEW1 = SLASH_CRAFT.tailor
+        SlashCmdList["RUSTWRATHSEW"] = function() open_craft("tailor") end
     ]]></Script>
 </Ui>

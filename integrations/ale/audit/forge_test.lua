@@ -1,4 +1,4 @@
--- Mock world for rustwrath_forge.lua (no server): the Anvil's sessions, settlement and the Junk Bag.
+-- Mock world for rustwrath_forge.lua (no server): sessions, settlement and the Junk Bag, for the Anvil and the Sewing Table.
 -- Run forge_test.py.
 local NAMES = { [2840] = "Copper Bar", [2835] = "Rough Stone", [2589] = "Linen Cloth", [2851] = "Copper Chain Belt",
     [2857] = "Runed Copper Belt", [813] = "Broken Cog", [5370] = "Bent Spoon" }
@@ -142,23 +142,23 @@ local SAFE = "blow taps taps quench stoke blow stoke blow stoke taps stoke taps 
 
 case("preview: white-hot blow, refusals, and a hit that finishes but a miss that cracks", function()
     local s = F.new_state(F.recipes.girdle)
-    local o = F.option(s, F.actions[1], 0)
+    local o = F.option(s, F.crafts.smith.actions[1], 0)
     eq(o.shape, 15, "blow shape at heat 3")
     eq(o.integrity, 50, "integrity after")
     eq(o.heat, 2, "heat after")
     eq(o.usable, true, "usable")
-    eq(F.option(s, F.actions[8], 0).reason, "You have no scrap metal.", "scrap without scrap")
-    eq(F.option(s, F.actions[6], 0).reason, "Integrity is already full.", "quench at full")
-    eq(F.option(s, F.actions[7], 0).reason, "The metal is already white-hot.", "stoke at full heat")
+    eq(F.option(s, F.crafts.smith.actions[8], 0).reason, "You have no scrap metal.", "scrap without scrap")
+    eq(F.option(s, F.crafts.smith.actions[6], 0).reason, "Integrity is already full.", "quench at full")
+    eq(F.option(s, F.crafts.smith.actions[7], 0).reason, "The metal is already white-hot.", "stoke at full heat")
     s.shape, s.integrity = 50, 20
-    local sledge = F.option(s, F.actions[2], 0)
+    local sledge = F.option(s, F.crafts.smith.actions[2], 0)
     eq(sledge.end_hit, "done", "sledge would finish on a hit")
     eq(sledge.end_miss, "fail", "and crack on a miss")
 end)
 
 case("success: Masterwork, ingredients from both bags used once, the items given once", function()
     fresh({ [2840] = 2, [2835] = 1, [2589] = 1 }, { [2840] = 3 }) -- 5 bars: 2 in the bags, 3 in the Junk Bag
-    send("OPEN")
+    send("OPEN\tsmith")
     assert(last("IDLE"), "no piece yet")
     assert(fields(last("RECIPE"))[7] == "1", "can start")
     send("START\tgirdle")
@@ -285,6 +285,64 @@ case("scrap: taken from the Junk Bag, two per piece", function()
     eq(P.junk[813], 1, "two cogs used")
 end)
 
+-- The Sewing Table: the same engine with Tailoring's words, recipe, rags and no station.
+local LUCKY_SEW = "stitch needlework rethread stitch rethread needlework rethread needlework rethread longstitch"
+
+case("sewing: OPEN tailor lists only the vest, with its own words and track names", function()
+    fresh({ [2996] = 3, [2320] = 1 })
+    P.addon = {}
+    send("OPEN\ttailor")
+    local recipes = {}
+    for _, line in ipairs(P.addon) do
+        if line:sub(1, 7) == "RECIPE\t" then recipes[#recipes + 1] = fields(line) end
+    end
+    eq(#recipes, 1, "one recipe")
+    local r = recipes[1]
+    eq(r[2], "vest", "the vest")
+    eq(r[7], "1", "can start anywhere (no station)")
+    eq(r[9], "tailor", "craft")
+    eq(r[10], "The Sewing Table", "title")
+    eq(r[11], "Seam,Fit,Cloth,Patience,Tension,Rags", "words")
+    eq(r[12], "slack,loose,even,taut", "track names")
+    eq(r[14], "Tailoring", "skill name")
+end)
+
+case("sewing: Masterwork vest, rags from the Junk Bag, settled once", function()
+    fresh({ [2996] = 3, [2320] = 1 }, { [6150] = 2 }) -- two Frayed Knots in the Junk Bag
+    P.GetGameObjectsInRange = function() return {} end -- nowhere near a station
+    send("START\tvest")
+    eq(P.bags[2996], 0, "bolts used")
+    eq(P.bags[2320], 0, "thread used")
+    eq(fields(last("STATE"))[20], "vest", "the state names its recipe")
+    act("stitch")
+    act("rags")
+    eq(P.junk[6150], 1, "one rag used")
+    eq(state().integrity, 60, "cloth mended")
+    fresh({ [2996] = 3, [2320] = 1 })
+    send("START\tvest")
+    ROLL = 1
+    route(LUCKY_SEW)
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "done")
+    eq(d[4], "Masterwork", "tier")
+    eq(P.bags[2578], 1, "Barbaric Linen Vest")
+    send("ACT\t" .. d[2] .. "\t11\tlongstitch")
+    eq(P.bags[2578], 1, "still one vest")
+end)
+
+case("sewing: the cloth tears; one piece at a time across crafts", function()
+    fresh({ [2996] = 3, [2320] = 1, [2840] = 4, [2835] = 1, [2589] = 1 })
+    send("START\tvest")
+    send("START\tgirdle")
+    assert(fields(last("RESULT"))[3]:find("sewing first", 1, true), "second piece refused")
+    eq(P.bags[2840], 4, "the bars stay")
+    route("stitch stitch stitch stitch stitch stitch")
+    local d = fields(last("DONE"))
+    eq(d[3], "0", "failed")
+    eq(d[5], "The cloth tore. The linen is lost.", "tailoring's words")
+    eq(P.bags[2568], nil, "no vest")
+end)
+
 case("search: best Finish with every chance landing, and with none taken", function()
     local function best(safe)
         local seen, top, path, top_path = {}, -1, {}, nil
@@ -292,7 +350,7 @@ case("search: best Finish with every chance landing, and with none taken", funct
             local key = string.format("%d,%d,%d,%d,%d", s.shape, s.finish, s.integrity, s.grit, s.heat)
             if seen[key] then return end
             seen[key] = true
-            for _, a in ipairs(F.actions) do
+            for _, a in ipairs(F.crafts.smith.actions) do
                 if not (safe and a.chance) and not a.scrap and F.option(s, a, 0).usable then
                     local c = {}
                     for k, v in pairs(s) do c[k] = v end
