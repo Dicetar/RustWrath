@@ -59,6 +59,22 @@ Earlier in the session: all 677 alchemy effects audited and tuned, automatic loo
 effect, per-brew cooldowns, script-side strike crits, projectile seek halved with target
 leading, Show Helm/Cloak fixed and per-slot hiding, the Taste for Blood/Overpower fix.
 
+Added 2026-12-08 and 12-09 (later sessions), none seen in game yet:
+
+- Hip shots reach 70 yd and aimed ones 350; a full draw flies flatter, more with Strength and
+  better ammunition (`ranged::draw_lift`, `[live]` `draw_lift`).
+- Bows fly arrows, crossbows arrows (no bolt model exists), guns bullets at 220 yd/s with no
+  drop (`bolts::bullet_display`).
+- A bullet or thrown weapon striking scenery bursts in Multi-Shot's impact flash
+  (`bolts::shot_puff_at`, `[live]` `shot_puff_effect`, 0 for none).
+- A bow, crossbow or gun shot spends one selected arrow or bullet (script `spend_ammo`,
+  `K.SHOT_SPENDS_AMMO`); with none left it still flies unless `K.SHOT_NEEDS_AMMO`.
+- Walking over a stuck arrow in scenery or a dead body picks it up (`[live]`
+  `arrow_pickup_yards`, `PICKUP`); each gives one back at `K.AMMO_RECOVER_CHANCE`, never more
+  than were spent since login.
+- Ranged creatures caught in melee hop back out of it (script `kite`, `K.KITE_*`), and are
+  let off the pacify past their reach so they shoot (`K.RANGED_FREE_YARDS`).
+
 ## Not checked in game
 
 The owner reported on these and they were fixed in turn; the last fix of each is unconfirmed:
@@ -103,7 +119,8 @@ Known gaps I left:
 - A jump from standing shows the jump alone, without the draw.
 - The reticle's sight of a shot (`ranged::flight_strike`) starts at the chest, not at the bow
   hand the mover launches from, and a wand's release time is not sent (the script's 120 ms).
-- No ammunition is spent.
+- Ammunition is spent (2026-12-09), but with none left a shot still flies: the client looses
+  the arrow before the script answers, so refusing it needs the client to check first.
 - Spell casts are no action of the Souls engine, so the dodge cancel does nothing for them: a
   dodge already goes at any time.
 
