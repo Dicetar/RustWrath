@@ -1,7 +1,9 @@
--- Mock world for rustwrath_forge.lua (no server): sessions, settlement and the Junk Bag, for the Anvil and the Sewing Table.
--- Run forge_test.py.
+-- Mock world for rustwrath_forge.lua (no server): sessions, settlement and the Junk Bag, for the
+-- Anvil and the Sewing Table on the Work Panel protocol. Run forge_test.py.
+-- RustWrathCraftCore is loaded first, as ALE loads rustwrath_craft_core.lua before this file.
 local NAMES = { [2840] = "Copper Bar", [2835] = "Rough Stone", [2589] = "Linen Cloth", [2851] = "Copper Chain Belt",
-    [2857] = "Runed Copper Belt", [813] = "Broken Cog", [5370] = "Bent Spoon" }
+    [2857] = "Runed Copper Belt", [813] = "Broken Cog", [5370] = "Bent Spoon", [2996] = "Bolt of Linen Cloth",
+    [2320] = "Coarse Thread", [2568] = "Brown Linen Vest" }
 local EVENTS, HOOKS, SERVER, MAIL = {}, {}, {}, {}
 local ROWS = {} -- rw_forge_session by id
 local ENCHANTS = {} -- spellitemenchantment_dbc rows inserted, by id: the INSERT text
@@ -113,6 +115,11 @@ function CharDBQuery(sql)
         if ROWS[done_id] and ROWS[done_id].status == "owed" then ROWS[done_id].status = "done" end
         return nil
     end
+    local closed_id = sql:match("SET `status` = 'failed'.-WHERE `id` = '([^']*)'")
+    if closed_id then
+        if ROWS[closed_id] then ROWS[closed_id].status = "failed" end
+        return nil
+    end
     local g = sql:match("WHERE `guid` = (%d+) AND `status` = 'open'")
     if g then
         for _, r in pairs(ROWS) do
@@ -134,7 +141,7 @@ function GetPlayersInWorld() return {} end
 
 local P
 local function make_player()
-    local p = { bags = {}, junk = {}, addon = {}, msgs = {}, skill = 50, saves = 0, gm = false, items = {},
+    local p = { bags = {}, junk = {}, addon = {}, msgs = {}, skill = 30, saves = 0, gm = false, items = {},
         full = false }
     return setmetatable(p, { __index = {
         GetGUIDLow = function() return 7 end, GetGUID = function() return 7 end,
@@ -180,11 +187,20 @@ local function tick()
     end
 end
 
+dofile(CORE) -- the rules, as ALE loads rustwrath_craft_core.lua first
+local Core = RustWrathCraftCore
 dofile(SCRIPT)
 tick() -- the deferred quality-enchant load
 local F = RustWrathForge
-local ROLL = 1
-F.roll = function() return ROLL end
+
+-- The dice: every action lands, conditions stay steady and the grade is the best the quality allows,
+-- unless a case says otherwise.
+local HIT, COND, GRADE = 1, 100, 1
+F.roll = function(kind)
+    if kind == "condition" then return COND end
+    if kind == "grade" then return GRADE end
+    return HIT
+end
 
 local function send(msg)
     SERVER[30](30, P, 7, "RWFORGE", msg, P)
@@ -204,12 +220,23 @@ local function fields(line)
 end
 local function state()
     local f = fields(last("STATE"))
-    return { sid = f[2], turn = tonumber(f[3]), shape = tonumber(f[5]), finish = tonumber(f[7]),
-        integrity = tonumber(f[9]), grit = tonumber(f[11]), heat = tonumber(f[13]), tier = f[18] }
+    return { sid = f[2], turn = tonumber(f[3]), recipe = f[4], practice = f[5] == "1",
+        step = tonumber(f[6]), progress = tonumber(f[7]), difficulty = tonumber(f[8]), quality = tonumber(f[9]),
+        maxq = tonumber(f[10]), dur = tonumber(f[11]), maxdur = tonumber(f[12]), focus = tonumber(f[13]),
+        maxfocus = tonumber(f[14]), condition = f[15], rhythm = tonumber(f[16]), buffs = f[17],
+        fine = tonumber(f[18]), master = tonumber(f[19]), basep = tonumber(f[20]), baseq = tonumber(f[21]) }
 end
-local function act(id)
+local function opt(id)
+    for i = #P.addon, 1, -1 do
+        local line = P.addon[i]
+        if line:sub(1, 4) == "OPT\t" and line:sub(5, 4 + #id) == id then
+            return fields(line)
+        end
+    end
+end
+local function act(id, press)
     local s = state()
-    send("ACT\t" .. s.sid .. "\t" .. s.turn .. "\t" .. id)
+    send("ACT\t" .. s.sid .. "\t" .. s.turn .. "\t" .. id .. "\t" .. (press or 0))
 end
 -- A new character (same guid): an earlier case's open piece is forgotten, settled ones stay settled.
 local function fresh(bags, junk)
@@ -230,8 +257,9 @@ local function eq(a, b, what)
     if a ~= b then error((what or "value") .. ": expected " .. tostring(b) .. ", got " .. tostring(a), 2) end
 end
 local function route(text)
-    for id in text:gmatch("%S+") do
-        act(id)
+    for token in text:gmatch("%S+") do
+        local id, press = token:match("^([^@]+)@?(%d*)$")
+        act(id, tonumber(press) or 0)
     end
 end
 local function done_count()
@@ -242,46 +270,97 @@ local function done_count()
     return n
 end
 
--- Routes found by the search case below (every chance landing, or none taken).
-local LUCKY = "blow planish stoke blow stoke planish stoke planish stoke sledge" -- Finish 70
-local SAFE = "blow taps taps quench stoke blow stoke blow stoke taps stoke taps stoke blow" -- Finish 44
+-- Routes from a beam search over the core at this recipe (all hits land, the condition stays steady
+-- with a roll of 100): no chance action except the fail route. They are the old search's tuning
+-- report, pinned so every case is deterministic.
+local MASTER = "momentum measured measured careful_polish inspiration careful_polish careful_polish" ..
+    " fine_polish polish masterstroke careful_polish hammer" -- quality 240, done with 0 durability left
+local FINE = "measured measured inspiration fine_polish polish masterstroke measured hammer" -- quality 125
+local PLAIN = "hammer hammer hammer hammer hammer" -- quality 0
+local FAIL = "polish polish polish polish polish polish polish polish" -- durability 0, progress 0
 
-case("preview: white-hot blow, refusals, and a hit that finishes but a miss that cracks", function()
-    local s = F.new_state(F.recipes.girdle)
-    local o = F.option(s, F.crafts.smith.actions[1], 0)
-    eq(o.shape, 15, "blow shape at heat 3")
-    eq(o.integrity, 50, "integrity after")
-    eq(o.heat, 2, "heat after")
-    eq(o.usable, true, "usable")
-    eq(F.option(s, F.crafts.smith.actions[8], 0).reason, "You have no scrap metal.", "scrap without scrap")
-    eq(F.option(s, F.crafts.smith.actions[6], 0).reason, "Integrity is already full.", "quench at full")
-    eq(F.option(s, F.crafts.smith.actions[7], 0).reason, "The metal is already white-hot.", "stoke at full heat")
-    s.shape, s.integrity = 50, 20
-    local sledge = F.option(s, F.crafts.smith.actions[2], 0)
-    eq(sledge.end_hit, "done", "sledge would finish on a hit")
-    eq(sledge.end_miss, "fail", "and crack on a miss")
+case("preview: sixteen actions, this craft's names, the core's numbers", function()
+    local st = F.new_piece(F.recipes.girdle, Core.stats_from_rank(30), 0, false)
+    local list = F.options_of(st)
+    eq(#list, 16, "sixteen actions")
+    local seen = {}
+    for _, o in ipairs(list) do
+        assert(F.crafts.smith.action[o.id], "named action " .. o.id)
+        seen[o.id] = true
+        eq(o.focus, Core.preview(st, o.id, 0).focus, "focus " .. o.id)
+    end
+    for _, a in ipairs(Core.ACTIONS) do assert(seen[a.id], "core action " .. a.id) end
+    eq(list[1].name, "Hammer Blow", "first action")
+    eq(list[1].progress, st.base_progress, "hammer moves the base progress")
+    eq(list[2].name, "Heavy Blow", "heavy")
+    eq(list[2].chance, 50, "heavy is a 50% action")
+    eq(list[2].risky, true, "and risky")
+    eq(list[5].name, "Fine Polish", "fine polish")
+    eq(list[4].eff_q, 100, "polish efficiency")
+    eq(list[5].eff_q, 125, "fine polish efficiency")
+    eq(F.crafts.tailor.action.polish.name, "Press", "tailoring's own word")
+end)
+
+case("open: the girdle's recipe line, its meta, title and hint", function()
+    fresh({ [2840] = 2, [2835] = 1, [2589] = 1 }, { [2840] = 3 })
+    P.addon = {}
+    send("OPEN\tsmith")
+    assert(last("IDLE"), "no piece yet")
+    local r = fields(last("RECIPE"))
+    eq(r[2], "girdle", "recipe id")
+    eq(r[3], "smith", "craft")
+    eq(r[4], "Riveted Copper Girdle", "name")
+    eq(tonumber(r[5]), 30, "skill")
+    eq(tonumber(r[6]), 30, "level")
+    eq(tonumber(r[7]), 120, "difficulty")
+    eq(tonumber(r[8]), 240, "max quality")
+    eq(tonumber(r[9]), 80, "durability")
+    eq(tonumber(r[10]), 2851, "makes")
+    eq(r[11], "2840:4:5,2835:1:1,2589:1:1", "needs with what is held")
+    eq(r[12], "Plain:1,Fine:1.25,Masterwork:1.5", "grades")
+    local m = fields(last("META"))
+    eq(m[2], "girdle")
+    eq(m[3], "1", "can start")
+    eq(m[5], "1", "can practice")
+    eq(m[7], "Blacksmithing", "skill name")
+    eq(fields(last("TIP"))[3], "The Anvil", "title")
+    eq(fields(last("TIP"))[4], "2840:2", "masterwork extra")
+    assert(fields(last("HINT"))[3]:find("durability", 1, true), "hint")
 end)
 
 case("success: Masterwork, ingredients from both bags used once, the items given once", function()
     fresh({ [2840] = 2, [2835] = 1, [2589] = 1 }, { [2840] = 3 }) -- 5 bars: 2 in the bags, 3 in the Junk Bag
-    send("OPEN\tsmith")
-    assert(last("IDLE"), "no piece yet")
-    assert(fields(last("RECIPE"))[7] == "1", "can start")
-    send("START\tgirdle")
+    -- The Fine-material field is accepted: a claimed count cannot raise the start quality yet.
+    send("START\tgirdle\t2840:4,2835:1,2589:1")
     eq(P.junk[2840], 0, "Junk Bag bars used first")
     eq(P.bags[2840], 1, "one bar left in the bags")
     eq(P.bags[2835], 0, "stone used")
     eq(P.saves, 1, "saved after the start")
-    ROLL = 1
-    route(LUCKY)
+    local st = state()
+    eq(st.recipe, "girdle", "state names the recipe")
+    eq(st.practice, false)
+    eq(st.step, 1)
+    eq(st.progress, 0)
+    eq(st.difficulty, 120)
+    eq(st.quality, 0, "no Fine items yet: the claimed Fine counts start at zero")
+    eq(st.maxq, 240)
+    eq(st.dur, 80)
+    eq(st.focus, 250, "focus from the rank")
+    eq(st.condition, "steady")
+    eq(st.rhythm, 0)
+    eq(st.buffs, "0,0,0,0,0")
+    eq(st.basep, 26, "base progress at rank 30")
+    eq(st.baseq, 21, "base quality at rank 30")
+    HIT, COND, GRADE = 1, 100, 1
+    route(MASTER)
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
-    eq(d[4], "Masterwork", "tier")
+    eq(d[4], "Masterwork", "grade")
     eq(P.bags[2851], 1, "one Copper Chain Belt")
     eq(P.items[1].fields[43], 100750, "with the Masterwork enchant in slot 7")
     eq(P.bags[2840], 3, "two bars back")
     eq(#P.items, 2, "the belt and the bars, nothing else")
-    eq(P.skill, 51, "a skill point")
+    eq(P.skill, 31, "a skill point")
     eq(ROWS[d[2]].status, "done", "the DB row says done")
 end)
 
@@ -289,14 +368,14 @@ case("double settle: a repeated ACT, a QUIT and a second settle call give nothin
     local sid = fields(last("DONE"))[2]
     local turn = state().turn - 1
     local before = done_count()
-    send("ACT\t" .. sid .. "\t" .. turn .. "\tsledge") -- the last message again
-    send("ACT\t" .. sid .. "\t" .. (turn + 1) .. "\tblow")
+    send("ACT\t" .. sid .. "\t" .. turn .. "\theavy") -- the last message again
+    send("ACT\t" .. sid .. "\t" .. (turn + 1) .. "\thammer")
     send("QUIT\t" .. sid)
     eq(done_count(), before + 3, "each gets the same DONE line back")
     eq(fields(last("DONE"))[4], "Masterwork", "the same result")
     eq(P.bags[2851], 1, "still one belt")
     eq(P.bags[2840], 3, "still three bars")
-    eq(F.settle(P, { sid = sid, status = "done", recipe = "girdle", finish = 100 }), false,
+    eq(F.settle(P, { sid = sid, status = "done", recipe = "girdle", quality = 240, max_quality = 240 }), false,
         "settle refuses a settled id")
     eq(P.bags[2851], 1, "still one belt")
 end)
@@ -315,37 +394,136 @@ end)
 case("safe route: Fine without any chance taken", function()
     fresh()
     send("START\tgirdle")
-    ROLL = 100 -- every chance would miss; the route takes none
-    route(SAFE)
+    HIT, COND, GRADE = 100, 100, 10 -- steady conditions; the route takes no chance action
+    route(FINE)
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
-    eq(d[4], "Fine", "tier")
+    eq(d[4], "Fine", "grade")
     eq(P.bags[2851], 1, "Copper Chain Belt")
     eq(P.items[1].fields[43], 100700, "with the Fine enchant")
 end)
 
-case("fail: integrity runs out first; nothing made, the metal stays used, settled once", function()
-    fresh()
+case("practice: the same panel, nothing used, given, learned or written", function()
+    fresh({}) -- no ingredients at all
+    P.addon = {}
     send("START\tgirdle")
-    route("blow blow blow blow blow blow") -- shape 15+12+12+6+6+6 = 57 < 60, integrity 0
-    local d = fields(last("DONE"))
-    eq(d[3], "0", "failed")
-    eq(P.bags[2851], nil, "no belt")
+    assert(fields(last("RESULT"))[3]:find("You need 4 Copper Bar", 1, true), "a real piece needs the bars")
+    send("PRACTICE\tgirdle")
+    local f = fields(last("RESULT"))
+    eq(f[2], "1", "practice accepted without ingredients")
+    local st = state()
+    eq(st.practice, true, "flagged practice")
+    eq(ROWS[st.sid], nil, "no DB row")
     eq(#P.items, 0, "nothing given")
-    eq(P.bags[2840], 0, "bars used")
-    eq(ROWS[d[2]].status, "failed", "the DB row says failed")
-    send("ACT\t" .. d[2] .. "\t7\tblow")
-    eq(fields(last("DONE"))[3], "0", "a repeat gets the same failure")
-    eq(F.sessions[7], nil, "no open piece")
+    HIT, COND, GRADE = 1, 100, 1
+    route(FINE)
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "the trial finished")
+    eq(d[4], "Masterwork", "its grade")
+    eq(d[5], "Practice: would have been Masterwork.", "the end says what it would have been")
+    eq(#P.items, 0, "nothing given")
+    eq(P.bags[2851], nil, "no belt")
+    eq(P.skill, 30, "no skill gained")
+    eq(ROWS[st.sid], nil, "no DB row")
+    send("OPEN\ttailor")
+    assert(last("IDLE"), "no open piece")
 end)
 
-case("stale turn, a second START, reconnect mid-piece", function()
+case("practice: a ruined trial loses nothing", function()
+    fresh({})
+    send("PRACTICE\tgirdle")
+    HIT, COND = 1, 100
+    route(FAIL)
+    local d = fields(last("DONE"))
+    eq(d[3], "0", "failed")
+    assert(d[5]:find("Nothing was used", 1, true), "nothing was used")
+    eq(P.skill, 30, "no skill")
+end)
+
+case("timing press: a risky action lands only with a good press", function()
+    fresh()
+    send("START\tgirdle")
+    local o = opt("heavy")
+    eq(o[4], "1", "heavy usable")
+    eq(o[10], "50", "50% base chance")
+    eq(o[13], "1", "risky")
+    HIT, COND = 80, 100
+    act("heavy", 0)
+    assert(fields(last("LOG"))[2]:find("misses", 1, true), "80 misses a 50% Heavy Blow")
+    eq(state().progress, 0, "a miss moves nothing")
+    eq(state().dur, 70, "a miss still wears")
+    fresh()
+    send("START\tgirdle")
+    act("heavy", 100)
+    assert(fields(last("LOG"))[2]:find("lands", 1, true), "80 lands an 80% Heavy Blow after a perfect press")
+    eq(state().progress, 65, "full heavy progress")
+end)
+
+case("conditions: brilliant quadruples quality, then dim, then steady", function()
+    fresh()
+    send("START\tgirdle")
+    HIT, COND = 1, 100
+    act("measured") -- spends focus, so Second Wind has room for it
+    HIT, COND = 1, 1
+    act("hammer") -- the condition roll comes after the blow: brilliant
+    eq(state().condition, "brilliant", "brilliant")
+    eq(opt("second_wind")[4], "1", "second wind is usable while brilliant")
+    HIT, COND = 1, 100
+    act("polish")
+    eq(state().quality, 84, "base 21 x4")
+    eq(state().condition, "dim", "brilliant is followed by dim")
+    act("watch")
+    eq(state().condition, "steady", "dim goes back to steady")
+end)
+
+case("protocol: every line stays under 255 bytes", function()
+    fresh({ [2840] = 4, [2835] = 1, [2589] = 1, [2996] = 3, [2320] = 1 })
+    P.addon = {}
+    send("OPEN")
+    send("START\tgirdle\t2840:0,2835:0,2589:0")
+    local longest = 0
+    for _, line in ipairs(P.addon) do
+        longest = math.max(longest, #line)
+        assert(#line < 255, "line of " .. #line .. " bytes: " .. line:sub(1, 48))
+    end
+    assert(longest > 0, "lines were sent")
+    send("QUIT\t" .. state().sid)
+end)
+
+case("refusals: no ingredients, low skill, no anvil; QUIT fails the piece", function()
+    fresh({ [2840] = 3, [2835] = 1, [2589] = 1 })
+    send("START\tgirdle")
+    local r = fields(last("RESULT"))
+    assert(r[3]:find("You need 4 Copper Bar", 1, true), "short a bar")
+    eq(P.bags[2840], 3, "nothing used")
+    fresh()
+    P.skill = 10
+    send("START\tgirdle")
+    assert(fields(last("RESULT"))[3]:find("Blacksmithing 30", 1, true), "skill")
+    send("PRACTICE\tgirdle")
+    assert(fields(last("RESULT"))[3]:find("Blacksmithing 30", 1, true), "practice needs the skill too")
+    fresh()
+    P.GetGameObjectsInRange = function() return {} end
+    send("PRACTICE\tgirdle")
+    assert(fields(last("RESULT"))[3]:find("anvil", 1, true), "practice still needs the anvil")
+    P.GetGameObjectsInRange = nil
+    send("START\tgirdle")
+    send("QUIT\t" .. state().sid)
+    eq(fields(last("DONE"))[3], "0", "walked away")
+    eq(P.bags[2851], nil, "nothing made")
+end)
+
+case("stale turn, a second START, and reconnect mid-piece with its buffs", function()
     fresh({ [2840] = 8, [2835] = 2, [2589] = 2 })
     send("START\tgirdle")
-    act("blow")
+    act("hammer")
+    act("inspiration")
     local s = state()
-    send("ACT\t" .. s.sid .. "\t" .. (s.turn - 1) .. "\tblow") -- the first ACT again
-    eq(state().shape, 15, "nothing done twice")
+    eq(s.progress, 26, "one hammer")
+    eq(s.buffs, "0,4,0,0,0", "inspiration running")
+    eq(s.rhythm, 0, "no rhythm yet")
+    send("ACT\t" .. s.sid .. "\t" .. (s.turn - 1) .. "\thammer") -- the first ACT again
+    eq(state().progress, 26, "nothing done twice")
     eq(state().turn, s.turn, "same turn")
     send("START\tgirdle")
     assert(fields(last("RESULT"))[3]:find("Finish the piece", 1, true), "second start refused")
@@ -356,47 +534,13 @@ case("stale turn, a second START, reconnect mid-piece", function()
     local r = state()
     eq(r.sid, s.sid, "same piece")
     eq(r.turn, s.turn, "same turn")
-    eq(r.shape, 15, "same shape")
-    eq(r.heat, 2, "same heat")
+    eq(r.progress, 26, "same progress")
+    eq(r.buffs, "0,4,0,0,0", "same buffs")
+    eq(r.condition, "steady", "same condition")
 end)
 
-case("refusals: no ingredients, low skill, no anvil; QUIT fails the piece", function()
-    fresh({ [2840] = 3, [2835] = 1, [2589] = 1 })
-    send("START\tgirdle")
-    assert(fields(last("RESULT"))[3]:find("You need 4 Copper Bar", 1, true), "short a bar")
-    eq(P.bags[2840], 3, "nothing used")
-    fresh()
-    P.skill = 10
-    send("START\tgirdle")
-    assert(fields(last("RESULT"))[3]:find("Blacksmithing 30", 1, true), "skill")
-    fresh()
-    P.GetGameObjectsInRange = function() return {} end
-    send("START\tgirdle")
-    assert(fields(last("RESULT"))[3]:find("anvil", 1, true), "anvil")
-    P.GetGameObjectsInRange = nil
-    send("START\tgirdle")
-    send("QUIT\t" .. state().sid)
-    eq(fields(last("DONE"))[3], "0", "walked away")
-    eq(P.bags[2851], nil, "nothing made")
-end)
-
-case("scrap: taken from the Junk Bag, two per piece", function()
-    fresh(nil, { [813] = 3 })
-    send("START\tgirdle")
-    act("blow")
-    act("scrap")
-    eq(P.junk[813], 2, "one cog used")
-    eq(state().integrity, 60, "integrity mended")
-    act("blow") act("blow") act("scrap")
-    act("scrap")
-    assert(fields(last("RESULT"))[3]:find("No more scrap", 1, true), "third refused")
-    eq(P.junk[813], 1, "two cogs used")
-end)
-
--- The Sewing Table: the same engine with Tailoring's words, recipe, rags and no station.
-local LUCKY_SEW = "stitch needlework rethread stitch rethread needlework rethread needlework rethread longstitch"
-
-case("sewing: OPEN tailor lists only the vest, with its own words and track names", function()
+-- The Sewing Table: the same engine with Tailoring's words, recipe and no station.
+case("sewing: OPEN tailor lists only the vest, with its own action names", function()
     fresh({ [2996] = 3, [2320] = 1 })
     P.addon = {}
     send("OPEN\ttailor")
@@ -407,49 +551,50 @@ case("sewing: OPEN tailor lists only the vest, with its own words and track name
     eq(#recipes, 1, "one recipe")
     local r = recipes[1]
     eq(r[2], "vest", "the vest")
-    eq(r[7], "1", "can start anywhere (no station)")
-    eq(r[9], "tailor", "craft")
-    eq(r[10], "The Sewing Table", "title")
-    eq(r[11], "Seam,Fit,Cloth,Patience,Tension,Rags", "words")
-    eq(r[12], "slack,loose,even,taut", "track names")
-    eq(r[14], "Tailoring", "skill name")
+    eq(r[3], "tailor", "craft")
+    eq(fields(last("META"))[3], "1", "can start anywhere (no station)")
+    send("START\tvest")
+    eq(opt("hammer")[3], "Running Stitch", "running stitch")
+    eq(opt("heavy")[3], "Long Stitch", "long stitch")
+    eq(opt("polish")[3], "Press", "press")
+    eq(opt("fine_polish")[3], "Fine Needlework", "fine needlework")
+    eq(opt("risky_polish")[3], "Hasty Hem", "hasty hem")
+    eq(opt("masterstroke")[3], "Finishing Touch", "finishing touch")
+    eq(opt("temper")[3], "Mend and Patch", "mend and patch")
+    eq(state().recipe, "vest", "the state names its recipe")
 end)
 
-case("sewing: Masterwork vest, rags from the Junk Bag, settled once", function()
-    fresh({ [2996] = 3, [2320] = 1 }, { [6150] = 2 }) -- two Frayed Knots in the Junk Bag
+case("sewing: Masterwork vest, settled once", function()
+    fresh({ [2996] = 3, [2320] = 1 })
     P.GetGameObjectsInRange = function() return {} end -- nowhere near a station
     send("START\tvest")
     eq(P.bags[2996], 0, "bolts used")
     eq(P.bags[2320], 0, "thread used")
-    eq(fields(last("STATE"))[20], "vest", "the state names its recipe")
-    act("stitch")
-    act("rags")
-    eq(P.junk[6150], 1, "one rag used")
-    eq(state().integrity, 60, "cloth mended")
-    fresh({ [2996] = 3, [2320] = 1 })
-    send("START\tvest")
-    ROLL = 1
-    route(LUCKY_SEW)
+    HIT, COND, GRADE = 1, 100, 1
+    route(MASTER)
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
-    eq(d[4], "Masterwork", "tier")
+    eq(d[4], "Masterwork", "grade")
     eq(P.bags[2568], 1, "Brown Linen Vest")
     eq(P.items[1].fields[43], 100751, "with the vest's Masterwork enchant")
-    send("ACT\t" .. d[2] .. "\t11\tlongstitch")
+    send("ACT\t" .. d[2] .. "\t11\thammer")
     eq(P.bags[2568], 1, "still one vest")
 end)
 
-case("sewing: the cloth tears; one piece at a time across crafts", function()
-    fresh({ [2996] = 3, [2320] = 1, [2840] = 4, [2835] = 1, [2589] = 1 })
-    send("START\tvest")
+case("fail: durability runs out first; nothing made, the metal stays used, settled once", function()
+    fresh()
     send("START\tgirdle")
-    assert(fields(last("RESULT"))[3]:find("sewing first", 1, true), "second piece refused")
-    eq(P.bags[2840], 4, "the bars stay")
-    route("stitch stitch stitch stitch stitch stitch")
+    HIT, COND = 1, 100
+    route(FAIL) -- 8 polishes: progress 0, durability 0
     local d = fields(last("DONE"))
     eq(d[3], "0", "failed")
-    eq(d[5], "The cloth tore. The linen is lost.", "tailoring's words")
-    eq(P.bags[2568], nil, "no vest")
+    eq(P.bags[2851], nil, "no belt")
+    eq(#P.items, 0, "nothing given")
+    eq(P.bags[2840], 0, "bars used")
+    eq(ROWS[d[2]].status, "failed", "the DB row says failed")
+    send("ACT\t" .. d[2] .. "\t7\tpolish")
+    eq(fields(last("DONE"))[3], "0", "a repeat gets the same failure")
+    eq(F.sessions[7], nil, "no open piece")
 end)
 
 case("quality enchants: four rows made from the items' stats and loaded live", function()
@@ -472,7 +617,7 @@ case("quality enchants: four rows made from the items' stats and loaded live", f
     eq(after, before, "the same rows reused")
 end)
 
-case("quality enchants: no line cap, three lines per enchant, the largest first", function()
+case("quality enchants: three lines per enchant, the largest first", function()
     local parts = F.quality_effects({ armor = 100, stats = { { 4, 10 }, { 7, 20 }, { 5, 2 }, { 6, 1 } } },
         { name = "Fine", mult = 1.25 })
     eq(#parts, 2, "two enchants for five lines")
@@ -487,10 +632,11 @@ end)
 case("plain: the item with no quality enchant", function()
     fresh()
     send("START\tgirdle")
-    route("blow blow blow stoke blow blow") -- 15+12+12, stoke, 15+12 = 66: done, no Finish
+    HIT, COND, GRADE = 1, 100, 100
+    route(PLAIN)
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
-    eq(d[4], "Plain", "tier")
+    eq(d[4], "Plain", "grade")
     eq(P.bags[2851], 1, "the belt")
     eq(P.items[1].fields[43], nil, "no enchant")
 end)
@@ -498,9 +644,9 @@ end)
 case("full bags: the piece is owed, then given once when there is room", function()
     fresh({ [2996] = 3, [2320] = 1 })
     send("START\tvest")
-    ROLL = 1
+    HIT, COND, GRADE = 1, 100, 1
     P.full = true
-    route(LUCKY_SEW)
+    route(MASTER)
     local d = fields(last("DONE"))
     eq(d[3], "1", "done")
     assert(d[5]:find("bags are full", 1, true), "told it waits")
@@ -554,45 +700,11 @@ case("an item changed: new rows live, no restart; old pieces keep theirs; overfl
     eq(F.quality_ids.girdle.Masterwork[1], 100750, "the belt keeps its row")
     fresh({ [2996] = 3, [2320] = 1 })
     send("START\tvest")
-    ROLL = 1
-    route(LUCKY_SEW)
+    HIT, COND, GRADE = 1, 100, 1
+    route(MASTER)
     eq(P.items[1].fields[43], 100752, "slot 7")
     eq(P.items[1].fields[46], 100753, "slot 8")
     TEMPLATES[2568] = { 8 }
 end)
 
-case("search: best Finish with every chance landing, and with none taken", function()
-    local function best(safe)
-        local seen, top, path, top_path = {}, -1, {}, nil
-        local function dfs(s)
-            local key = string.format("%d,%d,%d,%d,%d", s.shape, s.finish, s.integrity, s.grit, s.heat)
-            if seen[key] then return end
-            seen[key] = true
-            for _, a in ipairs(F.crafts.smith.actions) do
-                if not (safe and a.chance) and not a.scrap and F.option(s, a, 0).usable then
-                    local c = {}
-                    for k, v in pairs(s) do c[k] = v end
-                    F.apply(c, a.id, 1, 0)
-                    path[#path + 1] = a.id
-                    if c.status == "done" and c.finish > top then
-                        top, top_path = c.finish, table.concat(path, " ")
-                    elseif c.status == "open" then
-                        dfs(c)
-                    end
-                    path[#path] = nil
-                end
-            end
-        end
-        dfs(F.new_state(F.recipes.girdle))
-        return top, top_path
-    end
-    local lucky, lucky_path = best(false)
-    local safe, safe_path = best(true)
-    SEARCH = string.format("search, no scrap: every chance landing %d (%s); none taken %d (%s)", lucky,
-        tostring(lucky_path), safe, tostring(safe_path))
-    assert(lucky >= 70, "a Masterwork can be made")
-    assert(safe >= 35 and safe < 70, "Fine without a gamble, Masterwork only with one")
-end)
-
-return table.concat(results, "\n") .. "\n" .. tostring(SEARCH)
-
+return table.concat(results, "\n") .. "\n"

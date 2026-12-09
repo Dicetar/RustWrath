@@ -1,62 +1,58 @@
 --[[
-RustWrath: turn-based crafting minigames (owner requests 2026-12-07 and 2026-12-08). ALE (Eluna)
-Lua 5.2, live: no core rebuild, no restart. Design and the in-game checks:
-`.scratch/project-b/handoffs/2026-12-07-craft-minigame.md` (the Anvil, Blacksmithing) and
-`.scratch/project-b/handoffs/2026-12-08-sewing-minigame.md` (the Sewing Table, Tailoring).
+RustWrath crafting: the Work Panel's server side (docs/architecture/crafting-synthesis.md, ticket
+C01). ALE (Eluna) Lua 5.2, live: no core rebuild, no restart. The Anvil ('/forge', the server's
+'.forge') for Blacksmithing and the Sewing Table ('/sew', '.sew') for Tailoring; the rules
+themselves live in 'rustwrath_craft_core.lua' (global 'RustWrathCraftCore'), which must be in the
+same 'lua_scripts' folder (its name sorts first, so it loads first; nothing here touches it until a
+player uses the window, so a missing core is reported instead of breaking the load).
 
-Each craft (a profession) has its own words, actions, station and grey "rags" item list; the
-engine is shared. One recipe each to start with. A piece is started (the ingredients are used up
-once, from the bags and the Junk Bag), then worked turn by turn on five tracks. The Anvil's names
-are first, the Sewing Table's second:
+Each craft only brings its words: one name and one line of text for each of the core's sixteen
+shared action ids, the station, the chat text. A recipe has a level, a difficulty, a maximum
+quality, a durability and its ingredients; the work is a piece in progress (progress/quality/
+durability/focus/condition/rhythm/buffs, see the core) and the grade (Plain, Fine or Masterwork)
+is rolled at the end from the quality, exactly as the core says. A Fine or Masterwork piece
+carries the quality enchants in item enchantment slots 7+ (see "Crafted quality" below).
 
-- progress   (Shape / Seam)       reach the recipe's target to finish the piece.
-- quality    (Finish / Fit)       decides the tier: Plain, Fine or Masterwork. The recipe makes one
-                                  item; a Fine or Masterwork piece carries a quality enchant that
-                                  multiplies its stats and raises its grade ("Crafted quality").
-- durability (Integrity / Cloth)  every working action wears it; at 0 before the target the piece
-                                  is ruined and the attempt fails.
-- points     (Grit / Patience)    what the careful actions cost.
-- track      (Heat / Tension)     3 down to 0. Working lowers it by one; at 3 gains are a quarter
-                                  more, at 0 half. One action puts it back to 3.
+A piece can also be started as Practice: the same panel with the same rules, but nothing is used
+up, nothing is given, no skill is gained and no DB row is written; the end says what the piece
+would have been.
 
-The server owns the session: it computes every action's preview (costs, gains, chance, whether the
-action would finish or ruin the piece) and sends it before the player commits. The window only
-draws what it is sent. A character has at most one open piece, whatever the craft.
-
-Install: copy this file into the server's `run\lua_scripts` folder (ALE reloads it). It creates
-the characters-DB table `rw_forge_session` itself. The Junk Bag (`rustwrath_junk_bag.lua`) is
-optional: without it, ingredients count from the bags alone.
-
-Window protocol: addon whispers to oneself, prefix RWFORGE, TAB-separated.
+Window protocol: addon whispers to oneself, prefix RWFORGE, TAB-separated. Every line stays under
+255 bytes (the send falls back to a whisper even when player:SendRW exists until the client's
+HELLO switches the RustWrath channel on, and whispers are capped); long free text is shortened.
 Client to server:
-  HELLO | OPEN [<craft>]           -> RECIPE... (that craft's, or all), then STATE + OPT... +
-                                      OPT_END (the open piece, whose RECIPE is sent too) or IDLE
-  START <recipe>                   -> RESULT, then STATE + OPT... + OPT_END
-  ACT <session> <turn> <action>    -> LOG, STATE + OPT... + OPT_END, and DONE when it ends it
+  HELLO | OPEN [<craft>]           -> RECIPE/META/TIP/HINT for the craft's recipes (or all), then
+                                      STATE + OPT*16 + OPT_END (the open piece) or IDLE
+  START <recipe> [<entry:fine,...>]-> RESULT, then STATE + OPT + OPT_END
+  PRACTICE <recipe>                -> RESULT, then STATE + OPT + OPT_END (nothing used or given)
+  ACT <session> <turn> <action> [<press 0-100>]
+                                   -> LOG, STATE + OPT + OPT_END, and DONE when it ends the piece
   QUIT <session>                   -> DONE (failed)
 Server to client:
   SHOW <craft>
-  RECIPE <id> <name> <skill> <entry:n:have,...> <tier:from:entry,...> <can start 0/1> <reason>
-         <craft> <window title> <progress,quality,durability,points,track,rags words>
-         <track names 0,1,2,3> <hint> <skill name>
+  RECIPE <id> <craft> <name> <skill> <level> <difficulty> <max_quality> <durability> <makes>
+         <entry:count:have,...> <tier:mult,...>
+  META <id> <can start 0/1> <reason> <can practice 0/1> <reason> <skill name>
+  TIP <id> <craft title> <extra:entry:count,...>
+  HINT <id> <hint>
   IDLE
-  STATE <session> <turn> <recipe name> <shape> <target> <finish> <finish max> <integrity>
-        <integrity max> <grit> <grit max> <heat> <heat max> <scrap used> <scrap max> <scrap held>
-        <tier now> <next tier at or 0> <recipe id>
-  OPT <action> <name> <usable 0/1> <reason> <grit> <integrity after> <heat after> <shape +>
-      <finish +> <chance> <shape + on a miss> <finish + on a miss> <end on a hit> <end on a miss>
-      <text>                       (end: "", "done" or "fail")
+  STATE <session> <turn> <recipe id> <practice 0/1> <Core.encode(state): step, progress, difficulty,
+        quality, max_quality, durability, max_durability, focus, max_focus, condition (steady,
+        bright, brilliant, dim), rhythm, buffs as momentum,inspiration,steady_hands,spare,set_shape,
+        fine chance %, masterwork chance %, base progress, base quality>
+  OPT <action id> <name> <usable 0/1> <reason> <focus> <wear> <progress +> <quality +> <chance %>
+      <eff_p %> <eff_q %> <risky 0/1> <end on a hit> <end on a miss> <text>
+                                  (end: "", "done" or "fail"; one line per action, sixteen)
   OPT_END
   LOG <text>
-  DONE <session> <ok 0/1> <tier or ""> <text>
+  DONE <session> <ok 0/1> <grade or ""> <text>
   RESULT <ok 0/1> <text>
-(The state keeps the Anvil's field names, shape/finish/integrity/grit/heat, for every craft.)
 
-Settles once: a session is settled by `settle` only, which marks it settled in memory (kept for
-the server's life, across logouts) and writes the end to the DB before any item is given. A
-repeated or stale ACT carries a turn number that no longer matches and only gets the state again;
-an ACT or QUIT for a settled session gets its DONE line again and changes nothing. Ingredients are
-used up in the same call that creates the session, which is refused while one is open.
+Settles once: a piece is settled by 'settle' only, which marks it settled in memory (kept for the
+server's life, across logouts) and writes the end to the DB before any item is given. A repeated
+or stale ACT carries a turn number that no longer matches and only gets the state again; an ACT or
+QUIT for a settled session gets its DONE line again and changes nothing. Ingredients are used up in
+the same call that creates the session, which is refused while one is open.
 ]]
 
 local PREFIX = "RWFORGE"
@@ -70,88 +66,68 @@ local EV = {
 
 local K = {
     STATION_RANGE = 6,
-    TRACK_MAX = 3,
-    -- Gains are multiplied by the track the action lands on, then rounded down.
-    TRACK_FACTOR = { [0] = 0.5, [1] = 1, [2] = 1, [3] = 1.25 },
-    SCRAP_PER_PIECE = 2,
 }
 
--- The crafts. `actions`: grit: cost. wear: durability lost. mend: durability gained. heat:
--- change, heat_to: set. shape/finish: gains before the track factor; chance: % to land, else the
--- miss_ gains. scrap: rags used. Both crafts share the numbers (tuned by the test's search); the
--- words and the feel are each craft's own.
+-- The crafts. A craft gives each core action id (rustwrath_craft_core.lua ACTIONS, sixteen ids
+-- shared by every craft) its own name and one line of text; the numbers are the core's.
 local CRAFTS = {
     smith = {
         id = "smith", title = "The Anvil", tag = "|cffe08a3c[Anvil]|r ", mail_from = "The Anvil",
         command = "forge", skill_id = 164, skill_name = "Blacksmithing",
         focus = 1, -- an anvil (SpellFocusObject.dbc)
         station_text = "Stand at an anvil.", act_station_text = "Stand at an anvil to work the piece.",
-        words = { "Shape", "Finish", "Integrity", "Grit", "Heat", "Scrap" },
-        track_names = { [0] = "cold", [1] = "dull red", [2] = "hot", [3] = "white-hot" },
-        track_full = "The metal is already white-hot.",
-        -- Grey scrap metal (the Junk Bag keeps it): Broken Cog, Bent Spoon, Rusted Engineering
-        -- Parts, Broken Boot Knife, Broken Lock.
-        scrap = { 813, 5370, 6457, 5379, 16747 },
-        scrap_none = "You have no scrap metal.", scrap_full = "No more scrap fits this piece.",
-        start_text = "The metal is on the anvil, %s.", busy_text = "Finish the piece on the anvil first.",
-        none_text = "There is no piece on the anvil.",
+        start_text = "The metal is on the anvil.",
+        busy_text = "Finish the piece on the anvil first.",
         fail_text = "The piece cracked. The metal is lost.",
         quit_text = "You walked away from the piece. The metal is lost.",
-        hint = "Reach full Shape before Integrity runs out, or the piece cracks and the metal is lost."
-            .. " Hammering cools the metal; white-hot metal moves more, cold metal less.",
+        hint = "Fill progress before durability runs out, or the piece is lost. Quality decides Fine and Masterwork.",
         actions = {
-            { id = "blow", name = "Drive Blow", grit = 0, wear = 10, heat = -1, shape = 12,
-                text = "A plain, sure blow that moves the metal." },
-            { id = "sledge", name = "Sledge Strike", grit = 10, wear = 20, heat = -1, shape = 24, chance = 80,
-                text = "Twice the shaping, twice the wear. It can glance off." },
-            { id = "taps", name = "Light Taps", grit = 10, wear = 10, heat = -1, finish = 10,
-                text = "Small, careful taps that even out the surface." },
-            { id = "planish", name = "Planish", grit = 22, wear = 10, heat = -1, finish = 20, chance = 75,
-                miss_finish = 5, text = "A polished face for a fine finish. A miss still smooths a little." },
-            { id = "draw", name = "Draw Out", grit = 16, wear = 10, heat = -1, shape = 7, finish = 7,
-                text = "Lengthens and refines at once." },
-            { id = "quench", name = "Quench and Mend", grit = 25, wear = 0, mend = 20, heat_to = 0,
-                text = "Cools the piece in the trough and closes small cracks. The metal goes cold." },
-            { id = "stoke", name = "Stoke the Forge", grit = 6, wear = 0, heat_to = 3,
-                text = "Back in the coals: the metal is white-hot again." },
-            { id = "scrap", name = "Fold in Scrap", grit = 0, wear = 0, mend = 10, heat = -1, scrap = 1,
-                text = "Hammers a piece of grey scrap metal into a weak spot." },
+            { id = "hammer", name = "Hammer Blow", text = "A plain, sure blow that moves the metal." },
+            { id = "heavy", name = "Heavy Blow", text = "Hits hard: much more progress, but it can glance off." },
+            { id = "measured", name = "Measured Blow", text = "A weighted blow that moves more metal for a little focus." },
+            { id = "polish", name = "Polish", text = "Works the surface toward a finer finish." },
+            { id = "fine_polish", name = "Fine Polish", text = "A longer, finer polish. Cheaper right after a Polish." },
+            { id = "risky_polish", name = "Risky Polish", text = "A fast, showy polish that can drag a flaw across the face." },
+            { id = "careful_polish", name = "Careful Polish", text = "Slow, exact work: gentler on the metal, harder on focus." },
+            { id = "masterstroke", name = "Masterstroke", text = "Spends your rhythm for one perfect pass." },
+            { id = "momentum", name = "Momentum", text = "Four steps of heavier blows: more progress each." },
+            { id = "inspiration", name = "Inspiration", text = "Four steps where every pass counts for more quality." },
+            { id = "steady_hands", name = "Steady Hands", text = "The next quality action counts double." },
+            { id = "set_shape", name = "Set the Shape", text = "Lays the last inch so a finishing blow lands it." },
+            { id = "temper", name = "Temper", text = "Reheats and works out small cracks: restores durability." },
+            { id = "spare", name = "Spare the Metal", text = "Four steps where the metal wears half as fast." },
+            { id = "second_wind", name = "Second Wind", text = "Bright or brilliant work steadies you: restores focus." },
+            { id = "watch", name = "Watch", text = "Do nothing: study the work and let a new condition come." },
         },
     },
     tailor = {
         id = "tailor", title = "The Sewing Table", tag = "|cffc8a2e8[Sewing]|r ", mail_from = "The Sewing Table",
         command = "sew", skill_id = 197, skill_name = "Tailoring",
         focus = nil, -- sewing needs no station
-        words = { "Seam", "Fit", "Cloth", "Patience", "Tension", "Rags" },
-        track_names = { [0] = "slack", [1] = "loose", [2] = "even", [3] = "taut" },
-        track_full = "The thread is already taut.",
-        -- Grey rags (the Junk Bag keeps them): Dirty Trogg Cloth, Rag Doll, A Frayed Knot, Tattered
-        -- Handkerchief, Torn Robes, Dirt Stained Rags, Shredded Cloth.
-        scrap = { 2591, 5433, 6150, 23920, 35790, 39201, 40361 },
-        scrap_none = "You have no rags.", scrap_full = "No more rags fit this piece.",
-        start_text = "The linen is pinned out, the thread %s.", busy_text = "Finish the piece you are sewing first.",
-        none_text = "You are not sewing anything.",
+        station_text = "",
+        act_station_text = "",
+        start_text = "The linen is pinned out.",
+        busy_text = "Finish the piece you are sewing first.",
         fail_text = "The cloth tore. The linen is lost.",
         quit_text = "You set the work aside. The linen is lost.",
-        hint = "Close the whole Seam before the Cloth wears through, or it tears and the linen is lost."
-            .. " Every stitch loosens the thread; taut thread sews more, slack thread less.",
+        hint = "Close the seam before the cloth wears through, or it tears. Quality decides Fine and Masterwork.",
         actions = {
-            { id = "stitch", name = "Running Stitch", grit = 0, wear = 10, heat = -1, shape = 12,
-                text = "Quick, even stitches along the seam." },
-            { id = "longstitch", name = "Long Stitch", grit = 10, wear = 20, heat = -1, shape = 24, chance = 80,
-                text = "Covers twice the seam and strains the cloth twice as hard. It can pucker." },
-            { id = "press", name = "Press the Seams", grit = 10, wear = 10, heat = -1, finish = 10,
-                text = "A warm iron flattens the work and squares the edges." },
-            { id = "needlework", name = "Fine Needlework", grit = 22, wear = 10, heat = -1, finish = 20, chance = 75,
-                miss_finish = 5, text = "Tiny hidden stitches for a tailored fit. A slip still helps a little." },
-            { id = "tack", name = "Tack and Pin", grit = 16, wear = 10, heat = -1, shape = 7, finish = 7,
-                text = "Pins the work in place and shapes it as you go." },
-            { id = "patch", name = "Unpick and Patch", grit = 25, wear = 0, mend = 20, heat_to = 0,
-                text = "Unpicks a bad run and patches the weak spot. The thread goes slack." },
-            { id = "rethread", name = "Rethread", grit = 6, wear = 0, heat_to = 3,
-                text = "A fresh length of thread, pulled taut." },
-            { id = "rags", name = "Darn with Rags", grit = 0, wear = 0, mend = 10, heat = -1, scrap = 1,
-                text = "Darns a worn spot with a grey rag." },
+            { id = "hammer", name = "Running Stitch", text = "Quick, even stitches along the seam." },
+            { id = "heavy", name = "Long Stitch", text = "Covers twice the seam and strains the cloth twice as hard. It can pucker." },
+            { id = "measured", name = "Backstitch", text = "A locked, careful run: more seam for a little patience." },
+            { id = "polish", name = "Press", text = "A warm iron flattens the work and squares the edges." },
+            { id = "fine_polish", name = "Fine Needlework", text = "Tiny hidden stitches for a tailored fit. Cheaper right after a Press." },
+            { id = "risky_polish", name = "Hasty Hem", text = "Fast, showy stitching that can pull the whole seam crooked." },
+            { id = "careful_polish", name = "Tailored Seam", text = "Slow, exact stitching that barely strains the cloth." },
+            { id = "masterstroke", name = "Finishing Touch", text = "Spends your rhythm for one perfect flourish." },
+            { id = "momentum", name = "Steady Pace", text = "Four steps of quicker work: more seam each stitch." },
+            { id = "inspiration", name = "Pattern Sense", text = "Four steps where every stitch counts for more fit." },
+            { id = "steady_hands", name = "Sure Hands", text = "The next stitch counts double for fit." },
+            { id = "set_shape", name = "Set the Cut", text = "Lays out the last inch so a finishing stitch lands it." },
+            { id = "temper", name = "Mend and Patch", text = "Closes small tears: restores cloth." },
+            { id = "spare", name = "Spare the Cloth", text = "Four steps where the cloth wears half as fast." },
+            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores patience." },
+            { id = "watch", name = "Wait and See", text = "Do nothing: let the work settle and a new condition come." },
         },
     },
 }
@@ -163,32 +139,33 @@ for _, c in pairs(CRAFTS) do
     end
 end
 
--- The recipes. `needs`: { entry, count }. `makes`: the one item every finished piece is. `tiers`:
--- from the lowest; `from` is the quality needed, `mult` what the tier multiplies the item's stats
--- and armor by (its quality enchants, see "Crafted quality" below; a tier's name picks its id
--- band), `extra` items given beside the piece.
+-- The recipes. 'needs': { entry, count }. 'makes': the one item a finished piece is. 'tiers': the
+-- grades by name (the core's 'grade' picks one at the end): 'mult' what the grade multiplies the
+-- item's stats and armor by (its quality enchants, see "Crafted quality" below), 'extra' items
+-- given beside the piece. The numbers start at the ticket's (level 30, 120, 240, 80) and are tuned
+-- live from here.
 local RECIPES = {
     girdle = {
         id = "girdle", craft = "smith", name = "Riveted Copper Girdle", skill = 30,
+        level = 30, difficulty = 120, max_quality = 240, durability = 80,
         needs = { { 2840, 4 }, { 2835, 1 }, { 2589, 1 } }, -- Copper Bar, Rough Stone, Linen Cloth
         makes = 2851, -- Copper Chain Belt
-        shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
-            { name = "Plain", from = 0 },
-            { name = "Fine", from = 35, mult = 1.25 },
+            { name = "Plain" },
+            { name = "Fine", mult = 1.25 },
             -- A masterwork wastes less metal: two Copper Bars come back.
-            { name = "Masterwork", from = 70, mult = 1.5, extra = { { 2840, 2 } } },
+            { name = "Masterwork", mult = 1.5, extra = { { 2840, 2 } } },
         },
     },
     vest = {
         id = "vest", craft = "tailor", name = "Hemmed Linen Vest", skill = 30,
+        level = 30, difficulty = 120, max_quality = 240, durability = 80,
         needs = { { 2996, 3 }, { 2320, 1 } }, -- Bolt of Linen Cloth, Coarse Thread
         makes = 2568, -- Brown Linen Vest
-        shape = 60, finish_max = 100, integrity = 60, grit = 100,
         tiers = {
-            { name = "Plain", from = 0 },
-            { name = "Fine", from = 35, mult = 1.25 },
-            { name = "Masterwork", from = 70, mult = 1.5 },
+            { name = "Plain" },
+            { name = "Fine", mult = 1.25 },
+            { name = "Masterwork", mult = 1.5 },
         },
     },
 }
@@ -202,121 +179,56 @@ local function craft_of(recipe)
     return CRAFTS[recipe.craft]
 end
 
--- The core: a piece's state and what an action does to it. No server calls here. ------------------
+-- The rules are the core's; it is looked up when used so a load-order slip is a clear message.
+local function core()
+    return RustWrathCraftCore
+end
 
-local function tier_of(recipe, finish)
-    local index = 1
-    for i, t in ipairs(recipe.tiers) do
-        if finish >= t.from then
-            index = i
+local function tier_of(recipe, grade)
+    for _, t in ipairs(recipe.tiers) do
+        if t.name == grade then
+            return t
         end
     end
-    return index, recipe.tiers[index]
+    return recipe.tiers[1]
 end
 
-local function new_state(recipe)
-    return { recipe = recipe.id, turn = 1, shape = 0, finish = 0, integrity = recipe.integrity,
-        grit = recipe.grit, heat = K.TRACK_MAX, scrap_used = 0, status = "open" }
+-- The piece and the protocol's state ---------------------------------------------------------------
+
+-- A piece is a core state ('Core.new') with the session's extras on it: 'sid', 'turn' (the stale
+-- message guard, one per action taken), 'practice', and 'settled'.
+local function new_piece(recipe, stats, start_quality, practice)
+    local C = core()
+    local st = C.new(recipe, stats, start_quality)
+    st.recipe = recipe.id
+    st.turn = 1
+    st.practice = practice and true or false
+    return st
 end
 
-local function ending(recipe, shape, integrity)
-    if shape >= recipe.shape then
-        return "done"
-    elseif integrity <= 0 then
-        return "fail"
-    end
-    return ""
-end
-
--- What `a` would do to `s` now. `scrap_held` is the rags the player has (bags and Junk Bag).
-local function option(s, a, scrap_held)
-    local recipe = RECIPES[s.recipe]
-    local c = craft_of(recipe)
-    local o = { id = a.id, name = a.name, grit = a.grit, chance = a.chance or 100, text = a.text, reason = "" }
-    local factor = K.TRACK_FACTOR[s.heat] or 1
-    local room = recipe.finish_max - s.finish
-    o.shape = math.floor((a.shape or 0) * factor)
-    o.finish = math.min(room, math.floor((a.finish or 0) * factor))
-    o.miss_shape = math.floor((a.miss_shape or 0) * factor)
-    o.miss_finish = math.min(room, math.floor((a.miss_finish or 0) * factor))
-    if o.chance >= 100 then
-        o.miss_shape, o.miss_finish = o.shape, o.finish
-    end
-    o.integrity = math.min(recipe.integrity, s.integrity - (a.wear or 0) + (a.mend or 0))
-    o.heat = a.heat_to or math.max(0, s.heat + (a.heat or 0))
-    o.end_hit = ending(recipe, s.shape + o.shape, o.integrity)
-    o.end_miss = ending(recipe, s.shape + o.miss_shape, o.integrity)
-    if s.status ~= "open" then
-        o.reason = "The piece is finished."
-    elseif s.grit < a.grit then
-        o.reason = "Not enough " .. c.words[4] .. "."
-    elseif a.scrap and s.scrap_used >= K.SCRAP_PER_PIECE then
-        o.reason = c.scrap_full
-    elseif a.scrap and (scrap_held or 0) < a.scrap then
-        o.reason = c.scrap_none
-    elseif (a.mend or 0) > 0 and s.integrity >= recipe.integrity then
-        o.reason = c.words[3] .. " is already full."
-    elseif a.heat_to and (a.mend or 0) == 0 and a.heat_to == s.heat then
-        o.reason = c.track_full
-    end
-    o.usable = o.reason == ""
-    return o
-end
-
-local function options(s, scrap_held)
-    local list = {}
-    for _, a in ipairs(craft_of(RECIPES[s.recipe]).actions) do
-        list[#list + 1] = option(s, a, scrap_held)
+-- The sixteen actions with this craft's names and lines, as 'Core.options' previewed them.
+local function options_of(st)
+    local C = core()
+    local c = craft_of(RECIPES[st.recipe])
+    local list = C.options(st, 0)
+    for _, o in ipairs(list) do
+        local a = c.action[o.id]
+        o.name = a and a.name or o.id
+        o.text = a and a.text or ""
     end
     return list
 end
 
--- Applies an action to `s`. `roll` is 1-100; the action lands when roll <= its chance. Returns the
--- line that says what happened, or nil and why it can't be done. The caller settles a piece that
--- ends.
-local function apply(s, action_id, roll, scrap_held)
-    local recipe = RECIPES[s.recipe]
-    local c = craft_of(recipe)
-    local a = c.action[action_id]
-    if not a then
-        return nil, "Unknown action."
-    end
-    local o = option(s, a, scrap_held)
-    if not o.usable then
-        return nil, o.reason
-    end
-    local hit = roll <= o.chance
-    local shape = hit and o.shape or o.miss_shape
-    local finish = hit and o.finish or o.miss_finish
-    s.grit = s.grit - a.grit
-    s.shape = s.shape + shape
-    s.finish = s.finish + finish
-    s.integrity = math.max(0, o.integrity)
-    s.heat = o.heat
-    s.scrap_used = s.scrap_used + (a.scrap or 0)
-    s.turn = s.turn + 1
-    local parts = {}
-    if shape > 0 then
-        parts[#parts + 1] = c.words[1] .. " +" .. shape
-    end
-    if finish > 0 then
-        parts[#parts + 1] = c.words[2] .. " +" .. finish
-    end
-    local line = a.name .. (o.chance < 100 and (hit and " lands" or " misses") or "")
-        .. (#parts > 0 and (": " .. table.concat(parts, ", ")) or "") .. "."
-    local e = ending(recipe, s.shape, s.integrity)
-    if e == "done" then
-        s.status = "done"
-        local _, tier = tier_of(recipe, s.finish)
-        s.tier = tier.name
-    elseif e == "fail" then
-        s.status = "failed"
-    end
-    return line
-end
+local COND_INDEX = { steady = 1, bright = 2, brilliant = 3, dim = 4 }
+local COND_NAME = { "steady", "bright", "brilliant", "dim" }
 
-local function encode(s)
-    return string.format("%d,%d,%d,%d,%d,%d", s.shape, s.finish, s.integrity, s.grit, s.heat, s.scrap_used)
+-- The DB's 'state' column: nineteen comma-separated fields, decoded by 'decode'.
+local function encode(st)
+    local b = st.buffs
+    return table.concat({ st.step, st.progress, st.quality, st.difficulty, st.max_quality, st.durability,
+        st.max_durability, st.focus, st.max_focus, COND_INDEX[st.condition] or 1, st.rhythm,
+        b.momentum or 0, b.inspiration or 0, b.steady_hands or 0, b.spare or 0, b.set_shape or 0,
+        st.base_progress, st.base_quality, st.last ~= "" and st.last or "-" }, ",")
 end
 
 local function decode(recipe_id, turn, text)
@@ -324,45 +236,65 @@ local function decode(recipe_id, turn, text)
     if not recipe then
         return nil
     end
-    local v = {}
-    for n in tostring(text):gmatch("(-?%d+)") do
-        v[#v + 1] = tonumber(n)
+    local parts = {}
+    for p in (tostring(text) .. ","):gmatch("([^,]*),") do
+        parts[#parts + 1] = p
     end
-    if #v ~= 6 then
+    if #parts ~= 19 then
         return nil
     end
-    return { recipe = recipe_id, turn = turn, shape = v[1], finish = v[2], integrity = v[3], grit = v[4],
-        heat = v[5], scrap_used = v[6], status = "open" }
+    local n = {}
+    for i = 1, 18 do
+        n[i] = tonumber(parts[i])
+        if not n[i] then
+            return nil
+        end
+    end
+    return {
+        recipe = recipe_id, turn = turn, step = n[1], progress = n[2], quality = n[3], difficulty = n[4],
+        max_quality = n[5], durability = n[6], max_durability = n[7], focus = n[8], max_focus = n[9],
+        condition = COND_NAME[n[10]] or "steady", rhythm = n[11],
+        buffs = { momentum = n[12], inspiration = n[13], steady_hands = n[14], spare = n[15], set_shape = n[16] },
+        base_progress = n[17], base_quality = n[18], last = parts[19] == "-" and "" or parts[19],
+        status = "open", practice = false,
+    }
 end
 
 -- The server side --------------------------------------------------------------------------------
 
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_forge_session` ("
-    .. "`id` VARCHAR(40) NOT NULL PRIMARY KEY, `guid` INT UNSIGNED NOT NULL, `recipe` VARCHAR(16) NOT NULL,"
-    .. " `status` VARCHAR(8) NOT NULL, `turn` SMALLINT UNSIGNED NOT NULL, `state` VARCHAR(64) NOT NULL,"
-    .. " `tier` VARCHAR(16) NOT NULL DEFAULT '', `updated` INT UNSIGNED NOT NULL, KEY `guid_status` (`guid`, `status`)"
-    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath crafting minigames: pieces, one open per character'")
+    .. "`id` VARCHAR(40) NOT NULL PRIMARY KEY, `guid` INT UNSIGNED NOT NULL,"
+    .. " `recipe` VARCHAR(16) NOT NULL, `status` VARCHAR(8) NOT NULL,"
+    .. " `turn` SMALLINT UNSIGNED NOT NULL, `state` VARCHAR(255) NOT NULL,"
+    .. " `tier` VARCHAR(16) NOT NULL DEFAULT '', `updated` INT UNSIGNED NOT NULL,"
+    .. " KEY `guid_status` (`guid`, `status`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath crafting: pieces, one open per character'")
+-- Tables made by the timing minigame held six numbers; the Work Panel's state is longer. Widening
+-- an already-loaded column is a no-op for the rows and cheap on a table this small.
+CharDBQuery("ALTER TABLE `rw_forge_session` MODIFY COLUMN `state` VARCHAR(255) NOT NULL")
 
 local OWED_TEXT = "Your bags are full: the piece waits for you. Make room and open the window again."
 local SESSION = {} -- guid -> the open piece (state + sid), loaded from the DB at login
-local SETTLED = {} -- sid -> { ok, tier, text }: every piece settled since the script loaded
+local SETTLED = {} -- sid -> { ok, grade, text }: every piece settled since the script loaded
 local SERIAL = 0
 
 local function sql_text(text)
     return (tostring(text):gsub("[^%w%-_,: ]", ""))
 end
 
-local function save(s, guid)
+local function save(st, guid)
     CharDBQuery(string.format(
-        "REPLACE INTO `rw_forge_session` (`id`, `guid`, `recipe`, `status`, `turn`, `state`, `tier`, `updated`)"
+        "REPLACE INTO `rw_forge_session` (`id`, `guid`, `recipe`, `status`,"
+        .. " `turn`, `state`, `tier`, `updated`)"
         .. " VALUES ('%s', %d, '%s', '%s', %d, '%s', '%s', %d)",
-        sql_text(s.sid), guid, sql_text(s.recipe), sql_text(s.status), s.turn, encode(s), sql_text(s.tier or ""),
-        os.time()))
+        sql_text(st.sid), guid, sql_text(st.recipe), sql_text(st.status), st.turn, encode(st),
+        sql_text(st.tier or ""), os.time()))
 end
 
 local function load_open(guid)
-    local q = CharDBQuery("SELECT `id`, `recipe`, `turn`, `state` FROM `rw_forge_session` WHERE `guid` = "
-        .. guid .. " AND `status` = 'open' ORDER BY `updated` DESC LIMIT 1")
+    local q = CharDBQuery("SELECT `id`, `recipe`, `turn`, `state` FROM"
+        .. " `rw_forge_session` WHERE `guid` = " .. guid
+        .. " AND `status` = 'open' ORDER BY `updated` DESC LIMIT 1")
     if not q then
         return nil
     end
@@ -370,11 +302,17 @@ local function load_open(guid)
     if SETTLED[sid] then
         return nil
     end
-    local s = decode(q:GetString(1), q:GetUInt32(2), q:GetString(3))
-    if s then
-        s.sid = sid
+    local st = decode(q:GetString(1), q:GetUInt32(2), q:GetString(3))
+    if st then
+        st.sid = sid
+        return st
     end
-    return s
+    -- An older engine's piece (six numbers) cannot be worked with the Work Panel: close it so it
+    -- does not stand in the way of a new one. Its ingredients went at the start, as they do now.
+    CharDBQuery(string.format("UPDATE `rw_forge_session` SET `status` = 'failed',"
+        .. " `updated` = %d WHERE `id` = '%s'", os.time(), sql_text(sid)))
+    log("closed an older-format piece " .. sid)
+    return nil
 end
 
 -- S02-01: the RustWrath channel when mod-ale has SendRW, the addon whisper otherwise. SendRW
@@ -405,7 +343,7 @@ local function item_name(entry)
 end
 
 -- Ingredients count from the bags and the Junk Bag and are used up from the Junk Bag first, the
--- same rule as alchemy's `have`/`use_up` (rustwrath_alchemy.lua). Without the Junk Bag, the bags.
+-- same rule as alchemy's 'have'/'use_up' (rustwrath_alchemy.lua). Without the Junk Bag, the bags.
 local function have(player, entry)
     local n = player:GetItemCount(entry)
     local J = RustWrathJunkBag
@@ -425,28 +363,7 @@ local function use_up(player, entry, n)
     end
 end
 
-local function scrap_held(player, c)
-    local n = 0
-    for _, entry in ipairs(c.scrap) do
-        n = n + have(player, entry)
-    end
-    return n
-end
-
-local function use_scrap(player, c, n)
-    for _, entry in ipairs(c.scrap) do
-        if n <= 0 then
-            return
-        end
-        local got = math.min(n, have(player, entry))
-        if got > 0 then
-            use_up(player, entry, got)
-            n = n - got
-        end
-    end
-end
-
--- Gives `count` of an item; what doesn't fit comes by mail.
+-- Gives 'count' of an item; what doesn't fit comes by mail.
 local function give(player, c, entry, count)
     local before = player:GetItemCount(entry, true)
     player:AddItem(entry, count)
@@ -460,10 +377,10 @@ end
 -- Crafted quality (owner, 2026-12-08) --------------------------------------------------------------
 -- A recipe makes one item. A Fine or Masterwork piece carries quality enchants in the item's
 -- PROP_ENCHANTMENT slots 7-11, which crafted items never use for a random property. Their effects
--- are the item's own stats and armor times the tier's `mult`, less the item's own (every line at
+-- are the item's own stats and armor times the tier's 'mult', less the item's own (every line at
 -- least +1), three lines per enchant, the largest first: slot 7 holds the first three, slot 8 the
 -- next three, and so on. The RustWrath client raises the piece's grade from the slot-7 id
--- (crates/benilla-app/src/items.rs `craft_quality_bump`): the tier's band, 100700-100749 Fine (one
+-- (crates/benilla-app/src/items.rs 'craft_quality_bump'): the tier's band, 100700-100749 Fine (one
 -- grade) and 100750-100799 Masterwork (two). Stock clients and the server keep the template's.
 --
 -- Rows are content-addressed: each wanted enchant (name and effects) reuses the band's row with
@@ -474,11 +391,11 @@ end
 -- ALE's Item:SetEnchantment refuses slots past 6, and slot 6 (PRISMATIC) would give the piece a
 -- free gem socket, so the ids are written straight into the item's fields while the new item is in
 -- the bags: Player::_ApplyItemMods applies every slot's enchant when it is equipped, and the item's
--- first save (the player save in `settle`) stores them with the rest of its enchantments.
+-- first save (the player save in 'settle') stores them with the rest of its enchantments.
 --
 -- Mail and auction lists carry only enchant slots 0-6 (MAX_INSPECTED_ENCHANTMENT_SLOT), so when a
 -- player asks for either list this script sends the grade of each crafted piece in it first
--- (`RWROW craft_grade_mail` by item guid, `craft_grade_auction` by auction id).
+-- (RWROW craft_grade_mail by item guid, craft_grade_auction by auction id).
 local QUALITY = {
     FIRST_SLOT = 7, LAST_SLOT = 11,
     FIELD_SLOT_0 = 6 + 0x10, -- ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END + 0x10); slot s at + s * 3
@@ -496,8 +413,8 @@ local STAT_NAMES = { [0] = "Mana", [1] = "Health", [3] = "Agility", [4] = "Stren
     [36] = "Haste Rating", [37] = "Expertise Rating", [38] = "Attack Power", [43] = "Mana per 5 sec.",
     [45] = "Spell Power", [47] = "Spell Penetration", [48] = "Block Value" }
 
--- The quality enchants for an item `base` ({ armor = n, stats = { { type, value }, ... } }) at
--- `tier`: a list of { name, lines = { { effect, arg, amount }, ... } }, at most three lines each and
+-- The quality enchants for an item 'base' ({ armor = n, stats = { { type, value }, ... } }) at
+-- 'tier': a list of { name, lines = { { effect, arg, amount }, ... } }, at most three lines each and
 -- one enchant per free slot. No server calls: the tests call it directly.
 local function quality_effects(base, tier)
     local lines = {}
@@ -548,9 +465,10 @@ end
 -- The band's rows: key -> id, and the highest id used.
 local function band_rows(band)
     local rows, top = {}, band[1] - 1
-    local q = WorldDBQuery(string.format("SELECT `ID`, `Name_Lang_enUS`, `Effect_1`, `EffectPointsMin_1`,"
-        .. " `EffectArg_1`, `Effect_2`, `EffectPointsMin_2`, `EffectArg_2`, `Effect_3`, `EffectPointsMin_3`,"
-        .. " `EffectArg_3` FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN %d AND %d", band[1], band[2]))
+    local q = WorldDBQuery(string.format("SELECT `ID`, `Name_Lang_enUS`, `Effect_1`,"
+        .. " `EffectPointsMin_1`, `EffectArg_1`, `Effect_2`, `EffectPointsMin_2`,"
+        .. " `EffectArg_2`, `Effect_3`, `EffectPointsMin_3`, `EffectArg_3`"
+        .. " FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN %d AND %d", band[1], band[2]))
     if q then
         repeat
             local id = q:GetUInt32(0)
@@ -573,7 +491,8 @@ local function item_base(entry)
     for i = 1, 10 do
         cols[#cols + 1] = "`stat_type" .. i .. "`, `stat_value" .. i .. "`"
     end
-    local q = WorldDBQuery("SELECT " .. table.concat(cols, ", ") .. " FROM `item_template` WHERE `entry` = " .. entry)
+    local q = WorldDBQuery("SELECT " .. table.concat(cols, ", ") .. " FROM `item_template`"
+        .. " WHERE `entry` = " .. entry)
     if not q then
         return nil
     end
@@ -587,7 +506,7 @@ local function item_base(entry)
     return base
 end
 
--- The id holding enchant `e` in `band`: the row with the same content, else a new row.
+-- The id holding enchant 'e' in 'band': the row with the same content, else a new row.
 local function enchant_id(band, e)
     local rows, top = band_rows(band)
     local key = enchant_key(e.name, e.lines)
@@ -600,8 +519,8 @@ local function enchant_id(band, e)
     end
     local columns, values = { "`ID`" }, { tostring(id) }
     for i, l in ipairs(e.lines) do
-        columns[#columns + 1] = string.format("`Effect_%d`, `EffectPointsMin_%d`, `EffectPointsMax_%d`, `EffectArg_%d`",
-            i, i, i, i)
+        columns[#columns + 1] = string.format("`Effect_%d`, `EffectPointsMin_%d`,"
+            .. " `EffectPointsMax_%d`, `EffectArg_%d`", i, i, i, i)
         values[#values + 1] = string.format("%d, %d, %d, %d", l.effect, l.amount, l.amount, l.arg)
     end
     columns[#columns + 1] = "`Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`"
@@ -656,7 +575,7 @@ local function ensure_quality()
         #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
--- Puts the finished piece in the bags with its tier's quality enchants. False when the bags are
+-- Puts the finished piece in the bags with its grade's quality enchants. False when the bags are
 -- full (nothing given; the caller keeps the piece owed).
 local function give_piece(player, r, tier)
     local item = player:AddItem(r.makes, 1)
@@ -694,7 +613,8 @@ local function stored_bump(enchantments)
     return 0
 end
 
-local SLOT7_SQL = "CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(ii.`enchantments`, ' ', 22), ' ', -1) AS UNSIGNED)"
+local SLOT7_SQL = "CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(ii.`enchantments`, ' ', 22), ' ', -1)"
+    .. " AS UNSIGNED)"
 local SENT_AUCTIONS = {} -- player guid -> auction id -> true: each grade goes once a session
 
 local function send_grades(player, table_name, sql, seen)
@@ -718,9 +638,10 @@ end
 
 local function on_mail_list(_, _, player)
     if player then
-        send_grades(player, "craft_grade_mail", string.format("SELECT mi.`item_guid`, ii.`enchantments`"
-            .. " FROM `mail_items` mi JOIN `item_instance` ii ON ii.`guid` = mi.`item_guid`"
-            .. " WHERE mi.`receiver` = %d AND %s BETWEEN 100700 AND 100799", player:GetGUIDLow(), SLOT7_SQL))
+        send_grades(player, "craft_grade_mail", string.format("SELECT mi.`item_guid`,"
+            .. " ii.`enchantments` FROM `mail_items` mi JOIN `item_instance` ii"
+            .. " ON ii.`guid` = mi.`item_guid` WHERE mi.`receiver` = %d AND %s"
+            .. " BETWEEN 100700 AND 100799", player:GetGUIDLow(), SLOT7_SQL))
     end
     return true
 end
@@ -729,9 +650,9 @@ local function on_auction_list(_, _, player)
     if player then
         local guid = player:GetGUIDLow()
         SENT_AUCTIONS[guid] = SENT_AUCTIONS[guid] or {}
-        send_grades(player, "craft_grade_auction", "SELECT a.`id`, ii.`enchantments` FROM `auctionhouse` a"
-            .. " JOIN `item_instance` ii ON ii.`guid` = a.`itemguid` WHERE " .. SLOT7_SQL
-            .. " BETWEEN 100700 AND 100799", SENT_AUCTIONS[guid])
+        send_grades(player, "craft_grade_auction", "SELECT a.`id`, ii.`enchantments`"
+            .. " FROM `auctionhouse` a JOIN `item_instance` ii ON ii.`guid` = a.`itemguid`"
+            .. " WHERE " .. SLOT7_SQL .. " BETWEEN 100700 AND 100799", SENT_AUCTIONS[guid])
     end
     return true
 end
@@ -743,7 +664,6 @@ if type(RegisterPacketEvent) == "function" then
         RegisterPacketEvent(op, QUALITY.PACKET_RECEIVE, on_auction_list)
     end
 end
-
 
 local function gm(player)
     return player.IsGM ~= nil and player:IsGM() == true
@@ -786,15 +706,18 @@ local function skill_of(player, c)
     return player:HasSkill(c.skill_id) and player:GetSkillValue(c.skill_id) or 0
 end
 
--- Why `player` can't start `recipe` now, or nil.
-local function start_problem(player, recipe)
+-- Why the player cannot start the recipe now (or start it as Practice), or nil. Practice needs the
+-- skill and the station, but no ingredients.
+local function start_problem(player, recipe, practice)
     local c = craft_of(recipe)
     if not gm(player) and skill_of(player, c) < recipe.skill then
         return "Needs " .. c.skill_name .. " " .. recipe.skill .. "."
     end
-    for _, need in ipairs(recipe.needs) do
-        if have(player, need[1]) < need[2] then
-            return "You need " .. need[2] .. " " .. item_name(need[1]) .. "."
+    if not practice then
+        for _, need in ipairs(recipe.needs) do
+            if have(player, need[1]) < need[2] then
+                return "You need " .. need[2] .. " " .. item_name(need[1]) .. "."
+            end
         end
     end
     if not at_station(player, c) then
@@ -803,6 +726,31 @@ local function start_problem(player, recipe)
     return nil
 end
 
+-- The protocol -----------------------------------------------------------------------------------
+
+-- Every roll is 1-100 (the core's dice); the tests replace it to make a route deterministic.
+local function default_roll(kind)
+    return math.random(1, 100)
+end
+
+local function roll(kind)
+    local f = RustWrathForge and RustWrathForge.roll
+    if f then
+        return f(kind)
+    end
+    return default_roll(kind)
+end
+
+local function no_core(player)
+    if core() then
+        return false
+    end
+    result(player, false, "The crafting rules are not loaded: rustwrath_craft_core.lua.")
+    return true
+end
+
+-- The recipe's line (RECIPE), whether it can be started (META), the craft's title and its
+-- Masterwork extras (TIP) and the hint (HINT).
 local function send_recipe(player, r)
     local c = craft_of(r)
     local needs, tiers = {}, {}
@@ -810,95 +758,108 @@ local function send_recipe(player, r)
         needs[#needs + 1] = need[1] .. ":" .. need[2] .. ":" .. have(player, need[1])
     end
     for _, t in ipairs(r.tiers) do
-        tiers[#tiers + 1] = t.name .. ":" .. t.from .. ":" .. r.makes
+        tiers[#tiers + 1] = t.name .. ":" .. tostring(t.mult or 1)
     end
-    local problem = start_problem(player, r)
-    local names = {}
-    for i = 0, K.TRACK_MAX do
-        names[#names + 1] = c.track_names[i]
+    panel(player, table.concat({ "RECIPE", r.id, c.id, plain(r.name, 34), r.skill, r.level, r.difficulty,
+        r.max_quality, r.durability, r.makes, table.concat(needs, ","), table.concat(tiers, ",") }, "\t"))
+    local problem = start_problem(player, r, false)
+    local practice_problem = start_problem(player, r, true)
+    panel(player, table.concat({ "META", r.id, problem and 0 or 1, plain(problem or "", 40),
+        practice_problem and 0 or 1, plain(practice_problem or "", 40), c.skill_name }, "\t"))
+    local extra = {}
+    for _, t in ipairs(r.tiers) do
+        for _, g in ipairs(t.extra or {}) do
+            extra[#extra + 1] = g[1] .. ":" .. g[2]
+        end
     end
-    panel(player, table.concat({ "RECIPE", r.id, r.name, r.skill, table.concat(needs, ","),
-        table.concat(tiers, ","), problem and 0 or 1, plain(problem or ""), c.id, c.title,
-        table.concat(c.words, ","), table.concat(names, ","), plain(c.hint), c.skill_name }, "\t"))
+    panel(player, table.concat({ "TIP", r.id, plain(c.title, 24), table.concat(extra, ",") }, "\t"))
+    panel(player, table.concat({ "HINT", r.id, plain(c.hint, 120) }, "\t"))
 end
 
-local function send_state(player, s)
-    local r = RECIPES[s.recipe]
-    local index, tier = tier_of(r, s.finish)
-    local next_tier = r.tiers[index + 1]
-    local held = scrap_held(player, craft_of(r))
-    panel(player, table.concat({ "STATE", s.sid, s.turn, r.name, s.shape, r.shape, s.finish, r.finish_max,
-        s.integrity, r.integrity, s.grit, r.grit, s.heat, K.TRACK_MAX, s.scrap_used, K.SCRAP_PER_PIECE, held,
-        tier.name, next_tier and next_tier.from or 0, r.id }, "\t"))
-    for _, o in ipairs(options(s, held)) do
-        panel(player, table.concat({ "OPT", o.id, o.name, o.usable and 1 or 0, plain(o.reason), o.grit, o.integrity,
-            o.heat, o.shape, o.finish, o.chance, o.miss_shape, o.miss_finish, o.end_hit, o.end_miss,
-            plain(o.text) }, "\t"))
+local function send_state(player, st)
+    local r = RECIPES[st.recipe]
+    panel(player, table.concat({ "STATE", st.sid, st.turn, r.id, st.practice and 1 or 0, core().encode(st) }, "\t"))
+    for _, o in ipairs(options_of(st)) do
+        panel(player, table.concat({ "OPT", o.id, plain(o.name, 34), o.usable and 1 or 0,
+            plain(o.reason or "", 44), o.focus or 0, o.wear or 0, o.progress or 0, o.quality or 0,
+            o.chance or 100, o.eff_p or 0, o.eff_q or 0, o.risky and 1 or 0, o.end_hit or "", o.end_miss or "",
+            plain(o.text, 96) }, "\t"))
     end
     panel(player, "OPT_END")
 end
 
 local function done_line(player, sid, d)
-    panel(player, table.concat({ "DONE", sid, d.ok and 1 or 0, d.tier or "", plain(d.text) }, "\t"))
+    panel(player, table.concat({ "DONE", sid, d.ok and 1 or 0, d.grade or "", plain(d.text) }, "\t"))
 end
 
--- Ends a piece: once per session id, whatever calls it and however often.
-local function settle(player, s)
-    if s.settled or SETTLED[s.sid] then
+-- Ends a piece: once per session id, whatever calls it and however often. A Practice piece settles
+-- in memory only: no DB row, no item, no skill, nothing used.
+local function settle(player, st)
+    if st.settled or SETTLED[st.sid] then
         return false
     end
-    s.settled = true
+    st.settled = true
     local guid = player:GetGUIDLow()
-    local r = RECIPES[s.recipe]
+    local r = RECIPES[st.recipe]
     local c = craft_of(r)
     local d
-    if s.status == "done" then
-        local _, tier = tier_of(r, s.finish)
-        s.tier = tier.name
-        local names = { item_name(r.makes) }
-        for _, g in ipairs(tier.extra or {}) do
-            names[#names + 1] = (g[2] > 1 and (g[2] .. " ") or "") .. item_name(g[1])
-        end
-        local text = tier.name .. " work: " .. table.concat(names, " and ") .. "."
-        d = { ok = true, tier = tier.name, text = text }
-        SETTLED[s.sid] = d
-        save(s, guid) -- the end is written before anything is given
-        if SESSION[guid] == s then
+    if st.status == "done" then
+        local grade = core().grade(st.quality, st.max_quality, roll("grade"))
+        if st.practice then
+            d = { ok = true, grade = grade, text = "Practice: would have been " .. grade .. "." }
             SESSION[guid] = nil
+        else
+            local tier = tier_of(r, grade)
+            st.tier = grade
+            local names = { item_name(r.makes) }
+            for _, g in ipairs(tier.extra or {}) do
+                names[#names + 1] = (g[2] > 1 and (g[2] .. " ") or "") .. item_name(g[1])
+            end
+            d = { ok = true, grade = grade, text = grade .. " work: " .. table.concat(names, " and ") .. "." }
+            SETTLED[st.sid] = d
+            save(st, guid) -- the end is written before anything is given
+            SESSION[guid] = nil
+            if not give_piece(player, r, tier) then
+                -- Full bags: the piece waits, owed, until there is room (deliver_owed).
+                st.status = "owed"
+                save(st, guid)
+                d.text = d.text .. " " .. OWED_TEXT
+            end
+            for _, g in ipairs(tier.extra or {}) do
+                give(player, c, g[1], g[2])
+            end
+            if player:HasSkill(c.skill_id)
+                and player:GetSkillValue(c.skill_id) < player:GetMaxSkillValue(c.skill_id) then
+                player:AdvanceSkill(c.skill_id, 1)
+            end
+            player:SaveToDB()
         end
-        if not give_piece(player, r, tier) then
-            -- Full bags: the piece waits, owed, until there is room (`deliver_owed`).
-            s.status = "owed"
-            save(s, guid)
-            d.text = text .. " " .. OWED_TEXT
-        end
-        for _, g in ipairs(tier.extra or {}) do
-            give(player, c, g[1], g[2])
-        end
-        if player:HasSkill(c.skill_id) and player:GetSkillValue(c.skill_id) < player:GetMaxSkillValue(c.skill_id) then
-            player:AdvanceSkill(c.skill_id, 1)
-        end
-        player:SaveToDB()
     else
-        s.status = "failed"
-        d = { ok = false, text = s.integrity <= 0 and c.fail_text or c.quit_text }
-        SETTLED[s.sid] = d
-        save(s, guid)
-        if SESSION[guid] == s then
-            SESSION[guid] = nil
+        d = { ok = false, text = st.practice
+            and (st.durability <= 0 and "Practice: the piece would have been ruined. Nothing was used."
+                or "Practice: set aside. Nothing was used.")
+            or (st.durability <= 0 and c.fail_text or c.quit_text) }
+        SETTLED[st.sid] = d
+        if not st.practice then
+            st.status = "failed"
+            save(st, guid)
         end
+        SESSION[guid] = nil
+    end
+    if not SETTLED[st.sid] then
+        SETTLED[st.sid] = d
     end
     say(player, c, r.name .. ": " .. d.text)
-    done_line(player, s.sid, d)
+    done_line(player, st.sid, d)
     return true
 end
 
 -- Gives the pieces a full bag held back (status 'owed'), oldest first, while there is room. The
--- row turns 'done' before the player is saved with the piece, as `settle` writes the end first.
+-- row turns 'done' before the player is saved with the piece, as settle writes the end first.
 local function deliver_owed(player)
     local guid = player:GetGUIDLow()
-    local q = CharDBQuery("SELECT `id`, `recipe`, `tier` FROM `rw_forge_session` WHERE `guid` = " .. guid
-        .. " AND `status` = 'owed' ORDER BY `updated`")
+    local q = CharDBQuery("SELECT `id`, `recipe`, `tier` FROM `rw_forge_session`"
+        .. " WHERE `guid` = " .. guid .. " AND `status` = 'owed' ORDER BY `updated`")
     if not q then
         return
     end
@@ -919,15 +880,19 @@ local function deliver_owed(player)
                 result(player, false, OWED_TEXT)
                 return
             end
-            CharDBQuery(string.format("UPDATE `rw_forge_session` SET `status` = 'done', `updated` = %d"
-                .. " WHERE `id` = '%s' AND `status` = 'owed'", os.time(), sql_text(o[1])))
+            CharDBQuery(string.format("UPDATE `rw_forge_session` SET `status` = 'done',"
+                .. " `updated` = %d WHERE `id` = '%s' AND `status` = 'owed'",
+                os.time(), sql_text(o[1])))
             player:SaveToDB()
             say(player, craft_of(r), r.name .. ": the waiting " .. tier.name .. " piece is in your bags.")
         end
     end
 end
 
-local function start(player, recipe_id)
+local function start(player, recipe_id, practice, fine_text)
+    if no_core(player) then
+        return
+    end
     local guid = player:GetGUIDLow()
     local open = SESSION[guid]
     if open then
@@ -941,82 +906,101 @@ local function start(player, recipe_id)
         result(player, false, "Unknown recipe.")
         return
     end
-    local problem = start_problem(player, r)
+    local problem = start_problem(player, r, practice)
     if problem then
         result(player, false, problem)
         return
     end
-    for _, need in ipairs(r.needs) do
-        use_up(player, need[1], need[2])
+    -- Fine materials: the START line names how many of each ingredient went in Fine. There are no
+    -- Fine item instances yet, so the field is accepted and every count is treated as zero: a
+    -- claimed count cannot raise the start quality. TODO(S02-02): Fine grade per item instance, and
+    -- the recipe page's Plain/Fine split, once S02-02's item data exists.
+    local start_quality = core().start_quality(r, r.needs, {})
+    if not practice then
+        for _, need in ipairs(r.needs) do
+            use_up(player, need[1], need[2])
+        end
     end
     SERIAL = SERIAL + 1
-    local s = new_state(r)
-    s.sid = string.format("%d-%d-%d-%d", guid, os.time(), SERIAL, math.random(1000, 9999))
-    SESSION[guid] = s
-    save(s, guid)
-    player:SaveToDB()
-    local c = craft_of(r)
-    result(player, true, string.format(c.start_text, c.track_names[s.heat]))
-    send_state(player, s)
+    local st = new_piece(r, core().stats_from_rank(skill_of(player, craft_of(r))), start_quality, practice)
+    st.sid = string.format("%d-%d-%d-%d", guid, os.time(), SERIAL, math.random(1000, 9999))
+    SESSION[guid] = st
+    if not practice then
+        save(st, guid)
+        player:SaveToDB()
+    end
+    result(player, true, practice and ("Practice: " .. r.name .. ".") or craft_of(r).start_text)
+    send_state(player, st)
 end
 
-local function act(player, sid, turn, action_id)
+local function act(player, sid, turn, action_id, press)
+    if no_core(player) then
+        return
+    end
     local guid = player:GetGUIDLow()
-    local s = SESSION[guid]
-    if not s or s.sid ~= sid then
+    local st = SESSION[guid]
+    if not st or st.sid ~= sid then
         local d = SETTLED[sid]
         if d then
             done_line(player, sid, d) -- a repeat after the end: the same result, nothing more
         else
             result(player, false, "There is no piece to work on.")
-            if s then
-                send_state(player, s)
+            if st then
+                send_state(player, st)
             end
         end
         return
     end
-    if turn ~= s.turn then
-        send_state(player, s) -- a repeated or out-of-date message: the current state, nothing done
+    if turn ~= st.turn then
+        send_state(player, st) -- a repeated or out-of-date message: the current state, nothing done
         return
     end
-    local c = craft_of(RECIPES[s.recipe])
+    local c = craft_of(RECIPES[st.recipe])
     if not at_station(player, c) then
         result(player, false, c.act_station_text)
         return
     end
-    local held = scrap_held(player, c)
-    local roll = RustWrathForge.roll()
-    local line, why = apply(s, action_id, roll, held)
-    if not line then
+    press = math.max(0, math.min(100, math.floor(tonumber(press) or 0)))
+    local action = core().ACTION[action_id]
+    local res, why = core().apply(st, action_id, { hit = roll("hit"), condition = roll("condition") }, press)
+    if not res then
         result(player, false, why)
-        send_state(player, s)
+        send_state(player, st)
         return
     end
+    st.turn = st.turn + 1
     local a = c.action[action_id]
-    if a.scrap then
-        use_scrap(player, c, a.scrap)
+    local parts = {}
+    if res.progress > 0 then
+        parts[#parts + 1] = "progress +" .. res.progress
     end
+    if res.quality > 0 then
+        parts[#parts + 1] = "quality +" .. res.quality
+    end
+    local line = (a and a.name or action_id)
+        .. ((action and action.chance) and (res.hit and " lands" or " misses") or "")
+        .. (#parts > 0 and (": " .. table.concat(parts, ", ")) or "") .. "."
     panel(player, "LOG\t" .. plain(line))
-    if s.status == "open" then
-        save(s, guid)
+    if st.status == "open" and not st.practice then
+        save(st, guid)
     end
-    send_state(player, s)
-    if s.status ~= "open" then
-        settle(player, s)
+    send_state(player, st)
+    if st.status ~= "open" then
+        settle(player, st)
     end
 end
 
 local function quit(player, sid)
-    local s = SESSION[player:GetGUIDLow()]
-    if s and s.sid == sid then
-        s.status = "failed"
-        settle(player, s)
+    local st = SESSION[player:GetGUIDLow()]
+    if st and st.sid == sid then
+        st.status = "failed"
+        settle(player, st)
     elseif SETTLED[sid] then
         done_line(player, sid, SETTLED[sid])
     end
 end
 
--- The recipes of `craft` (all when nil), and the open piece with its recipe.
+-- The recipes of the craft (all when nil), and the open piece with its recipe.
 local function hello(player, craft)
     local s = SESSION[player:GetGUIDLow()]
     local sent = {}
@@ -1027,7 +1011,7 @@ local function hello(player, craft)
             sent[id] = true
         end
     end
-    if s then
+    if s and core() then
         if not sent[s.recipe] then
             send_recipe(player, RECIPES[s.recipe])
         end
@@ -1070,11 +1054,14 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         hello(sender, f[2] ~= "" and f[2] or nil)
         later(sender, deliver_owed)
     elseif verb == "START" then
+        local id, fine = f[2], f[3]
+        later(sender, function(p) start(p, id, false, fine) end)
+    elseif verb == "PRACTICE" then
         local id = f[2]
-        later(sender, function(p) start(p, id) end)
+        later(sender, function(p) start(p, id, true, nil) end)
     elseif verb == "ACT" then
-        local sid, turn, id = f[2] or "", math.floor(tonumber(f[3]) or -1), f[4]
-        later(sender, function(p) act(p, sid, turn, id) end)
+        local sid, turn, id, press = f[2] or "", math.floor(tonumber(f[3]) or -1), f[4], f[5]
+        later(sender, function(p) act(p, sid, turn, id, press) end)
     elseif verb == "QUIT" then
         local sid = f[2] or ""
         later(sender, function(p) quit(p, sid) end)
@@ -1114,16 +1101,17 @@ RegisterPlayerEvent(EV.PLAYER_ON_COMMAND, on_command)
 RegisterPlayerEvent(EV.PLAYER_ON_LOGIN, on_login)
 RegisterPlayerEvent(EV.PLAYER_ON_LOGOUT, on_logout)
 
--- A `.reload ALE` forgets the open pieces in memory: read them back for whoever is online.
+-- A '.reload ALE' forgets the open pieces in memory: read them back for whoever is online.
 for _, p in ipairs(GetPlayersInWorld() or {}) do
     SESSION[p:GetGUIDLow()] = load_open(p:GetGUIDLow())
 end
 
--- For tuning from the console, and for the tests (`integrations/ale/audit/forge_test.py`).
+-- For tuning from the console, and for the tests ('integrations/ale/audit/forge_test.py').
 RustWrathForge = {
     crafts = CRAFTS, recipes = RECIPES, tunables = K,
-    new_state = new_state, option = option, options = options, apply = apply, tier_of = tier_of,
-    roll = function() return math.random(1, 100) end,
+    new_piece = new_piece, options_of = options_of, encode = encode, decode = decode, tier_of = tier_of,
+    start_problem = start_problem, at_station = at_station, core = core,
+    roll = default_roll,
     sessions = SESSION, settled = SETTLED, settle = settle,
     quality = QUALITY, quality_effects = quality_effects, quality_ids = QUALITY_IDS, stored_bump = stored_bump,
     ensure_quality = ensure_quality,
