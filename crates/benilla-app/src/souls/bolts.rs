@@ -675,11 +675,19 @@ pub fn fly_wand_bolt(
 }
 
 /// The scenery a shot's line can strike: terrain, building walls and static doodad hulls, the
-/// set the mouse pick's occlusion trace uses (`crate::target::hover`). Units are not in it.
+/// set the mouse pick's occlusion trace uses (`crate::target::hover`), and the hulls of
+/// server-spawned objects (doors, transports) with their WMO cargo. Units are not in it: their
+/// collision is the mover's capsule, not a world collider.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Scenery<'w, 's> {
     spatial: avian3d::prelude::SpatialQuery<'w, 's>,
     occluders: Query<'w, 's, (), With<benilla_world::collision::PickOccluder>>,
+    /// Every other physics hull: the GameObject lane (`entities::attach`, `wmo_props`) attaches
+    /// these outside the terrain streamer, on the default layer that
+    /// [`benilla_world::collision::WorldCollision::body_filter`] already includes. `PickOccluder`
+    /// deliberately leaves them out (they are the mouse's object trace), so the shot filter adds
+    /// them here.
+    objects: Query<'w, 's, (), With<avian3d::prelude::Collider>>,
 }
 
 /// A shot's line may end this far inside scenery, yards: a target that stands against a wall or
@@ -720,7 +728,8 @@ impl Scenery<'_, '_> {
             let hit =
                 self.spatial
                     .cast_ray_predicate(from, dir, length, true, &filter, &|entity| {
-                        self.occluders.contains(entity) && !inside.contains(&entity)
+                        (self.occluders.contains(entity) || self.objects.contains(entity))
+                            && !inside.contains(&entity)
                     })?;
             if start_slack <= 0.0 || hit.distance > start_slack {
                 return Some(from + *dir * hit.distance);
