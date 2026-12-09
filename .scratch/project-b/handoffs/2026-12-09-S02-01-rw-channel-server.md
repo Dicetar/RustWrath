@@ -221,3 +221,17 @@ Lua methods in a live ALE, and anything in game.
    receives it whole; a 300-byte row over the channel proves the 255 cap is gone.
 5. Before the client sends HELLO (or with a stock client), the server must still send whispers:
    `SendRW` returns true through the fallback and the windows keep working.
+
+## Coordinator change: the handshake goes over a whisper (2026-12-09)
+
+Review found that a server without the channel closes the socket on any opcode past its table
+(`WorldSocket.h:64` `IsValidOpcode`, checked in `ReadHeaderHandler`), so a client that sent
+`CMSG_RW_MESSAGE` HELLO first would be disconnected on today's server. Now:
+
+- The client sends its HELLO as an addon whisper to itself: `RWCHAN` TAB `HELLO` TAB `<features>`.
+- `integrations/ale/rustwrath_rw_channel.lua` answers it with the new ALE method
+  `Player:OpenRWChannel(features)`, which calls the new `WorldSession::OpenRWChannel` (sets the
+  flag, logs the HELLO line, sends the `SMSG_RW_MESSAGE` HELLO). The CMSG HELLO path calls the same
+  function and stays valid.
+- On a server without the channel the method is missing, the script only swallows the line, and
+  the client keeps whispering.
