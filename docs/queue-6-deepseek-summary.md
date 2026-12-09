@@ -47,3 +47,17 @@ outbound branch rewrites the row's missing-piece cell, the inbound branch append
 cell and adds its own dated status line. When both land, the integrator keeps both status lines and
 lets the missing-piece cell read "live `PVPFrame` behavior remains owner-run" (the inbound clause
 is now done at source). No other file overlaps between the two branches except the ticket.
+
+## Integration note (one shared code file)
+
+Both branches edit `crates/benilla-ui/src/script/wrath_arena_team.rs` and conflict where each adds a
+test at the end of the module. The inbound branch also widens the projection method from
+`set_wrath_arena_teams(slots, revision, roster_revision) -> (bool, bool)` to
+`set_wrath_arena_teams(slots, revision, roster_revision, notice, notice_revision) -> (bool, bool, bool)`.
+Merge the inbound branch after the outbound branch and, in the outbound test
+`outbound_verbs_resolve_the_index_and_queue_scoped_commands`, change the two calls to the new shape:
+
+- `s.set_wrath_arena_teams([Some(team), None, None], 1, 1)` ->
+  `s.set_wrath_arena_teams([Some(team), None, None], 1, 1, None, 0)` and `(true, true)` -> `(true, true, false)`.
+
+No other source file is shared between the two branches.
