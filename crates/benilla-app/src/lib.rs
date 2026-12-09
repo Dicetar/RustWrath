@@ -91,6 +91,7 @@ mod raid_marks;
 mod ranged_flex;
 mod realmlist;
 pub mod run_mode;
+mod rw_souls;
 mod screen_fade;
 mod screenshot;
 mod script_calls;
@@ -296,6 +297,9 @@ pub mod souls_seam {
     }
     pub mod items {
         pub use crate::items::Items;
+    }
+    pub mod rw_souls {
+        pub use crate::rw_souls::{get, set, ServerSouls};
     }
     pub mod query_cache {
         pub use crate::query_cache::Ask;

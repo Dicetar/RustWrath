@@ -1,0 +1,407 @@
+From 4d5d214fdfa505bd24249111dc8a7a9a3132f105 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:37:59 +0100
+Subject: [PATCH] S02-04: server-side Souls stamina, i-frames, attack window
+ and poise
+
+---
+ src/server/game/RustWrath/RWSouls.cpp | 259 ++++++++++++++++++++++++++
+ src/server/game/RustWrath/RWSouls.h   | 120 ++++++++++++
+ 2 files changed, 379 insertions(+)
+ create mode 100644 src/server/game/RustWrath/RWSouls.cpp
+ create mode 100644 src/server/game/RustWrath/RWSouls.h
+
+diff --git a/src/server/game/RustWrath/RWSouls.cpp b/src/server/game/RustWrath/RWSouls.cpp
+new file mode 100644
+index 0000000..3667a4a
+--- /dev/null
++++ b/src/server/game/RustWrath/RWSouls.cpp
+@@ -0,0 +1,259 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ */
++
++#include "RWSouls.h"
++#include "Player.h"
++#include "RWStats.h"
++#include "Timer.h"
++#include "Unit.h"
++
++#include <algorithm>
++
++namespace RustWrath
++{
++    namespace
++    {
++        // Wrap-safe uint32 millisecond comparison: true while `now` is before `at`.
++        bool Before(uint32 now, uint32 at)
++        {
++            return int32(now - at) < 0;
++        }
++
++        int32 Clamp(int32 value, int32 low, int32 high)
++        {
++            return std::max(low, std::min(high, value));
++        }
++    }
++
++    Souls& Souls::Instance()
++    {
++        static Souls instance;
++        return instance;
++    }
++
++    Souls::Entry* Souls::Find(Player const* player)
++    {
++        if (!player)
++            return nullptr;
++        auto itr = _entries.find(player->GetGUID().GetRawValue());
++        return itr == _entries.end() ? nullptr : &itr->second;
++    }
++
++    Souls::Entry const* Souls::Find(Player const* player) const
++    {
++        if (!player)
++            return nullptr;
++        auto itr = _entries.find(player->GetGUID().GetRawValue());
++        return itr == _entries.end() ? nullptr : &itr->second;
++    }
++
++    Souls::Entry& Souls::FindOrCreate(Player* player)
++    {
++        return _entries[player->GetGUID().GetRawValue()];
++    }
++
++    void Souls::Init(Player* player, Entry& entry)
++    {
++        if (entry.initialized)
++            return;
++        entry.stamina = MaxStamina(player);
++        entry.poise = MaxPoise(player);
++        entry.initialized = true;
++    }
++
++    void Souls::SetTuning(Player* player, SoulsTuning const& tuning)
++    {
++        if (!player)
++            return;
++
++        Entry& entry = FindOrCreate(player);
++        entry.tuning = tuning;
++        entry.tuning.baseMaxStamina = Clamp(entry.tuning.baseMaxStamina, 1, 100000);
++        entry.tuning.regenPerSecond = Clamp(entry.tuning.regenPerSecond, 0, 10000);
++        entry.tuning.rollCost = Clamp(entry.tuning.rollCost, 0, 100000);
++        entry.tuning.hitCost = Clamp(entry.tuning.hitCost, 0, 100000);
++        entry.tuning.basePoise = Clamp(entry.tuning.basePoise, 1, 100000);
++        entry.tuning.iframeMs = std::min(entry.tuning.iframeMs, 10000u);
++        entry.tuning.attackWindowMs = std::min(entry.tuning.attackWindowMs, 10000u);
++        entry.tuning.poiseRefillMs = std::max(entry.tuning.poiseRefillMs, 100u);
++        entry.tuning.poiseBreakMs = std::max(entry.tuning.poiseBreakMs, 100u);
++        entry.tuning.hitRangeYards = std::max(0.0f, std::min(entry.tuning.hitRangeYards, 100.0f));
++        entry.tuning.rowIntervalMs = std::max(entry.tuning.rowIntervalMs, 50u);
++
++        // A lowered maximum clamps what is held; an uninitialized entry starts full.
++        Init(player, entry);
++        entry.stamina = std::min(entry.stamina, MaxStamina(player));
++        entry.poise = std::min(entry.poise, MaxPoise(player));
++    }
++
++    int32 Souls::MaxStamina(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        int32 base = entry ? entry->tuning.baseMaxStamina : SoulsTuning().baseMaxStamina;
++        int32 stat = player ? Stats::Instance().Get(player, Stat::SoulsStamina) : 0;
++        return std::max(1, base + stat);
++    }
++
++    int32 Souls::MaxPoise(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        int32 base = entry ? entry->tuning.basePoise : SoulsTuning().basePoise;
++        int32 stat = player ? Stats::Instance().Get(player, Stat::Poise) : 0;
++        return std::max(1, base + stat);
++    }
++
++    int32 Souls::Stamina(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        return entry ? entry->stamina : 0;
++    }
++
++    int32 Souls::Poise(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        return entry ? entry->poise : 0;
++    }
++
++    bool Souls::PoiseBroken(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        return entry && Before(getMSTime(), entry->poiseBrokenUntil);
++    }
++
++    bool Souls::InIFrames(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        if (!entry)
++            return false;
++        uint32 const now = getMSTime();
++        return !Before(now, entry->iframeStart) && Before(now, entry->iframeEnd);
++    }
++
++    void Souls::Update(Player* player, uint32 diff)
++    {
++        // No entry means the Lua never pushed tuning: the player is not in Souls mode, so the
++        // tick has nothing to regenerate and sends no rows.
++        Entry* found = Find(player);
++        if (!found || diff == 0)
++            return;
++
++        Entry& entry = *found;
++        Init(player, entry);
++        uint32 const now = getMSTime();
++
++        int32 const max = MaxStamina(player);
++        entry.stamina = std::min(entry.stamina, max);
++        if (!Before(now, entry.regenAt) && entry.stamina < max && entry.tuning.regenPerSecond > 0)
++        {
++            int64 const gain = int64(entry.tuning.regenPerSecond) * diff / 1000;
++            entry.stamina = std::min(max, entry.stamina + int32(gain));
++        }
++
++        int32 const maxPoise = MaxPoise(player);
++        entry.poise = std::min(entry.poise, maxPoise);
++        if (entry.poise < maxPoise && !Before(now, entry.poiseRefillAt))
++            entry.poise = maxPoise;
++    }
++
++    bool Souls::StartRoll(Player* player)
++    {
++        if (!player)
++            return false;
++
++        Entry& entry = FindOrCreate(player);
++        Init(player, entry);
++        if (entry.stamina < entry.tuning.rollCost)
++            return false;
++
++        uint32 const now = getMSTime();
++        entry.stamina -= entry.tuning.rollCost;
++        entry.iframeStart = now;
++        entry.iframeEnd = now + entry.tuning.iframeMs;
++        entry.regenAt = now + entry.tuning.regenDelayMs;
++        return true;
++    }
++
++    bool Souls::ValidateHit(Player* player, Unit* target, int32 staminaCost)
++    {
++        if (!player || !target || !target->IsAlive())
++            return false;
++
++        Entry& entry = FindOrCreate(player);
++        Init(player, entry);
++        uint32 const now = getMSTime();
++        if (Before(now, entry.attackReadyAt))
++            return false;
++        if (player->GetDistance(target) > entry.tuning.hitRangeYards)
++            return false;
++        int32 const cost = std::max(0, staminaCost > 0 ? staminaCost : entry.tuning.hitCost);
++        if (entry.stamina < cost)
++            return false;
++
++        entry.stamina -= cost;
++        entry.attackReadyAt = now + entry.tuning.attackWindowMs;
++        entry.regenAt = now + entry.tuning.regenDelayMs;
++        return true;
++    }
++
++    bool Souls::TakeHit(Player* player, int32 damage)
++    {
++        if (!player)
++            return false;
++
++        Entry& entry = FindOrCreate(player);
++        Init(player, entry);
++        uint32 const now = getMSTime();
++        int32 const cost = std::max(1, damage / 10);
++        entry.poise = std::max(0, entry.poise - cost);
++        entry.poiseRefillAt = now + entry.tuning.poiseRefillMs;
++        if (entry.poise == 0)
++        {
++            entry.poiseBrokenUntil = now + entry.tuning.poiseBreakMs;
++            entry.poiseRefillAt = entry.poiseBrokenUntil;
++            return true;
++        }
++        return false;
++    }
++
++    bool Souls::Spend(Player* player, int32 amount)
++    {
++        if (!player || amount <= 0)
++            return true;
++
++        Entry& entry = FindOrCreate(player);
++        Init(player, entry);
++        if (entry.stamina < amount)
++            return false;
++        entry.stamina -= amount;
++        entry.regenAt = getMSTime() + entry.tuning.regenDelayMs;
++        return true;
++    }
++
++    uint32 Souls::RowDueAt(Player const* player) const
++    {
++        Entry const* entry = Find(player);
++        return entry ? entry->rowAt : 0;
++    }
++
++    void Souls::MarkRowSent(Player const* player)
++    {
++        if (!player)
++            return;
++        auto itr = _entries.find(player->GetGUID().GetRawValue());
++        if (itr != _entries.end())
++            itr->second.rowAt = getMSTime() + itr->second.tuning.rowIntervalMs;
++    }
++
++    void Souls::Clear(Player const* player)
++    {
++        if (!player)
++            return;
++        _entries.erase(player->GetGUID().GetRawValue());
++    }
++}
+diff --git a/src/server/game/RustWrath/RWSouls.h b/src/server/game/RustWrath/RWSouls.h
+new file mode 100644
+index 0000000..1a82a5c
+--- /dev/null
++++ b/src/server/game/RustWrath/RWSouls.h
+@@ -0,0 +1,120 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ */
++
++#ifndef _RWSOULS_H
++#define _RWSOULS_H
++
++#include "Define.h"
++
++#include <unordered_map>
++
++class Player;
++class Unit;
++
++/**
++ * RustWrath Souls server state (S02-04): the stamina pool, its regeneration, the roll's
++ * invulnerability window, the attack window and the poise buffer, kept per player in this
++ * process and updated at the core tick (mod-rustwrath's PlayerScript::OnPlayerUpdate).
++ *
++ * The numbers are tuning, not rules: RustWrathSouls.lua owns them and pushes them with
++ * `RWSouls.SetTuning` (the ALE method Player:SetRWSoulsTuning), so they stay live without a
++ * rebuild. The max stamina and max poise read S02-03's custom stats.
++ *
++ * The server is the authority for these checks, the client keeps its prediction: a reported hit
++ * is accepted only inside the attack window, within range and with stamina; a roll opens the
++ * i-frame window only with stamina. The Lua still decides what a strike's outcome means, but a
++ * "dodge" verdict is only honoured while the server's i-frame window covers it.
++ *
++ * World thread only (player update, Lua calls, login/logout), so no lock.
++ */
++namespace RustWrath
++{
++    struct SoulsTuning
++    {
++        int32 baseMaxStamina = 100;
++        int32 regenPerSecond = 20;
++        uint32 regenDelayMs = 750;
++        int32 rollCost = 25;
++        int32 hitCost = 10;
++        uint32 iframeMs = 600;
++        uint32 attackWindowMs = 350;
++        int32 basePoise = 100;
++        uint32 poiseRefillMs = 5000;
++        uint32 poiseBreakMs = 2000;
++        float hitRangeYards = 14.0f;
++        uint32 rowIntervalMs = 200;
++    };
++
++    class Souls
++    {
++    public:
++        static Souls& Instance();
++
++        /// Replaces a player's tuning (the values are clamped to sane ranges).
++        void SetTuning(Player* player, SoulsTuning const& tuning);
++
++        /// The core tick: regeneration and poise refill. `diff` is the update's ms.
++        void Update(Player* player, uint32 diff);
++
++        /// A roll began: spends its stamina and opens the i-frame window. False without stamina.
++        bool StartRoll(Player* player);
++
++        /// Whether the player is inside a roll's i-frame window right now.
++        [[nodiscard]] bool InIFrames(Player const* player) const;
++
++        /// A reported hit against `target`: false outside the attack window, out of range or
++        /// without stamina. On true it takes the stamina and closes the window.
++        bool ValidateHit(Player* player, Unit* target, int32 staminaCost);
++
++        /// A blow landed on the player: takes poise. True when that broke it.
++        bool TakeHit(Player* player, int32 damage);
++
++        /// Takes `amount` stamina (a sprint drain); false and nothing taken when short.
++        bool Spend(Player* player, int32 amount);
++
++        [[nodiscard]] int32 Stamina(Player const* player) const;
++        [[nodiscard]] int32 MaxStamina(Player const* player) const;
++        [[nodiscard]] int32 Poise(Player const* player) const;
++        [[nodiscard]] int32 MaxPoise(Player const* player) const;
++        [[nodiscard]] bool PoiseBroken(Player const* player) const;
++        /// Whether the player has Souls state (tuning was pushed, so Souls mode is on).
++        [[nodiscard]] bool Active(Player const* player) const { return Find(player) != nullptr; }
++        /// When the player's row last changed enough to be worth sending, for the sender.
++        [[nodiscard]] uint32 RowDueAt(Player const* player) const;
++        void MarkRowSent(Player const* player);
++
++        /// Drops the player's entry (logout).
++        void Clear(Player const* player);
++
++    private:
++        struct Entry
++        {
++            SoulsTuning tuning;
++            int32 stamina = 0;
++            int32 poise = 0;
++            bool initialized = false;
++            uint32 regenAt = 0;
++            uint32 iframeStart = 0;
++            uint32 iframeEnd = 0;
++            uint32 attackReadyAt = 0;
++            uint32 poiseRefillAt = 0;
++            uint32 poiseBrokenUntil = 0;
++            uint32 rowAt = 0;
++        };
++
++        Entry* Find(Player const* player);
++        Entry const* Find(Player const* player) const;
++        Entry& FindOrCreate(Player* player);
++        void Init(Player* player, Entry& entry);
++
++        std::unordered_map<uint64, Entry> _entries;
++    };
++}
++
++#endif
+-- 
+2.41.0.windows.3
+

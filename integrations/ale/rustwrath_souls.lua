@@ -51,8 +51,18 @@ Server -> client
   AURA <regen|guard|poise> <percent> <ms>   an alchemy modifier of our stamina regen, guard
                                 stamina cost or poise, in percent of normal, for <ms>; 100 or
                                 0 ms ends it (see "Alchemy hooks")
+  REFUSED <reason>              the server's Souls state refused a roll or a hit (its stamina
+                                pool, attack window or i-frame window): the stamina bar flashes
+  POISEBREAK                    the server's poise buffer broke
 
 ESTIMATE values are marked; tune them in play.
+
+S02-04: the server also keeps the stamina pool, its regeneration, the roll's i-frame window,
+the attack window and the poise buffer (mod-rustwrath, read and written here through the ALE
+RWSouls methods). Its numbers are RWSouls.TUNING below, pushed when a player turns Souls on, so
+they stay live. A reported hit is accepted only inside that window, in range and with stamina; a
+dodge verdict only inside the server's i-frame window. Without the methods (an older build) the
+wrappers are no-ops and this script behaves exactly as before.
 ]]
 
 -- The script's constants live in one table, so they take one of the main chunk's 200 locals (Lua's
@@ -206,6 +216,53 @@ K.CLEAVE = {
 }
 K.SINGLE_TARGET = { [2] = true, [16] = true, [18] = true, [19] = true }  -- bow, thrown, crossbow, wand
 K.UNARMED = { 0.30, 2 }
+
+-- S02-04: the server's Souls state (mod-rustwrath keeps it, the ALE RWSouls methods read and
+-- write it). The tuning below is pushed when a player turns Souls on, so the numbers stay live.
+-- On a build without the methods every wrapper is a no-op or answers "no objection", and the
+-- script runs exactly as before.
+RWSouls = RWSouls or {}
+RWSouls.TUNING = {
+    max_stamina = 100, regen_per_second = 20, regen_delay_ms = 750,
+    roll_cost = 25, hit_cost = 10, iframe_ms = 600, attack_window_ms = 350,
+    base_poise = 100, poise_refill_ms = 5000, poise_break_ms = 2000,
+    hit_range_yards = 14.0, row_interval_ms = 200,
+}
+function RWSouls.set_tuning(player)
+    if player.SetRWSoulsTuning then
+        player:SetRWSoulsTuning(RWSouls.TUNING)
+    end
+end
+function RWSouls.stamina(player)
+    if not player.GetRWSoulsStamina then
+        return nil
+    end
+    return player:GetRWSoulsStamina()
+end
+function RWSouls.start_roll(player)
+    if not player.StartRWSoulsRoll then
+        return true
+    end
+    return player:StartRWSoulsRoll()
+end
+function RWSouls.in_iframes(player)
+    if not player.InRWSoulsIFrames then
+        return true
+    end
+    return player:InRWSoulsIFrames()
+end
+function RWSouls.validate_hit(player, target, cost)
+    if not player.ValidateRWSoulsHit then
+        return true
+    end
+    return player:ValidateRWSoulsHit(target, cost or RWSouls.TUNING.hit_cost)
+end
+function RWSouls.take_hit(player, damage)
+    if not player.TakeRWSoulsHit then
+        return false
+    end
+    return player:TakeRWSoulsHit(damage)
+end
 
 -- Players in Souls mode, by guid string: { guid, sprint_rate, hit_second, hits }.
 local souls = {}
@@ -1470,6 +1527,12 @@ local function on_hit(player, state, fields)
     while #units > cap do
         table.remove(units)
     end
+    -- S02-04: the server accepts the swing only inside its attack window, in range and with
+    -- stamina; refused, nothing lands and the client's bar flashes.
+    if not RWSouls.validate_hit(player, units[1], RWSouls.TUNING.hit_cost) then
+        send(player, "REFUSED\tstamina")
+        return
+    end
     local share = shares(units, c)
     -- The strike's bonus goes to the reported creatures its own hit landed on (Cleave: two), or to
     -- the nearest one when it struck none of them (its target unreported, or dodged).
@@ -1590,6 +1653,17 @@ local function on_verdict(player, fields)
         local strike = m.strike
         if strike and strike.id == id and strike.victim_key == k then
             if outcome == "hit" or outcome == "guard" or outcome == "parry" or outcome == "dodge" or outcome == "miss" then
+                -- S02-04: a dodge is honoured only inside the server's i-frame window; outside
+                -- it the blow is a hit. A non-dodged blow takes the poise buffer.
+                if outcome == "dodge" and not RWSouls.in_iframes(player) then
+                    outcome = "hit"
+                    send(player, "REFUSED\tiframes")
+                end
+                if outcome == "hit" or outcome == "guard" then
+                    if RWSouls.take_hit(player, 20) then
+                        send(player, "POISEBREAK")
+                    end
+                end
                 strike.verdict = outcome
                 -- A parry carries how long the strike waited inside its window; the client sends
                 -- it so the server can tell a read (perfect) from an early press.
@@ -2028,6 +2102,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
                 sender:AttackStop()
                 trace("mode on for %s", k)
             end
+            RWSouls.set_tuning(sender)
             send(sender, "MODE\t1")
             announce_peer(sender, souls[k])
             send_load(sender, souls[k], true)
@@ -2046,7 +2121,14 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         announce_peer(sender, state)
     elseif state and verb == "ROLL" then
         local rate = tonumber(fields[2]) or 0
+        local was = state.roll
         state.roll = rate > 0 and math.min(math.max(rate, ROLL_RATE_MIN), ROLL_RATE_MAX) or nil
+        -- S02-04: a new roll is checked by the server, which spends the stamina and opens the
+        -- i-frame window. Refused (no stamina), the speed-up is dropped too and the bar flashes.
+        if state.roll and not was and RWSouls.start_roll(sender) == false then
+            state.roll = nil
+            send(sender, "REFUSED\tstamina")
+        end
         if state.roll then
             broke_cover(sender, state)
         end

@@ -1,8 +1,9 @@
 # S02-01 — RustWrath channel: our own client <-> server packets
 
-Status: ready-for-agent (server part A: DeepSeek; client part B: ClaudeJr if Pi has tokens, else
-DeepSeek after A). Owner asked 2026-12-09: "do all besides modules, begin from RW channel".
-Rules: S01-00 (dev tree, no builds, patches exported, note). Plan: `docs/architecture/server-rebuild-1.md`.
+Status: done, landed on main at 307a2cb67 (server patch and client; CI 48209362318). Agents:
+DeepSeek (server part A), ClaudeJr (client part B). Owner asked 2026-12-09: "do all besides
+modules, begin from RW channel". Rules: S01-00 (dev tree, no builds, patches exported, note).
+Plan: `docs/architecture/server-rebuild-1.md`.
 
 ## Why
 

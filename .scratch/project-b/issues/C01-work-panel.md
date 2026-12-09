@@ -1,7 +1,7 @@
 # C01 — Crafting Work Panel (phase 1 of docs/architecture/crafting-synthesis.md)
 
-Status: ready-for-agent (DeepSeek, after S02-01 client). Owner 2026-12-09: replace the Anvil and
-Sewing timing bars with the Work Panel, keep timing as the press of the risky actions.
+Status: done, landed on main (2026-12-09). Agent: DeepSeek (OpenCode). Owner 2026-12-09: replace
+the Anvil and Sewing timing bars with the Work Panel, keep timing as the press of the risky actions.
 
 ## Done already (coordinator)
 
