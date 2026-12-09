@@ -198,7 +198,9 @@ The open question was how moving and casting coexist.
     the player had comes back afterwards.
 - **HUD:** an icon left of the stamina bar shows the selected slot's spell icon (`Spell.dbc` →
   `SpellIcon.dbc`), the slot number as `n/count`, and a cooldown sweep from the client's own
-  cooldown state. It is hidden without a catalyst or with no spells slotted.
+  cooldown state. It is hidden without a catalyst or with no spells slotted. As built it is
+  UI-layer XML (`assets/ui/SpellSlots.xml`), not a Bevy node, so it gets `GetSpellTexture` and
+  `GetSpellCooldown` for free; 40 px, left of the stamina bar.
 
 ### Server C++ (next server batch, item for the owner)
 
@@ -206,19 +208,30 @@ The open question was how moving and casting coexist.
   Souls mode is on, and off at `MODE 0` and logout.
 - **Core patch:** for a player with the flag on and `MOVEMENTFLAG_WALKING` set, the movement checks
   that cancel a cast or channel are skipped:
-  - `Spell::prepare`, `Spell::update`, `Spell::CheckCast`'s moving check.
+  - `Spell::prepare` and `Spell::update`. (`Spell::CheckCast`'s moving check covers only
+    auto-repeat and seated spells, so it was left as it is.)
   - The channel's `AURA_INTERRUPT_FLAG_MOVE` removal, on relocation.
   - Running, jumping and falling still cancel.
 - The script answers `HELLO` with `WALKCAST 1` only when `Player.SetWalkCast` exists, so a server
   without the batch keeps the planted feet.
 
-### Protocol additions (`RWSOULS`)
+### Protocol (`RWCAST`, as built 2026-12-10)
+
+Changed in recon: the lines got their own prefix, `RWCAST`, so the Souls script and the client's
+`RWSOULS` parser stay untouched. The client's chat tap copies an `RWCAST` line for Rust and lets
+it through, so the UI layer sees it as `CHAT_MSG_ADDON`. The server owns the selection (one truth
+for the widget and Rust; it survives a relog) and tags each slotted spell with its target kind, so
+the client needs no `Spell.dbc` lookup. TAB-separated, an addon whisper to oneself:
 
 | Direction | Line | Meaning |
 |---|---|---|
-| server → client | `SLOTS <count> <ids>` | slot count and the spell in each slot (0 empty) |
-| server → client | `WALKCAST 1` | the server can hold a walking cast |
-| client → server | `SLOTS?` | ask again (sent at HELLO; the server also pushes) |
+| client → server | `HELLO` | once per character, while the Souls link is up. The answer is `SLOTS`, then `WALKCAST 1` if `Player.SetWalkCast` exists |
+| client → server | `SELECT <slot>` | the cycle key's choice; stored (clamped to the unlocked slots) and echoed as `SLOTS` |
+| server → client | `SLOTS <count> <selected> <catalyst 0\|1> <id:kind,...>` | always the full state; `count` entries, an empty slot `0:-`. Kinds: `h` harmful unit, `f` friendly unit or self, `g` ground, `s` no target. `catalyst` is 1 in Souls mode with a staff in the main hand or a wand in the ranged slot. A malformed line is dropped whole |
+| server → client | `WALKCAST <0\|1>` | the server holds a walking cast |
+
+`SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
+(the script reads `RWSOULS MODE` itself, read-only).
 
 ## Left to the builder
 
