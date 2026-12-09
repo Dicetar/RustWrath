@@ -59,5 +59,7 @@ script reload.
 
 ## Left for later
 
-- Client pass: dedicated telegraphs for leap, grab and shockwave, and a tier marker on nameplates.
-- Escort packs (a boss promoting two neighbours as minions, as Diablo's rare packs).
+Batch 2 ([promoted-creatures-batch-2.md](promoted-creatures-batch-2.md), agreed 2026-12-09) covers
+telegraphs and tier marks (server-drawn, no client pass), escort packs, elemental affixes and
+bounties. Still later: a nameplate tier marker (needs a client build), Nemesis bosses that
+remember and hunt the player, flee/enrage/ambush behaviour.
