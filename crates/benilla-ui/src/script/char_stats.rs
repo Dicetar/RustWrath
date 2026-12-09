@@ -272,8 +272,6 @@ pub struct InvSlotView {
     /// The resolved enchant slots in slot order. An inspected player's record has all 7 too, but
     /// vmangos fills only PERM and TEMP (`Player.cpp:10594-10595`).
     pub enchants: Vec<super::EnchantView>,
-    /// S02-02: the RustWrath item level bonus from the server's item data row, 0 for none.
-    pub rw_item_level_bonus: u32,
     /// The instance's remaining lifetime in ms; `None` without a timer.
     pub duration_ms: Option<u64>,
     /// `ITEM_FIELD_DURATION`, as [`super::container::ContainerSlot::field_duration`].
