@@ -32,8 +32,8 @@ crates `benilla-app` and `benilla-souls`.
   `RUSTWRATH_WEAPON_MOVESETS`. Its `save` is local, so stone and NPC writes use
   `REPLACE INTO rw_weapon_traits` with all six columns, then update the cached row through
   `rw_weapon_traits(guid)`.
-- Item entries: 861010 Common Skill Stone, 861011 Common Attunement Stone, 861012 Skill Stone
-  (named, stackable 1), 861013 Attunement Stone (named, stackable 1). 861000 belongs to
+- Item entries: 861020 Common Skill Stone, 861021 Common Attunement Stone, 861022 Skill Stone
+  (named, stackable 1), 861023 Attunement Stone (named, stackable 1). 861000 belongs to
   movesets.
 - Gossip menu ids: 920720 for the stones, 920721 for the NPC.
 
@@ -293,7 +293,7 @@ send("SKILL_START\t1\tmain"); assert(last_reply() == "SKILL\t1\tOK\t8000"); asse
   - Drops: an elite (`IsElite`) drops a named stone with 4 % chance, a promoted creature 25 %.
     The stone comes from the pool entries whose `types` contain `killed:GetCreatureType()`,
     through `W.give_named_stone(player, kind, id)`.
-- **`W.give_named_stone(player, kind, id) -> item|nil`** adds 861012 or 861013 and writes its
+- **`W.give_named_stone(player, kind, id) -> item|nil`** adds 861022 or 861023 and writes its
   row (`moveset=''`, `skill` or `attunement` set). The item guid comes from
   `player:AddItem(...)`'s return.
 - **Backfill.** Rows the movesets script saved before this script existed have `skill = 0`. On
@@ -303,7 +303,7 @@ send("SKILL_START\t1\tmain"); assert(last_reply() == "SKILL\t1\tOK\t8000"); asse
 
 - [ ] **Step 1: Write the failing tests.**
   - Login sends 13 `weapon_skill` rows and 11 `weapon_attunement` rows.
-  - A promoted kill with `math.random` stubbed to 0 gives one 861012 or 861013, with a REPLACE
+  - A promoted kill with `math.random` stubbed to 0 gives one 861022 or 861023, with a REPLACE
     for its guid where `moveset ''`.
   - The on-roll hook within 120 s of that kill gives a named skill.
 - [ ] **Step 2: Run it and make sure it fails.** Expected: FAIL.
@@ -318,11 +318,11 @@ send("SKILL_START\t1\tmain"); assert(last_reply() == "SKILL\t1\tOK\t8000"); asse
 - Test: extend `weapon_skills_test.lua`.
 
 **Interfaces:**
-- **`ensure_items()`** inserts and live-loads 861010–861013, as `ensure_stone` does in the
+- **`ensure_items()`** inserts and live-loads 861020–861023, as `ensure_stone` does in the
   movesets script:
   - use spell 18282, display 6851 or similar;
   - stackable 20 for common stones, 1 for named ones;
-  - prices: 861010 sells for 50000 copper, 861011 for 20000;
+  - prices: 861020 sells for 50000 copper, 861021 for 20000;
   - it runs from `CreateLuaEvent(…, 1000, 1)`;
   - it registers `ITEM_ON_USE` for all four, returning false;
   - the commons go on weapon merchants through the movesets vendor query.
@@ -339,10 +339,10 @@ send("SKILL_START\t1\tmain"); assert(last_reply() == "SKILL\t1\tOK\t8000"); asse
     spent.
 
 - [ ] **Step 1: Write the failing tests.**
-  - Using 861010 with a dagger in the main hand lists exactly the common skills that fit
+  - Using 861020 with a dagger in the main hand lists exactly the common skills that fit
     `dagger` (1, 3, 4, 5).
   - Confirming sets `skill` and removes one stone.
-  - Using 861012 (row: `skill = 7`, Frost Lunge) on a `blunt-2h` weapon refuses, and the stone
+  - Using 861022 (row: `skill = 7`, Frost Lunge) on a `blunt-2h` weapon refuses, and the stone
     stays.
   - Using a stone with empty hands shows only Close and spends nothing.
   - Two items are added to each vendor list.
@@ -384,8 +384,8 @@ send("SKILL_START\t1\tmain"); assert(last_reply() == "SKILL\t1\tOK\t8000"); asse
 
 - [ ] **Step 1: Write the failing tests.**
   - The NPC spawns once per innkeeper, and a reload spawns no second one.
-  - Extracting a weapon with `skill = 9`, `attunement = 6` removes it and gives one 861012 row
-    (`skill = 9`) and one 861013 row (`attunement = 6`).
+  - Extracting a weapon with `skill = 9`, `attunement = 6` removes it and gives one 861022 row
+    (`skill = 9`) and one 861023 row (`attunement = 6`).
   - Extracting with both columns 0 isn't offered.
   - `post_lead` with `types {1}` queries `ct.type IN (1)` and stores `stone = 'skill:9'`.
   - Paying that bounty gives the stone and no catalyst.
