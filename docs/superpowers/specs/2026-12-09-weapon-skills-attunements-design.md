@@ -224,7 +224,7 @@ skill distinct. "All melee" means every moveset group.
   It also skips armour.
 - If a kit lacks the named clip, the client falls back to `Heavy1`. *(My call.)*
 - A pose-only skill plays `GuardCounter`'s first 0.6 s, as a short "brace" with no hit window.
-- Common skills roll 85 % of the time, named skills 15 %. A roll only draws skills that fit the
+- On a random drop or craft, common skills roll 95 % of the time and named skills 5 % (owner: extraction is unlimited, so named rolls are rare). A roll only draws skills that fit the
   weapon's group.
 
 ## Stones and sources
@@ -262,7 +262,7 @@ skill distinct. "All melee" means every moveset group.
     posting and promoting code, at most one at a time, for 24 h.
   - **Extract:** pick a weapon in your bags. The weapon is destroyed, after a confirm. You get a
     named Skill Stone of its skill and a named Attunement Stone of its attunement, if either is
-    set (Standard gives none).
+    set (Standard gives none). No limit on which weapons (owner, 2026-12-09).
   - **Buy common stones**, the same as the vendor.
 
 ## Order with the sibling sessions
@@ -287,7 +287,7 @@ skill distinct. "All melee" means every moveset group.
   `rustwrath_forge.lua`.
 - The movesets session rolls the moveset. This script sets the skill and attunement through
   that session's `rw_weapon_traits_on_roll` hook, in the same insert.
-- Attunement odds: Standard 55 %, Heavy, Keen and Quality 10 % each, and the named ones 15 %
+- Attunement odds: Standard 60 %, Heavy, Keen and Quality 11.67 % each, and the named ones 5 %
   split evenly.
 - A boss's dropped weapon always rolls a named skill.
 - Weapons already in the world get a roll the first time they are equipped.
