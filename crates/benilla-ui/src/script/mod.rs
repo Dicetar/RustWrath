@@ -70,7 +70,7 @@ mod posthook;
 mod secure;
 mod target;
 mod wrath_arena_team;
-pub use wrath_arena_team::{WrathArenaTeamMemberView, WrathArenaTeamView};
+pub use wrath_arena_team::{WrathArenaTeamMemberView, WrathArenaTeamNotice, WrathArenaTeamView};
 mod wrath_aura;
 mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};

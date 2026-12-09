@@ -652,6 +652,55 @@ pub enum WrathScopedCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_ARENA_TEAM_ROSTER` (`ArenaTeamHandler.cpp:64`), scoped to the active Wrath world.
+    ArenaTeamRoster {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_INVITE` (`ArenaTeamHandler.cpp:86`), scoped to the active Wrath world.
+    ArenaTeamInviteByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_ACCEPT` (`ArenaTeamHandler.cpp:170`), scoped to the active Wrath world.
+    AcceptArenaTeam {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_DECLINE` (`ArenaTeamHandler.cpp:203`), scoped to the active Wrath world.
+    DeclineArenaTeam {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_LEAVE` (`ArenaTeamHandler.cpp:211`), scoped to the active Wrath world.
+    ArenaTeamLeave {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_REMOVE` (`ArenaTeamHandler.cpp:300`), scoped to the active Wrath world.
+    ArenaTeamUninviteByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_DISBAND` (`ArenaTeamHandler.cpp:268`), scoped to the active Wrath world.
+    ArenaTeamDisband {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_LEADER` (`ArenaTeamHandler.cpp:365`), scoped to the active Wrath world.
+    ArenaTeamSetLeaderByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
 }
 
 /// One stored `WrapScript` body. `event::fire` runs it around the wrapped widget script in the

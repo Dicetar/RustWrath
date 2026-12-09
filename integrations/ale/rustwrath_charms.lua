@@ -1,0 +1,834 @@
+--[[
+RustWrath charms: Diablo 2-style charms that give stats while they sit in a Charm Pouch. ALE
+(Eluna) Lua 5.2, live: no core rebuild, no restart, no client build.
+Design: docs/superpowers/specs/2026-12-10-charms-design.md.
+
+- Items 861030-861042 (charms, unique charms, pouches) are created in the world DB on load and
+  made live through the rw_native bridge. The pouches are soul bags; charms carry the soul-shard
+  bag family, so the server's own bag rule keeps everything else out of a pouch.
+- A charm's rolls are its own enchant ids, written into its property enchant slots 7-11 when it is
+  made (as rustwrath_forge.lua writes its quality enchants: ALE's SetEnchantment stops at slot 6).
+  The rows are name-only spellitemenchantment_dbc rows 101000+, so the tooltip shows each roll.
+- Only the biggest equipped pouch counts. Its charms are summed per stat; each stat is one hidden,
+  passive, stacking aura (spell_dbc 861030-861043, one stack per point), re-applied when the pouch
+  changes (a 1.5 s signature poll: ALE has no bag-move event), at login and on `.charms`.
+- Charm-only specials are read by other scripts: RustWrathCharms.special(player, key) returns whole
+  percent points. This script applies catalyst_find and wanderer_gold itself on wanderer kills.
+- Drops: wanderer kills (RUSTWRATH_SOULS_BOSSES.killed), read one tick after the kill.
+
+Needs rw_native_bridge.lua and rustwrath_enchant_rows.lua (the aura spells are cloned through
+RW_ENCHANT_ROWS.ensure_spells); rustwrath_souls_bosses.lua for drops.
+Install: copy into the server's run\lua_scripts beside the other rustwrath_* files.
+]]
+
+RustWrathCharms = RustWrathCharms or {}
+local M = RustWrathCharms
+
+local K = {
+    TRACE = false,
+    POLL_MS = 1500,
+    ITEM = { small = 861030, large = 861031, grand = 861032, pouch = 861040, pouch9 = 861041, pouch12 = 861042 },
+    UNIQUE_FIRST = 861033, UNIQUE_LAST = 861035,
+    ENCHANT_FIRST = 101000,
+    -- Whole-pouch bag-family rule: container subclass 1 (soul bag) takes BagFamily 4 items only.
+    BAG_FAMILY = 4,
+    -- Property enchant slots 7-11: ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END 6 + 0x10), slot s at + s*3.
+    FIELD_SLOT_0 = 6 + 0x10, FIRST_SLOT = 7, LAST_SLOT = 11,
+    BAG_SLOT_FIRST = 19, BAG_SLOT_LAST = 22, INVENTORY_SLOT_BAG_0 = 255,
+    -- Drops per wanderer tier: { charm kind, chance }, unique chance, pouch chances.
+    DROPS = {
+        rare = { charm = "small", chance = 0.25, unique = 0, pouch9 = 0, pouch12 = 0 },
+        elite = { charm = "large", chance = 0.40, unique = 0.005, pouch9 = 0.02, pouch12 = 0 },
+        boss = { charm = "grand", chance = 0.75, unique = 0.02, pouch9 = 0.05, pouch12 = 0.02 },
+    },
+    -- Stat counts per charm kind: { plain stats, specials }.
+    SHAPE = { small = { 1, 0 }, large = { 2, 0 }, grand = { 2, 1 } },
+    -- Wanderer gold: the bonus is pct of max(creature gold, GOLD_PER_LEVEL x level) x (1 + rank).
+    GOLD_PER_LEVEL = 10,
+    RANK = { rare = 1, elite = 2, boss = 3 },
+    LEVEL_CURVE = 1.2,
+    PLAYER_EVENT_ON_LOGIN = 3, PLAYER_EVENT_ON_LOGOUT = 4, PLAYER_EVENT_ON_KILL_CREATURE = 7,
+    PLAYER_EVENT_ON_COMMAND = 42,
+    TAG = "|cff1eff00[Charms]|r ",
+}
+M.K = K
+
+local function log(fmt, ...)
+    PrintInfo("[rustwrath_charms] " .. string.format(fmt, ...))
+end
+
+local function trace(fmt, ...)
+    if K.TRACE then
+        log(fmt, ...)
+    end
+end
+
+-- Stats ------------------------------------------------------------------------------------------
+-- Append only: an enchant id is the stat's base (laid out from this order) + value - 1, and an
+-- aura spell id is fixed per stat. Reordering would change what existing charms mean.
+-- `max`: top value at level 80 (plain stats) or the top of the range (specials, `lo` the bottom).
+-- `unit`: what one point is worth. `aura`: { aura type, misc value }, `aura2` a second effect.
+-- `unique`: only uniques roll it. `special`: a charm-only special (grand charms and uniques).
+local MAGIC, ALL_SCHOOLS = 126, 127
+M.STATS = {
+    { key = "str", text = "+%d Strength", max = 14, spell = 861030, aura = { 29, 0 } },
+    { key = "agi", text = "+%d Agility", max = 14, spell = 861031, aura = { 29, 1 } },
+    { key = "sta", text = "+%d Stamina", max = 14, spell = 861032, aura = { 29, 2 } },
+    { key = "int", text = "+%d Intellect", max = 14, spell = 861033, aura = { 29, 3 } },
+    { key = "spi", text = "+%d Spirit", max = 14, spell = 861034, aura = { 29, 4 } },
+    -- SPELL_AURA_MOD_RATING: a mask of combat ratings (melee, ranged, spell).
+    { key = "crit", text = "+%d Critical Strike Rating", max = 14, spell = 861035, aura = { 189, 1792 } },
+    { key = "haste", text = "+%d Haste Rating", max = 14, spell = 861036, aura = { 189, 917504 } },
+    { key = "hit", text = "+%d Hit Rating", max = 12, spell = 861037, aura = { 189, 224 } },
+    { key = "ap", text = "+%d Attack Power", max = 14, unit = 2, spell = 861038, aura = { 99, 0 }, aura2 = { 124, 0 } },
+    { key = "sp", text = "+%d Spell Power", max = 16, spell = 861039, aura = { 13, MAGIC }, aura2 = { 135, ALL_SCHOOLS } },
+    { key = "armor", text = "+%d Armor", max = 14, unit = 10, spell = 861040, aura = { 22, 1 } },
+    { key = "health", text = "+%d Health", max = 14, unit = 10, spell = 861041, aura = { 34, 0 } },
+    { key = "mp5", text = "+%d Mana per 5 sec.", max = 6, spell = 861042, aura = { 85, 0 } },
+    { key = "resist", text = "+%d All Resistances", max = 10, spell = 861043, aura = { 22, MAGIC } },
+    { key = "all", text = "+%d All Stats", max = 14, unique = true, adds = { "str", "agi", "sta", "int", "spi" } },
+    { key = "attune_4", text = "+%d%% Magic attunement", special = true, lo = 2, max = 5 },
+    { key = "attune_5", text = "+%d%% Cold attunement", special = true, lo = 2, max = 5 },
+    { key = "attune_6", text = "+%d%% Fire attunement", special = true, lo = 2, max = 5 },
+    { key = "attune_7", text = "+%d%% Sacred attunement", special = true, lo = 2, max = 5 },
+    { key = "attune_8", text = "+%d%% Lightning attunement", special = true, lo = 2, max = 5 },
+    { key = "skill_cost", text = "Weapon skills cost %d%% less mana", special = true, lo = 5, max = 12 },
+    { key = "skill_cooldown", text = "Weapon skill cooldowns %d%% shorter", special = true, lo = 4, max = 10 },
+    { key = "catalyst_find", text = "%d%% more catalysts and Memory Stones from wanderers", special = true, lo = 10, max = 25 },
+    { key = "stance_damage", text = "+%d%% stance damage", special = true, lo = 3, max = 8 },
+    { key = "wanderer_gold", text = "%d%% more gold from wanderers", special = true, lo = 15, max = 40 },
+}
+
+M.BY_KEY = {}
+do
+    local base = K.ENCHANT_FIRST
+    for i, s in ipairs(M.STATS) do
+        s.index = i
+        s.unit = s.unit or 1
+        s.base = base
+        base = base + s.max
+        M.BY_KEY[s.key] = s
+    end
+    M.ENCHANT_LAST = base - 1
+end
+
+-- The enchant id of `value` points of stat `key`, or nil out of range.
+function M.enchant_id(key, value)
+    local s = M.BY_KEY[key]
+    if not s or value < 1 or value > s.max then
+        return nil
+    end
+    return s.base + value - 1
+end
+
+-- The stat and value an enchant id stands for, or nil for a foreign id.
+function M.decode(id)
+    if type(id) ~= "number" or id < K.ENCHANT_FIRST or id > M.ENCHANT_LAST then
+        return nil
+    end
+    for _, s in ipairs(M.STATS) do
+        if id < s.base + s.max then
+            return s, id - s.base + 1
+        end
+    end
+    return nil
+end
+
+-- The tooltip text of `value` points of a stat.
+function M.text(s, value)
+    return string.format(s.text, value * s.unit)
+end
+
+-- Rolls -----------------------------------------------------------------------------------------
+
+-- The top value of a plain stat at `level`: ceil(max x (level / 80)^curve), at least 1.
+function M.top(s, level)
+    if s.special then
+        return s.max
+    end
+    local f = (math.max(1, math.min(80, tonumber(level) or 1)) / 80) ^ K.LEVEL_CURVE
+    return math.max(1, math.min(s.max, math.ceil(s.max * f)))
+end
+
+-- One value of stat `s` at `level`: uniform from the bottom to the top; `high` rolls the top
+-- (plain stats) or the top half (specials), as uniques do.
+function M.value(s, level, high, rnd)
+    rnd = rnd or math.random
+    local top = M.top(s, level)
+    local lo = s.special and s.lo or math.max(1, math.ceil(top / 2))
+    if high then
+        if not s.special then
+            return top
+        end
+        lo = math.max(lo, math.ceil((lo + top) / 2))
+    end
+    return rnd(lo, top)
+end
+
+-- Draws `n` distinct stats from `pool` (a list of stat entries), skipping keys already in `used`.
+local function draw(pool, n, used, rnd)
+    local free = {}
+    for _, s in ipairs(pool) do
+        if not used[s.key] then
+            free[#free + 1] = s
+        end
+    end
+    local picked = {}
+    for _ = 1, n do
+        if #free == 0 then
+            break
+        end
+        local i = rnd(1, #free)
+        picked[#picked + 1] = free[i]
+        used[free[i].key] = true
+        table.remove(free, i)
+    end
+    return picked
+end
+
+local PLAIN, SPECIALS = {}, {}
+for _, s in ipairs(M.STATS) do
+    if s.special then
+        SPECIALS[#SPECIALS + 1] = s
+    elseif not s.unique then
+        PLAIN[#PLAIN + 1] = s
+    end
+end
+
+-- The unique charms: entry, name, description, and their stats (a list of keys; "attune" is one
+-- random attunement).
+M.UNIQUES = {
+    { entry = 861033, name = "Tyrant's Heart", stats = { "all", "crit", "stance_damage", "wanderer_gold" } },
+    { entry = 861034, name = "Wanderer's Eye", stats = { "sta", "haste", "catalyst_find", "wanderer_gold" } },
+    { entry = 861035, name = "Stormbound Sigil", stats = { "attune", "sp", "ap", "skill_cost", "skill_cooldown" } },
+}
+local UNIQUE_BY_ENTRY = {}
+for _, u in ipairs(M.UNIQUES) do
+    UNIQUE_BY_ENTRY[u.entry] = u
+end
+
+-- A charm's rolls: a list of { key, value } (at most five: slots 7-11). `kind` is small, large,
+-- grand, or a unique's entry.
+function M.roll(kind, level, rnd)
+    rnd = rnd or math.random
+    local out = {}
+    local u = UNIQUE_BY_ENTRY[kind]
+    if u then
+        for _, key in ipairs(u.stats) do
+            if key == "attune" then
+                key = "attune_" .. rnd(4, 8)
+            end
+            local s = M.BY_KEY[key]
+            out[#out + 1] = { key = key, value = M.value(s, level, true, rnd) }
+        end
+        return out
+    end
+    local shape = K.SHAPE[kind]
+    if not shape then
+        return out
+    end
+    local used = {}
+    for _, s in ipairs(draw(PLAIN, shape[1], used, rnd)) do
+        out[#out + 1] = { key = s.key, value = M.value(s, level, false, rnd) }
+    end
+    for _, s in ipairs(draw(SPECIALS, shape[2], used, rnd)) do
+        out[#out + 1] = { key = s.key, value = M.value(s, level, false, rnd) }
+    end
+    return out
+end
+
+-- Items ------------------------------------------------------------------------------------------
+
+local function is_charm(entry)
+    return entry == K.ITEM.small or entry == K.ITEM.large or entry == K.ITEM.grand
+        or (entry >= K.UNIQUE_FIRST and entry <= K.UNIQUE_LAST)
+end
+M.is_charm = is_charm
+
+local POUCH_SLOTS = { [K.ITEM.pouch] = 6, [K.ITEM.pouch9] = 9, [K.ITEM.pouch12] = 12 }
+M.POUCH_SLOTS = POUCH_SLOTS
+
+local CHARM_NOTE = "Counts only while it sits in a Charm Pouch."
+-- { entry, name, quality, display source item, sell price, kind }. Display ids are read from
+-- stock items at load (fallback: the Soul Shard's).
+local ITEMS = {
+    { entry = K.ITEM.small, name = "Small Charm", quality = 2, look = 1705, sell = 500, charm = true },
+    { entry = K.ITEM.large, name = "Large Charm", quality = 3, look = 1529, sell = 1500, charm = true },
+    { entry = K.ITEM.grand, name = "Grand Charm", quality = 4, look = 7910, sell = 5000, charm = true },
+    { entry = 861033, name = "Tyrant's Heart", quality = 5, look = 12363, sell = 10000, charm = true, unique = true },
+    { entry = 861034, name = "Wanderer's Eye", quality = 5, look = 12361, sell = 10000, charm = true, unique = true },
+    { entry = 861035, name = "Stormbound Sigil", quality = 5, look = 12800, sell = 10000, charm = true, unique = true },
+    { entry = K.ITEM.pouch, name = "Charm Pouch", quality = 1, look = 22243, sell = 100, slots = 6 },
+    { entry = K.ITEM.pouch9, name = "Large Charm Pouch", quality = 2, look = 21340, sell = 2500, slots = 9 },
+    { entry = K.ITEM.pouch12, name = "Grand Charm Pouch", quality = 3, look = 21341, sell = 10000, slots = 12 },
+}
+M.ITEMS = ITEMS
+
+local function sql_text(s)
+    return "'" .. tostring(s):gsub("'", "''") .. "'"
+end
+
+local function display_of(entry)
+    local q = WorldDBQuery("SELECT `displayid` FROM `item_template` WHERE `entry` = " .. entry)
+    return q and q:GetUInt32(0) or nil
+end
+
+-- The INSERT for one item row (exposed for the test).
+function M.item_sql(it, display)
+    local class, subclass, inv, family, slots, stack, maxcount, text
+    if it.slots then
+        class, subclass, inv, family, slots, stack, maxcount = 1, 1, 18, 0, it.slots, 1, 0
+        text = "Holds charms. Only the charms in your biggest Charm Pouch count."
+    else
+        class, subclass, inv, family, slots, stack = 15, 4, 0, K.BAG_FAMILY, 0, 1
+        maxcount = it.unique and 1 or 0
+        text = it.unique and ("Unique. Only one unique charm counts. " .. CHARM_NOTE) or CHARM_NOTE
+    end
+    return string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`, `SoundOverrideSubclass`,"
+        .. " `name`, `displayid`, `Quality`, `BuyCount`, `BuyPrice`, `SellPrice`, `InventoryType`,"
+        .. " `AllowableClass`, `AllowableRace`, `ItemLevel`, `maxcount`, `stackable`, `ContainerSlots`,"
+        .. " `BagFamily`, `bonding`, `description`, `Material`)"
+        .. " VALUES (%d, %d, %d, -1, %s, %d, %d, 1, %d, %d, %d, -1, -1, 1, %d, %d, %d, %d, 0, %s, %d)",
+        it.entry, class, subclass, sql_text(it.name), display or 0, it.quality, it.sell * 4, it.sell, inv,
+        maxcount, stack, slots, family, sql_text(text), it.slots and 8 or 4)
+end
+
+local function ensure_items()
+    local made, loaded = 0, 0
+    local fallback = display_of(6265) or 0
+    for _, it in ipairs(ITEMS) do
+        if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. it.entry) then
+            WorldDBQuery(M.item_sql(it, display_of(it.look) or fallback))
+            made = made + 1
+        end
+        if not GetItemTemplate(it.entry) then
+            local ok, why = rw_native_apply("item_template", it.entry)
+            if not ok then
+                return nil, string.format("item %d: %s", it.entry, tostring(why))
+            end
+            loaded = loaded + 1
+        end
+    end
+    return made, loaded
+end
+
+-- Enchant rows: name-only, one per stat and value.
+local function ensure_enchants()
+    local want = M.ENCHANT_LAST - K.ENCHANT_FIRST + 1
+    local q = WorldDBQuery(string.format("SELECT COUNT(*) FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN %d AND %d",
+        K.ENCHANT_FIRST, M.ENCHANT_LAST))
+    local have = q and q:GetUInt32(0) or 0
+    if have >= want then
+        return 0
+    end
+    local values = {}
+    for _, s in ipairs(M.STATS) do
+        for v = 1, s.max do
+            values[#values + 1] = string.format("(%d, %s, 16712190, 0)", s.base + v - 1, sql_text(M.text(s, v)))
+        end
+    end
+    WorldDBQuery("INSERT IGNORE INTO `spellitemenchantment_dbc` (`ID`, `Name_Lang_enUS`, `Name_Lang_Mask`, `MinLevel`)"
+        .. " VALUES " .. table.concat(values, ", "))
+    local ok, why = rw_native_apply_range("spellitemenchantment_dbc", K.ENCHANT_FIRST, M.ENCHANT_LAST)
+    if not ok then
+        -- One at a time; a row an earlier load made live is "already loaded".
+        for id = K.ENCHANT_FIRST, M.ENCHANT_LAST do
+            local one, w = rw_native_apply("spellitemenchantment_dbc", id)
+            if not one and not tostring(w):find("already loaded", 1, true) then
+                return nil, string.format("enchant %d: %s (range: %s)", id, tostring(w), tostring(why))
+            end
+        end
+    end
+    return want - have
+end
+
+-- Aura spells: cloned from the seeded "Self All Stats" shell, hidden, passive, stacking to 255.
+local SHELL_SELF_AURA = 851500
+local SPELL_FIRST, SPELL_LAST = 861030, 861043
+
+function M.spell_list()
+    local list = {}
+    for _, s in ipairs(M.STATS) do
+        if s.spell then
+            local set = {
+                Attributes = "(`Attributes` | 64 | 128)", -- PASSIVE, DO_NOT_DISPLAY
+                AttributesEx3 = "(`AttributesEx3` | 1048576)", -- DEATH_PERSISTENT
+                DurationIndex = "21", CumulativeAura = "255", Targets = "0",
+                Effect_1 = "6", EffectAura_1 = tostring(s.aura[1]), EffectMiscValue_1 = tostring(s.aura[2]),
+                EffectBasePoints_1 = tostring(s.unit - 1), EffectDieSides_1 = "1",
+                EffectRealPointsPerLevel_1 = "0", ImplicitTargetA_1 = "1", ImplicitTargetB_1 = "0",
+            }
+            if s.aura2 then
+                set.Effect_2 = "6"
+                set.EffectAura_2 = tostring(s.aura2[1])
+                set.EffectMiscValue_2 = tostring(s.aura2[2])
+                set.EffectBasePoints_2 = tostring(s.unit - 1)
+                set.EffectDieSides_2 = "1"
+                set.EffectRealPointsPerLevel_2 = "0"
+                set.ImplicitTargetA_2 = "1"
+                set.ImplicitTargetB_2 = "0"
+            end
+            list[#list + 1] = { id = s.spell, name = "Charm " .. s.key, shell = SHELL_SELF_AURA, set = set }
+        end
+    end
+    return list
+end
+
+local READY = false
+
+local function ensure()
+    if type(rw_native_apply) ~= "function" then
+        log("not live: the rw_native bridge is not loaded")
+        return
+    end
+    local made, loaded = ensure_items()
+    if not made then
+        log("items not live: %s", tostring(loaded))
+        return
+    end
+    local rows, why = ensure_enchants()
+    if not rows then
+        log("enchant rows not live: %s", tostring(why))
+        return
+    end
+    local R = RW_ENCHANT_ROWS
+    if not R or type(R.ensure_spells) ~= "function" then
+        log("aura spells not live: rustwrath_enchant_rows.lua is not loaded")
+        return
+    end
+    local spells, swhy = R.ensure_spells(M.spell_list(), SPELL_FIRST, SPELL_LAST)
+    if not spells then
+        log("aura spells not live: %s", tostring(swhy))
+        return
+    end
+    READY = true
+    log("loaded: %d items made (%d made live), %d enchant rows, %d aura spells made", made, loaded, rows, spells)
+end
+
+-- A charm item's rolls, from its slots 7-11: a list of { stat, value }.
+function M.rolls_of(item)
+    local out = {}
+    for slot = K.FIRST_SLOT, K.LAST_SLOT do
+        local s, v = M.decode(item:GetUInt32Value(K.FIELD_SLOT_0 + slot * 3))
+        if s then
+            out[#out + 1] = { stat = s, value = v }
+        end
+    end
+    return out
+end
+
+-- Writes rolls into a new charm's slots 7-11. The item's first save stores them.
+function M.write(item, rolls)
+    for i, r in ipairs(rolls) do
+        local slot = K.FIRST_SLOT + i - 1
+        if slot > K.LAST_SLOT then
+            break
+        end
+        item:SetUInt32Value(K.FIELD_SLOT_0 + slot * 3, M.enchant_id(r.key, r.value))
+    end
+end
+
+-- The pouch --------------------------------------------------------------------------------------
+
+-- The counting pouch: the biggest equipped one (the first of equal size). Returns bag slot, item.
+function M.pouch(player)
+    local best, best_slot, best_size = nil, nil, 0
+    for bag = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        local it = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag)
+        local size = it and POUCH_SLOTS[it:GetEntry()]
+        if size and size > best_size then
+            best, best_slot, best_size = it, bag, size
+        end
+    end
+    return best_slot, best
+end
+
+-- The charms in the counting pouch: a list of items, in slot order.
+function M.charms(player)
+    local bag, pouch = M.pouch(player)
+    local list = {}
+    if not bag then
+        return list, nil
+    end
+    local size = pouch.GetBagSize and pouch:GetBagSize() or POUCH_SLOTS[pouch:GetEntry()]
+    for slot = 0, size - 1 do
+        local it = player:GetItemByPos(bag, slot)
+        if it and is_charm(it:GetEntry()) then
+            list[#list + 1] = it
+        end
+    end
+    return list, pouch
+end
+
+-- Sums the pouch: { [stat key] = points } with "all" spread over the five primary stats, the
+-- unique counted (the first in slot order) and the ignored ones.
+function M.sum(player)
+    local charms, pouch = M.charms(player)
+    local totals, unique, ignored = {}, nil, {}
+    local sig = { pouch and tostring(pouch:GetGUIDLow()) or "-" }
+    for _, it in ipairs(charms) do
+        local entry = it:GetEntry()
+        local counts = true
+        if UNIQUE_BY_ENTRY[entry] then
+            if unique then
+                counts = false
+                ignored[#ignored + 1] = it
+            else
+                unique = it
+            end
+        end
+        sig[#sig + 1] = it:GetGUIDLow() .. (counts and "" or "x")
+        if counts then
+            for _, r in ipairs(M.rolls_of(it)) do
+                local keys = r.stat.adds or { r.stat.key }
+                for _, k in ipairs(keys) do
+                    totals[k] = (totals[k] or 0) + r.value
+                end
+            end
+        end
+    end
+    return totals, table.concat(sig, ","), unique, ignored, charms
+end
+
+-- Applying ---------------------------------------------------------------------------------------
+
+local STATE = {} -- player guid low -> { sig, totals }
+
+local function apply(player, totals)
+    if not READY then
+        return
+    end
+    for _, s in ipairs(M.STATS) do
+        if s.spell then
+            local want = math.min(255, totals[s.key] or 0)
+            local aura = player:GetAura(s.spell)
+            if want <= 0 then
+                if aura then
+                    player:RemoveAura(s.spell)
+                end
+            else
+                aura = aura or player:AddAura(s.spell, player)
+                if aura and aura:GetStackAmount() ~= want then
+                    aura:SetStackAmount(want)
+                end
+            end
+        end
+    end
+end
+
+-- Re-sums one player and applies on a change (or always with `force`).
+function M.refresh(player, force)
+    local totals, sig = M.sum(player)
+    local g = player:GetGUIDLow()
+    local st = STATE[g]
+    if force or not st or st.sig ~= sig or not st.applied then
+        apply(player, totals)
+        STATE[g] = { sig = sig, totals = totals, applied = READY }
+        trace("%s: pouch %s", player:GetName(), sig)
+    else
+        st.totals = totals
+    end
+    return totals
+end
+
+-- A special's whole percent points for `player` (0 when none). Other scripts call this.
+function M.special(player, key)
+    if not player then
+        return 0
+    end
+    local st = STATE[player:GetGUIDLow()]
+    local totals = st and st.totals or M.refresh(player)
+    return totals[key] or 0
+end
+
+-- Drops ------------------------------------------------------------------------------------------
+
+local PENDING = {} -- player guid low -> list of { entry, rolls }
+
+local function owns_pouch(player)
+    for entry in pairs(POUCH_SLOTS) do
+        if player:GetItemCount(entry, true) > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function link(entry, name)
+    return string.format("|cffffffff|Hitem:%d:0:0:0:0:0:0:0|h[%s]|h|r", entry, name)
+end
+
+local function name_of(entry)
+    for _, it in ipairs(ITEMS) do
+        if it.entry == entry then
+            return it.name
+        end
+    end
+    return tostring(entry)
+end
+
+local function describe(rolls)
+    local parts = {}
+    for _, r in ipairs(rolls) do
+        parts[#parts + 1] = M.text(M.BY_KEY[r.key], r.value)
+    end
+    return table.concat(parts, ", ")
+end
+
+-- Gives one item (with rolls for a charm). Returns true when it went into the bags; otherwise
+-- it waits in PENDING for `.charms claim`.
+function M.give(player, entry, rolls, quiet)
+    local item = player:AddItem(entry, 1)
+    if not item then
+        local g = player:GetGUIDLow()
+        PENDING[g] = PENDING[g] or {}
+        table.insert(PENDING[g], { entry = entry, rolls = rolls })
+        player:SendBroadcastMessage(K.TAG .. "No room for " .. name_of(entry)
+            .. ". Make room and type .charms claim.")
+        return false
+    end
+    if rolls then
+        M.write(item, rolls)
+    end
+    if not quiet then
+        local text = rolls and #rolls > 0 and (": " .. describe(rolls)) or ""
+        player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text .. ".")
+    end
+    return true
+end
+
+-- Rolls and gives a charm of `kind` (small, large, grand, unique) at `level`; the first charm comes
+-- with a pouch.
+function M.give_charm(player, kind, level, rnd)
+    rnd = rnd or math.random
+    local entry
+    if kind == "unique" then
+        local free = {}
+        for _, u in ipairs(M.UNIQUES) do
+            if player:GetItemCount(u.entry, true) == 0 then
+                free[#free + 1] = u
+            end
+        end
+        if #free == 0 then
+            return false
+        end
+        entry = free[rnd(1, #free)].entry
+    else
+        entry = K.ITEM[kind]
+    end
+    if not entry then
+        return false
+    end
+    if not owns_pouch(player) then
+        M.give(player, K.ITEM.pouch, nil)
+        player:SendBroadcastMessage(K.TAG .. "Put the pouch in a bag slot and your charms in the pouch: "
+            .. "only charms inside it count.")
+    end
+    return M.give(player, entry, M.roll(kind == "unique" and entry or kind, level, rnd))
+end
+
+-- Money as "1g 20s 5c".
+local function coin_text(copper)
+    copper = math.floor(copper)
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. "g" end
+    if s > 0 then parts[#parts + 1] = s .. "s" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+    return table.concat(parts, " ")
+end
+
+-- The bonus roll for catalyst_find: one more catalyst at base odds x pct.
+local function bonus_catalysts(player, H, tier, pct, rnd)
+    local odds = H.K and H.K.CATALYST and H.K.CATALYST[tier]
+    if not odds or pct <= 0 or type(H.give_catalyst) ~= "function" then
+        return
+    end
+    if rnd() < odds[1] * pct / 100 then
+        H.give_catalyst(player, "rare")
+    end
+    if rnd() < odds[2] * pct / 100 then
+        H.give_catalyst(player, "legendary")
+    end
+end
+
+local function creature_gold(entry)
+    local q = WorldDBQuery("SELECT `mingold`, `maxgold` FROM `creature_template` WHERE `entry` = " .. entry)
+    if not q then
+        return 0
+    end
+    return math.floor((q:GetUInt32(0) + q:GetUInt32(1)) / 2)
+end
+
+-- What a wanderer kill gives: called one tick after the kill with what the bosses script recorded.
+function M.on_wanderer_kill(player, tier, level, entry, rnd)
+    rnd = rnd or function(a, b)
+        if a then
+            return math.random(a, b)
+        end
+        return math.random()
+    end
+    local d = K.DROPS[tier]
+    if not d then
+        return
+    end
+    -- The bonuses read the pouch as it is now, not as of the last poll.
+    M.refresh(player)
+    if rnd() < d.chance then
+        M.give_charm(player, d.charm, level, rnd)
+    end
+    if d.unique > 0 and rnd() < d.unique then
+        M.give_charm(player, "unique", level, rnd)
+    end
+    if d.pouch9 > 0 and rnd() < d.pouch9 then
+        M.give(player, K.ITEM.pouch9, nil)
+    end
+    if d.pouch12 > 0 and rnd() < d.pouch12 then
+        M.give(player, K.ITEM.pouch12, nil)
+    end
+    local gold = M.special(player, "wanderer_gold")
+    if gold > 0 then
+        local base = math.max(creature_gold(entry), K.GOLD_PER_LEVEL * level) * (1 + (K.RANK[tier] or 0))
+        local bonus = math.floor(base * gold / 100)
+        if bonus > 0 then
+            player:ModifyMoney(bonus)
+            player:SendBroadcastMessage(string.format("%sYour charms find %s more.", K.TAG, coin_text(bonus)))
+        end
+    end
+    local H = RUSTWRATH_SOULS_BOSSES
+    if H then
+        bonus_catalysts(player, H, tier, M.special(player, "catalyst_find"), rnd)
+    end
+end
+
+local function on_kill(_, killer, killed)
+    if not killer or not killed then
+        return
+    end
+    local ck = tostring(killed:GetGUID())
+    local level, entry = killed:GetLevel(), killed:GetEntry()
+    local guid = killer:GetGUID()
+    -- One tick later: the bosses script's kill handler has recorded the spoils by then, whichever
+    -- loaded first.
+    CreateLuaEvent(function()
+        local H = RUSTWRATH_SOULS_BOSSES
+        local s = H and type(H.killed) == "function" and H.killed(ck)
+        local player = GetPlayerByGUID(guid)
+        if not s or not player or s.promoted == "minion" then
+            return
+        end
+        M.on_wanderer_kill(player, s.promoted, level, entry)
+    end, 1, 1)
+end
+
+-- Commands ---------------------------------------------------------------------------------------
+
+local function say(player, text)
+    player:SendBroadcastMessage(K.TAG .. text)
+end
+
+function M.report(player)
+    local totals, _, unique, ignored, charms = M.sum(player)
+    local bag, pouch = M.pouch(player)
+    if not bag then
+        say(player, "No Charm Pouch in a bag slot: no charm counts.")
+        return
+    end
+    say(player, string.format("%s: %d of %d slots hold charms.", pouch:GetName(), #charms,
+        POUCH_SLOTS[pouch:GetEntry()]))
+    for _, it in ipairs(charms) do
+        local parts = {}
+        for _, r in ipairs(M.rolls_of(it)) do
+            parts[#parts + 1] = M.text(r.stat, r.value)
+        end
+        local off = ""
+        for _, x in ipairs(ignored) do
+            if x == it then
+                off = " |cffff2020(a second unique: does not count)|r"
+            end
+        end
+        say(player, string.format("  %s: %s%s", it:GetName(), table.concat(parts, ", "), off))
+    end
+    local parts = {}
+    for _, s in ipairs(M.STATS) do
+        if totals[s.key] and not s.adds then
+            parts[#parts + 1] = M.text(s, totals[s.key])
+        end
+    end
+    say(player, "Total: " .. (#parts > 0 and table.concat(parts, ", ") or "nothing"))
+    if not READY then
+        say(player, "|cffff2020The charm auras are not live on this server yet.|r")
+    end
+end
+
+local function claim(player)
+    local g = player:GetGUIDLow()
+    local list = PENDING[g] or {}
+    PENDING[g] = nil
+    if #list == 0 then
+        say(player, "Nothing waiting.")
+        return
+    end
+    for _, p in ipairs(list) do
+        M.give(player, p.entry, p.rolls)
+    end
+end
+
+local GIVE_KINDS = { small = true, large = true, grand = true, unique = true }
+
+local function on_command(_, player, command)
+    if not player then
+        return
+    end
+    local words = {}
+    for w in tostring(command):gmatch("%S+") do
+        words[#words + 1] = w:lower()
+    end
+    if words[1] ~= "charms" then
+        return
+    end
+    if words[2] == "claim" then
+        claim(player)
+    elseif words[2] == "give" and player:IsGM() then
+        local what, level = words[3], tonumber(words[4]) or player:GetLevel()
+        if GIVE_KINDS[what] then
+            M.give_charm(player, what, level)
+        elseif K.ITEM[what or ""] and POUCH_SLOTS[K.ITEM[what]] then
+            M.give(player, K.ITEM[what], nil)
+        else
+            say(player, ".charms give <small|large|grand|unique|pouch|pouch9|pouch12> [level]")
+        end
+    else
+        M.refresh(player, true)
+        M.report(player)
+    end
+    return false
+end
+
+-- Wiring -----------------------------------------------------------------------------------------
+
+local function poll()
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        M.refresh(player)
+    end
+end
+
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, function(_, player)
+    STATE[player:GetGUIDLow()] = nil
+    M.refresh(player, true)
+end)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, function(_, player)
+    STATE[player:GetGUIDLow()] = nil
+    PENDING[player:GetGUIDLow()] = nil
+end)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
+-- Deferred: the bridge and rustwrath_enchant_rows.lua load after this file (alphabetical), and
+-- rw_native calls belong in a world-update event. A reload re-applies everyone's auras.
+CreateLuaEvent(function()
+    ensure()
+    STATE = {}
+    poll()
+end, 1, 1)
+CreateLuaEvent(poll, K.POLL_MS, 0)
+PrintInfo("[rustwrath_charms] loaded")

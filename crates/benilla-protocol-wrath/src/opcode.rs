@@ -850,6 +850,17 @@ pub const SMSG_ARENA_TEAM_INVITE: u16 = 0x350; // Opcodes.h:878
 pub const SMSG_ARENA_TEAM_EVENT: u16 = 0x357; // Opcodes.h:885
 pub const SMSG_ARENA_TEAM_STATS: u16 = 0x35B; // Opcodes.h:889
 
+/// Arena team outbound commands (`ArenaTeamHandler.cpp:64-380`, `Player_C.cpp:0x6d4840`).
+/// Bodies: [`crate::gameplay::arena_team`].
+pub const CMSG_ARENA_TEAM_ROSTER: u32 = 0x34D; // Opcodes.h:875
+pub const CMSG_ARENA_TEAM_INVITE: u32 = 0x34F; // Opcodes.h:877
+pub const CMSG_ARENA_TEAM_ACCEPT: u32 = 0x351; // Opcodes.h:879
+pub const CMSG_ARENA_TEAM_DECLINE: u32 = 0x352; // Opcodes.h:880
+pub const CMSG_ARENA_TEAM_LEAVE: u32 = 0x353; // Opcodes.h:881
+pub const CMSG_ARENA_TEAM_REMOVE: u32 = 0x354; // Opcodes.h:882
+pub const CMSG_ARENA_TEAM_DISBAND: u32 = 0x355; // Opcodes.h:883
+pub const CMSG_ARENA_TEAM_LEADER: u32 = 0x356; // Opcodes.h:884
+
 /// Guild bank, permission and event-log replies (`GuildPackets.cpp:144-432`). The `MSG_*` ones
 /// are bidirectional, so their reply arms get distinct `u16` names. Bodies:
 /// [`crate::gameplay::guild_bank`].
@@ -986,6 +997,20 @@ mod tests {
             MSG_BATTLEGROUND_PLAYER_POSITIONS
         );
         assert_ne!(CMSG_MOVE_TIME_SKIPPED, MSG_MOVE_TIME_SKIPPED);
+    }
+
+    /// Arena team outbound ids from the local `Opcodes.h` table (`0x34D`-`0x356`), pinned so a
+    /// later writer cannot drift onto the neighbouring `SMSG_*` or LFG ids.
+    #[test]
+    fn arena_team_opcodes_match_the_azerothcore_table() {
+        assert_eq!(CMSG_ARENA_TEAM_ROSTER, 0x34D); // Opcodes.h:875
+        assert_eq!(CMSG_ARENA_TEAM_INVITE, 0x34F); // Opcodes.h:877
+        assert_eq!(CMSG_ARENA_TEAM_ACCEPT, 0x351); // Opcodes.h:879
+        assert_eq!(CMSG_ARENA_TEAM_DECLINE, 0x352); // Opcodes.h:880
+        assert_eq!(CMSG_ARENA_TEAM_LEAVE, 0x353); // Opcodes.h:881
+        assert_eq!(CMSG_ARENA_TEAM_REMOVE, 0x354); // Opcodes.h:882
+        assert_eq!(CMSG_ARENA_TEAM_DISBAND, 0x355); // Opcodes.h:883
+        assert_eq!(CMSG_ARENA_TEAM_LEADER, 0x356); // Opcodes.h:884
     }
 
     /// Ticket 04 pass 2: the messages the pass-1 ledger left unprobed. Values are `Opcodes.h`
