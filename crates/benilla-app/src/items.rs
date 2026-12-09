@@ -480,6 +480,39 @@ pub(crate) fn binds(id: u32, cat: Option<&Enchants>) -> bool {
     cat.is_some_and(|c| c.0.binds_the_item(id))
 }
 
+/// Early-enchant strength at `level`: the share of a full T6/T7 row an early row
+/// (100658-100681) gives. It follows creature health with level, as the server's `R.scale` does
+/// (`integrations/ale/rustwrath_enchant_rows.lua`): the same breakpoints, the same straight
+/// lines between them, 1.0 from 80 on. The tooltip line ("now: 14 Shadow") also needs the
+/// family's full value and label, which the client is not sent yet: `RWENCH` carries only ID,
+/// Flags, MinLevel and Name, and the early rows have no effects.
+#[allow(dead_code)] // Wired when the early row's value reaches the client; see the 2026-12-09 note.
+pub(crate) fn early_enchant_scale(level: u32) -> f32 {
+    /// The `SCALE` breakpoints of `R.scale`: level and share.
+    const SCALE: [(u32, f32); 9] = [
+        (1, 0.02),
+        (10, 0.03),
+        (20, 0.07),
+        (30, 0.12),
+        (40, 0.18),
+        (50, 0.25),
+        (60, 0.33),
+        (70, 0.55),
+        (80, 1.0),
+    ];
+    let level = level as f32;
+    if level <= SCALE[0].0 as f32 {
+        return SCALE[0].1;
+    }
+    for pair in SCALE.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if level <= b.0 as f32 {
+            return a.1 + (b.1 - a.1) * (level - a.0 as f32) / (b.0 - a.0) as f32;
+        }
+    }
+    1.0
+}
+
 /// [`enchant_lines`] without the log line, for the load-time resolve of the whole
 /// `ItemRandomProperties` table ([`random_property_views`]).
 fn enchant_lines_quiet(
@@ -1553,6 +1586,53 @@ mod tests {
         assert!(enchant_lines([(0, 999_999, 0, None)], Some(&cat)).is_empty());
         // No DBC, no lines.
         assert!(enchant_lines([(0, 2564, 0, None)], None).is_empty());
+    }
+
+    /// The `SCALE` breakpoints of the server's `R.scale`, read from the Lua itself:
+    /// `(level, share)` pairs in order.
+    fn lua_scale_points() -> Vec<(u32, f32)> {
+        let lua = include_str!("../../../integrations/ale/rustwrath_enchant_rows.lua");
+        let table = lua
+            .split_once("local SCALE = {")
+            .and_then(|(_, rest)| rest.split_once("\nfunction R.scale"))
+            .map(|(table, _)| table)
+            .expect("the SCALE table");
+        table
+            .split("},")
+            .filter_map(|pair| {
+                let pair = pair.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace());
+                let (level, share) = pair.split_once(',')?;
+                Some((level.trim().parse().ok()?, share.trim().parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// The Rust mirror of the early strength curve agrees with the server's Lua table at every
+    /// breakpoint, on every line between them, and past both ends.
+    #[test]
+    fn the_early_enchant_curve_matches_the_server_table() {
+        let points = lua_scale_points();
+        assert!(points.len() > 2, "the SCALE table parsed: {points:?}");
+        assert_eq!(points.first(), Some(&(1, 0.02)));
+        assert_eq!(points.last(), Some(&(80, 1.0)));
+        for &(level, share) in &points {
+            assert!(
+                (early_enchant_scale(level) - share).abs() < 1e-6,
+                "at {level}"
+            );
+        }
+        for pair in points.windows(2) {
+            let ((a, sa), (b, sb)) = (pair[0], pair[1]);
+            let level = (a + b) / 2;
+            let want = sa + (sb - sa) * (level - a) as f32 / (b - a) as f32;
+            assert!(
+                (early_enchant_scale(level) - want).abs() < 1e-6,
+                "between {a} and {b}"
+            );
+        }
+        assert_eq!(early_enchant_scale(0), 0.02, "below the first row");
+        assert_eq!(early_enchant_scale(80), 1.0);
+        assert_eq!(early_enchant_scale(200), 1.0, "past the last row");
     }
 
     /// `SpellItemEnchantment` field 23 for three synthetic rows: one that binds, one that binds
