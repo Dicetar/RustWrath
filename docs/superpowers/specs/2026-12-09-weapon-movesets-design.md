@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS `rw_weapon_traits` (
 );
 ```
 
+`moveset = ''` means "no moveset": a row other systems keep on a non-weapon (the weapon-skills
+session's skill and attunement stones). The server never rolls over it and the client does no
+kit lookup and prints no Moveset line for it. Rolls call every
+`rw_weapon_traits_on_roll[name](player, item, row, origin)` before the row is written, so a hook
+can set its own columns in the same write.
+
 The item guid survives bags, bank, mail, trade and the auction house, so the row follows the
 item. Rows whose guid is gone from `item_instance` are deleted when the script loads. Other
 sessions add their columns with `ALTER TABLE … ADD COLUMN` guarded by an
