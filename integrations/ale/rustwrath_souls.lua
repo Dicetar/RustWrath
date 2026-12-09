@@ -2105,6 +2105,23 @@ local function wanted(creature, victim)
     return false
 end
 
+-- Promoted creatures (rustwrath_souls_bosses.lua, docs/architecture/promoted-creatures.md) hook in
+-- here: `RUSTWRATH_SOULS.boss[name](...)`, called in pcall. Without that script, or when a hook
+-- fails, every call returns nil and the creature fights as before.
+local function boss_call(name, ...)
+    local hooks = RUSTWRATH_SOULS.boss
+    local fn = hooks and hooks[name]
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, result = pcall(fn, ...)
+    if not ok then
+        trace("boss hook %s failed: %s", name, tostring(result))
+        return nil
+    end
+    return result
+end
+
 local function strike_watchers(creature, strike)
     local out = {}
     for _, other in ipairs(creature:GetPlayersInRange(K.MANAGE_RANGE_YARDS) or {}) do
@@ -2213,7 +2230,17 @@ local function start_strike(creature, ck, m, victim, now)
     m.heavy_next = nil
     local lunge = m.lunge_next and true or false
     m.lunge_next = nil
-    local kind = heavy and "slam" or (K.STRIKE_KIND_BY_ENTRY[creature:GetEntry()] or "sweep")
+    -- A promoted creature's plan (its combo step or special move) when no learned variant is
+    -- armed: { kind, windup_scale, reach, weight, special, gap_ms }.
+    local plan = nil
+    if not heavy and not lunge and not m.feint and not (m.flurry and m.flurry > 0) then
+        plan = boss_call("plan", creature, m, victim, now)
+        if type(plan) ~= "table" or not K.STRIKE_SHAPES[plan.kind or "sweep"] then
+            plan = nil
+        end
+    end
+    local kind = (plan and plan.kind) or (heavy and "slam")
+        or (K.STRIKE_KIND_BY_ENTRY[creature:GetEntry()] or "sweep")
     local shape = K.STRIKE_SHAPES[kind]
     -- A feint shortens the windup and deals nothing; a flurry shortens the next two. Both are
     -- consumed here, so a learned variant arms exactly the blows it promises.
@@ -2221,7 +2248,7 @@ local function start_strike(creature, ck, m, victim, now)
     m.feint = nil
     local guard_break = m.guard_break and true or false
     m.guard_break = nil
-    local windup_scale = shape.windup_scale
+    local windup_scale = shape.windup_scale * ((plan and plan.windup_scale) or 1)
     if feint then
         windup_scale = windup_scale * 0.6
     end
@@ -2239,6 +2266,9 @@ local function start_strike(creature, ck, m, victim, now)
     if lunge then
         reach = reach + 3
     end
+    if plan and plan.reach then
+        reach = reach + plan.reach
+    end
     -- Decision 9: the creature stops and its facing locks for the windup. A root, not MoveIdle:
     -- MoveIdle leaves a running chase on top of the motion master, and the stock chase resumes
     -- by itself once the root is lifted.
@@ -2254,8 +2284,12 @@ local function start_strike(creature, ck, m, victim, now)
         verdict = nil,
         feint = feint,
         guard_break = guard_break,
+        weight = plan and plan.weight or nil,
+        special = plan and plan.special or nil,
     }
-    m.next_at = now + math.max(attack_ms, windup + 400)
+    -- A combo's next blow follows its gap after this windup; the tick starts it once this one has
+    -- resolved.
+    m.next_at = now + ((plan and plan.gap_ms and windup + plan.gap_ms) or math.max(attack_ms, windup + 400))
     trace("strike %d from %s on %s: windup %d ms, next in %d ms", id, ck, m.strike.victim_key, windup,
         m.next_at - now)
     for _, watcher in ipairs(strike_watchers(creature, m.strike)) do
@@ -2299,10 +2333,15 @@ local function resolve_strike(creature, ck, m, now)
         if m.enrage_until and now < m.enrage_until then
             weight = weight * K.ENRAGE_DAMAGE
         end
+        -- A promoted creature's tier and its move's own weight.
+        weight = weight * (strike.weight or 1)
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
         if outcome == "hit" then
             creature:DealDamage(victim, math.max(1, math.floor(roll + 0.5)), true)
+            if strike.special then
+                boss_call("landed", creature, m, victim, strike)
+            end
         elseif outcome == "guard" then
             -- Sent even at zero, so the client's guard pays its stamina for the blow. The share
             -- that gets through shrinks with Stamina and armour; a shield stops far more than a
@@ -2562,6 +2601,8 @@ local function adopt(creature, now)
         stance = stance,
         stance_max = stance,
     }
+    -- A promoted creature raises its stance and keeps its moveset on the record.
+    boss_call("adopt", creature, managed[ck])
     trace("adopted %s (entry %d, level %d, stance %d)", ck, creature:GetEntry(), creature:GetLevel(), stance)
 end
 
@@ -2637,6 +2678,12 @@ local function tick()
                     and kite(creature, ck, m, victim, now) then
                     -- Hopped: no strike from here; out of reach it is let off the pacify.
                     m.next_at = math.max(m.next_at, now + 1000)
+                elseif now >= m.next_at and distance > reach + K.START_SLACK_YARDS
+                    and not creature:IsCasting()
+                    and boss_call("close", creature, ck, m, victim, distance, now) then
+                    -- A promoted creature leapt or charged in: it strikes on landing (its plan
+                    -- holds the follow-up), once the jump has had its time.
+                    trace("%s closes on %s from %.1f yd", ck, key(victim:GetGUID()), distance)
                 elseif now >= m.next_at then
                     local casting = creature:IsCasting()
                     if not casting and distance <= reach + K.START_SLACK_YARDS then
