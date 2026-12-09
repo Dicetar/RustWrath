@@ -26,6 +26,11 @@ Storage: characters DB table `rw_junk_bag` (one row per used slot), created here
 in memory per character while it is online. Items in the Junk Bag are kept as entry and count:
 durability, enchantments and random properties are not kept (grey items have none worth keeping).
 
+A move between the bags and the Junk Bag changes two stores that are saved at different times:
+the Junk Bag row at once, the character's inventory at its next save. `rw_junk_bag_journal` (one
+row per Junk slot, written before the slot changes) bridges a crash in between: at login
+`reconcile` reads the saved inventory and finishes or undoes every half-done move.
+
 Window protocol: addon whispers to oneself, prefix RWJUNK, TAB-separated.
 Client to server:
   HELLO                 -> BAG, ITEMS..., END
@@ -75,12 +80,21 @@ CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_junk_bag` ("
     .. " `count` INT UNSIGNED NOT NULL, PRIMARY KEY (`guid`, `slot`)"
     .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath Junk Bag: grey items kept apart from the bags'")
 
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_junk_bag_journal` ("
+    .. "`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, `guid` INT UNSIGNED NOT NULL,"
+    .. " `op` VARCHAR(3) NOT NULL, `item_guid` INT UNSIGNED NOT NULL DEFAULT 0,"
+    .. " `slot` SMALLINT UNSIGNED NOT NULL, `before_entry` INT UNSIGNED NOT NULL DEFAULT 0,"
+    .. " `before_count` INT UNSIGNED NOT NULL DEFAULT 0, `moved` INT UNSIGNED NOT NULL DEFAULT 0,"
+    .. " `have` INT UNSIGNED NOT NULL DEFAULT 0, PRIMARY KEY (`id`), KEY (`guid`)"
+    .. ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='RustWrath Junk Bag: write-ahead journal for crash recovery'")
+
 local BAG = {} -- player guid low -> { [slot] = { entry, count } } (slots from 1)
 local WINDOW = {} -- player guid low -> true: the client said HELLO this session
 local PENDING = {} -- player guid low -> { [item guid low] = { guid, entry, stack, loot } }
 local SUPPRESS = {} -- player guid low -> true while this script adds items itself
 local DIRTY = {} -- player guid low -> true: an update is due to the window
 local STACK = {} -- entry -> max stack size
+local JOURNAL = {} -- player guid low -> true: journal rows written this session, not cleared yet
 
 -- Helpers ---------------------------------------------------------------------------------------
 
@@ -259,9 +273,111 @@ local function mark_dirty(player)
     end, 50)
 end
 
+-- The journal: one row per Junk slot a move touches, written before it changes.
+-- IN  a stack went into the Junk Bag: `item_guid` is the source stack's GUID low (the part a Lua
+--     number holds exactly; the full ObjectGuid is a userdata and does not survive the DB),
+--     before_* the slot's state and `have` the stack's count. At login, if the saved stack still
+--     has at least that count, the removal never reached the character save and the slot is put
+--     back (a shorter stack means a partial collect was saved: the stored part stays).
+-- OUT a stack was taken out: before_* the slot, `moved` what AddItem put into the bags and
+--     `have` the player's count of the entry before. At login, if the saved bags hold
+--     have + moved, the save went through and the take is finished; otherwise the slot stays.
+local function journal_write(player, op, item_guid, slot, before_entry, before_count, moved, have)
+    CharDBExecute(string.format("INSERT INTO `rw_junk_bag_journal` (`guid`, `op`, `item_guid`,"
+        .. " `slot`, `before_entry`, `before_count`, `moved`, `have`)"
+        .. " VALUES (%d, '%s', %d, %d, %d, %d, %d, %d)",
+        player:GetGUIDLow(), op, item_guid or 0, slot, before_entry or 0, before_count or 0,
+        moved or 0, have or 0))
+    JOURNAL[player:GetGUIDLow()] = true
+end
+
+local function journal_done(player)
+    CharDBExecute(string.format("DELETE FROM `rw_junk_bag_journal` WHERE `guid` = %d", player:GetGUIDLow()))
+    JOURNAL[player:GetGUIDLow()] = nil
+end
+
+-- Saves the character (the inventory side of every pending move), then drops the journal rows.
+local function journal_commit(player)
+    if not JOURNAL[player:GetGUIDLow()] then
+        return
+    end
+    player:SaveToDB()
+    journal_done(player)
+end
+
+-- An item in the carried bags by GUID low. Scans the backpack and the four equipped bags, where a
+-- collected stack can come from.
+local function find_item(player, guid_low)
+    local function look(bag, slot)
+        local item = player:GetItemByPos(bag, slot)
+        if item and item:GetGUIDLow() == guid_low then
+            return item
+        end
+    end
+    for slot = 23, 38 do -- INVENTORY_SLOT_ITEM_START .. END - 1: the backpack
+        local item = look(K.INVENTORY_SLOT_BAG_0, slot)
+        if item then
+            return item
+        end
+    end
+    for bag_slot = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        local bag = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag_slot)
+        local size = bag and bag:GetBagSize() or 0
+        for slot = 0, size - 1 do
+            local item = look(bag_slot, slot)
+            if item then
+                return item
+            end
+        end
+    end
+end
+
+-- Finishes or undoes the moves a crash left half-done, at login. Descending id, so several moves
+-- on one slot end at the earliest before-state; each action is a set, so a crash here and a
+-- second run end the same way.
+local function reconcile(player)
+    local guid = player:GetGUIDLow()
+    local q = CharDBQuery(string.format("SELECT `id`, `op`, `item_guid`, `slot`, `before_entry`,"
+        .. " `before_count`, `moved`, `have` FROM `rw_junk_bag_journal` WHERE `guid` = %d ORDER BY `id` DESC",
+        guid))
+    if not q then
+        return
+    end
+    local rows = {}
+    repeat
+        rows[#rows + 1] = {
+            op = q:GetString(1), item_guid = q:GetUInt32(2), slot = q:GetUInt32(3),
+            before_entry = q:GetUInt32(4), before_count = q:GetUInt32(5),
+            moved = q:GetUInt32(6), have = q:GetUInt32(7),
+        }
+    until not q:NextRow()
+    local bag = bag_of(player)
+    for _, r in ipairs(rows) do
+        if r.op == "IN" then
+            local item = r.item_guid > 0 and find_item(player, r.item_guid) or nil
+            if item and item:GetCount() >= r.have then
+                bag[r.slot] = r.before_count > 0 and { entry = r.before_entry, count = r.before_count } or nil
+                write_slot(player, bag, r.slot)
+            end
+        elseif player:GetItemCount(r.before_entry, true) >= r.have + r.moved then
+            local s = bag[r.slot]
+            if s and s.entry == r.before_entry and s.count == r.before_count then
+                s.count = s.count - r.moved
+                if s.count <= 0 then
+                    bag[r.slot] = nil
+                end
+                write_slot(player, bag, r.slot)
+            end
+        end
+    end
+    CharDBExecute(string.format("DELETE FROM `rw_junk_bag_journal` WHERE `guid` = %d", guid))
+    JOURNAL[guid], DIRTY[guid] = nil, nil
+end
+
 -- Puts up to `n` of `entry` in the Junk Bag by the stack rules: existing stacks first, then empty
--- slots within capacity. Returns how many went in.
-local function put(player, entry, n)
+-- slots within capacity. Returns how many went in. With `item_guid` every slot change is
+-- journalled first (the caller saves and commits after the stack leaves the bags).
+local function put(player, entry, n, item_guid)
     if n <= 0 then
         return 0
     end
@@ -276,6 +392,9 @@ local function put(player, entry, n)
         local s = bag[slot]
         if left > 0 and s.entry == entry and s.count < max then
             local add = math.min(max - s.count, left)
+            if item_guid then
+                journal_write(player, "IN", item_guid, slot, s.entry, s.count, 0, n)
+            end
             s.count = s.count + add
             left = left - add
             write_slot(player, bag, slot)
@@ -288,6 +407,9 @@ local function put(player, entry, n)
         end
         if not bag[slot] then
             local add = math.min(max, left)
+            if item_guid then
+                journal_write(player, "IN", item_guid, slot, 0, 0, 0, n)
+            end
             bag[slot] = { entry = entry, count = add }
             left = left - add
             write_slot(player, bag, slot)
@@ -405,13 +527,18 @@ local function withdraw(player, slot)
     if not s then
         return 0
     end
-    local got = add_regular(player, s.entry, s.count)
+    local entry, before = s.entry, s.count
+    local have = player:GetItemCount(entry, true)
+    local got = add_regular(player, entry, before)
     if got > 0 then
+        -- The items are only in memory until the save, and the Junk Bag row is dropped after
+        -- it: the journal finishes the take if a crash lands in between.
+        journal_write(player, "OUT", 0, slot, entry, before, got, have)
+        player:SaveToDB()
         s.count = s.count - got
         write_slot(player, bag, slot)
+        journal_done(player)
         mark_dirty(player)
-        -- The bag row is gone now; save the character so a crash cannot lose the item.
-        player:SaveToDB()
     end
     if got == 0 then
         err(player, "Your bags are full.")
@@ -419,10 +546,11 @@ local function withdraw(player, slot)
     return got
 end
 
--- Moves a stack in the regular bags into the Junk Bag, as much as fits.
+-- Moves a stack in the regular bags into the Junk Bag, as much as fits. The move is journalled;
+-- the caller commits (saves the character, then drops the journal) once its batch is done.
 local function collect_item(player, item)
     local entry, n = item:GetEntry(), item:GetCount()
-    local stored = put(player, entry, n)
+    local stored = put(player, entry, n, item:GetGUIDLow())
     if stored > 0 then
         player:RemoveItem(item, stored)
     end
@@ -448,6 +576,7 @@ local function sweep(player)
             look(bag_slot, slot)
         end
     end
+    journal_commit(player)
     return moved
 end
 
@@ -476,6 +605,7 @@ local function put_by_hand(player, bag, slot)
     if stored == 0 then
         err(player, "Your Junk Bag is full.")
     end
+    journal_commit(player)
     return stored
 end
 
@@ -542,12 +672,15 @@ local function reverse(player, rec)
     if price > 0 then
         player:ModifyMoney(-price)
     end
-    local stored = put(player, rec.entry, rec.stack)
+    local stored = put(player, rec.entry, rec.stack, rec.guid_low)
     local rest = rec.stack - stored
     if rest > 0 then
         rest = rest - add_regular(player, rec.entry, rest)
     end
     if rest > 0 then
+        -- The character holds the Junk Bag and bag copies now; save before the mail, or a crash
+        -- would leave the mailed stack next to the restored one.
+        journal_commit(player)
         -- The stack's own slot was just freed, so this is a safety net that should never run.
         SendMail("Junk Bag", "Your bags were full, so this came by mail.", player:GetGUIDLow(), 0,
             EV.MAIL_STATIONERY_DEFAULT, 0, 0, 0, rec.entry, rest)
@@ -587,6 +720,7 @@ local function settle(player)
             sold_line(player, rec.entry, rec.loot, sell_price(rec.entry) * rec.loot)
         end
     end
+    journal_commit(player)
 end
 
 local function note(player, item)
@@ -600,7 +734,7 @@ local function note(player, item)
     local key = item:GetGUIDLow()
     local rec = list[key]
     if not rec then
-        rec = { guid = item:GetGUID(), entry = item:GetEntry(), stack = 0, loot = 0 }
+        rec = { guid = item:GetGUID(), guid_low = item:GetGUIDLow(), entry = item:GetEntry(), stack = 0, loot = 0 }
         list[key] = rec
     end
     rec.stack = item:GetCount()
@@ -745,6 +879,7 @@ end
 
 local function on_login(_, player)
     forget(player:GetGUIDLow())
+    reconcile(player)
 end
 
 local function on_logout(_, player)

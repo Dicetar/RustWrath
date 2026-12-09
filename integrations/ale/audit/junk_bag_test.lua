@@ -1,4 +1,6 @@
--- Mock world for rustwrath_junk_bag.lua (no server): loot, mod-junk-to-gold, the Junk Bag, TAKE. Run junk_bag_test.py.
+-- Mock world for rustwrath_junk_bag.lua (no server): loot, mod-junk-to-gold, the Junk Bag, TAKE,
+-- and the crash journal (a simulated crash reloads the script over the character's last save).
+-- Run junk_bag_test.py.
 local T = {
     [1411] = { q = 0, c = 2, sell = 68, stack = 1, name = "Withered Staff" },
     [1418] = { q = 0, c = 4, sell = 9, stack = 1, name = "Worn Leather Belt" },
@@ -10,9 +12,86 @@ local T = {
     [25] = { q = 1, c = 2, sell = 7, stack = 1, name = "Worn Shortsword" },
 }
 local EVENTS, HOOKS, SERVER, MAIL, EXEC = {}, {}, {}, {}, {}
+local DB = { junk = {}, journal = {}, next_id = 1 } -- the characters DB, in memory
+local SAVED, CRASH -- the character's last save, and where the next simulated crash stops
 function PrintInfo(s) end
-function CharDBQuery() return nil end
-function CharDBExecute(s) table.insert(EXEC, s) end
+
+local function query_result(rows, cols)
+    local cur = 1
+    local function row() return rows[cur] end
+    return {
+        GetUInt32 = function(_, i) return row()[cols[i + 1]] end,
+        GetString = function(_, i) return row()[cols[i + 1]] end,
+        NextRow = function() cur = cur + 1; return rows[cur] ~= nil end,
+    }
+end
+
+local function junk_key(guid, slot) return guid .. ":" .. slot end
+
+-- Applies the exact SQL the script sends (the mock is not a database). CRASH stops at a chosen
+-- statement, as the server dying there would.
+function CharDBExecute(s)
+    table.insert(EXEC, s)
+    local stop = (CRASH == "journal_delete" and "DELETE FROM `rw_junk_bag_journal`")
+        or (CRASH == "junk_delete" and "DELETE FROM `rw_junk_bag` WHERE")
+    if stop and s:find(stop, 1, true) then
+        CRASH = nil
+        error("simulated crash at " .. stop)
+    end
+    local g, slot, e, c = s:match("REPLACE INTO `rw_junk_bag`.*VALUES %((%d+), (%d+), (%d+), (%d+)%)")
+    if g then
+        DB.junk[junk_key(tonumber(g), tonumber(slot))] = { entry = tonumber(e), count = tonumber(c) }
+        return
+    end
+    g, slot = s:match("DELETE FROM `rw_junk_bag` WHERE `guid` = (%d+) AND `slot` = (%d+)")
+    if g then
+        DB.junk[junk_key(tonumber(g), tonumber(slot))] = nil
+        return
+    end
+    local g2, op, ig, sl, be, bc, mv, hv = s:match("INSERT INTO `rw_junk_bag_journal`.*VALUES %((%d+), '(%a+)', (%d+), (%d+), (%d+), (%d+), (%d+), (%d+)%)")
+    if g2 then
+        DB.journal[#DB.journal + 1] = {
+            id = DB.next_id, guid = tonumber(g2), op = op, item_guid = tonumber(ig), slot = tonumber(sl),
+            before_entry = tonumber(be), before_count = tonumber(bc), moved = tonumber(mv), have = tonumber(hv),
+        }
+        DB.next_id = DB.next_id + 1
+        return
+    end
+    g = s:match("DELETE FROM `rw_junk_bag_journal` WHERE `guid` = (%d+)")
+    if g then
+        local keep = {}
+        for _, r in ipairs(DB.journal) do
+            if r.guid ~= tonumber(g) then keep[#keep + 1] = r end
+        end
+        DB.journal = keep
+    end
+end
+
+function CharDBQuery(s)
+    local g = s:match("FROM `rw_junk_bag_journal` WHERE `guid` = (%d+)")
+    if g then
+        local rows = {}
+        for _, r in ipairs(DB.journal) do
+            if r.guid == tonumber(g) then rows[#rows + 1] = r end
+        end
+        table.sort(rows, function(a, b) return a.id > b.id end) -- ORDER BY id DESC
+        if #rows == 0 then return nil end
+        return query_result(rows, { "id", "op", "item_guid", "slot", "before_entry", "before_count", "moved", "have" })
+    end
+    g = s:match("FROM `rw_junk_bag` WHERE `guid` = (%d+)")
+    if g then
+        local rows = {}
+        for key, v in pairs(DB.junk) do
+            local jg, slot = key:match("^(%d+):(%d+)$")
+            if tonumber(jg) == tonumber(g) then
+                rows[#rows + 1] = { slot = tonumber(slot), entry = v.entry, count = v.count }
+            end
+        end
+        table.sort(rows, function(a, b) return a.slot < b.slot end)
+        if #rows == 0 then return nil end
+        return query_result(rows, { "slot", "entry", "count" })
+    end
+end
 function WorldDBQuery(s)
     local e = tonumber(s:match("= (%d+)"))
     return { GetInt32 = function() return T[e].stack end }
@@ -31,14 +110,31 @@ function SendMail(_, _, _, _, _, _, _, _, e, n) table.insert(MAIL, { e, n }) end
 
 local P
 local next_guid = 100
-local function new_item(e, n, bag, slot)
+local function new_item(e, n, bag, slot, guid)
     next_guid = next_guid + 1
-    local it = { guid = next_guid, entry = e, count = n, bag = bag, slot = slot }
+    local it = { guid = guid or next_guid, entry = e, count = n, bag = bag, slot = slot }
     return setmetatable(it, { __index = {
         GetEntry = function(s) return s.entry end, GetCount = function(s) return s.count end,
         GetGUIDLow = function(s) return s.guid end, GetGUID = function(s) return s.guid end,
         GetMaxStackCount = function(s) return T[s.entry].stack end, GetBagSize = function() return 0 end,
     } })
+end
+
+-- What the character's last save holds, and putting the player back to it after a crash.
+local function snapshot(p)
+    local inv = {}
+    for _, it in pairs(p.inv) do
+        inv[it.guid] = { guid = it.guid, entry = it.entry, count = it.count, bag = it.bag, slot = it.slot }
+    end
+    return { inv = inv, money = p.money }
+end
+
+local function restore(p, saved)
+    p.inv = {}
+    for _, it in pairs(saved.inv) do
+        p.inv[it.guid] = new_item(it.entry, it.count, it.bag, it.slot, it.guid)
+    end
+    p.money = saved.money
 end
 
 local function make_player(bot)
@@ -84,7 +180,13 @@ local function make_player(bot)
         end,
         AddItem = function(s, e, n) for _ = 1, n do if not s.store(e, 1) then break end end end,
         ModifyMoney = function(s, m) s.money = math.max(0, s.money + m) end,
-        SaveToDB = function() end,
+        SaveToDB = function(s)
+            if CRASH == "save" then
+                CRASH = nil
+                error("simulated crash before the save")
+            end
+            SAVED = snapshot(s)
+        end,
         GetSelection = function(s) return s.sel end,
         GetDistance = function(_, u) return u.dist end,
     } })
@@ -130,8 +232,17 @@ local function check(name, ok)
 end
 
 local function fresh(bot)
+    DB = { junk = {}, journal = {}, next_id = 1 }
     P = make_player(bot)
     HOOKS[3](3, P)
+    SAVED = snapshot(P)
+end
+
+-- The server died at CRASH: memory is gone, the character is back at its last save, the DB stays.
+local function crash()
+    restore(P, SAVED)
+    dofile(SCRIPT) -- a fresh script state, as after a restart
+    HOOKS[3](3, P) -- login: the journal is reconciled
 end
 
 dofile(SCRIPT)
@@ -265,5 +376,84 @@ SERVER[30](30, P, 7, "RWJUNK", "HELLO", P)
 tick()
 check("SendRW absent: the window falls back to whispers", #P.addon > 0
     and P.addon[1]:find("^BAG\t16\t", 1) ~= nil)
+
+-- The journal: a crash between a Junk Bag write and the character save reconciles at login.
+
+fresh()
+loot(878, 2)
+check("journal: empty after a committed move", #DB.journal == 0)
+
+-- A collect that crashes before the save: the stack is still in the saved bags, so the Junk Bag
+-- copy is undone at login.
+fresh()
+local it = new_item(878, 3, 255, 23) -- backpack slot 1
+P.inv[it.guid] = it
+SAVED = snapshot(P)
+CRASH = "save"
+pcall(function() say_("PUT\t0\t1") end)
+check("crash setup: Junk Bag row written, save not reached", #DB.journal == 1 and DB.junk["1:1"] ~= nil)
+crash()
+check("IN crash before the save: Junk Bag undone, stack back in the bags",
+    RustWrathJunkBag.count(P, 878) == 0 and P:GetItemCount(878) == 3 and #DB.journal == 0)
+
+-- A collect that crashes after the save, before the journal row is dropped: the saved bags no
+-- longer hold the stack, so the Junk Bag row stays.
+fresh()
+it = new_item(878, 3, 255, 23)
+P.inv[it.guid] = it
+SAVED = snapshot(P)
+CRASH = "journal_delete"
+pcall(function() say_("PUT\t0\t1") end)
+crash()
+check("IN crash after the save: the Junk Bag keeps the stack",
+    RustWrathJunkBag.count(P, 878) == 3 and P:GetItemCount(878) == 0 and #DB.journal == 0)
+
+-- A merge rolled back: the slot goes back to its count before the crashed collect, not to zero.
+fresh()
+loot(878, 5) -- Junk Bag slot 1 = 5
+it = new_item(878, 3, 255, 23)
+P.inv[it.guid] = it
+SAVED = snapshot(P)
+CRASH = "save"
+pcall(function() say_("PUT\t0\t1") end)
+crash()
+check("IN crash on a merge: slot restored to its earlier count",
+    RustWrathJunkBag.count(P, 878) == 5 and P:GetItemCount(878) == 3)
+
+-- A partial collect that crashes after the save: the source stack is shorter in the saved bags,
+-- so the removal was saved and the stored part must stay (the GUID alone still exists).
+fresh()
+for _ = 1, 15 do loot(2081, 1) end -- Junk Bag slots 1-15 (stack size 1)
+loot(878, 18) -- slot 16: 18 of 20
+it = new_item(878, 3, 255, 23)
+P.inv[it.guid] = it
+SAVED = snapshot(P)
+CRASH = "journal_delete"
+pcall(function() say_("PUT\t0\t1") end)
+crash()
+check("IN partial crash after the save: the stored part stays",
+    RustWrathJunkBag.count(P, 878) == 20 and P:GetItemCount(878) == 1)
+
+-- A take that crashes after the save, before the Junk Bag row is dropped: the saved bags hold
+-- the stack, so the row is removed at login (no dupe).
+fresh()
+loot(878, 3)
+SAVED = snapshot(P)
+CRASH = "junk_delete"
+pcall(function() say_("TAKE\t1") end)
+crash()
+check("OUT crash after the save: take finished, no dupe",
+    RustWrathJunkBag.count(P, 878) == 0 and P:GetItemCount(878) == 3 and #DB.journal == 0)
+
+-- A take that crashes before the save: the saved bags do not hold the stack, so the Junk Bag
+-- row stays and nothing is lost.
+fresh()
+loot(878, 3)
+SAVED = snapshot(P)
+CRASH = "save"
+pcall(function() say_("TAKE\t1") end)
+crash()
+check("OUT crash before the save: Junk Bag keeps the stack, bags unchanged",
+    RustWrathJunkBag.count(P, 878) == 3 and P:GetItemCount(878) == 0 and #DB.journal == 0)
 
 return table.concat(results, "\n")
