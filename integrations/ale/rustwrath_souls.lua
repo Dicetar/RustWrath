@@ -2385,6 +2385,8 @@ local function start_strike(creature, ck, m, victim, now)
         local mine = key(watcher:GetGUID()) == m.strike.victim_key and 1 or 0
         send(watcher, string.format("STRIKE\t%d\t%s\t%d\t%.2f\t%d\t%s", id, ck, windup, reach, mine, kind))
     end
+    -- A promoted creature draws its special move's own telegraph (a shockwave's ring).
+    boss_call("started", creature, m, victim, m.strike, windup)
 end
 
 -- The server's own judgement: inside reach and the frontal cone.
@@ -2427,10 +2429,11 @@ local function resolve_strike(creature, ck, m, now)
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
         if outcome == "hit" then
-            creature:DealDamage(victim, math.max(1, math.floor(roll + 0.5)), true)
-            if strike.special then
-                boss_call("landed", creature, m, victim, strike)
-            end
+            local dealt = math.max(1, math.floor(roll + 0.5))
+            creature:DealDamage(victim, dealt, true)
+            -- Every hit: a promoted creature's affixes answer plain blows too (the hook returns at
+            -- once for a creature that is not promoted).
+            boss_call("landed", creature, m, victim, strike, dealt)
         elseif outcome == "guard" then
             -- Sent even at zero, so the client's guard pays its stamina for the blow. The share
             -- that gets through shrinks with Stamina and armour; a shield stops far more than a
