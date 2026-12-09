@@ -757,8 +757,14 @@ RegisterPlayerGossipEvent(MENU_ID, EV.GOSSIP_SELECT, guarded("menu", function(_,
     M.select(player, sender, intid)
 end))
 
-local stone_ok, stone_why = ensure_stone()
-if stone_ok then
+-- A second after load, so the rw_native bridge (rw_native_bridge.lua, loaded after this file)
+-- is there to load the stone's item row live.
+local function start_stone()
+    local stone_ok, stone_why = ensure_stone()
+    if not stone_ok then
+        log("loaded without the stone: " .. tostring(stone_why))
+        return
+    end
     RegisterItemEvent(STONE, EV.ITEM_ON_USE, function(_, player)
         local ok, err = pcall(M.open, player)
         if not ok then
@@ -767,6 +773,6 @@ if stone_ok then
         return false -- no cast: the spell only makes the item usable
     end)
     log(string.format("loaded; the stone is sold by %d weapon merchants", stock_vendors()))
-else
-    log("loaded without the stone: " .. tostring(stone_why))
 end
+
+CreateLuaEvent(guarded("stone", start_stone), 1000, 1)

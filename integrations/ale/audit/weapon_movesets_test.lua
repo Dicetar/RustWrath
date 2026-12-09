@@ -7,6 +7,7 @@ function RegisterPlayerEvent(ev, fn) EVENTS[ev] = fn end
 function RegisterItemEvent(entry, ev, fn) ITEM_EVENTS[entry .. ":" .. ev] = fn end
 function RegisterPlayerGossipEvent(menu, ev, fn) GOSSIP[menu .. ":" .. ev] = fn end
 function GetItemTemplate() return {} end
+function CreateLuaEvent(fn) fn() end
 function rw_native_send_row(player, table_name, id, fields)
     local f = {}
     for _, kv in ipairs(fields) do f[kv[1]] = tostring(kv[2]) end
