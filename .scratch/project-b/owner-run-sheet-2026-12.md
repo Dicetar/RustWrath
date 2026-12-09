@@ -1,7 +1,7 @@
 # Owner run sheet — private alpha route and outstanding visible checks
 
-Date: 2026-12-07
-Source: `origin/main` at `19bfaddd4432745386beb8493a3a9615ec5fd489` (fetched 2026-12-07).
+Date: 2026-12-07; refreshed 2026-12-09 (S02 batch section).
+Source: `origin/main` at `4e4809b34` (fetched 2026-12-09).
 Purpose: one human-driven session, ordered from launch through login, roster, Firna and Northshire. This is a checklist and evidence index, not proof that any step passed. Ticket acceptance remains open until results are recorded against the corresponding ticket/task note.
 
 ## Before launch: assemble and preserve a candidate
@@ -110,6 +110,46 @@ At a cooking fire or an alchemy lab, with the profession and the window. The moc
 9. **Junk Bag**: with the Junk Bag holding part of a reagent, brew: the Junk Bag part goes first, then the bags; a reagent stack that is exactly enough disappears from both; with the script disabled the brew still works from the bags and the Junk Bag keeps its items.
 
 **Keep:** launcher logs, `latest-diagnostics.md`, and a private note of pot, reagents and result. Ticket 33 (window redesign) is not part of this.
+
+### 10. S02 server batch (S02-02..07)
+
+Separate from the alpha gate: these need the S01/S02 server batch deployed (`server-rebuild-batch.md`).
+Deploy order, once: back up the characters DB; apply
+`integrations/server/mod-rustwrath/data/sql/db-characters/updates/2026_12_09_00_rustwrath_item_affix.sql`
+(the S01-05 table, if absent), `2026_12_09_01_rustwrath_item_data.sql` (S02-02 table) and
+`2026_12_09_02_rustwrath_item_data_stats.sql` (S02-03 ALTER); then install the new `worldserver.exe`
+and restart. Copy the ALE scripts into `run\lua_scripts` (S02-06 `rustwrath_junk_bag.lua`, S02-07
+`rustwrath_server_panel.lua`), `.reload ALE`, and rebuild the client (it carries the S02-02 tooltips,
+S02-03 `GetRWStat`, S02-04 Souls bar and the S02-07 panel). The stores are read once at startup, so
+the SQL must precede the exe.
+
+1. **S02-02 item instance data:** craft a piece at the Forge and hover it: the tooltip shows the
+   grade and `+N Item Level`, and `Made by <name>` when the item has no creator; the matching
+   `item_instance_data` row agrees. **Pass:** tooltip and row agree. **Fail:** no row, wrong grade,
+   or a missing line.
+2. **S02-03 custom stats:** equip an item carrying Poise, Souls Stamina or Craft Focus;
+   `/dump GetRWStat("player", "poise")` (also `"souls_stamina"`, `"craft_focus"`) changes by the
+   item's amount and returns on unequip. **Pass:** exact totals. **Fail:** no change or a stuck
+   modifier. Craft Focus has no HUD surface yet; Souls Stamina is drawn on the Souls bar.
+3. **S02-04 Souls server checks:** in Souls mode (F10), roll into a strike: the stamina bar drops
+   by the roll cost and shows the server's pool, and the blow is dodged inside the i-frame window;
+   with the bar empty a swing is refused and the bar flashes `REFUSED stamina`. **Pass:** the
+   server's numbers and refusal agree with the bar. **Fail:** the bar only predicts, a hit lands
+   inside i-frames, or a swing at no stamina lands.
+4. **S02-05 live table reloads:** in the worldserver console `.reload spell_ranks`: Server.log
+   shows "Reloading Spell Rank chains..." and ">> Loaded N spell ranks..." without errors, and an
+   existing aura still ticks. **Pass:** both lines and the aura. **Fail:** an error or a dropped
+   aura. In a Lua script `RWReload("spell_ranks")` returns true and `RWReload("nope")` returns nil.
+5. **S02-06 Junk Bag container:** put a grey stack in the Junk Bag, take it out, then relog with one
+   still inside: the stack is in the bag exactly once and `rw_junk_bag_journal` is empty.
+   **Pass:** nothing lost or duplicated. **Fail:** a missing/duplicated stack or a journal row left
+   after login.
+6. **S02-07 server-driven panel:** `.rwpanel` opens the generic window; click Update (row 1
+   changes), hover the item row (tooltip), click Done (it closes); no error in the server log.
+   **Pass:** all four. **Fail:** no window, a stale row, or a click error.
+
+**Keep:** launcher logs, `latest-diagnostics.md`, `latest-tickets.md`, and a private note of the
+item, stat and roll values.
 
 ## Additional owner-gated visible checks (if prerequisites are present)
 
