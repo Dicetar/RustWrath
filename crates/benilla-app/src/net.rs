@@ -2095,6 +2095,55 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_ARENA_TEAM_ROSTER` (`ArenaTeamHandler.cpp:64`), scoped to the active Wrath world generation.
+    ArenaTeamRoster {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_INVITE` (`ArenaTeamHandler.cpp:86`), scoped to the active Wrath world generation.
+    ArenaTeamInviteByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_ACCEPT` (`ArenaTeamHandler.cpp:170`), scoped to the active Wrath world generation.
+    AcceptArenaTeam {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_DECLINE` (`ArenaTeamHandler.cpp:203`), scoped to the active Wrath world generation.
+    DeclineArenaTeam {
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_LEAVE` (`ArenaTeamHandler.cpp:211`), scoped to the active Wrath world generation.
+    ArenaTeamLeave {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_REMOVE` (`ArenaTeamHandler.cpp:300`), scoped to the active Wrath world generation.
+    ArenaTeamUninviteByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_DISBAND` (`ArenaTeamHandler.cpp:268`), scoped to the active Wrath world generation.
+    ArenaTeamDisband {
+        team_id: u32,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_ARENA_TEAM_LEADER` (`ArenaTeamHandler.cpp:365`), scoped to the active Wrath world generation.
+    ArenaTeamSetLeaderByName {
+        team_id: u32,
+        name: String,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_INSPECT`: the window paints from the streamed `PLAYER_VISIBLE_ITEM_*` fields; the
     /// send also sets our selection server-side (`MiscHandler.cpp:945`).
     Inspect {

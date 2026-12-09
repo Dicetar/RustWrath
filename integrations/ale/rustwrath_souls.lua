@@ -1606,6 +1606,10 @@ local function on_hit(player, state, fields)
         critical = critical or crit == true
         if m and not m.broken_until and unit:IsAlive() then
             local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)
+            -- Charms (rustwrath_charms.lua): the pouch's "+N% stance damage".
+            if RustWrathCharms then
+                cost = cost * (1 + RustWrathCharms.special(player, "stance_damage") / 100)
+            end
             if m.stance_refill_at and now >= m.stance_refill_at then
                 m.stance = m.stance_max
                 send(player, poise_text(unit, m))
