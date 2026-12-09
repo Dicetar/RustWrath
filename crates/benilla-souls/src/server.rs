@@ -251,6 +251,10 @@ enum Inbound {
         steer: f32,
         homing: Vec<u32>,
     },
+    /// The server refused a roll or a hit (`REFUSED <reason>`): the stamina bar flashes red.
+    Refused(String),
+    /// The server's poise buffer broke (`POISEBREAK`): the poise reading drops to zero.
+    PoiseBreak,
 }
 
 /// Alchemy's Souls modifiers as the server last sent them (`AURA <name> <percent> <ms>`): each a
@@ -410,6 +414,8 @@ fn parse(body: &str) -> Option<Inbound> {
             percent: next()?.parse().ok()?,
             ms: next()?.parse().ok()?,
         },
+        "REFUSED" => Inbound::Refused(next().unwrap_or("").to_owned()),
+        "POISEBREAK" => Inbound::PoiseBreak,
         "BOLTS" => Inbound::Bolts {
             steer: next()?.parse().ok()?,
             homing: next()
@@ -761,7 +767,7 @@ pub(super) fn drive_link(
     kit: Res<PlayerKit>,
     profiles: Res<CombatProfiles>,
     playback: Res<CombatPlaybackState>,
-    souls: Res<SoulsState>,
+    mut souls: ResMut<SoulsState>,
     player: Res<Player>,
     ids: (
         Res<SelfGuid>,
@@ -1007,6 +1013,19 @@ pub(super) fn drive_link(
             Inbound::Aura { name, percent, ms } => {
                 info!("souls link: alchemy {name} {percent}% for {ms} ms");
                 link.aura.set(&name, percent, ms, t);
+            }
+            // S02-04: the server's stamina/attack window refused an action the client took:
+            // flash the bar as a local refusal does, so the two authorities cannot disagree
+            // silently.
+            Inbound::Refused(reason) => {
+                debug!("souls link: server refused {reason}");
+                souls.refused_until = t + 0.4;
+            }
+            Inbound::PoiseBreak => {
+                debug!("souls link: the server broke our poise");
+                souls.poise = Some(0.0);
+                souls.poise_reset_at = t + 2.0;
+                souls.refused_until = t + 0.6;
             }
             Inbound::Bolts { steer, homing } => {
                 info!(

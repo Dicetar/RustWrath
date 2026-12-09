@@ -1,0 +1,238 @@
+From b0004003e06c29571d9c297ae13020ad9b95fc6e Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:37:59 +0100
+Subject: [PATCH] S02-04: the RWSouls player methods
+
+---
+ src/LuaEngine/LuaFunctions.cpp        |   9 ++
+ src/LuaEngine/methods/PlayerMethods.h | 155 ++++++++++++++++++++++++++
+ src/LuaEngine/methods/UnitMethods.h   |   6 +-
+ 3 files changed, 167 insertions(+), 3 deletions(-)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 12eea94..f59a9b1 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -742,6 +742,15 @@ ALERegister<Player> PlayerMethods[] =
+     { "HasRWChannel", &LuaPlayer::HasRWChannel },
+     { "SendRW", &LuaPlayer::SendRW },
+     { "OpenRWChannel", &LuaPlayer::OpenRWChannel },
++    { "SetRWSoulsTuning", &LuaPlayer::SetRWSoulsTuning },
++    { "GetRWSoulsStamina", &LuaPlayer::GetRWSoulsStamina },
++    { "StartRWSoulsRoll", &LuaPlayer::StartRWSoulsRoll },
++    { "InRWSoulsIFrames", &LuaPlayer::InRWSoulsIFrames },
++    { "SpendRWSoulsStamina", &LuaPlayer::SpendRWSoulsStamina },
++    { "ValidateRWSoulsHit", &LuaPlayer::ValidateRWSoulsHit },
++    { "TakeRWSoulsHit", &LuaPlayer::TakeRWSoulsHit },
++    { "GetRWSoulsPoise", &LuaPlayer::GetRWSoulsPoise },
++    { "IsRWSoulsPoiseBroken", &LuaPlayer::IsRWSoulsPoiseBroken },
+     { "ModifyMoney", &LuaPlayer::ModifyMoney },
+     { "LearnSpell", &LuaPlayer::LearnSpell },
+     { "LearnTalent", &LuaPlayer::LearnTalent },
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+index 3a72683..f382ec5 100644
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -11,6 +11,7 @@
+ #include "GameTime.h"
+ #include "GossipDef.h"
+ #include "RWChannel.h"
++#include "RWSouls.h"
+ 
+ /***
+  * Inherits all methods from: [Object], [WorldObject], [Unit]
+@@ -3590,6 +3591,160 @@ namespace LuaPlayer
+         return 1;
+     }
+ 
++
++    /* S02-04: SOULS SERVER STATE (RustWrath::Souls, the core side table) */
++
++    // One number out of the tuning table at stack index `table`, or `fallback`.
++    static int32 TuningInt(lua_State* L, int table, char const* key, int32 fallback)
++    {
++        lua_getfield(L, table, key);
++        int32 const value = lua_isnumber(L, -1) ? int32(lua_tointeger(L, -1)) : fallback;
++        lua_pop(L, 1);
++        return value;
++    }
++
++    static float TuningFloat(lua_State* L, int table, char const* key, float fallback)
++    {
++        lua_getfield(L, table, key);
++        float const value = lua_isnumber(L, -1) ? float(lua_tonumber(L, -1)) : fallback;
++        lua_pop(L, 1);
++        return value;
++    }
++
++    /**
++     * Pushes the [Player]'s Souls tuning to the server's per-player state (S02-04): the stamina
++     * pool, regeneration, roll and hit costs, i-frame and attack windows, poise buffer. The Lua
++     * table stays the source, so the numbers are live without a rebuild.
++     *
++     * Keys (all optional, a missing one keeps the server's estimate): 'max_stamina',
++     * 'regen_per_second', 'regen_delay_ms', 'roll_cost', 'hit_cost', 'iframe_ms',
++     * 'attack_window_ms', 'base_poise', 'poise_refill_ms', 'poise_break_ms', 'hit_range_yards',
++     * 'row_interval_ms'.
++     *
++     * @param table tuning : the numbers
++     */
++    int SetRWSoulsTuning(lua_State* L, Player* player)
++    {
++        if (!lua_istable(L, 2))
++            return luaL_argerror(L, 2, "tuning table expected");
++
++        RustWrath::SoulsTuning tuning;
++        tuning.baseMaxStamina = TuningInt(L, 2, "max_stamina", tuning.baseMaxStamina);
++        tuning.regenPerSecond = TuningInt(L, 2, "regen_per_second", tuning.regenPerSecond);
++        tuning.regenDelayMs = uint32(TuningInt(L, 2, "regen_delay_ms", int32(tuning.regenDelayMs)));
++        tuning.rollCost = TuningInt(L, 2, "roll_cost", tuning.rollCost);
++        tuning.hitCost = TuningInt(L, 2, "hit_cost", tuning.hitCost);
++        tuning.iframeMs = uint32(TuningInt(L, 2, "iframe_ms", int32(tuning.iframeMs)));
++        tuning.attackWindowMs = uint32(TuningInt(L, 2, "attack_window_ms", int32(tuning.attackWindowMs)));
++        tuning.basePoise = TuningInt(L, 2, "base_poise", tuning.basePoise);
++        tuning.poiseRefillMs = uint32(TuningInt(L, 2, "poise_refill_ms", int32(tuning.poiseRefillMs)));
++        tuning.poiseBreakMs = uint32(TuningInt(L, 2, "poise_break_ms", int32(tuning.poiseBreakMs)));
++        tuning.hitRangeYards = TuningFloat(L, 2, "hit_range_yards", tuning.hitRangeYards);
++        tuning.rowIntervalMs = uint32(TuningInt(L, 2, "row_interval_ms", int32(tuning.rowIntervalMs)));
++        RustWrath::Souls::Instance().SetTuning(player, tuning);
++        return 0;
++    }
++
++    /**
++     * The [Player]'s server-side Souls stamina.
++     *
++     * @return int32 stamina, int32 maxStamina
++     */
++    int GetRWSoulsStamina(lua_State* L, Player* player)
++    {
++        ALE::Push(L, RustWrath::Souls::Instance().Stamina(player));
++        ALE::Push(L, RustWrath::Souls::Instance().MaxStamina(player));
++        return 2;
++    }
++
++    /**
++     * Starts a roll on the server (S02-04): spends its stamina and opens the i-frame window.
++     *
++     * @return bool started : 'false' without stamina
++     */
++    int StartRWSoulsRoll(lua_State* L, Player* player)
++    {
++        ALE::Push(L, RustWrath::Souls::Instance().StartRoll(player));
++        return 1;
++    }
++
++    /**
++     * Whether the [Player] is inside a roll's server i-frame window right now.
++     *
++     * @return bool inIFrames
++     */
++    int InRWSoulsIFrames(lua_State* L, Player* player)
++    {
++        ALE::Push(L, RustWrath::Souls::Instance().InIFrames(player));
++        return 1;
++    }
++
++    /**
++     * Takes one stamina drain from the [Player] (a sprint), refusing it short.
++     *
++     * @param int32 amount
++     * @return bool taken
++     */
++    int SpendRWSoulsStamina(lua_State* L, Player* player)
++    {
++        int32 amount = ALE::CHECKVAL<int32>(L, 2);
++        ALE::Push(L, RustWrath::Souls::Instance().Spend(player, amount));
++        return 1;
++    }
++
++    /**
++     * Validates a hit the client decided (S02-04) against the server's state: the attack window,
++     * the range to the target and the stamina. On 'true' it takes the stamina and closes the
++     * window; on 'false' the Lua must not land the hit.
++     *
++     * @param Unit target : the nearest struck unit
++     * @param int32 staminaCost = 0 : 0 takes the tuning's hit cost
++     * @return bool accepted
++     */
++    int ValidateRWSoulsHit(lua_State* L, Player* player)
++    {
++        Unit* target = ALE::CHECKOBJ<Unit>(L, 2);
++        int32 cost = ALE::CHECKVAL<int32>(L, 3, 0);
++        ALE::Push(L, RustWrath::Souls::Instance().ValidateHit(player, target, cost));
++        return 1;
++    }
++
++    /**
++     * A blow landed on the [Player]: takes poise (S02-04).
++     *
++     * @param int32 damage
++     * @return bool broken : 'true' when the poise buffer broke
++     */
++    int TakeRWSoulsHit(lua_State* L, Player* player)
++    {
++        int32 damage = ALE::CHECKVAL<int32>(L, 2);
++        ALE::Push(L, RustWrath::Souls::Instance().TakeHit(player, damage));
++        return 1;
++    }
++
++    /**
++     * The [Player]'s server-side poise buffer.
++     *
++     * @return int32 poise, int32 maxPoise
++     */
++    int GetRWSoulsPoise(lua_State* L, Player* player)
++    {
++        ALE::Push(L, RustWrath::Souls::Instance().Poise(player));
++        ALE::Push(L, RustWrath::Souls::Instance().MaxPoise(player));
++        return 2;
++    }
++
++    /**
++     * Whether the [Player]'s poise buffer is broken (a stagger window).
++     *
++     * @return bool broken
++     */
++    int IsRWSoulsPoiseBroken(lua_State* L, Player* player)
++    {
++        ALE::Push(L, RustWrath::Souls::Instance().PoiseBroken(player));
++        return 1;
++    }
++
+     /**
+      * Kicks the [Player] from the server
+      */
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index c8a134e..7d0030e 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -702,7 +702,7 @@ namespace LuaUnit
+     int GetRWStat(lua_State* L, Unit* unit)
+     {
+         std::string name = ALE::CHECKVAL<std::string>(L, 2);
+-        RustWrath::Stat stat;
++        RustWrath::Stat stat = RustWrath::Stat::Poise;
+         if (!RustWrath::StatFromName(name, stat))
+         {
+             ALE::Push(L, 0);
+@@ -728,7 +728,7 @@ namespace LuaUnit
+         std::string name = ALE::CHECKVAL<std::string>(L, 2);
+         std::string source = ALE::CHECKVAL<std::string>(L, 3);
+         int32 amount = ALE::CHECKVAL<int32>(L, 4);
+-        RustWrath::Stat stat;
++        RustWrath::Stat stat = RustWrath::Stat::Poise;
+         if (!RustWrath::StatFromName(name, stat) || source.empty())
+         {
+             ALE::Push(L, false);
+@@ -751,7 +751,7 @@ namespace LuaUnit
+     {
+         std::string name = ALE::CHECKVAL<std::string>(L, 2);
+         std::string source = ALE::CHECKVAL<std::string>(L, 3);
+-        RustWrath::Stat stat;
++        RustWrath::Stat stat = RustWrath::Stat::Poise;
+         if (!RustWrath::StatFromName(name, stat) || source.empty())
+         {
+             ALE::Push(L, false);
+-- 
+2.41.0.windows.3
+

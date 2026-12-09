@@ -26,7 +26,7 @@ use crate::combat_mode::CombatModeView;
 use crate::combat_playback::CombatPlaybackState;
 use crate::combat_profiles::CombatProfiles;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
-use crate::net::SelfPlayer;
+use crate::net::{SelfGuid, SelfPlayer};
 use crate::vplates::{gx_px, plate_basis, VPlates, PLATE_H, PLATE_LIFT};
 
 const BAR_WIDTH: f32 = 320.0;
@@ -387,6 +387,7 @@ pub(super) fn drive_hud(
     souls: Res<SoulsState>,
     link: Res<SoulsLink>,
     me: Query<(), With<SelfPlayer>>,
+    self_guid: Res<SelfGuid>,
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     targets: Query<&GlobalTransform, Without<HudPart>>,
     plates: Res<VPlates>,
@@ -403,9 +404,20 @@ pub(super) fn drive_hud(
     let on = souls_on(&view) && config.features.hud && me.single().is_ok();
     let engine = playback.engine.as_ref().filter(|_| on);
     let max = profiles.stamina.map_or(0, |stamina| stamina.max);
-    let fraction = match (engine, max) {
-        (Some(engine), max) if max > 0 => (engine.stamina() as f32 / max as f32).clamp(0.0, 1.0),
-        _ => 0.0,
+    // S02-04: once the server sent our Souls state, its stamina pool is the bar; the engine's
+    // prediction stands in before that (or for a client without the server half).
+    let server = self_guid
+        .0
+        .and_then(crate::rw_souls::get)
+        .filter(|souls| souls.max_stamina > 0);
+    let fraction = match server {
+        Some(souls) => (souls.stamina as f32 / souls.max_stamina as f32).clamp(0.0, 1.0),
+        None => match (engine, max) {
+            (Some(engine), max) if max > 0 => {
+                (engine.stamina() as f32 / max as f32).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
+        },
     };
     let t = time.elapsed_secs();
     let fill = if t < souls.refused_until {

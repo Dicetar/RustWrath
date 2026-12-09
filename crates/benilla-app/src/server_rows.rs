@@ -163,6 +163,22 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
             );
             true
         }
+        // A player's authoritative Souls state (S02-04): the stamina pool, the poise buffer and
+        // its broken window, keyed by player guid low. The HUD prefers it to its prediction once
+        // a row has arrived (benilla_app::souls_seam::rw_souls).
+        "souls" => {
+            crate::rw_souls::set(
+                row.id,
+                crate::rw_souls::ServerSouls {
+                    stamina: row.signed("stamina"),
+                    max_stamina: row.signed("max_stamina"),
+                    poise: row.signed("poise"),
+                    max_poise: row.signed("max_poise"),
+                    broken: row.number("broken") != 0,
+                },
+            );
+            true
+        }
         _ => false,
     }
 }
