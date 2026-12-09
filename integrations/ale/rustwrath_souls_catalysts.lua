@@ -552,7 +552,10 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     local verb, arg = tostring(msg):match("^(%u+)\t?(.*)$")
     if verb == "HELLO" then
         C.send_slots(sender)
+        -- A server with S03-01 holds a walking cast: the client walks instead of standing still.
         if sender.SetWalkCast then
+            local on = RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(sender)
+            sender:SetWalkCast(on and true or false)
             send(sender, "WALKCAST\t1")
         end
     elseif verb == "SELECT" then

@@ -79,3 +79,9 @@ Not tickets yet; each becomes an S02+ ticket when the owner picks it.
 - More than 12 real enchant slots: the 3.3.5 item field layout and stock clients fix it; S01-05
   gets the same result without breaking them.
 - Patching mod-junk-to-gold instead of dropping it (owner, Junk Bag note).
+
+## Next batch candidates
+
+| Ticket | What | Unblocks | Where | Status |
+|---|---|---|---|---|
+| S03-01 | Souls walk-cast: `Player:SetWalkCast(bool)`; a marked player who walks (not falls) passes the cast and channel moving checks (`Spell::prepare`, `Spell::update`, the channel's `AURA_INTERRUPT_FLAG_MOVE` in `Unit::UpdatePosition`). A file-static set in `Spell.cpp`: no struct layout change, rw_native's gates untouched | casting while walking in Souls mode (`rustwrath_souls_catalysts.lua` turns it on with the mode and tells the client `WALKCAST 1`) | core + mod-ale patches `S03-01-walk-cast.patch`; dev branches `s03-walkcast` | written 2026-12-10, not built: the owner builds it with the next batch |

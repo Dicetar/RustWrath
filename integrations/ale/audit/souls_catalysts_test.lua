@@ -314,4 +314,27 @@ local before_stones = (learner._bag[861010] or 0)
 C.give_stone(learner)
 check("give_stone_adds_one", learner._bag[861010] == before_stones + 1)
 
+-- Task 6: the walk-cast (S03-01) ---------------------------------------------------------------
+
+local function sent_walkcast()
+    for _, line in ipairs(SENT) do
+        if line:match("^RWCAST\tWALKCAST") then
+            return line
+        end
+    end
+end
+
+for i = #SENT, 1, -1 do SENT[i] = nil end
+local plain = player(30, {})
+addon(30, plain, 7, "RWCAST", "HELLO", plain)
+local none = sent_walkcast() == nil
+local walker = player(31, {})
+local flags = {}
+walker.SetWalkCast = function(_, on) flags[#flags + 1] = on end
+addon(30, walker, 7, "RWCAST", "HELLO", walker)
+local said = sent_walkcast()
+addon(30, walker, 7, "RWSOULS", "MODE\t0", walker)
+check("walkcast_only_with_the_method", none and said == "RWCAST\tWALKCAST\t1"
+    and flags[1] == true and flags[#flags] == false)
+
 return table.concat(out, "\n")

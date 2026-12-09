@@ -45,3 +45,7 @@ time.
   `D:\WOW\WM_BridgeLab\backups\2026-12-09-batch1`. rw_native verified the new PDB and loaded
   (S01-09 needed no rebuild). Wait for the old process to release `worldserver.exe` before
   copying: the first copy failed on the lock.
+- Waiting for the next batch: S03-01 walk-cast (`patches/core/S03-01-walk-cast.patch`,
+  `patches/mod-ale/S03-01-walk-cast.patch`; dev branches `s03-walkcast` in both clones, worktrees
+  `rw-dev\wt\S03-01-core` and `rw-dev\wt\S03-01-ale`). Not built. Without it the Souls cast keeps
+  the feet planted; with it the server sends `WALKCAST 1` and the client walks while casting.

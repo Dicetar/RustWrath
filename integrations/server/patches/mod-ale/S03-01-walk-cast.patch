@@ -1,0 +1,50 @@
+From 472cda9d7a88589a3f693f5a338157533c77b856 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Thu, 10 Dec 2026 00:27:30 +0100
+Subject: [PATCH] S03-01: Souls walk-cast (walk while casting or channelling)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/LuaFunctions.cpp        |  1 +
+ src/LuaEngine/methods/PlayerMethods.h | 13 +++++++++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 36cb209..51287a7 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -623,6 +623,7 @@ ALERegister<Player> PlayerMethods[] =
+     { "GetBankItem", &LuaPlayer::GetBankItem },
+     { "GetCreationTime", &LuaPlayer::GetCreationTime },
+     { "SetCanFly", &LuaPlayer::SetCanFly },
++    { "SetWalkCast", &LuaPlayer::SetWalkCast },
+ 
+     // Boolean
+     { "HasTankSpec", &LuaPlayer::HasTankSpec },
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+index d0730dd..ad247e9 100644
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -5046,6 +5046,19 @@ namespace LuaPlayer
+         return 0;
+     }
+ 
++    /**
++     * Sets whether the [Player] may walk while casting or channelling (RustWrath S03-01, the
++     * Souls walk-cast): the core's moving checks pass while the player walks on the ground.
++     *
++     * @param bool on = false : true to allow the walk-cast, false to stop it
++     */
++    int SetWalkCast(lua_State* L, Player* player)
++    {
++        bool on = ALE::CHECKVAL<bool>(L, 2, false);
++        ::SetWalkCast(player->GetGUID().GetCounter(), on);
++        return 0;
++    }
++
+     /**
+      * Applies a rating modifier to the [Player].
+      *
+-- 
+2.41.0.windows.3
+
