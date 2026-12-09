@@ -15,6 +15,9 @@ Globals:
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
     W.recent_promoted_kill[player guid low] = os.time() of a promoted kill (filled by the stones)
+    W.status[target guid key] = { blood, poison, at }   blood and poison counters
+    W.status_hit(player, unit, attunement_id, cap, add) after each landed hit: counts, bursts
+                                                        blood, starts the poison DoT
   RUSTWRATH_ATTUNEMENTS = W.ATTUNEMENTS      (read by the catalysts session)
   rw_weapon_traits_on_roll.weapon_skills     sets row.skill and row.attunement on a new roll
 ]=]
@@ -183,6 +186,104 @@ function W.attune_split(player, id)
         return 1, 0.30 + 0.15 * r, a.school
     end
     return 1, 0, nil
+end
+
+-- Blood and poison counters ----------------------------------------------------------------
+
+-- By target guid key (tostring of its GUID): { blood, poison, at = ms of the last hit }.
+W.status = {}
+W.BLOOD_AT, W.POISON_AT = 6, 5
+W.STATUS_DECAY_MS = 4000          -- a counter loses 1 per this long without a hit
+W.STATUS_SHARE = 0.10             -- of the target's max health, before the cap
+W.STATUS_STAT_BONUS = 0.25        -- up to +25 % with the attunement's stat
+W.POISON_TICKS, W.POISON_TICK_MS = 10, 1000
+local SCHOOL_NATURE_DOT = SCHOOL_NATURE
+local STATUS_PRUNE_MS = 30000
+local status_pruned_at = 0
+
+local function now_ms()
+    if type(GetCurrTime) == "function" then
+        local t = GetCurrTime()
+        if type(t) == "number" then return t end
+    end
+    return os.time() * 1000
+end
+
+-- What a burst or a DoT deals: a share of the target's max health within `cap`, scaled with the
+-- attunement's stat.
+local function status_amount(player, unit, id, cap)
+    local share = W.STATUS_SHARE * ((unit:GetMaxHealth() or 0))
+    local amount = math.min(share, cap or share)
+    local a = W.ATTUNEMENTS[id]
+    local stat = a and a.stats[1]
+    local scale = stat and (1 + W.STATUS_STAT_BONUS * min1(stat_ratio(player, stat))) or 1
+    return math.floor(amount * scale)
+end
+
+local function prune_status(now)
+    if now < status_pruned_at + STATUS_PRUNE_MS then return end
+    status_pruned_at = now
+    for k, s in pairs(W.status) do
+        if now - s.at > STATUS_PRUNE_MS then W.status[k] = nil end
+    end
+end
+
+-- Poison: `total` nature damage in W.POISON_TICKS ticks. The player and the target are found
+-- again by guid each tick; a tick that finds either gone or dead does nothing.
+local function start_poison(player, unit, total)
+    local per = math.floor(total / W.POISON_TICKS)
+    if per <= 0 then return end
+    local pguid, uguid = player:GetGUID(), unit:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        local map = p and p:GetMap()
+        local u = map and map:GetWorldObject(uguid)
+        if u and u.IsAlive and u:IsAlive() then
+            p:DealDamage(u, per, false, SCHOOL_NATURE_DOT)
+        end
+    end, W.POISON_TICK_MS, W.POISON_TICKS)
+end
+
+-- Called after each landed hit. `id` is the hand's attunement: 9 adds 1 blood, 10 adds 1 poison.
+-- `add` = { blood = n, poison = n } adds more (a skill's own counters). `cap` limits a burst and a
+-- DoT's total (the Souls script passes 3 x the player's weapon mean). Returns "blood", "poison" or
+-- nil: what went off.
+function W.status_hit(player, unit, id, cap, add)
+    local blood = (id == 9 and 1 or 0) + (add and add.blood or 0)
+    local poison = (id == 10 and 1 or 0) + (add and add.poison or 0)
+    if blood == 0 and poison == 0 then return nil end
+    if not unit:IsAlive() then return nil end
+    local now = now_ms()
+    prune_status(now)
+    local k = tostring(unit:GetGUID())
+    local s = W.status[k]
+    if not s then
+        s = { blood = 0, poison = 0, at = now }
+        W.status[k] = s
+    end
+    local decay = math.floor((now - s.at) / W.STATUS_DECAY_MS)
+    if decay > 0 then
+        s.blood = math.max(0, s.blood - decay)
+        s.poison = math.max(0, s.poison - decay)
+    end
+    s.at = now
+    s.blood = s.blood + blood
+    s.poison = s.poison + poison
+    local fired = nil
+    if s.blood >= W.BLOOD_AT then
+        s.blood = 0
+        local n = status_amount(player, unit, 9, cap)
+        if n > 0 then
+            player:DealDamage(unit, n, true)
+            fired = "blood"
+        end
+    end
+    if s.poison >= W.POISON_AT then
+        s.poison = 0
+        start_poison(player, unit, status_amount(player, unit, 10, cap))
+        fired = fired or "poison"
+    end
+    return fired
 end
 
 function W.skill_cost(max_mana, level)

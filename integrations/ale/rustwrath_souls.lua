@@ -1487,6 +1487,159 @@ do
     end
 end
 
+-- Attunements (rustwrath_weapon_skills.lua, `RUSTWRATH_WEAPON_SKILLS`): a weapon's row in the
+-- movesets script's `rw_weapon_traits` names its attunement, which splits each hit before armour.
+-- Without either script, or without a row, a hit has none (0) and lands as it always did.
+RUSTWRATH_SOULS.weapon_mean = weapon_mean
+
+local function weapon_skills()
+    local W = RUSTWRATH_WEAPON_SKILLS
+    return type(W) == "table" and W or nil
+end
+
+-- The attunement of the swinging hand's weapon: the main hand's, or (`off`) the off hand's.
+local function attunement_of(player, off)
+    if type(rw_weapon_traits) ~= "function" then
+        return 0
+    end
+    local item = player:GetEquippedItemBySlot(off and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
+    if not item then
+        return 0
+    end
+    local row = rw_weapon_traits(item:GetGUIDLow())
+    return row and tonumber(row.attunement) or 0
+end
+
+-- The blood and poison counters (W.status_hit) after a landed hit, capped at three average hits.
+-- `add` is a skill's own counters ({ blood, poison }). Returns what went off, or nil.
+function RUSTWRATH_SOULS.status_hit(player, unit, attunement_id, add)
+    local W = weapon_skills()
+    if not W or not W.status_hit then
+        return nil
+    end
+    return W.status_hit(player, unit, attunement_id, 3 * weapon_mean(player), add)
+end
+
+-- Lands one unit's share of an attack (the roll x motion value x grip x counter x riposte x
+-- sneak x broken, before armour). Returns what it dealt, whether it crit, and how much of that
+-- the core's native swing landed (its rage is the core's own).
+-- opts:
+--   off        the off hand's weapon swings (its attunement, spell and crit chance)
+--   bash       a shield bash: never split, no procs
+--   procs      the strike spell may carry it (else raw DealDamage)
+--   native     a main-hand swing through the S01 `SoulsMeleeHit`; refused, it lands the old way
+--   share      this unit's cleave share
+--   stance_mv  the motion value the stance damage scales with
+--   riposte    the hit is a riposte (stance damage x K.RIPOSTE_MULTIPLIER)
+--   note       the trace line's head (on_hit's roll breakdown), or nil
+--   skill      (Task 3, weapon skills) { stance = multiplier on the stance damage,
+--              element = { school, share } another elemental part of `attack`,
+--              blood = n, poison = n counters added per hit }
+-- The attunement splits `attack`: phys_mult x (1 - share) of it goes through armour and the strike
+-- spell, `share` of it through DealDamage with its school (the target's resistance and absorbs
+-- apply), doubled when the physical part crit. The stance damage uses the whole attack, as before.
+local function land_attack(player, state, unit, attack, opts)
+    local now = now_ms()
+    local k = key(unit:GetGUID())
+    local m = managed[k]
+    local skill = opts.skill
+    local attunement, phys_mult, elem_share, school = 0, 1, 0, nil
+    if not opts.bash and weapon_skills() then
+        local ok, err = pcall(function()
+            attunement = attunement_of(player, opts.off)
+            phys_mult, elem_share, school = weapon_skills().attune_split(player, attunement)
+        end)
+        if not ok then
+            trace("attunement on %s failed (%s); the stock hit", k, tostring(err))
+            attunement, phys_mult, elem_share, school = 0, 1, 0, nil
+        end
+        if not school then
+            elem_share = 0
+        end
+    end
+    -- The parts besides the physical one: the attunement's, then a skill's own element.
+    local parts = {}
+    if school and elem_share > 0 then
+        parts[#parts + 1] = { school = school, n = math.floor(attack * elem_share * opts.share) }
+    end
+    local skill_element = skill and skill.element
+    if skill_element and skill_element.school and (skill_element.share or 0) > 0 then
+        parts[#parts + 1] = { school = skill_element.school,
+            n = math.floor(attack * skill_element.share * opts.share) }
+    end
+    local phys = attack * phys_mult * (1 - elem_share)
+    local landed, through = defended(player, unit, phys)
+    local damage = math.max(1, math.floor(landed * opts.share + 0.5))
+    if opts.note then
+        local extra = ""
+        for _, p in ipairs(parts) do
+            extra = extra .. string.format(" + %d school %d", p.n, p.school)
+        end
+        trace("%s; armour lets %.2f, cleave %.2f -> %d%s", opts.note, through, opts.share, damage, extra)
+    end
+    local landed_damage, crit
+    local native_dealt = 0
+    if opts.native then
+        landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver_native(player, unit, damage)
+        if landed_damage then
+            native_dealt = landed_damage
+        end
+    end
+    if not landed_damage then
+        landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, opts.procs, opts.off)
+    end
+    local dealt = landed_damage or damage
+    -- The elemental parts crit with the physical one. DealDamage may report what got through
+    -- (a full resist: 0); a server whose method returns nothing counts the whole part.
+    for _, p in ipairs(parts) do
+        local n = crit and math.floor(p.n * K.STRIKE_CRIT_MULTIPLIER) or p.n
+        if n > 0 and unit:IsAlive() then
+            local ok, got = pcall(function()
+                return player:DealDamage(unit, n, false, p.school)
+            end)
+            if not ok then
+                trace("school %d part on %s failed: %s", p.school, k, tostring(got))
+            else
+                dealt = dealt + (type(got) == "number" and got or n)
+            end
+        end
+    end
+    if m and not m.broken_until and unit:IsAlive() then
+        local cost = K.STANCE_PER_MOTION * opts.stance_mv * opts.share
+            * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1)
+        if m.stance_refill_at and now >= m.stance_refill_at then
+            m.stance = m.stance_max
+            send(player, poise_text(unit, m))
+        end
+        if m.stance_guard_until and now < m.stance_guard_until then
+            cost = cost * 0.5
+        end
+        -- Alchemy's Weight: a weighted creature's stance holds longer.
+        cost = cost * 100
+            / math.max(1, RUSTWRATH_SOULS.mod(k, "poise") or 100)
+        m.stance = m.stance - cost
+        m.stance_refill_at = now + K.STANCE_REFILL_MS
+        send(player, poise_text(unit, m))
+        if m.stance <= 0 then
+            break_stance(unit, k, m, now)
+        elseif cost > 0 then
+            react_to_hit(unit, m, cost, now)
+        end
+    end
+    -- Blood and poison count each landed hit (a bash is no weapon's).
+    local add = skill and (skill.blood or skill.poison) and { blood = skill.blood, poison = skill.poison } or nil
+    if not opts.bash and (attunement == 9 or attunement == 10 or add) then
+        local ok, fired = pcall(RUSTWRATH_SOULS.status_hit, player, unit, attunement, add)
+        if not ok then
+            trace("status counters on %s failed: %s", k, tostring(fired))
+        elseif fired then
+            trace("%s on %s", fired, k)
+        end
+    end
+    return dealt, crit, native_dealt
+end
+RUSTWRATH_SOULS.land_attack = land_attack
+
 local function on_hit(player, state, fields)
     local now = now_ms()
     local second = math.floor(now / 1000)
@@ -1580,51 +1733,23 @@ local function on_hit(player, state, fields)
             send(player, "SNEAK\t" .. key(unit:GetGUID()))
             trace("sneak attack on %s", key(unit:GetGUID()))
         end
-        local landed, through = defended(player, unit, attack)
-        local damage = math.max(1, math.floor(landed * share[i] + 0.5))
         if riposte then
             m.parried_until = nil
             m.parried_by = nil
         end
-        trace("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
-            key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
-            counter, riposte and " x riposte" or "", attack, through, share[i], damage)
-        local landed_damage, crit
-        if native then
-            landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver_native(player, unit, damage)
-            if landed_damage then
-                native_dealt = native_dealt + landed_damage
-            end
-        end
-        if not landed_damage then
-            -- A swing a queued strike rode already procced through the strike's own cast, and a
-            -- shield bash is no weapon swing: both land raw, with no weapon procs.
-            landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage,
-                not native and not strike and not bash, off)
-        end
-        dealt = dealt + (landed_damage or damage)
+        local note = K.TRACE and string.format("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f",
+            key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll,
+            base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
+            counter, riposte and " x riposte" or "", attack) or nil
+        -- A swing a queued strike rode already procced through the strike's own cast, and a
+        -- shield bash is no weapon swing: both land raw, with no weapon procs.
+        local landed_damage, crit, landed_native = land_attack(player, state, unit, attack, {
+            off = off, bash = bash, procs = not native and not strike and not bash, native = native,
+            share = share[i], stance_mv = mv, riposte = riposte, note = note,
+        })
+        dealt = dealt + landed_damage
+        native_dealt = native_dealt + landed_native
         critical = critical or crit == true
-        if m and not m.broken_until and unit:IsAlive() then
-            local cost = K.STANCE_PER_MOTION * mv * share[i] * (riposte and K.RIPOSTE_MULTIPLIER or 1)
-            if m.stance_refill_at and now >= m.stance_refill_at then
-                m.stance = m.stance_max
-                send(player, poise_text(unit, m))
-            end
-            if m.stance_guard_until and now < m.stance_guard_until then
-                cost = cost * 0.5
-            end
-            -- Alchemy's Weight: a weighted creature's stance holds longer.
-            cost = cost * 100
-                / math.max(1, RUSTWRATH_SOULS.mod(key(unit:GetGUID()), "poise") or 100)
-            m.stance = m.stance - cost
-            m.stance_refill_at = now + K.STANCE_REFILL_MS
-            send(player, poise_text(unit, m))
-            if m.stance <= 0 then
-                break_stance(unit, key(unit:GetGUID()), m, now)
-            elseif cost > 0 then
-                react_to_hit(unit, m, cost, now)
-            end
-        end
     end
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing). A swing a
     -- strike rode earns none, as a stock on-next-swing hit does not. A native swing's rage is the
