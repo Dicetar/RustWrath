@@ -38,7 +38,7 @@ local C = RUSTWRATH_CATALYSTS
 C.K = {
     SHARE = 0.15,              -- the bonus at the level's expected stat
     CAP = 0.40,                -- the most a catalyst adds
-    KNOWN_REFRESH_MS = 30000,  -- the caster's known spells are re-read this often at most
+    KNOWN_REFRESH_MS = 10000,  -- the caster's known spells are re-read this often at most
     MEMORIZE_ANYWHERE = false, -- testing: .memorize away from an innkeeper
     STONE = 861010,            -- "Memory Stone"
     STONE_DISPLAY = 6851,      -- a rough grey gem
@@ -263,5 +263,407 @@ RegisterPlayerEvent(EV.PLAYER_HEAL_RECEIVED, guarded("heal", function(_, _, heal
         return scaled(player, info, heal, "heal")
     end
 end))
+
+-- Spell slots ----------------------------------------------------------------------------------
+
+local PREFIX = "RWCAST"
+local CHAT_MSG_WHISPER = 7
+-- TARGET_FLAG_* (SpellInfo.h).
+local TF_RAID, TF_PARTY, TF_DEST = 0x4, 0x8, 0x40
+local TF_ENEMY, TF_ALLY = 0x80, 0x100
+local TF_UNIT_MASK = 0x11058E
+
+local function has(mask, flag)
+    return bit32.band(mask, flag) ~= 0
+end
+
+-- Where a spell goes: h a harmful unit, f a friendly unit or the caster, g the ground, s no
+-- target, - none (0).
+function C.kind(id)
+    local info = id and id ~= 0 and GetSpellInfo(id) or nil
+    if not info then
+        return "-"
+    end
+    local mask = info:GetExplicitTargetMask() or 0
+    if has(mask, TF_DEST) then
+        return "g"
+    elseif has(mask, TF_ENEMY) then
+        return "h"
+    elseif has(mask, TF_ALLY) or has(mask, TF_RAID) or has(mask, TF_PARTY) then
+        return "f"
+    elseif bit32.band(mask, TF_UNIT_MASK) ~= 0 then
+        return info:IsPositive() and "f" or "h"
+    end
+    return "s"
+end
+
+C.slot_cache = C.slot_cache or {}
+
+local function save(low, s)
+    local ids = {}
+    for i = 1, s.count do
+        ids[i] = tostring(s.spells[i] or 0)
+    end
+    CharDBExecute(string.format("REPLACE INTO `rw_spell_slots` (`guid`, `slots`, `selected`, `spells`)"
+        .. " VALUES (%d, %d, %d, '%s')", low, s.count, s.selected, table.concat(ids, ",")))
+end
+
+-- The player's slots: { count, selected, spells = { id or 0, ... } } (count entries).
+function C.slots(player)
+    local low = player:GetGUIDLow()
+    local s = C.slot_cache[low]
+    if s then
+        return s
+    end
+    s = { count = K.START_SLOTS, selected = 1, spells = {} }
+    local q = CharDBQuery("SELECT `slots`, `selected`, `spells` FROM `rw_spell_slots` WHERE `guid` = " .. low)
+    if q then
+        s.count = math.max(K.START_SLOTS, math.min(K.MAX_SLOTS, q:GetUInt32(0)))
+        s.selected = q:GetUInt32(1)
+        local i = 0
+        for id in (q:GetString(2) .. ","):gmatch("(%d*),") do
+            i = i + 1
+            if i <= s.count then
+                s.spells[i] = tonumber(id) or 0
+            end
+        end
+    end
+    for i = 1, s.count do
+        s.spells[i] = s.spells[i] or 0
+    end
+    s.selected = math.max(1, math.min(s.count, s.selected))
+    C.slot_cache[low] = s
+    return s
+end
+
+function C.forget(player)
+    C.slot_cache[player:GetGUIDLow()] = nil
+end
+
+-- Puts `id` (0 clears) in `slot`; a spell already slotted elsewhere moves.
+function C.set_slot(player, slot, id)
+    local s = C.slots(player)
+    if slot < 1 or slot > s.count then
+        return false
+    end
+    id = id or 0
+    if id ~= 0 then
+        for i = 1, s.count do
+            if s.spells[i] == id then
+                s.spells[i] = 0
+            end
+        end
+    end
+    s.spells[slot] = id
+    save(player:GetGUIDLow(), s)
+    return true
+end
+
+function C.select(player, slot)
+    local s = C.slots(player)
+    local n = tonumber(slot)
+    if n then
+        s.selected = math.max(1, math.min(s.count, math.floor(n)))
+        save(player:GetGUIDLow(), s)
+    end
+end
+
+local function send(player, line)
+    player:SendAddonMessage(PREFIX, line, CHAT_MSG_WHISPER, player)
+end
+
+function C.send_slots(player)
+    local s = C.slots(player)
+    local on = RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player)
+    local catalyst = (on and C.catalyst(player)) and 1 or 0
+    local list = {}
+    for i = 1, s.count do
+        local id = s.spells[i] or 0
+        list[i] = id .. ":" .. C.kind(id)
+    end
+    send(player, string.format("SLOTS\t%d\t%d\t%d\t%s", s.count, s.selected, catalyst, table.concat(list, ",")))
+end
+
+-- The Memory Stone: one more slot, up to MAX_SLOTS. Uses up one stone; refused (and kept) at max.
+function C.use_stone(player)
+    local s = C.slots(player)
+    if s.count >= K.MAX_SLOTS then
+        player:SendBroadcastMessage("|cffd0a060Memory Stone:|r you already have every spell slot.")
+        return false
+    end
+    if (player:GetItemCount(K.STONE) or 0) < 1 then
+        return false
+    end
+    player:RemoveItem(K.STONE, 1)
+    s.count = s.count + 1
+    s.spells[s.count] = 0
+    save(player:GetGUIDLow(), s)
+    player:SendBroadcastMessage(string.format("|cffd0a060Memory Stone:|r you now have %d spell slots.", s.count))
+    C.send_slots(player)
+    return true
+end
+
+function C.give_stone(player)
+    if player and player:AddItem(K.STONE, 1) then
+        player:SendBroadcastMessage("|cffd0a060You found a Memory Stone.|r")
+    end
+end
+
+-- The player's spells a slot may hold: active, no profession, riding or auto-repeat spell, only
+-- the highest rank the player knows of each chain (world `spell_ranks`). Sorted by id.
+C.rank_cache = C.rank_cache or {}
+local function rank_of(id)
+    local r = C.rank_cache[id]
+    if r == nil then
+        local q = WorldDBQuery("SELECT `first_spell_id`, `rank` FROM `spell_ranks` WHERE `spell_id` = " .. id)
+        r = q and { q:GetUInt32(0), q:GetUInt32(1) } or false
+        C.rank_cache[id] = r
+    end
+    return r or nil
+end
+
+function C.learnable(player)
+    local best = {} -- chain (first id, or the spell itself) -> { id, rank }
+    for _, id in ipairs(player:GetSpells() or {}) do
+        local info = GetSpellInfo(id)
+        if info and not info:IsPassive() and not info:IsProfessionOrRiding()
+            and not info:IsAutoRepeatRangedSpell() and not excluded_addresses()[tostring(info)] then
+            local r = rank_of(id)
+            local chain, rank = r and r[1] or id, r and r[2] or 1
+            if not best[chain] or best[chain].rank < rank then
+                best[chain] = { id = id, rank = rank }
+            end
+        end
+    end
+    local list = {}
+    for _, b in pairs(best) do
+        list[#list + 1] = b.id
+    end
+    table.sort(list)
+    return list
+end
+
+-- .memorize: the panel, at an innkeeper (Elden Ring's site of grace) and out of combat.
+local function at_inn(player)
+    for _, creature in ipairs(player:GetCreaturesInRange(K.INN_RANGE) or {}) do
+        if has(creature:GetNPCFlags() or 0, K.INNKEEPER_FLAG) then
+            return true
+        end
+    end
+    return false
+end
+
+C.picking = C.picking or {} -- guid low -> the slot a spell click fills
+C.lists = C.lists or {}     -- guid low -> the panel's spell list
+
+local function spell_name(id)
+    local info = id ~= 0 and GetSpellInfo(id) or nil
+    return info and info:GetName() or "(empty)"
+end
+
+local function panel_rows(player)
+    local low = player:GetGUIDLow()
+    local s = C.slots(player)
+    local pick = C.picking[low] or s.selected
+    local rows = {}
+    for i = 1, s.count do
+        rows[#rows + 1] = { id = i, kind = "button", button = "slot",
+            text = string.format("%sSlot %d: %s", i == pick and "> " or "", i, spell_name(s.spells[i])) }
+        if s.spells[i] ~= 0 then
+            rows[#rows + 1] = { id = 100 + i, kind = "button", button = "clear", text = "    clear slot " .. i }
+        end
+    end
+    rows[#rows + 1] = { id = 50, kind = "text", text = "Choose a spell for slot " .. pick .. ":" }
+    local list = C.learnable(player)
+    C.lists[low] = list
+    for i, id in ipairs(list) do
+        rows[#rows + 1] = { id = 1000 + i - 1, kind = "button", button = "spell", text = spell_name(id) }
+    end
+    return rows
+end
+
+local function panel_click(player, row_id, button_id)
+    local low = player:GetGUIDLow()
+    if button_id == "slot" then
+        C.picking[low] = row_id
+    elseif button_id == "clear" then
+        C.set_slot(player, row_id - 100, 0)
+    elseif button_id == "spell" then
+        local id = C.lists[low] and C.lists[low][row_id - 1000 + 1]
+        if id then
+            C.set_slot(player, C.picking[low] or C.slots(player).selected, id)
+        end
+    else
+        return
+    end
+    C.send_slots(player)
+    RustWrathPanel.Show(player, "memorize")
+end
+
+if RustWrathPanel and RustWrathPanel.Define then
+    RustWrathPanel.Define("memorize", {
+        title = "Memorize Spells",
+        rows = panel_rows,
+        on_click = guarded("panel", panel_click),
+        on_close = function(player) C.picking[player:GetGUIDLow()] = nil end,
+    })
+end
+
+function C.memorize(player)
+    if not (RustWrathPanel and RustWrathPanel.Show) then
+        player:SendBroadcastMessage("Memorize: the server panel script is not loaded.")
+        return
+    end
+    if not K.MEMORIZE_ANYWHERE then
+        if player:IsInCombat() then
+            player:SendBroadcastMessage("You cannot memorize spells in combat.")
+            return
+        end
+        if not at_inn(player) then
+            player:SendBroadcastMessage("Spells are memorized at an innkeeper.")
+            return
+        end
+    end
+    C.picking[player:GetGUIDLow()] = nil
+    RustWrathPanel.Show(player, "memorize")
+end
+
+-- The channel -----------------------------------------------------------------------------------
+
+local function same_player(a, b)
+    return a and b and tostring(a:GetGUID()) == tostring(b:GetGUID())
+end
+
+local function on_addon(_, sender, msg_type, prefix, msg, target)
+    if prefix == "RWSOULS" then
+        -- Read only: Souls mode flipped, so the catalyst flag and the walk-cast follow.
+        if sender and tostring(msg):match("^MODE\t") then
+            C.invalidate(sender)
+            C.on_mode(sender, tostring(msg):match("^MODE\t1") ~= nil)
+        end
+        return
+    end
+    if prefix ~= PREFIX then
+        return
+    end
+    if msg_type ~= CHAT_MSG_WHISPER or not same_player(sender, target) then
+        return false
+    end
+    local verb, arg = tostring(msg):match("^(%u+)\t?(.*)$")
+    if verb == "HELLO" then
+        C.send_slots(sender)
+        if sender.SetWalkCast then
+            send(sender, "WALKCAST\t1")
+        end
+    elseif verb == "SELECT" then
+        C.select(sender, arg)
+        C.send_slots(sender)
+    end
+    return false
+end
+
+-- Souls mode on or off: the walk-cast flag (S03-01, a server with Player:SetWalkCast) and SLOTS.
+function C.on_mode(player, on)
+    if player.SetWalkCast then
+        player:SetWalkCast(on)
+    end
+    C.send_slots(player)
+end
+
+-- The stone item --------------------------------------------------------------------------------
+
+local function ensure_stone()
+    if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. K.STONE) then
+        WorldDBQuery(string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`,"
+            .. " `SoundOverrideSubclass`, `name`, `displayid`, `Quality`, `BuyCount`, `BuyPrice`, `SellPrice`,"
+            .. " `InventoryType`, `AllowableClass`, `AllowableRace`, `ItemLevel`, `maxcount`, `stackable`,"
+            .. " `bonding`, `description`, `Material`, `spellid_1`, `spelltrigger_1`, `spellcharges_1`,"
+            .. " `spellcooldown_1`, `spellcategory_1`, `spellcategorycooldown_1`)"
+            .. " VALUES (%d, 0, 8, -1, 'Memory Stone', %d, 3, 1, 0, 0, 0, -1, -1, 1, 0, 20, 0,"
+            .. " 'Use: permanently unlocks one more spell slot (Souls mode, up to 10).', 4, %d, 0, 0, -1, 0, -1)",
+            K.STONE, K.STONE_DISPLAY, K.STONE_SPELL))
+    end
+    if GetItemTemplate(K.STONE) then
+        return true
+    end
+    if type(rw_native_apply) ~= "function" then
+        return nil, "the rw_native bridge is not loaded"
+    end
+    local ok, why = rw_native_apply("item_template", K.STONE)
+    if not ok then
+        return nil, tostring(why)
+    end
+    return true
+end
+
+local function promoted(killed)
+    local B = RUSTWRATH_SOULS_BOSSES
+    if not B or not killed then
+        return false
+    end
+    local ck = tostring(killed:GetGUID())
+    return (B.promoted and B.promoted[ck]) or (type(B.killed) == "function" and B.killed(ck)) or false
+end
+
+local function on_kill(_, player, killed)
+    if not promoted(killed) then
+        return
+    end
+    local chance = K.STONE_DROP_PROMOTED
+    local charms = RustWrathCharms
+    if type(charms) == "table" and type(charms.special) == "function" then
+        chance = chance * (1 + (tonumber(charms.special(player, "catalyst_find")) or 0) / 100)
+    end
+    if math.random() < chance then
+        C.give_stone(player)
+    end
+end
+
+local function start_stone()
+    local ok, why = ensure_stone()
+    if not ok then
+        log("loaded without the Memory Stone: " .. tostring(why))
+        return
+    end
+    RegisterItemEvent(K.STONE, EV.ITEM_ON_USE, guarded("stone", function(_, player)
+        C.use_stone(player)
+        return false -- no cast: the spell only makes the item usable
+    end))
+    log("Memory Stone ready")
+end
+
+-- Start -----------------------------------------------------------------------------------------
+
+CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_spell_slots` (`guid` INT UNSIGNED NOT NULL PRIMARY KEY,"
+    .. " `slots` TINYINT UNSIGNED NOT NULL DEFAULT 2, `selected` TINYINT UNSIGNED NOT NULL DEFAULT 1,"
+    .. " `spells` VARCHAR(128) NOT NULL DEFAULT '')")
+
+RegisterServerEvent(EV.SERVER_ADDON, guarded("addon", on_addon))
+RegisterPlayerEvent(EV.PLAYER_LOGIN, guarded("login", function(_, player)
+    C.forget(player)
+    C.invalidate(player)
+end))
+RegisterPlayerEvent(EV.PLAYER_LOGOUT, guarded("logout", function(_, player)
+    if player.SetWalkCast then
+        player:SetWalkCast(false)
+    end
+    C.forget(player)
+    C.invalidate(player)
+end))
+RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
+    C.invalidate(player)
+    C.send_slots(player)
+end))
+RegisterPlayerEvent(EV.PLAYER_LEARN_SPELL, guarded("learn", function(_, player) C.invalidate(player) end))
+RegisterPlayerEvent(EV.PLAYER_KILL_CREATURE, guarded("kill", on_kill))
+RegisterPlayerEvent(EV.PLAYER_COMMAND, function(_, player, command)
+    if player and tostring(command):lower():match("^%s*memori[sz]e%s*$") then
+        guarded("memorize", C.memorize)(player)
+        return false
+    end
+end)
+-- A second after load, so the rw_native bridge (loaded after this file) can load the item row.
+CreateLuaEvent(guarded("stone", start_stone), 1000, 1)
+log("loaded")
 
 return C

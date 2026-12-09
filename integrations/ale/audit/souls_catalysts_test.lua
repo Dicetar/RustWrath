@@ -223,4 +223,95 @@ check("heals_are_scaled_by_the_healer", heal ~= nil
     and heal(0, mage, friend, 1000, GetSpellInfo(2061)) == nil
     and heal(0, friend, {}, 1000, GetSpellInfo(2061)) == nil)
 
+-- Task 2: slots, the Memory Stone, .memorize and RWCAST ----------------------------------------
+
+local function last_sent()
+    return SENT[#SENT]
+end
+
+local fresh = player(20, {})
+local s = C.slots(fresh)
+check("slots_default_to_two_empty", s.count == 2 and s.selected == 1 and s.spells[1] == 0 and s.spells[2] == 0)
+
+C.set_slot(fresh, 1, 133)
+C.set_slot(fresh, 2, 133)
+s = C.slots(fresh)
+check("set_slot_moves_a_duplicate", s.spells[1] == 0 and s.spells[2] == 133
+    and SLOT_ROWS[20] and SLOT_ROWS[20].spells == "0,133")
+
+local stoner = player(21, { bag = { [861010] = 20 } })
+local uses = 0
+while C.use_stone(stoner) do uses = uses + 1 end
+check("stone_adds_until_ten_then_refuses", uses == 8 and C.slots(stoner).count == 10
+    and stoner._bag[861010] == 12 and C.use_stone(stoner) == false and stoner._bag[861010] == 12)
+
+C.select(fresh, 9)
+local clamped = C.slots(fresh).selected
+C.select(fresh, 2)
+check("select_clamps_to_unlocked", clamped == 2 and C.slots(fresh).selected == 2)
+
+SPELLS[133].mask = 0x82 -- unit + enemy
+SPELLS[2061].mask = 0x2 -- unit, positive
+SPELLS[190] = { mask = 0x40, name = "Blizzard" }
+SPELLS[1459] = { mask = 0, positive = true, name = "Arcane Intellect" }
+check("kind_maps_target_masks", C.kind(133) == "h" and C.kind(2061) == "f" and C.kind(190) == "g"
+    and C.kind(1459) == "s" and C.kind(0) == "-")
+
+local slotted = player(22, { gear = { [MAIN] = item(100, 2, 10, 5020) } })
+SLOT_ROWS[22] = { slots = 3, selected = 2, spells = "133,0,2061" }
+C.send_slots(slotted)
+check("send_slots_line_format", last_sent() == "RWCAST\tSLOTS\t3\t2\t1\t133:h,0:-,2061:f")
+
+local addon = SERVER[30]
+addon(30, slotted, 7, "RWCAST", "SELECT\t3", slotted)
+check("addon_select_echoes_slots", C.slots(slotted).selected == 3
+    and last_sent() == "RWCAST\tSLOTS\t3\t3\t1\t133:h,0:-,2061:f")
+
+local n_sent = #SENT
+addon(30, slotted, 7, "RWCAST", "SELECT\t1", player(23, {}))
+check("addon_ignores_other_senders", #SENT == n_sent and C.slots(slotted).selected == 3)
+
+addon(30, slotted, 7, "RWCAST", "HELLO", slotted)
+check("hello_answers_slots_and_no_walkcast", last_sent() == "RWCAST\tSLOTS\t3\t3\t1\t133:h,0:-,2061:f")
+
+local lonely = player(24, {})
+C.memorize(lonely)
+local refused = #RustWrathPanel.shown == 0 and #BROADCASTS > 0
+local innkeeper = { GetNPCFlags = function() return 0x10001 end }
+local at_inn = player(25, { near = { innkeeper } })
+C.memorize(at_inn)
+local fighting = player(26, { near = { innkeeper }, combat = true })
+C.memorize(fighting)
+local shown_at_inn = #RustWrathPanel.shown == 1
+K = C.K
+K.MEMORIZE_ANYWHERE = true
+C.memorize(lonely)
+K.MEMORIZE_ANYWHERE = false
+check("memorize_refused_away_from_inn", refused and shown_at_inn and #RustWrathPanel.shown == 2)
+
+SPELLS[116] = { mask = 0x82, name = "Frostbolt" }
+SPELLS[205] = { mask = 0x82, name = "Frostbolt" }
+SPELLS[999].passive = true
+RANKS[116] = { 116, 1 }
+RANKS[205] = { 116, 2 }
+local learner = player(27, { spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
+local list = C.learnable(learner)
+local ids = {}
+for _, id in ipairs(list) do ids[#ids + 1] = id end
+check("learnable_keeps_the_top_rank_of_active_spells", #ids == 2 and ids[1] == 133 and ids[2] == 205)
+
+local panel = RustWrathPanel.defs.memorize
+SLOT_ROWS[27] = nil
+C.forget(learner)
+panel.rows(learner)
+panel.on_click(learner, 2, "slot")
+panel.on_click(learner, 1001, "spell") -- the list's second entry, 205
+check("panel_click_slot_then_spell", C.slots(learner).spells[2] == 205)
+panel.on_click(learner, 102, "clear")
+check("panel_clear_empties_the_slot", C.slots(learner).spells[2] == 0)
+
+local before_stones = (learner._bag[861010] or 0)
+C.give_stone(learner)
+check("give_stone_adds_one", learner._bag[861010] == before_stones + 1)
+
 return table.concat(out, "\n")
