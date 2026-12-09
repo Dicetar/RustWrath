@@ -18144,6 +18144,27 @@ fn run_recorded_session(
                                 world_generation: session.world_generation(),
                             });
                         }
+                        Ok(WrathGameplayEvent::ArenaTeamInvite(invite)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::Invite(invite),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ArenaTeamEvent(event)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::Event(event),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ArenaTeamCommandResult(result)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::CommandResult(result),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
                         Ok(WrathGameplayEvent::RuneState(state)) => {
                             feed.push_event(WrathFeedEvent::RuneState {
                                 runes: state.runes.clone(),
