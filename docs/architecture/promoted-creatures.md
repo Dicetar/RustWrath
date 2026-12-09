@@ -57,9 +57,14 @@ exports its level-safe enchant picker for the loot.
 Every change to a creature (scale, max health) is recorded and restored on death and on a
 script reload.
 
+## Batch 2 (built 2026-12-09)
+
+[promoted-creatures-batch-2.md](promoted-creatures-batch-2.md) is built: tier marks, affix rings
+and special-move telegraphs (server-drawn over RWSFX), escort packs, elemental affixes, and the
+wanted board (`rustwrath_souls_bounties.lua`). How it was built and the builder's calls are in
+that document's "As built" section.
+
 ## Left for later
 
-Batch 2 ([promoted-creatures-batch-2.md](promoted-creatures-batch-2.md), agreed 2026-12-09) covers
-telegraphs and tier marks (server-drawn, no client pass), escort packs, elemental affixes and
-bounties. Still later: a nameplate tier marker (needs a client build), Nemesis bosses that
+Still later: a nameplate tier marker (needs a client build), Nemesis bosses that
 remember and hunt the player, flee/enrage/ambush behaviour.

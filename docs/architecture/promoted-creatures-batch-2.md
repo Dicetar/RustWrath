@@ -215,3 +215,32 @@ Exact spell ids; the board's model and entry numbers; the town list; spacing of 
 pack's victim is shared; trace lines under `[souls bosses]` / `[souls bounties]`; K numbers not
 fixed above. Live checks go through `run\Server.log` traces; nothing here is seen in game until the
 owner plays it.
+
+## As built (2026-12-09)
+
+All four parts are built, server-only, in `rustwrath_souls.lua` (the `started` hook; `landed`
+on every hit with the damage dealt), `rustwrath_souls_bosses.lua` and the new
+`rustwrath_souls_bounties.lua`. Tests: `audit/souls_bosses_test.lua` steps 17-19,
+`audit/souls_bounties_test.lua`. Nothing here has been seen in game yet.
+
+Builder's calls made while building:
+
+- **Warded** gives health back at each 1 s scan, up to 15 % of its max health, for up to 12 s;
+  it does not double the stance (ALE has no damage-taken hook without per-entry registration).
+  A single hit bigger than its remaining health inside one second can still kill it.
+- **Frozen** slows with stock 6136 "Chilled" (slow plus slower swings, removed after 3 s) and
+  roots with `SetRooted` for 2 s; a script reload lifts any root it placed.
+- **Burning** and **storm** deal plain `DealDamage` with the fire or nature school; the ring is
+  the tell. Storm's bolt is a burst at the marked spot.
+- **Escorts** are recruited once, at promotion; a re-promotion (a bounty replacing a random
+  promotion) keeps the pack. An escort that lost its leader out of a fight follows again.
+- **Boards** are stock gameobject 254 ("Wanted: Chok'Sul", wanted-board model, no quests or
+  spawns), saved once 3 yd in front of twelve town innkeepers (Stormwind, Goldshire, Kharanos,
+  Ironforge, Darnassus, Dolanaar, Orgrimmar, Razor Hill, Bloodhoof Village, Thunder Bluff,
+  Brill, Undercity). No restart was needed. A board that lands in a wall can be moved with
+  `.gob move` or the innkeeper list edited.
+- **Postings** span the 5-level band, one level under to two over; hostility is a list of
+  creature factions in K. A target that turns out friendly is not promoted (no swap); the
+  holder abandons it on the board.
+- **Held bounties** also keep the creature's name and place, so messages read right after a
+  restart.
