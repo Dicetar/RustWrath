@@ -18,7 +18,7 @@ sees it without a row (login, equip, store). A row is never rolled again.
 The Moveset Stone (item 861000, made and loaded live through the rw_native bridge): using it, or
 `.moveset`, opens a menu: the hand, the type from the weapon's group, then a move per slot. Confirm
 uses up one stone. It drops from elite and promoted creatures and is sold by the weapon merchants
-of the capitals.
+(every spawned weapon merchant: `creature.zoneId` is unset in this DB, so no city filter).
 
 The client gets `RWROW weapon_traits <guid> moveset=<key> moves=<slot>:<move>,...` (and any field
 another script adds through `rw_weapon_traits_extra_fields`) at login for everything the player
@@ -663,12 +663,9 @@ local function ensure_stone()
     return true
 end
 
-local CAPITAL_ZONES = "1519, 1537, 1657, 1637, 1638, 1497, 3557, 3487, 3703, 4395"
-
 local function stock_vendors()
     local q = WorldDBQuery("SELECT DISTINCT ct.`entry` FROM `creature_template` ct JOIN `creature` c"
-        .. " ON c.`id1` = ct.`entry` WHERE c.`zoneId` IN (" .. CAPITAL_ZONES .. ")"
-        .. " AND ct.`subname` LIKE '%Weapon%' AND (ct.`npcflag` & 128) <> 0")
+        .. " ON c.`id1` = ct.`entry` WHERE ct.`subname` LIKE '%Weapon%' AND (ct.`npcflag` & 128) <> 0")
     local n = 0
     if q then
         repeat

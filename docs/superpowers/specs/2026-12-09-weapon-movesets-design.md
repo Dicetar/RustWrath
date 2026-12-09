@@ -129,7 +129,7 @@ equip, and after a stone change.
 
 A stock item reused as the moveset stone *(builder's call: one with a self-cast use spell, caught
 by `PLAYER_EVENT_ON_SPELL_CAST`)*, plus `.moveset` for testing. Sources: a rare drop from elite and
-promoted creatures, and sold by weaponsmiths in the main cities *(rates and prices: builder's
+promoted creatures, and sold by every weapon merchant (the spawn table has no zone ids to pick cities by) *(rates and prices: builder's
 call)*. Using it opens a gossip menu:
 
 1. pick the weapon: main hand or off hand;
