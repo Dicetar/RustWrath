@@ -39,6 +39,7 @@ local BOLT_STEER_YARDS = 0.75
 local BOLT_GUARD_SHIELD = 0.30       -- ESTIMATE: a spell bolt on a raised shield lets this share through...
 local BOLT_GUARD_WEAPON = 0.60       -- ...and on a weapon guard this share
 local BOLT_MAX_HELD = 24             -- per player; past this the oldest hold lands at once
+local BOLT_DAMAGE = 1.5              -- owner 2026-12-09: a creature's projectile on a Souls player hits this much harder
 local BOLT_LATE_MS = 3000            -- a verdict this late after its hold's timeout is ignored
 local TRACE = true
 
@@ -212,6 +213,7 @@ local function on_spell_damage(event, creature, target, damage, spell_info)
     if spell_info:IsAffectingArea() or spell_info:IsPositive() then
         return
     end
+    damage = damage * BOLT_DAMAGE
     local k = key(target:GetGUID())
     local caster = key(creature:GetGUID())
     -- The verdict came first: apply it now, inside the stock hit (which keeps its critical roll).
@@ -219,7 +221,7 @@ local function on_spell_damage(event, creature, target, damage, spell_info)
     if verdict then
         trace("%s from %s on %s: %s (verdict first)", verdict.name, caster, k, verdict.outcome)
         if verdict.outcome == "hit" then
-            return
+            return math.floor(damage + 0.5)
         elseif verdict.outcome == "guard" then
             return math.floor(guarded(target, damage, school_index(spell_info:GetSchoolMask() or 1)) + 0.5)
         end

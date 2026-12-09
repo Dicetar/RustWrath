@@ -161,6 +161,7 @@ K.PARRY_TIERS = {
 K.PARRY_CHANCE_WORST = 0.10    -- anything later in the window (a spam press), or no age sent
 K.KIND_DAMAGE = { thrust = 0.75, sweep = 1.0, slam = 1.7 }  -- ESTIMATE: weight per strike shape
 K.ELITE_DAMAGE = 1.35           -- ESTIMATE: an elite's blows hit this much harder
+K.SOULS_STRIKE_DAMAGE = 1.2     -- owner 2026-12-09: every creature strike in Souls mode hits this much harder
 K.ENRAGE_DAMAGE = 1.15
 K.ENRAGE_MS = 6000
 K.BROKEN_MULTIPLIER = 1.35   -- ESTIMATE: a stance-broken creature takes this much more
@@ -2426,6 +2427,8 @@ local function resolve_strike(creature, ck, m, now)
         end
         -- A promoted creature's tier and its move's own weight.
         weight = weight * (strike.weight or 1)
+        -- Every Souls-mode blow, so a telegraphed strike that lands is worth fearing.
+        weight = weight * K.SOULS_STRIKE_DAMAGE
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
         if outcome == "hit" then
