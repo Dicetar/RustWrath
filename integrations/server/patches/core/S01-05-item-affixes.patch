@@ -1,7 +1,8 @@
 From 58b9d4c2defdf4e07683c9134df90c351027b059 Mon Sep 17 00:00:00 2001
 From: DeepSeek <deepseek@opencode.local>
 Date: Wed, 9 Dec 2026 04:12:38 +0100
-Subject: [PATCH] S01-05: item affixes, any number of extra enchants per item
+Subject: [PATCH 1/2] S01-05: item affixes, any number of extra enchants per
+ item
 
 An item can now carry a list of extra enchants beside its twelve fixed protocol
 slots, stored per item guid in a characters-DB table `item_instance_affix` and
@@ -440,6 +441,238 @@ index 81bc408..cf457bc 100644
          }
  
          delete item;
+-- 
+2.41.0.windows.3
+
+
+From e3ca43269342ff5c54380de81e18c236de1bb8b1 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 04:22:02 +0100
+Subject: [PATCH 2/2] S01-05: load item affixes once at world startup, not per
+ item
+
+Item::LoadAffixes ran one synchronous query for every item at every login and for the auction and mail items loaded at startup. The affix rows are now read once in World::SetInitialWorldSettings (Item::LoadAllAffixes, 'Loaded N item affixes for M items') into a static guid -> ids map in Item.cpp; LoadAffixes copies the item's list from it. SaveAffixes, DeleteAffixesFromDB and the character-delete path update the same store where they write or delete rows, so a later load of an item sees the change.
+---
+ .../Implementation/CharacterDatabase.cpp      |  3 +-
+ .../Implementation/CharacterDatabase.h        |  3 +-
+ src/server/game/Entities/Item/Item.cpp        | 77 ++++++++++++++++---
+ src/server/game/Entities/Item/Item.h          |  5 ++
+ src/server/game/Entities/Player/Player.cpp    |  8 +-
+ src/server/game/World/World.cpp               |  3 +
+ 6 files changed, 81 insertions(+), 18 deletions(-)
+
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.cpp b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+index 25246c5..5689213 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.cpp
++++ b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+@@ -142,7 +142,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
+     PrepareStatement(CHAR_UPD_ITEM_INSTANCE_ON_LOAD, "UPDATE item_instance SET duration = ?, flags = ?, durability = ? WHERE guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE, "DELETE FROM item_instance WHERE guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER, "DELETE FROM item_instance WHERE owner_guid = ?", CONNECTION_ASYNC);
+-    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX, "SELECT idx, enchant FROM item_instance_affix WHERE item_guid = ? ORDER BY idx", CONNECTION_SYNCH);
++    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_GUIDS_BY_OWNER, "SELECT guid FROM item_instance WHERE owner_guid = ?", CONNECTION_SYNCH);
++    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX_ALL, "SELECT item_guid, idx, enchant FROM item_instance_affix ORDER BY item_guid, idx", CONNECTION_SYNCH);
+     PrepareStatement(CHAR_INS_ITEM_INSTANCE_AFFIX, "INSERT INTO item_instance_affix (item_guid, idx, enchant) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX, "DELETE FROM item_instance_affix WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER, "DELETE ia FROM item_instance_affix ia JOIN item_instance ii ON ii.guid = ia.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.h b/src/server/database/Database/Implementation/CharacterDatabase.h
+index 7c2283b..d4c8056 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.h
++++ b/src/server/database/Database/Implementation/CharacterDatabase.h
+@@ -126,7 +126,8 @@ enum CharacterDatabaseStatements : uint32
+     CHAR_UPD_ITEM_INSTANCE_ON_LOAD,
+     CHAR_DEL_ITEM_INSTANCE,
+     CHAR_DEL_ITEM_INSTANCE_BY_OWNER,
+-    CHAR_SEL_ITEM_INSTANCE_AFFIX,
++    CHAR_SEL_ITEM_INSTANCE_GUIDS_BY_OWNER,
++    CHAR_SEL_ITEM_INSTANCE_AFFIX_ALL,
+     CHAR_INS_ITEM_INSTANCE_AFFIX,
+     CHAR_DEL_ITEM_INSTANCE_AFFIX,
+     CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER,
+diff --git a/src/server/game/Entities/Item/Item.cpp b/src/server/game/Entities/Item/Item.cpp
+index 7a6e26b..d9526fc 100644
+--- a/src/server/game/Entities/Item/Item.cpp
++++ b/src/server/game/Entities/Item/Item.cpp
+@@ -29,6 +29,18 @@
+ #include "Tokenize.h"
+ #include "WorldPacket.h"
+ 
++#include <unordered_map>
++
++namespace
++{
++    // S01-05: every item's affixes, keyed by item guid low and kept in idx order, filled once at
++    // world startup (Item::LoadAllAffixes) so an item load is a lookup and not a query. Only the
++    // world thread reads items, so it needs no lock. Saving and deleting update it in the same
++    // place they write the table, so an item that loads again (a relog, a bank item) sees the
++    // last change.
++    std::unordered_map<ObjectGuid::LowType, std::vector<uint32>> _itemAffixes;
++}
++
+ void AddItemsSetItem(Player* player, Item* item)
+ {
+     ItemTemplate const* proto = item->GetTemplate();
+@@ -983,32 +995,48 @@ void Item::ClearEnchantment(EnchantmentSlot slot)
+ 
+ // S01-05: affixes, the extra enchants kept beside the twelve slots in `item_instance_affix`.
+ // The item is the owner of its affixes, not a slot: the list is stored per item guid, so it rides
+-// with the item through mail, trade and the auction house, and dies with the item.
+-void Item::LoadAffixes()
++// with the item through mail, trade and the auction house, and dies with the item. The rows were
++// read once at startup into `_itemAffixes`; loading an item copies its list out of that store.
++/*static*/
++void Item::LoadAllAffixes()
+ {
+-    m_affixes.clear();
+-    m_affixesDirty = false;
++    _itemAffixes.clear();
+ 
+-    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX);
+-    stmt->SetData(0, GetGUID().GetCounter());
++    uint64 affixCount = 0;
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX_ALL);
+     if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+     {
+         do
+         {
+-            uint32 const idx = (*result)[0].Get<uint32>();
+-            uint32 const enchantId = (*result)[1].Get<uint32>();
++            ObjectGuid::LowType const itemGuid = (*result)[0].Get<uint32>();
++            uint32 const idx = (*result)[1].Get<uint32>();
++            uint32 const enchantId = (*result)[2].Get<uint32>();
+             if (!enchantId)
+                 continue;
+ 
++            std::vector<uint32>& affixes = _itemAffixes[itemGuid];
+             // Rows are written from idx 0 without gaps; a hand-edited hole is closed here so the
+             // ids stay in their stored order.
+-            if (idx != m_affixes.size())
++            if (idx != affixes.size())
+                 LOG_WARN("entities.item", "Item {}: affix idx {} out of order, kept as number {}.",
+-                    GetGUID().ToString(), idx, uint32(m_affixes.size()));
++                    itemGuid, idx, uint32(affixes.size()));
+ 
+-            m_affixes.push_back(enchantId);
++            affixes.push_back(enchantId);
++            ++affixCount;
+         } while (result->NextRow());
+     }
++
++    LOG_INFO("server.loading", "Loaded {} item affixes for {} items", affixCount, uint64(_itemAffixes.size()));
++}
++
++void Item::LoadAffixes()
++{
++    m_affixes.clear();
++    m_affixesDirty = false;
++
++    auto const itr = _itemAffixes.find(GetGUID().GetCounter());
++    if (itr != _itemAffixes.end())
++        m_affixes = itr->second;
+ }
+ 
+ void Item::SaveAffixes(CharacterDatabaseTransaction trans)
+@@ -1030,17 +1058,44 @@ void Item::SaveAffixes(CharacterDatabaseTransaction trans)
+         trans->Append(stmt);
+     }
+ 
++    // Keep the store in step with the rows, so a later load of this item sees this save.
++    if (m_affixes.empty())
++        _itemAffixes.erase(guid);
++    else
++        _itemAffixes[guid] = m_affixes;
++
+     m_affixesDirty = false;
+ }
+ 
+ /*static*/
+ void Item::DeleteAffixesFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid)
+ {
++    _itemAffixes.erase(itemGuid);
++
+     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX);
+     stmt->SetData(0, itemGuid);
+     trans->Append(stmt);
+ }
+ 
++/*static*/
++void Item::DeleteAffixesForOwnerFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType ownerGuid)
++{
++    // The character's item rows go with it; read their guids first so the store drops them too.
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_GUIDS_BY_OWNER);
++    stmt->SetData(0, ownerGuid);
++    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
++    {
++        do
++        {
++            _itemAffixes.erase((*result)[0].Get<uint32>());
++        } while (result->NextRow());
++    }
++
++    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER);
++    stmt->SetData(0, ownerGuid);
++    trans->Append(stmt);
++}
++
+ uint32 Item::AddAffix(uint32 enchantId)
+ {
+     if (!enchantId || m_affixes.size() >= MAX_ITEM_AFFIXES)
+diff --git a/src/server/game/Entities/Item/Item.h b/src/server/game/Entities/Item/Item.h
+index 77c25fb..f2ed751 100644
+--- a/src/server/game/Entities/Item/Item.h
++++ b/src/server/game/Entities/Item/Item.h
+@@ -320,6 +320,11 @@ public:
+     void LoadAffixes();
+     void SaveAffixes(CharacterDatabaseTransaction trans);
+     static void DeleteAffixesFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid);
++    // S01-05: the whole item_instance_affix table, read once at world startup before any item
++    // loads, so LoadAffixes is a memory lookup. DeleteAffixesForOwnerFromDB is the character
++    // delete path, which drops that character's guids from the same store.
++    static void LoadAllAffixes();
++    static void DeleteAffixesForOwnerFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType ownerGuid);
+     [[nodiscard]] uint32 GetEnchantmentDuration(EnchantmentSlot slot) const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_DURATION_OFFSET);}
+     [[nodiscard]] uint32 GetEnchantmentCharges(EnchantmentSlot slot)  const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_CHARGES_OFFSET);}
+ 
+diff --git a/src/server/game/Entities/Player/Player.cpp b/src/server/game/Entities/Player/Player.cpp
+index fcb6146..ab5d7ee 100644
+--- a/src/server/game/Entities/Player/Player.cpp
++++ b/src/server/game/Entities/Player/Player.cpp
+@@ -4168,11 +4168,9 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
+                     trans->Append(stmt);
+                 }
+ 
+-                // S01-05: a deleted character's items take their affixes with them. Before the
+-                // item rows, which the join needs.
+-                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER);
+-                stmt->SetData(0, lowGuid);
+-                trans->Append(stmt);
++                // S01-05: a deleted character's items take their affixes with them, from the
++                // table and the in-memory store. Before the item rows, which the join needs.
++                Item::DeleteAffixesForOwnerFromDB(trans, lowGuid);
+ 
+                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER);
+                 stmt->SetData(0, lowGuid);
+diff --git a/src/server/game/World/World.cpp b/src/server/game/World/World.cpp
+index cc951ab..9249792 100644
+--- a/src/server/game/World/World.cpp
++++ b/src/server/game/World/World.cpp
+@@ -54,6 +54,7 @@
+ #include "GuildMgr.h"
+ #include "IPLocation.h"
+ #include "InstanceSaveMgr.h"
++#include "Item.h"
+ #include "ItemEnchantmentMgr.h"
+ #include "LFGMgr.h"
+ #include "Log.h"
+@@ -732,6 +733,8 @@ void World::SetInitialWorldSettings()
+     sAchievementMgr->LoadCompletedAchievements();
+ 
+     ///- Load dynamic data tables from the database
++    LOG_INFO("server.loading", "Loading Item Affixes...");           // before any item is loaded
++    Item::LoadAllAffixes();
+     LOG_INFO("server.loading", "Loading Item Auctions...");
+     sAuctionMgr->LoadAuctionItems();
+     LOG_INFO("server.loading", "Loading Auctions...");
 -- 
 2.41.0.windows.3
 
