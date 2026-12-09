@@ -410,6 +410,15 @@ assert(math.abs(lead.windup - windup0 * K.PACK_ENRAGE.windup) < 1e-6
     and math.abs(lead.damage - damage0 * K.PACK_ENRAGE.damage) < 1e-6, "enraged by the loss of its pack")
 assert(BROADCAST[#BROADCAST]:find("enraged by the loss of its pack"), "told")
 assert((BAG[5001] or 0) == bag0, "escorts drop no catalyst")
+-- A bounty's mark survives the kill for the bounty script to read.
+creature.alive = true
+creature.GetCreaturesInRange = function() return {} end
+lead = H.promote(creature, "boss", { affixes = {} })
+lead.bounty = 5001
+EVENTS.p7(7, player, creature)
+local spoil = H.killed("777")
+assert(spoil and spoil.bounty == 5001 and spoil.promoted == "boss", "kill remembers the bounty")
+run_once()
 
 -- 19. Affixes.
 local DEALT = {}

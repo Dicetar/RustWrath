@@ -77,6 +77,12 @@ local held = {}     -- player low guid -> spawn id -> bounty
 local by_spawn = {} -- spawn id -> player low guid -> true
 local open = {}     -- player low guid -> the postings last shown
 local poi_at = {}   -- player low guid -> when its map marker is next sent
+local done = {}     -- player low guid -> spawn id -> until when a paid posting is not offered again
+
+local function done_recently(low, spawn)
+    local until_at = done[low] and done[low][spawn]
+    return until_at ~= nil and GetCurrTime() < until_at
+end
 
 local function trace(...)
     if K.TRACE then
@@ -405,7 +411,7 @@ local function show_board(player, object)
     else
         local shown = {}
         for _, b in ipairs(postings_for(i, player)) do
-            if not held_of(low)[b.spawn] then
+            if not held_of(low)[b.spawn] and not done_recently(low, b.spawn) then
                 shown[#shown + 1] = b
                 player:GossipMenuAddItem(0, string.format("Wanted: %s, %s. Reward: %s.", title(b), b.place,
                     reward_text(b)), 0, K.TAKE + #shown)
@@ -445,6 +451,9 @@ local function take(player, b)
     local n = 0
     for _ in pairs(held_of(low)) do
         n = n + 1
+    end
+    if held_of(low)[b.spawn] or done_recently(low, b.spawn) then
+        return
     end
     if n >= K.HOLD_MAX then
         player:SendBroadcastMessage("|cffff8040You already carry two bounties.|r")
@@ -558,6 +567,12 @@ local function on_kill(_, killer, killed)
     if not holders then
         return
     end
+    -- Only the quarry counts: the creature promoted for this bounty (rustwrath_souls_bosses.lua's
+    -- record, or what it remembers of the kill when its handler ran first), paid at the tier it had.
+    local B = bosses()
+    local ck = tostring(killed:GetGUID())
+    local rec = B and (B.promoted[ck] or (type(B.killed) == "function" and B.killed(ck)))
+    local tier = rec and rec.bounty == spawn and (rec.promoted or rec.tier)
     local near, far = {}, {}
     for low in pairs(holders) do
         local player = GetPlayerByGUID(GetPlayerGUID(low))
@@ -568,11 +583,26 @@ local function on_kill(_, killer, killed)
             far[#far + 1] = { low = low, player = player }
         end
     end
+    if not K.GOLD[tier or ""] then
+        -- Killed before it was promoted (pulled from afar, or slain by a stranger): it comes back.
+        for _, h in ipairs(near) do
+            h.player:SendBroadcastMessage(string.format(
+                "|cffff8040That was not your quarry yet: the %s returns, and the bounty stands.|r", held[h.low][spawn].name))
+        end
+        return
+    end
     for _, h in ipairs(near) do
         local b = held[h.low][spawn]
         clear(h.low, spawn)
-        pay(h.player, b)
-        trace("bounty %d paid to %d", spawn, h.low)
+        done[h.low] = done[h.low] or {}
+        done[h.low][spawn] = now_ms() + K.REFRESH_MS
+        local paid = {}
+        for k, v in pairs(b) do
+            paid[k] = v
+        end
+        paid.tier = tier
+        pay(h.player, paid)
+        trace("bounty %d paid to %d as %s", spawn, h.low, tier)
     end
     -- With no holder near, someone else took the quarry: every holder loses it. (With one near, the
     -- far ones keep theirs: it comes back.)

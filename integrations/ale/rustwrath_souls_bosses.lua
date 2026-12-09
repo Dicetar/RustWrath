@@ -961,7 +961,9 @@ local function on_kill(_, killer, killed)
     end
     local tier = K.TIERS[p.tier]
     -- An escort's corpse loots as a rare's; it gives no catalyst.
-    spoils[ck] = { tier = p.tier == "minion" and "rare" or p.tier, until_at = now_ms() + K.LOOT_KEEP_MS }
+    -- `promoted` and `bounty` are read by the bounty script's kill handler, which runs after this one.
+    spoils[ck] = { tier = p.tier == "minion" and "rare" or p.tier, until_at = now_ms() + K.LOOT_KEEP_MS,
+        promoted = p.tier, bounty = p.bounty }
     forget(ck, killed, true)
     trace("%s (%s) killed by %s", ck, p.tier, key(killer:GetGUID()))
     local odds = K.CATALYST[p.tier]
@@ -1339,6 +1341,10 @@ H.promoted = promoted
 -- For rustwrath_souls_bounties.lua: a posting's affixes, a bounty's catalyst.
 H.roll_affixes = roll_affixes
 H.give_catalyst = give_catalyst
+-- What a creature killed by a player was: { promoted = tier, bounty = spawn id or nil }, or nil.
+function H.killed(ck)
+    return spoils[ck]
+end
 if RUSTWRATH_SOULS then
     RUSTWRATH_SOULS.boss = H
 end

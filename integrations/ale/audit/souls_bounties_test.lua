@@ -182,10 +182,21 @@ assert(MONEY == 20 * 20 * K.GOLD[tier], "paid " .. MONEY)
 assert(CATALYSTS[1] == "rare", "a rare catalyst")
 assert(charsql("DELETE FROM `rw_souls_bounty` WHERE `player` = 42 AND `spawn` = 5001"), "row deleted")
 assert(not held[5001], "bounty cleared")
+hello(1, player, board)
+assert(not item("Kobold Tunneler"), "a paid posting is not offered again")
+
+-- 6b. A kill before the quarry was promoted pays nothing; the bounty stands.
+local early = mob(9003, 5002, 300, 600, "Gnoll Brute")
+px = 590
+MONEY = 0
+early.alive = false
+EVENTS.p7(7, player, early)
+assert(MONEY == 0 and held[5002] and BROADCAST[#BROADCAST]:find("not your quarry yet"), "unpromoted kill unpaid")
 
 -- 7. Slain by another with no holder near: told, cleared, unpaid.
 local gnoll = mob(9002, 5002, 300, 600, "Gnoll Brute")
 local stranger = object({ GetGUID = function() return 77 end })
+RUSTWRATH_SOULS_BOSSES.promoted["9002"] = { tier = "elite", bounty = 5002 }
 px = 5000
 MONEY = 0
 gnoll.alive = false
