@@ -137,6 +137,19 @@ fn empty_arena_team_tuple() -> MultiValue {
     out
 }
 
+/// Resolve a 1-based team index to its cached id, or 0 when out of range or unpopulated,
+/// mirroring `Script_ArenaTeam*`'s `index >= 3 ? 0 : m_arenaTeams[index].m_teamId`.
+fn team_id_for(model: &Model, team: i64) -> u32 {
+    let idx = team - 1;
+    if (0..3).contains(&idx) {
+        model.wrath_arena_teams.slots[idx as usize]
+            .as_ref()
+            .map_or(0, |t| t.team_id)
+    } else {
+        0
+    }
+}
+
 pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
     // `GetArenaTeam(team)` (`PVPFrame.lua:198`, `ArenaTeam_Scripts.cpp`):
     // returns 22 values:
@@ -338,6 +351,224 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Outbound team verbs (`ArenaTeam_Scripts.cpp`): each resolves the 1-based team index to
+    // its cached id and queues the scoped `CMSG_ARENA_TEAM_*` command. A stale or empty scope
+    // drops the verb; an out-of-range index sends team id 0, as the reference does.
+    lua.globals().set(
+        "ArenaTeamRoster",
+        lua.create_function(|lua, team: Value| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamRoster {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "ArenaTeamLeave",
+        lua.create_function(|lua, team: Value| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamLeave {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "ArenaTeamDisband",
+        lua.create_function(|lua, team: Value| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamDisband {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "ArenaTeamInviteByName",
+        lua.create_function(|lua, (team, name): (Value, Value)| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let name = match lua.coerce_string(name)? {
+                Some(s) => s.to_string_lossy().into_owned(),
+                None => return Ok(()),
+            };
+            if name.is_empty() {
+                return Ok(());
+            }
+            if name.len() > 48 {
+                return Err(mlua::Error::runtime("Name too long"));
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamInviteByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "ArenaTeamUninviteByName",
+        lua.create_function(|lua, (team, name): (Value, Value)| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let name = match lua.coerce_string(name)? {
+                Some(s) => s.to_string_lossy().into_owned(),
+                None => return Ok(()),
+            };
+            if name.is_empty() {
+                return Ok(());
+            }
+            if name.len() > 48 {
+                return Err(mlua::Error::runtime("Name too long"));
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamUninviteByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "ArenaTeamSetLeaderByName",
+        lua.create_function(|lua, (team, name): (Value, Value)| -> mlua::Result<()> {
+            let Some(idx) = lua.coerce_integer(team)? else {
+                return Ok(());
+            };
+            let name = match lua.coerce_string(name)? {
+                Some(s) => s.to_string_lossy().into_owned(),
+                None => return Ok(()),
+            };
+            if name.is_empty() {
+                return Ok(());
+            }
+            if name.len() > 48 {
+                return Err(mlua::Error::runtime("Name too long"));
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let team_id = team_id_for(&model, idx);
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::ArenaTeamSetLeaderByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "AcceptArenaTeam",
+        lua.create_function(|lua, ()| -> mlua::Result<()> {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::AcceptArenaTeam {
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    lua.globals().set(
+        "DeclineArenaTeam",
+        lua.create_function(|lua, ()| -> mlua::Result<()> {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let Some((session_epoch, world_generation)) = model.wrath_scope else {
+                return Ok(());
+            };
+            if model.wrath_scoped_commands.len() < 16 {
+                model.wrath_scoped_commands.push_back(
+                    super::model::WrathScopedCommand::DeclineArenaTeam {
+                        session_epoch,
+                        world_generation,
+                    },
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
     Ok(())
 }
 
@@ -523,5 +754,71 @@ mod tests {
             (false, false)
         );
         assert!(s.eval::<bool>("return GetArenaTeam(1) == nil").unwrap());
+    }
+
+    #[test]
+    fn outbound_verbs_resolve_the_index_and_queue_scoped_commands() {
+        use crate::script::WrathScopedCommand as C;
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                guid: 0x101,
+                name: Some("Firna".into()),
+                ..Default::default()
+            }),
+        );
+        let team = WrathArenaTeamView {
+            team_id: 42,
+            name: "Northshire Blades".into(),
+            team_type: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.set_wrath_arena_teams([Some(team), None, None], 1, 1),
+            (true, true)
+        );
+        s.set_wrath_scope(3, 5);
+
+        s.run("ArenaTeamRoster(1)").unwrap();
+        s.run("ArenaTeamLeave(1)").unwrap();
+        s.run("ArenaTeamDisband(2)").unwrap();
+        s.run("ArenaTeamInviteByName(1, 'Bram')").unwrap();
+        s.run("AcceptArenaTeam()").unwrap();
+        s.run("DeclineArenaTeam()").unwrap();
+
+        let cmds = s.take_wrath_scoped_commands();
+        assert_eq!(cmds.len(), 6);
+        assert!(matches!(
+            &cmds[0],
+            C::ArenaTeamRoster {
+                team_id: 42,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(
+            &cmds[1],
+            C::ArenaTeamLeave {
+                team_id: 42,
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+        assert!(matches!(&cmds[2], C::ArenaTeamDisband { team_id: 0, .. }));
+        assert!(matches!(
+            &cmds[5],
+            C::DeclineArenaTeam {
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        // An empty or non-string name drops the verb without queuing.
+        s.run("ArenaTeamInviteByName(1, '')").unwrap();
+        s.run("ArenaTeamInviteByName(1, nil)").unwrap();
+        assert!(s.take_wrath_scoped_commands().is_empty());
     }
 }

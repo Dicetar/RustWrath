@@ -1130,6 +1130,112 @@ pub(crate) fn feed(
                         world_generation,
                     });
                 }
+                C::ArenaTeamRoster {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamRoster {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamInviteByName {
+                    team_id,
+                    name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamInviteByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::AcceptArenaTeam {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::AcceptArenaTeam {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::DeclineArenaTeam {
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::DeclineArenaTeam {
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamLeave {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamLeave {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamUninviteByName {
+                    team_id,
+                    name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamUninviteByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamDisband {
+                    team_id,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamDisband {
+                        team_id,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
+                C::ArenaTeamSetLeaderByName {
+                    team_id,
+                    name,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let _ = net.0.send(ClientCommand::ArenaTeamSetLeaderByName {
+                        team_id,
+                        name,
+                        session_epoch,
+                        world_generation,
+                    });
+                }
                 _ => {}
             }
         }

@@ -9424,6 +9424,143 @@ fn wrath_tap_commands(
                     ))
                 }
             }
+            ClientCommand::ArenaTeamRoster {
+                team_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_ROSTER,
+                        gameplay::arena_team::arena_team_roster(team_id),
+                    ))
+                }
+            }
+            ClientCommand::ArenaTeamInviteByName {
+                team_id,
+                name,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_INVITE,
+                        gameplay::arena_team::arena_team_invite(team_id, &name),
+                    ))
+                }
+            }
+            ClientCommand::AcceptArenaTeam {
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_ACCEPT,
+                        gameplay::arena_team::arena_team_accept(),
+                    ))
+                }
+            }
+            ClientCommand::DeclineArenaTeam {
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_DECLINE,
+                        gameplay::arena_team::arena_team_decline(),
+                    ))
+                }
+            }
+            ClientCommand::ArenaTeamLeave {
+                team_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_LEAVE,
+                        gameplay::arena_team::arena_team_leave(team_id),
+                    ))
+                }
+            }
+            ClientCommand::ArenaTeamUninviteByName {
+                team_id,
+                name,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_REMOVE,
+                        gameplay::arena_team::arena_team_remove(team_id, &name),
+                    ))
+                }
+            }
+            ClientCommand::ArenaTeamDisband {
+                team_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_DISBAND,
+                        gameplay::arena_team::arena_team_disband(team_id),
+                    ))
+                }
+            }
+            ClientCommand::ArenaTeamSetLeaderByName {
+                team_id,
+                name,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_ARENA_TEAM_LEADER,
+                        gameplay::arena_team::arena_team_leader(team_id, &name),
+                    ))
+                }
+            }
             ClientCommand::VehicleExit {
                 session_epoch,
                 world_generation,

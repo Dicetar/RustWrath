@@ -243,9 +243,74 @@ pub fn read_arena_team_command_result(body: &[u8]) -> Result<ArenaTeamCommandRes
     Ok(result)
 }
 
+/// `CMSG_ARENA_TEAM_ROSTER` (`ArenaTeamHandler.cpp:64`): the team id to fetch a roster for.
+pub fn arena_team_roster(team_id: u32) -> Vec<u8> {
+    team_id.to_le_bytes().to_vec()
+}
+
+/// `CMSG_ARENA_TEAM_INVITE` (`ArenaTeamHandler.cpp:86`): `u32 team_id, cstring invited_name`.
+pub fn arena_team_invite(team_id: u32, name: &str) -> Vec<u8> {
+    let mut p = team_id.to_le_bytes().to_vec();
+    p.extend_from_slice(name.as_bytes());
+    p.push(0);
+    p
+}
+
+/// `CMSG_ARENA_TEAM_ACCEPT` (`ArenaTeamHandler.cpp:170`): empty.
+pub fn arena_team_accept() -> Vec<u8> {
+    Vec::new()
+}
+
+/// `CMSG_ARENA_TEAM_DECLINE` (`ArenaTeamHandler.cpp:203`): empty.
+pub fn arena_team_decline() -> Vec<u8> {
+    Vec::new()
+}
+
+/// `CMSG_ARENA_TEAM_LEAVE` (`ArenaTeamHandler.cpp:211`): `u32 team_id`.
+pub fn arena_team_leave(team_id: u32) -> Vec<u8> {
+    team_id.to_le_bytes().to_vec()
+}
+
+/// `CMSG_ARENA_TEAM_REMOVE` (`ArenaTeamHandler.cpp:300`): `u32 team_id, cstring name`.
+pub fn arena_team_remove(team_id: u32, name: &str) -> Vec<u8> {
+    let mut p = team_id.to_le_bytes().to_vec();
+    p.extend_from_slice(name.as_bytes());
+    p.push(0);
+    p
+}
+
+/// `CMSG_ARENA_TEAM_DISBAND` (`ArenaTeamHandler.cpp:268`): `u32 team_id`.
+pub fn arena_team_disband(team_id: u32) -> Vec<u8> {
+    team_id.to_le_bytes().to_vec()
+}
+
+/// `CMSG_ARENA_TEAM_LEADER` (`ArenaTeamHandler.cpp:365`): `u32 team_id, cstring name`.
+pub fn arena_team_leader(team_id: u32, name: &str) -> Vec<u8> {
+    let mut p = team_id.to_le_bytes().to_vec();
+    p.extend_from_slice(name.as_bytes());
+    p.push(0);
+    p
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outbound_writers_put_the_team_id_then_a_null_terminated_name() {
+        let mut named = 42u32.to_le_bytes().to_vec();
+        named.extend_from_slice(b"Firna");
+        named.push(0);
+        assert_eq!(arena_team_invite(42, "Firna"), named);
+        assert_eq!(arena_team_remove(42, "Firna"), named);
+        assert_eq!(arena_team_leader(42, "Firna"), named);
+
+        assert_eq!(arena_team_roster(7), 7u32.to_le_bytes().to_vec());
+        assert_eq!(arena_team_leave(7), 7u32.to_le_bytes().to_vec());
+        assert_eq!(arena_team_disband(7), 7u32.to_le_bytes().to_vec());
+        assert!(arena_team_accept().is_empty());
+        assert!(arena_team_decline().is_empty());
+    }
 
     #[test]
     fn an_event_guid_is_present_only_as_a_trailing_eight_bytes() {

@@ -1981,6 +1981,14 @@ pub(super) fn writer_loop(
                         | ClientCommand::VehicleNextSeat { .. }
                         | ClientCommand::VehicleSwitchSeat { .. }
                         | ClientCommand::DestroyTotem { .. }
+                        | ClientCommand::ArenaTeamRoster { .. }
+                        | ClientCommand::ArenaTeamInviteByName { .. }
+                        | ClientCommand::AcceptArenaTeam { .. }
+                        | ClientCommand::DeclineArenaTeam { .. }
+                        | ClientCommand::ArenaTeamLeave { .. }
+                        | ClientCommand::ArenaTeamUninviteByName { .. }
+                        | ClientCommand::ArenaTeamDisband { .. }
+                        | ClientCommand::ArenaTeamSetLeaderByName { .. }
                         | ClientCommand::LearnPreviewTalents { .. } => Ok(()),
                     }
                 });
