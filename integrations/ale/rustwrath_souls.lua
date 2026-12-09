@@ -1357,7 +1357,9 @@ function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
         trace("critical strike on %s: %d", key(unit:GetGUID()), damage)
     end
     if procs and (off and S.off_ready or (not off and S.ready)) and not player:IsCasting() then
-        local landing = { key = key(unit:GetGUID()), landed = false }
+        -- `damage` is what the strike's hit should carry: a target whose AI zeroes it (a stock
+        -- training dummy) is given it back in on_damage_dealt.
+        local landing = { key = key(unit:GetGUID()), landed = false, damage = damage }
         S.delivering = landing
         local ok, err = pcall(function()
             player:CastCustomSpell(unit, spell, false, damage)
@@ -1399,6 +1401,27 @@ function RUSTWRATH_SOULS.strike_spell.deliver_native(player, unit, damage)
     trace("SoulsMeleeHit on %s refused (%s); landing it raw", key(unit:GetGUID()),
         ok and "no swing" or tostring(landed))
     return nil
+end
+
+-- The stock training dummy's AI swallows every hit inside Unit::DealDamage
+-- (npc_training_dummy::DamageTaken sets the damage to 0 before ALE's damage hook runs), which
+-- made a Souls strike land twice and show nothing. Its entries are read once from the world DB
+-- so on_damage_dealt can give the strike its number back: a dummy is the cheapest melee and
+-- enchant test target.
+RUSTWRATH_SOULS.dummy_entries = RUSTWRATH_SOULS.dummy_entries or {}
+do
+    local ok, err = pcall(function()
+        local q = WorldDBQuery("SELECT `entry` FROM `creature_template` WHERE `ScriptName` = 'npc_training_dummy'")
+        if not q then
+            return
+        end
+        repeat
+            RUSTWRATH_SOULS.dummy_entries[q:GetUInt32(0)] = true
+        until not q:NextRow()
+    end)
+    if not ok then
+        PrintInfo("[souls] training dummy entries unread: " .. tostring(err))
+    end
 end
 
 local function on_hit(player, state, fields)
@@ -2434,14 +2457,27 @@ end
 -- creature is multiplied here. This is the one path an ability's own spell damage passes through,
 -- so Heroic Strike, Cleave, Overpower and every proc are covered, not just the client's swing.
 local function on_damage_dealt(event, player, target, damage)
-    if not player or not target or not damage or damage <= 0 then
+    if not player or not target then
         return
     end
     -- A queued strike resolving inside `on_hit` deals nothing of its own: its bonus rides the swing
     -- (`queued_strike`), which also takes any riposte, so the window stays open for it.
     -- The strike spell landing: on_hit already took any riposte, so the number stays as sent.
-    if RUSTWRATH_SOULS.strike_spell.delivering and RUSTWRATH_SOULS.strike_spell.delivering.key == key(target:GetGUID()) then
-        RUSTWRATH_SOULS.strike_spell.delivering.landed = true
+    local delivering = RUSTWRATH_SOULS.strike_spell.delivering
+    if delivering and delivering.key == key(target:GetGUID()) then
+        if damage and damage > 0 then
+            delivering.landed = true
+        elseif delivering.damage and RUSTWRATH_SOULS.dummy_entries[target:GetEntry()] then
+            -- A training dummy's AI zeroed the hit before this hook. The core writes this hook's
+            -- return back into the hit, so hand the strike its number again, never its last point
+            -- of health: the dummy shows the hit and the swing is not landed twice.
+            delivering.landed = true
+            local room = math.max(0, (target:GetHealth() or 1) - 1)
+            return math.min(delivering.damage, room)
+        end
+        return
+    end
+    if not damage or damage <= 0 then
         return
     end
     local state = souls[key(player:GetGUID())]
