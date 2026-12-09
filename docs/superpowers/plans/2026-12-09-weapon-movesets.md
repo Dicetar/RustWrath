@@ -77,7 +77,7 @@ crafted; equip (29) ensure + send; store new item (53) ensure + send. Speed rule
 **Files:** same script and test.
 
 - [ ] Test: `.moveset` opens the menu; choosing hand → type → slot → move, then Confirm,
-  UPDATEs the row with `origin=2` and the picks string (`Light2=Light4,Heavy1=Heavy2`), removes
+  UPDATEs the row with `origin=2` and the picks string (`Light2:Light4,Heavy1:Heavy2`), removes
   one stone, resends the row. Cancel removes nothing. No weapon in that hand: refused, stone kept.
   Staves list no heavy slots. A dagger offers only `dagger`.
 - [ ] Test: reload calls `VendorRemoveItem` before each `AddVendorItem`.
@@ -103,7 +103,7 @@ crafted; equip (29) ensure + send; store new item (53) ensure + send. Speed rule
 - `pub(crate) fn apply_picks(kit: Kit, moves: &[(String, String)]) -> Kit`
 - `pub(crate) fn tooltip_line(guid: u64) -> Option<String>` → `Moveset: Rapier[ (custom)]`
 
-- [ ] Tests in `weapon_traits.rs`: parse `moves=Light2=Light4,Heavy1=Heavy2`; `apply_picks`
+- [ ] Tests in `weapon_traits.rs`: parse `moves=Light2:Light4,Heavy1:Heavy2`; `apply_picks`
   keeps slot id/name/links and takes source timing/hits/source clip; Heavy1=Heavy2 also swaps
   Heavy1Charge from Heavy2Charge; a missing source leaves the slot; `moveset=''` gives no kit
   name and no tooltip line.

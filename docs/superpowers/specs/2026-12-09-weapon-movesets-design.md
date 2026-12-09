@@ -99,7 +99,7 @@ Characters DB, created by the script on load:
 CREATE TABLE IF NOT EXISTS `rw_weapon_traits` (
   `item_guid` int unsigned NOT NULL,            -- item_instance.guid
   `moveset` varchar(32) NOT NULL,                -- type key, e.g. 'rapier'
-  `moves` varchar(255) NOT NULL DEFAULT '',      -- move picks: 'Light2=Light4,Heavy1=Heavy2'
+  `moves` varchar(255) NOT NULL DEFAULT '',      -- move picks: 'Light2:Light4,Heavy1:Heavy2'
   `origin` tinyint unsigned NOT NULL DEFAULT 0,  -- 0 random, 1 fixed by item, 2 stone
   `skill` smallint unsigned NOT NULL DEFAULT 0,  -- weapon-skills session: Ash of War id, 0 none
   `attunement` tinyint unsigned NOT NULL DEFAULT 0, -- weapon-skills session: attunement id, 0 none
@@ -121,7 +121,7 @@ sessions add their columns with `ALTER TABLE … ADD COLUMN` guarded by an
 ## Server → client
 
 `rw_native_send_row(player, "weapon_traits", guid_low, { {"moveset", key}, {"moves", picks} })`,
-i.e. `RWROW\tweapon_traits\t<guid>\tmoveset=rapier\tmoves=Light2=Light4,Heavy1=Heavy2`. Sent at
+i.e. `RWROW\tweapon_traits\t<guid>\tmoveset=rapier\tmoves=Light2:Light4,Heavy1:Heavy2`. Sent at
 login for every weapon and held item the player has (worn, bags, bank), on a new roll, on an
 equip, and after a stone change.
 
