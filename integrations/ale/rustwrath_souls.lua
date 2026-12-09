@@ -245,9 +245,14 @@ function RWSouls.start_roll(player)
     end
     return player:StartRWSoulsRoll()
 end
-function RWSouls.in_iframes(player)
+-- `when` (GetCurrTime ms, the server's clock) judges the window at that moment: a strike's
+-- verdict passes its deadline, so a late verdict is judged when the blow landed.
+function RWSouls.in_iframes(player, when)
     if not player.InRWSoulsIFrames then
         return true
+    end
+    if when then
+        return player:InRWSoulsIFrames(when)
     end
     return player:InRWSoulsIFrames()
 end
@@ -1653,9 +1658,11 @@ local function on_verdict(player, fields)
         local strike = m.strike
         if strike and strike.id == id and strike.victim_key == k then
             if outcome == "hit" or outcome == "guard" or outcome == "parry" or outcome == "dodge" or outcome == "miss" then
-                -- S02-04: a dodge is honoured only inside the server's i-frame window; outside
-                -- it the blow is a hit. A non-dodged blow takes the poise buffer.
-                if outcome == "dodge" and not RWSouls.in_iframes(player) then
+                -- S02-04: a dodge is honoured only if the server's i-frame window covered the
+                -- strike's deadline (resolve_at), not the verdict's arrival: the verdict may
+                -- come up to VERDICT_GRACE_MS late. Outside the window the blow is a hit.
+                -- A non-dodged blow takes the poise buffer.
+                if outcome == "dodge" and not RWSouls.in_iframes(player, strike.resolve_at) then
                     outcome = "hit"
                     send(player, "REFUSED\tiframes")
                 end
