@@ -12,6 +12,7 @@
         Layout:
         - the piece's icon and name, the step counter, and at 100% efficiency what one action's
           base progress and quality are;
+        - the player's Craft Focus (the S02-03 stat) in the top-right corner, on both pages;
         - durability (number and pips) and the condition with its colour;
         - progress 'x / difficulty' and quality 'x / max' with the Fine and Masterwork chances;
         - focus and Rhythm (ten pips), then the buffs with the steps they have left;
@@ -94,6 +95,13 @@
 
         local function num(x)
             return tonumber(x) or 0
+        end
+
+        local function craft_focus()
+            if not GetRWStat then
+                return 0
+            end
+            return tonumber(GetRWStat("player", "craft_focus")) or 0
         end
 
         local function item_label(entry)
@@ -207,6 +215,13 @@
         stepText:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -40, -18)
         stepText:SetWidth(120)
         stepText:SetJustifyH("RIGHT")
+
+        -- The player's Craft Focus (the S02-03 custom stat, an `rwstat` server row): the forge's
+        -- own stat, on both pages. GetRWStat is the client's global; a stock client has none.
+        local craftFocusText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        craftFocusText:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -40, -34)
+        craftFocusText:SetWidth(120)
+        craftFocusText:SetJustifyH("RIGHT")
 
         local close = CreateFrame("Button", "RustWrathForgeFrameClose", frame, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
@@ -794,6 +809,7 @@
             local r, p = F.recipe, F.piece
             F.missing_icons = false
             title:SetText((r and r.title or "The Work Panel") .. (r and (": " .. r.name) or ""))
+            craftFocusText:SetText("Craft Focus " .. craft_focus())
             if not p and not F.done then
                 workPage:Hide()
                 calcPanel:Hide()
@@ -1040,17 +1056,20 @@
             pressPanel:EnableKeyboard(false)
         end)
 
-        -- Icons that arrive once the item cache has them.
+        -- Once a second: icons that arrive once the item cache has them, and the Craft Focus row,
+        -- which has no Lua event of its own.
         local tick = 0
         frame:SetScript("OnUpdate", function(_, elapsed)
-            if not F.missing_icons then
+            tick = tick + (elapsed or arg1 or 0)
+            if tick < 1 then
                 return
             end
-            tick = tick + (elapsed or arg1 or 0)
-            if tick >= 1 then
-                tick = 0
+            tick = 0
+            if F.missing_icons then
                 RustWrathForge_Render()
+                return
             end
+            craftFocusText:SetText("Craft Focus " .. craft_focus())
         end)
 
         -- /forge and /sew open the window on that craft (or close it when already on it).
