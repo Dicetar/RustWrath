@@ -2,6 +2,8 @@
 
 **Status (2026-12-07 ledger re-check):** Partly done — the fixed 32-row denominator was re-read against `origin/main` `19bfaddd4`: **WORKING 0 · PARTIAL 31 · BROKEN 1** (D03: Spellwright, retired by the owner on 2026-12-05) **· UNKNOWN 0**. Per-row current evidence and the exact missing piece are in "2026-12-07 ledger re-check" below. No acceptance box is checked: no row has owner-recorded visible or receiver evidence.
 
+**Status (2026-12-09, D15):** `GetArenaTeam` and its roster getters now read real state projected from `SMSG_ARENA_TEAM_QUERY_RESPONSE`/`_ROSTER`/`_STATS` (app `wrath_arena_team.rs` + UI `wrath_arena_team.rs`, focused tests); outbound arena-team verbs and live `PVPFrame` acceptance remain owner-run.
+
 **Status (2026-12-04 audit):** Partly done — the ledger exists and now has a fixed 32-row L2/L3 denominator plus later reconciliations, but the published state is WORKING 0 · PARTIAL 25 · BROKEN 3 · UNKNOWN 4 (2026-11-05) and all acceptance boxes remain unchecked; the 2026-11-29 and 12-02 sections close several rows at source without changing the live status.
 
 **Status:** ready-for-agent
@@ -87,7 +89,7 @@ Paths: `app/` = `crates/benilla-app/src`, `wire/` = `crates/benilla-protocol-wra
 | D12 | Social inbound: party, who, friend, channel, guild | PARTIAL | `wire/gameplay/social.rs:1305` `party_member_stats_full_reads_every_defined_bit` (renamed from the 32-bit-HP test name); `app/ui_social/mod.rs:722` whois | Two-client party check. |
 | D13 | LFG and battleground wire | PARTIAL | `ui/wrath_natives.rs:6293` LFG/vehicle state test, `:7055` `lfg_join_sends_from_the_lfd_frame`; `wire/gameplay/wrath_systems.rs` LFG readers | Two-client Dungeon Finder queue. |
 | D14 | Calendar, rune and vehicle wire and natives | PARTIAL | `ui/wrath_natives.rs:7085` calendar test, `:7104` rune test, `:7124` vehicle test | Live DK rune, calendar and vehicle verification. |
-| D15 | `wrath_natives.rs` real state vs stubs | PARTIAL | `ui/wrath_natives.rs:7146` rune/calendar/vehicle test, `:4694` real player/pet/title test; tracked achievements now real (`:4824`) | `GetArenaTeam` is still an intentional empty shape (`ui/wrath_natives.rs:928`, nil + 21 zeros) until arena-team roster packets exist. |
+| D15 | `wrath_natives.rs` real state vs stubs | PARTIAL | `ui/wrath_natives.rs:7146` rune/calendar/vehicle test, `:4694` real player/pet/title test; tracked achievements now real (`:4824`); 2026-12-09: `GetArenaTeam`/`GetNumArenaTeamMembers`/`GetArenaTeamRosterInfo`/`IsArenaTeamCaptain` read state projected from `SMSG_ARENA_TEAM_QUERY_RESPONSE`/`_ROSTER`/`_STATS` (`app/wrath_arena_team.rs`, `ui/wrath_arena_team.rs`) | Outbound arena-team verbs (roster request, invite, leave, disband, accept/decline) are a separate unwired slice; live `PVPFrame` behavior remains owner-run. |
 
 ### Corrections this pass makes to the older text
 

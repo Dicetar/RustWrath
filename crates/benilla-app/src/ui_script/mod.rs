@@ -27,6 +27,7 @@ mod input;
 /// The server alert's fetch and `LaunchURL`'s browser, for the stock glue screens.
 pub(crate) mod server_alert;
 mod soft_body_slider;
+mod wrath_arena_team_feed;
 mod wrath_aura_feed;
 mod wrath_barber_feed;
 mod wrath_cast;
@@ -467,6 +468,14 @@ impl Plugin for UiScriptPlugin {
             .add_systems(
                 Update,
                 wrath_guild_bank_feed::feed
+                    .in_set(UiFeed)
+                    .after(UnitFeed)
+                    .run_if(ingame_ui_up),
+            )
+            // The arena-team bracket slots and their update/roster events.
+            .add_systems(
+                Update,
+                wrath_arena_team_feed::feed
                     .in_set(UiFeed)
                     .after(UnitFeed)
                     .run_if(ingame_ui_up),

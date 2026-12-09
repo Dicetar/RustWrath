@@ -97,6 +97,7 @@ mod screenshot;
 mod script_calls;
 mod server_rows;
 mod shaders;
+mod wrath_arena_team;
 mod wrath_equipment;
 mod wrath_guild_bank;
 mod wrath_inventory;

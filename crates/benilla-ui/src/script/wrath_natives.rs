@@ -924,19 +924,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             ]))
         })?,
     )?;
-    lua.globals().set(
-        "GetArenaTeam",
-        lua.create_function(|lua, team: Value| {
-            crate::script::binding_abi::number_arg(lua, team, "Usage: GetArenaTeam(team)")?;
-            // No team: nil, then the reference's twenty-one zero values.
-            let mut out = mlua::MultiValue::new();
-            out.push_back(Value::Nil);
-            for _ in 0..21 {
-                out.push_back(Value::Number(0.0));
-            }
-            Ok(out)
-        })?,
-    )?;
+    // Arena teams (`PVPFrame.lua`): `GetArenaTeam` and the roster getters read real state
+    // projected from `SMSG_ARENA_TEAM_QUERY_RESPONSE`/`_ROSTER`/`_STATS`.
+    super::wrath_arena_team::install(lua)?;
 
     // The companion collections (`SpellBookFrame_Scripts.cpp`), [`super::companions`].
     super::companions::install(lua)?;
