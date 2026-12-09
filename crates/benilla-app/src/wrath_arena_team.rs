@@ -1,17 +1,20 @@
 //! 12340 arena-team state owner: the three bracket slots (2v2, 3v3, 5v5) populated from the
 //! decoded `SMSG_ARENA_TEAM_QUERY_RESPONSE`/`SMSG_ARENA_TEAM_STATS`/`SMSG_ARENA_TEAM_ROSTER`
-//! readers, then projected into the Wrath UI VM by `ui_script::wrath_arena_team_feed`.
+//! readers, plus the transient `SMSG_ARENA_TEAM_INVITE`/`_EVENT`/`_COMMAND_RESULT` notices, all
+//! projected into the Wrath UI VM by `ui_script::wrath_arena_team_feed`.
 
 use benilla_protocol_wrath::gameplay::arena_team as wire;
-use benilla_ui::script::{WrathArenaTeamMemberView, WrathArenaTeamView};
+use benilla_ui::script::{WrathArenaTeamMemberView, WrathArenaTeamNotice, WrathArenaTeamView};
 
-/// The inbound arena-team packets a state owner consumes. `SMSG_ARENA_TEAM_INVITE`/`EVENT`/
-/// `COMMAND_RESULT` have no app owner yet and stay out of this slice.
+/// The inbound arena-team packets a state owner consumes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArenaTeamPacket {
     Query(Box<wire::ArenaTeamQueryResponse>),
     Stats(wire::ArenaTeamStats),
     Roster(Box<wire::ArenaTeamRoster>),
+    Invite(Box<wire::ArenaTeamInvite>),
+    Event(Box<wire::ArenaTeamEvent>),
+    CommandResult(Box<wire::ArenaTeamCommandResult>),
 }
 
 /// The three bracket slots plus the revision counters the UI feed diffs against.
@@ -23,6 +26,11 @@ pub(crate) struct WrathArenaTeams {
     pub revision: u64,
     /// Bumped on a roster reply, so the feed fires `ARENA_TEAM_ROSTER_UPDATE`.
     pub roster_revision: u64,
+    /// The latest transient notice (invite, broadcast event, command result), projected by the
+    /// feed and fired once per [`Self::notice_revision`].
+    pub notice: Option<WrathArenaTeamNotice>,
+    /// Bumped on each notice, so the feed fires the matching event exactly once.
+    pub notice_revision: u64,
 }
 
 impl WrathArenaTeams {
@@ -31,6 +39,8 @@ impl WrathArenaTeams {
         self.slots = [None, None, None];
         self.revision = 0;
         self.roster_revision = 0;
+        self.notice = None;
+        self.notice_revision = 0;
     }
 
     pub fn apply(&mut self, packet: ArenaTeamPacket) {
@@ -38,6 +48,29 @@ impl WrathArenaTeams {
             ArenaTeamPacket::Query(query) => self.apply_query(&query),
             ArenaTeamPacket::Stats(stats) => self.apply_stats(&stats),
             ArenaTeamPacket::Roster(roster) => self.apply_roster(&roster),
+            ArenaTeamPacket::Invite(invite) => {
+                self.notice = Some(WrathArenaTeamNotice::Invite {
+                    inviter: invite.inviter.clone(),
+                    team: invite.team_name.clone(),
+                });
+                self.notice_revision += 1;
+            }
+            ArenaTeamPacket::Event(event) => {
+                self.notice = Some(WrathArenaTeamNotice::Event {
+                    event: event.event,
+                    strings: event.strings.clone(),
+                });
+                self.notice_revision += 1;
+            }
+            ArenaTeamPacket::CommandResult(result) => {
+                self.notice = Some(WrathArenaTeamNotice::CommandResult {
+                    action: result.action,
+                    team: result.team.clone(),
+                    player: result.player.clone(),
+                    error: result.error,
+                });
+                self.notice_revision += 1;
+            }
         }
     }
 
@@ -189,5 +222,56 @@ mod tests {
         assert!(teams.slots.iter().all(Option::is_none));
         assert_eq!(teams.revision, 0);
         assert_eq!(teams.roster_revision, 0);
+    }
+
+    #[test]
+    fn notices_record_the_latest_invite_event_and_command_result() {
+        let mut teams = WrathArenaTeams::default();
+
+        teams.apply(ArenaTeamPacket::Invite(Box::new(wire::ArenaTeamInvite {
+            inviter: "Bram".into(),
+            team_name: "Northshire Blades".into(),
+        })));
+        assert_eq!(teams.notice_revision, 1);
+        match teams.notice.as_ref() {
+            Some(WrathArenaTeamNotice::Invite { inviter, team }) => {
+                assert_eq!(inviter.as_str(), "Bram");
+                assert_eq!(team.as_str(), "Northshire Blades");
+            }
+            other => panic!("expected an invite notice, got {other:?}"),
+        }
+
+        teams.apply(ArenaTeamPacket::Event(Box::new(wire::ArenaTeamEvent {
+            event: 4,
+            strings: vec!["Firna".into(), "Northshire Blades".into()],
+            guid: None,
+        })));
+        assert_eq!(teams.notice_revision, 2);
+        assert!(matches!(
+            teams.notice.as_ref(),
+            Some(WrathArenaTeamNotice::Event { event: 4, .. })
+        ));
+
+        teams.apply(ArenaTeamPacket::CommandResult(Box::new(
+            wire::ArenaTeamCommandResult {
+                action: 1,
+                team: "Northshire Blades".into(),
+                player: "Firna".into(),
+                error: 5,
+            },
+        )));
+        assert_eq!(teams.notice_revision, 3);
+        assert!(matches!(
+            teams.notice.as_ref(),
+            Some(WrathArenaTeamNotice::CommandResult {
+                action: 1,
+                error: 5,
+                ..
+            })
+        ));
+
+        teams.clear();
+        assert!(teams.notice.is_none());
+        assert_eq!(teams.notice_revision, 0);
     }
 }

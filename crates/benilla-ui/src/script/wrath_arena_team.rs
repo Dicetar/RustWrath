@@ -48,6 +48,27 @@ pub struct WrathArenaTeamView {
     pub members: Vec<WrathArenaTeamMemberView>,
 }
 
+/// A transient arena-team notice projected to the UI: an invite, a broadcast event, or a
+/// command result. `ui_script::wrath_arena_team_feed` fires the matching event once per notice
+/// revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WrathArenaTeamNotice {
+    Invite {
+        inviter: String,
+        team: String,
+    },
+    Event {
+        event: u8,
+        strings: Vec<String>,
+    },
+    CommandResult {
+        action: u32,
+        team: String,
+        player: String,
+        error: u32,
+    },
+}
+
 /// Host-side Arena Teams UI state held on [`Model`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrathArenaTeamsUiState {
@@ -56,6 +77,8 @@ pub struct WrathArenaTeamsUiState {
     pub selected_member: [usize; 3],
     pub revision: u64,
     pub roster_revision: u64,
+    pub notice: Option<WrathArenaTeamNotice>,
+    pub notice_revision: u64,
 }
 
 impl Default for WrathArenaTeamsUiState {
@@ -66,6 +89,8 @@ impl Default for WrathArenaTeamsUiState {
             selected_member: [0; 3],
             revision: 0,
             roster_revision: 0,
+            notice: None,
+            notice_revision: 0,
         }
     }
 }
@@ -76,6 +101,8 @@ impl WrathArenaTeamsUiState {
         self.selected_member = [0; 3];
         self.revision = 0;
         self.roster_revision = 0;
+        self.notice = None;
+        self.notice_revision = 0;
     }
 }
 
@@ -342,24 +369,30 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 impl super::UiScript {
-    /// Project Arena Team bracket slots and return `(team_changed, roster_changed)`. A reset
-    /// (both revisions 0) clears the stored slots.
+    /// Project Arena Team bracket slots and the latest transient notice, returning
+    /// `(team_changed, roster_changed, notice_changed)`. A reset (all revisions 0) clears the
+    /// stored slots and notice.
     pub fn set_wrath_arena_teams(
         &mut self,
         slots: [Option<WrathArenaTeamView>; 3],
         revision: u64,
         roster_revision: u64,
-    ) -> (bool, bool) {
+        notice: Option<WrathArenaTeamNotice>,
+        notice_revision: u64,
+    ) -> (bool, bool, bool) {
         let mut model = self.model_mut();
-        if revision == 0 && roster_revision == 0 {
-            if model.wrath_arena_teams.revision != 0 || model.wrath_arena_teams.roster_revision != 0
+        if revision == 0 && roster_revision == 0 && notice_revision == 0 {
+            if model.wrath_arena_teams.revision != 0
+                || model.wrath_arena_teams.roster_revision != 0
+                || model.wrath_arena_teams.notice_revision != 0
             {
                 model.wrath_arena_teams.clear();
             }
-            return (false, false);
+            return (false, false, false);
         }
         let team_changed = revision != model.wrath_arena_teams.revision;
         let roster_changed = roster_revision != model.wrath_arena_teams.roster_revision;
+        let notice_changed = notice_revision != model.wrath_arena_teams.notice_revision;
         if team_changed || roster_changed {
             model.wrath_arena_teams.slots = slots;
             if team_changed {
@@ -369,7 +402,11 @@ impl super::UiScript {
                 model.wrath_arena_teams.roster_revision = roster_revision;
             }
         }
-        (team_changed, roster_changed)
+        if notice_changed {
+            model.wrath_arena_teams.notice = notice;
+            model.wrath_arena_teams.notice_revision = notice_revision;
+        }
+        (team_changed, roster_changed, notice_changed)
     }
 }
 
@@ -446,8 +483,8 @@ mod tests {
             ],
         };
         assert_eq!(
-            s.set_wrath_arena_teams([Some(team), None, None], 1, 1),
-            (true, true)
+            s.set_wrath_arena_teams([Some(team), None, None], 1, 1, None, 0),
+            (true, true, false)
         );
 
         let (name, size, rating, played, wins, s_played, s_wins, p_played, sp_played, rank, p_rat): (
@@ -519,9 +556,40 @@ mod tests {
 
         // A reset clears the slots.
         assert_eq!(
-            s.set_wrath_arena_teams([None, None, None], 0, 0),
-            (false, false)
+            s.set_wrath_arena_teams([None, None, None], 0, 0, None, 0),
+            (false, false, false)
         );
         assert!(s.eval::<bool>("return GetArenaTeam(1) == nil").unwrap());
+    }
+
+    #[test]
+    fn notices_surface_the_invite_and_command_result_once_each() {
+        use crate::script::WrathArenaTeamNotice as N;
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+
+        let invite = Some(N::Invite {
+            inviter: "Bram".into(),
+            team: "Northshire Blades".into(),
+        });
+        assert_eq!(
+            s.set_wrath_arena_teams([None, None, None], 0, 0, invite, 1),
+            (false, false, true)
+        );
+        // The same revision does not re-fire, even with a different notice payload.
+        assert_eq!(
+            s.set_wrath_arena_teams([None, None, None], 0, 0, None, 1),
+            (false, false, false)
+        );
+
+        let result = Some(N::CommandResult {
+            action: 3,
+            team: "Northshire Blades".into(),
+            player: "Firna".into(),
+            error: 0,
+        });
+        assert_eq!(
+            s.set_wrath_arena_teams([None, None, None], 0, 0, result, 2),
+            (false, false, true)
+        );
     }
 }
