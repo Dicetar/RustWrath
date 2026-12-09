@@ -16,7 +16,7 @@ local FILES = {
     "rustwrath_alchemy_w10_modifiers.lua", "rustwrath_alchemy_w10_uniques.lua",
     "rustwrath_alchemy_w2_life.lua", "rustwrath_alchemy_w2_wounds.lua", "rustwrath_alchemy_w3_control.lua",
     "rustwrath_alchemy_w3_motion.lua", "rustwrath_alchemy_w4_fate.lua", "rustwrath_alchemy_w4_rules.lua", "rustwrath_alchemy_w5_bargains.lua", "rustwrath_alchemy_w5_magic.lua", "rustwrath_alchemy_w5_wards.lua", "rustwrath_alchemy_w6_area.lua", "rustwrath_alchemy_w6_chaos.lua", "rustwrath_alchemy_w6_stealth.lua", "rustwrath_alchemy_w7_body.lua", "rustwrath_alchemy_w7_mind.lua", "rustwrath_alchemy_w8_economy.lua", "rustwrath_alchemy_w8_summons.lua",
-    "rustwrath_crafting.lua", "rustwrath_enchant_bottle.lua", "rustwrath_random_enchants.lua",
+    "rustwrath_crafting.lua", "rustwrath_enchant_bottle.lua", "rustwrath_junk_bag.lua", "rustwrath_random_enchants.lua",
     "rustwrath_souls.lua", "rw_native_bridge.lua",
 }
 do -- ALE sorts by path: check the list is in byte order.
@@ -260,6 +260,7 @@ local CHAR_SQL = {}
 -- The character DB, as far as the loop needs it: the notebook's notes persist, so a saved
 -- note is read back. Every other query stays empty (the game's DB is the owner's check).
 local NOTES = {} -- guid -> { entry = text }
+local JUNK = {} -- guid -> { [slot] = { entry, count } }: the Junk Bag's rw_junk_bag rows
 local function char_rows(list)
     if not list or #list == 0 then return nil end
     local i = 1
@@ -278,6 +279,12 @@ local function CharDBQuery(sql)
         for entry, text in pairs(NOTES[tonumber(guid)] or {}) do out[#out + 1] = { entry, text } end
         return char_rows(out)
     end
+    guid = sql:match("FROM `rw_junk_bag` WHERE `guid` = (%d+)")
+    if guid then
+        local out = {}
+        for slot, s in pairs(JUNK[tonumber(guid)] or {}) do out[#out + 1] = { slot, s.entry, s.count } end
+        return char_rows(out)
+    end
     return nil
 end
 local function CharDBExecute(sql)
@@ -289,6 +296,13 @@ local function CharDBExecute(sql)
     end
     g, e = sql:match("DELETE FROM `rw_alch2_note` WHERE `guid` = (%d+) AND `entry` = (%d+)")
     if g and NOTES[tonumber(g)] then NOTES[tonumber(g)][tonumber(e)] = nil end
+    local g2, slot, entry, count = sql:match("REPLACE INTO `rw_junk_bag` %(`guid`, `slot`, `entry`, `count`%) VALUES %((%d+), (%d+), (%d+), (%d+)%)")
+    if g2 then
+        JUNK[tonumber(g2)] = JUNK[tonumber(g2)] or {}
+        JUNK[tonumber(g2)][tonumber(slot)] = { entry = tonumber(entry), count = tonumber(count) }
+    end
+    g2, slot = sql:match("DELETE FROM `rw_junk_bag` WHERE `guid` = (%d+) AND `slot` = (%d+)")
+    if g2 and JUNK[tonumber(g2)] then JUNK[tonumber(g2)][tonumber(slot)] = nil end
 end
 
 -- rw_native module stub -------------------------------------------------------------------------------
@@ -1270,6 +1284,19 @@ end
 -- One ingredient set end to end through the window protocol, the same lines the client sends.
 -- Nothing here is seen in the game yet; it drives the mock server state the scripts already use.
 local LOOP_FAILS = 0
+local REMOVED = {} -- the bag removals the brews ask for: { entry, n }
+do
+    local base_remove = M.RemoveItem
+    M.RemoveItem = function(u, e, n)
+        REMOVED[#REMOVED + 1] = { e, n }
+        return base_remove(u, e, n)
+    end
+end
+local function removed_of(entry)
+    local n = 0
+    for _, r in ipairs(REMOVED) do if r[1] == entry then n = n + r[2] end end
+    return n
+end
 local function check(name, ok, detail)
     print((ok and "  PASS " or "  FAIL ") .. name .. (detail ~= nil and (" (" .. tostring(detail) .. ")") or ""))
     if not ok then LOOP_FAILS = LOOP_FAILS + 1 end
@@ -1411,5 +1438,58 @@ local function loop_test()
 end
 
 loop_test()
+
+---------------------------------------------------------------------------------------------------------
+-- Alchemy and the Junk Bag together
+---------------------------------------------------------------------------------------------------------
+-- Reagents split across the bags and the Junk Bag, a stack used exactly, and the bag disabled.
+local function junk_test()
+    local REAGENT = 2447
+    local J = S.env.RustWrathJunkBag
+    check("the Junk Bag script is loaded", type(J) == "table" and type(J.count) == "function")
+
+    -- Write the bag's character-DB rows and reload it (logout/login forgets the cache).
+    local function seed(rows)
+        JUNK[P:GetGUIDLow()] = rows
+        fire("PEV", 4, "logout", P)
+        fire("PEV", 3, "login", P)
+        tick(2)
+    end
+
+    -- Split across the bags and the Junk Bag: 3 in the bags, 5 in two Junk slots.
+    P.items[REAGENT] = 3
+    P.items[3371] = 10
+    seed({ [1] = { entry = REAGENT, count = 4 }, [2] = { entry = REAGENT, count = 1 } })
+    check("the Junk Bag holds the split stack", J.count(P, REAGENT) == 5)
+    REMOVED = {}
+    send_line(P, "BREW\tpotion\t1\tR\t" .. REAGENT .. "\t5")
+    check("a brew counts both", find(taken(P), "RESULT\t1") ~= nil)
+    check("it takes the Junk Bag first", J.count(P, REAGENT) == 0 and P.items[REAGENT] == 3,
+        "junk " .. J.count(P, REAGENT) .. ", bags " .. tostring(P.items[REAGENT]))
+    check("the bags are not touched while the Junk Bag covers it", removed_of(REAGENT) == 0, removed_of(REAGENT))
+
+    -- A stack used exactly: all 5 units come from the Junk Bag.
+    P.items[REAGENT] = 0
+    seed({ [3] = { entry = REAGENT, count = 5 } })
+    REMOVED = {}
+    send_line(P, "BREW\tpotion\t1\tR\t" .. REAGENT .. "\t5")
+    check("an exact stack brews", find(taken(P), "RESULT\t1") ~= nil)
+    check("the exact stack is used up", J.count(P, REAGENT) == 0)
+    check("no bag removal for an exact stack", removed_of(REAGENT) == 0, removed_of(REAGENT))
+
+    -- The bag disabled: the ordinary bags alone, and the Junk Bag stays as it is.
+    local saved = S.env.RustWrathJunkBag
+    S.env.RustWrathJunkBag = nil
+    P.items[REAGENT] = 5
+    seed({ [4] = { entry = REAGENT, count = 2 } })
+    REMOVED = {}
+    send_line(P, "BREW\tpotion\t1\tR\t" .. REAGENT .. "\t5")
+    check("a brew works with the Junk Bag off", find(taken(P), "RESULT\t1") ~= nil)
+    check("the bags are used", P.items[REAGENT] == 0 and removed_of(REAGENT) == 5,
+        "bags " .. tostring(P.items[REAGENT]) .. ", removed " .. removed_of(REAGENT))
+    check("the Junk Bag is untouched", J.count(P, REAGENT) == 2)
+    S.env.RustWrathJunkBag = saved
+end
+junk_test()
 print(LOOP_FAILS == 0 and "alchemy loop: all ok" or ("alchemy loop: " .. LOOP_FAILS .. " failed"))
 assert(LOOP_FAILS == 0)

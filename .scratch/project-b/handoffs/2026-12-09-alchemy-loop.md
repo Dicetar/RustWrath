@@ -38,10 +38,24 @@ client does, for one ingredient set (Peacebloom 2447, the potion vessel 3371, th
   (REPLACE/DELETE/SELECT), which is what the server's characters DB does. Everything else in the
   mock is the harness's unchanged.
 
+## Alchemy and the Junk Bag together
+
+The same test also loads the real `rustwrath_junk_bag.lua` and brews from reagents the Junk Bag
+holds (the character-DB rows are the mock's). Three cases, all passing:
+
+| Case | Setup | Checked |
+|---|---|---|
+| Reagents split across the bags and the Junk Bag | 3 in the bags, 5 in two Junk slots | the brew counts 8; it takes the 5 Junk units first (two slots, last first) and leaves the 3 bag units alone |
+| A stack used exactly | 0 in the bags, exactly 5 in the Junk Bag | the brew succeeds, the Junk stack is gone, and no bag removal is asked for |
+| The bag disabled | `RustWrathJunkBag` off, 5 in the bags, 2 in the Junk Bag | the brew succeeds from the bags (one removal of 5) and the Junk Bag keeps its 2 |
+
+No script change was needed: `have` and `use_up` (`rustwrath_alchemy.lua:816,825`) already sum the
+two stores and drain the Junk Bag first.
+
 ## Checks run
 
-- `python integrations/ale/audit/alchemy_loop_test.py` -> `alchemy loop: all ok` (23 checks, Lua
-  5.2 through lupa).
+- `python integrations/ale/audit/alchemy_loop_test.py` -> `alchemy loop: all ok` (38 checks, Lua
+  5.2 through lupa: the loop above and the three Junk Bag cases).
 - The alchemy harness itself still passes (`python -I .scratch/project-b/alchemy-harness/run_lua.py
   .scratch/project-b/alchemy-harness/test_all.lua`), before and after nothing changed in the
   scripts.
@@ -68,5 +82,7 @@ At a cooking fire or alchemy lab, with the Alchemy profession and the window ope
    and lands where thrown; the effect does what the line says.
 8. **Sludge**: a deliberately overloaded pot can turn to sludge with a hint, and the sludge item
    arrives.
-9. **Bags**: brew with reagents split across the Junk Bag and the ordinary bag next to the bank
-   of the bag (see the junk-bag audit); the exact stack is used up and nothing else is taken.
+9. **Bags**: with the Junk Bag holding some of a reagent (the window shows it) and the bags the
+   rest, brew: the Junk Bag part is used first, then the bags; a reagent stack that is exactly
+   enough disappears from both; with the Junk Bag script disabled the brew still works from the
+   bags alone and the Junk Bag keeps its items.
