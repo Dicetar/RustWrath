@@ -52,4 +52,4 @@ the hull); the 12-07 handoff names that as the next, larger change.
   (`collision.rs` `body_filter`) and `PickOccluder`'s doc.
 - No focused test: `Scenery` needs avian's spatial-query resources; the change is a predicate.
 - Not compiled, not run: no Cargo, client or server in this loop.
-- CI: not run yet.
+- CI 48287809979: compiles; tests pass (benilla-app: 6994 passed, 0 failed, 52 ignored).
