@@ -96,6 +96,7 @@ mod screen_fade;
 mod screenshot;
 mod script_calls;
 mod server_rows;
+mod weapon_traits;
 mod shaders;
 mod wrath_equipment;
 mod wrath_guild_bank;

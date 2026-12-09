@@ -11,7 +11,10 @@
 //!
 //! **The weapon.** The weapon fought with ([`fighting_weapon`]: the main hand, else the ranged
 //! slot, else the fists) picks `kits/{name}.kit` from `scripts/combat-kits.csv`, which maps every
-//! WoW weapon subclass to an Elden Ring moveset.
+//! WoW weapon subclass to an Elden Ring moveset. An item the server gave a moveset
+//! ([`crate::weapon_traits`], `RWROW weapon_traits`) swings `kits/moveset-{key}-{one|two}.kit`
+//! instead, with the moves picked by its Moveset Stone swapped in; without that file the subclass
+//! kit stands in. An orb in the off hand swings the Torch's left-hand chain.
 //!
 //! **The grip** ([`PlayerKit::switch_grip`], the Souls grip chords). As in Elden Ring any weapon
 //! is held in one hand or in both. A one-handed weapon in both hands swings its
@@ -88,9 +91,15 @@ impl PlayerKit {
     /// takes the off-hand weapon's left-hand chain ([`with_left_hand`]).
     pub(crate) fn reload(&mut self) {
         let (weapon, both) = self.wielded();
-        let mut kit = read_kit(weapon, both);
+        let (main_guid, off_guid) = crate::weapon_traits::wielded();
+        let guid = if self.off_in_both_hands() {
+            off_guid
+        } else {
+            main_guid
+        };
+        let mut kit = read_kit(weapon, both, guid);
         if self.dual_wielding() && !self.power_stance() {
-            if let Some(off) = read_off_kit(self.off_weapon()) {
+            if let Some(off) = read_off_kit(self.off_weapon(), off_guid) {
                 kit = kit.map(|main| with_left_hand(main, &off));
             }
         }
@@ -160,25 +169,35 @@ impl PlayerKit {
         crate::entities::GripStow {
             main: off_both,
             off: self.main_in_both_hands() && self.selected_main.is_some(),
-            off_right: off_both && self.off_weapon().is_some(),
+            off_right: off_both
+                && self
+                    .selected_off
+                    .is_some_and(|(class, _)| class == ITEM_CLASS_WEAPON),
         }
     }
 
-    /// The off hand's weapon; a shield, a held item or nothing is `None`.
+    /// The off hand's weapon, or a held item (an orb, swung as the Torch); a shield or nothing is
+    /// `None`.
     fn off_weapon(&self) -> Option<(u8, u8)> {
-        self.selected_off
-            .filter(|(class, _)| *class == ITEM_CLASS_WEAPON)
+        self.selected_off.filter(|&(class, subclass)| {
+            class == ITEM_CLASS_WEAPON || (class, subclass) == HELD_ITEM
+        })
     }
 
-    /// Power stance: the same weapon type in both hands. The left hand then swings both weapons
-    /// (`PairedLight…` before `LeftLight…`).
+    /// Power stance: the same weapon type in both hands, and the same moveset when the server
+    /// gave them one. The left hand then swings both weapons (`PairedLight…` before `LeftLight…`).
     pub fn power_stance(&self) -> bool {
-        self.dual_wielding() && self.off_weapon() == self.selected_main
+        let (main, off) = crate::weapon_traits::wielded();
+        let moveset = |guid| crate::weapon_traits::moveset_of(guid).map(|t| t.moveset);
+        self.dual_wielding()
+            && self.off_weapon() == self.selected_main
+            && moveset(main) == moveset(off)
     }
 
-    /// The left hand has attacks of its own: a weapon in it (dual wielding), or both hands bare
-    /// (the fists). A shield, a held item or an empty left hand beside a weapon has none, as in
-    /// Elden Ring; the main kit's own left-hand rows are that weapon in the left hand.
+    /// The left hand has attacks of its own: a weapon or a held item (the Torch) in it (dual
+    /// wielding), or both hands bare (the fists). A shield or an empty left hand beside a weapon
+    /// has none, as in Elden Ring; the main kit's own left-hand rows are that weapon in the left
+    /// hand.
     pub fn left_hand_attacks(&self) -> bool {
         self.dual_wielding() || (self.selected_main.is_none() && self.selected_off.is_none())
     }
@@ -249,6 +268,11 @@ const UNARMED: u8 = 255;
 const SHIELD: u8 = 254;
 /// `Item.dbc`: armour class, its shield subclass.
 const SHIELD_ITEM: (u8, u8) = (4, 6);
+/// The table's row for an item held in the off hand (an orb): the reference's Torch, its
+/// left-hand chain swung beside a weapon.
+const HELD: u8 = 253;
+/// `Item.dbc`: armour class, miscellaneous subclass, which off-hand held items are.
+const HELD_ITEM: (u8, u8) = (4, 0);
 /// The two-handed kit of a one-handed row is `{name}{TWO_HAND_SUFFIX}.kit`.
 const TWO_HAND_SUFFIX: &str = "-twohand";
 /// The one-handed kit of a two-handed row is `{name}{ONE_HAND_SUFFIX}.kit`.
@@ -270,6 +294,7 @@ fn weapon_row(weapon: Option<(u8, u8)>) -> Option<WeaponRow> {
     let subclass = match weapon {
         Some((ITEM_CLASS_WEAPON, subclass)) => subclass,
         Some(SHIELD_ITEM) => SHIELD,
+        Some(HELD_ITEM) => HELD,
         Some(_) => return None,
         None => UNARMED,
     };
@@ -308,15 +333,25 @@ pub(crate) fn select_player_kit(
     let body = me.single().ok();
     let main = body.and_then(|(wielded, _)| fighting_weapon(wielded));
     let off = body.and_then(|(wielded, _)| wielded.off);
-    let weapon = body.map_or(0, |(_, store)| {
-        crate::wrath_inventory::PlayerInventory::new(
+    let (weapon, off_guid) = body.map_or((0, 0), |(_, store)| {
+        let held = crate::wrath_inventory::PlayerInventory::new(
             &store.0,
             inventory.as_deref(),
             crate::wrath::selected_from_env(),
+        );
+        (
+            held.equipment(crate::items::EQUIPMENT_SLOT_MAINHAND),
+            held.equipment(crate::items::EQUIPMENT_SLOT_OFFHAND),
         )
-        .equipment(crate::items::EQUIPMENT_SLOT_MAINHAND)
     });
-    if main != kit.selected_main || weapon != kit.selected_weapon || off != kit.selected_off {
+    // A weapon-traits row (the item's moveset) may land after the item is equipped.
+    let traits_changed =
+        crate::weapon_traits::set_wielded(weapon, off_guid) | crate::weapon_traits::take_changed();
+    if traits_changed
+        || main != kit.selected_main
+        || weapon != kit.selected_weapon
+        || off != kit.selected_off
+    {
         // Another item in the left hand is not the one that was held in both.
         if off != kit.selected_off {
             kit.left_both = false;
@@ -328,13 +363,27 @@ pub(crate) fn select_player_kit(
     }
 }
 
-/// The off-hand weapon's one-handed kit, for its left-hand chain.
-fn read_off_kit(off: Option<(u8, u8)>) -> Option<Kit> {
+/// The off-hand weapon's one-handed kit, for its left-hand chain: its moveset's (item `guid`'s
+/// server row), else its subclass's.
+fn read_off_kit(off: Option<(u8, u8)>, guid: u64) -> Option<Kit> {
     let row = weapon_row(off).filter(|_| off.is_some())?;
     let kits = crate::local_state::player_kit_path()?
         .parent()?
         .join("kits");
-    read_kit_file(&kits.join(format!("{}.kit", row.name)), true)
+    read_moveset_kit(&kits, guid, false)
+        .or_else(|| read_kit_file(&kits.join(format!("{}.kit", row.name)), true))
+}
+
+/// The item `guid`'s moveset kit for the grip, its move picks applied; `None` when the item has
+/// no moveset or the file is missing (the subclass kit then stands in).
+fn read_moveset_kit(kits: &std::path::Path, guid: u64, both: bool) -> Option<Kit> {
+    let traits = crate::weapon_traits::moveset_of(guid)?;
+    let path = kits.join(crate::weapon_traits::moveset_kit_name(
+        &traits.moveset,
+        both,
+    ));
+    let kit = read_kit_file(&path, false)?;
+    Some(crate::weapon_traits::apply_picks(kit, &traits.moves))
 }
 
 /// The prefix of the left-hand chain's rows.
@@ -436,10 +485,19 @@ fn merged_ids(actions: &[KitAction], name: &str) -> Option<ActionId> {
         .map(|action| action.id)
 }
 
-/// The weapon's kit for the grip (`both` hands or one), then the kit of the grip the weapon is
-/// made for, then player.kit, then the stock profiles.
-fn read_kit(weapon: Option<(u8, u8)>, both: bool) -> Option<Kit> {
+/// The item `guid`'s moveset kit for the grip (its server row, [`crate::weapon_traits`]), then
+/// the weapon subclass's kit for the grip (`both` hands or one), then the kit of the grip the
+/// weapon is made for, then player.kit, then the stock profiles.
+fn read_kit(weapon: Option<(u8, u8)>, both: bool, guid: u64) -> Option<Kit> {
     let fallback = crate::local_state::player_kit_path()?;
+    if weapon_row(weapon).is_some() {
+        if let Some(kit) = fallback
+            .parent()
+            .and_then(|parent| read_moveset_kit(&parent.join("kits"), guid, both))
+        {
+            return Some(kit);
+        }
+    }
     read_kit_at(weapon, both, &fallback)
 }
 
