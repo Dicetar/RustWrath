@@ -3,8 +3,10 @@
 // generated ModulesLoader.cpp calls once at startup (modules/CMakeLists.txt:203-215).
 // Each feature registers its own scripts; this file only names them.
 #include "mod_rustwrath_item_affix.h"
+#include "mod_rustwrath_item_data.h"
 
 void Addmod_rustwrathScripts()
 {
     AddRustWrathItemAffixScripts();
+    AddRustWrathItemDataScripts();
 }

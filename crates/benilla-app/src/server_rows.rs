@@ -19,6 +19,9 @@
 //! - `item_affix` (S01-05): `ids`, an item's extra enchant ids beside its slots, as a comma list
 //!   (id: item guid low). The tooltip prints each as another enchant line
 //!   ([`crate::items::affix_slots`]).
+//! - `item_data` (S02-02): `grade`, `ilvl` and optionally `maker`, the server-side per-item
+//!   data (id: item guid low). The grade replaces the slot-7 read, the maker fills the "Made by"
+//!   line and the item level bonus prints its own line ([`crate::items::item_data`]).
 
 use std::collections::HashMap;
 
@@ -121,6 +124,24 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
         // empty forgets the item's affix lines.
         "item_affix" => {
             crate::items::set_item_affixes(row.id, affix_ids(row.text("ids").unwrap_or("")));
+            true
+        }
+        // An item's instance data (S02-02): `grade` (0-2), `ilvl` (the item level bonus) and,
+        // when the server could resolve it, `maker` (the creating character's name). The id is
+        // the item guid low. A row with every field empty still marks the item known, so its
+        // slot-7 grade is no longer read.
+        "item_data" => {
+            crate::items::set_item_data(
+                row.id,
+                crate::items::ItemData {
+                    grade: row.number("grade"),
+                    maker: row
+                        .text("maker")
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_string),
+                    item_level_bonus: row.number("ilvl"),
+                },
+            );
             true
         }
         _ => false,
@@ -366,5 +387,25 @@ mod tests {
             crate::items::affix_slots(900_001).is_empty(),
             "the empty list forgets the lines"
         );
+    }
+
+    /// An item's server data arrives by item guid: grade, maker and item level bonus; an empty
+    /// row still marks the item known.
+    #[test]
+    fn item_data_rows_carry_the_grade_maker_and_item_level_bonus() {
+        let row = parse("RWROW\titem_data\t900011\tgrade=2\tilvl=5\tmaker=Jaina").expect("a row");
+        assert_eq!(row.id, 900_011);
+        assert!(apply(&mut World::new(), &row));
+        let data = crate::items::item_data(900_011).expect("stored");
+        assert_eq!(data.grade, 2);
+        assert_eq!(data.item_level_bonus, 5);
+        assert_eq!(data.maker.as_deref(), Some("Jaina"));
+        assert!(crate::items::item_data(900_012).is_none(), "another item");
+
+        let empty = parse("RWROW\titem_data\t900011\tgrade=0\tilvl=0").expect("a row");
+        assert!(apply(&mut World::new(), &empty));
+        let data = crate::items::item_data(900_011).expect("still known");
+        assert_eq!(data.grade, 0);
+        assert!(data.maker.is_none());
     }
 }

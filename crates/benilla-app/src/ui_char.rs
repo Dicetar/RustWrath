@@ -486,7 +486,9 @@ fn slot_view(
     let creator = read
         .creator()
         .filter(|&g| g != 0)
-        .and_then(|g| names.resolve_player(g, Ask::Read).map(str::to_string));
+        .and_then(|g| names.resolve_player(g, Ask::Read).map(str::to_string))
+        // S02-02: a maker noted in the item data stands in when the creator field is empty.
+        .or_else(|| crate::items::item_data(guid).and_then(|d| d.maker));
     let gift_creator = crate::items::gift_creator_name_item(read, names);
     let (creator_guid, gift_creator_guid) = crate::items::creator_guids_item(read);
     // Every instance enchant slot: twelve with the typed Wrath row (our own gear streams as item
@@ -583,6 +585,7 @@ fn slot_view(
         gift_creator_guid,
         enchants,
         duration_ms,
+        rw_item_level_bonus: crate::items::item_data(guid).map_or(0, |d| d.item_level_bonus),
         field_duration: read.duration().unwrap_or(0),
     })
 }

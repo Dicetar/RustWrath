@@ -1,34 +1,12 @@
 #include "mod_rustwrath_item_affix.h"
+#include "mod_rustwrath_rows.h"
+
 #include "Bag.h"
 #include "Item.h"
 #include "Player.h"
 #include "ScriptMgr.h"
-#include "WorldPacket.h"
-#include "WorldSession.h"
 
 #include <string>
-
-namespace
-{
-    // One `RWROW` row to `player`, in the shape `rw_native_bridge.lua` and the ALE method
-    // `Player:SendAddonMessage` (PlayerMethods.h:3448-3479) send it: an addon whisper from the
-    // player to themself, `RWROW\t<table>\t<id>\t<key>=<value>` (server_rows.rs:24).
-    void SendAddonRow(Player* player, std::string const& text)
-    {
-        std::string const full = "RWROW\t" + text;
-
-        WorldPacket data(SMSG_MESSAGECHAT, 100);
-        data << uint8(CHAT_MSG_WHISPER);
-        data << int32(LANG_ADDON);
-        data << player->GetGUID();
-        data << uint32(0);
-        data << player->GetGUID();
-        data << uint32(full.length() + 1);
-        data << full;
-        data << uint8(0);
-        player->GetSession()->SendPacket(&data);
-    }
-}
 
 namespace RustWrathItemAffix
 {
@@ -45,7 +23,7 @@ namespace RustWrathItemAffix
             ids += std::to_string(enchantId);
         }
 
-        SendAddonRow(player, "item_affix\t" + std::to_string(item->GetGUID().GetCounter()) + "\tids=" + ids);
+        RustWrathRows::Send(player, "item_affix\t" + std::to_string(item->GetGUID().GetCounter()) + "\tids=" + ids);
     }
 
     void SendAllRows(Player* player)

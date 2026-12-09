@@ -1,0 +1,392 @@
+From 169f2edad580d51ea007fc5e57f465dfe9f3a059 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:06:18 +0100
+Subject: [PATCH] S02-02: item instance data store (grade, maker, item level
+ bonus)
+
+---
+ .../Implementation/CharacterDatabase.cpp      |   4 +
+ .../Implementation/CharacterDatabase.h        |   4 +
+ src/server/game/Entities/Item/Item.cpp        | 160 ++++++++++++++++++
+ src/server/game/Entities/Item/Item.h          |  39 +++++
+ src/server/game/Entities/Player/Player.cpp    |   1 +
+ .../game/Entities/Player/PlayerStorage.cpp    |   2 +
+ src/server/game/Globals/ObjectMgr.cpp         |   4 +
+ src/server/game/Mails/Mail.cpp                |   1 +
+ src/server/game/World/World.cpp               |   2 +
+ 9 files changed, 217 insertions(+)
+
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.cpp b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+index 5689213..4ef68e4 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.cpp
++++ b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+@@ -147,6 +147,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
+     PrepareStatement(CHAR_INS_ITEM_INSTANCE_AFFIX, "INSERT INTO item_instance_affix (item_guid, idx, enchant) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX, "DELETE FROM item_instance_affix WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER, "DELETE ia FROM item_instance_affix ia JOIN item_instance ii ON ii.guid = ia.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_DATA_ALL, "SELECT item_guid, grade, maker_guid, item_level_bonus FROM item_instance_data", CONNECTION_SYNCH);
++    PrepareStatement(CHAR_REP_ITEM_INSTANCE_DATA, "REPLACE INTO item_instance_data (item_guid, grade, maker_guid, item_level_bonus) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_DEL_ITEM_INSTANCE_DATA, "DELETE FROM item_instance_data WHERE item_guid = ?", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_DEL_ITEM_INSTANCE_DATA_BY_OWNER, "DELETE id FROM item_instance_data id JOIN item_instance ii ON ii.guid = id.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_UPD_GIFT_OWNER, "UPDATE character_gifts SET guid = ? WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_GIFT, "DELETE FROM character_gifts WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_SEL_CHARACTER_GIFT_BY_ITEM, "SELECT entry, flags FROM character_gifts WHERE item_guid = ?", CONNECTION_ASYNC);
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.h b/src/server/database/Database/Implementation/CharacterDatabase.h
+index d4c8056..59856fd 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.h
++++ b/src/server/database/Database/Implementation/CharacterDatabase.h
+@@ -131,6 +131,10 @@ enum CharacterDatabaseStatements : uint32
+     CHAR_INS_ITEM_INSTANCE_AFFIX,
+     CHAR_DEL_ITEM_INSTANCE_AFFIX,
+     CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER,
++    CHAR_SEL_ITEM_INSTANCE_DATA_ALL,
++    CHAR_REP_ITEM_INSTANCE_DATA,
++    CHAR_DEL_ITEM_INSTANCE_DATA,
++    CHAR_DEL_ITEM_INSTANCE_DATA_BY_OWNER,
+     CHAR_UPD_GIFT_OWNER,
+     CHAR_DEL_GIFT,
+     CHAR_SEL_CHARACTER_GIFT_BY_ITEM,
+diff --git a/src/server/game/Entities/Item/Item.cpp b/src/server/game/Entities/Item/Item.cpp
+index 9a746c3..203f135 100644
+--- a/src/server/game/Entities/Item/Item.cpp
++++ b/src/server/game/Entities/Item/Item.cpp
+@@ -41,6 +41,11 @@ namespace
+     // again (a relog, a bank item) sees the last change.
+     std::unordered_map<ObjectGuid::LowType, std::vector<uint32>> _itemAffixes;
+     std::mutex _itemAffixesLock;
++
++    // S02-02: every item's instance data, keyed by item guid low, read once at startup
++    // (Item::LoadAllInstanceData) for the same reason as the affixes above, and locked the same way.
++    std::unordered_map<ObjectGuid::LowType, Item::ItemInstanceData> _itemInstanceData;
++    std::mutex _itemInstanceDataLock;
+ }
+ 
+ void AddItemsSetItem(Player* player, Item* item)
+@@ -292,6 +297,7 @@ Item::Item()
+     m_paidMoney = 0;
+     m_paidExtendedCost = 0;
+     m_affixesDirty = false;
++    m_instanceDataDirty = false;
+ }
+ 
+ bool Item::Create(ObjectGuid::LowType guidlow, uint32 itemid, Player const* owner)
+@@ -404,6 +410,8 @@ void Item::SaveToDB(CharacterDatabaseTransaction trans)
+                 // S01-05: the affix rows, only when they changed (an item saves for durability,
+                 // charges and enchants too) or when it is new.
+                 SaveAffixes(trans);
++                // S02-02: the same for its instance data row.
++                SaveInstanceData(trans);
+                 break;
+             }
+         case ITEM_REMOVED:
+@@ -414,6 +422,8 @@ void Item::SaveToDB(CharacterDatabaseTransaction trans)
+ 
+                 // S01-05: an item that is gone takes its affixes with it.
+                 DeleteAffixesFromDB(trans, guid);
++                // S02-02: and its instance data.
++                DeleteInstanceDataFromDB(trans, guid);
+ 
+                 if (IsWrapped())
+                 {
+@@ -526,6 +536,8 @@ bool Item::LoadFromDB(ObjectGuid::LowType guid, ObjectGuid owner_guid, Field* fi
+     // S01-05: the affixes kept beside the enchant slots. The guid is set above, so the rows can
+     // be read here; the item is fully created, which the later state changes rely on.
+     LoadAffixes();
++    // S02-02: the typed instance data, from the same startup store.
++    LoadInstanceData();
+ 
+     if (need_save)                                           // normal item changed state set not work at loading
+     {
+@@ -549,6 +561,7 @@ void Item::DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType
+     trans->Append(stmt);
+ 
+     DeleteAffixesFromDB(trans, itemGuid);
++    DeleteInstanceDataFromDB(trans, itemGuid);
+ }
+ 
+ void Item::DeleteFromDB(CharacterDatabaseTransaction trans)
+@@ -1139,6 +1152,153 @@ void Item::ClearAffixes()
+     SetState(ITEM_CHANGED, GetOwner());
+ }
+ 
++// S02-02: the typed per-item data beside the affixes: grade, maker and item level bonus in
++// `item_instance_data`, one row per item guid. Read once at startup like the affixes, saved with
++// the item and deleted with it, so a mail item, a bank item or a traded item keeps it.
++/*static*/
++void Item::LoadAllInstanceData()
++{
++    std::lock_guard<std::mutex> lock(_itemInstanceDataLock);
++    _itemInstanceData.clear();
++
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_DATA_ALL);
++    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
++    {
++        do
++        {
++            ObjectGuid::LowType const itemGuid = (*result)[0].Get<uint32>();
++            ItemInstanceData data;
++            uint32 const grade = (*result)[1].Get<uint32>();
++            uint32 const bonus = (*result)[3].Get<uint32>();
++            data.grade = uint8(grade > 2 ? 2 : grade);
++            data.maker = (*result)[2].Get<uint32>();
++            data.itemLevelBonus = uint16(bonus > 100 ? 100 : bonus);
++            if (!data.IsEmpty())
++                _itemInstanceData[itemGuid] = data;
++        } while (result->NextRow());
++    }
++
++    LOG_INFO("server.loading", "Loaded item instance data for {} items", uint64(_itemInstanceData.size()));
++}
++
++void Item::LoadInstanceData()
++{
++    m_instanceData = ItemInstanceData();
++    m_instanceDataDirty = false;
++
++    std::lock_guard<std::mutex> lock(_itemInstanceDataLock);
++    auto const itr = _itemInstanceData.find(GetGUID().GetCounter());
++    if (itr != _itemInstanceData.end())
++        m_instanceData = itr->second;
++}
++
++void Item::SaveInstanceData(CharacterDatabaseTransaction trans)
++{
++    if (uState != ITEM_NEW && !m_instanceDataDirty)
++        return;
++
++    ObjectGuid::LowType const guid = GetGUID().GetCounter();
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_DATA);
++    stmt->SetData(0, guid);
++    trans->Append(stmt);
++
++    if (!m_instanceData.IsEmpty())
++    {
++        stmt = CharacterDatabase.GetPreparedStatement(CHAR_REP_ITEM_INSTANCE_DATA);
++        stmt->SetData(0, guid);
++        stmt->SetData(1, uint32(m_instanceData.grade));
++        stmt->SetData(2, uint32(m_instanceData.maker));
++        stmt->SetData(3, uint32(m_instanceData.itemLevelBonus));
++        trans->Append(stmt);
++    }
++
++    // Keep the store in step with the rows, so a later load of this item sees this save.
++    std::unique_lock<std::mutex> lock(_itemInstanceDataLock);
++    if (m_instanceData.IsEmpty())
++        _itemInstanceData.erase(guid);
++    else
++        _itemInstanceData[guid] = m_instanceData;
++    lock.unlock();
++
++    m_instanceDataDirty = false;
++}
++
++/*static*/
++void Item::DeleteInstanceDataFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid)
++{
++    {
++        std::lock_guard<std::mutex> lock(_itemInstanceDataLock);
++        _itemInstanceData.erase(itemGuid);
++    }
++
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_DATA);
++    stmt->SetData(0, itemGuid);
++    trans->Append(stmt);
++}
++
++/*static*/
++void Item::DeleteInstanceDataForOwnerFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType ownerGuid)
++{
++    // The character's item rows go with it; read their guids first so the store drops them too.
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_GUIDS_BY_OWNER);
++    stmt->SetData(0, ownerGuid);
++    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
++    {
++        do
++        {
++            std::lock_guard<std::mutex> lock(_itemInstanceDataLock);
++            _itemInstanceData.erase((*result)[0].Get<uint32>());
++        } while (result->NextRow());
++    }
++
++    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_DATA_BY_OWNER);
++    stmt->SetData(0, ownerGuid);
++    trans->Append(stmt);
++}
++
++uint32 Item::GetData(uint8 field) const
++{
++    switch (field)
++    {
++        case ITEM_DATA_GRADE: return m_instanceData.grade;
++        case ITEM_DATA_MAKER: return uint32(m_instanceData.maker);
++        case ITEM_DATA_ITEM_LEVEL_BONUS: return m_instanceData.itemLevelBonus;
++        default: return 0;
++    }
++}
++
++bool Item::SetData(uint8 field, uint32 value)
++{
++    ItemInstanceData next = m_instanceData;
++    switch (field)
++    {
++        case ITEM_DATA_GRADE:
++            if (value > 2)
++                return false;
++            next.grade = uint8(value);
++            break;
++        case ITEM_DATA_MAKER:
++            next.maker = ObjectGuid::LowType(value);
++            break;
++        case ITEM_DATA_ITEM_LEVEL_BONUS:
++            if (value > 100)
++                return false;
++            next.itemLevelBonus = uint16(value);
++            break;
++        default:
++            return false;
++    }
++
++    if (next.Equals(m_instanceData))
++        return true;
++
++    m_instanceData = next;
++    m_instanceDataDirty = true;
++    // The next save of the item writes the row; a new item stays new.
++    SetState(ITEM_CHANGED, GetOwner());
++    return true;
++}
++
+ bool Item::GemsFitSockets() const
+ {
+     for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS; ++enchant_slot)
+diff --git a/src/server/game/Entities/Item/Item.h b/src/server/game/Entities/Item/Item.h
+index f2ed751..7b28e24 100644
+--- a/src/server/game/Entities/Item/Item.h
++++ b/src/server/game/Entities/Item/Item.h
+@@ -325,6 +325,43 @@ public:
+     // delete path, which drops that character's guids from the same store.
+     static void LoadAllAffixes();
+     static void DeleteAffixesForOwnerFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType ownerGuid);
++
++    // Item instance data (S02-02): the typed per-item facts beside the affixes, in
++    // `item_instance_data` (one row per item guid). A crafted item's grade (0-2) is readable
++    // here by loot rules, vendors and mail without parsing enchant slot 7; the maker is the
++    // creating character's guid low, and the item level bonus is what the client prints.
++    enum ItemDataField : uint8
++    {
++        ITEM_DATA_GRADE = 0,
++        ITEM_DATA_MAKER = 1,
++        ITEM_DATA_ITEM_LEVEL_BONUS = 2,
++        ITEM_DATA_FIELD_COUNT = 3
++    };
++    struct ItemInstanceData
++    {
++        uint8 grade = 0;
++        ObjectGuid::LowType maker = 0;
++        uint16 itemLevelBonus = 0;
++        [[nodiscard]] bool IsEmpty() const { return grade == 0 && maker == 0 && itemLevelBonus == 0; }
++        [[nodiscard]] bool Equals(ItemInstanceData const& other) const
++        {
++            return grade == other.grade && maker == other.maker && itemLevelBonus == other.itemLevelBonus;
++        }
++    };
++    [[nodiscard]] ItemInstanceData const& GetInstanceData() const { return m_instanceData; }
++    [[nodiscard]] uint8 GetGrade() const { return m_instanceData.grade; }
++    [[nodiscard]] ObjectGuid::LowType GetMaker() const { return m_instanceData.maker; }
++    [[nodiscard]] uint16 GetItemLevelBonus() const { return m_instanceData.itemLevelBonus; }
++    // One field by enum, for the ALE methods: 0 on an unknown field. SetData validates the
++    // value, queues the item for its next save and returns false when it refuses.
++    [[nodiscard]] uint32 GetData(uint8 field) const;
++    bool SetData(uint8 field, uint32 value);
++    void LoadInstanceData();
++    void SaveInstanceData(CharacterDatabaseTransaction trans);
++    static void DeleteInstanceDataFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid);
++    // Like the affix store: the whole table once at startup, and the character-delete path.
++    static void LoadAllInstanceData();
++    static void DeleteInstanceDataForOwnerFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType ownerGuid);
+     [[nodiscard]] uint32 GetEnchantmentDuration(EnchantmentSlot slot) const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_DURATION_OFFSET);}
+     [[nodiscard]] uint32 GetEnchantmentCharges(EnchantmentSlot slot)  const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_CHARGES_OFFSET);}
+ 
+@@ -401,5 +438,7 @@ private:
+     AllowedLooterSet allowedGUIDs;
+     std::vector<uint32> m_affixes;                       // S01-05, in `idx` order
+     bool m_affixesDirty;                                 // rows changed since the last save
++    ItemInstanceData m_instanceData;                    // S02-02, the fixed per-item fields
++    bool m_instanceDataDirty;                           // its row changed since the last save
+ };
+ #endif
+diff --git a/src/server/game/Entities/Player/Player.cpp b/src/server/game/Entities/Player/Player.cpp
+index ab5d7ee..2e02a09 100644
+--- a/src/server/game/Entities/Player/Player.cpp
++++ b/src/server/game/Entities/Player/Player.cpp
+@@ -4171,6 +4171,7 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
+                 // S01-05: a deleted character's items take their affixes with them, from the
+                 // table and the in-memory store. Before the item rows, which the join needs.
+                 Item::DeleteAffixesForOwnerFromDB(trans, lowGuid);
++                Item::DeleteInstanceDataForOwnerFromDB(trans, lowGuid);
+ 
+                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER);
+                 stmt->SetData(0, lowGuid);
+diff --git a/src/server/game/Entities/Player/PlayerStorage.cpp b/src/server/game/Entities/Player/PlayerStorage.cpp
+index 9cd8a86..5c1dba3 100644
+--- a/src/server/game/Entities/Player/PlayerStorage.cpp
++++ b/src/server/game/Entities/Player/PlayerStorage.cpp
+@@ -7403,6 +7403,7 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
+ 
+         // S01-05: the buyback purge deletes the row, so the item's affixes go with it.
+         Item::DeleteAffixesFromDB(trans, item->GetGUID().GetCounter());
++        Item::DeleteInstanceDataFromDB(trans, item->GetGUID().GetCounter());
+         m_items[i]->FSetState(ITEM_NEW);
+ 
+         // Xinef: item is removed, remove loot from storage if any
+@@ -7564,6 +7565,7 @@ void Player::_SaveMail(CharacterDatabaseTransaction trans)
+ 
+                     // S01-05: a deleted mail takes its affixes with it.
+                     Item::DeleteAffixesFromDB(trans, itr2->item_guid);
++                    Item::DeleteInstanceDataFromDB(trans, itr2->item_guid);
+                 }
+             }
+             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MAIL_BY_ID);
+diff --git a/src/server/game/Globals/ObjectMgr.cpp b/src/server/game/Globals/ObjectMgr.cpp
+index 65caba8..1957fae 100644
+--- a/src/server/game/Globals/ObjectMgr.cpp
++++ b/src/server/game/Globals/ObjectMgr.cpp
+@@ -6796,6 +6796,10 @@ void ObjectMgr::ReturnOrDeleteOldMails(bool serverUp)
+                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX);
+                     stmt->SetData(0, mailedItem.item_guid);
+                     CharacterDatabase.Execute(stmt);
++                    // S02-02: and their instance data.
++                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_DATA);
++                    stmt->SetData(0, mailedItem.item_guid);
++                    CharacterDatabase.Execute(stmt);
+                 }
+ 
+                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MAIL_ITEM_BY_ID);
+diff --git a/src/server/game/Mails/Mail.cpp b/src/server/game/Mails/Mail.cpp
+index cf457bc..aab3b30 100644
+--- a/src/server/game/Mails/Mail.cpp
++++ b/src/server/game/Mails/Mail.cpp
+@@ -142,6 +142,7 @@ void MailDraft::deleteIncludedItems(CharacterDatabaseTransaction trans, bool inD
+             trans->Append(stmt);
+             // S01-05: a dropped mail attachment takes its affixes with it.
+             Item::DeleteAffixesFromDB(trans, item->GetGUID().GetCounter());
++            Item::DeleteInstanceDataFromDB(trans, item->GetGUID().GetCounter());
+         }
+ 
+         delete item;
+diff --git a/src/server/game/World/World.cpp b/src/server/game/World/World.cpp
+index 9249792..2591fb7 100644
+--- a/src/server/game/World/World.cpp
++++ b/src/server/game/World/World.cpp
+@@ -735,6 +735,8 @@ void World::SetInitialWorldSettings()
+     ///- Load dynamic data tables from the database
+     LOG_INFO("server.loading", "Loading Item Affixes...");           // before any item is loaded
+     Item::LoadAllAffixes();
++    LOG_INFO("server.loading", "Loading Item Instance Data...");
++    Item::LoadAllInstanceData();
+     LOG_INFO("server.loading", "Loading Item Auctions...");
+     sAuctionMgr->LoadAuctionItems();
+     LOG_INFO("server.loading", "Loading Auctions...");
+-- 
+2.41.0.windows.3
+

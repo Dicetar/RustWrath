@@ -582,6 +582,16 @@ local function give_piece(player, r, tier)
     if not item then
         return false
     end
+    -- S02-02: the grade and maker go into the item's server-side data, where loot rules,
+    -- vendors and mail read them without enchant slot 7 (the slot-7 write below stays for
+    -- clients without the row). A build without the data store keeps only the slot.
+    if type(item.SetData) == "function" then
+        local band = QUALITY.BANDS[tier.name]
+        if band then
+            item:SetData("grade", band.bump)
+        end
+        item:SetData("maker", player:GetGUIDLow())
+    end
     local ids = tier.mult and (QUALITY_IDS[r.id] or {})[tier.name]
     if ids then
         local free = QUALITY.LAST_SLOT - QUALITY.FIRST_SLOT + 1
@@ -680,12 +690,36 @@ local function send_mail_affixes(player)
     flush()
 end
 
+-- S02-02: the mail list's item data (grade, maker, item level bonus). A mail list carries no
+-- item object, so the item guid keys the row, exactly as the affix rows do. The grade row that
+-- read slot 7 is gone for mail; the auction list keeps its own, since its view is keyed by
+-- auction id and has no item guid.
+local function send_mail_item_data(player)
+    if type(rw_native_send_row) ~= "function" then
+        return
+    end
+    local q = CharDBQuery(string.format("SELECT d.`item_guid`, d.`grade`, d.`item_level_bonus`,"
+        .. " c.`name` FROM `mail_items` mi JOIN `item_instance_data` d"
+        .. " ON d.`item_guid` = mi.`item_guid` LEFT JOIN `characters` c"
+        .. " ON c.`guid` = d.`maker_guid` WHERE mi.`receiver` = %d"
+        .. " AND (d.`grade` <> 0 OR d.`item_level_bonus` <> 0 OR d.`maker_guid` <> 0)",
+        player:GetGUIDLow()))
+    if not q then
+        return
+    end
+    repeat
+        local fields = { { "grade", q:GetUInt32(1) }, { "ilvl", q:GetUInt32(2) } }
+        local maker = q:GetString(3)
+        if maker and maker ~= "" then
+            fields[#fields + 1] = { "maker", maker }
+        end
+        rw_native_send_row(player, "item_data", q:GetUInt32(0), fields)
+    until not q:NextRow()
+end
+
 local function on_mail_list(_, _, player)
     if player then
-        send_grades(player, "craft_grade_mail", string.format("SELECT mi.`item_guid`,"
-            .. " ii.`enchantments` FROM `mail_items` mi JOIN `item_instance` ii"
-            .. " ON ii.`guid` = mi.`item_guid` WHERE mi.`receiver` = %d AND %s"
-            .. " BETWEEN 100700 AND 100799", player:GetGUIDLow(), SLOT7_SQL))
+        send_mail_item_data(player)
         send_mail_affixes(player)
     end
     return true

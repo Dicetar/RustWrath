@@ -276,12 +276,50 @@ pub(crate) fn craft_quality_bump(enchant_id: i32) -> u32 {
     }
 }
 
+/// The per-item data the server keeps beside an item's affixes (S02-02), as an
+/// `RWROW item_data` row carries it ([\`crate::server_rows\`]): a crafted piece's grade raise, its
+/// maker, and an item level bonus. Keyed by item guid low, like the affixes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ItemData {
+    pub(crate) grade: u32,
+    /// The maker's name, resolved by the server; `None` when it is unknown.
+    pub(crate) maker: Option<String>,
+    pub(crate) item_level_bonus: u32,
+}
+
+/// The server-sent item data for the session. A static, not a resource, like [\`CRAFT_GRADES\`].
+static ITEM_DATA: std::sync::Mutex<std::collections::BTreeMap<u32, ItemData>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Records an item's server-sent data; an all-empty row still counts as "the server knows this
+/// item", which stops the slot-7 grade fallback in [\`crafted_quality\`].
+pub(crate) fn set_item_data(guid: u32, data: ItemData) {
+    ITEM_DATA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(guid, data);
+}
+
+/// The server-sent data of the item `guid` (its low part is the row's key).
+pub(crate) fn item_data(guid: u64) -> Option<ItemData> {
+    ITEM_DATA
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(guid as u32))
+        .cloned()
+}
+
 /// The grade an item object shows: the template's quality raised by its crafted-quality enchant,
 /// up to Epic (4). Only our client draws it; the server and stock clients keep the template's.
 /// Heirloom and artifact grades are never moved.
 pub(crate) fn crafted_quality(read: crate::wrath_item::ItemRead<'_>, base: u32) -> u32 {
     if base >= 4 {
         return base;
+    }
+    // S02-02: the server's item data is authoritative when it has a row for this item; the
+    // slot-7 enchant is the fallback for items the data store has never seen.
+    if let Some(data) = item_data(read.guid()) {
+        return (base + data.grade).min(4);
     }
     let bump = read
         .enchant(CRAFT_QUALITY_SLOT)

@@ -1,0 +1,192 @@
+From 84a38bc3a9cd224f2c4f61b8361b25d0b382d901 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:06:18 +0100
+Subject: [PATCH] S02-02: Item:GetData/SetData and item_data rows
+
+---
+ src/LuaEngine/LuaFunctions.cpp      |   2 +
+ src/LuaEngine/methods/ItemMethods.h | 131 ++++++++++++++++++++++++----
+ 2 files changed, 116 insertions(+), 17 deletions(-)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index f798cfa..bd05916 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -1059,6 +1059,8 @@ ALERegister<Item> ItemMethods[] =
+     { "AddAffix", &LuaItem::AddAffix },
+     { "RemoveAffix", &LuaItem::RemoveAffix },
+     { "ClearAffixes", &LuaItem::ClearAffixes },
++    { "GetData", &LuaItem::GetData },
++    { "SetData", &LuaItem::SetData },
+ 
+     // Other
+     { "SaveToDB", &LuaItem::SaveToDB },
+diff --git a/src/LuaEngine/methods/ItemMethods.h b/src/LuaEngine/methods/ItemMethods.h
+index 61a6368..f809fa4 100644
+--- a/src/LuaEngine/methods/ItemMethods.h
++++ b/src/LuaEngine/methods/ItemMethods.h
+@@ -7,6 +7,8 @@
+ #ifndef ITEMMETHODS_H
+ #define ITEMMETHODS_H
+ 
++#include "CharacterCache.h"
++
+ /***
+  * Represents an instance of an item in the game world.
+  *
+@@ -763,26 +765,15 @@ namespace LuaItem
+ 
+     /* S01-05: AFFIXES */
+ 
+-    // The `RWROW` row of an item's affixes, in the shape the rest of the server's rows use
+-    // (`rw_native_bridge.lua`: `RWROW\t<table>\t<id>\t<key>=<value>`, read by the RustWrath
+-    // client's crates/benilla-app/src/server_rows.rs). Sent to the item's owner so a change made
+-    // from Lua reaches its tooltip at once; mod-rustwrath sends the same row at login, on a new
+-    // item and on equip. `always` sends an empty list too, which forgets the item's lines.
+-    static void SendAffixRow(Player* player, Item* item, bool always = false)
++    // One `RWROW` row to `player`, in the shape `rw_native_bridge.lua` sends:
++    // `RWROW\t<table>\t<id>\t<key>=<value>`, read by the RustWrath client's
++    // crates/benilla-app/src/server_rows.rs. It is an addon whisper from the player to themself.
++    static void SendRowText(Player* player, std::string const& text)
+     {
+-        if (!player || !item || (!always && item->GetAffixCount() == 0))
++        if (!player)
+             return;
+ 
+-        std::string ids;
+-        for (uint32 enchantId : item->GetAffixes())
+-        {
+-            if (!ids.empty())
+-                ids += ',';
+-            ids += std::to_string(enchantId);
+-        }
+-
+-        std::string const fullmsg = "RWROW\titem_affix\t" + std::to_string(item->GetGUID().GetCounter())
+-            + "\tids=" + ids;
++        std::string const fullmsg = "RWROW\t" + text;
+ 
+         WorldPacket data(SMSG_MESSAGECHAT, 100);
+         data << uint8(CHAT_MSG_WHISPER);
+@@ -796,6 +787,64 @@ namespace LuaItem
+         player->GetSession()->SendPacket(&data);
+     }
+ 
++    // The row of an item's affixes. Sent to the item's owner so a change made from Lua reaches
++    // its tooltip at once; mod-rustwrath sends the same row at login, on a new item and on equip.
++    // `always` sends an empty list too, which forgets the item's lines.
++    static void SendAffixRow(Player* player, Item* item, bool always = false)
++    {
++        if (!player || !item || (!always && item->GetAffixCount() == 0))
++            return;
++
++        std::string ids;
++        for (uint32 enchantId : item->GetAffixes())
++        {
++            if (!ids.empty())
++                ids += ',';
++            ids += std::to_string(enchantId);
++        }
++
++        SendRowText(player, "item_affix\t" + std::to_string(item->GetGUID().GetCounter())
++            + "\tids=" + ids);
++    }
++
++    /* S02-02: ITEM INSTANCE DATA */
++
++    // The Item::ItemDataField a Lua key names, or -1. `ilvl` is the short spelling.
++    static int DataFieldFromKey(std::string const& key)
++    {
++        if (key == "grade")
++            return Item::ITEM_DATA_GRADE;
++        if (key == "maker")
++            return Item::ITEM_DATA_MAKER;
++        if (key == "item_level_bonus" || key == "ilvl")
++            return Item::ITEM_DATA_ITEM_LEVEL_BONUS;
++        return -1;
++    }
++
++    // The item_data row: grade, item level bonus and, when the maker's name is cached, the maker.
++    // Sent on every change; mod-rustwrath sends it at login, on a new item and on equip.
++    static void SendDataRow(Player* player, Item* item, bool always = false)
++    {
++        if (!player || !item)
++            return;
++
++        Item::ItemInstanceData const& data = item->GetInstanceData();
++        if (!always && data.IsEmpty())
++            return;
++
++        std::string text = "item_data\t" + std::to_string(item->GetGUID().GetCounter())
++            + "\tgrade=" + std::to_string(data.grade)
++            + "\tilvl=" + std::to_string(data.itemLevelBonus);
++        if (data.maker)
++        {
++            std::string name;
++            if (sCharacterCache->GetCharacterNameByGuid(ObjectGuid(HighGuid::Player, data.maker), name))
++                text += "\tmaker=" + name;
++        }
++
++        SendRowText(player, text);
++    }
++
+     /**
+      * Returns this [Item]'s affixes: extra enchant ids kept beside its enchant slots. They are
+      * stored with the item (so they survive trade, mail and the auction house) and apply exactly
+@@ -893,6 +942,54 @@ namespace LuaItem
+         return 0;
+     }
+ 
++    /**
++     * Returns one of this [Item]'s instance data fields, stored with the item and shared with
++     * the server (loot rules, vendors and mail read the grade without enchant slot 7).
++     *
++     * The keys are 'grade' (0-2), 'maker' (the creating character's guid) and
++     * 'item_level_bonus' (also 'ilvl').
++     *
++     * @param string key : the field's name
++     * @return uint32 value : the stored value, or 'nil' for an unknown key
++     */
++    int GetData(lua_State* L, Item* item)
++    {
++        std::string key = ALE::CHECKVAL<std::string>(L, 2);
++        int field = DataFieldFromKey(key);
++        if (field < 0)
++        {
++            lua_pushnil(L);
++            return 1;
++        }
++
++        ALE::Push(L, item->GetData(uint8(field)));
++        return 1;
++    }
++
++    /**
++     * Sets one of this [Item]'s instance data fields and saves it with the item. The change
++     * reaches the owner's client at once.
++     *
++     * @param string key : the field's name ('grade', 'maker' or 'item_level_bonus')
++     * @param uint32 value : the value; 'grade' takes 0-2, 'item_level_bonus' 0-100, 'maker' a guid
++     * @return bool set : 'false' for an unknown key or a refused value
++     */
++    int SetData(lua_State* L, Item* item)
++    {
++        std::string key = ALE::CHECKVAL<std::string>(L, 2);
++        uint32 value = ALE::CHECKVAL<uint32>(L, 3);
++        int field = DataFieldFromKey(key);
++        if (field < 0 || !item->SetData(uint8(field), value))
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        SendDataRow(item->GetOwner(), item, true);
++        ALE::Push(L, true);
++        return 1;
++    }
++
+     /**
+      * Saves the [Item] to the database
+      */
+-- 
+2.41.0.windows.3
+

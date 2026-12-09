@@ -82,6 +82,9 @@ pub(in crate::script) struct ItemInstance {
     /// lines (`0x52d9e9`) and the merchant price's scale (`0x52e43d`) read them, only with
     /// [`Self::object`].
     pub object_charges: [i32; 5],
+    /// S02-02: the RustWrath item level bonus from the server's item data, 0 for none. Not part
+    /// of the reference's item model: the line law prints it as its own white line.
+    pub rw_item_level_bonus: u32,
     /// The block's charges (`+0x428`). `None` is the -1 every setter's clear stores (`0x5326e0`,
     /// `0x5321bf`); a record source stores its own (the trade partner's slot `0x534595`, a mail
     /// item `0x53566f`, an auction `0x535a4a`), and `SetAction` the summed charges of every copy
@@ -932,6 +935,12 @@ pub(super) fn render_view_flagged(
             add((line, WHITE))?;
         }
         live = true;
+    }
+    // S02-02: the RustWrath item level bonus, a white line of its own. It is outside the
+    // reference's line law (the field only exists for our items), placed after the enchant
+    // family and before the creator line.
+    if let Some(bonus) = inst.map(|i| i.rw_item_level_bonus).filter(|&b| b > 0) {
+        add((format!("+{} Item Level", bonus), WHITE))?;
     }
     // p4's early return (`0x52e147..0x52e14c`): compact falls through to `0x52e14e`, lays out and
     // returns, so nothing from `0x52e170` on runs: flavor text, creator, open or read line, money.

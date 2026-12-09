@@ -9,12 +9,16 @@ function needs to know: it calls each feature's own `Add...Scripts()`.
 | Feature | Ticket | Where |
 |---|---|---|
 | Item affix rows for the RustWrath client | S01-05 | `src/mod_rustwrath_item_affix.*` |
+| Item instance rows (grade, maker, item level bonus) | S02-02 | `src/mod_rustwrath_item_data.*` |
+| The shared `RWROW` sender (channel, else whisper) | S02-02 | `src/mod_rustwrath_rows.*` |
 
 SQL lives in `data/sql/db-characters/{base,updates}/` in the AzerothCore module convention. The
 module's tables must be created **before** the worldserver that uses them starts:
 
 ```
 mysql -u <user> -p <characters-db> < data/sql/db-characters/base/rustwrath_item_affix.sql
+mysql -u <user> -p <characters-db> < data/sql/db-characters/base/rustwrath_item_data.sql
 ```
 
-(or apply `updates/2026_12_09_00_rustwrath_item_affix.sql` to an existing characters DB).
+(or apply `updates/2026_12_09_00_rustwrath_item_affix.sql` and
+`updates/2026_12_09_01_rustwrath_item_data.sql` to an existing characters DB).

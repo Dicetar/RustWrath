@@ -264,6 +264,14 @@ impl<'a> ItemRead<'a> {
         self.row
     }
 
+    /// The item object's guid, OBJECT_FIELD_GUID's two words (index 0 low, 1 high). Zero for a
+    /// source that carries no item object (a mail or auction block), whose fields hold other data.
+    pub(crate) fn guid(&self) -> u64 {
+        let low = self.donor.get_u32(0).unwrap_or(0) as u64;
+        let high = self.donor.get_u32(1).unwrap_or(0) as u64;
+        (high << 32) | low
+    }
+
     /// The number of enchant slots to walk: twelve with a typed row, the donor seven otherwise.
     pub(crate) fn enchant_slots(&self) -> u8 {
         if self.row.is_some() {

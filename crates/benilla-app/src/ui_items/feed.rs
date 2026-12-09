@@ -926,7 +926,9 @@ fn resolve_slot(
         // name query answers. The tooltip build asks it ([`ask_item_build_lookups`]).
         read.creator()
             .filter(|&g| g != 0)
-            .and_then(|g| names.resolve_player(g, Ask::Read).map(str::to_string)),
+            .and_then(|g| names.resolve_player(g, Ask::Read).map(str::to_string))
+            // S02-02: a maker noted in the item data stands in when the creator field is empty.
+            .or_else(|| crate::items::item_data(guid).and_then(|d| d.maker)),
         // The tooltip's unlocked (0x4) and wrapped (0x8) bits.
         read.flags().unwrap_or(0),
         // `0x5da2c0`: soulbound, or carrying a binding enchant, off the raw instance slots.
@@ -1025,6 +1027,7 @@ fn resolve_slot(
         durability,
         // A crafted piece's grade from its quality enchant: the bag border and the tooltip name.
         quality: Some(crate::items::crafted_quality(read, t.quality)),
+        rw_item_level_bonus: crate::items::item_data(guid).map_or(0, |d| d.item_level_bonus),
         inventory_type: t.inventory_type,
         item_id: entry,
         // `GetContainerItemLink` links the object (`0x4f997f` → `0x52ae00`); the tooltip reads its

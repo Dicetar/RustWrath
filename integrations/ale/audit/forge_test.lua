@@ -32,8 +32,9 @@ function rw_native_send_row(_, table_name, id, fields) SENT_ROWS[#SENT_ROWS + 1]
 local PACKETS = {}
 function RegisterPacketEvent(op, kind, fn) assert(kind == 5); PACKETS[op] = fn end
 local GRADE_ROWS = { mail = {}, auction = {}, affix = {} } -- what the mail/AH queries answer
--- Whether the build has Item:AddAffix (S01-05), as the forge's give_piece detects it.
+-- Whether the build has Item:AddAffix (S01-05) and Item:SetData (S02-02), as give_piece detects them.
 AFFIX_API = true
+DATA_API = true
 function WorldDBQuery(sql)
     if sql:find("gameobject_template", 1, true) then -- the anvil list: one anvil, entry 1
         return query({ 1 })
@@ -172,6 +173,14 @@ local function make_player()
                 item.AddAffix = function(it, id)
                     it.affixes[#it.affixes + 1] = id
                     return #it.affixes - 1
+                end
+            end
+            -- The S02-02 instance data methods.
+            if DATA_API then
+                item.SetData = function(it, key, value)
+                    it.data = it.data or {}
+                    it.data[key] = value
+                    return true
                 end
             end
             s.items[#s.items + 1] = item
@@ -683,11 +692,12 @@ case("grades for mail and auction lists: sent before the list, auctions once a s
     eq(F.stored_bump("100751 0 0"), 0, "slot 0 is not the quality slot")
     fresh()
     local slot7 = string.rep("0 ", 21) .. "100750 0 0 "
-    GRADE_ROWS.mail = { { 5001, slot7 } }
+    -- S02-02: mail now sends the item data row: item guid, grade, item level bonus, maker.
+    GRADE_ROWS.mail = { { 5001, 2, 5, "Maker" } }
     GRADE_ROWS.auction = { { 61, slot7 }, { 62, string.rep("0 ", 21) .. "100701 0 0 " } }
     SENT_ROWS = {}
     eq(PACKETS[0x23A](5, {}, P), true, "the mail list goes on")
-    eq(SENT_ROWS[1][1] .. " " .. SENT_ROWS[1][2] .. " " .. SENT_ROWS[1][3], "craft_grade_mail 5001 2", "mail row")
+    eq(SENT_ROWS[1][1] .. " " .. SENT_ROWS[1][2] .. " " .. SENT_ROWS[1][3], "item_data 5001 2", "mail data row")
     PACKETS[0x258](5, {}, P)
     eq(#SENT_ROWS, 3, "two auction rows")
     eq(SENT_ROWS[3][1] .. " " .. SENT_ROWS[3][2] .. " " .. SENT_ROWS[3][3], "craft_grade_auction 62 1", "fine row")
@@ -717,6 +727,22 @@ case("an item changed: new rows live, no restart; old pieces keep theirs; overfl
     eq(P.items[1].fields[43], 100752, "slot 7")
     eq(P.items[1].fields[46], 100753, "slot 8")
     TEMPLATES[2568] = { 8 }
+end)
+
+case("item data (S02-02): a crafted piece carries its grade and maker", function()
+    fresh()
+    F.quality_ids.test = { Masterwork = { 100750 } }
+    eq(F.give_piece(P, { id = "test", makes = 2851 }, { name = "Masterwork", mult = 1.5 }), true,
+        "given")
+    eq(P.items[1].data.grade, 2, "the Masterwork grade")
+    eq(P.items[1].data.maker, 7, "the maker's guid")
+    DATA_API = false
+    fresh()
+    eq(F.give_piece(P, { id = "test", makes = 2851 }, { name = "Masterwork", mult = 1.5 }), true,
+        "given without the data store")
+    eq(P.items[1].data, nil, "nothing written")
+    DATA_API = true
+    F.quality_ids.test = nil
 end)
 
 case("affixes (S01-05): quality enchants beyond the five slots become item affixes", function()
