@@ -1,0 +1,425 @@
+-- Mock-world test for the weapon skill verbs (Task 3 of the weapon skills plan): SKILL_START checks
+-- the hand's skill, the cooldown and the mana and spends it; SKILL_HIT lands one skill hit through
+-- rustwrath_souls.lua's land_attack; buff skills apply at once.
+-- Run:  python run_lua_test.py weapon_skills_play_test.lua ../rustwrath_souls.lua </dev/null
+-- The mock world is souls_attune_test.lua's, with positions. This test loads
+-- rustwrath_weapon_skills.lua itself, after the souls script.
+local EVENTS = {}
+local NOW = 100000
+local LOG = {}
+setmetatable(_G, { __index = function(_, name)
+    if name == "RWSouls" or name == "RustWrathCharms" then return nil end
+    if name:match("^[A-Z]") then return function() end end
+end })
+function PrintInfo(s) LOG[#LOG + 1] = s end
+function GetCurrTime() return NOW end
+function RegisterServerEvent(ev, fn) EVENTS["s" .. ev] = fn end
+function RegisterPlayerEvent(ev, fn) EVENTS["p" .. ev] = fn end
+function RegisterPacketEvent() end
+local LUA_EVENTS = {}
+function CreateLuaEvent(fn, ms, times)
+    if times == 1 and ms == 1000 and not EVENTS.loaded then
+        EVENTS.once = EVENTS.once or {}
+        table.insert(EVENTS.once, fn)
+    elseif times and times >= 1 then
+        LUA_EVENTS[#LUA_EVENTS + 1] = { fn = fn, ms = ms, times = times }
+    end
+    return #LUA_EVENTS
+end
+function GetPlayerByGUID() return _G.__player end
+function WorldDBQuery(sql)
+    if sql:find("COLUMN_NAME") then
+        local cols, i = { "ID", "Name_Lang_enUS", "Effect_1", "AttributesEx3" }, 1
+        return { GetString = function() return cols[i] end,
+            NextRow = function() i = i + 1; return cols[i] ~= nil end }
+    end
+    return nil
+end
+local LOADED = {}
+function GetSpellInfo(id) return LOADED[id] end
+function rw_native_apply(table_name, id) LOADED[id] = { id = id }; return true, {} end
+
+local ROWS = {}
+function rw_weapon_traits(guid) return ROWS[guid] end
+
+local function object(methods)
+    return setmetatable(methods, { __index = function(_, name)
+        return function() return nil end
+    end })
+end
+
+local function weapon(sub, guid)
+    return object({ GetClass = function() return 2 end, GetSubClass = function() return sub end,
+        GetInventoryType = function() return 13 end, GetEnchantmentId = function() return 0 end,
+        GetGUIDLow = function() return guid end })
+end
+
+-- Units by guid, at (x, y); the player stands at (0, 0) facing +x (orientation 0).
+local REMOVED = {}
+local function unit(guid, x, y)
+    return object({
+        GetGUID = function() return guid end, IsAlive = function() return true end,
+        GetFloatValue = function() return 1.5 end, GetX = function() return x end, GetY = function() return y end,
+        GetLevel = function() return 1 end, GetEntry = function() return 1 end,
+        GetUInt32Value = function() return 0 end,
+        GetHealth = function() return 100000 end, GetMaxHealth = function() return 100000 end,
+        ToPlayer = function() return nil end, GetTypeId = function() return 3 end,
+        IsInWorld = function() return true end, GetMapId = function() return 0 end,
+        GetInstanceId = function() return 0 end,
+        RemoveAura = function(self, id) REMOVED[#REMOVED + 1] = { guid = guid, id = id } end,
+        GetDistance = function(self, o)
+            local dx, dy = x - o:GetX(), y - o:GetY()
+            return math.sqrt(dx * dx + dy * dy) - 3
+        end,
+    })
+end
+local FRONT = unit(777, 1, 0)      -- in reach, in front
+local FAR = unit(778, 30, 0)       -- 30 yd away
+local BEHIND = unit(779, -3, 0)    -- 3 yd behind
+local UNITS = { FRONT, FAR, BEHIND }
+local BY_GUID = { [777] = FRONT, [778] = FAR, [779] = BEHIND }
+local function dist(a, b)
+    local dx, dy = a:GetX() - b:GetX(), a:GetY() - b:GetY()
+    return math.sqrt(dx * dx + dy * dy)
+end
+local MAP = object({ GetWorldObject = function(_, guid) return BY_GUID[guid] end })
+function GetMapById() return MAP end
+
+local FIELDS = { [6 + 0x40] = 100, [6 + 0x41] = 100, [6 + 0x42] = 40, [6 + 0x43] = 40,
+    [6 + 0x8E + 0x372] = 0, [6 + 0x8E + 0x371] = 0, [6 + 0x8E + 0x373] = 0,
+    [6 + 0x7B] = 200, [6 + 0x7C] = 200, [6 + 0x38] = 2000, [6 + 0x39] = 2000, [6 + 0x3A] = 2000 }
+local SLOTS = { [15] = weapon(7, 501), [16] = weapon(15, 502) }
+local CASTS, DEALT, REPLIES, NOTES, AURAS = {}, {}, {}, {}, {}
+POWER0, MAXPOWER0, HEALTH = 900, 900, 5000
+local player
+player = object({
+    GetGUID = function() return 42 end, GetGUIDLow = function() return 42 end,
+    GetEquippedItemBySlot = function(_, slot) return SLOTS[slot] end,
+    GetFloatValue = function(_, f) return FIELDS[f] or 1.5 end,
+    GetUInt32Value = function() return 2000 end,
+    GetUnfriendlyUnitsInRange = function(_, range)
+        local out = {}
+        for _, u in ipairs(UNITS) do
+            if dist(player, u) <= range then out[#out + 1] = u end
+        end
+        return out
+    end,
+    GetDistance = function(self, u) return dist(self, u) end,
+    GetX = function() return 0 end, GetY = function() return 0 end, GetZ = function() return 0 end,
+    GetO = function() return 0 end,
+    GetAngle = function(_, u) return math.atan(u:GetY(), u:GetX()) % (2 * math.pi) end,
+    GetLevel = function() return 80 end, GetPowerType = function() return 1 end,
+    GetPower = function(_, t) assert(t == 0, "mana"); return POWER0 end,
+    GetMaxPower = function(_, t) assert(t == 0, "mana"); return MAXPOWER0 end,
+    SetPower = function(_, amount, t) assert(t == 0, "SetPower(amount, 0)"); POWER0 = amount end,
+    GetHealth = function() return HEALTH end, GetMaxHealth = function() return 10000 end,
+    SetHealth = function(_, v) HEALTH = v end,
+    GetStat = function() return 0 end,
+    IsCasting = function() return false end, ToPlayer = function(self) return self end,
+    IsAlive = function() return true end, IsInWorld = function() return true end,
+    IsInCombat = function() return false end, IsMounted = function() return false end,
+    GetSpeed = function() return 7 end, GetClass = function() return 1 end,
+    IsMoving = function() return false end, IsWithinLoS = function() return true end,
+    GetTypeId = function() return 4 end, GetMapId = function() return 0 end,
+    GetInstanceId = function() return 0 end,
+    SendAddonMessage = function(_, _, text) REPLIES[#REPLIES + 1] = text end,
+    SendNotification = function(_, text) NOTES[#NOTES + 1] = text end,
+    AddAura = function(_, id, target) AURAS[#AURAS + 1] = { id = id, guid = target:GetGUID() } end,
+    GetMap = function() return MAP end,
+    GetPlayersInRange = function() return {} end, GetCurrentSpell = function() return nil end,
+    CastCustomSpell = function(_, target, spell, _, damage)
+        CASTS[#CASTS + 1] = { spell = spell, damage = damage, guid = target:GetGUID() }
+        EVENTS.p66(66, _G.__player, target, damage)
+    end,
+    DealDamage = function(_, target, damage, durability, school)
+        EVENTS.p66(66, _G.__player, target, damage)
+        DEALT[#DEALT + 1] = { damage = damage, durability = durability, school = school, guid = target:GetGUID() }
+    end,
+})
+_G.__player = player
+player.SoulsMeleeHit = false
+for _, name in ipairs({ "SetRWSoulsTuning", "GetRWSoulsStamina", "StartRWSoulsRoll",
+        "InRWSoulsIFrames", "ValidateRWSoulsHit", "TakeRWSoulsHit" }) do
+    player[name] = false
+end
+
+local SOULS = arg and arg[1] or "../rustwrath_souls.lua"
+dofile(SOULS)
+dofile((SOULS:gsub("rustwrath_souls%.lua$", "rustwrath_weapon_skills.lua")))
+for _, fn in ipairs(EVENTS.once or {}) do fn() end
+EVENTS.loaded = true
+LUA_EVENTS = {}
+local W = RUSTWRATH_WEAPON_SKILLS
+assert(type(W) == "table", "weapon skills loaded")
+
+local on_addon = EVENTS["s" .. 30]
+local src = io.open(SOULS):read("*a")
+local PREFIX = src:match('K%.PREFIX%s*=%s*"([^"]+)"')
+local K_WHISPER = tonumber(src:match("K%.CHAT_MSG_WHISPER%s*=%s*(%d+)"))
+local function send(text) return on_addon(30, player, K_WHISPER, PREFIX, text, player) end
+send("MODE\t1")
+
+local souls
+for i = 1, 200 do
+    local name, value = debug.getupvalue(on_addon, i)
+    if not name then break end
+    if name == "souls" then souls = value end
+end
+assert(type(souls) == "table", "on_addon's souls table found")
+local state = souls["42"]
+assert(state, "the player is in Souls mode")
+
+local function last_reply()
+    for i = #REPLIES, 1, -1 do
+        if REPLIES[i]:match("^SKILL\t") then return REPLIES[i] end
+    end
+end
+local function reset()
+    CASTS, DEALT, REPLIES, NOTES, AURAS = {}, {}, {}, {}, {}
+end
+local function count(list, pred)
+    local n = 0
+    for _, v in ipairs(list) do if pred(v) then n = n + 1 end end
+    return n
+end
+local function find(list, pred)
+    for _, v in ipairs(list) do if pred(v) then return v end end
+end
+local function fresh()
+    NOW = NOW + 60000
+    W.cooldowns, W.buffs = {}, {}
+    state.skill = nil
+    POWER0, MAXPOWER0 = 900, 900
+    reset()
+end
+
+-- Exported for W.
+assert(type(RUSTWRATH_SOULS.skill_api) == "table", "skill_api exported")
+for _, name in ipairs({ "send", "weapon_roll", "shares", "cleave_of", "melee_reach",
+        "two_handing_one_hander", "managed" }) do
+    assert(RUSTWRATH_SOULS.skill_api[name], "skill_api." .. name)
+end
+
+-- Free when max mana is 0.
+ROWS[501] = { skill = 1, attunement = 0 }
+fresh()
+MAXPOWER0, POWER0 = 0, 0
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tOK\t8000", "free start: " .. tostring(last_reply()))
+assert(POWER0 == 0 and state.skill and state.skill.spent == 0, "nothing spent")
+
+-- Costs 89 at max 900, level 80.
+fresh()
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tOK\t8000", "start: " .. tostring(last_reply()))
+assert(POWER0 == 900 - 89, "spent 89: " .. POWER0)
+assert(state.skill.id == 1 and state.skill.guid == 501 and state.skill.hand == "main"
+    and state.skill.spent == 89 and state.skill.at == NOW and state.skill.hit == false, "state.skill")
+
+-- A second start inside the cooldown: NO cooldown, no spend.
+state.skill.hit = true
+NOW = NOW + 4000
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tNO\tcooldown", "cooldown: " .. tostring(last_reply()))
+assert(POWER0 == 900 - 89, "no spend on cooldown")
+assert(NOTES[#NOTES] == "Not ready yet", "cooldown notification: " .. tostring(NOTES[#NOTES]))
+
+-- The cooldown survives a weapon swap: another weapon with skill 1 is still cooling down.
+SLOTS[15] = weapon(7, 601)
+ROWS[601] = { skill = 1 }
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tNO\tcooldown", "cooldown survives the swap")
+SLOTS[15] = weapon(7, 501)
+
+-- Not enough mana (power 10): NO mana, no spend, no state.skill.
+fresh()
+POWER0 = 10
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tNO\tmana", "mana: " .. tostring(last_reply()))
+assert(POWER0 == 10 and state.skill == nil, "no spend, no state")
+assert(NOTES[#NOTES] == "Not enough mana", "mana notification")
+assert(W.cooldowns[42] == nil or W.cooldowns[42][1] == nil, "no cooldown started")
+
+-- The weapon's skill is 2: START 1 is refused.
+fresh()
+ROWS[501] = { skill = 2 }
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tNO\tweapon", "weapon: " .. tostring(last_reply()))
+assert(POWER0 == 900, "no spend")
+-- An unknown skill id, and an empty hand.
+send("SKILL_START\t99\tmain")
+assert(last_reply() == "SKILL\t99\tNO\tweapon", "unknown skill")
+SLOTS[16] = nil
+send("SKILL_START\t2\toff")
+assert(last_reply() == "SKILL\t2\tNO\tweapon", "empty off hand")
+SLOTS[16] = weapon(15, 502)
+
+-- Leaping Strike: roll 100 x 1.6 x mana_bonus(89); one SKILL_HIT per start.
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain")
+NOW = NOW + 800
+send("SKILL_HIT\t1\t777\t1")
+assert(#CASTS == 1 and CASTS[1].guid == 777, "one hit lands: " .. #CASTS)
+local want = math.floor(100 * 1.6 * W.mana_bonus(89) + 0.5)
+assert(CASTS[1].damage == want, "leaping strike " .. want .. ": " .. CASTS[1].damage)
+reset()
+send("SKILL_HIT\t1\t777\t1")
+assert(#CASTS == 0 and #DEALT == 0, "a second SKILL_HIT lands nothing")
+
+-- A SKILL_HIT for another id, or past the window, lands nothing.
+fresh()
+send("SKILL_START\t1\tmain")
+send("SKILL_HIT\t2\t777\t1")
+assert(#CASTS == 0, "wrong id")
+NOW = NOW + 3500
+send("SKILL_HIT\t1\t777\t1")
+assert(#CASTS == 0, "past the 3000 ms window")
+
+-- Busy: a started skill still waiting for its hit refuses another start.
+fresh()
+ROWS[502] = { skill = 5 }
+send("SKILL_START\t1\tmain")
+send("SKILL_START\t5\toff")
+assert(last_reply() == "SKILL\t5\tNO\tbusy", "busy: " .. tostring(last_reply()))
+
+-- A two-handed one-hander gets the grip bonus.
+send("SKILL_HIT\t1\t777\t2")
+local want2 = math.floor(100 * 1.6 * W.mana_bonus(89) * 1.15 + 0.5)
+assert(CASTS[1].damage == want2, "grip: " .. want2 .. " vs " .. CASTS[1].damage)
+
+-- SKILL_HIT after swapping the main-hand item (guid changed): lands nothing.
+fresh()
+send("SKILL_START\t1\tmain")
+SLOTS[15] = weapon(7, 601)
+send("SKILL_HIT\t1\t777\t1")
+assert(#CASTS == 0 and #DEALT == 0, "swapped weapon lands nothing")
+SLOTS[15] = weapon(7, 501)
+
+-- A reported guid 30 yd away is dropped; Whirlwind (5 yd, 360) adds the unreported unit 3 yd behind.
+fresh()
+ROWS[501] = { skill = 2 }
+send("SKILL_START\t2\tmain")
+assert(last_reply() == "SKILL\t2\tOK\t10000", "whirlwind starts")
+send("SKILL_HIT\t2\t777,778\t1")
+assert(#CASTS == 2, "two hits: " .. #CASTS .. " " .. tostring(LOG[#LOG]))
+assert(count(CASTS, function(c) return c.guid == 778 end) == 0, "the far unit is dropped")
+assert(count(CASTS, function(c) return c.guid == 779 end) == 1, "the unit behind is added")
+
+-- Leaping Strike (no area) ignores the far unit too, and adds no one.
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain")
+send("SKILL_HIT\t1\t778,779\t1")
+assert(#CASTS == 1 and CASTS[1].guid == 779, "only the reported unit in reach")
+
+-- Flame Slash: a 4 yd 90 degree cone (the unit behind is outside it), +100 % of the attack as
+-- fire, then a 6 s burn at 10 % of that per second.
+fresh()
+ROWS[501] = { skill = 6 }
+send("SKILL_START\t6\tmain")
+send("SKILL_HIT\t6\t777,779\t1")
+assert(#CASTS == 1 and CASTS[1].guid == 777, "the cone hits the front only: " .. #CASTS .. " " .. tostring(CASTS[1] and CASTS[1].guid) .. " " .. tostring(LOG[#LOG]))
+local attack6 = 100 * W.mana_bonus(89)
+local fire = find(DEALT, function(d) return d.school == 2 end)
+assert(fire and fire.damage == math.floor(attack6), "fire part: " .. tostring(fire and fire.damage))
+local burn = LUA_EVENTS[#LUA_EVENTS]
+assert(burn and burn.ms == 1000 and burn.times == 6, "a 6 tick burn")
+DEALT = {}
+burn.fn()
+assert(#DEALT == 1 and DEALT[1].school == 2 and DEALT[1].damage == math.floor(math.floor(attack6) * 0.10),
+    "a burn tick: " .. tostring(DEALT[1] and DEALT[1].damage))
+assert(RUSTWRATH_SOULS.status_dealing == nil, "the burn clears the status flag")
+
+-- Frost Lunge: +80 % frost, slow aura 31589 on the target, removed after 4 s.
+fresh()
+ROWS[501] = { skill = 7 }
+LUA_EVENTS = {}
+send("SKILL_START\t7\tmain")
+send("SKILL_HIT\t7\t777\t1")
+assert(find(DEALT, function(d) return d.school == 4 end), "a frost part")
+assert(#AURAS == 1 and AURAS[1].id == 31589 and AURAS[1].guid == 777, "slowed")
+local unslow = find(LUA_EVENTS, function(e) return e.ms == 4000 and e.times == 1 end)
+assert(unslow, "a timed removal")
+unslow.fn()
+assert(#REMOVED == 1 and REMOVED[1].id == 31589 and REMOVED[1].guid == 777, "the slow is removed")
+
+-- Lunge counts as a counter hit.
+fresh()
+ROWS[501] = { skill = 5 }
+send("SKILL_START\t5\tmain")
+send("SKILL_HIT\t5\t777\t1")
+local want5 = math.floor(100 * 1.4 * W.mana_bonus(89) * 1.15 + 0.5)
+assert(CASTS[1].damage == want5, "lunge counter: " .. want5 .. " vs " .. CASTS[1].damage)
+
+-- Bloodletting adds 3 blood per target.
+fresh()
+ROWS[501] = { skill = 9 }
+W.status = {}
+send("SKILL_START\t9\tmain")
+send("SKILL_HIT\t9\t777\t1")
+assert(W.status["777"] and W.status["777"].blood == 3, "3 blood")
+
+-- Bulwark: guard 50 %, poise 150 % for 6 s, and the client is told.
+fresh()
+ROWS[501] = { skill = 3 }
+send("SKILL_START\t3\tmain")
+assert(last_reply() == "SKILL\t3\tOK\t20000", "bulwark starts")
+assert(RUSTWRATH_SOULS.mod("42", "guard") == 50 and RUSTWRATH_SOULS.mod("42", "poise") == 150, "bulwark mods")
+assert(find(REPLIES, function(r) return r == "AURA\tguard\t50\t6000" end), "guard aura sent")
+assert(find(REPLIES, function(r) return r == "AURA\tpoise\t150\t6000" end), "poise aura sent")
+assert(state.skill == nil, "a buff has no hit window")
+
+-- War Cry: a following plain HIT lands x1.15; it ends after 10 s.
+fresh()
+ROWS[501] = { skill = 4 }
+send("SKILL_START\t4\tmain")
+assert(last_reply() == "SKILL\t4\tOK\t25000", "war cry starts")
+NOW = NOW + 1000
+reset()
+send("HIT\t100\t777\t1")
+assert(#CASTS == 1 and CASTS[1].damage == 115, "war cry x1.15: " .. tostring(CASTS[1] and CASTS[1].damage))
+NOW = NOW + 10000
+reset()
+send("HIT\t100\t777\t1")
+assert(CASTS[1].damage == 100, "war cry over: " .. CASTS[1].damage)
+
+-- Sacred Blade: +20 % of each hit as holy, and 2 % max health healed per hit.
+fresh()
+ROWS[501] = { skill = 10 }
+HEALTH = 5000
+send("SKILL_START\t10\tmain")
+NOW = NOW + 1000
+reset()
+send("HIT\t100\t777\t1")
+local holy = find(DEALT, function(d) return d.school == 1 end)
+assert(holy and holy.damage == 20, "holy 20: " .. tostring(holy and holy.damage))
+assert(HEALTH == 5200, "healed 2 % of 10000: " .. HEALTH)
+
+-- Charms: skill_cost and skill_cooldown points cut the cost and cooldown; attune_<id> adds to
+-- an elemental attunement's share.
+fresh()
+ROWS[501] = { skill = 1 }
+local SPECIAL = { skill_cost = 50, skill_cooldown = 25, attune_6 = 10, attune_1 = 10 }
+RustWrathCharms = { special = function(_, k) return SPECIAL[k] or 0 end }
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tOK\t6000", "charmed cooldown: " .. tostring(last_reply()))
+assert(POWER0 == 900 - 44, "charmed cost 44: " .. POWER0)
+local _, share6 = W.attune_split(player, 6)
+assert(math.abs(share6 - 0.40) < 1e-9, "fire share 0.30 + 0.10: " .. share6)
+local mult1, share1 = W.attune_split(player, 1)
+assert(mult1 == 1 and share1 == 0, "a schoolless attunement gets nothing")
+-- A charm whose special raises is ignored.
+RustWrathCharms = { special = function() error("charm boom") end }
+local _, share6b = W.attune_split(player, 6)
+assert(math.abs(share6b - 0.30) < 1e-9, "raising charm ignored")
+RustWrathCharms = nil
+
+-- A failing W handler is traced, and Souls keeps going.
+local on_start = W.on_start
+W.on_start = function() error("start boom") end
+send("SKILL_START\t1\tmain")
+assert(find(LOG, function(l) return l:find("start boom", 1, true) end), "the failure is traced")
+W.on_start = on_start
+
+print("weapon skills play: all ok")

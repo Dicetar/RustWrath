@@ -172,7 +172,20 @@ local function min1(x)
     return x < 1 and x or 1
 end
 
+-- A charm's special, in whole percent points (the charms script's RustWrathCharms.special); 0
+-- without the charms script, without the charm, or when it raises.
+local function charm(player, name)
+    local ok, v = pcall(function()
+        local C = RustWrathCharms
+        if type(C) ~= "table" or type(C.special) ~= "function" then return 0 end
+        return C.special(player, name)
+    end)
+    return ok and tonumber(v) or 0
+end
+W.charm = charm
+
 -- Returns the physical multiplier, the elemental share of the hit and its school (nil: physical).
+-- An elemental attunement's share gains the `attune_<id>` charm's points.
 function W.attune_split(player, id)
     local a = W.ATTUNEMENTS[id]
     if not a then return 1, 0, nil end
@@ -183,7 +196,9 @@ function W.attune_split(player, id)
     elseif a.school then
         local r = stat_ratio(player, a.stats[1]) - 0.5
         if r < 0 then r = 0 elseif r > 1 then r = 1 end
-        return 1, 0.30 + 0.15 * r, a.school
+        local share = 0.30 + 0.15 * r + charm(player, "attune_" .. id) / 100
+        if share < 0 then share = 0 elseif share > 1 then share = 1 end
+        return 1, share, a.school
     end
     return 1, 0, nil
 end
@@ -318,6 +333,248 @@ end
 -- Each skill hit deals mana spent / 100 percent more.
 function W.mana_bonus(spent)
     return 1 + spent / 10000
+end
+
+-- Skill verbs: the Souls script routes SKILL_START and SKILL_HIT here ---------------------------
+-- (rustwrath_souls.lua on_addon, guarded) and lends its helpers as RUSTWRATH_SOULS.skill_api.
+
+W.cooldowns = {}   -- [player guid low][skill id] = ms the skill is ready again (survives swaps)
+W.buffs = {}       -- [player guid low][skill id] = { ends, damage_pct, stance_pct, holy_share, heal_pct }
+W.POWER_MANA = 0
+W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the reach
+W.BURN_SHARE = 0.10           -- a burn deals this share of the skill's element each tick...
+W.BURN_TICK_MS = 1000         -- ...this often, for the element's dot_ms
+W.SLOW_AURA = 31589           -- stock Slow (60 %, 15 s); removed after the skill's slow_ms
+W.NO_TEXT = { mana = "Not enough mana", cooldown = "Not ready yet",
+    weapon = "That weapon has no such skill", busy = "Not ready yet" }
+
+local function trace(fmt, ...)
+    if type(PrintInfo) == "function" then
+        PrintInfo("[weapon skills] " .. string.format(fmt, ...))
+    end
+end
+
+local function souls_api()
+    local S = type(RUSTWRATH_SOULS) == "table" and RUSTWRATH_SOULS or nil
+    local A = S and type(S.skill_api) == "table" and S.skill_api or nil
+    return A, S
+end
+
+-- The hand's item and its traits row (nil when either is missing).
+local function hand_item(player, hand, K)
+    local item = player:GetEquippedItemBySlot(hand == "off" and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
+    if not item or type(rw_weapon_traits) ~= "function" then return nil end
+    return item, rw_weapon_traits(item:GetGUIDLow())
+end
+
+local function refuse(player, A, id, why)
+    A.send(player, string.format("SKILL\t%d\tNO\t%s", id, why))
+    pcall(function() player:SendNotification(W.NO_TEXT[why]) end)
+    trace("skill %d refused: %s", id, why)
+end
+
+-- The live hit buffs of a player, summed, or nil. Ended ones are dropped.
+function W.hit_buff(player)
+    local low = player:GetGUIDLow()
+    local mine = W.buffs[low]
+    if not mine then return nil end
+    local now, out = now_ms(), nil
+    for id, b in pairs(mine) do
+        if now >= b.ends then
+            mine[id] = nil
+        else
+            out = out or { damage_pct = 0, stance_pct = 0, holy_share = 0, heal_pct = 0 }
+            out.damage_pct = out.damage_pct + (b.damage_pct or 0)
+            out.stance_pct = out.stance_pct + (b.stance_pct or 0)
+            out.holy_share = out.holy_share + (b.holy_share or 0)
+            out.heal_pct = out.heal_pct + (b.heal_pct or 0)
+        end
+    end
+    if next(mine) == nil then W.buffs[low] = nil end
+    return out
+end
+
+-- A buff skill applies on start. Guard and poise are the Souls modifiers (sent to the client as
+-- AURA by RUSTWRATH_SOULS.modify); the rest are hit buffs land_attack reads.
+local function apply_buff(player, S, id, buff, now)
+    if buff.guard_pct then S.modify(player, "guard", 100 + buff.guard_pct, buff.ms) end
+    if buff.poise_pct then S.modify(player, "poise", 100 + buff.poise_pct, buff.ms) end
+    if buff.damage_pct or buff.stance_pct or buff.holy_share or buff.heal_pct then
+        local low = player:GetGUIDLow()
+        W.buffs[low] = W.buffs[low] or {}
+        W.buffs[low][id] = { ends = now + buff.ms, damage_pct = buff.damage_pct,
+            stance_pct = buff.stance_pct, holy_share = buff.holy_share, heal_pct = buff.heal_pct }
+    end
+end
+
+-- SKILL_START <id> <main|off>: the hand's weapon must carry the skill, the cooldown be over and the
+-- mana be there (free with no mana pool). Charms cut the cost (skill_cost) and the cooldown
+-- (skill_cooldown).
+function W.on_start(player, state, fields)
+    local A, S = souls_api()
+    if not A then return end
+    local K = A.K
+    local id = tonumber(fields[2]) or 0
+    local hand = fields[3] == "off" and "off" or "main"
+    local skill = W.SKILLS[id]
+    if not skill then return refuse(player, A, id, "weapon") end
+    local item, row = hand_item(player, hand, K)
+    if not item or not row or tonumber(row.skill) ~= id then return refuse(player, A, id, "weapon") end
+    local now = now_ms()
+    local pending = state.skill
+    if pending and not pending.hit and now - pending.at <= K.SKILL_HIT_WINDOW_MS then
+        return refuse(player, A, id, "busy")
+    end
+    local low = player:GetGUIDLow()
+    local cds = W.cooldowns[low]
+    if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
+    local cost = 0
+    local max = player:GetMaxPower(W.POWER_MANA) or 0
+    if max > 0 then
+        cost = math.floor(W.skill_cost(max, player:GetLevel())
+            * math.max(0, 1 - charm(player, "skill_cost") / 100))
+        local have = player:GetPower(W.POWER_MANA) or 0
+        if have < cost then return refuse(player, A, id, "mana") end
+        player:SetPower(have - cost, W.POWER_MANA)
+    end
+    local cd = math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100))
+    cds = cds or {}
+    W.cooldowns[low] = cds
+    cds[id] = now + cd
+    if skill.buff then
+        apply_buff(player, S, id, skill.buff, now)
+    else
+        state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
+            hit = false }
+    end
+    A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
+    trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
+end
+
+-- A burn: `per` of the element's school each tick for the element's dot_ms. The player and the
+-- target are found again by guid each tick; status damage, so it takes no riposte window.
+local function start_burn(player, unit, per, e)
+    local ticks = math.floor((e.dot_ms or 0) / W.BURN_TICK_MS)
+    if per <= 0 or ticks <= 0 then return end
+    local pguid, uguid = player:GetGUID(), unit:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        local map = p and p:GetMap()
+        local u = map and map:GetWorldObject(uguid)
+        if u and u.IsAlive and u:IsAlive() then
+            local ok, err = deal_status(p, u, per, false, e.school)
+            if not ok then trace("burn tick failed: %s", tostring(err)) end
+        end
+    end, W.BURN_TICK_MS, ticks)
+end
+
+-- A slow: the stock Slow aura on the target, removed after `ms` (a reload leaves it to its own
+-- 15 s).
+local function start_slow(player, unit, ms)
+    if not player.AddAura then
+        trace("no AddAura: the slow is skipped")
+        return
+    end
+    local ok, err = pcall(function() player:AddAura(W.SLOW_AURA, unit) end)
+    if not ok then
+        trace("slow failed: %s", tostring(err))
+        return
+    end
+    local uguid, map_id, instance = unit:GetGUID(), unit:GetMapId(), unit:GetInstanceId()
+    CreateLuaEvent(function()
+        local map = GetMapById(map_id, instance)
+        local u = map and map:GetWorldObject(uguid)
+        if u then u:RemoveAura(W.SLOW_AURA) end
+    end, ms, 1)
+end
+
+-- SKILL_HIT <id> <guid,...> <hands>: one hit per started skill, inside the window, with the same
+-- weapon still in that hand. Reported units count within the reach (the skill's radius if
+-- larger) plus slack and inside its arc; an area skill adds the unfriendly units in its area
+-- itself and has no target cap.
+function W.on_hit(player, state, fields)
+    local A, S = souls_api()
+    if not A then return end
+    local K = A.K
+    local id = tonumber(fields[2])
+    local s = state.skill
+    local now = now_ms()
+    if not s or s.id ~= id or s.hit or now - s.at > K.SKILL_HIT_WINDOW_MS then return end
+    s.hit = true
+    local skill = W.SKILLS[id]
+    local item, row = hand_item(player, s.hand, K)
+    if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
+        trace("skill %d hit dropped: the weapon changed", id)
+        return
+    end
+    local off = s.hand == "off"
+    local area = skill.area
+    local radius = area and area[1] or 0
+    local half_arc = math.rad(area and area[2] or 360) / 2
+    local facing = player:GetO()
+    local function in_arc(u)
+        return half_arc >= math.pi or A.angle_diff(facing, player:GetAngle(u)) <= half_arc
+    end
+    local around = player:GetUnfriendlyUnitsInRange(math.max(K.HIT_REACH_YARDS, radius + 2)) or {}
+    local hostile = {}
+    for _, u in ipairs(around) do hostile[tostring(u:GetGUID())] = u end
+    local units, seen = {}, {}
+    for text in string.gmatch(fields[3] or "", "[^,]+") do
+        local u = hostile[text]
+        if u and not seen[text] and u:IsAlive() and #units < K.MAX_TARGETS_REPORTED then
+            local reach = math.max(A.melee_reach(player, u), radius) + W.SKILL_REACH_SLACK
+            if A.centre_distance(player, u) <= reach and in_arc(u) then
+                seen[text] = true
+                units[#units + 1] = u
+            end
+        end
+    end
+    if area then
+        for _, u in ipairs(around) do
+            local k = tostring(u:GetGUID())
+            if not seen[k] and u:IsAlive() and A.centre_distance(player, u) <= radius and in_arc(u) then
+                seen[k] = true
+                units[#units + 1] = u
+            end
+        end
+    end
+    if #units == 0 then return end
+    table.sort(units, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
+    local c, cap = A.cleave_of(player, off)
+    if not area then
+        while #units > cap do table.remove(units) end
+    end
+    local share = A.shares(units, c)
+    local grip = (fields[4] == "2" and A.two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
+    local roll = A.weapon_roll(player, off)
+    local bonus = W.mana_bonus(s.spent or 0)
+    local managed = A.managed()
+    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
+        poison = skill.poison }
+    local e = skill.element
+    for i, u in ipairs(units) do
+        local k = tostring(u:GetGUID())
+        local m = managed[k]
+        local riposte = m and m.parried_until and now < m.parried_until or false
+        local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
+        local attack = roll * skill.mv * grip * bonus * counter
+            * (riposte and K.RIPOSTE_MULTIPLIER or 1)
+        if m and m.broken_until and now < m.broken_until then
+            attack = attack * K.BROKEN_MULTIPLIER
+        end
+        local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
+            skill.key, k, roll, skill.mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
+        S.land_attack(player, state, u, attack, { off = off, procs = true, share = share[i],
+            stance_mv = skill.mv, riposte = riposte, note = note, skill = as_skill })
+        if e and u:IsAlive() then
+            if e.dot_ms then
+                start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
+                    * W.BURN_SHARE), e)
+            end
+            if e.slow_ms then start_slow(player, u, e.slow_ms) end
+        end
+    end
+    A.unhide(player, state, true)
 end
 
 -- Rolls ------------------------------------------------------------------------------------
