@@ -38,4 +38,4 @@ flies leaves the shooter's hand.
 - Focused tests added: `a_shot_starts_at_the_hand_else_the_chest` (the origin choice) and
   `the_bow_hand_is_the_left_one` (which hand each ranged weapon asks for).
 - Not compiled, not run: no Cargo, client or server in this loop.
-- CI: not run yet.
+- CI 48286542784: compiles; tests pass (benilla-souls: 73 passed, 1 ignored; `a_shot_starts_at_the_hand_else_the_chest` and `the_bow_hand_is_the_left_one` among them).
