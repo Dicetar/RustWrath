@@ -57,4 +57,4 @@ once the data exists). The cheapest routes, for the owner:
 - Source review against `origin/main` for `EnchantCatalog`'s fields, `EnchantView`, and the
   tooltip slot loop.
 - Not compiled, not run: no Cargo, client or server in this loop.
-- CI: not run yet.
+- CI 48289554657: compiles; tests pass (benilla-app: 6995 passed, 0 failed, 52 ignored; `the_early_enchant_curve_matches_the_server_table` among them).
