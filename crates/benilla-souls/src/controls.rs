@@ -440,6 +440,10 @@ mod tests {
             "the cursor gives the buttons back"
         );
         assert!(er.claims_mouse(MouseButton::Back));
+        assert!(
+            er.claims_mouse(MouseButton::Forward),
+            "the weapon skill's Mouse4"
+        );
         assert!(!er.hides_cursor());
         assert!(er.shifted.contains(&SoulsKey::Mouse(MouseButton::Left)));
         assert!(er.shifted.contains(&SoulsKey::Mouse(MouseButton::Right)));

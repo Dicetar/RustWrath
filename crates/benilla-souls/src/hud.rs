@@ -14,6 +14,10 @@
 //! A thin blue mana line sits under the stamina bar while the player has mana (every class has it on
 //! a server with mod-rustwrath's mana feature; weapon skills spend it): [`mana_fraction`].
 //!
+//! The weapon skill chip sits at the bar's right end while a weapon with a skill is held
+//! ([`SkillChip`]): blue when ready, grey over the share of its cooldown still to run, red for a
+//! moment after a refused press or while mana is short of its cost.
+//!
 //! While crouched, the eye meter sits over the bar ([`super::server::Eye`]): a dark track (red
 //! while the stealth is broken) filled with the highest suspicion around, pale while unnoticed,
 //! yellow once a creature looks, orange once it comes to investigate, red when it spots us; a
@@ -29,7 +33,7 @@ use crate::combat_mode::CombatModeView;
 use crate::combat_playback::CombatPlaybackState;
 use crate::combat_profiles::CombatProfiles;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
-use crate::net::{SelfGuid, SelfPlayer};
+use crate::net::{ObjectStore, SelfGuid, SelfPlayer};
 use crate::vplates::{gx_px, plate_basis, VPlates, PLATE_H, PLATE_LIFT};
 use crate::wrath::WrathWorldView;
 
@@ -95,6 +99,73 @@ pub(super) enum HudPart {
     EyeFill,
     /// The dot over the creature holding the suspicion.
     EyeMark,
+}
+
+/// The weapon skill chip at the stamina bar's right end, and its cooldown fill. Spawned lazily by
+/// [`drive_hud`] (a live patch adds no startup system), so not a [`HudPart`].
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum SkillChip {
+    Frame,
+    /// Grey over the share of the cooldown still to run.
+    Cooldown,
+}
+
+/// The skill chip's colour: red for a refusal's flash or while mana is short, else blue.
+fn skill_chip_color(refused: bool, mana_short: bool) -> Color {
+    if refused || mana_short {
+        Color::srgb(0.85, 0.15, 0.1)
+    } else {
+        Color::srgb(0.25, 0.5, 0.95)
+    }
+}
+
+/// The share of a `cd_ms` cooldown ending at `ends_at` still to run at `now`, `0..=1`.
+fn cooldown_left(now: f32, ends_at: Option<f32>, cd_ms: u32) -> f32 {
+    let Some(left) = ends_at.map(|end| end - now).filter(|left| *left > 0.0) else {
+        return 0.0;
+    };
+    if cd_ms == 0 {
+        return 1.0;
+    }
+    (left / (cd_ms as f32 / 1000.0)).clamp(0.0, 1.0)
+}
+
+/// Spawn the skill chip, hidden; [`drive_hud`] shows and fills it.
+fn spawn_skill_chip(commands: &mut Commands) {
+    commands
+        .spawn((
+            SkillChip::Frame,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                bottom: Val::Px(BAR_BOTTOM - (CHIP - BAR_HEIGHT) / 2.0),
+                width: Val::Px(CHIP),
+                height: Val::Px(CHIP),
+                margin: UiRect {
+                    left: Val::Px(BAR_WIDTH / 2.0 + 6.0),
+                    ..default()
+                },
+                ..default()
+            },
+            BackgroundColor(skill_chip_color(false, false)),
+            GlobalZIndex(900),
+            Visibility::Hidden,
+        ))
+        .with_children(|chip| {
+            chip.spawn((
+                SkillChip::Cooldown,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(0.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.45, 0.45, 0.45)),
+                Visibility::Inherited,
+            ));
+        });
 }
 
 /// Spawn the quads once, parked hidden.
@@ -437,9 +508,15 @@ pub(super) fn drive_hud(
     playback: Res<CombatPlaybackState>,
     souls: Res<SoulsState>,
     link: Res<SoulsLink>,
-    me: Query<(), With<SelfPlayer>>,
-    // One parameter for both, so the system stays within Bevy's sixteen.
-    (self_guid, wrath_view): (Res<SelfGuid>, Option<Res<WrathWorldView>>),
+    me: Query<Option<&ObjectStore>, With<SelfPlayer>>,
+    // One parameter for these, so the system stays within Bevy's sixteen. The skill chip is
+    // spawned here when missing ([`SkillChip`]).
+    (self_guid, wrath_view, mut commands, mut chips): (
+        Res<SelfGuid>,
+        Option<Res<WrathWorldView>>,
+        Commands,
+        Query<(&SkillChip, &mut Node, &mut BackgroundColor, &mut Visibility), Without<HudPart>>,
+    ),
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     targets: Query<&GlobalTransform, Without<HudPart>>,
     plates: Res<VPlates>,
@@ -578,6 +655,44 @@ pub(super) fn drive_hud(
         .and_then(|eye| index.0.get(&eye.creature).copied())
         .and_then(|entity| targets.get(entity).ok())
         .and_then(|at| project(at.translation() + Vec3::Y * EYE_MARK_HEIGHT_YARDS));
+
+    // The weapon skill chip: the held skill's cooldown, its refusal and the mana it needs.
+    let held = benilla_app::weapon_skills::held_skill(kit.off_in_both_hands());
+    let skill = held.filter(|_| on);
+    if chips.is_empty() && skill.is_some() {
+        spawn_skill_chip(&mut commands);
+    }
+    if let Some(skill) = &skill {
+        let store = me.single().ok().flatten();
+        let (mana, max_mana, level) = super::skill::mana_and_level(store);
+        let refused = t - super::skill::refused_at() < super::skill::REFUSAL_FLASH_SECONDS;
+        let frame = skill_chip_color(refused, super::skill::mana_short(mana, max_mana, level));
+        let left = cooldown_left(t, super::skill::cooldown_end(skill.id), skill.cd_ms);
+        for (chip, mut node, mut color, mut visibility) in &mut chips {
+            match chip {
+                SkillChip::Frame => {
+                    if *visibility != Visibility::Visible {
+                        *visibility = Visibility::Visible;
+                    }
+                    if color.0 != frame {
+                        color.0 = frame;
+                    }
+                }
+                SkillChip::Cooldown => {
+                    let height = Val::Percent(left * 100.0);
+                    if node.height != height {
+                        node.height = height;
+                    }
+                }
+            }
+        }
+    } else {
+        for (chip, _, _, mut visibility) in &mut chips {
+            if *chip == SkillChip::Frame && *visibility != Visibility::Hidden {
+                *visibility = Visibility::Hidden;
+            }
+        }
+    }
 
     for (part, mut node, mut color, mut visibility) in &mut parts {
         let (visible, wanted) = match part {

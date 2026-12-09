@@ -861,6 +861,8 @@ pub(super) fn souls_input(
             .sprint_ended_at
             .is_some_and(|at| t - at < RUN_ATTACK_GRACE_SECONDS);
     let mut heavy_pressed = None;
+    // The weapon skill pressed this frame and the hand it is swung with.
+    let mut skill_pressed = None;
     let mut air_row = None;
     let (units, relations, mut link) = critical;
     let mut crit = None;
@@ -946,6 +948,33 @@ pub(super) fn souls_input(
         kit_now.and_then(|kit_now| left_action(kit_now, active, kit.power_stance()))
     } else if features.parry && input.just_pressed(binds.parry) {
         kit_now.and_then(|kit| kit_row(kit, "Parry"))
+    } else if idle
+        && link.reporting()
+        && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY))
+    {
+        // The weapon skill (`[live]` `skill`): the held weapon's, the left-hand one's while that
+        // is held in both hands. Refused on its cooldown or short of mana, it flashes the chip
+        // and does nothing else.
+        let hand_off = kit.off_in_both_hands();
+        let (mana, max_mana, level) = super::skill::mana_and_level(relations.me_store());
+        benilla_app::weapon_skills::held_skill(hand_off).and_then(|info| {
+            let cost = benilla_app::weapon_skills::skill_cost(max_mana, level);
+            let cooldown = super::skill::cooldown_end(info.id);
+            if let Err(why) = super::skill::skill_ready(t, cooldown, mana, max_mana, cost) {
+                debug!("souls: skill {} refused ({why:?})", info.name);
+                super::skill::refuse(t);
+                return None;
+            }
+            let row = kit_now
+                .and_then(|kit| kit_row(kit, &info.clip).or_else(|| kit_row(kit, "Heavy1")))?;
+            let hand = if hand_off {
+                super::server::Hand::Off
+            } else {
+                super::server::Hand::Main
+            };
+            skill_pressed = Some((info, hand));
+            Some(row)
+        })
     } else {
         None
     };
@@ -1041,6 +1070,20 @@ pub(super) fn souls_input(
             }
             if counter && heavy_pressed.is_some() {
                 souls.counter_until = 0.0;
+            }
+            // The weapon skill goes to the server, and its cooldown is guessed from the catalog
+            // until the server's `SKILL OK` sets its own. A pose-only skill plays and reports no
+            // hit.
+            if let Some((info, hand)) = skill_pressed.take() {
+                info!("souls: skill {} ({})", info.name, info.id);
+                link.report_skill_start(info.id, hand);
+                super::skill::set_cooldown(info.id, t + info.cd_ms as f32 / 1000.0);
+                super::skill::set_active(Some(super::skill::ActiveSkill {
+                    skill_id: info.id,
+                    action_id: action.0,
+                    started_at: t,
+                    reported: info.pose,
+                }));
             }
         }
         let charges = kit_now
