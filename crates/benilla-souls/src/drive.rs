@@ -409,6 +409,11 @@ pub(super) fn drive_controller(
         }
     }
     souls.drive = track;
+    // The player's own cast or channel plants the feet, unless the server holds a walking cast
+    // (`WALKCAST 1`, S03-01): then the keys move at a walk (`player::walk`).
+    if super::catalyst::casting() && !super::catalyst::walkcast() {
+        drive.axes = Some((0, 0));
+    }
     write_drive(&mut player, drive);
 }
 

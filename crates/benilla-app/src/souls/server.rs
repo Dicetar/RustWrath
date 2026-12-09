@@ -258,7 +258,10 @@ mod tests {
         let inbox = crate::live::var::<Vec<String>>(CAST_INBOX, Vec::new());
         assert_eq!(inbox, vec!["SLOTS\t2\t1\t0\t0:-,0:-".to_owned()]);
         assert!(!tap_addon("RWCASTX\tSLOTS"), "another prefix");
-        assert_eq!(crate::live::var::<Vec<String>>(CAST_INBOX, Vec::new()).len(), 1);
+        assert_eq!(
+            crate::live::var::<Vec<String>>(CAST_INBOX, Vec::new()).len(),
+            1
+        );
     }
 
     #[test]

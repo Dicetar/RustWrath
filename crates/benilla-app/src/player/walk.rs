@@ -91,9 +91,17 @@ mod tests {
 
     #[test]
     fn forced_walk_restores_the_players_own_gait() {
-        assert_eq!(forced_gait(false, true, false), (true, true), "running: walked");
+        assert_eq!(
+            forced_gait(false, true, false),
+            (true, true),
+            "running: walked"
+        );
         assert_eq!(forced_gait(true, true, true), (true, true), "held");
-        assert_eq!(forced_gait(true, false, true), (false, false), "the run comes back");
+        assert_eq!(
+            forced_gait(true, false, true),
+            (false, false),
+            "the run comes back"
+        );
         assert_eq!(
             forced_gait(true, true, false),
             (true, false),

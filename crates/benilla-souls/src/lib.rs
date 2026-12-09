@@ -35,6 +35,7 @@
 //!   was read from, and (on its own switch) locomotion plays the ER idle, walk, run, sprint,
 //!   crouch and airborne loops.
 
+mod catalyst;
 mod controls;
 mod drive;
 mod haste;
@@ -135,6 +136,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, input::grip_toggle);
     live::run(world, input::grip_stow);
     live::run(world, input::souls_input);
+    live::run(world, catalyst::cast_slots);
     live::run(world, ranged::ranged_stance);
     live::run(world, ranged::arrow_flight);
     live::run(world, benilla_app::souls::bolts::fly_loose_bolts);

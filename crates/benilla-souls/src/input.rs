@@ -708,6 +708,7 @@ pub(super) fn souls_input(
         && moving
         && held_for >= SPRINT_AFTER_SECONDS
         && has_stamina
+        && !super::catalyst::casting()
     {
         info!("souls: sprint");
         souls.sprinting = true;
@@ -889,6 +890,8 @@ pub(super) fn souls_input(
             .map(|row| row.id)
     } else if dodge_press {
         rolled = true;
+        // A roll ends the player's own cast ([`super::catalyst`]).
+        benilla_app::live::set_var(super::catalyst::ROLLED, true);
         match kit_now {
             // Under a lock or the ranged aim the drive turns the body to the held direction
             // (`drive::ROLL_YAW`), so any held key is the front roll, in any of eight
@@ -906,6 +909,15 @@ pub(super) fn souls_input(
             }
             None => Some(stock_press(Press::Dodge)),
         }
+    } else if input.just_pressed(binds.heavy) && super::catalyst::wants_cast() {
+        // A catalyst in hand and a spell in the selected slot: the heavy casts it
+        // ([`super::catalyst`]). Sent even on a cooldown (the server says so); no kit heavy
+        // starts in its place.
+        benilla_app::live::set_var(super::catalyst::PRESS, true);
+        None
+    } else if super::catalyst::casting() {
+        // No swing during the player's own cast or channel: only a roll ends it.
+        None
     } else if !melee {
         None
     } else if input.just_pressed(binds.light) {
