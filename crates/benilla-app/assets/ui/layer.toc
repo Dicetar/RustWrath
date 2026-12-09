@@ -35,3 +35,5 @@ HiddenSlots.xml
 JunkBag.xml
 # RustWrath's Anvil window, the forging minigame (`/forge` and `.forge`).
 Forge.xml
+# RustWrath's generic server-driven panel: a window the server describes (vendors, boards, menus).
+ServerPanel.xml
