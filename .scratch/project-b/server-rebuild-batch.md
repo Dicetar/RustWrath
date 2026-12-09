@@ -11,6 +11,38 @@ HEAD `5e741c3`). It carries many uncommitted local edits, including `Unit.cpp` (
 Preserve them: edit on top, never reset, stash or switch branches there. The server source is
 read-only unless the owner assigns the batch.
 
+## Next owner build: the S02 batch (2026-12-09)
+
+The hotpatch-only rule is lifted for this batch (`docs/architecture/server-rebuild-1.md`). Batch 1
+(S01-02, S01-03 with S01-07, S01-04, S01-05, S02-01) was built and deployed on 2026-12-09 12:37
+(`integrations/server/README.md`), so only the S02 patches below are unbuilt. All are on `main`
+under `integrations/server/patches/`. Apply them to the live source in this order:
+
+| # | core (`patches/core/`) | mod-ale (`patches/mod-ale/`) |
+|---|---|---|
+| 1 | S02-02-item-instance-data | S02-02-item-instance-data |
+| 2 | S02-03-custom-stats | S02-03-custom-stats |
+| 3 | S02-04-souls-server-checks | S02-04-souls-server-checks |
+| 4 | S02-05-live-table-reloads | - |
+
+The modules are separate trees; each column is in order. Dependencies: S02-03 after S02-02,
+S02-04 after S02-03 (and S01-02, already deployed). S02-05 is core only.
+
+Not server-exe work: S02-06 (Junk Bag journal) and S02-07 (server panel) are ALE Lua, and S02-07
+also needs a client build.
+
+Characters-DB SQL before the new exe starts (back up the DB first), from
+`integrations/server/mod-rustwrath/data/sql/db-characters/updates/`, in this order:
+
+1. `2026_12_09_01_rustwrath_item_data.sql` (S02-02 table)
+2. `2026_12_09_02_rustwrath_item_data_stats.sql` (S02-03 ALTER)
+
+(The S01-05 affix table went in with batch 1.) The stores are read once at startup: a missing
+table logs an SQL error and leaves the store empty.
+
+Then: back up `worldserver.exe`, its PDB and the world/characters DBs; build; replace the exe;
+restart. Check rw_native against the new exe first (S01-09) - it gates on struct layouts.
+
 ## Deployed 2026-11-17
 
 Rebuild of 2026-11-17 01:47 (`state\ale-melee-build3.log`, 32 min, no errors), staged and
