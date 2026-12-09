@@ -2,8 +2,9 @@
 -- Run:  python run_lua_test.py weapon_skills_test.lua ../rustwrath_weapon_skills.lua
 local LOG = {}
 function PrintInfo(s) LOG[#LOG + 1] = s end
-function RegisterPlayerEvent() end
-function CreateLuaEvent(fn) end
+local HANDLERS = {}
+function RegisterPlayerEvent(ev, fn) HANDLERS[ev] = HANDLERS[ev] or {}; table.insert(HANDLERS[ev], fn) end
+function CreateLuaEvent(fn) fn() end
 function CharDBQuery() return nil end
 function WorldDBQuery() return nil end
 -- the movesets script is not loaded: stand in for its group lookup
@@ -81,4 +82,96 @@ assert(common > 70)
 row = { skill = 0, attunement = 0 }
 rw_weapon_traits_on_roll.weapon_skills(p, item{}, row, 0)
 assert(row.skill == 0 and row.attunement == 0)
+
+-- Task 4: catalog rows, promoted kills, named stones, backfill ---------------------------------
+local SENT, SQL = {}, {}
+function rw_native_send_row(pl, kind, id, fields) SENT[#SENT + 1] = { kind = kind, id = id, fields = fields } end
+function CharDBExecute(s) SQL[#SQL + 1] = s end
+local ROWS, RESENT = {}, {}
+function rw_weapon_traits(guid) return ROWS[guid] end
+function rw_weapon_traits_send(pl, it) RESENT[#RESENT + 1] = it:GetGUIDLow() end
+local function count(kind) local n = 0 for _, r in ipairs(SENT) do if r.kind == kind then n = n + 1 end end return n end
+
+local NEXT_GUID, GIVEN, MSGS = 5000, {}, {}
+local function full_player(held)
+    local pl = player{ level = 80, guid = 7 }
+    function pl:GetGUID() return 7 end
+    function pl:GetItemByPos(bag, slot) if bag == 255 then return held[slot] end end
+    function pl:AddItem(entry, n)
+        NEXT_GUID = NEXT_GUID + 1
+        GIVEN[#GIVEN + 1] = { entry = entry, guid = NEXT_GUID }
+        return { GetGUIDLow = function() return NEXT_GUID end }
+    end
+    function pl:SendBroadcastMessage(t) MSGS[#MSGS + 1] = t end
+    return pl
+end
+
+-- backfill: a grouped weapon with a moveset and no skill is rolled, saved and resent
+local old_item = { group = "poles", guid = 900, GetGUIDLow = function() return 900 end }
+local fresh_item = { group = "poles", guid = 901, GetGUIDLow = function() return 901 end }
+local plain = { guid = 902, GetGUIDLow = function() return 902 end }
+ROWS[900] = { item_guid = 900, moveset = "pole-a", moves = "", origin = 0, skill = 0, attunement = 0 }
+ROWS[901] = { item_guid = 901, moveset = "pole-a", moves = "", origin = 0, skill = 3, attunement = 1 }
+local pl = full_player{ [15] = old_item, [16] = fresh_item, [17] = plain }
+for _, h in ipairs(HANDLERS[3]) do h(3, pl) end
+assert(count("weapon_skill") == 13, "13 skill rows, got " .. count("weapon_skill"))
+assert(count("weapon_attunement") == 11, "11 attunement rows")
+for _, r in ipairs(SENT) do
+    if r.kind == "weapon_skill" and r.id == 3 then
+        local f = {} for _, kv in ipairs(r.fields) do f[kv[1]] = kv[2] end
+        assert(f.name == "Bulwark" and f.clip == "GuardCounter" and f.cd == 20000 and f.kind == "common" and f.pose == "1")
+    end
+    if r.kind == "weapon_skill" and r.id == 1 then
+        local f = {} for _, kv in ipairs(r.fields) do f[kv[1]] = kv[2] end
+        assert(f.pose == "0")
+    end
+end
+assert(ROWS[900].skill > 0 and W.fits(ROWS[900].skill, "poles"), "backfilled skill")
+assert(#RESENT == 1 and RESENT[1] == 900, "only the unrolled weapon is resent")
+assert(ROWS[901].skill == 3 and ROWS[902] == nil)
+assert(SQL[1]:find("REPLACE INTO rw_weapon_traits", 1, true) and SQL[1]:find("900", 1, true))
+-- level up resends the catalog
+local before = count("weapon_skill")
+for _, h in ipairs(HANDLERS[13]) do h(13, pl) end
+assert(count("weapon_skill") == before + 13)
+-- equip backfills that item
+ROWS[903] = { item_guid = 903, moveset = "pole-a", moves = "", origin = 0, skill = 0, attunement = 0 }
+local eq = { group = "poles", GetGUIDLow = function() return 903 end }
+for _, h in ipairs(HANDLERS[29]) do h(29, pl, eq) end
+assert(ROWS[903].skill > 0 and RESENT[#RESENT] == 903)
+
+-- kill: a promoted creature drops a named stone (random stubbed to 0) and marks the kill
+local real_random = math.random
+math.random = function(a, b) if a then return a end return 0 end
+RUSTWRATH_SOULS_BOSSES = { promoted = { ["guid-boss"] = true } }
+local function creature(guid, ctype, elite)
+    return { GetGUID = function() return guid end, GetCreatureType = function() return ctype end,
+        IsElite = function() return elite end }
+end
+SQL = {}
+for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-boss", 4, false)) end
+assert(#GIVEN == 1 and (GIVEN[1].entry == 861022 or GIVEN[1].entry == 861023), "one named stone")
+assert(W.recent_promoted_kill[7] and os.time() - W.recent_promoted_kill[7] <= 1)
+assert(#SQL == 1 and SQL[1]:find("REPLACE INTO rw_weapon_traits", 1, true)
+    and SQL[1]:find(tostring(GIVEN[1].guid), 1, true) and SQL[1]:find("''", 1, true), SQL[1])
+assert(#MSGS == 1)
+-- an elite that is not promoted: 4 % chance, random 0 drops; a plain creature never drops
+for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-x", 6, true)) end
+assert(#GIVEN == 2)
+for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-y", 6, false)) end
+assert(#GIVEN == 2)
+-- a creature type in no pool drops nothing
+for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-boss", 10, false)) end
+assert(#GIVEN == 2)
+math.random = real_random
+-- the on-roll hook gives a named skill within 120 s of the kill
+row = {}
+rw_weapon_traits_on_roll.weapon_skills(pl, item{ group = "poles" }, row, 0)
+assert(W.SKILLS[row.skill].kind == "named")
+
+-- give_named_stone writes the row readable through the cache when present
+ROWS[NEXT_GUID + 1] = { item_guid = NEXT_GUID + 1, moveset = "x", moves = "", origin = 0, skill = 0, attunement = 0 }
+local stone = W.give_named_stone(pl, "attunement", 6)
+assert(stone and GIVEN[#GIVEN].entry == 861023)
+assert(ROWS[stone:GetGUIDLow()].attunement == 6 and ROWS[stone:GetGUIDLow()].moveset == "")
 print("weapon_skills_test: OK")

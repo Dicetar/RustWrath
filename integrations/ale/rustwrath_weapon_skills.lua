@@ -631,4 +631,143 @@ rw_weapon_traits_on_roll.weapon_skills = function(player, item, row, origin)
     row.attunement = W.roll_attunement()
 end
 
+-- Catalog rows ------------------------------------------------------------------------------
+
+-- Every skill and attunement to the client (login and level up).
+function W.send_catalog(player)
+    if type(rw_native_send_row) ~= "function" then return end
+    for id = 1, #W.SKILLS do
+        local s = W.SKILLS[id]
+        local pose = (s.buff and s.mv == 0) and "1" or "0"
+        rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", s.clip },
+            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose } })
+    end
+    for id = 0, 10 do
+        local a = W.ATTUNEMENTS[id]
+        rw_native_send_row(player, "weapon_attunement", id, { { "name", a.name }, { "desc", a.desc } })
+    end
+end
+
+-- Rows ----------------------------------------------------------------------------------------
+
+local EV_LOGIN, EV_KILL, EV_LEVEL, EV_EQUIP = 3, 7, 13, 29
+local STONE_SKILL, STONE_ATTUNEMENT = 861022, 861023
+local ORIGIN_STONE = 2
+local DROP_ELITE, DROP_PROMOTED = 0.04, 0.25
+
+-- Writes the row and keeps the movesets script's cached row in step.
+local function write_row(row)
+    CharDBExecute(string.format("REPLACE INTO rw_weapon_traits (item_guid, moveset, moves, origin, skill,"
+        .. " attunement) VALUES (%d, '%s', '%s', %d, %d, %d)", row.item_guid, row.moveset or "",
+        row.moves or "", row.origin or 0, row.skill or 0, row.attunement or 0))
+    local cached = type(rw_weapon_traits) == "function" and rw_weapon_traits(row.item_guid) or nil
+    if cached and cached ~= row then
+        cached.moveset, cached.moves, cached.origin = row.moveset, row.moves, row.origin
+        cached.skill, cached.attunement = row.skill, row.attunement
+    end
+end
+
+-- A named stone: kind "skill" or "attunement". Returns the item, nil when it was not added.
+function W.give_named_stone(player, kind, id)
+    local entry = kind == "skill" and STONE_SKILL or STONE_ATTUNEMENT
+    local item = player:AddItem(entry, 1)
+    if not item then return nil end
+    write_row({ item_guid = item:GetGUIDLow(), moveset = "", moves = "", origin = ORIGIN_STONE,
+        skill = kind == "skill" and id or 0, attunement = kind == "attunement" and id or 0 })
+    return item
+end
+
+-- A grouped weapon with a moveset and no skill yet is rolled, saved and resent.
+local function backfill(player, item)
+    if type(rw_weapon_group) ~= "function" or type(rw_weapon_traits) ~= "function" then return end
+    local group = rw_weapon_group(item)
+    if not group then return end
+    local row = rw_weapon_traits(item:GetGUIDLow())
+    if not row or (row.moveset or "") == "" or (tonumber(row.skill) or 0) ~= 0 then return end
+    row.skill = W.roll_skill(group, false)
+    row.attunement = W.roll_attunement()
+    write_row(row)
+    rw_weapon_traits_send(player, item)
+end
+
+-- Everything the player holds: worn, backpack, bags, bank, bank bags.
+local function each_item(player, fn)
+    local function at(bag, slot)
+        local item = player:GetItemByPos(bag, slot)
+        if item then fn(item) end
+    end
+    for slot = 0, 66 do at(255, slot) end
+    for _, range in ipairs({ { 19, 22 }, { 67, 73 } }) do
+        for bag = range[1], range[2] do
+            local b = player:GetItemByPos(255, bag)
+            if b and b:IsBag() then
+                for slot = 0, b:GetBagSize() - 1 do at(bag, slot) end
+            end
+        end
+    end
+end
+
+local function on_login(_, player)
+    local pguid = player:GetGUID()
+    -- Half a second later: the movesets login handler has loaded and rolled the rows by then.
+    CreateLuaEvent(function()
+        local p = type(GetPlayerByGUID) == "function" and GetPlayerByGUID(pguid) or player
+        if not p then return end
+        W.send_catalog(p)
+        each_item(p, function(item) backfill(p, item) end)
+    end, 500, 1)
+end
+
+-- Stone pool keys whose types contain the creature type, sorted for a stable pick.
+local function pools_for(ctype)
+    local keys = {}
+    for key, pool in pairs(W.STONE_POOLS) do
+        for _, t in ipairs(pool.types) do
+            if t == ctype then keys[#keys + 1] = key break end
+        end
+    end
+    table.sort(keys)
+    return keys
+end
+
+local function on_kill(_, player, killed)
+    if not killed then return end
+    local chance = 0
+    if killed.IsElite and killed:IsElite() then chance = DROP_ELITE end
+    local B = RUSTWRATH_SOULS_BOSSES
+    if B then
+        local ck = tostring(killed:GetGUID())
+        if (B.promoted and B.promoted[ck]) or (type(B.killed) == "function" and B.killed(ck)) then
+            chance = DROP_PROMOTED
+            W.recent_promoted_kill[player:GetGUIDLow()] = os.time()
+        end
+    end
+    if chance <= 0 or math.random() >= chance then return end
+    local keys = pools_for(killed:GetCreatureType())
+    if #keys == 0 then return end
+    local kind, id = string.match(keys[math.random(#keys)], "^(%a+):(%d+)$")
+    id = tonumber(id)
+    if not kind or not id then return end
+    if W.give_named_stone(player, kind, id) then
+        local name = kind == "skill" and W.SKILLS[id].name or W.ATTUNEMENTS[id].name
+        player:SendBroadcastMessage("You found a " .. name .. " "
+            .. (kind == "skill" and "Skill" or "Attunement") .. " Stone.")
+    end
+end
+
+local function guarded(name, fn)
+    return function(...)
+        local ok, err = pcall(fn, ...)
+        if not ok then trace("%s failed: %s", name, tostring(err)) end
+        return nil
+    end
+end
+
+RegisterPlayerEvent(EV_LOGIN, guarded("login", on_login))
+RegisterPlayerEvent(EV_LEVEL, guarded("level", function(_, player) W.send_catalog(player) end))
+RegisterPlayerEvent(EV_EQUIP, guarded("equip", function(_, player, item)
+    if item then backfill(player, item) end
+end))
+RegisterPlayerEvent(EV_KILL, guarded("kill", on_kill))
+
 RUSTWRATH_WEAPON_SKILLS = W
