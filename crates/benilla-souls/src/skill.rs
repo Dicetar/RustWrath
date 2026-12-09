@@ -10,6 +10,7 @@
 
 use benilla_app::live;
 
+use super::Instance;
 use crate::net::ObjectStore;
 
 /// Live-store name of the skill in flight (`Option<ActiveSkill>`).
@@ -24,26 +25,88 @@ pub(super) const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// The skill's action must be running this soon after its press, or the skill is over: the frame
 /// it starts may not show it running yet.
 const START_GRACE_SECONDS: f32 = 0.25;
+/// The server takes a `SKILL_HIT` this long after its `SKILL_START` at most; a later window of
+/// the skill reports nothing.
+const HIT_SECONDS: f32 = 3.0;
 
 benilla_app::live_state! {
     /// A skill pressed and sent (`SKILL_START`): its catalog id, the kit action playing it, when
     /// it was pressed (app seconds), and whether its hit was reported (or needs none: a pose, or
-    /// a skill the server refused).
+    /// a skill the server refused). `instance_started` is the running instance's start tick
+    /// ([`Instance::started`]), latched the first frame the action runs: a later instance of the
+    /// same action (a heavy pressed during a skill that fell back to `Heavy1`) is not the skill.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(crate) struct ActiveSkill {
         pub(crate) skill_id: u32,
         pub(crate) action_id: u32,
+        pub(crate) instance_started: Option<u64>,
         pub(crate) started_at: f32,
         pub(crate) reported: bool,
     }
 }
 
 benilla_app::live_state! {
-    /// One skill's cooldown: when it ends, app seconds.
+    /// One skill's cooldown: when it ends and how long it is in all, seconds (the server's
+    /// length once its `SKILL OK` came, the catalog's before).
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(crate) struct SkillCooldown {
         pub(crate) skill_id: u32,
         pub(crate) ends_at: f32,
+        pub(crate) total: f32,
+    }
+}
+
+/// What a striking hit window of the running action reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkillReport {
+    /// The skill's first striking window: `SKILL_HIT`.
+    Skill,
+    /// A window of the skill that is not its hit (later windows, a pose, a refused skill, a
+    /// window past [`HIT_SECONDS`]): the server lands the skill alone.
+    Nothing,
+    /// Not the skill: a plain `HIT`.
+    Plain,
+}
+
+/// What a window of `running` struck at `now` reports, with `active` the skill in flight
+/// (latched to its instance by [`tracked`]).
+pub(crate) fn skill_report(
+    active: Option<&ActiveSkill>,
+    running: Instance,
+    now: f32,
+) -> SkillReport {
+    let Some(skill) = active else {
+        return SkillReport::Plain;
+    };
+    if skill.action_id != running.id.0 || skill.instance_started != Some(running.started) {
+        return SkillReport::Plain;
+    }
+    if skill.reported || now - skill.started_at > HIT_SECONDS {
+        SkillReport::Nothing
+    } else {
+        SkillReport::Skill
+    }
+}
+
+/// The skill in flight after a frame with `running` running at `now`: latched to the first
+/// instance of its action that runs inside the start grace, and over once a different instance
+/// (or nothing) runs, or nothing ran inside the grace.
+pub(crate) fn tracked(
+    skill: ActiveSkill,
+    running: Option<Instance>,
+    now: f32,
+) -> Option<ActiveSkill> {
+    let ours = running.filter(|instance| instance.id.0 == skill.action_id);
+    match (skill.instance_started, ours) {
+        (None, Some(instance)) if now - skill.started_at <= START_GRACE_SECONDS => {
+            Some(ActiveSkill {
+                instance_started: Some(instance.started),
+                ..skill
+            })
+        }
+        (None, _) if now - skill.started_at <= START_GRACE_SECONDS => Some(skill),
+        (Some(started), Some(instance)) if instance.started == started => Some(skill),
+        _ => None,
     }
 }
 
@@ -99,12 +162,12 @@ pub(super) fn set_active(skill: Option<ActiveSkill>) {
     live::set_var(ACTIVE, skill);
 }
 
-/// The skill in flight is over unless `running` (the running kit action's id) is its action, once
-/// its start grace at `now` is past.
-pub(super) fn end_unless_running(running: Option<u32>, now: f32) {
+/// Latch the skill in flight to its running instance, or end it ([`tracked`]).
+pub(super) fn track(running: Option<Instance>, now: f32) {
     if let Some(skill) = active() {
-        if running != Some(skill.action_id) && now - skill.started_at > START_GRACE_SECONDS {
-            set_active(None);
+        let next = tracked(skill, running, now);
+        if next != Some(skill) {
+            set_active(next);
         }
     }
 }
@@ -117,22 +180,26 @@ pub(super) fn spend(skill_id: u32) {
     }
 }
 
-/// When skill `id`'s cooldown ends, if it has one.
-pub(super) fn cooldown_end(id: u32) -> Option<f32> {
+/// Skill `id`'s cooldown, if it has one.
+pub(super) fn cooldown(id: u32) -> Option<SkillCooldown> {
     live::with_var(COOLDOWN, |list: &mut Vec<SkillCooldown>| {
-        list.iter()
-            .find(|cooldown| cooldown.skill_id == id)
-            .map(|cooldown| cooldown.ends_at)
+        list.iter().find(|cooldown| cooldown.skill_id == id).copied()
     })
 }
 
-/// Skill `id`'s cooldown ends at `ends_at` (app seconds).
-pub(super) fn set_cooldown(id: u32, ends_at: f32) {
+/// When skill `id`'s cooldown ends, if it has one.
+pub(super) fn cooldown_end(id: u32) -> Option<f32> {
+    cooldown(id).map(|cooldown| cooldown.ends_at)
+}
+
+/// Skill `id`'s cooldown of `total` seconds ends at `ends_at` (app seconds).
+pub(super) fn set_cooldown(id: u32, ends_at: f32, total: f32) {
     live::with_var(COOLDOWN, |list: &mut Vec<SkillCooldown>| {
         list.retain(|cooldown| cooldown.skill_id != id);
         list.push(SkillCooldown {
             skill_id: id,
             ends_at,
+            total,
         });
     });
 }
@@ -156,6 +223,91 @@ pub(super) fn refuse(now: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_combat_core::ActionId;
+
+    fn instance(id: u32, started: u64) -> Instance {
+        Instance {
+            id: ActionId(id),
+            started,
+        }
+    }
+
+    /// Skill 6 on action 116 (`Heavy1`), pressed at 10 s, its instance started at tick 500.
+    fn skill() -> ActiveSkill {
+        ActiveSkill {
+            skill_id: 6,
+            action_id: 116,
+            instance_started: Some(500),
+            started_at: 10.0,
+            reported: false,
+        }
+    }
+
+    /// The skill's own instance reports `SKILL_HIT` once, inside its time; everything else
+    /// is a plain `HIT`.
+    #[test]
+    fn a_window_reports_the_skill_only_for_its_own_instance() {
+        let own = instance(116, 500);
+        assert_eq!(
+            skill_report(None, own, 10.5),
+            SkillReport::Plain,
+            "plain swing"
+        );
+        assert_eq!(
+            skill_report(Some(&skill()), instance(117, 500), 10.5),
+            SkillReport::Plain,
+            "another action"
+        );
+        assert_eq!(skill_report(Some(&skill()), own, 10.5), SkillReport::Skill);
+        let reported = ActiveSkill {
+            reported: true,
+            ..skill()
+        };
+        // A later window, a pose (pressed reported) and a refused skill (spent) alike.
+        assert_eq!(
+            skill_report(Some(&reported), own, 10.8),
+            SkillReport::Nothing
+        );
+        assert_eq!(
+            skill_report(Some(&skill()), instance(116, 900), 10.8),
+            SkillReport::Plain,
+            "a new instance of the same action"
+        );
+        assert_eq!(
+            skill_report(Some(&skill()), own, 13.5),
+            SkillReport::Nothing,
+            "past the server's window"
+        );
+    }
+
+    /// The skill latches to its first running instance and ends when another runs.
+    #[test]
+    fn the_skill_latches_its_instance_and_ends_with_it() {
+        let pressed = ActiveSkill {
+            instance_started: None,
+            ..skill()
+        };
+        assert_eq!(
+            tracked(pressed, None, 10.1),
+            Some(pressed),
+            "inside the grace"
+        );
+        assert_eq!(tracked(pressed, None, 10.5), None, "never ran");
+        assert_eq!(
+            tracked(pressed, Some(instance(116, 500)), 10.1),
+            Some(skill())
+        );
+        assert_eq!(
+            tracked(skill(), Some(instance(116, 500)), 11.0),
+            Some(skill())
+        );
+        assert_eq!(
+            tracked(skill(), Some(instance(116, 900)), 11.0),
+            None,
+            "a buffered Heavy1 is not the skill"
+        );
+        assert_eq!(tracked(skill(), None, 11.0), None);
+    }
 
     /// A press waits out its cooldown and needs the mana; with no mana pool it is free.
     #[test]

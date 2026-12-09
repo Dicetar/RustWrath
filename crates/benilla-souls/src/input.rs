@@ -1077,10 +1077,13 @@ pub(super) fn souls_input(
             if let Some((info, hand)) = skill_pressed.take() {
                 info!("souls: skill {} ({})", info.name, info.id);
                 link.report_skill_start(info.id, hand);
-                super::skill::set_cooldown(info.id, t + info.cd_ms as f32 / 1000.0);
+                let total = info.cd_ms as f32 / 1000.0;
+                super::skill::set_cooldown(info.id, t + total, total);
+                // Its instance is latched the first frame it runs (`skill::track`).
                 super::skill::set_active(Some(super::skill::ActiveSkill {
                     skill_id: info.id,
                     action_id: action.0,
+                    instance_started: None,
                     started_at: t,
                     reported: info.pose,
                 }));

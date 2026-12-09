@@ -1075,7 +1075,8 @@ pub(super) fn drive_link(
             // chip, and the clip plays on with no hit reported (the server lands nothing).
             Inbound::Skill { id, reply } => match reply {
                 SkillReply::Ok(cd_ms) => {
-                    super::skill::set_cooldown(id, t + cd_ms as f32 / 1000.0);
+                    let total = cd_ms as f32 / 1000.0;
+                    super::skill::set_cooldown(id, t + total, total);
                 }
                 SkillReply::No(reason) => {
                     info!("souls link: skill {id} refused ({reason})");

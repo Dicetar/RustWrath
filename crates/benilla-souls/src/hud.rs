@@ -119,15 +119,15 @@ fn skill_chip_color(refused: bool, mana_short: bool) -> Color {
     }
 }
 
-/// The share of a `cd_ms` cooldown ending at `ends_at` still to run at `now`, `0..=1`.
-fn cooldown_left(now: f32, ends_at: Option<f32>, cd_ms: u32) -> f32 {
-    let Some(left) = ends_at.map(|end| end - now).filter(|left| *left > 0.0) else {
+/// The share of `cooldown` (its end and its length, seconds) still to run at `now`, `0..=1`.
+fn cooldown_left(now: f32, cooldown: Option<super::skill::SkillCooldown>) -> f32 {
+    let Some(cooldown) = cooldown.filter(|cooldown| cooldown.ends_at > now) else {
         return 0.0;
     };
-    if cd_ms == 0 {
+    if cooldown.total <= 0.0 {
         return 1.0;
     }
-    (left / (cd_ms as f32 / 1000.0)).clamp(0.0, 1.0)
+    ((cooldown.ends_at - now) / cooldown.total).clamp(0.0, 1.0)
 }
 
 /// Spawn the skill chip, hidden; [`drive_hud`] shows and fills it.
@@ -667,7 +667,7 @@ pub(super) fn drive_hud(
         let (mana, max_mana, level) = super::skill::mana_and_level(store);
         let refused = t - super::skill::refused_at() < super::skill::REFUSAL_FLASH_SECONDS;
         let frame = skill_chip_color(refused, super::skill::mana_short(mana, max_mana, level));
-        let left = cooldown_left(t, super::skill::cooldown_end(skill.id), skill.cd_ms);
+        let left = cooldown_left(t, super::skill::cooldown(skill.id));
         for (chip, mut node, mut color, mut visibility) in &mut chips {
             match chip {
                 SkillChip::Frame => {

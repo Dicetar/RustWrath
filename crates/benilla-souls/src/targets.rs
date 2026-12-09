@@ -379,11 +379,9 @@ pub(super) fn resolve_hits(
         return;
     }
     let running = current_kit(&kit, &profiles).and_then(|kit| running_action(kit, &playback));
-    // The weapon skill in flight ends with its action.
-    super::skill::end_unless_running(
-        running.as_ref().map(|(instance, ..)| instance.id.0),
-        time.elapsed_secs(),
-    );
+    // The weapon skill in flight latches to its action's instance, and ends with it.
+    let now = time.elapsed_secs();
+    super::skill::track(running.as_ref().map(|(instance, ..)| *instance), now);
     let Some((instance, action, frame)) = running.filter(|(_, action, _)| !action.hits.is_empty())
     else {
         souls.swing = SwingTrack::default();
@@ -468,16 +466,20 @@ pub(super) fn resolve_hits(
             } else {
                 super::server::swing_hand(&action.name, index, kit.dual_wielding())
             };
-            // The weapon skill's action: its first striking window is the skill's `SKILL_HIT`,
-            // and the server lands the skill alone, so its later windows (and a pose's, or a
-            // refused skill's) report nothing.
-            match super::skill::active().filter(|skill| skill.action_id == instance.id.0) {
-                Some(skill) if !skill.reported => {
-                    link.report_skill_hit(skill.skill_id, &guids, kit.two_handing());
-                    super::skill::spend(skill.skill_id);
+            // The weapon skill's instance: its first striking window is the skill's
+            // `SKILL_HIT`, and the server lands the skill alone, so its later windows (and a
+            // pose's, a refused skill's or a late one's) report nothing.
+            let skill = super::skill::active();
+            match super::skill::skill_report(skill.as_ref(), instance, now) {
+                super::skill::SkillReport::Skill => {
+                    let id = skill.map_or(0, |skill| skill.skill_id);
+                    link.report_skill_hit(id, &guids, kit.two_handing());
+                    super::skill::spend(id);
                 }
-                Some(_) => {}
-                None => link.report_hit(hit.motion_value.0, &guids, kit.two_handing(), hand),
+                super::skill::SkillReport::Nothing => {}
+                super::skill::SkillReport::Plain => {
+                    link.report_hit(hit.motion_value.0, &guids, kit.two_handing(), hand);
+                }
             }
         }
     }
