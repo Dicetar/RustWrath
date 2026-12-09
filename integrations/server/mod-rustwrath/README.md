@@ -11,6 +11,7 @@ function needs to know: it calls each feature's own `Add...Scripts()`.
 | Item affix rows for the RustWrath client | S01-05 | `src/mod_rustwrath_item_affix.*` |
 | Item instance rows (grade, maker, item level bonus) | S02-02 | `src/mod_rustwrath_item_data.*` |
 | The shared `RWROW` sender (channel, else whisper) | S02-02 | `src/mod_rustwrath_rows.*` |
+| Custom stat rows and the equipped-item stat source | S02-03 | `src/mod_rustwrath_stats.*` |
 
 SQL lives in `data/sql/db-characters/{base,updates}/` in the AzerothCore module convention. The
 module's tables must be created **before** the worldserver that uses them starts:

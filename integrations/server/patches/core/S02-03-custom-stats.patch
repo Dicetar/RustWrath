@@ -1,0 +1,395 @@
+From 5e51a4c785aeffe0d1c825b36bae2d16b833a64f Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:22:58 +0100
+Subject: [PATCH] S02-03: RustWrath custom unit stats and item stat fields
+
+---
+ .../Implementation/CharacterDatabase.cpp      |   4 +-
+ src/server/game/Entities/Item/Item.cpp        |  21 +++
+ src/server/game/Entities/Item/Item.h          |  19 ++-
+ src/server/game/RustWrath/RWStats.cpp         | 156 ++++++++++++++++++
+ src/server/game/RustWrath/RWStats.h           | 103 ++++++++++++
+ 5 files changed, 298 insertions(+), 5 deletions(-)
+ create mode 100644 src/server/game/RustWrath/RWStats.cpp
+ create mode 100644 src/server/game/RustWrath/RWStats.h
+
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.cpp b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+index 4ef68e4..450ff69 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.cpp
++++ b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+@@ -147,8 +147,8 @@ void CharacterDatabaseConnection::DoPrepareStatements()
+     PrepareStatement(CHAR_INS_ITEM_INSTANCE_AFFIX, "INSERT INTO item_instance_affix (item_guid, idx, enchant) VALUES (?, ?, ?)", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX, "DELETE FROM item_instance_affix WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER, "DELETE ia FROM item_instance_affix ia JOIN item_instance ii ON ii.guid = ia.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
+-    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_DATA_ALL, "SELECT item_guid, grade, maker_guid, item_level_bonus FROM item_instance_data", CONNECTION_SYNCH);
+-    PrepareStatement(CHAR_REP_ITEM_INSTANCE_DATA, "REPLACE INTO item_instance_data (item_guid, grade, maker_guid, item_level_bonus) VALUES (?, ?, ?, ?)", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_DATA_ALL, "SELECT item_guid, grade, maker_guid, item_level_bonus, stat_poise, stat_souls_stamina, stat_craft_focus FROM item_instance_data", CONNECTION_SYNCH);
++    PrepareStatement(CHAR_REP_ITEM_INSTANCE_DATA, "REPLACE INTO item_instance_data (item_guid, grade, maker_guid, item_level_bonus, stat_poise, stat_souls_stamina, stat_craft_focus) VALUES (?, ?, ?, ?, ?, ?, ?)", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_DATA, "DELETE FROM item_instance_data WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_DATA_BY_OWNER, "DELETE id FROM item_instance_data id JOIN item_instance ii ON ii.guid = id.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_UPD_GIFT_OWNER, "UPDATE character_gifts SET guid = ? WHERE item_guid = ?", CONNECTION_ASYNC);
+diff --git a/src/server/game/Entities/Item/Item.cpp b/src/server/game/Entities/Item/Item.cpp
+index 203f135..6845bb9 100644
+--- a/src/server/game/Entities/Item/Item.cpp
++++ b/src/server/game/Entities/Item/Item.cpp
+@@ -1173,6 +1173,9 @@ void Item::LoadAllInstanceData()
+             data.grade = uint8(grade > 2 ? 2 : grade);
+             data.maker = (*result)[2].Get<uint32>();
+             data.itemLevelBonus = uint16(bonus > 100 ? 100 : bonus);
++            data.statPoise = uint16((*result)[4].Get<uint32>());
++            data.statSoulsStamina = uint16((*result)[5].Get<uint32>());
++            data.statCraftFocus = uint16((*result)[6].Get<uint32>());
+             if (!data.IsEmpty())
+                 _itemInstanceData[itemGuid] = data;
+         } while (result->NextRow());
+@@ -1209,6 +1212,9 @@ void Item::SaveInstanceData(CharacterDatabaseTransaction trans)
+         stmt->SetData(1, uint32(m_instanceData.grade));
+         stmt->SetData(2, uint32(m_instanceData.maker));
+         stmt->SetData(3, uint32(m_instanceData.itemLevelBonus));
++        stmt->SetData(4, uint32(m_instanceData.statPoise));
++        stmt->SetData(5, uint32(m_instanceData.statSoulsStamina));
++        stmt->SetData(6, uint32(m_instanceData.statCraftFocus));
+         trans->Append(stmt);
+     }
+ 
+@@ -1263,6 +1269,9 @@ uint32 Item::GetData(uint8 field) const
+         case ITEM_DATA_GRADE: return m_instanceData.grade;
+         case ITEM_DATA_MAKER: return uint32(m_instanceData.maker);
+         case ITEM_DATA_ITEM_LEVEL_BONUS: return m_instanceData.itemLevelBonus;
++        case ITEM_DATA_STAT_POISE: return m_instanceData.statPoise;
++        case ITEM_DATA_STAT_SOULS_STAMINA: return m_instanceData.statSoulsStamina;
++        case ITEM_DATA_STAT_CRAFT_FOCUS: return m_instanceData.statCraftFocus;
+         default: return 0;
+     }
+ }
+@@ -1285,6 +1294,18 @@ bool Item::SetData(uint8 field, uint32 value)
+                 return false;
+             next.itemLevelBonus = uint16(value);
+             break;
++        case ITEM_DATA_STAT_POISE:
++        case ITEM_DATA_STAT_SOULS_STAMINA:
++        case ITEM_DATA_STAT_CRAFT_FOCUS:
++            if (value > 10000)
++                return false;
++            if (field == ITEM_DATA_STAT_POISE)
++                next.statPoise = uint16(value);
++            else if (field == ITEM_DATA_STAT_SOULS_STAMINA)
++                next.statSoulsStamina = uint16(value);
++            else
++                next.statCraftFocus = uint16(value);
++            break;
+         default:
+             return false;
+     }
+diff --git a/src/server/game/Entities/Item/Item.h b/src/server/game/Entities/Item/Item.h
+index 7b28e24..0869ef8 100644
+--- a/src/server/game/Entities/Item/Item.h
++++ b/src/server/game/Entities/Item/Item.h
+@@ -335,17 +335,30 @@ public:
+         ITEM_DATA_GRADE = 0,
+         ITEM_DATA_MAKER = 1,
+         ITEM_DATA_ITEM_LEVEL_BONUS = 2,
+-        ITEM_DATA_FIELD_COUNT = 3
++        // S02-03: the RustWrath custom stats an item grants while equipped (RustWrath::Stats).
++        ITEM_DATA_STAT_POISE = 3,
++        ITEM_DATA_STAT_SOULS_STAMINA = 4,
++        ITEM_DATA_STAT_CRAFT_FOCUS = 5,
++        ITEM_DATA_FIELD_COUNT = 6
+     };
+     struct ItemInstanceData
+     {
+         uint8 grade = 0;
+         ObjectGuid::LowType maker = 0;
+         uint16 itemLevelBonus = 0;
+-        [[nodiscard]] bool IsEmpty() const { return grade == 0 && maker == 0 && itemLevelBonus == 0; }
++        uint16 statPoise = 0;
++        uint16 statSoulsStamina = 0;
++        uint16 statCraftFocus = 0;
++        [[nodiscard]] bool IsEmpty() const
++        {
++            return grade == 0 && maker == 0 && itemLevelBonus == 0
++                && statPoise == 0 && statSoulsStamina == 0 && statCraftFocus == 0;
++        }
+         [[nodiscard]] bool Equals(ItemInstanceData const& other) const
+         {
+-            return grade == other.grade && maker == other.maker && itemLevelBonus == other.itemLevelBonus;
++            return grade == other.grade && maker == other.maker && itemLevelBonus == other.itemLevelBonus
++                && statPoise == other.statPoise && statSoulsStamina == other.statSoulsStamina
++                && statCraftFocus == other.statCraftFocus;
+         }
+     };
+     [[nodiscard]] ItemInstanceData const& GetInstanceData() const { return m_instanceData; }
+diff --git a/src/server/game/RustWrath/RWStats.cpp b/src/server/game/RustWrath/RWStats.cpp
+new file mode 100644
+index 0000000..9c3672c
+--- /dev/null
++++ b/src/server/game/RustWrath/RWStats.cpp
+@@ -0,0 +1,156 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ */
++
++#include "RWStats.h"
++#include "Unit.h"
++
++#include <algorithm>
++
++namespace RustWrath
++{
++    char const* StatName(Stat stat)
++    {
++        switch (stat)
++        {
++            case Stat::Poise: return "poise";
++            case Stat::SoulsStamina: return "souls_stamina";
++            case Stat::CraftFocus: return "craft_focus";
++            default: return "unknown";
++        }
++    }
++
++    bool StatFromName(std::string const& name, Stat& stat)
++    {
++        if (name == "poise")
++            stat = Stat::Poise;
++        else if (name == "souls_stamina" || name == "stamina")
++            stat = Stat::SoulsStamina;
++        else if (name == "craft_focus" || name == "focus")
++            stat = Stat::CraftFocus;
++        else
++            return false;
++        return true;
++    }
++
++    Stats& Stats::Instance()
++    {
++        static Stats instance;
++        return instance;
++    }
++
++    Stats::Entry* Stats::Find(Unit const* unit)
++    {
++        if (!unit)
++            return nullptr;
++        auto itr = _entries.find(unit->GetGUID().GetRawValue());
++        return itr == _entries.end() ? nullptr : &itr->second;
++    }
++
++    Stats::Entry const* Stats::Find(Unit const* unit) const
++    {
++        if (!unit)
++            return nullptr;
++        auto itr = _entries.find(unit->GetGUID().GetRawValue());
++        return itr == _entries.end() ? nullptr : &itr->second;
++    }
++
++    Stats::Entry& Stats::FindOrCreate(Unit* unit)
++    {
++        return _entries[unit->GetGUID().GetRawValue()];
++    }
++
++    void Stats::Recompute(Entry& entry)
++    {
++        entry.total = entry.base;
++        for (auto const& [source, values] : entry.mods)
++        {
++            for (uint8 i = 0; i < MaxStats; ++i)
++            {
++                int64 sum = int64(entry.total[i]) + values[i];
++                entry.total[i] = int32(std::max<int64>(-1000000, std::min<int64>(1000000, sum)));
++            }
++        }
++    }
++
++    int32 Stats::Get(Unit const* unit, Stat stat) const
++    {
++        if (stat >= Stat::StatCount)
++            return 0;
++        Entry const* entry = Find(unit);
++        return entry ? entry->total[uint8(stat)] : 0;
++    }
++
++    void Stats::SetBase(Unit* unit, Stat stat, int32 value)
++    {
++        if (!unit || stat >= Stat::StatCount)
++            return;
++        Entry& entry = FindOrCreate(unit);
++        entry.base[uint8(stat)] = value;
++        Recompute(entry);
++    }
++
++    void Stats::AddMod(Unit* unit, Stat stat, std::string const& source, int32 amount)
++    {
++        if (!unit || stat >= Stat::StatCount || source.empty())
++            return;
++        Entry& entry = FindOrCreate(unit);
++        if (amount == 0)
++            entry.mods[source][uint8(stat)] = 0;
++        else
++            entry.mods[source][uint8(stat)] = amount;
++        Recompute(entry);
++    }
++
++    void Stats::RemoveMod(Unit* unit, Stat stat, std::string const& source)
++    {
++        Entry* entry = Find(unit);
++        if (!entry || stat >= Stat::StatCount)
++            return;
++        auto itr = entry->mods.find(source);
++        if (itr == entry->mods.end())
++            return;
++        itr->second[uint8(stat)] = 0;
++        Recompute(*entry);
++    }
++
++    void Stats::RemoveSource(Unit* unit, std::string const& source)
++    {
++        Entry* entry = Find(unit);
++        if (!entry || entry->mods.erase(source) == 0)
++            return;
++        Recompute(*entry);
++    }
++
++    void Stats::RemoveSourcePrefix(Unit* unit, std::string const& prefix)
++    {
++        Entry* entry = Find(unit);
++        if (!entry)
++            return;
++        bool removed = false;
++        for (auto itr = entry->mods.begin(); itr != entry->mods.end();)
++        {
++            if (itr->first.compare(0, prefix.size(), prefix) == 0)
++            {
++                itr = entry->mods.erase(itr);
++                removed = true;
++            }
++            else
++                ++itr;
++        }
++        if (removed)
++            Recompute(*entry);
++    }
++
++    void Stats::ClearUnit(Unit const* unit)
++    {
++        if (!unit)
++            return;
++        _entries.erase(unit->GetGUID().GetRawValue());
++    }
++}
+diff --git a/src/server/game/RustWrath/RWStats.h b/src/server/game/RustWrath/RWStats.h
+new file mode 100644
+index 0000000..c74e8e3
+--- /dev/null
++++ b/src/server/game/RustWrath/RWStats.h
+@@ -0,0 +1,103 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ */
++
++#ifndef _RWSTATS_H
++#define _RWSTATS_H
++
++#include "Define.h"
++
++#include <array>
++#include <map>
++#include <string>
++#include <unordered_map>
++
++class Unit;
++
++/**
++ * RustWrath custom unit stats (S02-03): Poise, Souls Stamina and Craft Focus. 3.3.5's unit
++ * update fields are fixed, so these live beside a unit, not in its descriptor: a side table
++ * keyed by the unit's raw guid, in this process only.
++ *
++ * A stat is a base value plus any number of named modifiers, each identified by its source
++ * string. A source replaces its own earlier amount for that stat, so re-applying an item's or
++ * an aura's modifier is idempotent; removing the source takes it back out:
++ *
++ *   item:<item guid>        from the item's instance data, applied by mod-rustwrath on equip
++ *   aura:<spell>:<effect>   from a Lua aura script (mod-ale)
++ *   lua:<name>              from anything else in Lua
++ *
++ * The table is touched on the world thread only (equip, aura, Lua calls, logout), so it has no
++ * lock. mod-rustwrath sends the totals to the RustWrath client when they change; the client
++ * shows them on the character sheet and the Souls HUD.
++ */
++namespace RustWrath
++{
++    enum class Stat : uint8
++    {
++        Poise = 0,
++        SoulsStamina = 1,
++        CraftFocus = 2,
++        StatCount = 3
++    };
++
++    constexpr uint8 MaxStats = uint8(Stat::StatCount);
++
++    /// The lower-case wire name of a stat ("poise", "souls_stamina", "craft_focus").
++    char const* StatName(Stat stat);
++
++    /// The stat a Lua/wire name means: the exact name, or a short alias ("stamina", "focus").
++    bool StatFromName(std::string const& name, Stat& stat);
++
++    class Stats
++    {
++    public:
++        static Stats& Instance();
++
++        /// The total of `stat` for `unit`: its base plus every modifier. 0 for a unit with no
++        /// entry, which is every stat's base until something sets it.
++        [[nodiscard]] int32 Get(Unit const* unit, Stat stat) const;
++
++        /// Sets the base value, replacing it.
++        void SetBase(Unit* unit, Stat stat, int32 value);
++
++        /// Adds or replaces `source`'s modifier of `stat` (an amount of 0 removes it).
++        void AddMod(Unit* unit, Stat stat, std::string const& source, int32 amount);
++
++        /// Removes `source`'s modifier of `stat`.
++        void RemoveMod(Unit* unit, Stat stat, std::string const& source);
++
++        /// Removes `source`'s modifiers of every stat.
++        void RemoveSource(Unit* unit, std::string const& source);
++
++        /// Removes every source whose name starts with `prefix` (for example "item:").
++        void RemoveSourcePrefix(Unit* unit, std::string const& prefix);
++
++        /// Drops a unit's whole entry (logout, death cleanup).
++        void ClearUnit(Unit const* unit);
++
++    private:
++        struct Entry
++        {
++            std::array<int32, MaxStats> base{};
++            std::array<int32, MaxStats> total{};
++            std::map<std::string, std::array<int32, MaxStats>> mods;
++        };
++
++        Entry* Find(Unit const* unit);
++        Entry const* Find(Unit const* unit) const;
++        Entry& FindOrCreate(Unit* unit);
++        static void Recompute(Entry& entry);
++
++        // Keyed by ObjectGuid::GetRawValue(): the guid itself, not its low part (a creature and
++        // a player can share a low part).
++        std::unordered_map<uint64, Entry> _entries;
++    };
++}
++
++#endif
+-- 
+2.41.0.windows.3
+

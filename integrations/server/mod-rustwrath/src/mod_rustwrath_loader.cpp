@@ -4,9 +4,11 @@
 // Each feature registers its own scripts; this file only names them.
 #include "mod_rustwrath_item_affix.h"
 #include "mod_rustwrath_item_data.h"
+#include "mod_rustwrath_stats.h"
 
 void Addmod_rustwrathScripts()
 {
     AddRustWrathItemAffixScripts();
     AddRustWrathItemDataScripts();
+    AddRustWrathStatsScripts();
 }

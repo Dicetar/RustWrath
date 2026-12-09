@@ -49,6 +49,11 @@ impl Row {
     fn number(&self, key: &str) -> u32 {
         self.text(key).and_then(|v| v.parse().ok()).unwrap_or(0)
     }
+
+    /// A signed number, for a stat that can be negative (a RustWrath stat modifier).
+    fn signed(&self, key: &str) -> i32 {
+        self.text(key).and_then(|v| v.parse().ok()).unwrap_or(0)
+    }
 }
 
 /// Read `RWROW TAB table TAB id TAB key=value ...`. Values may hold spaces, not tabs. Anything
@@ -140,6 +145,20 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
                         .filter(|m| !m.is_empty())
                         .map(str::to_string),
                     item_level_bonus: row.number("ilvl"),
+                },
+            );
+            true
+        }
+        // A unit's RustWrath custom stats (S02-03): `poise`, `souls_stamina` and
+        // `craft_focus`, keyed by unit guid low. The stock unit fields cannot carry them, and
+        // `GetRWStat` in the Lua reads them (benilla_ui::script::rw_stats).
+        "rwstat" => {
+            benilla_ui::script::rw_stats::set_row(
+                row.id,
+                benilla_ui::script::rw_stats::RwStats {
+                    poise: row.signed("poise"),
+                    souls_stamina: row.signed("souls_stamina"),
+                    craft_focus: row.signed("craft_focus"),
                 },
             );
             true

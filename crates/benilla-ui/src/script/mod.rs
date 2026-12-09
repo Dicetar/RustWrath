@@ -39,6 +39,7 @@ pub mod census;
 mod channel;
 mod char_stats;
 pub mod chat_bubble;
+pub mod rw_stats;
 pub use chat_bubble::{BubbleGeometry, BubbleState};
 mod chat_misc;
 mod chat_send;

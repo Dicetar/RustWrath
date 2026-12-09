@@ -452,6 +452,9 @@ const TUTORIAL_BROKEN_ITEMS: u32 = 0x24;
 /// The unit a stat getter asks after `GetUnitFromToken` (`0x515940`), the gates' inputs beside
 /// its fields; `None` is no object, whose answer is each function's zeros.
 struct Asked<'a> {
+    /// The unit's guid, 0 without a unit object: what guid-keyed side data (the RustWrath
+    /// stats, [`super::rw_stats`]) is looked up by.
+    guid: u64,
     /// The fields read: the active player's own snapshot, with its PLAYER block and equipment,
     /// else the unit's ([`super::UnitState::combat`]).
     fields: &'a UnitCombatStats,
@@ -478,6 +481,7 @@ fn asked<T>(lua: &Lua, token: &str, f: impl FnOnce(Option<Asked<'_>>) -> T) -> m
         let me = player_push.is_some_and(|p| std::ptr::eq(p, u))
             || (u.guid != 0 && u.guid == player_guid);
         Asked {
+            guid: u.guid,
             fields: if me {
                 model.player_combat_stats.as_ref().unwrap_or(&u.combat)
             } else {
@@ -886,6 +890,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     i64::from(pos),
                     i64::from(neg),
                 )
+            })
+        })?,
+    )?;
+
+    // GetRWStat(unit, name) -> the server's RustWrath stat for the unit (S02-03): 'poise',
+    // 'souls_stamina' (or 'stamina') or 'craft_focus' (or 'focus'). It is not a 3.3.5 unit field,
+    // so a stock client knows nothing of it; the rows arrive as `RWROW rwstat`
+    // ([`super::rw_stats`]). 0 for an unknown name or a unit the server has not sent.
+    g.set(
+        "GetRWStat",
+        lua.create_function(|lua, (token, name): (Value, Value)| {
+            let usage = "Usage: GetRWStat(\"unit\", \"stat\")";
+            let token = binding_abi::string_arg(lua, token, usage)?;
+            let name = binding_abi::string_arg(lua, name, usage)?;
+            asked(lua, &token, |a| {
+                a.map_or(0, |a| super::rw_stats::stat(a.guid, &name))
             })
         })?,
     )?;

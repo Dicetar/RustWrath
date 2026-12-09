@@ -1,0 +1,248 @@
+From 796c0e2ee02140ee2301c02f0f41cc077b728f2c Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:22:59 +0100
+Subject: [PATCH] S02-03: Unit RW stat methods and stat item data
+
+---
+ src/LuaEngine/LuaFunctions.cpp       |  3 +
+ src/LuaEngine/methods/ItemMethods.h  | 36 +++++------
+ src/LuaEngine/methods/RustWrathRow.h | 35 ++++++++++
+ src/LuaEngine/methods/UnitMethods.h  | 96 ++++++++++++++++++++++++++++
+ 4 files changed, 151 insertions(+), 19 deletions(-)
+ create mode 100644 src/LuaEngine/methods/RustWrathRow.h
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index bd05916..12eea94 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -333,6 +333,9 @@ ALERegister<Unit> UnitMethods[] =
+     { "GetSpeed", &LuaUnit::GetSpeed },
+     { "GetSpeedRate", &LuaUnit::GetSpeedRate },
+     { "GetStat", &LuaUnit::GetStat },
++    { "GetRWStat", &LuaUnit::GetRWStat },
++    { "AddRWStatMod", &LuaUnit::AddRWStatMod },
++    { "RemoveRWStatMod", &LuaUnit::RemoveRWStatMod },
+     { "GetBaseSpellPower", &LuaUnit::GetBaseSpellPower },
+     { "GetVehicleKit", &LuaUnit::GetVehicleKit },
+     // {"GetVehicle", &LuaUnit::GetVehicle},                           // :GetVehicle() - UNDOCUMENTED - Gets the Vehicle kit of the vehicle the unit is on
+diff --git a/src/LuaEngine/methods/ItemMethods.h b/src/LuaEngine/methods/ItemMethods.h
+index f809fa4..7e5d09c 100644
+--- a/src/LuaEngine/methods/ItemMethods.h
++++ b/src/LuaEngine/methods/ItemMethods.h
+@@ -8,6 +8,8 @@
+ #define ITEMMETHODS_H
+ 
+ #include "CharacterCache.h"
++#include "RWStats.h"
++#include "RustWrathRow.h"
+ 
+ /***
+  * Represents an instance of an item in the game world.
+@@ -765,26 +767,10 @@ namespace LuaItem
+ 
+     /* S01-05: AFFIXES */
+ 
+-    // One `RWROW` row to `player`, in the shape `rw_native_bridge.lua` sends:
+-    // `RWROW\t<table>\t<id>\t<key>=<value>`, read by the RustWrath client's
+-    // crates/benilla-app/src/server_rows.rs. It is an addon whisper from the player to themself.
++    // One `RWROW` row to `player` (RustWrathRow.h).
+     static void SendRowText(Player* player, std::string const& text)
+     {
+-        if (!player)
+-            return;
+-
+-        std::string const fullmsg = "RWROW\t" + text;
+-
+-        WorldPacket data(SMSG_MESSAGECHAT, 100);
+-        data << uint8(CHAT_MSG_WHISPER);
+-        data << int32(LANG_ADDON);
+-        data << player->GetGUID();
+-        data << uint32(0);
+-        data << player->GetGUID();
+-        data << uint32(fullmsg.length() + 1);
+-        data << fullmsg;
+-        data << uint8(0);
+-        player->GetSession()->SendPacket(&data);
++        RustWrathLua::SendRow(player, text);
+     }
+ 
+     // The row of an item's affixes. Sent to the item's owner so a change made from Lua reaches
+@@ -985,7 +971,19 @@ namespace LuaItem
+             return 1;
+         }
+ 
+-        SendDataRow(item->GetOwner(), item, true);
++        Player* owner = item->GetOwner();
++        // An equipped item's RustWrath stat fields are live at once: its item source is rebuilt.
++        if (owner && item->IsEquipped() && field >= Item::ITEM_DATA_STAT_POISE)
++        {
++            Item::ItemInstanceData const& data = item->GetInstanceData();
++            std::string const source = "item:" + std::to_string(item->GetGUID().GetCounter());
++            RustWrath::Stats& stats = RustWrath::Stats::Instance();
++            stats.AddMod(owner, RustWrath::Stat::Poise, source, data.statPoise);
++            stats.AddMod(owner, RustWrath::Stat::SoulsStamina, source, data.statSoulsStamina);
++            stats.AddMod(owner, RustWrath::Stat::CraftFocus, source, data.statCraftFocus);
++        }
++
++        SendDataRow(owner, item, true);
+         ALE::Push(L, true);
+         return 1;
+     }
+diff --git a/src/LuaEngine/methods/RustWrathRow.h b/src/LuaEngine/methods/RustWrathRow.h
+new file mode 100644
+index 0000000..fe6dff2
+--- /dev/null
++++ b/src/LuaEngine/methods/RustWrathRow.h
+@@ -0,0 +1,35 @@
++#ifndef RUSTWRATHROW_H
++#define RUSTWRATHROW_H
++
++#include "Player.h"
++#include "WorldPacket.h"
++#include "WorldSession.h"
++
++#include <string>
++
++// S02-02/S02-03: one `RWROW` row to `player`, in the shape `rw_native_bridge.lua` sends:
++// `RWROW\t<table>\t<id>\t<key>=<value>`, read by the RustWrath client's
++// crates/benilla-app/src/server_rows.rs. It is an addon whisper from the player to themself.
++namespace RustWrathLua
++{
++    inline void SendRow(Player* player, std::string const& text)
++    {
++        if (!player)
++            return;
++
++        std::string const fullmsg = "RWROW\t" + text;
++
++        WorldPacket data(SMSG_MESSAGECHAT, 100);
++        data << uint8(CHAT_MSG_WHISPER);
++        data << int32(LANG_ADDON);
++        data << player->GetGUID();
++        data << uint32(0);
++        data << player->GetGUID();
++        data << uint32(fullmsg.length() + 1);
++        data << fullmsg;
++        data << uint8(0);
++        player->GetSession()->SendPacket(&data);
++    }
++}
++
++#endif
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index 95609a4..c8a134e 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -7,6 +7,9 @@
+ #ifndef UNITMETHODS_H
+ #define UNITMETHODS_H
+ 
++#include "RWStats.h"
++#include "RustWrathRow.h"
++
+ /***
+  * Represents a non-[Player] controlled [Unit] (i.e. NPCs).
+  *
+@@ -667,6 +670,99 @@ namespace LuaUnit
+         return 1;
+     }
+ 
++    /**
++     * Sends the [Unit]'s RustWrath stats to its player as one `RWROW rwstat` row.
++     *
++     * @param Unit unit : the unit as the row's id
++     */
++    static void SendRWStatRow(Unit* unit)
++    {
++        Player* player = unit ? unit->ToPlayer() : nullptr;
++        if (!player)
++            return;
++
++        std::string text = "rwstat\t" + std::to_string(unit->GetGUID().GetCounter());
++        for (uint8 i = 0; i < RustWrath::MaxStats; ++i)
++        {
++            RustWrath::Stat const stat = RustWrath::Stat(i);
++            text += "\t" + std::string(RustWrath::StatName(stat)) + "="
++                + std::to_string(RustWrath::Stats::Instance().Get(unit, stat));
++        }
++        RustWrathLua::SendRow(player, text);
++    }
++
++    /**
++     * Returns one of the [Unit]'s RustWrath stats: 'poise', 'souls_stamina' (or 'stamina') or
++     * 'craft_focus' (or 'focus'). They are the server's own custom stats (S02-03), not 3.3.5
++     * unit fields: a base plus named modifiers from items, auras and Lua.
++     *
++     * @param string name : the stat's name
++     * @return int32 value : the total, 0 for an unknown name
++     */
++    int GetRWStat(lua_State* L, Unit* unit)
++    {
++        std::string name = ALE::CHECKVAL<std::string>(L, 2);
++        RustWrath::Stat stat;
++        if (!RustWrath::StatFromName(name, stat))
++        {
++            ALE::Push(L, 0);
++            return 1;
++        }
++        ALE::Push(L, RustWrath::Stats::Instance().Get(unit, stat));
++        return 1;
++    }
++
++    /**
++     * Adds or replaces one named source's modifier of a RustWrath stat and sends the new totals
++     * to the client. The source is the modifier's identity: applying it again replaces it, and an
++     * amount of 0 removes it (as does [Unit]:RemoveRWStatMod). Items use 'item:<guid>', aura
++     * scripts 'aura:<spell>:<effect>'.
++     *
++     * @param string name : 'poise', 'souls_stamina' or 'craft_focus'
++     * @param string source : the modifier's identity, never empty
++     * @param int32 amount : the flat amount
++     * @return bool applied : 'false' for an unknown name or an empty source
++     */
++    int AddRWStatMod(lua_State* L, Unit* unit)
++    {
++        std::string name = ALE::CHECKVAL<std::string>(L, 2);
++        std::string source = ALE::CHECKVAL<std::string>(L, 3);
++        int32 amount = ALE::CHECKVAL<int32>(L, 4);
++        RustWrath::Stat stat;
++        if (!RustWrath::StatFromName(name, stat) || source.empty())
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++        RustWrath::Stats::Instance().AddMod(unit, stat, source, amount);
++        SendRWStatRow(unit);
++        ALE::Push(L, true);
++        return 1;
++    }
++
++    /**
++     * Removes one source's modifier of a RustWrath stat and sends the new totals to the client.
++     *
++     * @param string name : 'poise', 'souls_stamina' or 'craft_focus'
++     * @param string source : the identity the modifier was added with
++     * @return bool removed : 'false' for an unknown name or no such modifier
++     */
++    int RemoveRWStatMod(lua_State* L, Unit* unit)
++    {
++        std::string name = ALE::CHECKVAL<std::string>(L, 2);
++        std::string source = ALE::CHECKVAL<std::string>(L, 3);
++        RustWrath::Stat stat;
++        if (!RustWrath::StatFromName(name, stat) || source.empty())
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++        RustWrath::Stats::Instance().RemoveMod(unit, stat, source);
++        SendRWStatRow(unit);
++        ALE::Push(L, true);
++        return 1;
++    }
++
+     /**
+      * Returns the [Unit]'s base spell power
+      *
+-- 
+2.41.0.windows.3
+
