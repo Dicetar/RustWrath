@@ -83,9 +83,17 @@ public:
     }
 
     // A new item in the bags: loot, crafting, vendor, quest reward (Player::StoreNewItem,
-    // PlayerStorage.cpp:2674). Trade, mail and auction deliveries do not raise this hook; they
-    // reach the client on the next login, or from the mail list's own rows in the forge Lua.
+    // PlayerStorage.cpp:2674). Trade, mail and auction deliveries raise OnPlayerItemReceived
+    // instead (Player::MoveItemToInventory); the forge Lua's mail list covers its own rows.
     void OnPlayerStoreNewItem(Player* player, Item* item, uint32 /*count*/) override
+    {
+        RustWrathItemAffix::SendRow(player, item);
+    }
+
+    // An item arrived from a trade, a mailbox or a guild bank withdrawal (Player::MoveItemToInventory,
+    // PlayerStorage.cpp:3092 -> ScriptMgr::OnPlayerItemReceived). The item guid does not change for
+    // those moves, so telling the receiver now spares them a relog for the tooltip's affix lines.
+    void OnPlayerItemReceived(Player* player, Item* item, uint32 /*count*/) override
     {
         RustWrathItemAffix::SendRow(player, item);
     }

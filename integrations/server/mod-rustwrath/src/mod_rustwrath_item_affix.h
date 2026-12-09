@@ -8,8 +8,8 @@ class Item;
 // (Item::GetAffixes, the `item_instance_affix` table). This module tells the RustWrath client
 // about them as server rows, `RWROW\titem_affix\t<item guid low>\tids=<id,id,...>`
 // (crates/benilla-app/src/server_rows.rs), wherever an item reaches the player's bags:
-// login (everything the player holds), a new item in the bags, an equip, and - from the ALE
-// methods in mod-ale - every affix change. The item guid is the key, so the row outlives the
+// login (everything the player holds), a new item in the bags, a trade/mail/guild bank receipt,
+// an equip, and - from the ALE methods in mod-ale - every affix change. The item guid is the key, so the row outlives the
 // item's create in the client and a row for an unknown guid is simply stored.
 namespace RustWrathItemAffix
 {

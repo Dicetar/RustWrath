@@ -1,0 +1,282 @@
+From e39e4191af99eba17da14d42ba2b7a7eb737b379 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 05:03:31 +0100
+Subject: [PATCH] S01-04: lethal-damage, pre-cast and item-received hooks;
+ text-emote hook
+
+Unit::DealDamage asks a new UnitScript hook just before the death
+branch, after every other damage reduction and before health changes:
+the hook sees the final damage and returns the damage to apply, so a
+value below the victim's health keeps it alive. Every path that runs
+through DealDamage is covered (melee, spell, periodic, environmental,
+shared damage).
+
+Spell::_cast gains a cancellable AllSpellScript::CanCast gate, called
+before any effect for cast-time and instant casts alike; returning false
+cancels the cast the way a failed UpdatePointers does.
+
+Player::MoveItemToInventory raises a new PlayerScript item-received
+hook after the item is stored; it covers trade, mail and guild bank
+withdrawals, which do not go through StoreNewItem.
+
+The text-emote handler now raises OnPlayerEmote with the animation id,
+so the emote hook fires for every text emote and not only the two ids
+the client sends through CMSG_EMOTE.
+---
+ .../game/Entities/Player/PlayerStorage.cpp     |  6 ++++++
+ src/server/game/Entities/Unit/Unit.cpp         |  6 ++++++
+ src/server/game/Handlers/ChatHandler.cpp       |  4 ++++
+ .../Scripting/ScriptDefines/AllSpellScript.cpp |  5 +++++
+ .../Scripting/ScriptDefines/AllSpellScript.h   | 12 ++++++++++++
+ .../Scripting/ScriptDefines/PlayerScript.cpp   |  5 +++++
+ .../Scripting/ScriptDefines/PlayerScript.h     |  5 +++++
+ .../Scripting/ScriptDefines/UnitScript.cpp     |  6 ++++++
+ .../game/Scripting/ScriptDefines/UnitScript.h  | 18 ++++++++++++++++++
+ src/server/game/Scripting/ScriptMgr.h          |  3 +++
+ src/server/game/Spells/Spell.cpp               |  8 ++++++++
+ 11 files changed, 78 insertions(+)
+
+diff --git a/src/server/game/Entities/Player/PlayerStorage.cpp b/src/server/game/Entities/Player/PlayerStorage.cpp
+index 83cb456..a536f18 100644
+--- a/src/server/game/Entities/Player/PlayerStorage.cpp
++++ b/src/server/game/Entities/Player/PlayerStorage.cpp
+@@ -3096,6 +3096,7 @@ void Player::MoveItemToInventory(ItemPosCountVec const& dest, Item* pItem, bool
+     UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_RECEIVE_EPIC_ITEM, pItem->GetEntry(), pItem->GetCount());
+ 
+     // store item
++    uint32 receivedCount = pItem->GetCount();
+     Item* pLastItem = StoreItem(dest, pItem, update);
+ 
+     // only set if not merged to existed stack (pItem can be deleted already but we can compare pointers any way)
+@@ -3112,6 +3113,11 @@ void Player::MoveItemToInventory(ItemPosCountVec const& dest, Item* pItem, bool
+         if (pLastItem->IsBOPTradable())
+             AddTradeableItem(pLastItem);
+     }
++
++    // ALE: an item arrived from a trade, mail or guild bank. pItem may be deleted when it merged
++    // into an existing stack, so report the stack that now holds it.
++    if (pLastItem)
++        sScriptMgr->OnPlayerItemReceived(this, pLastItem, receivedCount);
+ }
+ 
+ void Player::DestroyItem(uint8 bag, uint8 slot, bool update)
+diff --git a/src/server/game/Entities/Unit/Unit.cpp b/src/server/game/Entities/Unit/Unit.cpp
+index 70b7ee3..bed124a 100644
+--- a/src/server/game/Entities/Unit/Unit.cpp
++++ b/src/server/game/Entities/Unit/Unit.cpp
+@@ -1419,6 +1419,12 @@ uint32 Unit::DealDamage(Unit* attacker, Unit* victim, uint32 damage, CleanDamage
+             damage = 0;
+     }
+ 
++    // ALE: lethal damage intercept. Runs only when the damage would kill, after every other
++    // reduction above and before health changes in either branch below, so a script can lower
++    // the damage and keep the victim alive.
++    if (health && health <= damage)
++        damage = sScriptMgr->OnLethalDamage(attacker, victim, damage, damagetype, spellProto);
++
+     uint32 const wmOverclockSecondarySourceDamage = std::min(damage, health);
+ 
+     if (health <= damage)
+diff --git a/src/server/game/Handlers/ChatHandler.cpp b/src/server/game/Handlers/ChatHandler.cpp
+index 23417e1..f4d3bab 100644
+--- a/src/server/game/Handlers/ChatHandler.cpp
++++ b/src/server/game/Handlers/ChatHandler.cpp
+@@ -716,6 +716,10 @@ void WorldSession::HandleTextEmoteOpcode(WorldPacket& recvData)
+ 
+     uint32 emote_anim = em->textid;
+ 
++    // ALE: raise the emote hook for every text emote (the animation it plays), not only for the
++    // two ids the client sends through CMSG_EMOTE. HandleEmoteOpcode keeps raising it as well.
++    sScriptMgr->OnPlayerEmote(GetPlayer(), emote_anim);
++
+     switch (emote_anim)
+     {
+         case EMOTE_STATE_SLEEP:
+diff --git a/src/server/game/Scripting/ScriptDefines/AllSpellScript.cpp b/src/server/game/Scripting/ScriptDefines/AllSpellScript.cpp
+index d47939f..4caca81 100644
+--- a/src/server/game/Scripting/ScriptDefines/AllSpellScript.cpp
++++ b/src/server/game/Scripting/ScriptDefines/AllSpellScript.cpp
+@@ -34,6 +34,11 @@ bool ScriptMgr::CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEf
+     CALL_ENABLED_BOOLEAN_HOOKS(AllSpellScript, ALLSPELLHOOK_CAN_PREPARE, !script->CanPrepare(spell, targets, triggeredByAura));
+ }
+ 
++bool ScriptMgr::CanCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo)
++{
++    CALL_ENABLED_BOOLEAN_HOOKS(AllSpellScript, ALLSPELLHOOK_CAN_CAST, !script->CanCast(spell, caster, spellInfo));
++}
++
+ bool ScriptMgr::CanScalingEverything(Spell* spell)
+ {
+     CALL_ENABLED_BOOLEAN_HOOKS_WITH_DEFAULT_FALSE(AllSpellScript, ALLSPELLHOOK_CAN_SCALING_EVERYTHING, script->CanScalingEverything(spell));
+diff --git a/src/server/game/Scripting/ScriptDefines/AllSpellScript.h b/src/server/game/Scripting/ScriptDefines/AllSpellScript.h
+index df069bc..d074157 100644
+--- a/src/server/game/Scripting/ScriptDefines/AllSpellScript.h
++++ b/src/server/game/Scripting/ScriptDefines/AllSpellScript.h
+@@ -37,6 +37,7 @@ enum AllSpellHook
+     ALLSPELLHOOK_ON_CAST_CANCEL,
+     ALLSPELLHOOK_ON_CAST,
+     ALLSPELLHOOK_ON_PREPARE,
++    ALLSPELLHOOK_CAN_CAST,
+     ALLSPELLHOOK_END
+ };
+ 
+@@ -103,6 +104,17 @@ public:
+     virtual void OnSpellCast(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/, bool /*skipCheck*/) { }
+ 
+     virtual void OnSpellPrepare(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) { }
++
++    /**
++     * @brief Called in Spell::_cast before any effect is applied, for cast-time and instant casts.
++     *
++     * Returning false cancels the cast (the same path Spell::_cast takes when its pointers fail).
++     *
++     * @param spell Contains information about the spell
++     * @param caster Contains information about the caster
++     * @param spellInfo Contains information about the spell id
++     */
++    [[nodiscard]] virtual bool CanCast(Spell* /*spell*/, Unit* /*caster*/, SpellInfo const* /*spellInfo*/) { return true; }
+ };
+ 
+ // Compatibility for old scripts
+diff --git a/src/server/game/Scripting/ScriptDefines/PlayerScript.cpp b/src/server/game/Scripting/ScriptDefines/PlayerScript.cpp
+index e7902a6..09ca6ca 100644
+--- a/src/server/game/Scripting/ScriptDefines/PlayerScript.cpp
++++ b/src/server/game/Scripting/ScriptDefines/PlayerScript.cpp
+@@ -439,6 +439,11 @@ void ScriptMgr::OnPlayerStoreNewItem(Player* player, Item* item, uint32 count)
+     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_STORE_NEW_ITEM, script->OnPlayerStoreNewItem(player, item, count));
+ }
+ 
++void ScriptMgr::OnPlayerItemReceived(Player* player, Item* item, uint32 count)
++{
++    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_ITEM_RECEIVED, script->OnPlayerItemReceived(player, item, count));
++}
++
+ void ScriptMgr::OnPlayerCreateItem(Player* player, Item* item, uint32 count)
+ {
+     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATE_ITEM, script->OnPlayerCreateItem(player, item, count));
+diff --git a/src/server/game/Scripting/ScriptDefines/PlayerScript.h b/src/server/game/Scripting/ScriptDefines/PlayerScript.h
+index 97c3d71..9163090 100644
+--- a/src/server/game/Scripting/ScriptDefines/PlayerScript.h
++++ b/src/server/game/Scripting/ScriptDefines/PlayerScript.h
+@@ -231,6 +231,7 @@ enum PlayerHook
+     PLAYERHOOK_CAN_IGNORE_ITEM_LEVEL_REQUIREMENT,
+     PLAYERHOOK_ON_APPLY_HUNT_ITEM_TEMPLATE,
+     PLAYERHOOK_CAN_SKIP_OWNED_QUEST_REWARD,
++    PLAYERHOOK_ON_ITEM_RECEIVED,
+     PLAYERHOOK_END
+ };
+ 
+@@ -459,6 +460,10 @@ public:
+     //After looting item (includes master loot).
+     virtual void OnPlayerStoreNewItem(Player* /*player*/, Item* /*item*/, uint32 /*count*/) { }
+ 
++    // Called when an item is moved into the player's inventory outside StoreNewItem: a trade,
++    // an item taken from mail or a guild bank withdrawal.
++    virtual void OnPlayerItemReceived(Player* /*player*/, Item* /*item*/, uint32 /*count*/) { }
++
+     //After creating item (eg profession item creation)
+     virtual void OnPlayerCreateItem(Player* /*player*/, Item* /*item*/, uint32 /*count*/) { }
+ 
+diff --git a/src/server/game/Scripting/ScriptDefines/UnitScript.cpp b/src/server/game/Scripting/ScriptDefines/UnitScript.cpp
+index 39d922d..6f17e7e 100644
+--- a/src/server/game/Scripting/ScriptDefines/UnitScript.cpp
++++ b/src/server/game/Scripting/ScriptDefines/UnitScript.cpp
+@@ -69,6 +69,12 @@ uint32 ScriptMgr::DealDamage(Unit* AttackerUnit, Unit* pVictim, uint32 damage, D
+     return damage;
+ }
+ 
++uint32 ScriptMgr::OnLethalDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damagetype, SpellInfo const* spellInfo)
++{
++    CALL_ENABLED_HOOKS(UnitScript, UNITHOOK_ON_LETHAL_DAMAGE, damage = script->OnLethalDamage(attacker, victim, damage, damagetype, spellInfo));
++    return damage;
++}
++
+ void ScriptMgr::OnBeforeRollMeleeOutcomeAgainst(Unit const* attacker, Unit const* victim, WeaponAttackType attType, int32& attackerMaxSkillValueForLevel, int32& victimMaxSkillValueForLevel, int32& attackerWeaponSkill, int32& victimDefenseSkill, int32& crit_chance, int32& miss_chance, int32& dodge_chance, int32& parry_chance, int32& block_chance)
+ {
+     CALL_ENABLED_HOOKS(UnitScript, UNITHOOK_ON_BEFORE_ROLL_MELEE_OUTCOME_AGAINST, script->OnBeforeRollMeleeOutcomeAgainst(attacker, victim, attType, attackerMaxSkillValueForLevel, victimMaxSkillValueForLevel, attackerWeaponSkill, victimDefenseSkill, crit_chance, miss_chance, dodge_chance, parry_chance, block_chance));
+diff --git a/src/server/game/Scripting/ScriptDefines/UnitScript.h b/src/server/game/Scripting/ScriptDefines/UnitScript.h
+index a444d35..e776e80 100644
+--- a/src/server/game/Scripting/ScriptDefines/UnitScript.h
++++ b/src/server/game/Scripting/ScriptDefines/UnitScript.h
+@@ -44,6 +44,7 @@ enum UnitHook
+     UNITHOOK_ON_UNIT_DEATH,
+     UNITHOOK_ON_UNIT_SET_SHAPESHIFT_FORM,
+     UNITHOOK_MODIFY_MOVEMENT_SPEED,
++    UNITHOOK_ON_LETHAL_DAMAGE,
+     UNITHOOK_END
+ };
+ 
+@@ -80,6 +81,23 @@ public:
+     //Called when Damage is Dealt
+     virtual uint32 DealDamage(Unit* /*AttackerUnit*/, Unit* /*pVictim*/, uint32 damage, DamageEffectType /*damagetype*/) { return damage; }
+ 
++    /**
++     * @brief Called when incoming damage would kill the victim, before any health is removed.
++     *
++     * Fires for every path that runs damage through Unit::DealDamage (melee, spell, periodic,
++     * environmental and damage sharing). Return the damage to apply. Returning a value lower than
++     * the victim's current health prevents the kill; a handler that returns the damage unchanged
++     * lets the victim die. A plain Unit::Kill() that never dealt damage does not reach this hook.
++     *
++     * @param attacker The unit that dealt the damage (may be the victim for environmental damage)
++     * @param victim The unit that would die
++     * @param damage The damage that would be applied
++     * @param damagetype The damage type
++     * @param spellInfo The spell that dealt the damage, or nullptr for melee/environmental damage
++     * @return The damage to apply. Below the victim's health keeps it alive.
++     */
++    virtual uint32 OnLethalDamage(Unit* /*attacker*/, Unit* /*victim*/, uint32 damage, DamageEffectType /*damagetype*/, SpellInfo const* /*spellInfo*/) { return damage; }
++
+     virtual void OnBeforeRollMeleeOutcomeAgainst(Unit const* /*attacker*/, Unit const* /*victim*/, WeaponAttackType /*attType*/, int32& /*attackerMaxSkillValueForLevel*/, int32& /*victimMaxSkillValueForLevel*/, int32& /*attackerWeaponSkill*/, int32& /*victimDefenseSkill*/, int32& /*crit_chance*/, int32& /*miss_chance*/, int32& /*dodge_chance*/, int32& /*parry_chance*/, int32& /*block_chance*/ ) {   };
+ 
+     virtual void OnAuraApply(Unit* /*unit*/, Aura* /*aura*/) { }
+diff --git a/src/server/game/Scripting/ScriptMgr.h b/src/server/game/Scripting/ScriptMgr.h
+index a35e6b0..d62173d 100644
+--- a/src/server/game/Scripting/ScriptMgr.h
++++ b/src/server/game/Scripting/ScriptMgr.h
+@@ -392,6 +392,7 @@ public: /* PlayerScript */
+     void OnPlayerLootItem(Player* player, Item* item, uint32 count, ObjectGuid lootguid);
+     void OnPlayerBeforeFillQuestLootItem(Player* player, LootItem& item);
+     void OnPlayerStoreNewItem(Player* player, Item* item, uint32 count);
++    void OnPlayerItemReceived(Player* player, Item* item, uint32 count);
+     void OnPlayerCreateItem(Player* player, Item* item, uint32 count);
+     void OnPlayerQuestRewardItem(Player* player, Item* item, uint32 count);
+     bool OnPlayerCanPlaceAuctionBid(Player* player, AuctionEntry* auction);
+@@ -575,6 +576,7 @@ public: /* Scheduled scripts */
+ public: /* UnitScript */
+     void OnHeal(Unit* healer, Unit* reciever, uint32& gain);
+     void OnDamage(Unit* attacker, Unit* victim, uint32& damage);
++    uint32 OnLethalDamage(Unit* attacker, Unit* victim, uint32 damage, DamageEffectType damagetype, SpellInfo const* spellInfo);
+     void ModifyMovementSpeed(Unit* unit, uint8 type, float& speed);
+     void ModifyPeriodicDamageAurasTick(Unit* target, Unit* attacker, uint32& damage, SpellInfo const* spellInfo);
+     void ModifyMeleeDamage(Unit* target, Unit* attacker, uint32& damage);
+@@ -653,6 +655,7 @@ public: /* SpellSC */
+     void OnCalcMaxDuration(Aura const* aura, int32& maxDuration);
+     void OnSpellCheckCast(Spell* spell, bool strict, SpellCastResult& res);
+     bool CanPrepare(Spell* spell, SpellCastTargets const* targets, AuraEffect const* triggeredByAura);
++    bool CanCast(Spell* spell, Unit* caster, SpellInfo const* spellInfo);
+     bool CanScalingEverything(Spell* spell);
+     bool CanSelectSpecTalent(Spell* spell);
+     void OnScaleAuraUnitAdd(Spell* spell, Unit* target, uint32 effectMask, bool checkIfValid, bool implicit, uint8 auraScaleMask, TargetInfo& targetInfo);
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index b7fbe47..726a872 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -3758,6 +3758,14 @@ void Spell::_cast(bool skipCheck)
+         return;
+     }
+ 
++    // ALE: all-creature pre-cast gate. Runs before any effect is applied, for cast-time and
++    // instant casts alike, for every caster; a script returning false cancels the cast.
++    if (!sScriptMgr->CanCast(this, m_caster, m_spellInfo))
++    {
++        cancel();
++        return;
++    }
++
+     // Xinef: implement attribute SPELL_ATTR1_DISMISS_PET_FIRST, on spell cast current pet is dismissed and charms are removed
+     if (m_spellInfo->HasAttribute(SPELL_ATTR1_DISMISS_PET_FIRST))
+     {
+-- 
+2.41.0.windows.3
+
