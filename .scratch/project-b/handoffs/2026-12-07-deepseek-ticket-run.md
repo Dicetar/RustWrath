@@ -1,3 +1,46 @@
+# DeepSeek ticket runs: branches and what is left
+
+Status: ready to merge
+Owner: OpenCode / SubQ Savant
+Branch: docs/deepseek-ticket-run-2
+Issue: none
+Next: Integrator lands the five ready branches; the owner then has the two decisions below.
+
+Every branch of queue 2 was cut from `origin/main` at `5788a3648`, the commit each item was
+revalidated against on 2026-12-09. All work was done with SubQ Savant 1.4 Free (OpenCode Go).
+Docs-only branches run no CI; every code branch has a green run.
+
+## Queue 2, 2026-12-09 (`docs/2026-12-07-deepseek-queue-2.md`)
+
+| Branch | Queue item | What it does | CI |
+|---|---|---|---|
+| `fix/ranged-bow-hand-origin` | 1 | The reticle's sight (`flight_strike`) and the lock/hip arrival mark start at the ranged weapon's hand attachment (a bow's left hand, the others' right), the chest as fallback. | **CI 48286542784 green**: compiles; `benilla-souls` 73 passed, 1 ignored, both new tests included. |
+| `fix/early-enchant-tooltip` | 2 | Mirrors `R.scale` in Rust (`early_enchant_scale`) with a test that reads the Lua `SCALE` table and pins every breakpoint, every midpoint and both ends. The visible tooltip line still needs the family's full value and label on the client (see below). | **CI 48289554657 green**: compiles; `benilla-app` 6995 passed, 52 ignored, the new test included. |
+| `fix/wand-timing-fallback` | 3 | A wand's dodge-cancel window and recovery deadline are rewritten from its cast clip's own length and release once `WAND_CAST_ANIM` is known, the one-second fallback until then. | **CI 48287301108 green**: compiles; `benilla-souls` 72 passed, 1 ignored, the new test included. |
+| `fix/arrow-scenery-objects` | 4 | `bolts::Scenery` accepts every physics collider, so arrows strike doors and transports (and their WMO cargo). Finding: those already had colliders on the default layer the query sees; only the `PickOccluder` predicate excluded them. | **CI 48287809979 green**: compiles; `benilla-app` 6994 passed, 52 ignored. |
+| `docs/aim-while-locked` | 5 | Decision note: keep manual aim off under a lock, or allow it and redefine what the lock does (it recommends keeping it off until the ranged lock has a job). | none (Markdown) |
+
+## What the owner still has to decide
+
+- **Item 2, the early-enchant tooltip value.** The curve is ready; the value and the label are
+  not sent to the client (`RWENCH` carries ID, Flags, MinLevel and Name only, and the early rows
+  have no effects). The note names the two routes: a machine-readable suffix in the server-side
+  names (no client restart), or a new `RWENCH` field (a restart change under ADR-0002).
+- **Item 5, manual aim while locked.** The note lays out both options and what the lock would
+  still do; no code changed.
+
+## Process notes
+
+- All five items were revalidated against current `origin/main` before work; none had landed.
+  Item 2's server half (`aaf2f23fe`) had, but not the client tooltip.
+- No Cargo, client, server or database command was run. Formatting was checked with `rustfmt`,
+  and the early-enchant curve was checked against the real Lua under lupa.
+- No branch was pushed to `main`, nothing was force-pushed, and no CI run was dispatched.
+
+---
+
+## Queue 1, 2026-12-07 (landed): the previous summary, kept in place
+
 # DeepSeek ticket run, 2026-12-07: branches and what is left
 
 Status: ready to merge
