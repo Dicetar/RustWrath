@@ -251,6 +251,21 @@ local function on_event(setting)
     end
 end
 
+-- For other scripts (rustwrath_souls_bosses.lua's loot): a level-safe enchant of `tier` (capped
+-- at the highest tier) for a weapon or armour item, or nil. `level` is the highest required level
+-- the enchant may have. Works whether or not this file is the one rolling.
+RUSTWRATH_RANDOM_ENCHANTS = {
+    MAX_TIER = MAX_TIER,
+    pick = function(item, tier, level)
+        local class = item and item:GetClass()
+        local class_name = (class == ITEM_CLASS_WEAPON and "WEAPON") or (class == ITEM_CLASS_ARMOR and "ARMOR")
+        if not class_name or not ENCHANT_LEVEL then
+            return nil
+        end
+        return pick_at(item, class_name, math.max(1, math.min(MAX_TIER, tier)), level)
+    end,
+}
+
 RegisterPlayerEvent(PLAYER_EVENT_ON_LOOT_ITEM, on_event("RandomEnchants.OnLoot"))
 RegisterPlayerEvent(PLAYER_EVENT_ON_CREATE_ITEM, on_event("RandomEnchants.OnCreate"))
 RegisterPlayerEvent(PLAYER_EVENT_ON_QUEST_REWARD_ITEM, on_event("RandomEnchants.OnQuestReward"))
