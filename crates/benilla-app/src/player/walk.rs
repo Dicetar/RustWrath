@@ -24,13 +24,46 @@ pub(super) fn toggle_refused(dead: bool, rooted: bool, on_spline: bool) -> bool 
     dead || rooted || on_spline
 }
 
-/// Runs this frame's `TOGGLERUN` press; the only other writer of [`Player::walking`] is the
-/// server-authored merge in [`super::wire_in`].
+use crate::souls::server::FORCE_WALK;
+
+/// Whether the walk now in force was put on by [`FORCE_WALK`] (so it is taken off again), in the
+/// live store.
+const WALK_FORCED: &str = "souls.cast.walk_forced";
+
+/// The gait under the cast's walk: `(walking, forced)` from the player's `walking`, whether the
+/// walk is asked for now (`force`) and whether the walk in force was put on by it (`forced`). A
+/// walk the player chose stays theirs: nothing is taken off when the cast ends.
+fn forced_gait(walking: bool, force: bool, forced: bool) -> (bool, bool) {
+    match (force, forced) {
+        (true, true) => (true, true),
+        (true, false) if !walking => (true, true),
+        (true, false) => (true, false),
+        (false, true) => (false, false),
+        (false, false) => (walking, false),
+    }
+}
+
+/// Runs this frame's `TOGGLERUN` press; the only other writers of [`Player::walking`] are the
+/// server-authored merge in [`super::wire_in`] and the Souls cast's walk ([`FORCE_WALK`]).
 pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
     binds: &crate::bindings::BindingsState,
 ) {
+    let force = crate::live::var(FORCE_WALK, false);
+    let forced = crate::live::var(WALK_FORCED, false);
+    let (walking, now_forced) = forced_gait(player.walking, force, forced);
+    if walking != player.walking {
+        player.walking = walking;
+        super::move_trace::gait("souls cast", walking, false, false, false);
+    }
+    if now_forced != forced {
+        crate::live::set_var(WALK_FORCED, now_forced);
+    }
+    if force {
+        // The cast holds the walk: the toggle waits for it to end.
+        return;
+    }
     if !binds.fired(crate::bindings::Input::ToggleRun) {
         return;
     }
@@ -54,7 +87,21 @@ pub(super) fn update(
 
 #[cfg(test)]
 mod tests {
-    use super::toggle_refused;
+    use super::{forced_gait, toggle_refused};
+
+    #[test]
+    fn forced_walk_restores_the_players_own_gait() {
+        assert_eq!(forced_gait(false, true, false), (true, true), "running: walked");
+        assert_eq!(forced_gait(true, true, true), (true, true), "held");
+        assert_eq!(forced_gait(true, false, true), (false, false), "the run comes back");
+        assert_eq!(
+            forced_gait(true, true, false),
+            (true, false),
+            "a walk by choice is not taken off later"
+        );
+        assert_eq!(forced_gait(true, false, false), (true, false));
+        assert_eq!(forced_gait(false, false, false), (false, false));
+    }
 
     #[test]
     fn the_guard_chain_refuses_exactly_the_three_states_it_names() {
