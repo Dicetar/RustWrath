@@ -40,3 +40,8 @@ time.
 - Batch 1 (S01-02, -03, -04, -05, -07, S02-01, junk-to-gold off) built on 2026-12-09:
   `D:\acb\bin\RelWithDebInfo\worldserver.exe`. Two compile fixes went into S01-03/S01-07
   (SummonGuardian's current core names; a `CollectGarbage` specialization for `AuraEffect`).
+- Deployed 2026-12-09 12:37: affix table first (characters DB), then the exe and PDB into
+  `run\bin`, the Lua into `lua_scripts`. Backups (old exe, PDB, forge Lua, characters dump) are in
+  `D:\WOW\WM_BridgeLab\backups\2026-12-09-batch1`. rw_native verified the new PDB and loaded
+  (S01-09 needed no rebuild). Wait for the old process to release `worldserver.exe` before
+  copying: the first copy failed on the lock.
