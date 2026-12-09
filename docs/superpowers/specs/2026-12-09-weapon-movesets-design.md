@@ -101,6 +101,8 @@ CREATE TABLE IF NOT EXISTS `rw_weapon_traits` (
   `moveset` varchar(32) NOT NULL,                -- type key, e.g. 'rapier'
   `moves` varchar(255) NOT NULL DEFAULT '',      -- move picks: 'Light2=Light4,Heavy1=Heavy2'
   `origin` tinyint unsigned NOT NULL DEFAULT 0,  -- 0 random, 1 fixed by item, 2 stone
+  `skill` smallint unsigned NOT NULL DEFAULT 0,  -- weapon-skills session: Ash of War id, 0 none
+  `attunement` tinyint unsigned NOT NULL DEFAULT 0, -- weapon-skills session: attunement id, 0 none
   PRIMARY KEY (`item_guid`)
 );
 ```
