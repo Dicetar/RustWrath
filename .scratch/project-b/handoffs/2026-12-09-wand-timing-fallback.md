@@ -1,24 +1,37 @@
 # Wand timing fallback
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / SubQ Savant
 Branch: fix/wand-timing-fallback
 Issue: none
-Next: take the wand cast clip's own length once `bolts::WAND_CAST_ANIM` is known.
+Next: owner review; nothing left on this branch.
 
 Queue: `docs/2026-12-07-deepseek-queue-2.md`, item 3, revalidated against `origin/main`
-(`5788a3648`): still open. A wand's press sets its dodge-cancel window and recovery deadline
-from `CLIP_FALLBACK_SECONDS` because the cast clip's id is only known a frame after the bolt is
-sent; the recovery loop already reads that clip but not its length.
+(`5788a3648`): it was still open. A wand's press set its dodge-cancel window and recovery
+deadline from `CLIP_FALLBACK_SECONDS`, because the cast clip's id (`bolts::WAND_CAST_ANIM`) is
+only known a frame after the bolt is sent; the recovery loop already read that clip but not its
+length.
 
-## Plan
+## What changed
 
-- One helper for the wand's windows after the release (dodge-cancel point, recovery deadline)
-  from the cast clip's length and release at the shot rate, the fallback when the clip is not
-  known.
-- The press uses it with the fallback; the recovery block, once `WAND_CAST_ANIM` names the clip
-  and `clip_times` has its length, rewrites `cancel_at`/`over_at` from the loose time.
-- Focused test for the helper: fallback, known clip, and haste.
+`crates/benilla-souls/src/ranged.rs` only.
 
-Nothing is compiled or run here (no Cargo in the loop): every changed line is checked against
-`origin/main` by source review.
+- `wand_windows(clip, rate, share)`: the wand's dodge-cancel point and recovery deadline after
+  the release, from the cast clip's length and release (or the one-second fallback when the clip
+  is unknown), at the shot rate. It reuses `dodge_cancel_from`, so the cancel point stays the
+  same share of the way from the release to the clip's end.
+- The press sets its `cancel_at`/`over_at` through it with no clip (the fallback, as before).
+- The recovery block: once `WAND_CAST_ANIM` names the clip and `clip_times` has its length and
+  release, it rewrites both from the loose time. A wand with no visual row (`WAND_CAST_ANIM` 0)
+  or a model that does not name the clip keeps the fallback.
+- Focused test `the_wand_windows_follow_its_cast_clip_once_known`: fallback, a known half-second
+  clip released at 0.2, and the same at twice the rate.
+
+## Checks
+
+- `rustfmt --edition 2021 --check crates/benilla-souls/src/ranged.rs`: clean.
+- Source review against `origin/main`: `clip_times(Option<&ModelAnimations>, u16)` is the same
+  call the draw's fire clip uses two branches above, `anims` comes from the `me` query, and
+  `BowDraw` already holds `cancel_at`/`over_at` (no new fields).
+- Not compiled, not run: no Cargo, client or server in this loop.
+- CI: not run yet.

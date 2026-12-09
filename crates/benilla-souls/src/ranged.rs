@@ -416,6 +416,17 @@ fn dodge_cancel_from(length: f32, release: Option<f32>, share: f32) -> f32 {
     release + (length - release) * share.clamp(0.0, 1.0)
 }
 
+/// A wand cast's dodge-cancel point and recovery deadline after its release, seconds: off its
+/// cast clip's own length and release once those are known, else the one-second fallback
+/// ([`CLIP_FALLBACK_SECONDS`]), both at the shot's `rate`.
+fn wand_windows(clip: Option<(f32, Option<f32>)>, rate: f32, share: f32) -> (f32, f32) {
+    let (length, release) = clip.unwrap_or((CLIP_FALLBACK_SECONDS, None));
+    (
+        dodge_cancel_from(length, release, share) / rate,
+        length / rate + PHASE_SLACK_SECONDS,
+    )
+}
+
 /// A dodge against the shot's cycle at time `t`: `None` outside a shot's recovery (the roll is
 /// the input's own business; during a draw it gives the draw up), `Some(false)` while the
 /// recovery is still owed, `Some(true)` once its cancel window is open.
@@ -1219,6 +1230,19 @@ pub(super) fn ranged_stance(
                 Some(benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
                     .filter(|&anim| wand && anim != 0)
             });
+            // A wand's cast clip is known only after its bolt is sent: once it is, its own
+            // length and release replace the fallback's windows.
+            if wand {
+                if let Some(clip) = fire.and_then(|anim| clip_times(anims, anim)) {
+                    let (cancel_in, over_in) = wand_windows(
+                        Some(clip),
+                        rate,
+                        config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
+                    );
+                    draw.cancel_at = loosed + cancel_in;
+                    draw.over_at = loosed + over_in;
+                }
+            }
             let showing = fire.is_some_and(&shows);
             draw.shown |= showing;
             let over = acting
@@ -1253,17 +1277,17 @@ pub(super) fn ranged_stance(
                 souls.refused_until = t + REFUSAL_FLASH_SECONDS;
                 return;
             }
-            let cancel_from = dodge_cancel_from(
-                CLIP_FALLBACK_SECONDS,
+            let (cancel_in, over_in) = wand_windows(
                 None,
+                rate,
                 config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
             );
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {
                     loosed: Some(t),
-                    cancel_at: t + cancel_from / rate,
-                    over_at: t + CLIP_FALLBACK_SECONDS / rate + PHASE_SLACK_SECONDS,
+                    cancel_at: t + cancel_in,
+                    over_at: t + over_in,
                     ..default()
                 },
             );
@@ -2384,5 +2408,24 @@ mod tests {
             &bodies,
         );
         assert!(flat.is_some());
+    }
+
+    /// A wand's windows come from its cast clip once its length is known: the dodge-cancel
+    /// point a share of the way from the release to the end, the recovery at the clip's end;
+    /// the one-second fallback until then, both at the shot's rate.
+    #[test]
+    fn the_wand_windows_follow_its_cast_clip_once_known() {
+        let share = 0.5;
+        let (cancel, over) = wand_windows(None, 1.0, share);
+        assert!((cancel - dodge_cancel_from(CLIP_FALLBACK_SECONDS, None, share)).abs() < 1e-6);
+        assert!((over - (CLIP_FALLBACK_SECONDS + PHASE_SLACK_SECONDS)).abs() < 1e-6);
+        // A half-second clip released at 0.2: halfway through what is left, and its own end.
+        let (cancel, over) = wand_windows(Some((0.5, Some(0.2))), 1.0, share);
+        assert!((cancel - 0.35).abs() < 1e-6);
+        assert!((over - (0.5 + PHASE_SLACK_SECONDS)).abs() < 1e-6);
+        // At twice the rate both play in half the time.
+        let (hasted_cancel, hasted_over) = wand_windows(Some((0.5, Some(0.2))), 2.0, share);
+        assert!((hasted_cancel - cancel / 2.0).abs() < 1e-6);
+        assert!((hasted_over - 0.25 - PHASE_SLACK_SECONDS).abs() < 1e-6);
     }
 }
