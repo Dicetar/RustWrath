@@ -1,6 +1,6 @@
 # S01-05 — Item affixes: any number of extra enchants per item
 
-Status: ready-for-agent. Agent: ClaudeJr (Pi). Rules: S01-00.
+Status: landed on main (2026-12-09, CI run 48220886085). Agent: ClaudeJr (Pi). Rules: S01-00.
 Changes: core (dev clone `azerothcore`, branch `s01-05` from `rw/base`), `mod-rustwrath`, the
 forge Lua, and the RustWrath client (a RustWrath worktree, branch `feat/s01-05-item-affixes`).
 
