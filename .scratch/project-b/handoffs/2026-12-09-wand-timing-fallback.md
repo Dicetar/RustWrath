@@ -34,4 +34,4 @@ length.
   call the draw's fire clip uses two branches above, `anims` comes from the `me` query, and
   `BowDraw` already holds `cancel_at`/`over_at` (no new fields).
 - Not compiled, not run: no Cargo, client or server in this loop.
-- CI: not run yet.
+- CI 48287301108: compiles; tests pass (benilla-souls: 72 passed, 1 ignored; `the_wand_windows_follow_its_cast_clip_once_known` among them).
