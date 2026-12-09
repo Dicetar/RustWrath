@@ -175,11 +175,18 @@ local function state_of(player)
     if st and now >= st.at and now - st.at < K.KNOWN_REFRESH_MS then
         return st
     end
-    st = { at = now, known = {} }
+    -- Known by address, and by name: a channel's or an area's damage comes from a triggered
+    -- spell outside the spellbook that carries its parent's name (Arcane Missiles, Blizzard,
+    -- Rain of Fire, Hurricane, Mind Sear, Starfall).
+    st = { at = now, known = {}, names = {} }
     for _, id in ipairs(player:GetSpells() or {}) do
         local info = GetSpellInfo(id)
         if info then
             st.known[tostring(info)] = true
+            local name = info:GetName()
+            if name and name ~= "" then
+                st.names[name] = true
+            end
         end
     end
     local item = C.catalyst(player)
@@ -215,7 +222,7 @@ function C.multiplier(player, info)
         return 1
     end
     local st = state_of(player)
-    if not st.bonus or not st.known[address] then
+    if not st.bonus or not (st.known[address] or st.names[info:GetName() or ""]) then
         return 1
     end
     return 1 + st.bonus
@@ -249,15 +256,23 @@ RegisterPlayerEvent(EV.PLAYER_SPELL_DAMAGE, guarded("spell damage", function(_, 
     end
 end))
 
--- Event 68: (player = the caster, target, damage, spellInfo).
+-- The last periodic tick event 68 saw (spell address and time): a periodic heal runs event 68,
+-- then event 71 for the same tick, with its arguments in the other order. Event 68 owns it.
+local last_tick = nil
+
+-- Event 68: (player = the caster, target, damage, spellInfo); damage and heal ticks.
 RegisterPlayerEvent(EV.PLAYER_PERIODIC_TICK, guarded("periodic", function(_, player, _, damage, info)
     if magic(info) then
+        last_tick = info and (tostring(info) .. "@" .. tostring(GetCurrTime())) or nil
         return scaled(player, info, damage, "tick")
     end
 end))
 
--- Event 71: (receiver, healer, heal, spellInfo); the healer may be a creature.
+-- Event 71: (receiver, healer, heal, spellInfo) for a direct heal; the healer may be a creature.
 RegisterPlayerEvent(EV.PLAYER_HEAL_RECEIVED, guarded("heal", function(_, _, healer, heal, info)
+    if info and last_tick == tostring(info) .. "@" .. tostring(GetCurrTime()) then
+        return nil -- a periodic heal's tick: scaled at event 68
+    end
     local player = healer and type(healer.ToPlayer) == "function" and healer:ToPlayer() or nil
     if player then
         return scaled(player, info, heal, "heal")

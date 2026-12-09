@@ -337,4 +337,23 @@ addon(30, walker, 7, "RWSOULS", "MODE\t0", walker)
 check("walkcast_only_with_the_method", none and said == "RWCAST\tWALKCAST\t1"
     and flags[1] == true and flags[#flags] == false)
 
+-- Final review fixes --------------------------------------------------------------------------
+
+-- A periodic heal: the core runs event 68 (caster first), then event 71 with the caster and
+-- the target in that order. The tick is scaled once, at 68.
+NOW = NOW + 1000
+local tick_heal = tick(0, mage, mage, 1000, GetSpellInfo(2061))
+local again = heal(0, mage, mage, tick_heal, GetSpellInfo(2061))
+NOW = NOW + 1
+check("hot_tick_is_scaled_once", tick_heal == 1075 and again == nil
+    and heal(0, friend, mage, 1000, GetSpellInfo(2061)) == 1075)
+
+-- A channel's damage comes from a triggered spell outside the spellbook, named as its parent.
+SPELLS[133].name = "Arcane Missiles"
+SPELLS[7268] = { name = "Arcane Missiles", school = 64 }
+SPELLS[7269] = { name = "Not Known", school = 64 }
+C.invalidate(mage)
+check("triggered_child_scales_by_its_parents_name", hit(0, mage, {}, 100, GetSpellInfo(7268)) == 107
+    and hit(0, mage, {}, 100, GetSpellInfo(7269)) == nil)
+
 return table.concat(out, "\n")

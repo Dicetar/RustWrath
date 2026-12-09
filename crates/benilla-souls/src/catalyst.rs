@@ -43,6 +43,9 @@ pub(super) const PRESS: &str = "souls.cast.press";
 /// `true` for one frame: a roll was accepted ([`super::input`] sets it); a running cast ends.
 pub(super) const ROLLED: &str = "souls.cast.rolled";
 const CASTING: &str = "souls.cast.casting";
+/// `true` for the frame after a cast press: the cast is sent then, after the stop (or the walk)
+/// the held press brings on has gone out, as a stock server refuses a cast begun while running.
+const PENDING: &str = "souls.cast.pending";
 const WALKCAST: &str = "souls.cast.walkcast";
 const IN_HAND: &str = "souls.cast.in_hand";
 /// The self guid the `HELLO` went out for, so a relog says it again.
@@ -213,9 +216,10 @@ pub(super) fn wants_cast() -> bool {
     wants(&slots, benilla_app::live::var(IN_HAND, false))
 }
 
-/// Whether the player's own cast or channel runs (last frame's reading).
+/// Whether the player's own cast or channel runs (last frame's reading), or a cast press waits to
+/// be sent ([`PENDING`]).
 pub(super) fn casting() -> bool {
-    benilla_app::live::var(CASTING, false)
+    benilla_app::live::var(CASTING, false) || benilla_app::live::var(PENDING, false)
 }
 
 /// Whether the server holds a walking cast.
@@ -267,17 +271,23 @@ pub(super) fn cast_slots(
             None => debug!("souls cast: unreadable {line:?}"),
         }
     }
-    let press = var(PRESS, false);
     let rolled = var(ROLLED, false);
+    // A press is held a frame ([`PENDING`]): the feet plant (or the walk goes on) first, and the
+    // cast goes out the next frame. A roll drops it.
+    let pressed = var(PRESS, false) && !rolled;
+    let press = var(PENDING, false) && !rolled;
     set_var(PRESS, false);
     set_var(ROLLED, false);
+    set_var(PENDING, pressed);
     let Ok((wielded, store, cast)) = me.single() else {
         set_var(CASTING, false);
+        set_var(PENDING, false);
         set_var(FORCE_WALK, false);
         return;
     };
     if !souls_on(&view) {
         set_var(CASTING, false);
+        set_var(PENDING, false);
         set_var(IN_HAND, false);
         set_var(FORCE_WALK, false);
         return;
@@ -287,7 +297,7 @@ pub(super) fn cast_slots(
     let holding = hold(cast_spell, channel);
     set_var(CASTING, holding);
     set_var(IN_HAND, in_hand(wielded, souls.ranged));
-    set_var(FORCE_WALK, holding && walkcast());
+    set_var(FORCE_WALK, (holding || pressed) && walkcast());
 
     // The line to ourselves, by name, as the Souls link sends.
     let own_name = self_guid.0.and_then(|guid| {
