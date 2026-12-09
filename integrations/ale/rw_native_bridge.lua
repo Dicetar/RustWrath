@@ -48,11 +48,21 @@ rw_native = module
 -- ALE defines no CHAT_MSG_* globals; 7 is CHAT_MSG_WHISPER in 3.3.5's ChatMsg.
 local CHAT_MSG_WHISPER_ID = 7
 
+-- S02-01: the RustWrath channel when mod-ale has SendRW (no 255-byte cap, no chat), else the
+-- addon whisper to oneself every script used before. The server's SendRW falls back by itself
+-- when the client has not said HELLO yet, so this only picks the method that exists.
+local function send(player, prefix, text)
+    if player.SendRW then
+        player:SendRW(prefix, text)
+        return
+    end
+    player:SendAddonMessage(prefix, text, CHAT_MSG_WHISPER_ID, player)
+end
+
 -- The notice is best effort: a failure here must not hide an upsert that already succeeded.
 local function notify(table_name, entry)
     for _, player in ipairs(GetPlayersInWorld()) do
-        local sent, err = pcall(player.SendAddonMessage, player, PREFIX, table_name .. " " .. entry,
-            CHAT_MSG_WHISPER_ID, player)
+        local sent, err = pcall(send, player, PREFIX, table_name .. " " .. entry)
         if not sent then
             PrintInfo("[rw_native] notice to " .. tostring(player:GetName()) .. " failed: " .. tostring(err))
             return
@@ -61,9 +71,10 @@ local function notify(table_name, entry)
 end
 
 -- Server-fed rows (the client's crates/benilla-app/src/server_rows.rs): game data a stock client
--- DBC lacks, sent as an addon whisper "RWROW\t<table>\t<id>\t<key>=<value>...". The client applies
--- rows by table in one handler, so a new kind of data is a client function-body change (live
--- code, no restart) and new rows need no client change at all.
+-- DBC lacks, sent as "RWROW\t<table>\t<id>\t<key>=<value>..." over the RustWrath channel, or as an
+-- addon whisper when the channel or SendRW is absent (S02-01). The client applies rows by table
+-- in one handler, so a new kind of data is a client function-body change (live code, no restart)
+-- and new rows need no client change at all.
 local ROW_PREFIX = "RWROW"
 
 -- One row's wire text. Tabs separate fields, so none may appear inside a value.
@@ -77,7 +88,7 @@ end
 
 local function send_rows(player, rows)
     for _, row in ipairs(rows) do
-        if not pcall(player.SendAddonMessage, player, ROW_PREFIX, row, CHAT_MSG_WHISPER_ID, player) then
+        if not pcall(send, player, ROW_PREFIX, row) then
             return
         end
     end
@@ -248,8 +259,7 @@ end
 -- hovers anything.
 RegisterPlayerEvent(3, function(_, player)
     for table_name, epoch in pairs(cache_epochs()) do
-        pcall(player.SendAddonMessage, player, PREFIX, table_name .. " all " .. epoch,
-            CHAT_MSG_WHISPER_ID, player)
+        pcall(send, player, PREFIX, table_name .. " all " .. epoch)
     end
     local rows = enchant_rows(SERVER_ENCHANTS_FIRST, SERVER_ENCHANTS_LAST)
     send_rows(player, rows)
