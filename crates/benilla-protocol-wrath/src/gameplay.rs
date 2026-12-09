@@ -5096,10 +5096,11 @@ fn read_spell_targets(r: &mut Reader<'_>) -> Result<SpellTargets> {
         // (`SpellCastTargets::Write`, `SpellCast.cpp:59` tests `0x18A02`). A corpse guid is a
         // unit guid: the reference resolves it through `ClntObjMgrObjectPtr(..., TYPE_UNIT)`
         // (`Spell_C.cpp:7867`), so it belongs in `unit`, not dropped.
-        if mask & (TARGET_FLAG_UNIT
-            | TARGET_FLAG_UNIT_MINIPET
-            | TARGET_FLAG_CORPSE_ENEMY
-            | TARGET_FLAG_CORPSE_ALLY)
+        if mask
+            & (TARGET_FLAG_UNIT
+                | TARGET_FLAG_UNIT_MINIPET
+                | TARGET_FLAG_CORPSE_ENEMY
+                | TARGET_FLAG_CORPSE_ALLY)
             != 0
         {
             unit = Some(guid);
