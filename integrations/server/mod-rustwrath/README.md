@@ -12,6 +12,7 @@ function needs to know: it calls each feature's own `Add...Scripts()`.
 | Item instance rows (grade, maker, item level bonus) | S02-02 | `src/mod_rustwrath_item_data.*` |
 | The shared `RWROW` sender (channel, else whisper) | S02-02 | `src/mod_rustwrath_rows.*` |
 | Custom stat rows and the equipped-item stat source | S02-03 | `src/mod_rustwrath_stats.*` |
+| Mana for every class (pool, active power type, regen; tuning in `conf/mod_rustwrath.conf.dist`) | mana design 2026-12-09 | `src/mod_rustwrath_mana.*` |
 
 SQL lives in `data/sql/db-characters/{base,updates}/` in the AzerothCore module convention. The
 module's tables must be created **before** the worldserver that uses them starts:

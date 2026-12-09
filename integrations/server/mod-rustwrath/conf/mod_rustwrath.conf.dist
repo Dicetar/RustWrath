@@ -1,0 +1,35 @@
+#
+# mod-rustwrath configuration. Copy to configs/modules/mod_rustwrath.conf to change a value;
+# without the file every option keeps the default shown here. `.reload config` applies changes.
+#
+
+[worldserver]
+
+###################################################################################################
+# MANA FOR EVERY CLASS
+#
+#    Characters whose class has no base mana (warrior, rogue, death knight) get a mana pool
+#    next to their rage, energy or runic power; weapon skills spend it.
+#
+#    RustWrath.Mana.Enable
+#        Description: Give those characters mana.
+#        Default:     1
+#
+#    RustWrath.Mana.BasePct
+#        Description: Their base pool, as a percent of a mage's base mana at the same level.
+#                     Intellect adds mana at the caster rate on top, and +mana gear as before.
+#        Default:     20
+#
+#    RustWrath.Mana.CombatSpiritPct
+#        Description: Their Spirit regeneration (always on), as a percent of a mage's with the
+#                     same Intellect and Spirit.
+#        Default:     100
+#
+#    RustWrath.Mana.OutOfCombatPctPerSec
+#        Description: Extra regeneration out of combat, percent of max mana per second.
+#        Default:     3
+
+RustWrath.Mana.Enable = 1
+RustWrath.Mana.BasePct = 20
+RustWrath.Mana.CombatSpiritPct = 100
+RustWrath.Mana.OutOfCombatPctPerSec = 3
