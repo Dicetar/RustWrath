@@ -174,7 +174,6 @@ fn slot_instance(s: &crate::script::ContainerSlot, openable_source: bool) -> ren
         object_charges: s.spell_charges,
         block_charges: None,
         block_durability: (0, 0),
-        rw_item_level_bonus: s.rw_item_level_bonus,
     }
 }
 
@@ -270,7 +269,6 @@ pub(super) fn worn_instance(s: &crate::script::InvSlotView, object: bool) -> ren
         duration_ms: s.duration_ms,
         object,
         object_charges: s.spell_charges,
-        rw_item_level_bonus: s.rw_item_level_bonus,
         ..Default::default()
     }
 }

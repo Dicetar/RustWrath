@@ -101,9 +101,6 @@ pub struct ContainerSlot {
     pub occupied_seats: Option<u32>,
     /// The enchant slots in slot order, named from `SpellItemEnchantment.dbc`; empty when none.
     pub enchants: Vec<super::EnchantView>,
-    /// S02-02: the RustWrath item level bonus from the server's item data row, 0 for none. It is
-    /// outside the reference's item model, so the tooltip prints it as a line of its own.
-    pub rw_item_level_bonus: u32,
     /// A timed item's lifetime left in ms (`SMSG_ITEM_TIME_UPDATE`), floored to the second.
     pub duration_ms: Option<u64>,
     /// `ITEM_FIELD_DURATION` as the object carries it (`[item+0x114]+0x24`), 0 for none: a

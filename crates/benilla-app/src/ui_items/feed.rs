@@ -959,6 +959,20 @@ fn resolve_slot(
             rolls,
         ),
     );
+    // S02-02: the server's item level bonus prints after the item's own enchant lines as a white
+    // line of its own. It rides the enchant family as a synthetic slot view (slot 12 is past the
+    // coloured slots), because the reference's item model has no such line.
+    let mut enchant_lines = enchant_lines;
+    if let Some(bonus) = crate::items::item_data(guid)
+        .map(|d| d.item_level_bonus)
+        .filter(|&b| b > 0)
+    {
+        enchant_lines.push(benilla_ui::script::EnchantView {
+            slot: crate::items::AFFIX_FIRST_SLOT,
+            name: format!("+{bonus} Item Level"),
+            ..Default::default()
+        });
+    }
     let gift_creator = crate::items::gift_creator_name_item(read, names);
     let (creator_guid, gift_creator_guid) = crate::items::creator_guids_item(read);
     let field_duration = read.duration().unwrap_or(0);
@@ -1027,7 +1041,6 @@ fn resolve_slot(
         durability,
         // A crafted piece's grade from its quality enchant: the bag border and the tooltip name.
         quality: Some(crate::items::crafted_quality(read, t.quality)),
-        rw_item_level_bonus: crate::items::item_data(guid).map_or(0, |d| d.item_level_bonus),
         inventory_type: t.inventory_type,
         item_id: entry,
         // `GetContainerItemLink` links the object (`0x4f997f` → `0x52ae00`); the tooltip reads its
