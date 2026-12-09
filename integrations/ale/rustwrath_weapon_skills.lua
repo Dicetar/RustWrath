@@ -18,6 +18,8 @@ Globals:
     W.status[target guid key] = { blood, poison, at }   blood and poison counters
     W.status_hit(player, unit, attunement_id, cap, add) after each landed hit: counts, bursts
                                                         blood, starts the poison DoT
+    W.give_named_stone(player, kind, id)   kind "skill" | "attunement" (bounty leads pay with it)
+    W.lore_spots, W.lore_select            the stone-lore NPC (entry 20369, gossip menu 920721)
   RUSTWRATH_ATTUNEMENTS = W.ATTUNEMENTS      (read by the catalysts session)
   rw_weapon_traits_on_roll.weapon_skills     sets row.skill and row.attunement on a new roll
 ]=]
@@ -1045,7 +1047,328 @@ if type(RegisterPlayerGossipEvent) == "function" then
         W.stone_select(player, sender, intid)
     end))
 end
-RegisterPlayerEvent(EV_LOGOUT, function(_, player) PENDING[player:GetGUIDLow()] = nil end)
+-- Stone-lore NPC ------------------------------------------------------------------------------
+-- A stock humanoid ("Loreseeker Dibbs", 20369: faction 35, npcflag 0, no AI, no script, no quests,
+-- no stock spawns) stands LORE_STEP_YARDS to the right of each wanted-board innkeeper, spawned once
+-- with save. The gossip flag is set at runtime after each spawn and on its ON_SPAWN event. Menu
+-- 920721: ask about a named stone (and post a lead with the bounties script), extract the stones
+-- from a bag weapon, buy the common stones.
+
+local LORE_ENTRY, LORE_MENU = 20369, 920721
+local LORE_STEP_YARDS, LORE_SAME_YARDS = 4, 6
+-- The bounties script's K.BOARD_INNKEEPERS (copied: either script may load first).
+local LORE_INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 }
+local LORE_FEE = 20                     -- a lead costs level^2 x this, in copper
+local NPC_FLAG_GOSSIP, SPAWN_CREATURE, EV_CREATURE_SPAWN = 1, 1, 5
+local L_MAIN, L_ASK, L_POOL, L_LEAD, L_EXTRACT, L_PICK, L_CONFIRM, L_BUY, L_CLOSE = 1, 2, 3, 4, 5, 6, 7, 8, 9
+local LORE_LIST_MAX = 25
+
+W.lore_spots = {}   -- { map, x, y, z, o, spawned }
+local LORE = {}     -- [player guid low] = { key, extract = { guid... }, pick }
+
+local function lore_say(player, text)
+    player:SendBroadcastMessage("|cffd0a060Stone-lore:|r " .. text)
+end
+
+local function money_text(copper)
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. "g" end
+    if s > 0 then parts[#parts + 1] = s .. "s" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+    return table.concat(parts, " ")
+end
+
+local function gossip_flag(creature)
+    if creature and creature.SetNPCFlags then creature:SetNPCFlags(NPC_FLAG_GOSSIP) end
+end
+
+local function find_lore_spots()
+    local q = WorldDBQuery(string.format("SELECT `map`, `position_x`, `position_y`, `position_z`, `orientation`"
+        .. " FROM `creature` WHERE `id1` IN (%s)", table.concat(LORE_INNKEEPERS, ", ")))
+    if not q then return end
+    repeat
+        local map, x, y, z, o = q:GetUInt32(0), q:GetFloat(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4)
+        local side = o - math.pi / 2
+        W.lore_spots[#W.lore_spots + 1] = { map = map, x = x + math.cos(side) * LORE_STEP_YARDS,
+            y = y + math.sin(side) * LORE_STEP_YARDS, z = z, o = o }
+    until not q:NextRow()
+end
+
+-- Each spot once, saved; a stone-lore already in the world DB within LORE_SAME_YARDS is left alone.
+-- A map not loaded yet is tried again on the next pass.
+local function place_lore()
+    if #W.lore_spots == 0 then find_lore_spots() end
+    for _, spot in ipairs(W.lore_spots) do
+        if not spot.spawned then
+            local q = WorldDBQuery(string.format("SELECT `guid` FROM `creature` WHERE `id1` = %d AND `map` = %d"
+                .. " AND ABS(`position_x` - %f) < %d AND ABS(`position_y` - %f) < %d LIMIT 1", LORE_ENTRY,
+                spot.map, spot.x, LORE_SAME_YARDS, spot.y, LORE_SAME_YARDS))
+            if q then
+                spot.spawned = true
+            else
+                local ok, creature = pcall(PerformIngameSpawn, SPAWN_CREATURE, LORE_ENTRY, spot.map, 0,
+                    spot.x, spot.y, spot.z, spot.o, true)
+                if ok and creature then
+                    spot.spawned = true
+                    gossip_flag(creature)
+                    trace("stone-lore placed on map %d at %.1f %.1f %.1f", spot.map, spot.x, spot.y, spot.z)
+                end
+            end
+        end
+    end
+end
+
+-- "skill:9" <-> gossip intid: a skill id as is, an attunement id + 100.
+local function pool_code(kind, id) return kind == "skill" and id or 100 + id end
+local function pool_key(code)
+    if code > 100 then return "attunement:" .. (code - 100), "attunement", code - 100 end
+    return "skill:" .. code, "skill", code
+end
+local function stone_title(kind, id)
+    return entry_name(kind, id) .. (kind == "skill" and " Skill Stone" or " Attunement Stone")
+end
+
+local function lore_send(player, npc)
+    player:GossipSendMenu(NPC_TEXT, npc, LORE_MENU)
+end
+
+local function lore_main(player, npc)
+    LORE[player:GetGUIDLow()] = {}
+    player:GossipClearMenu()
+    player:GossipMenuAddItem(0, "Stone-lore: the old stones and where they are found", L_MAIN, 0)
+    player:GossipMenuAddItem(0, "Ask about a stone", L_ASK, 0)
+    player:GossipMenuAddItem(0, "Extract stones from a weapon", L_EXTRACT, 0)
+    player:GossipMenuAddItem(1, "Buy a Common Skill Stone (5 g)", L_BUY, COMMON_SKILL)
+    player:GossipMenuAddItem(1, "Buy a Common Attunement Stone (2 g)", L_BUY, COMMON_ATTUNE)
+    player:GossipMenuAddItem(0, "Close", L_CLOSE, 0)
+    lore_send(player, npc)
+end
+
+local function lore_ask(player, npc)
+    player:GossipClearMenu()
+    for id = 1, #W.SKILLS do
+        if W.SKILLS[id].kind == "named" then
+            player:GossipMenuAddItem(0, W.SKILLS[id].name .. " (skill)", L_POOL, pool_code("skill", id))
+        end
+    end
+    for id = 1, 10 do
+        if W.ATTUNEMENTS[id].kind == "named" then
+            player:GossipMenuAddItem(0, W.ATTUNEMENTS[id].name .. " (attunement)", L_POOL, pool_code("attunement", id))
+        end
+    end
+    player:GossipMenuAddItem(0, "Back", L_MAIN, 0)
+    lore_send(player, npc)
+end
+
+local function lead_fee(player)
+    local level = player:GetLevel()
+    return level * level * LORE_FEE
+end
+
+local function lore_pool(player, npc, code)
+    local key, kind, id = pool_key(code)
+    local pool = W.STONE_POOLS[key]
+    if not pool then return player:GossipComplete() end
+    LORE[player:GetGUIDLow()].key = key
+    lore_say(player, string.format("the %s is %s.", stone_title(kind, id), pool.text))
+    player:GossipClearMenu()
+    player:GossipMenuAddItem(0, string.format("Post a lead (fee: %s)", money_text(lead_fee(player))), L_LEAD, code)
+    player:GossipMenuAddItem(0, "Back", L_ASK, 0)
+    lore_send(player, npc)
+end
+
+local function lore_lead(player, code)
+    local key = pool_key(code)
+    local pool = W.STONE_POOLS[key]
+    if not pool then return end
+    local fee = lead_fee(player)
+    if (player:GetCoinage() or 0) < fee then
+        lore_say(player, "a lead costs " .. money_text(fee) .. ", and you cannot pay it.")
+        return
+    end
+    local B = RUSTWRATH_SOULS_BOUNTIES
+    if type(B) ~= "table" or type(B.post_lead) ~= "function" then
+        lore_say(player, "no wanted board takes leads now.")
+        return
+    end
+    local ok, why = B.post_lead(player, { types = pool.types, stone = key })
+    if not ok then
+        lore_say(player, "no lead: " .. tostring(why or "nothing found") .. ".")
+        return
+    end
+    player:ModifyMoney(-fee)
+    lore_say(player, "the lead is posted on your map; the fee was " .. money_text(fee) .. ".")
+end
+
+-- Items in the backpack and the bags (not worn, not the bank).
+local function each_bag_item(player, fn)
+    for slot = 23, 38 do
+        local item = player:GetItemByPos(255, slot)
+        if item then fn(item) end
+    end
+    for bag = 19, 22 do
+        local b = player:GetItemByPos(255, bag)
+        if b and b.IsBag and b:IsBag() then
+            for slot = 0, b:GetBagSize() - 1 do
+                local item = player:GetItemByPos(bag, slot)
+                if item then fn(item) end
+            end
+        end
+    end
+end
+
+-- A weapon's row when it holds something to extract, or nil.
+local function extractable(guid)
+    local row = W.stone_row(guid)
+    if not row or (row.moveset or "") == "" then return nil end
+    if (tonumber(row.skill) or 0) == 0 and (tonumber(row.attunement) or 0) == 0 then return nil end
+    return row
+end
+
+local function find_bag_item(player, guid)
+    local found
+    each_bag_item(player, function(item)
+        if not found and item:GetGUIDLow() == guid then found = item end
+    end)
+    return found
+end
+
+local function row_text(row)
+    local s, a = tonumber(row.skill) or 0, tonumber(row.attunement) or 0
+    local parts = {}
+    if s ~= 0 then parts[#parts + 1] = entry_name("skill", s) end
+    if a ~= 0 then parts[#parts + 1] = entry_name("attunement", a) end
+    return table.concat(parts, " + ")
+end
+
+local function lore_extract(player, npc)
+    local list = {}
+    player:GossipClearMenu()
+    each_bag_item(player, function(item)
+        local row = #list < LORE_LIST_MAX and extractable(item:GetGUIDLow())
+        if row then
+            list[#list + 1] = item:GetGUIDLow()
+            player:GossipMenuAddItem(3, string.format("%s: %s", item:GetName(), row_text(row)), L_PICK, #list)
+        end
+    end)
+    LORE[player:GetGUIDLow()].extract = list
+    if #list == 0 then lore_say(player, "no weapon in your bags holds a stone.") end
+    player:GossipMenuAddItem(0, "Back", L_MAIN, 0)
+    lore_send(player, npc)
+end
+
+local function lore_pick(player, npc, n)
+    local state = LORE[player:GetGUIDLow()]
+    local guid = state.extract and state.extract[n]
+    local item = guid and find_bag_item(player, guid)
+    local row = item and extractable(guid)
+    if not row then return player:GossipComplete() end
+    state.pick = guid
+    player:GossipClearMenu()
+    player:GossipMenuAddItem(6, string.format("Confirm: destroy %s for its stones (%s)", item:GetName(),
+        row_text(row)), L_CONFIRM, 0)
+    player:GossipMenuAddItem(0, "Cancel", L_CLOSE, 0)
+    lore_send(player, npc)
+end
+
+-- The stones are given first: if one cannot be (full bags), those given are taken back and the
+-- weapon is kept.
+local function lore_confirm(player, guid)
+    local item = guid and find_bag_item(player, guid)
+    local row = item and extractable(guid)
+    if not row then
+        lore_say(player, "that weapon is no longer in your bags; nothing changed.")
+        return
+    end
+    local wants = {}
+    if (tonumber(row.skill) or 0) ~= 0 then wants[#wants + 1] = { "skill", tonumber(row.skill) } end
+    if (tonumber(row.attunement) or 0) ~= 0 then wants[#wants + 1] = { "attunement", tonumber(row.attunement) } end
+    local given = {}
+    for _, w in ipairs(wants) do
+        local stone = W.give_named_stone(player, w[1], w[2])
+        if not stone then
+            for _, g in ipairs(given) do
+                local back = g:GetGUIDLow()
+                player:RemoveItem(g, 1)
+                CharDBExecute("DELETE FROM rw_weapon_traits WHERE item_guid = " .. back)
+                W.stone_rows[back] = nil
+            end
+            lore_say(player, "your bags are too full for the stones; nothing changed.")
+            return
+        end
+        given[#given + 1] = stone
+    end
+    local name = item:GetName()
+    player:RemoveItem(item, 1)
+    CharDBExecute("DELETE FROM rw_weapon_traits WHERE item_guid = " .. guid)
+    W.stone_rows[guid] = nil
+    row.skill, row.attunement = 0, 0
+    local names = {}
+    for _, w in ipairs(wants) do names[#names + 1] = stone_title(w[1], w[2]) end
+    lore_say(player, string.format("%s crumbles; you keep the %s.", name, table.concat(names, " and the ")))
+end
+
+local function lore_buy(player, entry)
+    local def = STONES[entry]
+    if not def or def.named then return end
+    if (player:GetCoinage() or 0) < def.buy then
+        lore_say(player, string.format("a %s costs %s.", def.name, money_text(def.buy)))
+        return
+    end
+    if not player:AddItem(entry, 1) then
+        lore_say(player, "your bags are full.")
+        return
+    end
+    player:ModifyMoney(-def.buy)
+    lore_say(player, string.format("you buy a %s for %s.", def.name, money_text(def.buy)))
+end
+
+function W.lore_select(player, npc, sender, intid)
+    local low = player:GetGUIDLow()
+    LORE[low] = LORE[low] or {}
+    local state = LORE[low]
+    if sender == L_MAIN then return lore_main(player, npc) end
+    if sender == L_ASK then return lore_ask(player, npc) end
+    if sender == L_POOL then return lore_pool(player, npc, intid) end
+    if sender == L_EXTRACT then return lore_extract(player, npc) end
+    if sender == L_PICK then return lore_pick(player, npc, intid) end
+    player:GossipComplete()
+    if sender == L_LEAD then
+        lore_lead(player, intid)
+    elseif sender == L_CONFIRM then
+        local guid = state.pick
+        LORE[low] = nil
+        lore_confirm(player, guid)
+    elseif sender == L_BUY then
+        lore_buy(player, intid)
+    else
+        LORE[low] = nil
+    end
+end
+
+if type(RegisterCreatureGossipEvent) == "function" then
+    RegisterCreatureGossipEvent(LORE_ENTRY, 1, guarded("stone-lore hello", function(_, player, npc)
+        lore_main(player, npc)
+    end))
+    RegisterCreatureGossipEvent(LORE_ENTRY, 2, guarded("stone-lore menu", function(_, player, npc, sender, intid)
+        W.lore_select(player, npc, sender, intid)
+    end))
+end
+if type(RegisterCreatureEvent) == "function" then
+    RegisterCreatureEvent(LORE_ENTRY, EV_CREATURE_SPAWN, guarded("stone-lore spawn", function(_, creature)
+        gossip_flag(creature)
+    end))
+end
+if type(PerformIngameSpawn) == "function" and type(WorldDBQuery) == "function" then
+    -- Every 10 s until each spot has its stone-lore (a pass with all placed costs nothing).
+    CreateLuaEvent(guarded("stone-lore placing", place_lore), 10000, 0)
+end
+
+RegisterPlayerEvent(EV_LOGOUT, function(_, player)
+    PENDING[player:GetGUIDLow()] = nil
+    LORE[player:GetGUIDLow()] = nil
+end)
 if type(RegisterItemEvent) == "function" then
     -- A second after load, so the rw_native bridge is there to load the item rows live.
     CreateLuaEvent(guarded("stones", start_stones), 1000, 1)

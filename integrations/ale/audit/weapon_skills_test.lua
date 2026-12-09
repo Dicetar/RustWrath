@@ -7,6 +7,15 @@ function RegisterPlayerEvent(ev, fn) HANDLERS[ev] = HANDLERS[ev] or {}; table.in
 function CreateLuaEvent(fn) fn() end
 function CharDBQuery() return nil end
 local WSQL, VENDOR_ADDS, VENDOR_REMOVES, APPLIED, ITEM_EVENTS, GOSSIP = {}, {}, {}, {}, {}, {}
+-- Task 6: two innkeepers (map 0 facing +x at the origin, map 1 facing +y) and the stone-lore
+-- spawns saved so far (what a reload's DB query finds).
+local LORE_SPAWNS, CR_GOSSIP, CR_EVENTS = {}, {}, {}
+local function rows_of(rows)
+    local i = 1
+    return { GetUInt32 = function(_, c) return rows[i][(c or 0) + 1] end,
+        GetFloat = function(_, c) return rows[i][(c or 0) + 1] end,
+        NextRow = function() i = i + 1 return rows[i] ~= nil end }
+end
 function WorldDBQuery(s)
     WSQL[#WSQL + 1] = s
     if s:find("creature_template", 1, true) then
@@ -14,8 +23,28 @@ function WorldDBQuery(s)
         return { GetUInt32 = function() return rows[i] end,
             NextRow = function() i = i + 1 return rows[i] ~= nil end }
     end
+    if s:find("FROM `creature` WHERE `id1` IN", 1, true) then
+        return rows_of({ { 0, 0, 0, 0, 0 }, { 1, 100, 100, 5, math.pi / 2 } })
+    end
+    local entry, map, x, y = s:match("FROM `creature` WHERE `id1` = (%d+) AND `map` = (%d+) AND ABS%(`position_x` %- ([%-%d%.]+)%) < %d+ AND ABS%(`position_y` %- ([%-%d%.]+)%)")
+    if entry then
+        for _, sp in ipairs(LORE_SPAWNS) do
+            if sp.entry == tonumber(entry) and sp.map == tonumber(map) and math.abs(sp.x - tonumber(x)) < 6
+                and math.abs(sp.y - tonumber(y)) < 6 then
+                return rows_of({ { 1 } })
+            end
+        end
+    end
     return nil
 end
+local NPCFLAGS = {}
+function PerformIngameSpawn(kind, entry, map, inst, x, y, z, o, save)
+    local sp = { kind = kind, entry = entry, map = map, x = x, y = y, z = z, o = o, save = save }
+    LORE_SPAWNS[#LORE_SPAWNS + 1] = sp
+    return { SetNPCFlags = function(_, f) NPCFLAGS[#NPCFLAGS + 1] = f end, GetEntry = function() return entry end }
+end
+function RegisterCreatureGossipEvent(entry, ev, fn) CR_GOSSIP[entry .. ":" .. ev] = fn end
+function RegisterCreatureEvent(entry, ev, fn) CR_EVENTS[entry .. ":" .. ev] = fn end
 function VendorRemoveItem(v, i) VENDOR_REMOVES[#VENDOR_REMOVES + 1] = { v, i } end
 function AddVendorItem(v, i) VENDOR_ADDS[#VENDOR_ADDS + 1] = { v, i } end
 function rw_native_apply(kind, id) APPLIED[#APPLIED + 1] = kind .. ":" .. id return true end
@@ -344,5 +373,148 @@ assert(sent and sent.id == st:GetGUIDLow(), "row sent")
 local sf = {} for _, kv in ipairs(sent.fields) do sf[kv[1]] = kv[2] end
 assert(sf.moveset == "" and sf.moves == "" and sf.skill == 9 and sf.attunement == nil)
 assert(W.stone_row(st:GetGUIDLow()).skill == 9)
+
+-- Task 6: the stone-lore NPC, extraction and leads ----------------------------------------------
+local LORE = 20369
+-- placed once beside each innkeeper, saved, with the gossip flag; its events registered
+assert(#LORE_SPAWNS == 2, "one stone-lore per innkeeper, got " .. #LORE_SPAWNS)
+for _, sp in ipairs(LORE_SPAWNS) do
+    assert(sp.kind == 1 and sp.entry == LORE and sp.save == true, "creature spawn, saved")
+end
+assert(math.abs(LORE_SPAWNS[1].x) < 1e-6 and math.abs(LORE_SPAWNS[1].y + 4) < 1e-6, "4 yd beside the first")
+assert(math.abs(LORE_SPAWNS[2].x - 104) < 1e-6 and math.abs(LORE_SPAWNS[2].y - 100) < 1e-6, "4 yd beside the second")
+assert(#NPCFLAGS == 2 and NPCFLAGS[1] == 1, "gossip flag set after the spawn")
+assert(CR_GOSSIP[LORE .. ":1"] and CR_GOSSIP[LORE .. ":2"], "gossip events")
+assert(CR_EVENTS[LORE .. ":5"], "on-spawn event")
+local flagged = {}
+CR_EVENTS[LORE .. ":5"](5, { SetNPCFlags = function(_, f) flagged[#flagged + 1] = f end })
+assert(flagged[1] == 1, "a respawn gets the gossip flag")
+
+local LMENU, LMSGS, LREMOVED, LDONE = {}, {}, {}, 0
+local lore_npc = { GetEntry = function() return LORE end }
+local function lore_player(bags, money, level)
+    local lp = { money = money, level = level or 20, bags = bags, given = {} }
+    function lp:GetGUIDLow() return 11 end
+    function lp:GetGUID() return 11 end
+    function lp:GetLevel() return self.level end
+    function lp:GetCoinage() return self.money end
+    function lp:ModifyMoney(c) self.money = self.money + c end
+    function lp:GetItemByPos(bag, slot) if bag == 255 then return self.bags[slot] end end
+    function lp:AddItem(entry, n)
+        NEXT_GUID = NEXT_GUID + 1
+        local g = NEXT_GUID
+        self.given[#self.given + 1] = { entry = entry, guid = g }
+        return { GetGUIDLow = function() return g end, GetEntry = function() return entry end }
+    end
+    function lp:RemoveItem(it, n)
+        LREMOVED[#LREMOVED + 1] = it:GetGUIDLow()
+        for s, b in pairs(self.bags) do if b == it then self.bags[s] = nil end end
+    end
+    function lp:GossipClearMenu() LMENU = {} end
+    function lp:GossipMenuAddItem(icon, text, sender, intid) LMENU[#LMENU + 1] = { text = text, sender = sender, intid = intid } end
+    function lp:GossipSendMenu() end
+    function lp:GossipComplete() LDONE = LDONE + 1 end
+    function lp:SendBroadcastMessage(t) LMSGS[#LMSGS + 1] = t end
+    return lp
+end
+local function lore_item(pattern)
+    for _, m in ipairs(LMENU) do if m.text:find(pattern, 1, true) then return m end end
+end
+local function lore_hello(lp) CR_GOSSIP[LORE .. ":1"](1, lp, lore_npc) end
+local function lore_pick(lp, m) CR_GOSSIP[LORE .. ":2"](2, lp, lore_npc, m.sender, m.intid) end
+
+-- the menu
+local blade = weapon(700, "blades-1h", "Old Sword")
+ROWS[700] = { item_guid = 700, moveset = "bl-1", moves = "", origin = 0, skill = 9, attunement = 6 }
+local bare = weapon(701, "poles", "Plain Staff")
+ROWS[701] = { item_guid = 701, moveset = "pole-a", moves = "", origin = 0, skill = 0, attunement = 0 }
+local held_stone = stone_item(861022, 702)
+W.stone_rows[702] = { item_guid = 702, moveset = "", moves = "", origin = 2, skill = 7, attunement = 0 }
+local lp = lore_player({ [23] = blade, [24] = bare, [25] = held_stone }, 100000, 20)
+lore_hello(lp)
+assert(lore_item("Stone-lore"), "the menu says Stone-lore")
+assert(lore_item("Ask about a stone") and lore_item("Extract stones from a weapon")
+    and lore_item("Buy a Common Skill Stone (5 g)") and lore_item("Buy a Common Attunement Stone (2 g)"))
+
+-- extraction: only the weapon with a skill or attunement is offered (not the bare one, not the stone)
+lore_pick(lp, lore_item("Extract stones from a weapon"))
+assert(lore_item("Old Sword") and not lore_item("Plain Staff"), "only a weapon with a stone in it")
+local offered = 0
+for _, m in ipairs(LMENU) do if m.sender == LMENU[1].sender then offered = offered + 1 end end
+assert(offered == 1, "one weapon offered")
+lore_pick(lp, lore_item("Old Sword"))
+assert(#LREMOVED == 0, "nothing destroyed before the confirm")
+SQL = {}
+lore_pick(lp, lore_item("Confirm"))
+assert(#LREMOVED == 1 and LREMOVED[1] == 700 and lp.bags[23] == nil, "the weapon is destroyed")
+assert(#lp.given == 2, "two stones")
+local gs, ga
+for _, g in ipairs(lp.given) do
+    if g.entry == 861022 then gs = g elseif g.entry == 861023 then ga = g end
+end
+assert(gs and W.stone_row(gs.guid).skill == 9 and W.stone_row(gs.guid).attunement == 0, "skill stone 9")
+assert(ga and W.stone_row(ga.guid).attunement == 6 and W.stone_row(ga.guid).skill == 0, "attunement stone 6")
+local del = false
+for _, s in ipairs(SQL) do if s == "DELETE FROM rw_weapon_traits WHERE item_guid = 700" then del = true end end
+assert(del, "the weapon's row is deleted")
+-- with both columns 0 nothing is offered
+lore_hello(lp)
+lore_pick(lp, lore_item("Extract stones from a weapon"))
+assert(not lore_item("Plain Staff") and not lore_item("Old Sword"), "nothing to extract")
+
+-- buying: money checked, taken, item added
+lp.given = {}
+lore_hello(lp)
+lore_pick(lp, lore_item("Buy a Common Skill Stone (5 g)"))
+assert(lp.money == 50000 and #lp.given == 1 and lp.given[1].entry == 861020, "bought a skill stone")
+lore_hello(lp)
+lore_pick(lp, lore_item("Buy a Common Skill Stone (5 g)"))
+assert(lp.money == 0 and #lp.given == 2)
+lore_hello(lp)
+lore_pick(lp, lore_item("Buy a Common Attunement Stone (2 g)"))
+assert(lp.money == 0 and #lp.given == 2, "refused without the money")
+assert(LMSGS[#LMSGS]:find("Stone-lore", 1, true) and LMSGS[#LMSGS]:find("2g", 1, true), LMSGS[#LMSGS])
+
+-- asking: the named skills and attunements by name; the pool text; a lead for level^2 x 20 copper
+local LEADS, LEAD_OK = {}, true
+RUSTWRATH_SOULS_BOUNTIES = { post_lead = function(pl, opts)
+    LEADS[#LEADS + 1] = opts
+    if LEAD_OK then return true end
+    return false, "you already follow a lead."
+end }
+lp.money = 10000
+lore_hello(lp)
+lore_pick(lp, lore_item("Ask about a stone"))
+for id = 6, 13 do assert(lore_item(W.SKILLS[id].name), W.SKILLS[id].name) end
+for id = 4, 10 do assert(lore_item(W.ATTUNEMENTS[id].name), W.ATTUNEMENTS[id].name) end
+assert(not lore_item("Leaping Strike") and not lore_item("Heavy"), "no common ones")
+lore_pick(lp, lore_item("Bloodletting"))
+assert(LMSGS[#LMSGS]:find("carried by beasts and humanoids", 1, true), LMSGS[#LMSGS])
+local lead = lore_item("Post a lead (fee: 80s)")
+assert(lead, "fee 20^2 x 20 = 8000 copper = 80s")
+lore_pick(lp, lead)
+assert(#LEADS == 1 and LEADS[1].stone == "skill:9" and LEADS[1].types[1] == 1 and LEADS[1].types[2] == 7)
+assert(lp.money == 2000, "the fee is taken")
+-- refused by the board: no fee
+LEAD_OK = false
+lore_hello(lp)
+lp.money = 10000
+lore_pick(lp, lore_item("Ask about a stone"))
+lore_pick(lp, lore_item("Bloodletting"))
+lore_pick(lp, lore_item("Post a lead"))
+assert(#LEADS == 2 and lp.money == 10000 and LMSGS[#LMSGS]:find("already follow a lead", 1, true))
+-- too poor: refused before asking the board
+LEAD_OK = true
+lp.money = 100
+lore_hello(lp)
+lore_pick(lp, lore_item("Ask about a stone"))
+lore_pick(lp, lore_item("Fire"))
+lore_pick(lp, lore_item("Post a lead"))
+assert(#LEADS == 2 and lp.money == 100, "no lead without the fee")
+
+-- a reload finds the saved spawns and places no second one
+local before_spawns = #LORE_SPAWNS
+dofile(arg[1])
+assert(#LORE_SPAWNS == before_spawns, "a reload spawns no second stone-lore")
 
 print("weapon_skills_test: OK")

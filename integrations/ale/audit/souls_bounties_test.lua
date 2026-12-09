@@ -212,4 +212,52 @@ CLOCK = CLOCK + K.HOLD_S + 1
 EVENTS.p3(3, player)
 assert(not held[5004] and BROADCAST[#BROADCAST]:find("expired"), "expired at login")
 
+-- 9. Leads (the stone-lore NPC): the stone column is added, a lead is an elite of the stone's
+-- creature types on the player's map, held outside the two-bounty cap, one at a time, paid in the stone.
+assert(charsql("ALTER TABLE `rw_souls_bounty` ADD COLUMN `stone` varchar%(16%) NOT NULL DEFAULT ''"),
+    "guarded stone column")
+assert(type(B.post_lead) == "function", "post_lead exported")
+local GIVEN_STONES = {}
+RUSTWRATH_WEAPON_SKILLS = { give_named_stone = function(pl, kind, id)
+    GIVEN_STONES[#GIVEN_STONES + 1] = { kind = kind, id = id }
+    return {}
+end }
+for i = #WQ, 1, -1 do WQ[i] = nil end
+local ok, why = B.post_lead(player, { types = { 1 }, stone = "skill:9" })
+assert(ok, "lead posted: " .. tostring(why))
+local typed
+for _, s in ipairs(WQ) do
+    if s:find("JOIN `creature_template`", 1, true) then typed = s end
+end
+assert(typed and typed:find("ct.`type` IN (1)", 1, true) and typed:find("c.`map` = 0", 1, true), tostring(typed))
+-- the kobold was paid recently: the gnoll is the lead, an elite with its affixes
+local lead = held[5002]
+assert(lead and lead.stone == "skill:9" and lead.tier == "elite" and lead.affixes[1] == "burning", "lead held")
+local saved
+for _, s in ipairs(CQ) do if s:find("INSERT INTO `rw_souls_bounty`", 1, true) and s:find("'skill:9'", 1, true) then saved = s end end
+assert(saved and saved:find("`stone`", 1, true), "the lead's stone is saved")
+local ok2, why2 = B.post_lead(player, { types = { 7 }, stone = "attunement:6" })
+assert(not ok2 and why2, "a second lead is refused")
+-- leads sit outside the two-bounty cap
+NOW = NOW + K.REFRESH_MS + 1
+hello(1, player, board)
+choose(item("Kobold Tunneler").intid)
+hello(1, player, board)
+choose(item("Murloc Raider").intid)
+assert(held[5001] and held[5004] and held[5002], "two bounties and a lead")
+-- paying the lead gives the stone, no gold and no catalyst
+local gnoll2 = mob(9010, 5002, 300, 600, "Gnoll Brute")
+RUSTWRATH_SOULS_BOSSES.promoted["9010"] = { tier = "elite", bounty = 5002 }
+px = 600
+MONEY = 0
+local cats = #CATALYSTS
+gnoll2.alive = false
+EVENTS.p7(7, player, gnoll2)
+assert(#GIVEN_STONES == 1 and GIVEN_STONES[1].kind == "skill" and GIVEN_STONES[1].id == 9, "the stone is given")
+assert(MONEY == 0 and #CATALYSTS == cats and not held[5002], "no gold, no catalyst, cleared")
+-- with the lead paid, a new one can be posted
+NOW = NOW + K.REFRESH_MS + 1
+local ok3 = B.post_lead(player, { types = { 1 }, stone = "attunement:9" })
+assert(ok3, "a new lead after the first is paid")
+
 print("souls_bounties_test: ok")
