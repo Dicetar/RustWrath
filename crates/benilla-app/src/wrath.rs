@@ -5572,7 +5572,7 @@ fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
     let (prefix, message) = text.split_once('\t')?;
     matches!(
         prefix,
-        "RWROW" | "RWNATIVE" | "RWCRATE" | "RWJUNK" | "RWFORGE" | "RWBOTTLE" | "RWALCH"
+        "RWROW" | "RWNATIVE" | "RWCRATE" | "RWJUNK" | "RWFORGE" | "RWBOTTLE" | "RWALCH" | "RWPANEL"
     )
     .then_some((prefix, message))
 }
@@ -19586,6 +19586,10 @@ mod tests {
             Some(("RWFORGE", "PANEL\tx"))
         );
         assert_eq!(rw_addon_line("RWJUNK\tHELLO"), Some(("RWJUNK", "HELLO")));
+        assert_eq!(
+            rw_addon_line("RWPANEL\tCLICK\tvendor\t1\tbuy"),
+            Some(("RWPANEL", "CLICK\tvendor\t1\tbuy"))
+        );
         assert_eq!(rw_addon_line("oRA\tSYNC"), None);
         assert_eq!(rw_addon_line("WMBridge\tx"), None);
         assert_eq!(rw_addon_line("RWROW"), None, "no TAB, no addon text");
