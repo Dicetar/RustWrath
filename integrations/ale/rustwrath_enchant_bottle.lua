@@ -301,8 +301,14 @@ local function save(player, s)
         player:GetGUIDLow(), s.charges, s.stored))
 end
 
--- One line to the RustWrath window: an addon whisper to oneself (see "The RustWrath window").
+-- One line to the RustWrath window: the RustWrath channel when mod-ale has SendRW (S02-01), the
+-- addon whisper to oneself otherwise. SendRW falls back to the whisper before the client's HELLO,
+-- so this only picks the method.
 local function panel(player, line)
+    if player.SendRW then
+        player:SendRW(PREFIX, line)
+        return
+    end
     player:SendAddonMessage(PREFIX, line, CHAT_MSG_WHISPER, player)
 end
 

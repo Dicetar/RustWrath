@@ -250,4 +250,20 @@ check("quiet: no chat, SOLD only for real sales: " .. all, #P.msgs == 0
     and all:find("SOLD\t%[Worn Leather Belt%]") ~= nil
     and all:find("Spinneret") == nil)
 
+-- S02-01: with mod-ale's SendRW the window goes over the RustWrath channel; without it (an older
+-- server) every line stays an addon whisper to oneself.
+fresh()
+local rw = {}
+P.SendRW = function(_, prefix, text) rw[#rw + 1] = prefix .. "\t" .. text end
+SERVER[30](30, P, 7, "RWJUNK", "HELLO", P)
+tick()
+check("SendRW present: the window uses the channel", #rw > 0 and #P.addon == 0
+    and rw[1]:find("^RWJUNK\tBAG\t16\t", 1) ~= nil)
+
+fresh()
+SERVER[30](30, P, 7, "RWJUNK", "HELLO", P)
+tick()
+check("SendRW absent: the window falls back to whispers", #P.addon > 0
+    and P.addon[1]:find("^BAG\t16\t", 1) ~= nil)
+
 return table.concat(results, "\n")

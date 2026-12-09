@@ -1,0 +1,180 @@
+From f2163da876f61f1dd53a165b2fee5e73644b735f Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 02:34:05 +0100
+Subject: [PATCH 1/2] S02-01: Player:HasRWChannel and Player:SendRW (RustWrath
+ channel)
+
+---
+ src/LuaEngine/LuaFunctions.cpp        |  2 +
+ src/LuaEngine/methods/PlayerMethods.h | 82 +++++++++++++++++++++++++++
+ 2 files changed, 84 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 36cb209..e48d57c 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -731,6 +731,8 @@ ALERegister<Player> PlayerMethods[] =
+     { "SendNotification", &LuaPlayer::SendNotification },
+     { "SendPacket", &LuaPlayer::SendPacket },
+     { "SendAddonMessage", &LuaPlayer::SendAddonMessage },
++    { "HasRWChannel", &LuaPlayer::HasRWChannel },
++    { "SendRW", &LuaPlayer::SendRW },
+     { "ModifyMoney", &LuaPlayer::ModifyMoney },
+     { "LearnSpell", &LuaPlayer::LearnSpell },
+     { "LearnTalent", &LuaPlayer::LearnTalent },
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+index d0730dd..e5bb9dd 100644
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -10,6 +10,7 @@
+ #include "Chat.h"
+ #include "GameTime.h"
+ #include "GossipDef.h"
++#include "RWChannel.h"
+ 
+ /***
+  * Inherits all methods from: [Object], [WorldObject], [Unit]
+@@ -3467,6 +3468,87 @@ namespace LuaPlayer
+         return 0;
+     }
+ 
++    /**
++     * Returns `true` if the [Player]'s session has the RustWrath channel open, `false` otherwise.
++     *
++     * The channel is open once the RustWrath client sent its HELLO (S02-01). A stock 3.3.5a
++     * client never does, and then the [Player] needs the addon whisper path.
++     *
++     * @return bool hasRWChannel
++     */
++    int HasRWChannel(lua_State* L, Player* player)
++    {
++        ALE::Push(L, player->GetSession()->HasRWChannel());
++        return 1;
++    }
++
++    /**
++     * Sends one RustWrath channel message to the [Player]: the private replacement for
++     * `SendAddonMessage` (S02-01). No 255-byte cap, no chat throttle, invisible to addons.
++     *
++     * Without the channel (a stock client, or before its HELLO) this falls back to the addon
++     * whisper `SendAddonMessage(prefix, text, CHAT_MSG_WHISPER, self)`, which the client can only
++     * read up to 255 bytes including the prefix and its tab. A longer text is logged and dropped
++     * rather than split, because the receiver reads one message as one record.
++     *
++     * @param string prefix : the window's addon prefix, for example `RWROW`
++     * @param string text : the message; tabs and newlines are allowed
++     * @return bool sent : false when the fallback would exceed 255 bytes
++     */
++    int SendRW(lua_State* L, Player* player)
++    {
++        std::string prefix = ALE::CHECKVAL<std::string>(L, 2);
++        std::string text = ALE::CHECKVAL<std::string>(L, 3);
++
++        if (prefix.empty() || prefix.length() > RWChannel::MaxPrefixLength
++            || prefix.find('\0') != std::string::npos || text.length() > RWChannel::MaxMessageSize)
++        {
++            ALE_LOG_DEBUG("[ALE]: SendRW refused prefix ({} bytes) and text ({} bytes): out of bounds",
++                prefix.length(), text.length());
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        WorldSession* session = player->GetSession();
++
++        if (session->HasRWChannel())
++        {
++            WorldPacket data(SMSG_RW_MESSAGE, 2 + prefix.length() + 1 + sizeof(uint32) + text.length());
++            data << uint8(RWChannel::Version);
++            data << uint8(RWChannel::KindMessage);
++            data << prefix; // cstring: ByteBuffer adds the NUL
++            data << uint32(text.length());
++            if (!text.empty())
++                data.append(reinterpret_cast<uint8 const*>(text.data()), text.length());
++            session->SendPacket(&data);
++            ALE::Push(L, true);
++            return 1;
++        }
++
++        // No channel: the old addon whisper, which the client caps at 255 bytes ('prefix\ttext').
++        std::string fullmsg = prefix + "\t" + text;
++        if (fullmsg.length() > 255)
++        {
++            ALE_LOG_DEBUG("[ALE]: SendRW has no channel and '{}' is {} bytes, over the 255-byte whisper cap; dropped",
++                prefix, fullmsg.length());
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        WorldPacket data(SMSG_MESSAGECHAT, 100);
++        data << uint8(CHAT_MSG_WHISPER);
++        data << int32(LANG_ADDON);
++        data << player->GET_GUID();
++        data << uint32(0);
++        data << player->GET_GUID();
++        data << uint32(fullmsg.length() + 1);
++        data << fullmsg;
++        data << uint8(0);
++        session->SendPacket(&data);
++        ALE::Push(L, true);
++        return 1;
++    }
++
+     /**
+      * Kicks the [Player] from the server
+      */
+-- 
+2.41.0.windows.3
+
+
+From 6511bd1410411e76306504aa98ee01edfedd6f27 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 02:58:36 +0100
+Subject: [PATCH 2/2] S02-01: Player:OpenRWChannel
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/LuaFunctions.cpp        |  1 +
+ src/LuaEngine/methods/PlayerMethods.h | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index e48d57c..90f4be5 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -733,6 +733,7 @@ ALERegister<Player> PlayerMethods[] =
+     { "SendAddonMessage", &LuaPlayer::SendAddonMessage },
+     { "HasRWChannel", &LuaPlayer::HasRWChannel },
+     { "SendRW", &LuaPlayer::SendRW },
++    { "OpenRWChannel", &LuaPlayer::OpenRWChannel },
+     { "ModifyMoney", &LuaPlayer::ModifyMoney },
+     { "LearnSpell", &LuaPlayer::LearnSpell },
+     { "LearnTalent", &LuaPlayer::LearnTalent },
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+index e5bb9dd..fefc530 100644
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -3482,6 +3482,21 @@ namespace LuaPlayer
+         return 1;
+     }
+ 
++    /**
++     * Opens the RustWrath channel for the [Player]'s session and sends the server's HELLO
++     * (S02-01). The RustWrath client asks with an addon whisper (`RWCHAN` HELLO), because a server
++     * without the channel would disconnect it for sending an unknown opcode;
++     * `rustwrath_rw_channel.lua` answers that whisper with this method.
++     *
++     * @param uint32 clientFeatures = 0 : the feature bits the client sent
++     */
++    int OpenRWChannel(lua_State* L, Player* player)
++    {
++        uint32 clientFeatures = ALE::CHECKVAL<uint32>(L, 2, 0);
++        player->GetSession()->OpenRWChannel(clientFeatures);
++        return 0;
++    }
++
+     /**
+      * Sends one RustWrath channel message to the [Player]: the private replacement for
+      * `SendAddonMessage` (S02-01). No 255-byte cap, no chat throttle, invisible to addons.
+-- 
+2.41.0.windows.3
+

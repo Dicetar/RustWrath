@@ -1,0 +1,398 @@
+From f8e05fae954ad30eac51e7c0b53469f0282d31b4 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 02:33:54 +0100
+Subject: [PATCH 1/2] S02-01: RustWrath channel opcodes, session flag and
+ handler
+
+---
+ src/server/game/Handlers/RWChannelHandler.cpp | 135 ++++++++++++++++++
+ src/server/game/Server/Protocol/Opcodes.cpp   |   2 +
+ src/server/game/Server/Protocol/Opcodes.h     |   6 +-
+ src/server/game/Server/Protocol/RWChannel.h   |  66 +++++++++
+ src/server/game/Server/WorldSession.cpp       |   4 +
+ src/server/game/Server/WorldSession.h         |   7 +
+ 6 files changed, 219 insertions(+), 1 deletion(-)
+ create mode 100644 src/server/game/Handlers/RWChannelHandler.cpp
+ create mode 100644 src/server/game/Server/Protocol/RWChannel.h
+
+diff --git a/src/server/game/Handlers/RWChannelHandler.cpp b/src/server/game/Handlers/RWChannelHandler.cpp
+new file mode 100644
+index 0000000..8227c00
+--- /dev/null
++++ b/src/server/game/Handlers/RWChannelHandler.cpp
+@@ -0,0 +1,135 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but WITHOUT
++ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
++ * more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/*
++ * RustWrath channel, receive side (S02-01). See Protocol/RWChannel.h for the body format.
++ *
++ * A MESSAGE is handed to the Lua side exactly as an addon whisper from the player to themself
++ * arrives: Player::Whisper() (Entities/Player/Player.cpp:9611) calls
++ * ScriptMgr::OnPlayerCanUseChat(player, CHAT_MSG_WHISPER, LANG_ADDON, msg, player), and mod-ale
++ * routes that to ALE::OnAddonMessage with the receiver set (LuaEngine/hooks/PlayerHooks.cpp:535),
++ * which pushes (sender, type, prefix, text, receiver) to ADDON_EVENT_ON_MESSAGE handlers. Using
++ * the same hook means no Lua handler changes and no new script hook.
++ */
++
++#include "Log.h"
++#include "Opcodes.h"
++#include "Player.h"
++#include "RWChannel.h"
++#include "ScriptMgr.h"
++#include "SharedDefines.h"
++#include "WorldPacket.h"
++#include "WorldSession.h"
++
++void WorldSession::HandleRWMessageOpcode(WorldPacket& recvData)
++{
++    if (recvData.size() < 2)
++    {
++        LOG_DEBUG("network", "RW channel: truncated header from {}", GetPlayerInfo());
++        return;
++    }
++
++    uint8 version = 0;
++    uint8 kind = 0;
++    recvData >> version >> kind;
++
++    if (version != RWChannel::Version)
++    {
++        LOG_DEBUG("network", "RW channel: version {} from {} (this server speaks {}); dropped",
++            uint32(version), GetPlayerInfo(), uint32(RWChannel::Version));
++        return;
++    }
++
++    Player* player = GetPlayer();
++    if (!player)
++        return;
++
++    switch (kind)
++    {
++        case RWChannel::KindHello:
++        {
++            if (recvData.rpos() + sizeof(uint32) > recvData.size())
++            {
++                LOG_DEBUG("network", "RW channel: truncated HELLO from {}", GetPlayerInfo());
++                return;
++            }
++
++            uint32 clientFeatures = 0;
++            recvData >> clientFeatures;
++
++            // LOG_INFO under "server" because that logger writes to Server.log by default; the
++            // acceptance test looks for this line on login with the RustWrath client.
++            if (!_rwChannel)
++                LOG_INFO("server", "RW channel: HELLO from {} (client features 0x{:x}), answered with features 0x{:x}",
++                    GetPlayerInfo(), clientFeatures, RWChannel::ServerFeatures);
++
++            _rwChannel = true;
++
++            WorldPacket data(SMSG_RW_MESSAGE, 2 + sizeof(uint32));
++            data << uint8(RWChannel::Version);
++            data << uint8(RWChannel::KindHello);
++            data << uint32(RWChannel::ServerFeatures);
++            SendPacket(&data);
++            return;
++        }
++        case RWChannel::KindMessage:
++        {
++            if (!_rwChannel)
++            {
++                LOG_DEBUG("network", "RW channel: MESSAGE from {} before its HELLO; dropped", GetPlayerInfo());
++                return;
++            }
++
++            std::string prefix = recvData.ReadCString(false);
++            if (prefix.empty() || prefix.length() > RWChannel::MaxPrefixLength)
++            {
++                LOG_DEBUG("network", "RW channel: bad prefix ({} bytes) from {}; dropped",
++                    prefix.length(), GetPlayerInfo());
++                return;
++            }
++
++            if (recvData.rpos() + sizeof(uint32) > recvData.size())
++            {
++                LOG_DEBUG("network", "RW channel: truncated MESSAGE from {}; dropped", GetPlayerInfo());
++                return;
++            }
++
++            uint32 length = 0;
++            recvData >> length;
++
++            if (length > RWChannel::MaxMessageSize || recvData.rpos() + length > recvData.size())
++            {
++                LOG_DEBUG("network", "RW channel: bad text length {} (packet {} bytes) from {}; dropped",
++                    length, uint32(recvData.size()), GetPlayerInfo());
++                return;
++            }
++
++            std::string text(length, '\0');
++            if (length)
++                recvData.read(reinterpret_cast<uint8*>(text.data()), length);
++
++            // Same shape as an addon whisper to oneself, which is what the Lua handlers match on.
++            std::string addon = prefix + '\t' + text;
++            sScriptMgr->OnPlayerCanUseChat(player, CHAT_MSG_WHISPER, LANG_ADDON, addon, player);
++            return;
++        }
++        default:
++            // 2-255 are reserved for typed binary records (phase 2); ignore them for now.
++            LOG_DEBUG("network", "RW channel: reserved kind {} from {}; dropped", uint32(kind), GetPlayerInfo());
++            return;
++    }
++}
+diff --git a/src/server/game/Server/Protocol/Opcodes.cpp b/src/server/game/Server/Protocol/Opcodes.cpp
+index 1a5c2a8..2edaf0c 100644
+--- a/src/server/game/Server/Protocol/Opcodes.cpp
++++ b/src/server/game/Server/Protocol/Opcodes.cpp
+@@ -1439,6 +1439,8 @@ void OpcodeTable::Initialize()
+     /*0x51C*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COMMENTATOR_SKIRMISH_QUEUE_RESULT1,                 STATUS_NEVER);
+     /*0x51D*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_COMMENTATOR_SKIRMISH_QUEUE_RESULT2,                 STATUS_NEVER);
+     /*0x51E*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_MULTIPLE_MOVES, STATUS_NEVER);
++    /*0x51F*/ DEFINE_SERVER_OPCODE_HANDLER(SMSG_RW_MESSAGE, STATUS_NEVER);
++    /*0x520*/ DEFINE_HANDLER(CMSG_RW_MESSAGE, STATUS_LOGGEDIN, PROCESS_THREADUNSAFE, &WorldSession::HandleRWMessageOpcode);
+ 
+ #undef DEFINE_HANDLER
+ #undef DEFINE_SERVER_OPCODE_HANDLER
+diff --git a/src/server/game/Server/Protocol/Opcodes.h b/src/server/game/Server/Protocol/Opcodes.h
+index a56a16f..c67060f 100644
+--- a/src/server/game/Server/Protocol/Opcodes.h
++++ b/src/server/game/Server/Protocol/Opcodes.h
+@@ -1341,7 +1341,11 @@ enum Opcodes : uint16
+     // Scoped protocol: receive slot 0x51A is empty in both Glue and world client.
+     CMSG_WM_MULTICLASS                              = 0x51B,
+     SMSG_WM_MULTICLASS                              = 0x51A,
+-    NUM_MSG_TYPES                                   = 0x51F
++    // RustWrath channel (S02-01): our own client <-> server messages, used only by sessions that
++    // completed the HELLO handshake. Body format is in Protocol/RWChannel.h.
++    SMSG_RW_MESSAGE                                 = 0x51F,
++    CMSG_RW_MESSAGE                                 = 0x520,
++    NUM_MSG_TYPES                                   = 0x521
+ };
+ 
+ enum OpcodeMisc : uint16
+diff --git a/src/server/game/Server/Protocol/RWChannel.h b/src/server/game/Server/Protocol/RWChannel.h
+new file mode 100644
+index 0000000..98b736f
+--- /dev/null
++++ b/src/server/game/Server/Protocol/RWChannel.h
+@@ -0,0 +1,66 @@
++/*
++ * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
++ *
++ * This program is free software; you can redistribute it and/or modify it
++ * under the terms of the GNU General Public License as published by the
++ * Free Software Foundation; either version 2 of the License, or (at your
++ * option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but WITHOUT
++ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
++ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for
++ * more details.
++ *
++ * You should have received a copy of the GNU General Public License along
++ * with this program. If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef _RWCHANNEL_H
++#define _RWCHANNEL_H
++
++#include "Define.h"
++
++/**
++ * RustWrath channel (S02-01, docs/architecture/server-rebuild-1.md): a private client <-> server
++ * pipe that replaces addon whispers to oneself for the RustWrath client.
++ *
++ * The channel is opt-in: a client sends HELLO right after SMSG_LOGIN_VERIFY_WORLD and the server
++ * answers with its own HELLO. Until then the session never receives SMSG_RW_MESSAGE, so a stock
++ * 3.3.5a client is unaffected.
++ *
++ * Packet body, both directions (little endian, as the rest of the protocol):
++ *
++ *     u8  version            == Version
++ *     u8  kind               KindHello or KindMessage
++ *     kind 0 HELLO:
++ *         u32 features       client_features (C->S) / server_features (S->C)
++ *     kind 1 MESSAGE:
++ *         cstring prefix     NUL terminated, 1..MaxPrefixLength bytes
++ *         u32 length         byte length of the text
++ *         u8[length] text    UTF-8; tabs and newlines allowed, no NUL terminator
++ *
++ * Kinds 2-255 are reserved for typed binary records (phase 2, S02-02/S02-07).
++ */
++namespace RWChannel
++{
++    constexpr uint8 Version = 1;
++
++    enum Kind : uint8
++    {
++        KindHello   = 0,
++        KindMessage = 1,
++    };
++
++    /// Longest accepted prefix, NUL not included (the existing scripts use five to eight bytes).
++    constexpr uint32 MaxPrefixLength = 64;
++
++    /// Largest accepted text, both directions. A client to server packet is additionally limited
++    /// by WorldSocket's ClientPktHeader::IsValidSize() (size < 10240, opcode included), which
++    /// leaves 10235 bytes of body, so this bound fits with room for the prefix and length.
++    constexpr uint32 MaxMessageSize = 8 * 1024;
++
++    /// Server feature bits sent in the HELLO answer; none are defined yet.
++    constexpr uint32 ServerFeatures = 0;
++}
++
++#endif
+diff --git a/src/server/game/Server/WorldSession.cpp b/src/server/game/Server/WorldSession.cpp
+index 926a5c2..621df15 100644
+--- a/src/server/game/Server/WorldSession.cpp
++++ b/src/server/game/Server/WorldSession.cpp
+@@ -138,6 +138,7 @@ WorldSession::WorldSession(uint32 id, std::string&& name, uint32 accountFlags, s
+     _timeSyncClockDelta(0),
+     _pendingTimeSyncRequests(),
+     _orderCounter(0),
++    _rwChannel(false),
+     _isBot(isBot)
+ {
+     memset(m_Tutorials, 0, sizeof(m_Tutorials));
+@@ -802,6 +803,9 @@ void WorldSession::LogoutPlayer(bool save)
+ 
+         SetPlayer(nullptr); // pointer already deleted
+ 
++        //! A new character session sends HELLO again (S02-01): no channel until then.
++        _rwChannel = false;
++
+         //! Send the 'logout complete' packet to the client
+         //! Client will respond by sending 3x CMSG_CANCEL_TRADE, which we currently dont handle
+         SendPacket(WorldPackets::Character::LogoutComplete().Write());
+diff --git a/src/server/game/Server/WorldSession.h b/src/server/game/Server/WorldSession.h
+index 0839149..eba88f7 100644
+--- a/src/server/game/Server/WorldSession.h
++++ b/src/server/game/Server/WorldSession.h
+@@ -422,6 +422,9 @@ public:
+     bool PlayerRecentlyLoggedOut() const { return m_playerRecentlyLogout; }
+     bool PlayerLogoutWithSave() const { return m_playerLogout && m_playerSave; }
+ 
++    /// RustWrath channel: the session sent its HELLO (S02-01), so SMSG_RW_MESSAGE may go to it.
++    bool HasRWChannel() const { return _rwChannel; }
++
+     void ReadAddonsInfo(ByteBuffer& data);
+     void SendAddonsInfo();
+ 
+@@ -933,6 +936,7 @@ public:                                                 // opcodes handlers
+     void HandleQuestPushResult(WorldPacket& recvPacket);
+ 
+     void HandleMessagechatOpcode(WorldPacket& recvPacket);
++    void HandleRWMessageOpcode(WorldPacket& recvPacket);
+     void SendPlayerNotFoundNotice(std::string const& name);
+     void SendPlayerAmbiguousNotice(std::string const& name);
+     void SendWrongFactionNotice();
+@@ -1298,6 +1302,9 @@ private:
+ 
+     uint32 _orderCounter;
+ 
++    // RustWrath channel (S02-01): set by the HELLO on CMSG_RW_MESSAGE, cleared on logout.
++    bool _rwChannel;
++
+     bool _isBot;
+ 
+     WorldSession(WorldSession const& right) = delete;
+-- 
+2.41.0.windows.3
+
+
+From 96a4bfdb6e617c2ca793fc5fb17f11eb0a386616 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 02:58:36 +0100
+Subject: [PATCH 2/2] S02-01: WorldSession::OpenRWChannel; HELLO opened by an
+ addon whisper too
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/server/game/Handlers/RWChannelHandler.cpp | 32 +++++++++++--------
+ src/server/game/Server/WorldSession.h         |  4 +++
+ 2 files changed, 22 insertions(+), 14 deletions(-)
+
+diff --git a/src/server/game/Handlers/RWChannelHandler.cpp b/src/server/game/Handlers/RWChannelHandler.cpp
+index 8227c00..2b620bb 100644
+--- a/src/server/game/Handlers/RWChannelHandler.cpp
++++ b/src/server/game/Handlers/RWChannelHandler.cpp
+@@ -35,6 +35,23 @@
+ #include "WorldPacket.h"
+ #include "WorldSession.h"
+ 
++void WorldSession::OpenRWChannel(uint32 clientFeatures)
++{
++    // LOG_INFO under "server" because that logger writes to Server.log by default; the
++    // acceptance test looks for this line on login with the RustWrath client.
++    if (!_rwChannel)
++        LOG_INFO("server", "RW channel: HELLO from {} (client features 0x{:x}), answered with features 0x{:x}",
++            GetPlayerInfo(), clientFeatures, RWChannel::ServerFeatures);
++
++    _rwChannel = true;
++
++    WorldPacket data(SMSG_RW_MESSAGE, 2 + sizeof(uint32));
++    data << uint8(RWChannel::Version);
++    data << uint8(RWChannel::KindHello);
++    data << uint32(RWChannel::ServerFeatures);
++    SendPacket(&data);
++}
++
+ void WorldSession::HandleRWMessageOpcode(WorldPacket& recvData)
+ {
+     if (recvData.size() < 2)
+@@ -70,20 +87,7 @@ void WorldSession::HandleRWMessageOpcode(WorldPacket& recvData)
+ 
+             uint32 clientFeatures = 0;
+             recvData >> clientFeatures;
+-
+-            // LOG_INFO under "server" because that logger writes to Server.log by default; the
+-            // acceptance test looks for this line on login with the RustWrath client.
+-            if (!_rwChannel)
+-                LOG_INFO("server", "RW channel: HELLO from {} (client features 0x{:x}), answered with features 0x{:x}",
+-                    GetPlayerInfo(), clientFeatures, RWChannel::ServerFeatures);
+-
+-            _rwChannel = true;
+-
+-            WorldPacket data(SMSG_RW_MESSAGE, 2 + sizeof(uint32));
+-            data << uint8(RWChannel::Version);
+-            data << uint8(RWChannel::KindHello);
+-            data << uint32(RWChannel::ServerFeatures);
+-            SendPacket(&data);
++            OpenRWChannel(clientFeatures);
+             return;
+         }
+         case RWChannel::KindMessage:
+diff --git a/src/server/game/Server/WorldSession.h b/src/server/game/Server/WorldSession.h
+index eba88f7..e2bedcc 100644
+--- a/src/server/game/Server/WorldSession.h
++++ b/src/server/game/Server/WorldSession.h
+@@ -424,6 +424,10 @@ public:
+ 
+     /// RustWrath channel: the session sent its HELLO (S02-01), so SMSG_RW_MESSAGE may go to it.
+     bool HasRWChannel() const { return _rwChannel; }
++    /// Opens the channel and answers with the server's HELLO. Called by a CMSG_RW_MESSAGE HELLO
++    /// and by ALE's Player:OpenRWChannel (the client's first HELLO comes as an addon whisper, as a
++    /// server without the opcode would close the socket on it).
++    void OpenRWChannel(uint32 clientFeatures);
+ 
+     void ReadAddonsInfo(ByteBuffer& data);
+     void SendAddonsInfo();
+-- 
+2.41.0.windows.3
+

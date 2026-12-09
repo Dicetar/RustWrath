@@ -377,7 +377,13 @@ local function load_open(guid)
     return s
 end
 
+-- S02-01: the RustWrath channel when mod-ale has SendRW, the addon whisper otherwise. SendRW
+-- itself falls back to the whisper before the client's HELLO, so this only picks the method.
 local function panel(player, line)
+    if player.SendRW then
+        player:SendRW(PREFIX, line)
+        return
+    end
     player:SendAddonMessage(PREFIX, line, EV.CHAT_MSG_WHISPER, player)
 end
 
