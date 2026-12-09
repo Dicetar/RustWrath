@@ -487,6 +487,64 @@ pub fn fly_arrow(
     });
 }
 
+/// Whether the shot now in the air bursts where it strikes scenery ([`shot_puff_at`]): a
+/// bullet or a thrown weapon, which leave nothing there. An arrow stays, and a wand's bolt
+/// plays its own spell's impact. `benilla-souls` sets it at each shot, as [`ARROW_STICKS`].
+pub const SHOT_PUFF: &str = "souls.shot_puff";
+/// The carriers [`shot_puff_at`] planted its flashes on, oldest first.
+const SHOT_PUFF_CARRIERS: &str = "souls.shot_puff_carriers";
+/// The carriers kept at once: a flash runs well under a second, so the oldest has ended by the
+/// time a new shot pushes it out.
+const SHOT_PUFF_KEEP: usize = 6;
+
+/// Burst the `SpellVisualEffectName` record `effect` once at the point `at`: a bullet or a
+/// thrown weapon striking scenery (owner, 2026-12-08: bullets "a lot faster and straighter";
+/// with no arrow left in the wall, the hit showed nothing). The model is planted in the world
+/// (the kit's field-12 slot) on a bare carrier at the point; the carriers are freed in turn.
+/// An unknown record, or 0, shows nothing.
+pub fn shot_puff_at(commands: &mut Commands, at: Vec3, effect: u32) {
+    use crate::creature_anim::spell_visual::FxSlot;
+    use crate::creature_anim::{FxClass, FxStage, SpellKitFx, SpellVisuals};
+    if effect == 0 || !at.is_finite() {
+        return;
+    }
+    commands.queue(move |world: &mut World| {
+        let Some(path) = world
+            .get_resource::<SpellVisuals>()
+            .and_then(|visuals| visuals.0.effect_path(effect).map(str::to_string))
+        else {
+            return;
+        };
+        let carrier = world
+            .spawn((
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+            ))
+            .id();
+        let mut carriers = crate::live::var(SHOT_PUFF_CARRIERS, Vec::<Entity>::new());
+        carriers.push(carrier);
+        while carriers.len() > SHOT_PUFF_KEEP {
+            let old = carriers.remove(0);
+            if let Ok(entity) = world.get_entity_mut(old) {
+                entity.despawn();
+            }
+        }
+        crate::live::set_var(SHOT_PUFF_CARRIERS, carriers);
+        world.write_message(SpellKitFx::Begin {
+            entity: carrier,
+            spell_id: 0,
+            persistent: false,
+            class: FxClass::Hold,
+            stage: FxStage::OneShot,
+            effects: vec![FxSlot {
+                tag: benilla_formats::WORLD_EFFECT_TAG,
+                effect,
+                path,
+            }],
+        });
+    });
+}
+
 /// A moment of a Souls shot that the weapon's own visual row has a sound for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShotSound {

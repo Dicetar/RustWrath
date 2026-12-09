@@ -250,6 +250,15 @@ K.PLAYER_RANGED_CRIT_PERCENTAGE = 6 + 0x8E + 0x372
 -- spell at a unit, cannot be). A wand's hit is its own roll in its own school (land_shot).
 K.SHOT_SUBCLASS = { [2] = true, [3] = true, [16] = true, [18] = true, [19] = true }
 K.SUBCLASS_WAND = 19
+-- Ammunition (owner, 2026-12-09, from the ranged handoff's "no ammunition is spent"): a bow's,
+-- a crossbow's or a gun's shot spends one of the arrows or bullets in PLAYER_AMMO_ID, as a stock
+-- Auto Shot does. A thrown weapon and a wand spend nothing. With K.SHOT_NEEDS_AMMO a shot with
+-- none is refused; off (the default), it still flies, since the client looses the arrow before
+-- the script answers and would show one that never lands.
+K.PLAYER_AMMO_ID = 6 + 0x8E + 0x41A  -- AzerothCore UpdateFields.h
+K.AMMO_SUBCLASS = { [2] = true, [3] = true, [18] = true }
+K.SHOT_SPENDS_AMMO = true
+K.SHOT_NEEDS_AMMO = false
 K.SCHOOL_ARCANE = 6               -- a wand whose school cannot be read strikes as this
 -- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
 -- client's manual aim) five times that (owner, 2026-12-06). Both doubled 2026-12-08 (owner): the
@@ -1788,6 +1797,25 @@ local function drawn(text, now, last)
     return draw
 end
 
+-- Spend one of `player`'s selected arrows or bullets on a shot of the ranged-slot weapon.
+-- Returns false when the shot must be refused for want of them (K.SHOT_NEEDS_AMMO), else true.
+local function spend_ammo(player)
+    if not K.SHOT_SPENDS_AMMO then
+        return true
+    end
+    local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
+    if not weapon or not K.AMMO_SUBCLASS[weapon:GetSubClass()] then
+        return true
+    end
+    local entry = player:GetUInt32Value(K.PLAYER_AMMO_ID) or 0
+    if entry > 0 and (player:GetItemCount(entry) or 0) > 0 then
+        player:RemoveItem(entry, 1)
+        return true
+    end
+    trace("shot %s: no ammunition selected or left", K.SHOT_NEEDS_AMMO and "refused" or "flies")
+    return not K.SHOT_NEEDS_AMMO
+end
+
 -- The unit `guid_key` names among those `player` may attack within `reach` yards, alive.
 local function shot_target(player, guid_key, reach)
     for _, u in ipairs(player:GetUnfriendlyUnitsInRange(reach) or {}) do
@@ -1806,7 +1834,8 @@ end
 -- or starts the fight: the draw, the release and the flight keep both. A shot not aimed reaches
 -- K.SHOT_HIP_RANGE_YARDS, an aimed one K.SHOT_RANGE_YARDS; a client that does not say is taken
 -- as aiming. A target out of sight behind scenery is not hit. Shots come no faster than
--- K.SHOT_PACE of the weapon's attack time. No ammunition is spent.
+-- K.SHOT_PACE of the weapon's attack time. A bow, crossbow or gun spends one of its ammunition
+-- (spend_ammo).
 local function on_shot(player, state, fields)
     local now = may_shoot(player, state)
     if not now then
@@ -1816,6 +1845,9 @@ local function on_shot(player, state, fields)
     local unit = shot_target(player, fields[2], reach)
     if not unit then
         trace("shot refused: %s is no living attackable unit within %d yd", tostring(fields[2]), reach)
+        return
+    end
+    if not spend_ammo(player) then
         return
     end
     local last = state.shot_at
@@ -1856,6 +1888,9 @@ end
 local function on_loose(player, state, fields)
     local now = may_shoot(player, state)
     if not now then
+        return
+    end
+    if not spend_ammo(player) then
         return
     end
     local last = state.shot_at
