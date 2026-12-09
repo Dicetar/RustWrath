@@ -6,7 +6,21 @@ local HANDLERS = {}
 function RegisterPlayerEvent(ev, fn) HANDLERS[ev] = HANDLERS[ev] or {}; table.insert(HANDLERS[ev], fn) end
 function CreateLuaEvent(fn) fn() end
 function CharDBQuery() return nil end
-function WorldDBQuery() return nil end
+local WSQL, VENDOR_ADDS, VENDOR_REMOVES, APPLIED, ITEM_EVENTS, GOSSIP = {}, {}, {}, {}, {}, {}
+function WorldDBQuery(s)
+    WSQL[#WSQL + 1] = s
+    if s:find("creature_template", 1, true) then
+        local rows, i = { 111, 222 }, 1
+        return { GetUInt32 = function() return rows[i] end,
+            NextRow = function() i = i + 1 return rows[i] ~= nil end }
+    end
+    return nil
+end
+function VendorRemoveItem(v, i) VENDOR_REMOVES[#VENDOR_REMOVES + 1] = { v, i } end
+function AddVendorItem(v, i) VENDOR_ADDS[#VENDOR_ADDS + 1] = { v, i } end
+function rw_native_apply(kind, id) APPLIED[#APPLIED + 1] = kind .. ":" .. id return true end
+function RegisterItemEvent(entry, ev, fn) ITEM_EVENTS[entry] = fn end
+function RegisterPlayerGossipEvent(menu, ev, fn) GOSSIP[menu] = fn end
 -- the movesets script is not loaded: stand in for its group lookup
 function rw_weapon_group(item) return item.group end
 
@@ -174,4 +188,161 @@ ROWS[NEXT_GUID + 1] = { item_guid = NEXT_GUID + 1, moveset = "x", moves = "", or
 local stone = W.give_named_stone(pl, "attunement", 6)
 assert(stone and GIVEN[#GIVEN].entry == 861023)
 assert(ROWS[stone:GetGUIDLow()].attunement == 6 and ROWS[stone:GetGUIDLow()].moveset == "")
+
+-- Task 5: stone items, use menu, vendors ---------------------------------------------------------
+-- load: four items inserted and applied live, used-event registered for all, two stones per vendor
+for _, e in ipairs({ 861020, 861021, 861022, 861023 }) do
+    assert(ITEM_EVENTS[e], "ITEM_ON_USE " .. e)
+    local found = false
+    for _, s in ipairs(WSQL) do
+        if s:find("INSERT INTO `item_template`", 1, true) and s:find("VALUES (" .. e .. ",", 1, true) then
+            found = true
+        end
+    end
+    assert(found, "insert " .. e)
+    local applied = false
+    for _, a in ipairs(APPLIED) do if a == "item_template:" .. e then applied = true end end
+    assert(applied, "applied " .. e)
+end
+assert(#VENDOR_ADDS == 4 and #VENDOR_REMOVES == 4, "two items on each of two vendors")
+local vend = {}
+for _, a in ipairs(VENDOR_ADDS) do vend[a[1] .. ":" .. a[2]] = true end
+assert(vend["111:861020"] and vend["111:861021"] and vend["222:861020"] and vend["222:861021"])
+assert(GOSSIP[920720], "gossip handler")
+
+local BAGS, MENU, REMOVED, SENDS, DONE = {}, {}, {}, {}, {}
+local SQL5
+local function weapon(guid, group, name)
+    return { group = group, GetGUIDLow = function() return guid end, GetName = function() return name end,
+        GetEntry = function() return 1 end }
+end
+local function stone_item(entry, guid)
+    return { GetGUIDLow = function() return guid end, GetEntry = function() return entry end,
+        GetGUID = function() return "g" .. guid end }
+end
+local function stone_player(hands, bags)
+    local pl = { }
+    function pl:GetGUIDLow() return 9 end
+    function pl:GetItemByPos(bag, slot)
+        if bag == 255 then return hands[slot] or bags[slot] end
+    end
+    function pl:GossipClearMenu() MENU = {} end
+    function pl:GossipMenuAddItem(icon, text, sender, intid) MENU[#MENU + 1] = { text = text, sender = sender, intid = intid } end
+    function pl:GossipSendMenu() end
+    function pl:GossipComplete() DONE[#DONE + 1] = true end
+    function pl:SendBroadcastMessage(t) MSGS[#MSGS + 1] = t end
+    function pl:RemoveItem(it, n) REMOVED[#REMOVED + 1] = it:GetGUIDLow() end
+    return pl
+end
+local function menu_texts() local t = {} for _, m in ipairs(MENU) do t[#t + 1] = m.text end return table.concat(t, "|") end
+local function pick(pl, sender, intid) GOSSIP[920720](2, pl, 0, sender, intid) end
+
+-- common skill stone, dagger in the main hand: lists exactly skills 1, 3, 4, 5
+local dagger = weapon(300, "dagger", "Rusty Dirk")
+ROWS[300] = { item_guid = 300, moveset = "dag-a", moves = "m1", origin = 0, skill = 0, attunement = 2 }
+local cstone = stone_item(861020, 400)
+local pl5 = stone_player({ [15] = dagger }, { [23] = cstone })
+SQL = {}
+assert(ITEM_EVENTS[861020](2, pl5, cstone) == false)
+assert(#MENU == 2 and MENU[1].sender == 1 and MENU[1].intid == 15 and MENU[2].text == "Close", menu_texts())
+pick(pl5, 1, 15)
+local ids = {}
+for _, m in ipairs(MENU) do if m.sender == 2 then ids[#ids + 1] = m.intid end end
+assert(table.concat(ids, ",") == "1,3,4,5", table.concat(ids, ","))
+pick(pl5, 2, 4)
+assert(#REMOVED == 0 and MENU[1].sender == 3, "no spend before confirm")
+pick(pl5, 3, 0)
+assert(ROWS[300].skill == 4 and ROWS[300].attunement == 2 and ROWS[300].moveset == "dag-a" and ROWS[300].moves == "m1")
+assert(#REMOVED == 1 and REMOVED[1] == 400)
+assert(RESENT[#RESENT] == 300)
+assert(SQL[1]:find("REPLACE INTO rw_weapon_traits", 1, true) and SQL[1]:find("'dag-a'", 1, true))
+assert(MSGS[#MSGS]:find("Rusty Dirk now carries War Cry.", 1, true), MSGS[#MSGS])
+
+-- common attunement stone: ids 1-3, any grouped weapon (a staff)
+local staff = weapon(301, "poles", "Oak Staff")
+ROWS[301] = { item_guid = 301, moveset = "pole-a", moves = "", origin = 0, skill = 3, attunement = 0 }
+local astone = stone_item(861021, 401)
+local pl6 = stone_player({ [15] = staff }, { [23] = astone })
+ITEM_EVENTS[861021](2, pl6, astone)
+pick(pl6, 1, 15)
+ids = {}
+for _, m in ipairs(MENU) do if m.sender == 2 then ids[#ids + 1] = m.intid end end
+assert(table.concat(ids, ",") == "1,2,3")
+pick(pl6, 2, 3) pick(pl6, 3, 0)
+assert(ROWS[301].attunement == 3 and ROWS[301].skill == 3 and #REMOVED == 2 and REMOVED[2] == 401)
+
+-- named Frost Lunge stone (skill 7) on a blunt-2h weapon: refused, stone stays, row kept
+local mace = weapon(302, "blunt-2h", "Big Hammer")
+ROWS[302] = { item_guid = 302, moveset = "bl-a", moves = "", origin = 0, skill = 0, attunement = 0 }
+local fstone = stone_item(861022, 402)
+ROWS[402] = nil
+-- the row is only in the cache, as right after a drop
+W.stone_rows[402] = { item_guid = 402, moveset = "", moves = "", origin = 2, skill = 7, attunement = 0 }
+local pl7 = stone_player({ [15] = mace }, { [23] = fstone })
+ITEM_EVENTS[861022](2, pl7, fstone)
+pick(pl7, 1, 15)
+assert(#REMOVED == 2 and ROWS[302].skill == 0 and W.stone_rows[402], "refused, nothing spent")
+assert(MSGS[#MSGS]:find("cannot carry Frost Lunge", 1, true), MSGS[#MSGS])
+
+-- the same stone on a pole weapon works, deletes its row and cache entry
+ROWS[303] = { item_guid = 303, moveset = "pole-b", moves = "", origin = 0, skill = 0, attunement = 5 }
+local spear = weapon(303, "poles", "Ash Spear")
+local pl8 = stone_player({ [16] = spear }, { [23] = fstone })
+SQL = {}
+ITEM_EVENTS[861022](2, pl8, fstone)
+assert(#MENU == 2 and MENU[1].sender == 1 and MENU[1].intid == 16 and MENU[1].text:find("Off hand", 1, true))
+pick(pl8, 1, 16)
+assert(MENU[1].text:find("Frost Lunge (7)", 1, true), MENU[1].text)
+pick(pl8, 3, 0)
+assert(ROWS[303].skill == 7 and ROWS[303].attunement == 5 and REMOVED[3] == 402)
+assert(W.stone_rows[402] == nil)
+local deleted = false
+for _, s in ipairs(SQL) do if s == "DELETE FROM rw_weapon_traits WHERE item_guid = 402" then deleted = true end end
+assert(deleted, "stone row deleted")
+
+-- named stone gone from the bags at confirm: nothing is spent or changed
+local gone = stone_item(861023, 403)
+W.stone_rows[403] = { item_guid = 403, moveset = "", moves = "", origin = 2, skill = 0, attunement = 6 }
+local bags8 = { [23] = gone }
+local pl9 = stone_player({ [15] = staff }, bags8)
+ITEM_EVENTS[861023](2, pl9, gone)
+pick(pl9, 1, 15)
+bags8[23] = nil
+pick(pl9, 3, 0)
+assert(ROWS[301].attunement == 3 and #REMOVED == 3 and W.stone_rows[403])
+-- the weapon swapped out at confirm: nothing is spent
+bags8[23] = gone
+local pl12 = stone_player({ [15] = staff }, bags8)
+ITEM_EVENTS[861023](2, pl12, gone)
+pick(pl12, 1, 15)
+pl12.GetItemByPos = function(self, bag, slot) if bag == 255 then return slot == 15 and weapon(305, "poles", "New") or bags8[slot] end end
+pick(pl12, 3, 0)
+assert(ROWS[301].attunement == 3 and #REMOVED == 3 and W.stone_rows[403])
+
+-- named attunement stone applies to any grouped weapon, here a dagger
+ROWS[300].attunement = 0
+local pl13 = stone_player({ [15] = dagger }, { [23] = gone })
+ITEM_EVENTS[861023](2, pl13, gone)
+pick(pl13, 1, 15) pick(pl13, 3, 0)
+assert(ROWS[300].attunement == 6 and #REMOVED == 4 and REMOVED[4] == 403 and W.stone_rows[403] == nil)
+
+-- empty hands: only Close, nothing spent
+local before_removed = #REMOVED
+local cs2 = stone_item(861020, 410)
+local pl14 = stone_player({ [17] = weapon(1, nil, "x") }, { [23] = cs2 })
+ITEM_EVENTS[861020](2, pl14, cs2)
+assert(#MENU == 1 and MENU[1].text == "Close", menu_texts())
+pick(pl14, 4, 0)
+assert(#REMOVED == before_removed)
+
+-- give_named_stone: caches the row and sends it to the client
+SENT = {}
+local st = W.give_named_stone(pl, "skill", 9)
+local sent
+for _, r in ipairs(SENT) do if r.kind == "weapon_traits" then sent = r end end
+assert(sent and sent.id == st:GetGUIDLow(), "row sent")
+local sf = {} for _, kv in ipairs(sent.fields) do sf[kv[1]] = kv[2] end
+assert(sf.moveset == "" and sf.moves == "" and sf.skill == 9 and sf.attunement == nil)
+assert(W.stone_row(st:GetGUIDLow()).skill == 9)
+
 print("weapon_skills_test: OK")

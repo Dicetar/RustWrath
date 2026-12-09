@@ -672,9 +672,25 @@ function W.give_named_stone(player, kind, id)
     local entry = kind == "skill" and STONE_SKILL or STONE_ATTUNEMENT
     local item = player:AddItem(entry, 1)
     if not item then return nil end
-    write_row({ item_guid = item:GetGUIDLow(), moveset = "", moves = "", origin = ORIGIN_STONE,
-        skill = kind == "skill" and id or 0, attunement = kind == "attunement" and id or 0 })
+    local row = { item_guid = item:GetGUIDLow(), moveset = "", moves = "", origin = ORIGIN_STONE,
+        skill = kind == "skill" and id or 0, attunement = kind == "attunement" and id or 0 }
+    write_row(row)
+    -- The REPLACE is async: keep the row here until the stone is used or the script reloads.
+    W.stone_rows[row.item_guid] = row
+    if type(rw_native_send_row) == "function" then
+        local fields = { { "moveset", "" }, { "moves", "" } }
+        if row.skill ~= 0 then fields[#fields + 1] = { "skill", row.skill } end
+        if row.attunement ~= 0 then fields[#fields + 1] = { "attunement", row.attunement } end
+        rw_native_send_row(player, "weapon_traits", row.item_guid, fields)
+    end
     return item
+end
+
+W.stone_rows = {}
+
+-- A stone's row: the cache first (the REPLACE may not have landed), then the movesets script's.
+function W.stone_row(guid)
+    return W.stone_rows[guid] or (type(rw_weapon_traits) == "function" and rw_weapon_traits(guid)) or nil
 end
 
 -- A grouped weapon with a moveset and no skill yet is rolled, saved and resent.
@@ -769,5 +785,270 @@ RegisterPlayerEvent(EV_EQUIP, guarded("equip", function(_, player, item)
     if item then backfill(player, item) end
 end))
 RegisterPlayerEvent(EV_KILL, guarded("kill", on_kill))
+
+-- Stone items, their use menu and vendors -------------------------------------------------------
+
+local COMMON_SKILL, COMMON_ATTUNE = 861020, 861021
+local STONE_SPELL = 18282               -- stock "Dummy Spell": makes the item usable; the use returns false
+local MENU_ID, NPC_TEXT = 920720, 1
+local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
+local SLOT_MAIN, SLOT_OFF = 15, 16
+local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL = 1, 2, 3, 4
+
+local STONES = {
+    [COMMON_SKILL] = { name = "Common Skill Stone", display = 6851, quality = 2, stack = 20,
+        buy = 50000, kind = "skill", named = false,
+        desc = "Use: choose a common skill for a wielded weapon." },
+    [COMMON_ATTUNE] = { name = "Common Attunement Stone", display = 6851, quality = 2, stack = 20,
+        buy = 20000, kind = "attunement", named = false,
+        desc = "Use: choose a common attunement for a wielded weapon." },
+    [STONE_SKILL] = { name = "Skill Stone", display = 7393, quality = 3, stack = 1, buy = 0,
+        kind = "skill", named = true, desc = "Use: teach a wielded weapon the skill this stone holds." },
+    [STONE_ATTUNEMENT] = { name = "Attunement Stone", display = 6496, quality = 3, stack = 1, buy = 0,
+        kind = "attunement", named = true,
+        desc = "Use: give a wielded weapon the attunement this stone holds." },
+}
+
+local PENDING = {}   -- [player guid low] = { entry, stone (guid low), kind, named, hand, weapon, group, id }
+
+local function say(player, text)
+    player:SendBroadcastMessage("|cffd0a060Stone:|r " .. text)
+end
+
+local function hand_weapon(player, slot)
+    local item = player:GetItemByPos(255, slot)
+    local group = item and type(rw_weapon_group) == "function" and rw_weapon_group(item)
+    if group then return item, group end
+    return nil
+end
+
+local function entry_name(kind, id)
+    local t = kind == "skill" and W.SKILLS[id] or W.ATTUNEMENTS[id]
+    return t and t.name or tostring(id)
+end
+
+-- The stone item by guid in the bags, or nil.
+local function find_stone(player, p)
+    if player.GetItemByGUID and p.guid then
+        local ok, item = pcall(player.GetItemByGUID, player, p.guid)
+        if ok and item and item:GetGUIDLow() == p.stone then return item end
+    end
+    local found
+    each_item(player, function(item)
+        if not found and item:GetGUIDLow() == p.stone then found = item end
+    end)
+    return found
+end
+
+local function show_hands(player)
+    player:GossipClearMenu()
+    for _, hand in ipairs({ { SLOT_MAIN, "Main hand" }, { SLOT_OFF, "Off hand" } }) do
+        local item = hand_weapon(player, hand[1])
+        if item then
+            player:GossipMenuAddItem(3, string.format("%s: %s", hand[2], item:GetName()), S_HAND, hand[1])
+        end
+    end
+    player:GossipMenuAddItem(0, "Close", S_CANCEL, 0)
+    player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
+end
+
+local function show_options(player, p)
+    player:GossipClearMenu()
+    if p.kind == "skill" then
+        for id = 1, #W.SKILLS do
+            local s = W.SKILLS[id]
+            if s.kind == "common" and W.fits(id, p.group) then
+                player:GossipMenuAddItem(3, s.name .. ": " .. s.desc, S_OPTION, id)
+            end
+        end
+    else
+        for id = 1, 3 do
+            player:GossipMenuAddItem(3, W.ATTUNEMENTS[id].name .. ": " .. W.ATTUNEMENTS[id].desc,
+                S_OPTION, id)
+        end
+    end
+    player:GossipMenuAddItem(0, "Cancel", S_CANCEL, 0)
+    player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
+end
+
+local function show_confirm(player, p)
+    player:GossipClearMenu()
+    player:GossipMenuAddItem(6, string.format("Confirm: %s (%d) (uses one stone)",
+        entry_name(p.kind, p.id), p.id), S_CONFIRM, 0)
+    player:GossipMenuAddItem(0, "Cancel", S_CANCEL, 0)
+    player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
+end
+
+-- Why the stone cannot go on the weapon, or nil.
+local function misfit(p)
+    if p.kind == "skill" and not W.fits(p.id, p.group) then
+        return "that weapon cannot carry " .. entry_name("skill", p.id) .. "."
+    end
+    return nil
+end
+
+function W.open_stone(player, stone)
+    local def = STONES[stone:GetEntry()]
+    if not def then return end
+    local p = { entry = stone:GetEntry(), stone = stone:GetGUIDLow(), kind = def.kind, named = def.named }
+    if stone.GetGUID then p.guid = stone:GetGUID() end
+    if def.named then
+        local row = W.stone_row(p.stone)
+        p.id = row and tonumber(def.kind == "skill" and row.skill or row.attunement) or 0
+        if p.id == 0 then
+            say(player, "this stone holds nothing.")
+            return
+        end
+    end
+    PENDING[player:GetGUIDLow()] = p
+    show_hands(player)
+end
+
+local function confirm(player, p)
+    local stone = find_stone(player, p)
+    if not stone then
+        say(player, "the stone is no longer in your bags; nothing changed.")
+        return
+    end
+    local weapon, group = hand_weapon(player, p.hand)
+    if not weapon or weapon:GetGUIDLow() ~= p.weapon then
+        say(player, "the weapon is no longer in that hand; nothing changed.")
+        return
+    end
+    p.group = group
+    local why = misfit(p)
+    if why then say(player, why) return end
+    local row = type(rw_weapon_traits) == "function" and rw_weapon_traits(p.weapon) or nil
+    if not row then
+        say(player, "that weapon has no traits yet; nothing changed.")
+        return
+    end
+    if p.kind == "skill" then row.skill = p.id else row.attunement = p.id end
+    write_row(row)
+    if p.named then
+        CharDBExecute("DELETE FROM rw_weapon_traits WHERE item_guid = " .. p.stone)
+        W.stone_rows[p.stone] = nil
+    end
+    player:RemoveItem(stone, 1)
+    if type(rw_weapon_traits_send) == "function" then rw_weapon_traits_send(player, weapon) end
+    say(player, string.format("%s now carries %s.", weapon:GetName(), entry_name(p.kind, p.id)))
+end
+
+function W.stone_select(player, sender, intid)
+    local low = player:GetGUIDLow()
+    local p = PENDING[low]
+    if sender == S_CANCEL or not p then
+        PENDING[low] = nil
+        player:GossipComplete()
+        return
+    end
+    if sender == S_HAND then
+        local weapon, group = hand_weapon(player, intid)
+        if not weapon then
+            say(player, "there is no suitable weapon in that hand.")
+            PENDING[low] = nil
+            player:GossipComplete()
+            return
+        end
+        p.hand, p.weapon, p.group = intid, weapon:GetGUIDLow(), group
+        if p.named then
+            local why = misfit(p)
+            if why then
+                say(player, why)
+                PENDING[low] = nil
+                player:GossipComplete()
+                return
+            end
+            show_confirm(player, p)
+        else
+            show_options(player, p)
+        end
+    elseif sender == S_OPTION then
+        local ok
+        if p.kind == "skill" then
+            ok = W.SKILLS[intid] and W.SKILLS[intid].kind == "common" and W.fits(intid, p.group)
+        else
+            ok = intid >= 1 and intid <= 3
+        end
+        if not ok then
+            PENDING[low] = nil
+            player:GossipComplete()
+            return
+        end
+        p.id = intid
+        show_confirm(player, p)
+    elseif sender == S_CONFIRM then
+        PENDING[low] = nil
+        player:GossipComplete()
+        confirm(player, p)
+    end
+end
+
+local function ensure_items()
+    if type(WorldDBQuery) ~= "function" then return nil, "no world database" end
+    for entry, d in pairs(STONES) do
+        if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. entry) then
+            WorldDBQuery(string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`,"
+                .. " `SoundOverrideSubclass`, `name`, `displayid`, `Quality`, `BuyCount`, `BuyPrice`,"
+                .. " `SellPrice`, `InventoryType`, `AllowableClass`, `AllowableRace`, `ItemLevel`,"
+                .. " `maxcount`, `stackable`, `bonding`, `description`, `Material`, `spellid_1`,"
+                .. " `spelltrigger_1`, `spellcharges_1`, `spellcooldown_1`, `spellcategory_1`,"
+                .. " `spellcategorycooldown_1`) VALUES (%d, 0, 8, -1, '%s', %d, %d, 1, %d, %d, 0, -1, -1,"
+                .. " 1, 0, %d, 0, '%s', 4, %d, 0, 0, -1, 0, -1)", entry, d.name, d.display, d.quality,
+                d.buy, d.buy > 0 and math.floor(d.buy / 4) or 10000, d.stack, d.desc, STONE_SPELL))
+        end
+        if not (type(GetItemTemplate) == "function" and GetItemTemplate(entry)) then
+            if type(rw_native_apply) ~= "function" then return nil, "the rw_native bridge is not loaded" end
+            local ok, why = rw_native_apply("item_template", entry)
+            if not ok then return nil, tostring(why) end
+        end
+    end
+    return true
+end
+
+-- The same weapon merchants as the movesets script's stone.
+local function stock_vendors()
+    local q = WorldDBQuery("SELECT DISTINCT ct.`entry` FROM `creature_template` ct JOIN `creature` c"
+        .. " ON c.`id1` = ct.`entry` WHERE ct.`subname` LIKE '%Weapon%' AND (ct.`npcflag` & 128) <> 0")
+    local n = 0
+    if q then
+        repeat
+            local entry = q:GetUInt32(0)
+            for _, item in ipairs({ COMMON_SKILL, COMMON_ATTUNE }) do
+                VendorRemoveItem(entry, item)
+                AddVendorItem(entry, item, 0, 0, 0)
+            end
+            n = n + 1
+        until not q:NextRow()
+    end
+    return n
+end
+
+local function start_stones()
+    local ok, why = ensure_items()
+    if not ok then
+        trace("loaded without the stones: %s", tostring(why))
+        return
+    end
+    for entry in pairs(STONES) do
+        RegisterItemEvent(entry, EV_ITEM_ON_USE, function(_, player, item)
+            local pok, err = pcall(W.open_stone, player, item)
+            if not pok then trace("stone menu failed: %s", tostring(err)) end
+            return false -- no cast: the spell only makes the item usable
+        end)
+    end
+    trace("stones loaded; sold by %d weapon merchants", stock_vendors())
+end
+
+if type(RegisterPlayerGossipEvent) == "function" then
+    RegisterPlayerGossipEvent(MENU_ID, EV_GOSSIP_SELECT, guarded("stone menu", function(_, player, _, sender, intid)
+        W.stone_select(player, sender, intid)
+    end))
+end
+RegisterPlayerEvent(EV_LOGOUT, function(_, player) PENDING[player:GetGUIDLow()] = nil end)
+if type(RegisterItemEvent) == "function" then
+    -- A second after load, so the rw_native bridge is there to load the item rows live.
+    CreateLuaEvent(guarded("stones", start_stones), 1000, 1)
+end
 
 RUSTWRATH_WEAPON_SKILLS = W
