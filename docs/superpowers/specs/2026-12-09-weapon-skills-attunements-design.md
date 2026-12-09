@@ -174,16 +174,19 @@ state for creatures, and in a per-player table for players.
    *(My call, from the review: this keeps the "server lands damage" anti-goal.)*
 6. A buff skill has no hit window. The server applies the buff on start.
 
-**Mana cost.** Costs grow with level, but slowly:
-`cost = c80 × (0.25 + 0.75 × max(level, 10) / 80)`.
+**Mana cost** (owner, 2026-12-09, set in the mana session) is the same formula for every skill:
+`cost = floor(0.08 × max mana) + 1 + floor(level / 5)`.
 
-- **Why it grows at all:** caster pools grow about 10× from level 10 to 80, and a flat cost
-  would be trivial for them late on.
-- **Why it grows slowly:** from level 10 to 80 the cost grows about 3.3×, close to how a naked
-  martial's pool grows (about 250 → 900 by the mana session's numbers). A martial keeps about 4
-  to 5 skills per full pool at every level.
-- `c80` is per skill, 120–250.
-- Casters can use skills a lot. Cooldowns cap that.
+**Mana power** (owner): each skill hit deals `+ mana spent / 100` percent, applied to the whole
+skill hit, element included. The owner wants this negligible for martials and reasonable for
+casters:
+
+| Character | Pays | Bonus |
+|---|---|---|
+| a level 80 martial, about 900 max mana | about 90 | about +0.9 % |
+| a level 80 caster, about 20 000 max mana | about 1 617 | about +16 % |
+
+Cooldowns are what limit casters.
 
 **Cooldowns** are per player and per skill, in the server's state, 6–30 s. They survive weapon
 swaps, so you can't swap weapons to dodge a cooldown.
@@ -196,21 +199,21 @@ cold weapon deals both.
 `Heavy2Charge`, `GuardCounter`, `RollAttack`, `BackstepAttack`, `RunHeavy`. The server makes each
 skill distinct. "All melee" means every moveset group.
 
-| id | Skill | Kind | Groups | Clip | Server effect | c80 | CD |
-|---|---|---|---|---|---|---|---|
-| 1 | Leaping Strike | common | all melee | JumpHeavy | ×1.6 MV, +50 % stance damage | 150 | 8 s |
-| 2 | Whirlwind | common | blades-2h, poles, axe-2h, blunt-2h | Heavy2Charge | 360° hit within 5 yd, ×1.2 | 180 | 10 s |
-| 3 | Bulwark | common | all melee | GuardCounter (pose) | 6 s: guard stamina cost 50 %, poise +50 % (the existing `AURA guard/poise`) | 120 | 20 s |
-| 4 | War Cry | common | all melee | GuardCounter (pose) | 10 s: +15 % damage, heavy hits +25 % stance damage | 150 | 25 s |
-| 5 | Lunge | common | blades-1h, poles, dagger | RollAttack | ×1.4 MV, counts as a counter hit | 130 | 8 s |
-| 6 | Flame Slash | named | blades-1h, blades-2h, axes | Heavy1Charge | +100 % of the roll as fire to a 4 yd cone, a 6 s burn | 200 | 12 s |
-| 7 | Frost Lunge | named | poles, blades-1h | RollAttack | +80 % frost, target slowed 40 % for 4 s | 180 | 12 s |
-| 8 | Thunder Leap | named | all melee | JumpHeavy | lightning ring of 6 yd on landing, +90 % nature | 220 | 14 s |
-| 9 | Bloodletting | named | blades, dagger, fists, axes | BackstepAttack | +3 blood counter on each target hit (bursts if full) | 160 | 10 s |
-| 10 | Sacred Blade | named | all melee | GuardCounter (pose) | 15 s: +20 % of each hit as holy, heals 2 % max health per hit | 200 | 30 s |
-| 11 | Venom Sweep | named | poles, fists | Heavy2Charge | 360° within 4 yd, +3 poison counter | 180 | 12 s |
-| 12 | Earthshaker | named | blunt-2h, mace-1h, axe-2h | JumpHeavy | 8 yd ring, ×1.3, +100 % stance damage, knockdown on a broken stance | 250 | 16 s |
-| 13 | Charging Rush | named | blades-1h, axe-1h, mace-1h, dagger, held-offhand | RunHeavy | ×1.5, stance damage +75 % | 170 | 10 s |
+| id | Skill | Kind | Groups | Clip | Server effect | CD |
+|---|---|---|---|---|---|---|
+| 1 | Leaping Strike | common | all melee | JumpHeavy | ×1.6 MV, +50 % stance damage | 8 s |
+| 2 | Whirlwind | common | blades-2h, poles, axe-2h, blunt-2h | Heavy2Charge | 360° hit within 5 yd, ×1.2 | 10 s |
+| 3 | Bulwark | common | all melee | GuardCounter (pose) | 6 s: guard stamina cost 50 %, poise +50 % (the existing `AURA guard/poise`) | 20 s |
+| 4 | War Cry | common | all melee | GuardCounter (pose) | 10 s: +15 % damage, heavy hits +25 % stance damage | 25 s |
+| 5 | Lunge | common | blades-1h, poles, dagger | RollAttack | ×1.4 MV, counts as a counter hit | 8 s |
+| 6 | Flame Slash | named | blades-1h, blades-2h, axes | Heavy1Charge | +100 % of the roll as fire to a 4 yd cone, a 6 s burn | 12 s |
+| 7 | Frost Lunge | named | poles, blades-1h | RollAttack | +80 % frost, target slowed 40 % for 4 s | 12 s |
+| 8 | Thunder Leap | named | all melee | JumpHeavy | lightning ring of 6 yd on landing, +90 % nature | 14 s |
+| 9 | Bloodletting | named | blades, dagger, fists, axes | BackstepAttack | +3 blood counter on each target hit (bursts if full) | 10 s |
+| 10 | Sacred Blade | named | all melee | GuardCounter (pose) | 15 s: +20 % of each hit as holy, heals 2 % max health per hit | 30 s |
+| 11 | Venom Sweep | named | poles, fists | Heavy2Charge | 360° within 4 yd, +3 poison counter | 12 s |
+| 12 | Earthshaker | named | blunt-2h, mace-1h, axe-2h | JumpHeavy | 8 yd ring, ×1.3, +100 % stance damage, knockdown on a broken stance | 16 s |
+| 13 | Charging Rush | named | blades-1h, axe-1h, mace-1h, dagger, held-offhand | RunHeavy | ×1.5, stance damage +75 % | 10 s |
 
 - **Group names** are the weapon-movesets keys:
   - `blades-1h`, `blades-2h`, `poles` (staves included), `blunt-2h`, `fists`;
@@ -294,8 +297,7 @@ skill distinct. "All melee" means every moveset group.
 - The `weapon_traits` row gains `skill=<id>` and `attunement=<id>` through
   `rw_weapon_traits_extra_fields`.
 - At login, catalog rows are sent: one per skill and one per attunement.
-  - `RWROW weapon_skill <id> name=… clip=… cost=… cd=… desc=…`, where cost is the mana at the
-    player's level, resent on level up.
+  - `RWROW weapon_skill <id> name=… clip=… cd=… desc=…`, with no cost: the client works out the cost with the same formula, from its own max mana and level
   - `RWROW weapon_attunement <id> name=… desc=…`.
 - New skills and attunements need no client change.
 - RWSOULS replies: `SKILL <id> OK <cd ms>` and `SKILL <id> NO <reason>`.
