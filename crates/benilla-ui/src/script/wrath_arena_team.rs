@@ -113,7 +113,9 @@ fn find_local_member<'a>(
         }
     }
     let name = player.name.as_deref()?;
-    team.members.iter().find(|m| m.name.eq_ignore_ascii_case(name))
+    team.members
+        .iter()
+        .find(|m| m.name.eq_ignore_ascii_case(name))
 }
 
 fn visible_members<'a>(
@@ -392,7 +394,8 @@ mod tests {
 
         // Empty slot keeps the exact 22-value `(nil, 0 x 21)` shape and usage error.
         assert_eq!(
-            s.eval::<i64>("return select('#', GetArenaTeam(1))").unwrap(),
+            s.eval::<i64>("return select('#', GetArenaTeam(1))")
+                .unwrap(),
             22
         );
         assert!(s.eval::<bool>("return GetArenaTeam(1) == nil").unwrap());
@@ -466,24 +469,25 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Northshire Blades");
         assert_eq!(
-            (
-                size, rating, played, wins, s_played, s_wins, p_played, sp_played, rank, p_rat
-            ),
+            (size, rating, played, wins, s_played, s_wins, p_played, sp_played, rank, p_rat),
             (2, 1850, 10, 8, 40, 30, 10, 35, 12, 1842)
         );
         assert_eq!(
-            s.eval::<i64>("return select('#', GetArenaTeam(1))").unwrap(),
+            s.eval::<i64>("return select('#', GetArenaTeam(1))")
+                .unwrap(),
             22
         );
 
         assert!(s.eval::<bool>("return IsArenaTeamCaptain(1)").unwrap());
         assert!(!s.eval::<bool>("return IsArenaTeamCaptain(2)").unwrap());
         assert_eq!(
-            s.eval::<i64>("return GetNumArenaTeamMembers(1, 1)").unwrap(),
+            s.eval::<i64>("return GetNumArenaTeamMembers(1, 1)")
+                .unwrap(),
             2
         );
         assert_eq!(
-            s.eval::<i64>("return GetNumArenaTeamMembers(1, 0)").unwrap(),
+            s.eval::<i64>("return GetNumArenaTeamMembers(1, 0)")
+                .unwrap(),
             1
         );
 
@@ -502,11 +506,22 @@ mod tests {
             .unwrap();
         assert_eq!(
             (m_name, m_rank, m_lvl, m_cls, m_online, m_pr, m_file),
-            ("Bram".into(), 1, 80, "Priest".into(), false, 1790, "PRIEST".into())
+            (
+                "Bram".into(),
+                1,
+                80,
+                "Priest".into(),
+                false,
+                1790,
+                "PRIEST".into()
+            )
         );
 
         // A reset clears the slots.
-        assert_eq!(s.set_wrath_arena_teams([None, None, None], 0, 0), (false, false));
+        assert_eq!(
+            s.set_wrath_arena_teams([None, None, None], 0, 0),
+            (false, false)
+        );
         assert!(s.eval::<bool>("return GetArenaTeam(1) == nil").unwrap());
     }
 }
