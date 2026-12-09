@@ -127,6 +127,43 @@ pub(crate) struct CalendarState {
     pub(crate) revision: u64,
 }
 
+/// One invitee row of the open calendar event, as `CalendarEventGetInvite` reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarInviteeState {
+    pub guid: u64,
+    /// The name cache's answer when the feed projected the row; empty until it answered.
+    pub name: String,
+    pub level: u8,
+    pub status: u8,
+    pub rank: u8,
+    pub guild_member: bool,
+    pub invite_id: u64,
+    pub status_time: u32,
+    pub text: String,
+}
+
+/// The decoded `SMSG_CALENDAR_SEND_EVENT` detail the stock calendar event window reads. Invite,
+/// status and moderator messages that name the same event update its invite rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarEventState {
+    /// 0 when no event is open; the detail getters answer their empty shape then.
+    pub event_id: u64,
+    pub title: String,
+    pub description: String,
+    /// The creator's name as the name cache resolved it at projection time.
+    pub creator_name: String,
+    pub event_type: u8,
+    pub repeat: u8,
+    pub max_invites: u32,
+    /// The server writes the dungeon id where the stock client reads a texture id.
+    pub dungeon_id: i32,
+    pub flags: u32,
+    pub time: u32,
+    pub invitees: Vec<CalendarInviteeState>,
+    /// Monotonic revision of this detail; a later message replaces an older one.
+    pub revision: u64,
+}
+
 /// The decoded `SMSG_LFG_QUEUE_STATUS` facts exposed to 3.3.5a Dungeon Finder natives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WrathLfgQueueStatusState {
@@ -1128,6 +1165,11 @@ pub(crate) struct Model {
     pub(crate) runes: Option<Vec<RuneSlotState>>,
     /// The last decoded calendar reply; `None` before the first `SMSG_CALENDAR_SEND_CALENDAR`.
     pub(crate) calendar: Option<CalendarState>,
+    /// The open calendar event's detail; `event_id == 0` before one is opened.
+    pub(crate) calendar_event: CalendarEventState,
+    /// `SMSG_CALENDAR_SEND_NUM_PENDING`, which supersedes the pending count derived from the
+    /// calendar snapshot once the server has sent it.
+    pub(crate) calendar_pending: Option<u32>,
     /// The world scope the calendar/rune feeds belong to. `OpenCalendar()` tags its fetch with
     /// it, and the Wrath tap refuses a request from a retired scope.
     pub(crate) wrath_scope: Option<(u64, u64)>,
@@ -2360,6 +2402,8 @@ impl Model {
             multiclass_replies: std::collections::VecDeque::new(),
             runes: None,
             calendar: None,
+            calendar_event: CalendarEventState::default(),
+            calendar_pending: None,
             wrath_scope: None,
             calendar_fetches: std::collections::VecDeque::new(),
             wrath_lfg: WrathLfgState::default(),

@@ -6,9 +6,9 @@ use benilla_protocol_wrath::gameplay::item_refund::ItemRefundResult;
 use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
-    BankAction, ScriptValue, UiTarget, WrathItemRefundData, WrathLfgBootProposalState,
-    WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
-    WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
+    BankAction, CalendarEventState, CalendarInviteeState, ScriptValue, UiTarget,
+    WrathItemRefundData, WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgRewardItem,
+    WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 use bevy::prelude::*;
 
@@ -25,7 +25,8 @@ use crate::ui_chat::{ChatEvent, ChatEventKind, ChatLog};
 use crate::ui_party::GroupState;
 use crate::ui_script::UiClock;
 use crate::wrath::{
-    WrathBattlefieldMgrEvent, WrathVehicleSeats, WrathWorldView, WRATH_LFG_EVENT_CAPACITY,
+    WrathBattlefieldMgrEvent, WrathCalendarUpdate, WrathVehicleSeats, WrathWorldView,
+    WRATH_LFG_EVENT_CAPACITY,
 };
 
 /// The last serial this feed signalled for one LFG event family, keyed by scope.
@@ -78,6 +79,32 @@ fn message_text(script: &benilla_ui::script::UiScript, key: &str, name: Option<&
     match name {
         Some(name) => template.replacen("%s", name, 1),
         None => template,
+    }
+}
+
+/// `CGCalendar::GetCalendarTypeString` (`Calendar.cpp:1690-1729`): the string
+/// `CALENDAR_OPEN_EVENT` carries, in the reference's check order. The UI's
+/// `CalendarGetEventInfo` answers the same mapping for its last return.
+fn calendar_type_string(flags: u32) -> &'static str {
+    if flags & 0x1 != 0 {
+        "PLAYER"
+    } else if flags & 0x40 != 0 {
+        "GUILD_ANNOUNCEMENT"
+    } else if flags & 0x400 != 0 {
+        "GUILD_EVENT"
+    } else if flags & 0x4 != 0 {
+        "SYSTEM"
+    } else if flags & 0x8 != 0 {
+        "HOLIDAY"
+    } else if flags & 0x80 != 0 {
+        "RAID_LOCKOUT"
+    } else if flags & 0x200 != 0 {
+        "RAID_RESET"
+    } else if flags & 0x102 != 0 {
+        // 0x2 and 0x100 both answer PLAYER, after every earlier check.
+        "PLAYER"
+    } else {
+        ""
     }
 }
 
@@ -193,6 +220,8 @@ pub(crate) fn feed(
     mut lfr_scope: Local<ScopedSerial>,
     mut battlefield_delivered: Local<ScopedSerial>,
     mut world_pvp_delivered: Local<ScopedSerial>,
+    mut calendar_event_delivered: Local<ScopedSerial>,
+    mut calendar_notice_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
         let (world, clock, net, seats, spells, group, names, areas, classes, items, chat) = p;
@@ -317,6 +346,115 @@ pub(crate) fn feed(
                 );
             }
             None => script.clear_calendar(),
+        }
+
+        // The open event and its invite rows, re-projected only when the app's detail revision
+        // advances. Names come from the same cache the stock native reads, held record only.
+        let calendar_scope = (world.session_epoch, world.world_generation);
+        let detail = &world.calendar_detail;
+        if scoped_pending(
+            detail.event_revision,
+            &mut calendar_event_delivered,
+            calendar_scope,
+        ) > 0
+        {
+            let event = detail.event.as_deref();
+            script.set_calendar_event(CalendarEventState {
+                event_id: event.map_or(0, |event| event.event_id),
+                title: event.map_or_else(String::new, |event| event.title.clone()),
+                description: event.map_or_else(String::new, |event| event.description.clone()),
+                creator_name: event
+                    .and_then(|event| {
+                        roster_name(names.as_deref(), group.as_deref(), event.creator)
+                    })
+                    .unwrap_or_default(),
+                event_type: event.map_or(0, |event| event.event_type),
+                repeat: event.map_or(0, |event| event.repeat),
+                max_invites: event.map_or(0, |event| event.max_invites),
+                dungeon_id: event.map_or(0, |event| event.dungeon_id),
+                flags: event.map_or(0, |event| event.flags),
+                time: event.map_or(0, |event| event.time),
+                invitees: event.map_or_else(Vec::new, |event| {
+                    event
+                        .invitees
+                        .iter()
+                        .map(|invitee| CalendarInviteeState {
+                            guid: invitee.guid,
+                            name: roster_name(names.as_deref(), group.as_deref(), invitee.guid)
+                                .unwrap_or_default(),
+                            level: invitee.level,
+                            status: invitee.status,
+                            rank: invitee.rank,
+                            guild_member: invitee.guild_member,
+                            invite_id: invitee.invite_id,
+                            status_time: invitee.status_time,
+                            text: invitee.text.clone(),
+                        })
+                        .collect()
+                }),
+                revision: detail.event_revision,
+            });
+        }
+        if let Some(pending) = detail.pending {
+            script.set_calendar_pending(pending);
+        }
+        // One stock signal per undrained detail/alert notice, in arrival order.
+        if calendar_notice_delivered.scope != calendar_scope
+            || calendar_notice_delivered.serial > detail.notice_serial
+        {
+            calendar_notice_delivered.scope = calendar_scope;
+            calendar_notice_delivered.serial = 0;
+        }
+        let after = calendar_notice_delivered.serial;
+        for notice in detail.notices.iter().filter(|notice| notice.serial > after) {
+            match &notice.update {
+                WrathCalendarUpdate::Event(event) => {
+                    if event.send_type == 0 {
+                        fires.post(
+                            "CALENDAR_OPEN_EVENT",
+                            vec![ScriptValue::Str(
+                                calendar_type_string(event.flags).to_string(),
+                            )],
+                        );
+                    } else {
+                        fires.post(
+                            "CALENDAR_NEW_EVENT",
+                            vec![ScriptValue::Bool(event.send_type == 2)],
+                        );
+                    }
+                    fires.post("CALENDAR_UPDATE_EVENT_LIST", Vec::new());
+                }
+                WrathCalendarUpdate::Invite(_)
+                | WrathCalendarUpdate::InviteRemoved(_)
+                | WrathCalendarUpdate::ModeratorStatusAlert(_) => {
+                    fires.post("CALENDAR_UPDATE_INVITE_LIST", Vec::new());
+                }
+                WrathCalendarUpdate::Status(_) => {
+                    fires.post("CALENDAR_UPDATE_EVENT_LIST", Vec::new());
+                    fires.post("CALENDAR_UPDATE_PENDING_INVITES", Vec::new());
+                }
+                WrathCalendarUpdate::InviteAlert(_) => {
+                    fires.post("CALENDAR_UPDATE_EVENT_LIST", Vec::new());
+                    fires.post("CALENDAR_UPDATE_PENDING_INVITES", Vec::new());
+                }
+                WrathCalendarUpdate::InviteRemovedAlert(_) => {
+                    fires.post("CALENDAR_UPDATE_INVITE_LIST", Vec::new());
+                    fires.post("CALENDAR_UPDATE_EVENT_LIST", Vec::new());
+                    fires.post("CALENDAR_UPDATE_PENDING_INVITES", Vec::new());
+                }
+                WrathCalendarUpdate::RemovedAlert(_) => {
+                    fires.post("CALENDAR_CLOSE_EVENT", Vec::new());
+                    fires.post("CALENDAR_UPDATE_PENDING_INVITES", Vec::new());
+                    fires.post("CALENDAR_UPDATE_EVENT_LIST", Vec::new());
+                }
+                WrathCalendarUpdate::UpdatedAlert(_) => {
+                    fires.post("CALENDAR_UPDATE_EVENT", Vec::new());
+                }
+                WrathCalendarUpdate::NumPending(_) => {
+                    fires.post("CALENDAR_UPDATE_PENDING_INVITES", Vec::new());
+                }
+            }
+            calendar_notice_delivered.serial = notice.serial;
         }
 
         let (joined, queued, lfg_joined, no_partial_clear, achievements, queued_dungeons, comment) =
@@ -1805,5 +1943,119 @@ mod tests {
         let script = app.world().non_send_resource::<UiScript>();
         assert_eq!(script.eval::<i64>("return SEEN").unwrap(), 1);
         assert_eq!(script.eval::<i64>("return MONEY[1]").unwrap(), 111);
+    }
+
+    fn calendar_script() -> UiScript {
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+                ORDER = ""
+                local listener = CreateFrame("Frame", "WrathCalendarTest")
+                listener:SetScript("OnEvent", function(_, event)
+                    ORDER = ORDER .. event .. ";"
+                end)
+                for _, e in ipairs({"CALENDAR_OPEN_EVENT", "CALENDAR_NEW_EVENT",
+                    "CALENDAR_UPDATE_EVENT_LIST", "CALENDAR_UPDATE_INVITE_LIST",
+                    "CALENDAR_UPDATE_PENDING_INVITES", "CALENDAR_UPDATE_EVENT",
+                    "CALENDAR_CLOSE_EVENT"}) do
+                    listener:RegisterEvent(e)
+                end
+                "#,
+            )
+            .unwrap();
+        script
+    }
+
+    /// The calendar detail projects into the event getters and every queued notice signals its
+    /// stock event once; an unchanged notice serial signals nothing.
+    #[test]
+    fn calendar_detail_projects_and_signals_once_per_notice() {
+        use crate::wrath::{WrathCalendarNotice, WrathCalendarUpdate};
+        use benilla_protocol_wrath::gameplay::calendar::{
+            CalendarEventRemovedAlert, CalendarSendEvent,
+        };
+
+        let detail = |send_type: u8| CalendarSendEvent {
+            send_type,
+            creator: 0x202,
+            event_id: 5,
+            title: "Onyxia".into(),
+            description: "Bring cloaks".into(),
+            event_type: 1,
+            repeat: 0,
+            max_invites: 40,
+            dungeon_id: -1,
+            flags: 0x4,
+            time: 0x1AA1_6B9E,
+            zone_time: 0x1AA1_6B9E,
+            guild_id: 0,
+            invitees: Vec::new(),
+        };
+        let mut world = WrathWorldView::default();
+        world.phase = Some(Phase::InWorld);
+        world.player_guid = 0x11;
+        world.session_epoch = 4;
+        world.world_generation = 5;
+        world.calendar_detail.event = Some(Box::new(detail(0)));
+        world.calendar_detail.event_revision = 1;
+        world.calendar_detail.pending = Some(3);
+        world
+            .calendar_detail
+            .notices
+            .push_back(WrathCalendarNotice {
+                update: WrathCalendarUpdate::Event(Box::new(detail(0))),
+                serial: 1,
+            });
+        world
+            .calendar_detail
+            .notices
+            .push_back(WrathCalendarNotice {
+                update: WrathCalendarUpdate::RemovedAlert(CalendarEventRemovedAlert {
+                    unknown: 1,
+                    event_id: 5,
+                    time: 0,
+                }),
+                serial: 2,
+            });
+        world.calendar_detail.notice_serial = 2;
+
+        let mut app = test_app(world, calendar_script());
+        app.update();
+        {
+            let script = app.world().non_send_resource::<UiScript>();
+            assert_eq!(
+                script.eval::<String>("return ORDER").unwrap(),
+                concat!(
+                    "CALENDAR_OPEN_EVENT;CALENDAR_UPDATE_EVENT_LIST;",
+                    "CALENDAR_CLOSE_EVENT;CALENDAR_UPDATE_PENDING_INVITES;",
+                    "CALENDAR_UPDATE_EVENT_LIST;"
+                )
+            );
+            assert_eq!(
+                script
+                    .eval::<String>("return (CalendarGetEventInfo())")
+                    .unwrap(),
+                "Onyxia"
+            );
+            assert_eq!(
+                script
+                    .eval::<i64>("return CalendarGetNumPendingInvites()")
+                    .unwrap(),
+                3
+            );
+        }
+
+        app.update();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(
+            script.eval::<String>("return ORDER").unwrap(),
+            concat!(
+                "CALENDAR_OPEN_EVENT;CALENDAR_UPDATE_EVENT_LIST;",
+                "CALENDAR_CLOSE_EVENT;CALENDAR_UPDATE_PENDING_INVITES;",
+                "CALENDAR_UPDATE_EVENT_LIST;"
+            ),
+            "an unchanged notice serial signals nothing"
+        );
     }
 }

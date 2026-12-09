@@ -401,9 +401,10 @@ pub use minimap::{
 };
 pub(crate) use model::Model;
 pub use model::{
-    FontProbe, MacroIconSource, TextureProbe, TextureSizeFn, TextureSizeProbe, WorldLocFn,
-    WorldLocProjector, WrathBattlefieldRequest, WrathBattlegroundType, WrathItemRefundData,
-    WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
+    CalendarEventState, CalendarInviteeState, FontProbe, MacroIconSource, TextureProbe,
+    TextureSizeFn, TextureSizeProbe, WorldLocFn, WorldLocProjector, WrathBattlefieldRequest,
+    WrathBattlegroundType, WrathItemRefundData, WrathLfgBootProposalState,
+    WrathLfgCompletionReward, WrathLfgPartyLock, WrathLfgPlayerDungeon,
     WrathLfgProposalMemberState, WrathLfgProposalState, WrathLfgQueueStatusState,
     WrathLfgRewardItem, WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathLfgState,
     WrathLfrGroup, WrathLfrPlayer, WrathLfrState, WrathMirrorTimerSlot, WrathScopedCommand,
