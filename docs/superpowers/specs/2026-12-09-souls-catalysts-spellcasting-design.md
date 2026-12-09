@@ -1,6 +1,6 @@
 # Souls catalysts and spellcasting (design)
 
-Status: draft for the owner's approval, 2026-12-09. Part of the 2026-12-09 brainstorm with three other
+Status: approved by the owner, 2026-12-10. Part of the 2026-12-09 brainstorm with three other
 designs: mana for every class (`2026-12-09-mana-for-all-classes-design.md`), weapon movesets
 (`2026-12-09-weapon-movesets-design.md`), and weapon skills and attunements (on its own branch).
 
