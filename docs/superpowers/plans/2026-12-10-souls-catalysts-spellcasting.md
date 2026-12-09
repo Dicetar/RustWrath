@@ -148,7 +148,7 @@
   - **The stone:**
     - `ensure_stone` copy for 861010: the name `Memory Stone`, display 6851, Quality 3, the description `Use: permanently unlocks one more spell slot (Souls mode, up to 10).`, the Dummy Spell 18282, no price, no vendors.
     - `RegisterItemEvent(861010, ON_USE)`: `use_stone`, then `player:RemoveItem(861010, 1)` on success. Return false either way.
-    - The kill drop is `STONE_DROP_PROMOTED` through the same promoted test as `on_kill` in `rustwrath_weapon_movesets.lua`.
+    - The kill drop is `STONE_DROP_PROMOTED` through the same promoted test as `on_kill` in `rustwrath_weapon_movesets.lua`. When the global `RustWrathCharms` exists, the odds are multiplied by `1 + RustWrathCharms.special(player, "catalyst_find") / 100` (agreed with the charms session; items 861030-861049 are theirs).
   - **The panel** `RustWrathPanel.Define("memorize", …)`:
     - Rows: one button per slot (`Slot n: <name>`; clicking selects the slot to fill), then `text` `Choose a spell:`, then one button per learnable spell. Button ids: slots 1..10; spells `1000 + index` into a per-player list kept while the panel is open.
     - The spell list: `player:GetSpells()`, minus `IsPassive`, `IsProfession`, `IsProfessionOrRiding`, `IsAutoRepeatRangedSpell`, and ids whose `spell_ranks` chain holds a higher rank the player knows. The query is cached per `first_spell_id`.
