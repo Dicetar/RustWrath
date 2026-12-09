@@ -1,0 +1,631 @@
+From 5e91cb693a08c6c963449ef842224d97d514b7a8 Mon Sep 17 00:00:00 2001
+From: DeepSeek <deepseek@opencode.local>
+Date: Wed, 9 Dec 2026 04:42:05 +0100
+Subject: [PATCH 1/2] S01-03: aura effect API and player spell cooldowns
+
+Unit:GetAuras([spellId]) lists the auras a unit owns, all of them or one
+spell's. Aura:GetEffect(index) returns the new AuraEffect object type
+(GetAmount, SetAmount, GetBaseAmount, GetMiscValue, GetAuraType,
+GetPeriodicTimer, SetPeriodicTimer). SetAmount re-applies the effect with
+the new amount and flags the aura for a client update.
+
+Player:GetSpellCooldownDelay already existed; Player:AddSpellCooldown(spellId,
+ms) starts a real cooldown and sends SMSG_SPELL_COOLDOWN the way the core
+does for its own spells.
+
+AuraEffect is registered like Aura: an ALETemplate, a method table in
+LuaFunctions.cpp and the generic ALE::Push.
+---
+ src/LuaEngine/LuaFunctions.cpp            |  23 ++++
+ src/LuaEngine/methods/AuraEffectMethods.h | 122 ++++++++++++++++++++++
+ src/LuaEngine/methods/AuraMethods.h       |  24 +++++
+ src/LuaEngine/methods/PlayerMethods.h     |  26 +++++
+ src/LuaEngine/methods/UnitMethods.h       |  43 ++++++++
+ 5 files changed, 238 insertions(+)
+ create mode 100644 src/LuaEngine/methods/AuraEffectMethods.h
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index b0365e3..102716e 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -28,6 +28,7 @@ extern "C"
+ #include "GameObjectMethods.h"
+ #include "ALEQueryMethods.h"
+ #include "AuraMethods.h"
++#include "AuraEffectMethods.h"
+ #include "ItemMethods.h"
+ #include "WorldPacketMethods.h"
+ #include "SpellMethods.h"
+@@ -309,6 +310,7 @@ ALERegister<Unit> UnitMethods[] =
+     { "GetRaceAsString", &LuaUnit::GetRaceAsString },
+     { "GetClassAsString", &LuaUnit::GetClassAsString },
+     { "GetAura", &LuaUnit::GetAura },
++    { "GetAuras", &LuaUnit::GetAuras },
+     { "GetFaction", &LuaUnit::GetFaction },
+     { "GetCurrentSpell", &LuaUnit::GetCurrentSpell },
+     { "GetCreatureType", &LuaUnit::GetCreatureType },
+@@ -525,6 +527,7 @@ ALERegister<Player> PlayerMethods[] =
+     { "GetActiveSpec", &LuaPlayer::GetActiveSpec },
+     { "GetSpecsCount", &LuaPlayer::GetSpecsCount },
+     { "GetSpellCooldownDelay", &LuaPlayer::GetSpellCooldownDelay },
++    { "AddSpellCooldown", &LuaPlayer::AddSpellCooldown },
+     { "GetGuildRank", &LuaPlayer::GetGuildRank },
+     { "GetDifficulty", &LuaPlayer::GetDifficulty },
+     { "GetHealthBonusFromStamina", &LuaPlayer::GetHealthBonusFromStamina },
+@@ -1088,6 +1091,7 @@ ALERegister<Aura> AuraMethods[] =
+     { "GetAuraId", &LuaAura::GetAuraId },
+     { "GetStackAmount", &LuaAura::GetStackAmount },
+     { "GetOwner", &LuaAura::GetOwner },
++    { "GetEffect", &LuaAura::GetEffect },
+ 
+     // Setters
+     { "SetDuration", &LuaAura::SetDuration },
+@@ -1100,6 +1104,22 @@ ALERegister<Aura> AuraMethods[] =
+     { NULL, NULL }
+ };
+ 
++ALERegister<AuraEffect> AuraEffectMethods[] =
++{
++    // Getters
++    { "GetAmount", &LuaAuraEffect::GetAmount },
++    { "GetBaseAmount", &LuaAuraEffect::GetBaseAmount },
++    { "GetMiscValue", &LuaAuraEffect::GetMiscValue },
++    { "GetAuraType", &LuaAuraEffect::GetAuraType },
++    { "GetPeriodicTimer", &LuaAuraEffect::GetPeriodicTimer },
++
++    // Setters
++    { "SetAmount", &LuaAuraEffect::SetAmount },
++    { "SetPeriodicTimer", &LuaAuraEffect::SetPeriodicTimer },
++
++    { NULL, NULL }
++};
++
+ ALERegister<Spell> SpellMethods[] =
+ {
+     // Getters
+@@ -1943,6 +1963,9 @@ void RegisterFunctions(ALE* E)
+     ALETemplate<Aura>::Register(E, "Aura");
+     ALETemplate<Aura>::SetMethods(E, AuraMethods);
+ 
++    ALETemplate<AuraEffect>::Register(E, "AuraEffect");
++    ALETemplate<AuraEffect>::SetMethods(E, AuraEffectMethods);
++
+     ALETemplate<Spell>::Register(E, "Spell");
+     ALETemplate<Spell>::SetMethods(E, SpellMethods);
+ 
+diff --git a/src/LuaEngine/methods/AuraEffectMethods.h b/src/LuaEngine/methods/AuraEffectMethods.h
+new file mode 100644
+index 0000000..1cf9555
+--- /dev/null
++++ b/src/LuaEngine/methods/AuraEffectMethods.h
+@@ -0,0 +1,122 @@
++/*
++* Copyright (C) 2010 - 2025 Eluna Lua Engine <https://elunaluaengine.github.io/>
++* This program is free software licensed under GPL version 3
++* Please see the included DOCS/LICENSE.md for more information
++*/
++
++#ifndef AURAEFFECTMETHODS_H
++#define AURAEFFECTMETHODS_H
++
++#include "SpellAuraEffects.h"
++
++/***
++ * One effect of an [Aura], with the amount and periodic timer that belong to it.
++ *
++ * An [Aura] has up to three effects, indexed 0 to 2. Obtain one with
++ *   [Aura]:GetEffect.
++ *
++ * Inherits all methods from: none
++ */
++namespace LuaAuraEffect
++{
++    /**
++     * Returns the amount of the effect.
++     *
++     * For a stat or resistance aura this is the value added, for a damage or
++     *   heal over time effect it is the damage or heal of one tick.
++     *
++     * @return int32 amount
++     */
++    int GetAmount(lua_State* L, AuraEffect* effect)
++    {
++        ALE::Push(L, effect->GetAmount());
++        return 1;
++    }
++
++    /**
++     * Changes the amount of the effect.
++     *
++     * The effect is unapplied and applied again with the new amount, so its
++     *   handlers (stats, damage over time ticks and so on) use the new value,
++     *   and the [Aura] update is sent to nearby clients.
++     *
++     * @param int32 amount
++     */
++    int SetAmount(lua_State* L, AuraEffect* effect)
++    {
++        int32 amount = ALE::CHECKVAL<int32>(L, 2);
++        effect->ChangeAmount(amount);
++        effect->GetBase()->SetNeedClientUpdateForTargets();
++        return 0;
++    }
++
++    /**
++     * Returns the amount of the spell effect before any recalculation.
++     *
++     * This is the amount as the [Spell] was created, while [AuraEffect]:GetAmount
++     *   is the amount currently in use.
++     *
++     * @return int32 baseAmount
++     */
++    int GetBaseAmount(lua_State* L, AuraEffect* effect)
++    {
++        ALE::Push(L, effect->GetBaseAmount());
++        return 1;
++    }
++
++    /**
++     * Returns the misc value of the effect.
++     *
++     * Its meaning depends on the aura type: a stat, a school, a mechanic and
++     *   so on. See [AuraEffect]:GetAuraType.
++     *
++     * @return int32 miscValue
++     */
++    int GetMiscValue(lua_State* L, AuraEffect* effect)
++    {
++        ALE::Push(L, effect->GetMiscValue());
++        return 1;
++    }
++
++    /**
++     * Returns the aura type of the effect, a value of `AuraType` (`SPELL_AURA_*`).
++     *
++     * @return uint32 auraType
++     */
++    int GetAuraType(lua_State* L, AuraEffect* effect)
++    {
++        ALE::Push(L, uint32(effect->GetAuraType()));
++        return 1;
++    }
++
++    /**
++     * Returns the time in milliseconds until the effect ticks next.
++     *
++     * Only periodic effects (damage or heal over time, regeneration and so on)
++     *   use it.
++     *
++     * @return int32 periodicTimer
++     */
++    int GetPeriodicTimer(lua_State* L, AuraEffect* effect)
++    {
++        ALE::Push(L, effect->GetPeriodicTimer());
++        return 1;
++    }
++
++    /**
++     * Sets the time in milliseconds until the effect ticks next.
++     *
++     * Only periodic effects (damage or heal over time, regeneration and so on)
++     *   use it. `0` makes the effect tick on its next update, a value larger
++     *   than the amplitude delays the tick.
++     *
++     * @param int32 periodicTimer
++     */
++    int SetPeriodicTimer(lua_State* L, AuraEffect* effect)
++    {
++        int32 periodicTimer = ALE::CHECKVAL<int32>(L, 2);
++        effect->SetPeriodicTimer(periodicTimer);
++        return 0;
++    }
++};
++#endif
+diff --git a/src/LuaEngine/methods/AuraMethods.h b/src/LuaEngine/methods/AuraMethods.h
+index 3f63743..73dbce0 100644
+--- a/src/LuaEngine/methods/AuraMethods.h
++++ b/src/LuaEngine/methods/AuraMethods.h
+@@ -7,6 +7,8 @@
+ #ifndef AURAMETHODS_H
+ #define AURAMETHODS_H
+ 
++#include "AuraEffectMethods.h"
++
+ /***
+  * The persistent effect of a [Spell] that remains on a [Unit] after the [Spell]
+  *   has been cast.
+@@ -114,6 +116,28 @@ namespace LuaAura
+         return 1;
+     }
+ 
++    /**
++     * Returns one of the effects of the [Aura].
++     *
++     * An [Aura] has up to three effects, indexed 0 to 2. If the [Aura] does not
++     *   have an effect at that index, nil is returned.
++     *
++     * @param uint8 index : the effect index (0, 1 or 2)
++     * @return [AuraEffect] effect : effect object or nil
++     */
++    int GetEffect(lua_State* L, Aura* aura)
++    {
++        uint8 index = ALE::CHECKVAL<uint8>(L, 2);
++        if (index >= MAX_SPELL_EFFECTS)
++        {
++            luaL_argerror(L, 2, "effect index must be 0, 1 or 2");
++            return 0;
++        }
++
++        ALE::Push(L, aura->GetEffect(index));
++        return 1;
++    }
++
+     /**
+      * Change the amount of time before the [Aura] expires.
+      *
+diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
+index d0730dd..96bde3c 100644
+--- a/src/LuaEngine/methods/PlayerMethods.h
++++ b/src/LuaEngine/methods/PlayerMethods.h
+@@ -925,6 +925,32 @@ namespace LuaPlayer
+         return 1;
+     }
+ 
++    /**
++     * Starts a cooldown on a [Spell] for the [Player].
++     *
++     * The cooldown is stored on the server and sent to the client in the same
++     *   packet the core sends for its own spells (`SMSG_SPELL_COOLDOWN`), so
++     *   the icon greys out and the spell cannot be cast until it ends. It is a
++     *   cooldown of that spell only, not of its spell category.
++     *
++     * @param uint32 spellId
++     * @param uint32 cooldown : the length of the cooldown in milliseconds
++     */
++    int AddSpellCooldown(lua_State* L, Player* player)
++    {
++        uint32 spellId = ALE::CHECKVAL<uint32>(L, 2);
++        uint32 cooldown = ALE::CHECKVAL<uint32>(L, 3);
++
++        // Same as Player::AddSpellAndCategoryCooldowns does for the core's own
++        // spells: store the cooldown, then send SMSG_SPELL_COOLDOWN.
++        player->AddSpellCooldown(spellId, 0, cooldown, true);
++
++        WorldPacket data;
++        player->BuildCooldownPacket(data, SPELL_COOLDOWN_FLAG_NONE, spellId, cooldown);
++        player->SendDirectMessage(&data);
++        return 0;
++    }
++
+     /**
+      * Returns the [Player]s current latency in MS
+      *
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index 0ac7216..deb63ac 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -1102,6 +1102,49 @@ namespace LuaUnit
+         return 1;
+     }
+ 
++    /**
++     * Returns a table of [Aura]s applied to the [Unit].
++     *
++     * With a spell ID, only the auras of that spell are returned. The same
++     *   spell cast by several casters is a separate entry behind each one.
++     *
++     * @param uint32 spellId = 0 : only return this spell's auras, 0 returns all of them
++     * @return table auras : table filled with [Aura] objects
++     */
++    int GetAuras(lua_State* L, Unit* unit)
++    {
++        uint32 spellId = ALE::CHECKVAL<uint32>(L, 2, 0);
++        Unit::AuraApplicationMap const& auras = unit->GetAppliedAuras();
++
++        lua_createtable(L, int(auras.size()), 0);
++        int tbl = lua_gettop(L);
++        int i = 0;
++
++        auto addAura = [&](AuraApplication* aurApp)
++        {
++            if (!aurApp)
++                return;
++
++            ALE::Push(L, aurApp->GetBase());
++            lua_rawseti(L, tbl, ++i);
++        };
++
++        if (spellId)
++        {
++            auto bounds = auras.equal_range(spellId);
++            for (auto itr = bounds.first; itr != bounds.second; ++itr)
++                addAura(itr->second);
++        }
++        else
++        {
++            for (auto const& auraPair : auras)
++                addAura(auraPair.second);
++        }
++
++        lua_settop(L, tbl);
++        return 1;
++    }
++
+     /**
+      * Returns a table containing friendly [Unit]'s within given range of the [Unit].
+      *
+-- 
+2.41.0.windows.3
+
+
+From 9be90276c64c2f6fd0a0968c872a7323df748b27 Mon Sep 17 00:00:00 2001
+From: DeepSeek <deepseek@opencode.local>
+Date: Wed, 9 Dec 2026 04:42:14 +0100
+Subject: [PATCH 2/2] S01-07: re-enable
+ Unit:SetVisible/SetCanFly/DisableMelee/SummonGuardian, add
+ WorldObject:IsOutdoors
+
+The four unit methods were commented out with the upstream "UNDOCUMENTED"
+note; all four core APIs exist in this AzerothCore. DisableMelee now sets
+UNIT_FLAG_PACIFIED, the flag the swing guard reads and a pacify aura uses,
+instead of clearing UNIT_STATE_CANNOT_AUTOATTACK (a mask that includes the
+stun and casting bits). SummonGuardian reads the visible weapon only for
+player summoners (the field does not exist on creatures), guards a null AI
+and returns nil instead of an unpushed value.
+
+WorldObject:IsOutdoors exposes the core outdoor check for players and
+creatures (position/vmap based) instead of the players-only ONLY_OUTDOORS
+spell probe.
+---
+ src/LuaEngine/LuaFunctions.cpp             |   9 +-
+ src/LuaEngine/methods/UnitMethods.h        | 150 ++++++++++++++-------
+ src/LuaEngine/methods/WorldObjectMethods.h |  15 +++
+ 3 files changed, 123 insertions(+), 51 deletions(-)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 102716e..984960a 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -240,6 +240,7 @@ ALERegister<WorldObject> WorldObjectMethods[] =
+     { "GetInstanceId", &LuaWorldObject::GetInstanceId },
+     { "GetAreaId", &LuaWorldObject::GetAreaId },
+     { "GetZoneId", &LuaWorldObject::GetZoneId },
++    { "IsOutdoors", &LuaWorldObject::IsOutdoors },
+     { "GetMapId", &LuaWorldObject::GetMapId },
+     { "GetX", &LuaWorldObject::GetX },
+     { "GetY", &LuaWorldObject::GetY },
+@@ -360,8 +361,8 @@ ALERegister<Unit> UnitMethods[] =
+     { "SetPvP", &LuaUnit::SetPvP },
+     { "SetFFA", &LuaUnit::SetFFA },
+     { "SetSanctuary", &LuaUnit::SetSanctuary },
+-    // {"SetCanFly", &LuaUnit::SetCanFly},                             // :SetCanFly(apply) - UNDOCUMENTED
+-    // {"SetVisible", &LuaUnit::SetVisible},                           // :SetVisible(x) - UNDOCUMENTED
++    { "SetCanFly", &LuaUnit::SetCanFly },
++    { "SetVisible", &LuaUnit::SetVisible },
+     { "SetOwnerGUID", &LuaUnit::SetOwnerGUID },
+     { "SetName", &LuaUnit::SetName },
+     { "SetSheath", &LuaUnit::SetSheath },
+@@ -452,8 +453,8 @@ ALERegister<Unit> UnitMethods[] =
+     { "GetThreatList", &LuaUnit::GetThreatList },
+     { "ClearUnitState", &LuaUnit::ClearUnitState },
+     { "AddUnitState", &LuaUnit::AddUnitState },
+-    // {"DisableMelee", &LuaUnit::DisableMelee},                        // :DisableMelee([disable]) - UNDOCUMENTED - if true, enables
+-    // {"SummonGuardian", &LuaUnit::SummonGuardian},                    // :SummonGuardian(entry, x, y, z, o[, duration]) - UNDOCUMENTED - summons a guardian to location. Scales with summoner, is friendly to him and guards him.
++    { "DisableMelee", &LuaUnit::DisableMelee },
++    { "SummonGuardian", &LuaUnit::SummonGuardian },
+     { "NearTeleport", &LuaUnit::NearTeleport },
+     { "MoveIdle", &LuaUnit::MoveIdle },
+     { "MoveRandom", &LuaUnit::MoveRandom },
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index deb63ac..9847d5d 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -1892,19 +1892,38 @@ namespace LuaUnit
+         return 0;
+     }
+ 
+-    /*int SetCanFly(lua_State* L, Unit* unit)
++    /**
++     * Enables or disables flying movement for the [Unit].
++     *
++     * The server sets the movement flag and tells the client: for a unit the
++     *   client controls, a move order change is sent, otherwise the spline
++     *   flying state is broadcast. A player must also be mounted and in a
++     *   flying area for the client to lift off.
++     *
++     * @param bool apply = true
++     */
++    int SetCanFly(lua_State* L, Unit* unit)
+     {
+         bool apply = ALE::CHECKVAL<bool>(L, 2, true);
+         unit->SetCanFly(apply);
+         return 0;
+-    }*/
++    }
+ 
+-    /*int SetVisible(lua_State* L, Unit* unit)
++    /**
++     * Shows or hides the [Unit] from players.
++     *
++     * A hidden unit still exists and can still be attacked by and attack
++     *   others: the server sees it as a game master, so normal players do not
++     *   see it and do not get its updates. This is not a despawn.
++     *
++     * @param bool visible = true
++     */
++    int SetVisible(lua_State* L, Unit* unit)
+     {
+-        bool x = ALE::CHECKVAL<bool>(L, 2, true);
+-        unit->SetVisible(x);
++        bool visible = ALE::CHECKVAL<bool>(L, 2, true);
++        unit->SetVisible(visible);
+         return 0;
+-    }*/
++    }
+ 
+     /**
+      * Clears the [Unit]'s threat list.
+@@ -2918,56 +2937,93 @@ namespace LuaUnit
+         return 0;
+     }*/
+ 
+-    /*int DisableMelee(lua_State* L, Unit* unit)
++    /**
++     * Enables or disables the [Unit]'s melee auto-attacks.
++     *
++     * Sets `UNIT_FLAG_PACIFIED`, the flag the core checks before every auto
++     *   attack (a pacify aura sets the same flag). Spells and abilities are not
++     *   stopped, only the swings.
++     *
++     * @param bool disable = true : false lets the [Unit] swing again
++     */
++    int DisableMelee(lua_State* L, Unit* unit)
+     {
+-    bool apply = ALE::CHECKVAL<bool>(L, 2, true);
++        bool disable = ALE::CHECKVAL<bool>(L, 2, true);
+ 
+-    if (apply)
+-    unit->AddUnitState(UNIT_STATE_CANNOT_AUTOATTACK);
+-    else
+-    unit->ClearUnitState(UNIT_STATE_CANNOT_AUTOATTACK);
+-    return 0;
+-    }*/
++        if (disable)
++            unit->SetUnitFlag(UNIT_FLAG_PACIFIED);
++        else
++            unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
++        return 0;
++    }
+ 
+-    /*int SummonGuardian(lua_State* L, Unit* unit)
++    /**
++     * Summons a guardian creature at a location, owned by the [Unit].
++     *
++     * The guardian is a `TempSummon` from summon properties 61, so it scales
++     *   with the summoner's level, follows it and defends it. It uses the same
++     *   display (and weapon) as the summoner when it is entry 27893, the
++     *   mirror-image summon.
++     *
++     * @param uint32 entry : creature entry to summon
++     * @param float x
++     * @param float y
++     * @param float z
++     * @param float o : orientation
++     * @param uint32 duration = 0 : lifetime in milliseconds, 0 for permanent
++     * @return [Creature] guardian : the summoned creature or nil
++     */
++    int SummonGuardian(lua_State* L, Unit* unit)
+     {
+-    uint32 entry = ALE::CHECKVAL<uint32>(L, 2);
+-    float x = ALE::CHECKVAL<float>(L, 3);
+-    float y = ALE::CHECKVAL<float>(L, 4);
+-    float z = ALE::CHECKVAL<float>(L, 5);
+-    float o = ALE::CHECKVAL<float>(L, 6);
+-    uint32 desp = ALE::CHECKVAL<uint32>(L, 7, 0);
++        uint32 entry = ALE::CHECKVAL<uint32>(L, 2);
++        float x = ALE::CHECKVAL<float>(L, 3);
++        float y = ALE::CHECKVAL<float>(L, 4);
++        float z = ALE::CHECKVAL<float>(L, 5);
++        float o = ALE::CHECKVAL<float>(L, 6);
++        uint32 duration = ALE::CHECKVAL<uint32>(L, 7, 0);
+ 
+-    SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(61);
+-    if (!properties)
+-    return 1;
+-    Position pos;
+-    pos.Relocate(x,y,z,o);
+-    TempSummon* summon = unit->GetMap()->SummonCreature(entry, pos, properties, desp, unit);
++        SummonPropertiesEntry const* properties = sSummonPropertiesStore.LookupEntry(61);
++        if (!properties)
++        {
++            ALE::Push(L);
++            return 1;
++        }
+ 
+-    if (!summon)
+-    return 1;
++        Position pos;
++        pos.Relocate(x, y, z, o);
++        TempSummon* summon = unit->GetMap()->SummonCreature(entry, pos, properties, duration, unit);
++        if (!summon)
++        {
++            ALE::Push(L);
++            return 1;
++        }
+ 
+-    if (summon->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+-    ((Guardian*)summon)->InitStatsForLevel(unit->getLevel());
++        if (summon->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
++            static_cast<Guardian*>(summon)->InitStatsForLevel(unit->getLevel());
+ 
+-    if (properties && properties->Category == SUMMON_CATEGORY_ALLY)
+-    summon->setFaction(unit->getFaction());
+-    if (summon->GetEntry() == 27893)
+-    {
+-    if (uint32 weapon = unit->GetUInt32Value(PLAYER_VISIBLE_ITEM_16_ENTRYID))
+-    {
+-    summon->SetDisplayId(11686);
+-    summon->SetUInt32Value(UNIT_VIRTUAL_ITEM_SLOT_ID, weapon);
+-    }
+-    else
+-    summon->SetDisplayId(1126);
+-    }
+-    summon->AI()->EnterEvadeMode();
++        if (properties->Category == SUMMON_CATEGORY_ALLY)
++            summon->setFaction(unit->getFaction());
+ 
+-    ALE::Push(L, summon);
+-    return 1;
+-    }*/
++        if (summon->GetEntry() == 27893)
++        {
++            if (Player* owner = unit->ToPlayer())
++            {
++                if (uint32 weapon = owner->GetUInt32Value(PLAYER_VISIBLE_ITEM_16_ENTRYID))
++                {
++                    summon->SetDisplayId(11686);
++                    summon->SetUInt32Value(UNIT_VIRTUAL_ITEM_SLOT_ID, weapon);
++                }
++                else
++                    summon->SetDisplayId(1126);
++            }
++        }
++
++        if (summon->AI())
++            summon->AI()->EnterEvadeMode();
++
++        ALE::Push(L, summon);
++        return 1;
++    }
+ 
+     /**
+      * Clear the threat of a [Unit] in the threat list.
+diff --git a/src/LuaEngine/methods/WorldObjectMethods.h b/src/LuaEngine/methods/WorldObjectMethods.h
+index a92a435..fe2fb60 100644
+--- a/src/LuaEngine/methods/WorldObjectMethods.h
++++ b/src/LuaEngine/methods/WorldObjectMethods.h
+@@ -94,6 +94,21 @@ namespace LuaWorldObject
+         return 1;
+     }
+ 
++    /**
++     * Returns whether the [WorldObject] is outdoors.
++     *
++     * This is the core's own outdoor check: the map and vmap data under the
++     *   object, not the zone. It works for every [WorldObject], creatures and
++     *   game objects included, and is updated as the object moves.
++     *
++     * @return bool isOutdoors
++     */
++    int IsOutdoors(lua_State* L, WorldObject* obj)
++    {
++        ALE::Push(L, obj->IsOutdoors());
++        return 1;
++    }
++
+     /**
+      * Returns the current map ID of the [WorldObject]
+      *
+-- 
+2.41.0.windows.3
+
