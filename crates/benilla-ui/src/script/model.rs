@@ -1180,6 +1180,7 @@ pub(crate) struct Model {
     pub(crate) wrath_mirror_timers: [Option<WrathMirrorTimerSlot>; 3],
     /// Projected battleground types for `GetNumBattlegroundTypes()` / `GetBattlegroundInfo(index)`.
     pub(crate) wrath_battleground_types: Vec<WrathBattlegroundType>,
+    pub(crate) wrath_arena_teams: super::wrath_arena_team::WrathArenaTeamsUiState,
     /// The projected world-PvP queue row (`CGLookingForGroup::m_worldPvPQueues` is one slot in
     /// the reference) that `GetWorldPVPQueueStatus(1)` reads.
     pub(crate) wrath_world_pvp_queues: [Option<WrathWorldPvpQueueSlot>; 1],
@@ -2386,6 +2387,7 @@ impl Model {
             wrath_totem_flyout_spells: Default::default(),
             wrath_mirror_timers: Default::default(),
             wrath_battleground_types: Vec::new(),
+            wrath_arena_teams: Default::default(),
             wrath_world_pvp_queues: Default::default(),
             vehicle_guid: None,
             vehicle_seat_flags: None,
