@@ -713,6 +713,12 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// An arena-team query, stats, or roster reply, for [`crate::wrath_arena_team::WrathArenaTeams`].
+    ArenaTeam {
+        packet: crate::wrath_arena_team::ArenaTeamPacket,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_RESYNC_RUNES`: the class's full rune layout and each 0..255 cooldown fraction.
     RuneState {
         runes: Vec<gameplay::wrath_systems::RuneSlot>,
@@ -3187,6 +3193,9 @@ pub struct WrathWorldView {
     /// `SMSG_THREAT_CLEAR`).
     pub threat: crate::wrath_threat::WrathThreat,
     pub(crate) guild_bank: crate::wrath_guild_bank::GuildBank,
+    /// The three 12340 arena-team bracket slots, populated from the decoded query/stats/roster
+    /// replies and projected into the UI VM by `wrath_arena_team_feed`.
+    pub(crate) arena_teams: crate::wrath_arena_team::WrathArenaTeams,
     /// The last `SMSG_CALENDAR_SEND_CALENDAR` snapshot; `None` before the first reply.
     pub calendar: Option<WrathCalendar>,
     /// Whether a calendar reply has established the scoped snapshot.
@@ -3445,6 +3454,7 @@ impl Default for WrathWorldView {
             encounter_revision: 0,
             threat: Default::default(),
             guild_bank: Default::default(),
+            arena_teams: Default::default(),
             calendar: None,
             calendar_fetched: false,
             calendar_revision: 0,
@@ -4480,6 +4490,7 @@ impl WrathWorldView {
     /// world transfer.
     fn clear_rune_calendar(&mut self) {
         self.guild_bank.clear();
+        self.arena_teams.clear();
         self.runes.clear();
         self.encounter_units.clear();
         self.encounter_revision = 0;
@@ -11822,6 +11833,20 @@ fn wrath_net_drain(
                     view.guild_bank.apply(packet);
                 }
             }
+            WrathFeedEvent::ArenaTeam {
+                packet,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.arena_teams.apply(packet);
+                }
+            }
             WrathFeedEvent::RuneState {
                 runes,
                 session_epoch,
@@ -17957,6 +17982,27 @@ fn run_recorded_session(
                         Ok(WrathGameplayEvent::GuildEventLog(entries)) => {
                             feed.push_event(WrathFeedEvent::GuildBank {
                                 packet: crate::wrath_guild_bank::BankPacket::EventLog(entries),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ArenaTeamQueryResponse(team)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::Query(team),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ArenaTeamStats(stats)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::Stats(stats),
+                                session_epoch: session.epoch(),
+                                world_generation: session.world_generation(),
+                            });
+                        }
+                        Ok(WrathGameplayEvent::ArenaTeamRoster(roster)) => {
+                            feed.push_event(WrathFeedEvent::ArenaTeam {
+                                packet: crate::wrath_arena_team::ArenaTeamPacket::Roster(roster),
                                 session_epoch: session.epoch(),
                                 world_generation: session.world_generation(),
                             });

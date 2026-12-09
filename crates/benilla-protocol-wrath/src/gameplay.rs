@@ -5092,7 +5092,17 @@ fn read_spell_targets(r: &mut Reader<'_>) -> Result<SpellTargets> {
     let mut gameobject = None;
     if mask & TARGET_FLAG_OBJECT_GUID != 0 {
         let guid = r.packed_guid()?;
-        if mask & (TARGET_FLAG_UNIT | TARGET_FLAG_UNIT_MINIPET) != 0 {
+        // One object guid serves unit, minipet, gameobject and both corpse masks
+        // (`SpellCastTargets::Write`, `SpellCast.cpp:59` tests `0x18A02`). A corpse guid is a
+        // unit guid: the reference resolves it through `ClntObjMgrObjectPtr(..., TYPE_UNIT)`
+        // (`Spell_C.cpp:7867`), so it belongs in `unit`, not dropped.
+        if mask
+            & (TARGET_FLAG_UNIT
+                | TARGET_FLAG_UNIT_MINIPET
+                | TARGET_FLAG_CORPSE_ENEMY
+                | TARGET_FLAG_CORPSE_ALLY)
+            != 0
+        {
             unit = Some(guid);
         } else if mask & TARGET_FLAG_GAMEOBJECT != 0 {
             gameobject = Some(guid);
@@ -7093,6 +7103,27 @@ mod tests {
         assert_eq!(&p[..4], &[7, 0x85, 0, 0]);
         assert_eq!(u32::from_le_bytes(le::<4>(&p[6..10])), TARGET_FLAG_UNIT);
         assert_eq!(&p[10..], &pack_guid(target));
+    }
+
+    #[test]
+    fn a_corpse_target_keeps_its_object_guid_as_the_unit() {
+        // Corpse masks share the one object guid with unit/gameobject; a corpse resolves as a
+        // unit in the reference, so the reader must not drop it.
+        let guid = 0x0000_0001_0000_00AA;
+        let mut body = TARGET_FLAG_CORPSE_ALLY.to_le_bytes().to_vec();
+        body.extend_from_slice(&pack_guid(guid));
+        let mut r = Reader::new(&body);
+        let targets = read_spell_targets(&mut r).unwrap();
+        assert_eq!(targets.mask, TARGET_FLAG_CORPSE_ALLY);
+        assert_eq!(targets.unit, Some(guid));
+        assert_eq!(targets.gameobject, None);
+
+        let mut body = TARGET_FLAG_GAMEOBJECT.to_le_bytes().to_vec();
+        body.extend_from_slice(&pack_guid(guid));
+        let mut r = Reader::new(&body);
+        let targets = read_spell_targets(&mut r).unwrap();
+        assert_eq!(targets.unit, None);
+        assert_eq!(targets.gameobject, Some(guid));
     }
 
     #[test]

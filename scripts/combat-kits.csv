@@ -19,5 +19,6 @@ subclass,name,weapon,grip
 18,crossbow,Club,two
 19,wand,Torch,one
 20,fishing-pole,Whip,two
+253,held,Torch,one
 254,shield,Shield,one
 255,unarmed,Fist,one

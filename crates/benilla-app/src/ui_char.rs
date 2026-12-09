@@ -524,6 +524,14 @@ fn slot_view(
             ..Default::default()
         });
     }
+    // The weapon's Souls moveset (rustwrath_weapon_movesets.lua), the same way.
+    if let Some(line) = crate::weapon_traits::tooltip_line(guid) {
+        enchants.push(benilla_ui::script::EnchantView {
+            slot: crate::items::AFFIX_FIRST_SLOT,
+            name: line,
+            ..Default::default()
+        });
+    }
     // Only read, as the inventory getters read it (`0x4c8a0a`, `0x4c8d34`): the item's create asked.
     let t = items.template(entry, guid, Ask::Read);
     // `GetInventoryItemLink` links the player's own item object (`0x4c8ce2` → `0x52ae00`), its

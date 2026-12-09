@@ -424,8 +424,10 @@ impl WorldState {
     /// any applied block. Each applied add/update gets a new receipt revision and arrival
     /// clock; removals drop the receipt. The edge advances the session revision so the
     /// digest/export carriers republish, independently of movement or payload equality.
-    /// Full-snapshot replacement semantics (whether slots omitted from an `_ALL` packet must be
-    /// dropped) is a separate reference-contract question and is not guessed here.
+    /// `SMSG_AURA_UPDATE_ALL` is a full snapshot: it enumerates the target's current visible
+    /// set, so the entry's held slots and receipts are cleared before the packet's blocks apply
+    /// and a slot omitted from the packet is gone (12340 `Unit::_UpdateAuras`). A plain
+    /// `SMSG_AURA_UPDATE` stays a delta and never clears an unmentioned slot.
     fn reduce_aura_update(
         &mut self,
         payload: &[u8],
@@ -441,6 +443,13 @@ impl WorldState {
             blocks.push(parse_aura_block(&mut r)?);
         }
         let first_observation = !self.entry(guid, 0).auras_observed;
+        if full_snapshot {
+            // Every block parsed, so a malformed tail above left the held set untouched. The
+            // snapshot is the complete visible set: drop slots (and their receipts) it omits.
+            let entry = self.entry(guid, 0);
+            entry.auras.clear();
+            entry.aura_receipts.clear();
+        }
         let mut refreshed = false;
         for block in blocks {
             refreshed |= self.apply_aura_block(guid, block, received_at_unix_ms);
@@ -696,6 +705,33 @@ mod tests {
         p
     }
 
+    /// One `SMSG_AURA_UPDATE[_ALL]` block: slot, spell id, then the flags' optional tail.
+    fn aura_block(slot: u8, spell_id: u32, flags: u8, level: u8, charges: u8) -> Vec<u8> {
+        let mut p = vec![slot];
+        p.extend(u32b(spell_id));
+        if spell_id != 0 {
+            p.push(flags);
+            p.push(level);
+            p.push(charges);
+            if flags & AFLAG_CASTER == 0 {
+                p.extend(pack_guid(0x77));
+            }
+            if flags & AFLAG_DURATION != 0 {
+                p.extend(u32b(10_000));
+                p.extend(u32b(5_000));
+            }
+        }
+        p
+    }
+
+    fn aura_packet(guid: u64, blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut p = pack_guid(guid);
+        for block in blocks {
+            p.extend_from_slice(block);
+        }
+        p
+    }
+
     #[test]
     fn create_carries_values_and_movement() {
         let guid = 0x0000_0001_0000_0042u64;
@@ -831,5 +867,71 @@ mod tests {
         payload.push(0xEE);
         let mut state = WorldState::new();
         assert!(state.reduce(opcode::SMSG_UPDATE_OBJECT, &payload).is_err());
+    }
+
+    #[test]
+    fn an_aura_update_all_replaces_the_held_set_but_a_delta_merges() {
+        let guid = 0xABC;
+        let mut state = WorldState::new();
+        state
+            .reduce(
+                opcode::SMSG_UPDATE_OBJECT,
+                &stationary_create(guid, crate::updates::type_id::PLAYER, 1.0, &[]),
+            )
+            .unwrap();
+
+        // A full snapshot carrying slots 0 and 2.
+        state
+            .reduce(
+                opcode::SMSG_AURA_UPDATE_ALL,
+                &aura_packet(
+                    guid,
+                    &[
+                        aura_block(0, 133, AFLAG_CASTER, 80, 1),
+                        aura_block(2, 145, AFLAG_CASTER | AFLAG_DURATION, 80, 2),
+                    ],
+                ),
+            )
+            .unwrap();
+        let entry = state.get(guid).unwrap();
+        assert_eq!(
+            entry.auras.iter().map(|a| a.slot).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert_eq!(entry.auras[1].max_duration_ms, 10_000);
+
+        // A plain delta for slot 0 leaves slot 2 alone.
+        state
+            .reduce(
+                opcode::SMSG_AURA_UPDATE,
+                &aura_packet(guid, &[aura_block(0, 133, AFLAG_CASTER, 80, 1)]),
+            )
+            .unwrap();
+        assert_eq!(state.get(guid).unwrap().auras.len(), 2);
+
+        // The next full snapshot is the complete visible set: the omitted slot 2 is gone,
+        // with its receipt.
+        state
+            .reduce(
+                opcode::SMSG_AURA_UPDATE_ALL,
+                &aura_packet(guid, &[aura_block(0, 133, AFLAG_CASTER, 80, 1)]),
+            )
+            .unwrap();
+        let entry = state.get(guid).unwrap();
+        assert_eq!(
+            entry.auras.iter().map(|a| a.slot).collect::<Vec<_>>(),
+            vec![0]
+        );
+        assert!(entry.aura_receipts.contains_key(&0));
+        assert!(!entry.aura_receipts.contains_key(&2));
+
+        // The server's forced empty snapshot is a GUID-only `_ALL`: observed empty.
+        state
+            .reduce(opcode::SMSG_AURA_UPDATE_ALL, &aura_packet(guid, &[]))
+            .unwrap();
+        let entry = state.get(guid).unwrap();
+        assert!(entry.auras.is_empty());
+        assert!(entry.aura_receipts.is_empty());
+        assert!(entry.auras_observed);
     }
 }

@@ -149,6 +149,18 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
             );
             true
         }
+        // An item's weapon traits (rustwrath_weapon_movesets.lua): `moveset` (its Souls type,
+        // empty for none) and `moves` (slot:move picks), plus any field another script adds. The
+        // id is the item guid low; the kit selection reloads when one lands.
+        "weapon_traits" => {
+            crate::weapon_traits::set_traits(
+                row.id,
+                crate::weapon_traits::WeaponTraits::from_fields(
+                    row.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                ),
+            );
+            true
+        }
         // A unit's RustWrath custom stats (S02-03): `poise`, `souls_stamina` and
         // `craft_focus`, keyed by unit guid low. The stock unit fields cannot carry them, and
         // `GetRWStat` in the Lua reads them (benilla_ui::script::rw_stats).
@@ -442,5 +454,23 @@ mod tests {
         let data = crate::items::item_data(900_011).expect("still known");
         assert_eq!(data.grade, 0);
         assert!(data.maker.is_none());
+    }
+
+    /// A weapon's moveset and move picks arrive by item guid and ask the kit to reload.
+    #[test]
+    fn weapon_traits_rows_name_the_moveset_and_picks() {
+        let row =
+            parse("RWROW\tweapon_traits\t920011\tmoveset=rapier\tmoves=Light2:Light4\tskill=7")
+                .expect("a row");
+        crate::weapon_traits::take_changed();
+        assert!(apply(&mut World::new(), &row));
+        assert!(crate::weapon_traits::take_changed(), "the kit reloads");
+        let traits = crate::weapon_traits::traits(920_011).expect("stored");
+        assert_eq!(traits.moveset, "rapier");
+        assert_eq!(
+            traits.moves,
+            vec![("Light2".to_string(), "Light4".to_string())]
+        );
+        assert_eq!(traits.fields["skill"], "7");
     }
 }

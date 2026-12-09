@@ -40,4 +40,18 @@ foreach ($row in $rows) {
         }
     }
 }
+# Per-item movesets (rustwrath_weapon_movesets.lua): every type in both grips, the one-handed one
+# with its left-hand chain. A type the reference lacks only warns: its weapons fall back to their
+# subclass kit above.
+$movesets = @(Import-Csv -LiteralPath (Join-Path $PSScriptRoot 'combat-movesets.csv'))
+foreach ($row in $movesets) {
+    if ($row.key -notmatch '^[a-z-]+$') { throw "Invalid moveset row: $($row.key)" }
+    foreach ($grip in @('one', 'two')) {
+        $offHand = @()
+        if ($grip -eq 'one') { $offHand += '--off-hand' }
+        $out = Join-Path $Output "moveset-$($row.key)-$grip.kit"
+        & $Importer --extracted $Extracted --weapon $row.weapon --grip $grip @offHand --out $out
+        if ($LASTEXITCODE -ne 0) { Write-Warning "import_kit failed for moveset $($row.key) ($grip): $LASTEXITCODE" }
+    }
+}
 if ($failed) { throw "import_kit failed for: $($failed -join ', ')" }
