@@ -35,6 +35,12 @@ Tickets: `.scratch/project-b/issues/S01-*.md`. How the code is kept and built:
 | S01-08 | Grade and item guid on trade and inspect for the RustWrath client | crafted quality everywhere (owner: lowest priority) | mod-rustwrath | later |
 | S01-09 | rw_native against the rebuilt exe: layout gates, rebuild the DLL if needed | live table upserts after deploy | rw_native | coordinator |
 
+Also ready for the next build (2026-12-09): **mana for every class**, module only
+(`mod-rustwrath/src/mod_rustwrath_mana.*`, `conf/mod_rustwrath.conf.dist`; design
+`docs/superpowers/specs/2026-12-09-mana-for-all-classes-design.md`). No core patch, no layout
+change. The dev tree's `modules/mod-rustwrath` links to the `server-batch1` worktree, which must
+merge main first.
+
 Order: S01-01 first (done with this plan). S01-02, S01-04 and S01-05 run in parallel (different
 files). S01-03 and S01-07 follow S01-02 in mod-ale, because they edit the same method tables.
 
