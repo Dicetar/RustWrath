@@ -83,7 +83,11 @@ Class-base numbers (no gear, no race modifiers):
 - A thin blue mana bar under the player frame's power bar when the player's display power is not
   mana and max mana is above 0; the same on the target frame for such a target. A Lua file in
   benilla's UI layer (`assets/ui`), no Rust system.
-- The Souls HUD: a thin mana line under the stamina bar, same condition.
+- The Souls HUD: a thin mana line under the stamina bar whenever the player has mana, casters
+  included: in Souls combat the HUD is where the eyes are, and every class spends mana on weapon
+  skills there. Built: `crates/benilla-souls/src/hud.rs` (`HudPart::Mana`), reading power 0
+  through `WrathWorldView` (exposed in `souls_seam::wrath`). Needs a client restart (new HUD
+  quads spawn at startup); the frame bars load with the UI at world entry.
 
 ## Left to the builder
 

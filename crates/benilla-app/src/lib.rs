@@ -316,6 +316,9 @@ pub mod souls_seam {
     pub mod vplates {
         pub use crate::vplates::{gx_px, plate_basis, VPlates, PLATE_H, PLATE_LIFT};
     }
+    pub mod wrath {
+        pub use crate::wrath::WrathWorldView;
+    }
 }
 
 /// What `benilla-dev` names in the core, by the module path it names it under, as [`souls_seam`]

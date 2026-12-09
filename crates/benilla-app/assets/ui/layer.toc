@@ -37,3 +37,6 @@ JunkBag.xml
 Forge.xml
 # RustWrath's generic server-driven panel: a window the server describes (vendors, boards, menus).
 ServerPanel.xml
+# RustWrath's second mana bar under the player and target power bars, for a unit whose display power
+# is not mana (warriors, rogues, death knights; druids in forms).
+ManaBars.xml

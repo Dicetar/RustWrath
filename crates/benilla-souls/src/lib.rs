@@ -71,6 +71,7 @@ use benilla_app::{client_state, live, local_state};
 /// The Wrath session's selection, under the path the server link names it by.
 mod wrath {
     pub(crate) use benilla_app::wrath_selected_from_env as selected_from_env;
+    pub(crate) use benilla_app::souls_seam::wrath::WrathWorldView;
 }
 
 use benilla_app::souls::config;

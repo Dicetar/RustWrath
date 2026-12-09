@@ -11,6 +11,9 @@
 //! the strike. The fill is the strike's kind colour (orange, blue for a thrust, purple for a
 //! slam) and turns near-white inside the zone; dimmed for a strike on someone else.
 //!
+//! A thin blue mana line sits under the stamina bar while the player has mana (every class has it on
+//! a server with mod-rustwrath's mana feature; weapon skills spend it): [`mana_fraction`].
+//!
 //! While crouched, the eye meter sits over the bar ([`super::server::Eye`]): a dark track (red
 //! while the stealth is broken) filled with the highest suspicion around, pale while unnoticed,
 //! yellow once a creature looks, orange once it comes to investigate, red when it spots us; a
@@ -28,11 +31,15 @@ use crate::combat_profiles::CombatProfiles;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::net::{SelfGuid, SelfPlayer};
 use crate::vplates::{gx_px, plate_basis, VPlates, PLATE_H, PLATE_LIFT};
+use crate::wrath::WrathWorldView;
 
 const BAR_WIDTH: f32 = 320.0;
 const BAR_HEIGHT: f32 = 10.0;
 const BAR_BOTTOM: f32 = 172.0;
 const CHIP: f32 = 14.0;
+/// The mana line under the stamina bar: its height and its gap under the bar, px.
+const MANA_HEIGHT: f32 = 4.0;
+const MANA_GAP: f32 = 2.0;
 const MARKER: f32 = 10.0;
 /// The marker sits this far above the locked unit's feet, yards.
 const MARKER_HEIGHT_YARDS: f32 = 1.6;
@@ -80,6 +87,9 @@ pub(super) enum HudPart {
     /// The stance bar over a creature's plate, and its fill.
     Poise,
     PoiseFill,
+    /// The mana line under the stamina bar, and its fill.
+    Mana,
+    ManaFill,
     /// The eye meter's track; the fill is its child.
     Eye,
     EyeFill,
@@ -118,6 +128,37 @@ pub(super) fn spawn_hud(mut commands: Commands) {
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.2, 0.75, 0.25)),
+                Visibility::Inherited,
+            ));
+        });
+    commands
+        .spawn((
+            HudPart::Mana,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                bottom: Val::Px(BAR_BOTTOM - MANA_GAP - MANA_HEIGHT),
+                width: Val::Px(BAR_WIDTH),
+                height: Val::Px(MANA_HEIGHT),
+                margin: UiRect {
+                    left: Val::Px(-BAR_WIDTH / 2.0),
+                    ..default()
+                },
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+            GlobalZIndex(900),
+            Visibility::Hidden,
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                HudPart::ManaFill,
+                Node {
+                    width: Val::Percent(0.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.25, 0.45, 1.0)),
                 Visibility::Inherited,
             ));
         });
@@ -367,6 +408,16 @@ impl StrikeBar {
     }
 }
 
+/// The player's mana as a fraction of its max, or `None` when it has no mana (max 0 or unknown).
+/// Power type 0 is mana whatever the display power is: a warrior's rage bar is the stock frame's,
+/// its mana is this line.
+pub(super) fn mana_fraction(view: Option<&WrathWorldView>, guid: Option<u64>) -> Option<f32> {
+    let resources = view?.resources(guid?)?;
+    let max = resources.max_powers[0].filter(|max| *max > 0)?;
+    let current = resources.powers[0].unwrap_or(0);
+    Some((current as f32 / max as f32).clamp(0.0, 1.0))
+}
+
 fn shown(visible: bool) -> Visibility {
     if visible {
         Visibility::Visible
@@ -387,7 +438,8 @@ pub(super) fn drive_hud(
     souls: Res<SoulsState>,
     link: Res<SoulsLink>,
     me: Query<(), With<SelfPlayer>>,
-    self_guid: Res<SelfGuid>,
+    // One parameter for both, so the system stays within Bevy's sixteen.
+    (self_guid, wrath_view): (Res<SelfGuid>, Option<Res<WrathWorldView>>),
     camera: Query<(&Camera, &GlobalTransform), With<WorldCamera>>,
     targets: Query<&GlobalTransform, Without<HudPart>>,
     plates: Res<VPlates>,
@@ -419,6 +471,7 @@ pub(super) fn drive_hud(
             _ => 0.0,
         },
     };
+    let mana = mana_fraction(wrath_view.as_deref(), self_guid.0).filter(|_| on);
     let t = time.elapsed_secs();
     let fill = if t < souls.refused_until {
         Color::srgb(0.85, 0.15, 0.1)
@@ -548,6 +601,8 @@ pub(super) fn drive_hud(
             ),
             HudPart::Poise => (poise.is_some(), None),
             HudPart::PoiseFill => (true, None),
+            HudPart::Mana => (mana.is_some(), None),
+            HudPart::ManaFill => (true, None),
             HudPart::Eye => (eye.is_some() || flash, Some(eye_track)),
             HudPart::EyeFill => (true, Some(eye_fill(suspicion))),
             HudPart::EyeMark => (eye_mark.is_some(), Some(eye_fill(suspicion))),
@@ -560,6 +615,7 @@ pub(super) fn drive_hud(
                 | HudPart::StrikeTick(_)
                 | HudPart::StrikeParry(_)
                 | HudPart::PoiseFill
+                | HudPart::ManaFill
                 | HudPart::EyeFill
         );
         let visible = if child {
@@ -657,6 +713,12 @@ pub(super) fn drive_hud(
                     }
                 }
             }
+            HudPart::ManaFill => {
+                let width = Val::Percent(mana.unwrap_or(0.0) * 100.0);
+                if node.width != width {
+                    node.width = width;
+                }
+            }
             HudPart::EyeFill => {
                 let width = Val::Percent(f32::from(suspicion.min(100)));
                 if node.width != width {
@@ -675,7 +737,7 @@ pub(super) fn drive_hud(
                     }
                 }
             }
-            HudPart::Bar | HudPart::Chip | HudPart::Eye => {}
+            HudPart::Bar | HudPart::Chip | HudPart::Mana | HudPart::Eye => {}
         }
     }
 }

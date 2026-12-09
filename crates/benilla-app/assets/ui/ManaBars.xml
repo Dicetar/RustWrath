@@ -1,0 +1,100 @@
+<Ui>
+    <!--
+        RustWrath's second mana bar (owner, 2026-12-09: mana for every class; weapon skills cost
+        mana). The server gives warriors, rogues and death knights a mana pool next to their rage,
+        energy or runic power (integrations/server/mod-rustwrath/src/mod_rustwrath_mana.*). The
+        stock frames show only a unit's display power, so this draws a thin blue bar under the
+        power bar of the player frame and the target frame whenever that unit's display power is
+        not mana and it has mana (UnitPowerMax(unit, 0) > 0). A caster's own mana bar is the
+        stock one; nothing changes for it. The Souls HUD draws its own line under the stamina bar.
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        -- The 1.12 interface has no typed power getters; the pool is a Wrath server feature.
+        if not UnitPowerMax or not UnitPowerType then
+            return
+        end
+        local MANA = 0
+        local HEIGHT = 4
+
+        local function make(unit, powerBar)
+            if not powerBar then
+                return nil
+            end
+            local bar = CreateFrame("StatusBar", nil, powerBar)
+            bar:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
+            bar:SetStatusBarColor(0.25, 0.45, 1.0)
+            bar:SetMinMaxValues(0, 1)
+            bar:SetValue(0)
+            bar:SetHeight(HEIGHT)
+            bar:SetPoint("TOPLEFT", powerBar, "BOTTOMLEFT", 0, -1)
+            bar:SetPoint("TOPRIGHT", powerBar, "BOTTOMRIGHT", 0, -1)
+            local back = bar:CreateTexture(nil, "BACKGROUND")
+            back:SetAllPoints(bar)
+            back:SetTexture(0, 0, 0, 0.6)
+            bar:Hide()
+            return { unit = unit, bar = bar }
+        end
+
+        local bars = {}
+
+        local function refresh(entry)
+            local unit = entry.unit
+            local max = UnitExists(unit) and UnitPowerMax(unit, MANA) or 0
+            if max > 0 and UnitPowerType(unit) ~= MANA then
+                entry.bar:SetMinMaxValues(0, max)
+                entry.bar:SetValue(UnitPower(unit, MANA))
+                entry.bar:Show()
+            else
+                entry.bar:Hide()
+            end
+        end
+
+        local function refreshAll()
+            for _, entry in pairs(bars) do
+                refresh(entry)
+            end
+        end
+
+        local function install()
+            if not bars.player then
+                bars.player = make("player", PlayerFrameManaBar)
+            end
+            if not bars.target then
+                bars.target = make("target", TargetFrameManaBar)
+            end
+            refreshAll()
+        end
+
+        local listener = CreateFrame("Frame")
+        for _, ev in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_TARGET_CHANGED", "UNIT_MANA",
+                "UNIT_MAXMANA", "UNIT_DISPLAYPOWER" }) do
+            listener:RegisterEvent(ev)
+        end
+        listener:SetScript("OnEvent", function(_, ev, unit)
+            if ev == "PLAYER_ENTERING_WORLD" then
+                install()
+                return
+            end
+            if unit then
+                local entry = bars[unit]
+                if entry then
+                    refresh(entry)
+                end
+            else
+                refreshAll()
+            end
+        end)
+        -- A slow sweep as well: a field change the event feed missed shows within half a second.
+        local since = 0
+        listener:SetScript("OnUpdate", function(_, elapsed)
+            since = since + (elapsed or 0)
+            if since >= 0.5 then
+                since = 0
+                refreshAll()
+            end
+        end)
+        install()
+    ]]></Script>
+</Ui>
