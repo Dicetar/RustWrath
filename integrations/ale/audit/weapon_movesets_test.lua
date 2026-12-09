@@ -151,6 +151,21 @@ check(inserts == 2 and inserts2 == 2, "no reroll on second login or equip")
 -- Crafted: random.
 EVENTS[52](52, player, item(504, 100, 2, 7, "Rapier of Craft", 4))
 check(DB[504] and DB[504].origin == 0, "crafted roll is random")
+-- The core stores a craft before it says it was created: the store roll gives way.
+local craft = item(508, 100, 2, 7, "Rapier of Order", 4)
+EVENTS[53](53, player, craft)
+check(DB[508] and DB[508].origin == 1, "stored blue rapier is fixed")
+EVENTS[52](52, player, craft)
+check(DB[508].origin == 0, "then crafted: rolled again at random")
+-- A bought one (stored, never created) keeps its fixed roll.
+local bought = item(509, 100, 2, 7, "Rapier of Order", 4)
+EVENTS[53](53, player, bought)
+check(DB[509].origin == 1, "bought blue keeps the fixed roll")
+local purge_guarded = false
+for _, s in ipairs(CQ) do
+    if s:find("DELETE t FROM") and s:find("MAX%(`guid`%)") then purge_guarded = true end
+end
+check(purge_guarded, "purge spares guids above the highest saved one")
 
 -- The stone: pick the main hand, change type, pick moves, confirm.
 local function choose(sender, intid) GOSSIP[M.MENU_ID .. ":2"](2, player, player, sender, intid) end

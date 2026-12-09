@@ -278,9 +278,12 @@ local function ensure_table()
                 .. " unsigned NOT NULL DEFAULT 0")
         end
     end
-    -- Rows of items that no longer exist.
+    -- Rows of items that no longer exist. An item made since its owner was last saved has no
+    -- `item_instance` row yet either; its guid is above every saved one, so only rows below the
+    -- highest saved guid go (a live reload must not drop a new weapon's roll).
     CharDBExecute("DELETE t FROM `rw_weapon_traits` t LEFT JOIN `item_instance` i ON i.`guid` = t.`item_guid`"
-        .. " WHERE i.`guid` IS NULL")
+        .. " WHERE i.`guid` IS NULL AND t.`item_guid` < (SELECT m FROM (SELECT MAX(`guid`) AS m FROM"
+        .. " `item_instance`) AS saved)")
 end
 
 local function row_from(q)
@@ -374,11 +377,16 @@ function M.ensure(player, item, crafted)
     if not item then
         return nil
     end
-    local guid = item:GetGUIDLow()
-    local row = M.row(guid)
+    local row = M.row(item:GetGUIDLow())
     if row then
         return row
     end
+    return M.roll(player, item, crafted)
+end
+
+-- A new roll for a weapon of a group, saved over any row it had; nil for anything else.
+function M.roll(player, item, crafted)
+    local guid = item:GetGUIDLow()
     local group = M.group(item)
     if not group then
         return nil
@@ -405,6 +413,42 @@ local function ensure_and_send(player, item, crafted)
     if row then
         send_row(player, row)
     end
+end
+
+-- Guids rolled by the store-new-item event. The core stores a crafted item (and fires that
+-- event) before it fires the create-item one, so a craft finds its store roll here and rolls
+-- again as crafted.
+local FRESH, FRESH_COUNT = {}, 0
+
+local function on_store(player, item)
+    local had = item and M.row(item:GetGUIDLow())
+    ensure_and_send(player, item, false)
+    if item and not had then
+        if FRESH_COUNT > 1000 then
+            FRESH, FRESH_COUNT = {}, 0
+        end
+        FRESH[item:GetGUIDLow()] = true
+        FRESH_COUNT = FRESH_COUNT + 1
+    end
+end
+
+local function on_create(player, item)
+    if not item then
+        return
+    end
+    local guid = item:GetGUIDLow()
+    local row = CACHE[guid]
+    local fresh = FRESH[guid] and row and row.origin ~= ORIGIN_STONE
+    FRESH[guid] = nil
+    if fresh then
+        -- Rolled again from scratch (the on-roll hooks too); the save replaces the store roll.
+        local again = M.roll(player, item, true)
+        if again then
+            send_row(player, again)
+        end
+        return
+    end
+    ensure_and_send(player, item, true)
 end
 
 -- Everything the player holds: worn, backpack, bags, bank, bank bags.
@@ -696,8 +740,8 @@ ensure_table()
 RegisterPlayerEvent(EV.LOGIN, guarded("login", function(_, player) M.login(player) end))
 RegisterPlayerEvent(EV.LOGOUT, function(_, player) PENDING[player:GetGUIDLow()] = nil end)
 RegisterPlayerEvent(EV.LOOT_ITEM, guarded("loot", function(_, player, item) ensure_and_send(player, item, false) end))
-RegisterPlayerEvent(EV.CREATE_ITEM, guarded("create", function(_, player, item) ensure_and_send(player, item, true) end))
-RegisterPlayerEvent(EV.STORE_NEW_ITEM, guarded("store", function(_, player, item) ensure_and_send(player, item, false) end))
+RegisterPlayerEvent(EV.CREATE_ITEM, guarded("create", function(_, player, item) on_create(player, item) end))
+RegisterPlayerEvent(EV.STORE_NEW_ITEM, guarded("store", function(_, player, item) on_store(player, item) end))
 RegisterPlayerEvent(EV.EQUIP, guarded("equip", function(_, player, item) ensure_and_send(player, item, false) end))
 RegisterPlayerEvent(EV.KILL_CREATURE, guarded("kill", on_kill))
 RegisterPlayerEvent(EV.COMMAND, function(_, player, command)

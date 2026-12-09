@@ -136,10 +136,10 @@ impl PlayerKit {
     }
 
     /// What the left hand can take in both hands, as Elden Ring's can: a weapon or a shield (its
-    /// bashes are the reference's Shield moveset).
+    /// bashes are the reference's Shield moveset). A held item (an orb) is not taken in both.
     fn off_armament(&self) -> Option<(u8, u8)> {
         self.selected_off
-            .filter(|&off| weapon_row(Some(off)).is_some())
+            .filter(|&off| off != HELD_ITEM && weapon_row(Some(off)).is_some())
     }
 
     /// A one-handed weapon held in both hands. A two-handed weapon held as it is made is not
