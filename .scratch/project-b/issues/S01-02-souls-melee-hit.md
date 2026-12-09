@@ -1,6 +1,7 @@
 # S01-02 — `Unit:SoulsMeleeHit` and spell-id `DealDamage`
 
-Status: ready-for-agent. Agent: DeepSeek (OpenCode). Rules: S01-00.
+Status: done, landed on main (CI 48220886085). Agent: DeepSeek (OpenCode). Rules: S01-00.
+The server C++ is not compiled until the batch build.
 Changes: mod-ale only (`src/LuaEngine/methods/UnitMethods.h`, `src/LuaEngine/LuaFunctions.cpp`),
 plus the Lua that uses it (`integrations/ale/rustwrath_souls.lua`) in a RustWrath worktree.
 
