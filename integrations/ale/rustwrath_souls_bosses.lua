@@ -40,7 +40,47 @@ local K = {
             windup = 0.95, moves = 2, combos = 1 },
         boss = { rank = 3, label = "Tyrant", scale = 1.5, health = 4.0, stance = 3.0, damage = 1.5,
             windup = 0.9, moves = 3, combos = 2 },
+        -- An elite's or boss's escort: never rolled, only recruited.
+        minion = { rank = 0, label = "Escort", scale = 1.1, health = 1.5, stance = 1.25, damage = 1.1,
+            windup = 1.0, moves = 0, combos = 0 },
     },
+    -- Escort packs: a promoted elite or boss recruits neighbours of its own kind and faction.
+    ESCORTS = { elite = 2, boss = 3 },
+    ESCORT_YARDS = 15,
+    FOLLOW_YARDS = 3.5,
+    -- Out of a fight an escort that lost its leader (an evade took it home) follows again.
+    FOLLOW_LOST_YARDS = 9,
+    FOLLOW_RENEW_MS = 3000,
+    -- The leader dies: escorts flee for SCATTER_MS and fight on weaker. All escorts die: it enrages.
+    SCATTER_MS = 4000,
+    SCATTER_DAMAGE = 0.8,
+    PACK_ENRAGE = { windup = 0.85, damage = 1.15, text = "%s is enraged by the loss of its pack!" },
+    -- Elemental affixes: elites roll one, bosses one or two. Damage is a share of the player's max
+    -- health; schools: 2 fire, 3 nature.
+    AFFIX_ORDER = { "burning", "frozen", "storm", "vampiric", "warded" },
+    AFFIX_COUNT = { elite = { 1, 1 }, boss = { 1, 2 } },
+    AFFIX_CATALYST = 0.5,
+    AFFIXES = {
+        burning = { colour = "FF6020", every_min_ms = 4000, every_max_ms = 6000, radius = 3, ms = 8000,
+            max = 3, pct = 0.03, school = 2 },
+        -- 6136 "Chilled": stock slow (aura 33) with melee haste down, 5 s; lifted after slow_ms.
+        frozen = { colour = "80E0FF", slow_spell = 6136, slow_ms = 3000, radius = 8, fuse_ms = 1200,
+            root_ms = 2000 },
+        storm = { colour = "FFF060", every_min_ms = 9000, every_max_ms = 12000, targets = 2, yards = 20,
+            radius = 2.5, fuse_ms = 1500, pct = 0.08, school = 3 },
+        vampiric = { colour = "C00020", share = 0.25 },
+        -- Once, at `below` % health: absorbs up to `shield` of its max health for up to `ms`.
+        warded = { colour = "4080FF", below = 50, ms = 12000, shield = 0.15 },
+    },
+    -- Looks (RUSTWRATH_SFX), resent every MARK_EVERY_MS with a MARK_LIFE_S life so late arrivals
+    -- see them and they fade by themselves if the script stops.
+    TIER_COLOUR = { rare = "C8C8C8", elite = "A335EE", boss = "FF8000", minion = "808080" },
+    DANGER_COLOUR = "FF2020",
+    MARK_EVERY_MS = 4000,
+    MARK_LIFE_S = 5,
+    AFFIX_RING_YARDS = 1.6,
+    AFFIX_RING_STEP = 0.6,
+    LEAP_RING_YARDS = 3,
     -- Special moves, one at most from each category. Cooldowns are per creature.
     MOVES = {
         leap = { category = "closer", min_yards = 7, max_yards = 25, speed_xy = 20, speed_z = 9,
@@ -186,6 +226,101 @@ local function tell_near(creature, text)
     end
 end
 
+-- The players in Souls mode. The souls script keeps that list; GetPlayersInWorld would hand over
+-- every playerbot (about 1500) each second only to drop them.
+local function souls_players()
+    local S = RUSTWRATH_SOULS
+    if S and type(S.players) == "function" then
+        return S.players()
+    end
+    local out = {}
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if souls_on(player) then
+            out[#out + 1] = player
+        end
+    end
+    return out
+end
+
+local function count(set)
+    local n = 0
+    for _ in pairs(set or {}) do
+        n = n + 1
+    end
+    return n
+end
+
+local function dist(unit, x, y, z)
+    local dx, dy, dz = unit:GetX() - x, unit:GetY() - y, unit:GetZ() - z
+    return math.sqrt(dx * dx + dy * dy + dz * dz)
+end
+
+-- Bumped when the Lua state closes: a timer from before the reload finds it changed and does nothing.
+local generation = 0
+
+-- Looks -----------------------------------------------------------------------------------------
+
+local function look_id(ck, name)
+    return "pc:" .. ck .. ":" .. name
+end
+
+-- RUSTWRATH_SFX[fn](id, ...), remembered in p.looks so the creature's looks can be cleared together.
+local function draw(p, ck, name, fn, ...)
+    local S = RUSTWRATH_SFX
+    if not S or type(S[fn]) ~= "function" then
+        return
+    end
+    local id = look_id(ck, name)
+    p.looks = p.looks or {}
+    p.looks[id] = true
+    pcall(S[fn], id, ...)
+end
+
+local function undraw(p, ck, name, about)
+    local S = RUSTWRATH_SFX
+    local id = look_id(ck, name)
+    if p.looks then
+        p.looks[id] = nil
+    end
+    if S and type(S.off) == "function" and about then
+        pcall(S.off, id, about)
+    end
+end
+
+-- Every look still standing. Without the creature to show it about, they fade on their own lives.
+local function clear_looks(p, creature)
+    local S = RUSTWRATH_SFX
+    if S and type(S.off) == "function" and creature then
+        for id in pairs(p.looks or {}) do
+            pcall(S.off, id, creature)
+        end
+    end
+    p.looks = nil
+end
+
+-- Players held by a frost ring: lifted when the root ends or the script reloads.
+local rooted = {}
+
+local function root(player, ms, colour)
+    local guid = player:GetGUID()
+    local pk = key(guid)
+    player:SetRooted(true)
+    rooted[pk] = guid
+    local S = RUSTWRATH_SFX
+    if S and type(S.mark) == "function" then
+        pcall(S.mark, "pc:root:" .. pk, player, colour, ms / 1000)
+    end
+    CreateLuaEvent(function()
+        if rooted[pk] then
+            rooted[pk] = nil
+            local held = GetPlayerByGUID(guid)
+            if held then
+                held:SetRooted(false)
+            end
+        end
+    end, ms, 1)
+end
+
 -- Moveset ---------------------------------------------------------------------------------------
 
 local function shuffled(list)
@@ -245,8 +380,34 @@ local function has_move(p, name)
     return false
 end
 
+local function has_affix(p, name)
+    for _, affix in ipairs(p.affixes or {}) do
+        if affix == name then
+            return true
+        end
+    end
+    return false
+end
+
+local function roll_affixes(tier_name)
+    local range = K.AFFIX_COUNT[tier_name]
+    local out = {}
+    if not range then
+        return out
+    end
+    local n = math.random(range[1], range[2])
+    for i, name in ipairs(shuffled(K.AFFIX_ORDER)) do
+        if i > n then
+            break
+        end
+        out[i] = name
+    end
+    return out
+end
+
 -- Promotion -------------------------------------------------------------------------------------
 
+-- `player` nil: no level check (an escort, judged by its leader).
 local function eligible(creature, player)
     if not creature:IsAlive() or creature:GetOwner() then
         return false
@@ -269,7 +430,7 @@ local function eligible(creature, player)
     if bit32.band(creature:GetUnitFlags() or 0, K.UNIT_FLAG_NOT_ATTACKABLE) ~= 0 then
         return false
     end
-    return creature:GetLevel() + K.LEVEL_GAP >= player:GetLevel()
+    return not player or creature:GetLevel() + K.LEVEL_GAP >= player:GetLevel()
 end
 
 local function roll_tier(creature)
@@ -302,7 +463,57 @@ local function make_route(creature)
     return #route >= 2 and route or nil
 end
 
-local function promote(creature, tier_name, now)
+-- An escort walks at its own place around the leader.
+local function follow(creature, leader, slot, size)
+    pcall(creature.MoveFollow, creature, leader, K.FOLLOW_YARDS,
+        2 * math.pi * (slot + 0.5) / math.max(1, size))
+end
+
+local promote
+
+-- Recruit the leader's escort: the ones it kept (a re-promotion), then neighbours of its own
+-- creature type and faction, unpromoted and eligible, up to the tier's count.
+local function recruit(leader, ck, p, now, kept)
+    p.minions = {}
+    for mk in pairs(kept or {}) do
+        local mp = promoted[mk]
+        if mp then
+            mp.leader = ck
+            p.minions[mk] = true
+        end
+    end
+    local want = (K.ESCORTS[p.tier] or 0) - count(p.minions)
+    local kind, faction = leader:GetCreatureType(), leader:GetFaction()
+    for _, other in ipairs(leader:GetCreaturesInRange(K.ESCORT_YARDS) or {}) do
+        if want <= 0 then
+            break
+        end
+        local mk = key(other:GetGUID())
+        if mk ~= ck and not promoted[mk] and other:GetCreatureType() == kind and other:GetFaction() == faction
+            and eligible(other) then
+            promote(other, "minion", now, { leader = ck })
+            p.minions[mk] = true
+            want = want - 1
+        end
+    end
+    p.pack_size = count(p.minions)
+    local slot = 0
+    for mk in pairs(p.minions) do
+        local mp = promoted[mk]
+        local escort = creature_of(mp)
+        mp.slot = slot
+        if escort then
+            follow(escort, leader, slot, p.pack_size)
+        end
+        slot = slot + 1
+    end
+    if p.pack_size > 0 then
+        trace("%s leads %d escorts", ck, p.pack_size)
+    end
+end
+
+function promote(creature, tier_name, now, opts)
+    opts = opts or {}
     local tier = K.TIERS[tier_name]
     local ck = key(creature:GetGUID())
     local p = {
@@ -333,15 +544,21 @@ local function promote(creature, tier_name, now)
     p.max = max
     creature:SetMaxHealth(max)
     creature:SetHealth(max)
+    p.affixes = opts.affixes or roll_affixes(tier_name)
+    p.leader = opts.leader
     if tier_name == "boss" then
         p.roams = true
         p.leg = 1
         p.leg_at = 0
-        tell_near(creature, string.format("|cffff8040A hulking %s prowls nearby.|r", p.name))
+        local adjective = p.affixes[1] and (p.affixes[1] .. " ") or ""
+        tell_near(creature, string.format("|cffff8040A hulking %s%s prowls nearby.|r", adjective, p.name))
     end
     promoted[ck] = p
-    trace("promoted %s (%s, entry %d) to %s: moves %s, %d combos", ck, p.name, creature:GetEntry(),
-        tier_name, table.concat(p.moves, ","), #p.combos)
+    trace("promoted %s (%s, entry %d) to %s: moves %s, %d combos, affixes %s", ck, p.name, creature:GetEntry(),
+        tier_name, table.concat(p.moves, ","), #p.combos, table.concat(p.affixes, ","))
+    if K.ESCORTS[tier_name] and not opts.no_escort then
+        recruit(creature, ck, p, now, opts.minions)
+    end
     return p
 end
 
@@ -360,11 +577,56 @@ local function restore(creature, p)
     end
 end
 
-local function forget(ck, creature)
+local function enrage(leader, lck, lp)
+    lp.enraged = true
+    lp.windup = lp.windup * K.PACK_ENRAGE.windup
+    lp.damage = lp.damage * K.PACK_ENRAGE.damage
+    leader:PerformEmote(K.EMOTE_ONESHOT_ROAR)
+    draw(lp, lck, "enrage", "burst", leader, K.TIER_COLOUR[lp.tier], 0.8, 16)
+    tell_near(leader, "|cffff4040" .. string.format(K.PACK_ENRAGE.text, lp.name) .. "|r")
+    trace("%s enraged: its pack is dead", lck)
+end
+
+-- The pack ties of a record that is going away. `died`: the leader's escorts scatter, and the last
+-- escort to die enrages its leader; otherwise (a despawn, a re-promotion) the ties are just cut.
+local function unlink(ck, p, creature, died)
+    for mk in pairs(p.minions or {}) do
+        local mp = promoted[mk]
+        if mp then
+            mp.leader = nil
+            if died then
+                mp.damage = mp.damage * K.SCATTER_DAMAGE
+                local escort = creature_of(mp)
+                if escort and escort:IsAlive() then
+                    pcall(escort.MoveFleeing, escort, creature or escort, K.SCATTER_MS)
+                end
+            end
+        end
+    end
+    local lp = p.leader and promoted[p.leader]
+    if lp and lp.minions then
+        lp.minions[ck] = nil
+        if died and not lp.enraged and (lp.pack_size or 0) > 0 and next(lp.minions) == nil then
+            local leader = creature_of(lp)
+            if leader and leader:IsAlive() then
+                enrage(leader, p.leader, lp)
+            end
+        end
+    end
+end
+
+local frost_ring
+
+local function forget(ck, creature, died)
     local p = promoted[ck]
     if p then
+        clear_looks(p, creature)
         restore(creature, p)
         promoted[ck] = nil
+        unlink(ck, p, creature, died)
+        if died and creature and has_affix(p, "frozen") then
+            frost_ring(creature, ck)
+        end
     end
     rolled[ck] = nil
 end
@@ -372,13 +634,46 @@ end
 -- Hooks into rustwrath_souls.lua ----------------------------------------------------------------
 
 -- The souls script adopted the creature: its stance grows with the tier.
+-- The leader and its escorts, alive, but not `ck` itself.
+local function pack_of(ck, p)
+    local lck = p.leader or ck
+    local lp = promoted[lck]
+    local out = {}
+    if not lp then
+        return out
+    end
+    local members = { [lck] = true }
+    for mk in pairs(lp.minions or {}) do
+        members[mk] = true
+    end
+    for mk in pairs(members) do
+        local mp = promoted[mk]
+        local unit = mk ~= ck and mp and creature_of(mp)
+        if unit and unit:IsAlive() then
+            out[#out + 1] = unit
+        end
+    end
+    return out
+end
+
+-- The souls script adopted the creature (it entered a fight): its stance grows with the tier, and
+-- the rest of its pack joins the fight on the same victim.
 function H.adopt(creature, m)
-    local p = promoted[key(creature:GetGUID())]
+    local ck = key(creature:GetGUID())
+    local p = promoted[ck]
     if not p then
         return
     end
     m.stance_max = m.stance_max * K.TIERS[p.tier].stance
     m.stance = m.stance_max
+    local victim = creature:GetVictim()
+    if victim then
+        for _, member in ipairs(pack_of(ck, p)) do
+            if not member:IsInCombat() then
+                pcall(member.AttackStart, member, victim)
+            end
+        end
+    end
 end
 
 local function enter_phases(creature, m, p)
@@ -400,6 +695,7 @@ local function enter_phases(creature, m, p)
         m.stance = m.stance_max
         p.combo_left = nil
         creature:PerformEmote(K.EMOTE_ONESHOT_ROAR)
+        draw(p, key(creature:GetGUID()), "phase", "burst", creature, K.TIER_COLOUR[p.tier], 0.8, 16)
         tell_near(creature, "|cffff4040" .. string.format(phase.text, p.name) .. "|r")
         trace("%s enters phase %d at %d%%", key(creature:GetGUID()), p.phase + 1, pct)
     end
@@ -459,8 +755,43 @@ function H.plan(creature, m, victim, now)
     return plain(p)
 end
 
--- A special strike landed on `victim`.
-function H.landed(creature, m, victim, strike)
+-- A strike started: a shockwave draws its ring for the windup (plain strikes keep the client's
+-- own telegraph).
+function H.started(creature, m, victim, strike, windup)
+    local ck = key(creature:GetGUID())
+    local p = promoted[ck]
+    if not p or strike.special ~= "shockwave" then
+        return
+    end
+    draw(p, ck, "shockwave", "ring", creature, creature:GetX(), creature:GetY(), creature:GetZ(),
+        strike.reach, K.DANGER_COLOUR, windup / 1000, 0)
+end
+
+-- A strike landed on `victim` for `dealt`: affixes answer every blow, a grab holds.
+function H.landed(creature, m, victim, strike, dealt)
+    local ck = key(creature:GetGUID())
+    local p = promoted[ck]
+    if not p then
+        return
+    end
+    dealt = dealt or 0
+    if has_affix(p, "vampiric") and dealt > 0 then
+        local A = K.AFFIXES.vampiric
+        creature:SetHealth(math.min(creature:GetMaxHealth(), creature:GetHealth() + math.floor(dealt * A.share)))
+        draw(p, ck, "drink", "strand", victim, creature, A.colour, 0.6, 2)
+    end
+    if has_affix(p, "frozen") then
+        local A = K.AFFIXES.frozen
+        if creature:AddAura(A.slow_spell, victim) then
+            local chilled = victim:GetGUID()
+            CreateLuaEvent(function()
+                local player = GetPlayerByGUID(chilled)
+                if player then
+                    player:RemoveAura(A.slow_spell)
+                end
+            end, A.slow_ms, 1)
+        end
+    end
     if strike.special ~= "grab" then
         return
     end
@@ -468,6 +799,7 @@ function H.landed(creature, m, victim, strike)
     if not aura then
         return
     end
+    draw(p, ck, "grab", "mark", victim, K.DANGER_COLOUR, K.GRAB_HOLD_MS / 1000)
     local guid = victim:GetGUID()
     CreateLuaEvent(function()
         local player = GetPlayerByGUID(guid)
@@ -503,6 +835,13 @@ function H.close(creature, ck, m, victim, distance, now)
             creature:MoveJump(x, y, z, move.speed_xy, move.speed_z)
             local flight = math.floor(distance / move.speed_xy * 1000)
             m.next_at = now + flight + 150
+            -- Its tell: where a leap comes down, the path a charge runs.
+            if name == "leap" then
+                draw(p, ck, "leap", "ring", creature, x, y, z, K.LEAP_RING_YARDS, K.DANGER_COLOUR,
+                    (flight + 1200) / 1000, 0)
+            else
+                draw(p, ck, "charge", "strand", creature, victim, K.DANGER_COLOUR, flight / 1000 + 0.3, 3)
+            end
             p.follow = { kind = move.follow.kind, windup_scale = move.follow.windup_scale,
                 weight = move.follow.weight, reach = move.follow.reach, special = name,
                 until_at = now + flight + K.FOLLOW_KEEP_MS }
@@ -621,18 +960,27 @@ local function on_kill(_, killer, killed)
         return
     end
     local tier = K.TIERS[p.tier]
-    spoils[ck] = { tier = p.tier, until_at = now_ms() + K.LOOT_KEEP_MS }
-    forget(ck, killed)
+    -- An escort's corpse loots as a rare's; it gives no catalyst.
+    spoils[ck] = { tier = p.tier == "minion" and "rare" or p.tier, until_at = now_ms() + K.LOOT_KEEP_MS }
+    forget(ck, killed, true)
     trace("%s (%s) killed by %s", ck, p.tier, key(killer:GetGUID()))
     local odds = K.CATALYST[p.tier]
-    later(killer, function(player)
-        if math.random() < odds[1] then
-            give_catalyst(player, "rare")
-        end
-        if math.random() < odds[2] then
-            give_catalyst(player, "legendary")
-        end
-    end)
+    local affixes = #(p.affixes or {})
+    if odds or affixes > 0 then
+        later(killer, function(player)
+            if odds and math.random() < odds[1] then
+                give_catalyst(player, "rare")
+            end
+            if odds and math.random() < odds[2] then
+                give_catalyst(player, "legendary")
+            end
+            for _ = 1, affixes do
+                if math.random() < K.AFFIX_CATALYST then
+                    give_catalyst(player, "rare")
+                end
+            end
+        end)
+    end
     if p.tier == "boss" then
         give_gear(killer, killed, tier.rank)
     end
@@ -706,20 +1054,169 @@ local function roam(creature, p, now)
     end
 end
 
--- The players in Souls mode. The souls script keeps that list; GetPlayersInWorld would hand over
--- every playerbot (about 1500) each second only to drop them.
-local function souls_players()
-    local S = RUSTWRATH_SOULS
-    if S and type(S.players) == "function" then
-        return S.players()
+-- Affixes ---------------------------------------------------------------------------------------
+
+local function share(player, pct)
+    return math.max(1, math.floor((player:GetMaxHealth() or 0) * pct))
+end
+
+-- Burning: in a fight it drops a fire patch at its feet every few seconds (the oldest goes when a
+-- fourth comes); a Souls player standing in one at a scan takes fire damage. Patches outlive the
+-- fight by their own time.
+local function burning(creature, ck, p, now)
+    local A = K.AFFIXES.burning
+    p.patches = p.patches or {}
+    if creature:IsInCombat() and now >= (p.burn_at or 0) then
+        p.burn_at = now + math.random(A.every_min_ms, A.every_max_ms)
+        p.patch_n = (p.patch_n or 0) % A.max + 1
+        local x, y, z = creature:GetX(), creature:GetY(), creature:GetZ()
+        p.patches[p.patch_n] = { x = x, y = y, z = z, at = now, until_at = now + A.ms }
+        draw(p, ck, "burn" .. p.patch_n, "ring", creature, x, y, z, A.radius, A.colour, A.ms / 1000, 0)
     end
-    local out = {}
-    for _, player in ipairs(GetPlayersInWorld() or {}) do
-        if souls_on(player) then
-            out[#out + 1] = player
+    for i, patch in pairs(p.patches) do
+        if now >= patch.until_at then
+            p.patches[i] = nil
+        elseif now > patch.at then
+            for _, player in ipairs(souls_players_near(creature)) do
+                if player:IsAlive() and dist(player, patch.x, patch.y, patch.z) <= A.radius then
+                    creature:DealDamage(player, share(player, A.pct), true, A.school)
+                end
+            end
         end
     end
-    return out
+end
+
+-- Storm: every so often it marks up to two Souls players with a ring under their feet; whoever is
+-- still inside when the fuse runs out is struck by lightning.
+local function storm(creature, ck, p, now)
+    local A = K.AFFIXES.storm
+    if not creature:IsInCombat() or now < (p.storm_at or 0) then
+        return
+    end
+    p.storm_at = now + math.random(A.every_min_ms, A.every_max_ms)
+    local gen, n = generation, 0
+    for _, player in ipairs(creature:GetPlayersInRange(A.yards) or {}) do
+        if n >= A.targets then
+            break
+        end
+        if souls_on(player) and player:IsAlive() then
+            n = n + 1
+            local x, y, z = player:GetX(), player:GetY(), player:GetZ()
+            local guid = player:GetGUID()
+            local slot = n
+            draw(p, ck, "storm" .. slot, "ring", creature, x, y, z, A.radius, A.colour, A.fuse_ms / 1000, 0)
+            CreateLuaEvent(function()
+                if gen ~= generation or promoted[ck] ~= p then
+                    return
+                end
+                local target = GetPlayerByGUID(guid)
+                local caster = creature_of(p)
+                if target and caster and target:IsAlive() and dist(target, x, y, z) <= A.radius then
+                    caster:DealDamage(target, share(target, A.pct), true, A.school)
+                    draw(p, ck, "bolt" .. slot, "burst_at", caster, x, y, z, A.colour, 0.5, 14)
+                end
+            end, A.fuse_ms, 1)
+        end
+    end
+    if n > 0 then
+        trace("%s calls the storm on %d", ck, n)
+    end
+end
+
+-- Warded: once, at half health, a ward soaks damage (health given back at each scan, up to the
+-- shield) until the shield is spent or its time runs out.
+local function warded(creature, ck, p, now)
+    local A = K.AFFIXES.warded
+    if p.ward_until then
+        local health = creature:GetHealth()
+        if health < p.ward_hp and p.ward_left > 0 then
+            local absorbed = math.min(p.ward_hp - health, p.ward_left)
+            p.ward_left = p.ward_left - absorbed
+            creature:SetHealth(health + absorbed)
+        end
+        if now >= p.ward_until or p.ward_left <= 0 then
+            p.ward_until = nil
+            undraw(p, ck, "ward", creature)
+            draw(p, ck, "ward_end", "burst", creature, A.colour, 0.8, 16)
+            trace("%s's ward breaks", ck)
+        end
+    elseif not p.ward_done and creature:IsInCombat() and (creature:GetHealthPct() or 100) <= A.below then
+        p.ward_done = true
+        p.ward_until = now + A.ms
+        p.ward_hp = creature:GetHealth()
+        p.ward_left = math.floor(creature:GetMaxHealth() * A.shield)
+        draw(p, ck, "ward", "ring_on", creature, K.AFFIX_RING_YARDS * (p.scale or 1) + 1, A.colour, A.ms / 1000, 6)
+        tell_near(creature, string.format("|cff4080ff%s raises a ward!|r", p.name))
+    end
+end
+
+-- Frozen, on death: a frost ring that roots the Souls players still inside when its fuse ends.
+function frost_ring(creature, ck)
+    local A = K.AFFIXES.frozen
+    local x, y, z = creature:GetX(), creature:GetY(), creature:GetZ()
+    local map = creature:GetMapId()
+    local S = RUSTWRATH_SFX
+    if S and type(S.ring) == "function" then
+        pcall(S.ring, look_id(ck, "frost"), creature, x, y, z, A.radius, A.colour, (A.fuse_ms + 300) / 1000, 0)
+    end
+    local gen = generation
+    CreateLuaEvent(function()
+        if gen ~= generation then
+            return
+        end
+        for _, player in ipairs(souls_players()) do
+            if player:GetMapId() == map and player:IsAlive() and dist(player, x, y, z) <= A.radius then
+                root(player, A.root_ms, A.colour)
+            end
+        end
+    end, A.fuse_ms, 1)
+end
+
+local function affix_tick(creature, ck, p, now)
+    if has_affix(p, "burning") then
+        burning(creature, ck, p, now)
+    end
+    if has_affix(p, "storm") then
+        storm(creature, ck, p, now)
+    end
+    if has_affix(p, "warded") then
+        warded(creature, ck, p, now)
+    end
+end
+
+-- The tier mark, affix rings and an escort's strand to its leader, every MARK_EVERY_MS.
+local function draw_marks(creature, ck, p, now)
+    if now < (p.marked_at or 0) then
+        return
+    end
+    p.marked_at = now + K.MARK_EVERY_MS
+    local life = K.MARK_LIFE_S
+    draw(p, ck, "tier", "mark", creature, K.TIER_COLOUR[p.tier], life)
+    for i, name in ipairs(p.affixes or {}) do
+        draw(p, ck, "affix" .. i, "ring_on", creature,
+            (K.AFFIX_RING_YARDS + (i - 1) * K.AFFIX_RING_STEP) * (p.scale or 1), K.AFFIXES[name].colour, life, 0)
+    end
+    local lp = p.leader and promoted[p.leader]
+    local leader = lp and creature_of(lp)
+    if leader then
+        draw(p, ck, "pack", "strand", creature, leader, K.TIER_COLOUR[lp.tier], life, 1)
+    end
+end
+
+-- An escort out of a fight that has fallen behind (an evade took it to its own spawn) follows again.
+local function keep_following(creature, p, now)
+    if creature:IsInCombat() or creature:IsInEvadeMode() or now < (p.follow_at or 0) then
+        return
+    end
+    local lp = promoted[p.leader]
+    local leader = lp and creature_of(lp)
+    if not leader or not leader:IsAlive() then
+        return
+    end
+    if (creature:GetDistance(leader) or 0) > K.FOLLOW_LOST_YARDS then
+        follow(creature, leader, p.slot or 0, lp.pack_size or 1)
+        p.follow_at = now + K.FOLLOW_RENEW_MS
+    end
 end
 
 local pruned_at = 0
@@ -747,8 +1244,10 @@ local function scan()
     end
     for ck, p in pairs(promoted) do
         local creature = creature_of(p)
-        if not creature or not creature:IsAlive() then
-            forget(ck, creature)
+        if not promoted[ck] then
+            -- Dropped earlier in this loop (a leader's forget can touch its escorts' records).
+        elseif not creature or not creature:IsAlive() then
+            forget(ck, creature, creature ~= nil)
         elseif not creature:IsInCombat() and creature:GetMaxHealth() ~= p.max
             and math.abs((creature:GetScale() or 0) - p.scale) > 0.01 then
             -- The core gave it a new body (a respawn between two scans, a re-created object): both
@@ -756,9 +1255,16 @@ local function scan()
             -- is over. (A scale effect alone, such as an alchemy shrink mid-fight, is not this.)
             -- Drop it without restoring, so the new life keeps its own body, and let it roll again.
             promoted[ck] = nil
+            unlink(ck, p, nil, false)
             trace("%s has a new body: promotion dropped", ck)
         else
-            roam(creature, p, now)
+            draw_marks(creature, ck, p, now)
+            affix_tick(creature, ck, p, now)
+            if p.leader then
+                keep_following(creature, p, now)
+            else
+                roam(creature, p, now)
+            end
         end
     end
     if now < pruned_at + K.PRUNE_MS then
@@ -778,12 +1284,21 @@ local function scan()
 end
 
 local function on_close()
+    generation = generation + 1
+    for pk, guid in pairs(rooted) do
+        rooted[pk] = nil
+        local player = GetPlayerByGUID(guid)
+        if player then
+            pcall(player.SetRooted, player, false)
+        end
+    end
     for ck, p in pairs(promoted) do
         local creature = creature_of(p)
+        clear_looks(p, creature)
         restore(creature, p)
-        -- A roamer out of a fight walks back to its spawn; left at a route point, a creature with
-        -- no movement of its own would stand there for good.
-        if creature and p.route then
+        -- A roamer or an escort out of a fight walks back to its spawn; left at a route point or
+        -- beside its leader, a creature with no movement of its own would stand there for good.
+        if creature and (p.route or p.leader or p.slot) then
             pcall(function()
                 if creature:IsAlive() and not creature:IsInCombat() and not creature:IsInEvadeMode() then
                     creature:MoveHome()
@@ -797,14 +1312,26 @@ local function on_close()
     end
 end
 
--- For tests and the GM: promote the creature to `tier` now.
-function H.promote(creature, tier)
+-- Promote the creature to `tier` now (bounties, tests, the GM). An earlier promotion is replaced;
+-- its escort stays with it. opts: { affixes = { names } } fixes the affixes ({} for none),
+-- no_escort skips recruiting.
+function H.promote(creature, tier, opts)
     if not creature or not K.TIERS[tier] then
         return nil
     end
     local ck = key(creature:GetGUID())
+    local old = promoted[ck]
+    local kept = old and old.minions
+    if old then
+        old.minions = nil
+    end
     forget(ck, creature)
-    return promote(creature, tier, now_ms())
+    local o = {}
+    for k, v in pairs(opts or {}) do
+        o[k] = v
+    end
+    o.minions = kept
+    return promote(creature, tier, now_ms(), o)
 end
 
 H.K = K

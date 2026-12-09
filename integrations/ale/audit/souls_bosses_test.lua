@@ -130,7 +130,7 @@ TICKS[1]()
 assert(creature.scale == 1, "rolled once per life")
 
 -- 2. A boss roll: bigger, tougher, a route, an announcement and a moveset.
-local p = H.promote(creature, "boss")
+local p = H.promote(creature, "boss", { affixes = {} })
 assert(creature.scale == 1.5 and creature.max == 4000 and creature.health == 4000, "boss body")
 assert(p.roams and not p.route, "boss roams; its loop is laid out at home")
 assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls"), "announced")
@@ -305,5 +305,191 @@ TICKS[1]()
 -- 16. A reload sends a roamer out of a fight home.
 EVENTS.s16(16)
 assert(homed == 1 and creature.scale == 1, "roamer sent home and restored")
+
+-- 17. Looks: a tier mark and an affix ring every 4 s, telegraphs for specials, all cleared on death.
+local SFX = {}
+RUSTWRATH_SFX = {}
+for _, fn in ipairs({ "ring", "ring_on", "mark", "strand", "burst", "burst_at", "off" }) do
+    RUSTWRATH_SFX[fn] = function(id, ...) SFX[#SFX + 1] = { fn = fn, id = id, args = { ... } } end
+end
+local function drawn(fn, pred)
+    for _, c in ipairs(SFX) do
+        if c.fn == fn and (not pred or pred(c)) then return c end
+    end
+end
+creature.GetCreaturesInRange = function() return {} end
+RUSTWRATH_SOULS.boss = H
+p = H.promote(creature, "boss", { affixes = { "storm" } })
+assert(p.affixes[1] == "storm", "a bounty can fix the affixes")
+assert(BROADCAST[#BROADCAST]:find("hulking storm Young Wolf"), "affix in the announcement")
+TICKS[1]()
+local mark = drawn("mark")
+assert(mark and mark.id == "pc:777:tier" and mark.args[2] == "FF8000", "boss mark")
+assert(drawn("ring_on", function(c) return c.args[3] == K.AFFIXES.storm.colour end), "affix ring")
+local seen = #SFX
+NOW = NOW + 1000
+TICKS[1]()
+for i = seen + 1, #SFX do assert(SFX[i].fn ~= "mark", "marks every 4 s, not every scan") end
+H.started(creature, m, player, { special = "shockwave", reach = 6 }, 900)
+local ring = drawn("ring", function(c) return c.id == "pc:777:shockwave" end)
+assert(ring and ring.args[5] == 6 and ring.args[6] == "FF2020" and math.abs(ring.args[7] - 0.9) < 1e-6,
+    "shockwave ring for the windup")
+p.moves = { "leap" }
+p.close_at = 0
+assert(H.close(creature, "777", m, player, 12, NOW), "leaps")
+ring = drawn("ring", function(c) return c.id == "pc:777:leap" end)
+assert(ring and ring.args[5] == K.LEAP_RING_YARDS, "landing ring")
+local ids = {}
+for _, c in ipairs(SFX) do if c.fn ~= "off" then ids[c.id] = true end end
+EVENTS.p7(7, player, creature)
+for _, c in ipairs(SFX) do if c.fn == "off" then ids[c.id] = nil end end
+assert(next(ids) == nil, "every look cleared on death: " .. tostring(next(ids)))
+run_once()
+
+-- 18. Escort packs: recruited by kind and faction, kept on re-promotion, scatter, enrage.
+local WORLD = { [777] = creature }
+function GetMapById() return object({ GetWorldObject = function(_, g) return WORLD[g] end }) end
+local function make_mob(guid, faction)
+    local c = object({ scale = 1, max = 500, health = 500, combat = false, alive = true,
+        follows = 0, fled = 0, attacked = 0 })
+    c.GetGUID = function() return guid end
+    c.GetName = function() return "Pack Wolf" end
+    c.GetEntry = function() return 299 end
+    c.GetLevel = function() return 18 end
+    c.GetCreatureType = function() return 1 end
+    c.GetFaction = function() return faction end
+    c.IsAlive = function(self) return self.alive end
+    c.IsInCombat = function(self) return self.combat end
+    c.GetScale = function(self) return self.scale end
+    c.SetScale = function(self, s) self.scale = s end
+    c.GetMaxHealth = function(self) return self.max end
+    c.SetMaxHealth = function(self, v) self.max = v end
+    c.GetHealth = function(self) return self.health end
+    c.SetHealth = function(self, v) self.health = v end
+    c.MoveFollow = function(self) self.follows = self.follows + 1 end
+    c.MoveFleeing = function(self) self.fled = self.fled + 1 end
+    c.AttackStart = function(self) self.attacked = self.attacked + 1 end
+    WORLD[guid] = c
+    return c
+end
+creature.GetFaction = function() return 14 end
+creature.alive = true
+local w1, w2, w3, w4 = make_mob(801, 14), make_mob(802, 14), make_mob(803, 7), make_mob(804, 14)
+creature.GetCreaturesInRange = function() return { w1, w2, w3, w4 } end
+local lead = H.promote(creature, "elite", { affixes = {} })
+assert(H.promoted["801"] and H.promoted["801"].tier == "minion" and H.promoted["802"], "two escorts")
+assert(not H.promoted["803"] and not H.promoted["804"], "other faction skipped; an elite takes two")
+assert(w1.follows == 1 and w2.follows == 1, "escorts follow the leader")
+assert(w1.scale == 1.1 and w1.max == 750, "escort body")
+lead = H.promote(creature, "elite", { affixes = {} })
+local pack = 0
+for _ in pairs(lead.minions) do pack = pack + 1 end
+assert(pack == 2 and not H.promoted["804"], "re-promotion keeps its pack: " .. pack)
+creature.GetVictim = function() return player end
+H.adopt(creature, { stance = 100, stance_max = 100 })
+assert(w1.attacked == 1 and w2.attacked == 1, "the pack joins the fight")
+creature.GetVictim = nil
+EVENTS.p7(7, player, creature)
+assert(w1.fled == 1 and w2.fled == 1, "escorts scatter when the leader dies")
+assert(math.abs(H.promoted["801"].damage - K.TIERS.minion.damage * K.SCATTER_DAMAGE) < 1e-6
+    and not H.promoted["801"].leader, "and fight on weaker, alone")
+run_once()
+creature.alive = true
+local w5, w6 = make_mob(805, 14), make_mob(806, 14)
+creature.GetCreaturesInRange = function() return { w5, w6 } end
+lead = H.promote(creature, "elite", { affixes = {} })
+local windup0, damage0 = lead.windup, lead.damage
+local bag0 = BAG[5001] or 0
+w5.alive = false
+EVENTS.p7(7, player, w5)
+assert(lead.windup == windup0, "one escort down: no enrage yet")
+w6.alive = false
+EVENTS.p7(7, player, w6)
+run_once()
+assert(math.abs(lead.windup - windup0 * K.PACK_ENRAGE.windup) < 1e-6
+    and math.abs(lead.damage - damage0 * K.PACK_ENRAGE.damage) < 1e-6, "enraged by the loss of its pack")
+assert(BROADCAST[#BROADCAST]:find("enraged by the loss of its pack"), "told")
+assert((BAG[5001] or 0) == bag0, "escorts drop no catalyst")
+
+-- 19. Affixes.
+local DEALT = {}
+creature.DealDamage = function(_, target, amount, _, school)
+    DEALT[#DEALT + 1] = { target = target, amount = amount, school = school }
+end
+player.GetMaxHealth = function() return 1000 end
+player.GetMapId = function() return 0 end
+player.GetX = function() return 10 end
+local rooted
+player.SetRooted = function(_, on) rooted = on end
+local function fresh(affix)
+    EVENTS.s16(16)
+    RUSTWRATH_SOULS.boss = H
+    creature.alive, creature.combat, creature.pct = true, true, 100
+    creature.GetCreaturesInRange = function() return {} end
+    SFX, DEALT = {}, {}
+    return H.promote(creature, "elite", { affixes = { affix } })
+end
+-- Burning: a patch at its feet, then fire for whoever stands in it.
+p = fresh("burning")
+TICKS[1]()
+assert(drawn("ring", function(c) return c.args[6] == K.AFFIXES.burning.colour end), "fire patch drawn")
+NOW = NOW + 1000
+TICKS[1]()
+assert(DEALT[1] and DEALT[1].target == player and DEALT[1].amount == 30 and DEALT[1].school == 2, "the patch burns")
+-- Storm: a ring under the player, then a bolt if still inside.
+p = fresh("storm")
+TICKS[1]()
+assert(drawn("ring", function(c) return c.args[6] == K.AFFIXES.storm.colour end), "storm marks the player")
+run_once()
+assert(DEALT[1] and DEALT[1].amount == 80 and DEALT[1].school == 3, "lightning hits the player still inside")
+NOW = NOW + 13000
+TICKS[1]()
+player.GetX = function() return 20 end
+DEALT = {}
+run_once()
+assert(#DEALT == 0, "dodged by stepping out")
+player.GetX = function() return 10 end
+-- Vampiric: drinks a share of each landed blow.
+p = fresh("vampiric")
+creature.health = 1000
+H.landed(creature, m, player, {}, 200)
+assert(creature.health == 1050, "drinks 25 % of the blow")
+-- Frozen: blows chill; death leaves a frost ring that roots after its fuse, then lets go.
+p = fresh("frozen")
+H.landed(creature, m, player, {}, 100)
+assert(AURAS[K.AFFIXES.frozen.slow_spell] == player, "chilled")
+creature.alive = false
+EVENTS.p7(7, player, creature)
+assert(drawn("ring", function(c) return c.args[5] == K.AFFIXES.frozen.radius end), "frost ring at death")
+run_once()
+assert(rooted == true, "rooted after the fuse")
+run_once()
+assert(rooted == false, "root lifted")
+-- Warded: at half health a ward absorbs, then ends with a burst.
+p = fresh("warded")
+creature.pct, creature.health = 45, 1100
+TICKS[1]()
+assert(p.ward_until, "ward raised at half health")
+creature.health = 900
+TICKS[1]()
+assert(creature.health == 1100, "the ward absorbs")
+NOW = NOW + K.AFFIXES.warded.ms
+SFX = {}
+TICKS[1]()
+assert(not p.ward_until and drawn("burst"), "the ward ends with a burst")
+-- A reload defuses a storm in flight and lifts a frost root.
+p = fresh("storm")
+TICKS[1]()
+EVENTS.s16(16)
+run_once()
+assert(#DEALT == 0, "a reload defuses the storm")
+p = fresh("frozen")
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(rooted == true, "rooted again")
+EVENTS.s16(16)
+assert(rooted == false, "a reload lifts the root")
+run_once()
 
 print("souls_bosses_test: ok")
