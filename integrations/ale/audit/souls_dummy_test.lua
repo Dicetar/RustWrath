@@ -4,7 +4,10 @@
 local ADDON, EVENTS = nil, {}
 local DB = {}
 local NOW = 100000
+-- RWSouls is no ALE function: a server without S02-04 has no such global, and the script
+-- makes its own table; handed a function, it would fail at `RWSouls.TUNING`.
 setmetatable(_G, { __index = function(_, name)
+    if name == "RWSouls" then return nil end
     if name:match("^[A-Z]") then return function() end end
 end })
 function PrintInfo(s) end
@@ -94,6 +97,12 @@ local player = object({
 _G.__player = player
 _G.__creature = creature
 player.SoulsMeleeHit = false
+-- The same for the S02-04 RWSouls methods: false is a server without them. The S02-04 section
+-- at the bottom turns them on.
+for _, name in ipairs({ "SetRWSoulsTuning", "GetRWSoulsStamina", "StartRWSoulsRoll",
+        "InRWSoulsIFrames", "ValidateRWSoulsHit", "TakeRWSoulsHit" }) do
+    player[name] = false
+end
 creature.IsInWorld = function() return true end
 
 dofile(arg and arg[1] or "rustwrath_souls.lua")
@@ -151,5 +160,19 @@ _G.__casting = true
 casts, raws = swing()
 assert(casts == 0 and raws == 1, "a refused strike cast lands raw")
 _G.__casting = false
+
+-- S02-04: with the server's Souls methods the swing is checked first. Accepted, it lands as
+-- before; refused, nothing is cast and the client is told.
+player.ValidateRWSoulsHit = function(_, target, cost)
+    assert(target == creature and cost == RWSouls.TUNING.hit_cost, "checked target and cost")
+    return true
+end
+_G.__zero = false
+casts, raws = swing()
+assert(casts == 1 and raws == 0, "an accepted swing lands")
+player.ValidateRWSoulsHit = function() return false end
+casts, raws = swing()
+assert(casts == 0 and raws == 0, "a refused swing lands nothing")
+assert(SENT[#SENT] == "REFUSED\tstamina", "and the client is told: " .. tostring(SENT[#SENT]))
 
 print("souls dummy: all ok")

@@ -4,7 +4,10 @@ local ADDON, EVENTS = nil, {}
 local DB = {}
 local NOW = 100000
 -- Any global the script needs and the mock does not define: a function returning nil.
+-- RWSouls is no ALE function: a server without S02-04 has no such global, and the script
+-- makes its own table; handed a function, it would fail at `RWSouls.TUNING`.
 setmetatable(_G, { __index = function(_, name)
+    if name == "RWSouls" then return nil end
     if name:match("^[A-Z]") then return function() end end
 end })
 function PrintInfo(s) LOG[#LOG + 1] = s end
@@ -93,6 +96,12 @@ _G.__creature = creature
 -- The mock's unknown methods are stubs, which would make the script's feature check see a
 -- SoulsMeleeHit function on every server; the bottom of the file turns the S01 method on.
 player.SoulsMeleeHit = false
+-- The same for the S02-04 RWSouls methods: false is a server without them. The S02-04 section
+-- at the bottom turns them on.
+for _, name in ipairs({ "SetRWSoulsTuning", "GetRWSoulsStamina", "StartRWSoulsRoll",
+        "InRWSoulsIFrames", "ValidateRWSoulsHit", "TakeRWSoulsHit" }) do
+    player[name] = false
+end
 creature.IsInWorld = function() return true end
 
 dofile(arg and arg[1] or "rustwrath_souls.lua")
@@ -528,4 +537,47 @@ msg("SHOT\t777\t0\t0\t1")
 assert(land() == 1 and CALLS[3] and CALLS[3].spell == nil, "a wand with no spell stays school-only")
 ALE_RUSTWRATH_S01 = nil
 SLOTS[17] = weapon(2)
+
+-- S02-04: the server's Souls state. Everything above ran without the player methods (an older
+-- server) and every wrapper was a no-op; now they exist and each answer is the server's.
+local TUNING, ASKED = nil, {}
+player.SetRWSoulsTuning = function(_, tuning) TUNING = tuning end
+msg("MODE\t1")
+assert(TUNING == RWSouls.TUNING, "the tuning is pushed when Souls is turned on")
+
+-- An accepted swing asks about its target and stamina cost, and lands.
+player.ValidateRWSoulsHit = function(_, target, cost)
+    ASKED.hit = { target = target, cost = cost }
+    return true
+end
+NOW = NOW + 6000
+local c0 = #CASTS
+msg("HIT\t100\t777\t1\toff")
+assert(#CASTS == c0 + 1 and ASKED.hit.target == creature and ASKED.hit.cost == RWSouls.TUNING.hit_cost,
+    "the server checks the swing's target and cost")
+-- Refused: nothing lands and the client's bar flashes.
+player.ValidateRWSoulsHit = function() return false end
+NOW = NOW + 6000
+c0 = #CASTS
+msg("HIT\t100\t777\t1\toff")
+assert(#CASTS == c0 and SENT[#SENT] == "REFUSED\tstamina", "a refused swing lands nothing")
+
+-- A new roll is the server's too: refused, it is dropped; accepted, it goes on.
+local ROLLS = 0
+player.StartRWSoulsRoll = function() ROLLS = ROLLS + 1; return false end
+msg("ROLL\t1")
+assert(ROLLS == 1 and SENT[#SENT] == "REFUSED\tstamina", "a refused roll is dropped")
+player.StartRWSoulsRoll = function() ROLLS = ROLLS + 1; return true end
+msg("ROLL\t1")
+assert(ROLLS == 2, "an accepted roll goes on")
+
+-- The i-frame window is judged at the strike's deadline and the poise buffer can break.
+player.InRWSoulsIFrames = function(_, when) ASKED.iframes = when; return false end
+player.TakeRWSoulsHit = function(_, damage) ASKED.poise = damage; return true end
+assert(RWSouls.in_iframes(player, 1234) == false and ASKED.iframes == 1234,
+    "the window is asked at the deadline")
+assert(RWSouls.take_hit(player, 20) == true and ASKED.poise == 20, "the poise buffer answers")
+player.GetRWSoulsStamina = function() return 55 end
+assert(RWSouls.stamina(player) == 55, "the stamina pool is readable")
+
 print("souls shot: all ok")
