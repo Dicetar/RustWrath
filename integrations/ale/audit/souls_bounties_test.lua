@@ -1,0 +1,204 @@
+-- Mock-world test for rustwrath_souls_bounties.lua: the board, postings, taking, arrival, pay,
+-- a kill by another and expiry. Run:
+--   python run_lua_test.py souls_bounties_test.lua ../rustwrath_souls_bounties.lua
+local LOG, EVENTS, TICKS, ONCE, GO_GOSSIP, PL_GOSSIP = {}, {}, {}, {}, {}, {}
+local NOW, CLOCK = 100000, 1000000
+function PrintInfo(s) LOG[#LOG + 1] = s end
+function GetCurrTime() return NOW end
+os.time = function() return CLOCK end
+function RegisterPlayerEvent(ev, fn) EVENTS["p" .. ev] = fn end
+function RegisterServerEvent(ev, fn) EVENTS["s" .. ev] = fn end
+function RegisterGameObjectGossipEvent(entry, ev, fn) GO_GOSSIP[entry .. ":" .. ev] = fn end
+function RegisterPlayerGossipEvent(menu, ev, fn) PL_GOSSIP[menu .. ":" .. ev] = fn end
+function CreateLuaEvent(fn, ms, times)
+    if times == 1 then ONCE[#ONCE + 1] = fn else TICKS[#TICKS + 1] = fn end
+end
+
+local function object(t)
+    return setmetatable(t, { __index = function() return function() return nil end end })
+end
+
+-- A query result: rows of columns, read 0-based as ALE does.
+local function result(rows)
+    if #rows == 0 then return nil end
+    local i = 1
+    local q = {}
+    local function col(c) return rows[i][c + 1] end
+    q.GetUInt32 = function(_, c) return col(c) end
+    q.GetInt32 = q.GetUInt32
+    q.GetFloat = q.GetUInt32
+    q.GetString = function(_, c) return tostring(col(c)) end
+    q.NextRow = function() i = i + 1; return i <= #rows end
+    q.GetRowCount = function() return #rows end
+    return q
+end
+local WQ = {}
+function WorldDBQuery(sql)
+    WQ[#WQ + 1] = sql
+    if sql:find("FROM `creature` WHERE `id1` IN") then
+        return result({ { 295, 0, 0, 0, 0, 0 } }) -- one innkeeper at the origin, facing +x
+    elseif sql:find("FROM `gameobject`") then
+        return nil
+    elseif sql:find("JOIN `creature_template`") then
+        return result({
+            { 5001, 299, 500, 0, 0, 12, 87, "Kobold Tunneler", 20 },
+            { 5002, 300, 600, 0, 0, 12, 0, "Gnoll Brute", 21 },
+            { 5003, 301, 100, 0, 0, 12, 0, "Too Close", 20 },
+            { 5004, 302, 700, 0, 0, 12, 0, "Murloc Raider", 19 },
+        })
+    end
+    return nil
+end
+local CQ = {}
+function CharDBQuery(sql) CQ[#CQ + 1] = sql; return nil end
+function CharDBExecute(sql) CQ[#CQ + 1] = sql end
+local function charsql(pattern)
+    for _, s in ipairs(CQ) do if s:find(pattern) then return s end end
+end
+local SPAWNS = {}
+function PerformIngameSpawn(...) SPAWNS[#SPAWNS + 1] = { ... }; return object({}) end
+local AREAS = { [12] = "Elwynn Forest", [87] = "Fargodeep Mine" }
+function GetAreaName(id) return AREAS[id] end
+function GetMapById() return object({ GetAreaId = function() return 0 end }) end
+
+-- The player.
+local BROADCAST, MENU, POI, MONEY = {}, {}, {}, 0
+local px = 0
+local player = object({
+    GetGUID = function() return 42 end, GetGUIDLow = function() return 42 end,
+    GetLevel = function() return 20 end, GetMapId = function() return 0 end,
+    IsAlive = function() return true end, IsInWorld = function() return true end,
+    GetX = function() return px end, GetY = function() return 0 end, GetZ = function() return 0 end,
+    SendBroadcastMessage = function(_, s) BROADCAST[#BROADCAST + 1] = s end,
+    GossipClearMenu = function() MENU = {} end,
+    GossipMenuAddItem = function(_, icon, text, sender, intid) MENU[#MENU + 1] = { text = text, intid = intid } end,
+    GossipSendPOI = function(_, x, y, icon, flags, data, name) POI[#POI + 1] = { x = x, y = y, name = name } end,
+    ModifyMoney = function(_, c) MONEY = MONEY + c end,
+    IsFriendlyTo = function() return false end,
+})
+player.GetDistance = function(_, u) return math.abs(px - u:GetX()) end
+function GetPlayerGUID(low) return low end
+function GetPlayerByGUID(g) if g == 42 then return player end end
+
+local SOULS = false
+RUSTWRATH_SOULS = { is_on = function(p) return p == player and SOULS end,
+    players = function() return SOULS and { player } or {} end }
+local PROMOTED, CATALYSTS = {}, {}
+RUSTWRATH_SOULS_BOSSES = {
+    promoted = {},
+    promote = function(c, tier, opts)
+        local p = { tier = tier, affixes = opts and opts.affixes }
+        PROMOTED[#PROMOTED + 1] = { c = c, tier = tier, affixes = opts and opts.affixes }
+        RUSTWRATH_SOULS_BOSSES.promoted[tostring(c:GetGUID())] = p
+        return p
+    end,
+    roll_affixes = function() return { "burning" } end,
+    give_catalyst = function(pl, rarity) CATALYSTS[#CATALYSTS + 1] = rarity end,
+}
+
+local function mob(guid, spawn, entry, x, name)
+    local c = object({ alive = true })
+    c.GetGUID = function() return guid end
+    c.GetDBTableGUIDLow = function() return spawn end
+    c.GetEntry = function() return entry end
+    c.GetName = function() return name end
+    c.GetMapId = function() return 0 end
+    c.GetX = function() return x end
+    c.GetY = function() return 0 end
+    c.GetZ = function() return 0 end
+    c.IsAlive = function(self) return self.alive end
+    c.IsInCombat = function() return false end
+    return c
+end
+local NEAR = {}
+player.GetCreaturesInRange = function() return NEAR end
+
+dofile(arg and arg[1] or "rustwrath_souls_bounties.lua")
+local B = RUSTWRATH_SOULS_BOUNTIES
+local K = B.K
+local board = object({ GetMapId = function() return 0 end, GetX = function() return 3 end,
+    GetY = function() return 0 end, GetZ = function() return 0 end, GetEntry = function() return K.BOARD_ENTRY end })
+local hello = GO_GOSSIP[K.BOARD_ENTRY .. ":1"]
+local select = PL_GOSSIP[K.MENU .. ":2"]
+local function choose(intid) select(2, player, player, 0, intid) end
+local function item(pattern)
+    for _, it in ipairs(MENU) do if it.text:find(pattern) then return it end end
+end
+
+-- 1. The board stands a few steps in front of the innkeeper, saved so a reload adds no second one.
+TICKS[1]()
+assert(#SPAWNS == 1 and SPAWNS[1][2] == K.BOARD_ENTRY and math.abs(SPAWNS[1][5] - K.BOARD_STEP_YARDS) < 1e-6
+    and SPAWNS[1][9] == true, "board spawned and saved")
+
+-- 2. Out of Souls mode the board offers nothing.
+hello(1, player, board)
+assert(item("mean nothing") and not item("Wanted"), "no postings outside Souls")
+
+-- 3. In Souls mode: three postings, none near the board, each with its place and reward.
+SOULS = true
+hello(1, player, board)
+local wanted = 0
+for _, it in ipairs(MENU) do if it.text:find("^Wanted") then wanted = wanted + 1 end end
+assert(wanted == 3, "three postings: " .. wanted)
+assert(not item("Too Close"), "nothing within 150 yd of a board")
+local kobold = item("Kobold Tunneler")
+assert(kobold and kobold.text:find("Elwynn Forest, near Fargodeep Mine") and kobold.text:find("Reward:"),
+    "place and reward: " .. tostring(kobold and kobold.text))
+assert(kobold.text:find("burning"), "the affix is posted")
+
+-- 4. Taking: a saved row and a map marker; two at most.
+choose(kobold.intid)
+assert(charsql("INSERT INTO `rw_souls_bounty`"), "held bounty saved")
+assert(POI[#POI] and POI[#POI].name == "Wanted: Kobold Tunneler" and POI[#POI].x == 500, "map marker")
+hello(1, player, board)
+assert(not item("Kobold Tunneler"), "a held bounty is not offered again")
+choose(item("Gnoll Brute").intid)
+hello(1, player, board)
+choose(item("Murloc Raider").intid)
+assert(BROADCAST[#BROADCAST]:find("two bounties"), "a third is refused")
+local held = B.held[42]
+assert(held[5001] and held[5002] and not held[5004], "two held")
+
+-- 5. Arrival: only in Souls mode, promoted once with the posted tier and affixes.
+local kob = mob(9001, 5001, 299, 500, "Kobold Tunneler")
+NEAR = { kob }
+px = 470
+SOULS = false
+TICKS[1]()
+assert(#PROMOTED == 0, "no promotion outside Souls")
+SOULS = true
+TICKS[1]()
+assert(#PROMOTED == 1 and PROMOTED[1].tier == held[5001].tier and PROMOTED[1].affixes[1] == "burning",
+    "promoted as posted")
+assert(BROADCAST[#BROADCAST]:find("Your quarry is here"), "told")
+TICKS[1]()
+assert(#PROMOTED == 1, "promoted once")
+
+-- 6. The kill with the holder near: paid level^2 x the tier's rate, a catalyst, the row deleted.
+local tier = held[5001].tier
+kob.alive = false
+EVENTS.p7(7, player, kob)
+assert(MONEY == 20 * 20 * K.GOLD[tier], "paid " .. MONEY)
+assert(CATALYSTS[1] == "rare", "a rare catalyst")
+assert(charsql("DELETE FROM `rw_souls_bounty` WHERE `player` = 42 AND `spawn` = 5001"), "row deleted")
+assert(not held[5001], "bounty cleared")
+
+-- 7. Slain by another with no holder near: told, cleared, unpaid.
+local gnoll = mob(9002, 5002, 300, 600, "Gnoll Brute")
+local stranger = object({ GetGUID = function() return 77 end })
+px = 5000
+MONEY = 0
+gnoll.alive = false
+EVENTS.p7(7, stranger, gnoll)
+assert(BROADCAST[#BROADCAST]:find("slain by another") and MONEY == 0 and not held[5002], "slain by another")
+
+-- 8. A bounty held past 24 h is dropped at login.
+px = 0
+hello(1, player, board)
+choose(item("Murloc Raider").intid)
+assert(held[5004], "taken")
+CLOCK = CLOCK + K.HOLD_S + 1
+EVENTS.p3(3, player)
+assert(not held[5004] and BROADCAST[#BROADCAST]:find("expired"), "expired at login")
+
+print("souls_bounties_test: ok")

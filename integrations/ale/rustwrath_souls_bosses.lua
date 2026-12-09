@@ -1336,6 +1336,9 @@ end
 
 H.K = K
 H.promoted = promoted
+-- For rustwrath_souls_bounties.lua: a posting's affixes, a bounty's catalyst.
+H.roll_affixes = roll_affixes
+H.give_catalyst = give_catalyst
 if RUSTWRATH_SOULS then
     RUSTWRATH_SOULS.boss = H
 end

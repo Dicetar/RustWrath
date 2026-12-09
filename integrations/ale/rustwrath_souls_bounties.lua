@@ -1,0 +1,630 @@
+--[[
+RustWrath Souls: bounties from a wanted board in towns. ALE (Eluna) Lua 5.2, live: no core rebuild,
+no client build. Design: docs/architecture/promoted-creatures-batch-2.md (section 4).
+
+A wanted board stands beside the innkeeper of the capitals and starter towns. A player in Souls mode
+reads up to three postings for their level: a creature spawn somewhere on the board's map, with the
+tier (elite or boss) and affixes it will have. Taking one (two at most, 24 h each) puts a marker on
+the map. When the holder comes near, the creature is promoted as posted (rustwrath_souls_bosses.lua
+does the promoting); killing it with a holder near pays gold and catalysts.
+
+The board is the stock gameobject 254 ("Wanted: Chok'Sul", the wanted-board model; no quests and no
+spawns in the stock world), spawned once with save, so it needs no restart and a reload adds no
+second one. Held bounties are kept in the character DB (`rw_souls_bounty`).
+
+Needs rustwrath_souls.lua and rustwrath_souls_bosses.lua in the same folder.
+Install: copy into the server's `run\lua_scripts`.
+]]
+
+local K = {
+    TRACE = true,
+    BOARD_ENTRY = 254,
+    -- The board goes BOARD_STEP_YARDS in front of each of these innkeepers, facing them: Stormwind,
+    -- Goldshire, Kharanos, Ironforge, Darnassus, Dolanaar, Orgrimmar, Razor Hill, Bloodhoof
+    -- Village, Thunder Bluff, Brill, Undercity.
+    BOARD_INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 },
+    BOARD_STEP_YARDS = 3,
+    BOARD_SAME_YARDS = 6,
+    -- The player gossip menu the board's pages are sent as (alchemy's bargains use 858950).
+    MENU = 858951,
+    NPC_TEXT = 1,
+    GOSSIP_EVENT_ON_HELLO = 1,
+    GOSSIP_EVENT_ON_SELECT = 2,
+    -- Postings: per board and 5-level band, refreshed every REFRESH_MS. A target is a spawn of a
+    -- plain hostile creature on the board's map, LEVEL_BELOW..LEVEL_ABOVE around the band, at
+    -- least MIN_BOARD_YARDS from any board; a camp (CAMP_MIN of its kind within CAMP_YARDS) first.
+    POSTINGS = 3,
+    BAND = 5,
+    LEVEL_BELOW = 1,
+    LEVEL_ABOVE = 2,
+    REFRESH_MS = 2 * 3600 * 1000,
+    CANDIDATES = 60,
+    MIN_BOARD_YARDS = 150,
+    CAMP_YARDS = 15,
+    CAMP_MIN = 3,
+    -- Creature factions taken as hostile wildlife and monsters (faction templates).
+    HOSTILE_FACTIONS = { 7, 14, 16, 18, 21, 22, 38, 44, 48, 49, 73, 90, 91, 310, 514 },
+    TIER_ODDS = { elite = 0.7, boss = 0.3 },
+    TIER_LABEL = { elite = "Dread", boss = "Tyrant" },
+    -- Holding.
+    HOLD_MAX = 2,
+    HOLD_S = 24 * 3600,
+    SCAN_MS = 2000,
+    POI_EVERY_MS = 5 * 60 * 1000,
+    ARRIVE_YARDS = 60,
+    LOOK_YARDS = 80,
+    DEAD_TELL_MS = 60000,
+    -- Pay: level^2 x GOLD copper, a rare catalyst, and for a boss a BOSS_LEGENDARY legendary one.
+    PAY_YARDS = 40,
+    GOLD = { elite = 4, boss = 10 },
+    BOSS_LEGENDARY = 0.5,
+    -- Events.
+    PLAYER_EVENT_ON_LOGIN = 3,
+    PLAYER_EVENT_ON_KILL_CREATURE = 7,
+    PLAYER_EVENT_ON_MAP_CHANGE = 28,
+    SPAWN_TYPE_GAMEOBJECT = 2,
+    -- Gossip intids.
+    PAGE_CLOSE = 0,
+    PAGE_NOTHING = 1,
+    PAGE_HELD = 2,
+    TAKE = 100,
+    ABANDON = 300,
+}
+
+local boards = {}   -- { map, x, y, z, o, spawned }
+local postings = {} -- "<board>:<band>" -> { until_at, list }
+local held = {}     -- player low guid -> spawn id -> bounty
+local by_spawn = {} -- spawn id -> player low guid -> true
+local open = {}     -- player low guid -> the postings last shown
+local poi_at = {}   -- player low guid -> when its map marker is next sent
+
+local function trace(...)
+    if K.TRACE then
+        PrintInfo("[souls bounties] " .. string.format(...))
+    end
+end
+
+local function now_ms()
+    return GetCurrTime()
+end
+
+local function bosses()
+    return RUSTWRATH_SOULS_BOSSES
+end
+
+local function souls_on(player)
+    local S = RUSTWRATH_SOULS
+    return S and type(S.is_on) == "function" and S.is_on(player)
+end
+
+local function souls_players()
+    local S = RUSTWRATH_SOULS
+    if S and type(S.players) == "function" then
+        return S.players()
+    end
+    local out = {}
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if souls_on(player) then
+            out[#out + 1] = player
+        end
+    end
+    return out
+end
+
+local function dist2(ax, ay, bx, by)
+    local dx, dy = ax - bx, ay - by
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function money_text(copper)
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. "g" end
+    if s > 0 then parts[#parts + 1] = s .. "s" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+    return table.concat(parts, " ")
+end
+
+local function pay_of(b)
+    return b.level * b.level * (K.GOLD[b.tier] or 0)
+end
+
+local function sql_text(s)
+    return "'" .. tostring(s):gsub("\\", "\\\\"):gsub("'", "\\'") .. "'"
+end
+
+-- "Elwynn Forest, near Fargodeep Mine" from the spawn row's zone and area.
+local function place_of(map, x, y, z, zone, area)
+    local zone_name = zone > 0 and GetAreaName(zone) or nil
+    if area == 0 then
+        local m = GetMapById(map)
+        area = m and m:GetAreaId(x, y, z) or 0
+    end
+    local area_name = area > 0 and area ~= zone and GetAreaName(area) or nil
+    if zone_name and area_name then
+        return zone_name .. ", near " .. area_name
+    end
+    return zone_name or area_name or "the wilds"
+end
+
+local function title(b)
+    local affixes = #b.affixes > 0 and (" (" .. table.concat(b.affixes, ", ") .. ")") or ""
+    return string.format("%s %s%s", K.TIER_LABEL[b.tier] or "", b.name, affixes)
+end
+
+local function reward_text(b)
+    local extra = b.tier == "boss" and ", a rare catalyst, perhaps a legendary one" or ", a rare catalyst"
+    return money_text(pay_of(b)) .. extra
+end
+
+-- Boards --------------------------------------------------------------------------------------------
+
+local function find_boards()
+    local q = WorldDBQuery(string.format(
+        "SELECT `id1`, `map`, `position_x`, `position_y`, `position_z`, `orientation` FROM `creature` WHERE `id1` IN (%s)",
+        table.concat(K.BOARD_INNKEEPERS, ", ")))
+    if not q then
+        return
+    end
+    repeat
+        local map, x, y, z, o = q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4), q:GetFloat(5)
+        boards[#boards + 1] = { map = map, x = x + math.cos(o) * K.BOARD_STEP_YARDS,
+            y = y + math.sin(o) * K.BOARD_STEP_YARDS, z = z, o = (o + math.pi) % (2 * math.pi) }
+    until not q:NextRow()
+end
+
+-- Spawn each board once, saved; a board already in the world DB at its place is left alone. Maps not
+-- loaded yet are tried again on the next scan.
+local function spawn_boards()
+    for _, board in ipairs(boards) do
+        if not board.spawned then
+            local q = WorldDBQuery(string.format(
+                "SELECT `guid` FROM `gameobject` WHERE `id` = %d AND `map` = %d AND ABS(`position_x` - %f) < %d"
+                    .. " AND ABS(`position_y` - %f) < %d LIMIT 1",
+                K.BOARD_ENTRY, board.map, board.x, K.BOARD_SAME_YARDS, board.y, K.BOARD_SAME_YARDS))
+            if q then
+                board.spawned = true
+            else
+                local ok, object = pcall(PerformIngameSpawn, K.SPAWN_TYPE_GAMEOBJECT, K.BOARD_ENTRY, board.map, 0,
+                    board.x, board.y, board.z, board.o, true)
+                if ok and object then
+                    board.spawned = true
+                    trace("wanted board placed on map %d at %.1f %.1f %.1f", board.map, board.x, board.y, board.z)
+                end
+            end
+        end
+    end
+end
+
+local function board_index(object)
+    local best, best_d
+    for i, board in ipairs(boards) do
+        if board.map == object:GetMapId() then
+            local d = dist2(board.x, board.y, object:GetX(), object:GetY())
+            if not best_d or d < best_d then
+                best, best_d = i, d
+            end
+        end
+    end
+    return best
+end
+
+-- Postings ------------------------------------------------------------------------------------------
+
+local function far_from_boards(map, x, y)
+    for _, board in ipairs(boards) do
+        if board.map == map and dist2(board.x, board.y, x, y) < K.MIN_BOARD_YARDS then
+            return false
+        end
+    end
+    return true
+end
+
+-- How many spawns of each candidate's entry stand within CAMP_YARDS of it.
+local function camp_sizes(map, list)
+    local entries, seen = {}, {}
+    for _, c in ipairs(list) do
+        if not seen[c.entry] then
+            seen[c.entry] = true
+            entries[#entries + 1] = c.entry
+        end
+    end
+    if #entries == 0 then
+        return
+    end
+    local q = WorldDBQuery(string.format(
+        "SELECT `id1`, `position_x`, `position_y` FROM `creature` WHERE `map` = %d AND `id1` IN (%s)",
+        map, table.concat(entries, ", ")))
+    if not q then
+        return
+    end
+    repeat
+        local entry, x, y = q:GetUInt32(0), q:GetFloat(1), q:GetFloat(2)
+        for _, c in ipairs(list) do
+            if c.entry == entry and dist2(c.x, c.y, x, y) <= K.CAMP_YARDS then
+                c.camp = c.camp + 1
+            end
+        end
+    until not q:NextRow()
+end
+
+local function make_postings(board, band)
+    local lo = band * K.BAND + 1 - K.LEVEL_BELOW
+    local hi = band * K.BAND + K.BAND + K.LEVEL_ABOVE
+    local q = WorldDBQuery(string.format(
+        "SELECT c.`guid`, c.`id1`, c.`position_x`, c.`position_y`, c.`position_z`, c.`zoneId`, c.`areaId`,"
+            .. " ct.`name`, ct.`maxlevel` FROM `creature` c JOIN `creature_template` ct ON ct.`entry` = c.`id1`"
+            .. " WHERE c.`map` = %d AND c.`phaseMask` = 1 AND c.`npcflag` = 0 AND ct.`npcflag` = 0"
+            .. " AND ct.`rank` = 0 AND ct.`type` NOT IN (8, 11, 12) AND (ct.`unit_flags` & 33554690) = 0"
+            .. " AND (c.`unit_flags` & 33554690) = 0 AND ct.`maxlevel` BETWEEN %d AND %d"
+            .. " AND ct.`faction` IN (%s) ORDER BY RAND() LIMIT %d",
+        board.map, math.max(1, lo), hi, table.concat(K.HOSTILE_FACTIONS, ", "), K.CANDIDATES))
+    local list = {}
+    if q then
+        repeat
+            local c = { spawn = q:GetUInt32(0), entry = q:GetUInt32(1), x = q:GetFloat(2), y = q:GetFloat(3),
+                z = q:GetFloat(4), zone = q:GetUInt32(5), area = q:GetUInt32(6), name = q:GetString(7),
+                level = q:GetUInt32(8), camp = 0, order = #list }
+            if far_from_boards(board.map, c.x, c.y) then
+                list[#list + 1] = c
+            end
+        until not q:NextRow()
+    end
+    camp_sizes(board.map, list)
+    table.sort(list, function(a, b)
+        local ac, bc = a.camp >= K.CAMP_MIN, b.camp >= K.CAMP_MIN
+        if ac ~= bc then
+            return ac
+        end
+        return a.order < b.order
+    end)
+    local out, entries = {}, {}
+    local B = bosses()
+    for _, c in ipairs(list) do
+        if #out >= K.POSTINGS then
+            break
+        end
+        if not entries[c.entry] then
+            entries[c.entry] = true
+            local tier = math.random() < K.TIER_ODDS.elite and "elite" or "boss"
+            out[#out + 1] = { spawn = c.spawn, entry = c.entry, name = c.name, level = c.level, map = board.map,
+                x = c.x, y = c.y, z = c.z, tier = tier, affixes = B and B.roll_affixes(tier) or {},
+                place = place_of(board.map, c.x, c.y, c.z, c.zone, c.area) }
+        end
+    end
+    trace("%d postings for map %d, levels %d-%d", #out, board.map, lo, hi)
+    return out
+end
+
+local function postings_for(i, player)
+    local band = math.floor((player:GetLevel() - 1) / K.BAND)
+    local key = i .. ":" .. band
+    local cached = postings[key]
+    local now = now_ms()
+    if not cached or now >= cached.until_at then
+        cached = { until_at = now + K.REFRESH_MS, list = make_postings(boards[i], band) }
+        postings[key] = cached
+    end
+    return cached.list
+end
+
+-- Held bounties -------------------------------------------------------------------------------------
+
+local function held_of(low)
+    held[low] = held[low] or {}
+    return held[low]
+end
+
+local function remember(low, b)
+    held_of(low)[b.spawn] = b
+    by_spawn[b.spawn] = by_spawn[b.spawn] or {}
+    by_spawn[b.spawn][low] = true
+end
+
+local function clear(low, spawn)
+    if held[low] then
+        held[low][spawn] = nil
+    end
+    if by_spawn[spawn] then
+        by_spawn[spawn][low] = nil
+        if next(by_spawn[spawn]) == nil then
+            by_spawn[spawn] = nil
+        end
+    end
+    CharDBExecute(string.format("DELETE FROM `rw_souls_bounty` WHERE `player` = %d AND `spawn` = %d", low, spawn))
+end
+
+local function save(low, b)
+    CharDBExecute(string.format(
+        "INSERT INTO `rw_souls_bounty` (`player`, `spawn`, `entry`, `name`, `place`, `map`, `x`, `y`, `z`, `tier`,"
+            .. " `affixes`, `level`, `taken_at`) VALUES (%d, %d, %d, %s, %s, %d, %f, %f, %f, %s, %s, %d, %d)",
+        low, b.spawn, b.entry, sql_text(b.name), sql_text(b.place), b.map, b.x, b.y, b.z, sql_text(b.tier),
+        sql_text(table.concat(b.affixes, ",")), b.level, b.taken_at))
+end
+
+local function load_held()
+    CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_souls_bounty` ("
+        .. "`player` INT UNSIGNED NOT NULL, `spawn` INT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL,"
+        .. " `name` VARCHAR(100) NOT NULL, `place` VARCHAR(160) NOT NULL, `map` SMALLINT UNSIGNED NOT NULL,"
+        .. " `x` FLOAT NOT NULL, `y` FLOAT NOT NULL, `z` FLOAT NOT NULL, `tier` VARCHAR(8) NOT NULL,"
+        .. " `affixes` VARCHAR(64) NOT NULL, `level` TINYINT UNSIGNED NOT NULL, `taken_at` INT UNSIGNED NOT NULL,"
+        .. " PRIMARY KEY (`player`, `spawn`))")
+    local q = CharDBQuery("SELECT `player`, `spawn`, `entry`, `name`, `place`, `map`, `x`, `y`, `z`, `tier`,"
+        .. " `affixes`, `level`, `taken_at` FROM `rw_souls_bounty`")
+    if not q then
+        return
+    end
+    repeat
+        local affixes = {}
+        for name in q:GetString(10):gmatch("[^,]+") do
+            affixes[#affixes + 1] = name
+        end
+        remember(q:GetUInt32(0), { spawn = q:GetUInt32(1), entry = q:GetUInt32(2), name = q:GetString(3),
+            place = q:GetString(4), map = q:GetUInt32(5), x = q:GetFloat(6), y = q:GetFloat(7), z = q:GetFloat(8),
+            tier = q:GetString(9), affixes = affixes, level = q:GetUInt32(11), taken_at = q:GetUInt32(12) })
+    until not q:NextRow()
+end
+
+-- The newest held bounty on the player's map, for the map marker.
+local function newest_here(player)
+    local best
+    for _, b in pairs(held[player:GetGUIDLow()] or {}) do
+        if b.map == player:GetMapId() and (not best or b.taken_at > best.taken_at) then
+            best = b
+        end
+    end
+    return best
+end
+
+local function send_poi(player)
+    local b = newest_here(player)
+    if b then
+        player:GossipSendPOI(b.x, b.y, 7, 99, 0, "Wanted: " .. b.name)
+    end
+    poi_at[player:GetGUIDLow()] = now_ms() + K.POI_EVERY_MS
+end
+
+local function drop_expired(player)
+    local low = player:GetGUIDLow()
+    for spawn, b in pairs(held[low] or {}) do
+        if os.time() - b.taken_at > K.HOLD_S then
+            clear(low, spawn)
+            player:SendBroadcastMessage(string.format("|cffff8040Your bounty on the %s has expired.|r", b.name))
+        end
+    end
+end
+
+-- The board -----------------------------------------------------------------------------------------
+
+local function show_board(player, object)
+    local low = player:GetGUIDLow()
+    player:GossipClearMenu()
+    local i = object and board_index(object)
+    if not souls_on(player) or not i then
+        player:GossipMenuAddItem(0, "The board's notices mean nothing to you.", 0, K.PAGE_NOTHING)
+    else
+        local shown = {}
+        for _, b in ipairs(postings_for(i, player)) do
+            if not held_of(low)[b.spawn] then
+                shown[#shown + 1] = b
+                player:GossipMenuAddItem(0, string.format("Wanted: %s, %s. Reward: %s.", title(b), b.place,
+                    reward_text(b)), 0, K.TAKE + #shown)
+            end
+        end
+        open[low] = shown
+        local n = 0
+        for _ in pairs(held_of(low)) do
+            n = n + 1
+        end
+        player:GossipMenuAddItem(0, string.format("Your bounties (%d)", n), 0, K.PAGE_HELD)
+    end
+    player:GossipMenuAddItem(0, "Close", 0, K.PAGE_CLOSE)
+    player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
+end
+
+local function show_held(player)
+    local low = player:GetGUIDLow()
+    player:GossipClearMenu()
+    local list = {}
+    for _, b in pairs(held_of(low)) do
+        list[#list + 1] = b
+    end
+    table.sort(list, function(a, b) return a.taken_at < b.taken_at end)
+    open[low] = { held = list }
+    for n, b in ipairs(list) do
+        local hours = math.max(0, math.floor((K.HOLD_S - (os.time() - b.taken_at)) / 3600))
+        player:GossipMenuAddItem(0, string.format("Abandon: %s, %s (%d h left)", title(b), b.place, hours), 0,
+            K.ABANDON + n)
+    end
+    player:GossipMenuAddItem(0, "Close", 0, K.PAGE_CLOSE)
+    player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
+end
+
+local function take(player, b)
+    local low = player:GetGUIDLow()
+    local n = 0
+    for _ in pairs(held_of(low)) do
+        n = n + 1
+    end
+    if n >= K.HOLD_MAX then
+        player:SendBroadcastMessage("|cffff8040You already carry two bounties.|r")
+        return
+    end
+    local mine = {}
+    for k, v in pairs(b) do
+        mine[k] = v
+    end
+    mine.taken_at = os.time()
+    remember(low, mine)
+    save(low, mine)
+    player:SendBroadcastMessage(string.format("|cffffd000You take the bounty: %s, %s.|r", title(mine), mine.place))
+    send_poi(player)
+    trace("%d takes the bounty on spawn %d (%s)", low, mine.spawn, mine.tier)
+end
+
+local function on_hello(_, player, object)
+    show_board(player, object)
+    return true
+end
+
+local function on_select(_, player, _, _, intid)
+    local low = player:GetGUIDLow()
+    local shown = open[low] or {}
+    if intid == K.PAGE_HELD then
+        show_held(player)
+        return
+    end
+    player:GossipComplete()
+    if intid > K.ABANDON and shown.held then
+        local b = shown.held[intid - K.ABANDON]
+        if b and held_of(low)[b.spawn] then
+            clear(low, b.spawn)
+            player:SendBroadcastMessage(string.format("You abandon the bounty on the %s.", b.name))
+        end
+    elseif intid > K.TAKE and intid < K.ABANDON then
+        local b = shown[intid - K.TAKE]
+        if b and souls_on(player) then
+            take(player, b)
+        end
+    end
+end
+
+-- Arrival and the kill ------------------------------------------------------------------------------
+
+local function find_target(player, b)
+    for _, creature in ipairs(player:GetCreaturesInRange(K.LOOK_YARDS, b.entry) or {}) do
+        if creature:GetDBTableGUIDLow() == b.spawn then
+            return creature
+        end
+    end
+end
+
+local function arrive(player, b, now)
+    local B = bosses()
+    if not B then
+        return
+    end
+    local target = find_target(player, b)
+    if not target or not target:IsAlive() then
+        if now >= (b.dead_told or 0) then
+            b.dead_told = now + K.DEAD_TELL_MS
+            player:SendBroadcastMessage(string.format("|cffff8040Your quarry, the %s, has not returned yet.|r", b.name))
+        end
+        return
+    end
+    local ck = tostring(target:GetGUID())
+    local p = B.promoted[ck]
+    if (p and p.bounty == b.spawn) or target:IsInCombat() then
+        return
+    end
+    if player:IsFriendlyTo(target) then
+        return
+    end
+    p = B.promote(target, b.tier, { affixes = b.affixes })
+    if p then
+        p.bounty = b.spawn
+        player:SendBroadcastMessage(string.format("|cffff8040Your quarry is here: the %s.|r", title(b)))
+        trace("bounty %d promoted as %s for %d", b.spawn, b.tier, player:GetGUIDLow())
+    end
+end
+
+local function pay(player, b)
+    local copper = pay_of(b)
+    player:ModifyMoney(copper)
+    player:SendBroadcastMessage(string.format("|cffffd000Bounty collected on the %s: %s.|r", b.name, money_text(copper)))
+    local B = bosses()
+    if B and type(B.give_catalyst) == "function" then
+        B.give_catalyst(player, "rare")
+        if b.tier == "boss" and math.random() < K.BOSS_LEGENDARY then
+            B.give_catalyst(player, "legendary")
+        end
+    end
+end
+
+local function in_group(killer, player)
+    local ok, yes = pcall(function()
+        local group = killer:GetGroup()
+        return group and group:IsMember(player:GetGUID())
+    end)
+    return ok and yes
+end
+
+local function on_kill(_, killer, killed)
+    if not killed then
+        return
+    end
+    local spawn = killed:GetDBTableGUIDLow()
+    local holders = spawn and by_spawn[spawn]
+    if not holders then
+        return
+    end
+    local near, far = {}, {}
+    for low in pairs(holders) do
+        local player = GetPlayerByGUID(GetPlayerGUID(low))
+        if player and player:IsInWorld() and player:GetMapId() == killed:GetMapId()
+            and (player:GetDistance(killed) <= K.PAY_YARDS or (killer and in_group(killer, player))) then
+            near[#near + 1] = { low = low, player = player }
+        else
+            far[#far + 1] = { low = low, player = player }
+        end
+    end
+    for _, h in ipairs(near) do
+        local b = held[h.low][spawn]
+        clear(h.low, spawn)
+        pay(h.player, b)
+        trace("bounty %d paid to %d", spawn, h.low)
+    end
+    -- With no holder near, someone else took the quarry: every holder loses it. (With one near, the
+    -- far ones keep theirs: it comes back.)
+    if #near == 0 then
+        for _, h in ipairs(far) do
+            local b = held[h.low][spawn]
+            clear(h.low, spawn)
+            if h.player then
+                h.player:SendBroadcastMessage(string.format("|cffff8040Your quarry, the %s, was slain by another.|r",
+                    b.name))
+            end
+        end
+    end
+end
+
+local function on_login(_, player)
+    drop_expired(player)
+    poi_at[player:GetGUIDLow()] = 0
+end
+
+local function on_map_change(_, player)
+    poi_at[player:GetGUIDLow()] = 0
+end
+
+local function scan()
+    spawn_boards()
+    local now = now_ms()
+    for _, player in ipairs(souls_players()) do
+        local low = player:GetGUIDLow()
+        local mine = held[low]
+        if mine and next(mine) and player:IsAlive() then
+            if now >= (poi_at[low] or 0) then
+                send_poi(player)
+            end
+            for _, b in pairs(mine) do
+                if b.map == player:GetMapId() and dist2(player:GetX(), player:GetY(), b.x, b.y) <= K.ARRIVE_YARDS then
+                    arrive(player, b, now)
+                end
+            end
+        end
+    end
+end
+
+find_boards()
+load_held()
+
+RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards }
+
+RegisterGameObjectGossipEvent(K.BOARD_ENTRY, K.GOSSIP_EVENT_ON_HELLO, on_hello)
+RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, on_login)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_MAP_CHANGE, on_map_change)
+CreateLuaEvent(scan, K.SCAN_MS, 0)
+PrintInfo("[souls bounties] loaded: " .. #boards .. " boards")
