@@ -140,3 +140,8 @@ The HELLO is sent as an addon whisper to ourselves (`RW_HELLO_LINE`, prefix `RWC
 `CMSG_RW_MESSAGE`: a server without the channel closes the socket on an unknown opcode. The
 server answer (`SMSG_RW_MESSAGE` HELLO) still opens the channel. `gameplay::rw_hello` stays for
 the tests and a later direct HELLO.
+
+## CI
+
+Landed on main at 307a2cb67 with the server half. CI run 48209362318: success (fmt, check, clippy,
+tests, live-code check). Server patches not compiled; in game unchecked.
