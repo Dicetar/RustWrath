@@ -1,24 +1,41 @@
 # Ranged first impact from the bow hand
 
-Status: in progress
+Status: ready to merge
 Owner: OpenCode / SubQ Savant
 Branch: fix/ranged-bow-hand-origin
 Issue: none
-Next: start the reticle sight and the lock/hip arrival mark at the ranged hand's attachment.
+Next: owner review; nothing left on this branch.
 
 Queue: `docs/2026-12-07-deepseek-queue-2.md`, item 1, revalidated against `origin/main`
-(`4dfb17b14`): still open. `ranged::crosshair` sights the shot from `CHEST_YARDS`, and
-`ranged_stance` marks the arrival at `chest.distance(centre) / speed`, while the arrow the mover
+(`4dfb17b14`): it was still open. `ranged::crosshair` sighted the shot from `CHEST_YARDS`, and
+`ranged_stance` marked the arrival at `chest.distance(centre) / speed`, while the arrow the mover
 flies leaves the shooter's hand.
 
-## Plan
+## What changed
 
-- One origin helper: the hand holding the ranged weapon (a bow in the left hand, every other
-  ranged weapon in the right), posed through `BoneAttach`/`RigPose`/`GlobalTransform`, with
-  the chest above the feet as fallback.
-- `crosshair`'s `flight_strike` sight and `ranged_stance`'s `HIT_MARK` arrival time use it.
-- Focused test: the hand when the body carries it, the chest when not, and which hand each
-  ranged weapon asks for.
+`crates/benilla-souls/src/ranged.rs` only.
 
-Nothing is compiled or run here (no Cargo in the loop): every changed line is checked against
-`origin/main` by source review.
+- `ranged_hand`: the hand a ranged weapon hangs in, from `equipment::resolve`'s placement
+  (`0x611e10`): a bow in the left hand (attach id 2), every other ranged weapon in the right
+  (id 1). The ids are the `entities::equipment::attach_id` values, restated here because that
+  module is crate-private.
+- `attach_point`: a unit's attachment world point, posed through `BoneAttach`'s bone and
+  offset with `RigPose::posed_point`, reading `Transform` for a rig rooted on the unit itself
+  (as `overhead_anchor` does, since the propagated `GlobalTransform` is a frame late).
+- `shot_origin`: that hand point, or the chest above the feet (`CHEST_YARDS`) when the body
+  carries no such point (or no pose/transform).
+- `crosshair` uses it for the `flight_strike` sight (`from`), and `ranged_stance` uses it for
+  the shot's start (`shot_at`): the arrival mark `shot_at.distance(centre) / speed`, and the
+  hip pick, homing line of sight, manual-aim line and unguided fallback that shared the same
+  chest point.
+
+## Checks
+
+- `rustfmt --edition 2021 --check crates/benilla-souls/src/ranged.rs`: clean after formatting.
+- Source review against `origin/main`: `BoneAttach::points` is `HashMap<u16, (u16, Vec3)>`,
+  `RigPose::posed_point(&GlobalTransform, u16, Vec3) -> Option<Vec3>`, and `attach_id` has
+  `HAND_RIGHT = 1`, `HAND_LEFT = 2`.
+- Focused tests added: `a_shot_starts_at_the_hand_else_the_chest` (the origin choice) and
+  `the_bow_hand_is_the_left_one` (which hand each ranged weapon asks for).
+- Not compiled, not run: no Cargo, client or server in this loop.
+- CI: not run yet.

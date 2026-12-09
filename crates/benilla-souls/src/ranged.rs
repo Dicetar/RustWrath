@@ -792,6 +792,67 @@ fn crosshair_aims(souls: &SoulsState, er: &ErControls) -> bool {
     may_aim(souls, er) && benilla_app::live::var(AIMING, false)
 }
 
+/// The attach-point ids of the hands (`entities::equipment::attach_id`): the right hand is 1,
+/// the left 2.
+const HAND_RIGHT: u16 = 1;
+const HAND_LEFT: u16 = 2;
+
+/// The hand a ranged weapon hangs in (`0x611e10`): a bow in the left, every other ranged
+/// weapon in the right.
+fn ranged_hand(ranged: Option<(u8, u8)>) -> u16 {
+    if ranged == Some((ITEM_CLASS_WEAPON, BOW)) {
+        HAND_LEFT
+    } else {
+        HAND_RIGHT
+    }
+}
+
+/// The world point of `unit`'s attachment `attach_id`, posed through its [`BoneAttach`] bone
+/// and offset; `None` when the body carries no such point or no pose.
+fn attach_point(
+    unit: Entity,
+    tf: &Transform,
+    anchors: &Query<&BoneAttach>,
+    poses: &Query<&benilla_world::rig_anim::RigPose>,
+    globals: &Query<&GlobalTransform>,
+    attach_id: u16,
+) -> Option<Vec3> {
+    let &(bone, offset) = anchors.get(unit).ok()?.points.get(&attach_id)?;
+    let pose = poses.get(unit).ok()?;
+    let own;
+    // The rig root is the unit itself for a streamed body: its frame comes from `tf`, not the
+    // `GlobalTransform` Bevy propagates a frame late (as [`overhead_anchor`] reads it).
+    let root = if pose.joints_root == unit {
+        own = GlobalTransform::from(*tf);
+        &own
+    } else {
+        globals.get(pose.joints_root).ok()?
+    };
+    pose.posed_point(root, bone, offset)
+}
+
+/// Where a shot starts for the sight and the arrival mark: the ranged weapon's hand point,
+/// else the chest above `feet` ([`CHEST_YARDS`]).
+fn shot_origin(
+    unit: Entity,
+    tf: Option<&Transform>,
+    anchors: &Query<&BoneAttach>,
+    poses: &Query<&benilla_world::rig_anim::RigPose>,
+    globals: &Query<&GlobalTransform>,
+    ranged: Option<(u8, u8)>,
+    feet: Vec3,
+) -> Vec3 {
+    shot_start(
+        tf.and_then(|tf| attach_point(unit, tf, anchors, poses, globals, ranged_hand(ranged))),
+        feet,
+    )
+}
+
+/// [`shot_origin`]'s choice alone: the hand point when the body has it, else the chest.
+fn shot_start(hand: Option<Vec3>, feet: Vec3) -> Vec3 {
+    hand.unwrap_or(feet + Vec3::Y * CHEST_YARDS)
+}
+
 /// The progress of the draw being held at time `t`, 0 to 1; `None` with no draw held.
 fn draw_now(t: f32) -> Option<f32> {
     let draw = benilla_app::live::var(DRAW, BowDraw::default());
@@ -850,7 +911,7 @@ pub(super) fn crosshair(
     player: Res<Player>,
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     aim: (Units, RelationWorld),
-    me: Query<(&Wielded, &ObjectStore), With<SelfPlayer>>,
+    me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
     items: Res<Items>,
     scenery: bolts::Scenery,
     heads: (
@@ -913,8 +974,22 @@ pub(super) fn crosshair(
         let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
         let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
         let thick = config.live_number("shot_body", SHOT_BODY_YARDS);
-        let chest = player.pos + Vec3::Y * CHEST_YARDS;
-        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
+        // The shot starts at the ranged hand, the chest when the body carries no such point,
+        // not at the camera: [`shot_origin`].
+        let from =
+            me.single()
+                .ok()
+                .map_or(player.pos + Vec3::Y * CHEST_YARDS, |(unit, wielded, _)| {
+                    shot_origin(
+                        unit,
+                        transforms.get(unit).ok(),
+                        &attach,
+                        &poses,
+                        &globals,
+                        wielded.ranged,
+                        player.pos,
+                    )
+                });
         let bodies = aim_bodies(&units, &relations, player.pos, reach);
         let body_at = crosshair_pick(
             origin,
@@ -928,7 +1003,7 @@ pub(super) fn crosshair(
             .first_hit(from, from + dir * reach, 0.05, 0.0)
             .map(|point| point.distance(from));
         let toward = aim_toward(from, dir, reach, [scenery_at, body_at]);
-        let (speed, gravity) = me.single().map_or((90.0, 0.0), |(wielded, store)| {
+        let (speed, gravity) = me.single().map_or((90.0, 0.0), |(_, wielded, store)| {
             launch(
                 &config,
                 wielded.ranged,
@@ -953,7 +1028,7 @@ pub(super) fn crosshair(
                 Some((feet, top.y - feet.y, radius))
             })
             .collect();
-        flight_strike(chest, toward, speed, gravity, reach, &capsules).is_some_and(|(_, path)| {
+        flight_strike(from, toward, speed, gravity, reach, &capsules).is_some_and(|(_, path)| {
             path.windows(2).enumerate().all(|(leg, ends)| {
                 let start_slack = if leg == 0 { 0.05 } else { 0.0 };
                 scenery
@@ -1020,6 +1095,12 @@ pub(super) fn ranged_stance(
         Query<&FlyCam>,
         Query<&GlobalTransform, With<WorldCamera>>,
         bolts::Scenery,
+    ),
+    rig: (
+        Query<&Transform>,
+        Query<&BoneAttach>,
+        Query<&benilla_world::rig_anim::RigPose>,
+        Query<&GlobalTransform>,
     ),
     me: Query<
         (
@@ -1356,7 +1437,22 @@ pub(super) fn ranged_stance(
     }
     let (units, relations, selection) = aim;
     let camera = world_camera.single().ok();
-    let chest = player.pos + Vec3::Y * CHEST_YARDS;
+    // Where the shot starts: the ranged hand, the chest when the body carries no such point.
+    let (transforms, anchors, poses, globals) = rig;
+    let shot_at =
+        me.single()
+            .ok()
+            .map_or(player.pos + Vec3::Y * CHEST_YARDS, |(unit, wielded, ..)| {
+                shot_origin(
+                    unit,
+                    transforms.get(unit).ok(),
+                    &anchors,
+                    &poses,
+                    &globals,
+                    wielded.ranged,
+                    player.pos,
+                )
+            });
     // Manual aim reaches past the weapon's base range; the hip and a chosen enemy do not.
     let aimed = crosshair_aims(&souls, &er);
     let base = config.live_number("shot_range", RANGE_YARDS);
@@ -1402,7 +1498,7 @@ pub(super) fn ranged_stance(
             cam.rotation(),
             zone,
             bodies.iter().copied().filter(|&(_, feet, radius)| {
-                scenery.struck(chest, body_centre(feet, radius)).is_none()
+                scenery.struck(shot_at, body_centre(feet, radius)).is_none()
             }),
         )
     });
@@ -1498,7 +1594,7 @@ pub(super) fn ranged_stance(
     if let Some(cam) = camera.filter(|_| aimed) {
         let (origin, dir) = (cam.translation(), *cam.forward());
         // From where the line passes the body, not from the camera behind it.
-        let from = origin + dir * (chest - origin).dot(dir).max(0.0);
+        let from = origin + dir * (shot_at - origin).dot(dir).max(0.0);
         let far = from + dir * reach;
         let scenery_at = scenery
             .first_hit(from, far, 0.05, 0.0)
@@ -1519,7 +1615,7 @@ pub(super) fn ranged_stance(
         Some((unit, guid, body_centre(feet, radius)))
     });
     if let Some((unit, guid, centre)) = body {
-        if scenery.struck(chest, centre).is_none() {
+        if scenery.struck(shot_at, centre).is_none() {
             fly(&mut commands, bolts::ArrowAim::Unit(unit), 0);
             // It homes, so it lands: marked on the reticle when its flight is over, which
             // begins when the fire clip lets the arrow go.
@@ -1527,7 +1623,7 @@ pub(super) fn ranged_stance(
             benilla_app::live::set_var(
                 HIT_MARK,
                 HitMark {
-                    at: Some(t + release + chest.distance(centre) / speed),
+                    at: Some(t + release + shot_at.distance(centre) / speed),
                     head: false,
                 },
             );
@@ -1546,7 +1642,7 @@ pub(super) fn ranged_stance(
                 Ok(cam) if er.free_camera => cam.yaw(),
                 _ => player.facing(),
             };
-            chest + yaw_dir(yaw) * reach
+            shot_at + yaw_dir(yaw) * reach
         }
     };
     let token = loose_toward(&mut commands, toward);
@@ -2339,5 +2435,26 @@ mod tests {
             &bodies,
         );
         assert!(flat.is_some());
+    }
+
+    /// A shot starts at the hand when the body carries that attachment, else at the chest
+    /// above the feet: the choice the sight and the arrival mark share.
+    #[test]
+    fn a_shot_starts_at_the_hand_else_the_chest() {
+        let feet = Vec3::new(3.0, 4.0, 5.0);
+        let hand = Vec3::new(3.4, 5.1, 5.2);
+        assert_eq!(shot_start(Some(hand), feet), hand);
+        assert_eq!(shot_start(None, feet), feet + Vec3::Y * CHEST_YARDS);
+    }
+
+    /// A bow hangs in the left hand, every other ranged weapon in the right (`0x611e10`); an
+    /// empty slot asks for the right one, which the chest falls back from anyway.
+    #[test]
+    fn the_bow_hand_is_the_left_one() {
+        assert_eq!(ranged_hand(Some((ITEM_CLASS_WEAPON, BOW))), HAND_LEFT);
+        for ranged in [GUN, THROWN, CROSSBOW, WAND] {
+            assert_eq!(ranged_hand(Some((ITEM_CLASS_WEAPON, ranged))), HAND_RIGHT);
+        }
+        assert_eq!(ranged_hand(None), HAND_RIGHT);
     }
 }
