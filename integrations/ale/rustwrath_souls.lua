@@ -122,6 +122,17 @@ K.START_SLACK_YARDS = 0.3       -- a strike starts (and reaches) this far past t
 -- archers stood at range doing nothing (owner, 2026-12-08: "enemy axe throwers not working").
 -- Farther than this past its melee range it is let off, and pacified again as it comes back.
 K.RANGED_FREE_YARDS = 3.0
+-- A ranged creature (a bow, gun or thrown weapon in its equipment, or a SmartAI cast at range)
+-- caught in melee hops back out of it (owner, 2026-12-09: new features while away), then is let
+-- off the pacify and shoots again. ESTIMATE: the hop's length and speeds, the chance a creature
+-- takes it when the player closes in, and the wait before the next one.
+K.KITE_HOP_YARDS = 7
+K.KITE_SPEED_XY = 14
+K.KITE_SPEED_Z = 5
+K.KITE_CHANCE = 0.6
+K.KITE_COOLDOWN_MIN_MS = 8000
+K.KITE_COOLDOWN_MAX_MS = 14000
+K.KITE_RETRY_MS = 3000          -- a roll that keeps it in place is taken again after this
 K.VERDICT_GRACE_MS = 500        -- wait this long past the windup for the client's verdict
 K.CONE_HALF_RADIANS = math.pi / 3   -- decision 16: a 120 degree frontal cone
 K.GUARD_TAKEN_NO_SHIELD = 0.4   -- ESTIMATE: a weapon guard lets 40 % through; a shield none
@@ -2460,6 +2471,43 @@ local function on_damage_dealt(event, player, target, damage)
     return boosted
 end
 
+-- Whether creature `entry` fights at range: a ranged weapon in its equipment, or a SmartAI spell
+-- cast on a range event that begins at least 5 yd out. Read once an entry.
+RUSTWRATH_SOULS.ranged_entries = RUSTWRATH_SOULS.ranged_entries or {}
+local function ranged_entry(entry)
+    local known = RUSTWRATH_SOULS.ranged_entries[entry]
+    if known ~= nil then
+        return known
+    end
+    local ranged = WorldDBQuery(string.format(
+        "SELECT 1 FROM creature_equip_template WHERE CreatureID = %d AND ItemID3 > 0 LIMIT 1", entry)) ~= nil
+    if not ranged then
+        ranged = WorldDBQuery(string.format("SELECT 1 FROM smart_scripts WHERE entryorguid = %d AND "
+            .. "source_type = 0 AND event_type = 9 AND action_type = 11 AND event_param5 >= 5 LIMIT 1",
+            entry)) ~= nil
+    end
+    RUSTWRATH_SOULS.ranged_entries[entry] = ranged
+    return ranged
+end
+
+-- A ranged creature in melee with `victim` hops back K.KITE_HOP_YARDS, away from it, when its
+-- roll says so. Returns true when it hopped.
+local function kite(creature, ck, m, victim, now)
+    m.kite_at = now + K.KITE_RETRY_MS
+    if math.random() >= K.KITE_CHANCE then
+        return false
+    end
+    local away = creature:GetAngle(victim) + math.pi - creature:GetO()
+    local x, y, z = creature:GetRelativePoint(K.KITE_HOP_YARDS, away)
+    if not x then
+        return false
+    end
+    creature:MoveJump(x, y, z, K.KITE_SPEED_XY, K.KITE_SPEED_Z)
+    m.kite_at = now + math.random(K.KITE_COOLDOWN_MIN_MS, K.KITE_COOLDOWN_MAX_MS)
+    trace("%s hops back from %s", ck, key(victim:GetGUID()))
+    return true
+end
+
 local function adopt(creature, now)
     local ck = key(creature:GetGUID())
     if managed[ck] then
@@ -2548,6 +2596,11 @@ local function tick()
                     if (judged and now >= strike.resolve_at) or now >= strike.resolve_at + K.VERDICT_GRACE_MS then
                         resolve_strike(creature, ck, m, now)
                     end
+                elseif now >= (m.kite_at or 0) and distance <= reach + K.START_SLACK_YARDS
+                    and not creature:IsCasting() and ranged_entry(creature:GetEntry())
+                    and kite(creature, ck, m, victim, now) then
+                    -- Hopped: no strike from here; out of reach it is let off the pacify.
+                    m.next_at = math.max(m.next_at, now + 1000)
                 elseif now >= m.next_at then
                     local casting = creature:IsCasting()
                     if not casting and distance <= reach + K.START_SLACK_YARDS then
