@@ -433,7 +433,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let name = match lua.coerce_string(name)? {
-                Some(s) => s.to_string_lossy().into_owned(),
+                Some(s) => s.to_string_lossy(),
                 None => return Ok(()),
             };
             if name.is_empty() {
@@ -468,7 +468,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let name = match lua.coerce_string(name)? {
-                Some(s) => s.to_string_lossy().into_owned(),
+                Some(s) => s.to_string_lossy(),
                 None => return Ok(()),
             };
             if name.is_empty() {
@@ -503,7 +503,7 @@ pub(crate) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let name = match lua.coerce_string(name)? {
-                Some(s) => s.to_string_lossy().into_owned(),
+                Some(s) => s.to_string_lossy(),
                 None => return Ok(()),
             };
             if name.is_empty() {
