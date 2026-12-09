@@ -981,6 +981,13 @@ fn resolve_slot(
             ..Default::default()
         });
     }
+    for line in crate::weapon_skills::tooltip_lines(guid) {
+        enchant_lines.push(benilla_ui::script::EnchantView {
+            slot: crate::items::AFFIX_FIRST_SLOT,
+            name: line,
+            ..Default::default()
+        });
+    }
     let gift_creator = crate::items::gift_creator_name_item(read, names);
     let (creator_guid, gift_creator_guid) = crate::items::creator_guids_item(read);
     let field_duration = read.duration().unwrap_or(0);
