@@ -602,6 +602,12 @@ impl SoulsLink {
             .push(format!("ARROW\t{guid}\t{}\t{id}", u8::from(head)));
     }
 
+    /// `count` stuck arrows were walked over and picked up (`PICKUP`): the script gives some of
+    /// the ammunition the player's shots spent back.
+    pub(super) fn pickup(&mut self, count: u32) {
+        self.outbox.push(format!("PICKUP\t{count}"));
+    }
+
     pub(super) fn critical(&mut self, guid: u64, back: bool) {
         let suffix = if back { "\tback" } else { "" };
         self.outbox.push(format!("CRIT\t{guid}{suffix}"));

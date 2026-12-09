@@ -259,6 +259,9 @@ K.PLAYER_AMMO_ID = 6 + 0x8E + 0x41A  -- AzerothCore UpdateFields.h
 K.AMMO_SUBCLASS = { [2] = true, [3] = true, [18] = true }
 K.SHOT_SPENDS_AMMO = true
 K.SHOT_NEEDS_AMMO = false
+-- ESTIMATE: an arrow or bullet the client says was picked up (PICKUP: walked over where it stuck)
+-- gives one back at this chance, and never more than the shots spent since login.
+K.AMMO_RECOVER_CHANCE = 0.6
 K.SCHOOL_ARCANE = 6               -- a wand whose school cannot be read strikes as this
 -- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
 -- client's manual aim) five times that (owner, 2026-12-06). Both doubled 2026-12-08 (owner): the
@@ -1799,7 +1802,7 @@ end
 
 -- Spend one of `player`'s selected arrows or bullets on a shot of the ranged-slot weapon.
 -- Returns false when the shot must be refused for want of them (K.SHOT_NEEDS_AMMO), else true.
-local function spend_ammo(player)
+local function spend_ammo(player, state)
     if not K.SHOT_SPENDS_AMMO then
         return true
     end
@@ -1810,10 +1813,35 @@ local function spend_ammo(player)
     local entry = player:GetUInt32Value(K.PLAYER_AMMO_ID) or 0
     if entry > 0 and (player:GetItemCount(entry) or 0) > 0 then
         player:RemoveItem(entry, 1)
+        state.ammo_spent = (state.ammo_spent or 0) + 1
+        state.ammo_entry = entry
         return true
     end
     trace("shot %s: no ammunition selected or left", K.SHOT_NEEDS_AMMO and "refused" or "flies")
     return not K.SHOT_NEEDS_AMMO
+end
+
+-- PICKUP <count>: the client walked over that many stuck arrows and took them up. Each gives
+-- back one of the ammunition last spent, at K.AMMO_RECOVER_CHANCE, up to what was spent.
+local function on_pickup(player, state, fields)
+    local count = math.max(0, math.min(50, math.floor(tonumber(fields[2]) or 0)))
+    local entry = state.ammo_entry
+    if count == 0 or not entry or not player:IsAlive() then
+        return
+    end
+    local back = 0
+    for _ = 1, count do
+        if (state.ammo_spent or 0) <= back then
+            break
+        end
+        if math.random() < K.AMMO_RECOVER_CHANCE then
+            back = back + 1
+        end
+    end
+    if back > 0 and player:AddItem(entry, back) then
+        state.ammo_spent = state.ammo_spent - back
+    end
+    trace("picked up %d arrow(s): %d back of item %d", count, back, entry)
 end
 
 -- The unit `guid_key` names among those `player` may attack within `reach` yards, alive.
@@ -1847,7 +1875,7 @@ local function on_shot(player, state, fields)
         trace("shot refused: %s is no living attackable unit within %d yd", tostring(fields[2]), reach)
         return
     end
-    if not spend_ammo(player) then
+    if not spend_ammo(player, state) then
         return
     end
     local last = state.shot_at
@@ -1890,7 +1918,7 @@ local function on_loose(player, state, fields)
     if not now then
         return
     end
-    if not spend_ammo(player) then
+    if not spend_ammo(player, state) then
         return
     end
     local last = state.shot_at
@@ -2006,6 +2034,8 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         on_loose(sender, state, fields)
     elseif state and verb == "ARROW" then
         on_arrow(sender, state, fields)
+    elseif state and verb == "PICKUP" then
+        on_pickup(sender, state, fields)
     elseif state and verb == "SWING" then
         on_swing(sender, fields)
     elseif state and verb == "VERDICT" then

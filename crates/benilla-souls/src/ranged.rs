@@ -210,6 +210,19 @@ const STUCK_SECONDS: f32 = 300.0;
 const STUCK_CAP: f32 = 40.0;
 /// A stuck arrow this far from the player is gone (another map, or long out of sight), yards.
 const STUCK_FAR_YARDS: f32 = 300.0;
+/// ESTIMATE: a stuck arrow within this many yards of the player's feet across the ground, and
+/// [`PICKUP_HEIGHT_YARDS`] above or below them, is picked up. `[live]` `arrow_pickup_yards`; 0
+/// picks none up.
+const PICKUP_YARDS: f32 = 1.5;
+const PICKUP_HEIGHT_YARDS: f32 = 2.5;
+
+/// Whether a stuck arrow at `at` is within `reach` of the player's feet at `feet`
+/// ([`PICKUP_YARDS`]).
+fn within_pickup(at: Vec3, feet: Vec3, reach: f32) -> bool {
+    reach > 0.0
+        && Vec2::new(at.x - feet.x, at.z - feet.z).length() <= reach
+        && (at.y - feet.y).abs() <= PICKUP_HEIGHT_YARDS
+}
 /// A stuck arrow is this share of its flying size (owner, 2026-12-06: "a bit shorter") and
 /// this share of its length is in what it struck ("stuck at 40% in"). `[live]`
 /// `arrow_stuck_scale`, `arrow_embed`.
@@ -1725,10 +1738,13 @@ pub(super) fn stuck_arrows(
     frames: Query<&GlobalTransform>,
     parts: Query<&Children>,
     bounds: Query<&Aabb>,
+    mut link: ResMut<SoulsLink>,
 ) {
     let now = time.elapsed_secs();
     let life = config.live_number("arrow_stuck_seconds", STUCK_SECONDS);
     let cap = config.live_number("arrows_stuck", STUCK_CAP).max(0.0) as usize;
+    let pickup = config.live_number("arrow_pickup_yards", PICKUP_YARDS);
+    let mut picked = 0_u32;
     let mut kept: Vec<(f32, Entity)> = Vec::new();
     for (entity, mut tf, mut stuck) in &mut arrows {
         // Where it is in the world: its own transform until it rides a bone, which makes that
@@ -1744,6 +1760,20 @@ pub(super) fn stuck_arrows(
             // Placed already. One in a unit is carried by the rig, and goes with the unit.
             if stuck.host.is_some_and(|host| !hosts.contains(host)) {
                 commands.entity(entity).despawn();
+                continue;
+            }
+            // Walked over: picked up (owner, 2026-12-09: shots spend ammunition now), from
+            // scenery or from a body that has died. The script gives some of them back.
+            let free = stuck.host.is_none_or(|host| {
+                hosts
+                    .get(host)
+                    .ok()
+                    .and_then(|(_, _, store)| store)
+                    .is_some_and(|store| store.0.unit_health() == Some(0))
+            });
+            if free && within_pickup(at, player.pos, pickup) {
+                commands.entity(entity).despawn();
+                picked += 1;
                 continue;
             }
             kept.push((stuck.born, entity));
@@ -1861,6 +1891,10 @@ pub(super) fn stuck_arrows(
         for &(_, entity) in &kept[..kept.len() - cap] {
             commands.entity(entity).despawn();
         }
+    }
+    if picked > 0 {
+        info!("souls ranged: picked up {picked} arrow(s)");
+        link.pickup(picked);
     }
 }
 
