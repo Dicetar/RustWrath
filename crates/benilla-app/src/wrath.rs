@@ -5561,6 +5561,11 @@ fn wrath_wm_action_intake(
 /// resource, so a live patch can change the routing body without a restart.
 static RW_CHANNEL_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// The channel's opening line, an addon whisper to ourselves: prefix `RWCHAN`, `HELLO`, client
+/// feature bits (none yet). `integrations/ale/rustwrath_rw_channel.lua` answers it on a server
+/// with the channel; elsewhere it is an ignored addon line.
+const RW_HELLO_LINE: &str = "RWCHAN\tHELLO\t0";
+
 /// The RustWrath addon prefixes our server's own scripts answer, split from `text` as
 /// `prefix` TAB `message`. `None` for any other addon line, which keeps its own lane.
 fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
@@ -19131,15 +19136,24 @@ fn run_recorded_session(
                     }
                 }
                 if p.opcode == benilla_protocol_wrath::opcode::SMSG_LOGIN_VERIFY_WORLD {
-                    // The RustWrath channel (S02-01) starts here: the login world is established
-                    // and the session is in world, so one HELLO is safe. The server answers with
-                    // its own HELLO; until that answer (or against a server without the opcode)
-                    // addon lines keep the whisper lane and nothing else changes.
-                    recorder.send(
-                        &mut world,
-                        benilla_protocol_wrath::opcode::CMSG_RW_MESSAGE,
-                        &gameplay::rw_hello(0),
-                    )?;
+                    // The RustWrath channel (S02-01) starts here, with a HELLO sent as an addon
+                    // whisper to ourselves (`RWCHAN` TAB `HELLO` TAB features). Every server
+                    // accepts that line; a server with the channel answers with its
+                    // `SMSG_RW_MESSAGE` HELLO and only then do we use `CMSG_RW_MESSAGE`. A server
+                    // without it closes the socket on any opcode past its table
+                    // (`WorldSocket.h` `IsValidOpcode`), so `CMSG_RW_MESSAGE` is never sent first.
+                    let name = feed
+                        .player_name
+                        .lock()
+                        .ok()
+                        .and_then(|pair| pair.as_ref().map(|(_, name)| name.clone()));
+                    if let Some(name) = name {
+                        recorder.send(
+                            &mut world,
+                            benilla_protocol_wrath::opcode::CMSG_MESSAGECHAT,
+                            &gameplay::message_chat(0x07, u32::MAX, Some(&name), RW_HELLO_LINE),
+                        )?;
+                    }
                 }
             }
             Err(e) if benilla_protocol_wrath::world::is_idle(&e) => {}

@@ -133,3 +133,10 @@ No changes outside these three files. `integrations/ale/rustwrath_alchemy*.lua` 
 5. Ask for a long row (`rw_native_send_row`, ~2 KB) and check it arrives whole; a 300-byte row
    proves the 255-byte cap is gone. If the server asks for a reply, the Forge panel's answer must
    arrive as `CMSG_RW_MESSAGE` (0x520) rather than `CMSG_MESSAGECHAT` in a packet log.
+
+## Coordinator change (2026-12-09)
+
+The HELLO is sent as an addon whisper to ourselves (`RW_HELLO_LINE`, prefix `RWCHAN`) instead of
+`CMSG_RW_MESSAGE`: a server without the channel closes the socket on an unknown opcode. The
+server answer (`SMSG_RW_MESSAGE` HELLO) still opens the channel. `gameplay::rw_hello` stays for
+the tests and a later direct HELLO.
