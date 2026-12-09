@@ -17,6 +17,8 @@ on:
       - 'integrations/ale/**'
       - 'integrations/native/**'
       - 'integrations/sql/**'
+      # Our AzerothCore module and core/mod-ale patches (S01): built with the server, by hand.
+      - 'integrations/server/**'
       - 'tools/live-code/**'
   pull_request:
   workflow_dispatch:
