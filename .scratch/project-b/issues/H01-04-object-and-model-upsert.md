@@ -1,7 +1,7 @@
 # H01-04 — Live `gameobject_template` and `creature_template_model` upsert
 
-Status: ready-for-agent. Priority: P0 (series H01, see H01-01).
-Blocked by: H01-01, H01-02. Runs in parallel with H01-03, H01-05 and H01-06. It owns
+Status: accepted live 2026-12-07; BridgeLab v5 source/load evidence for the object and creature-model arms is recorded in `handoffs/2026-12-03-h01-finish.md` and `integrations/native/rw_native/README.md`. Priority: P0 (series H01, see H01-01).
+Blocked by: owner follow-up only if replacement semantics change. Runs in parallel with H01-03, H01-05 and H01-06. It owns
 `gameobject_template.cpp` and `creature_model.cpp` in the DLL.
 
 ## Goal

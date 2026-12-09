@@ -1,9 +1,6 @@
 # H01-01 — Live native loader for the worldserver (gate)
 
-Status: ready-for-agent. **Priority: P0, the owner's top priority** (2026-12-02: "make it
-hotpatchable"). Series H01 makes the world-DB tables that the running worldserver only reads at
-startup loadable live, so new content (items, objects, models, spells, enchants) never waits for a
-restart. This ticket is the gate: every other H01 ticket needs its loader.
+Status: accepted live 2026-12-07 (BridgeLab v5/v6/v7 evidence in the 2026-12-03 finish handoff and `integrations/native/rw_native/README.md`). **Priority: P0, the owner's top priority** (2026-12-02: "make it hotpatchable"). Series H01 makes the world-DB tables that the running worldserver only reads at startup loadable live, so new content (items, objects, models, spells, enchants) never waits for a restart. This ticket is the gate: every other H01 ticket needs its loader.
 Blocked by: nothing. Runs in parallel with H01-02.
 
 ## Why

@@ -1,6 +1,6 @@
 # H01-05 — Live `spell_dbc` insert (new spells)
 
-Status: landed with the H01 finish (handoffs/2026-12-03-h01-finish.md); compiled, not loaded. Priority: P0 (series H01, see H01-01). The hardest table in the series.
+Status: accepted live 2026-12-07; BridgeLab v5 live spell insertion and the remaining startup-only limitations are recorded in `handoffs/2026-12-03-h01-finish.md` and `integrations/native/rw_native/CONTRACT.md`. Priority: P0 (series H01, see H01-01). The hardest table in the series.
 Blocked by: H01-01, H01-02. Runs in parallel with H01-03, H01-04 and H01-06. It owns `spell.cpp`
 in the DLL.
 

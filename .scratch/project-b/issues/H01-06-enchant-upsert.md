@@ -1,7 +1,7 @@
 # H01-06 — Live `spellitemenchantment_dbc` insert
 
-Status: ready-for-agent. Priority: P0 (series H01, see H01-01).
-Blocked by: H01-01, H01-02. Runs in parallel with H01-03, H01-04 and H01-05. It owns
+Status: accepted live 2026-12-07; BridgeLab v5 enchant application/tooltip proof and v7 required-level refresh are recorded in `handoffs/2026-12-03-h01-finish.md` and `integrations/native/rw_native/README.md`. Priority: P0 (series H01, see H01-01).
+Blocked by: owner follow-up only if the accepted live contract changes. Runs in parallel with H01-03, H01-04 and H01-05. It owns
 `enchant.cpp` in the DLL.
 
 ## Goal

@@ -1,7 +1,7 @@
 # H01-07 — RustWrath drops cached data on a live-template notice
 
-Status: ready-for-agent. Priority: P0 (series H01, see H01-01).
-Blocked by: H01-02 (the `RWNATIVE` notice format). Doesn't need the DLL; runs in parallel with
+Status: accepted live 2026-12-07; `server_rows.rs` and the `RWROW` handler are landed on `origin/main`, with item/enchant/spell refresh evidence in `handoffs/2026-12-03-h01-finish.md`. Priority: P0 (series H01, see H01-01).
+Blocked by: owner follow-up only for additional server-fed table kinds. Doesn't need the DLL; runs in parallel with
 H01-01 and H01-03 to H01-06. Client-only work in `crates/`.
 
 ## Goal

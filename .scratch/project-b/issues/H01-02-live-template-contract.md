@@ -1,7 +1,7 @@
 # H01-02 — The live-template contract (Lua API and guarantees)
 
-Status: ready-for-agent. Priority: P0 (series H01, see H01-01).
-Blocked by: nothing. Runs in parallel with H01-01. H01-03 to H01-08 code against this contract.
+Status: active and landed 2026-12-07; contract is present at `integrations/native/rw_native/CONTRACT.md` and is cited by the landed H01 implementation. Priority: P0 (series H01, see H01-01).
+Blocked by: owner live follow-up for any contract changes. Runs in parallel with H01-01. H01-03 to H01-08 code against this contract.
 
 ## Goal
 
