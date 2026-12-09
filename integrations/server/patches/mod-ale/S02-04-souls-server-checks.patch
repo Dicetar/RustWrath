@@ -1,13 +1,15 @@
-From b0004003e06c29571d9c297ae13020ad9b95fc6e Mon Sep 17 00:00:00 2001
+From 95b7a419e8e65b7a61bc94b15bf15e8fbe6b38f9 Mon Sep 17 00:00:00 2001
 From: Dicetar <Dicetar@gmail.com>
 Date: Wed, 9 Dec 2026 16:37:59 +0100
 Subject: [PATCH] S02-04: the RWSouls player methods
 
+InRWSoulsIFrames takes an optional timestamp (GetCurrTime, the getMSTime clock) so the
+Lua can judge the i-frame window at a strike's deadline instead of at verdict arrival.
 ---
  src/LuaEngine/LuaFunctions.cpp        |   9 ++
- src/LuaEngine/methods/PlayerMethods.h | 155 ++++++++++++++++++++++++++
+ src/LuaEngine/methods/PlayerMethods.h | 166 ++++++++++++++++++++++++++
  src/LuaEngine/methods/UnitMethods.h   |   6 +-
- 3 files changed, 167 insertions(+), 3 deletions(-)
+ 3 files changed, 178 insertions(+), 3 deletions(-)
 
 diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
 index 12eea94..f59a9b1 100644
@@ -30,7 +32,7 @@ index 12eea94..f59a9b1 100644
      { "LearnSpell", &LuaPlayer::LearnSpell },
      { "LearnTalent", &LuaPlayer::LearnTalent },
 diff --git a/src/LuaEngine/methods/PlayerMethods.h b/src/LuaEngine/methods/PlayerMethods.h
-index 3a72683..f382ec5 100644
+index 3a72683..1ebf8d5 100644
 --- a/src/LuaEngine/methods/PlayerMethods.h
 +++ b/src/LuaEngine/methods/PlayerMethods.h
 @@ -11,6 +11,7 @@
@@ -41,7 +43,7 @@ index 3a72683..f382ec5 100644
  
  /***
   * Inherits all methods from: [Object], [WorldObject], [Unit]
-@@ -3590,6 +3591,160 @@ namespace LuaPlayer
+@@ -3590,6 +3591,171 @@ namespace LuaPlayer
          return 1;
      }
  
@@ -123,13 +125,24 @@ index 3a72683..f382ec5 100644
 +    }
 +
 +    /**
-+     * Whether the [Player] is inside a roll's server i-frame window right now.
++     * Whether the [Player] was inside a roll's server i-frame window: at `when`, or right now
++     * without it. A strike's verdict passes the strike's deadline, so a verdict that arrives
++     * late is judged at the time the blow landed, not when its message did.
 +     *
++     * @param uint32 when = now : GetCurrTime ms (the server's getMSTime clock)
 +     * @return bool inIFrames
 +     */
 +    int InRWSoulsIFrames(lua_State* L, Player* player)
 +    {
-+        ALE::Push(L, RustWrath::Souls::Instance().InIFrames(player));
++        if (lua_isnoneornil(L, 2))
++        {
++            ALE::Push(L, RustWrath::Souls::Instance().InIFrames(player));
++        }
++        else
++        {
++            uint32 when = ALE::CHECKVAL<uint32>(L, 2);
++            ALE::Push(L, RustWrath::Souls::Instance().InIFramesAt(player, when));
++        }
 +        return 1;
 +    }
 +

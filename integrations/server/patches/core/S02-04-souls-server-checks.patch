@@ -1,22 +1,24 @@
-From 4d5d214fdfa505bd24249111dc8a7a9a3132f105 Mon Sep 17 00:00:00 2001
+From 35a6365de78691140d62b609b95c01ad34423686 Mon Sep 17 00:00:00 2001
 From: Dicetar <Dicetar@gmail.com>
 Date: Wed, 9 Dec 2026 16:37:59 +0100
 Subject: [PATCH] S02-04: server-side Souls stamina, i-frames, attack window
  and poise
 
+The dodge verdict is now judged at the strike's deadline (InIFramesAt(strike time)),
+not when the verdict message arrives, which can be up to the verdict grace late.
 ---
- src/server/game/RustWrath/RWSouls.cpp | 259 ++++++++++++++++++++++++++
- src/server/game/RustWrath/RWSouls.h   | 120 ++++++++++++
- 2 files changed, 379 insertions(+)
+ src/server/game/RustWrath/RWSouls.cpp | 263 ++++++++++++++++++++++++++
+ src/server/game/RustWrath/RWSouls.h   | 124 ++++++++++++
+ 2 files changed, 387 insertions(+)
  create mode 100644 src/server/game/RustWrath/RWSouls.cpp
  create mode 100644 src/server/game/RustWrath/RWSouls.h
 
 diff --git a/src/server/game/RustWrath/RWSouls.cpp b/src/server/game/RustWrath/RWSouls.cpp
 new file mode 100644
-index 0000000..3667a4a
+index 0000000..ad107e3
 --- /dev/null
 +++ b/src/server/game/RustWrath/RWSouls.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,263 @@
 +/*
 + * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
 + *
@@ -147,11 +149,15 @@ index 0000000..3667a4a
 +
 +    bool Souls::InIFrames(Player const* player) const
 +    {
++        return InIFramesAt(player, getMSTime());
++    }
++
++    bool Souls::InIFramesAt(Player const* player, uint32 when) const
++    {
 +        Entry const* entry = Find(player);
 +        if (!entry)
 +            return false;
-+        uint32 const now = getMSTime();
-+        return !Before(now, entry->iframeStart) && Before(now, entry->iframeEnd);
++        return !Before(when, entry->iframeStart) && Before(when, entry->iframeEnd);
 +    }
 +
 +    void Souls::Update(Player* player, uint32 diff)
@@ -278,10 +284,10 @@ index 0000000..3667a4a
 +}
 diff --git a/src/server/game/RustWrath/RWSouls.h b/src/server/game/RustWrath/RWSouls.h
 new file mode 100644
-index 0000000..1a82a5c
+index 0000000..38088c8
 --- /dev/null
 +++ b/src/server/game/RustWrath/RWSouls.h
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,124 @@
 +/*
 + * This file is part of the AzerothCore Project. See AUTHORS file for Copyright information
 + *
@@ -351,6 +357,10 @@ index 0000000..1a82a5c
 +
 +        /// Whether the player is inside a roll's i-frame window right now.
 +        [[nodiscard]] bool InIFrames(Player const* player) const;
++
++        /// Whether the player was inside a roll's i-frame window at `when` (getMSTime, the
++        /// same clock as ALE's GetCurrTime): the strike's deadline, not the verdict's arrival.
++        [[nodiscard]] bool InIFramesAt(Player const* player, uint32 when) const;
 +
 +        /// A reported hit against `target`: false outside the attack window, out of range or
 +        /// without stamina. On true it takes the stamina and closes the window.
