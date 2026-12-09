@@ -64,7 +64,52 @@ Only the owner drives combat. Confirm Firna is the intended character and the sc
 ### 7. Reload and Souls world checks (separate from alpha gate)
 
 1. **Issue 31 and 15 C1 reload:** only in an authorized developer session on the `dev` profile with a test asset and Lua behavior already staged through the documented revision path; do not edit the packaged candidate or claim native dylib swapping. **Pass:** same client session shows the selected asset and Lua behavior change; invalid input/rollback returns to the prior revision and trace names revision/scope. **Fail:** stale asset cache, partial Lua reload, no rollback or restart required. **Keep:** `dx.log`, launcher `launch.txt`, `latest-diagnostics.md`/`latest-tickets.md`, and private before/after revision note. **Tickets:** 31 visible asset/Lua proof; 15 C1 proof. This is separate and should be scheduled only if it does not compromise the alpha candidate.
-2. **Souls world fixes (not ranged combat):** on a suitable authorized Souls session, confirm lock-on verdicts/sneak flash/world effects reach the client; with stance-broken target off-screen and no riposte prompt, marker stays red on locked target; old effects disappear after map teleport and logout/login. **Pass:** all three behaviors; **fail:** wrong/missing marker, effect delivery failure or stale effects across world scope. **Keep:** private client diagnostics and a concise written scenario/result. **Ticket:** `.scratch/project-b/handoffs/2026-12-06-souls-world-bugs.md`. Leave Souls ranged combat and alchemy out.
+2. **Souls world fixes (not ranged combat):** on a suitable authorized Souls session, confirm lock-on verdicts/sneak flash/world effects reach the client; with stance-broken target off-screen and no riposte prompt, marker stays red on locked target; old effects disappear after map teleport and logout/login. **Pass:** all three behaviors; **fail:** wrong/missing marker, effect delivery failure or stale effects across world scope. **Keep:** private client diagnostics and a concise written scenario/result. **Ticket:** `.scratch/project-b/handoffs/2026-12-06-souls-world-bugs.md`. Souls ranged combat and alchemy are sections 8 and 9.
+
+### 8. Souls ranged combat (separate from the alpha gate)
+
+Only in an authorized developer session with the Souls client; `enemy_projectiles` on for part B.
+Sources: `2026-12-07-souls-ranged-combat.md` ("Not checked in game", "Not done"), `2026-12-07-mob-projectile-polish.md`
+(the in-game list), rules in `docs/architecture/souls-projectile-defence.md`. The numbers are guesses with
+`[live]` settings or script constants.
+
+**A. Your own shots, in Northshire on a wolf or kobold**
+1. Fire at a locked target: the reticle marks the hit, the arrow leaves the bow hand, the number floats. Keep `Server.log`: a draw held about a second reads `drawn 1.00`, and 0.8 of a draw is exactly 1x damage. **Pass:** the number lands where the reticle said; **fail:** arrow and number disagree.
+2. Full draw: flies flatter and farther (hip shots reach about 70 yd, aimed ones 350).
+3. Ammunition: each shot spends one; with none left it still flies. Kill something, then walk over a stuck arrow or a dead body: one arrow comes back, never more than were spent.
+4. Kill a creature: the arrow stays in the part it hit and falls with the body, not floating.
+5. Manual aim (no lock): holdover at range, a body hit and a headshot all land as shown.
+6. Stealth: a swing from crouch that misses keeps you hidden; a hit from hiding is a sneak attack.
+7. Wand: the cast clip plays, the bolt has the wand school's look, and the combat log shows that school.
+
+**B. Against archers and casters**
+1. Sidestep an arrow: it flies past and sticks in the ground or wall behind you.
+2. Sidestep a frostbolt: it flies past and bursts where it hits the ground.
+3. Roll through either: no flinch and no impact on you, it flies on; `Server.log` shows `souls: bolt ... judged dodge`.
+4. Guard facing the archer: block clip, no flinch, the arrow bounces off and lands nearby. Guard facing away: a normal hit.
+5. Take an arrow: it stays in your body, moves with you, and goes after `arrow_stuck_seconds`.
+
+What could look wrong: an arrow poking into the camera; an arrow stuck in the air (transports and some doodads are not in the arrow's scenery yet); a spell whose model name contains "arrow" sticking where it should burst.
+
+**C. Feel (tuning, not pass/fail):** attack speed on the clips, the dodge cancel window, the hip-fire assist zone, the lock's free camera, projectile lead.
+
+**Keep:** the launcher run directory, `latest-diagnostics.md`, `latest-tickets.md`, the `Server.log` shot/strike/bolt lines, and a private note of the scene. No game data in the public repository.
+
+### 9. Alchemy (separate from the alpha gate)
+
+At a cooking fire or an alchemy lab, with the profession and the window. The mock already proves the protocol loop and the Junk Bag cases (`2026-12-09-alchemy-loop.md`); these are the game-only checks (`2026-12-05-alchemy-polish.md`).
+
+1. **Window**: `.alch` opens Cauldron, Still, Notebook and Primer; the reagent slots take a real herb stack and the vessel slot a vial stack; Preview fills and its volatility line matches the Brew's result.
+2. **Primer and tooltips**: the primer lists real herbs; a reagent's tooltip shows essence icons, unknown ones as `?`.
+3. **Distil**: 5 units of one herb at a fire gives an extract and marks that essence with its amount; the 5 units are gone.
+4. **Discovery**: the first brew that forms a new effect says "Discovered: <name>" (and a skill up); the notebook lists it, and still does after a relog.
+5. **Notebook**: save a note on a reagent, relog, and it is still there.
+6. **Volatile**: a Wild catalyst pot previews Volatile, the brew says it misfires, and a use can misfire (an extra effect or a splash at your feet).
+7. **Brew use**: a potion gives its aura icon and announce line; a flask, smoke or trap aims and lands where thrown; the effect does what the line says.
+8. **Sludge**: a deliberately overloaded pot can turn to sludge with a hint, and the sludge item arrives.
+9. **Junk Bag**: with the Junk Bag holding part of a reagent, brew: the Junk Bag part goes first, then the bags; a reagent stack that is exactly enough disappears from both; with the script disabled the brew still works from the bags and the Junk Bag keeps its items.
+
+**Keep:** launcher logs, `latest-diagnostics.md`, and a private note of pot, reagents and result. Ticket 33 (window redesign) is not part of this.
 
 ## Additional owner-gated visible checks (if prerequisites are present)
 
@@ -96,4 +141,4 @@ The scope above folds the designated 2026-12-02 barber, guild bank logs/event lo
 - Ticket 16 receiver handshake/store/stale/disconnect acceptance is **not** an owner-run checklist step: source contract and dated producer note say receiver not exercised. It needs its own authorized receiver integration run. Ticket 17's context fallback/lifecycle needs its own WM-project integration; that repository is read-only here. Both remain open; no WM service is started by this sheet.
 - Ticket 19's missing-route-input refusal, ticket 20's M2 v264/error checks, ticket 20 variant ledger, issue 12 API gap list, ticket 22 generation cleanup, ticket 23 source/tolerance fixes, ticket 28 non-cast `Sent`, and ticket 31 cache/rollback/revision/validation source slices are landed; this sheet only concerns their remaining visible acceptance where applicable.
 - Ticket 15 C1/C2 source slices are landed; C3 dylib swap remains optional/proposed and no dylib swap is tested here. ADR-0002 says `dx` live code patches function bodies and does not provide an ABI/revision/rollback contract for dylib modules; `benilla_app::live` is the patch-proof pattern, not evidence of runtime acceptance. The `Live` path is developer-profile-only and is not required for this packaged alpha run.
-- Not included: Souls ranged combat, Souls alchemy, ticket 33, any actions in excluded server files, and anything requiring a server process/DB operation by this agent. Owner decides if/when such work is scheduled.
+- Sections 8 and 9 now cover Souls ranged combat and alchemy. Not included: ticket 33, any actions in excluded server files, and anything requiring a server process/DB operation by this agent. Owner decides if/when such work is scheduled.
