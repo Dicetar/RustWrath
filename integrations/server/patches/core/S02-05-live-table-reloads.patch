@@ -1,0 +1,39 @@
+From bedc7adc5c23aa712463595ae06f10fdd11203e0 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 16:23:27 +0100
+Subject: [PATCH] feat(Core/Commands): add .reload spell_ranks
+
+---
+ src/server/scripts/Commands/cs_reload.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/server/scripts/Commands/cs_reload.cpp b/src/server/scripts/Commands/cs_reload.cpp
+index e04795f..06385b3 100644
+--- a/src/server/scripts/Commands/cs_reload.cpp
++++ b/src/server/scripts/Commands/cs_reload.cpp
+@@ -158,6 +158,7 @@ public:
+             { "spell_linked_spell",            HandleReloadSpellLinkedSpellCommand,           SEC_ADMINISTRATOR, Console::Yes },
+             { "spell_pet_auras",               HandleReloadSpellPetAurasCommand,              SEC_ADMINISTRATOR, Console::Yes },
+             { "spell_proc",                    HandleReloadSpellProcsCommand,                 SEC_ADMINISTRATOR, Console::Yes },
++            { "spell_ranks",                   HandleReloadSpellRanksCommand,                 SEC_ADMINISTRATOR, Console::Yes },
+             { "spell_scripts",                 HandleReloadSpellScriptsCommand,               SEC_ADMINISTRATOR, Console::Yes },
+             { "spell_target_position",         HandleReloadSpellTargetPositionCommand,        SEC_ADMINISTRATOR, Console::Yes },
+             { "spell_threats",                 HandleReloadSpellThreatsCommand,               SEC_ADMINISTRATOR, Console::Yes },
+@@ -907,6 +908,14 @@ public:
+         return true;
+     }
+ 
++    static bool HandleReloadSpellRanksCommand(ChatHandler* handler)
++    {
++        LOG_INFO("server.loading", "Reloading Spell Rank chains...");
++        sSpellMgr->LoadSpellRanks();
++        handler->SendGlobalGMSysMessage("DB table `spell_ranks` (spell rank chains) reloaded.");
++        return true;
++    }
++
+     static bool HandleReloadSpellBonusesCommand(ChatHandler* handler)
+     {
+         LOG_INFO("server.loading", "Reloading Spell Bonus Data...");
+-- 
+2.41.0.windows.3
+
