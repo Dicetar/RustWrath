@@ -1,0 +1,58 @@
+# Promoted creatures (Souls minibosses)
+
+Owner request 2026-12-09: "world bosses" became minibosses that grow out of ordinary creatures.
+Kept: new attack types, combos, phases by health, roaming, loot. Dropped: arena fog walls. The
+owner's picture: Elden Ring's Night's Cavalry (a visible patroller you choose to engage) and the
+Margit illusion in Leyndell (a sudden ambush). The owner chose a random system over hand-made
+bosses: any creature may step up a tier, each step rarer, with a randomized moveset. Loot ties
+into alchemy. The owner handed every other call to the builder (AFK); those calls are marked
+*builder's call* below.
+
+## What it does
+
+- **Promotion.** A living, attackable, non-friendly creature within 40 yd of a Souls player rolls
+  once per life: common -> rare (6 %), elite (2 %), boss (0.6 %). A creature that is already
+  elite in the DB can only roll boss (3x the chance). Dungeon and world bosses, critters,
+  vendors, pets and summons never roll. *Builder's call:* rolled on approach, not on the first
+  swing, so a roaming boss can be seen and avoided (Night's Cavalry).
+- **What a tier gives.** Body scale x1.15 / x1.3 / x1.5; health x1.5 / x2.5 / x4; stance x1.5 /
+  x2 / x3; blow damage x1.15 / x1.3 / x1.5. Kept modest: Diablo's lesson is that a tougher
+  monster should be one with more moves, not one with mountains of health.
+- **Announcement.** A boss tells nearby Souls players it is there ("A hulking X prowls nearby.").
+- **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat. It
+  returns home on evade as any creature does.
+- **Moves, by category** (Diablo groups monster affixes so bad combinations cannot stack; here a
+  creature draws at most one move from each category):
+  - gap closer: **leap** (a jump onto the target, then a fast slam) or **charge** (a flat dash,
+    then a long thrust);
+  - area: **shockwave** (a slam with +4 yd reach and a long windup);
+  - hold: **grab** (a narrow thrust that, on a hit, stuns 1.5 s and hits for 2x).
+  Rare: one move. Elite: two moves and one combo. Boss: all categories it can roll and two combos.
+- **Combos.** Strings of 2-4 of the three shapes (sweep, thrust, slam) with 250-500 ms gaps:
+  each blow is a normal telegraphed strike, so the client needs nothing new.
+- **Phases (boss).** At 60 % health: stance refills, windups x0.85, it learns one more combo and
+  an emote marks the change. At 30 %: windups x0.75 and blows x1.2.
+- **Loot.** On the kill the killer gets an alchemy catalyst: rare 25 % rare-catalyst, elite one
+  rare catalyst, boss one rare catalyst plus 20 % legendary. A boss also gives one weapon or
+  armour piece from its own loot table (green or better; a level-fitting blue if it has none),
+  with extra enchants. Items looted from a promoted corpse may come twice (elite 30 %, boss 60 %,
+  never quest items) and gain one extra enchant tier per promotion tier.
+
+## How it is built
+
+*Builder's call*, approach A of the three laid out (server-only, reusing the three telegraphs;
+client pass B left for later; C++ promotion C dropped): one new ALE script,
+`integrations/ale/rustwrath_souls_bosses.lua`, live-reloaded, no client build.
+`rustwrath_souls.lua` gains a small hook table, `RUSTWRATH_SOULS.boss`, called (in `pcall`) at
+four points: `adopt` (tier stats), `start_strike` (the plan: kind, windup, reach, weight, combo
+gap), `resolve_strike` (a landed special) and the tick's out-of-reach branch (gap closers).
+Without the boss script the souls script behaves as before. `rustwrath_random_enchants.lua`
+exports its level-safe enchant picker for the loot.
+
+Every change to a creature (scale, max health) is recorded and restored on death and on a
+script reload.
+
+## Left for later
+
+- Client pass: dedicated telegraphs for leap, grab and shockwave, and a tier marker on nameplates.
+- Escort packs (a boss promoting two neighbours as minions, as Diablo's rare packs).
