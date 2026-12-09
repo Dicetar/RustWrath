@@ -90,6 +90,9 @@ local player = object({
 })
 _G.__player = player
 _G.__creature = creature
+-- The mock's unknown methods are stubs, which would make the script's feature check see a
+-- SoulsMeleeHit function on every server; the bottom of the file turns the S01 method on.
+player.SoulsMeleeHit = false
 creature.IsInWorld = function() return true end
 
 dofile(arg and arg[1] or "rustwrath_souls.lua")
@@ -110,7 +113,7 @@ local PREFIX
 for k, v in pairs(RUSTWRATH_SOULS or {}) do end
 local function msg(text) return on_addon(30, player, 7, "RWSOULS", text, player) end
 -- Find the prefix the script uses.
-local src = io.open(arg and arg[1] or "rustwrath_souls.lua"):read("a")
+local src = io.open(arg and arg[1] or "rustwrath_souls.lua"):read("*a")
 PREFIX = src:match('K%.PREFIX%s*=%s*"([^"]+)"')
 msg = function(text) return on_addon(30, player, 7, PREFIX, text, player) end
 local K_WHISPER = tonumber(src:match("K%.CHAT_MSG_WHISPER%s*=%s*(%d+)"))
@@ -452,4 +455,77 @@ assert(#TIMERS == 0, "the dead loose no shot")
 player.IsAlive = function() return true end
 msg("ARROW\t777\t0\t42")
 assert(#CASTS == c + 5, "nor was the dead one's LOOSE kept")
+
+-- The S01 build: a main-hand swing is the server's own auto-attack (Unit:SoulsMeleeHit), so the
+-- core grants its rage, runs its queued strike and procs; the script must do neither again. The
+-- off hand still lands through the strike spell, and a refused native swing falls back to raw
+-- damage.
+local MELEE, POWERS, QUEUED = {}, {}, 0
+player.ModifyPower = function(_, amount) POWERS[#POWERS + 1] = amount end
+player.GetCurrentSpell = function() QUEUED = QUEUED + 1; return nil end
+player.SoulsMeleeHit = function(_, target, damage, crit)
+    MELEE[#MELEE + 1] = { target = target, damage = damage, crit = crit }
+    return true
+end
+NOW = NOW + 6000
+local native_cast = #CASTS
+msg("HIT\t100\t777\t1")
+assert(#MELEE == 1 and MELEE[1].damage == 100 and MELEE[1].crit == false,
+    "the main hand is the native swing: " .. tostring(MELEE[1] and MELEE[1].damage))
+assert(#CASTS == native_cast, "no strike spell when the core swings")
+assert(QUEUED == 0, "the core runs the queued strike, the script does not")
+assert(#POWERS == 0, "the core grants the rage, the script does not")
+NOW = NOW + 1000
+msg("HIT\t100\t777\t1\toff")
+assert(#MELEE == 1 and #CASTS == native_cast + 1 and CASTS[native_cast + 1].spell == 857603,
+    "the off hand stays on the strike spell")
+assert(#POWERS == 1, "the off hand still earns the script's rage")
+-- The script's own crit is doubled before the swing and marked on it.
+FIELDS[6 + 0x8E + 0x371] = 100
+NOW = NOW + 1000
+msg("HIT\t100\t777\t1")
+assert(MELEE[2] and MELEE[2].damage == 200 and MELEE[2].crit == true,
+    "a crit is doubled and told to the core: " .. tostring(MELEE[2] and MELEE[2].damage))
+FIELDS[6 + 0x8E + 0x371] = 0
+-- A core that refuses the swing (stunned, casting, dead target) lands it raw, and the script
+-- grants that hit its own rage.
+player.SoulsMeleeHit = function() return false end
+local raw_before = #RAW
+NOW = NOW + 1000
+msg("HIT\t100\t777\t1")
+assert(#RAW == raw_before + 1, "a refused native swing lands raw: " .. #RAW)
+assert(#POWERS == 2, "and earns the script's rage again")
+player.SoulsMeleeHit = function(_, target, damage, crit) return true end
+
+-- The wand on the S01 build asks DealDamage for the wand's own Shoot spell (item spell 1), so
+-- the bolt procs what a stock Shoot procs; before the build, and with no spell, it stays the
+-- school-only form.
+local CALLS = {}
+player.DealDamage = function(_, _, damage, _, school, spell)
+    CALLS[#CALLS + 1] = { damage = damage, school = school, spell = spell }
+    RAW[#RAW + 1] = damage
+end
+local wand = weapon(19)
+wand.GetEntry = function() return 1942 end
+wand.GetSpellId = function(_, index) return index == 0 and 5019 or 0 end
+RUSTWRATH_SOULS.wand_schools[1942] = 2 -- fire, as item_template dmg_type1 would read
+SLOTS[17] = wand
+ALE_RUSTWRATH_S01 = 1
+NOW = NOW + 6000
+msg("SHOT\t777\t0\t0\t1")
+assert(land() == 1, "the wand bolt lands")
+assert(#CALLS == 1 and CALLS[1].damage == 200 and CALLS[1].school == 2 and CALLS[1].spell == 5019,
+    "the S01 wand asks for its Shoot: " .. tostring(CALLS[1] and CALLS[1].spell))
+ALE_RUSTWRATH_S01 = nil
+NOW = NOW + 6000
+msg("SHOT\t777\t0\t0\t1")
+assert(land() == 1 and CALLS[2] and CALLS[2].school == 2 and CALLS[2].spell == nil,
+    "an older server keeps the school-only form")
+ALE_RUSTWRATH_S01 = 1
+wand.GetSpellId = function() return 0 end
+NOW = NOW + 6000
+msg("SHOT\t777\t0\t0\t1")
+assert(land() == 1 and CALLS[3] and CALLS[3].spell == nil, "a wand with no spell stays school-only")
+ALE_RUSTWRATH_S01 = nil
+SLOTS[17] = weapon(2)
 print("souls shot: all ok")

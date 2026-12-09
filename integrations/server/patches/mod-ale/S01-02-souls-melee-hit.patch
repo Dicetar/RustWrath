@@ -1,0 +1,272 @@
+From e21fa4e214bb1653f5190cebaa86335c24b22bb5 Mon Sep 17 00:00:00 2001
+From: DeepSeek <deepseek@opencode.local>
+Date: Wed, 9 Dec 2026 02:05:31 +0100
+Subject: [PATCH] S01-02: Souls melee as a real swing; DealDamage lands a spell
+ id
+
+Unit:SoulsMeleeHit(target, damage[, critical]) is one main-hand auto-attack swing whose outcome the caller decided: a queued on-next-swing strike replaces it (AttackerStateUpdate's own CheckCast/cast), then a CalcDamageInfo filled like CalculateMeleeDamage with the caller's damage, absorb and resistance through CalcAbsorbResist, and AttackerStateUpdate's tail (AtTargetAttacked, aura interrupts, DealDamageMods, attack-state update, DealMeleeDamage, ProcSkillsAndAuras). Rage, weapon and talent procs, weapon skill-ups and item durability are the core's own. It also raises the core's melee-damage script hook (event 69) on the swing.
+
+DealDamage's spell-id branch dealt 0: SpellNonMeleeDamage starts at 0 and the amount was never written in, and Unit::DealSpellDamage runs no procs. It now uses the spell's attack type and a wand's damage-type school as Spell does, CalculateSpellDamageTaken for absorb/resistance/armour, and the proc flags Spell::prepareDataForTriggerSystem gives it, so a wand's Shoot procs what a stock Shoot procs.
+
+RegisterFunctions sets ALE_RUSTWRATH_S01 = 1 so scripts can tell this build from the one before it.
+---
+ src/LuaEngine/LuaFunctions.cpp      |   7 +
+ src/LuaEngine/methods/UnitMethods.h | 213 +++++++++++++++++++++++++++-
+ 2 files changed, 219 insertions(+), 1 deletion(-)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 36cb209..b0365e3 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -466,6 +466,7 @@ ALERegister<Unit> UnitMethods[] =
+     { "MoveExpire", &LuaUnit::MoveExpire },
+     { "MoveClear", &LuaUnit::MoveClear },
+     { "DealDamage", &LuaUnit::DealDamage },
++    { "SoulsMeleeHit", &LuaUnit::SoulsMeleeHit },
+     { "DealHeal", &LuaUnit::DealHeal },
+     { "AddThreat", &LuaUnit::AddThreat },
+     { "ModifyThreatPct", &LuaUnit::ModifyThreatPct },
+@@ -1992,4 +1993,10 @@ void RegisterFunctions(ALE* E)
+     ALETemplate<long long>::Register(E, "long long", true);
+ 
+     ALETemplate<unsigned long long>::Register(E, "unsigned long long", true);
++
++    // RustWrath S01: a marker scripts read to know this ALE build has Unit:SoulsMeleeHit and a
++    // DealDamage whose spell-id form deals the given damage and runs the spell's procs. Bump the
++    // number for a later server-side batch that changes what a script must know.
++    lua_pushinteger(E->L, 1);
++    lua_setglobal(E->L, "ALE_RUSTWRATH_S01");
+ }
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index 1ded5af..0ac7216 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -2543,13 +2543,224 @@ namespace LuaUnit
+         if (!spellInfo)
+             return 0;
+ 
+-        SpellNonMeleeDamage dmgInfo(unit, target, spellInfo, spellInfo->GetSchoolMask());
++        // The spell hit the core would make of this spell: its attack type (Spell::_Spell,
++        // Spell.cpp:588-616), a wand's own damage type as the school of its Shoot, the absorb,
++        // resistance and armour of CalculateSpellDamageTaken, then the damage, the hit log and
++        // the procs. The damage used to be 0 here: SpellNonMeleeDamage starts at 0 and the
++        // amount was never written into it (Unit.h:509-512).
++        WeaponAttackType attackType = BASE_ATTACK;
++        switch (spellInfo->DmgClass)
++        {
++            case SPELL_DAMAGE_CLASS_MELEE:
++                attackType = spellInfo->HasAttribute(SPELL_ATTR3_REQUIRES_OFF_HAND_WEAPON) ? OFF_ATTACK : BASE_ATTACK;
++                break;
++            case SPELL_DAMAGE_CLASS_RANGED:
++                attackType = spellInfo->IsRangedWeaponSpell() ? RANGED_ATTACK : BASE_ATTACK;
++                break;
++            default:
++                attackType = spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT) ? RANGED_ATTACK : BASE_ATTACK;
++                break;
++        }
++
++        SpellSchoolMask spellSchoolMask = spellInfo->GetSchoolMask();
++        if (attackType == RANGED_ATTACK && unit->IsPlayer() && (unit->getClassMask() & CLASSMASK_WAND_USERS) != 0)
++            if (Item* wand = unit->ToPlayer()->GetWeaponForAttack(RANGED_ATTACK))
++                spellSchoolMask = SpellSchoolMask(1 << wand->GetTemplate()->Damage[0].DamageType);
++
++        SpellNonMeleeDamage dmgInfo(unit, target, spellInfo, spellSchoolMask);
++        unit->CalculateSpellDamageTaken(&dmgInfo, damage, spellInfo, attackType, false);
+         Unit::DealDamageMods(dmgInfo.target, dmgInfo.damage, &dmgInfo.absorb);
+         unit->SendSpellNonMeleeDamageLog(&dmgInfo);
+         unit->DealSpellDamage(&dmgInfo, true);
++
++        // Unit::DealSpellDamage runs no procs, so run them here, with the flags
++        // Spell::prepareDataForTriggerSystem gives this spell (Spell.cpp:2200-2243): a wand's
++        // Shoot then raises what a stock Shoot raises.
++        uint32 procAttacker = PROC_FLAG_NONE;
++        uint32 procVictim = PROC_FLAG_NONE;
++        switch (spellInfo->DmgClass)
++        {
++            case SPELL_DAMAGE_CLASS_MELEE:
++                procAttacker = PROC_FLAG_DONE_SPELL_MELEE_DMG_CLASS
++                    | (attackType == OFF_ATTACK ? PROC_FLAG_DONE_OFFHAND_ATTACK : PROC_FLAG_DONE_MAINHAND_ATTACK);
++                procVictim = PROC_FLAG_TAKEN_SPELL_MELEE_DMG_CLASS;
++                break;
++            case SPELL_DAMAGE_CLASS_RANGED:
++                if (spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT))
++                {
++                    procAttacker = PROC_FLAG_DONE_RANGED_AUTO_ATTACK;
++                    procVictim = PROC_FLAG_TAKEN_RANGED_AUTO_ATTACK;
++                }
++                else
++                {
++                    procAttacker = PROC_FLAG_DONE_SPELL_RANGED_DMG_CLASS;
++                    procVictim = PROC_FLAG_TAKEN_SPELL_RANGED_DMG_CLASS;
++                }
++                break;
++            default:
++                if (spellInfo->EquippedItemClass == ITEM_CLASS_WEAPON
++                    && (spellInfo->EquippedItemSubClassMask & (1 << ITEM_SUBCLASS_WEAPON_WAND))
++                    && spellInfo->HasAttribute(SPELL_ATTR2_AUTO_REPEAT)) // a wand's auto attack
++                {
++                    procAttacker = PROC_FLAG_DONE_RANGED_AUTO_ATTACK;
++                    procVictim = PROC_FLAG_TAKEN_RANGED_AUTO_ATTACK;
++                }
++                else if (spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MAGIC)
++                {
++                    procAttacker = PROC_FLAG_DONE_SPELL_MAGIC_DMG_CLASS_NEG;
++                    procVictim = PROC_FLAG_TAKEN_SPELL_MAGIC_DMG_CLASS_NEG;
++                }
++                else
++                {
++                    procAttacker = PROC_FLAG_DONE_SPELL_NONE_DMG_CLASS_NEG;
++                    procVictim = PROC_FLAG_TAKEN_SPELL_NONE_DMG_CLASS_NEG;
++                }
++                break;
++        }
++        procVictim |= PROC_FLAG_TAKEN_DAMAGE;
++
++        DamageInfo procInfo(dmgInfo, SPELL_DIRECT_DAMAGE, attackType, uint32(PROC_HIT_NORMAL));
++        Unit::ProcSkillsAndAuras(unit, target, procAttacker, procVictim, uint32(PROC_HIT_NORMAL),
++            dmgInfo.damage, attackType, spellInfo, nullptr, -1, nullptr, &procInfo);
++
++        // A melee- or ranged-class spell is a weapon hit too: its item enchants proc, as they do
++        // for a cast spell (Spell.cpp:2849-2853).
++        if (unit->IsPlayer()
++            && (spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE || spellInfo->DmgClass == SPELL_DAMAGE_CLASS_RANGED)
++            && !spellInfo->HasAttribute(SPELL_ATTR0_CANCELS_AUTO_ATTACK_COMBAT)
++            && !spellInfo->HasAttribute(SPELL_ATTR4_SUPPRESS_WEAPON_PROCS))
++            unit->ToPlayer()->CastItemCombatSpell(target, attackType, procVictim, procInfo.GetHitMask());
+         return 0;
+     }
+ 
++    /**
++     * Makes the [Unit] take one main-hand auto-attack swing at the target, with the damage and
++     * the outcome the caller has already decided.
++     *
++     * The swing is the core's own (`Unit::AttackerStateUpdate`'s tail), so a queued
++     * on-next-swing strike (Heroic Strike, Cleave, Maul, Raptor Strike) replaces it, the hit
++     * grants melee rage, raises weapon and talent procs (Crusader, Fiery, Windfury, seals,
++     * Flurry, Deep Wounds, Unbridled Wrath), trains the wielder's weapon skill and damages the
++     * weapon. The hit is not rolled on the hit table and not reduced by armour: the caller
++     * already decided it and the damage is used as given. Absorb and resistance still take
++     * their share, as they do for any swing.
++     *
++     * @param [Unit] target : the unit to swing at
++     * @param uint32 damage : the damage the swing deals, before absorb and resistance
++     * @param bool critical = false : true when the caller decided the hit is a critical
++     * @return bool : true when a swing or a queued strike happened, false when none could (a dead
++     *     attacker or target, a stunned or pacified attacker, or a queued strike that failed for
++     *     any reason other than too little power)
++     */
++    int SoulsMeleeHit(lua_State* L, Unit* unit)
++    {
++        Unit* target = ALE::CHECKOBJ<Unit>(L, 2);
++        uint32 damage = ALE::CHECKVAL<uint32>(L, 3);
++        bool critical = ALE::CHECKVAL<bool>(L, 4, false);
++
++        // The guards of Unit::AttackerStateUpdate (Unit.cpp:2941-2952): a pacified unit does not
++        // swing at all, and a stunned or casting one has UNIT_STATE_CANNOT_AUTOATTACK. The
++        // caller judged reach, so no line of sight test is made here.
++        if (!unit->IsAlive() || !target->IsAlive() || unit->HasUnitFlag(UNIT_FLAG_PACIFIED)
++            || unit->HasUnitState(UNIT_STATE_CANNOT_AUTOATTACK))
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        // Stock calls these before the queued strike too (Unit.cpp:2960-2961).
++        unit->AtTargetAttacked(target, true);
++        unit->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_MELEE_ATTACK);
++
++        // A queued on-next-swing strike replaces the swing, exactly as Unit::AttackerStateUpdate
++        // does (Unit.cpp:2974-2998): the core's own CheckCast, its failure messages, and its
++        // cast is the swing. Too little power is the one failure that falls back to a plain
++        // swing, as SPELL_FAILED_NO_POWER does in the core.
++        if (Spell* meleeSpell = unit->GetCurrentSpell(CURRENT_MELEE_SPELL))
++        {
++            SpellCastResult castResult = meleeSpell->CheckCast(false);
++            if (castResult != SPELL_CAST_OK)
++            {
++                meleeSpell->SendCastResult(castResult);
++                meleeSpell->SendInterrupted(0);
++
++                meleeSpell->finish(false);
++                meleeSpell->SetExecutedCurrently(false);
++
++                if (castResult != SPELL_FAILED_NO_POWER)
++                {
++                    ALE::Push(L, false);
++                    return 1;
++                }
++            }
++            else
++            {
++                meleeSpell->cast(true);
++                ALE::Push(L, true);
++                return 1;
++            }
++        }
++
++        // The swing info, filled as Unit::CalculateMeleeDamage does (Unit.cpp:1858-1880) but
++        // with the caller's damage and outcome: no hit table, no armour, no crit doubling.
++        CalcDamageInfo damageInfo;
++        damageInfo.attacker = unit;
++        damageInfo.target = target;
++        for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
++        {
++            damageInfo.damages[i].damageSchoolMask = unit->GetMeleeDamageSchoolMask(BASE_ATTACK, i);
++            damageInfo.damages[i].damage = 0;
++            damageInfo.damages[i].absorb = 0;
++            damageInfo.damages[i].resist = 0;
++        }
++        damageInfo.damages[0].damage = damage;
++        damageInfo.attackType = BASE_ATTACK;
++        damageInfo.cleanDamage = 0;
++        damageInfo.blocked_amount = 0;
++        damageInfo.TargetState = VICTIMSTATE_HIT;
++        damageInfo.HitInfo = HITINFO_AFFECTS_VICTIM | (critical ? HITINFO_CRITICALHIT : 0);
++        damageInfo.procAttacker = PROC_FLAG_DONE_MELEE_AUTO_ATTACK | PROC_FLAG_DONE_MAINHAND_ATTACK;
++        damageInfo.procVictim = PROC_FLAG_TAKEN_MELEE_AUTO_ATTACK | PROC_FLAG_TAKEN_DAMAGE;
++        damageInfo.hitOutCome = critical ? MELEE_HIT_CRIT : MELEE_HIT_NORMAL;
++
++        // The core's script hook for a melee swing (Unit.cpp:1954, event 69): alchemy's swing
++        // effects and the combat hub apply to a Souls swing as they do to a stock one.
++        sScriptMgr->ModifyMeleeDamage(target, unit, damageInfo.damages[0].damage);
++
++        // Absorb and resistance, as Unit::CalculateMeleeDamage takes them (Unit.cpp:2153-2181).
++        if (damageInfo.damages[0].damage > 0)
++        {
++            DamageInfo dmgInfo(damageInfo, 0);
++            Unit::CalcAbsorbResist(dmgInfo);
++            damageInfo.damages[0].absorb = dmgInfo.GetAbsorb();
++            damageInfo.damages[0].resist = dmgInfo.GetResist();
++
++            if (damageInfo.damages[0].absorb)
++                damageInfo.HitInfo |= (damageInfo.damages[0].damage - damageInfo.damages[0].absorb == 0
++                    ? HITINFO_FULL_ABSORB : HITINFO_PARTIAL_ABSORB);
++            if (damageInfo.damages[0].resist)
++                damageInfo.HitInfo |= (damageInfo.damages[0].damage - damageInfo.damages[0].resist == 0
++                    ? HITINFO_FULL_RESIST : HITINFO_PARTIAL_RESIST);
++
++            damageInfo.damages[0].damage = dmgInfo.GetDamage();
++        }
++
++        // The rest of Unit::AttackerStateUpdate (Unit.cpp:3006-3024), in its order.
++        for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
++            Unit::DealDamageMods(target, damageInfo.damages[i].damage, &damageInfo.damages[i].absorb);
++
++        unit->SendAttackStateUpdate(&damageInfo);
++        unit->DealMeleeDamage(&damageInfo, true);
++
++        DamageInfo dmgInfo(damageInfo);
++        Unit::ProcSkillsAndAuras(damageInfo.attacker, damageInfo.target, damageInfo.procAttacker,
++            damageInfo.procVictim, dmgInfo.GetHitMask(), dmgInfo.GetDamage(), damageInfo.attackType,
++            nullptr, nullptr, -1, nullptr, &dmgInfo);
++
++        ALE::Push(L, true);
++        return 1;
++    }
++
+     /**
+      * Makes the [Unit] heal the target [Unit] with given spell
+      *
+-- 
+2.41.0.windows.3
+

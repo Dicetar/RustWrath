@@ -1163,7 +1163,11 @@ end
 
 -- Strike delivery (owner P0, 2026-12-05). `DealDamage(unit, n, true)` subtracts health and shows a
 -- white hit and nothing else (ALE UnitMethods DealDamage), so no weapon enchant, poison, talent or
--- aura proc ever fired from a Souls swing. A swing now lands as the strike spell (857602): a melee-class
+-- aura proc ever fired from a Souls swing. Where the server has `Unit:SoulsMeleeHit` (the S01
+-- build), a main-hand swing goes through it instead (`deliver_native` below): a real auto-attack
+-- the core rolls around the script's damage and outcome, with the core's own rage, procs, weapon
+-- skill and queued strike, and none of the script's rage or queued-strike handling. Everywhere
+-- else, and for the off hand and a shield bash, a swing lands as the strike spell (857602): a melee-class
 -- physical spell carrying the damage `on_hit` worked out, so the core's spell-hit path runs the
 -- procs (Spell.cpp: ProcSkillsAndAuras, and Player::CastItemCombatSpell for melee-class spells, the
 -- way Heroic Strike procs Crusader). The row keeps the number as computed: always hits and is
@@ -1302,6 +1306,12 @@ function RUSTWRATH_SOULS.strike_spell.core_crits(spell)
     return ok and marked == true
 end
 
+-- A weapon swing's crit on the hand's own crit chance.
+function RUSTWRATH_SOULS.strike_spell.roll_weapon_crit(player, off)
+    local chance = player:GetFloatValue(off and K.PLAYER_OFFHAND_CRIT_PERCENTAGE or K.PLAYER_CRIT_PERCENTAGE)
+    return type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+end
+
 -- Until the core can (a server restart loads the rows at startup), the script rolls a weapon
 -- swing's crit itself, on the hand's own crit chance. Such a crit doubles the damage but is not
 -- marked as one on the wire: its number floats as a plain hit and on-crit procs do not fire.
@@ -1309,8 +1319,7 @@ function RUSTWRATH_SOULS.strike_spell.roll_crit(player, spell, off)
     if RUSTWRATH_SOULS.strike_spell.core_crits(spell) then
         return false
     end
-    local chance = player:GetFloatValue(off and K.PLAYER_OFFHAND_CRIT_PERCENTAGE or K.PLAYER_CRIT_PERCENTAGE)
-    return type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+    return RUSTWRATH_SOULS.strike_spell.roll_weapon_crit(player, off)
 end
 
 -- Lands one swing's damage. `procs` false keeps the raw path (a queued strike already procced);
@@ -1338,6 +1347,35 @@ function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
     end
     player:DealDamage(unit, damage, true)
     return damage, crit
+end
+
+-- Whether the server swings a Souls hit itself (the S01 build's `Unit:SoulsMeleeHit`): the core
+-- runs the main-hand auto-attack around the damage and outcome the script sends, with its own
+-- queued strike, rage, procs, skill-ups and weapon durability.
+local function souls_melee_hit(player)
+    return type(player.SoulsMeleeHit) == "function"
+end
+
+-- One main-hand swing through that method. Returns the damage it landed and whether the script
+-- made it a crit, or nil when the core refused the swing (a stun, a cast in progress, a dead
+-- target), so the caller lands it the old way. The crit is the script's own roll and doubles the
+-- damage here: the core marks and counts the hit as the crit it is told, it does not double it.
+function RUSTWRATH_SOULS.strike_spell.deliver_native(player, unit, damage)
+    local S = RUSTWRATH_SOULS.strike_spell
+    local crit = S.roll_weapon_crit(player, false)
+    if crit then
+        damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+        trace("critical strike on %s: %d", key(unit:GetGUID()), damage)
+    end
+    local ok, landed = pcall(function()
+        return player:SoulsMeleeHit(unit, damage, crit)
+    end)
+    if ok and landed then
+        return damage, crit
+    end
+    trace("SoulsMeleeHit on %s refused (%s); landing it raw", key(unit:GetGUID()),
+        ok and "no swing" or tostring(landed))
+    return nil
 end
 
 local function on_hit(player, state, fields)
@@ -1372,8 +1410,10 @@ local function on_hit(player, state, fields)
     if #units == 0 then
         return
     end
-    -- A queued strike rides the main-hand weapon's swing only.
-    local strike = (not off and not bash) and queued_strike(player, state) or nil
+    -- The S01 server swings a main-hand hit itself, queued strike and all (`SoulsMeleeHit`).
+    local native = not off and not bash and souls_melee_hit(player)
+    -- Otherwise a queued strike rides the main-hand weapon's swing only.
+    local strike = (not off and not bash and not native) and queued_strike(player, state) or nil
     table.sort(units, function(a, b)
         return player:GetDistance(a) < player:GetDistance(b)
     end)
@@ -1404,7 +1444,7 @@ local function on_hit(player, state, fields)
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
     local roll = bash and shield_roll(player) or weapon_roll(player, off)
-    local dealt, critical = 0, false
+    local dealt, critical, native_dealt = 0, false, 0
     local hidden = state.hidden
     for i, unit in ipairs(units) do
         local m = managed[key(unit:GetGUID())]
@@ -1434,10 +1474,19 @@ local function on_hit(player, state, fields)
         trace("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f; armour lets %.2f, cleave %.2f -> %d",
             key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll, base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
             counter, riposte and " x riposte" or "", attack, through, share[i], damage)
-        -- A swing a queued strike rode already procced through the strike's own cast, and a shield
-        -- bash is no weapon swing: both land raw, with no weapon procs.
-        local landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage,
-            not strike and not bash, off)
+        local landed_damage, crit
+        if native then
+            landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver_native(player, unit, damage)
+            if landed_damage then
+                native_dealt = native_dealt + landed_damage
+            end
+        end
+        if not landed_damage then
+            -- A swing a queued strike rode already procced through the strike's own cast, and a
+            -- shield bash is no weapon swing: both land raw, with no weapon procs.
+            landed_damage, crit = RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage,
+                not native and not strike and not bash, off)
+        end
         dealt = dealt + (landed_damage or damage)
         critical = critical or crit == true
         if m and not m.broken_until and unit:IsAlive() then
@@ -1463,9 +1512,10 @@ local function on_hit(player, state, fields)
         end
     end
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing). A swing a
-    -- strike rode earns none, as a stock on-next-swing hit does not.
+    -- strike rode earns none, as a stock on-next-swing hit does not. A native swing's rage is the
+    -- core's own, so only damage that had to land the old way earns the script's.
     if not strike then
-        reward_rage(player, dealt, critical, off)
+        reward_rage(player, dealt - native_dealt, critical, off)
     end
     -- The attack landed: out of hiding (a swing that struck nothing never gets here).
     unhide(player, state, true)
@@ -1633,10 +1683,22 @@ local function land_shot(player, state, shot)
             damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
         end
         local school = RUSTWRATH_SOULS.wand_school(weapon:GetEntry())
-        trace("wand bolt %s lands%s%s, school %d, roll %.1f%s -> %d", shot.key,
-            shot.head and ", headshot" or "", sneak and ", sneak attack" or "", school, roll,
+        -- The S01 server's DealDamage deals a spell id's damage and runs its procs: the wand's
+        -- own Shoot (item_template spellid_1) makes the bolt proc what a stock Shoot procs. An
+        -- older server's spell branch deals 0, so it keeps the school-only form.
+        local spell = ALE_RUSTWRATH_S01 == 1 and weapon:GetSpellId(0) or nil
+        if not (type(spell) == "number" and spell > 0) then
+            spell = nil
+        end
+        trace("wand bolt %s lands%s%s, school %d%s, roll %.1f%s -> %d", shot.key,
+            shot.head and ", headshot" or "", sneak and ", sneak attack" or "", school,
+            spell and string.format(", Shoot %d", spell) or "", roll,
             crit and ", critical" or "", damage)
-        player:DealDamage(unit, damage, false, school)
+        if spell then
+            player:DealDamage(unit, damage, false, school, spell)
+        else
+            player:DealDamage(unit, damage, false, school)
+        end
         unhide(player, state, true)
         return
     end
