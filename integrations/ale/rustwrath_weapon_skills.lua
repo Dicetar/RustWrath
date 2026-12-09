@@ -228,20 +228,43 @@ local function prune_status(now)
     end
 end
 
+-- Damage that is no blow (a blood burst, a poison tick). The Souls script's damage hook would
+-- take it as the riposte on a creature whose riposte window is open; `status_dealing` tells it
+-- not to. The flag is cleared even when DealDamage raises. Returns pcall's ok and error.
+local function deal_status(player, unit, n, durability, school)
+    local S = type(RUSTWRATH_SOULS) == "table" and RUSTWRATH_SOULS or nil
+    if S then S.status_dealing = true end
+    local ok, err = pcall(function()
+        if school then
+            player:DealDamage(unit, n, durability, school)
+        else
+            player:DealDamage(unit, n, durability)
+        end
+    end)
+    if S then S.status_dealing = nil end
+    return ok, err
+end
+
 -- Poison: `total` nature damage in W.POISON_TICKS ticks. The player and the target are found
--- again by guid each tick; a tick that finds either gone or dead does nothing.
+-- again by guid each tick; a tick that finds either gone or dead does nothing. Returns whether a
+-- DoT started (false: too little to tick). A second poison proc while one runs starts a second
+-- DoT that stacks with the first: intended, as each proc took five hits to build.
 local function start_poison(player, unit, total)
     local per = math.floor(total / W.POISON_TICKS)
-    if per <= 0 then return end
+    if per <= 0 then return false end
     local pguid, uguid = player:GetGUID(), unit:GetGUID()
     CreateLuaEvent(function()
         local p = GetPlayerByGUID(pguid)
         local map = p and p:GetMap()
         local u = map and map:GetWorldObject(uguid)
         if u and u.IsAlive and u:IsAlive() then
-            p:DealDamage(u, per, false, SCHOOL_NATURE_DOT)
+            local ok, err = deal_status(p, u, per, false, SCHOOL_NATURE_DOT)
+            if not ok and type(PrintInfo) == "function" then
+                PrintInfo("[weapon skills] poison tick failed: " .. tostring(err))
+            end
         end
     end, W.POISON_TICK_MS, W.POISON_TICKS)
+    return true
 end
 
 -- Called after each landed hit. `id` is the hand's attunement: 9 adds 1 blood, 10 adds 1 poison.
@@ -274,14 +297,16 @@ function W.status_hit(player, unit, id, cap, add)
         s.blood = 0
         local n = status_amount(player, unit, 9, cap)
         if n > 0 then
-            player:DealDamage(unit, n, true)
+            local ok, err = deal_status(player, unit, n, true)
+            if not ok then error(err, 0) end
             fired = "blood"
         end
     end
     if s.poison >= W.POISON_AT then
         s.poison = 0
-        start_poison(player, unit, status_amount(player, unit, 10, cap))
-        fired = fired or "poison"
+        if start_poison(player, unit, status_amount(player, unit, 10, cap)) then
+            fired = fired or "poison"
+        end
     end
     return fired
 end

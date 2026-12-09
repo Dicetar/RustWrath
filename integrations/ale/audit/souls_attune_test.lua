@@ -105,7 +105,9 @@ local player = object({
         EVENTS.p66(66, _G.__player, target, damage)
     end,
     DealDamage = function(_, target, damage, durability, school)
-        DEALT[#DEALT + 1] = { damage = damage, durability = durability, school = school }
+        -- The core runs the player's damage hook inside DealDamage: `hooked` is what it returned.
+        local hooked = EVENTS.p66(66, _G.__player, target, damage)
+        DEALT[#DEALT + 1] = { damage = damage, durability = durability, school = school, hooked = hooked }
         if school and _G.__resist then return 0 end
     end,
 })
@@ -241,6 +243,68 @@ DEALT = {}
 for _ = 1, 10 do LUA_EVENTS[1].fn() end
 assert(count(DEALT, school(3)) == 10, "ten nature ticks")
 assert(find(DEALT, school(3)).damage == 30, "300 over 10 ticks: " .. find(DEALT, school(3)).damage)
+
+-- A poison tick inside a riposte window is no riposte: the window stays open for the swing, and
+-- the tick is not multiplied. The swing that takes it closes it (land_attack, opts.riposte).
+local managed
+for i = 1, 200 do
+    local name, value = debug.getupvalue(RUSTWRATH_SOULS.land_attack, i)
+    if not name then break end
+    if name == "managed" then managed = value end
+end
+assert(type(managed) == "table", "land_attack's managed table found")
+-- broken_until = 0: no stance bookkeeping in this mock (it is set, and long past).
+local m = { parried_until = NOW + 60000, parried_by = "42", broken_until = 0 }
+managed["777"] = m
+DEALT = {}
+LUA_EVENTS[1].fn()
+assert(count(DEALT, school(3)) == 1, "the tick lands")
+assert(DEALT[1].hooked == nil, "the tick is not multiplied: " .. tostring(DEALT[1].hooked))
+assert(m.parried_until ~= nil and m.parried_by == "42", "the riposte window survives the tick")
+assert(RUSTWRATH_SOULS.status_dealing == nil, "the flag is cleared")
+-- A tick whose DealDamage raises still clears the flag.
+local deal = player.DealDamage
+player.DealDamage = function() error("tick boom") end
+LUA_EVENTS[1].fn()
+player.DealDamage = deal
+assert(RUSTWRATH_SOULS.status_dealing == nil, "the flag is cleared after an error")
+-- A blood burst inside the window leaves it open too.
+ROWS[501] = { attunement = 9 }
+W.status = { ["777"] = { blood = 5, poison = 0, at = NOW } }
+m.parried_until = NOW + 60000
+m.parried_by = "42"
+-- The swing itself is the riposte here (the window is open): it takes it, so test the burst
+-- straight through status_hit instead.
+assert(RUSTWRATH_SOULS.status_hit(player, creature, 9) == "blood", "the burst fires")
+assert(m.parried_until ~= nil, "the riposte window survives the burst")
+local burst = find(DEALT, physical)
+assert(burst and burst.hooked == nil, "the burst is not multiplied")
+-- The riposte swing closes the window in land_attack.
+W.status = {}
+swing()
+assert(m.parried_until == nil and m.parried_by == nil, "the riposte swing closes the window")
+managed["777"] = nil
+
+-- land_attack's defaults: no share, no stance_mv.
+ROWS[501] = nil
+CASTS, DEALT = {}, {}
+local d = RUSTWRATH_SOULS.land_attack(player, nil, creature, 100, { procs = true })
+assert(d == 100 and #CASTS == 1 and CASTS[1].damage == 100, "opts.share defaults to 1: " .. tostring(d))
+
+-- A non-number split is coerced: the stock hit.
+ROWS[501] = { attunement = 6 }
+W.attune_split = function() return "x", "y", 2 end
+swing()
+assert(#CASTS == 1 and CASTS[1].damage == 100 and #DEALT == 0, "a bad split lands the stock hit")
+W.attune_split = split
+
+-- Poison too small to tick reports nothing and starts no DoT.
+_G.__maxhp = 50
+W.status = { ["777"] = { blood = 0, poison = 4, at = NOW } }
+LUA_EVENTS = {}
+assert(RUSTWRATH_SOULS.status_hit(player, creature, 10) == nil, "no DoT, nothing reported")
+assert(#LUA_EVENTS == 0, "no event")
+_G.__maxhp = 100000
 
 -- No attunement (no row): the stock hit, nothing else.
 ROWS[501] = nil

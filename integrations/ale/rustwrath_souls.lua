@@ -1530,7 +1530,8 @@ end
 --   native     a main-hand swing through the S01 `SoulsMeleeHit`; refused, it lands the old way
 --   share      this unit's cleave share
 --   stance_mv  the motion value the stance damage scales with
---   riposte    the hit is a riposte (stance damage x K.RIPOSTE_MULTIPLIER)
+--   riposte    the hit is a riposte (stance damage x K.RIPOSTE_MULTIPLIER); it takes the
+--              creature's riposte window, which closes here, before anything is dealt
 --   note       the trace line's head (on_hit's roll breakdown), or nil
 --   skill      (Task 3, weapon skills) { stance = multiplier on the stance damage,
 --              element = { school, share } another elemental part of `attack`,
@@ -1543,6 +1544,12 @@ local function land_attack(player, state, unit, attack, opts)
     local k = key(unit:GetGUID())
     local m = managed[k]
     local skill = opts.skill
+    local cleave = opts.share or 1
+    local stance_mv = opts.stance_mv or 1
+    if opts.riposte and m then
+        m.parried_until = nil
+        m.parried_by = nil
+    end
     local attunement, phys_mult, elem_share, school = 0, 1, 0, nil
     if not opts.bash and weapon_skills() then
         local ok, err = pcall(function()
@@ -1553,6 +1560,8 @@ local function land_attack(player, state, unit, attack, opts)
             trace("attunement on %s failed (%s); the stock hit", k, tostring(err))
             attunement, phys_mult, elem_share, school = 0, 1, 0, nil
         end
+        phys_mult = tonumber(phys_mult) or 1
+        elem_share = tonumber(elem_share) or 0
         if not school then
             elem_share = 0
         end
@@ -1560,22 +1569,22 @@ local function land_attack(player, state, unit, attack, opts)
     -- The parts besides the physical one: the attunement's, then a skill's own element.
     local parts = {}
     if school and elem_share > 0 then
-        parts[#parts + 1] = { school = school, n = math.floor(attack * elem_share * opts.share) }
+        parts[#parts + 1] = { school = school, n = math.floor(attack * elem_share * cleave) }
     end
     local skill_element = skill and skill.element
     if skill_element and skill_element.school and (skill_element.share or 0) > 0 then
         parts[#parts + 1] = { school = skill_element.school,
-            n = math.floor(attack * skill_element.share * opts.share) }
+            n = math.floor(attack * skill_element.share * cleave) }
     end
     local phys = attack * phys_mult * (1 - elem_share)
     local landed, through = defended(player, unit, phys)
-    local damage = math.max(1, math.floor(landed * opts.share + 0.5))
+    local damage = math.max(1, math.floor(landed * cleave + 0.5))
     if opts.note then
         local extra = ""
         for _, p in ipairs(parts) do
             extra = extra .. string.format(" + %d school %d", p.n, p.school)
         end
-        trace("%s; armour lets %.2f, cleave %.2f -> %d%s", opts.note, through, opts.share, damage, extra)
+        trace("%s; armour lets %.2f, cleave %.2f -> %d%s", opts.note, through, cleave, damage, extra)
     end
     local landed_damage, crit
     local native_dealt = 0
@@ -1605,7 +1614,7 @@ local function land_attack(player, state, unit, attack, opts)
         end
     end
     if m and not m.broken_until and unit:IsAlive() then
-        local cost = K.STANCE_PER_MOTION * opts.stance_mv * opts.share
+        local cost = K.STANCE_PER_MOTION * stance_mv * cleave
             * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1)
         if m.stance_refill_at and now >= m.stance_refill_at then
             m.stance = m.stance_max
@@ -1732,10 +1741,6 @@ local function on_hit(player, state, fields)
         if sneak then
             send(player, "SNEAK\t" .. key(unit:GetGUID()))
             trace("sneak attack on %s", key(unit:GetGUID()))
-        end
-        if riposte then
-            m.parried_until = nil
-            m.parried_by = nil
         end
         local note = K.TRACE and string.format("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f",
             key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll,
@@ -2743,6 +2748,11 @@ local function on_damage_dealt(event, player, target, damage)
     if state and state.strike then
         state.strike.hit[key(target:GetGUID())] = true
         return 0
+    end
+    -- A blood burst or a poison tick (rustwrath_weapon_skills.lua) is no blow: it leaves a
+    -- riposte window open for the swing that takes it.
+    if RUSTWRATH_SOULS.status_dealing then
+        return
     end
     local m = managed[key(target:GetGUID())]
     if not m or not m.parried_until or now_ms() >= m.parried_until then
