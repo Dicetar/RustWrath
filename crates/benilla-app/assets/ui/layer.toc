@@ -40,3 +40,5 @@ ServerPanel.xml
 # RustWrath's second mana bar under the player and target power bars, for a unit whose display power
 # is not mana (warriors, rogues, death knights; druids in forms).
 ManaBars.xml
+# RustWrath's Souls spell slot: the selected slot's icon and cooldown while a catalyst is in hand.
+SpellSlots.xml
