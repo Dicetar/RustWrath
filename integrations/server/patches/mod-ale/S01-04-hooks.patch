@@ -1,4 +1,4 @@
-From 6d20a70c21e8076bb56634a34af3acc99a3ada9e Mon Sep 17 00:00:00 2001
+From 215881ecaf442b0ba47763d3e7e41a7d9eb6e1ed Mon Sep 17 00:00:00 2001
 From: Dicetar <Dicetar@gmail.com>
 Date: Wed, 9 Dec 2026 05:03:25 +0100
 Subject: [PATCH] S01-04: all-creature hooks, emote wiring,

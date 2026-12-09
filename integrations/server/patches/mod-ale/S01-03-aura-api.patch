@@ -1,7 +1,7 @@
 From 5e91cb693a08c6c963449ef842224d97d514b7a8 Mon Sep 17 00:00:00 2001
 From: DeepSeek <deepseek@opencode.local>
 Date: Wed, 9 Dec 2026 04:42:05 +0100
-Subject: [PATCH 1/2] S01-03: aura effect API and player spell cooldowns
+Subject: [PATCH 1/4] S01-03: aura effect API and player spell cooldowns
 
 Unit:GetAuras([spellId]) lists the auras a unit owns, all of them or one
 spell's. Aura:GetEffect(index) returns the new AuraEffect object type
@@ -361,7 +361,7 @@ index 0ac7216..deb63ac 100644
 From 9be90276c64c2f6fd0a0968c872a7323df748b27 Mon Sep 17 00:00:00 2001
 From: DeepSeek <deepseek@opencode.local>
 Date: Wed, 9 Dec 2026 04:42:14 +0100
-Subject: [PATCH 2/2] S01-07: re-enable
+Subject: [PATCH 2/4] S01-07: re-enable
  Unit:SetVisible/SetCanFly/DisableMelee/SummonGuardian, add
  WorldObject:IsOutdoors
 
@@ -626,6 +626,75 @@ index a92a435..fe2fb60 100644
      /**
       * Returns the current map ID of the [WorldObject]
       *
+-- 
+2.41.0.windows.3
+
+
+From e737a228e668f40e99868614d3326b618ae4b724 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 10:48:01 +0100
+Subject: [PATCH 3/4] S01-07: SummonGuardian uses current core names (GetLevel,
+ SetFaction, GetFaction)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/methods/UnitMethods.h | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index 9847d5d..95609a4 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -2999,10 +2999,10 @@ namespace LuaUnit
+         }
+ 
+         if (summon->HasUnitTypeMask(UNIT_MASK_GUARDIAN))
+-            static_cast<Guardian*>(summon)->InitStatsForLevel(unit->getLevel());
++            static_cast<Guardian*>(summon)->InitStatsForLevel(unit->GetLevel());
+ 
+         if (properties->Category == SUMMON_CATEGORY_ALLY)
+-            summon->setFaction(unit->getFaction());
++            summon->SetFaction(unit->GetFaction());
+ 
+         if (summon->GetEntry() == 27893)
+         {
+-- 
+2.41.0.windows.3
+
+
+From a3c82cd574c359b570614c6d98797114e68e97be Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Wed, 9 Dec 2026 12:25:46 +0100
+Subject: [PATCH 4/4] S01-03: CollectGarbage specialization for AuraEffect
+ (private destructor)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/LuaFunctions.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 984960a..56052a8 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -1854,6 +1854,17 @@ template<> int ALETemplate<Vehicle>::CollectGarbage(lua_State* L)
+     return 0;
+ }
+ 
++// AuraEffect's destructor is private (only Aura deletes its effects), so the
++// generic CollectGarbage cannot instantiate `delete T*`. Lua never owns one.
++template<> int ALETemplate<AuraEffect>::CollectGarbage(lua_State* L)
++{
++    ASSERT(!manageMemory);
++
++    ALEObject* obj = ALE::CHECKOBJ<ALEObject>(L, 1, false);
++    delete obj;
++    return 0;
++}
++
+ // Template by Mud from http://stackoverflow.com/questions/4484437/lua-integer-type/4485511#4485511
+ template<> int ALETemplate<unsigned long long>::Add(lua_State* L) { ALE::Push(L, ALE::CHECKVAL<unsigned long long>(L, 1) + ALE::CHECKVAL<unsigned long long>(L, 2)); return 1; }
+ template<> int ALETemplate<unsigned long long>::Substract(lua_State* L) { ALE::Push(L, ALE::CHECKVAL<unsigned long long>(L, 1) - ALE::CHECKVAL<unsigned long long>(L, 2)); return 1; }
 -- 
 2.41.0.windows.3
 

@@ -27,3 +27,16 @@ commits there, and exports its patch into `patches/`. Agents never edit
 `D:\WOW\WM_BridgeLab\src` (the live source) and never build; the coordinator merges the ticket
 branches, compiles the batch in its own build folder, and deploys only when the owner picks the
 time.
+
+## Building a batch (owner rule: at most 2 compilers, low priority, owner's OK first)
+
+- Merge the ticket branches into `rw/batch<N>` in both clones (`azerothcore`, `mod-ale`).
+- Build from short paths: `D:\ac` links to `rw-dev\azerothcore`, `D:\acb` to `rw-dev\b1`. From
+  the long dev path the worldserver resource step overflows the 32,000-character command line
+  (459 include folders).
+- `rw-dev\b1-configure.bat` and `rw-dev\b1-build.bat` hold the exact commands. The build sets
+  `_CL_=/MP2` (the core's own `/MP` would use every core), passes `/m:1` to MSBuild, and is
+  started with `start /low` so every compiler runs at Idle priority.
+- Batch 1 (S01-02, -03, -04, -05, -07, S02-01, junk-to-gold off) built on 2026-12-09:
+  `D:\acb\bin\RelWithDebInfo\worldserver.exe`. Two compile fixes went into S01-03/S01-07
+  (SummonGuardian's current core names; a `CollectGarbage` specialization for `AuraEffect`).
