@@ -218,10 +218,17 @@ assert(charsql("ALTER TABLE `rw_souls_bounty` ADD COLUMN `stone` varchar%(16%) N
     "guarded stone column")
 assert(type(B.post_lead) == "function", "post_lead exported")
 local GIVEN_STONES = {}
-RUSTWRATH_WEAPON_SKILLS = { give_named_stone = function(pl, kind, id)
-    GIVEN_STONES[#GIVEN_STONES + 1] = { kind = kind, id = id }
-    return {}
-end }
+-- The bags are full: deliver_named_stone mails the stone (weapon_skills_test covers the mailing).
+local MAILED = 0
+RUSTWRATH_WEAPON_SKILLS = {
+    give_named_stone = function() error("pay must use deliver_named_stone") end,
+    deliver_named_stone = function(pl, kind, id)
+        GIVEN_STONES[#GIVEN_STONES + 1] = { kind = kind, id = id }
+        MAILED = MAILED + 1
+        return "mail"
+    end,
+}
+assert(B.BOARD_INNKEEPERS == K.BOARD_INNKEEPERS, "the innkeepers are exported")
 for i = #WQ, 1, -1 do WQ[i] = nil end
 local ok, why = B.post_lead(player, { types = { 1 }, stone = "skill:9" })
 assert(ok, "lead posted: " .. tostring(why))
@@ -255,6 +262,7 @@ gnoll2.alive = false
 EVENTS.p7(7, player, gnoll2)
 assert(#GIVEN_STONES == 1 and GIVEN_STONES[1].kind == "skill" and GIVEN_STONES[1].id == 9, "the stone is given")
 assert(MONEY == 0 and #CATALYSTS == cats and not held[5002], "no gold, no catalyst, cleared")
+assert(MAILED == 1 and BROADCAST[#BROADCAST]:find("by mail", 1, true), "full bags: exactly one stone, by mail")
 -- with the lead paid, a new one can be posted
 NOW = NOW + K.REFRESH_MS + 1
 local ok3 = B.post_lead(player, { types = { 1 }, stone = "attunement:9" })

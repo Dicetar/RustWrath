@@ -609,13 +609,24 @@ local function pay(player, b)
     if is_lead(b) then
         -- A lead pays its stone only: no gold, no catalyst.
         local kind, id = string.match(b.stone, "^(%a+):(%d+)$")
+        -- deliver_named_stone mails it when the bags are full.
         local W = RUSTWRATH_WEAPON_SKILLS
-        if kind and W and type(W.give_named_stone) == "function" and W.give_named_stone(player, kind, tonumber(id)) then
+        local how
+        if kind and W and type(W.deliver_named_stone) == "function" then
+            how = W.deliver_named_stone(player, kind, tonumber(id), "Wanted board")
+        elseif kind and W and type(W.give_named_stone) == "function" then
+            how = W.give_named_stone(player, kind, tonumber(id)) and "bags" or nil
+        end
+        if how == "mail" then
+            player:SendBroadcastMessage(string.format(
+                "|cffffd000Lead fulfilled: the %s carried the stone you sought. Your bags were full: it comes by mail.|r",
+                b.name))
+        elseif how then
             player:SendBroadcastMessage(string.format("|cffffd000Lead fulfilled: the %s carried the stone you sought.|r",
                 b.name))
         else
             player:SendBroadcastMessage(string.format(
-                "|cffff8040Lead fulfilled on the %s, but the stone could not be given (bags full?).|r", b.name))
+                "|cffff8040Lead fulfilled on the %s, but the stone could not be given.|r", b.name))
             trace("lead %s for %d: the stone was not given", b.stone, player:GetGUIDLow())
         end
         return
@@ -731,7 +742,8 @@ end
 find_boards()
 load_held()
 
-RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards, post_lead = post_lead }
+RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards, post_lead = post_lead,
+    BOARD_INNKEEPERS = K.BOARD_INNKEEPERS }
 
 RegisterGameObjectGossipEvent(K.BOARD_ENTRY, K.GOSSIP_EVENT_ON_HELLO, on_hello)
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)

@@ -690,6 +690,35 @@ end
 
 W.stone_rows = {}
 
+local MAIL_STATIONERY_DEFAULT = 41
+
+-- A named stone that must arrive (a paid lead): into the bags, or by mail when they are full.
+-- ALE's SendMail returns the mailed item's guid low, so its row is written like a bag stone's.
+-- Returns "bags", "mail", or nil when neither worked.
+function W.deliver_named_stone(player, kind, id, from)
+    if W.give_named_stone(player, kind, id) then return "bags" end
+    if type(SendMail) ~= "function" then return nil end
+    local entry = kind == "skill" and STONE_SKILL or STONE_ATTUNEMENT
+    local ok, guid = pcall(SendMail, from or "Stone-lore", "Your bags were full, so the stone came by mail.",
+        player:GetGUIDLow(), 0, MAIL_STATIONERY_DEFAULT, 0, 0, 0, entry, 1)
+    guid = ok and tonumber(guid) or nil
+    if not guid or guid == 0 then
+        trace("mailing a %s:%d stone to %d failed: %s", kind, id, player:GetGUIDLow(), tostring(ok and "no item guid" or guid))
+        return nil
+    end
+    local row = { item_guid = guid, moveset = "", moves = "", origin = ORIGIN_STONE,
+        skill = kind == "skill" and id or 0, attunement = kind == "attunement" and id or 0 }
+    write_row(row)
+    W.stone_rows[guid] = row
+    if type(rw_native_send_row) == "function" then
+        local fields = { { "moveset", "" }, { "moves", "" } }
+        if row.skill ~= 0 then fields[#fields + 1] = { "skill", row.skill } end
+        if row.attunement ~= 0 then fields[#fields + 1] = { "attunement", row.attunement } end
+        rw_native_send_row(player, "weapon_traits", guid, fields)
+    end
+    return "mail"
+end
+
 -- A stone's row: the cache first (the REPLACE may not have landed), then the movesets script's.
 function W.stone_row(guid)
     return W.stone_rows[guid] or (type(rw_weapon_traits) == "function" and rw_weapon_traits(guid)) or nil
@@ -1056,8 +1085,15 @@ end
 
 local LORE_ENTRY, LORE_MENU = 20369, 920721
 local LORE_STEP_YARDS, LORE_SAME_YARDS = 4, 6
--- The bounties script's K.BOARD_INNKEEPERS (copied: either script may load first).
-local LORE_INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 }
+-- The bounties script's K.BOARD_INNKEEPERS when it is loaded (RUSTWRATH_SOULS_BOUNTIES
+-- .BOARD_INNKEEPERS); this copy when it is not (either script may load first).
+local LORE_INNKEEPERS_COPY = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 }
+local function lore_innkeepers()
+    local B = RUSTWRATH_SOULS_BOUNTIES
+    local list = type(B) == "table" and B.BOARD_INNKEEPERS
+    if type(list) == "table" and #list > 0 then return list end
+    return LORE_INNKEEPERS_COPY
+end
 local LORE_FEE = 20                     -- a lead costs level^2 x this, in copper
 local NPC_FLAG_GOSSIP, SPAWN_CREATURE, EV_CREATURE_SPAWN = 1, 1, 5
 local L_MAIN, L_ASK, L_POOL, L_LEAD, L_EXTRACT, L_PICK, L_CONFIRM, L_BUY, L_CLOSE = 1, 2, 3, 4, 5, 6, 7, 8, 9
@@ -1085,7 +1121,7 @@ end
 
 local function find_lore_spots()
     local q = WorldDBQuery(string.format("SELECT `map`, `position_x`, `position_y`, `position_z`, `orientation`"
-        .. " FROM `creature` WHERE `id1` IN (%s)", table.concat(LORE_INNKEEPERS, ", ")))
+        .. " FROM `creature` WHERE `id1` IN (%s)", table.concat(lore_innkeepers(), ", ")))
     if not q then return end
     repeat
         local map, x, y, z, o = q:GetUInt32(0), q:GetFloat(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4)
@@ -1263,7 +1299,10 @@ local function lore_pick(player, npc, n)
     local guid = state.extract and state.extract[n]
     local item = guid and find_bag_item(player, guid)
     local row = item and extractable(guid)
-    if not row then return player:GossipComplete() end
+    if not row then
+        lore_say(player, "that weapon is no longer in your bags; nothing changed.")
+        return player:GossipComplete()
+    end
     state.pick = guid
     player:GossipClearMenu()
     player:GossipMenuAddItem(6, string.format("Confirm: destroy %s for its stones (%s)", item:GetName(),

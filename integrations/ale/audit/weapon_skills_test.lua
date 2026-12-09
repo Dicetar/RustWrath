@@ -512,9 +512,75 @@ lore_pick(lp, lore_item("Fire"))
 lore_pick(lp, lore_item("Post a lead"))
 assert(#LEADS == 2 and lp.money == 100, "no lead without the fee")
 
--- a reload finds the saved spawns and places no second one
+-- extraction rollback: the second stone does not fit; the first is taken back, the weapon kept
+local blade2 = weapon(710, "blades-1h", "Second Sword")
+ROWS[710] = { item_guid = 710, moveset = "bl-1", moves = "", origin = 0, skill = 9, attunement = 6 }
+local rp = lore_player({ [23] = blade2 }, 0, 20)
+local real_add = rp.AddItem
+local adds = 0
+function rp:AddItem(entry, n)
+    adds = adds + 1
+    if adds == 2 then return nil end
+    return real_add(self, entry, n)
+end
+local removed_before = #LREMOVED
+lore_hello(rp)
+lore_pick(rp, lore_item("Extract stones from a weapon"))
+lore_pick(rp, lore_item("Second Sword"))
+SQL = {}
+lore_pick(rp, lore_item("Confirm"))
+local first = rp.given[1].guid
+assert(adds == 2 and rp.bags[23] == blade2 and ROWS[710].skill == 9, "the weapon is kept")
+assert(#LREMOVED == removed_before + 1 and LREMOVED[#LREMOVED] == first, "the first stone is taken back")
+local first_deleted, weapon_deleted = false, false
+for _, s in ipairs(SQL) do
+    if s == "DELETE FROM rw_weapon_traits WHERE item_guid = " .. first then first_deleted = true end
+    if s:find("item_guid = 710", 1, true) and s:find("DELETE", 1, true) then weapon_deleted = true end
+end
+assert(first_deleted and not weapon_deleted and W.stone_rows[first] == nil, "its row deleted, the weapon's kept")
+assert(LMSGS[#LMSGS]:find("too full", 1, true), LMSGS[#LMSGS])
+
+-- lore_pick: the picked weapon is gone from the bags
+local blade3 = weapon(711, "blades-1h", "Third Sword")
+ROWS[711] = { item_guid = 711, moveset = "bl-1", moves = "", origin = 0, skill = 9, attunement = 0 }
+local gp = lore_player({ [23] = blade3 }, 0, 20)
+lore_hello(gp)
+lore_pick(gp, lore_item("Extract stones from a weapon"))
+local third = lore_item("Third Sword")
+gp.bags[23] = nil
+lore_pick(gp, third)
+assert(LMSGS[#LMSGS]:find("no longer in your bags", 1, true) and not lore_item("Confirm"), LMSGS[#LMSGS])
+
+-- deliver_named_stone: into the bags when there is room, else exactly one stone by mail with its row
+local MAILS = {}
+function SendMail(subject, text, to, from, stationery, delay, money, cod, entry, amount)
+    MAILS[#MAILS + 1] = { to = to, entry = entry, amount = amount }
+    return 9999
+end
+local dp = lore_player({}, 0, 20)
+assert(W.deliver_named_stone(dp, "skill", 9) == "bags" and #MAILS == 0 and #dp.given == 1)
+dp.AddItem = function() return nil end
+SENT = {}
+assert(W.deliver_named_stone(dp, "skill", 9, "Wanted board") == "mail", "mailed")
+assert(#MAILS == 1 and MAILS[1].to == 11 and MAILS[1].entry == 861022 and MAILS[1].amount == 1, "one stone mailed")
+assert(W.stone_row(9999).skill == 9 and W.stone_row(9999).moveset == "", "the mailed stone's row")
+local mailed_row = false
+for _, r in ipairs(SENT) do if r.kind == "weapon_traits" and r.id == 9999 then mailed_row = true end end
+assert(mailed_row, "the mailed stone's row is sent")
+SendMail = function() return nil end
+assert(W.deliver_named_stone(dp, "attunement", 6) == nil, "no guid back: reported as not delivered")
+SendMail = nil
+
+-- a reload finds the saved spawns and places no second one; it reads the bounties' innkeepers
+local copy_used = false
+for _, s in ipairs(WSQL) do if s:find("`id1` IN (6740, 295,", 1, true) then copy_used = true end end
+assert(copy_used, "the copy without the bounties script")
+RUSTWRATH_SOULS_BOUNTIES.BOARD_INNKEEPERS = { 777, 778 }
 local before_spawns = #LORE_SPAWNS
 dofile(arg[1])
 assert(#LORE_SPAWNS == before_spawns, "a reload spawns no second stone-lore")
+local exported = false
+for _, s in ipairs(WSQL) do if s:find("`id1` IN (777, 778)", 1, true) then exported = true end end
+assert(exported, "the bounties' innkeepers when exported")
 
 print("weapon_skills_test: OK")
