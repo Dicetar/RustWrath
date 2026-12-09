@@ -2771,8 +2771,8 @@ local function tick()
                     and not creature:IsCasting()
                     and boss_call("close", creature, ck, m, victim, distance, now) then
                     -- A promoted creature leapt or charged in: it strikes on landing (its plan
-                    -- holds the follow-up), once the jump has had its time.
-                    trace("%s closes on %s from %.1f yd", ck, key(victim:GetGUID()), distance)
+                    -- holds the follow-up), once the jump has had its time. The boss script
+                    -- traces the move.
                 elseif now >= m.next_at then
                     local casting = creature:IsCasting()
                     if not casting and distance <= reach + K.START_SLACK_YARDS then
@@ -2859,6 +2859,19 @@ end
 -- Whether the player plays in Souls mode.
 function RUSTWRATH_SOULS.is_on(player)
     return player ~= nil and souls[key(player:GetGUID())] ~= nil
+end
+
+-- The players in Souls mode who are in the world, for scripts that scan around them (the
+-- promoted creatures); cheaper than GetPlayersInWorld with the playerbots online.
+function RUSTWRATH_SOULS.players()
+    local out = {}
+    for _, state in pairs(souls) do
+        local player = GetPlayerByGUID(state.guid)
+        if player and player:IsInWorld() then
+            out[#out + 1] = player
+        end
+    end
+    return out
 end
 
 RegisterServerEvent(K.ADDON_EVENT_ON_MESSAGE, on_addon)

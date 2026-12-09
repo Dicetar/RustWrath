@@ -14,19 +14,24 @@ into alchemy. The owner handed every other call to the builder (AFK); those call
   once per life: common -> rare (6 %), elite (2 %), boss (0.6 %). A creature that is already
   elite in the DB can only roll boss (3x the chance). Dungeon and world bosses, critters,
   vendors, pets and summons never roll. *Builder's call:* rolled on approach, not on the first
-  swing, so a roaming boss can be seen and avoided (Night's Cavalry).
+  swing, so a roaming boss can be seen and avoided (Night's Cavalry). A creature already in a
+  fight does not roll (promotion would heal it); it rolls once the fight is over.
 - **What a tier gives.** Body scale x1.15 / x1.3 / x1.5; health x1.5 / x2.5 / x4; stance x1.5 /
   x2 / x3; blow damage x1.15 / x1.3 / x1.5. Kept modest: Diablo's lesson is that a tougher
   monster should be one with more moves, not one with mountains of health.
 - **Announcement.** A boss tells nearby Souls players it is there ("A hulking X prowls nearby.").
-- **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat. It
-  returns home on evade as any creature does.
+- **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat; the
+  loop is laid out the first time it stands near its spawn. It returns home on evade as any
+  creature does, untouched by the loop, and resumes 4 s after getting there. A script reload
+  sends a roamer home.
 - **Moves, by category** (Diablo groups monster affixes so bad combinations cannot stack; here a
   creature draws at most one move from each category):
   - gap closer: **leap** (a jump onto the target, then a fast slam) or **charge** (a flat dash,
-    then a long thrust);
+    then a long thrust); never out of a root, and not across a height gap over 8 yd (leap) or
+    3 yd (charge);
   - area: **shockwave** (a slam with +4 yd reach and a long windup);
-  - hold: **grab** (a narrow thrust that, on a hit, stuns 1.5 s and hits for 2x).
+  - hold: **grab** (a narrow thrust that, on a hit, stuns 1.5 s and hits for 2x; spell 56
+    "Stun", lifted early).
   Rare: one move. Elite: two moves and one combo. Boss: all categories it can roll and two combos.
 - **Combos.** Strings of 2-4 of the three shapes (sweep, thrust, slam) with 250-500 ms gaps:
   each blow is a normal telegraphed strike, so the client needs nothing new.

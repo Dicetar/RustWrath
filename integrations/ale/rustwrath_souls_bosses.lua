@@ -57,10 +57,15 @@ local K = {
     CLOSE_COOLDOWN_MIN_MS = 8000,
     CLOSE_COOLDOWN_MAX_MS = 12000,
     CLOSE_RETRY_MS = 1500,
+    -- A leap or charge is a straight jump: not up or down a bigger height difference than this
+    -- (a cliff, a ledge), and never out of a root.
+    CLOSE_MAX_RISE_YARDS = { leap = 8, charge = 3 },
     -- A closer's follow-up must start this soon after landing, or it is dropped.
     FOLLOW_KEEP_MS = 2500,
-    -- A grab that lands stuns (Mace Stun Effect) and is lifted after GRAB_HOLD_MS.
-    GRAB_STUN_SPELL = 5530,
+    -- A grab that lands stuns and is lifted after GRAB_HOLD_MS. 56 "Stun" is a plain 3 s stun aura
+    -- (Spell.dbc: apply aura 12, mod stun). Not 5530: in 3.3.5 that is Mace Specialization, an
+    -- energize proc with no aura, so the grab never held anyone.
+    GRAB_STUN_SPELL = 56,
     GRAB_HOLD_MS = 1500,
     COMBO_CHANCE = 0.35,
     COMBOS = {
@@ -79,12 +84,19 @@ local K = {
         { below = 30, windup = 0.88, damage = 1.2, combo = false, text = "%s is driven to a frenzy!" },
     },
     EMOTE_ONESHOT_ROAR = 15,
-    -- Roaming: a boss walks a loop of ROUTE_POINTS points ROUTE_YARDS around where it was promoted.
+    -- Roaming: a boss walks a loop of ROUTE_POINTS points ROUTE_YARDS around its home (spawn) point.
+    -- The loop is laid out the first time it stands within ROUTE_HOME_YARDS of home out of combat,
+    -- so one promoted mid-chase does not loop around wherever the chase left it. After a fight it
+    -- walks home first (the core's evade) and resumes ROUTE_RESUME_MS after getting there.
     ROUTE_POINTS = 4,
     ROUTE_YARDS = 25,
+    ROUTE_HOME_YARDS = 8,
     ROUTE_ARRIVE_YARDS = 3,
     ROUTE_LEG_MS = 40000,
+    ROUTE_RESUME_MS = 4000,
     ROUTE_MOVE_ID = 857700,
+    -- The rolled and spoils tables are pruned this often, not every scan.
+    PRUNE_MS = 30000,
     -- Loot.
     LOOT_KEEP_MS = 10 * 60 * 1000,
     CATALYST = { -- per tier: { chance of a rare catalyst, chance of a legendary one }
@@ -239,6 +251,12 @@ local function eligible(creature, player)
     if not creature:IsAlive() or creature:GetOwner() then
         return false
     end
+    -- Not mid-fight: promotion grows the body and fills the larger health pool, which would heal
+    -- a creature someone is already fighting. It rolls once the fight is over (it is not marked
+    -- rolled here).
+    if creature:IsInCombat() then
+        return false
+    end
     if K.SKIP_TYPES[creature:GetCreatureType() or 0] then
         return false
     end
@@ -270,6 +288,8 @@ local function roll_tier(creature)
     return nil
 end
 
+-- The loop around where the creature stands (its home: roam only lays it out there). The points
+-- come from the core's close-point search, so they sit on the ground and clear of walls.
 local function make_route(creature)
     local route = {}
     for i = 1, K.ROUTE_POINTS do
@@ -307,12 +327,14 @@ local function promote(creature, tier_name, now)
             p.combos[#p.combos + 1] = combo
         end
     end
-    creature:SetScale(p.scale0 * tier.scale)
+    p.scale = p.scale0 * tier.scale
+    creature:SetScale(p.scale)
     local max = math.floor(p.max0 * tier.health)
+    p.max = max
     creature:SetMaxHealth(max)
     creature:SetHealth(max)
     if tier_name == "boss" then
-        p.route = make_route(creature)
+        p.roams = true
         p.leg = 1
         p.leg_at = 0
         tell_near(creature, string.format("|cffff8040A hulking %s prowls nearby.|r", p.name))
@@ -463,10 +485,15 @@ function H.close(creature, ck, m, victim, distance, now)
         return false
     end
     p.close_at = now + K.CLOSE_RETRY_MS
+    -- A jump would carry it out of a root (a frost nova, a trap).
+    if creature:IsRooted() then
+        return false
+    end
+    local rise = math.abs(victim:GetZ() - creature:GetZ())
     for _, name in ipairs(shuffled(p.moves)) do
         local move = K.MOVES[name]
         if move.category == "closer" and distance >= move.min_yards and distance <= move.max_yards
-            and creature:IsWithinLoS(victim) then
+            and rise <= (K.CLOSE_MAX_RISE_YARDS[name] or 0) and creature:IsWithinLoS(victim) then
             -- Land a step short of the victim, on its side toward the creature.
             local angle = victim:GetAngle(creature)
             local x = victim:GetX() + math.cos(angle) * 1.5
@@ -640,9 +667,32 @@ end
 
 -- The loop --------------------------------------------------------------------------------------
 
+-- One MoveTo per leg: on arrival, or again after ROUTE_LEG_MS if it got stuck; never while it
+-- fights or walks home from a fight (a MoveTo there would cut the core's return home short, so it
+-- would skip JustReachedHome and its addon reload). After a fight it waits ROUTE_RESUME_MS at home.
 local function roam(creature, p, now)
-    if not p.route or creature:IsInCombat() then
+    if not p.roams then
         return
+    end
+    if creature:IsInCombat() or creature:IsInEvadeMode() then
+        p.held = true
+        return
+    end
+    if p.held then
+        p.held = nil
+        p.leg_at = now + K.ROUTE_RESUME_MS
+        return
+    end
+    if not p.route then
+        local hx, hy, hz = creature:GetHomePosition()
+        if not hx or creature:GetDistance(hx, hy, hz) > K.ROUTE_HOME_YARDS then
+            return
+        end
+        p.route = make_route(creature)
+        if not p.route then
+            p.roams = nil
+            return
+        end
     end
     local point = p.route[p.leg]
     local arrived = creature:GetDistance(point.x, point.y, point.z) <= K.ROUTE_ARRIVE_YARDS
@@ -656,14 +706,32 @@ local function roam(creature, p, now)
     end
 end
 
+-- The players in Souls mode. The souls script keeps that list; GetPlayersInWorld would hand over
+-- every playerbot (about 1500) each second only to drop them.
+local function souls_players()
+    local S = RUSTWRATH_SOULS
+    if S and type(S.players) == "function" then
+        return S.players()
+    end
+    local out = {}
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if souls_on(player) then
+            out[#out + 1] = player
+        end
+    end
+    return out
+end
+
+local pruned_at = 0
+
 local function scan()
     local now = now_ms()
     -- The souls script may have reloaded: hand it the hooks again.
     if RUSTWRATH_SOULS and RUSTWRATH_SOULS.boss ~= H then
         RUSTWRATH_SOULS.boss = H
     end
-    for _, player in ipairs(GetPlayersInWorld() or {}) do
-        if souls_on(player) and player:IsAlive() then
+    for _, player in ipairs(souls_players()) do
+        if player:IsAlive() then
             for _, creature in ipairs(player:GetCreaturesInRange(K.SCAN_YARDS, 0, 1, 1) or {}) do
                 local ck = key(creature:GetGUID())
                 if not promoted[ck] and not rolled[ck] and eligible(creature, player) then
@@ -681,10 +749,22 @@ local function scan()
         local creature = creature_of(p)
         if not creature or not creature:IsAlive() then
             forget(ck, creature)
+        elseif not creature:IsInCombat() and creature:GetMaxHealth() ~= p.max
+            and math.abs((creature:GetScale() or 0) - p.scale) > 0.01 then
+            -- The core gave it a new body (a respawn between two scans, a re-created object): both
+            -- the scale and the health pool we set are gone, so this record belongs to a life that
+            -- is over. (A scale effect alone, such as an alchemy shrink mid-fight, is not this.)
+            -- Drop it without restoring, so the new life keeps its own body, and let it roll again.
+            promoted[ck] = nil
+            trace("%s has a new body: promotion dropped", ck)
         else
             roam(creature, p, now)
         end
     end
+    if now < pruned_at + K.PRUNE_MS then
+        return
+    end
+    pruned_at = now
     for ck, at in pairs(rolled) do
         if now - at > K.ROLLED_KEEP_MS then
             rolled[ck] = nil
@@ -699,7 +779,17 @@ end
 
 local function on_close()
     for ck, p in pairs(promoted) do
-        restore(creature_of(p), p)
+        local creature = creature_of(p)
+        restore(creature, p)
+        -- A roamer out of a fight walks back to its spawn; left at a route point, a creature with
+        -- no movement of its own would stand there for good.
+        if creature and p.route then
+            pcall(function()
+                if creature:IsAlive() and not creature:IsInCombat() and not creature:IsInEvadeMode() then
+                    creature:MoveHome()
+                end
+            end)
+        end
         promoted[ck] = nil
     end
     if RUSTWRATH_SOULS and RUSTWRATH_SOULS.boss == H then

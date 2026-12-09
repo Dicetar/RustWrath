@@ -65,6 +65,7 @@ local creature = object({
     GetGUID = function() return 777 end, GetEntry = function() return 299 end,
     GetName = function() return "Young Wolf" end, GetLevel = function() return 18 end,
     GetMapId = function() return 0 end, GetInstanceId = function() return 0 end,
+    evading = false, rooted = false,
     GetCreatureType = function() return 1 end, GetNPCFlags = function() return 0 end,
     GetUnitFlags = function() return 0 end, GetRank = function() return 0 end,
     IsDungeonBoss = function() return false end, IsWorldBoss = function() return false end,
@@ -72,7 +73,8 @@ local creature = object({
     IsWithinLoS = function() return true end,
     GetX = function() return 10 end, GetY = function() return 0 end, GetZ = function() return 0 end,
     GetRelativePoint = function(_, d, a) return d * math.cos(a), d * math.sin(a), 0 end,
-    GetDistance = function() return 10 end,
+    GetDistance = function() return 5 end,
+    GetHomePosition = function() return 10, 0, 0, 0 end,
     GetPlayersInRange = function() return { player } end,
 })
 creature.IsAlive = function(self) return self.alive end
@@ -86,6 +88,10 @@ creature.SetHealth = function(self, v) self.health = v end
 creature.GetHealthPct = function(self) return self.pct end
 creature.MoveJump = function(_, ...) jumps[#jumps + 1] = { ... } end
 creature.MoveTo = function(_, ...) moves[#moves + 1] = { ... } end
+creature.IsInEvadeMode = function(self) return self.evading end
+creature.IsRooted = function(self) return self.rooted end
+local homed = 0
+creature.MoveHome = function() homed = homed + 1 end
 creature.PerformEmote = function(_, e) emotes[#emotes + 1] = e end
 creature.AddAura = function(_, id, target) AURAS[id] = target; return {} end
 creature.GetAngle = function() return math.pi end
@@ -126,7 +132,7 @@ assert(creature.scale == 1, "rolled once per life")
 -- 2. A boss roll: bigger, tougher, a route, an announcement and a moveset.
 local p = H.promote(creature, "boss")
 assert(creature.scale == 1.5 and creature.max == 4000 and creature.health == 4000, "boss body")
-assert(p.route and #p.route == K.ROUTE_POINTS, "boss route")
+assert(p.roams and not p.route, "boss roams; its loop is laid out at home")
 assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls"), "announced")
 assert(#p.moves == 3 and #p.combos == 2, "boss moveset: " .. #p.moves .. " moves, " .. #p.combos .. " combos")
 local categories = {}
@@ -135,9 +141,12 @@ for _, move in ipairs(p.moves) do
     assert(not categories[c], "one move per category")
     categories[c] = true
 end
--- It roams out of combat.
+-- It roams out of combat, one MoveTo per leg.
 TICKS[1]()
+assert(p.route and #p.route == K.ROUTE_POINTS, "loop laid out at home")
 assert(#moves == 1 and moves[1][1] == K.ROUTE_MOVE_ID, "walks its route")
+TICKS[1]()
+assert(#moves == 1, "no second MoveTo while the leg is under way")
 
 -- 3. Adopt: stance grows with the tier.
 local m = { stance = 100, stance_max = 100 }
@@ -192,7 +201,8 @@ assert(not H.close(creature, "777", m, player, 12, NOW + 800), "leap on cooldown
 p.close_at = 0
 assert(not H.close(creature, "777", m, player, 3, NOW + 900), "no leap at 3 yd")
 
--- 7. A landed grab stuns, and lets go.
+-- 7. A landed grab stuns (56 "Stun", not 5530 Mace Specialization, which has no aura), and lets go.
+assert(K.GRAB_STUN_SPELL == 56, "the grab holds with a real stun aura")
 H.landed(creature, m, player, { special = "grab" })
 assert(AURAS[K.GRAB_STUN_SPELL] == player, "grab stuns")
 run_once()
@@ -238,5 +248,62 @@ H.promoted["777"] = nil
 RANDOM = { 0.0 }
 TICKS[1]()
 assert(not H.promoted["777"], "a vendor is never promoted")
+creature.GetNPCFlags = function() return 0 end
+
+-- 11. A creature already fighting is not promoted (it would heal), and may roll after the fight.
+creature.combat = true
+RANDOM = { 0.0 }
+TICKS[1]()
+assert(not H.promoted["777"] and creature.scale == 1, "no promotion mid-fight")
+creature.combat = false
+RANDOM = { 0.0 }
+TICKS[1]()
+assert(H.promoted["777"] and H.promoted["777"].tier == "boss", "rolls once the fight is over")
+
+-- 12. A new body from the core (respawned between scans) drops the record without touching it;
+-- a scale effect mid-fight does not.
+p = H.promoted["777"]
+creature.combat = true
+creature.scale = 0.8
+TICKS[1]()
+assert(H.promoted["777"] == p, "a shrink mid-fight keeps the promotion")
+creature.combat = false
+creature.scale, creature.max = 1, 1000
+TICKS[1]()
+assert(not H.promoted["777"] and creature.scale == 1 and creature.max == 1000, "new life left alone")
+
+-- 13. Roaming: held while it fights or walks home, resumed a while after.
+p = H.promote(creature, "boss")
+TICKS[1]()
+local walked = #moves
+creature.evading = true
+TICKS[1]()
+assert(#moves == walked and p.held, "no MoveTo while it walks home")
+creature.evading = false
+TICKS[1]()
+assert(#moves == walked, "waits at home first")
+NOW = NOW + K.ROUTE_RESUME_MS
+TICKS[1]()
+assert(#moves == walked + 1, "resumes its loop")
+
+-- 14. Closers: never out of a root, never up a cliff.
+p.moves = { "leap", "charge" }
+p.close_at = 0
+creature.rooted = true
+assert(not H.close(creature, "777", m, player, 12, NOW), "no jump out of a root")
+creature.rooted = false
+p.close_at = 0
+player.GetZ = function() return 20 end
+assert(not H.close(creature, "777", m, player, 12, NOW), "no jump up a cliff")
+player.GetZ = function() return 0 end
+
+-- 15. The scan asks the souls script for its players; the world list is not walked.
+GetPlayersInWorld = function() error("walked every player") end
+RUSTWRATH_SOULS.players = function() return { player } end
+TICKS[1]()
+
+-- 16. A reload sends a roamer out of a fight home.
+EVENTS.s16(16)
+assert(homed == 1 and creature.scale == 1, "roamer sent home and restored")
 
 print("souls_bosses_test: ok")
