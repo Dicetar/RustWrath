@@ -90,8 +90,13 @@ the crafted-quality enchant (slot 7, `2026-12-08-craft-quality-slot.md`).
 4. Expert recipes (extra conditions, star ratings), Commissions (collectable-style deliveries for
    rewards), more professions.
 
+## Owner decisions
+
+- 2026-12-09: **replace the timing minigames, keep timing.** The Work Panel replaces the
+  Anvil/Sewing bars; the risky actions (Heavy Blow, Risky Polish and their Tailoring twins) open a
+  short timing press: a good press raises that action's success chance (+0 to +30 points), a miss
+  leaves the base chance. Practice uses the same press.
+
 ## Open for the owner
 
-- Replace the timing minigames (recommended: they become the "hand feel" of Heavy Blow/Risky Polish
-  as a short timing press that raises their success chance) or keep both modes.
 - Which professions after Blacksmithing and Tailoring.
