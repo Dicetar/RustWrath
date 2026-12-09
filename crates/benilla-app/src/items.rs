@@ -331,6 +331,48 @@ pub(crate) fn crafted_quality_by(key: GradeKey, base: u32) -> u32 {
     (base + bump).min(4)
 }
 
+/// An item's affixes, the extra enchant ids the server keeps beside its twelve slots (S01-05),
+/// keyed by the item guid low the `RWROW item_affix` row names ([`crate::server_rows`]). A static,
+/// not a resource, so the live-code client takes it without a restart; rows are keyed by guid, so
+/// their order against the item's own create does not matter.
+static ITEM_AFFIXES: std::sync::Mutex<std::collections::BTreeMap<u32, Vec<u32>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The first tooltip line slot an affix takes. Slots 0..11 are the item's own; affix lines follow
+/// them, white, never under the slot-0..6 colour and required-level rules (the server already
+/// respected `requiredLevel` when it applied them, and an affix has no slot).
+pub(crate) const AFFIX_FIRST_SLOT: u8 = 12;
+
+/// Records an item's server-sent affixes, in the order the server applies them; an empty list
+/// forgets the item's lines.
+pub(crate) fn set_item_affixes(guid: u32, ids: Vec<u32>) {
+    let mut affixes = ITEM_AFFIXES.lock().unwrap_or_else(|e| e.into_inner());
+    if ids.is_empty() {
+        affixes.remove(&guid);
+    } else {
+        affixes.insert(guid, ids);
+    }
+}
+
+/// The affixes of the item `guid` as [`EnchantSlot`]s, to chain after its own slots: the server's
+/// order, no charges and no countdown. An id with no catalog row adds no line, exactly as a slot's
+/// would not ([`enchant_lines`]).
+pub(crate) fn affix_slots(guid: u64) -> Vec<EnchantSlot> {
+    // The row's id is the guid low part (the server sends `OBJECT_FIELD_GUID`'s low word).
+    let guid = guid as u32;
+    let affixes = ITEM_AFFIXES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ids) = affixes.get(&guid) else {
+        return Vec::new();
+    };
+    ids.iter()
+        .enumerate()
+        .map(|(i, &id)| {
+            let slot = AFFIX_FIRST_SLOT.saturating_add(i as u8);
+            (slot, id as i32, 0, None)
+        })
+        .collect()
+}
+
 /// The name behind a wrapped item's `ITEM_WRAPPED_BY` line: only an item carrying WRAPPED `0x8`
 /// takes the gift arm (`0x52b789`, `0x52e1b9`), which reads `ITEM_FIELD_GIFTCREATOR` (`0x52e32a`)
 /// and asks the name cache (`0x52e29d`). A zero guid, an unwrapped item or a name not yet

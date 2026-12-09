@@ -940,14 +940,17 @@ fn resolve_slot(
         // Wrath slot past the seventh has no `SMSG_ITEM_ENCHANT_TIME_UPDATE` cell here.
         crate::items::with_object_amounts(
             crate::items::enchant_lines(
-                (0..read.enchant_slots()).map(|s| {
-                    (
-                        s,
-                        read.enchant(s).unwrap_or(0),
-                        read.enchant_charges(s),
-                        enchant_ms.get(usize::from(s)).copied().flatten(),
-                    )
-                }),
+                (0..read.enchant_slots())
+                    .map(|s| {
+                        (
+                            s,
+                            read.enchant(s).unwrap_or(0),
+                            read.enchant_charges(s),
+                            enchant_ms.get(usize::from(s)).copied().flatten(),
+                        )
+                    })
+                    // S01-05: the item's affixes print after its own slots, from the server's row.
+                    .chain(crate::items::affix_slots(guid)),
                 rolls.enchants,
             ),
             read,

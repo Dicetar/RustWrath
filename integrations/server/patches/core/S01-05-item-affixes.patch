@@ -1,0 +1,445 @@
+From 58b9d4c2defdf4e07683c9134df90c351027b059 Mon Sep 17 00:00:00 2001
+From: DeepSeek <deepseek@opencode.local>
+Date: Wed, 9 Dec 2026 04:12:38 +0100
+Subject: [PATCH] S01-05: item affixes, any number of extra enchants per item
+
+An item can now carry a list of extra enchants beside its twelve fixed protocol
+slots, stored per item guid in a characters-DB table `item_instance_affix` and
+loaded with the item (Item::LoadAffixes, Item::SaveAffixes, Item::DeleteAffixesFromDB).
+
+They apply exactly as a slot's SpellItemEnchantment does: Player::ApplyEnchantment's
+effect body is split out into Player::ApplyItemEnchantment, which the slots and
+Player::ApplyItemAffix/ApplyItemAffixes both use, so stats, resistances, damage,
+equip spells and requiredLevel all follow the slot path, and Player::CastItemCombatSpell
+runs an affix's combat-spell procs like a slot's (no charges on an affix).
+
+Rows are written when the list changed (or the item is new), deleted wherever the
+core deletes the item_instance row, and the item object carries the list across
+trade, mail and the auction house.
+---
+ .../Implementation/CharacterDatabase.cpp      |   4 +
+ .../Implementation/CharacterDatabase.h        |   4 +
+ src/server/game/Entities/Item/Item.cpp        | 107 ++++++++++++++++++
+ src/server/game/Entities/Item/Item.h          |  20 ++++
+ src/server/game/Entities/Player/Player.cpp    |  26 +++--
+ src/server/game/Entities/Player/Player.h      |   9 ++
+ .../game/Entities/Player/PlayerStorage.cpp    |  36 +++++-
+ src/server/game/Globals/ObjectMgr.cpp         |   5 +
+ src/server/game/Mails/Mail.cpp                |   2 +
+ 9 files changed, 205 insertions(+), 8 deletions(-)
+
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.cpp b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+index f333554..25246c5 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.cpp
++++ b/src/server/database/Database/Implementation/CharacterDatabase.cpp
+@@ -142,6 +142,10 @@ void CharacterDatabaseConnection::DoPrepareStatements()
+     PrepareStatement(CHAR_UPD_ITEM_INSTANCE_ON_LOAD, "UPDATE item_instance SET duration = ?, flags = ?, durability = ? WHERE guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE, "DELETE FROM item_instance WHERE guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER, "DELETE FROM item_instance WHERE owner_guid = ?", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX, "SELECT idx, enchant FROM item_instance_affix WHERE item_guid = ? ORDER BY idx", CONNECTION_SYNCH);
++    PrepareStatement(CHAR_INS_ITEM_INSTANCE_AFFIX, "INSERT INTO item_instance_affix (item_guid, idx, enchant) VALUES (?, ?, ?)", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX, "DELETE FROM item_instance_affix WHERE item_guid = ?", CONNECTION_ASYNC);
++    PrepareStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER, "DELETE ia FROM item_instance_affix ia JOIN item_instance ii ON ii.guid = ia.item_guid WHERE ii.owner_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_UPD_GIFT_OWNER, "UPDATE character_gifts SET guid = ? WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_DEL_GIFT, "DELETE FROM character_gifts WHERE item_guid = ?", CONNECTION_ASYNC);
+     PrepareStatement(CHAR_SEL_CHARACTER_GIFT_BY_ITEM, "SELECT entry, flags FROM character_gifts WHERE item_guid = ?", CONNECTION_ASYNC);
+diff --git a/src/server/database/Database/Implementation/CharacterDatabase.h b/src/server/database/Database/Implementation/CharacterDatabase.h
+index a9a3c8f..7c2283b 100644
+--- a/src/server/database/Database/Implementation/CharacterDatabase.h
++++ b/src/server/database/Database/Implementation/CharacterDatabase.h
+@@ -126,6 +126,10 @@ enum CharacterDatabaseStatements : uint32
+     CHAR_UPD_ITEM_INSTANCE_ON_LOAD,
+     CHAR_DEL_ITEM_INSTANCE,
+     CHAR_DEL_ITEM_INSTANCE_BY_OWNER,
++    CHAR_SEL_ITEM_INSTANCE_AFFIX,
++    CHAR_INS_ITEM_INSTANCE_AFFIX,
++    CHAR_DEL_ITEM_INSTANCE_AFFIX,
++    CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER,
+     CHAR_UPD_GIFT_OWNER,
+     CHAR_DEL_GIFT,
+     CHAR_SEL_CHARACTER_GIFT_BY_ITEM,
+diff --git a/src/server/game/Entities/Item/Item.cpp b/src/server/game/Entities/Item/Item.cpp
+index 9c0c27f..7a6e26b 100644
+--- a/src/server/game/Entities/Item/Item.cpp
++++ b/src/server/game/Entities/Item/Item.cpp
+@@ -277,6 +277,7 @@ Item::Item()
+     m_refundRecipient = 0;
+     m_paidMoney = 0;
+     m_paidExtendedCost = 0;
++    m_affixesDirty = false;
+ }
+ 
+ bool Item::Create(ObjectGuid::LowType guidlow, uint32 itemid, Player const* owner)
+@@ -385,6 +386,10 @@ void Item::SaveToDB(CharacterDatabaseTransaction trans)
+                     stmt->SetData(1, guid);
+                     trans->Append(stmt);
+                 }
++
++                // S01-05: the affix rows, only when they changed (an item saves for durability,
++                // charges and enchants too) or when it is new.
++                SaveAffixes(trans);
+                 break;
+             }
+         case ITEM_REMOVED:
+@@ -393,6 +398,9 @@ void Item::SaveToDB(CharacterDatabaseTransaction trans)
+                 stmt->SetData(0, guid);
+                 trans->Append(stmt);
+ 
++                // S01-05: an item that is gone takes its affixes with it.
++                DeleteAffixesFromDB(trans, guid);
++
+                 if (IsWrapped())
+                 {
+                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_GIFT);
+@@ -501,6 +509,10 @@ bool Item::LoadFromDB(ObjectGuid::LowType guid, ObjectGuid owner_guid, Field* fi
+     SetUInt32Value(ITEM_FIELD_CREATE_PLAYED_TIME, fields[9].Get<uint32>());
+     SetText(fields[10].Get<std::string>());
+ 
++    // S01-05: the affixes kept beside the enchant slots. The guid is set above, so the rows can
++    // be read here; the item is fully created, which the later state changes rely on.
++    LoadAffixes();
++
+     if (need_save)                                           // normal item changed state set not work at loading
+     {
+         CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_ITEM_INSTANCE_ON_LOAD);
+@@ -521,6 +533,8 @@ void Item::DeleteFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType
+     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+     stmt->SetData(0, itemGuid);
+     trans->Append(stmt);
++
++    DeleteAffixesFromDB(trans, itemGuid);
+ }
+ 
+ void Item::DeleteFromDB(CharacterDatabaseTransaction trans)
+@@ -967,6 +981,99 @@ void Item::ClearEnchantment(EnchantmentSlot slot)
+     SetState(ITEM_CHANGED, GetOwner());
+ }
+ 
++// S01-05: affixes, the extra enchants kept beside the twelve slots in `item_instance_affix`.
++// The item is the owner of its affixes, not a slot: the list is stored per item guid, so it rides
++// with the item through mail, trade and the auction house, and dies with the item.
++void Item::LoadAffixes()
++{
++    m_affixes.clear();
++    m_affixesDirty = false;
++
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_ITEM_INSTANCE_AFFIX);
++    stmt->SetData(0, GetGUID().GetCounter());
++    if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
++    {
++        do
++        {
++            uint32 const idx = (*result)[0].Get<uint32>();
++            uint32 const enchantId = (*result)[1].Get<uint32>();
++            if (!enchantId)
++                continue;
++
++            // Rows are written from idx 0 without gaps; a hand-edited hole is closed here so the
++            // ids stay in their stored order.
++            if (idx != m_affixes.size())
++                LOG_WARN("entities.item", "Item {}: affix idx {} out of order, kept as number {}.",
++                    GetGUID().ToString(), idx, uint32(m_affixes.size()));
++
++            m_affixes.push_back(enchantId);
++        } while (result->NextRow());
++    }
++}
++
++void Item::SaveAffixes(CharacterDatabaseTransaction trans)
++{
++    if (uState != ITEM_NEW && !m_affixesDirty)
++        return;
++
++    ObjectGuid::LowType const guid = GetGUID().GetCounter();
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX);
++    stmt->SetData(0, guid);
++    trans->Append(stmt);
++
++    for (uint32 idx = 0; idx < m_affixes.size(); ++idx)
++    {
++        stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_ITEM_INSTANCE_AFFIX);
++        stmt->SetData(0, guid);
++        stmt->SetData(1, idx);
++        stmt->SetData(2, m_affixes[idx]);
++        trans->Append(stmt);
++    }
++
++    m_affixesDirty = false;
++}
++
++/*static*/
++void Item::DeleteAffixesFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid)
++{
++    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX);
++    stmt->SetData(0, itemGuid);
++    trans->Append(stmt);
++}
++
++uint32 Item::AddAffix(uint32 enchantId)
++{
++    if (!enchantId || m_affixes.size() >= MAX_ITEM_AFFIXES)
++        return uint32(-1);
++
++    m_affixes.push_back(enchantId);
++    m_affixesDirty = true;
++    // Queue the item so the save that owns its row writes the affixes too; a new item stays new.
++    SetState(ITEM_CHANGED, GetOwner());
++    return uint32(m_affixes.size() - 1);
++}
++
++bool Item::RemoveAffix(uint32 index)
++{
++    if (index >= m_affixes.size())
++        return false;
++
++    m_affixes.erase(m_affixes.begin() + index);
++    m_affixesDirty = true;
++    SetState(ITEM_CHANGED, GetOwner());
++    return true;
++}
++
++void Item::ClearAffixes()
++{
++    if (m_affixes.empty())
++        return;
++
++    m_affixes.clear();
++    m_affixesDirty = true;
++    SetState(ITEM_CHANGED, GetOwner());
++}
++
+ bool Item::GemsFitSockets() const
+ {
+     for (uint32 enchant_slot = SOCK_ENCHANTMENT_SLOT; enchant_slot < SOCK_ENCHANTMENT_SLOT + MAX_GEM_SOCKETS; ++enchant_slot)
+diff --git a/src/server/game/Entities/Item/Item.h b/src/server/game/Entities/Item/Item.h
+index e333a4b..77c25fb 100644
+--- a/src/server/game/Entities/Item/Item.h
++++ b/src/server/game/Entities/Item/Item.h
+@@ -214,6 +214,10 @@ enum ItemUpdateState
+ 
+ #define MAX_ITEM_SPELLS 5
+ 
++// S01-05: affixes are extra enchant ids kept beside the twelve protocol slots, in the
++// `item_instance_affix` table. One per `idx` byte: 0..255.
++#define MAX_ITEM_AFFIXES 255
++
+ bool ItemCanGoIntoBag(ItemTemplate const* proto, ItemTemplate const* pBagProto);
+ 
+ class Item : public Object
+@@ -302,6 +306,20 @@ public:
+     void SetEnchantmentCharges(EnchantmentSlot slot, uint32 charges);
+     void ClearEnchantment(EnchantmentSlot slot);
+     [[nodiscard]] uint32 GetEnchantmentId(EnchantmentSlot slot)       const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_ID_OFFSET);}
++
++    // Affixes (S01-05): extra `SpellItemEnchantment` ids an item carries beside its slots, in
++    // `item_instance_affix` (index order, gaps closed). The server applies each like a slot's
++    // enchant; `Player::ApplyItemAffix`/`ApplyItemAffixes` do it, and the ids ride with the item
++    // through mail, trade and the auction house because they are keyed by its guid.
++    [[nodiscard]] std::vector<uint32> const& GetAffixes() const { return m_affixes; }
++    [[nodiscard]] uint32 GetAffixCount() const { return uint32(m_affixes.size()); }
++    [[nodiscard]] uint32 GetAffix(uint32 index) const { return index < m_affixes.size() ? m_affixes[index] : 0; }
++    uint32 AddAffix(uint32 enchantId);          // new index, or uint32(-1) when refused
++    bool RemoveAffix(uint32 index);
++    void ClearAffixes();
++    void LoadAffixes();
++    void SaveAffixes(CharacterDatabaseTransaction trans);
++    static void DeleteAffixesFromDB(CharacterDatabaseTransaction trans, ObjectGuid::LowType itemGuid);
+     [[nodiscard]] uint32 GetEnchantmentDuration(EnchantmentSlot slot) const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_DURATION_OFFSET);}
+     [[nodiscard]] uint32 GetEnchantmentCharges(EnchantmentSlot slot)  const { return GetUInt32Value(ITEM_FIELD_ENCHANTMENT_1_1 + slot * MAX_ENCHANTMENT_OFFSET + ENCHANTMENT_CHARGES_OFFSET);}
+ 
+@@ -376,5 +394,7 @@ private:
+     uint32 m_paidMoney;
+     uint32 m_paidExtendedCost;
+     AllowedLooterSet allowedGUIDs;
++    std::vector<uint32> m_affixes;                       // S01-05, in `idx` order
++    bool m_affixesDirty;                                 // rows changed since the last save
+ };
+ #endif
+diff --git a/src/server/game/Entities/Player/Player.cpp b/src/server/game/Entities/Player/Player.cpp
+index 0f2d02d..fcb6146 100644
+--- a/src/server/game/Entities/Player/Player.cpp
++++ b/src/server/game/Entities/Player/Player.cpp
+@@ -4168,6 +4168,12 @@ void Player::DeleteFromDB(ObjectGuid::LowType lowGuid, uint32 accountId, bool up
+                     trans->Append(stmt);
+                 }
+ 
++                // S01-05: a deleted character's items take their affixes with them. Before the
++                // item rows, which the join needs.
++                stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX_BY_OWNER);
++                stmt->SetData(0, lowGuid);
++                trans->Append(stmt);
++
+                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_BY_OWNER);
+                 stmt->SetData(0, lowGuid);
+                 trans->Append(stmt);
+@@ -7475,13 +7481,13 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32
+         }
+     }
+ 
+-    // item combat enchantments
+-    for (uint8 e_slot = 0; e_slot < MAX_ENCHANTMENT_SLOT; ++e_slot)
++    // item combat enchantments: the twelve slots, then the item's affixes (S01-05). An affix has
++    // no slot, so `e_slot` is -1 for it: no charges to spend, no Shiv poison shortcut.
++    auto tryCombatEnchant = [&](uint32 enchant_id, int32 e_slot)
+     {
+-        uint32 enchant_id = item->GetEnchantmentId(EnchantmentSlot(e_slot));
+         SpellItemEnchantmentEntry const* pEnchant = sSpellItemEnchantmentStore.LookupEntry(enchant_id);
+         if (!pEnchant)
+-            continue;
++            return;
+ 
+         for (uint8 s = 0; s < MAX_SPELL_ITEM_ENCHANTMENT_EFFECTS; ++s)
+         {
+@@ -7543,8 +7549,8 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32
+ 
+             if (roll_chance_f(chance))
+             {
+-                // Xinef: implement enchant charges
+-                if (uint32 charges = item->GetEnchantmentCharges(EnchantmentSlot(e_slot)))
++                // Xinef: implement enchant charges (a slot's; an affix carries none)
++                if (uint32 charges = e_slot >= 0 ? item->GetEnchantmentCharges(EnchantmentSlot(e_slot)) : 0)
+                 {
+                     if (!--charges)
+                     {
+@@ -7559,7 +7565,13 @@ void Player::CastItemCombatSpell(Unit* target, WeaponAttackType attType, uint32
+                 CastSpell(unitTarget, spellInfo, TriggerCastFlags(TRIGGERED_FULL_MASK & ~TRIGGERED_IGNORE_SPELL_AND_CATEGORY_CD), item);
+             }
+         }
+-    }
++    };
++
++    for (uint8 e_slot = 0; e_slot < MAX_ENCHANTMENT_SLOT; ++e_slot)
++        tryCombatEnchant(item->GetEnchantmentId(EnchantmentSlot(e_slot)), int32(e_slot));
++
++    for (uint32 affixId : item->GetAffixes())
++        tryCombatEnchant(affixId, -1);
+ }
+ 
+ void Player::CastItemUseSpell(Item* item, SpellCastTargets const& targets, uint8 cast_count, uint32 glyphIndex)
+diff --git a/src/server/game/Entities/Player/Player.h b/src/server/game/Entities/Player/Player.h
+index 9af79d9..16f7dd2 100644
+--- a/src/server/game/Entities/Player/Player.h
++++ b/src/server/game/Entities/Player/Player.h
+@@ -1411,6 +1411,11 @@ public:
+     void AddEnchantmentDuration(Item* item, EnchantmentSlot slot, uint32 duration);
+     void ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool apply_dur = true, bool ignore_condition = false);
+     void ApplyEnchantment(Item* item, bool apply);
++    // S01-05: an item's affixes apply exactly as its slots' enchants do. `ApplyItemAffix` is one
++    // id (an ALE change re-applies just what it touched); `ApplyItemAffixes` is all of them, as
++    // part of `ApplyEnchantment(item, apply)`.
++    void ApplyItemAffix(Item* item, uint32 enchantId, bool apply);
++    void ApplyItemAffixes(Item* item, bool apply);
+     void UpdateSkillEnchantments(uint16 skill_id, uint16 curr_value, uint16 new_value);
+     void SendEnchantmentDurations();
+     void UpdateEnchantmentDurations();
+@@ -2247,6 +2252,10 @@ public:
+     void UpdateAllWeaponDependentCritAuras();
+ 
+     void _ApplyItemMods(Item* item, uint8 slot, bool apply);
++    // The effect body of `ApplyEnchantment(Item*, EnchantmentSlot, ...)`, shared with the affixes:
++    // `slot` names the slot for the script hooks and the visual/duration legs, and is
++    // `MAX_ENCHANTMENT_SLOT` (12) for an affix, which has no slot. `enchantId` is the id to apply.
++    void ApplyItemEnchantment(Item* item, EnchantmentSlot slot, uint32 enchantId, bool apply, bool apply_dur, bool ignore_condition);
+     void _RemoveAllItemMods();
+     void _ApplyAllItemMods();
+     void _ApplyAllLevelScaleItemMods(bool apply);
+diff --git a/src/server/game/Entities/Player/PlayerStorage.cpp b/src/server/game/Entities/Player/PlayerStorage.cpp
+index 83cb456..cd8b334 100644
+--- a/src/server/game/Entities/Player/PlayerStorage.cpp
++++ b/src/server/game/Entities/Player/PlayerStorage.cpp
+@@ -4394,6 +4394,9 @@ void Player::ApplyEnchantment(Item* item, bool apply)
+ {
+     for (uint32 slot = 0; slot < MAX_ENCHANTMENT_SLOT; ++slot)
+         ApplyEnchantment(item, EnchantmentSlot(slot), apply);
++
++    // S01-05: the item's affixes too, applied by the same body its slots use.
++    ApplyItemAffixes(item, apply);
+ }
+ 
+ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool apply_dur, bool ignore_condition)
+@@ -4404,7 +4407,32 @@ void Player::ApplyEnchantment(Item* item, EnchantmentSlot slot, bool apply, bool
+     if (slot >= MAX_ENCHANTMENT_SLOT)
+         return;
+ 
+-    uint32 enchant_id = item->GetEnchantmentId(slot);
++    ApplyItemEnchantment(item, slot, item->GetEnchantmentId(slot), apply, apply_dur, ignore_condition);
++}
++
++// S01-05: one affix, applied or removed, exactly as its `SpellItemEnchantment` effects would be
++// from a slot: stats, resistances, damage, the equip spell, the combat-spell procs
++// (`Player::CastItemCombatSpell`). `MAX_ENCHANTMENT_SLOT` says "no slot": the gem, visual and
++// duration legs of the body are slot-only and stay off, and a script hook sees slot 12.
++void Player::ApplyItemAffix(Item* item, uint32 enchantId, bool apply)
++{
++    if (!item || !item->IsEquipped() || !enchantId)
++        return;
++
++    ApplyItemEnchantment(item, MAX_ENCHANTMENT_SLOT, enchantId, apply, false, false);
++}
++
++void Player::ApplyItemAffixes(Item* item, bool apply)
++{
++    if (!item)
++        return;
++
++    for (uint32 enchantId : item->GetAffixes())
++        ApplyItemAffix(item, enchantId, apply);
++}
++
++void Player::ApplyItemEnchantment(Item* item, EnchantmentSlot slot, uint32 enchant_id, bool apply, bool apply_dur, bool ignore_condition)
++{
+     if (!enchant_id)
+         return;
+ 
+@@ -7366,6 +7394,9 @@ void Player::_SaveInventory(CharacterDatabaseTransaction trans)
+         stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+         stmt->SetData(0, item->GetGUID().GetCounter());
+         trans->Append(stmt);
++
++        // S01-05: the buyback purge deletes the row, so the item's affixes go with it.
++        Item::DeleteAffixesFromDB(trans, item->GetGUID().GetCounter());
+         m_items[i]->FSetState(ITEM_NEW);
+ 
+         // Xinef: item is removed, remove loot from storage if any
+@@ -7524,6 +7555,9 @@ void Player::_SaveMail(CharacterDatabaseTransaction trans)
+                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+                     stmt->SetData(0, itr2->item_guid);
+                     trans->Append(stmt);
++
++                    // S01-05: a deleted mail takes its affixes with it.
++                    Item::DeleteAffixesFromDB(trans, itr2->item_guid);
+                 }
+             }
+             stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MAIL_BY_ID);
+diff --git a/src/server/game/Globals/ObjectMgr.cpp b/src/server/game/Globals/ObjectMgr.cpp
+index f1e100b..65caba8 100644
+--- a/src/server/game/Globals/ObjectMgr.cpp
++++ b/src/server/game/Globals/ObjectMgr.cpp
+@@ -6791,6 +6791,11 @@ void ObjectMgr::ReturnOrDeleteOldMails(bool serverUp)
+                     stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+                     stmt->SetData(0, mailedItem.item_guid);
+                     CharacterDatabase.Execute(stmt);
++
++                    // S01-05: an expired mail's items take their affixes with them.
++                    stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE_AFFIX);
++                    stmt->SetData(0, mailedItem.item_guid);
++                    CharacterDatabase.Execute(stmt);
+                 }
+ 
+                 stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_MAIL_ITEM_BY_ID);
+diff --git a/src/server/game/Mails/Mail.cpp b/src/server/game/Mails/Mail.cpp
+index 81bc408..cf457bc 100644
+--- a/src/server/game/Mails/Mail.cpp
++++ b/src/server/game/Mails/Mail.cpp
+@@ -140,6 +140,8 @@ void MailDraft::deleteIncludedItems(CharacterDatabaseTransaction trans, bool inD
+             CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_DEL_ITEM_INSTANCE);
+             stmt->SetData(0, item->GetGUID().GetCounter());
+             trans->Append(stmt);
++            // S01-05: a dropped mail attachment takes its affixes with it.
++            Item::DeleteAffixesFromDB(trans, item->GetGUID().GetCounter());
+         }
+ 
+         delete item;
+-- 
+2.41.0.windows.3
+

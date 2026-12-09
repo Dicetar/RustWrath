@@ -375,13 +375,15 @@ local function give(player, c, entry, count)
 end
 
 -- Crafted quality (owner, 2026-12-08) --------------------------------------------------------------
--- A recipe makes one item. A Fine or Masterwork piece carries quality enchants in the item's
--- PROP_ENCHANTMENT slots 7-11, which crafted items never use for a random property. Their effects
--- are the item's own stats and armor times the tier's 'mult', less the item's own (every line at
--- least +1), three lines per enchant, the largest first: slot 7 holds the first three, slot 8 the
--- next three, and so on. The RustWrath client raises the piece's grade from the slot-7 id
--- (crates/benilla-app/src/items.rs 'craft_quality_bump'): the tier's band, 100700-100749 Fine (one
--- grade) and 100750-100799 Masterwork (two). Stock clients and the server keep the template's.
+-- A recipe makes one item. A Fine or Masterwork piece carries quality enchants: the first five in
+-- the item's PROP_ENCHANTMENT slots 7-11, which crafted items never use for a random property, and
+-- any beyond them as item affixes (S01-05: Item:AddAffix, kept with the item and applied like a
+-- slot's enchant) when the build has the affix methods. Their effects are the item's own stats and
+-- armor times the tier's 'mult', less the item's own (every line at least +1), three lines per
+-- enchant, the largest first: slot 7 holds the first three, slot 8 the next three, and so on. The
+-- RustWrath client raises the piece's grade from the slot-7 id (crates/benilla-app/src/items.rs
+-- 'craft_quality_bump'): the tier's band, 100700-100749 Fine (one grade) and 100750-100799
+-- Masterwork (two). Stock clients and the server keep the template's.
 --
 -- Rows are content-addressed: each wanted enchant (name and effects) reuses the band's row with
 -- the same content, or takes the band's next free id. A changed item or multiplier therefore gets
@@ -414,8 +416,9 @@ local STAT_NAMES = { [0] = "Mana", [1] = "Health", [3] = "Agility", [4] = "Stren
     [45] = "Spell Power", [47] = "Spell Penetration", [48] = "Block Value" }
 
 -- The quality enchants for an item 'base' ({ armor = n, stats = { { type, value }, ... } }) at
--- 'tier': a list of { name, lines = { { effect, arg, amount }, ... } }, at most three lines each and
--- one enchant per free slot. No server calls: the tests call it directly.
+-- 'tier': a list of { name, lines = { { effect, arg, amount }, ... } }, at most three lines each,
+-- one per three lines, with no cap: five go to the free slots and the rest become affixes
+-- (give_piece decides which fit where). No server calls: the tests call it directly.
 local function quality_effects(base, tier)
     local lines = {}
     local function add(effect, arg, value, label)
@@ -435,11 +438,7 @@ local function quality_effects(base, tier)
         return a.order < b.order
     end)
     local enchants = {}
-    local slots = QUALITY.LAST_SLOT - QUALITY.FIRST_SLOT + 1
     for at = 1, math.max(#lines, 1), QUALITY.LINES_PER_ENCHANT do
-        if #enchants == slots then
-            break
-        end
         local part, words = {}, {}
         for i = at, math.min(at + QUALITY.LINES_PER_ENCHANT - 1, #lines) do
             part[#part + 1] = lines[i]
@@ -575,8 +574,9 @@ local function ensure_quality()
         #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
--- Puts the finished piece in the bags with its grade's quality enchants. False when the bags are
--- full (nothing given; the caller keeps the piece owed).
+-- Puts the finished piece in the bags with its grade's quality enchants: the first five in slots
+-- 7-11 (the grade reads slot 7), any more as affixes when this build has Item:AddAffix, so there is
+-- no line cap. False when the bags are full (nothing given; the caller keeps the piece owed).
 local function give_piece(player, r, tier)
     local item = player:AddItem(r.makes, 1)
     if not item then
@@ -584,8 +584,21 @@ local function give_piece(player, r, tier)
     end
     local ids = tier.mult and (QUALITY_IDS[r.id] or {})[tier.name]
     if ids then
+        local free = QUALITY.LAST_SLOT - QUALITY.FIRST_SLOT + 1
+        local affix = type(item.AddAffix) == "function"
+        local kept = 0
         for i, id in ipairs(ids) do
-            item:SetUInt32Value(QUALITY.FIELD_SLOT_0 + (QUALITY.FIRST_SLOT + i - 1) * 3, id)
+            if i <= free then
+                item:SetUInt32Value(QUALITY.FIELD_SLOT_0 + (QUALITY.FIRST_SLOT + i - 1) * 3, id)
+                kept = kept + 1
+            elseif affix then
+                item:AddAffix(id)
+                kept = kept + 1
+            end
+        end
+        if kept < #ids then
+            PrintInfo(string.format("[rustwrath_forge] %s %s given without its last %d quality"
+                .. " enchants: this build has no affix store", tier.name, r.id, #ids - kept))
         end
     elseif tier.mult then
         PrintInfo(string.format("[rustwrath_forge] %s %s given without its quality enchants (not live)",
@@ -636,12 +649,44 @@ local function send_grades(player, table_name, sql, seen)
     until not q:NextRow()
 end
 
+-- Every affixed item in the player's mail, as the client's own rows. Affixes live beside the
+-- item's enchant slots and a mail list carries none of them, so the item guid keys the row
+-- (S01-05). A server whose DB has not had the module's affix SQL applied gets a failed query log
+-- line per list at worst; the list itself still goes on.
+local function send_mail_affixes(player)
+    if type(rw_native_send_row) ~= "function" then
+        return
+    end
+    local q = CharDBQuery(string.format("SELECT ia.`item_guid`, ia.`enchant` FROM `mail_items` mi"
+        .. " JOIN `item_instance_affix` ia ON ia.`item_guid` = mi.`item_guid`"
+        .. " WHERE mi.`receiver` = %d ORDER BY ia.`item_guid`, ia.`idx`", player:GetGUIDLow()))
+    if not q then
+        return
+    end
+    local guid, ids
+    local function flush()
+        if guid then
+            rw_native_send_row(player, "item_affix", guid, { { "ids", table.concat(ids, ",") } })
+        end
+    end
+    repeat
+        local g = q:GetUInt32(0)
+        if g ~= guid then
+            flush()
+            guid, ids = g, {}
+        end
+        ids[#ids + 1] = q:GetUInt32(1)
+    until not q:NextRow()
+    flush()
+end
+
 local function on_mail_list(_, _, player)
     if player then
         send_grades(player, "craft_grade_mail", string.format("SELECT mi.`item_guid`,"
             .. " ii.`enchantments` FROM `mail_items` mi JOIN `item_instance` ii"
             .. " ON ii.`guid` = mi.`item_guid` WHERE mi.`receiver` = %d AND %s"
             .. " BETWEEN 100700 AND 100799", player:GetGUIDLow(), SLOT7_SQL))
+        send_mail_affixes(player)
     end
     return true
 end
@@ -1114,7 +1159,7 @@ RustWrathForge = {
     roll = default_roll,
     sessions = SESSION, settled = SETTLED, settle = settle,
     quality = QUALITY, quality_effects = quality_effects, quality_ids = QUALITY_IDS, stored_bump = stored_bump,
-    ensure_quality = ensure_quality,
+    ensure_quality = ensure_quality, give_piece = give_piece,
 }
 
 -- The quality enchants, from a deferred world-update event (the rw_native contract's safe slot).

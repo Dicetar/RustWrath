@@ -1,0 +1,178 @@
+From 50ba4f0835014137d792ad35fea36386d44785e9 Mon Sep 17 00:00:00 2001
+From: DeepSeek <deepseek@opencode.local>
+Date: Wed, 9 Dec 2026 04:12:39 +0100
+Subject: [PATCH] S01-05: Item affix methods (GetAffixes, AddAffix,
+ RemoveAffix, ClearAffixes)
+
+Item:GetAffixes() returns the extra enchant ids the core keeps beside the item's
+slots; AddAffix(enchant) appends one and returns its 0-based position,
+RemoveAffix(index) and ClearAffixes() take them back. A change made while the item
+is worn applies or removes just that enchant's effects (Player::ApplyItemAffix),
+the item is marked changed so its next save writes the rows, and the owner gets the
+`RWROW item_affix` row so the RustWrath client's tooltip follows at once.
+---
+ src/LuaEngine/LuaFunctions.cpp      |   4 +
+ src/LuaEngine/methods/ItemMethods.h | 132 ++++++++++++++++++++++++++++
+ 2 files changed, 136 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 36cb209..1f727f3 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -1047,6 +1047,10 @@ ALERegister<Item> ItemMethods[] =
+     //{"IsRefundExpired", &LuaItem::IsRefundExpired},               // :IsRefundExpired() - UNDOCUMENTED - Returns true if the item's refund time has expired
+     { "SetEnchantment", &LuaItem::SetEnchantment },
+     { "ClearEnchantment", &LuaItem::ClearEnchantment },
++    { "GetAffixes", &LuaItem::GetAffixes },
++    { "AddAffix", &LuaItem::AddAffix },
++    { "RemoveAffix", &LuaItem::RemoveAffix },
++    { "ClearAffixes", &LuaItem::ClearAffixes },
+ 
+     // Other
+     { "SaveToDB", &LuaItem::SaveToDB },
+diff --git a/src/LuaEngine/methods/ItemMethods.h b/src/LuaEngine/methods/ItemMethods.h
+index 06ddf1d..61a6368 100644
+--- a/src/LuaEngine/methods/ItemMethods.h
++++ b/src/LuaEngine/methods/ItemMethods.h
+@@ -761,6 +761,138 @@ namespace LuaItem
+         return 1;
+     }
+ 
++    /* S01-05: AFFIXES */
++
++    // The `RWROW` row of an item's affixes, in the shape the rest of the server's rows use
++    // (`rw_native_bridge.lua`: `RWROW\t<table>\t<id>\t<key>=<value>`, read by the RustWrath
++    // client's crates/benilla-app/src/server_rows.rs). Sent to the item's owner so a change made
++    // from Lua reaches its tooltip at once; mod-rustwrath sends the same row at login, on a new
++    // item and on equip. `always` sends an empty list too, which forgets the item's lines.
++    static void SendAffixRow(Player* player, Item* item, bool always = false)
++    {
++        if (!player || !item || (!always && item->GetAffixCount() == 0))
++            return;
++
++        std::string ids;
++        for (uint32 enchantId : item->GetAffixes())
++        {
++            if (!ids.empty())
++                ids += ',';
++            ids += std::to_string(enchantId);
++        }
++
++        std::string const fullmsg = "RWROW\titem_affix\t" + std::to_string(item->GetGUID().GetCounter())
++            + "\tids=" + ids;
++
++        WorldPacket data(SMSG_MESSAGECHAT, 100);
++        data << uint8(CHAT_MSG_WHISPER);
++        data << int32(LANG_ADDON);
++        data << player->GetGUID();
++        data << uint32(0);
++        data << player->GetGUID();
++        data << uint32(fullmsg.length() + 1);
++        data << fullmsg;
++        data << uint8(0);
++        player->GetSession()->SendPacket(&data);
++    }
++
++    /**
++     * Returns this [Item]'s affixes: extra enchant ids kept beside its enchant slots. They are
++     * stored with the item (so they survive trade, mail and the auction house) and apply exactly
++     * as a slot's [SpellItemEnchantment] effects do while the item is worn.
++     *
++     * @return table affixes : the enchant ids, in the order they were added
++     */
++    int GetAffixes(lua_State* L, Item* item)
++    {
++        std::vector<uint32> const& affixes = item->GetAffixes();
++        lua_createtable(L, int(affixes.size()), 0);
++        int tbl = lua_gettop(L);
++        for (std::size_t i = 0; i < affixes.size(); ++i)
++        {
++            ALE::Push(L, affixes[i]);
++            lua_rawseti(L, tbl, int(i) + 1);
++        }
++        return 1;
++    }
++
++    /**
++     * Adds an affix to this [Item], applied at once when the item is worn and saved with the item.
++     * There is no line cap: an item may carry any number of affixes (up to 255, the store's
++     * index width).
++     *
++     * @param uint32 enchantId : the id of the [SpellItemEnchantment] row to add
++     * @return uint32 index : the affix's position, 0-based; 'false' when the id is not an enchant
++     * or the item already holds the most it can
++     */
++    int AddAffix(lua_State* L, Item* item)
++    {
++        uint32 enchant = ALE::CHECKVAL<uint32>(L, 2);
++        if (!sSpellItemEnchantmentStore.LookupEntry(enchant))
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        uint32 index = item->AddAffix(enchant);
++        if (index == uint32(-1))
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        Player* owner = item->GetOwner();
++        if (owner && item->IsEquipped())
++            owner->ApplyItemAffix(item, enchant, true);
++
++        SendAffixRow(owner, item, true);
++        ALE::Push(L, index);
++        return 1;
++    }
++
++    /**
++     * Removes the affix at the given position from this [Item]; its effects come off the owner at
++     * once when the item is worn.
++     *
++     * @param uint32 index : the affix's position, 0-based, as returned by [Item]:AddAffix
++     * @return bool removed : 'false' when there is no affix at that position
++     */
++    int RemoveAffix(lua_State* L, Item* item)
++    {
++        uint32 index = ALE::CHECKVAL<uint32>(L, 2);
++        uint32 enchant = item->GetAffix(index);
++        if (!enchant)
++        {
++            ALE::Push(L, false);
++            return 1;
++        }
++
++        Player* owner = item->GetOwner();
++        if (owner && item->IsEquipped())
++            owner->ApplyItemAffix(item, enchant, false);
++
++        item->RemoveAffix(index);
++        SendAffixRow(owner, item, true);
++        ALE::Push(L, true);
++        return 1;
++    }
++
++    /**
++     * Removes every affix from this [Item]; their effects come off the owner at once when the
++     * item is worn.
++     */
++    int ClearAffixes(lua_State* /*L*/, Item* item)
++    {
++        Player* owner = item->GetOwner();
++        if (owner && item->IsEquipped())
++            for (uint32 enchant : item->GetAffixes())
++                owner->ApplyItemAffix(item, enchant, false);
++
++        item->ClearAffixes();
++        SendAffixRow(owner, item, true);
++        return 0;
++    }
++
+     /**
+      * Saves the [Item] to the database
+      */
+-- 
+2.41.0.windows.3
+

@@ -31,7 +31,9 @@ local SENT_ROWS = {} -- rw_native_send_row calls: { table, id, bump }
 function rw_native_send_row(_, table_name, id, fields) SENT_ROWS[#SENT_ROWS + 1] = { table_name, id, fields[1][2] } end
 local PACKETS = {}
 function RegisterPacketEvent(op, kind, fn) assert(kind == 5); PACKETS[op] = fn end
-local GRADE_ROWS = { mail = {}, auction = {} } -- what the mail and auction grade queries answer
+local GRADE_ROWS = { mail = {}, auction = {}, affix = {} } -- what the mail/AH queries answer
+-- Whether the build has Item:AddAffix (S01-05), as the forge's give_piece detects it.
+AFFIX_API = true
 function WorldDBQuery(sql)
     if sql:find("gameobject_template", 1, true) then -- the anvil list: one anvil, entry 1
         return query({ 1 })
@@ -103,6 +105,9 @@ function CharDBQuery(sql)
         return { GetString = function(_, i) local r = list[at]; return ({ r.id, r.recipe, r.tier })[i + 1] end,
             NextRow = function() at = at + 1; return at <= #list end }
     end
+    if sql:find("item_instance_affix", 1, true) then -- the mail affix rows (S01-05)
+        return rows_query(GRADE_ROWS.affix)
+    end
     if sql:find("FROM `mail_items`", 1, true) then
         assert(sql:find("`receiver` = 7", 1, true), "the player's own mail")
         return rows_query(GRADE_ROWS.mail)
@@ -160,8 +165,15 @@ local function make_player()
         AddItem = function(s, e, n)
             if s.full then return nil end
             s.bags[e] = (s.bags[e] or 0) + n
-            local item = { entry = e, fields = {} }
+            local item = { entry = e, fields = {}, affixes = {} }
             item.SetUInt32Value = function(it, index, value) it.fields[index] = value end
+            -- The S01-05 affix method, present only on a build that has it (AFFIX_API).
+            if AFFIX_API then
+                item.AddAffix = function(it, id)
+                    it.affixes[#it.affixes + 1] = id
+                    return #it.affixes - 1
+                end
+            end
             s.items[#s.items + 1] = item
             return item
         end,
@@ -705,6 +717,44 @@ case("an item changed: new rows live, no restart; old pieces keep theirs; overfl
     eq(P.items[1].fields[43], 100752, "slot 7")
     eq(P.items[1].fields[46], 100753, "slot 8")
     TEMPLATES[2568] = { 8 }
+end)
+
+case("affixes (S01-05): quality enchants beyond the five slots become item affixes", function()
+    fresh()
+    local ids = {}   -- eight enchants: five slots, three affixes
+    for i = 1, 8 do ids[i] = 100749 + i end
+    F.quality_ids.test = { Masterwork = ids }
+    eq(F.give_piece(P, { id = "test", makes = 2851 }, { name = "Masterwork", mult = 1.5 }), true,
+        "given")
+    local item = P.items[1]
+    eq(item.fields[43], 100750, "slot 7: the first")
+    eq(item.fields[46], 100751, "slot 8: the second")
+    eq(item.fields[55], 100754, "slot 11: the fifth")
+    eq(#item.affixes, 3, "three affixes")
+    eq(item.affixes[1], 100755, "the sixth enchant is the first affix")
+    eq(item.affixes[3], 100757, "and the eighth the last")
+    -- A build without the affix method keeps the five-slot cap and says so.
+    AFFIX_API = false
+    fresh()
+    eq(F.give_piece(P, { id = "test", makes = 2851 }, { name = "Masterwork", mult = 1.5 }), true,
+        "given without affixes")
+    eq(P.items[1].fields[55], 100754, "five slots as before")
+    assert(LOG[#LOG]:find("no affix store", 1, true), "the loss is logged")
+    AFFIX_API = true
+    F.quality_ids.test = nil
+end)
+
+case("affixes (S01-05): a mail list sends each affixed item's ids by item guid", function()
+    GRADE_ROWS.mail = {}
+    GRADE_ROWS.affix = { { 5001, 100750 }, { 5001, 100751 }, { 5002, 100752 } }
+    SENT_ROWS = {}
+    eq(PACKETS[0x23A](5, {}, P), true, "the mail list goes on")
+    eq(#SENT_ROWS, 2, "one row per item")
+    eq(table.concat({ SENT_ROWS[1][1], SENT_ROWS[1][2], SENT_ROWS[1][3] }, " "),
+        "item_affix 5001 100750,100751", "the first mail item's affixes")
+    eq(table.concat({ SENT_ROWS[2][1], SENT_ROWS[2][2], SENT_ROWS[2][3] }, " "),
+        "item_affix 5002 100752", "the second item's")
+    GRADE_ROWS.affix = {}
 end)
 
 return table.concat(results, "\n") .. "\n"

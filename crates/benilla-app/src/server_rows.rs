@@ -16,6 +16,9 @@
 //! - `craft_grade_mail`, `craft_grade_auction` (the forge minigames): `bump`, a crafted piece's
 //!   grade raise for a mail attachment (id: item guid) or an auction row (id: auction id), whose
 //!   packets carry no enchant slot 7 ([`crate::items::GradeKey`]).
+//! - `item_affix` (S01-05): `ids`, an item's extra enchant ids beside its slots, as a comma list
+//!   (id: item guid low). The tooltip prints each as another enchant line
+//!   ([`crate::items::affix_slots`]).
 
 use std::collections::HashMap;
 
@@ -113,8 +116,24 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
             crate::items::set_craft_grade(key, row.number("bump"));
             true
         }
+        // An item's affixes (S01-05): the enchant ids the server keeps beside the item's twelve
+        // slots, `ids=1,2,3` in the order it applies them. The id is the item guid low; `ids=`
+        // empty forgets the item's affix lines.
+        "item_affix" => {
+            crate::items::set_item_affixes(row.id, affix_ids(row.text("ids").unwrap_or("")));
+            true
+        }
         _ => false,
     }
+}
+
+/// The affix list of an `item_affix` row: `1,2,3`. Empty pieces and a leading or trailing comma
+/// are tolerated, and id 0 is no enchant.
+fn affix_ids(text: &str) -> Vec<u32> {
+    text.split(',')
+        .filter_map(|part| part.trim().parse().ok())
+        .filter(|&id| id != 0)
+        .collect()
 }
 
 /// A `spell_dbc` row as the catalog's display record, with its school mask; `None` without a name.
@@ -321,6 +340,31 @@ mod tests {
             crafted_quality_by(GradeKey::Mail(914_001), 1),
             1,
             "forgotten"
+        );
+    }
+
+    /// An item's affixes arrive as one row by item guid and become tooltip lines after the item's
+    /// own slots; a row with no ids forgets them.
+    #[test]
+    fn item_affix_rows_name_the_items_extra_enchant_lines() {
+        let row = parse("RWROW\titem_affix\t900001\tids=100750,100751,0").expect("a row");
+        assert_eq!(row.id, 900_001);
+        assert!(apply(&mut World::new(), &row));
+        let slots = crate::items::affix_slots(900_001);
+        assert_eq!(
+            slots.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(),
+            vec![(12, 100_750), (13, 100_751)],
+            "the server's order, the zero dropped, after the twelve slots"
+        );
+        assert!(
+            crate::items::affix_slots(900_002).is_empty(),
+            "another item has none"
+        );
+        let forget = parse("RWROW\titem_affix\t900001\tids=").expect("a row");
+        assert!(apply(&mut World::new(), &forget));
+        assert!(
+            crate::items::affix_slots(900_001).is_empty(),
+            "the empty list forgets the lines"
         );
     }
 }
