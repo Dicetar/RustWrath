@@ -28,8 +28,8 @@ Tickets: `.scratch/project-b/issues/S01-*.md`. How the code is kept and built:
 | S01-01 | Batch setup: dev tree, module skeleton, build folder, deploy script | every other ticket | repo + rw-dev | coordinator |
 | S01-02 | `Unit:SoulsMeleeHit(target, damage, crit)` runs the real melee tail (procs, skill-ups, rage); `DealDamage` with a spell id deals its damage | Souls procs (Crusader, Windfury, seals, Flurry, Deep Wounds), weapon skill, training dummies, wand procs | mod-ale patch | DeepSeek |
 | S01-03 | Aura and cooldown API: `Unit:GetAuras()`, `Aura:GetEffect(i)` with `GetAmount/SetAmount/GetMiscValue`, `Player:AddSpellCooldown(spell, ms)` | 6+ alchemy effects now simplified; an aura ledger that survives reloads | mod-ale patch | DeepSeek, after S01-02 |
-| S01-04 | Hooks: all-creature spell cast (before cast, cancellable), all-creature deal-damage (fix the dead event 13), emote (fix 23), player death intercept (before a killing blow lands, can prevent it) | enchant Last Horizon, creature cast tricks, "cheat death" effects | mod-ale patch (+ a core hook if needed) | ClaudeJr |
-| S01-05 | Item affixes: any number of extra enchants per item, stored with the item, applied by the core like normal slots, sent to the RustWrath client | crafted quality without the 15-line cap, affix loot, the Enchant Bottle's future | core patch + mod-rustwrath + Lua API + client | ClaudeJr |
+| S01-04 | Hooks: all-creature spell cast (before cast, cancellable), all-creature deal-damage (fix the dead event 13), emote (fix 23), player death intercept (before a killing blow lands, can prevent it) | enchant Last Horizon, creature cast tricks, "cheat death" effects | mod-ale patch (+ a core hook if needed) | ClaudeJr when its package refills, else DeepSeek |
+| S01-05 | Item affixes: any number of extra enchants per item, stored with the item, applied by the core like normal slots, sent to the RustWrath client | crafted quality without the 15-line cap, affix loot, the Enchant Bottle's future | core patch + mod-rustwrath + Lua API + client | DeepSeek, after S01-02 (Pi token package too low on 12-09) |
 | S01-06 | Drop mod-junk-to-gold; turn mod-random-enchants' roller off at build (the Lua roller replaced it) | the Junk Bag's "sold for" line and stack bug | build config | coordinator |
 | S01-07 | Re-enable `Unit:SetVisible`, `SummonGuardian`, `DisableMelee`, `SetCanFly`; `Creature:IsOutdoors` | alchemy rows marked SIMPLIFY | mod-ale patch | DeepSeek, after S01-03 |
 | S01-08 | Grade and item guid on trade and inspect for the RustWrath client | crafted quality everywhere (owner: lowest priority) | mod-rustwrath | later |
@@ -64,9 +64,15 @@ Not tickets yet; each becomes an S02+ ticket when the owner picks it.
    kept.
 7. **Server-side UI data push.** A generic "panel" record family on the channel (1) so new
    windows need no new protocol.
-8. **Modules from the Rebuild tree.** Pick from the ~8 modules BridgeLab lacks
-   (`D:\WOW\Azerothcore_WoTLK_Rebuild\source`); a short list with descriptions is part of S01's
-   follow-up.
+8. **Modules from the Rebuild tree** (`D:\WOW\Azerothcore_WoTLK_Rebuild\source\azerothcore\modules`),
+   the ones BridgeLab lacks; the owner picks which to add:
+   - `mod-dungeon-master`: procedural dungeon challenges.
+   - `mod-mythic-plus`: Mythic+ style scaling dungeon runs.
+   - `mod-flightmaster-whistle`: call a flight master to you.
+   - `mod-quest-loot-party`: quest items drop for the whole party.
+   - `mod-weekendbonus`: more XP, gold, reputation and skill-ups on weekends.
+   - `mod-player-bot-reset`: resets bots past a set level.
+   - `npc-subclass`, `mod-customserver`: README unclear; read the code before picking.
 
 ## Not possible or not wanted
 
