@@ -788,6 +788,54 @@ pub fn message_chat(chat_type: u32, language: u32, target: Option<&str>, text: &
     p
 }
 
+/// The RustWrath channel (S02-01) body, shared by `CMSG_RW_MESSAGE` and `SMSG_RW_MESSAGE`; the
+/// server's `Server/Protocol/RWChannel.h` owns these numbers verbatim: `u8 version`, `u8 kind`,
+/// then by kind.
+pub const RW_CHANNEL_VERSION: u8 = 1;
+/// kind 0 HELLO: `u32 features`, client features one way and server features the other.
+pub const RW_CHANNEL_HELLO: u8 = 0;
+/// kind 1 MESSAGE: `cstring prefix`, `u32 length`, then `length` text bytes with no terminator.
+pub const RW_CHANNEL_MESSAGE: u8 = 1;
+/// `RWChannel::MaxPrefixLength`: the longest accepted prefix, its NUL not counted.
+pub const RW_MAX_PREFIX: usize = 64;
+/// `RWChannel::MaxMessageSize`: the largest accepted text in either direction. A client packet
+/// is also bounded by the socket header (10 KiB), which this bound fits inside with room for the
+/// prefix and the length word.
+pub const RW_MAX_TEXT: usize = 8 * 1024;
+
+/// `CMSG_RW_MESSAGE` kind 0 HELLO: version, kind and the client feature bits. Sent once after
+/// `SMSG_LOGIN_VERIFY_WORLD`; the server answers with its own HELLO (kind 0, server features).
+pub fn rw_hello(client_features: u32) -> Vec<u8> {
+    let mut p = Vec::with_capacity(6);
+    p.push(RW_CHANNEL_VERSION);
+    p.push(RW_CHANNEL_HELLO);
+    p.extend_from_slice(&client_features.to_le_bytes());
+    p
+}
+
+/// `CMSG_RW_MESSAGE` kind 1 MESSAGE for one addon line: the prefix as a cstring, the text length
+/// and the raw text (tabs, CR and LF allowed). `None` when the server would drop it — an empty,
+/// over-long or NUL-carrying prefix, or text over [`RW_MAX_TEXT`] — so the caller keeps the addon
+/// whisper lane: the server never splits an oversized message (`RWChannel.h`), and a split record
+/// would arrive as two broken rows.
+pub fn rw_message(prefix: &str, text: &str) -> Option<Vec<u8>> {
+    let prefix = prefix.as_bytes();
+    if prefix.is_empty() || prefix.len() > RW_MAX_PREFIX || prefix.contains(&0) {
+        return None;
+    }
+    if text.len() > RW_MAX_TEXT {
+        return None;
+    }
+    let mut p = Vec::with_capacity(6 + prefix.len() + text.len());
+    p.push(RW_CHANNEL_VERSION);
+    p.push(RW_CHANNEL_MESSAGE);
+    p.extend_from_slice(prefix);
+    p.push(0);
+    p.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    p.extend_from_slice(text.as_bytes());
+    Some(p)
+}
+
 /// `CMSG_BANKER_ACTIVATE` (`BankHandler.cpp:44`): the banker guid.
 pub fn banker_activate(banker: u64) -> Vec<u8> {
     banker.to_le_bytes().to_vec()
@@ -2061,6 +2109,21 @@ pub struct LootItem {
     pub slot_type: u8,
 }
 
+/// One `SMSG_RW_MESSAGE` body (S02-01). The header is `u8 version` (1) then `u8 kind`; the
+/// RustWrath channel carries what the addon whisper lane carried, privately and without its
+/// 255-byte cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RwChannelBody {
+    /// kind 0 HELLO: the handshake. `features` is `0` today (`RWChannel::ServerFeatures`).
+    Hello { features: u32 },
+    /// kind 1 MESSAGE: an addon line. `prefix` and `text` mean exactly what an addon message's
+    /// prefix and text mean; the text may carry tabs and newlines and is not capped at 255.
+    Message { prefix: String, text: String },
+    /// kinds 2..=255: typed binary records, reserved for phase 2 (S02-02/S02-07). Kept as the
+    /// number so a receiver can name it in a log line instead of calling the packet malformed.
+    Reserved { kind: u8 },
+}
+
 /// One 12340 `SMSG_MESSAGECHAT`/`SMSG_GM_MESSAGECHAT` line (`Chat.cpp:374-443`). `chat_type`
 /// stays in the 12340 `ChatMsg` numbering; the app maps it to the 1.12 owner's values.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2716,6 +2779,9 @@ pub enum ServerEvent {
         error: u32,
     },
     Chat(ChatLine),
+    /// `SMSG_RW_MESSAGE` (our opcode past the 3.3.5a table): the RustWrath channel's HELLO
+    /// answer, an addon line delivered privately, or a reserved kind.
+    RwChannel(RwChannelBody),
     ChatPlayerNotFound {
         name: String,
     },
@@ -3464,6 +3530,7 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         SMSG_TRAINER_BUY_FAILED => read_trainer_buy_failed(body),
         SMSG_MESSAGECHAT => read_message_chat(body, false),
         SMSG_GM_MESSAGECHAT => read_message_chat(body, true),
+        SMSG_RW_MESSAGE => read_rw_channel(body),
         SMSG_CHAT_PLAYER_NOT_FOUND => Reader::new(body)
             .cstring()
             .map(|name| ServerEvent::ChatPlayerNotFound { name }),
@@ -4160,6 +4227,45 @@ fn read_trainer_buy_succeeded(b: &[u8]) -> Result<ServerEvent> {
 /// 12340 `ObjectGuid::GetHigh()` is bits 48-63; players have high `0x0000`, pets `0xF140`.
 fn guid_high(guid: u64) -> u16 {
     ((guid >> 48) & 0xffff) as u16
+}
+
+/// `SMSG_RW_MESSAGE` (S02-01; `Server/Protocol/RWChannel.h`): the version/kind header, then the
+/// HELLO's features or the MESSAGE's cstring prefix and length-prefixed text. The server drops a
+/// body it cannot read; this decoder rejects the same bodies. A newer version is a rejected
+/// packet rather than a guess, and a reserved kind decodes to its number.
+fn read_rw_channel(b: &[u8]) -> Result<ServerEvent> {
+    let mut r = Reader::new(b);
+    let version = r.u8()?;
+    if version != RW_CHANNEL_VERSION {
+        return Err(DecodeError::invalid_value("RW channel version is not 1")
+            .with_value(u32::from(version))
+            .into());
+    }
+    let kind = r.u8()?;
+    let body = match kind {
+        RW_CHANNEL_HELLO => {
+            let features = r.u32()?;
+            r.finish()?;
+            RwChannelBody::Hello { features }
+        }
+        RW_CHANNEL_MESSAGE => {
+            let prefix = r.cstring()?;
+            if prefix.is_empty() || prefix.len() > RW_MAX_PREFIX {
+                return Err(DecodeError::invalid_value("RW channel prefix out of range").into());
+            }
+            let length = r.u32()?;
+            if length as usize > RW_MAX_TEXT {
+                return Err(DecodeError::invalid_value("RW channel text is over 8 KiB")
+                    .with_value(length)
+                    .into());
+            }
+            let text = String::from_utf8_lossy(r.take(length as usize)?).into_owned();
+            r.finish()?;
+            RwChannelBody::Message { prefix, text }
+        }
+        kind => RwChannelBody::Reserved { kind },
+    };
+    Ok(ServerEvent::RwChannel(body))
 }
 
 fn read_message_chat(b: &[u8], gm: bool) -> Result<ServerEvent> {
@@ -8431,5 +8537,118 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// S02-01: the HELLO is `01 00` plus the feature bits, and both directions share it. The server
+    /// ignores a HELLO whose version is not 1, so the writer and reader pin the same six bytes.
+    #[test]
+    fn rw_channel_hello_round_trips_both_ways() {
+        let hello = rw_hello(0);
+        assert_eq!(hello, vec![1, 0, 0, 0, 0, 0], "version, kind, features 0");
+        assert_eq!(
+            parse(crate::opcode::SMSG_RW_MESSAGE, &hello)
+                .expect("the RW opcode is translated")
+                .expect("a six-byte HELLO is valid"),
+            ServerEvent::RwChannel(RwChannelBody::Hello { features: 0 })
+        );
+        let hello = rw_hello(0x1234_5678);
+        let ServerEvent::RwChannel(RwChannelBody::Hello { features }) =
+            parse(crate::opcode::SMSG_RW_MESSAGE, &hello)
+                .expect("the RW opcode is translated")
+                .expect("a six-byte HELLO is valid")
+        else {
+            panic!("a HELLO must decode as a HELLO");
+        };
+        assert_eq!(features, 0x1234_5678);
+    }
+
+    /// S02-01, client to server: a 4 KB MESSAGE the client writes decodes byte for byte — the
+    /// text is not capped at the addon whisper lane's 255 bytes.
+    #[test]
+    fn rw_channel_client_message_round_trips_four_kilobytes() {
+        let mut text = "row".repeat(1400);
+        text.truncate(4096);
+        assert_eq!(text.len(), 4096);
+        let body = rw_message("RWJUNK", &text).expect("a 4 KB message fits the channel");
+        assert_eq!(&body[..2], &[1, 1], "version 1, kind 1 MESSAGE");
+        assert_eq!(
+            &body[2..9],
+            b"RWJUNK\0",
+            "the prefix is a NUL-terminated cstring"
+        );
+        assert_eq!(
+            u32::from_le_bytes(body[9..13].try_into().unwrap()) as usize,
+            text.len()
+        );
+        assert_eq!(
+            parse(crate::opcode::SMSG_RW_MESSAGE, &body)
+                .expect("the RW opcode is translated")
+                .expect("the writer's own body is valid"),
+            ServerEvent::RwChannel(RwChannelBody::Message {
+                prefix: "RWJUNK".to_string(),
+                text,
+            })
+        );
+    }
+
+    /// S02-01, server to client: a 4 KB `SMSG_RW_MESSAGE` in the server's own field order arrives
+    /// whole, tabs and all, as the addon line it stands for.
+    #[test]
+    fn rw_channel_server_message_round_trips_four_kilobytes() {
+        // "spell_dbc" + TAB + "859900" + TAB + "name=" is 22 bytes; the row is exactly 4 KB.
+        let text = format!("spell_dbc\t859900\tname={}", "x".repeat(4096 - 22));
+        let mut body = vec![RW_CHANNEL_VERSION, RW_CHANNEL_MESSAGE];
+        body.extend_from_slice(b"RWROW\0");
+        body.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        body.extend_from_slice(text.as_bytes());
+        assert!(text.len() > 4000);
+        assert_eq!(
+            parse(crate::opcode::SMSG_RW_MESSAGE, &body)
+                .expect("the RW opcode is translated")
+                .expect("a 4 KB server message is valid"),
+            ServerEvent::RwChannel(RwChannelBody::Message {
+                prefix: "RWROW".to_string(),
+                text,
+            })
+        );
+    }
+
+    /// S02-01: the server drops a MESSAGE whose declared length runs past the packet; the client
+    /// rejects the same body instead of manufacturing a short line.
+    #[test]
+    fn rw_channel_truncated_message_is_rejected() {
+        let mut body = vec![RW_CHANNEL_VERSION, RW_CHANNEL_MESSAGE];
+        body.extend_from_slice(b"RWROW\0");
+        body.extend_from_slice(&4096u32.to_le_bytes());
+        body.extend_from_slice(b"short");
+        let error = parse(crate::opcode::SMSG_RW_MESSAGE, &body)
+            .expect("the RW opcode is translated")
+            .expect_err("the declared text is not in the packet");
+        assert_eq!(classify_decode_failure(&error), DecodeFailure::Truncated);
+
+        let mut wrong_version = rw_hello(0);
+        wrong_version[0] = 2;
+        let error = parse(crate::opcode::SMSG_RW_MESSAGE, &wrong_version)
+            .expect("the RW opcode is translated")
+            .expect_err("version 2 is not this protocol");
+        assert_eq!(classify_decode_failure(&error), DecodeFailure::InvalidValue);
+    }
+
+    /// S02-01: the writer refuses exactly what the server would drop, so the caller keeps the
+    /// whisper lane instead of sending a message that becomes two broken rows or nothing.
+    #[test]
+    fn rw_channel_writer_refuses_what_the_server_drops() {
+        assert_eq!(rw_message("", "x"), None, "an empty prefix is dropped");
+        assert_eq!(rw_message(&"p".repeat(RW_MAX_PREFIX + 1), "x"), None);
+        assert_eq!(rw_message("p\0q", "x"), None, "a NUL splits the cstring");
+        assert_eq!(rw_message("p", &"x".repeat(RW_MAX_TEXT + 1)), None);
+        assert!(rw_message("p", &"x".repeat(RW_MAX_TEXT)).is_some());
+        // A reserved kind is named, not called malformed: the server drops it, the client logs it.
+        assert_eq!(
+            parse(crate::opcode::SMSG_RW_MESSAGE, &[1, 2])
+                .expect("the RW opcode is translated")
+                .expect("a reserved kind is a valid body"),
+            ServerEvent::RwChannel(RwChannelBody::Reserved { kind: 2 })
+        );
     }
 }

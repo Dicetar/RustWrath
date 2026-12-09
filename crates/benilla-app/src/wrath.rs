@@ -5554,6 +5554,37 @@ fn wrath_wm_action_intake(
     }
 }
 
+/// Whether this world connection's RustWrath channel (S02-01) is open: the server answered the
+/// HELLO we send after `SMSG_LOGIN_VERIFY_WORLD`. The session thread sets it and the chat
+/// encoder reads it; it is cleared at each connect, so a stock server or the window before the
+/// answer keeps every addon line on the whisper lane. A process-wide static rather than a new
+/// resource, so a live patch can change the routing body without a restart.
+static RW_CHANNEL_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The RustWrath addon prefixes our server's own scripts answer, split from `text` as
+/// `prefix` TAB `message`. `None` for any other addon line, which keeps its own lane.
+fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
+    let (prefix, message) = text.split_once('\t')?;
+    matches!(
+        prefix,
+        "RWROW" | "RWNATIVE" | "RWCRATE" | "RWJUNK" | "RWFORGE" | "RWBOTTLE" | "RWALCH"
+    )
+    .then_some((prefix, message))
+}
+
+/// The `CMSG_RW_MESSAGE` packet for one RustWrath addon line, when the server's HELLO opened the
+/// channel and the line fits its limits. `None` keeps the `CMSG_MESSAGECHAT` lane: the server
+/// drops an oversized channel message rather than splitting it, and a stock server (and the
+/// window before its HELLO) only reads whispers.
+fn rw_channel_packet(text: &str) -> Option<(u32, Vec<u8>)> {
+    if !RW_CHANNEL_OPEN.load(Ordering::Acquire) {
+        return None;
+    }
+    let (prefix, message) = rw_addon_line(text)?;
+    gameplay::rw_message(prefix, message)
+        .map(|body| (benilla_protocol_wrath::opcode::CMSG_RW_MESSAGE, body))
+}
+
 /// The stock chat bar's kind in the 12340 `ChatMsg` numbering.
 fn wrath_chat_type(kind: crate::net::ChatKind) -> u32 {
     use crate::net::ChatKind;
@@ -6810,6 +6841,28 @@ fn translate_gameplay(
                 debug!("wrath: chat type 0x{:X} has no 1.12 owner", line.chat_type);
                 Vec::new()
             }
+        },
+        // The RustWrath channel (S02-01): a MESSAGE is the addon line a self whisper carries, so
+        // `server_rows`, the live-template notices and every Lua `CHAT_MSG_ADDON` handler keep
+        // working unchanged. The channel has no other party: both ends are this session. HELLO
+        // and the reserved kinds carry no chat line (the session loop logs and opens the lane).
+        WrathGameplayEvent::RwChannel(body) => match body {
+            gameplay::RwChannelBody::Message { prefix, text } => {
+                let mut line = prefix;
+                line.push('\t');
+                line.push_str(&text);
+                vec![SessionEvent::Chat(ProtocolChatMessage {
+                    chat_type: benilla_protocol::messages::CHAT_MSG_WHISPER,
+                    language: benilla_protocol::messages::LANGUAGE_ADDON,
+                    sender_guid: self_guid,
+                    target_guid: self_guid,
+                    sender_name: None,
+                    channel: None,
+                    text: line,
+                    chat_tag: benilla_protocol::messages::chat_tag::NONE,
+                })]
+            }
+            _ => Vec::new(),
         },
         WrathGameplayEvent::QuestGiverStatus { npc, status } => {
             vec![SessionEvent::QuestGiverStatus { npc, status }]
@@ -9663,15 +9716,27 @@ fn wrath_tap_commands(
                 target,
                 text,
                 language,
-            } => Some((
-                benilla_protocol_wrath::opcode::CMSG_MESSAGECHAT,
-                gameplay::message_chat(
-                    wrath_chat_type(kind),
-                    stock_chat_language(kind, language, &view),
-                    target.as_deref(),
-                    &text,
-                ),
-            )),
+            } => {
+                let language = stock_chat_language(kind, language, &view);
+                // A self addon whisper under a RustWrath prefix takes the channel once the
+                // server's HELLO named it (S02-01); the same text and prefix reach ALE there.
+                let channel = if kind == crate::net::ChatKind::Whisper && language == u32::MAX {
+                    rw_channel_packet(&text)
+                } else {
+                    None
+                };
+                Some(channel.unwrap_or_else(|| {
+                    (
+                        benilla_protocol_wrath::opcode::CMSG_MESSAGECHAT,
+                        gameplay::message_chat(
+                            wrath_chat_type(kind),
+                            language,
+                            target.as_deref(),
+                            &text,
+                        ),
+                    )
+                }))
+            }
             ClientCommand::AddonMessage { distribution, text } => Some((
                 benilla_protocol_wrath::opcode::CMSG_MESSAGECHAT,
                 gameplay::message_chat(addon_chat_type(distribution), 0xFFFF_FFFF, None, &text),
@@ -16604,6 +16669,9 @@ fn run_recorded_session(
 
     let (mut world, guid) = 'realm: loop {
         recorder.unauthenticated();
+        // Each world connection starts with the RustWrath channel closed until its own HELLO
+        // answer; the HELLO is sent again after the next `SMSG_LOGIN_VERIFY_WORLD`.
+        RW_CHANNEL_OPEN.store(false, Ordering::Release);
         feed.authenticated.store(false, Ordering::SeqCst);
         let realm_id = if config.login_generation.is_some() {
             if let Some(id) = pending_realm.take() {
@@ -18850,6 +18918,41 @@ fn run_recorded_session(
                                 });
                             }
                         }
+                        // The RustWrath channel (S02-01): the HELLO answer opens the send lane the
+                        // chat encoder reads; a MESSAGE is logged with its lane so a packet log and
+                        // the app log agree, then translated to the addon chat line below.
+                        Ok(event @ WrathGameplayEvent::RwChannel(_)) => {
+                            if let WrathGameplayEvent::RwChannel(body) = &event {
+                                match body {
+                                    gameplay::RwChannelBody::Hello { features } => {
+                                        RW_CHANNEL_OPEN.store(true, Ordering::Release);
+                                        info!(
+                                            "wrath: RW channel open: the server answered HELLO with features 0x{features:X}; RustWrath addon messages now use it"
+                                        );
+                                    }
+                                    gameplay::RwChannelBody::Message { prefix, text } => {
+                                        debug!(
+                                            "wrath: RW channel {prefix} ({} bytes) - not an addon whisper",
+                                            text.len()
+                                        );
+                                    }
+                                    gameplay::RwChannelBody::Reserved { kind } => {
+                                        debug!(
+                                            "wrath: RW channel kind {kind} is reserved for phase 2; ignored"
+                                        );
+                                    }
+                                }
+                            }
+                            if session.player_guid().is_some() {
+                                for event in translate_live(
+                                    event,
+                                    session.player_guid().unwrap_or(0),
+                                    received_at,
+                                ) {
+                                    push_session_event(&events_out, &session, event);
+                                }
+                            }
+                        }
                         Ok(event) => {
                             // The cast edges also feed the combat-log queues; the event is only
                             // borrowed here so the native cast lifecycle and the live translation
@@ -19026,6 +19129,17 @@ fn run_recorded_session(
                         resp.extend_from_slice(&wrath_client_ms().to_le_bytes());
                         recorder.send(&mut world, 0x391, &resp)?;
                     }
+                }
+                if p.opcode == benilla_protocol_wrath::opcode::SMSG_LOGIN_VERIFY_WORLD {
+                    // The RustWrath channel (S02-01) starts here: the login world is established
+                    // and the session is in world, so one HELLO is safe. The server answers with
+                    // its own HELLO; until that answer (or against a server without the opcode)
+                    // addon lines keep the whisper lane and nothing else changes.
+                    recorder.send(
+                        &mut world,
+                        benilla_protocol_wrath::opcode::CMSG_RW_MESSAGE,
+                        &gameplay::rw_hello(0),
+                    )?;
                 }
             }
             Err(e) if benilla_protocol_wrath::world::is_idle(&e) => {}
@@ -19447,6 +19561,26 @@ fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use benilla_protocol_wrath::fields;
+
+    /// S02-01: only the RustWrath prefixes take the channel; any other addon line keeps its own
+    /// lane, and the split is at the first TAB so the message may carry more of them.
+    #[test]
+    fn only_rustwrath_addon_prefixes_take_the_channel() {
+        assert_eq!(rw_addon_line("RWROW\ta\tb"), Some(("RWROW", "a\tb")));
+        assert_eq!(
+            rw_addon_line("RWFORGE\tPANEL\tx"),
+            Some(("RWFORGE", "PANEL\tx"))
+        );
+        assert_eq!(rw_addon_line("RWJUNK\tHELLO"), Some(("RWJUNK", "HELLO")));
+        assert_eq!(rw_addon_line("oRA\tSYNC"), None);
+        assert_eq!(rw_addon_line("WMBridge\tx"), None);
+        assert_eq!(rw_addon_line("RWROW"), None, "no TAB, no addon text");
+        assert_eq!(
+            rw_addon_line("\tRWROW"),
+            None,
+            "an empty prefix is not ours"
+        );
+    }
 
     #[test]
     fn self_pose_is_not_replayed_by_unrelated_snapshots() {

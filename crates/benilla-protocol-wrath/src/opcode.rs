@@ -801,6 +801,12 @@ pub const MSG_MOVE_SET_PITCH_RATE: u16 = 0x45B;
 pub const SMSG_MOVE_SET_COLLISION_HGT: u16 = 0x516;
 pub const CMSG_MOVE_SET_COLLISION_HGT_ACK: u16 = 0x517;
 
+/// The RustWrath channel (S02-01): our own pair past the 3.3.5a table, server -> client and
+/// client -> server. The server only sends the first to a session that said HELLO, so a stock
+/// client never sees it; `Server/Protocol/RWChannel.h` owns the body format.
+pub const SMSG_RW_MESSAGE: u16 = 0x51F;
+pub const CMSG_RW_MESSAGE: u32 = 0x520;
+
 /// `Unit::SendClearTarget` (`Unit.cpp:16457`): a unit leaving its observers' selection
 /// (Vanish, a vehicle boarding).
 pub const SMSG_BREAK_TARGET: u16 = 0x152;
