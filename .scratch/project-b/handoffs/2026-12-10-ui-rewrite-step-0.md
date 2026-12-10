@@ -74,3 +74,16 @@ edited in `RwKit.xml` and picked up by `/reload`.
 - Run 48603482460 (main f1a386c4e, this change): cancelled by a newer main push, not failed.
 - Run 48605785498 (main 60d6a28ba, which contains f1a386c4e): success, the `windows` job
   compiles and its tests pass. The kit's own test is data-gated, so skipped there.
+
+## Depth pass (owner: "it looks too flat", 2026-12-10)
+
+- `RwKit.xml` only, so `/reload` picks it up in the dev build. Every panel and control is now lit
+  from the top-left: panels are a top-to-bottom gradient in a bevelled metal band with a lit
+  bronze line, corner studs, an inner shadow and a drop shadow on the world; the title bar is lit
+  and casts a shadow on the content; fields, slots, the slider groove and insets are sunken;
+  buttons, tabs and section headers are raised with a shine; list rows are striped and the picked
+  row is a gold bar fading to the right.
+- Where the install's art loads, it is used: the glossy panel button (desaturated for the grey
+  button), the close button, the tick-box frame, the status-bar fill and the row and slot
+  highlights. Each still has a drawn fallback.
+- Checks: the lupa run passes on both paths (art loading, and art missing). Not seen in the client.

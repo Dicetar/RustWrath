@@ -47,6 +47,12 @@
                 metal = { 0.16, 0.15, 0.14, 1 },
                 bronze = { 0.45, 0.35, 0.20, 1 },
                 bronzeDim = { 0.26, 0.21, 0.13, 1 },
+                bronzeHi = { 0.78, 0.62, 0.34, 1 },
+                metalHi = { 0.36, 0.33, 0.29, 1 },
+                bgTop = { 0.125, 0.112, 0.10, 0.97 },
+                bgBottom = { 0.028, 0.028, 0.034, 0.97 },
+                barTop = { 0.27, 0.22, 0.16, 1 },
+                barBottom = { 0.07, 0.06, 0.05, 1 },
                 gold = { 1, 0.82, 0, 1 },
                 cream = { 0.95, 0.90, 0.80, 1 },
                 text = { 1, 1, 1, 1 },
@@ -87,6 +93,18 @@
                 grip = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up",
                 glass = "Interface\\Common\\UI-Searchbox-Icon",
                 unknown = "Interface\\Icons\\INV_Misc_QuestionMark",
+                buttonUp = "Interface\\Buttons\\UI-Panel-Button-Up",
+                buttonDown = "Interface\\Buttons\\UI-Panel-Button-Down",
+                buttonHi = "Interface\\Buttons\\UI-Panel-Button-Highlight",
+                buttonOff = "Interface\\Buttons\\UI-Panel-Button-Disabled",
+                closeUp = "Interface\\Buttons\\UI-Panel-MinimizeButton-Up",
+                closeDown = "Interface\\Buttons\\UI-Panel-MinimizeButton-Down",
+                closeHi = "Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight",
+                box = "Interface\\Buttons\\UI-CheckBox-Up",
+                boxHi = "Interface\\Buttons\\UI-CheckBox-Highlight",
+                fillbar = "Interface\\TargetingFrame\\UI-StatusBar",
+                rowHi = "Interface\\QuestFrame\\UI-QuestTitleHighlight",
+                slotHi = "Interface\\Buttons\\ButtonHilight-Square",
             },
             -- Text styles: size, colour name, shadow.
             text = {
@@ -183,8 +201,112 @@
         local function lit(t, colorName)
             local r, g, b, a = RW.Color(colorName)
             t:SetTexture(1, 1, 1, 1)
-            t:SetGradientAlpha("VERTICAL", r * 0.72, g * 0.72, b * 0.72, a,
-                math.min(1, r * 1.18), math.min(1, g * 1.18), math.min(1, b * 1.18), a)
+            t:SetGradientAlpha("VERTICAL", r * 0.5, g * 0.5, b * 0.5, a,
+                math.min(1, r * 1.35), math.min(1, g * 1.35), math.min(1, b * 1.35), a)
+        end
+
+        -- Depth: every panel and control is lit from the top-left. These draw the light and
+        -- the shadow; nothing here needs art.
+
+        local function raw(frame, layer, r, g, b, a)
+            local t = frame:CreateTexture(nil, layer)
+            t:SetTexture(r, g, b, a)
+            return t
+        end
+
+        -- A gradient between two colours: bottom to top, or left to right.
+        local function shade(t, vertical, r1, g1, b1, a1, r2, g2, b2, a2)
+            t:SetTexture(1, 1, 1, 1)
+            t:SetGradientAlpha(vertical and "VERTICAL" or "HORIZONTAL",
+                r1, g1, b1, a1, r2, g2, b2, a2)
+        end
+
+        local function blend(t, fromName, toName)
+            local r1, g1, b1, a1 = RW.Color(fromName)
+            local r2, g2, b2, a2 = RW.Color(toName)
+            shade(t, true, r1, g1, b1, a1, r2, g2, b2, a2)
+        end
+
+        -- A soft shine over the upper half.
+        local function gloss(frame, inset, strength)
+            local t = frame:CreateTexture(nil, "ARTWORK")
+            t:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            t:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset)
+            t:SetPoint("BOTTOM", frame, "CENTER", 0, 0)
+            shade(t, true, 1, 1, 1, 0, 1, 1, 1, strength or 0.16)
+            return t
+        end
+
+        -- Raised: a light line along the top and left, a dark one along the bottom and right.
+        local function bevel(frame, inset, light, dark, layer)
+            layer = layer or "OVERLAY"
+            light, dark = light or 0.16, dark or 0.6
+            local top = raw(frame, layer, 1, 1, 1, light)
+            top:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            top:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset)
+            top:SetHeight(1)
+            local left = raw(frame, layer, 1, 1, 1, light * 0.55)
+            left:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset - 1)
+            left:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            left:SetWidth(1)
+            local bottom = raw(frame, layer, 0, 0, 0, dark)
+            bottom:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            bottom:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+            bottom:SetHeight(1)
+            local right = raw(frame, layer, 0, 0, 0, dark * 0.7)
+            right:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset - 1)
+            right:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset + 1)
+            right:SetWidth(1)
+        end
+
+        -- Sunken: a shadow falling in from the top and left edges, a faint lit lip at the
+        -- bottom.
+        local function sunk(frame, inset, depth, strength)
+            strength = strength or 0.65
+            local top = frame:CreateTexture(nil, "ARTWORK")
+            top:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            top:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset)
+            top:SetHeight(depth)
+            shade(top, true, 0, 0, 0, 0, 0, 0, 0, strength)
+            local left = frame:CreateTexture(nil, "ARTWORK")
+            left:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            left:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            left:SetWidth(depth)
+            shade(left, false, 0, 0, 0, strength * 0.7, 0, 0, 0, 0)
+            local lip = raw(frame, "ARTWORK", 1, 1, 1, 0.07)
+            lip:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            lip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+            lip:SetHeight(1)
+        end
+
+        -- The shadow a floating panel casts on the world, below and to the right of it.
+        local function cast(frame, depth)
+            local below = frame:CreateTexture(nil, "BACKGROUND")
+            below:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", depth * 0.5, 0)
+            below:SetPoint("TOPRIGHT", frame, "BOTTOMRIGHT", 0, 0)
+            below:SetHeight(depth)
+            shade(below, true, 0, 0, 0, 0, 0, 0, 0, 0.55)
+            local beside = frame:CreateTexture(nil, "BACKGROUND")
+            beside:SetPoint("TOPLEFT", frame, "TOPRIGHT", 0, -depth * 0.5)
+            beside:SetPoint("BOTTOMLEFT", frame, "BOTTOMRIGHT", 0, 0)
+            beside:SetWidth(depth)
+            shade(beside, false, 0, 0, 0, 0.55, 0, 0, 0, 0)
+        end
+
+        -- A square stud on each corner of a frame.
+        local function studs(frame, inset, size)
+            for _, at in ipairs({ { "TOPLEFT", 1, -1 }, { "TOPRIGHT", -1, -1 },
+                { "BOTTOMLEFT", 1, 1 }, { "BOTTOMRIGHT", -1, 1 } }) do
+                local back = raw(frame, "OVERLAY", 0, 0, 0, 1)
+                back:SetWidth(size + 2)
+                back:SetHeight(size + 2)
+                back:SetPoint(at[1], frame, at[1], at[2] * (inset - 1), at[3] * (inset - 1))
+                local stud = frame:CreateTexture(nil, "OVERLAY")
+                stud:SetWidth(size)
+                stud:SetHeight(size)
+                stud:SetPoint(at[1], frame, at[1], at[2] * inset, at[3] * inset)
+                blend(stud, "bronzeDim", "bronzeHi")
+            end
         end
 
         -- Four lines `thick` wide, `inset` in from the frame's edge.
@@ -221,29 +343,42 @@
                 local page = frame:CreateTexture(nil, "BACKGROUND")
                 fill(page, frame, 1)
                 RW.Paint(page, "parchment", "parchment")
-                edge(frame, 0, 1, "bronzeDim")
+                edge(frame, 0, 1, "black")
+                sunk(frame, 1, 16, 0.4)
                 return
             end
             if kind == "inset" then
                 fill(solid(frame, "BACKGROUND", "inset"), frame, 0)
                 edge(frame, 0, 1, "black")
+                sunk(frame, 1, 12)
                 return
             end
-            fill(solid(frame, "BACKGROUND", "bg"), frame, 0)
-            if kind ~= "tip" then
-                local grain = frame:CreateTexture(nil, "BORDER")
-                fill(grain, frame, 4)
-                if RW.Paint(grain, "grain", nil) then
-                    grain:SetVertexColor(RW.Color("grain"))
-                end
-            end
-            edge(frame, 0, 1, "black", "ARTWORK")
+            cast(frame, kind == "tip" and 6 or 12)
+            local ground = frame:CreateTexture(nil, "BACKGROUND")
+            fill(ground, frame, 0)
+            blend(ground, "bgBottom", "bgTop")
             if kind == "tip" then
-                edge(frame, 1, 1, "bronzeDim", "ARTWORK")
-            else
-                edge(frame, 1, 2, "metal", "ARTWORK")
-                edge(frame, 3, 1, "bronze", "ARTWORK")
+                edge(frame, 0, 1, "black", "ARTWORK")
+                local line = edge(frame, 1, 1, "bronzeDim", "ARTWORK")
+                line[1]:SetTexture(RW.Color("bronze"))
+                return
             end
+            local grain = frame:CreateTexture(nil, "BORDER")
+            fill(grain, frame, 5)
+            if RW.Paint(grain, "grain", nil) then
+                grain:SetVertexColor(RW.Color("grain"))
+            end
+            -- The frame, outside in: a black line, a bevelled metal band, a bronze line lit
+            -- from above, a black line, then the shadow the frame casts on the stone.
+            edge(frame, 0, 1, "black", "ARTWORK")
+            edge(frame, 1, 3, "metal", "ARTWORK")
+            bevel(frame, 1, 0.22, 0.75)
+            local line = edge(frame, 4, 1, "bronze", "ARTWORK")
+            line[1]:SetTexture(RW.Color("bronzeHi"))
+            line[2]:SetTexture(RW.Color("bronzeDim"))
+            edge(frame, 5, 1, "black", "ARTWORK")
+            sunk(frame, 6, 14, 0.55)
+            studs(frame, 1, 5)
         end
 
         function RW.Text(parent, style, text)
@@ -283,25 +418,50 @@
             local b = CreateFrame("Button", nil, parent)
             b:SetWidth(width or 110)
             b:SetHeight(22)
-            edge(b, 0, 1, "black")
-            local line = edge(b, 1, 1, "bronzeDim")
             local bg = b:CreateTexture(nil, "BACKGROUND")
-            fill(bg, b, 2)
+            local art = bg:SetTexture(RW.theme.tex.buttonUp) and true or false
+            local line = nil
+            if art then
+                fill(bg, b, 0)
+                bg:SetTexCoord(0, 0.625, 0, 0.6875)
+                local shine = b:CreateTexture(nil, "HIGHLIGHT")
+                fill(shine, b, 0)
+                shine:SetTexture(RW.theme.tex.buttonHi)
+                shine:SetTexCoord(0, 0.625, 0, 0.6875)
+                shine:SetBlendMode("ADD")
+            else
+                fill(bg, b, 2)
+                edge(b, 0, 1, "black")
+                line = edge(b, 1, 1, "bronzeDim")
+                gloss(b, 2, 0.2)
+                bevel(b, 2, 0.22, 0.5)
+            end
             local label = RW.Text(b, "label", text)
             label:SetPoint("CENTER", b, "CENTER", 0, 0)
             b.label = label
             local on, over, down = true, false, false
             local function paint()
+                label:SetPoint("CENTER", b, "CENTER", (on and down) and 1 or 0,
+                    (on and down) and -1 or 0)
+                label:SetTextColor(RW.Color((not on) and "off" or (over and "text" or "gold")))
+                if art then
+                    local key = (not on) and "buttonOff" or (down and "buttonDown" or "buttonUp")
+                    bg:SetTexture(RW.theme.tex[key])
+                    bg:SetTexCoord(0, 0.625, 0, 0.6875)
+                    -- The art is red; the plain button is the same art without its colour.
+                    bg:SetDesaturated(base == "plain" or not on)
+                    if base == "plain" then
+                        bg:SetVertexColor(0.78, 0.78, 0.84, 1)
+                    end
+                    return
+                end
                 if not on then
                     lit(bg, "plainDown")
-                    label:SetTextColor(RW.Color("off"))
                     tint(line, "black")
                     return
                 end
                 lit(bg, base .. (down and "Down" or (over and "Hi" or "")))
-                label:SetTextColor(RW.Color(over and "text" or "gold"))
                 tint(line, over and "bronze" or "bronzeDim")
-                label:SetPoint("CENTER", b, "CENTER", down and 1 or 0, down and -1 or 0)
             end
             b:SetScript("OnEnter", function() over = true paint() end)
             b:SetScript("OnLeave", function() over = false down = false paint() end)
@@ -333,8 +493,15 @@
             box:SetWidth(18)
             box:SetHeight(18)
             box:SetPoint("LEFT", c, "LEFT", 0, 0)
-            fill(solid(box, "BACKGROUND", "field"), box, 0)
-            local line = edge(box, 0, 1, "bronzeDim")
+            local boxart = box:CreateTexture(nil, "BACKGROUND")
+            boxart:SetPoint("TOPLEFT", box, "TOPLEFT", -4, 4)
+            boxart:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 4, -4)
+            local line = {}
+            if not RW.Paint(boxart, "box", nil) then
+                fill(solid(box, "BACKGROUND", "field"), box, 0)
+                line = edge(box, 0, 1, "bronzeDim")
+                sunk(box, 1, 5)
+            end
             local mark = box:CreateTexture(nil, "OVERLAY")
             mark:SetPoint("TOPLEFT", box, "TOPLEFT", -3, 3)
             mark:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 3, -3)
@@ -380,10 +547,15 @@
             s:SetWidth(o.width or 180)
             s:SetHeight(16)
             s:SetPoint("LEFT", lo, "RIGHT", 4, 0)
-            local track = solid(s, "BACKGROUND", "field")
-            track:SetPoint("LEFT", s, "LEFT", 0, 0)
-            track:SetPoint("RIGHT", s, "RIGHT", 0, 0)
-            track:SetHeight(4)
+            -- The groove is its own frame, a level under the slider, so the knob draws over it.
+            local groove = CreateFrame("Frame", nil, f)
+            groove:SetPoint("LEFT", s, "LEFT", 0, 0)
+            groove:SetPoint("RIGHT", s, "RIGHT", 0, 0)
+            groove:SetHeight(7)
+            groove:SetFrameLevel(math.max(0, (s:GetFrameLevel() or 1) - 1))
+            fill(solid(groove, "BACKGROUND", "field"), groove, 0)
+            edge(groove, 0, 1, "black")
+            sunk(groove, 1, 3)
             local knob = s:CreateTexture(nil, "OVERLAY")
             knob:SetWidth(16)
             knob:SetHeight(16)
@@ -438,8 +610,11 @@
             box:SetWidth(o.width or 160)
             box:SetHeight(20)
             box:SetPoint("LEFT", lo, "RIGHT", 2, 0)
-            fill(solid(box, "BACKGROUND", "plain"), box, 0)
+            local boxbg = box:CreateTexture(nil, "BACKGROUND")
+            fill(boxbg, box, 0)
+            lit(boxbg, "plain")
             edge(box, 0, 1, "black")
+            bevel(box, 1, 0.14, 0.5)
             local text = RW.Text(box, "value")
             text:SetPoint("CENTER", box, "CENTER", 0, 0)
             local hi = small(f, ">", 20)
@@ -495,8 +670,10 @@
                 if not row then
                     row = CreateFrame("Button", nil, menu)
                     row:SetHeight(h)
-                    row.hover = solid(row, "HIGHLIGHT", "select")
+                    row.hover = row:CreateTexture(nil, "HIGHLIGHT")
                     fill(row.hover, row, 0)
+                    local hr, hg, hb = RW.Color("select")
+                    shade(row.hover, false, hr, hg, hb, 0.6, hr, hg, hb, 0.04)
                     row.text = RW.Text(row, "value")
                     row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
                     menu.rows[i] = row
@@ -530,6 +707,7 @@
             d:SetHeight(20)
             fill(solid(d, "BACKGROUND", "field"), d, 0)
             local line = edge(d, 0, 1, "bronzeDim")
+            sunk(d, 1, 5)
             local text = RW.Text(d, "value")
             text:SetPoint("LEFT", d, "LEFT", 8, 0)
             text:SetPoint("RIGHT", d, "RIGHT", -22, 0)
@@ -575,6 +753,7 @@
             e:SetMaxLetters(64)
             fill(solid(e, "BACKGROUND", "field"), e, 0)
             edge(e, 0, 1, "bronzeDim")
+            sunk(e, 1, 5)
             local glass = e:CreateTexture(nil, "OVERLAY")
             glass:SetWidth(12)
             glass:SetHeight(12)
@@ -605,6 +784,7 @@
                 t.bg = t:CreateTexture(nil, "BACKGROUND")
                 fill(t.bg, t, 1)
                 t.line = edge(t, 0, 1, "bronzeDim")
+                gloss(t, 1, 0.12)
                 t.text = RW.Text(t, "label", label)
                 t.text:SetPoint("CENTER", t, "CENTER", 0, 0)
                 t:SetWidth((t.text:GetStringWidth() or 60) + 28)
@@ -619,7 +799,7 @@
                 bar.selected = i
                 for n, t in ipairs(tabs) do
                     local on = n == i
-                    lit(t.bg, on and "titlebar" or "plainDown")
+                    blend(t.bg, on and "barBottom" or "bgBottom", on and "barTop" or "plain")
                     tint(t.line, on and "bronze" or "bronzeDim")
                     t.text:SetTextColor(RW.Color(on and "gold" or "dim"))
                 end
@@ -637,8 +817,9 @@
             s:SetHeight(22)
             local bg = s:CreateTexture(nil, "BACKGROUND")
             fill(bg, s, 0)
-            lit(bg, "titlebar")
+            blend(bg, "barBottom", "barTop")
             edge(s, 0, 1, "black")
+            bevel(s, 1, 0.16, 0.5)
             local label = RW.Text(s, "label", text)
             label:SetPoint("LEFT", s, "LEFT", 8, 0)
             local mark = RW.Text(s, "label", "-")
@@ -670,10 +851,14 @@
             fill(s.icon, s, 1)
             s.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
             s.icon:Hide()
+            sunk(s, 1, 6, 0.7)
             s.count = RW.Text(s, "value")
             s.count:SetPoint("BOTTOMRIGHT", s, "BOTTOMRIGHT", -2, 2)
-            local hover = solid(s, "HIGHLIGHT", "hover")
+            local hover = s:CreateTexture(nil, "HIGHLIGHT")
             fill(hover, s, 1)
+            if RW.Paint(hover, "slotHi", "hover") then
+                hover:SetBlendMode("ADD")
+            end
             function s:SetItem(texture, count, quality)
                 if texture then
                     if not s.icon:SetTexture(texture) then
@@ -700,7 +885,17 @@
             local bar = b:CreateTexture(nil, "BORDER")
             bar:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
             bar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 1, 1)
-            lit(bar, colorName or "health")
+            local barart = bar:SetTexture(RW.theme.tex.fillbar) and true or false
+            local function colour(name)
+                if barart then
+                    bar:SetVertexColor(RW.Color(name))
+                else
+                    lit(bar, name)
+                end
+            end
+            colour(colorName or "health")
+            sunk(b, 1, 4, 0.5)
+            gloss(b, 1, 0.1)
             local text = RW.Text(b, "value")
             text:SetPoint("CENTER", b, "CENTER", 0, 0)
             function b:SetValue(fraction, label)
@@ -717,7 +912,7 @@
                 text:SetText(label or "")
             end
             function b:SetColor(name)
-                lit(bar, name)
+                colour(name)
             end
             b:SetValue(1)
             return b
@@ -756,10 +951,18 @@
                 end
                 r = CreateFrame("Button", nil, list)
                 r:SetHeight(h)
-                r.pick = solid(r, "BACKGROUND", "select")
+                r.stripe = raw(r, "BACKGROUND", 1, 1, 1, 0.035)
+                fill(r.stripe, r, 0)
+                r.pick = r:CreateTexture(nil, "BORDER")
                 fill(r.pick, r, 0)
+                local pr, pg, pb = RW.Color("select")
+                shade(r.pick, false, pr, pg, pb, 0.6, pr, pg, pb, 0.04)
                 r.pick:Hide()
-                fill(solid(r, "HIGHLIGHT", "hover"), r, 0)
+                local hover = r:CreateTexture(nil, "HIGHLIGHT")
+                fill(hover, r, 0)
+                if RW.Paint(hover, "rowHi", "hover") then
+                    hover:SetBlendMode("ADD")
+                end
                 r.text = RW.Text(r, "value")
                 r.text:SetPoint("LEFT", r, "LEFT", 6, 0)
                 r.text:SetJustifyH("LEFT")
@@ -810,6 +1013,7 @@
                         r:SetPoint("TOPRIGHT", list, "TOPRIGHT", top > 0 and -10 or 0, -(i - 1) * h)
                         r.right:SetText("")
                         if item == list.selected then r.pick:Show() else r.pick:Hide() end
+                        if index % 2 == 0 then r.stripe:Show() else r.stripe:Hide() end
                         if o.render then
                             o.render(r, item, index)
                         else
@@ -928,24 +1132,51 @@
             bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
             bar:SetHeight(22)
             bar:EnableMouse(true)
+            bar:SetPoint("TOPLEFT", f, "TOPLEFT", 6, -6)
+            bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -6, -6)
             local barbg = bar:CreateTexture(nil, "BACKGROUND")
             fill(barbg, bar, 0)
-            lit(barbg, "titlebar")
-            local under = solid(bar, "BORDER", "bronzeDim")
+            blend(barbg, "barBottom", "barTop")
+            gloss(bar, 0, 0.1)
+            local under = solid(bar, "BORDER", "bronze")
             under:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 0, 0)
             under:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
             under:SetHeight(1)
+            local fall = bar:CreateTexture(nil, "BORDER")
+            fall:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, 0)
+            fall:SetPoint("TOPRIGHT", bar, "BOTTOMRIGHT", 0, 0)
+            fall:SetHeight(10)
+            shade(fall, true, 0, 0, 0, 0, 0, 0, 0, 0.6)
             local title = RW.Text(bar, "title", o.title or "")
             title:SetPoint("CENTER", bar, "CENTER", 0, 0)
 
-            local close = RW.Button(bar, "x", "action", 18)
-            close:SetHeight(18)
-            close:SetPoint("RIGHT", bar, "RIGHT", -2, 0)
+            local close = CreateFrame("Button", nil, bar)
+            close:SetWidth(30)
+            close:SetHeight(30)
+            close:SetPoint("RIGHT", bar, "RIGHT", 5, 0)
+            local cross = close:CreateTexture(nil, "ARTWORK")
+            fill(cross, close, 0)
+            if RW.Paint(cross, "closeUp", nil) then
+                local shine = close:CreateTexture(nil, "HIGHLIGHT")
+                fill(shine, close, 0)
+                shine:SetTexture(RW.theme.tex.closeHi)
+                shine:SetBlendMode("ADD")
+                close:SetScript("OnMouseDown", function()
+                    cross:SetTexture(RW.theme.tex.closeDown)
+                end)
+                close:SetScript("OnMouseUp", function()
+                    cross:SetTexture(RW.theme.tex.closeUp)
+                end)
+            else
+                close = RW.Button(bar, "x", "action", 18)
+                close:SetHeight(18)
+                close:SetPoint("RIGHT", bar, "RIGHT", -2, 0)
+            end
             close:SetScript("OnClick", function() f:Hide() end)
 
             local content = CreateFrame("Frame", nil, f)
-            content:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34)
-            content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+            content:SetPoint("TOPLEFT", f, "TOPLEFT", 14, -38)
+            content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -14, 14)
             f.content = content
 
             local minW, minH = o.minW or o.width, o.minH or o.height
