@@ -26,7 +26,7 @@ fn frame_rect(quads: &[ExtractedQuad], w: f32, h: f32) -> benilla_ui::layout::Re
 #[test]
 fn shipped_gossip_frame_drives_end_to_end() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
@@ -205,7 +205,7 @@ fn shipped_gossip_frame_drives_end_to_end() {
 #[test]
 fn shipped_gossip_frame_renders_quest_rows_above_options() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
@@ -327,7 +327,7 @@ fn shipped_gossip_frame_renders_quest_rows_above_options() {
 #[test]
 fn shipped_gossip_rows_grow_to_their_wrapped_labels() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
@@ -598,7 +598,7 @@ fn shipped_gossip_frame_holds_and_scrolls_a_hundred_options() {
 #[test]
 fn gossip_show_hide_plays_open_and_close_kits() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
@@ -889,7 +889,7 @@ fn gossip_bank_option_hands_the_left_slot_to_the_bank() {
     let _data = benilla_formats::wow_data_or_skip!();
 
     let order_first = |bank_first: bool| {
-        let mut s = UiScript::new().unwrap();
+        let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
         s.keep_calls();
         s.keep_calls();
         s.set_screen_size(1024.0, 768.0);
@@ -961,7 +961,7 @@ fn gossip_bank_option_hands_the_left_slot_to_the_bank() {
 #[test]
 fn an_overflowing_gossip_menu_scrolls_instead_of_spilling() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     // `GossipResize` reads `GetTextHeight()` right after `SetText`, so the harness installs the
