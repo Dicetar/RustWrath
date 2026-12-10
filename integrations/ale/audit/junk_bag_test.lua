@@ -10,6 +10,7 @@ local T = {
     [2928] = { q = 0, c = 15, sell = 5, stack = 20, name = "Dust of Decay" },
     [1412] = { q = 0, c = 2, sell = 49, stack = 1, name = "Crude Bastard Sword" }, -- made a catalyst below
     [25] = { q = 1, c = 2, sell = 7, stack = 1, name = "Worn Shortsword" },
+    [192] = { q = 0, c = 2, sell = 500, stack = 1, name = "Martin's Broken Staff", quest = true },
 }
 local EVENTS, HOOKS, SERVER, MAIL, EXEC = {}, {}, {}, {}, {}
 local DB = { junk = {}, journal = {}, next_id = 1 } -- the characters DB, in memory
@@ -93,6 +94,14 @@ function CharDBQuery(s)
     end
 end
 function WorldDBQuery(s)
+    if s:find("quest_template", 1, true) then
+        local rows = {}
+        for e, t in pairs(T) do
+            if t.quest then rows[#rows + 1] = { entry = e } end
+        end
+        if #rows == 0 then return nil end
+        return query_result(rows, { "entry" })
+    end
     local e = tonumber(s:match("= (%d+)"))
     return { GetInt32 = function() return T[e].stack end }
 end
@@ -332,6 +341,23 @@ say_("PUT\t0\t2")
 say_("PUT\t0\t3")
 check("PUT: grey in, white refused", P:GetItemCount(1411) == 0 and J.count(P, 1411) == 1
     and P:GetItemCount(25) == 1 and J.count(P, 25) == 0)
+
+-- A grey quest item a vendor buys: the module's sale is reversed and it stays in the bags, where
+-- the quest counts it; with the module gone it is not sold either; PUT and COLLECT leave it.
+fresh()
+loot(192, 1)
+check("quest grey: sale reversed, kept in bags", P.money == 0 and P:GetItemCount(192) == 1 and J.count(P, 192) == 0)
+MODULE = false
+fresh()
+loot(192, 1)
+check("quest grey, module gone: not sold", P.money == 0 and P:GetItemCount(192) == 1 and J.count(P, 192) == 0)
+MODULE = true
+fresh()
+local qi = new_item(192, 1, 255, 24)
+P.inv[qi.guid] = qi
+say_("PUT\t0\t2")
+say_("COLLECT")
+check("quest grey: PUT and COLLECT leave it", P:GetItemCount(192) == 1 and J.count(P, 192) == 0)
 
 fresh()
 loot(555, 15)

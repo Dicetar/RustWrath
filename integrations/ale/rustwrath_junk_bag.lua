@@ -7,6 +7,8 @@ The rule (owner, 2026-12-07). A grey (quality 0) item is sold on loot only when 
   - a vendor buys it (SellPrice > 0),
   - alchemy has no use for it (not a reagent, catalyst, vessel or alchemy-made item; see
     `alchemy_use`). While alchemy's tables are not loaded nothing counts as sellable.
+A grey quest item (`QUEST_ITEMS`) is never sold and never goes into the Junk Bag: the quest counts
+it in the regular bags.
 Every other new grey item, from loot or anywhere else (quest reward, vendor, mail, AddItem), goes
 into the character's Junk Bag. The Junk Bag has as many slots as the regular bags (the backpack
 plus the four equipped bags) and keeps the item's stack size. When it is full the item stays in
@@ -183,10 +185,35 @@ local function is_grey(entry)
     return t ~= nil and t:GetQuality() == K.QUALITY_POOR
 end
 
+-- Grey quest items: class Quest, an item that starts a quest, or one a quest asks for or drops
+-- (about 40 objectives in the world DB, a few of them grey weapons a vendor buys). They stay in
+-- the regular bags, where the quest counts them, and are never sold. Read once at load.
+local QUEST_ITEMS = {}
+do
+    -- A derived table joined once (an IN subquery runs per item row and stalls the world thread).
+    local q = WorldDBQuery("SELECT `it`.`entry` FROM `item_template` `it` JOIN ("
+        .. "SELECT `RequiredItemId1` `e` FROM `quest_template` UNION SELECT `RequiredItemId2` FROM `quest_template`"
+        .. " UNION SELECT `RequiredItemId3` FROM `quest_template` UNION SELECT `RequiredItemId4` FROM `quest_template`"
+        .. " UNION SELECT `RequiredItemId5` FROM `quest_template` UNION SELECT `RequiredItemId6` FROM `quest_template`"
+        .. " UNION SELECT `ItemDrop1` FROM `quest_template` UNION SELECT `ItemDrop2` FROM `quest_template`"
+        .. " UNION SELECT `ItemDrop3` FROM `quest_template` UNION SELECT `ItemDrop4` FROM `quest_template`"
+        .. " UNION SELECT `StartItem` FROM `quest_template`) `q` ON `q`.`e` = `it`.`entry` WHERE `it`.`Quality` = 0"
+        .. " UNION SELECT `entry` FROM `item_template` WHERE `Quality` = 0 AND (`class` = 12 OR `startquest` > 0)")
+    if q then
+        repeat
+            QUEST_ITEMS[q:GetUInt32(0)] = true
+        until not q:NextRow()
+    end
+end
+
+local function quest_item(entry)
+    return QUEST_ITEMS[entry] == true
+end
+
 -- Sold on loot: grey, weapon or armor, a sell price, and no alchemy use.
 local function sellable(entry)
     local t = GetItemTemplate(entry)
-    if not t or t:GetQuality() ~= K.QUALITY_POOR then
+    if not t or t:GetQuality() ~= K.QUALITY_POOR or quest_item(entry) then
         return false
     end
     local class = t:GetClass()
@@ -562,7 +589,8 @@ local function sweep(player)
     local moved = 0
     local function look(bag, slot)
         local item = player:GetItemByPos(bag, slot)
-        if item and is_grey(item:GetEntry()) and not sellable(item:GetEntry()) then
+        local entry = item and item:GetEntry()
+        if item and is_grey(entry) and not sellable(entry) and not quest_item(entry) then
             moved = moved + collect_item(player, item)
         end
     end
@@ -599,6 +627,10 @@ local function put_by_hand(player, bag, slot)
     end
     if not is_grey(item:GetEntry()) then
         err(player, "Only grey items go in the Junk Bag.")
+        return 0
+    end
+    if quest_item(item:GetEntry()) then
+        err(player, "Quest items stay in your bags.")
         return 0
     end
     local stored = collect_item(player, item)
@@ -672,7 +704,7 @@ local function reverse(player, rec)
     if price > 0 then
         player:ModifyMoney(-price)
     end
-    local stored = put(player, rec.entry, rec.stack, rec.guid_low)
+    local stored = quest_item(rec.entry) and 0 or put(player, rec.entry, rec.stack, rec.guid_low)
     local rest = rec.stack - stored
     if rest > 0 then
         rest = rest - add_regular(player, rec.entry, rest)
@@ -710,7 +742,7 @@ local function settle(player)
         if item then
             if sell then
                 sell_self(player, item, rec)
-            else
+            elseif not quest_item(rec.entry) then
                 collect_item(player, item)
             end
         elseif rec.loot > 0 and not sell then
