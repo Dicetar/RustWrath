@@ -87,7 +87,8 @@ local K = {
     FINE_QUALITY = 2,
     -- The Fine rows' tooltip line: true of every one (a recipe that uses the raw fish takes the
     -- Fine one as its Fine material; one that does not, does not care).
-    FINE_TEXT = "A finer catch of the usual: worth more, and a better start for any recipe that uses it.",
+    FINE_TEXT = "A finer catch of the usual: worth more, and a better start for any recipe"
+        .. " that uses it.",
 }
 M.K = K
 

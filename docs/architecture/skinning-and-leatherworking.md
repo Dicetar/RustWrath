@@ -71,6 +71,25 @@ Fine Light Leather (863000) counts as the Fine material for the two pieces of ge
 Fishing polish (coordinator): the press-window clock is wrap-safe; more early fish get Fine rows
 (appended to the fish table in `fishing-and-cooking.md`).
 
+## Polish passes (2026-12-10, all four professions)
+
+- **Keys:** the Bite panel's H / J and the Cut bar's K are override bindings
+  (`SetOverrideBindingClick`, as Gossip's number keys), held only while the panel waits for the
+  press. The panels never take the keyboard, so moving, Escape and abilities keep working; Escape
+  no longer closes them (they close on the press, the cast's end or the catch).
+- **Sounds** (SoundEntries 12340, checked in the archives): "Fishing Reel in" on a bite press,
+  "FoleySoundLeather" on a Cut; on a finished piece "igQuestListComplete" (Fine, Masterwork),
+  "igMainMenuOptionCheckBoxOn" (Plain) or "igQuestFailed" (ruined). A Fine fish or leather plays
+  the quest chime (878) for the finder from the server and a short green `RWSFX` burst.
+- **Text:** "A fine catch: <item>." / "A fine cut: <item>." Every Fine fish and leather row has
+  the tooltip line "A finer catch/cut of the usual: worth more, and a better start for any recipe
+  that uses it." (rows made before it are updated and loaded again at script load).
+- **Guards:** a Cut press counts only during a Skinning cast or 1.5 s after it; the Work Panel
+  refuses a piece or practice while dead; a graded dish's boost needs its eating aura within 1 s
+  of the use (`EAT_MS`), because the item-use hook runs before the cast's checks and a failed eat
+  must not boost a later plain meal of the same food.
+- **Numbers:** Embossed Leather Gloves are learned at Leatherworking 55 (`trainer_spell` 3756).
+
 ## Tickets
 
 | Ticket | What | Files | Agent |

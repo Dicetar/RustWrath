@@ -84,6 +84,8 @@ Cooking becomes the **third craft on the Work Panel**, beside the Anvil and the 
   gives one extra serving. Known limit: the 3.3.5 aura packet carries no amount, so the buff's
   tooltip still shows the stock number (the effect is real); the item tooltip says the bonus.
 - Later: food that raises Craft Skill / Finesse / Focus (crafting phase 3, after S02-03 stats).
+- The polish passes of 2026-12-10 (keys, sounds, tooltips, the eat guard) are listed in
+  `skinning-and-leatherworking.md`, "Polish passes".
 
 ## Tickets and order
 
