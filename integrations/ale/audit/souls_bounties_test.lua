@@ -342,4 +342,7 @@ choose(item("Your bounties").intid)
 assert(item("You hold no bounties"), "an empty bounty page says so")
 LEVEL = 20
 
+-- 13. A pet or totem killing blow (PLAYER_EVENT_ON_PET_KILL 58) pays like the owner's own.
+assert(EVENTS.p58 and EVENTS.p58 == EVENTS.p7, "pet and totem kills pay")
+
 print("souls_bounties_test: ok")

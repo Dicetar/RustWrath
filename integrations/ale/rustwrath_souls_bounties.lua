@@ -106,6 +106,8 @@ local K = {
     -- Events.
     PLAYER_EVENT_ON_LOGIN = 3,
     PLAYER_EVENT_ON_KILL_CREATURE = 7,
+    -- A pet's or totem's killing blow fires this one instead (owner, killed), not 7.
+    PLAYER_EVENT_ON_PET_KILL = 58,
     PLAYER_EVENT_ON_MAP_CHANGE = 28,
     SPAWN_TYPE_GAMEOBJECT = 2,
     -- Gossip intids.
@@ -865,6 +867,7 @@ RegisterGameObjectEvent(K.BOARD_ENTRY, K.GAMEOBJECT_EVENT_ON_AIUPDATE, on_board_
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, on_login)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_PET_KILL, on_kill)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_MAP_CHANGE, on_map_change)
 CreateLuaEvent(scan, K.SCAN_MS, 0)
 PrintInfo("[souls bounties] loaded: " .. #boards .. " boards")

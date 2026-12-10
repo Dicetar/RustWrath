@@ -654,4 +654,7 @@ for _, g in ipairs({ "811", "812", "813" }) do
     assert(not (H.promoted[g] and H.promoted[g].leader), "a rare leads no escort: " .. g)
 end
 
+-- A pet or totem killing blow (PLAYER_EVENT_ON_PET_KILL 58, owner and killed) counts as the owner's.
+assert(EVENTS.p58 and EVENTS.p58 == EVENTS.p7, "pet and totem kills give the spoils")
+
 print("souls_bosses_test: ok")

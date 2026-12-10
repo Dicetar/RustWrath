@@ -158,6 +158,8 @@ local K = {
     GEAR_AFFIXES = 2,
     -- Events.
     PLAYER_EVENT_ON_KILL_CREATURE = 7,
+    -- A pet's or totem's killing blow fires this one instead (owner, killed), not 7.
+    PLAYER_EVENT_ON_PET_KILL = 58,
     PLAYER_EVENT_ON_LOOT_ITEM = 32,
     ALE_EVENT_ON_LUA_STATE_CLOSE = 16,
     MAIL_STATIONERY_DEFAULT = 41,
@@ -1451,6 +1453,7 @@ end
 RUSTWRATH_SOULS_BOSSES = H
 
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_PET_KILL, on_kill)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOOT_ITEM, on_loot)
 RegisterServerEvent(K.ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
 CreateLuaEvent(scan, K.SCAN_MS, 0)
