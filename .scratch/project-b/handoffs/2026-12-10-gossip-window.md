@@ -1,6 +1,6 @@
 # Gossip window: RustWrath's own NPC menu window
 
-Status: ready to merge
+Status: landed on main
 Owner: Claude Code / Opus 5.5
 Branch: feat/gossip-window
 Issue: none
@@ -57,6 +57,7 @@ Built as planned (items 1-3). Deviations from the design note:
   key 1 → available quest 1, header fold, search "QUICK" → "1 of 4", lone vendor → select 1, and a
   1 s silent click → `;dead`.
 - rustfmt on the touched Rust files.
+- CI 48521431909 (main 9a353f465, this change merged): red before any test ran, on `benilla-souls` compile errors from the weapon-skills commits (catalyst.rs:522 private `yaw_dir`, server.rs:778 `Hand` not Display). benilla-app itself was checked with no error from this change; its tests did not run. Reported to the weapon-skills session.
 - No Cargo run (owner rule). The new test is data-gated (`wow_data_or_skip!`) like its
   neighbours, so CI skips it: unrun. Run locally: `cargo test -p benilla-app the_gossip_window`.
 - Not seen in game: needs the owner's client build.
