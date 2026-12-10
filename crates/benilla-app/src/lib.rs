@@ -265,8 +265,8 @@ pub mod souls_seam {
     }
     pub mod creature_anim {
         pub use crate::creature_anim::{
-            apply_body_twist, move_flags, ActionAnim, AnimDriver, BodyTwist, CommittedSheath,
-            Engaged, PlaySeq, VisualSheath, Wielded,
+            apply_body_twist, move_flags, ActionAnim, AnimDriver, BodyTwist, Casting,
+            CommittedSheath, Engaged, PlaySeq, VisualSheath, Wielded,
         };
     }
     pub mod entities {

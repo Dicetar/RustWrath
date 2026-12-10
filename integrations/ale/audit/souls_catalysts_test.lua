@@ -1,0 +1,359 @@
+-- Mock ALE world for rustwrath_souls_catalysts.lua: the catalyst's spell power, the spell slots,
+-- the Memory Stone and the RWCAST channel. Run souls_catalysts_test.py (lupa, Lua 5.2).
+local EVENTS, SERVER, ITEMS, COMMANDS = {}, {}, {}, {}
+local SENT, BROADCASTS, CHAR_SQL, LOG = {}, {}, {}, {}
+local NOW = 1000
+
+function RegisterPlayerEvent(id, fn) EVENTS["player:" .. id] = fn end
+function RegisterServerEvent(id, fn) SERVER[id] = fn end
+function RegisterAllCreatureEvent() end
+function RegisterItemEvent(entry, id, fn) ITEMS[entry .. ":" .. id] = fn end
+function RegisterPlayerGossipEvent() end
+function CreateLuaEvent(fn) end
+function PrintInfo(s) LOG[#LOG + 1] = s end
+function GetCurrTime() return NOW end
+function GetItemTemplate(entry) return entry == 861010 and {} or nil end
+
+-- A query result over rows of values (0-based column access as ALE's).
+local function result(rows)
+    if not rows or #rows == 0 then return nil end
+    local i = 1
+    return {
+        GetUInt32 = function(_, c) return tonumber(rows[i][c + 1]) or 0 end,
+        GetInt32 = function(_, c) return tonumber(rows[i][c + 1]) or 0 end,
+        GetString = function(_, c) return tostring(rows[i][c + 1] or "") end,
+        NextRow = function() i = i + 1; return rows[i] ~= nil end,
+        GetRowCount = function() return #rows end,
+    }
+end
+
+-- item_template stats by entry: { {type, value}, ... }
+local ITEM_STATS = {}
+-- rw_spell_slots rows by guid: { slots, selected, spells }
+local SLOT_ROWS = {}
+-- spell_ranks: spell id -> { first, rank }
+local RANKS = {}
+
+function WorldDBQuery(sql)
+    local entry = sql:match("FROM `item_template` WHERE `entry` = (%d+)")
+    if entry and sql:find("stat_type1") then
+        local stats = ITEM_STATS[tonumber(entry)]
+        if not stats then return nil end
+        local row = {}
+        for n = 1, 10 do
+            local s = stats[n]
+            row[#row + 1] = s and s[1] or 0
+            row[#row + 1] = s and s[2] or 0
+        end
+        return result({ row })
+    end
+    local first = sql:match("FROM `spell_ranks` WHERE `first_spell_id` = (%d+)")
+    if first then
+        local rows = {}
+        for id, r in pairs(RANKS) do
+            if r[1] == tonumber(first) then rows[#rows + 1] = { id, r[2] } end
+        end
+        table.sort(rows, function(a, b) return a[2] < b[2] end)
+        return result(rows)
+    end
+    local of = sql:match("FROM `spell_ranks` WHERE `spell_id` = (%d+)")
+    if of then
+        local r = RANKS[tonumber(of)]
+        return r and result({ { r[1], r[2] } }) or nil
+    end
+    return nil
+end
+
+function CharDBQuery(sql)
+    local guid = sql:match("FROM `rw_spell_slots` WHERE `guid` = (%d+)")
+    if guid then
+        local r = SLOT_ROWS[tonumber(guid)]
+        return r and result({ { r.slots, r.selected, r.spells } }) or nil
+    end
+    return nil
+end
+function CharDBExecute(sql)
+    CHAR_SQL[#CHAR_SQL + 1] = sql
+    local guid, slots, selected, spells = sql:match(
+        "REPLACE INTO `rw_spell_slots` %(`guid`, `slots`, `selected`, `spells`%) VALUES %((%d+), (%d+), (%d+), '([%d,]*)'%)")
+    if guid then
+        SLOT_ROWS[tonumber(guid)] = { slots = tonumber(slots), selected = tonumber(selected), spells = spells }
+    end
+end
+
+-- Spell infos: id -> { mask = explicit target mask, positive = bool, passive, profession, autorepeat }
+local SPELLS, INFOS = {}, {}
+function GetSpellInfo(id)
+    local s = SPELLS[id]
+    if not s then return nil end
+    if INFOS[id] then return INFOS[id] end
+    INFOS[id] = {
+        GetExplicitTargetMask = function() return s.mask or 0 end,
+        IsPositive = function() return s.positive == true end,
+        IsPassive = function() return s.passive == true end,
+        IsProfessionOrRiding = function() return s.profession == true end,
+        IsAutoRepeatRangedSpell = function() return s.autorepeat == true end,
+        GetName = function() return s.name or ("Spell " .. id) end,
+        GetSchoolMask = function() return s.school or 4 end,
+    }
+    return INFOS[id]
+end
+for _, id in ipairs({ 133, 2061, 857602, 999 }) do SPELLS[id] = { name = "Spell " .. id } end
+SPELLS[2061].positive = true
+SPELLS[2061].school = 2
+SPELLS[857602].school = 1
+
+local function item(entry, class, subclass, guid)
+    return {
+        GetEntry = function() return entry end,
+        GetClass = function() return class end,
+        GetSubClass = function() return subclass end,
+        GetGUIDLow = function() return guid or entry end,
+    }
+end
+
+local function player(guid, opts)
+    opts = opts or {}
+    local p = { _guid = guid, _souls = opts.souls ~= false, _level = opts.level or 80,
+        _stats = opts.stats or { [0] = 100, [1] = 100, [2] = 100, [3] = 740, [4] = 370 },
+        _gear = opts.gear or {}, _spells = opts.spells or {}, _bag = opts.bag or {},
+        _combat = opts.combat or false, _near = opts.near or {} }
+    function p.GetGUIDLow() return guid end
+    function p.GetGUID() return "Player-" .. guid end
+    function p.GetLevel(self) return self._level end
+    function p.GetStat(self, i) return self._stats[i] or 0 end
+    function p.GetEquippedItemBySlot(self, slot) return self._gear[slot] end
+    function p.HasSpell(self, id) return self._spells[id] == true end
+    function p.ToPlayer(self) return self end
+    function p.IsInCombat(self) return self._combat end
+    function p.GetSpells(self)
+        local out = {}
+        for id in pairs(self._spells) do out[#out + 1] = id end
+        table.sort(out)
+        return out
+    end
+    function p.GetCreaturesInRange(self) return self._near end
+    function p.SendAddonMessage(_, prefix, text) SENT[#SENT + 1] = prefix .. "\t" .. text end
+    function p.SendBroadcastMessage(_, text) BROADCASTS[#BROADCASTS + 1] = text end
+    function p.GetItemCount(self, entry) return self._bag[entry] or 0 end
+    function p.RemoveItem(self, entry, n)
+        self._bag[entry] = (self._bag[entry] or 0) - n
+        return true
+    end
+    function p.AddItem(self, entry, n)
+        self._bag[entry] = (self._bag[entry] or 0) + n
+        return true
+    end
+    return p
+end
+
+local MAIN, RANGED = 15, 17
+RUSTWRATH_SOULS = { is_on = function(p) return p ~= nil and p._souls == true end }
+RustWrathPanel = { shown = {}, updates = {}, defs = {} }
+function RustWrathPanel.Define(id, def) RustWrathPanel.defs[id] = def; return id end
+function RustWrathPanel.Show(p, id) RustWrathPanel.shown[#RustWrathPanel.shown + 1] = id end
+function RustWrathPanel.Update(p, id, row) RustWrathPanel.updates[#RustWrathPanel.updates + 1] = row end
+function RustWrathPanel.Close() end
+function RustWrathPanel.IsOpen() return true end
+
+dofile(SCRIPT)
+local C = RUSTWRATH_CATALYSTS
+
+local out = {}
+local function check(name, ok) out[#out + 1] = (ok and "PASS " or "FAIL ") .. name end
+local function near(a, b) return math.abs(a - b) < 1e-6 end
+
+-- Task 1: the catalyst's spell power ---------------------------------------------------------
+
+check("expected_matches_the_wand_curve", near(C.expected(80), 740) and near(C.expected(1), 21.1))
+check("bonus_is_share_of_ratio_capped", near(C.bonus(740, 80), 0.15) and near(C.bonus(1973.4, 80), 0.40)
+    and near(C.bonus(5000, 80), 0.40) and near(C.bonus(0, 80), 0))
+
+ITEM_STATS[100] = { { 5, 20 }, { 6, 25 } } -- Int 20, Spi 25
+ITEM_STATS[101] = { { 5, 15 }, { 6, 15 } } -- a tie
+ITEM_STATS[102] = {}
+local function same(a, b)
+    if #a ~= #b then return false end
+    for i = 1, #a do if a[i] ~= b[i] then return false end end
+    return true
+end
+check("staff_uses_its_top_stat", same(C.catalyst_stats(item(100, 2, 10, 5001)), { 4 })
+    and same(C.catalyst_stats(item(101, 2, 10, 5002)), { 3 })
+    and same(C.catalyst_stats(item(102, 2, 10, 5003)), { 3 }))
+
+local TRAITS = { [5001] = { attunement = 3 } }
+function rw_weapon_traits(guid) return TRAITS[guid] end
+local before = same(C.catalyst_stats(item(100, 2, 10, 5001)), { 4 })
+RUSTWRATH_ATTUNEMENTS = { [3] = { stats = { 0, 1 } } }
+local after = same(C.catalyst_stats(item(100, 2, 10, 5001)), { 0, 1 })
+local quality = player(1, { gear = { [MAIN] = item(100, 2, 10, 5001) }, spells = { [133] = true },
+    stats = { [0] = 600, [1] = 880, [3] = 0 } })
+check("attunement_overrides", before and after and near(C.multiplier(quality, GetSpellInfo(133)), 1.15))
+RUSTWRATH_ATTUNEMENTS = nil
+
+local mage = player(2, { gear = { [MAIN] = item(100, 2, 10, 5005) }, spells = { [133] = true, [2061] = true } })
+-- Spirit 370 at level 80: 0.15 x 0.5.
+local m = C.multiplier(mage, GetSpellInfo(133))
+check("staff_spirit_scales", near(m, 1.075))
+local off = player(3, { souls = false, gear = { [MAIN] = item(100, 2, 10, 5006) }, spells = { [133] = true } })
+local hit = EVENTS["player:70"]
+local info = GetSpellInfo
+check("scale_skips_unknown_and_strike_spells", near(C.multiplier(mage, info(857602)), 1)
+    and near(C.multiplier(mage, info(999)), 1) and near(C.multiplier(off, info(133)), 1)
+    and near(C.multiplier(mage, nil), 1)
+    and hit ~= nil and hit(0, mage, {}, 100, info(857602)) == nil
+    and hit(0, mage, {}, 100, info(999)) == nil
+    and hit(0, mage, {}, 100, info(133)) == 107)
+
+local wand = player(4, { gear = { [RANGED] = item(200, 2, 19, 5010) }, spells = { [133] = true } })
+ITEM_STATS[200] = { { 5, 10 } }
+check("a_wand_is_a_catalyst", C.catalyst(wand) ~= nil and near(C.multiplier(wand, GetSpellInfo(133)), 1.15)
+    and C.catalyst(player(5, { gear = { [MAIN] = item(300, 2, 7, 5011) } })) == nil)
+
+local tick = EVENTS["player:68"]
+local phys = { GetSchoolMask = function() return 1 end }
+check("dot_tick_is_scaled", tick ~= nil and tick(0, mage, {}, 200, GetSpellInfo(133)) == math.floor(200 * 1.075)
+    and tick(0, mage, {}, 200, phys) == nil)
+
+-- Event 71: ALE passes the receiver first and the healer second (the core swaps them).
+local heal = EVENTS["player:71"]
+local friend = player(9, {})
+check("heals_are_scaled_by_the_healer", heal ~= nil
+    and heal(0, friend, mage, 1000, GetSpellInfo(2061)) == 1075
+    and heal(0, mage, friend, 1000, GetSpellInfo(2061)) == nil
+    and heal(0, friend, {}, 1000, GetSpellInfo(2061)) == nil)
+
+-- Task 2: slots, the Memory Stone, .memorize and RWCAST ----------------------------------------
+
+local function last_sent()
+    return SENT[#SENT]
+end
+
+local fresh = player(20, {})
+local s = C.slots(fresh)
+check("slots_default_to_two_empty", s.count == 2 and s.selected == 1 and s.spells[1] == 0 and s.spells[2] == 0)
+
+C.set_slot(fresh, 1, 133)
+C.set_slot(fresh, 2, 133)
+s = C.slots(fresh)
+check("set_slot_moves_a_duplicate", s.spells[1] == 0 and s.spells[2] == 133
+    and SLOT_ROWS[20] and SLOT_ROWS[20].spells == "0,133")
+
+local stoner = player(21, { bag = { [861010] = 20 } })
+local uses = 0
+while C.use_stone(stoner) do uses = uses + 1 end
+check("stone_adds_until_ten_then_refuses", uses == 8 and C.slots(stoner).count == 10
+    and stoner._bag[861010] == 12 and C.use_stone(stoner) == false and stoner._bag[861010] == 12)
+
+C.select(fresh, 9)
+local clamped = C.slots(fresh).selected
+C.select(fresh, 2)
+check("select_clamps_to_unlocked", clamped == 2 and C.slots(fresh).selected == 2)
+
+SPELLS[133].mask = 0x82 -- unit + enemy
+SPELLS[2061].mask = 0x2 -- unit, positive
+SPELLS[190] = { mask = 0x40, name = "Blizzard" }
+SPELLS[1459] = { mask = 0, positive = true, name = "Arcane Intellect" }
+check("kind_maps_target_masks", C.kind(133) == "h" and C.kind(2061) == "f" and C.kind(190) == "g"
+    and C.kind(1459) == "s" and C.kind(0) == "-")
+
+local slotted = player(22, { gear = { [MAIN] = item(100, 2, 10, 5020) } })
+SLOT_ROWS[22] = { slots = 3, selected = 2, spells = "133,0,2061" }
+C.send_slots(slotted)
+check("send_slots_line_format", last_sent() == "RWCAST\tSLOTS\t3\t2\t1\t133:h,0:-,2061:f")
+
+local addon = SERVER[30]
+addon(30, slotted, 7, "RWCAST", "SELECT\t3", slotted)
+check("addon_select_echoes_slots", C.slots(slotted).selected == 3
+    and last_sent() == "RWCAST\tSLOTS\t3\t3\t1\t133:h,0:-,2061:f")
+
+local n_sent = #SENT
+addon(30, slotted, 7, "RWCAST", "SELECT\t1", player(23, {}))
+check("addon_ignores_other_senders", #SENT == n_sent and C.slots(slotted).selected == 3)
+
+addon(30, slotted, 7, "RWCAST", "HELLO", slotted)
+check("hello_answers_slots_and_no_walkcast", last_sent() == "RWCAST\tSLOTS\t3\t3\t1\t133:h,0:-,2061:f")
+
+local lonely = player(24, {})
+C.memorize(lonely)
+local refused = #RustWrathPanel.shown == 0 and #BROADCASTS > 0
+local innkeeper = { GetNPCFlags = function() return 0x10001 end }
+local at_inn = player(25, { near = { innkeeper } })
+C.memorize(at_inn)
+local fighting = player(26, { near = { innkeeper }, combat = true })
+C.memorize(fighting)
+local shown_at_inn = #RustWrathPanel.shown == 1
+K = C.K
+K.MEMORIZE_ANYWHERE = true
+C.memorize(lonely)
+K.MEMORIZE_ANYWHERE = false
+check("memorize_refused_away_from_inn", refused and shown_at_inn and #RustWrathPanel.shown == 2)
+
+SPELLS[116] = { mask = 0x82, name = "Frostbolt" }
+SPELLS[205] = { mask = 0x82, name = "Frostbolt" }
+SPELLS[999].passive = true
+RANKS[116] = { 116, 1 }
+RANKS[205] = { 116, 2 }
+local learner = player(27, { spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
+local list = C.learnable(learner)
+local ids = {}
+for _, id in ipairs(list) do ids[#ids + 1] = id end
+check("learnable_keeps_the_top_rank_of_active_spells", #ids == 2 and ids[1] == 133 and ids[2] == 205)
+
+local panel = RustWrathPanel.defs.memorize
+SLOT_ROWS[27] = nil
+C.forget(learner)
+panel.rows(learner)
+panel.on_click(learner, 2, "slot")
+panel.on_click(learner, 1001, "spell") -- the list's second entry, 205
+check("panel_click_slot_then_spell", C.slots(learner).spells[2] == 205)
+panel.on_click(learner, 102, "clear")
+check("panel_clear_empties_the_slot", C.slots(learner).spells[2] == 0)
+
+local before_stones = (learner._bag[861010] or 0)
+C.give_stone(learner)
+check("give_stone_adds_one", learner._bag[861010] == before_stones + 1)
+
+-- Task 6: the walk-cast (S03-01) ---------------------------------------------------------------
+
+local function sent_walkcast()
+    for _, line in ipairs(SENT) do
+        if line:match("^RWCAST\tWALKCAST") then
+            return line
+        end
+    end
+end
+
+for i = #SENT, 1, -1 do SENT[i] = nil end
+local plain = player(30, {})
+addon(30, plain, 7, "RWCAST", "HELLO", plain)
+local none = sent_walkcast() == nil
+local walker = player(31, {})
+local flags = {}
+walker.SetWalkCast = function(_, on) flags[#flags + 1] = on end
+addon(30, walker, 7, "RWCAST", "HELLO", walker)
+local said = sent_walkcast()
+addon(30, walker, 7, "RWSOULS", "MODE\t0", walker)
+check("walkcast_only_with_the_method", none and said == "RWCAST\tWALKCAST\t1"
+    and flags[1] == true and flags[#flags] == false)
+
+-- Final review fixes --------------------------------------------------------------------------
+
+-- A periodic heal: the core runs event 68 (caster first), then event 71 with the caster and
+-- the target in that order. The tick is scaled once, at 68.
+NOW = NOW + 1000
+local tick_heal = tick(0, mage, mage, 1000, GetSpellInfo(2061))
+local again = heal(0, mage, mage, tick_heal, GetSpellInfo(2061))
+NOW = NOW + 1
+check("hot_tick_is_scaled_once", tick_heal == 1075 and again == nil
+    and heal(0, friend, mage, 1000, GetSpellInfo(2061)) == 1075)
+
+-- A channel's damage comes from a triggered spell outside the spellbook, named as its parent.
+SPELLS[133].name = "Arcane Missiles"
+SPELLS[7268] = { name = "Arcane Missiles", school = 64 }
+SPELLS[7269] = { name = "Not Known", school = 64 }
+C.invalidate(mage)
+check("triggered_child_scales_by_its_parents_name", hit(0, mage, {}, 100, GetSpellInfo(7268)) == 107
+    and hit(0, mage, {}, 100, GetSpellInfo(7269)) == nil)
+
+return table.concat(out, "\n")

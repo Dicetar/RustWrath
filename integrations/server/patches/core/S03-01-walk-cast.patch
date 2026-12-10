@@ -1,0 +1,110 @@
+From aba65dac15451e029e73143d2bb704f4a730b418 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Thu, 10 Dec 2026 00:27:29 +0100
+Subject: [PATCH] S03-01: Souls walk-cast (walk while casting or channelling)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/server/game/Entities/Unit/Unit.cpp |  4 ++-
+ src/server/game/Spells/Spell.cpp       | 36 ++++++++++++++++++++++++--
+ src/server/game/Spells/Spell.h         |  8 ++++++
+ 3 files changed, 45 insertions(+), 3 deletions(-)
+
+diff --git a/src/server/game/Entities/Unit/Unit.cpp b/src/server/game/Entities/Unit/Unit.cpp
+index 70b7ee3..5c21d8b 100644
+--- a/src/server/game/Entities/Unit/Unit.cpp
++++ b/src/server/game/Entities/Unit/Unit.cpp
+@@ -16219,7 +16219,9 @@ bool Unit::UpdatePosition(float x, float y, float z, float orientation, bool tel
+     {
+         uint32 mask = 0;
+         if (turn) mask |= AURA_INTERRUPT_FLAG_TURNING;
+-        if (relocated) mask |= AURA_INTERRUPT_FLAG_MOVE;
++        // RustWrath S03-01: a walk-cast channel is not broken by walking.
++        if (relocated && !(m_currentSpells[CURRENT_CHANNELED_SPELL] && WalkCastMoving(this)))
++            mask |= AURA_INTERRUPT_FLAG_MOVE;
+         if (mask)
+             RemoveAurasWithInterruptFlags(mask);
+     }
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index b7fbe47..63b0ecc 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -60,6 +60,37 @@
+ #include "GridNotifiersImpl.h"
+ #include "IVMapMgr.h"
+ #include "VMapMgr2.h"
++#include <mutex>
++#include <unordered_set>
++
++namespace
++{
++    std::mutex walkCastLock;
++    std::unordered_set<ObjectGuid::LowType> walkCasters;
++}
++
++void SetWalkCast(ObjectGuid::LowType guid, bool on)
++{
++    std::lock_guard<std::mutex> guard(walkCastLock);
++    if (on)
++        walkCasters.insert(guid);
++    else
++        walkCasters.erase(guid);
++}
++
++bool HasWalkCast(Unit const* unit)
++{
++    if (!unit || !unit->IsPlayer())
++        return false;
++    std::lock_guard<std::mutex> guard(walkCastLock);
++    return walkCasters.count(unit->GetGUID().GetCounter()) != 0;
++}
++
++bool WalkCastMoving(Unit const* unit)
++{
++    return HasWalkCast(unit) && unit->HasUnitMovementFlag(MOVEMENTFLAG_WALKING)
++        && !unit->HasUnitMovementFlag(MOVEMENTFLAG_FALLING | MOVEMENTFLAG_FALLING_FAR);
++}
+ 
+ extern pEffect SpellEffects[TOTAL_SPELL_EFFECTS];
+ 
+@@ -3514,7 +3545,7 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
+ 
+     // don't allow channeled spells / spells with cast time to be casted while moving
+     // (even if they are interrupted on moving, spells with almost immediate effect get to have their effect processed before movement interrupter kicks in)
+-    if ((m_spellInfo->IsChanneled() || m_casttime) && m_caster->IsPlayer() && m_caster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered())
++    if ((m_spellInfo->IsChanneled() || m_casttime) && m_caster->IsPlayer() && m_caster->isMoving() && m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT && !IsTriggered() && !WalkCastMoving(m_caster))
+     {
+         // 1. Has casttime, 2. Or doesn't have flag to allow action during channel
+         if (m_casttime || !m_spellInfo->IsActionAllowedChannel())
+@@ -4373,7 +4404,8 @@ void Spell::update(uint32 difftime)
+     // xinef: added preparing state (real cast, skip channels as they have other flags for this)
+     if ((m_caster->IsPlayer() && m_timer != 0) &&
+             m_caster->isMoving() && (m_spellInfo->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT) && m_spellState == SPELL_STATE_PREPARING &&
+-            (m_spellInfo->Effects[0].Effect != SPELL_EFFECT_STUCK || !m_caster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING_FAR)))
++            (m_spellInfo->Effects[0].Effect != SPELL_EFFECT_STUCK || !m_caster->HasUnitMovementFlag(MOVEMENTFLAG_FALLING_FAR)) &&
++            !WalkCastMoving(m_caster))
+     {
+         // don't cancel for melee, autorepeat, triggered and instant spells
+         if (!IsNextMeleeSwingSpell() && !IsAutoRepeat() && !IsTriggered())
+diff --git a/src/server/game/Spells/Spell.h b/src/server/game/Spells/Spell.h
+index 40ebfaa..d784293 100644
+--- a/src/server/game/Spells/Spell.h
++++ b/src/server/game/Spells/Spell.h
+@@ -294,6 +294,14 @@ struct TriggeredByAuraSpellData
+     uint32 tickNumber;
+ };
+ 
++// RustWrath S03-01: the Souls walk-cast. A player marked here (Souls mode on, set from Lua by
++// Player:SetWalkCast) may walk while a cast or channel runs: the moving checks pass while the
++// caster walks and does not fall. A file-static set, so no struct layout changes.
++AC_GAME_API void SetWalkCast(ObjectGuid::LowType guid, bool on);
++AC_GAME_API bool HasWalkCast(Unit const* unit);
++/// Whether `unit` walks on the ground under a walk-cast (the exemption all checks share).
++AC_GAME_API bool WalkCastMoving(Unit const* unit);
++
+ class Spell
+ {
+     friend void Unit::SetCurrentCastedSpell(Spell* pSpell);
+-- 
+2.41.0.windows.3
+

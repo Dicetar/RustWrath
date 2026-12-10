@@ -148,7 +148,7 @@ const SHEATH_RANGED: u32 = 2;
 /// (the stock ranged spells reach 30 to 35 yards). Doubled from 35 (owner, 2026-12-08: "increase
 /// max range for aimed shots and quick shots by x2"); the script allows 80. `[live]`
 /// `shot_range`.
-const RANGE_YARDS: f32 = 70.0;
+pub(super) const RANGE_YARDS: f32 = 70.0;
 /// A manually aimed shot reaches this many times as far (owner, 2026-12-06): 350 yards since the
 /// base was doubled, past what the client shows (the script allows 400).
 const AIM_RANGE_FACTOR: f32 = 5.0;
@@ -757,7 +757,7 @@ fn step_strikes_body(from: Vec3, to: Vec3, feet: Vec3, height: f32, radius: f32)
 /// tangents of its half-angles across and up the view of a camera at `origin` turned by
 /// `rotation`; a point's place in that view is its place on the screen whatever the field of
 /// view, so nearest in it is nearest on the screen. None behind the camera.
-fn hip_pick(
+pub(super) fn hip_pick(
     origin: Vec3,
     rotation: Quat,
     zone: Vec2,
@@ -904,9 +904,24 @@ pub(super) fn drawing() -> bool {
     draw.since.is_some() || draw.loosed.is_some()
 }
 
+/// The hip assist zone's half extents, as tangents across and up (`[live] hip_zone_across`,
+/// `hip_zone_up`, degrees).
+pub(super) fn hip_zone(config: &SoulsConfig) -> Vec2 {
+    Vec2::new(
+        config
+            .live_number("hip_zone_across", HIP_ZONE_ACROSS_DEGREES)
+            .to_radians()
+            .tan(),
+        config
+            .live_number("hip_zone_up", HIP_ZONE_UP_DEGREES)
+            .to_radians()
+            .tan(),
+    )
+}
+
 /// The attackable units within `reach` yards of `me` (guid, feet, bounding radius), for the
 /// picks.
-fn aim_bodies(
+pub(super) fn aim_bodies(
     units: &Units,
     relations: &RelationWorld,
     me: Vec3,
@@ -1524,16 +1539,7 @@ pub(super) fn ranged_stance(
             );
         }
         // From the hip: the assist zone at the screen's centre, over the enemies in sight.
-        let zone = Vec2::new(
-            config
-                .live_number("hip_zone_across", HIP_ZONE_ACROSS_DEGREES)
-                .to_radians()
-                .tan(),
-            config
-                .live_number("hip_zone_up", HIP_ZONE_UP_DEGREES)
-                .to_radians()
-                .tan(),
-        );
+        let zone = hip_zone(&config);
         hip_pick(
             cam.translation(),
             cam.rotation(),

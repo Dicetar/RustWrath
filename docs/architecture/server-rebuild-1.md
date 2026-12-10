@@ -35,6 +35,12 @@ Tickets: `.scratch/project-b/issues/S01-*.md`. How the code is kept and built:
 | S01-08 | Grade and item guid on trade and inspect for the RustWrath client | crafted quality everywhere (owner: lowest priority) | mod-rustwrath | later |
 | S01-09 | rw_native against the rebuilt exe: layout gates, rebuild the DLL if needed | live table upserts after deploy | rw_native | coordinator |
 
+Also ready for the next build (2026-12-09): **mana for every class**, module only
+(`mod-rustwrath/src/mod_rustwrath_mana.*`, `conf/mod_rustwrath.conf.dist`; design
+`docs/superpowers/specs/2026-12-09-mana-for-all-classes-design.md`). No core patch, no layout
+change. The dev tree's `modules/mod-rustwrath` links to the `server-batch1` worktree, which must
+merge main first.
+
 Order: S01-01 first (done with this plan). S01-02, S01-04 and S01-05 run in parallel (different
 files). S01-03 and S01-07 follow S01-02 in mod-ale, because they edit the same method tables.
 
@@ -79,3 +85,9 @@ Not tickets yet; each becomes an S02+ ticket when the owner picks it.
 - More than 12 real enchant slots: the 3.3.5 item field layout and stock clients fix it; S01-05
   gets the same result without breaking them.
 - Patching mod-junk-to-gold instead of dropping it (owner, Junk Bag note).
+
+## Next batch candidates
+
+| Ticket | What | Unblocks | Where | Status |
+|---|---|---|---|---|
+| S03-01 | Souls walk-cast: `Player:SetWalkCast(bool)`; a marked player who walks (not falls) passes the cast and channel moving checks (`Spell::prepare`, `Spell::update`, the channel's `AURA_INTERRUPT_FLAG_MOVE` in `Unit::UpdatePosition`). A file-static set in `Spell.cpp`: no struct layout change, rw_native's gates untouched | casting while walking in Souls mode (`rustwrath_souls_catalysts.lua` turns it on with the mode and tells the client `WALKCAST 1`) | core + mod-ale patches `S03-01-walk-cast.patch`; dev branches `s03-walkcast` | written 2026-12-10, not built: the owner builds it with the next batch |

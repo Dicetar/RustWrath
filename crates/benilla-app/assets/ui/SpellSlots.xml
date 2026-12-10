@@ -1,0 +1,92 @@
+<Ui>
+    <!--
+        RustWrath's Souls spell slot (owner, 2026-12-10; docs/superpowers/specs/
+        2026-12-09-souls-catalysts-spellcasting-design.md). With a catalyst in hand (a staff, or a
+        wand in the ranged stance) the heavy casts the selected spell slot. The server keeps the
+        slots (integrations/ale/rustwrath_souls_catalysts.lua) and sends them on the addon prefix
+        RWCAST as `SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>`; the Souls cast module
+        reads the same line. This draws the selected slot's icon, its cooldown and `n/count` left
+        of the Souls stamina bar, while the server says a catalyst is in hand and the slot holds a
+        spell. The cycle key (`[live] spell_cycle_key`, Mouse4) moves the selection.
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        if not GetSpellTexture or not GetSpellCooldown then
+            return
+        end
+        local SIZE = 40
+
+        local frame = CreateFrame("Frame", "RustWrathSpellSlot", UIParent)
+        frame:SetWidth(SIZE)
+        frame:SetHeight(SIZE)
+        frame:SetPoint("BOTTOM", UIParent, "BOTTOM", -200, 166)
+        local icon = frame:CreateTexture(nil, "ARTWORK")
+        icon:SetAllPoints(frame)
+        local border = frame:CreateTexture(nil, "BACKGROUND")
+        border:SetPoint("TOPLEFT", frame, "TOPLEFT", -2, 2)
+        border:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", 2, -2)
+        border:SetTexture(0, 0, 0, 0.7)
+        local cooldown = CreateFrame("Cooldown", nil, frame)
+        cooldown:SetAllPoints(frame)
+        local label = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        label:SetPoint("TOP", frame, "BOTTOM", 0, -2)
+        frame:Hide()
+
+        -- The server's last line: count, selected, catalyst and the slot spell ids.
+        local state = { count = 0, selected = 0, catalyst = false, spells = {} }
+
+        local function parse(text)
+            local count, selected, catalyst, list =
+                string.match(text, "^SLOTS\t(%d+)\t(%d+)\t([01])\t(.*)$")
+            if not count then
+                return
+            end
+            local spells = {}
+            for id in string.gmatch(list, "(%d+):[hfgs%-]") do
+                table.insert(spells, tonumber(id))
+            end
+            count = tonumber(count)
+            if table.getn(spells) ~= count then
+                return
+            end
+            state.count = count
+            state.selected = tonumber(selected)
+            state.catalyst = catalyst == "1"
+            state.spells = spells
+        end
+
+        local function refresh()
+            local id = state.spells[state.selected]
+            local texture = id and id ~= 0 and GetSpellTexture(id)
+            if not state.catalyst or not texture then
+                frame:Hide()
+                return
+            end
+            icon:SetTexture(texture)
+            label:SetText(state.selected .. "/" .. state.count)
+            local start, duration, enabled = GetSpellCooldown(id)
+            if start and duration and duration > 0 and enabled == 1 then
+                cooldown:SetCooldown(start, duration)
+                cooldown:Show()
+            else
+                cooldown:Hide()
+            end
+            frame:Show()
+        end
+
+        local listener = CreateFrame("Frame")
+        for _, ev in ipairs({ "CHAT_MSG_ADDON", "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD" }) do
+            listener:RegisterEvent(ev)
+        end
+        listener:SetScript("OnEvent", function(_, ev, prefix, message)
+            if ev == "CHAT_MSG_ADDON" then
+                if prefix ~= "RWCAST" or not message then
+                    return
+                end
+                parse(message)
+            end
+            refresh()
+        end)
+    ]]></Script>
+</Ui>

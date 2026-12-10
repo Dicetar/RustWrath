@@ -29,9 +29,32 @@ pub(crate) fn clear_world_effects() {
     });
 }
 
+/// The addon prefix of the catalysts' lines (`rustwrath_souls_catalysts.lua`: spell slots).
+pub const CAST_PREFIX: &str = "RWCAST";
+/// The live-store name of the unread catalyst lines: a `Vec<String>` of the text after
+/// `RWCAST\t`, filled here and emptied by `benilla-souls`'s `catalyst::cast_slots`.
+pub const CAST_INBOX: &str = "souls.cast.inbox";
+/// The live-store name of the Souls cast's walk: `true` while the player's own cast or channel
+/// runs on a server that holds a walking cast (`catalyst::cast_slots` writes it every frame). The
+/// player's gait is walk for as long as it is set (`player::walk`).
+pub const FORCE_WALK: &str = "souls.cast.force_walk";
+
 /// Take an inbound addon text if it is the link's or an effect line: `true` when it was (the
-/// chat log skips it).
+/// chat log skips it). A catalyst line is copied for the cast module and passed on (`false`):
+/// the UI layer's slot widget reads it as `CHAT_MSG_ADDON`.
 pub fn tap_addon(text: &str) -> bool {
+    if let Some(line) = text
+        .strip_prefix(CAST_PREFIX)
+        .and_then(|rest| rest.strip_prefix('\t'))
+    {
+        crate::live::with_var::<Vec<String>, _>(CAST_INBOX, |inbox| {
+            if inbox.len() >= INBOX_CAP {
+                inbox.remove(0);
+            }
+            inbox.push(line.to_owned());
+        });
+        return false;
+    }
     if let Some(line) = text
         .strip_prefix(SFX_PREFIX)
         .and_then(|rest| rest.strip_prefix('\t'))
@@ -225,6 +248,21 @@ pub fn strike_impacts(mute: Res<SwingMute>, mut commands: Commands) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The catalysts' lines are copied for the Souls cast module and passed on, so the UI layer's
+    /// `CHAT_MSG_ADDON` sees them too (`SpellSlots.xml`).
+    #[test]
+    fn a_cast_line_is_copied_and_passed_on() {
+        crate::live::set_var::<Vec<String>>(CAST_INBOX, Vec::new());
+        assert!(!tap_addon("RWCAST\tSLOTS\t2\t1\t0\t0:-,0:-"));
+        let inbox = crate::live::var::<Vec<String>>(CAST_INBOX, Vec::new());
+        assert_eq!(inbox, vec!["SLOTS\t2\t1\t0\t0:-,0:-".to_owned()]);
+        assert!(!tap_addon("RWCASTX\tSLOTS"), "another prefix");
+        assert_eq!(
+            crate::live::var::<Vec<String>>(CAST_INBOX, Vec::new()).len(),
+            1
+        );
+    }
 
     #[test]
     fn a_strike_logs_as_a_melee_impact() {

@@ -1649,6 +1649,10 @@ local function land_attack(player, state, unit, attack, opts)
         if buff and (stance_mv > 1 or skill) then
             cost = cost * (1 + (tonumber(buff.stance_pct) or 0) / 100)
         end
+        -- Charms (rustwrath_charms.lua): the pouch's "+N% stance damage".
+        if RustWrathCharms then
+            cost = cost * (1 + RustWrathCharms.special(player, "stance_damage") / 100)
+        end
         if m.stance_refill_at and now >= m.stance_refill_at then
             m.stance = m.stance_max
             send(player, poise_text(unit, m))

@@ -71,12 +71,13 @@ M.NAMES = {
     ["colossal-weapon"] = "Colossal Weapon", ["fist"] = "Fist", ["claw"] = "Claw",
     ["dagger"] = "Dagger", ["battle-axe"] = "Battle Axe", ["greataxe"] = "Greataxe",
     ["club"] = "Club", ["flail"] = "Flail", ["torch"] = "Torch",
+    ["light-greatsword"] = "Light Greatsword",
 }
 
 -- The groups. `fixed`: one type, never random (a keyword may still pick another of its list).
 M.GROUPS = {
-    ["blades-1h"] = { "longsword", "rapier", "curved-sword", "uchigatana" },
-    ["blades-2h"] = { "claymore", "greatsword", "heavy-thrusting-sword", "curved-greatsword" },
+    ["blades-1h"] = { "longsword", "rapier", "curved-sword", "uchigatana", "light-greatsword" },
+    ["blades-2h"] = { "claymore", "greatsword", "heavy-thrusting-sword", "curved-greatsword", "light-greatsword" },
     ["poles"] = { "short-spear", "great-spear", "halberd", "twinblade", "reaper" },
     ["blunt-2h"] = { "great-hammer", "colossal-weapon" },
     ["fists"] = { "fist", "claw" },

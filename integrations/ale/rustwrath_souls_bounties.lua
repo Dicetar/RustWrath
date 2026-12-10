@@ -641,6 +641,11 @@ local function pay(player, b)
             B.give_catalyst(player, "legendary")
         end
     end
+    -- A Memory Stone with every paid bounty (rustwrath_souls_catalysts.lua).
+    local catalysts = RUSTWRATH_CATALYSTS
+    if catalysts and type(catalysts.give_stone) == "function" then
+        catalysts.give_stone(player)
+    end
 end
 
 local function in_group(killer, player)
