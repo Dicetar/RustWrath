@@ -270,6 +270,9 @@ impl SessionState {
         self.epoch += 1;
         self.phase = Phase::CharacterSelection;
         self.pending_transfer = None;
+        // A retirement queued for the previous epoch is not the new session's to act on: the
+        // driver would take the new publisher down for a transfer that already ended.
+        self.pending_lifecycle.clear();
         self.world_generation += 1;
         self.player_guid = Some(player_guid);
         self.world = WorldState::new();
@@ -358,6 +361,12 @@ impl SessionState {
                     | opcode::SMSG_DESTROY_OBJECT
                     | opcode::SMSG_AURA_UPDATE
                     | opcode::SMSG_AURA_UPDATE_ALL
+                    // Standalone movement also mutates the replicated world
+                    // (`WorldState::apply_movement` creates an entry), and our own teleport
+                    // order would be acknowledged into the scope the server has already left:
+                    // both belong to the old world's tail like the update stream above.
+                    | opcode::MSG_MOVE_TELEPORT
+                    | opcode::MSG_MOVE_TELEPORT_ACK
             )
         {
             self.input_seq += 1;
@@ -430,6 +439,10 @@ impl SessionState {
                 self.verify_position = Some((position, observed_at_unix_ms));
                 self.position_observed_at = Some(observed_at_unix_ms);
                 self.pending_transfer = None;
+                // A near-teleport order queued before the transfer belongs to the old world:
+                // the server has placed us at the destination, so its acknowledgment would
+                // move the avatar back or be ignored, never applied to the old pose.
+                self.pending_teleport_acks.clear();
                 if self.phase == Phase::TransferPending || self.phase == Phase::InWorld {
                     self.phase = Phase::Loading;
                 }
