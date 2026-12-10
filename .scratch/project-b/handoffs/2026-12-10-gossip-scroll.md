@@ -38,12 +38,27 @@ Next: owner builds the client and opens a long server menu (stone-lore NPC) to s
 
 ## Checks
 
-- rustfmt on the touched files. No Cargo run locally (owner rule); CI on the landing push is the
-  compile and test check.
+- rustfmt on the touched files. No Cargo run locally (owner rule).
+- CI run 48447362013 (main 4d3a88be5, contains this change): compiles; benilla-app 7025 passed,
+  including the slot-100 verb test; all benilla-ui scrollframe tests pass with the updated two.
+  The run is red only on 7 `script::quest_log` tests from another task (94f443598).
+- CI has no game data (`WOW_DATA` empty), so `shipped_gossip_frame_holds_and_scrolls_a_hundred_options`
+  and the other stock-FrameXML panel tests return early there: it is unrun. Run it locally with
+  game data: `cargo test -p benilla-app shipped_gossip_frame_holds`.
 - Not seen in game: needs the owner's client build.
+
+## Follow-up fixes (same day)
+
+- Main's 7 red `script::quest_log` tests: their `is_complete` helper used `select`, which the
+  1.12 target's Lua 5.0 lacks; it now reads a table.
+- The 100-option panel test now builds the 3.3.5 VM (`UiTarget::Wrath335`): `UiScript::new()`
+  is the 1.12 VM, which has neither `select` nor the `GetNumGossip*` counts the stock 3.3.5
+  GossipFrame.lua calls. The older gossip panel tests in that file still use `UiScript::new()`
+  and are probably broken the same way; CI skips all of them (no game data).
 
 ## Server-side note
 
 AzerothCore's `GossipMenu::AddMenuItem` asserts on more than `GOSSIP_MAX_MENU_ITEMS` (32) items.
-If ALE menus really send ~94 options in one message, check the server side holds that (or page
-them); the client now holds any number.
+The ALE menus already page under it (`rustwrath_weapon_skills.lua` `OPTION_PAGE = 20`, the
+bounty board's pages), so nothing trips it. Showing more per page would need that limit raised in
+C++ in a planned server batch; the client now holds any number.

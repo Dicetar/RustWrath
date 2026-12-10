@@ -435,7 +435,9 @@ fn shipped_gossip_rows_grow_to_their_wrapped_labels() {
 #[test]
 fn shipped_gossip_frame_holds_and_scrolls_a_hundred_options() {
     let _data = benilla_formats::wow_data_or_skip!();
-    let mut s = UiScript::new().unwrap();
+    // The 3.3.5 VM: the stock GossipFrame.lua calls `select` and the `GetNumGossip*` counts,
+    // which the 1.12 VM does not have.
+    let mut s = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
     s.keep_calls();
     s.set_screen_size(1024.0, 768.0);
     s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
