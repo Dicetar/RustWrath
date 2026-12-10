@@ -1086,6 +1086,11 @@ pub(super) fn souls_input(
             step => Some((stance, step)),
         }
     });
+    // A cast's charge reads the heavy held ([`super::catalyst::HEAVY_HELD`]).
+    benilla_app::live::set_var(
+        super::catalyst::HEAVY_HELD,
+        features.heavy && input.held(binds.heavy),
+    );
     let request = if mounted {
         None
     } else if let Some(row) = landing {

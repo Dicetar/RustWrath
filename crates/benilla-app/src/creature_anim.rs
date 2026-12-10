@@ -653,6 +653,14 @@ pub struct ActionAnim {
     pub seq: u64,
 }
 
+impl CastEvent {
+    /// A triggered cast: `SMSG_SPELL_GO`'s `CAST_FLAG_PENDING` (`0x1`), which the server sets for
+    /// a triggered spell or one cast by an aura, never for a cast the player started.
+    pub fn triggered(&self) -> bool {
+        self.cast_flags & 0x1 != 0
+    }
+}
+
 /// A cast lifecycle edge on a streamed unit, off the wire.
 #[derive(Message, Clone, Copy)]
 pub struct CastEvent {

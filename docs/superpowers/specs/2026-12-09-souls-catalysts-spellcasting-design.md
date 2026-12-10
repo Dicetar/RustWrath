@@ -259,6 +259,24 @@ ER locomotion's legs, so the walking cast keeps its gait. It needs the clips in
 `player_anims.bin`: `python scripts/er-skill-arts.py bake` adds them (`CAST_CLIPS`); without
 them the stock cast clip plays. Local only: other players see the stock cast.
 
+ER casting by default (owner, 2026-12-10: "use ER animations for casting by default"): every spell
+the player casts by hand in Souls mode, from the bar or a macro too, plays the same ER motion. It
+starts at the server's `SMSG_SPELL_START` (a cast time) or GO (an instant, a channel). Kept out:
+physical-school spells, passives, abilities (`Attributes` `0x10`), trade spells, next-swing
+strikes and auto-repeat shots, and triggered casts (GO cast flag `0x1`), so a bolt's landing plays
+none. The missiles of the Souls player's spells leave from the right hand, where the catalyst is
+(`$CSR` first; owner: they came from the left).
+
+Charging, as in Elden Ring (owner, 2026-12-10): a harmful spell with a cast time from the
+catalyst's heavy is a client cast, as a bolt is. With a unit to take it (the lock, a hostile
+target, the hip's pick) the spell's own missile homes on that unit, and its `HIT` goes to the
+server when the missile arrives. The heavy held through the cast time holds the motion at its
+release and charges for 1 s; the full charge looses it charged. Let go before then, it looses
+uncharged at once (or at the cast's end). `FREE` carries the charge (`... <cooldown> 1`); the
+server makes the charged spell's hits deal `CHARGE_DAMAGE` (1.5) times as much for
+`CHARGE_WINDOW_MS` (4 s) after it lands (event 70, matched by the spell). A unit farther than the
+spell's range refuses the cast. These casts no longer show the server's cast bar.
+
 `SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
 (the script reads `RWSOULS MODE` itself, read-only).
 

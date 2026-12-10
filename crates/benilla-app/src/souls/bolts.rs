@@ -398,6 +398,25 @@ pub(crate) fn arrow_sticks(caster: Entity, spell_id: u32) -> bool {
 /// them, the missile launch reads them.
 pub const WAND_UNIT: &str = "souls.wand_unit";
 pub const WAND_SPEED: &str = "souls.wand_speed";
+/// Live-store name of the unit whose spell missiles leave from its right hand (`u64`, an
+/// entity's bits; 0 for none): the Souls player, whose catalyst is in the right hand (owner,
+/// 2026-12-10: the projectiles came from the left). [`cast_from_right_hand`] writes it, the
+/// missile launch reads it.
+pub const RIGHT_HAND_CASTER: &str = "souls.right_hand_caster";
+
+/// Have `unit`'s spell missiles leave from its right hand (`None`: nobody's).
+pub fn cast_from_right_hand(unit: Option<Entity>) {
+    let bits = unit.map_or(0, Entity::to_bits);
+    if crate::live::var(RIGHT_HAND_CASTER, 0_u64) != bits {
+        crate::live::set_var(RIGHT_HAND_CASTER, bits);
+    }
+}
+
+/// Whether `caster`'s spell missiles leave from its right hand.
+pub(crate) fn launches_right_handed(caster: Entity) -> bool {
+    crate::live::var(RIGHT_HAND_CASTER, 0_u64) == caster.to_bits()
+}
+
 /// The stock basic shots of a bow, gun or crossbow.
 const SPELL_AUTO_SHOT: u32 = 75;
 const SPELL_SHOOT: u32 = 3018;
@@ -699,6 +718,24 @@ impl SpellCastShape {
 }
 
 impl SpellBoltData<'_> {
+    /// Whether `spell_id` is cast by hand, so the body plays an Elden Ring cast motion for it
+    /// (owner, 2026-12-10: "use ER animations for casting by default"): a magic school spell, not
+    /// passive, not an ability (`Attributes` `0x10`), a trade spell (`0x20`), a next-swing
+    /// strike (`0x4`, `0x400`) or an auto-repeat shot (`AttributesEx2` `0x20`).
+    pub fn casts_by_hand(&self, spell_id: u32) -> bool {
+        let Some(def) = self
+            .spells
+            .as_deref()
+            .and_then(|spells| spells.catalog.get(spell_id))
+        else {
+            return false;
+        };
+        def.school != 0
+            && !def.passive
+            && def.attributes & (0x4 | 0x10 | 0x20 | 0x400) == 0
+            && def.attributes_ex2 & 0x20 == 0
+    }
+
     /// `spell_id`'s shape; `None` with no spell data.
     pub fn shape(&self, spell_id: u32) -> Option<SpellCastShape> {
         let spells = self.spells.as_deref()?;

@@ -467,6 +467,23 @@ addon(30, quick, 7, "RWCAST", "HIT\t4043309080\tCreature-77", quick)
 check("bolt_lands_at_once_with_s03_02", #quick._landed == 1 and quick._landed[1].target == foe
     and quick._landed[1].id == 116 and #quick._casts == 0)
 
+-- A charged bolt (the heavy held through the cast and the full charge) hits harder, for its
+-- spell alone and only within the window.
+local charger = staff_caster(58, 100)
+addon(30, charger, 7, "RWCAST", "FREE\t116\t4043309081\t0\t0\t0\t1", charger)
+addon(30, charger, 7, "RWCAST", "HIT\t4043309081\tCreature-77", charger)
+local spell_hit = EVENTS["player:70"]
+local boosted = spell_hit(0, charger, foe, 100, GetSpellInfo(116))
+local other = spell_hit(0, charger, foe, 100, GetSpellInfo(133))
+NOW = NOW + C.K.CHARGE_WINDOW_MS + 1
+local late = spell_hit(0, charger, foe, 100, GetSpellInfo(116))
+local plain = staff_caster(59, 100)
+addon(30, plain, 7, "RWCAST", "FREE\t116\t4043309082\t0\t0\t0\t0", plain)
+addon(30, plain, 7, "RWCAST", "HIT\t4043309082\tCreature-77", plain)
+check("a_charged_bolt_hits_harder", #charger._casts == 1 and boosted ~= nil and boosted > 100
+    and (other == nil or other < boosted) and (late == nil or late < boosted)
+    and #plain._casts == 1 and C.charges[59] == nil)
+
 -- A slot follows its spell chain to the top rank known: at HELLO and when a rank is learnt.
 SPELLS[837] = { mask = 0x82, name = "Frostbolt" }
 RANKS[837] = { 116, 3 }

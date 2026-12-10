@@ -27,9 +27,12 @@ Channel RWCAST (addon whispers to oneself, TAB-separated):
                     SELECT <slot 1-10>    -> stores it, SLOTS
                     SET <slot> <spell|0>  a spell dropped on a socket (0 clears it), at an
                                           innkeeper out of combat -> SLOTS
-                    FREE <spell> <token> <cost> <power> <cooldown ms>
-                                          a harmful slotted spell loosed as a bolt along the aim
-                                          (nobody to take it): its cost and cooldown are charged
+                    FREE <spell> <token> <cost> <power> <cooldown ms> [charged 0|1]
+                                          a harmful slotted spell loosed as a bolt (along the aim,
+                                          or at the locked enemy): its cost and cooldown are
+                                          charged. Charged: the heavy was held through the cast
+                                          time and the full charge, as in Elden Ring; its hits
+                                          deal CHARGE_DAMAGE times as much.
                     HIT <token> <guid>    that bolt struck an enemy: the spell is cast on it
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
@@ -58,6 +61,8 @@ C.K = {
     BOLT_LIFE_MS = 8000,       -- a loosed bolt's HIT is taken this long after its FREE
     BOLT_MAX = 8,              -- the most bolts in the air a caster has
     BOLT_REACH = 50,           -- a bolt lands only on an enemy this near the caster, yards
+    CHARGE_DAMAGE = 1.5,       -- a fully charged spell's damage, times its own
+    CHARGE_WINDOW_MS = 4000,   -- a charged spell's hits count this long after it lands
     INNKEEPER_FLAG = 0x10000,
 }
 local K = C.K
@@ -262,10 +267,27 @@ local function magic(info)
     return info and info:GetSchoolMask() ~= SCHOOL_MASK_NORMAL
 end
 
+-- A charged spell landed (C.hit): guid low -> { address = its spell info, until_ = ms }.
+C.charges = C.charges or {}
+
+-- The charge's share on `player`'s hit of `info`: CHARGE_DAMAGE within its window, else 1.
+function C.charge_of(player, info)
+    local c = info and C.charges[player:GetGUIDLow()]
+    if c and c.address == tostring(info) and GetCurrTime() <= c.until_ then
+        return K.CHARGE_DAMAGE
+    end
+    return 1
+end
+
 -- Event 70: (player = the caster, target, damage, spellInfo).
 RegisterPlayerEvent(EV.PLAYER_SPELL_DAMAGE, guarded("spell damage", function(_, player, _, damage, info)
     if magic(info) then
-        return scaled(player, info, damage, "damage")
+        local out = scaled(player, info, damage, "damage")
+        local charge = C.charge_of(player, info)
+        if charge ~= 1 and damage and damage > 0 then
+            return math.floor((out or damage) * charge)
+        end
+        return out
     end
 end))
 
@@ -594,8 +616,8 @@ end
 
 -- FREE: checks the bolt and charges it; true when it may land.
 function C.free(player, arg)
-    local spell, token, cost, power, cooldown =
-        tostring(arg):match("^(%d+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)$")
+    local spell, token, cost, power, cooldown, charged =
+        tostring(arg):match("^(%d+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)\t?([01]?)$")
     spell, token, cost, power, cooldown = tonumber(spell), tonumber(token), tonumber(cost),
         tonumber(power), tonumber(cooldown)
     local why
@@ -625,7 +647,7 @@ function C.free(player, arg)
         player:AddSpellCooldown(spell, cooldown)
     end
     local list = bolt_list(player, GetCurrTime())
-    list[#list + 1] = { token = token, spell = spell, at = GetCurrTime() }
+    list[#list + 1] = { token = token, spell = spell, at = GetCurrTime(), charged = charged == "1" }
     while #list > K.BOLT_MAX do
         table.remove(list, 1)
     end
@@ -649,6 +671,12 @@ function C.hit(player, arg)
     end
     for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}) do
         if tostring(unit:GetGUID()) == guid and unit:IsAlive() then
+            if bolt.charged then
+                C.charges[player:GetGUIDLow()] = {
+                    address = tostring(GetSpellInfo(bolt.spell)),
+                    until_ = GetCurrTime() + K.CHARGE_WINDOW_MS,
+                }
+            end
             -- S03-02 lands it at once; an older server's cast flies again from the caster.
             if player.CastSpellLanded then
                 player:CastSpellLanded(unit, bolt.spell)

@@ -69,6 +69,9 @@ const RELEASE_IDENTS: [[u8; 4]; 4] = [*b"$CSL", *b"$CSR", *b"$CST", *b"$BWR"];
 
 /// The `0x60c9b0` launch cascade when no release event names a point, before the unit's base.
 const MARKER_CASCADE: [[u8; 4]; 3] = [*b"$CSL", *b"$CSR", *b"$CST"];
+/// The cascade for a caster whose missiles leave from its right hand, whichever hand's event
+/// fired (`crate::souls::bolts::launches_right_handed`).
+const RIGHT_HAND_CASCADE: [[u8; 4]; 3] = [*b"$CSR", *b"$CSL", *b"$CST"];
 
 /// Seconds a queue waits for a one-shot that never starts, well above the frame or two a release
 /// animation takes to arm. The reference's per-animation finish callback always fires; here the end
@@ -273,10 +276,15 @@ fn launch_world_pos(
     joints: &Query<&GlobalTransform>,
 ) -> Option<Vec3> {
     let (base, bones, pose) = units.get(caster).ok()?;
+    let (fired, cascade) = if crate::souls::bolts::launches_right_handed(caster) {
+        (None, RIGHT_HAND_CASCADE)
+    } else {
+        (fired, MARKER_CASCADE)
+    };
     let point = bones.zip(pose).and_then(|(b, p)| {
         let (bone, offset) = fired
             .into_iter()
-            .chain(MARKER_CASCADE)
+            .chain(cascade)
             .find_map(|ident| b.markers.get(&ident).copied())?;
         p.posed_point(joints.get(p.joints_root).ok()?, bone, offset)
     });

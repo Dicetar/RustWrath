@@ -102,6 +102,10 @@ the true projectile over a stock cast at the aim point.
 - The walk-cast follows the Souls script's state, not the `MODE` line's text.
 - Equip events send `SLOTS` only to Souls players (no queries for playerbots).
 - `.memorize` drops (SET) are checked like the opening (innkeeper, out of combat).
+- ER motion for every hand cast in Souls mode (bar too); missiles from the right hand; charging:
+  hold the heavy past the cast time for 1 s, the full charge hits 1.5x (server event 70). A
+  harmful cast-time spell at a unit is now a client cast homing on it (no server cast bar, no
+  pushback or interrupt), as a bolt is. Unseen in game; needs the ER bake (`CAST_CLIPS`).
 - A cast ends a running sprint; no wand or bow shot starts during a cast; the cast honours the
   heavy switch; a cast with no target or ground spot flashes the stamina bar.
 - The slot handshake runs again after a relog or a mode restart, and the walk-cast flag is
