@@ -68,7 +68,11 @@ def _health(*, state: str = "in_world") -> dict[str, object]:
 
 
 def _observation(
-    *, sequence: int = 1, state_revision: int | None = None, observed_at: int = 1_000
+    *,
+    sequence: int = 1,
+    state_revision: int | None = None,
+    observed_at: int = 1_000,
+    position_observed_at: int | None = None,
 ) -> dict[str, object]:
     return {
         "type": "observation",
@@ -85,7 +89,9 @@ def _observation(
             "map_id": 0,
             "zone_id": None,
             "area_id": None,
-            "position_observed_at_unix_ms": observed_at,
+            "position_observed_at_unix_ms": (
+                observed_at if position_observed_at is None else position_observed_at
+            ),
             "position": {"x": 1.0, "y": 2.0, "z": 3.0, "orientation": 0.5},
             "target": {"state": "unknown"},
             "visibility": {
@@ -193,8 +199,13 @@ def test_receiver_disconnect_invalidates_the_latest_snapshot() -> None:
 def test_store_rejects_unchanged_state_with_a_new_source_timestamp() -> None:
     store = ObservationStore(max_future_skew_ms=10_000)
     first = _observation(observed_at=1_000)
-    second = _observation(sequence=2, state_revision=1, observed_at=1_001)
-    store.accept(Observation.from_mapping(first), now_ms=1_000)
+    second = _observation(
+        sequence=2,
+        state_revision=1,
+        observed_at=1_001,
+        position_observed_at=1_000,
+    )
+    store.accept(Observation.from_mapping(first["observation"]), now_ms=1_000)
     with pytest.raises(ObservationRejected) as error:
-        store.accept(Observation.from_mapping(second), now_ms=1_001)
+        store.accept(Observation.from_mapping(second["observation"]), now_ms=1_001)
     assert error.value.code == "unchanged_state_refresh"
