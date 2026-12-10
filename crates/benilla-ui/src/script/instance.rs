@@ -30,6 +30,9 @@ pub struct InstanceInfo {
     /// The instance's player cap; 0 where the map/DBC does not state one (raid and battleground
     /// caps come from difficulty tables that have no producer yet).
     pub max_players: u32,
+    /// The map id (`CGGameUI::m_iCurrentMapID`), which `IsInLFGDungeon` compares with the party's
+    /// Dungeon Finder slot.
+    pub map_id: u32,
 }
 
 impl super::UiScript {

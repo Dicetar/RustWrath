@@ -144,6 +144,7 @@ mod guild;
 mod handler_prof;
 mod host;
 mod hyperlink;
+mod lfd;
 mod lfg;
 mod lottery;
 mod screenshot;
@@ -344,7 +345,7 @@ pub use guild::{
 pub use host::{CallHost, CallTail, Deferring};
 pub use input_verbs::{BindingInput, FiredInput, HeldInput, LookCall, PostureCall, ViewAxis};
 pub use item_calls::ItemCall;
-pub use lfg::LfgDungeon;
+pub use lfg::{LfgDungeon, LfgDungeonExpansion, LfgDungeonGroup};
 pub use lottery::UnservedSend;
 pub use modelframe::{CharacterPaneFrame, ModelPaneFrame, ModelWanted};
 pub use petition::{
@@ -773,6 +774,8 @@ fn open_state_for_target(vm: VmKind, target: UiTarget) -> mlua::Result<Lua> {
         static_constants::install(&lua)?;
         newproxy::install(&lua)?;
         wrath_natives::install(&lua)?;
+        // After `wrath_natives`: the Dungeon Finder list and queue getters.
+        lfd::install(&lua)?;
         achievements::install(&lua)?;
         animation::install(&lua)?;
         wrath_world::install(&lua)?;

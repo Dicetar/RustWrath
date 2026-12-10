@@ -96,12 +96,12 @@ These paths remain under active repair; the presence of a button is not acceptan
 Persistent creation/deletion must be driven by the owner. Settings use local CVar persistence;
 backend wiring must be verified for each option.
 
-The source now includes an opt-in WM multiclass host. After building the branch,
-`.\tools\launch-client.ps1 -WithMulticlass` enables it with the installed
-`WM_Multiclass` addon and the local WM Glue script. `-MulticlassGluePath` selects
-another script path. This source change has not been built or runtime-accepted;
-see the [U4 handoff and acceptance cases](architecture/multiclass-host-2026-11-05.md).
-Default launches leave this extension disabled.
+The WM multiclass host (the live realm runs mod-multiclass) turns on by itself when the
+`WM_Multiclass` addon and the WM Glue script are installed; `-NoMulticlass` keeps it off and
+`-WithMulticlass` makes a missing addon or Glue file an error. `-MulticlassGluePath` selects
+another script path. It is not yet runtime-accepted; see the
+[U4 handoff and acceptance cases](architecture/multiclass-host-2026-11-05.md) and
+`.scratch/project-b/handoffs/2026-12-10-ip-multiclass.md`.
 
 ## Private alpha on a second Windows machine
 

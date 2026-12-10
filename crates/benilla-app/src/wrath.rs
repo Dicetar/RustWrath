@@ -940,6 +940,13 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `SMSG_GROUP_LIST`'s LFG tail: the party's Dungeon Finder slot, 0 outside an LFG group.
+    LfgGroupSlot {
+        slot: u32,
+        status: u8,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `SMSG_LFG_PROPOSAL_UPDATE`: an active Dungeon Finder proposal.
     LfgProposalUpdate {
         proposal: gameplay::wrath_systems::LfgProposalUpdate,
@@ -3600,6 +3607,9 @@ pub struct WrathWorldView {
     pub lfg_update_player: Option<gameplay::wrath_systems::LfgUpdatePlayer>,
     /// The last decoded `SMSG_LFG_UPDATE_PARTY` in this scope.
     pub lfg_update_party: Option<gameplay::wrath_systems::LfgUpdateParty>,
+    /// `SMSG_GROUP_LIST`'s LFG dungeon slot (`CGPartyInfo::m_lfgSlot`), 0 outside an LFG group.
+    pub lfg_group_slot: u32,
+    pub lfg_group_status: u8,
     /// The last decoded `SMSG_LFG_PROPOSAL_UPDATE` in this scope.
     pub lfg_proposal: Option<gameplay::wrath_systems::LfgProposalUpdate>,
     /// The last decoded `SMSG_LFG_PARTY_INFO` in this scope: each member's locked dungeons.
@@ -3787,6 +3797,8 @@ impl Default for WrathWorldView {
             lfg_queue_status: None,
             lfg_update_player: None,
             lfg_update_party: None,
+            lfg_group_slot: 0,
+            lfg_group_status: 0,
             lfg_proposal: None,
             lfg_party_lock: None,
             lfg_player_info: None,
@@ -4805,6 +4817,8 @@ impl WrathWorldView {
         self.lfg_queue_status = None;
         self.lfg_update_player = None;
         self.lfg_update_party = None;
+        self.lfg_group_slot = 0;
+        self.lfg_group_status = 0;
         self.lfg_proposal = None;
         self.lfg_party_lock = None;
         self.lfg_player_info = None;
@@ -5817,7 +5831,15 @@ fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
     let (prefix, message) = text.split_once('\t')?;
     matches!(
         prefix,
-        "RWROW" | "RWNATIVE" | "RWCRATE" | "RWJUNK" | "RWFORGE" | "RWBOTTLE" | "RWALCH" | "RWPANEL"
+        "RWROW"
+            | "RWNATIVE"
+            | "RWCRATE"
+            | "RWJUNK"
+            | "RWFORGE"
+            | "RWFISH"
+            | "RWBOTTLE"
+            | "RWALCH"
+            | "RWPANEL"
     )
     .then_some((prefix, message))
 }
@@ -13011,6 +13033,22 @@ fn wrath_net_drain(
                     view.lfg_update_player = Some(update);
                 }
             }
+            WrathFeedEvent::LfgGroupSlot {
+                slot,
+                status,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.lfg_group_slot = slot;
+                    view.lfg_group_status = status;
+                }
+            }
             WrathFeedEvent::LfgUpdateParty {
                 update,
                 session_epoch,
@@ -19496,6 +19534,27 @@ fn run_recorded_session(
                             }
                         }
                         Ok(event) => {
+                            // `SMSG_GROUP_LIST`'s LFG tail is the party's dungeon slot
+                            // (`CGPartyInfo::m_lfgSlot`), which `IsInLFGDungeon` and the backfill
+                            // getters read; the roster itself goes on through the translation.
+                            let group_slot = match &event {
+                                WrathGameplayEvent::GroupList(list) => Some(
+                                    list.lfg
+                                        .as_ref()
+                                        .map_or((0, 0), |tail| (tail.dungeon_id, tail.status)),
+                                ),
+                                WrathGameplayEvent::GroupDestroyed
+                                | WrathGameplayEvent::GroupUninvited => Some((0, 0)),
+                                _ => None,
+                            };
+                            if let Some((slot, status)) = group_slot {
+                                feed.push_event(WrathFeedEvent::LfgGroupSlot {
+                                    slot,
+                                    status,
+                                    session_epoch: session.epoch(),
+                                    world_generation: session.world_generation(),
+                                });
+                            }
                             // The calendar detail/alert family is owned by
                             // `WrathCalendarDetail`: queue it for the UI feed here instead of
                             // letting it fall through as an unowned reply.
@@ -20133,6 +20192,10 @@ mod tests {
             Some(("RWFORGE", "PANEL\tx"))
         );
         assert_eq!(rw_addon_line("RWJUNK\tHELLO"), Some(("RWJUNK", "HELLO")));
+        assert_eq!(
+            rw_addon_line("RWFISH\tBITE\theavy\t2200"),
+            Some(("RWFISH", "BITE\theavy\t2200"))
+        );
         assert_eq!(
             rw_addon_line("RWPANEL\tCLICK\tvendor\t1\tbuy"),
             Some(("RWPANEL", "CLICK\tvendor\t1\tbuy"))
