@@ -894,6 +894,13 @@ pub enum WrathFeedEvent {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// One decoded calendar detail or alert message (`SMSG_CALENDAR_SEND_EVENT` and the
+    /// invite/status/alert family): the open event's detail and the stock signals it drives.
+    CalendarUpdate {
+        update: WrathCalendarUpdate,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// Validated `SMSG_MULTICLASS_REPLY` (`0x51A`, WMC1 v3) frame for `MulticlassPoll`.
     MulticlassReply {
         op: u16,
@@ -2995,6 +3002,228 @@ pub struct WrathCalendarCommandResult {
     pub param: Option<String>,
 }
 
+/// Undrained calendar notices kept per world scope: a detail or alert is an ordered message,
+/// not a replaceable snapshot, so a burst before one UI frame preserves every row up to this.
+pub const WRATH_CALENDAR_NOTICE_CAPACITY: usize = 32;
+
+/// One decoded calendar detail or alert message, in arrival order. The UI feed turns each into
+/// the stock calendar signals; the open event's getters read the detail it updates.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WrathCalendarUpdate {
+    /// `SMSG_CALENDAR_SEND_EVENT`: the open event's detail and invitees.
+    Event(Box<gameplay::calendar::CalendarSendEvent>),
+    /// `SMSG_CALENDAR_EVENT_INVITE`: one invitee added or changed.
+    Invite(gameplay::calendar::CalendarEventInviteAdded),
+    /// `SMSG_CALENDAR_EVENT_INVITE_REMOVED`.
+    InviteRemoved(gameplay::calendar::CalendarEventInviteRemoved),
+    /// `SMSG_CALENDAR_EVENT_STATUS`: the player's own invite status changed.
+    Status(gameplay::calendar::CalendarEventStatus),
+    /// `SMSG_CALENDAR_EVENT_INVITE_ALERT`.
+    InviteAlert(Box<gameplay::calendar::CalendarEventInviteAlert>),
+    /// `SMSG_CALENDAR_EVENT_INVITE_REMOVED_ALERT`.
+    InviteRemovedAlert(gameplay::calendar::CalendarEventInviteRemovedAlert),
+    /// `SMSG_CALENDAR_EVENT_REMOVED_ALERT`.
+    RemovedAlert(gameplay::calendar::CalendarEventRemovedAlert),
+    /// `SMSG_CALENDAR_EVENT_UPDATED_ALERT`.
+    UpdatedAlert(Box<gameplay::calendar::CalendarEventUpdatedAlert>),
+    /// `SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT`.
+    ModeratorStatusAlert(gameplay::calendar::CalendarEventModeratorStatusAlert),
+    /// `SMSG_CALENDAR_SEND_NUM_PENDING`: the player's pending invites.
+    NumPending(u32),
+}
+
+impl WrathCalendarUpdate {
+    /// The calendar message this gameplay event carries, or `None` for every other event.
+    fn from_gameplay(event: &WrathGameplayEvent) -> Option<Self> {
+        match event {
+            WrathGameplayEvent::CalendarSendEvent(detail) => Some(Self::Event(detail.clone())),
+            WrathGameplayEvent::CalendarEventInvite(invite) => Some(Self::Invite(*invite)),
+            WrathGameplayEvent::CalendarEventInviteRemoved(removed) => {
+                Some(Self::InviteRemoved(*removed))
+            }
+            WrathGameplayEvent::CalendarEventStatus(status) => Some(Self::Status(*status)),
+            WrathGameplayEvent::CalendarEventInviteAlert(alert) => {
+                Some(Self::InviteAlert(alert.clone()))
+            }
+            WrathGameplayEvent::CalendarEventInviteRemovedAlert(alert) => {
+                Some(Self::InviteRemovedAlert(*alert))
+            }
+            WrathGameplayEvent::CalendarEventRemovedAlert(alert) => {
+                Some(Self::RemovedAlert(*alert))
+            }
+            WrathGameplayEvent::CalendarEventUpdatedAlert(alert) => {
+                Some(Self::UpdatedAlert(alert.clone()))
+            }
+            WrathGameplayEvent::CalendarEventModeratorStatusAlert(alert) => {
+                Some(Self::ModeratorStatusAlert(*alert))
+            }
+            WrathGameplayEvent::CalendarNumPending { pending } => Some(Self::NumPending(*pending)),
+            _ => None,
+        }
+    }
+}
+
+/// One queued calendar notice with the serial the UI feed delivers it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrathCalendarNotice {
+    pub update: WrathCalendarUpdate,
+    pub serial: u64,
+}
+
+/// The calendar detail owner: the open event's decoded detail, the pending-invite count and the
+/// one-shot notices the UI has not drained yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WrathCalendarDetail {
+    /// The open event's detail, updated by the invite/status/moderator messages that name it.
+    pub event: Option<Box<gameplay::calendar::CalendarSendEvent>>,
+    /// Monotonic revision of `event`, bumped on every message that changes it.
+    pub event_revision: u64,
+    /// `SMSG_CALENDAR_SEND_NUM_PENDING`'s count once the server has said it.
+    pub pending: Option<u32>,
+    /// Undrained notices, oldest first.
+    pub notices: VecDeque<WrathCalendarNotice>,
+    /// Monotonic serial of `notices`; never reset on a scope clear so a later notice cannot
+    /// reuse a serial the UI feed already delivered.
+    pub notice_serial: u64,
+    /// Notices dropped because the queue was full.
+    pub notice_dropped: u64,
+}
+
+impl WrathCalendarDetail {
+    fn clear(&mut self) {
+        self.event = None;
+        self.event_revision = 0;
+        self.pending = None;
+        self.notices.clear();
+        self.notice_dropped = 0;
+        // `notice_serial` stays monotonic across the clear.
+    }
+
+    /// Adopt one decoded calendar message: mutate the open event's detail, then queue the notice
+    /// the UI feed turns into the stock signals.
+    fn apply(&mut self, update: WrathCalendarUpdate) {
+        match &update {
+            WrathCalendarUpdate::Event(detail) => {
+                self.event = Some(detail.clone());
+                self.event_revision = self.event_revision.saturating_add(1);
+            }
+            WrathCalendarUpdate::Invite(invite) => {
+                if let Some(event) = self
+                    .event
+                    .as_mut()
+                    .filter(|event| event.event_id == invite.event_id)
+                {
+                    match event
+                        .invitees
+                        .iter_mut()
+                        .find(|row| row.guid == invite.invitee)
+                    {
+                        Some(row) => {
+                            row.invite_id = invite.invite_id;
+                            row.level = invite.level;
+                            row.status = invite.status;
+                            row.status_time = invite.status_time.unwrap_or(0);
+                        }
+                        None => event
+                            .invitees
+                            .push(gameplay::calendar::CalendarEventInvitee {
+                                guid: invite.invitee,
+                                level: invite.level,
+                                status: invite.status,
+                                rank: 0,
+                                guild_member: false,
+                                invite_id: invite.invite_id,
+                                status_time: invite.status_time.unwrap_or(0),
+                                text: String::new(),
+                            }),
+                    }
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::InviteRemoved(removed) => {
+                if let Some(event) = self
+                    .event
+                    .as_mut()
+                    .filter(|event| event.event_id == removed.event_id)
+                {
+                    event.invitees.retain(|row| row.guid != removed.invitee);
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::Status(status) => {
+                if let Some(event) = self
+                    .event
+                    .as_mut()
+                    .filter(|event| event.event_id == status.event_id)
+                {
+                    if let Some(row) = event
+                        .invitees
+                        .iter_mut()
+                        .find(|row| row.guid == status.invitee)
+                    {
+                        row.status = status.status;
+                        row.status_time = status.status_time;
+                    }
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::ModeratorStatusAlert(alert) => {
+                if let Some(event) = self
+                    .event
+                    .as_mut()
+                    .filter(|event| event.event_id == alert.event_id)
+                {
+                    if let Some(row) = event
+                        .invitees
+                        .iter_mut()
+                        .find(|row| row.guid == alert.invitee)
+                    {
+                        row.rank = alert.rank;
+                    }
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::UpdatedAlert(alert) => {
+                if let Some(event) = self
+                    .event
+                    .as_mut()
+                    .filter(|event| event.event_id == alert.event_id)
+                {
+                    event.title = alert.title.clone();
+                    event.description = alert.description.clone();
+                    event.event_type = alert.event_type;
+                    event.repeat = alert.repeat;
+                    event.max_invites = alert.max_invites;
+                    event.flags = alert.flags;
+                    event.time = alert.time;
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::RemovedAlert(alert) => {
+                if self
+                    .event
+                    .as_ref()
+                    .is_some_and(|event| event.event_id == alert.event_id)
+                {
+                    self.event = None;
+                    self.event_revision = self.event_revision.saturating_add(1);
+                }
+            }
+            WrathCalendarUpdate::NumPending(pending) => self.pending = Some(*pending),
+            WrathCalendarUpdate::InviteAlert(_) | WrathCalendarUpdate::InviteRemovedAlert(_) => {}
+        }
+        self.notice_serial = self.notice_serial.saturating_add(1);
+        if self.notices.len() >= WRATH_CALENDAR_NOTICE_CAPACITY {
+            self.notices.pop_front();
+            self.notice_dropped = self.notice_dropped.saturating_add(1);
+        }
+        self.notices.push_back(WrathCalendarNotice {
+            update,
+            serial: self.notice_serial,
+        });
+    }
+}
+
 const LFR_COMMENT: u32 = 0x02;
 const LFR_GROUPLEADER: u32 = 0x04;
 const LFR_GROUPGUID: u32 = 0x08;
@@ -3204,6 +3433,9 @@ pub struct WrathWorldView {
     pub calendar_revision: u64,
     /// The last decoded `SMSG_CALENDAR_COMMAND_RESULT`, cleared with the calendar scope.
     pub last_calendar_command_result: Option<WrathCalendarCommandResult>,
+    /// The open calendar event's detail, the pending-invite count and the undrained
+    /// detail/alert notices.
+    pub calendar_detail: WrathCalendarDetail,
     /// The decoded kills waiting for the UI feed. A kill is an ordered event, not a replaceable
     /// snapshot: a burst before one feed preserves every row up to [`PARTY_KILL_CAPACITY`].
     pub party_kills: VecDeque<WrathPartyKill>,
@@ -3459,6 +3691,7 @@ impl Default for WrathWorldView {
             calendar_fetched: false,
             calendar_revision: 0,
             last_calendar_command_result: None,
+            calendar_detail: WrathCalendarDetail::default(),
             party_kills: VecDeque::new(),
             party_kill_revision: 0,
             party_kill_dropped: 0,
@@ -4504,6 +4737,7 @@ impl WrathWorldView {
         self.calendar_fetched = false;
         self.calendar_revision = 0;
         self.last_calendar_command_result = None;
+        self.calendar_detail.clear();
         self.party_kills.clear();
         self.party_kill_dropped = 0;
         self.party_kill_unresolved = 0;
@@ -7628,8 +7862,10 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatUpdate(_)
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
-        // Decoded, but no app owner consumes these yet: arena team,
-        // calendar event detail and alerts, boss frames, realm firsts, and the barber shop.
+        // Decoded, but no app owner consumes these yet: arena team, boss frames, realm firsts,
+        // and the barber shop. The calendar detail and alerts translate to no `SessionEvent`
+        // either: their owner is `WrathCalendarDetail`, and they reach the UI through
+        // `WrathFeedEvent::CalendarUpdate`.
         WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
@@ -12592,6 +12828,20 @@ fn wrath_net_drain(
                         error,
                         param,
                     });
+                }
+            }
+            WrathFeedEvent::CalendarUpdate {
+                update,
+                session_epoch,
+                world_generation,
+            } => {
+                if !scope_is_older(
+                    view.session_epoch,
+                    view.world_generation,
+                    session_epoch,
+                    world_generation,
+                ) {
+                    view.calendar_detail.apply(update);
                 }
             }
             WrathFeedEvent::MulticlassReply {
@@ -19163,6 +19413,16 @@ fn run_recorded_session(
                             }
                         }
                         Ok(event) => {
+                            // The calendar detail/alert family is owned by
+                            // `WrathCalendarDetail`: queue it for the UI feed here instead of
+                            // letting it fall through as an unowned reply.
+                            if let Some(update) = WrathCalendarUpdate::from_gameplay(&event) {
+                                feed.push_event(WrathFeedEvent::CalendarUpdate {
+                                    update,
+                                    session_epoch: session.epoch(),
+                                    world_generation: session.world_generation(),
+                                });
+                            }
                             // The cast edges also feed the combat-log queues; the event is only
                             // borrowed here so the native cast lifecycle and the live translation
                             // below still see the same packet.
@@ -21381,6 +21641,131 @@ mod tests {
         assert!(!view.calendar_fetched);
         assert!(view.calendar.is_none());
         assert_eq!(view.calendar_revision, 0);
+    }
+
+    /// The calendar detail owner keeps the open event's rows through the invite/status/moderator
+    /// messages, queues one notice per message, drops the detail on a scope clear, and never
+    /// rewinds the notice serial.
+    #[test]
+    fn calendar_detail_owns_the_open_event_and_its_notices() {
+        use benilla_protocol_wrath::gameplay::calendar::{
+            CalendarEventInviteAdded, CalendarEventInvitee, CalendarEventRemovedAlert,
+            CalendarEventStatus, CalendarSendEvent,
+        };
+
+        let invitee = |guid: u64, status: u8| CalendarEventInvitee {
+            guid,
+            level: 80,
+            status,
+            rank: 1,
+            guild_member: false,
+            invite_id: guid,
+            status_time: 0,
+            text: String::new(),
+        };
+        let detail = CalendarSendEvent {
+            send_type: 0,
+            creator: 0x0100_0000_0000_0002,
+            event_id: 5,
+            title: "Onyxia".into(),
+            description: "Bring cloaks".into(),
+            event_type: 1,
+            repeat: 0,
+            max_invites: 40,
+            dungeon_id: -1,
+            flags: 0,
+            time: 0x1AA1_6B9E,
+            zone_time: 0x1AA1_6B9E,
+            guild_id: 0,
+            invitees: vec![invitee(0x11, 0)],
+        };
+
+        let mut view = WrathWorldView::default();
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::Event(Box::new(detail)));
+        assert_eq!(view.calendar_detail.event.as_ref().unwrap().event_id, 5);
+        assert_eq!(view.calendar_detail.event_revision, 1);
+
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::Invite(CalendarEventInviteAdded {
+                invitee: 0x22,
+                event_id: 5,
+                invite_id: 8,
+                level: 80,
+                status: 1,
+                status_time: Some(0x1AA1_6B9E),
+                invited: true,
+            }));
+        {
+            let event = view.calendar_detail.event.as_ref().unwrap();
+            assert_eq!(event.invitees.len(), 2);
+            assert_eq!(event.invitees[1].status_time, 0x1AA1_6B9E);
+        }
+
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::Status(CalendarEventStatus {
+                invitee: 0x11,
+                event_id: 5,
+                time: 0,
+                flags: 0,
+                status: 2,
+                rank: 1,
+                status_time: 7,
+            }));
+        assert_eq!(
+            view.calendar_detail.event.as_ref().unwrap().invitees[0].status,
+            2
+        );
+
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::NumPending(3));
+        assert_eq!(view.calendar_detail.pending, Some(3));
+
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::RemovedAlert(
+                CalendarEventRemovedAlert {
+                    unknown: 1,
+                    event_id: 5,
+                    time: 0,
+                },
+            ));
+        assert!(view.calendar_detail.event.is_none());
+        assert_eq!(
+            view.calendar_detail.notices.len(),
+            5,
+            "one notice per message"
+        );
+
+        let serial = view.calendar_detail.notice_serial;
+        view.clear_rune_calendar();
+        assert!(view.calendar_detail.notices.is_empty());
+        assert_eq!(
+            view.calendar_detail.notice_serial, serial,
+            "the serial never rewinds across a scope clear"
+        );
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::NumPending(1));
+        assert_eq!(view.calendar_detail.notice_serial, serial + 1);
+    }
+
+    /// The notice queue is bounded: a burst past capacity drops the oldest row and records it.
+    #[test]
+    fn calendar_notice_queue_is_bounded() {
+        let mut view = WrathWorldView::default();
+        for pending in 0..(WRATH_CALENDAR_NOTICE_CAPACITY as u32 + 3) {
+            view.calendar_detail
+                .apply(WrathCalendarUpdate::NumPending(pending));
+        }
+        assert_eq!(
+            view.calendar_detail.notices.len(),
+            WRATH_CALENDAR_NOTICE_CAPACITY
+        );
+        assert_eq!(view.calendar_detail.notice_dropped, 3);
+        assert_eq!(
+            view.calendar_detail.notices.front().unwrap().serial,
+            4,
+            "the oldest three were dropped"
+        );
     }
 }
 

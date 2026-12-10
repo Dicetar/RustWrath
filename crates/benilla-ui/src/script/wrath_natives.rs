@@ -441,25 +441,58 @@ fn lfg_party_aura(
 /// `GetRuneCooldown`'s second return is the same ten-second recharge for a death knight.
 const RUNE_RECHARGE_SECONDS: f64 = 10.0;
 
-/// `WowTime::WowDecodeTime` (`WowTime.cpp:364-399`) plus `CalendarGetDate`'s one-based shape
-/// (`Calendar_Scripts.cpp:75-80`): weekday, month, day and year, or zero/1999 for a field the
-/// writer marked unknown. A missing calendar reply is handled by the caller and returns four
-/// zeros, the stock clock frame's load-time answer.
-fn calendar_date(zone_time: u32) -> (i64, i64, i64, i64) {
+/// `WowTime::WowDecodeTime`'s six displayed fields (`WowTime.cpp:364-399`): weekday, month,
+/// day, year since 2000, hour and minute, or -1 for a field the writer marked unknown.
+fn wow_time_fields(packed: u32) -> (i64, i64, i64, i64, i64, i64) {
     let field = |shift: u32, mask: u32, sentinel: u32| -> i64 {
-        let value = (zone_time >> shift) & mask;
-        if value == sentinel {
+        let value = i64::from((packed >> shift) & mask);
+        if value == i64::from(sentinel) {
             -1
         } else {
-            i64::from(value)
+            value
         }
     };
     (
-        field(11, 7, 7) + 1,
-        field(20, 0xf, 0xf) + 1,
-        field(14, 0x3f, 0x3f) + 1,
-        field(24, 0x1f, 0x1f) + 2000,
+        field(11, 7, 7),
+        field(20, 0xf, 0xf),
+        field(14, 0x3f, 0x3f),
+        field(24, 0x1f, 0x1f),
+        field(6, 0x1f, 0x1f),
+        field(0, 0x3f, 0x3f),
     )
+}
+
+/// `CalendarGetDate`'s one-based shape (`Calendar_Scripts.cpp:75-80`): weekday, month, day and
+/// year, or zero/1999 for a field the writer marked unknown. A missing calendar reply is handled
+/// by the caller and returns four zeros, the stock clock frame's load-time answer.
+fn calendar_date(zone_time: u32) -> (i64, i64, i64, i64) {
+    let (weekday, month, day, year, _, _) = wow_time_fields(zone_time);
+    (weekday + 1, month + 1, day + 1, year + 2000)
+}
+
+/// `CGCalendar::GetCalendarTypeString` (`Calendar.cpp:1690-1729`): what a calendar flags word
+/// names, in the reference's check order.
+fn calendar_type_string(flags: u32) -> &'static str {
+    if flags & 0x1 != 0 {
+        "PLAYER"
+    } else if flags & 0x40 != 0 {
+        "GUILD_ANNOUNCEMENT"
+    } else if flags & 0x400 != 0 {
+        "GUILD_EVENT"
+    } else if flags & 0x4 != 0 {
+        "SYSTEM"
+    } else if flags & 0x8 != 0 {
+        "HOLIDAY"
+    } else if flags & 0x80 != 0 {
+        "RAID_LOCKOUT"
+    } else if flags & 0x200 != 0 {
+        "RAID_RESET"
+    } else if flags & 0x102 != 0 {
+        // 0x2 and 0x100 both answer PLAYER, after every earlier check.
+        "PLAYER"
+    } else {
+        ""
+    }
 }
 
 /// `GetItemInfo`'s name and icon for an item the UI has cached; both empty when it has not.
@@ -3080,13 +3113,190 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `CalendarGetNumPendingInvites` (`GameTime.lua:157`): pending calendar invites count.
+    // `SMSG_CALENDAR_SEND_NUM_PENDING` supersedes the count derived from the calendar snapshot.
     lua.globals().set(
         "CalendarGetNumPendingInvites",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model
-                .calendar
-                .map_or(0i64, |calendar| calendar.pending_invites as i64))
+            Ok(model.calendar_pending.map_or_else(
+                || {
+                    model
+                        .calendar
+                        .map_or(0i64, |calendar| calendar.pending_invites as i64)
+                },
+                i64::from,
+            ))
+        })?,
+    )?;
+
+    // `CalendarGetEventInfo` (`Calendar_Scripts.cpp:1865-1948`): the open event's 25 values.
+    // Title, description, creator, type, repeat, size, texture, the start date's six fields, the
+    // lockout date's six, the locked/auto-approve/pending flags, the player's invite status and
+    // type, and the calendar type. The lockout date has no wire owner in
+    // `SMSG_CALENDAR_SEND_EVENT`, so it answers the empty six the no-event shape uses.
+    lua.globals().set(
+        "CalendarGetEventInfo",
+        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let event = &model.calendar_event;
+            let mut out = MultiValue::new();
+            if event.event_id == 0 {
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::String(lua.create_string("")?));
+                for _ in 0..16 {
+                    out.push_back(Value::Number(0.0));
+                }
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::Number(0.0));
+                out.push_back(Value::Number(0.0));
+                out.push_back(Value::String(lua.create_string("")?));
+                return Ok(out);
+            }
+            let player_guid = model.unit("player").map_or(0, |unit| unit.guid);
+            let local = event
+                .invitees
+                .iter()
+                .find(|invitee| invitee.guid != 0 && invitee.guid == player_guid);
+            let pending = local.is_some_and(|invitee| invitee.status == 0);
+            let (weekday, month, day, year, hour, minute) = wow_time_fields(event.time);
+            let flag = |set: bool| if set { Value::Number(1.0) } else { Value::Nil };
+            out.push_back(Value::String(lua.create_string(&event.title)?));
+            out.push_back(Value::String(lua.create_string(&event.description)?));
+            out.push_back(Value::String(lua.create_string(&event.creator_name)?));
+            out.push_back(Value::Number(f64::from(event.event_type) + 1.0));
+            out.push_back(Value::Number(f64::from(event.repeat) + 1.0));
+            out.push_back(Value::Number(f64::from(event.max_invites)));
+            out.push_back(Value::Number(f64::from(event.dungeon_id) + 1.0));
+            out.push_back(Value::Number((weekday + 1) as f64));
+            out.push_back(Value::Number((month + 1) as f64));
+            out.push_back(Value::Number((day + 1) as f64));
+            out.push_back(Value::Number((year + 2000) as f64));
+            out.push_back(Value::Number(hour as f64));
+            out.push_back(Value::Number(minute as f64));
+            for _ in 0..6 {
+                out.push_back(Value::Number(0.0));
+            }
+            out.push_back(flag(event.flags & 0x10 != 0));
+            out.push_back(flag(event.flags & 0x20 != 0));
+            out.push_back(flag(pending));
+            out.push_back(Value::Number(match local {
+                Some(invitee) => f64::from(invitee.status) + 1.0,
+                None if event.flags & 0x400 != 0 => 8.0,
+                None => 0.0,
+            }));
+            out.push_back(Value::Number(match local {
+                Some(invitee) => {
+                    if invitee.guild_member {
+                        2.0
+                    } else {
+                        1.0
+                    }
+                }
+                None if event.flags & 0x400 != 0 => 2.0,
+                None => 0.0,
+            }));
+            out.push_back(Value::String(
+                lua.create_string(calendar_type_string(event.flags))?,
+            ));
+            Ok(out)
+        })?,
+    )?;
+
+    // `CalendarEventGetNumInvites` (`Calendar_Scripts.cpp:405-411`): the invite rows the open
+    // event detail holds.
+    lua.globals().set(
+        "CalendarEventGetNumInvites",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.calendar_event.invitees.len() as i64)
+        })?,
+    )?;
+
+    // `CalendarEventGetInvite` (`Calendar_Scripts.cpp:756-812`): one 1-based invite row as nine
+    // values: name, level, class, class file, status, moderator role, is the local player, invite
+    // type and notes. The wire carries no class, so both class values are empty.
+    lua.globals().set(
+        "CalendarEventGetInvite",
+        lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
+            let index =
+                super::binding_abi::number_arg(lua, index, "Usage: CalendarEventGetInvite(index)")?;
+            let mut out = MultiValue::new();
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let invitee = if index < 1 {
+                None
+            } else {
+                model.calendar_event.invitees.get((index - 1) as usize)
+            };
+            let Some(invitee) = invitee else {
+                out.push_back(Value::Nil);
+                out.push_back(Value::Number(0.0));
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::Nil);
+                out.push_back(Value::Boolean(false));
+                out.push_back(Value::Integer(0));
+                out.push_back(Value::Nil);
+                return Ok(out);
+            };
+            let player_guid = model.unit("player").map_or(0, |unit| unit.guid);
+            out.push_back(Value::String(lua.create_string(&invitee.name)?));
+            out.push_back(Value::Number(f64::from(invitee.level)));
+            out.push_back(Value::String(lua.create_string("")?));
+            out.push_back(Value::String(lua.create_string("")?));
+            out.push_back(Value::Number(f64::from(invitee.status) + 1.0));
+            out.push_back(Value::String(lua.create_string(match invitee.rank {
+                1 => "MODERATOR",
+                2 => "CREATOR",
+                _ => "",
+            })?));
+            out.push_back(Value::Boolean(
+                invitee.guid != 0 && invitee.guid == player_guid,
+            ));
+            out.push_back(Value::Number(if invitee.guild_member { 2.0 } else { 1.0 }));
+            out.push_back(Value::String(lua.create_string(&invitee.text)?));
+            Ok(out)
+        })?,
+    )?;
+
+    // `CalendarEventGetInviteResponseTime` (`Calendar_Scripts.cpp:814-840`): the invite row's
+    // response date as weekday, month, day, year, hour, minute, or six zeros before it answered.
+    lua.globals().set(
+        "CalendarEventGetInviteResponseTime",
+        lua.create_function(|lua, index: Value| -> mlua::Result<MultiValue> {
+            let index = super::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: CalendarEventGetInviteResponseTime(index)",
+            )?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let status_time = if index < 1 {
+                0
+            } else {
+                model
+                    .calendar_event
+                    .invitees
+                    .get((index - 1) as usize)
+                    .map_or(0, |invitee| invitee.status_time)
+            };
+            let mut out = MultiValue::new();
+            if status_time == 0 {
+                for _ in 0..6 {
+                    out.push_back(Value::Number(0.0));
+                }
+                return Ok(out);
+            }
+            let (weekday, month, day, year, hour, minute) = wow_time_fields(status_time);
+            out.push_back(Value::Number((weekday + 1) as f64));
+            out.push_back(Value::Number((month + 1) as f64));
+            out.push_back(Value::Number((day + 1) as f64));
+            out.push_back(Value::Number((year + 2000) as f64));
+            out.push_back(Value::Number(hour as f64));
+            out.push_back(Value::Number(minute as f64));
+            Ok(out)
         })?,
     )?;
 
@@ -4206,6 +4416,8 @@ impl super::UiScript {
         if model.wrath_scope != scope {
             model.wrath_scope = scope;
             model.calendar_fetches.clear();
+            model.calendar_event = super::model::CalendarEventState::default();
+            model.calendar_pending = None;
             model.wrath_scoped_commands.clear();
             model.wrath_lfr = super::model::WrathLfrState::default();
             model.wrath_lfr_server_revision = 0;
@@ -4393,6 +4605,22 @@ impl super::UiScript {
         self.model_mut().calendar = None;
     }
 
+    /// Store the open calendar event's detail. An older revision the feed delivers after a
+    /// newer one is ignored; a scope change clears the stored event.
+    pub fn set_calendar_event(&mut self, event: super::model::CalendarEventState) {
+        let mut model = self.model_mut();
+        if event.revision <= model.calendar_event.revision {
+            return;
+        }
+        model.calendar_event = event;
+    }
+
+    /// Store `SMSG_CALENDAR_SEND_NUM_PENDING`'s count, which supersedes the snapshot's derived
+    /// pending count.
+    pub fn set_calendar_pending(&mut self, pending: u32) {
+        self.model_mut().calendar_pending = Some(pending);
+    }
+
     /// Replace the server-authored 3.3.5a Looking for Raid browser projection.
     pub fn set_wrath_lfr_state(&mut self, state: &super::model::WrathLfrState, revision: u64) {
         let mut model = self.model_mut();
@@ -4420,6 +4648,8 @@ impl super::UiScript {
         let mut model = self.model_mut();
         model.runes = None;
         model.calendar = None;
+        model.calendar_event = super::model::CalendarEventState::default();
+        model.calendar_pending = None;
         model.wrath_scope = None;
         model.calendar_fetches.clear();
         model.wrath_lfg = super::model::WrathLfgState::default();
@@ -6054,6 +6284,163 @@ mod tests {
             s.eval::<(i64, i64, i64, i64)>("return CalendarGetDate()")
                 .unwrap(),
             (0, 0, 0, 0)
+        );
+    }
+
+    /// The open event detail feeds `CalendarGetEventInfo`, `CalendarEventGetNumInvites`,
+    /// `CalendarEventGetInvite` and `CalendarEventGetInviteResponseTime`; a later revision
+    /// replaces an earlier one, and a scope clear drops it. `SMSG_CALENDAR_SEND_NUM_PENDING`'s
+    /// count supersedes the snapshot's derived count.
+    #[test]
+    fn wrath_calendar_event_natives_read_the_open_event() {
+        use crate::script::model::{CalendarEventState, CalendarInviteeState};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_unit(
+            "player",
+            Some(UnitState {
+                exists: true,
+                has_object: true,
+                guid: 0x101,
+                ..Default::default()
+            }),
+        );
+        // No open event: the reference's exact empty shape.
+        assert_eq!(s.arity("CalendarGetEventInfo()").unwrap(), 25);
+        assert_eq!(s.arity("CalendarEventGetInvite(1)").unwrap(), 9);
+        assert_eq!(s.arity("CalendarEventGetInviteResponseTime(1)").unwrap(), 6);
+        assert_eq!(
+            s.eval::<i64>("return CalendarEventGetNumInvites()")
+                .unwrap(),
+            0
+        );
+        assert!(s
+            .eval::<bool>("return CalendarGetEventInfo() == nil")
+            .unwrap());
+
+        let invite =
+            |guid: u64, name: &str, status: u8, rank: u8, guild: bool| CalendarInviteeState {
+                guid,
+                name: name.to_string(),
+                level: 80,
+                status,
+                rank,
+                guild_member: guild,
+                invite_id: guid,
+                status_time: 0x1AA1_6B9E,
+                text: if guild { String::new() } else { "tank".into() },
+            };
+        let event = |revision: u64, title: &str| CalendarEventState {
+            event_id: 5,
+            title: title.to_string(),
+            description: "Bring cloaks".into(),
+            creator_name: "Bram".into(),
+            event_type: 1,
+            repeat: 0,
+            max_invites: 40,
+            dungeon_id: -1,
+            flags: 0x4,
+            time: 0x1AA1_6B9E,
+            invitees: vec![
+                invite(0x101, "Firna", 0, 1, false),
+                invite(0x202, "Bram", 1, 2, true),
+            ],
+            revision,
+        };
+
+        s.set_calendar_event(event(1, "Onyxia"));
+        assert_eq!(
+            s.eval::<i64>("return CalendarEventGetNumInvites()")
+                .unwrap(),
+            2
+        );
+        let (title, description, creator, status, invite_type, kind): (
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            String,
+        ) = s
+            .eval(
+                "local a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y = CalendarGetEventInfo(); \
+                 return a,b,c,w,x,y",
+            )
+            .unwrap();
+        assert_eq!(
+            (title.as_str(), description.as_str(), creator.as_str()),
+            ("Onyxia", "Bring cloaks", "Bram")
+        );
+        assert_eq!(
+            (status, invite_type, kind.as_str()),
+            (1, 1, "SYSTEM"),
+            "local invite status, invite type and calendar kind"
+        );
+        let (name, level, status, role, is_local, invite_type, notes): (
+            String,
+            i64,
+            i64,
+            String,
+            bool,
+            i64,
+            String,
+        ) = s
+            .eval("local a,b,c,d,e,f,g,h,i = CalendarEventGetInvite(1); return a,b,e,f,g,h,i")
+            .unwrap();
+        assert_eq!(
+            (
+                name.as_str(),
+                level,
+                status,
+                role.as_str(),
+                is_local,
+                invite_type,
+                notes.as_str()
+            ),
+            ("Firna", 80, 1, "MODERATOR", true, 1, "tank")
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64, i64, i64)>(
+                "return CalendarEventGetInviteResponseTime(1)"
+            )
+            .unwrap(),
+            (6, 11, 6, 2026, 14, 30)
+        );
+
+        // A stale revision never replaces a newer detail; a later one does.
+        s.set_calendar_event(event(1, "Stale"));
+        assert_eq!(
+            s.eval::<String>("return (CalendarGetEventInfo())").unwrap(),
+            "Onyxia"
+        );
+        s.set_calendar_event(event(2, "Naxxramas"));
+        assert_eq!(
+            s.eval::<String>("return (CalendarGetEventInfo())").unwrap(),
+            "Naxxramas"
+        );
+
+        // The pending-count packet supersedes the snapshot's count.
+        s.set_calendar(1_700_000_000, 0x1AA1_6B9E, 3, 1);
+        assert_eq!(
+            s.eval::<i64>("return CalendarGetNumPendingInvites()")
+                .unwrap(),
+            3
+        );
+        s.set_calendar_pending(7);
+        assert_eq!(
+            s.eval::<i64>("return CalendarGetNumPendingInvites()")
+                .unwrap(),
+            7
+        );
+
+        s.clear_wrath_scoped_ui();
+        assert!(s
+            .eval::<bool>("return CalendarGetEventInfo() == nil")
+            .unwrap());
+        assert_eq!(
+            s.eval::<i64>("return CalendarGetNumPendingInvites()")
+                .unwrap(),
+            0
         );
     }
 
