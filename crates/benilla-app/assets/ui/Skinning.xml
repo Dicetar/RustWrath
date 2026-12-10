@@ -1,0 +1,215 @@
+<Ui>
+    <!--
+        RustWrath's Cut bar (ticket SK01, docs/architecture/skinning-and-leatherworking.md): the
+        press during a skinning cast that decides how clean the hide comes off. The server
+        (integrations/ale/rustwrath_skinning.lua) owns every number; this window only shows the
+        bar and answers with the press.
+
+        The bar opens on the player's own Skinning cast start (UNIT_SPELLCAST_START with the
+        "player" token; the name is the Skinning rank chain's name from the spell catalog) and
+        sweeps with the stock cast bar's own timeline (UnitCastingInfo). One press is the marker's
+        distance from the middle of the bar, 100 in the green sweet spot, sent as
+        RWSKIN CUT <0-100>. K, a click on the bar, or /cut give it. The window stops taking the
+        mouse and the keyboard after the press so the world has them back, slides out with the
+        stock bar on pushback, and hides when the cast ends, fails or is interrupted.
+
+        The window talks over addon whispers to oneself under the prefix RWSKIN; the protocol is
+        written out in the server script. Written in closures that read neither 'this' nor 'self',
+        so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWSKIN"
+        local WIDTH, HEIGHT = 320, 92
+        local BAR = 260
+        local WHITE = "Interface\\Buttons\\WHITE8X8"
+
+        -- The Skinning ranks' name, from the rank-1 spell (8613; the chain is 8613, 8617, 8618,
+        -- 10768). The cast event carries the same catalog name for every rank.
+        local SKIN_NAME = "Skinning"
+        if type(GetSpellInfo) == "function" then
+            local name = GetSpellInfo(8613)
+            if type(name) == "string" and name ~= "" then
+                SKIN_NAME = name
+            end
+        end
+
+        local F = { on = false, start_ms = 0, end_ms = 0, pressed = false }
+
+        local function solid(parent, layer, r, g, b, a)
+            local tex = parent:CreateTexture(nil, layer)
+            tex:SetTexture(WHITE)
+            tex:SetVertexColor(r, g, b, a or 1)
+            return tex
+        end
+
+        local frame = CreateFrame("Frame", "RustWrathSkinningCutFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(WIDTH)
+        frame:SetHeight(HEIGHT)
+        if CastingBarFrame then
+            frame:SetPoint("BOTTOM", CastingBarFrame, "TOP", 0, 18)
+        else
+            frame:SetPoint("CENTER", UIParent, "CENTER", 0, -150)
+        end
+        frame:SetFrameStrata("FULLSCREEN_DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOP", frame, "TOP", 0, -12)
+        title:SetText("The Cut")
+
+        local back = solid(frame, "BACKGROUND", 0.08, 0.06, 0.04, 1)
+        back:SetWidth(BAR)
+        back:SetHeight(16)
+        back:SetPoint("TOP", frame, "TOP", 0, -32)
+
+        local edge = solid(frame, "BORDER", 0, 0, 0, 1)
+        edge:SetWidth(BAR + 2)
+        edge:SetHeight(18)
+        edge:SetPoint("TOP", back, "TOP", 0, 1)
+
+        -- The sweet spot: press >= 90 is inside it, the same edge the server's perfect Cut uses.
+        local sweet = solid(frame, "ARTWORK", 0.35, 1, 0.45, 0.45)
+        sweet:SetWidth(math.floor(BAR * 0.1))
+        sweet:SetHeight(16)
+        sweet:SetPoint("CENTER", back, "CENTER", 0, 0)
+
+        local marker = solid(frame, "OVERLAY", 1, 0.95, 0.6, 1)
+        marker:SetWidth(3)
+        marker:SetHeight(22)
+        marker:SetPoint("CENTER", back, "LEFT", 0, 0)
+
+        local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        hint:SetPoint("TOP", back, "BOTTOM", 0, -8)
+        hint:SetWidth(WIDTH - 30)
+        hint:SetJustifyH("CENTER")
+        hint:SetText("Press K or click in the green.")
+
+        local function frac()
+            if F.end_ms <= F.start_ms then
+                return 1
+            end
+            local now = GetTime() * 1000
+            return math.max(0, math.min(1, (now - F.start_ms) / (F.end_ms - F.start_ms)))
+        end
+
+        local function press_value()
+            return math.floor(100 * (1 - math.abs(frac() * 2 - 1)) + 0.5)
+        end
+
+        local function cut()
+            if not F.on or F.pressed then
+                return
+            end
+            F.pressed = true
+            SendAddonMessage(PREFIX, "CUT\t" .. press_value(), "WHISPER", UnitName("player"))
+            hint:SetText("The cut is made.")
+            -- The press is given: the world takes the mouse and the keyboard back until the cast
+            -- ends or is interrupted.
+            frame:EnableMouse(false)
+            frame:EnableKeyboard(false)
+        end
+
+        -- The cast's observed timeline in GetTime milliseconds (UnitCastingInfo's 5th and 6th
+        -- values, as the stock cast bar reads them). A missing timeline falls back to 2 s.
+        local function timeline()
+            local start_ms, end_ms
+            if type(UnitCastingInfo) == "function" then
+                local _, _, _, _, s, e = UnitCastingInfo("player")
+                start_ms, end_ms = s, e
+            end
+            if type(start_ms) ~= "number" or type(end_ms) ~= "number" or end_ms <= start_ms then
+                start_ms, end_ms = GetTime() * 1000, GetTime() * 1000 + 2000
+            end
+            return start_ms, end_ms
+        end
+
+        local function show()
+            F.on, F.pressed = true, false
+            F.start_ms, F.end_ms = timeline()
+            hint:SetText("Press K or click in the green.")
+            marker:ClearAllPoints()
+            marker:SetPoint("CENTER", back, "LEFT", 0, 0)
+            frame:Show()
+            frame:EnableMouse(true)
+            frame:EnableKeyboard(true)
+        end
+
+        local function stop()
+            F.on, F.pressed = false, false
+            frame:Hide()
+        end
+
+        frame:SetScript("OnMouseDown", function()
+            cut()
+        end)
+
+        frame:SetScript("OnKeyDown", function(_, key)
+            key = key or arg1
+            if key == "ESCAPE" then
+                stop()
+            elseif key == "K" then
+                cut()
+            end
+        end)
+
+        frame:SetScript("OnHide", function()
+            frame:EnableKeyboard(false)
+            F.on = false
+        end)
+
+        frame:SetScript("OnUpdate", function(_, elapsed)
+            if not F.on then
+                return
+            end
+            local f = frac()
+            marker:ClearAllPoints()
+            marker:SetPoint("CENTER", back, "LEFT", math.floor(BAR * f), 0)
+            if f >= 1 then
+                stop()
+            end
+        end)
+
+        -- The server link and the cast's edges ------------------------------------------------
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("UNIT_SPELLCAST_START")
+        listener:RegisterEvent("UNIT_SPELLCAST_DELAYED")
+        listener:RegisterEvent("UNIT_SPELLCAST_STOP")
+        listener:RegisterEvent("UNIT_SPELLCAST_FAILED")
+        listener:RegisterEvent("UNIT_SPELLCAST_INTERRUPTED")
+        listener:SetScript("OnEvent", function(_, event, token, name)
+            event = event or arg1
+            token = token or arg2
+            name = name or arg3
+            if token ~= "player" then
+                return
+            end
+            if event == "UNIT_SPELLCAST_START" then
+                if type(name) == "string" and name == SKIN_NAME then
+                    show()
+                elseif F.on then
+                    stop()
+                end
+            elseif event == "UNIT_SPELLCAST_DELAYED" then
+                -- Pushback slides the window out; never hide the bar for it.
+                if F.on and not F.pressed then
+                    F.start_ms, F.end_ms = timeline()
+                end
+            elseif F.on then
+                stop()
+            end
+        end)
+
+        SLASH_RWSKINCUT1 = "/cut"
+        SlashCmdList["RWSKINCUT"] = function()
+            cut()
+        end
+    ]]></Script>
+</Ui>

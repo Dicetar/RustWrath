@@ -110,6 +110,11 @@ function M.now()
     return math.floor(os.time() * 1000)
 end
 
+-- Milliseconds since 'then', safe across GetCurrTime's uint32 wrap (~49.7 days of uptime).
+function M.since(t)
+    return (M.now() - t) % 4294967296
+end
+
 -- Overridable for the tests.
 M.random = math.random
 
@@ -202,7 +207,7 @@ end
 
 -- The Bite ---------------------------------------------------------------------------------------
 
-local WATCH = {} -- player guid low -> { guid, until_ms }
+local WATCH = {} -- player guid low -> { guid, started }
 local BITE = {}  -- player guid low -> the bite state below
 M.WATCH, M.BITE = WATCH, BITE
 
@@ -255,7 +260,7 @@ function M.watch_tick(guid)
         return
     end
     local player = GetPlayerByGUID(w.guid)
-    if not player or M.now() > w.until_ms then
+    if not player or M.since(w.started) > K.WATCH_MS then
         WATCH[guid] = nil
         return
     end
@@ -284,7 +289,7 @@ local function on_cast(_, player, spell)
     end
     local guid = player:GetGUIDLow()
     BITE[guid] = nil
-    WATCH[guid] = { guid = player:GetGUID(), until_ms = M.now() + K.WATCH_MS }
+    WATCH[guid] = { guid = player:GetGUID(), started = M.now() }
     CreateLuaEvent(function()
         M.watch_tick(guid)
     end, K.POLL_MS, 1)
@@ -319,7 +324,8 @@ local function on_use(_, go, player)
         return
     end
     local press, key, press_at = st.press, st.key, st.press_at
-    local in_time = press and press_at and press_at >= st.at and press_at <= st.at + st.window + K.SLACK_MS
+    -- Wrap-safe: GetCurrTime is a uint32 of ms since start; a press before the bite reads as a huge gap.
+    local in_time = press and press_at and (press_at - st.at) % 4294967296 <= st.window + K.SLACK_MS
     local res = M.outcome(st.kind, key, in_time and press or nil)
     if res == "fall" then
         BITE[guid] = nil
@@ -340,6 +346,11 @@ M.FISH = {
     { base = 6291, fine = 862000, name = "Raw Brilliant Smallfish" },
     { base = 6289, fine = 862001, name = "Raw Longjaw Mud Snapper" },
     { base = 6308, fine = 862002, name = "Raw Bristle Whisker Catfish" },
+    -- Added 2026-12-10: the other raw fish of item level 35 or less in the fishing loot references.
+    { base = 6303, fine = 862003, name = "Raw Slitherskin Mackerel" },
+    { base = 6361, fine = 862004, name = "Raw Rainbow Fin Albacore" },
+    { base = 6362, fine = 862005, name = "Raw Rockscale Cod" },
+    { base = 8365, fine = 862006, name = "Raw Mithril Head Trout" },
 }
 local FINE_BY_BASE = {}
 for _, f in ipairs(M.FISH) do
