@@ -386,6 +386,24 @@ local function despawn_cromi(creature)
     pcall(creature.DespawnOrUnsummon, creature, 0)
 end
 
+-- The module's display, 24877 (Chromie's gnome form, a character-model display with baked skin), draws
+-- in RustWrath as hair and shoulder pads with no body. She wears 19315 instead, Nozari's young
+-- mortal form in the Caverns of Time: a plain creature model, no baking. The template row is fixed
+-- for spawns after a restart; live ones are dressed here.
+local CROMI_BROKEN_DISPLAY = 24877
+local CROMI_DISPLAY = 19315
+
+local function dress_cromi(creature)
+    if creature:GetDisplayId() ~= CROMI_DISPLAY then
+        creature:SetNativeDisplayId(CROMI_DISPLAY)
+        creature:SetDisplayId(CROMI_DISPLAY)
+        log("Cromi on map %d now wears display %d", creature:GetMapId(), CROMI_DISPLAY)
+    end
+end
+
+WorldDBExecute(string.format("UPDATE `creature_template_model` SET `CreatureDisplayID` = %d"
+    .. " WHERE `CreatureID` = %d AND `CreatureDisplayID` = %d", CROMI_DISPLAY, CROMI, CROMI_BROKEN_DISPLAY))
+
 local function remove_stray_cromi()
     local q = WorldDBQuery(string.format(
         "SELECT `guid`, `map`, `position_x`, `position_y` FROM `creature` WHERE `id1` = %d", CROMI))
@@ -394,7 +412,13 @@ local function remove_stray_cromi()
     end
     repeat
         local low, map, x, y = q:GetUInt32(0), q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3)
-        if not at_cromi_spot(map, x, y) then
+        if at_cromi_spot(map, x, y) then
+            local m = GetMapById(map, 0)
+            local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
+            if creature then
+                dress_cromi(creature)
+            end
+        else
             WorldDBExecute(string.format("DELETE FROM `creature` WHERE `guid` = %d AND `id1` = %d", low, CROMI))
             local m = GetMapById(map, 0)
             local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
@@ -408,7 +432,9 @@ end
 
 -- A stray Cromi whose grid loads later (its spawn is still in memory until a restart) goes too.
 RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_ADD, function(_, creature)
-    if not at_cromi_spot(creature:GetMapId(), creature:GetX(), creature:GetY()) then
+    if at_cromi_spot(creature:GetMapId(), creature:GetX(), creature:GetY()) then
+        dress_cromi(creature)
+    else
         creature:RegisterEvent(function(_, _, _, c) despawn_cromi(c) end, 100, 1)
     end
 end)
