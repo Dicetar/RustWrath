@@ -50,9 +50,25 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    every `er_art` (the ash-catalogue session's 104 skills) and every `W.SKILL_ARTS` pick. The client
    picks one by name. Any weapon can then play any skill its moveset group allows, with hit
    windows and blade from that weapon's own behaviour rows and span.
-   - **The press only.** Per weapon and grip, the press is the first of 40000, 40010 or 40060
-     in `a(600 + t)` whose events give a hit. It is stored as step 30500. Follow-ups, holds and
-     stance loops are left for later.
+   - **Layouts.** Each art's `a(600 + t)` is read in one of three layouts. For each step, the
+     first candidate clip that exists is taken; where the step must hit, the candidate must also
+     have a hit for that weapon.
+     - A stance (it has 40050): `Enter` 40050, `Hold` 40051 (the loop), the press 40060 (the
+       light attack, must hit), `Follow` 40070 (the heavy attack, must hit).
+     - A step (40080..40083 and no 40000): the press 40080, then `Back` 40081, `Left` 40082 and
+       `Right` 40083. Their root motion (+z forward, +x left, the donor's convention) gives the
+       directions.
+     - Else a strike: the press is 40000, else 40010 (Stamp's 40000 has no hit), and must hit.
+       `Follow` is the next strike, never the press itself: 40010, else 40001, else 40020.
+   - **Poses.** If no weapon has a press with a hit, the art is a pose or buff Ash (War Cry,
+     Golden Vow, Endure). Its press is then written with no hit. Ashes that deal their damage
+     through bullets (Ground Slam, the roars, Carian Greatsword) come out the same way.
+   - **Weapon types.** A weapon's own version of a clip is the base id + 100 × wepmotionCategory
+     (EquipParamWeapon byte 0xE7) when the TAE has it, else the base id. Examples: twinblade
+     42400 (category 24), fists 44200 (42), shields 44800 (48), and Parry's dagger and curved
+     sword versions 42000 and 42800. Blocks 2, 3 and 59 (40200, 40300, 45900) are unexplained;
+     no RustWrath weapon has those categories. Ash ids carry no two-handed offset (42000 is the
+     dagger's), so both grips play the same clip.
    - **Behaviour rows.** Judges below 3000 are the weapon's own (the donor's rule). An Ash's
      judge J (3000 and up) reads (J ÷ 1000) × 100000000 + var × 1000 + J mod 1000. var is tried as
      the weapon's variation, then its class's, then 0 (shared):
@@ -62,19 +78,32 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      - Loretta's Slash's 3441 has only class rows (301000441, …).
 
      The weapon rule would land on another variation's row, so it is not tried for these judges.
-   - Measured: see [the arts](#the-arts). An art with no press clip with a hit plays its
-     skill's fallback clip.
-4. **Names.** Kit action `Skill<art>`, the press:
-   - `MeleeHeavy`, with no chain continuations, added after every other action so the kit's
-     other ids do not move;
-   - a press without a hit is left out, as any attack without one is.
+   - Measured: see [the arts](#the-arts).
+4. **Names and kinds.** The table's step ids and the kit names the importer gives them
+   (agreed with the weapon-skills session, which handles the keys for follow-ups and holds):
 
-   The importer also names steps 30505, 30510 and 30515 (`Skill<art>Release`, `…Follow`,
-   `…FollowRelease`), so later steps need no importer change. The script writes none yet.
+   | step | kit action | what |
+   |---|---|---|
+   | 30500 | `Skill<art>` | the press, a stance's light attack, a pose, a step forward |
+   | 30510 | `Skill<art>Follow` | the next strike, a stance's heavy attack |
+   | 30502 | `Skill<art>Enter` | a stance's enter |
+   | 30501 | `Skill<art>Hold` | a stance's hold loop |
+   | 30581..30583 | `Skill<art>Back`, `…Left`, `…Right` | a step's other directions |
 
-   A grip with no clip of its own borrows the other grip's (an Ash's 40xxx ids carry no
-   two-handed offset, so both grips mostly play the same clip). The skill key plays `Skill<art>`
-   in full.
+   - A step with a hit is `MeleeHeavy`. A step with no hit but with i-frames (Quickstep 800,
+     Bloodhound's Step 801, Blinkbolt 4130) is a `Dodge` that costs a backstep, as the parry
+     does; the engine refuses a dodge that costs nothing. Any other step is a **pose**: `ActionKind::Guard`,
+     written `pose` in the kit file. A pose has no contact window and no i-frames, costs nothing,
+     and is interruptible throughout. Kit validation and compile accept it, and the importer
+     keeps it rather than skipping "an attack without a hit".
+   - `Skill<art>.next_light` is `Skill<art>Follow` when the art has one. A skill-key press in the
+     press's input window buffers into it. No other skill action continues. Skill actions come
+     after every other action, so the kit's other ids do not move. The light key must not follow
+     a skill's `next_light`; the weapon-skills session guards that on the client.
+   - The importer still names 30505 and 30515 (`…Release`, `…FollowRelease`) for a table that
+     has them; the script writes none.
+   - The skill key plays `Skill<art>` in full. A pose skill does not report hits
+     (`ActiveSkill.reported = info.pose`).
 5. **The hook is the catalog row's `clip`, now a list.**
    - The server sends `clip=Skill100,JumpHeavy`, and the client plays the first name its kit has,
      else `Heavy1`.
@@ -90,12 +119,15 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
 `er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
 Paramdex, through that session's `er-ashes.json`. Measured on the owner's files:
-- 56 of the 95 arts have a press with a hit, giving 2,870 steps;
-- `extracted.rs` grows from 3.2 MB to 13.0 MB, and the extract takes about 2 minutes;
+- 93 of the 95 arts are extracted, giving 7,290 steps (both grips). 2000 and 2001 (Dryleaf
+  Whirlwind, Wings of the Crucible) have no clip in the loaded packs;
+- 57 arts have a press with a hit, and 36 are poses (bullets, buffs, parries and steps without
+  a hit). The 6 stances (110, 111, 114, 115, 4110, 4120) carry `Enter`, `Hold` and `Follow`,
+  and 18 strikes carry a `Follow`;
+- `extracted.rs` grows from 3.2 MB to 24.3 MB, and the extract takes about 80 s;
 - every press hits within 2.17 s (the slowest is 653; `K.SKILL_HIT_WINDOW_MS` is 3 s);
-- all but one reach all 26 weapon rows in both grips. Loretta's Slash (118) has class rows only
-  for halberds, so it reaches 10 weapon-and-grip pairs; the others play the skill's fallback
-  clip.
+- every hitting step reaches all 26 weapons, except Loretta's Slash (118). It has class rows
+  only for halberds, so it reaches 5 weapons; the others play the skill's fallback clip.
 
 Ground Slam (506) does its damage through bullets and has no attack event, so 12 Earthshaker
 plays Earthshaker (212) instead (a9e86befb).
@@ -119,24 +151,20 @@ plays Earthshaker (212) instead (a9e86befb).
 
 ## Not now (gaps found)
 
-- Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
-  no hit.
-- 39 arts have no press with an attack event:
-  204 216 218 219 226 302 501 502 503 504 505 506 507 509 600 601 602 603 604 605 606 650 651
-  652 654 700 800 801 802 850 2000 2001 4010 4090 4130 4160 4180 4190 5050.
-  - Most deal their damage through bullets (Ground Slam, the stomps, the roars, Carian
-    Greatsword and Grandeur) or are buffs, steps and parries.
-  - Since a9e86befb, `W.SKILL_ARTS` gives each of the 26 attack skills among them the closest
-    Ash that has a press with a hit. For example, Ground Slam plays Earthshaker 212, the stomps
-    play Stamp, and the roars play Troll's Roar 653. Only the pose and buff skills still play
-    their fallback clip.
-  - Their own clips need the donor's extractor to read bullet events as hits, or the skill to
-    send its hit some other way.
+- Bullet Ashes are poses in the kit, with their own clip and no hit:
+  204 216 218 219 226 302 501..507 509 650 652 654 4010 4130 4160 4180 4190 5050.
+  - Since a9e86befb, `W.SKILL_ARTS` gives each attack skill among them the closest Ash that has
+    a press with a hit: Ground Slam plays Earthshaker 212, the stomps play Stamp, and the roars
+    play Troll's Roar 653.
+  - An attack skill must not list a pose's name before a hitting one. The client would play the
+    pose and never send the `SKILL_HIT` the server waits for.
+  - The ash-catalogue session is adding server projectiles for the ranged Ashes. Those can play
+    their own pose clip.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
-- Follow-ups, holds and stances: only the press is extracted. Ashes with a second press
-  (40010/40020: Spinning Slash, Double Slash, Storm Blade) and stance loops (40050..40053) need
-  the skill key to chain, which it does not do yet.
+- Only one follow-up per strike: 40020 (Storm Blade's third strike, Double Slash's) and the
+  variant ids 40003..40005 are not extracted. A stance's 40052/40053 are not extracted either.
+- Unexplained weapon-type blocks 2, 3 and 59 (40200, 40300, 45900) are never picked.
 
 ## Owner run order
 
