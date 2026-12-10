@@ -114,6 +114,30 @@ mod enc {
         p
     }
 
+    /// `SMSG_NEW_WORLD`: map id plus the destination pose.
+    pub fn new_world(map: u32, x: f32) -> Vec<u8> {
+        let mut p = map.to_le_bytes().to_vec();
+        for v in [x, 1.0f32, 2.0, 0.5] {
+            p.extend(v.to_le_bytes());
+        }
+        p
+    }
+
+    /// `MSG_MOVE_TELEPORT_ACK` for one guid: packed guid, order counter, movement body.
+    pub fn teleport_ack(guid: u64, counter: u32, x: f32) -> Vec<u8> {
+        let mut p = pack_guid(guid);
+        p.extend(counter.to_le_bytes());
+        p.extend(movement_body(x));
+        p
+    }
+
+    /// `MSG_MOVE_TELEPORT` for one guid: packed guid, movement body.
+    pub fn teleport(guid: u64, x: f32) -> Vec<u8> {
+        let mut p = pack_guid(guid);
+        p.extend(movement_body(x));
+        p
+    }
+
     /// A standstill standalone movement body (`Unit::BuildMovementPacket`): flags, flags2,
     /// time, x/y/z/o and the fall time. No optional tails, so any reader that invents one
     /// desynchronizes immediately.
@@ -895,4 +919,144 @@ fn clock_values_come_from_the_caller_not_a_clock() {
     let c = build(50_100, 1_100);
     assert_ne!(a.observed_at_unix_ms, c.observed_at_unix_ms);
     assert_eq!(a.position, c.position);
+}
+
+/// The Loading window is the old world's in-flight tail: a near-teleport relay, or the player's
+/// own teleport order, must not recreate an old entity in the new scope or leave an
+/// acknowledgment the driver would send after the worldport.
+#[test]
+fn the_loading_tail_cannot_teleport_the_new_world() {
+    use benilla_protocol_wrath::session::Phase;
+
+    let mut s = SessionState::new();
+    s.start_session(PLAYER);
+    s.note_player_login();
+    s.reduce(
+        opcode::SMSG_LOGIN_VERIFY_WORLD,
+        &enc::verify_world(0, 1.0),
+        1_000,
+    )
+    .unwrap();
+    s.reduce(
+        opcode::SMSG_UPDATE_OBJECT,
+        &enc::stationary_player(PLAYER, 1.0, 0),
+        1_050,
+    )
+    .unwrap();
+    s.reduce(
+        opcode::SMSG_UPDATE_OBJECT,
+        &enc::stationary_other(OTHER, 5.0),
+        1_100,
+    )
+    .unwrap();
+    assert!(s.export(1_150, 10).unwrap().is_some());
+    s.mark_published();
+
+    s.reduce(opcode::SMSG_TRANSFER_PENDING, &7u32.to_le_bytes(), 1_200)
+        .unwrap();
+    s.reduce(opcode::SMSG_NEW_WORLD, &enc::new_world(7, 10.0), 1_300)
+        .unwrap();
+    assert_eq!(s.phase(), Phase::Loading);
+
+    s.reduce(
+        opcode::MSG_MOVE_TELEPORT_ACK,
+        &enc::teleport_ack(PLAYER, 7, -8913.0),
+        1_350,
+    )
+    .unwrap();
+    s.reduce(
+        opcode::MSG_MOVE_TELEPORT,
+        &enc::teleport(OTHER, 99.0),
+        1_360,
+    )
+    .unwrap();
+
+    assert!(
+        s.take_teleport_orders().is_empty(),
+        "no old-world order is owed an acknowledgment in the new scope"
+    );
+    assert!(
+        s.world().get(PLAYER).is_none(),
+        "the tail must not recreate our old entry"
+    );
+    assert!(s.world().get(OTHER).is_none(), "nor an old observer");
+
+    s.worldport_acknowledged();
+    let snap = s.export(1_500, 60).unwrap().unwrap();
+    assert_eq!(
+        snap.position.x, 10.0,
+        "NEW_WORLD's destination, not the stale teleport"
+    );
+    assert!(snap.visibility.guids.is_empty());
+}
+
+/// An order drained after the transfer would move the avatar back to the old world's pose, so
+/// NEW_WORLD drops what was queued before it.
+#[test]
+fn new_world_drops_a_teleport_order_queued_before_it() {
+    let mut s = SessionState::new();
+    s.start_session(PLAYER);
+    s.note_player_login();
+    s.reduce(
+        opcode::SMSG_LOGIN_VERIFY_WORLD,
+        &enc::verify_world(0, 1.0),
+        1_000,
+    )
+    .unwrap();
+    s.reduce(
+        opcode::MSG_MOVE_TELEPORT_ACK,
+        &enc::teleport_ack(PLAYER, 9, 2.0),
+        1_100,
+    )
+    .unwrap();
+    assert_eq!(s.take_teleport_orders().len(), 1, "the order was queued");
+
+    s.reduce(
+        opcode::MSG_MOVE_TELEPORT_ACK,
+        &enc::teleport_ack(PLAYER, 10, 3.0),
+        1_150,
+    )
+    .unwrap();
+    s.reduce(opcode::SMSG_NEW_WORLD, &enc::new_world(7, 10.0), 1_200)
+        .unwrap();
+    assert!(
+        s.take_teleport_orders().is_empty(),
+        "the old world's order is not acknowledged into the new one"
+    );
+}
+
+/// A retirement queued in one session is not carried into the next: after a reconnect the
+/// driver must not take the new publisher down for a transfer that already ended.
+#[test]
+fn a_reconnect_starts_with_no_old_scope_retirement() {
+    let mut s = SessionState::new();
+    s.start_session(PLAYER);
+    s.note_player_login();
+    s.reduce(
+        opcode::SMSG_LOGIN_VERIFY_WORLD,
+        &enc::verify_world(0, 1.0),
+        1_000,
+    )
+    .unwrap();
+    // The defensive map-mismatch path queues one...
+    s.reduce(
+        opcode::SMSG_LOGIN_VERIFY_WORLD,
+        &enc::verify_world(1, 2.0),
+        1_100,
+    )
+    .unwrap();
+    assert_eq!(
+        s.take_lifecycle().len(),
+        1,
+        "the mismatch queued a retirement"
+    );
+    // ...and a far transfer queues another the driver has not drained when the link dies.
+    s.reduce(opcode::SMSG_NEW_WORLD, &enc::new_world(7, 3.0), 1_200)
+        .unwrap();
+    s.finish_session();
+    s.start_session(PLAYER);
+    assert!(
+        s.take_lifecycle().is_empty(),
+        "the new epoch owns no old-scope retirement"
+    );
 }
