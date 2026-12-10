@@ -583,3 +583,11 @@ natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDA
 `CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
 packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
 was run, and live calendar/rune/vehicle checks remain owner-run.
+
+### F05 / ticket 25 — loaded spell outcome visibility (2026-12-10, Sol)
+
+This source-slice row refines F05 and the combat-log frame row; the fixed denominator is unchanged.
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Loaded hidden/unnamed damage and miss outcomes | PARTIAL; loaded-definition source gap closed | `fix/25-hidden-spell-outcomes`, `ui_script/wrath_combat_log_feed.rs`: retire Attributes 0x80/0x100 or unnamed rows before name waits; preserve the narrower outcome gate rather than cast-only restrictions. Two focused cases added, unrun locally; standalone rustfmt check only. Reference: preserved 12340 pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a, `UnitCombatLogSpellDamage` 0x00751C40 and `UnitCombatLogSpellMissed` 0x00751B80. Missing-catalog fallback remains a limit. Owner checks normal versus hidden results in stock log/filter/history. F05 remains PARTIAL. |

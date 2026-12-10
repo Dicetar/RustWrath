@@ -534,6 +534,14 @@ pub(crate) fn feed(
                 world.spell_damages.remove(index);
                 continue;
             }
+            if spells
+                .as_deref()
+                .and_then(|spells| spells.catalog.get(hit.spell_id))
+                .is_some_and(spell_is_unnamed_or_hidden)
+            {
+                world.spell_damages.remove(index);
+                continue;
+            }
             let source = endpoint_name(script, world, names.as_deref(), hit.attacker, ask);
             let target = endpoint_name(script, world, names.as_deref(), hit.target, ask);
             let timestamp = if hit.received_at > 0.0 {
@@ -1530,6 +1538,14 @@ pub(crate) fn feed(
                 world.spell_misses.remove(index);
                 continue;
             }
+            if spells
+                .as_deref()
+                .and_then(|spells| spells.catalog.get(hit.spell_id))
+                .is_some_and(spell_is_unnamed_or_hidden)
+            {
+                world.spell_misses.remove(index);
+                continue;
+            }
             let source = endpoint_name(script, world, names.as_deref(), hit.caster, ask);
             let target = endpoint_name(script, world, names.as_deref(), hit.target, ask);
             let timestamp = if hit.received_at > 0.0 {
@@ -1801,7 +1817,7 @@ fn spell_is_hidden_in_combat_log(def: &benilla_formats::SpellDisplay) -> bool {
         || def.attributes_ex4 & 1 != 0
 }
 
-/// The narrower gate `UnitCombatLogInstakill` and `UnitCombatLogDamageShield` use: a DBC row
+/// The narrower gate damage, miss, instakill and damage-shield outcomes use: a DBC row
 /// with `Attributes & 0x180` clear and a non-empty name. They do not apply the cast-line
 /// learn-spell/AttributesExD filters.
 fn spell_is_unnamed_or_hidden(def: &benilla_formats::SpellDisplay) -> bool {
@@ -3806,6 +3822,80 @@ mod tests {
         let args = spell_damage_args(10.0, &hit, "Firna", "Kobold Vermin", None);
         assert_eq!(args[1], ScriptValue::Str("DAMAGE_SPLIT".to_owned()));
         assert_eq!(args.len(), 20);
+    }
+
+    fn feed_damage_and_miss_with_definition(
+        display: benilla_formats::SpellDisplay,
+        unknown_caster: bool,
+    ) -> (i64, usize, u64) {
+        use bevy::ecs::system::RunSystemOnce;
+        let script = script_with_units();
+        script
+            .run(
+                r#"
+            Seen = 0
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            f:SetScript("OnEvent", function() Seen = Seen + 1 end)
+        "#,
+            )
+            .unwrap();
+        let mut view = WrathWorldView::default();
+        view.phase = Some(benilla_protocol_wrath::session::Phase::InWorld);
+        view.player_guid = 0x11;
+        view.session_epoch = 4;
+        view.world_generation = 5;
+        let mut damage = spell_damage_hit();
+        let mut miss = spell_miss_hit(1);
+        damage.target = 0x22;
+        miss.target = 0x22;
+        if unknown_caster {
+            damage.attacker = 0x99;
+            miss.caster = 0x99;
+        }
+        view.apply_spell_damage(damage, 4, 5, 97.0);
+        view.apply_spell_miss(miss, 4, 5, 97.0);
+        let mut app = App::new();
+        app.insert_resource(view)
+            .insert_resource(cast_spells([(133, display)]))
+            .insert_non_send_resource(script);
+        app.world_mut().run_system_once(feed).unwrap();
+        let view = app.world().resource::<WrathWorldView>();
+        let seen = app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<i64>("return Seen")
+            .unwrap();
+        (
+            seen,
+            view.spell_damages.len() + view.spell_misses.len(),
+            view.spell_damage_unresolved + view.spell_miss_unresolved,
+        )
+    }
+
+    #[test]
+    fn hidden_or_unnamed_spell_outcomes_retire_before_name_resolution() {
+        for (attributes, name) in [(0x80, "Hidden"), (0x100, "Hidden"), (0, "")] {
+            let mut display = cast_display(133, name);
+            display.attributes = attributes;
+            assert_eq!(
+                feed_damage_and_miss_with_definition(display, true),
+                (0, 0, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn cast_only_visibility_restrictions_do_not_hide_damage_or_miss_outcomes() {
+        let mut display = cast_display(133, "Visible outcome");
+        display.attributes_ex4 = 1;
+        display.effects[0] = 36;
+        assert!(spell_is_hidden_in_combat_log(&display));
+        assert!(!spell_is_unnamed_or_hidden(&display));
+        assert_eq!(
+            feed_damage_and_miss_with_definition(display, false),
+            (2, 0, 0)
+        );
     }
 
     /// A nonzero 0x250 row whose spell carries `AttributesEx3 & 0x8000` posts `RANGE_DAMAGE`
