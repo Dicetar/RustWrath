@@ -33,7 +33,7 @@ use super::server::SoulsLink;
 use super::targets::{attackable, Units};
 use super::{souls_on, ErControls, SoulsConfig, SoulsState};
 use crate::combat_mode::CombatModeView;
-use crate::creature_anim::{Casting, Wielded};
+use crate::creature_anim::{CastEvent, CastEventKind, Casting, Wielded};
 use crate::names::NameCache;
 use crate::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::player::Player;
@@ -562,8 +562,15 @@ pub(super) fn cast_slots(
     aim: (Units, RelationWorld, Res<Selection>),
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     scenery: bolts::Scenery,
+    mut cast_events: MessageReader<CastEvent>,
 ) {
     use benilla_app::live::{set_var, var, with_var};
+    // The server's refusals and interruptions of our own casts (read every frame).
+    let failed: Vec<(Entity, u32)> = cast_events
+        .read()
+        .filter(|event| matches!(event.kind, CastEventKind::Fail))
+        .map(|event| (event.entity, event.spell_id))
+        .collect();
     let (self_guid, names, net) = ids;
     // Read the server's lines in any mode: the slots are kept for when the mode comes on.
     let lines = with_var::<Vec<String>, _>(CAST_INBOX, std::mem::take);
@@ -627,6 +634,11 @@ pub(super) fn cast_slots(
     let mut er_cast = var(ER_CAST, ErCast::default());
     if er_cast.spell != 0 {
         let holding_it = cast_spell == Some(er_cast.spell) || channel == er_cast.spell;
+        // A stock cast the server refused or broke off plays no follow-through.
+        let broke = failed.contains(&(entity, er_cast.spell));
+        if broke && er_cast.stock && er_cast.released < 0.0 {
+            er_cast = ErCast::default();
+        }
         follow_stock_cast(&mut er_cast, holding_it, now);
         if rolled || er_cast.pose_at(now).is_none() {
             er_cast = ErCast::default();

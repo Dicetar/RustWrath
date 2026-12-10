@@ -459,4 +459,20 @@ addon(30, quick, 7, "RWCAST", "HIT\t4043309080\tCreature-77", quick)
 check("bolt_lands_at_once_with_s03_02", #quick._landed == 1 and quick._landed[1].target == foe
     and quick._landed[1].id == 116 and #quick._casts == 0)
 
+-- A slot follows its spell chain to the top rank known: at HELLO and when a rank is learnt.
+SPELLS[837] = { mask = 0x82, name = "Frostbolt" }
+RANKS[837] = { 116, 3 }
+local climber = player(57, { spells = { [116] = true } })
+SLOT_ROWS[57] = nil
+C.forget(climber)
+C.set_slot(climber, 1, 116)
+climber._spells[205] = true
+addon(30, climber, 7, "RWCAST", "HELLO", climber)
+local at_hello = C.slots(climber).spells[1]
+climber._spells[837] = true
+for i = #SENT, 1, -1 do SENT[i] = nil end
+EVENTS["player:44"](44, climber, 837)
+local resent = SENT[#SENT] and SENT[#SENT]:match("^RWCAST\tSLOTS") ~= nil
+check("a_slot_takes_the_top_rank_known", at_hello == 205 and C.slots(climber).spells[1] == 837 and resent)
+
 return table.concat(out, "\n")

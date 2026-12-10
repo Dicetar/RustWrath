@@ -81,6 +81,18 @@ the true projectile over a stock cast at the aim point.
   Agony, Exorcism, Starfire, Chain Lightning, Icy Touch, Fear) fly nothing visible at 30 yd/s.
   None of it seen in game; needs a client rebuild.
 
+## Semi-final polish (2026-12-10)
+
+- A slot follows its spell chain to the highest rank known (`C.upgrade_ranks`): at the client's
+  HELLO and on a learnt spell (Souls players only). A slot memorized at rank 1 used to stay rank 1
+  after levelling. Deployed live; Lua tests 37 pass.
+- The ER cast motion stops on the server's refusal or interruption of the stock cast
+  (`CastEvent` Fail on the player): a refused instant or an interrupted cast no longer plays its
+  follow-through. Needs the client rebuild.
+- Still rough: other players see the stock cast clip; a bolt the server refuses (a desync on cost
+  or cooldown) flies for show with no message; spells with no missile model fly invisibly; casts
+  started from the action bar (not the catalyst heavy) keep the stock clip.
+
 ## Polish pass (2026-12-10, after batch 2)
 
 - The spell cycle key is `T` (was Mouse4, which the weapon skills took). Claimed while the ER

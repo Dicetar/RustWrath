@@ -467,6 +467,31 @@ function C.learnable(player)
     return list
 end
 
+-- A slotted spell follows its chain to the highest rank the player knows: a slot memorized at
+-- Frostbolt rank 1 casts rank 4 once rank 4 is learnt. True when a slot changed (and is saved).
+function C.upgrade_ranks(player)
+    local s = C.slots(player)
+    local top = {} -- chain (first id, or the spell itself) -> the learnable rank
+    for _, id in ipairs(C.learnable(player)) do
+        local r = rank_of(id)
+        top[r and r[1] or id] = id
+    end
+    local changed = false
+    for i = 1, s.count do
+        local id = s.spells[i] or 0
+        local r = id ~= 0 and rank_of(id) or nil
+        local best = id ~= 0 and top[r and r[1] or id] or nil
+        if best and best ~= id then
+            s.spells[i] = best
+            changed = true
+        end
+    end
+    if changed then
+        save(player:GetGUIDLow(), s)
+    end
+    return changed
+end
+
 -- .memorize: the panel, at an innkeeper (Elden Ring's site of grace) and out of combat.
 local function at_inn(player)
     for _, creature in ipairs(player:GetCreaturesInRange(K.INN_RANGE) or {}) do
@@ -683,6 +708,7 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     end
     local verb, arg = tostring(msg):match("^(%u+)\t?(.*)$")
     if verb == "HELLO" then
+        C.upgrade_ranks(sender)
         C.send_slots(sender)
         -- A server with S03-01 holds a walking cast: the client walks instead of standing still.
         if sender.SetWalkCast then
@@ -796,7 +822,13 @@ RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
         C.send_slots(player)
     end
 end))
-RegisterPlayerEvent(EV.PLAYER_LEARN_SPELL, guarded("learn", function(_, player) C.invalidate(player) end))
+RegisterPlayerEvent(EV.PLAYER_LEARN_SPELL, guarded("learn", function(_, player)
+    C.invalidate(player)
+    -- A new rank of a slotted spell takes its slot (a Souls player only: bots learn in bulk).
+    if souls_on(player) and C.upgrade_ranks(player) then
+        C.send_slots(player)
+    end
+end))
 RegisterPlayerEvent(EV.PLAYER_KILL_CREATURE, guarded("kill", on_kill))
 RegisterPlayerEvent(EV.PLAYER_COMMAND, function(_, player, command)
     if player and tostring(command):lower():match("^%s*memori[sz]e%s*$") then
