@@ -52,3 +52,14 @@ Each entry says when it was parked, who sent it and why it waits.
 
 - **Summoned helpers.** Spirit-ash style summons, made by alchemy.
   Parked 2026-12-09, brainstorm. Waits: deferred in the brainstorm.
+
+## Nightfall expeditions
+
+Sent 2026-12-10 by the Nightfall expeditions planning session. Each waits as the "Later"
+section of the spec, docs/superpowers/specs/2026-12-10-nightfall-expeditions-design.md, puts it.
+
+- **Run HUD.** A client HUD for the run's timer and Nightfall meter. Today the run uses server
+  messages and raid warnings only.
+- **Nightfall in the open world.** A ring closes on a zone at night, creatures promote heavily,
+  and a Tyrant waits at the centre.
+- **Weekly seeded runs.** A fixed dungeon with fixed curses and blessings.
