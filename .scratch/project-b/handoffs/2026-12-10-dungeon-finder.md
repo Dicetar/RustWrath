@@ -66,6 +66,21 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   x1.5 on everything plus a catalyst roll in Souls mode. Numbers in its K table.
   Only random/seasonal Dungeon Finder runs pay (AzerothCore rewards only those).
 
+## Other loot and reward modules (checked, left as they are)
+
+- `mod-rdf-expansion.conf`: `RDF.Expansion = 2`, the Wrath default: each level band queues its own
+  random dungeon. `lfg_dungeon_rewards` holds Classic (258), Burning Crusade (259, 260), Lich King
+  (261, 262) and the four holiday bosses (285-288). The rewards Lua reads every row, so it pays in
+  every band.
+- `mod_dynamic_loot_rates.conf`: dungeon boss loot ×2 (`Dungeon.Rate.GroupAmount` and
+  `ReferencedAmount` 2; raids ×1). This covers "more drops from bosses" in any dungeon, LFG or not.
+  It doesn't overlap the Lua, which pays once at the end of a Dungeon Finder run.
+- `reward_system.conf`: one roll per hour online (`RewardTime = 1`, `MaxRoll = 1000`, rewards in
+  `acore_characters.reward_system`). It has nothing to do with dungeons.
+- AutoBalance `reward.enable = 1` (staged) adds an emblem per boss in levelled content. Together
+  with the loot ×2 and the end cache, a solo heroic now pays well. If it turns out too generous,
+  lower `GOLD_SHARE` and `GEAR_CHANCE` in the Lua's K table first; they reload live.
+
 ## Lock resets (owner picked: spawn Cromi, free)
 
 The installed instance-reset module's NPC, Cromi (creature 300000, free per
