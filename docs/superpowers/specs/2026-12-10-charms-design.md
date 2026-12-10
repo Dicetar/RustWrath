@@ -113,14 +113,41 @@ is uniform from half the top (rounded up) to the top. No stat repeats on one cha
 Specials do not scale with level: attunement 2-5, skill cost 5-12, skill cooldown 4-10,
 catalyst find 10-25, stance damage 3-8, wanderer gold 15-40.
 
-**Uniques** *(my call, names and mixes tunable)*:
+**Uniques** *(my call, names and mixes tunable)*. 113 of them (owner, 2026-12-10: "more unique
+effects, like 100 or more"). The first three are 861033-861035 in the main script:
 
 - **Tyrant's Heart**: all five primary stats, Critical Strike, stance damage, wanderer gold.
 - **Wanderer's Eye**: Stamina, Haste Rating, catalyst find, wanderer gold.
 - **Stormbound Sigil**: one random attunement, Spell Power, Attack Power, skill cost, skill
   cooldown.
 
-Unique stat values roll at the top of the level's range; specials at the top half of theirs.
+The other 110 (861100-861209) are data in `rustwrath_charms_uniques.lua`, in themed groups of
+ten: brutes, duelists, mages, healers, elemental relics, guardians, wanderer-hunters,
+weapon-skill relics, travellers, dark relics and legends. Each mixes up to five lines from the
+whole table, including effects that only uniques roll:
+
+| effect | how | range |
+|---|---|---|
+| Dodge, Parry, Block, Expertise, Armor Penetration, Resilience Rating | MOD_RATING aura | level-scaled, 12-14 at 80 |
+| Fire, Frost, Nature, Shadow, Arcane Resistance | MOD_RESISTANCE aura | level-scaled, 20 at 80 |
+| movement speed | MOD_INCREASE_SPEED aura | 2-5 % |
+| damage done | MOD_DAMAGE_PERCENT_DONE aura | 1-3 % |
+| less damage taken | MOD_DAMAGE_PERCENT_TAKEN aura (−1 a stack) | 1-3 % |
+| healing received | MOD_HEALING_PCT aura | 2-6 % |
+| maximum health | MOD_INCREASE_HEALTH_PERCENT aura | 1-4 % |
+| critical damage | MOD_CRIT_DAMAGE_BONUS aura | 2-6 % |
+| mounted speed, swim speed | speed auras | 4-10 %, 10-30 % |
+| health regeneration in combat | MOD_REGEN_DURING_COMBAT aura | 5-15 % |
+| health / mana on a kill | this script, every kill | 1-3 % / 1-4 % |
+| experience, reputation | `PLAYER_EVENT_ON_GIVE_XP`, `ON_REPUTATION_CHANGE` (gains only) | 3-8 % |
+| gold from every kill | this script: % of the creature's average gold | 5-15 % |
+
+Their aura spells are 861050-861069; the enchant rows continue the layout to 101617.
+`M.add_uniques` takes more entries (861100-861299) at any time; a new entry is a new item row,
+made live on the next load. Never renumber an entry: charms already found keep it.
+
+Unique stat values roll at the top of the level's range; percentages at the top half of theirs.
+A unique drop picks one the character does not already own (bags or bank).
 
 ## Drops
 
