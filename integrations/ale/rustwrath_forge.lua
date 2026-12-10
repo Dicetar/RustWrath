@@ -1,23 +1,29 @@
 --[[
 RustWrath crafting: the Work Panel's server side (docs/architecture/crafting-synthesis.md, ticket
-C01; cooking from docs/architecture/fishing-and-cooking.md, ticket K01). ALE (Eluna) Lua 5.2, live:
-no core rebuild, no restart. The Anvil ('/forge', the server's '.forge') for Blacksmithing, the
-Sewing Table ('/sew', '.sew') for Tailoring and the Cooking Fire ('/cook', '.cook') for Cooking;
-the rules themselves live in 'rustwrath_craft_core.lua' (global 'RustWrathCraftCore'), which must
-be in the same 'lua_scripts' folder (its name sorts first, so it loads first; nothing here touches
-it until a player uses the window, so a missing core is reported instead of breaking the load).
+C01; cooking from docs/architecture/fishing-and-cooking.md, ticket K01; leatherworking from
+docs/architecture/skinning-and-leatherworking.md, ticket LW01). ALE (Eluna) Lua 5.2, live: no core
+rebuild, no restart. The Anvil ('/forge', the server's '.forge') for Blacksmithing, the Sewing
+Table ('/sew', '.sew') for Tailoring, the Cooking Fire ('/cook', '.cook') for Cooking and the
+Tanning Rack ('/leather', '.leather') for Leatherworking; the rules themselves live in
+'rustwrath_craft_core.lua' (global 'RustWrathCraftCore'), which must be in the same 'lua_scripts'
+folder (its name sorts first, so it loads first; nothing here touches it until a player uses the
+window, so a missing core is reported instead of breaking the load).
 
-Each craft only brings its words: one name and one line of text for each of the core's sixteen
-shared action ids, the station, the chat text. A recipe has a level, a difficulty, a maximum
-quality, a durability and its ingredients; the work is a piece in progress (progress/quality/
-durability/focus/condition/rhythm/buffs, see the core) and the grade (Plain, Fine or Masterwork)
-is rolled at the end from the quality, exactly as the core says. A Fine or Masterwork piece of
-equipment carries the quality enchants in item enchantment slots 7+ (see "Crafted quality" below).
+Each craft only brings its words: one name, one line of text and one stock icon for each of the
+core's sixteen shared action ids, the station, the chat text. The icon rides on the action line
+(OPT), so the client keeps no per-craft table (it falls back to its own when the field is empty).
+A recipe has a level, a difficulty, a maximum quality, a durability and its ingredients; the work
+is a piece in progress (progress/quality/durability/focus/condition/rhythm/buffs, see the core) and
+the grade (Plain, Fine or Masterwork) is rolled at the end from the quality, exactly as the core
+says. A Fine or Masterwork piece of equipment carries the quality enchants in item enchantment
+slots 7+ (see "Crafted quality" below).
 
 A cooking dish has no stats to enchant, so its grades are separate item entries instead (see
 "Graded food" below): Plain gives the stock dish, Fine and Masterwork give "Fine <dish>" and
 "Masterwork <dish>" (862500+), and eating a graded dish makes the Well Fed it leads to 25% / 50%
-stronger (see "Well Fed"). Fine materials (F01's Fine fish, 862000+) raise the start quality and
+stronger (see "Well Fed"). The same rule covers any stackable LW01 makes: Light Leather's Fine
+and Masterwork grades give Fine Light Leather 863000 (SK01's row; the Masterwork two). Fine
+materials (F01's Fine fish, SK01's Fine Light Leather, 862000+/863000) raise the start quality and
 are used up before plain ones.
 
 A piece can also be started as Practice: the same panel with the same rules, but nothing is used
@@ -38,7 +44,9 @@ Client to server:
 Server to client:
   SHOW <craft>
   RECIPE <id> <craft> <name> <skill> <level> <difficulty> <max_quality> <durability> <makes>
-         <entry:count:have,...> <tier:mult,...>
+         <entry:count:have,...> <tier:mult,...> <entry:plain:fine,...>
+                                  (have counts plain + Fine; the last field is the split: what of
+                                  each material is held plain and what is its Fine entry)
   META <id> <can start 0/1> <reason> <can practice 0/1> <reason> <skill name>
   TIP <id> <craft title> <extra:entry:count,...>
   HINT <id> <hint>
@@ -48,8 +56,9 @@ Server to client:
         bright, brilliant, dim), rhythm, buffs as momentum,inspiration,steady_hands,spare,set_shape,
         fine chance %, masterwork chance %, base progress, base quality>
   OPT <action id> <name> <usable 0/1> <reason> <focus> <wear> <progress +> <quality +> <chance %>
-      <eff_p %> <eff_q %> <risky 0/1> <end on a hit> <end on a miss> <text>
-                                  (end: "", "done" or "fail"; one line per action, sixteen)
+      <eff_p %> <eff_q %> <risky 0/1> <end on a hit> <end on a miss> <text> <icon>
+                                  (end: "", "done" or "fail"; one line per action, sixteen; icon
+                                  is the craft's stock texture path, "" when it names none)
   OPT_END
   LOG <text>
   DONE <session> <ok 0/1> <grade or ""> <text>
@@ -95,22 +104,38 @@ local CRAFTS = {
         quit_text = "You walked away from the piece. The metal is lost.",
         hint = "Fill progress before durability runs out, or the piece is lost. Quality decides Fine and Masterwork.",
         actions = {
-            { id = "hammer", name = "Hammer Blow", text = "A plain, sure blow that moves the metal." },
-            { id = "heavy", name = "Heavy Blow", text = "Hits hard: much more progress, but it can glance off." },
-            { id = "measured", name = "Measured Blow", text = "A weighted blow that moves more metal for a little focus." },
-            { id = "polish", name = "Polish", text = "Works the surface toward a finer finish." },
-            { id = "fine_polish", name = "Fine Polish", text = "A longer, finer polish. Cheaper right after a Polish." },
-            { id = "risky_polish", name = "Risky Polish", text = "A fast, showy polish that can drag a flaw across the face." },
-            { id = "careful_polish", name = "Careful Polish", text = "Slow, exact work: gentler on the metal, harder on focus." },
-            { id = "masterstroke", name = "Masterstroke", text = "Spends your rhythm for one perfect pass." },
-            { id = "momentum", name = "Momentum", text = "Four steps of heavier blows: more progress each." },
-            { id = "inspiration", name = "Inspiration", text = "Four steps where every pass counts for more quality." },
-            { id = "steady_hands", name = "Steady Hands", text = "The next quality action counts double." },
-            { id = "set_shape", name = "Set the Shape", text = "Lays the last inch so a finishing blow lands it." },
-            { id = "temper", name = "Temper", text = "Reheats and works out small cracks: restores durability." },
-            { id = "spare", name = "Spare the Metal", text = "Four steps where the metal wears half as fast." },
-            { id = "second_wind", name = "Second Wind", text = "Bright or brilliant work steadies you: restores focus." },
-            { id = "watch", name = "Watch", text = "Do nothing: study the work and let a new condition come." },
+            { id = "hammer", name = "Hammer Blow", text = "A plain, sure blow that moves the metal.",
+              icon = "Interface\\Icons\\Spell_Holy_FistOfJustice" },
+            { id = "heavy", name = "Heavy Blow", text = "Hits hard: much more progress, but it can glance off.",
+              icon = "Interface\\Icons\\Spell_Nature_EarthQuake" },
+            { id = "measured", name = "Measured Blow", text = "A weighted blow that moves more metal for a little focus.",
+              icon = "Interface\\Icons\\Spell_Holy_BorrowedTime" },
+            { id = "polish", name = "Polish", text = "Works the surface toward a finer finish.",
+              icon = "Interface\\Icons\\Spell_Holy_HolyBolt" },
+            { id = "fine_polish", name = "Fine Polish", text = "A longer, finer polish. Cheaper right after a Polish.",
+              icon = "Interface\\Icons\\Spell_Holy_BorrowedTime" },
+            { id = "risky_polish", name = "Risky Polish", text = "A fast, showy polish that can drag a flaw across the face.",
+              icon = "Interface\\Icons\\Spell_Fire_Fire" },
+            { id = "careful_polish", name = "Careful Polish", text = "Slow, exact work: gentler on the metal, harder on focus.",
+              icon = "Interface\\Icons\\Spell_Frost_FrostBolt02" },
+            { id = "masterstroke", name = "Masterstroke", text = "Spends your rhythm for one perfect pass.",
+              icon = "Interface\\Icons\\Spell_Holy_Heal" },
+            { id = "momentum", name = "Momentum", text = "Four steps of heavier blows: more progress each.",
+              icon = "Interface\\Icons\\Ability_Rogue_Sprint" },
+            { id = "inspiration", name = "Inspiration", text = "Four steps where every pass counts for more quality.",
+              icon = "Interface\\Icons\\Spell_Holy_ArcaneIntellect" },
+            { id = "steady_hands", name = "Steady Hands", text = "The next quality action counts double.",
+              icon = "Interface\\Icons\\Spell_Nature_Rejuvenation" },
+            { id = "set_shape", name = "Set the Shape", text = "Lays the last inch so a finishing blow lands it.",
+              icon = "Interface\\Icons\\Spell_Nature_EarthBind" },
+            { id = "temper", name = "Temper", text = "Reheats and works out small cracks: restores durability.",
+              icon = "Interface\\Icons\\Spell_Fire_Fire" },
+            { id = "spare", name = "Spare the Metal", text = "Four steps where the metal wears half as fast.",
+              icon = "Interface\\Icons\\Spell_Nature_Thorns" },
+            { id = "second_wind", name = "Second Wind", text = "Bright or brilliant work steadies you: restores focus.",
+              icon = "Interface\\Icons\\Spell_Nature_Regeneration" },
+            { id = "watch", name = "Watch", text = "Do nothing: study the work and let a new condition come.",
+              icon = "Interface\\Icons\\Spell_Holy_PrayerOfHealing" },
         },
     },
     tailor = {
@@ -125,22 +150,38 @@ local CRAFTS = {
         quit_text = "You set the work aside. The linen is lost.",
         hint = "Close the seam before the cloth wears through, or it tears. Quality decides Fine and Masterwork.",
         actions = {
-            { id = "hammer", name = "Running Stitch", text = "Quick, even stitches along the seam." },
-            { id = "heavy", name = "Long Stitch", text = "Covers twice the seam and strains the cloth twice as hard. It can pucker." },
-            { id = "measured", name = "Backstitch", text = "A locked, careful run: more seam for a little patience." },
-            { id = "polish", name = "Press", text = "A warm iron flattens the work and squares the edges." },
-            { id = "fine_polish", name = "Fine Needlework", text = "Tiny hidden stitches for a tailored fit. Cheaper right after a Press." },
-            { id = "risky_polish", name = "Hasty Hem", text = "Fast, showy stitching that can pull the whole seam crooked." },
-            { id = "careful_polish", name = "Tailored Seam", text = "Slow, exact stitching that barely strains the cloth." },
-            { id = "masterstroke", name = "Finishing Touch", text = "Spends your rhythm for one perfect flourish." },
-            { id = "momentum", name = "Steady Pace", text = "Four steps of quicker work: more seam each stitch." },
-            { id = "inspiration", name = "Pattern Sense", text = "Four steps where every stitch counts for more fit." },
-            { id = "steady_hands", name = "Sure Hands", text = "The next stitch counts double for fit." },
-            { id = "set_shape", name = "Set the Cut", text = "Lays out the last inch so a finishing stitch lands it." },
-            { id = "temper", name = "Mend and Patch", text = "Closes small tears: restores cloth." },
-            { id = "spare", name = "Spare the Cloth", text = "Four steps where the cloth wears half as fast." },
-            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores patience." },
-            { id = "watch", name = "Wait and See", text = "Do nothing: let the work settle and a new condition come." },
+            { id = "hammer", name = "Running Stitch", text = "Quick, even stitches along the seam.",
+              icon = "Interface\\Icons\\Trade_Tailoring" },
+            { id = "heavy", name = "Long Stitch", text = "Covers twice the seam and strains the cloth twice as hard. It can pucker.",
+              icon = "Interface\\Icons\\INV_Misc_Thread_01" },
+            { id = "measured", name = "Backstitch", text = "A locked, careful run: more seam for a little patience.",
+              icon = "Interface\\Icons\\INV_Misc_ClothScrap_01" },
+            { id = "polish", name = "Press", text = "A warm iron flattens the work and squares the edges.",
+              icon = "Interface\\Icons\\INV_Misc_ClothScrap_05" },
+            { id = "fine_polish", name = "Fine Needlework", text = "Tiny hidden stitches for a tailored fit. Cheaper right after a Press.",
+              icon = "Interface\\Icons\\INV_Misc_ClothScrap_03" },
+            { id = "risky_polish", name = "Hasty Hem", text = "Fast, showy stitching that can pull the whole seam crooked.",
+              icon = "Interface\\Icons\\INV_Misc_ClothScrap_04" },
+            { id = "careful_polish", name = "Tailored Seam", text = "Slow, exact stitching that barely strains the cloth.",
+              icon = "Interface\\Icons\\INV_Misc_ClothScrap_02" },
+            { id = "masterstroke", name = "Finishing Touch", text = "Spends your rhythm for one perfect flourish.",
+              icon = "Interface\\Icons\\INV_Shirt_03" },
+            { id = "momentum", name = "Steady Pace", text = "Four steps of quicker work: more seam each stitch.",
+              icon = "Interface\\Icons\\INV_Boots_Cloth_01" },
+            { id = "inspiration", name = "Pattern Sense", text = "Four steps where every stitch counts for more fit.",
+              icon = "Interface\\Icons\\INV_Pants_Cloth_02" },
+            { id = "steady_hands", name = "Sure Hands", text = "The next stitch counts double for fit.",
+              icon = "Interface\\Icons\\INV_Gauntlets_04" },
+            { id = "set_shape", name = "Set the Cut", text = "Lays out the last inch so a finishing stitch lands it.",
+              icon = "Interface\\Icons\\INV_Chest_Cloth_01" },
+            { id = "temper", name = "Mend and Patch", text = "Closes small tears: restores cloth.",
+              icon = "Interface\\Icons\\INV_Misc_Bandage_01" },
+            { id = "spare", name = "Spare the Cloth", text = "Four steps where the cloth wears half as fast.",
+              icon = "Interface\\Icons\\INV_Misc_WartornScrap_Cloth" },
+            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores patience.",
+              icon = "Interface\\Icons\\Spell_Nature_Rejuvenation" },
+            { id = "watch", name = "Wait and See", text = "Do nothing: let the work settle and a new condition come.",
+              icon = "Interface\\Icons\\Spell_Holy_PrayerOfHealing" },
         },
     },
     cook = {
@@ -155,26 +196,92 @@ local CRAFTS = {
         quit_text = "You took the pan off the fire. The food is lost.",
         hint = "Cook it through before the dish burns, or it is lost. Quality decides Fine and Masterwork, which are graded dishes.",
         actions = {
-            { id = "hammer", name = "Sear", text = "A hot, quick sear that moves the dish along." },
-            { id = "heavy", name = "Flash Fry", text = "Very fast cooking: far more progress, but it can catch and burn." },
-            { id = "measured", name = "Simmer", text = "A steady simmer that moves the dish more for a little focus." },
-            { id = "polish", name = "Season", text = "Tastes and adjusts the dish toward a finer finish." },
-            { id = "fine_polish", name = "Fine Seasoning", text = "A careful, layered seasoning. Cheaper right after a Season." },
-            { id = "risky_polish", name = "Flambé", text = "A showy flare of heat that can scorch the whole pan." },
-            { id = "careful_polish", name = "Baste", text = "Slow, even basting: gentler on the dish, harder on focus." },
-            { id = "masterstroke", name = "Chef's Touch", text = "Spends your rhythm for one perfect adjustment." },
-            { id = "momentum", name = "Stoke the Fire", text = "Four steps of a hotter fire: more progress each." },
-            { id = "inspiration", name = "Taste and Adjust", text = "Four steps where every taste counts for more quality." },
-            { id = "steady_hands", name = "Steady Hand", text = "The next seasoning counts double." },
-            { id = "set_shape", name = "Plate It", text = "Sets the last garnish so a finishing touch lands it." },
-            { id = "temper", name = "Cool the Pan", text = "Lifts the pan from the heat and works out small burns: restores durability." },
-            { id = "spare", name = "Low Heat", text = "Four steps where the dish wears half as fast." },
-            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores focus." },
-            { id = "watch", name = "Let It Rest", text = "Do nothing: let the dish settle and a new condition come." },
+            { id = "hammer", name = "Sear", text = "A hot, quick sear that moves the dish along.",
+              icon = "Interface\\Icons\\Spell_Fire_Fire" },
+            { id = "heavy", name = "Flash Fry", text = "Very fast cooking: far more progress, but it can catch and burn.",
+              icon = "Interface\\Icons\\Spell_Fire_FlameBolt" },
+            { id = "measured", name = "Simmer", text = "A steady simmer that moves the dish more for a little focus.",
+              icon = "Interface\\Icons\\INV_Misc_Cauldron_Fire" },
+            { id = "polish", name = "Season", text = "Tastes and adjusts the dish toward a finer finish.",
+              icon = "Interface\\Icons\\INV_Holiday_TOW_SpiceBowl" },
+            { id = "fine_polish", name = "Fine Seasoning", text = "A careful, layered seasoning. Cheaper right after a Season.",
+              icon = "Interface\\Icons\\INV_Misc_Bowl_01" },
+            { id = "risky_polish", name = "Flambé", text = "A showy flare of heat that can scorch the whole pan.",
+              icon = "Interface\\Icons\\Spell_Fire_FlameShock" },
+            { id = "careful_polish", name = "Baste", text = "Slow, even basting: gentler on the dish, harder on focus.",
+              icon = "Interface\\Icons\\INV_Misc_Food_01" },
+            { id = "masterstroke", name = "Chef's Touch", text = "Spends your rhythm for one perfect adjustment.",
+              icon = "Interface\\Icons\\INV_Misc_Food_123_Roast" },
+            { id = "momentum", name = "Stoke the Fire", text = "Four steps of a hotter fire: more progress each.",
+              icon = "Interface\\Icons\\Spell_Fire_Fireball02" },
+            { id = "inspiration", name = "Taste and Adjust", text = "Four steps where every taste counts for more quality.",
+              icon = "Interface\\Icons\\INV_Misc_Food_02" },
+            { id = "steady_hands", name = "Steady Hand", text = "The next seasoning counts double.",
+              icon = "Interface\\Icons\\INV_Misc_Food_66" },
+            { id = "set_shape", name = "Plate It", text = "Sets the last garnish so a finishing touch lands it.",
+              icon = "Interface\\Icons\\INV_Misc_Food_117_HeartySoup" },
+            { id = "temper", name = "Cool the Pan", text = "Lifts the pan from the heat and works out small burns: restores durability.",
+              icon = "Interface\\Icons\\INV_Drink_05" },
+            { id = "spare", name = "Low Heat", text = "Four steps where the dish wears half as fast.",
+              icon = "Interface\\Icons\\INV_Misc_Cauldron_Frost" },
+            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores focus.",
+              icon = "Interface\\Icons\\Spell_Holy_Renew" },
+            { id = "watch", name = "Let It Rest", text = "Do nothing: let the dish settle and a new condition come.",
+              icon = "Interface\\Icons\\INV_Misc_PocketWatch_02" },
+        },
+    },
+    -- Leatherworking (LW01, docs/architecture/skinning-and-leatherworking.md): the Tanning Rack.
+    -- Stock Leatherworking needs no station (like Sewing), so this craft has no focus and starts
+    -- anywhere. Its Fine material is Fine Light Leather 863000 (SK01's row), the Fine grade of its
+    -- own Light Leather.
+    leather = {
+        id = "leather", title = "The Tanning Rack", tag = "|cffc88a4a[Leather]|r ", mail_from = "The Tanning Rack",
+        command = "leather", skill_id = 165, skill_name = "Leatherworking",
+        focus = nil, -- leatherworking needs no station
+        station_text = "",
+        act_station_text = "",
+        start_text = "The hide is on the rack.",
+        busy_text = "Finish the piece on the rack first.",
+        fail_text = "The leather split. The hide is lost.",
+        quit_text = "You left the hide on the rack. The hide is lost.",
+        hint = "Close the stitching before the leather splits, or it is lost. Quality decides Fine and Masterwork, which are graded leather.",
+        actions = {
+            { id = "hammer", name = "Stitch", text = "A plain, sure stitch that works the hide.",
+              icon = "Interface\\Icons\\Trade_LeatherWorking" },
+            { id = "heavy", name = "Heavy Stitch", text = "Bites through twice the leather at once, but it can tear out.",
+              icon = "Interface\\Icons\\INV_Misc_LeatherScrap_01" },
+            { id = "measured", name = "Saddle Stitch", text = "A long, doubled stitch that moves more of the hide for a little focus.",
+              icon = "Interface\\Icons\\INV_Misc_LeatherScrap_02" },
+            { id = "polish", name = "Burnish", text = "Smooths and works the surface toward a finer finish.",
+              icon = "Interface\\Icons\\INV_Misc_LeatherScrap_03" },
+            { id = "fine_polish", name = "Fine Burnish", text = "A slow, glowing rub. Cheaper right after a Burnish.",
+              icon = "Interface\\Icons\\INV_Misc_LeatherScrap_04" },
+            { id = "risky_polish", name = "Quick Tool", text = "A fast pass of the tool that can score right across the piece.",
+              icon = "Interface\\Icons\\INV_Weapon_ShortBlade_01" },
+            { id = "careful_polish", name = "Careful Tooling", text = "Slow, exact tooling: gentler on the hide, harder on focus.",
+              icon = "Interface\\Icons\\INV_Misc_LeatherScrap_05" },
+            { id = "masterstroke", name = "Master's Mark", text = "Spends your rhythm for one perfect stamp.",
+              icon = "Interface\\Icons\\INV_Misc_Pelt_Bear_01" },
+            { id = "momentum", name = "Work the Hide", text = "Four steps of working the leather: more progress each.",
+              icon = "Interface\\Icons\\INV_Misc_Pelt_01" },
+            { id = "inspiration", name = "Eye for Grain", text = "Four steps where you read the grain and every pass counts for more.",
+              icon = "Interface\\Icons\\INV_Misc_Eye_01" },
+            { id = "steady_hands", name = "Firm Grip", text = "The next finishing pass counts double.",
+              icon = "Interface\\Icons\\INV_Gauntlets_05" },
+            { id = "set_shape", name = "Cut to Pattern", text = "Cuts the last piece to the pattern so a finishing pass lands it.",
+              icon = "Interface\\Icons\\INV_Weapon_ShortBlade_04" },
+            { id = "temper", name = "Oil the Leather", text = "Works oil into small cracks: restores durability.",
+              icon = "Interface\\Icons\\INV_Potion_01" },
+            { id = "spare", name = "Spare the Hide", text = "Four steps where the leather wears half as fast.",
+              icon = "Interface\\Icons\\INV_Misc_Pelt_Bear_Ruin_01" },
+            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores focus.",
+              icon = "Interface\\Icons\\Spell_Nature_Regeneration" },
+            { id = "watch", name = "Let It Rest", text = "Do nothing: let the leather settle and a new condition come.",
+              icon = "Interface\\Icons\\INV_Misc_PocketWatch_01" },
         },
     },
 }
-local CRAFT_ORDER = { "smith", "tailor", "cook" }
+local CRAFT_ORDER = { "smith", "tailor", "cook", "leather" }
 for _, c in pairs(CRAFTS) do
     c.action = {}
     for _, a in ipairs(c.actions) do
@@ -183,14 +290,18 @@ for _, c in pairs(CRAFTS) do
 end
 
 -- Fine materials (docs/architecture/fishing-and-cooking.md, the table both scripts share): the
--- base fish -> its Fine entry. F01 writes the fish rows (862000-862499); FINE_ENTRY only names
--- them, so a Fine entry that does not exist yet simply counts as zero (the plain fish is used).
+-- base item -> its Fine entry. F01 writes the fish rows (862000-862499) and SK01 the leather ones
+-- (863000-863004); FINE_ENTRY only names them, so a Fine entry that does not exist yet simply
+-- counts as zero (the plain item is used).
 -- 862000 + n, in the design's order: 0 Raw Brilliant Smallfish, 1 Raw Longjaw Mud Snapper,
--- 2 Raw Bristle Whisker Catfish, 3+ more as recipes need them.
+-- 2 Raw Bristle Whisker Catfish, 3+ more as recipes need them. The leather block is the same table
+-- from skinning-and-leatherworking.md: Light Leather 2318 -> 863000 (Fine Light Leather), which is
+-- also the Fine material the two leather pieces take.
 local FINE_ENTRY = {
     [6291] = 862000, -- Raw Brilliant Smallfish -> Fine Raw Brilliant Smallfish
     [6289] = 862001, -- Raw Longjaw Mud Snapper -> Fine Raw Longjaw Mud Snapper
     [6308] = 862002, -- Raw Bristle Whisker Catfish -> Fine Raw Bristle Whisker Catfish
+    [2318] = 863000, -- Light Leather -> Fine Light Leather (SK01)
 }
 
 -- The recipes. 'needs': { entry, count }; a base entry in FINE_ENTRY also accepts its Fine entry,
@@ -269,8 +380,54 @@ local RECIPES = {
             { name = "Masterwork", entry = 862522, food_mult = 1.5, extra = { { 862522, 1 } } },
         },
     },
+    -- Leatherworking (LW01). Stock counts from Spell.dbc 12340 (Reagent_1/ReagentCount_1) and the
+    -- learn rank from SkillLineAbility.dbc's MinSkillLineRank (skill line 165) of the stock recipe
+    -- spells, read through the repo's MPQ reader (see the handoff note for the rows):
+    --   2881 Light Leather            <- Ruined Leather Scraps 2934 x3, makes 2318, rank 1
+    --   2149 Handstitched Leather Boots<- Light Leather 2318 x2 + Coarse Thread 2320 x1, makes 2302, rank 1
+    --   3756 Embossed Leather Gloves  <- Light Leather 2318 x3 + Coarse Thread 2320 x2, makes 4239, rank 1
+    -- The three are short crafts at low skill, as the cooking dishes are: at Leatherworking 1 the
+    -- core gives base progress 20 and base quality 16. Light Leather is a stackable, so its grades
+    -- are separate entries (the graded-stackables rule): Plain gives 2318, Fine and Masterwork give
+    -- Fine Light Leather 863000 (SK01's row) and a Masterwork gives two of them. The two pieces of
+    -- gear keep their grade in the slot-7 quality enchant like the vest, and take Fine Light Leather
+    -- (863000) as their Fine material.
+    light = {
+        id = "light", craft = "leather", name = "Light Leather", skill = 1,
+        level = 1, difficulty = 40, max_quality = 80, durability = 50,
+        needs = { { 2934, 3 } }, -- Ruined Leather Scraps
+        makes = 2318, -- Light Leather
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", entry = 863000 },
+            -- A Masterwork is two Fine Light Leather, as a Masterwork dish is two servings.
+            { name = "Masterwork", entry = 863000, extra = { { 863000, 1 } } },
+        },
+    },
+    boots = {
+        id = "boots", craft = "leather", name = "Handstitched Leather Boots", skill = 1,
+        level = 1, difficulty = 50, max_quality = 100, durability = 60,
+        needs = { { 2318, 2 }, { 2320, 1 } }, -- Light Leather, Coarse Thread
+        makes = 2302, -- Handstitched Leather Boots
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", mult = 1.25 },
+            { name = "Masterwork", mult = 1.5 },
+        },
+    },
+    gloves = {
+        id = "gloves", craft = "leather", name = "Embossed Leather Gloves", skill = 1,
+        level = 1, difficulty = 60, max_quality = 120, durability = 70,
+        needs = { { 2318, 3 }, { 2320, 2 } }, -- Light Leather, Coarse Thread
+        makes = 4239, -- Embossed Leather Gloves
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", mult = 1.25 },
+            { name = "Masterwork", mult = 1.5 },
+        },
+    },
 }
-local RECIPE_ORDER = { "girdle", "vest", "brilliant", "longjaw", "wolfmeat" }
+local RECIPE_ORDER = { "girdle", "vest", "brilliant", "longjaw", "wolfmeat", "light", "boots", "gloves" }
 
 local function log(text)
     PrintInfo("[rustwrath_forge] " .. text)
@@ -675,19 +832,30 @@ local function ensure_quality()
         #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
+-- The item a tier makes: its graded entry when the tier names one and that row is live, else the
+-- recipe's own item. A graded row that is not live (the rw_native bridge or the row copy failed, or
+-- the owning script has not written it yet) never becomes an undeliverable piece: the plain item is
+-- given instead and the log names it. No server calls: the tests call it.
+local function tier_entry(r, tier)
+    local entry = tier.entry
+    if not entry then
+        return r.makes
+    end
+    if GetItemTemplate(entry) then
+        return entry
+    end
+    PrintInfo(string.format("[rustwrath_forge] graded item %d is not live: %s is given instead",
+        entry, r.id))
+    return r.makes
+end
+
 -- Puts the finished piece in the bags: a graded food's own entry when its tier names one, else
 -- the recipe's item, with its grade's quality enchants for equipment: the first five in slots 7-11
 -- (the grade reads slot 7), any more as affixes when this build has Item:AddAffix, so there is no
--- line cap. False when the bags are full (nothing given; the caller keeps the piece owed).
-local function give_piece(player, r, tier)
-    local entry = tier.entry or r.makes
-    if tier.entry and not GetItemTemplate(entry) then
-        -- The graded row was not made live (the rw_native bridge or the row copy failed): give
-        -- the stock dish rather than a piece that can never be delivered. The log names it.
-        PrintInfo(string.format("[rustwrath_forge] graded item %d is not live: %s is given instead",
-            entry, r.id))
-        entry = r.makes
-    end
+-- line cap. False when the bags are full (nothing given; the caller keeps the piece owed). 'entry'
+-- is 'tier_entry(r, tier)' when the caller already resolved it (settle does, so the log says it once).
+local function give_piece(player, r, tier, entry)
+    entry = entry or tier_entry(r, tier)
     local item = player:AddItem(entry, 1)
     if not item then
         return false
@@ -951,7 +1119,11 @@ local function ensure_food()
             well_fed, food_spell = well_fed_of(r.makes)
         end
         for _, tier in ipairs(r.tiers) do
-            if tier.entry then
+            -- Only the dishes' rows are this script's own (862500-862999). The leather band
+            -- (863000+) belongs to rustwrath_skinning.lua (SK01): the forge names 863000 in
+            -- FINE_ENTRY and in Light Leather's tiers, and gives the plain leather when the row
+            -- is not live, but never writes or binds a row it does not own.
+            if tier.entry and r.craft == "cook" then
                 tier.well_fed = well_fed
                 tier.food_spell = food_spell
                 if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. tier.entry) then
@@ -1167,6 +1339,18 @@ local function material_count(player, need)
     return n
 end
 
+-- What of each need is held plain and what of its Fine entry (the RECIPE line's last field):
+-- { { entry, plain, fine }, ... }. The page shows "N + M Fine"; the count that decides whether
+-- the recipe can start is 'material_count' (plain + Fine together).
+local function material_split(player, recipe)
+    local list = {}
+    for _, need in ipairs(recipe.needs) do
+        local fine = fine_entry_of(need[1])
+        list[#list + 1] = { need[1], have(player, need[1]), fine and have(player, fine) or 0 }
+    end
+    return list
+end
+
 -- How many of each need went in Fine: what the player holds of the Fine entry, up to the need.
 -- The server counts them itself (a START claim cannot raise the start quality), and the Fine item
 -- is used up before the plain one.
@@ -1229,15 +1413,19 @@ end
 -- Masterwork extras (TIP) and the hint (HINT).
 local function send_recipe(player, r)
     local c = craft_of(r)
-    local needs, tiers = {}, {}
+    local needs, tiers, split = {}, {}, {}
     for _, need in ipairs(r.needs) do
         needs[#needs + 1] = need[1] .. ":" .. need[2] .. ":" .. material_count(player, need)
+    end
+    for _, part in ipairs(material_split(player, r)) do
+        split[#split + 1] = table.concat(part, ":")
     end
     for _, t in ipairs(r.tiers) do
         tiers[#tiers + 1] = t.name .. ":" .. tostring(t.mult or 1)
     end
     panel(player, table.concat({ "RECIPE", r.id, c.id, plain(r.name, 34), r.skill, r.level, r.difficulty,
-        r.max_quality, r.durability, r.makes, table.concat(needs, ","), table.concat(tiers, ",") }, "\t"))
+        r.max_quality, r.durability, r.makes, table.concat(needs, ","), table.concat(tiers, ","),
+        table.concat(split, ",") }, "\t"))
     local problem = start_problem(player, r, false)
     local practice_problem = start_problem(player, r, true)
     panel(player, table.concat({ "META", r.id, problem and 0 or 1, plain(problem or "", 40),
@@ -1255,11 +1443,15 @@ end
 local function send_state(player, st)
     local r = RECIPES[st.recipe]
     panel(player, table.concat({ "STATE", st.sid, st.turn, r.id, st.practice and 1 or 0, core().encode(st) }, "\t"))
+    local c = craft_of(r)
     for _, o in ipairs(options_of(st)) do
+        -- The icon is this craft's own stock texture for the action (the craft's 'actions'), so the
+        -- window needs no per-craft table; the client falls back to its own when the field is empty.
+        local a = c.action[o.id]
         panel(player, table.concat({ "OPT", o.id, plain(o.name, 34), o.usable and 1 or 0,
             plain(o.reason or "", 44), o.focus or 0, o.wear or 0, o.progress or 0, o.quality or 0,
             o.chance or 100, o.eff_p or 0, o.eff_q or 0, o.risky and 1 or 0, o.end_hit or "", o.end_miss or "",
-            plain(o.text, 96) }, "\t"))
+            plain(o.text, 96), (a and a.icon) or "" }, "\t"))
     end
     panel(player, "OPT_END")
 end
@@ -1287,25 +1479,29 @@ local function settle(player, st)
         else
             local tier = tier_of(r, grade)
             st.tier = grade
-            local names = { item_name(tier.entry or r.makes) }
+            -- The rated entry once: an extra that names the piece itself (a second serving, a second
+            -- Fine Light Leather) follows it, so a row that is not live falls back for both.
+            local made = tier_entry(r, tier)
+            local names = { item_name(made) }
             for _, g in ipairs(tier.extra or {}) do
                 -- A count that is not one reads as "2 Copper Bar"; one more of the piece itself
                 -- reads as "1 Masterwork Brilliant Smallfish" rather than the name twice.
-                local count = (g[2] > 1 or g[1] == (tier.entry or r.makes)) and (g[2] .. " ") or ""
-                names[#names + 1] = count .. item_name(g[1])
+                local entry = g[1] == tier.entry and made or g[1]
+                local count = (g[2] > 1 or entry == made) and (g[2] .. " ") or ""
+                names[#names + 1] = count .. item_name(entry)
             end
             d = { ok = true, grade = grade, text = grade .. " work: " .. table.concat(names, " and ") .. "." }
             SETTLED[st.sid] = d
             save(st, guid) -- the end is written before anything is given
             SESSION[guid] = nil
-            if not give_piece(player, r, tier) then
+            if not give_piece(player, r, tier, made) then
                 -- Full bags: the piece waits, owed, until there is room (deliver_owed).
                 st.status = "owed"
                 save(st, guid)
                 d.text = d.text .. " " .. OWED_TEXT
             end
             for _, g in ipairs(tier.extra or {}) do
-                give(player, c, g[1], g[2])
+                give(player, c, g[1] == tier.entry and made or g[1], g[2])
             end
             if player:HasSkill(c.skill_id)
                 and player:GetSkillValue(c.skill_id) < player:GetMaxSkillValue(c.skill_id) then
@@ -1602,7 +1798,8 @@ RustWrathForge = {
     roll = default_roll,
     sessions = SESSION, settled = SETTLED, settle = settle,
     quality = QUALITY, quality_effects = quality_effects, quality_ids = QUALITY_IDS, stored_bump = stored_bump,
-    ensure_quality = ensure_quality, give_piece = give_piece,
+    ensure_quality = ensure_quality, give_piece = give_piece, tier_entry = tier_entry,
+    material_split = material_split,
     dishes = DISH, food_sql = food_sql, food_description = food_description, well_fed_of = well_fed_of,
     ensure_food = ensure_food, boosted_amount = boosted_amount, pending = PENDING, boosted = BOOSTED,
     dish_used = on_dish_used,
