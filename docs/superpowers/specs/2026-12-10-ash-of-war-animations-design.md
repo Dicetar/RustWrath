@@ -103,10 +103,14 @@ Endure (700) reaches only 12 weapon-and-grip pairs.
 
 - Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
   no hit.
-- Arts with no clips in any unpacked pack: Square Off (115), Charge Forth (105), Stamp (106),
-  Piercing Fang, Giant Hunt, Ice Spear, Storm Assault, Bloody Slash and about 25 more. They are
-  most likely in `chr/c0000_a7x` and `c0000_a8x`, which were never unpacked. That is an owner
-  UXM step; then add the packs to `SKILL_PACK` and the arts to `ARTS`.
+- Arts with no clips: Square Off (115), Charge Forth (105), Stamp (106), Piercing Fang, Giant
+  Hunt, Ice Spear, Storm Assault, Bloody Slash and about 25 more.
+  - None of Elden Ring's 14 player packs in `er-files/chr` has a TAE or clips for them. The game
+    has no `c0000_a7x` or `a8x` pack.
+  - The next lead (ash-catalogue session) is the player HKS (`action/script/c0000.hks`) and
+    `chr/c0000.behbnd.dcx`, neither of them unpacked yet.
+  - Once their clips are found, the pack goes in `SKILL_PACK`. The arts are picked up from the
+    catalogue by themselves.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
 - Follow-ups and holds: the kit has `Skill<art>Follow` and the `…Release` tails, but the skill key
