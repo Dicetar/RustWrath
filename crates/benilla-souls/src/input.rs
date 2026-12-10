@@ -737,7 +737,11 @@ pub(super) fn souls_input(
         souls.sprinting = true;
         souls.dodge_sprinted = true;
     }
-    if souls.sprinting && (!dodge_held || !moving_now || !features.sprint || !may_sprint) {
+    // The player's own cast ends a sprint too ([`super::catalyst`]).
+    let cast_now = super::catalyst::casting();
+    if souls.sprinting
+        && (!dodge_held || !moving_now || !features.sprint || !may_sprint || cast_now)
+    {
         info!(
             "souls: sprint ends (dodge held {dodge_held}, moving {moving_now}, on {})",
             features.sprint
@@ -938,7 +942,7 @@ pub(super) fn souls_input(
             }
             None => Some(stock_press(Press::Dodge)),
         }
-    } else if input.just_pressed(binds.heavy) && super::catalyst::wants_cast() {
+    } else if features.heavy && input.just_pressed(binds.heavy) && super::catalyst::wants_cast() {
         // A catalyst in hand and a spell in the selected slot: the heavy casts it
         // ([`super::catalyst`]). Sent even on a cooldown (the server says so); no kit heavy
         // starts in its place.

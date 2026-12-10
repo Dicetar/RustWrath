@@ -6,7 +6,7 @@
 //! spell's own cast time, cost, cooldown and effect. The slots are the server's
 //! (`rustwrath_souls_catalysts.lua`, prefix `RWCAST`): it sends `SLOTS <count> <selected>
 //! <catalyst> <id:kind,...>` and `WALKCAST <0|1>`, and stores the selection the cycle key
-//! (`[live] spell_cycle_key`, Mouse4) sends as `SELECT <n>`. The UI layer draws the slot
+//! (`[live] spell_cycle_key`, `T`) sends as `SELECT <n>`. The UI layer draws the slot
 //! (`SpellSlots.xml`) from the same lines.
 //!
 //! Souls rules on top of the cast: a roll cancels it ([`super::input`] raises
@@ -33,7 +33,6 @@ use crate::query_cache::Ask;
 use crate::target::{RelationWorld, Selection};
 use crate::ui_script::UiKeyboardCapture;
 use benilla_app::souls::bolts;
-use benilla_app::souls::config::SoulsKey;
 use benilla_app::souls::server::{CAST_INBOX, CAST_PREFIX, FORCE_WALK};
 
 /// The live-store names this module and its neighbours share.
@@ -56,6 +55,8 @@ const MAX_SLOTS: u8 = 10;
 /// A ground spell with no unit chosen lands where the camera's line meets the scenery, within
 /// this many yards of the camera.
 const GROUND_REACH_YARDS: f32 = 45.0;
+/// A cast with nobody or nowhere to take it flashes the stamina bar this long, as a refused press.
+const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// `ItemClass` weapon, subclasses staff and wand.
 const WEAPON: u8 = 2;
 const STAFF: u8 = 10;
@@ -247,7 +248,8 @@ pub(super) fn cast_slots(
     ),
     view: Res<CombatModeView>,
     config: Res<SoulsConfig>,
-    souls: Res<SoulsState>,
+    time: Res<Time>,
+    mut souls: ResMut<SoulsState>,
     link: Res<SoulsLink>,
     player: Res<Player>,
     ids: (
@@ -280,9 +282,12 @@ pub(super) fn cast_slots(
     set_var(ROLLED, false);
     set_var(PENDING, pressed);
     let Ok((wielded, store, cast)) = me.single() else {
+        // Out of the world (a relog, a loading screen): the next entry says HELLO again.
         set_var(CASTING, false);
         set_var(PENDING, false);
         set_var(FORCE_WALK, false);
+        set_var(HELLO_FOR, 0u64);
+        set_var(WALKCAST, false);
         return;
     };
     if !souls_on(&view) {
@@ -290,6 +295,9 @@ pub(super) fn cast_slots(
         set_var(PENDING, false);
         set_var(IN_HAND, false);
         set_var(FORCE_WALK, false);
+        // The mode's next start says HELLO again, and the server answers WALKCAST anew.
+        set_var(HELLO_FOR, 0u64);
+        set_var(WALKCAST, false);
         return;
     }
     let channel = store.0.unit_channel_spell();
@@ -323,8 +331,11 @@ pub(super) fn cast_slots(
             });
         }
     };
-    // Once per character in the world, while the server script answers the link.
-    if link.reporting() && own_name.is_some() {
+    // Once per character in the world, while the server script answers the link; a link that
+    // drops (a relog, the server script reloaded) is greeted again when it comes back.
+    if !link.reporting() {
+        set_var(HELLO_FOR, 0u64);
+    } else if own_name.is_some() {
         let guid = self_guid.0.unwrap_or(0);
         if var(HELLO_FOR, 0u64) != guid {
             say("HELLO".to_owned());
@@ -350,7 +361,7 @@ pub(super) fn cast_slots(
 
     let (keys, mouse, capture, er) = raw;
     let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
-    let cycle = config.live_key("spell_cycle_key", SoulsKey::Mouse(MouseButton::Forward));
+    let cycle = config.live_key("spell_cycle_key", super::config::SPELL_CYCLE_KEY);
     if input.key_just_pressed(cycle) {
         let mut slots = var(SLOTS, Slots::default());
         if let Some(next) = next_filled(&slots) {
@@ -420,6 +431,7 @@ pub(super) fn cast_slots(
                 });
             let Some(at) = at else {
                 info!("souls cast: spell {spell_id} needs a place on the ground in sight");
+                souls.refused_until = time.elapsed_secs() + REFUSAL_FLASH_SECONDS;
                 return;
             };
             ClientCommand::CastSpellAtDest {
@@ -430,6 +442,7 @@ pub(super) fn cast_slots(
         }
         Target::None => {
             info!("souls cast: spell {spell_id} has nobody to take it");
+            souls.refused_until = time.elapsed_secs() + REFUSAL_FLASH_SECONDS;
             return;
         }
     };

@@ -1362,7 +1362,7 @@ pub(super) fn ranged_stance(
                 end_draw(&mut commands, entity);
                 return;
             }
-            if !input.just_pressed(light) || t - *last_shot < pace {
+            if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
                 return;
             }
             if playback
@@ -1390,7 +1390,8 @@ pub(super) fn ranged_stance(
             drawn = Some(1.0);
         } else {
             let Some(since) = draw.since else {
-                if !input.just_pressed(light) || t - *last_shot < pace {
+                if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting()
+                {
                     return;
                 }
                 if playback
@@ -1488,7 +1489,7 @@ pub(super) fn ranged_stance(
                 config.live_number("full_draw_seconds", FULL_DRAW_SECONDS),
             ));
         }
-    } else if !input.just_pressed(light) || t - *last_shot < pace {
+    } else if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
         return;
     }
     let (units, relations, selection) = aim;

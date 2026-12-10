@@ -138,7 +138,9 @@ function C.catalyst_stats(item)
         return tuned.stats
     end
     local best, best_value, tie = STAT_INT, 0, false
-    for _, index in ipairs({ STAT_STR, STAT_AGI, STAT_STA, STAT_INT, STAT_SPI }) do
+    -- Not Stamina: a body stat, and so plentiful (~2000 at 80 against an expected 740) that a
+    -- Stamina-topped staff would sit at the cap.
+    for _, index in ipairs({ STAT_STR, STAT_AGI, STAT_INT, STAT_SPI }) do
         local value = C.item_stats(item:GetEntry())[index] or 0
         if value > best_value then
             best, best_value, tie = index, value, false
@@ -499,6 +501,12 @@ end
 
 local function panel_click(player, row_id, button_id)
     local low = player:GetGUIDLow()
+    -- As at the opening: a click away from the innkeeper or in combat changes nothing.
+    if not K.MEMORIZE_ANYWHERE and (player:IsInCombat() or not at_inn(player)) then
+        player:SendBroadcastMessage("Spells are memorized at an innkeeper, out of combat.")
+        RustWrathPanel.Close(player, "memorize")
+        return
+    end
     if button_id == "slot" then
         C.picking[low] = row_id
     elseif button_id == "clear" then
@@ -545,6 +553,11 @@ end
 
 -- The channel -----------------------------------------------------------------------------------
 
+local function souls_on(player)
+    return (RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player)) and true
+        or false
+end
+
 local function same_player(a, b)
     return a and b and tostring(a:GetGUID()) == tostring(b:GetGUID())
 end
@@ -552,9 +565,11 @@ end
 local function on_addon(_, sender, msg_type, prefix, msg, target)
     if prefix == "RWSOULS" then
         -- Read only: Souls mode flipped, so the catalyst flag and the walk-cast follow.
+        -- The Souls script (loaded first) has handled the line: its own state is the truth, not
+        -- the line's text, which any client can send.
         if sender and tostring(msg):match("^MODE\t") then
             C.invalidate(sender)
-            C.on_mode(sender, tostring(msg):match("^MODE\t1") ~= nil)
+            C.on_mode(sender, souls_on(sender))
         end
         return
     end
@@ -670,7 +685,10 @@ RegisterPlayerEvent(EV.PLAYER_LOGOUT, guarded("logout", function(_, player)
 end))
 RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
     C.invalidate(player)
-    C.send_slots(player)
+    -- Only to a Souls player: a playerbot's gear change queries and sends nothing.
+    if RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player) then
+        C.send_slots(player)
+    end
 end))
 RegisterPlayerEvent(EV.PLAYER_LEARN_SPELL, guarded("learn", function(_, player) C.invalidate(player) end))
 RegisterPlayerEvent(EV.PLAYER_KILL_CREATURE, guarded("kill", on_kill))
