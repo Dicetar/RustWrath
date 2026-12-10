@@ -56,6 +56,17 @@ Next: owner builds the client and opens a long server menu (stone-lore NPC) to s
   GossipFrame.lua calls. The older gossip panel tests in that file still use `UiScript::new()`
   and are probably broken the same way; CI skips all of them (no game data).
 
+## Polish rounds (2026-12-10)
+
+- Since fe05fa53f the player-facing menu on Wrath is RustWrath's own window (`Gossip.xml`, the
+  gossip-features task), which unregisters the stock frame's GOSSIP_SHOW. This task's stock
+  row-pool growth is now a fallback; the option-17+ select and the engine scroll-range mark
+  still serve that window and every stock scroll window.
+- Handed to gossip-features: that window's row labels have no authored width or height, so a
+  long label is laid out on one line past its fixed-height row (our engine wraps only an authored
+  width, `types.rs` `wrap_width`).
+- The engine change added a `ScrollFrameState` field: it needs a client rebuild, not a hot patch.
+
 ## Server-side note
 
 AzerothCore's `GossipMenu::AddMenuItem` asserts on more than `GOSSIP_MAX_MENU_ITEMS` (32) items.

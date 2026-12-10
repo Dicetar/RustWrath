@@ -89,7 +89,9 @@
         -- (GossipFrameAvailableQuestsUpdate, GossipFrameActiveQuestsUpdate), then the options.
         -- A new row is the stock template on the stock chain (GossipFrame.xml): a child of the
         -- scroll child, TOPLEFT on the row above's BOTTOMLEFT, 3 below. The stock update then runs
-        -- unchanged; the scroll frame measures the grown child itself.
+        -- unchanged; the scroll frame measures the grown child itself. On the Wrath target our
+        -- own Gossip.xml window takes GOSSIP_SHOW from the stock frame, so this covers the stock
+        -- window wherever it still opens (Gossip.xml off, or a caller of GossipFrameUpdate).
         if GossipFrameUpdate and GetNumGossipOptions and GossipGreetingScrollChildFrame then
             local refGossipFrameUpdate = GossipFrameUpdate
             function GossipFrameUpdate()
