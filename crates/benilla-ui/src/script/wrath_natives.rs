@@ -495,6 +495,207 @@ fn calendar_type_string(flags: u32) -> &'static str {
     }
 }
 
+/// Whether a year since 2000 is a Gregorian leap year.
+fn leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// A 0-based month's length; 0 for a month outside 0..=11.
+fn month_length(month: i64, year: i64) -> i64 {
+    match month {
+        0 | 2 | 4 | 6 | 7 | 9 | 11 => 31,
+        3 | 5 | 8 | 10 => 30,
+        1 if leap_year(year) => 29,
+        1 => 28,
+        _ => 0,
+    }
+}
+
+/// Whole days from 2000-01-01 to year-01-01, for a year since 2000.
+fn days_before_year(year: i64) -> i64 {
+    (0..year.clamp(0, 40))
+        .map(|y| if leap_year(y) { 366 } else { 365 })
+        .sum()
+}
+
+/// CGCalendar::GetDaysInMonth (Calendar.cpp:520-536): the month's length and the weekday of its
+/// first day, 0 = Sunday (WowTime::m_weekDay); the native returns weekday + 1.
+fn month_shape(month: i64, year: i64) -> (i64, i64) {
+    let days = month_length(month, year);
+    if days == 0 {
+        return (0, 0);
+    }
+    // 2000-01-01 was a Saturday: 0-based Sunday weekday 6.
+    let before: i64 = (0..month).map(|m| month_length(m, year)).sum();
+    let weekday = (6 + days_before_year(year) + before) % 7;
+    (days, weekday)
+}
+
+/// CGCalendar::GetMonth (Calendar.cpp:540-583): one offset from the grid's month as (month
+/// 0-based, year since 2000, days, first weekday 0-based). The year is clamped to the client's
+/// 2004..2030 window, and a year at the window's floor never shows a month before November, as
+/// the reference clamps. No snapshot yet answers four zeros.
+fn calendar_month(
+    state: Option<&super::model::CalendarState>,
+    offset: i64,
+) -> (i64, i64, i64, i64) {
+    let Some(state) = state else {
+        return (0, 0, 0, 0);
+    };
+    let (mut month, mut year) = state.abs_month.map_or_else(
+        || {
+            let (_, month, _, year, _, _) = wow_time_fields(state.zone_time);
+            (month.max(0), year.max(0))
+        },
+        |(month, year)| (i64::from(month), i64::from(year)),
+    );
+    if offset != 0 {
+        year += offset / 12;
+        month += offset % 12;
+        if month >= 12 {
+            year += 1;
+            month -= 12;
+        } else if month < 0 {
+            year -= 1;
+            month += 12;
+        }
+    }
+    if year >= 30 {
+        year = 30;
+    }
+    if year <= 4 {
+        year = 4;
+        if month <= 10 {
+            month = 10;
+        }
+    }
+    let (days, weekday) = month_shape(month, year);
+    (month, year, days, weekday)
+}
+
+/// CGCalendar::ClampAbsMonthDay (Calendar.cpp:586-613): the ten-year window around today.
+fn clamp_abs_month(month: i64, year: i64, today_year: i64) -> (i64, i64) {
+    let min_year = today_year - 5;
+    let max_year = min_year + 10;
+    let mut year = year.clamp(min_year, max_year);
+    if year >= 30 {
+        year = 30;
+    }
+    if year < 4 {
+        year = 4;
+    }
+    ((month % 12).abs(), year)
+}
+
+/// The snapshot grid rows for one day, in the reference's order: events that have a pending
+/// invite row, are public/raid events or are holiday rows (Calendar.cpp:3253-3290 and the
+/// holiday table), sorted by start time. The reference also inserts multi-day sequences and
+/// raid resets; a snapshot event row carries one start time and this slice places it on that
+/// day.
+fn calendar_day_events<'a>(
+    state: &'a super::model::CalendarState,
+    offset: i64,
+    day: usize,
+) -> Vec<&'a super::model::CalendarEventRow> {
+    if !(-1..=1).contains(&offset) || day >= 31 {
+        return Vec::new();
+    }
+    let (month, year, days, _) = calendar_month(Some(state), offset);
+    if day >= days as usize {
+        return Vec::new();
+    }
+    let mut rows: Vec<&super::model::CalendarEventRow> = state
+        .events
+        .iter()
+        .filter(|event| {
+            let (_, event_month, event_day, event_year, _, _) = wow_time_fields(event.time);
+            event_month == month
+                && event_day == day as i64
+                && event_year == year
+                && (event.flags & 0x408 != 0
+                    || state
+                        .invites
+                        .iter()
+                        .any(|invite| invite.event_id == event.event_id))
+        })
+        .collect();
+    rows.sort_by_key(|event| (event.time, event.event_id));
+    rows
+}
+
+/// CalendarGetDayEvent's fifteen values (Calendar_Scripts.cpp:1995-2065) for one grid row, or
+/// the empty shape. The texture and difficulty name need DBC tables the VM does not hold, and a
+/// snapshot event carries no end time, so those read empty/zero.
+fn calendar_day_event_values(
+    lua: &Lua,
+    state: &super::model::CalendarState,
+    event: Option<&super::model::CalendarEventRow>,
+) -> mlua::Result<MultiValue> {
+    let mut out = MultiValue::new();
+    let Some(event) = event else {
+        out.push_back(Value::Nil);
+        for _ in 0..2 {
+            out.push_back(Value::Number(0.0));
+        }
+        for _ in 0..2 {
+            out.push_back(Value::String(lua.create_string("")?));
+        }
+        out.push_back(Value::Number(0.0));
+        for _ in 0..2 {
+            out.push_back(Value::String(lua.create_string("")?));
+        }
+        out.push_back(Value::Number(0.0));
+        out.push_back(Value::String(lua.create_string("")?));
+        for _ in 0..4 {
+            out.push_back(Value::Number(0.0));
+        }
+        out.push_back(Value::String(lua.create_string("")?));
+        return Ok(out);
+    };
+    let (_, _, _, _, hour, minute) = wow_time_fields(event.time);
+    let invite = state
+        .invites
+        .iter()
+        .find(|invite| invite.event_id == event.event_id);
+    let (role, status) = match invite {
+        Some(invite) => (
+            match invite.rank {
+                2 => "CREATOR",
+                1 => "MODERATOR",
+                _ => "",
+            },
+            i64::from(invite.status) + 1,
+        ),
+        // The parser's inviteStatus 7 for a public event with no invite row.
+        None => ("", 8),
+    };
+    let signup = if event.flags & 0x400 != 0 && event.flags & 0x8 != 0 {
+        2
+    } else {
+        1
+    };
+    out.push_back(Value::String(lua.create_string(event.title.as_str())?));
+    out.push_back(Value::Number(hour as f64));
+    out.push_back(Value::Number(minute as f64));
+    out.push_back(Value::String(
+        lua.create_string(calendar_type_string(event.flags))?,
+    ));
+    out.push_back(Value::String(lua.create_string("")?)); // sequence label
+    out.push_back(Value::Number(f64::from(event.event_type) + 1.0));
+    out.push_back(Value::String(lua.create_string("")?)); // texture
+    out.push_back(Value::String(lua.create_string(role)?));
+    out.push_back(Value::Number(status as f64));
+    out.push_back(Value::String(
+        lua.create_string(event.creator_name.as_str())?,
+    ));
+    out.push_back(Value::Number(0.0)); // end time
+    out.push_back(Value::Number(signup as f64));
+    out.push_back(Value::Number(1.0)); // sequence index + 1
+    out.push_back(Value::Number(1.0)); // sequence length
+    out.push_back(Value::String(lua.create_string("")?)); // difficulty
+    Ok(out)
+}
+
 /// `GetItemInfo`'s name and icon for an item the UI has cached; both empty when it has not.
 fn cached_item_text(lua: &Lua, item_id: u32) -> mlua::Result<(String, String)> {
     let Some(get_item) = lua.globals().get::<Option<mlua::Function>>("GetItemInfo")? else {
@@ -2923,9 +3124,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CalendarGetDate",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.calendar.map_or((0i64, 0i64, 0i64, 0i64), |calendar| {
-                calendar_date(calendar.zone_time)
-            }))
+            Ok(model
+                .calendar
+                .as_ref()
+                .map_or((0i64, 0i64, 0i64, 0i64), |calendar| {
+                    calendar_date(calendar.zone_time)
+                }))
         })?,
     )?;
 
@@ -3122,6 +3326,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 || {
                     model
                         .calendar
+                        .as_ref()
                         .map_or(0i64, |calendar| calendar.pending_invites as i64)
                 },
                 i64::from,
@@ -3297,6 +3502,440 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             out.push_back(Value::Number(hour as f64));
             out.push_back(Value::Number(minute as f64));
             Ok(out)
+        })?,
+    )?;
+
+    // `CalendarGetMonth(offset)` (`Calendar_Scripts.cpp:146-167`): the displayed month, its
+    // year, length and first weekday (one-based except the year, which is +2000).
+    lua.globals().set(
+        "CalendarGetMonth",
+        lua.create_function(
+            |lua, offset: Option<Value>| -> mlua::Result<(i64, i64, i64, i64)> {
+                let offset = match offset {
+                    Some(value) => lua.coerce_integer(value)?.unwrap_or(0),
+                    None => 0,
+                };
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let (month, year, days, weekday) = calendar_month(model.calendar.as_ref(), offset);
+                if days == 0 {
+                    return Ok((0, 0, 0, 0));
+                }
+                Ok((month + 1, year + 2000, days, weekday + 1))
+            },
+        )?,
+    )?;
+
+    // `CalendarGetAbsMonth(month[, year])` (`Calendar_Scripts.cpp:633-670`): the same four
+    // values for an absolute month, clamped into the client's ten-year window around today.
+    lua.globals().set(
+        "CalendarGetAbsMonth",
+        lua.create_function(
+            |lua, (month, year): (Value, Option<Value>)| -> mlua::Result<MultiValue> {
+                let month = super::binding_abi::number_arg(
+                    lua,
+                    month,
+                    "Usage: CalendarGetAbsMonth(month[, year])",
+                )?;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(calendar) = model.calendar.as_ref() else {
+                    let mut out = MultiValue::new();
+                    for _ in 0..4 {
+                        out.push_back(Value::Number(0.0));
+                    }
+                    return Ok(out);
+                };
+                let (_, today_month, _, today_year, _, _) = wow_time_fields(calendar.zone_time);
+                let current = calendar
+                    .abs_month
+                    .map_or((today_month, today_year), |(month, year)| {
+                        (i64::from(month), i64::from(year))
+                    });
+                let year = match year {
+                    Some(value) => lua.coerce_integer(value)?.unwrap_or(0) - 2000,
+                    None => current.1,
+                };
+                let (month, year) = clamp_abs_month(i64::from(month) - 1, year, today_year);
+                let (days, weekday) = month_shape(month, year);
+                let mut out = MultiValue::new();
+                out.push_back(Value::Number((month + 1) as f64));
+                out.push_back(Value::Number((year + 2000) as f64));
+                out.push_back(Value::Number(days as f64));
+                out.push_back(Value::Number((weekday + 1) as f64));
+                Ok(out)
+            },
+        )?,
+    )?;
+
+    // `CalendarSetMonth(offsetMonths)` (`Calendar_Scripts.cpp:282-293`): scroll the grid.
+    lua.globals().set(
+        "CalendarSetMonth",
+        lua.create_function(|lua, offset: Value| -> mlua::Result<()> {
+            let offset = super::binding_abi::number_arg(
+                lua,
+                offset,
+                "Usage: CalendarSetMonth(offsetMonths)",
+            )?;
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if let Some(calendar) = model.calendar.as_mut() {
+                let (month, year, _, _) = calendar_month(Some(calendar), i64::from(offset));
+                calendar.abs_month = Some((month as i32, year as i32));
+            }
+            Ok(())
+        })?,
+    )?;
+
+    // `CalendarSetAbsMonth(month[, year])` (`Calendar_Scripts.cpp:225-252`): the grid's month
+    // set directly, with the same clamp as the getter.
+    lua.globals().set(
+        "CalendarSetAbsMonth",
+        lua.create_function(
+            |lua, (month, year): (Value, Option<Value>)| -> mlua::Result<()> {
+                let month = super::binding_abi::number_arg(
+                    lua,
+                    month,
+                    "Usage: CalendarSetAbsMonth(month[, year])",
+                )?;
+                let year = match year {
+                    Some(value) => Some(lua.coerce_integer(value)?.unwrap_or(0)),
+                    None => None,
+                };
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                if let Some(calendar) = model.calendar.as_mut() {
+                    let (_, today_month, _, today_year, _, _) = wow_time_fields(calendar.zone_time);
+                    let current = calendar
+                        .abs_month
+                        .map_or((today_month, today_year), |(month, year)| {
+                            (i64::from(month), i64::from(year))
+                        });
+                    let year = year.map_or(current.1, |year| year - 2000);
+                    let (month, year) = clamp_abs_month(i64::from(month) - 1, year, today_year);
+                    calendar.abs_month = Some((month as i32, year as i32));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
+    // `CalendarGetMonthNames()` / `CalendarGetWeekdayNames()` (`Calendar_Scripts.cpp:51-73`):
+    // the stock `GlobalStrings.lua` text, twelve months then seven weekdays.
+    lua.globals().set(
+        "CalendarGetMonthNames",
+        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
+            let mut out = MultiValue::new();
+            for key in [
+                "MONTH_JANUARY",
+                "MONTH_FEBRUARY",
+                "MONTH_MARCH",
+                "MONTH_APRIL",
+                "MONTH_MAY",
+                "MONTH_JUNE",
+                "MONTH_JULY",
+                "MONTH_AUGUST",
+                "MONTH_SEPTEMBER",
+                "MONTH_OCTOBER",
+                "MONTH_NOVEMBER",
+                "MONTH_DECEMBER",
+            ] {
+                let text = lua
+                    .globals()
+                    .get::<Option<String>>(key)?
+                    .unwrap_or_default();
+                out.push_back(Value::String(lua.create_string(text)?));
+            }
+            Ok(out)
+        })?,
+    )?;
+    lua.globals().set(
+        "CalendarGetWeekdayNames",
+        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
+            let mut out = MultiValue::new();
+            for key in [
+                "WEEKDAY_SUNDAY",
+                "WEEKDAY_MONDAY",
+                "WEEKDAY_TUESDAY",
+                "WEEKDAY_WEDNESDAY",
+                "WEEKDAY_THURSDAY",
+                "WEEKDAY_FRIDAY",
+                "WEEKDAY_SATURDAY",
+            ] {
+                let text = lua
+                    .globals()
+                    .get::<Option<String>>(key)?
+                    .unwrap_or_default();
+                out.push_back(Value::String(lua.create_string(text)?));
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    // `CalendarGetNumDayEvents([-1,0,1], monthDay)` (`Calendar_Scripts.cpp:296-307`): the grid
+    // rows for that day.
+    lua.globals().set(
+        "CalendarGetNumDayEvents",
+        lua.create_function(|lua, (offset, day): (Value, Value)| -> mlua::Result<i64> {
+            let offset = super::binding_abi::number_arg(
+                lua,
+                offset,
+                "Usage: CalendarGetNumDayEvents([-1,0,1], monthDay)",
+            )?;
+            let day = super::binding_abi::number_arg(
+                lua,
+                day,
+                "Usage: CalendarGetNumDayEvents([-1,0,1], monthDay)",
+            )? - 1;
+            if day < 0 {
+                return Ok(0);
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.calendar.as_ref().map_or(0, |calendar| {
+                calendar_day_events(calendar, i64::from(offset), day as usize).len() as i64
+            }))
+        })?,
+    )?;
+
+    // `CalendarGetDayEvent([-1,0,1], monthDay, index)` (`Calendar_Scripts.cpp:1995-2065`): the
+    // grid row's fifteen values.
+    lua.globals().set(
+        "CalendarGetDayEvent",
+        lua.create_function(
+            |lua, (offset, day, index): (Value, Value, Value)| -> mlua::Result<MultiValue> {
+                let usage = "Usage: CalendarGetDayEvent([-1.0.1], monthDay, index)";
+                let offset = super::binding_abi::number_arg(lua, offset, usage)?;
+                let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
+                let index = super::binding_abi::number_arg(lua, index, usage)? - 1;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let event = model.calendar.as_ref().and_then(|calendar| {
+                    if day < 0 || index < 0 {
+                        return None;
+                    }
+                    calendar_day_events(calendar, i64::from(offset), day as usize)
+                        .get(index as usize)
+                        .copied()
+                });
+                let empty = super::model::CalendarState::default();
+                let state = model.calendar.as_ref().unwrap_or(&empty);
+                calendar_day_event_values(lua, state, event)
+            },
+        )?,
+    )?;
+
+    // `CalendarGetDayEventSequenceInfo(...)` (`Calendar_Scripts.cpp:671-694`): the row's place in
+    // a multi-day sequence. Snapshot rows are one day, so a row is index 0 of length 1.
+    lua.globals().set(
+        "CalendarGetDayEventSequenceInfo",
+        lua.create_function(
+            |lua,
+             (offset, day, index): (Value, Value, Value)|
+             -> mlua::Result<(i64, i64, String)> {
+                let usage = "Usage: CalendarGetDayEventSequenceInfo([-1.0.1], monthDay, index)";
+                let offset = super::binding_abi::number_arg(lua, offset, usage)?;
+                let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
+                let index = super::binding_abi::number_arg(lua, index, usage)? - 1;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let found = model.calendar.as_ref().is_some_and(|calendar| {
+                    day >= 0
+                        && index >= 0
+                        && calendar_day_events(calendar, i64::from(offset), day as usize)
+                            .get(index as usize)
+                            .is_some()
+                });
+                Ok(if found {
+                    (0, 1, String::new())
+                } else {
+                    (0, 0, String::new())
+                })
+            },
+        )?,
+    )?;
+
+    // `CalendarGetFirstPendingInvite([-1,0,1], monthDay)` (`Calendar_Scripts.cpp:310-319`): the
+    // 1-based index of the first row awaiting an answer, or 0.
+    lua.globals().set(
+        "CalendarGetFirstPendingInvite",
+        lua.create_function(|lua, (offset, day): (Value, Value)| -> mlua::Result<i64> {
+            let usage = "Usage: CalendarGetDay([-1,0,1], monthDay)";
+            let offset = super::binding_abi::number_arg(lua, offset, usage)?;
+            let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
+            if day < 0 {
+                return Ok(0);
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.calendar.as_ref().map_or(0, |calendar| {
+                calendar_day_events(calendar, i64::from(offset), day as usize)
+                    .iter()
+                    .position(|event| {
+                        calendar
+                            .invites
+                            .iter()
+                            .any(|invite| invite.event_id == event.event_id && invite.status == 0)
+                    })
+                    .map_or(0, |index| index as i64 + 1)
+            }))
+        })?,
+    )?;
+
+    // `CalendarGetEventIndex()` (`Calendar_Scripts.cpp:168-186`): the opened row as
+    // (month offset, day, index), one-based for day and index, or three zeros.
+    lua.globals().set(
+        "CalendarGetEventIndex",
+        lua.create_function(|lua, ()| -> mlua::Result<(i64, i64, i64)> {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let selected = model
+                .calendar
+                .as_ref()
+                .and_then(|calendar| calendar.selected);
+            Ok(selected.map_or((0, 0, 0), |selected| {
+                (
+                    i64::from(selected.month_offset),
+                    selected.day as i64 + 1,
+                    selected.index as i64 + 1,
+                )
+            }))
+        })?,
+    )?;
+
+    // `CalendarOpenEvent([-1,0,1], monthDay, index)` (`Calendar_Scripts.cpp:697-710`): select
+    // the row; a player event opens locally, while the raid/public classes ask the server for
+    // the detail (`CMSG_CALENDAR_GET_EVENT`).
+    lua.globals().set(
+        "CalendarOpenEvent",
+        lua.create_function(
+            |lua, (offset, day, index): (Value, Value, Value)| -> mlua::Result<()> {
+                let usage = "Usage: CalendarOpenEvent([-1,0,1], monthDay, index)";
+                let offset = super::binding_abi::number_arg(lua, offset, usage)?;
+                let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
+                let index = super::binding_abi::number_arg(lua, index, usage)? - 1;
+                if day < 0 || index < 0 {
+                    return Ok(());
+                }
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let Some(calendar) = model.calendar.as_mut() else {
+                    return Ok(());
+                };
+                let Some(event) = calendar_day_events(calendar, i64::from(offset), day as usize)
+                    .get(index as usize)
+                    .map(|event| (*event).clone())
+                else {
+                    return Ok(());
+                };
+                calendar.selected = Some(super::model::CalendarSelection {
+                    month_offset: offset as i32,
+                    day: day as usize,
+                    index: index as usize,
+                });
+                if event.flags & 0x543 != 0 {
+                    if let Some((session_epoch, world_generation)) = model.wrath_scope {
+                        if model.wrath_scoped_commands.len() < 16 {
+                            model.wrath_scoped_commands.push_back(
+                                super::model::WrathScopedCommand::Calendar {
+                                    request: super::model::WrathCalendarRequest::GetEvent {
+                                        event_id: event.event_id,
+                                    },
+                                    session_epoch,
+                                    world_generation,
+                                },
+                            );
+                        }
+                    }
+                } else {
+                    model.raise(
+                        "CALENDAR_OPEN_EVENT",
+                        vec![super::ScriptValue::Str(
+                            calendar_type_string(event.flags).to_string(),
+                        )],
+                    );
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
+    // `CalendarCloseEvent()` (`Calendar_Scripts.cpp:111-119`): forget the opened row.
+    lua.globals().set(
+        "CalendarCloseEvent",
+        lua.create_function(|lua, ()| -> mlua::Result<()> {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            if let Some(calendar) = model.calendar.as_mut() {
+                calendar.selected = None;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    // `CalendarEventSetStatus(index, status)` (`Calendar_Scripts.cpp:507-519`): answer the opened
+    // event's invite as `CMSG_CALENDAR_EVENT_RSVP`.
+    lua.globals().set(
+        "CalendarEventSetStatus",
+        lua.create_function(|lua, (index, status): (Value, Value)| -> mlua::Result<()> {
+            let usage = "Usage: CalendarEventSetStatus(index, status)";
+            let index = super::binding_abi::number_arg(lua, index, usage)?;
+            let status = super::binding_abi::number_arg(lua, status, usage)?;
+            if !(0..=255).contains(&status) {
+                return Ok(());
+            }
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let event_id = model.calendar_event.event_id;
+            let invite_id = if index < 1 {
+                None
+            } else {
+                model
+                    .calendar_event
+                    .invitees
+                    .get((index - 1) as usize)
+                    .map(|invitee| invitee.invite_id)
+            };
+            if let (Some(event_id), Some(invite_id), Some((session_epoch, world_generation))) = (
+                Some(event_id).filter(|id| *id != 0),
+                invite_id,
+                model.wrath_scope,
+            ) {
+                if model.wrath_scoped_commands.len() < 16 {
+                    model.wrath_scoped_commands.push_back(
+                        super::model::WrathScopedCommand::Calendar {
+                            request: super::model::WrathCalendarRequest::Rsvp {
+                                event_id,
+                                invite_id,
+                                status: status as u8,
+                            },
+                            session_epoch,
+                            world_generation,
+                        },
+                    );
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+
+    // `CalendarEventSignUp(tentative)` (`Calendar_Scripts.cpp`): sign up to the opened event,
+    // `CMSG_CALENDAR_EVENT_SIGNUP`.
+    lua.globals().set(
+        "CalendarEventSignUp",
+        lua.create_function(|lua, tentative: Option<Value>| -> mlua::Result<()> {
+            let tentative = match tentative {
+                Some(Value::Boolean(flag)) => flag,
+                Some(Value::Nil) | None => false,
+                Some(other) => lua.coerce_integer(other)?.unwrap_or(0) != 0,
+            };
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            let event_id = model.calendar_event.event_id;
+            if let (Some(event_id), Some((session_epoch, world_generation))) =
+                (Some(event_id).filter(|id| *id != 0), model.wrath_scope)
+            {
+                if model.wrath_scoped_commands.len() < 16 {
+                    model.wrath_scoped_commands.push_back(
+                        super::model::WrathScopedCommand::Calendar {
+                            request: super::model::WrathCalendarRequest::SignUp {
+                                event_id,
+                                tentative,
+                            },
+                            session_epoch,
+                            world_generation,
+                        },
+                    );
+                }
+            }
+            Ok(())
         })?,
     )?;
 
@@ -4592,12 +5231,45 @@ impl super::UiScript {
         pending_invites: usize,
         revision: u64,
     ) {
-        self.model_mut().calendar = Some(super::model::CalendarState {
+        let mut model = self.model_mut();
+        // The feed re-pushes the same snapshot every frame; a reply is its revision, so an
+        // unchanged one must not wipe the rows the grid was filled with.
+        if model
+            .calendar
+            .as_ref()
+            .is_some_and(|calendar| calendar.revision == revision)
+        {
+            return;
+        }
+        // A later snapshot replaces the rows but keeps where the grid was scrolled and what the
+        // detail frame opened, as the reference's `m_absMonth`/selection survive a list update.
+        let (abs_month, selected) = model.calendar.as_ref().map_or((None, None), |calendar| {
+            (calendar.abs_month, calendar.selected)
+        });
+        model.calendar = Some(super::model::CalendarState {
             server_time,
             zone_time,
             pending_invites,
             revision,
+            events: Vec::new(),
+            invites: Vec::new(),
+            abs_month,
+            selected,
         });
+    }
+
+    /// Fill the snapshot's event and pending-invite rows, which the month grid reads. The
+    /// snapshot itself must have arrived first; without one there is no date to place them
+    /// against and the rows are dropped.
+    pub fn set_calendar_rows(
+        &mut self,
+        events: Vec<super::model::CalendarEventRow>,
+        invites: Vec<super::model::CalendarInviteRow>,
+    ) {
+        if let Some(calendar) = self.model_mut().calendar.as_mut() {
+            calendar.events = events;
+            calendar.invites = invites;
+        }
     }
 
     /// Drop the calendar before the first reply and on a scope change.
@@ -6284,6 +6956,203 @@ mod tests {
             s.eval::<(i64, i64, i64, i64)>("return CalendarGetDate()")
                 .unwrap(),
             (0, 0, 0, 0)
+        );
+    }
+
+    /// The month grid reads the snapshot's rows: the month shape, one day's sorted rows, the
+    /// pending-invite index, the opened selection and the clamped absolute month. Opening a
+    /// raid event, answering an invite and signing up queue their scoped sends.
+    #[test]
+    fn wrath_calendar_month_grid_reads_the_snapshot_and_queues_outbound() {
+        use crate::script::model::{
+            CalendarEventRow, CalendarInviteRow, WrathCalendarRequest, WrathScopedCommand,
+        };
+        use crate::script::{CalendarEventState, CalendarInviteeState};
+
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        // Friday 2026-11-06 14:30; the grid's month starts Sunday 2026-11-01.
+        s.set_calendar(1_700_000_000, 0x1AA1_6B9E, 1, 1);
+        // The same day at 09:00.
+        let at_nine = (0x1AA1_6B9Eu32 & !0x7FFu32) | (9u32 << 6);
+        s.set_calendar_rows(
+            vec![
+                CalendarEventRow {
+                    event_id: 11,
+                    title: "Northshire Raid".into(),
+                    time: at_nine,
+                    flags: 0x1,
+                    creator: 0x101,
+                    creator_name: "Firna".into(),
+                    ..Default::default()
+                },
+                CalendarEventRow {
+                    event_id: 12,
+                    title: "Guild Raid".into(),
+                    time: at_nine,
+                    flags: 0x400,
+                    ..Default::default()
+                },
+                CalendarEventRow {
+                    event_id: 13,
+                    title: "Holiday".into(),
+                    time: at_nine,
+                    flags: 0x8,
+                    ..Default::default()
+                },
+            ],
+            vec![CalendarInviteRow {
+                event_id: 11,
+                invite_id: 21,
+                status: 0,
+                rank: 2,
+                invite_type: 0,
+                inviter: 0x101,
+            }],
+        );
+
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64)>("return CalendarGetMonth(0)")
+                .unwrap(),
+            (11, 2026, 30, 1)
+        );
+        assert_eq!(
+            s.eval::<i64>("return CalendarGetNumDayEvents(0, 6)")
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            s.eval::<i64>("return CalendarGetFirstPendingInvite(0, 6)")
+                .unwrap(),
+            1
+        );
+        let (title, hour, minute, kind, role, status, creator): (
+            String,
+            i64,
+            i64,
+            String,
+            String,
+            i64,
+            String,
+        ) = s
+            .eval("local a,b,c,d,e,f,g,h,i,j = CalendarGetDayEvent(0, 6, 1); return a,b,c,d,h,i,j")
+            .unwrap();
+        assert_eq!(
+            (
+                title.as_str(),
+                hour,
+                minute,
+                kind.as_str(),
+                role.as_str(),
+                status,
+                creator.as_str()
+            ),
+            ("Northshire Raid", 9, 0, "PLAYER", "CREATOR", 1, "Firna")
+        );
+
+        // Opening a row records the selection. A player event asks the server for its detail,
+        // but only inside a live world scope, so nothing is queued yet.
+        s.run("CalendarOpenEvent(0, 6, 1)").unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, i64)>("return CalendarGetEventIndex()")
+                .unwrap(),
+            (0, 6, 1)
+        );
+        assert!(s.take_wrath_scoped_commands().is_empty());
+
+        s.set_wrath_scope(3, 5);
+        s.run("CalendarOpenEvent(0, 6, 1)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            &cmds[0],
+            WrathScopedCommand::Calendar {
+                request: WrathCalendarRequest::GetEvent { event_id: 11 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        // A raid/public event asks the server for its detail too.
+        s.run("CalendarOpenEvent(0, 6, 2)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert!(matches!(
+            &cmds[0],
+            WrathScopedCommand::Calendar {
+                request: WrathCalendarRequest::GetEvent { event_id: 12 },
+                session_epoch: 3,
+                world_generation: 5
+            }
+        ));
+
+        // A holiday row opens locally: no fetch, and CALENDAR_OPEN_EVENT is signalled.
+        s.run("CalendarOpenEvent(0, 6, 3)").unwrap();
+        assert!(s.take_wrath_scoped_commands().is_empty());
+        assert!(
+            s.model_ref()
+                .pending_events
+                .iter()
+                .any(|(event, _)| event == "CALENDAR_OPEN_EVENT"),
+            "the local open signals the stock event"
+        );
+
+        s.set_calendar_event(CalendarEventState {
+            event_id: 11,
+            invitees: vec![CalendarInviteeState {
+                invite_id: 21,
+                ..Default::default()
+            }],
+            revision: 1,
+            ..Default::default()
+        });
+        s.run("CalendarEventSetStatus(1, 1)").unwrap();
+        s.run("CalendarEventSignUp(true)").unwrap();
+        let cmds = s.take_wrath_scoped_commands();
+        assert_eq!(cmds.len(), 2);
+        assert!(matches!(
+            &cmds[0],
+            WrathScopedCommand::Calendar {
+                request: WrathCalendarRequest::Rsvp {
+                    event_id: 11,
+                    invite_id: 21,
+                    status: 1
+                },
+                ..
+            }
+        ));
+        assert!(matches!(
+            &cmds[1],
+            WrathScopedCommand::Calendar {
+                request: WrathCalendarRequest::SignUp {
+                    event_id: 11,
+                    tentative: true
+                },
+                ..
+            }
+        ));
+
+        // Scrolling moves the grid one month back, and the absolute getter clamps separately.
+        s.run("CalendarSetMonth(-1)").unwrap();
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64)>("return CalendarGetMonth(0)")
+                .unwrap(),
+            (10, 2026, 31, 5)
+        );
+        assert_eq!(
+            s.eval::<(i64, i64, i64, i64)>("return CalendarGetAbsMonth(11, 2026)")
+                .unwrap(),
+            (11, 2026, 30, 1)
+        );
+
+        s.run(r#"MONTH_JANUARY = "January"; WEEKDAY_SUNDAY = "Sunday""#)
+            .unwrap();
+        assert_eq!(
+            s.eval::<String>("return (CalendarGetMonthNames())")
+                .unwrap(),
+            "January"
+        );
+        assert_eq!(
+            s.eval::<String>("return (CalendarGetWeekdayNames())")
+                .unwrap(),
+            "Sunday"
         );
     }
 

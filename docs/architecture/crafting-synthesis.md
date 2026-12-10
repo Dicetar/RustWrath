@@ -99,4 +99,5 @@ the crafted-quality enchant (slot 7, `2026-12-08-craft-quality-slot.md`).
 
 ## Open for the owner
 
-- Which professions after Blacksmithing and Tailoring.
+- Which professions after Blacksmithing and Tailoring: **Fishing and Cooking** (planned 2026-12-10,
+  `fishing-and-cooking.md`).

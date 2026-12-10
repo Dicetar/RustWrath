@@ -9389,6 +9389,62 @@ fn wrath_tap_commands(
                     ))
                 }
             }
+            ClientCommand::CalendarGetEvent {
+                event_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_GET_EVENT,
+                        gameplay::wrath_systems::encode_calendar_get_event(event_id),
+                    ))
+                }
+            }
+            ClientCommand::CalendarEventRsvp {
+                event_id,
+                invite_id,
+                status,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_EVENT_RSVP,
+                        gameplay::wrath_systems::encode_calendar_event_rsvp(
+                            event_id, invite_id, status,
+                        ),
+                    ))
+                }
+            }
+            ClientCommand::CalendarEventSignUp {
+                event_id,
+                tentative,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_EVENT_SIGNUP,
+                        gameplay::wrath_systems::encode_calendar_event_signup(event_id, tentative),
+                    ))
+                }
+            }
             ClientCommand::LfgJoin {
                 slots,
                 comment,
@@ -11892,6 +11948,8 @@ fn wrath_net_drain(
     clock: Option<Res<crate::ui_script::UiClock>>,
     trace: Option<Res<crate::quest_trace::Source>>,
     mut equipment: Option<ResMut<crate::wrath_equipment::EquipmentManager>>,
+    names: Option<Res<crate::names::NameCache>>,
+    errors: Option<Res<crate::ui_action::UiErrorKeys>>,
 ) {
     let ui_now_seconds = clock.as_ref().map(|clock| clock.ui_now);
     let (native, native_dropped) = control
@@ -12217,7 +12275,32 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
+                    // The reference's command-result and event handlers show a GlobalStrings
+                    // line themselves (Player_C.cpp 0x006CC980/0x006CCB20); they do not
+                    // signal a Lua event. Queue it for the action feed before the packet
+                    // moves into the state owner.
+                    let line = match &packet {
+                        crate::wrath_arena_team::ArenaTeamPacket::Event(event) => {
+                            let local = names
+                                .as_deref()
+                                .and_then(|names| {
+                                    names.resolve_player(
+                                        view.player_guid,
+                                        crate::query_cache::Ask::Read,
+                                    )
+                                })
+                                .unwrap_or_default();
+                            Some(crate::wrath_arena_team::event_line(event, local))
+                        }
+                        crate::wrath_arena_team::ArenaTeamPacket::CommandResult(result) => {
+                            crate::wrath_arena_team::command_result_line(result)
+                        }
+                        _ => None,
+                    };
                     view.arena_teams.apply(packet);
+                    if let (Some(errors), Some(line)) = (&errors, line) {
+                        errors.push(line);
+                    }
                 }
             }
             WrathFeedEvent::RuneState {

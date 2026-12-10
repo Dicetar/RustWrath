@@ -35,11 +35,13 @@ Client -> server
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
-  SKILL_START <skill id> <main|off>   the weapon skill of that hand's weapon starts: the server
+  SKILL_START <skill id> <main|off> [windows]   the weapon skill of that hand's weapon starts
+                                (windows: its clip's striking windows, 1 if absent): the server
                                 checks the weapon's skill, the cooldown and the mana, spends
                                 it, and applies a buff skill at once -> SKILL
   SKILL_HIT <skill id> <guid,guid,...> <hands 1|2>   the started skill's hit window struck
-                                these units; one per start, within K.SKILL_HIT_WINDOW_MS
+                                these units; one per announced window (each mv / windows),
+                                within K.SKILL_HIT_WINDOW_MS + 1 s per extra window
                                 (rustwrath_weapon_skills.lua, W.on_start and W.on_hit)
 
 Server -> client
@@ -240,9 +242,36 @@ RWSouls.TUNING = {
     base_poise = 100, poise_refill_ms = 5000, poise_break_ms = 2000,
     hit_range_yards = 14.0, row_interval_ms = 200,
 }
+-- Owner 2026-12-10: max Souls stamina grows with the character's Stamina stat, Elden Ring
+-- Endurance style, on a curve that flattens toward ~400. 100 base + 300 * (1 - e^(-sta/2000)):
+-- a fresh level 80 (~1000 Stamina) has ~220, raid gear (~2000) ~290, ~3000 ~330, ~4000 ~360.
+-- Regen stays flat, as in Elden Ring, so a bigger pool means more actions, not faster refills.
+-- Item "souls stamina" stats still add on top (the server adds them to this base).
+K.STAMINA_CURVE_BASE = 100
+K.STAMINA_CURVE_RANGE = 300
+K.STAMINA_CURVE_SCALE = 2000
+function RWSouls.max_stamina_for(player)
+    local sta = (player.GetStat and player:GetStat(2)) or 0
+    if sta < 0 then sta = 0 end
+    return math.floor(K.STAMINA_CURVE_BASE
+        + K.STAMINA_CURVE_RANGE * (1 - math.exp(-sta / K.STAMINA_CURVE_SCALE)) + 0.5)
+end
+RWSouls._stamina_pushed = RWSouls._stamina_pushed or {}
+local stamina_pushed = RWSouls._stamina_pushed
 function RWSouls.set_tuning(player)
     if player.SetRWSoulsTuning then
-        player:SetRWSoulsTuning(RWSouls.TUNING)
+        local tuning = {}
+        for name, value in pairs(RWSouls.TUNING) do tuning[name] = value end
+        tuning.max_stamina = RWSouls.max_stamina_for(player)
+        stamina_pushed[tostring(player:GetGUIDLow())] = tuning.max_stamina
+        player:SetRWSoulsTuning(tuning)
+    end
+end
+-- Re-push when gear, buffs or a level change move the curve's answer.
+function RWSouls.refresh_stamina(player)
+    local want = RWSouls.max_stamina_for(player)
+    if stamina_pushed[tostring(player:GetGUIDLow())] ~= want then
+        RWSouls.set_tuning(player)
     end
 end
 function RWSouls.stamina(player)
@@ -2951,6 +2980,7 @@ local function tick()
             end
             keep_speed(player, state)
             stealth_tick(player, state, now)
+            RWSouls.refresh_stamina(player)
         end
         if player and souls[k] and player:IsInCombat() then
             -- Hostile and neutral alike (0): a neutral creature fights back once struck.

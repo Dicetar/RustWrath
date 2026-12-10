@@ -35,18 +35,23 @@ this note covers the data and the catalogue.
   (BehaviorParam_PC 300000700/701/705/706 "Shared [AOW] Square Off", 300000270..281 and
   301701900..911 Charge Forth, 300000290/295 Stamp (Upward Cut)).
 - About 30 more base-game Ashes are missing the same way (the table below marks them).
-- **Likely home: `chr/c0000_a7x.anibnd.dcx` and `chr/c0000_a8x.anibnd.dcx`.** The game ships both
-  (UXM's EldenRingDictionary lists them), but neither the game folder's unpacked `chr/` nor
-  `er-files/chr/` has them, and `finish_setup.py` does not copy them. This is unverified: we know
-  only that the packs exist.
+- **Corrected (2026-12-10): every Ash's TAE is `a(600 + swordArtsTypeNew)`, ids 40000 and up.**
+  The proof is its attack events. Judge J calls BehaviorParam_PC 300000000 + (J - 3000), the "Shared [AOW] <Ash>"
+  row (Square Off a615: 3700/3701/3705/3706 = 300000700..706; Lion's Claw a600: 3000 = 300000000).
+  **`a(100+t)` is not an Ash.** a172 holds R1 chains 30000..30040 and 305xx/325xx with judges 100..115
+  and 300..315: a weapon moveset's normal and heavy attacks. The earlier `a(100+t)` rule, and the
+  Skill<art> clips built from it, are wrong. All 115 Ashes have clips in a(600+t), own or borrowed
+  through `hkx_from` (Repeating Thrust a609 uses a608's). The per-Ash list is
+  [2026-12-10-ash-of-war-tae-list.md](2026-12-10-ash-of-war-tae-list.md). Ids: 40000 press, 40005
+  the same clip with the next judge, 40001/40010/40020 follow-ups, stances 40050 enter, 40051..53 hold,
+  40060/40070 attacks, steps 4008x. (`c0000_a7x`/`a8x` are Dark Souls packs, not Elden Ring.)
 - **Arts ≥ 1000** are weapon-unique skills, not Ashes, and follow the same rule:
   - 1034 Bloodboon Ritual (Mohgwyn's Sacred Spear) → a334;
   - 1041 Onyx Lords' Repulsion → a341.
 
   Both use anim ids 90100..90332, not 305xx. They have no melee hit events: their damage is
   bullets.
-  - 1171 Dynast's Finesse (Bloody Helice) → a271, which does not exist. It is likely in a7x/a8x
-    too. Its behaviour rows are 300602900..908.
+  - 1171 Dynast's Finesse (Bloody Helice) → its clips are in a771 (40000, 40010, 40020), not a271. Its behaviour rows are 300602900..908.
 
 ## Ash list and weapon types
 
@@ -83,9 +88,8 @@ this note covers the data and the catalogue.
 
 ## Owner steps (not done by agents)
 
-1. Unpack `chr/c0000_a7x.anibnd.dcx` and `chr/c0000_a8x.anibnd.dcx` with UXM Selective Unpack.
-   Copy them to `er-files/chr`, and tell the er-skill-anims thread to add them to the pack
-   lists. That settles Square Off and the other missing Ashes.
+1. Nothing to unpack: the missing Ashes are in `a(600+t)` (above). The er-skill-anims pipeline
+   needs a second step table for the 40xxx layout.
 2. After the er-skill-anims pipeline lands:
    - run its extract and bake;
    - run `scripts/import-kits.ps1`;

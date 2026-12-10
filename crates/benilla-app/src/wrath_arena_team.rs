@@ -3,6 +3,7 @@
 //! readers, plus the transient `SMSG_ARENA_TEAM_INVITE`/`_EVENT`/`_COMMAND_RESULT` notices, all
 //! projected into the Wrath UI VM by `ui_script::wrath_arena_team_feed`.
 
+use crate::ui_action::UiError;
 use benilla_protocol_wrath::gameplay::arena_team as wire;
 use benilla_ui::script::{WrathArenaTeamMemberView, WrathArenaTeamNotice, WrathArenaTeamView};
 
@@ -157,6 +158,75 @@ impl WrathArenaTeams {
     }
 }
 
+/// The line Packet_SMSG_ARENA_TEAM_COMMAND_RESULT (0x006CCB20) shows, exactly as its switch
+/// does: on success the action's own message, otherwise the error's. Unknown actions and errors
+/// show nothing, and error 8 splits on the leaving action.
+pub(crate) fn command_result_line(result: &wire::ArenaTeamCommandResult) -> Option<UiError> {
+    if result.error == 0 {
+        return match result.action {
+            0 => Some(UiError::s("ERR_ARENA_TEAM_CREATE_S", result.team.as_str())),
+            1 => Some(UiError::strings(
+                "ERR_ARENA_TEAM_INVITE_SS",
+                &[result.player.as_str(), result.team.as_str()],
+            )),
+            3 => Some(UiError::s("ERR_ARENA_TEAM_QUIT_S", result.team.as_str())),
+            14 => Some(UiError::s("ERR_ARENA_TEAM_FOUNDER_S", result.team.as_str())),
+            _ => None,
+        };
+    }
+    Some(match result.error {
+        1 => UiError::key("ERR_ARENA_TEAM_INTERNAL"),
+        2 => UiError::key("ERR_ALREADY_IN_ARENA_TEAM"),
+        3 => UiError::s("ERR_ALREADY_IN_ARENA_TEAM_S", result.player.as_str()),
+        4 => UiError::key("ERR_INVITED_TO_ARENA_TEAM"),
+        5 => UiError::s(
+            "ERR_ALREADY_INVITED_TO_ARENA_TEAM_S",
+            result.player.as_str(),
+        ),
+        6 => UiError::key("ERR_ARENA_TEAM_NAME_INVALID"),
+        7 => UiError::s("ERR_ARENA_TEAM_NAME_EXISTS_S", result.team.as_str()),
+        8 if result.action == 3 => {
+            UiError::s("ERR_ARENA_TEAM_LEADER_LEAVE_S", result.team.as_str())
+        }
+        8 => UiError::key("ERR_ARENA_TEAM_PERMISSIONS"),
+        9 => UiError::key("ERR_ARENA_TEAM_PLAYER_NOT_IN_TEAM"),
+        10 => UiError::strings(
+            "ERR_ARENA_TEAM_PLAYER_NOT_IN_TEAM_SS",
+            &[result.player.as_str(), result.team.as_str()],
+        ),
+        11 => UiError::s("ERR_ARENA_TEAM_PLAYER_NOT_FOUND_S", result.player.as_str()),
+        12 => UiError::key("ERR_ARENA_TEAM_NOT_ALLIED"),
+        19 => UiError::s("ERR_IGNORING_YOU_S", result.player.as_str()),
+        21 => UiError::s("ERR_ARENA_TEAM_TARGET_TOO_LOW_S", result.player.as_str()),
+        22 => UiError::s("ERR_ARENA_TEAM_TARGET_TOO_HIGH_S", result.player.as_str()),
+        23 => UiError::s("ERR_ARENA_TEAM_TOO_MANY_MEMBERS_S", result.team.as_str()),
+        27 => UiError::key("ERR_ARENA_TEAM_NOT_FOUND"),
+        30 => UiError::key("ERR_ARENA_TEAMS_LOCKED"),
+        _ => return None,
+    })
+}
+
+/// The line Packet_SMSG_ARENA_TEAM_EVENT (0x006CC980) shows. A join compares the first string
+/// with the local character's name: the same player gets ERR_ARENA_TEAM_YOU_JOIN_S with the team
+/// alone, anyone else ERR_ARENA_TEAM_JOIN_SS. The other events keep the packet's own strings,
+/// one to three of them, and an unknown event shows ERR_GUILD_INTERNAL as the reference's default
+/// arm does. The name compare is case-insensitive ASCII, the reference's SStrCmpUTF8I for a name
+/// the server sends back.
+pub(crate) fn event_line(event: &wire::ArenaTeamEvent, local_name: &str) -> UiError {
+    let strings: Vec<&str> = event.strings.iter().map(String::as_str).collect();
+    let s = |index: usize| strings.get(index).copied().unwrap_or_default();
+    match event.event {
+        3 if s(0).eq_ignore_ascii_case(local_name) => UiError::s("ERR_ARENA_TEAM_YOU_JOIN_S", s(1)),
+        3 => UiError::strings("ERR_ARENA_TEAM_JOIN_SS", &[s(0), s(1)]),
+        4 => UiError::strings("ERR_ARENA_TEAM_LEAVE_SS", &strings),
+        5 => UiError::strings("ERR_ARENA_TEAM_REMOVE_SSS", &strings),
+        6 => UiError::strings("ERR_ARENA_TEAM_LEADER_IS_SS", &strings),
+        7 => UiError::strings("ERR_ARENA_TEAM_LEADER_CHANGED_SSS", &strings),
+        8 => UiError::strings("ERR_ARENA_TEAM_DISBANDED_S", &strings),
+        _ => UiError::strings("ERR_GUILD_INTERNAL", &strings),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,5 +343,133 @@ mod tests {
         teams.clear();
         assert!(teams.notice.is_none());
         assert_eq!(teams.notice_revision, 0);
+    }
+}
+
+#[cfg(test)]
+mod line_tests {
+    use super::{command_result_line, event_line};
+    use crate::ui_action::{FillArg, UiError};
+    use benilla_protocol_wrath::gameplay::arena_team as wire;
+    use benilla_ui::messages::{by_key, MsgKind};
+
+    fn result(action: u32, error: u32) -> wire::ArenaTeamCommandResult {
+        wire::ArenaTeamCommandResult {
+            action,
+            team: "Northshire Blades".into(),
+            player: "Bram".into(),
+            error,
+        }
+    }
+
+    fn event(id: u8, strings: &[&str]) -> wire::ArenaTeamEvent {
+        wire::ArenaTeamEvent {
+            event: id,
+            strings: strings.iter().map(|s| (*s).to_string()).collect(),
+            guid: None,
+        }
+    }
+
+    fn args(line: &UiError) -> Vec<&str> {
+        line.args
+            .iter()
+            .filter_map(|a| match a {
+                FillArg::S(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn command_result_success_names_the_action_and_failures_the_team_error() {
+        let create = command_result_line(&result(0, 0)).expect("create");
+        assert_eq!(create.key, "ERR_ARENA_TEAM_CREATE_S");
+        assert_eq!(args(&create), ["Northshire Blades"]);
+
+        let invite = command_result_line(&result(1, 0)).expect("invite");
+        assert_eq!(invite.key, "ERR_ARENA_TEAM_INVITE_SS");
+        assert_eq!(args(&invite), ["Bram", "Northshire Blades"]);
+
+        assert_eq!(
+            command_result_line(&result(3, 0)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_QUIT_S")
+        );
+        assert_eq!(
+            command_result_line(&result(14, 0)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_FOUNDER_S")
+        );
+        // Other actions on success show nothing.
+        assert!(command_result_line(&result(2, 0)).is_none());
+
+        assert_eq!(
+            command_result_line(&result(0, 1)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_INTERNAL")
+        );
+        assert_eq!(
+            command_result_line(&result(0, 7)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_NAME_EXISTS_S")
+        );
+        // Error 8 is the leader-leave line only when leaving.
+        assert_eq!(
+            command_result_line(&result(3, 8)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_LEADER_LEAVE_S")
+        );
+        assert_eq!(
+            command_result_line(&result(0, 8)).map(|l| l.key),
+            Some("ERR_ARENA_TEAM_PERMISSIONS")
+        );
+        // An unknown error shows nothing, as the reference's switch has no default.
+        assert!(command_result_line(&result(0, 99)).is_none());
+    }
+
+    #[test]
+    fn event_join_splits_self_from_another_member() {
+        let other = event_line(&event(3, &["Bram", "Northshire Blades"]), "Firna");
+        assert_eq!(other.key, "ERR_ARENA_TEAM_JOIN_SS");
+        assert_eq!(args(&other), ["Bram", "Northshire Blades"]);
+
+        let me = event_line(&event(3, &["Firna", "Northshire Blades"]), "Firna");
+        assert_eq!(me.key, "ERR_ARENA_TEAM_YOU_JOIN_S");
+        assert_eq!(args(&me), ["Northshire Blades"]);
+
+        // Case-insensitive, as the reference's SStrCmpUTF8I.
+        let me_lower = event_line(&event(3, &["firna", "Northshire Blades"]), "Firna");
+        assert_eq!(me_lower.key, "ERR_ARENA_TEAM_YOU_JOIN_S");
+    }
+
+    #[test]
+    fn event_families_keep_the_packet_strings_and_unknown_is_guild_internal() {
+        for (id, key) in [
+            (4, "ERR_ARENA_TEAM_LEAVE_SS"),
+            (5, "ERR_ARENA_TEAM_REMOVE_SSS"),
+            (6, "ERR_ARENA_TEAM_LEADER_IS_SS"),
+            (7, "ERR_ARENA_TEAM_LEADER_CHANGED_SSS"),
+            (8, "ERR_ARENA_TEAM_DISBANDED_S"),
+        ] {
+            let line = event_line(&event(id, &["a", "b", "c"]), "Firna");
+            assert_eq!(line.key, key, "event {id}");
+            assert_eq!(args(&line), ["a", "b", "c"], "event {id}");
+        }
+        let unknown = event_line(&event(99, &["a"]), "Firna");
+        assert_eq!(unknown.key, "ERR_GUILD_INTERNAL");
+    }
+
+    #[test]
+    fn every_line_key_resolves_to_a_chat_row() {
+        let mut seen = Vec::new();
+        for action in 0u32..=0x14 {
+            for error in 0u32..=0x1f {
+                seen.extend(command_result_line(&result(action, error)));
+            }
+        }
+        for id in 0u8..=0x0f {
+            seen.push(event_line(&event(id, &["a", "b"]), "Firna"));
+        }
+        assert!(seen.len() > 40, "the sweep found the tables");
+        for line in &seen {
+            let row =
+                by_key(line.key).unwrap_or_else(|| panic!("{} is not a message row", line.key));
+            assert_eq!(row.kind, MsgKind::Chat, "{}", line.key);
+        }
     }
 }

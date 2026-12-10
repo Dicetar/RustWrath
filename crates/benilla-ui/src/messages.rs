@@ -5,6 +5,7 @@
 //! table's static initializer `[0x484ca0, 0x488408)`; the text itself is read from the install.
 
 mod catalog;
+mod wrath;
 
 pub use catalog::CATALOG;
 
@@ -50,7 +51,10 @@ pub fn by_id(id: u16) -> Option<&'static MessageRecord> {
 
 /// The record for a `GlobalStrings` key; keys are unique (the generator refuses a duplicate).
 pub fn by_key(key: &str) -> Option<&'static MessageRecord> {
-    CATALOG.iter().find(|r| r.key == key)
+    CATALOG
+        .iter()
+        .chain(wrath::WRATH_CATALOG)
+        .find(|r| r.key == key)
 }
 
 /// Where a message goes, by key. A key with no row is a benilla typo, never a reference state
@@ -101,6 +105,35 @@ mod tests {
             assert_eq!(r.chat_type, 23, "{key}");
         }
         assert_eq!(by_key("ERR_QUEST_ALREADY_ON").unwrap().chat_type, 10);
+    }
+
+    /// The Wrath rows extend the key lookup only: the 1.12 table keeps its dense id space, and
+    /// a Wrath key resolves to the surface and sound the 3.3.5 client gives it.
+    #[test]
+    fn wrath_rows_extend_by_key_without_touching_the_1_12_table() {
+        for row in wrath::WRATH_CATALOG {
+            assert!(by_key(row.key).is_some(), "{} missing", row.key);
+            assert!(
+                CATALOG.iter().all(|r| r.key != row.key),
+                "{} duplicates a 1.12 row",
+                row.key
+            );
+        }
+        assert_eq!(kind_of("ERR_ARENA_TEAM_CREATE_S"), MsgKind::Chat);
+        assert_eq!(
+            by_key("ERR_ARENA_TEAM_CREATE_S").map(|r| r.sound),
+            Some(Some("LEVELUP"))
+        );
+        assert_eq!(
+            by_key("ERR_INVITED_TO_ARENA_TEAM").map(|r| r.sound),
+            Some(Some("LEVELUP"))
+        );
+        assert_eq!(
+            by_key("ERR_ARENA_TEAM_INVITE_SS").map(|r| r.sound),
+            Some(None)
+        );
+        // by_id stays the 1.12 table's own dense space.
+        assert!(by_id(0x205).is_none());
     }
 
     #[test]

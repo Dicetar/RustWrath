@@ -466,15 +466,15 @@ pub(super) fn resolve_hits(
             } else {
                 super::server::swing_hand(&action.name, index, kit.dual_wielding())
             };
-            // The weapon skill's instance: its first striking window is the skill's
-            // `SKILL_HIT`, and the server lands the skill alone, so its later windows (and a
-            // pose's, a refused skill's or a late one's) report nothing.
+            // The weapon skill's instance: each striking window is one of the skill's
+            // `SKILL_HIT`s, the server landing its share; a window past its hits (and a pose's,
+            // a refused skill's or a late one's) reports nothing.
             let skill = super::skill::active();
             match super::skill::skill_report(skill.as_ref(), instance, now) {
                 super::skill::SkillReport::Skill => {
                     let id = skill.map_or(0, |skill| skill.skill_id);
                     link.report_skill_hit(id, &guids, kit.two_handing());
-                    super::skill::spend(id);
+                    super::skill::report_one(id);
                 }
                 super::skill::SkillReport::Nothing => {}
                 super::skill::SkillReport::Plain => {
