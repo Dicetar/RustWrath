@@ -765,6 +765,7 @@ for id, art in pairs(W.SKILL_ARTS) do
     local clips = W.skill_clips(id)
     assert(clips == "Skill" .. art .. "," .. s.clip, clips)
 end
-assert(W.skill_clips(3) == W.SKILLS[3].clip, "a pose skill keeps its brace")
+assert(W.skill_clips(3) == W.SKILLS[3].clip, "a pose skill with no Ash keeps its brace")
+assert(W.skill_clips(4) == "Skill651," .. W.SKILLS[4].clip, "War Cry plays its roar, else the brace")
 
 print("weapon_skills_test: OK")

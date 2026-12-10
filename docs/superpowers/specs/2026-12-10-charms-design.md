@@ -81,15 +81,18 @@ local v = RustWrathCharms and RustWrathCharms.special(player, key) or 0 -- whole
 
 | key | text on the charm | who applies it |
 |---|---|---|
-| `attune_4` .. `attune_8` | +N% Magic / Cold / Fire / Sacred / Lightning attunement | weapon-skills (added to the elemental share) |
-| `skill_cost` | Weapon skills cost N% less mana | weapon-skills |
-| `skill_cooldown` | Weapon skill cooldowns N% shorter | weapon-skills |
+| `attune_4` .. `attune_8` | <Element> attunement: +N% haste effect on spellcasting (3 % a point) | this script: a HASTE_SPELLS aura (861081), the player's own spell haste times N %, recomputed every poll; the five share one cap |
+| `skill_cost` | Abilities cost N% less | this script: MOD_POWER_COST_SCHOOL_PCT on all schools (861070), so mana, rage, energy and runic power; weapon-skills cuts its Lua mana cost by the same points |
+| `skill_cooldown` | Ability cooldowns N% shorter | this script: WotLK has no general cooldown reduction, so one percent SPELLMOD_COOLDOWN aura per class family with every class mask bit (861071-861080); weapon-skills shortens its own cooldowns by the same points |
 | `catalyst_find` | N% more catalysts and Memory Stones from wanderers | this script (an extra catalyst roll at base odds × N%); catalysts session for Memory Stones |
 | `stance_damage` | +N% stance damage | `rustwrath_souls.lua`, one line at the stance cost |
 | `wanderer_gold` | N% more gold from wanderers | this script (bonus money on the kill) |
 
 Attunement ids are the weapon-skills design's (4 Magic, 5 Cold, 6 Fire, 7 Sacred, 8 Lightning).
-Until weapon-skills reads its three keys, those specials show on the charm and do nothing.
+Owner, 2026-12-10: attunement lines raise the impact of haste on spellcasting, and ability cost and
+cooldown apply to every ability, not only weapon skills. The attunement lines no longer touch the
+weapon's elemental share. Charms found before keep their enchant ids; the load renames the rows
+whose text changed (the client reads names at login, online players are sent them at once).
 
 ## Stats
 
@@ -110,7 +113,7 @@ is uniform from half the top (rounded up) to the top. No stat repeats on one cha
 | Mana per 5 s | MOD_POWER_REGEN (mana) | 1 | 6 |
 | All Resistances | MOD_RESISTANCE (all magic) | 1 | 10 |
 
-Specials do not scale with level: attunement 2-5, skill cost 5-12, skill cooldown 4-10,
+Specials do not scale with level: attunement 2-5 points (6-15 %), skill cost 5-12, skill cooldown 4-10,
 catalyst find 10-25, stance damage 3-8, wanderer gold 15-40.
 
 **Uniques** *(my call, names and mixes tunable)*. 113 of them (owner, 2026-12-10: "more unique

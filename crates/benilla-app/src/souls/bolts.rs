@@ -615,6 +615,177 @@ fn aim_lists(
     }
 }
 
+/// What a catalyst spell cast with no unit to take it needs (owner, 2026-12-10: such a cast is a
+/// projectile shot, as a wand's): its cost in its power (raw, as the server counts it), its cast
+/// time, cooldowns and missile speed, and how far it reaches, off the client's spell data with
+/// the player's own modifiers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpellBoltNumbers {
+    pub cost: u32,
+    pub power_type: u8,
+    pub cast_ms: u32,
+    /// The spell's own (or its category's) cooldown, ms.
+    pub cooldown_ms: u32,
+    /// The global cooldown it starts, ms.
+    pub gcd_ms: u32,
+    /// Yards a second; 0 for a spell with no missile.
+    pub speed: f32,
+    /// The spell's longest range, yards.
+    pub range: f32,
+}
+
+/// Reads [`SpellBoltNumbers`] (the inputs the UI's spell queries read).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SpellBoltData<'w> {
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    modifiers: Res<'w, crate::spell::SpellModifiers>,
+    lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Res<'w, crate::items::Items>,
+}
+
+impl SpellBoltData<'_> {
+    /// `spell_id`'s numbers for the player whose fields are `me`; `None` with no spell data.
+    pub fn numbers(&self, me: &crate::net::ObjectStore, spell_id: u32) -> Option<SpellBoltNumbers> {
+        let spells = self.spells.as_deref()?;
+        let def = spells.catalog.get(spell_id)?;
+        let skills = crate::spell::PlayerSkills {
+            lines: self.lines.as_deref().map(|lines| &lines.catalog),
+            spells: Some(&spells.catalog),
+            items: Some(&self.items),
+        };
+        let cost = crate::spell::usable::power_cost(
+            def,
+            me,
+            skills,
+            &self.modifiers,
+            &mut crate::spell::Unrecorded,
+        );
+        let level = crate::spell::SpellLevel::Player {
+            me: Some(me),
+            skills,
+        };
+        let cast_ms = spells.cast_time_ms(def, Some(&me.0), level, &self.modifiers);
+        Some(SpellBoltNumbers {
+            cost: cost.max(0) as u32,
+            power_type: def.power_type as u8,
+            cast_ms,
+            cooldown_ms: def.recovery_ms.max(def.category_recovery_ms),
+            gcd_ms: def.start_recovery_ms,
+            speed: def.speed.max(0.0),
+            range: spells
+                .ranges
+                .get(def.range_index)
+                .map_or(0.0, |range| range.max),
+        })
+    }
+}
+
+crate::live_state! {
+    /// A spell bolt that struck a unit and waits for the server's cast that lands it: that
+    /// cast's GO flies no second missile ([`take_spell_bolt_go`]).
+    #[derive(Clone, Copy, Default, PartialEq, Debug)]
+    pub struct SpellBoltGo {
+        /// The caster entity's bits.
+        pub caster: u64,
+        pub spell: u32,
+        /// When it struck, seconds.
+        pub at: f32,
+    }
+}
+
+/// Live-store name of the [`SpellBoltGo`] notes (`Vec<SpellBoltGo>`).
+pub const SPELL_BOLT_GOS: &str = "souls.spell_bolt_gos";
+/// How many struck spell bolts may wait for their GO at once; the oldest goes first.
+const SPELL_BOLT_GOS_MAX: usize = 8;
+
+/// Note that `caster`'s bolt of `spell_id` struck at `at` (seconds): its landing cast flies
+/// nothing more.
+pub fn await_spell_bolt_go(caster: Entity, spell_id: u32, at: f32) {
+    crate::live::with_var::<Vec<SpellBoltGo>, _>(SPELL_BOLT_GOS, |list| {
+        list.push(SpellBoltGo {
+            caster: caster.to_bits(),
+            spell: spell_id,
+            at,
+        });
+        while list.len() > SPELL_BOLT_GOS_MAX {
+            list.remove(0);
+        }
+    });
+}
+
+/// Drop the struck bolts noted before `before` (seconds): a landing cast the server refused.
+pub fn forget_spell_bolt_gos(before: f32) {
+    crate::live::with_var::<Vec<SpellBoltGo>, _>(SPELL_BOLT_GOS, |list| {
+        list.retain(|note| note.at >= before);
+    });
+}
+
+/// Whether `caster`'s GO of `spell_id` lands a spell bolt that already flew; the note is used up.
+pub(crate) fn take_spell_bolt_go(caster: Entity, spell_id: u32) -> bool {
+    crate::live::with_var::<Vec<SpellBoltGo>, _>(SPELL_BOLT_GOS, |list| {
+        let at = list
+            .iter()
+            .position(|note| note.caster == caster.to_bits() && note.spell == spell_id);
+        at.map(|at| list.remove(at)).is_some()
+    })
+}
+
+/// Fly `shooter`'s spell `spell_id` as a bolt with no unit to home on (owner, 2026-12-10): the
+/// spell's own cast clip and launch sound play, and its own missile flies at `aim`, `speed`
+/// yards a second, as [`fly_wand_bolt`] flies a wand's, with the flight's `token`. A spell with
+/// no visual row flies nothing seen (the flight is still judged).
+pub fn fly_spell_bolt(
+    commands: &mut Commands,
+    shooter: Entity,
+    spell_id: u32,
+    aim: ArrowAim,
+    speed: f32,
+    token: u32,
+) {
+    use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
+    commands.queue(move |world: &mut World| {
+        let Some(look) = crate::creature_anim::spell_visual::spell_missile_look(world, spell_id)
+        else {
+            return;
+        };
+        if let Some(kit_sound) = look.cast_sound {
+            world.write_message(crate::creature_anim::SpellKitSound::Play {
+                entity: shooter,
+                spell_id: 0,
+                kit_sound,
+            });
+        }
+        if let Some(anim_id) = look.cast_anim {
+            let seq = world
+                .get_resource_mut::<PlaySeq>()
+                .map_or(0, |mut seq| seq.next());
+            world.write_message(ActionAnim {
+                entity: shooter,
+                contact_in: None,
+                anim_id,
+                seq,
+            });
+        }
+        let (targets, grounds) = aim_lists(aim);
+        world.write_message(MissileSpawn {
+            caster: shooter,
+            // The flight's token: the flight names the impact (the spell's own).
+            spell_id: token,
+            path: look.path,
+            ammo_display_id: None,
+            dest_tag: look.dest_tag,
+            speed,
+            school: look.school,
+            harmful: look.harmful,
+            targets,
+            grounds,
+            weapon_visual: None,
+            missile_sound: look.sound,
+            awaits_release: look.cast_anim.is_some(),
+        });
+    });
+}
+
 /// Cast `shooter`'s wand for the Souls shot (owner, 2026-12-06: a wand's manual aim is
 /// unguided too, which the stock Shoot, a spell at a unit, cannot be): the wand's own cast
 /// clip plays and its own bolt flies at `aim`, `speed` yards a second, as [`fly_arrow`] flies

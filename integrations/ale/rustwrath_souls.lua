@@ -43,7 +43,10 @@ Client -> server
   SKILL_HIT <skill id> <guid,guid,...> <hands 1|2>   the started skill's hit window struck
                                 these units; one per announced window (each mv / windows),
                                 within K.SKILL_HIT_WINDOW_MS + 1 s per extra window
-                                (rustwrath_weapon_skills.lua, W.on_start and W.on_hit)
+  SKILL_FOLLOW <skill id> <windows>   the running skill's follow-up strike: more mana, a new
+                                segment of windows (W.on_follow) -> SKILL
+                                A stance Ash's SKILL_START carries a 5th field, light|heavy.
+                                (rustwrath_weapon_skills.lua, W.on_start, W.on_hit, W.on_follow)
 
 Server -> client
   STRIKE <id> <creature guid> <windup ms> <reach yd, centre to centre> <1 if you judge it|0>
@@ -2578,13 +2581,14 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         on_swing(sender, fields)
     elseif state and verb == "VERDICT" then
         on_verdict(sender, fields)
-    elseif state and (verb == "SKILL_START" or verb == "SKILL_HIT") then
+    elseif state and (verb == "SKILL_START" or verb == "SKILL_HIT" or verb == "SKILL_FOLLOW") then
         -- Weapon skills live in rustwrath_weapon_skills.lua; without it the verbs do nothing.
         -- A SKILL_START spends the HIT budget (each answers with a reply, a trace and maybe a
         -- notification); over it, it is dropped with no reply.
         local W = weapon_skills()
-        local handler = W and (verb == "SKILL_START" and W.on_start or W.on_hit)
-        if verb == "SKILL_START" and not within_hit_budget(state) then
+        local handler = W and (verb == "SKILL_START" and W.on_start
+            or verb == "SKILL_FOLLOW" and W.on_follow or W.on_hit)
+        if verb ~= "SKILL_HIT" and not within_hit_budget(state) then
             handler = nil
         end
         if type(handler) == "function" then
