@@ -127,10 +127,15 @@ equip, and after a stone change.
 
 ## The stone
 
-A stock item reused as the moveset stone *(builder's call: one with a self-cast use spell, caught
-by `PLAYER_EVENT_ON_SPELL_CAST`)*, plus `.moveset` for testing. Sources: a rare drop from elite and
-promoted creatures, and sold by every weapon merchant (the spawn table has no zone ids to pick cities by) *(rates and prices: builder's
-call)*. Using it opens a gossip menu:
+A new item, 861000, made live through `rw_native` *(builder's call: its use spell is the stock
+Dummy Spell, and `ITEM_EVENT_ON_USE` opens the menu)*, plus `.moveset`, which opens the same menu
+(confirming still takes a stone). Sources *(builder's call)*:
+- 3% from an elite, 25% from a promoted creature or wandering boss, for the killer;
+- 50 gold at every weapon merchant (the spawn table has no zone ids to pick cities by).
+
+It cannot be sold: all dungeon trash is elite, so a sell price would mint gold (the weapon-skill
+stones follow the same rule). A drop with full bags is announced and lost. Confirming without a
+change keeps the stone. Using it opens a gossip menu:
 
 1. pick the weapon: main hand or off hand;
 2. pick the type from its group (fixed groups have one; Reaper only for scythe names);
