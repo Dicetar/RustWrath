@@ -45,10 +45,12 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    `fn skill(weapon, two_hand, art: u32, step: u32) -> Option<ActionDef>`, with numeric arms
    `(index, grip, art, one-handed step id)`. The donor's `AttackKind` enum is untouched, so the
    donor crate still compiles with the table in place.
-3. **Every kit carries every curated art.** The client picks one by name. Any weapon can then
-   play any skill its moveset group allows, with hit windows and blade from that weapon's own
-   behaviour rows and span. There are ten arts × 26 weapon rows × both grips × up to four steps:
-   1,976 steps. `extracted.rs` grows from 3.2 MB to about 8 MB.
+3. **Every kit carries every catalogue art.** The script reads the arts from the server script:
+   every `er_art` (the ash-catalogue session's 104 skills) and every `W.SKILL_ARTS` pick. The client
+   picks one by name. Any weapon can then play any skill its moveset group allows, with hit
+   windows and blade from that weapon's own behaviour rows and span. Measured: 32 of the 95 arts have
+   a clip with a hit, giving 6,257 steps. `extracted.rs` grows from 3.2 MB to 19.7 MB, and the
+   extract takes 84 s. An art with no such clip plays its skill's fallback clip.
 4. **Names.** Kit actions:
    - `Skill<art>` (30500, the press), `Skill<art>Release` (30505, the release tail);
    - `Skill<art>Follow` (30510), `Skill<art>FollowRelease` (30515);
@@ -73,9 +75,11 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 
 ## The arts
 
-Names are from WitchyBND's Paramdex, through the ash-catalogue session's `er-ashes.json` (in the
-side-session notes folder). Each press's first hit comes at 0.9–1.75 s, and every art has a press
-for all 26 weapon rows and both grips. Measured: 1,976 steps, and the extract takes 37 s.
+The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
+`er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
+Paramdex, through that session's `er-ashes.json`. Of the 32 arts extracted, every press hits
+within 2.0 s (`K.SKILL_HIT_WINDOW_MS` is 3 s). 31 of them reach all 26 weapon rows in both grips;
+Endure (700) reaches only 12 weapon-and-grip pairs.
 
 | art | TAE | Elden Ring | Played by |
 |---|---|---|---|

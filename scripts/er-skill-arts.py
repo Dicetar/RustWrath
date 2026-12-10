@@ -16,6 +16,7 @@ donor's `bake_anims.py` with the skill clips added. Both read the skill pack `c0
 the donor's tools leave out. Everything written is game-derived and stays on the owner's machine.
 """
 import os
+import re
 import struct
 import sys
 from pathlib import Path
@@ -29,30 +30,32 @@ import param  # noqa: E402  (the donor's)
 # The pack that holds the skill TAE files' clips (a100..a2xx).
 SKILL_PACK = "c0000_a9x"
 
-# The arts every kit carries, by SwordArtsParam id. A weapon skill plays one through
-# `W.SKILL_ARTS` (integrations/ale/rustwrath_weapon_skills.lua), so any weapon can play any art its
-# moveset group allows. Names from WitchyBND's Paramdex (the ash-catalogue session's er-ashes.json).
-ARTS = [
-    (100, "Lion's Claw"),
-    (101, "Impaling Thrust"),
-    (103, "Spinning Slash"),
-    (110, "Wild Strikes"),
-    (111, "Spinning Strikes"),
-    (113, "Prelate's Charge"),
-    (114, "Unsheathe"),
-    (214, "Flaming Strike"),
-    (224, "Blood Blade"),
-    (506, "Ground Slam"),
-]
+# The arts every kit carries, by SwordArtsParam id: every art the server's skill catalogue names
+# (`er_art = <id>` and `W.SKILL_ARTS` in integrations/ale/rustwrath_weapon_skills.lua), so any
+# weapon can play any skill its moveset group allows. An art with no TAE file, no clip or no hit
+# in the unpacked packs is left out, and its skill plays its fallback clip.
+CATALOGUE = Path(__file__).resolve().parent.parent / "integrations" / "ale" / "rustwrath_weapon_skills.lua"
+
+
+def catalogue_arts(path=CATALOGUE):
+    text = path.read_text(encoding="utf-8")
+    arts = {int(art) for art in re.findall(r"\ber_art\s*=\s*(\d+)", text)}
+    picks = re.search(r"W\.SKILL_ARTS\s*=\s*\{(.*?)\n\}", text, re.S)
+    if picks:
+        arts |= {int(art) for art in re.findall(r"\[\d+\]\s*=\s*(\d+)", picks.group(1))}
+    return sorted(arts)
+
+
 # SwordArtsParam's swordArtsTypeNew (u16): an art's TAE file is a(100 + it), not a<art> (they
 # agree only for 100..125: Blood Blade, 224, is a172).
 TYPE_NEW_OFFSET = 0x18
 
 
-def tae_file(art):
-    row = param.rows("SwordArtsParam").get(art)
+def tae_file(art, rows=None):
+    """The art's TAE file name, or None when SwordArtsParam has no such row."""
+    row = (rows if rows is not None else param.rows("SwordArtsParam")).get(art)
     if row is None:
-        sys.exit("SwordArtsParam has no row %d" % art)
+        return None
     (type_new,) = struct.unpack_from("<H", row, TYPE_NEW_OFFSET)
     return "a%d" % (100 + type_new)
 
@@ -98,11 +101,12 @@ def step_anim(src, file, step, two_hand):
 def gather_skills(src):
     """(weapon index, two_hand, art, step, literal, file, anim id) for every usable step."""
     rows = []
-    files = {art: tae_file(art) for art, _label in ARTS}
+    sword_arts = param.rows("SwordArtsParam")
+    files = {art: tae_file(art, sword_arts) for art in catalogue_arts()}
+    files = {art: file for art, file in files.items() if file is not None}
     for index, weapon in enumerate(weapons(src)):
         for two_hand in (False, True):
-            for art, _label in ARTS:
-                file = files[art]
+            for art, file in files.items():
                 for step, suffix in STEPS:
                     anim_id = step_anim(src, file, step, two_hand)
                     if anim_id is None:
@@ -143,10 +147,10 @@ def run_extract():
     table += ["        _ => return None,", "    })", "}", END, ""]
     out_path.write_text(text + "\n".join(table), encoding="utf-8", newline="\n")
     arts = sorted({row[2] for row in rows})
-    missing = [art for art, _ in ARTS if art not in arts]
+    missing = [art for art in catalogue_arts() if art not in arts]
     print("appended", len(rows), "skill steps for arts", arts, "to", out_path)
     if missing:
-        print("  ! no usable steps for arts", missing)
+        print("  (no clip with a hit, so they play their fallback clip:", missing, ")")
 
 
 def run_bake():
