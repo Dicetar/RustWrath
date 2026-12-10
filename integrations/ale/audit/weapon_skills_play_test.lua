@@ -457,6 +457,14 @@ W.status = {}
 send("SKILL_START\t9\tmain")
 send("SKILL_HIT\t9\t777\t1")
 assert(W.status["777"] and W.status["777"].blood == 3, "3 blood")
+-- A three-window Bloodletting builds its 3 blood once on a unit, not once per window.
+fresh()
+ROWS[501] = { skill = 9 }
+W.status = {}
+send("SKILL_START\t9\tmain\t3")
+for _ = 1, 3 do send("SKILL_HIT\t9\t777\t1") end
+assert(W.status["777"] and W.status["777"].blood == 3,
+    "3 blood over three windows: " .. tostring(W.status["777"] and W.status["777"].blood))
 
 -- Bulwark: guard 50 %, poise 150 % for 6 s, and the client is told.
 fresh()
@@ -638,6 +646,22 @@ assert(last_reply() == "SKILL\t1\tNO\tbusy", "the window is over")
 fresh()
 send("SKILL_FOLLOW\t1\t1")
 assert(last_reply() == "SKILL\t1\tNO\tbusy", "no skill running")
+-- The follow-up plays when the press's clip ends: its hit still lands W.FOLLOW_WAIT_MS later
+-- than the plain window would allow. Its blood builds again (a new strike, paid again).
+fresh()
+ROWS[501] = { skill = 9 }
+W.status = {}
+send("SKILL_START\t9\tmain\t1")
+send("SKILL_HIT\t9\t777\t1")
+NOW = NOW + 500
+send("SKILL_FOLLOW\t9\t1")
+NOW = NOW + RUSTWRATH_SOULS.skill_api.K.SKILL_HIT_WINDOW_MS + W.FOLLOW_WAIT_MS - 100
+reset()
+send("SKILL_HIT\t9\t777\t1")
+assert(#CASTS + #DEALT > 0, "the late follow-up hit lands")
+-- 3, less 1 decayed over the 5.4 s wait (W.STATUS_DECAY_MS), plus 3 again.
+assert(W.status["777"].blood == 5, "the follow-up builds blood again: " .. W.status["777"].blood)
+ROWS[501] = { skill = 1 }
 -- Short of mana for the follow-up: refused, nothing spent.
 fresh()
 send("SKILL_START\t1\tmain\t1")

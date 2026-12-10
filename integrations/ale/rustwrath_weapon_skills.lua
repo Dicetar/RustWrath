@@ -874,6 +874,7 @@ W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the rea
 -- is spread over its swings, so a client claiming more windows gains nothing.
 W.MAX_SKILL_HITS = 8
 W.SKILL_EXTRA_HIT_MS = 1000   -- the hit window grows this much for each window past the first
+W.FOLLOW_WAIT_MS = 2000       -- a follow-up's windows also wait out the rest of the press's clip
 
 -- How many hits a SKILL_START announces: its 4th field, clamped to 1..W.MAX_SKILL_HITS.
 function W.skill_hits(field)
@@ -1070,7 +1071,11 @@ function W.on_follow(player, state, fields)
     s.follows = (s.follows or 0) + 1
     s.spent, s.hit, s.hits, s.hits_left = cost, false, windows, windows
     s.mv_hit = (skill.follow_mv or skill.mv or 0) / windows
-    s.window_ms = (now - s.at) + K.SKILL_HIT_WINDOW_MS + (windows - 1) * W.SKILL_EXTRA_HIT_MS
+    s.status_on = {}
+    -- The follow-up is sent when pressed but plays when the press's clip ends: its windows get
+    -- W.FOLLOW_WAIT_MS more for that wait.
+    s.window_ms = (now - s.at) + W.FOLLOW_WAIT_MS + K.SKILL_HIT_WINDOW_MS
+        + (windows - 1) * W.SKILL_EXTRA_HIT_MS
     local cds = W.cooldowns[player:GetGUIDLow()]
     local left = math.max(0, ((cds and cds[id]) or now) - now)
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, left))
@@ -1134,12 +1139,17 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
     local roll = A.weapon_roll(player, off)
     local bonus = W.mana_bonus(s.spent or 0)
     local managed = A.managed()
-    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
-        poison = skill.poison }
+    -- A skill's own blood and poison build up once on each unit per strike (the press, a
+    -- follow-up), however many windows it has: s.status_on holds the units that took it.
+    s.status_on = s.status_on or {}
     local e = skill.element
     local heal = 0
     for i, u in ipairs(units) do
         local k = tostring(u:GetGUID())
+        local fresh = not s.status_on[k]
+        s.status_on[k] = true
+        local as_skill = { stance = skill.stance, element = skill.element,
+            blood = fresh and skill.blood or nil, poison = fresh and skill.poison or nil }
         local m = managed[k]
         local riposte = m and m.parried_until and now < m.parried_until or false
         local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
@@ -1596,10 +1606,13 @@ local function on_kill(_, player, killed)
     local kind, id = string.match(keys[math.random(#keys)], "^(%a+):(%d+)$")
     id = tonumber(id)
     if not kind or not id then return end
-    if W.give_named_stone(player, kind, id) then
+    -- Into the bags, or by mail when they are full: a boss's stone is never lost.
+    local where = W.deliver_named_stone(player, kind, id, "Stone-lore")
+    if where then
         local name = kind == "skill" and W.SKILLS[id].name or W.ATTUNEMENTS[id].name
         player:SendBroadcastMessage("You found a " .. name .. " "
-            .. (kind == "skill" and "Skill" or "Attunement") .. " Stone.")
+            .. (kind == "skill" and "Skill" or "Attunement") .. " Stone"
+            .. (where == "mail" and "; your bags were full, so it was sent to your mailbox." or "."))
     end
 end
 
