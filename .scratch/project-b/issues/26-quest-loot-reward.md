@@ -1,5 +1,14 @@
 # 26 — Complete a quest, loot and preserve the reward
 
+**Auto lifecycle source slice (2026-12-10):** `fix/26-quest-auto-lifecycle` exercises
+the existing slot-free auto-complete command flow and fixes fixed-item reward messages
+for automatic completion without a panel. Absent packet item lists now resolve four
+template reward slots through the quest/item caches; no inventory or credit is invented.
+Three focused Rust cases are added, unrun locally; standalone rustfmt passes. Owner must
+verify a real method-0 turn-in, AUTO_REWARDED grant, duplicate prevention and reconnect.
+Cache-miss chain teardown and honor/talent/arena reward presentation remain source gaps.
+See `.scratch/project-b/handoffs/2026-12-10-26-quest-auto-lifecycle.md`; all live boxes stay open.
+
 **Combined pre-push repair (2026-12-10):** `fix/26-quest-objectives` starts from fresh
 origin/main and combines the local PvP and six-item slices below. Both requirement fields
 reach every full constructor/adapter; turn-in requires player credit and all collected items.

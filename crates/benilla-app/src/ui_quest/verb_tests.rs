@@ -19,6 +19,44 @@ const NPC: u64 = 0xF130_0000_0000_0007;
 const ME: u64 = 0x10;
 const ROLL: &str = "RandomRoll { min: 1, max: 100 }";
 
+#[test]
+fn wrath_autocomplete_can_turn_in_without_accepting_or_entering_the_log() {
+    let mut c = Client::new(0);
+    c.app.world_mut().insert_non_send_resource(
+        UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap(),
+    );
+    let mut view = greeting();
+    if let QuestView::Greeting(g) = &mut view {
+        g.quests.truncate(1);
+        g.quests[0].quest_id = 100;
+        g.quests[0].icon = 4;
+    }
+    c.open(view);
+    c.run("SelectActiveQuest(1); SelectActiveQuest(1); assert(GetNumQuestLogEntries() == 0)")
+        .unwrap();
+    assert_eq!(
+        c.sent(),
+        [format!("QuestgiverComplete {{ npc: {NPC}, quest: 100 }}")]
+    );
+    c.open(progress());
+    c.run("CompleteQuest(); CompleteQuest()").unwrap();
+    assert_eq!(
+        c.sent(),
+        [format!(
+            "QuestgiverRequestReward {{ npc: {NPC}, quest: 100 }}"
+        )]
+    );
+    c.open(reward(0));
+    c.run("GetQuestReward(); GetQuestReward(); assert(GetNumQuestLogEntries() == 0)")
+        .unwrap();
+    assert_eq!(
+        c.sent(),
+        [format!(
+            "QuestgiverChooseReward {{ npc: {NPC}, quest: 100, choice: 0 }}"
+        )]
+    );
+}
+
 /// The packets these verbs send, by their debug text; the record and name queries aside.
 fn verb_packet(c: &ClientCommand) -> Option<String> {
     let text = format!("{c:?}");

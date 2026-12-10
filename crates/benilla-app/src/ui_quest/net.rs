@@ -384,8 +384,19 @@ fn quest_complete(c: QuestComplete, quest: &mut QuestGiver, lines: &mut QuestLin
     if (c.money as i32) > 0 {
         lines.push(QuestLine::Money(c.money));
     }
-    for &(item, _count) in &c.items {
-        lines.push(QuestLine::Item(item));
+    if c.items.is_empty() {
+        // 12340 0x006D0E10 reads fixed rewards from QuestCache, not this packet or the panel.
+        // Auto-rewarded quests may never open a panel or occupy a log slot.
+        for slot in 0..4 {
+            lines.push(QuestLine::FixedItem {
+                quest: c.quest_id,
+                slot,
+            });
+        }
+    } else {
+        for &(item, _count) in &c.items {
+            lines.push(QuestLine::Item(item));
+        }
     }
     if quest.chosen_reward != 0 {
         lines.push(QuestLine::Item(std::mem::take(&mut quest.chosen_reward)));
@@ -652,7 +663,53 @@ mod tests {
             &mut giver,
             &mut lines,
         );
-        assert_eq!(lines.queued(), [QuestLine::Completed(7)]);
+        assert_eq!(
+            lines.queued(),
+            [
+                QuestLine::Completed(7),
+                QuestLine::FixedItem { quest: 7, slot: 0 },
+                QuestLine::FixedItem { quest: 7, slot: 1 },
+                QuestLine::FixedItem { quest: 7, slot: 2 },
+                QuestLine::FixedItem { quest: 7, slot: 3 },
+            ]
+        );
+    }
+
+    #[test]
+    fn automatic_completion_needs_no_panel_accept_or_log_slot() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut world, rx) = quest_world();
+        world.init_resource::<QuestLines>();
+        world.init_resource::<QuestLog>();
+        world.init_resource::<crate::ui_session::InteractLatch>();
+        world
+            .run_system_once_with(
+                on_complete,
+                SessionEvent::QuestComplete(QuestComplete {
+                    quest_id: 200,
+                    xp: 10,
+                    money: 20,
+                    items: vec![],
+                }),
+            )
+            .unwrap();
+        let giver = world.resource::<QuestGiver>();
+        assert!(!giver.is_open());
+        assert!(giver.completed_fanfare);
+        assert_eq!(giver.npc, None);
+        let lines = world.resource::<QuestLines>().queued();
+        assert_eq!(
+            &lines[..3],
+            [
+                QuestLine::Completed(200),
+                QuestLine::Experience(10),
+                QuestLine::Money(20)
+            ]
+        );
+        assert_eq!(lines.len(), 7);
+        assert!(rx
+            .try_iter()
+            .all(|c| matches!(c, ClientCommand::QuestQuery { quest: 200 })));
     }
 
     fn open_detail(quest_id: u32) -> QuestGiver {

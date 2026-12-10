@@ -27,6 +27,9 @@ pub(crate) enum QuestLine {
     Money(u32),
     /// `ERR_QUEST_REWARD_ITEM_S` (`0x96`, `0x5dc822`) with the item's link.
     Item(u32),
+    /// Wrath's completion packet omits fixed items, including automatic grants with no panel.
+    /// Resolve each of the four reward slots through the quest cache, then the item cache.
+    FixedItem { quest: u32, slot: u8 },
 }
 
 /// The lines raised and not yet shown, and how many of them, from the front, a feed has read: the
@@ -164,6 +167,15 @@ fn resolve(
             },
         )),
         // The name is `0x5d8b00`'s with no random property, the link `0x52adb0`'s.
+        QuestLine::FixedItem { quest: id, slot } => match quest(id, quest_log, ask) {
+            Ok(t) => match t.rewards.get(usize::from(slot)).copied() {
+                Some((entry, count)) if entry != 0 && count != 0 => {
+                    resolve(QuestLine::Item(entry), quest_log, items, ask, get, target)
+                }
+                _ => Resolved::Drop,
+            },
+            Err(r) => r,
+        },
         QuestLine::Item(entry) => match items.template(entry, 0, ask) {
             Some(t) => Resolved::Show(UiError::s(
                 "ERR_QUEST_REWARD_ITEM_S",
@@ -300,6 +312,42 @@ mod tests {
         app.world()
             .resource::<crate::ui_chat::ChatLog>()
             .pending_lines()
+    }
+
+    #[test]
+    fn automatic_fixed_rewards_wait_for_both_caches_and_do_not_replay() {
+        let (mut app, rx) = app();
+        app.world_mut()
+            .resource_mut::<QuestLines>()
+            .push(QuestLine::FixedItem { quest: 7, slot: 3 });
+        app.update();
+        assert!(chat(&app).is_empty());
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::QuestQuery { quest: 7 })));
+        let mut t = template(7, "Automatic reward", 0);
+        t.method = 0;
+        t.flags = benilla_protocol::messages::quest_flags::AUTO_REWARDED;
+        t.rewards[3] = (2580, 1);
+        app.world_mut()
+            .resource_mut::<QuestLog>()
+            .insert_template(t);
+        app.update();
+        assert!(chat(&app).is_empty());
+        assert_eq!(app.world().resource::<QuestLines>().queued().len(), 1);
+        assert!(rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::ItemQuery { entry: 2580, .. })));
+        app.world_mut()
+            .resource_mut::<Items>()
+            .insert_template(2580, Some(crate::items::test_template("Linen Cloth")));
+        app.update();
+        let shown = chat(&app);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].contains("Linen Cloth"));
+        assert!(app.world().resource::<QuestLines>().queued().is_empty());
+        app.update();
+        assert_eq!(chat(&app), shown);
     }
 
     #[test]
