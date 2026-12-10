@@ -381,7 +381,7 @@ fn latch_expiry(model: &mut Model, quest_id: u32, slot: u8) -> bool {
     let store = &model.quest_store;
     let passes = !store.latched.contains(&quest_id)
         && match (store.records.get(&quest_id), store.slot(slot)) {
-            (Some(record), Some(slot)) => turn_in_passes(model, record, slot),
+            (Some(record), Some(slot)) => turn_in_passes(model, record, slot, true),
             _ => false,
         };
     if passes {
@@ -534,7 +534,12 @@ fn owe_turn_in_tutorial(model: &mut Model) {
 /// a negative money asks (`0x4df72e`), each creature or object count (`0x4df74a`) and the held
 /// count of each item id, the quest's own item included (`0x4df780`). The expiry latch
 /// (`0x4df64e`) its callers read first.
-fn turn_in_passes(model: &Model, record: &QuestRecordView, slot: &QuestSlotView) -> bool {
+fn turn_in_passes(
+    model: &Model,
+    record: &QuestRecordView,
+    slot: &QuestSlotView,
+    require_objective: bool,
+) -> bool {
     if !model.quest_store.player || slot.state & SLOT_FAILED != 0 {
         return false;
     }
@@ -542,10 +547,14 @@ fn turn_in_passes(model: &Model, record: &QuestRecordView, slot: &QuestSlotView)
         .objectives
         .iter()
         .any(|o| o.creature_or_go != 0 || o.item_id != 0);
-    if !record.needs_complete_bit
+    // 12340 IsQuestCompleteEx (0x005E0EA0): money-only daily/repeatable hand-ins are
+    // constraints too. The POI caller passes a2=0 so an objective-free quest can turn in.
+    if require_objective
+        && !record.needs_complete_bit
         && record.rep_min.0 == 0
         && record.rep_max.0 == 0
         && !any_objective
+        && (!model.is_wrath() || (record.required_money == 0 && record.reward_money == 0))
     {
         return false;
     }
@@ -628,10 +637,19 @@ impl Model {
         else {
             return 0;
         };
-        if slot.state & SLOT_FAILED != 0 {
+        if slot.state & SLOT_FAILED != 0
+            || (self.is_wrath() && self.quest_store.latched.contains(&quest_id))
+        {
             return 0;
         }
-        if slot.state & SLOT_COMPLETE != 0 || turn_in_passes(self, record, slot) {
+        // An escort/exploration complete bit only satisfies its event objective. Items,
+        // counts, reputation and funds still gate the turn-in blob (12340 0x005E2950).
+        let complete = if self.is_wrath() {
+            turn_in_passes(self, record, slot, false)
+        } else {
+            slot.state & SLOT_COMPLETE != 0 || turn_in_passes(self, record, slot, true)
+        };
+        if complete {
             return u32::MAX;
         }
         let held = |item: u32| self.quest_store.held.get(&item).copied().unwrap_or(0);
@@ -1576,7 +1594,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 None => Value::Nil,
             };
             let failed = slot.state & SLOT_FAILED != 0 || store.is_latched(row.quest_id);
-            let passed = !failed && turn_in_passes(&model, record, slot);
+            let passed = !failed && turn_in_passes(&model, record, slot, true);
             let complete = if failed {
                 Value::Integer(-1)
             } else if passed {
@@ -3521,8 +3539,95 @@ mod tests {
 
     /// `isComplete` of one quest seated alone, row 2 under its header.
     fn is_complete(s: &UiScript) -> Option<i64> {
-        s.eval::<Option<i64>>("local _,_,_,_,_,c = GetQuestLogTitle(2) return c")
+        let index = if s.target() == crate::script::UiTarget::Wrath335 {
+            7
+        } else {
+            6
+        };
+        s.eval::<Option<i64>>(&format!("return (select({index}, GetQuestLogTitle(2)))"))
             .unwrap()
+    }
+
+    #[test]
+    fn wrath_daily_money_handin_completes_only_when_funds_are_available() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        let mut daily = record("Daily contribution", 1, 12, "Fixture");
+        daily.daily = true;
+        daily.required_money = 100;
+        seat(&mut s, &[(50, daily, slot(50, 0, 0))]);
+        s.set_money(99);
+        assert_eq!(is_complete(&s), None);
+        assert_eq!(s.model().poi_objective_mask(50), 0);
+        s.set_money(100);
+        assert_eq!(is_complete(&s), Some(1));
+        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        s.set_money(0);
+        assert_eq!(is_complete(&s), None, "no client completion latch");
+    }
+
+    #[test]
+    fn wrath_event_poi_requires_the_event_and_remaining_items() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        let mut event = record("Escort supplies", 1, 12, "Fixture");
+        event.needs_complete_bit = true;
+        event.objectives[0] = collect(900, 2);
+        seat(&mut s, &[(50, event, slot(50, 0, 0))]);
+        assert_eq!(s.model().poi_objective_mask(50), 0x10000 | (1 << 4));
+        s.model_mut().quest_store.slots[0].state = SLOT_COMPLETE;
+        assert_eq!(is_complete(&s), None);
+        assert_eq!(s.model().poi_objective_mask(50), 1 << 4);
+        s.set_quest_item_counts([(900, 2)].into());
+        assert_eq!(is_complete(&s), Some(1));
+        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        s.model_mut().quest_store.slots[0].state = SLOT_COMPLETE | SLOT_FAILED;
+        assert_eq!(is_complete(&s), Some(-1));
+        assert_eq!(s.model().poi_objective_mask(50), 0);
+    }
+
+    #[test]
+    fn wrath_exploration_complete_bit_does_not_bypass_money_or_reputation() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        let mut event = record("Explore and report", 1, 12, "Fixture");
+        event.needs_complete_bit = true;
+        event.required_money = 100;
+        event.rep_min = (72, 3000);
+        seat(&mut s, &[(50, event, slot(50, 0, SLOT_COMPLETE))]);
+        s.set_faction_standings([(72, 3000)].into());
+        s.set_money(99);
+        assert_eq!(s.model().poi_objective_mask(50), 0);
+        s.set_money(100);
+        s.set_faction_standings([(72, 2999)].into());
+        assert_eq!(s.model().poi_objective_mask(50), 0);
+        s.set_faction_standings([(72, 3000)].into());
+        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+    }
+
+    #[test]
+    fn wrath_objective_free_poi_and_expired_event_follow_distinct_completion_checks() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        let bare = record("Speak to the giver", 1, 12, "Fixture");
+        seat(&mut s, &[(50, bare, slot(50, 0, 0))]);
+        assert_eq!(is_complete(&s), None, "journal requires an objective");
+        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        s.model_mut().quest_store.latched.insert(50);
+        assert_eq!(
+            s.model().poi_objective_mask(50),
+            0,
+            "expired is not a turn-in"
+        );
+        s.model_mut().quest_store.latched.clear();
+        s.set_quest_log_player(false);
+        assert_eq!(s.model().poi_objective_mask(50), 0, "no active player");
+    }
+
+    #[test]
+    fn donor_money_only_journal_behavior_is_preserved() {
+        let mut s = UiScript::new().unwrap();
+        let mut money = record("Contribution", 1, 12, "Fixture");
+        money.required_money = 100;
+        seat(&mut s, &[(50, money, slot(50, 0, 0))]);
+        s.set_money(100);
+        assert_eq!(is_complete(&s), None);
     }
 
     /// `isComplete` is the turn-in test `0x4df580`, not the slot's complete bit: the counters

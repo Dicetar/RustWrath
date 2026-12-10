@@ -1,5 +1,11 @@
 # 26 — Complete a quest, loot and preserve the reward
 
+**Status (2026-12-10 source continuation):** `fix/26-quest-types` covers the next
+escort/exploration event-completion and daily/repeatable money-hand-in source decisions.
+Eight focused Rust cases were added in the existing UI/app test modules; none was run
+locally (no Cargo authorization). The updated inventory and in-game checks are below.
+All live acceptance boxes remain open; this branch does not claim complete quest-type support.
+
 **Status (2026-12-04 audit):** Partly done — the gossip→accept→objective→loot→turn-in→reward source path is covered, the uncovered-quest-type inventory landed (`efdbf2a75`), and later fixes are in (`71374b9be`, `a82a94b34`, `1eef78f60`, `f755f93ac`). Open: every live-only check (slot add, loot window/bag, single reward, reconnect persistence).
 
 **Status:** ready-for-agent
@@ -117,5 +123,49 @@ The owner-run tooling tests were re-run at this checkpoint: `release-set.tests.p
 `assemble-windows-release.tests.ps1` 23 passed / 0 failed. No Cargo, client, server or game data
 run occurred. The Covered / Missing / Blocked classifications are unchanged; the live-only checks
 still require the owner's package run.
+
+## Queue 5 type coverage (2026-12-10)
+
+Base `fd0929b7c`, branch `fix/26-quest-types`. This supersedes the older inventory's
+implication that every row has no source path. Coverage here is a bounded client contract,
+not instance, server-script, combat, reset or visible-gameplay acceptance.
+
+New source: `benilla-ui/src/script/quest_log.rs` now treats money as a Wrath completion
+constraint; a money-only daily/repeatable can complete with sufficient funds. Wrath POIs
+use the reference's relaxed completion test for quests without objectives, reject expired
+quests and keep escort/exploration item/count/reputation/money requirements after the
+server's event-complete bit arrives. Donor 1.12 decisions are preserved.
+
+Reference: preserved 12340 pin `e67b6ffef23655dc7da061cb2d36b7963f6ef71a`,
+`WoW/Source/Ui/QuestLog.cpp`, `IsQuestCompleteEx` (`0x005E0EA0`) and
+`ComputeBlobQuestObjectives` (`0x005E2950`), both manual VERIFY. The former's argument 2
+distinguishes journal completion from objective-free POI turn-in eligibility.
+
+| Type | Current source coverage / remaining source boundary | Owner's in-game check |
+|---|---|---|
+| Escort / party-accept | Confirm/verdict transport already exists in `ui_quest_share.rs`. This slice fixes event-plus-other-objective POIs; metadata test preserves PARTY_ACCEPT's complete-bit gate. | Party member accepts a real escort; confirm popup names sender/quest, Yes adds the right quest. Complete escort while another item requirement is unmet; POI stays on that objective until ready. Check failure and reconnect too. |
+| Exploration | Existing EXPLORATION metadata gate plus this slice's POI/funds/reputation checks; no invented kill/item credit. | Cross the real trigger; event line completes from server state, other requirements remain live, then turn in once. Reconnect preserves progress. |
+| Daily | Existing daily flag, 25-slot completed-daily projection and reset clock; money-only completion is fixed here. Cap/reset enforcement stays with the server. | Observe daily marker/count, accept a real money hand-in with insufficient then sufficient funds, turn in once, verify cap/refusal and daily reset/reconnect. |
+| Repeatable / weekly | Existing fresh-panel latch reset is covered by a new isolated state test; a per-panel guard is not a permanent per-quest guard. Money hand-ins share the fix. Weekly availability is server-owned. | Finish a repeatable, obtain a fresh server offer and complete a second legitimate turn-in; a repeated click on one panel gives one reward. Weekly remains unavailable until its server reset. |
+| Hidden rewards | Existing DETAILS→OFFER_REWARD source path gets a focused two-panel snapshot test: no rewards before offer, real choices/rewards/money after it. | Accept hidden-reward quest, verify hidden log/detail, reveal rewards at turn-in, choose one and confirm one item push after reconnect. |
+| Stay-alive | Failure/expired state already exists; new POI tests reject failed/expired event quests. STAY_ALIVE alone is not a new completion-bit gate in the 12340 reference (`flags & 6`). | Owner performs the real survival event, then a failure/death route if available; server decides success/failure, timer and retry, with no turn-in marker on failure. |
+| Auto-complete / auto-reward | Objective-free POI eligibility now has the relaxed reference check. AUTO_REWARDED (flag 0x400, server grants reward without a log slot) is distinct from method-0 auto-complete and is not implemented by synthesizing slot credit. Neither lifecycle is fully covered here. | A real objective-free or auto-complete offer uses its actual server flow; an auto-rewarded quest grants once without a phantom log slot; reconnect preserves reward/state. |
+| Dungeon | Generic log/tag/reward path exists; instance objectives, transfer and reset remain unproven. | Complete a real instance objective across a map transfer; verify credit, loot rules and reset/reconnect. |
+| Raid | Generic RAID/tag/log path exists; raid eligibility and raid loot/instance rules remain unproven. | Use a real raid group; verify eligibility, shared credit, reward and lockout/reset behavior. |
+| World event | Generic event/POI path exists; calendar/world-state-driven availability and event scripts remain unproven. | Accept during the real event, observe world-state objective changes, then check event end and reconnect. |
+| Group / Elite | Suggested party size and tag are projected; PARTY_ACCEPT event coverage above does not prove group credit generally. | Verify group/elite tag and size, shared objective credit and each member's own turn-in/reward. |
+| PvP | Still a source gap: Wrath decoder discards required-player-kill count (`_players_slain`), so generic objective-free/turn-in calculations cannot classify PvP-only objectives correctly. Needs retained query field, app adapter and leaderboard before acceptance. | After that source slice, perform qualifying PvP credit and verify player-count progress, incomplete→complete transition and one reward. |
+| Vehicle | Still requires vehicle control/seat and objective integration; generic quest decoding is insufficient. | After that source slice, board/control the required vehicle, earn real objective credit, exit, turn in and reconnect. |
+
+Cross-type source limits: the shared donor-shaped query/view still drops item objectives 5/6,
+intermediate items, exact completion-log text and required PvP kill count. Do not use this
+slice as evidence for those variants, even when their general quest tag is supported. Their
+carriers pass through shared `wrath.rs`; this branch leaves that file and ticket 18 files alone.
+The original `TBD-*` labels remain future-slice placeholders, not filed issue numbers.
+
+Added cases (unrun locally): five UI completion/POI/donor cases, one app metadata projection
+case, one hidden-reward snapshot case and one repeatable panel-latch case. No Cargo,
+client/server/database start, deploy, game-data mutation or process inspection was performed.
+See `.scratch/project-b/handoffs/2026-12-10-26-quest-types.md` for CI and integration handoff.
 
 
