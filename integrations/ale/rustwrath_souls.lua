@@ -924,17 +924,24 @@ end
 -- - It slows only on foot. A mount carries the load, and mounting set the core's own mount
 --   speed, so the rates held from afoot are forgotten (restoring them would undo the mount's).
 --   Dismounting brings the walk back.
+-- - Dead, the ghost runs free too. A run still at the walk's speed (the core has not set its
+--   own since) is put back to the natural rate; else the core's ghost speed is kept. Coming back
+--   to life brings the walk back.
 -- - The core recomputes the speed whenever a speed aura comes or goes, which drops our walk; a
 --   run speed off the walk's is taken as the new natural rate and slowed again.
 function RWSouls.keep_overload(player, state)
-    local mounted = player:IsMounted()
-    local slow = (state.overloaded and not mounted) or nil
+    local carried = player:IsMounted() or not player:IsAlive()
+    local slow = (state.overloaded and not carried) or nil
     if slow ~= state.overload_slow then
+        local was_slow = state.overload_slow
         state.overload_slow = slow
-        if mounted then
-            state.sprint_rate, state.back_rate = nil, nil
-        else
+        if not carried then
             apply_speed(player, state)
+        elseif was_slow and state.sprint_rate and math.abs(player:GetSpeed(K.MOVE_RUN)
+                - state.sprint_rate * K.OVERLOAD_RATE * K.BASE_RUN_SPEED) <= 0.05 then
+            restore_speed(player, state)
+        else
+            state.sprint_rate, state.back_rate = nil, nil
         end
         return
     end

@@ -653,6 +653,22 @@ assert(math.abs(SPEED - 2.8) < 0.01, "dismounted, the walk again")
 SPEED = 7
 tick()
 assert(math.abs(SPEED - 2.8) < 0.01, "the walk is held against the core's recompute")
+-- Dead, the ghost runs free: the walk is lifted; brought back, the walk again.
+player.IsAlive = function() return false end
+tick()
+assert(SPEED == 7 and BACK == 4.5, "a ghost is not slowed: " .. SPEED .. " " .. BACK)
+-- The core's own ghost speed (set before the tick saw the death) is kept, not overwritten.
+player.IsAlive = function() return true end
+tick()
+assert(math.abs(SPEED - 2.8) < 0.01, "alive again, the walk is back")
+player.IsAlive = function() return false end
+SPEED, BACK = 10.5, 6.75
+tick()
+assert(SPEED == 10.5 and BACK == 6.75, "the core's ghost speed stays: " .. SPEED)
+player.IsAlive = function() return true end
+SPEED, BACK = 7, 4.5
+tick()
+assert(math.abs(SPEED - 2.8) < 0.01, "resurrected, the walk again")
 -- Lighter again: the run comes back.
 dress(1, weapon(10), nil, nil)
 tick()
