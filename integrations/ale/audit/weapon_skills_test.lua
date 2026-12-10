@@ -765,6 +765,18 @@ for id, art in pairs(W.SKILL_ARTS) do
     local clips = W.skill_clips(id)
     assert(clips == "Skill" .. art .. "," .. s.clip, clips)
 end
+-- er-skill-arts.py writes these Ashes as hitless poses (or dodges): an attack skill playing one
+-- first would never send its SKILL_HIT, so it must borrow a hitting Ash (W.SKILL_ARTS).
+local POSE_ARTS = {}
+for _, a in ipairs({ 600, 601, 602, 603, 604, 605, 606, 650, 651, 652, 654, 700, 802, 850, 204, 216,
+    218, 219, 226, 302, 501, 502, 503, 504, 505, 506, 507, 509, 4010, 4160, 4180, 4190, 5050,
+    800, 801, 4130, 2000, 2001 }) do POSE_ARTS[a] = true end
+for id = 1, #W.SKILLS do
+    local s = W.SKILLS[id]
+    local first = tonumber((W.skill_clips(id) or ""):match("^Skill(%d+)"))
+    assert(not ((s.mv or 0) > 0 and first and POSE_ARTS[first] and not W.MISSILES[id]),
+        s.name .. " plays the hitless Ash " .. tostring(first) .. " first")
+end
 assert(W.skill_clips(3) == W.SKILLS[3].clip, "a pose skill with no Ash keeps its brace")
 assert(W.skill_clips(4) == "Skill651," .. W.SKILLS[4].clip, "War Cry plays its roar, else the brace")
 
