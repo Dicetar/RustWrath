@@ -1038,6 +1038,9 @@ function W.on_start(player, state, fields)
     if not skill then return refuse(player, A, id, "weapon") end
     local item, row = hand_item(player, hand, K)
     if not item or not row or tonumber(row.skill) ~= id then return refuse(player, A, id, "weapon") end
+    -- The client sends no skill dead or mounted; the server holds to that too.
+    local ok, able = pcall(function() return player:IsAlive() and not player:IsMounted() end)
+    if ok and not able then return refuse(player, A, id, "busy") end
     local now = now_ms()
     local pending = state.skill
     if pending and not pending.hit

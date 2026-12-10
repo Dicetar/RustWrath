@@ -799,6 +799,17 @@ POWER0 = 1
 send("SKILL_FOLLOW\t1\t1")
 assert(last_reply() == "SKILL\t1\tNO\tmana" and POWER0 == 1, "no mana for the follow-up")
 
+-- Dead or mounted, a press is refused and costs nothing.
+for _, f in ipairs({ "IsAlive", "IsMounted" }) do
+    fresh()
+    ROWS[501] = { skill = 1 }
+    local real = player[f]
+    player[f] = function() return f == "IsMounted" end
+    send("SKILL_START\t1\tmain")
+    assert(last_reply() == "SKILL\t1\tNO\tbusy" and POWER0 == 900, f .. ": " .. tostring(last_reply()))
+    player[f] = real
+end
+
 -- A looping Ash (Wild Strikes, 23): each loop and the finisher is a SKILL_FOLLOW, up to ten,
 -- costing 35 % of a press's mana and dealing 60 % of its motion value; an eleventh is refused.
 fresh()
