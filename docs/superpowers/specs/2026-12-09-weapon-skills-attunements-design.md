@@ -33,7 +33,8 @@ them. Finding a rare stone, or farming the creature that carries one, is a rewar
 
 ## Non-goals
 
-- Real Elden Ring skill animations. The first skills reuse kit clips that already exist, and a
+- Real Elden Ring skill animations (since added:
+  [Ash of War animations](2026-12-10-ash-of-war-animations-design.md)). The first skills reuse kit clips that already exist, and a
   real import comes later.
 - Status buildup bars. Blood and poison use a simple hit counter, and bars are parked in
   `docs/backlog/later.md`.

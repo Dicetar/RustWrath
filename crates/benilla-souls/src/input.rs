@@ -356,6 +356,19 @@ fn kit_row(kit: &Kit, name: &str) -> Option<ActionId> {
     row
 }
 
+/// A weapon skill's action: the first of its catalog row's `clip` names (comma-separated) that
+/// the kit has, else `Heavy1`. The server lists an Elden Ring Ash of War first (`Skill100`, from
+/// `scripts/er-skill-arts.py`) and the clip every kit has after it (`JumpHeavy`), so a kit built
+/// before the skill clips were imported still plays the skill.
+fn skill_row(kit: &Kit, clips: &str) -> Option<ActionId> {
+    clips
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .find_map(|name| kit.action_named(name).map(|action| action.id))
+        .or_else(|| kit_row(kit, "Heavy1"))
+}
+
 /// The left-hand press: the running left-hand chain's next swing, else the chain's first
 /// (`LeftLight1`, else `PairedLight1`, as the kit importer names them). In power stance (the same
 /// weapon type in both hands) the paired chain comes first.
@@ -975,8 +988,7 @@ pub(super) fn souls_input(
                 super::skill::refuse(t);
                 return None;
             }
-            let row = kit_now
-                .and_then(|kit| kit_row(kit, &info.clip).or_else(|| kit_row(kit, "Heavy1")))?;
+            let row = kit_now.and_then(|kit| skill_row(kit, &info.clip))?;
             let hand = if hand_off {
                 super::server::Hand::Off
             } else {
@@ -1233,6 +1245,27 @@ mod tests {
                 action(119, "GuardCounter", ActionKind::MeleeHeavy, None),
             ],
         }
+    }
+
+    /// A skill plays the first of its listed clips the kit has: the Ash of War when the kit was
+    /// built with it, the borrowed clip otherwise, and `Heavy1` when the kit has neither.
+    #[test]
+    fn a_skill_plays_the_first_listed_clip_the_kit_has() {
+        let mut with_art = kit();
+        with_art
+            .actions
+            .push(action(130, "Skill100", ActionKind::MeleeHeavy, None));
+        assert_eq!(
+            skill_row(&with_art, "Skill100,RunHeavy"),
+            Some(ActionId(130))
+        );
+        assert_eq!(skill_row(&kit(), "Skill100,RunHeavy"), Some(ActionId(111)));
+        assert_eq!(skill_row(&kit(), "RunHeavy"), Some(ActionId(111)));
+        assert_eq!(
+            skill_row(&kit(), " Skill100 , ,GuardCounter"),
+            Some(ActionId(119))
+        );
+        assert_eq!(skill_row(&kit(), "Skill100"), Some(ActionId(116)), "Heavy1");
     }
 
     /// A swing's tunable dodge cancel opens a share of the way through the recovery after its

@@ -172,6 +172,8 @@ for _, r in ipairs(SENT) do
     if r.kind == "weapon_skill" and r.id == 1 then
         local f = {} for _, kv in ipairs(r.fields) do f[kv[1]] = kv[2] end
         assert(f.pose == "0")
+        -- the Ash of War first, the borrowed kit clip after it
+        assert(f.clip == "Skill100,JumpHeavy", "Leaping Strike's clips: " .. tostring(f.clip))
     end
 end
 assert(ROWS[900].skill > 0 and W.fits(ROWS[900].skill, "poles"), "backfilled skill")

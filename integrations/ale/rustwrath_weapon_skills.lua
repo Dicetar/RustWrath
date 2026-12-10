@@ -137,6 +137,33 @@ W.SKILLS = {
         desc = "Charge into the target with a heavy blow and +75% stance damage." },
 }
 
+-- The Elden Ring Ash of War each skill plays (SwordArtsParam id; design
+-- docs/superpowers/specs/2026-12-10-ash-of-war-animations-design.md). A kit built by
+-- scripts/import-kits.ps1 after scripts/er-skill-arts.py carries it as the action `Skill<art>`;
+-- the client plays that when its kit has it and the skill's `clip` otherwise. The pose skills
+-- (Bulwark, War Cry, Sacred Blade) keep their brace. Picks are by look, tune freely (live).
+W.SKILL_ARTS = {
+    [1] = 100,  -- Leaping Strike: Lion's Claw, the forward flip and slam
+    [2] = 103,  -- Whirlwind: Spinning Slash
+    [5] = 101,  -- Lunge: Impaling Thrust
+    [6] = 117,  -- Flame Slash: the torch's flame sweep
+    [7] = 101,  -- Frost Lunge: Impaling Thrust
+    [8] = 100,  -- Thunder Leap: Lion's Claw
+    [9] = 110,  -- Bloodletting: Wild Strikes
+    [11] = 103, -- Venom Sweep: Spinning Slash
+    [12] = 113, -- Earthshaker: the colossal weapon's skill
+    [13] = 172, -- Charging Rush: a running charge (estimate: Charge Forth)
+}
+
+-- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
+-- borrowed kit clip.
+function W.skill_clips(id)
+    local s, art = W.SKILLS[id], W.SKILL_ARTS[id]
+    if not s then return nil end
+    if art then return "Skill" .. art .. "," .. s.clip end
+    return s.clip
+end
+
 -- Named stone drops, by creature type only (creature.zoneId is unset in this DB).
 -- CREATURE_TYPE: 1 beast, 2 dragonkin, 3 demon, 4 elemental, 5 giant, 6 undead, 7 humanoid,
 -- 9 mechanical.
@@ -709,7 +736,7 @@ function W.send_catalog(player)
     for id = 1, #W.SKILLS do
         local s = W.SKILLS[id]
         local pose = (s.buff and s.mv == 0) and "1" or "0"
-        rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", s.clip },
+        rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
             { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose } })
     end
     for id = 0, 10 do
