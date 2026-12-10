@@ -3635,6 +3635,7 @@ mod tests {
         record.end_text = "Event".into();
         record.objectives[0] = kill(10, 1);
         record.objectives[1] = collect(20, 1);
+        record.required_items = vec![(0, 0), (20, 1), (0, 0), (0, 0), (0, 0), (21, 1)];
         record.required_player_kills = 2;
         record.rep_min = (72, 3000);
         assert_eq!(
@@ -3643,6 +3644,7 @@ mod tests {
                 Line::Event,
                 Line::Creature(0),
                 Line::Item(1),
+                Line::Item(5),
                 Line::Player,
                 Line::Reputation
             ]
@@ -3655,12 +3657,14 @@ mod tests {
         s.run("QUEST_ITEMS_NEEDED = '%s: %d/%d'").unwrap();
         let mut quest = record("Six requirements", 1, 12, "Fixture");
         quest.required_items = vec![(900, 1), (901, 1), (902, 1), (903, 1), (904, 1), (905, 2)];
+        quest.required_player_kills = 2;
         seat(&mut s, &[(50, quest, slot(50, 0, 0))]);
+        s.model_mut().quest_store.slots[0].counters[0] = 2;
         let mut counts: HashMap<u32, u32> = (900..=905).map(|id| (id, 1)).collect();
         s.set_quest_item_counts(counts.clone());
         assert_eq!(
             s.eval::<u32>("return GetNumQuestLeaderBoards(2)").unwrap(),
-            6
+            7
         );
         assert_eq!(is_complete(&s), None);
         assert_eq!(s.model_ref().poi_objective_mask(50), 1 << 9);
@@ -3669,8 +3673,11 @@ mod tests {
         assert!(text.ends_with(": 1/2"));
         assert_eq!(kind, "item");
         assert_eq!(done, None);
+        s.model_mut().quest_store.slots[0].counters[0] = 1;
         counts.insert(905, 2);
         s.set_quest_item_counts(counts);
+        assert_eq!(is_complete(&s), None, "player credit still gates turn-in");
+        s.model_mut().quest_store.slots[0].counters[0] = 2;
         assert_eq!(is_complete(&s), Some(1));
         assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
     }

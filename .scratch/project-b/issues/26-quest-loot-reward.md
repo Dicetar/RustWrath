@@ -1,5 +1,15 @@
 # 26 — Complete a quest, loot and preserve the reward
 
+**Combined pre-push repair (2026-12-10):** `fix/26-quest-objectives` starts from fresh
+origin/main and combines the local PvP and six-item slices below. Both requirement fields
+reach every full constructor/adapter; turn-in requires player credit and all collected items.
+Leaderboard order is event, creatures, collected items, players, reputation. The test-scope
+errors reported in pre-push-review.md are fixed (`super::lines`, `super::poi_line`, `Line`
+and `HashMap`); main's current `is_complete` helper is retained unchanged. Seven focused
+Rust cases plus the expanded combined decoder fixture remain unrun (no Cargo); standalone
+rustfmt checks pass. The original two local branches are superseded and will not be pushed.
+See `.scratch/project-b/handoffs/2026-12-10-26-quest-objectives.md` for the combined handoff.
+
 **Status (2026-12-10 source continuation):** `fix/26-quest-types` covers the next
 escort/exploration event-completion and daily/repeatable money-hand-in source decisions.
 Eight focused Rust cases were added in the existing UI/app test modules; none was run
@@ -167,8 +177,8 @@ lifecycle still needs source-specific integration and the owner checks above.
 Remaining cross-type source limits include intermediate items, exact completion-log text
 and the vehicle/auto-reward lifecycles. PvP kill requirements are retained by the PvP
 slice above. Do not use this
-slice as evidence for those variants, even when their general quest tag is supported. Their
-carriers pass through shared `wrath.rs`; this branch leaves that file and ticket 18 files alone.
+slice as evidence for those variants, even when their general quest tag is supported. The
+combined branch updates the shared `wrath.rs` adapter and F10's source checkpoint only.
 The original `TBD-*` labels remain future-slice placeholders, not filed issue numbers.
 
 Added cases (unrun locally): five UI completion/POI/donor cases, one app metadata projection

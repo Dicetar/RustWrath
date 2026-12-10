@@ -1,5 +1,12 @@
 # 18 — Inventory the complete stock replacement gate
 
+**Combined source slice (2026-12-10, F10 / issue 26):** `fix/26-quest-objectives`
+supersedes the two local branches recorded below. Required player kills and all six item
+slots coexist through decoding, adapters, completion, POIs and leaderboard. Pre-push test
+imports are corrected; the mixed test now keeps both completion gates and line order.
+Seven Rust cases and the combined wire fixture are unrun; rustfmt only. F10 stays PARTIAL
+with the same denominator and all owner quest/loot/reward/reconnect checks still open.
+
 **Status (2026-12-07 ledger re-check):** Partly done — the fixed 32-row denominator was re-read against `origin/main` `19bfaddd4`: **WORKING 0 · PARTIAL 31 · BROKEN 1** (D03: Spellwright, retired by the owner on 2026-12-05) **· UNKNOWN 0**. Per-row current evidence and the exact missing piece are in "2026-12-07 ledger re-check" below. No acceptance box is checked: no row has owner-recorded visible or receiver evidence.
 
 **Status (2026-12-09, C09):** Aura full-snapshot replacement is fixed at source with a focused reducer test; live aura behavior remains owner-run.

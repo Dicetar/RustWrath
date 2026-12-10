@@ -1,5 +1,8 @@
 # Ticket 26 — PvP quest objectives
 
+Superseded at publication by `fix/26-quest-objectives`; this original local branch stays
+unpushed. See `2026-12-10-26-quest-objectives.md` for the combined repair and current handoff.
+
 Status: ready to merge
 Owner: Codex / Sol
 Branch: fix/26-pvp-objectives
