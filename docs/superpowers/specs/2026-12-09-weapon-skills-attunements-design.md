@@ -1,6 +1,6 @@
 # Weapon skills and attunements (Souls mode)
 
-Design, 2026-12-09. Elden Ring's Ashes of War and affinities, for RustWrath's Souls mode. One of
+Design, 2026-12-09; built 2026-12-10. Elden Ring's Ashes of War and affinities, for RustWrath's Souls mode. One of
 four sibling threads from the 2026-12-09 brainstorm. The others are mana for every class, weapon
 movesets, and catalysts and staff spell slots.
 
