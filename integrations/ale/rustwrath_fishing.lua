@@ -427,13 +427,24 @@ local function ensure_fish()
 end
 M.ensure_fish = ensure_fish
 
+-- "A fine catch: Fine Raw Brilliant Smallfish." The item's name from its live row; the bare
+-- line without one.
+function M.got_text(what, entry)
+    local t = type(GetItemTemplate) == "function" and GetItemTemplate(entry) or nil
+    local name = t and type(t.GetName) == "function" and t:GetName() or nil
+    if type(name) == "string" and name ~= "" then
+        return what .. ": " .. name .. "."
+    end
+    return what .. "!"
+end
+
 -- The loot swap: the Fine roll of a kept catch.
 local function swap(player, item, count, raw, fine)
     count = count or 1
     player:RemoveItem(item, count)
     local got = player:AddItem(fine, count)
     if got then
-        player:SendBroadcastMessage(TAG .. "A fine catch!")
+        player:SendBroadcastMessage(TAG .. M.got_text("A fine catch", fine))
     else
         player:AddItem(raw, count)
         player:SendBroadcastMessage(TAG .. "No room for the fine fish: you keep the plain one.")

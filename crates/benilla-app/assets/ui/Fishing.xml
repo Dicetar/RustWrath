@@ -8,9 +8,10 @@
         centre-bottom with the kind and a press bar sweeping for the window. Hook is right for a
         Nibble and a Tug, Strike for a Heavy Pull. The middle of the bar is the press 100 (the
         same triangle as Forge.xml's timing press), sent as HOOK <hook|strike> <0-100>. While the
-        panel is up it takes the keyboard: H is Hook, J is Strike, Escape closes it without a
-        press. The two buttons and /hook and /strike do the same. Our keybindings page only lists
-        commands the engine dispatches, so there is no new binding for these two keys.
+        bite waits for the press, H is Hook and J is Strike (override bindings, as Gossip's number
+        keys; every other key still reaches the game). The two buttons and /hook and /strike do
+        the same. Our keybindings page only lists commands the engine dispatches, so there is no
+        new binding for these two keys.
 
         The window talks over addon whispers to oneself under the prefix RWFISH; the protocol is
         written out in the server script. Written in closures that read neither 'this' nor 'self',
@@ -105,6 +106,22 @@
         strikeButton:SetText("Strike (J)")
         strikeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -62, 14)
 
+        -- H and J are override bindings while the bite waits for the press (as Gossip's number
+        -- keys are), so every other key still reaches the game.
+        local bound = false
+        local function bind_keys(on)
+            if on == bound or not SetOverrideBindingClick then
+                return
+            end
+            bound = on
+            if on then
+                SetOverrideBindingClick(frame, true, "H", "RustWrathFishingHook")
+                SetOverrideBindingClick(frame, true, "J", "RustWrathFishingStrike")
+            else
+                ClearOverrideBindings(frame)
+            end
+        end
+
         local function press_value()
             if F.span <= 0 then
                 return 0
@@ -123,9 +140,9 @@
             hookButton:Disable()
             strikeButton:Disable()
             -- The press is given; the click that lands the fish is the world's, so the panel stops
-            -- taking the mouse and the keyboard and the bobber can be clicked under it.
+            -- taking the mouse and H / J and the bobber can be clicked under it.
             frame:EnableMouse(false)
-            frame:EnableKeyboard(false)
+            bind_keys(false)
             F.hide_at = 2.5
         end
 
@@ -141,25 +158,14 @@
             strikeButton:Enable()
             frame:Show()
             frame:EnableMouse(true)
-            frame:EnableKeyboard(true)
+            bind_keys(true)
         end
 
         hookButton:SetScript("OnClick", function() finish("hook") end)
         strikeButton:SetScript("OnClick", function() finish("strike") end)
 
-        frame:SetScript("OnKeyDown", function(_, key)
-            key = key or arg1
-            if key == "ESCAPE" then
-                frame:Hide()
-            elseif key == "H" then
-                finish("hook")
-            elseif key == "J" then
-                finish("strike")
-            end
-        end)
-
         frame:SetScript("OnHide", function()
-            frame:EnableKeyboard(false)
+            bind_keys(false)
             F.kind = nil
         end)
 

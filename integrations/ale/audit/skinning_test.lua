@@ -169,6 +169,13 @@ case("a fresh press makes the first leather Fine, once", function()
     loot(900, 2319)
     eq(P.bags[2319], 1, "the next leather is not swapped: one roll per press")
     eq(P.bags[863002], nil, "no second Fine")
+    local real = GetItemTemplate
+    GetItemTemplate = function(e)
+        return e == 863000 and { GetName = function() return "Fine Light Leather" end } or nil
+    end
+    eq(F.got_text("A fine cut", 863000), "A fine cut: Fine Light Leather.", "named from the live row")
+    eq(F.got_text("A fine cut", 1), "A fine cut!", "the bare line without a row")
+    GetItemTemplate = real
 end)
 
 case("the press expires after its window", function()

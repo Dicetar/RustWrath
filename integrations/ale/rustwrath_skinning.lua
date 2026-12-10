@@ -303,6 +303,16 @@ local function ensure_leather()
 end
 M.ensure_leather = ensure_leather
 
+-- "A fine cut: Fine Light Leather." The item's name from its live row; the bare line without one.
+function M.got_text(what, entry)
+    local t = type(GetItemTemplate) == "function" and GetItemTemplate(entry) or nil
+    local name = t and type(t.GetName) == "function" and t:GetName() or nil
+    if type(name) == "string" and name ~= "" then
+        return what .. ": " .. name .. "."
+    end
+    return what .. "!"
+end
+
 -- The swap: RemoveItem takes the Item the loot gave (as fishing does) and the plain item comes
 -- back when the Fine one does not fit.
 local function swap(player, item, count, plain, fine)
@@ -310,7 +320,7 @@ local function swap(player, item, count, plain, fine)
     player:RemoveItem(item, count)
     local got = player:AddItem(fine, count)
     if got then
-        player:SendBroadcastMessage(TAG .. "A fine cut!")
+        player:SendBroadcastMessage(TAG .. M.got_text("A fine cut", fine))
     else
         player:AddItem(plain, count)
         player:SendBroadcastMessage(TAG .. "No room for the fine leather: you keep the plain one.")

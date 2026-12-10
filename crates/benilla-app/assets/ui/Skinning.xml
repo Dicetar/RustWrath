@@ -9,8 +9,9 @@
         "player" token; the name is the Skinning rank chain's name from the spell catalog) and
         sweeps with the stock cast bar's own timeline (UnitCastingInfo). One press is the marker's
         distance from the middle of the bar, 100 in the green sweet spot, sent as
-        RWSKIN CUT <0-100>. K, a click on the bar, or /cut give it. The window stops taking the
-        mouse and the keyboard after the press so the world has them back, slides out with the
+        RWSKIN CUT <0-100>. K (an override binding, held only while the bar waits), a click on the
+        bar, or /cut give it. The window stops taking the
+        mouse and K after the press so the world has them back, slides out with the
         stock bar on pushback, and hides when the cast ends, fails or is interrupted.
 
         The window talks over addon whispers to oneself under the prefix RWSKIN; the protocol is
@@ -60,6 +61,26 @@
             tile = true, tileSize = 32, edgeSize = 32,
             insets = { left = 11, right = 12, top = 12, bottom = 11 },
         })
+
+        -- K is an override binding while the bar waits for the press (as Gossip's number keys
+        -- are), so every other key still reaches the game: moving, Escape, abilities.
+        local key = CreateFrame("Button", "RustWrathSkinningCutKey", frame)
+        key:SetWidth(1)
+        key:SetHeight(1)
+        key:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+
+        local bound = false
+        local function bind_key(on)
+            if on == bound or not SetOverrideBindingClick then
+                return
+            end
+            bound = on
+            if on then
+                SetOverrideBindingClick(frame, true, "K", "RustWrathSkinningCutKey")
+            else
+                ClearOverrideBindings(frame)
+            end
+        end
 
         local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         title:SetPoint("TOP", frame, "TOP", 0, -12)
@@ -111,11 +132,14 @@
             F.pressed = true
             SendAddonMessage(PREFIX, "CUT\t" .. press_value(), "WHISPER", UnitName("player"))
             hint:SetText("The cut is made.")
-            -- The press is given: the world takes the mouse and the keyboard back until the cast
-            -- ends or is interrupted.
+            -- The press is given: the world takes the mouse and K back until the cast ends or
+            -- is interrupted.
             frame:EnableMouse(false)
-            frame:EnableKeyboard(false)
+            bind_key(false)
         end
+        key:SetScript("OnClick", function()
+            cut()
+        end)
 
         -- The cast's observed timeline in GetTime milliseconds (UnitCastingInfo's 5th and 6th
         -- values, as the stock cast bar reads them). A missing timeline falls back to 2 s.
@@ -139,7 +163,7 @@
             marker:SetPoint("CENTER", back, "LEFT", 0, 0)
             frame:Show()
             frame:EnableMouse(true)
-            frame:EnableKeyboard(true)
+            bind_key(true)
         end
 
         local function stop()
@@ -151,17 +175,8 @@
             cut()
         end)
 
-        frame:SetScript("OnKeyDown", function(_, key)
-            key = key or arg1
-            if key == "ESCAPE" then
-                stop()
-            elseif key == "K" then
-                cut()
-            end
-        end)
-
         frame:SetScript("OnHide", function()
-            frame:EnableKeyboard(false)
+            bind_key(false)
             F.on = false
         end)
 
