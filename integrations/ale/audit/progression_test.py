@@ -1,6 +1,6 @@
 # Mock check of integrations/ale/rustwrath_progression.lua under pip lupa (its own Lua; never the
 # Cheat Engine DLL). Usage: python integrations/ale/audit/progression_test.py [script path]
-import sys, lupa
+import re, sys, lupa
 
 import os
 path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), '..', 'rustwrath_progression.lua')
@@ -32,7 +32,9 @@ end
 def run(code, gates):
     L = lupa.LuaRuntime()
     L.execute(PRE)
-    L.execute(src.replace('local SOLO_GATES = false', 'local SOLO_GATES = %s' % ('true' if gates else 'false')))
+    switched = re.sub(r'^local SOLO_GATES = (true|false)$', 'local SOLO_GATES = %s' % ('true' if gates else 'false'), src, count=1, flags=re.M)
+    assert switched.count('local SOLO_GATES = %s' % ('true' if gates else 'false')) == 1
+    L.execute(switched)
     L.execute(code)
 
 # Gates off: .progress, announcements, login quiet, kill ignored.
