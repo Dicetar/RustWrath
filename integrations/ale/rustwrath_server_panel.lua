@@ -294,10 +294,11 @@ RustWrathPanel.Define("demo", {
 })
 
 RegisterPlayerEvent(EV.PLAYER_ON_COMMAND, function(_, player, command)
+    -- False swallows the command: only for its own, so every other command still runs.
     if player and tostring(command):lower():match("^%s*rwpanel") then
         RustWrathPanel.Show(player, "demo")
+        return false
     end
-    return false
 end)
 
 RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)
