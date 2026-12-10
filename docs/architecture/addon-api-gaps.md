@@ -1,5 +1,33 @@
 # Addon API gaps (issue 12 slice)
 
+## Local unit-watch continuation (2026-12-10)
+
+Branch `fix/12-unit-watch-host`, base `c06266e09`. `secure.rs` now supplies a working
+bare-host unit-watch fallback: registration immediately updates visibility or the boolean
+`state-unitexists`; unregister retains the last output; registration queries include
+visibility-mode watches. Polling runs before the empty state-driver fast path, every 0.2
+seconds, with the stock refresh events invalidating the timer and a per-scan unit cache.
+It uses the live `SecureButton_GetUnit` resolver when FrameXML provides it; the bare host
+otherwise reads the direct `unit` attribute. Modified/inherited unit resolution still
+depends on the stock resolver. Raw wrappers and restricted handles share registration.
+
+Contract evidence: [3.3.5 SecureStateDriver.lua](https://github.com/wowgaming/3.3.5-interface-files/blob/main/SecureStateDriver.lua),
+unit-watch registration/query/update and refresh-event list. The pinned 12340 decompilation
+does not reconstruct this Lua implementation; no reference code was copied.
+
+`python scripts/test-addon-host.py --addon-root <Interface/AddOns>` passed **15 cases,
+zero skips**, using `lupa.lua51`: the prior eleven plus four checks of the actual embedded
+unit-watch Lua. New cases cover registration/unregister, state-change-only writes, throttling,
+event refresh/cache and stock resolver precedence. Native Rust registration and the
+in-house VM are represented by one added, **unrun** Rust case. Standalone rustfmt and
+diff checks pass. No Cargo or CI command ran; the branch stays local for the integrator.
+
+Owner check: a real unit button hides/shows when target/focus/pet existence changes;
+state-mode watchers update their attribute without changing visibility; unregister leaves
+the last output. Repeat after loading stock SecureStateDriver.lua, changing inherited unit
+attributes, reload and combat entry/exit. This does not accept secure lockdown, taint or
+auto-hide. The per-addon checklist below and full Questie/FrameXML integration stay open.
+
 ## Current alpha source checkpoint (2026-12-10)
 
 This checkpoint supersedes the December 4 gap statuses below, which remain historical
@@ -34,8 +62,9 @@ added for CI; no local Cargo command ran.
 | Questie-335 9.5.1 (second wave) | Full database/TOC and map/tracker load remains unproven; accept/progress/turn in a real quest, inspect pins and tracker after reload/reconnect. This harness loads its compat receiver, not the full addon. |
 
 Remaining source limitations are separate from those owner checks: the restricted host is
-an allowlist without full taint/combat enforcement; unit-watch/auto-hide helpers remain
-partial; pointer motion and multi-owner wrap ordering retain the limits recorded in the
+an allowlist without full taint/combat enforcement; auto-hide helpers remain partial,
+and the local unit-watch continuation above still needs native/FrameXML acceptance;
+pointer motion and multi-owner wrap ordering retain the limits recorded in the
 December 4 secure-handler handoff. Full stock restricted-FrameXML integration and the
 Questie database surface need their own host coverage; the checks here do not close them.
 Spellwright was retired by owner decision on 2026-12-05 and is not an alpha acceptance path.

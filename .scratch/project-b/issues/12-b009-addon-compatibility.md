@@ -1,5 +1,14 @@
 # 12 — B-009: installed addon compatibility
 
+**Local continuation (2026-12-10):** `fix/12-unit-watch-host` replaces the no-op
+unit-watch fallback with immediate registration updates, visibility/state mode, registration
+queries, unregister, 0.2-second polling and stock refresh-event invalidation. The actual
+embedded Lua passes four new lupa Lua 5.1 cases; all 15 harness cases pass with the installed
+addon root (zero skips). One native-host Rust case is added but unrun. See
+`.scratch/project-b/handoffs/2026-12-10-12-unit-watch-host.md`. Local commits only;
+the integrator publishes. Full taint, auto-hide, stock FrameXML/reload integration and
+second-wave Questie coverage remain source work; all owner behavior checks remain open.
+
 **Status (2026-12-10 alpha source slice):** Source repair and 11 lupa Lua 5.1 checks
 complete on `fix/12-addon-alpha`; owner acceptance remains open. The December 4 missing
 native/dispatch items below have landed. This branch preserves header-owned restricted
@@ -7,7 +16,7 @@ globals (Bartender assist state) and adds a reproducible read-only addon harness
 See the current checkpoint and per-addon in-game checklist in
 `docs/architecture/addon-api-gaps.md`, and
 `.scratch/project-b/handoffs/2026-12-10-12-addon-alpha.md` for limits and CI state.
-Spellwright is retired (owner decision, 2026-12-05). Full taint/unit-watch/auto-hide,
+Spellwright is retired (owner decision, 2026-12-05). Full taint/auto-hide,
 stock restricted-FrameXML integration and full Questie-335 coverage remain source work;
 these are not reclassified as owner-only checks. The older findings below are historical.
 

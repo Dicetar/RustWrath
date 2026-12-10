@@ -1,5 +1,13 @@
 # 18 — Inventory the complete stock replacement gate
 
+**Local source slice (2026-12-10, F16 / issue 12):** `fix/12-unit-watch-host` replaces
+the secure unit-watch no-ops with registration/query/unregister and visibility or
+`state-unitexists` updates on the stock polling/refresh cadence. Four new embedded-Lua
+checks pass under lupa Lua 5.1 (15 total, zero skips); one native Rust case is added but
+unrun. F16 stays PARTIAL: stock FrameXML/reload, taint/lockdown, auto-hide and every
+per-addon owner/receiver check remain open. See the unit-watch handoff and current
+`docs/architecture/addon-api-gaps.md`. Local commits only; no Cargo or CI command.
+
 **Status (2026-12-07 ledger re-check):** Partly done — the fixed 32-row denominator was re-read against `origin/main` `19bfaddd4`: **WORKING 0 · PARTIAL 31 · BROKEN 1** (D03: Spellwright, retired by the owner on 2026-12-05) **· UNKNOWN 0**. Per-row current evidence and the exact missing piece are in "2026-12-07 ledger re-check" below. No acceptance box is checked: no row has owner-recorded visible or receiver evidence.
 
 **Status (2026-12-09, C09):** Aura full-snapshot replacement is fixed at source with a focused reducer test; live aura behavior remains owner-run.
@@ -84,7 +92,7 @@ Paths: `app/` = `crates/benilla-app/src`, `wire/` = `crates/benilla-protocol-wra
 | F13 | Expansion mechanics | PARTIAL | `ui/wrath_natives.rs:2896` `CalendarGetDate`, `:3337` `GetRuneType`; `wire/gameplay/wrath_systems.rs:1865` vehicle seat/exit; tests `:7085–7149` | Owner run: DK runes, calendar invite/refresh, vehicle seat/exit. |
 | F14 | Stock UI and addon host | PARTIAL | `app/ui_script/lifecycle.rs:495` `run_pending_reload`; `ui/secure.rs:5,29` secure templates, `:7` `RegisterStateDriver` | Owner run: `/reloadui` with saved variables, a disabled addon, a protected action and a pending reward. |
 | F15 | Controls, macros and settings | PARTIAL | `wire/gameplay.rs:963` `set_action_button`; `app/ui_action/drain.rs:542`; `app/spell/net.rs:51` `ActionButtonsPending`, tests `:4577,4582` | Owner run: high slot set/clear, spec switch, macro, binding change, relog two characters. |
-| F16 | Installed extensions, WM and live changes | PARTIAL | `ui/addon_message.rs:110` WHISPER/`SELF_WHISPER`; `app/wrath.rs:11261` `MulticlassRequest`/`MulticlassPoll`, `ui/multiclass.rs:47`; WMBridge channel join in `ui/channel.rs`. Spellwright is **retired** (owner decision 2026-12-05, `docs/baseline/owner-decisions.md:101`): `WM_FORGE3` and its chunking are gone | Live receiver round-trips for WMBridge, WM_Multiclass and WMQuestieCompat; the Spellwright half is no longer a target. |
+| F16 | Installed extensions, WM and live changes | PARTIAL | `ui/addon_message.rs:110` WHISPER/`SELF_WHISPER`; `app/wrath.rs:11261` `MulticlassRequest`/`MulticlassPoll`, `ui/multiclass.rs:47`; WMBridge channel join in `ui/channel.rs`; local `fix/12-unit-watch-host` adds unit-watch registration and visibility/state updates in `ui/script/secure.rs` (15 lupa checks, native Rust case unrun). Spellwright is **retired** (owner decision 2026-12-05, `docs/baseline/owner-decisions.md:101`): `WM_FORGE3` and its chunking are gone | Live receiver round-trips for WMBridge, WM_Multiclass and WMQuestieCompat; unit-watch/stock FrameXML/reload/combat integration, taint and auto-hide remain open. The Spellwright half is no longer a target. |
 | F17 | Operational quality and Windows delivery | PARTIAL | `tools/launch-client.ps1`; `app/quest_trace.rs:7778` `History::export` | Owner run: cold/offline start, clean install, upgrade, interrupted activation, rollback, route. |
 | D01 | WMBridge HELLO/TOWM/stone, self-whisper, kill reporting | PARTIAL | `ui/addon_message.rs:600` `wmbridge_self_whisper_hello_and_kill_events`; `app/ui_script/wrath_combat_log_feed.rs` | Live receiver capture of HELLO/KILL on the installed server. |
 | D02 | WM_Multiclass request/poll contract | PARTIAL | `ui/wrath_natives.rs:5717` world/glue round-trip test, `:6449` installed-contract test | Live round-trip against `MulticlassTransport.cpp`. |
