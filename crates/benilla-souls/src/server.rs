@@ -768,6 +768,24 @@ impl SoulsLink {
             .push(format!("SKILL_START\t{id}\t{hand}\t{windows}"));
     }
 
+    /// Queue a stance Ash's strike out of its stance: `SKILL_START` with the strike's kind
+    /// (`light` on release, `heavy` on the heavy key). The stance itself sends nothing, so the
+    /// cost, cooldown and hit window start at the strike.
+    pub(crate) fn report_stance_strike(&mut self, id: u32, hand: Hand, windows: u32, heavy: bool) {
+        let windows = windows.max(1);
+        let kind = if heavy { "heavy" } else { "light" };
+        self.outbox
+            .push(format!("SKILL_START\t{id}\t{hand}\t{windows}\t{kind}"));
+    }
+
+    /// Queue weapon skill `id`'s follow-up (`SKILL_FOLLOW`), a second strike of `windows`
+    /// striking windows pressed during the skill: the server opens a new set of its windows and
+    /// answers `SKILL`.
+    pub(crate) fn report_skill_follow(&mut self, id: u32, windows: u32) {
+        let windows = windows.max(1);
+        self.outbox.push(format!("SKILL_FOLLOW\t{id}\t{windows}"));
+    }
+
     /// Queue weapon skill `id`'s hit on `guids` (nearest first, `SKILL_HIT`), in place of the
     /// window's `HIT`, with the grip it was swung in. The server lands the skill and answers
     /// nothing.
@@ -1200,6 +1218,15 @@ pub(super) fn drive_link(
             }
             // The weapon skill's start: its cooldown from the server's own; a refusal flashes the
             // chip, and the clip plays on with no hit reported (the server lands nothing).
+            // The first reply after a follow-up answers it: an OK changes nothing, a NO spends
+            // the skill's hits left and keeps its cooldown.
+            Inbound::Skill { id, reply } if super::skill::take_follow_answer(id) => {
+                if let SkillReply::No(reason) = reply {
+                    info!("souls link: skill {id} follow-up refused ({reason})");
+                    super::skill::refuse(t);
+                    super::skill::spend(id);
+                }
+            }
             Inbound::Skill { id, reply } => match reply {
                 SkillReply::Ok(cd_ms) => {
                     let total = cd_ms as f32 / 1000.0;
@@ -1728,6 +1755,10 @@ mod tests {
         link.report_skill_hit(6, &[42, 7], true);
         link.report_skill_hit(6, &[], false);
         link.report_skill_hit(6, &[5], false);
+        link.report_skill_follow(6, 2);
+        link.report_skill_follow(6, 0);
+        link.report_stance_strike(6, Hand::Main, 2, false);
+        link.report_stance_strike(6, Hand::Off, 1, true);
         assert_eq!(
             link.outbox,
             vec![
@@ -1736,6 +1767,10 @@ mod tests {
                 "SKILL_START\t6\tmain\t1".to_owned(),
                 "SKILL_HIT\t6\t42,7\t2".to_owned(),
                 "SKILL_HIT\t6\t5\t1".to_owned(),
+                "SKILL_FOLLOW\t6\t2".to_owned(),
+                "SKILL_FOLLOW\t6\t1".to_owned(),
+                "SKILL_START\t6\tmain\t2\tlight".to_owned(),
+                "SKILL_START\t6\toff\t1\theavy".to_owned(),
             ]
         );
     }

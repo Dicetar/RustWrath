@@ -24,6 +24,10 @@ What this file owns:
 Channel RWCAST (addon whispers to oneself, TAB-separated):
   client -> server  HELLO                 -> SLOTS, then WALKCAST 1 when the server has SetWalkCast
                     SELECT <slot 1-10>    -> stores it, SLOTS
+                    FREE <spell> <token> <cost> <power> <cooldown ms>
+                                          a harmful slotted spell loosed as a bolt along the aim
+                                          (nobody to take it): its cost and cooldown are charged
+                    HIT <token> <guid>    that bolt struck an enemy: the spell is cast on it
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
                     WALKCAST <0|1>
@@ -47,6 +51,9 @@ C.K = {
     MAX_SLOTS = 10,
     STONE_DROP_PROMOTED = 0.25,
     INN_RANGE = 10,
+    BOLT_LIFE_MS = 8000,       -- a loosed bolt's HIT is taken this long after its FREE
+    BOLT_MAX = 8,              -- the most bolts in the air a caster has
+    BOLT_REACH = 50,           -- a bolt lands only on an enemy this near the caster, yards
     INNKEEPER_FLAG = 0x10000,
 }
 local K = C.K
@@ -558,6 +565,96 @@ local function souls_on(player)
         or false
 end
 
+-- Bolts: a harmful spell with nobody to take it is a projectile shot (owner, 2026-12-10). The
+-- client flies the spell's missile along the aim and says what it costs (the server's Lua cannot
+-- read a spell's cost or cooldown); a bolt the checks refuse is loosed for show and lands nothing.
+C.bolts = C.bolts or {}
+
+local function bolt_list(player, now)
+    local low = player:GetGUIDLow()
+    local list = C.bolts[low] or {}
+    C.bolts[low] = list
+    while list[1] and now - list[1].at > K.BOLT_LIFE_MS do
+        table.remove(list, 1)
+    end
+    return list
+end
+
+local function slotted(player, spell)
+    local s = C.slots(player)
+    for i = 1, s.count do
+        if s.spells[i] == spell then
+            return true
+        end
+    end
+    return false
+end
+
+-- FREE: checks the bolt and charges it; true when it may land.
+function C.free(player, arg)
+    local spell, token, cost, power, cooldown =
+        tostring(arg):match("^(%d+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)$")
+    spell, token, cost, power, cooldown = tonumber(spell), tonumber(token), tonumber(cost),
+        tonumber(power), tonumber(cooldown)
+    local why
+    if not spell or power > 6 then
+        why = "unreadable"
+    elseif not souls_on(player) or not player:IsAlive() then
+        why = "not a living Souls caster"
+    elseif not C.catalyst(player) then
+        why = "no catalyst worn"
+    elseif not slotted(player, spell) or not player:HasSpell(spell) then
+        why = "not a slotted spell"
+    elseif C.kind(spell) ~= "h" then
+        why = "not a harmful unit spell"
+    elseif player:HasSpellCooldown(spell) then
+        why = "on cooldown"
+    elseif player:GetPower(power) < cost then
+        why = "not enough power"
+    end
+    if why then
+        log(string.format("bolt of %s refused: %s", tostring(spell), why))
+        return false
+    end
+    if cost > 0 then
+        player:ModifyPower(-cost, power)
+    end
+    if cooldown > 0 then
+        player:AddSpellCooldown(spell, cooldown)
+    end
+    local list = bolt_list(player, GetCurrTime())
+    list[#list + 1] = { token = token, spell = spell, at = GetCurrTime() }
+    while #list > K.BOLT_MAX do
+        table.remove(list, 1)
+    end
+    return true
+end
+
+-- HIT: the bolt `token` struck `guid`; the spell is cast on it, once.
+function C.hit(player, arg)
+    local token, guid = tostring(arg):match("^(%d+)\t([^\t]+)$")
+    token = tonumber(token)
+    local list = bolt_list(player, GetCurrTime())
+    local bolt
+    for i = 1, token and #list or 0 do
+        if list[i].token == token then
+            bolt = table.remove(list, i)
+            break
+        end
+    end
+    if not bolt or not player:IsAlive() then
+        return false
+    end
+    for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}) do
+        if tostring(unit:GetGUID()) == guid and unit:IsAlive() then
+            player:CastSpell(unit, bolt.spell, true)
+            return true
+        end
+    end
+    log(string.format("bolt of %d found nobody at %s", bolt.spell, tostring(guid)))
+    return false
+end
+
 local function same_player(a, b)
     return a and b and tostring(a:GetGUID()) == tostring(b:GetGUID())
 end
@@ -591,6 +688,10 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     elseif verb == "SELECT" then
         C.select(sender, arg)
         C.send_slots(sender)
+    elseif verb == "FREE" then
+        C.free(sender, arg)
+    elseif verb == "HIT" then
+        C.hit(sender, arg)
     end
     return false
 end

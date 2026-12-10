@@ -35,8 +35,14 @@ function WorldDBQuery(sql)
     if sql:find("SELECT `displayid`") then return result({ { 4242 } }) end
     if sql:find("SELECT `mingold`") then return result({ { 100, 300 } }) end
     if sql:find("SELECT COUNT%(%*%)") then return result({ { 0 } }) end
+    if sql:find("SELECT `ID`, `Name_Lang_enUS`") then
+        -- One row made under the old attunement text, one already right.
+        return result({ { RustWrathCharms.BY_KEY.attune_6.base, "+1% Fire attunement" }, { 101000, "+1 Strength" } })
+    end
     return nil
 end
+local SENT_ROWS = {}
+function rw_native_send_rows(_, t, a, b) SENT_ROWS[#SENT_ROWS + 1] = t .. " " .. a .. "-" .. b; return 1 end
 
 local fails = 0
 local function check(cond, what)
@@ -61,12 +67,20 @@ end
 local POS, AURAS, MSG = {}, {}, {}
 local MONEY, FULL, GM = 0, false, true
 local HEALTH, MANA = 500, 100
+CLASS, CASTMOD = 8, 1 -- a mage with no haste
 local BANK = {}
 local POUCH_ENTRIES = { [861040] = 6, [861041] = 9, [861042] = 12 }
 local player = {
     GetGUIDLow = function() return 7 end, GetGUID = function() return "P7" end,
     GetName = function() return "Firna" end, GetLevel = function() return 80 end,
     IsGM = function() return GM end,
+    GetClass = function() return CLASS end,
+    -- UNIT_MOD_CAST_SPEED (field 80): 1 / (1 + haste), less this script's own aura part.
+    GetFloatValue = function(_, f)
+        if f ~= 80 then return 0 end
+        local a = AURAS and AURAS[861081]
+        return CASTMOD / (1 + (a and a.stacks or 0) / 100)
+    end,
     IsAlive = function() return true end,
     GetMaxHealth = function() return 1000 end, GetHealth = function() return HEALTH end,
     SetHealth = function(_, h) HEALTH = h end,
@@ -156,9 +170,32 @@ check(enchant_sql and enchant_sql:find("'40%% more gold from wanderers'"), "spec
 local live = table.concat(APPLIED, ";")
 check(live:find("item_template 861030") and live:find("item_template 861042"), "items made live")
 check(live:find("spellitemenchantment_dbc 101000%-101617"), "enchant range made live")
-check(SPELLS and #SPELLS.list == 34, "34 aura spells")
-check(#SPELL_CALLS == 2 and SPELL_CALLS[1].first == 861030 and SPELL_CALLS[1].last == 861043 and #SPELL_CALLS[1].list == 14
-    and SPELL_CALLS[2].first == 861050 and SPELL_CALLS[2].last == 861069 and #SPELL_CALLS[2].list == 20, "two spell ranges, all ids inside")
+check(SPELLS and #SPELLS.list == 46, "46 aura spells, got " .. #SPELLS.list)
+check(#SPELL_CALLS == 3 and SPELL_CALLS[1].first == 861030 and SPELL_CALLS[1].last == 861043 and #SPELL_CALLS[1].list == 14
+    and SPELL_CALLS[2].first == 861050 and SPELL_CALLS[2].last == 861069 and #SPELL_CALLS[2].list == 20
+    and SPELL_CALLS[3].first == 861070 and SPELL_CALLS[3].last == 861081 and #SPELL_CALLS[3].list == 12,
+    "three spell ranges, all ids inside")
+local by_id = {}
+for _, sp in ipairs(SPELLS.list) do by_id[sp.id] = sp end
+check(by_id[861070].set.EffectAura_1 == "72" and by_id[861070].set.EffectMiscValue_1 == "127"
+    and by_id[861070].set.EffectBasePoints_1 == "-2", "ability cost: power cost -1 % a stack, all schools")
+local cd = by_id[861078]
+check(cd and cd.set.EffectAura_1 == "108" and cd.set.EffectMiscValue_1 == "11" and cd.set.SpellClassSet == "3"
+    and cd.set.EffectSpellClassMaskA_1 == "4294967295" and cd.set.EffectSpellClassMaskC_1 == "4294967295"
+    and cd.set.EffectBasePoints_1 == "-2", "mage cooldown: -1 % SPELLMOD_COOLDOWN on every mage spell")
+local families = {}
+for class, c in pairs(M.COOLDOWN_SPELL) do families[c[1]] = (families[c[1]] or 0) + 1; check(by_id[c[2]], "cooldown row " .. class) end
+check(families[15] == 1 and families[7] == 1 and families[4] == 1, "ten class families, death knight 15")
+check(by_id[861081].set.EffectAura_1 == "216" and by_id[861081].set.EffectBasePoints_1 == "0", "haste: +1 % a stack")
+check(M.text(M.BY_KEY.attune_6, 5) == "Fire attunement: +15% haste effect on spellcasting", "attunement text")
+check(M.text(M.BY_KEY.skill_cost, 12) == "Abilities cost 12% less" and M.text(M.BY_KEY.skill_cooldown, 10) == "Ability cooldowns 10% shorter",
+    "cost and cooldown texts")
+local renames = {}
+for _, q in ipairs(WQ) do if q:find("^UPDATE `spellitemenchantment_dbc`") then renames[#renames + 1] = q end end
+check(#renames == 1 and renames[1]:find("'Fire attunement: %+3%% haste effect on spellcasting' WHERE `ID` = " .. M.BY_KEY.attune_6.base),
+    "only the changed row is renamed")
+check(SENT_ROWS[1] == "spellitemenchantment_dbc " .. M.BY_KEY.attune_6.base .. "-" .. M.BY_KEY.attune_6.base, "renamed row sent to online players")
+check(LOG[#LOG]:find("%(1 renamed%)"), "load line counts the rename")
 local dt = SPELL_CALLS[2].list[14]
 check(dt.id == 861063 and dt.set.EffectAura_1 == "87" and dt.set.EffectBasePoints_1 == "-2", "damage taken: -1 % a stack")
 check(M.text(M.BY_KEY.dmg_taken, 3) == "3% less damage taken", "damage taken text")
@@ -359,6 +396,35 @@ check(M.on_xp(12, player, 100, nil) == nil, "no bonus on quest or exploration xp
 check(M.on_rep(15, player, 1, 100, true) == 105 and M.on_rep(15, player, 1, -50, true) == nil
     and M.on_rep(15, player, 1, 3000, false) == nil, "rep +5 % on gains only")
 
+-- Ability cost, class cooldown and haste effect auras.
+POS = {}
+AURAS = {}
+POS["255:19"] = new_item(861040, 6)
+POS["19:0"] = charm(861032, { { key = "str", value = 1 }, { key = "agi", value = 1 }, { key = "skill_cooldown", value = 8 } })
+POS["19:1"] = charm(861032, { { key = "str", value = 1 }, { key = "agi", value = 1 }, { key = "skill_cost", value = 10 } })
+POS["19:2"] = charm(861032, { { key = "str", value = 1 }, { key = "agi", value = 1 }, { key = "attune_6", value = 5 } })
+CASTMOD = 1 / 1.2 -- 20 % spell haste
+M.refresh(player, true)
+check(AURAS[861070] and AURAS[861070].stacks == 10, "ability cost aura: 10 stacks")
+check(AURAS[861078] and AURAS[861078].stacks == 8 and not AURAS[861071], "cooldown aura of the mage's family only")
+check(M.haste_effect(M.sum(player)) == 15, "5 attunement points = +15 % haste effect")
+check(AURAS[861081] and AURAS[861081].stacks == 3, "20 % haste x 15 % = +3 % cast speed")
+M.refresh(player)
+check(AURAS[861081].stacks == 3, "own aura left out of the base: no creep")
+CASTMOD = 1 / 1.5 -- a 50 % haste buff
+M.refresh(player)
+check(AURAS[861081].stacks == 8, "haste effect follows buffs on the poll (50 % x 15 % = 7.5 -> 8)")
+CLASS = 1
+M.refresh(player, true)
+check(AURAS[861071] and AURAS[861071].stacks == 8 and not AURAS[861078], "class change moves the cooldown aura")
+CLASS = 8
+POS["19:2"] = nil
+M.refresh(player)
+check(not AURAS[861081], "no attunement: haste aura removed")
+local many = { attune_4 = 5, attune_5 = 5, attune_6 = 5, attune_7 = 5 }
+check(M.haste_effect(many) == 45, "attunements share one cap: 15 points = 45 %")
+CASTMOD = 1
+
 -- Caps: a full pouch of grand charms cannot push a special past its cap.
 POS = {}
 POS["255:19"] = new_item(861042, 12)
@@ -369,7 +435,7 @@ local tc = M.refresh(player, true)
 check(tc.skill_cost == 40 and tc.str == 12, "skill cost capped at 40, plain stats not capped")
 MSG = {}
 M.report(player)
-check(table.concat(MSG, " | "):find("40%% less mana %(most a pouch counts%)"), "report marks the cap")
+check(table.concat(MSG, " | "):find("Abilities cost 40%% less %(most a pouch counts%)"), "report marks the cap")
 local caps_ok = true
 for _, st in ipairs(M.STATS) do
     if st.special and not st.cap then caps_ok = false end

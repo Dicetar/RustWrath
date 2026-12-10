@@ -559,33 +559,14 @@ W.SKILL_ARTS = {
     [11] = 111, -- Venom Sweep: Spinning Strikes
     [12] = 212, -- Earthshaker: its own Ash (Ground Slam, 506, hits through bullets only)
     [13] = 113, -- Charging Rush: Prelate's Charge
-    -- Ashes whose own clip has no hit (bullets, roars, stomps, parries): the closest Ash that has
-    -- one (design: the arts list in docs/superpowers/specs/2026-12-10-ash-of-war-animations-design.md).
-    [39] = 224, -- Bloody Slash: Blood Blade
-    [47] = 217, -- Thunderbolt: Lightning Slash
-    [49] = 212, -- Carian Grandeur: Earthshaker, the overhead slam
-    [50] = 220, -- Carian Greatsword: Vacuum Slice, the wide sweep
-    [56] = 202, -- Spectral Lance: Ice Spear
+    -- Ashes whose own clip has no hit and whose damage the server cannot land itself (a parry, a
+    -- step, Ashes with no clip in the game's packs): the closest Ash that has one. The bullet Ashes
+    -- play their own clip; W.MISSILES lands them.
     [59] = 4100, -- Parry: Swift Slash, the riposte
-    [60] = 106, -- Hoarfrost Stomp: Stamp (Upward Cut), which opens with a stamp
-    [61] = 107, -- Storm Stomp: Stamp (Sweep)
-    [62] = 4060, -- Kick: Raging Beast
-    [63] = 113, -- Lightning Ram: Prelate's Charge
-    [64] = 214, -- Flame of the Redmanes: Flaming Strike
-    [65] = 212, -- Ground Slam: Earthshaker
-    [66] = 213, -- Golden Slam: Golden Land
-    [68] = 212, -- Hoarah Loux's Earthshaker: Earthshaker
-    [78] = 653, -- Beast's Roar: Troll's Roar
     [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
     [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
     [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
-    [89] = 205, -- Palm Blast: Lifesteal Fist
     [92] = 102, -- Blind Spot: Piercing Fang
-    [96] = 105, -- Blinkbolt: Charge Forth
-    [99] = 106, -- Divine Beast Frost Stomp: Stamp (Upward Cut)
-    [101] = 225, -- Carian Sovereignty: Phantom Slash
-    [102] = 653, -- Shriek of Sorrow: Troll's Roar
-    [104] = 109, -- The Poison Flower Blooms Twice: Repeating Thrust
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
@@ -730,7 +711,8 @@ end
 W.charm = charm
 
 -- Returns the physical multiplier, the elemental share of the hit and its school (nil: physical).
--- An elemental attunement's share gains the `attune_<id>` charm's points.
+-- (The `attune_<id>` charm lines no longer add to the share: since 2026-12-10 they raise the
+-- haste effect on spellcasting, in rustwrath_charms.lua.)
 function W.attune_split(player, id)
     local a = W.ATTUNEMENTS[id]
     if not a then return 1, 0, nil end
@@ -741,7 +723,7 @@ function W.attune_split(player, id)
     elseif a.school then
         local r = stat_ratio(player, a.stats[1]) - 0.5
         if r < 0 then r = 0 elseif r > 1 then r = 1 end
-        local share = 0.30 + 0.15 * r + charm(player, "attune_" .. id) / 100
+        local share = 0.30 + 0.15 * r
         if share < 0 then share = 0 elseif share > 1 then share = 1 end
         return 1, share, a.school
     end
@@ -1255,7 +1237,9 @@ end
 
 -- Missiles -----------------------------------------------------------------------------------
 -- A ranged Ash flies a missile at what it is aimed at and lands the skill on arrival, through the
--- same path as a SKILL_HIT (attunement, element, stance, crit, status). The missile is a stock
+-- same path as a SKILL_HIT (attunement, element, stance, crit, status). These skills (and the
+-- bursts below) are poses to the client (the catalog row's pose=1): it plays the Ash's own clip,
+-- hitless or not, and reports no hit. The missile is a stock
 -- 3.3.5 spell whose only effect is a dummy: it deals nothing, and the client draws it from the
 -- SMSG_SPELL_GO (no core script or condition uses these ids). `pierce` flies through every unit
 -- in the skill's area (its line or cone), nearest first; otherwise it flies at the player's
@@ -1272,16 +1256,38 @@ W.MISSILES = {
     [54] = { spell = 72313, speed = 25, pierce = true },  -- Blood Blade: blood rain
     [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
     [100] = { spell = 45913, speed = 20 },                -- Flame Spear: a fireball
+    [96] = { spell = 36312, speed = 40, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a bolt
+    -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
+    -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
+    -- after the press. A skill with no area strikes W.BURST_REACH yards ahead.
+    [39] = { burst = true },    -- Bloody Slash
+    [49] = { burst = true },    -- Carian Grandeur
+    [50] = { burst = true },    -- Carian Greatsword
+    [60] = { burst = true },    -- Hoarfrost Stomp
+    [61] = { burst = true },    -- Storm Stomp
+    [62] = { burst = true },    -- Kick
+    [63] = { burst = true },    -- Lightning Ram
+    [64] = { burst = true },    -- Flame of the Redmanes
+    [65] = { burst = true },    -- Ground Slam
+    [66] = { burst = true },    -- Golden Slam
+    [68] = { burst = true, delay_ms = 1200 }, -- Hoarah Loux's Earthshaker
+    [78] = { burst = true },    -- Beast's Roar
+    [89] = { burst = true },    -- Palm Blast
+    [99] = { burst = true },    -- Divine Beast Frost Stomp
+    [101] = { burst = true },   -- Carian Sovereignty
+    [102] = { burst = true },   -- Shriek of Sorrow
+    [104] = { burst = true },   -- The Poison Flower Blooms Twice
 }
+W.BURST_REACH = { 4, 90 }   -- a burst's area when the skill has none: yards, arc degrees
 W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
 W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
 
 -- The units a missile skill flies at, nearest first: unfriendly ones the skill may strike
 -- (W.area_target), inside its area (or `range` and W.MISSILE_ARC), in line of sight.
 function W.missile_targets(player, A, skill, m)
-    local area = skill.area
+    local area = skill.area or (m.burst and W.BURST_REACH) or nil
     local range = m.range or (area and area[1]) or 20
-    local half_arc = math.rad(area and area[2] or W.MISSILE_ARC) / 2
+    local half_arc = math.rad(m.arc or (area and area[2]) or W.MISSILE_ARC) / 2
     local facing = player:GetO()
     local list = {}
     for _, u in ipairs(player:GetUnfriendlyUnitsInRange(range) or {}) do
@@ -1292,7 +1298,7 @@ function W.missile_targets(player, A, skill, m)
         end
     end
     table.sort(list, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
-    if m.pierce or #list <= 1 then return list end
+    if m.pierce or m.burst or #list <= 1 then return list end
     local ok, sel = pcall(function() return player:GetSelection() end)
     local want = ok and sel and tostring(sel:GetGUID()) or nil
     for _, u in ipairs(list) do
@@ -1321,10 +1327,12 @@ function W.launch_missile(player, state, id, s)
     local share = A.shares(units, c)
     local pguid = player:GetGUID()
     for i, u in ipairs(units) do
-        local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
-        if not ok then trace("missile %d at %s failed: %s", m.spell, tostring(u:GetGUID()), tostring(err)) end
+        if m.spell then
+            local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
+            if not ok then trace("missile %d at %s failed: %s", m.spell, tostring(u:GetGUID()), tostring(err)) end
+        end
         local uguid, part = u:GetGUID(), share[i]
-        local flight = math.max(1, math.floor(A.centre_distance(player, u) / m.speed * 1000))
+        local flight = m.speed and math.max(1, math.floor(A.centre_distance(player, u) / m.speed * 1000)) or 1
         CreateLuaEvent(function()
             local p = GetPlayerByGUID(pguid)
             local map = p and p:GetMap()
@@ -1336,7 +1344,7 @@ function W.launch_missile(player, state, id, s)
             end
         end, flight, 1)
     end
-    trace("%s (%d): missile %d at %d unit(s)", skill.name, id, m.spell, #units)
+    trace("%s (%d): %s at %d unit(s)", skill.name, id, m.spell and ("missile " .. m.spell) or "burst", #units)
 end
 
 -- Fly the missile W.MISSILE_DELAY_MS after the press, the player found again by guid.
@@ -1348,7 +1356,7 @@ function W.schedule_missile(player, state, id, s)
             local ok, err = pcall(W.launch_missile, p, state, id, s)
             if not ok then trace("missile of skill %d failed: %s", id, tostring(err)) end
         end
-    end, W.MISSILE_DELAY_MS, 1)
+    end, W.MISSILES[id].delay_ms or W.MISSILE_DELAY_MS, 1)
 end
 
 -- Rolls ------------------------------------------------------------------------------------
@@ -1410,7 +1418,7 @@ function W.send_catalog(player)
     if type(rw_native_send_row) ~= "function" then return end
     for id = 1, #W.SKILLS do
         local s = W.SKILLS[id]
-        local pose = (s.buff and s.mv == 0) and "1" or "0"
+        local pose = ((s.buff and s.mv == 0) or W.MISSILES[id]) and "1" or "0"
         rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
             { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
             { "stance", s.stance_art and "1" or "0" } })

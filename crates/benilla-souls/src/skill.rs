@@ -48,6 +48,13 @@ benilla_app::live_state! {
     /// start tick ([`Instance::started`]), latched the first frame the action runs: a later
     /// instance of the same action (a heavy pressed during a skill that fell back to `Heavy1`) is
     /// not the skill.
+    ///
+    /// A follow-up (`Skill<art>Follow`, pressed during the skill, `SKILL_FOLLOW`) gives the
+    /// same skill its own windows (the press's unreported ones are dropped): `follow_action` is
+    /// its kit action until it starts running (0 when none is pending), `followed` that the
+    /// skill has had its follow-up, and
+    /// `follow_answered` that the server's answer to it came (the first `SKILL` reply after a
+    /// follow-up is the follow-up's, and leaves the cooldown alone).
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(crate) struct ActiveSkill {
         pub(crate) skill_id: u32,
@@ -57,6 +64,9 @@ benilla_app::live_state! {
         pub(crate) reported: bool,
         pub(crate) hits: u32,
         pub(crate) hits_left: u32,
+        pub(crate) follow_action: u32,
+        pub(crate) followed: bool,
+        pub(crate) follow_answered: bool,
     }
 }
 
@@ -105,12 +115,26 @@ pub(crate) fn skill_report(
 
 /// The skill in flight after a frame with `running` running at `now`: latched to the first
 /// instance of its action that runs inside the start grace, and over once a different instance
-/// (or nothing) runs, or nothing ran inside the grace.
+/// (or nothing) runs, or nothing ran inside the grace. A pending follow-up that starts running
+/// becomes the skill's action (latched to its instance, its windows timed from now).
 pub(crate) fn tracked(
     skill: ActiveSkill,
     running: Option<Instance>,
     now: f32,
 ) -> Option<ActiveSkill> {
+    if let Some(follow) = running.filter(|instance| {
+        skill.follow_action != 0
+            && instance.id.0 == skill.follow_action
+            && Some(instance.started) != skill.instance_started
+    }) {
+        return Some(ActiveSkill {
+            action_id: follow.id.0,
+            instance_started: Some(follow.started),
+            started_at: now,
+            follow_action: 0,
+            ..skill
+        });
+    }
     let ours = running.filter(|instance| instance.id.0 == skill.action_id);
     match (skill.instance_started, ours) {
         (None, Some(instance)) if now - skill.started_at <= START_GRACE_SECONDS => {
@@ -187,6 +211,53 @@ pub(super) fn spend(skill_id: u32) {
     }
 }
 
+/// Whether skill `skill_id`, running as `running`, may take its follow-up: it is the skill in
+/// flight, playing its own action, and has not had one.
+pub(super) fn may_follow(skill_id: u32, running: u32) -> bool {
+    active().is_some_and(|skill| {
+        skill.skill_id == skill_id
+            && skill.action_id == running
+            && skill.instance_started.is_some()
+            && !skill.followed
+    })
+}
+
+/// `skill` after its follow-up `action` of `windows` striking windows was pressed and sent.
+pub(crate) fn after_follow(skill: ActiveSkill, action: u32, windows: u32) -> ActiveSkill {
+    let windows = windows.clamp(1, MAX_HITS);
+    ActiveSkill {
+        follow_action: action,
+        followed: true,
+        follow_answered: false,
+        reported: false,
+        hits: windows,
+        hits_left: windows,
+        ..skill
+    }
+}
+
+/// Skill `skill_id`'s follow-up `action` of `windows` striking windows was pressed and sent.
+pub(super) fn follow(skill_id: u32, action: u32, windows: u32) {
+    if let Some(skill) = active().filter(|skill| skill.skill_id == skill_id) {
+        set_active(Some(after_follow(skill, action, windows)));
+    }
+}
+
+/// Whether the next `SKILL` reply for `skill_id` answers its follow-up (and mark it answered):
+/// such a reply leaves the cooldown alone, and a refusal spends only the follow-up.
+pub(super) fn take_follow_answer(skill_id: u32) -> bool {
+    match active()
+        .filter(|skill| skill.skill_id == skill_id && skill.followed && !skill.follow_answered)
+    {
+        Some(mut skill) => {
+            skill.follow_answered = true;
+            set_active(Some(skill));
+            true
+        }
+        None => false,
+    }
+}
+
 /// One of the skill's hits was reported; the last one spends it.
 pub(super) fn report_one(skill_id: u32) {
     if let Some(skill) = active().filter(|skill| skill.skill_id == skill_id) {
@@ -201,6 +272,83 @@ pub(crate) fn after_hit(skill: ActiveSkill) -> ActiveSkill {
         hits_left,
         reported: skill.reported || hits_left == 0,
         ..skill
+    }
+}
+
+/// A stance Ash held (Square Off, Unsheathe, the Stances): the skill and its hand, and the kit
+/// actions it plays: `enter` once, `hold` looped while the skill key is down, `light` on
+/// release, `heavy` (`Skill<art>Follow`, 0 for none) on the heavy key while held. Nothing goes
+/// to the server until the strike, which sends `SKILL_START` with its kind.
+pub(super) const STANCE: &str = "souls.skill.stance";
+
+benilla_app::live_state! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(crate) struct StanceHold {
+        pub(crate) skill_id: u32,
+        pub(crate) off_hand: bool,
+        pub(crate) enter: u32,
+        pub(crate) hold: u32,
+        pub(crate) light: u32,
+        pub(crate) heavy: u32,
+        /// The stance's own clip ran at least once (a refused `enter` ends the stance).
+        pub(crate) seen: bool,
+    }
+}
+
+/// The stance held, if any.
+pub(super) fn stance() -> Option<StanceHold> {
+    live::var(STANCE, None::<StanceHold>)
+}
+
+pub(super) fn set_stance(stance: Option<StanceHold>) {
+    live::set_var(STANCE, stance);
+}
+
+/// What the held stance does this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StanceStep {
+    /// Keep holding: nothing to submit.
+    Wait,
+    /// The stance clip ended with the key still down: play `hold` again.
+    Loop(u32),
+    /// Strike out of the stance with this action; `heavy` is the heavy strike.
+    Strike { action: u32, heavy: bool },
+    /// The stance is over (something else plays, or its clip never ran).
+    End,
+}
+
+/// The step for `stance` with `running` the action playing (`None` idle), the skill key
+/// `held`, and the heavy key `heavy_pressed` this frame.
+pub(crate) fn stance_step(
+    stance: StanceHold,
+    running: Option<u32>,
+    held: bool,
+    heavy_pressed: bool,
+) -> StanceStep {
+    let own = running.is_some_and(|id| id == stance.enter || id == stance.hold);
+    if running.is_some() && !own {
+        return StanceStep::End;
+    }
+    if !own && !stance.seen {
+        // Its clip never started (refused, or the frame it was submitted).
+        return StanceStep::End;
+    }
+    if heavy_pressed && stance.heavy != 0 {
+        return StanceStep::Strike {
+            action: stance.heavy,
+            heavy: true,
+        };
+    }
+    if !held {
+        return StanceStep::Strike {
+            action: stance.light,
+            heavy: false,
+        };
+    }
+    if own {
+        StanceStep::Wait
+    } else {
+        StanceStep::Loop(stance.hold)
     }
 }
 
@@ -268,7 +416,98 @@ mod tests {
             reported: false,
             hits: 1,
             hits_left: 1,
+            ..Default::default()
         }
+    }
+
+    /// A stance Ash waits while held, loops its hold, strikes light on release and heavy on the
+    /// heavy key, and ends when anything else plays.
+    #[test]
+    fn a_stance_holds_then_strikes() {
+        let held = StanceHold {
+            skill_id: 6,
+            enter: 140,
+            hold: 141,
+            light: 142,
+            heavy: 143,
+            ..Default::default()
+        };
+        // The frame it is submitted, before the clip runs: nothing seen yet ends it.
+        assert_eq!(stance_step(held, None, true, false), StanceStep::End);
+        let seen = StanceHold { seen: true, ..held };
+        assert_eq!(stance_step(seen, Some(140), true, false), StanceStep::Wait);
+        assert_eq!(stance_step(seen, None, true, false), StanceStep::Loop(141));
+        assert_eq!(
+            stance_step(seen, Some(141), false, false),
+            StanceStep::Strike {
+                action: 142,
+                heavy: false
+            }
+        );
+        assert_eq!(
+            stance_step(seen, Some(141), true, true),
+            StanceStep::Strike {
+                action: 143,
+                heavy: true
+            }
+        );
+        let no_heavy = StanceHold { heavy: 0, ..seen };
+        assert_eq!(
+            stance_step(no_heavy, Some(141), true, true),
+            StanceStep::Wait
+        );
+        assert_eq!(
+            stance_step(seen, Some(9), true, false),
+            StanceStep::End,
+            "a roll"
+        );
+    }
+
+    /// A follow-up brings its own windows; once it runs, the skill is latched to it, so its windows
+    /// report `SKILL_HIT` and the first strike's ended instance does not end the skill.
+    #[test]
+    fn a_follow_up_carries_the_skill_on() {
+        let spent = after_hit(skill());
+        assert!(spent.reported);
+        let followed = after_follow(spent, 117, 2);
+        assert!(!followed.reported && followed.followed && !followed.follow_answered);
+        assert_eq!((followed.hits, followed.hits_left), (2, 2));
+        // Still on the first strike: nothing changes.
+        assert_eq!(
+            tracked(followed, Some(instance(116, 500)), 11.0),
+            Some(followed)
+        );
+        let running = tracked(followed, Some(instance(117, 560)), 11.2).unwrap();
+        assert_eq!(running.action_id, 117);
+        assert_eq!(running.instance_started, Some(560));
+        assert_eq!(running.started_at, 11.2);
+        assert_eq!(running.follow_action, 0);
+        let mut later = running;
+        for _ in 0..2 {
+            assert_eq!(
+                skill_report(Some(&later), instance(117, 560), 11.5),
+                SkillReport::Skill
+            );
+            later = after_hit(later);
+        }
+        assert_eq!(
+            skill_report(Some(&later), instance(117, 560), 11.6),
+            SkillReport::Nothing
+        );
+        // Once the follow-up ends, so does the skill.
+        assert_eq!(tracked(later, None, 13.0), None);
+        // The follow-up's windows replace what the press had left (the server drops those too),
+        // never past the server's cap.
+        let full = after_follow(
+            ActiveSkill {
+                hits: 7,
+                hits_left: 7,
+                ..skill()
+            },
+            117,
+            99,
+        );
+        assert_eq!((full.hits, full.hits_left), (MAX_HITS, MAX_HITS));
     }
 
     /// A clip of three striking windows reports three `SKILL_HIT`s, then nothing; its window is
