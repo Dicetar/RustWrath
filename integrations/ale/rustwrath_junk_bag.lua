@@ -37,13 +37,15 @@ Window protocol: addon whispers to oneself, prefix RWJUNK, TAB-separated.
 Client to server:
   HELLO                 -> BAG, ITEMS..., END
   TAKE <slot>           the slot's stack into the regular bags (as much as fits)
-  COLLECT               every grey item in the regular bags that is not sellable, into the Junk Bag
+  COLLECT               every grey item in the regular bags that is neither sellable nor a quest
+                        item, into the Junk Bag
   PUT <bag> <slot>      one grey stack from the regular bags (client numbering: bag 0-4, slot
                         from 1) into the Junk Bag, as much as fits
   MOVE <from> <to>      Junk Bag slot to slot: a move, a swap, or a merge by the stack rules
   SELL <slot>           the slot's stack to the vendor the player has selected (within reach)
 Server to client:
-  BAG <capacity> <used slots>
+  BAG <slots> <used slots>   slots: the capacity, or the last used slot if that is higher (bags
+                             swapped for smaller ones)
   ITEMS <slot>:<entry>:<count>,...   (several lines if long)
   END
   SOLD <text>           a real sale, worded as mod-junk-to-gold words it (the UI layer hides the
@@ -53,7 +55,8 @@ Server to client:
 Nothing else goes to chat: a kept grey item lands in the Junk Bag silently, as loot lands in a bag.
 Chat commands: `.junk` (what is in it), `.junk take <slot|all>`, `.junk collect`.
 
-Alchemy reads the Junk Bag through the global `RustWrathJunkBag` (count, take).
+Alchemy and the forge read the Junk Bag through the global `RustWrathJunkBag` (count, take): their
+ingredients count from both bags and are used up from the Junk Bag first.
 ]]
 
 local PREFIX = "RWJUNK"
