@@ -1,12 +1,15 @@
 # Unit-watch host continuation
 
-Status: locally committed for integrator
+Status: ready for integrator; owner authorized the single final push
 Owner: Sol
 Branch: fix/12-unit-watch-host
 Worktree: D:\Projects\wow\worktrees\12-unit-watch-host
 Issue: 12; ledger F16 remains PARTIAL
 Base: freshly fetched origin/main c06266e09
 Pre-handoff origin/main merge: fast-forward to b9db61fbf, before the final local commit.
+Pre-push refresh: merged origin/main 30443b03f on the owner's new publication brief.
+No unit-watch source changed during this refresh; secure.rs passes standalone rustfmt
+again. The earlier 15-case lupa result remains the Lua evidence; Rust tests are unrun.
 
 `secure.rs` replaces no-op unit watches with a Lua fallback installed after frame/clock
 methods exist. Watches immediately set visibility or `state-unitexists`, poll every
@@ -44,6 +47,6 @@ stock FrameXML, inherited/modified unit attributes, reload and combat entry/exit
 Remaining source: taint/lockdown, auto-hide, stock restricted-FrameXML integration and
 full Questie-335. Every existing per-addon receiver/persistence checklist stays open.
 
-No push. The integrator merges this local branch and publishes once. The parallel
+Owner now authorizes one final branch push; the integrator owns main and CI results. The parallel
 quest branches have independent issue-18 source checkpoints: preserve all three when
 combining their Markdown additions; do not replace the ledger wholesale.
