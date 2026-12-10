@@ -448,10 +448,29 @@ local function judge_cromi(creature)
     if at_cromi_spot(map, x, y) then
         dress_cromi(creature)
     else
-        log("stray Cromi on map %d at %.1f %.1f despawned", map, x, y)
+        log("stray Cromi (spawn %d) on map %d at %.1f %.1f despawned", creature:GetDBTableGUIDLow(), map, x, y)
         despawn_cromi(creature)
     end
 end
+
+-- Cromi's C++ gossip script (instance_reset) can keep the AI hook from firing, and an old spawn
+-- whose row is gone cannot be found by guid, so every CROMI_SWEEP_MS the Cromis near each online
+-- player are judged too. The judged set is cleared each sweep so a stray that survived is tried again.
+local CROMI_SWEEP_MS = 15000
+local CROMI_SWEEP_YARDS = 80
+CreateLuaEvent(function()
+    local ok, err = pcall(function()
+        cromi_judged = {}
+        for _, player in ipairs(GetPlayersInWorld() or {}) do
+            for _, creature in ipairs(player:GetCreaturesInRange(CROMI_SWEEP_YARDS, CROMI) or {}) do
+                judge_cromi(creature)
+            end
+        end
+    end)
+    if not ok then
+        log("Cromi sweep failed: %s", tostring(err))
+    end
+end, CROMI_SWEEP_MS, 0)
 
 RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_ADD, function(_, creature)
     cromi_judged[tostring(creature:GetGUID())] = nil
