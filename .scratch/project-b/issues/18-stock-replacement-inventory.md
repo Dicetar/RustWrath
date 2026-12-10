@@ -589,3 +589,9 @@ was run, and live calendar/rune/vehicle checks remain owner-run.
 | Source slice | Status | Evidence / remaining acceptance |
 |---|---|---|
 | Required player-kill objectives | PARTIAL; local source coverage | `fix/26-pvp-objectives` retains the query requirement through protocol/shared/app/UI records, preserves 16-bit Wrath counters, and adds a `player` leaderboard line and completion gate. Four focused cases plus the updated wire-layout fixture are unrun; rustfmt only. Reference: preserved 12340 QuestLog.cpp, IsQuestCompleteEx 0x005E0EA0 and QUEST_PLAYERS_KILLED branch. Owner PvP credit, failure, one reward and reconnect checks remain open. No denominator/status count changes. |
+
+### F10 / ticket 26 — six collect-item slots (local, 2026-12-10)
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Multi-item collection quest variants | PARTIAL; local source coverage | `fix/26-six-item-objectives` retains all six required-item slots independently of four creature objectives. Completion, leaderboard, POI/held counts, toasts and abandon checks consume the full block. Three new cases and the expanded query fixture are unrun; rustfmt only. Reference: preserved 12340 QuestLog.cpp's six-slot collect loops. Owner must verify a real multi-item dungeon/world-event quest, one turn-in/reward and reconnect; instance/event lifecycle remains unproven. Fixed denominator unchanged. |

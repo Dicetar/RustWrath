@@ -2063,6 +2063,7 @@ pub struct QuestTemplate {
     pub suggested_players: u32,
     pub xp_difficulty: u32,
     pub required_player_kills: u32,
+    pub required_items: Vec<(u32, u32)>,
     pub rep_objective_faction: u32,
     pub rep_objective_value: u32,
     pub opposite_rep_faction: u32,
@@ -6255,15 +6256,13 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
     // objective quads: 12340 keeps the required ("collect") items in these six pairs, while the
     // quads' third word is the intermediate drop item (`m_intermediateItemId`), which the client
     // does not count as a required item. The fixed four-slot donor model carries the collect
-    // items in objective rows that name no creature, GameObject or drop item; the remaining two
-    // of 12340's six pairs have no donor slot and are not exposed (see the quest-log note).
+    // items in free objective rows for compatibility. The complete six-slot block is retained
+    // separately so collect requirements never depend on available creature slots.
     let mut collect_items = Vec::with_capacity(6);
     for _ in 0..6 {
         let item_id = r.u32()?;
         let item_count = r.u32()?;
-        if item_id != 0 {
-            collect_items.push((item_id, item_count));
-        }
+        collect_items.push((item_id, item_count));
     }
     let mut texts = Vec::with_capacity(4);
     for _ in 0..4 {
@@ -6278,7 +6277,7 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
         item_count: 0,
         text: std::mem::take(&mut texts[i]),
     });
-    let mut collect = collect_items.into_iter();
+    let mut collect = collect_items.iter().copied().filter(|&(id, _)| id != 0);
     for objective in &mut objectives {
         if objective.creature_or_go != 0 || objective.item_id != 0 {
             continue;
@@ -6301,6 +6300,7 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
         suggested_players,
         xp_difficulty,
         required_player_kills,
+        required_items: collect_items,
         rep_objective_faction,
         rep_objective_value,
         opposite_rep_faction,
@@ -7676,7 +7676,7 @@ mod tests {
                 b.extend_from_slice(&v.to_le_bytes());
             }
         }
-        for (item, count) in [(752u32, 12u32), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)] {
+        for (item, count) in [(752u32, 12u32), (0, 0), (0, 0), (0, 0), (800, 2), (801, 3)] {
             b.extend_from_slice(&item.to_le_bytes()); // item requirement id
             b.extend_from_slice(&count.to_le_bytes()); // item requirement count
         }
@@ -7685,6 +7685,9 @@ mod tests {
         assert_eq!(template.quest_id, 338);
         assert_eq!(template.suggested_players, 3);
         assert_eq!(template.required_player_kills, 70);
+        assert_eq!(template.required_items.len(), 6);
+        assert_eq!(template.required_items[1], (0, 0));
+        assert_eq!(template.required_items[4..], [(800, 2), (801, 3)]);
         assert_eq!(template.title, "Title");
         assert_eq!(template.objectives_text, "Objective");
         assert_eq!(template.details, "Details");

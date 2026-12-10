@@ -7234,6 +7234,7 @@ fn translate_gameplay(
                 suggested_players: t.suggested_players,
                 xp_difficulty: t.xp_difficulty,
                 required_player_kills: t.required_player_kills,
+                required_items: t.required_items,
                 rep_objective_faction: t.rep_objective_faction,
                 rep_objective_value: t.rep_objective_value,
                 opposite_rep_faction: t.opposite_rep_faction,

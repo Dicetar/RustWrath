@@ -157,9 +157,16 @@ distinguishes journal completion from objective-free POI turn-in eligibility.
 | PvP | Local source slice `fix/26-pvp-objectives` retains the required-player-kill field through both templates and the UI view; full 16-bit server counters drive a `player` leaderboard line and completion. Four new focused cases and the existing decoder fixture cover the path at source only, unrun. | Perform qualifying PvP credit and verify player-count progress above 63 where available, incomplete→complete and failed states, one reward and reconnect persistence. |
 | Vehicle | Still requires vehicle control/seat and objective integration; generic quest decoding is insufficient. | After that source slice, board/control the required vehicle, earn real objective credit, exit, turn in and reconnect. |
 
-Cross-type source limits: the shared donor-shaped query/view still drops item objectives 5/6,
-intermediate items and exact completion-log text. PvP kill counts are retained by the local
-`fix/26-pvp-objectives` slice. Do not use the older slice as evidence for the other
+Local continuation `fix/26-six-item-objectives` retains all six collect-item wire slots,
+including holes and requirements alongside four creature objectives. UI leaderboard,
+completion, POI bits 4..9, held-count feeds, item toasts and abandon-item checks use the
+full block. Three new cases and the expanded query fixture are unrun locally. This covers
+the multi-item collection part of dungeon/raid/world-event quests; their instance/event
+lifecycle still needs source-specific integration and the owner checks above.
+
+Remaining cross-type source limits include intermediate items, exact completion-log text
+and the vehicle/auto-reward lifecycles. PvP kill requirements are retained by the PvP
+slice above. Do not use this
 slice as evidence for those variants, even when their general quest tag is supported. Their
 carriers pass through shared `wrath.rs`; this branch leaves that file and ticket 18 files alone.
 The original `TBD-*` labels remain future-slice placeholders, not filed issue numbers.
@@ -172,5 +179,6 @@ See `.scratch/project-b/handoffs/2026-12-10-26-quest-types.md` for CI and integr
 Local continuation (no push, 2026-12-10):
 `.scratch/project-b/handoffs/2026-12-10-26-pvp-objectives.md` records source identity,
 counter width, API review, unrun Rust tests and remaining owner acceptance.
+Local-only six-item handoff: `.scratch/project-b/handoffs/2026-12-10-26-six-item-objectives.md`.
 
 
