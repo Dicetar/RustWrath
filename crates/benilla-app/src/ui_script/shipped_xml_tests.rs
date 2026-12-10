@@ -248,6 +248,93 @@ fn the_anvil_window_loads() {
     );
 }
 
+/// RustWrath's interface kit (`RwKit.xml`) and its style sheet (`RwStyle.xml`) load on the Wrath
+/// target without errors: the kit's table is there, `/rwstyle` opens the window with every section
+/// built, a saved place off the screen is pulled back on, and a stock window's replacement that
+/// raises gives the stock frame its event back.
+#[test]
+fn the_kit_and_style_sheet_load_on_wrath() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("RwKit.xml") || f.contains("RwStyle.xml"))
+        .collect();
+    assert!(ours.is_empty(), "kit load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+
+    assert!(
+        s.eval::<bool>(
+            "return type(RW) == 'table' and type(RW.Window) == 'function' \
+             and RustWrathStyleFrame ~= nil and not RustWrathStyleFrame:IsShown()"
+        )
+        .unwrap(),
+        "the kit's table and the style sheet, hidden"
+    );
+    s.run("SlashCmdList.RUSTWRATHSTYLE('')").unwrap();
+    s.resolve();
+    s.tick(0.016);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathStyleFrame:IsShown() == 1")
+            .unwrap(),
+        "/rwstyle opens it"
+    );
+    assert_eq!(
+        s.eval::<String>("return RustWrathStyle_View()").unwrap(),
+        "panels,text,buttons,inputs,slots,bars,list,parchment"
+    );
+
+    // A place saved off the right and bottom edges comes back on the screen.
+    s.run(
+        "RW.Save('win_RustWrathStyleFrame', '5000.0,-300.0,660.0,520.0,1.00') \
+         RustWrathStyleFrame:Hide() RustWrathStyleFrame:Show()",
+    )
+    .unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "local p = RustWrathStyleFrame.placed \
+             return p[1] + p[3] <= UIParent:GetWidth() + 0.5 and p[2] - p[4] >= -0.5"
+        )
+        .unwrap(),
+        "the window is pulled back on screen"
+    );
+
+    // A replacement that raises hands the event back to the stock frame, once, and says so.
+    assert!(
+        s.eval::<bool>(
+            "local got = 0 \
+             local stock = CreateFrame('Frame', 'RwKitTestStock') \
+             stock:RegisterEvent('PLAYER_MONEY') \
+             stock:SetScript('OnEvent', function() got = got + 1 end) \
+             RW.Replace({ name = 'kittest', stock = 'RwKitTestStock', events = { 'PLAYER_MONEY' }, \
+                 open = function() error('boom') end }) \
+             RwKitTestGot = function() return got end \
+             return RW.replaced.kittest == 'ours'"
+        )
+        .unwrap(),
+        "the replacement takes the event"
+    );
+    s.fire_event("PLAYER_MONEY", vec![]);
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RwKitTestGot() == 1 and RW.replaced.kittest == 'failed'")
+            .unwrap(),
+        "the stock frame got the event the replacement raised on"
+    );
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:#?}",
+        s.errors()
+    );
+}
+
 /// RustWrath's gossip window takes the stock one's place: a menu with a quest, two `-- Header --`
 /// rows and options opens it (the stock frame stays hidden), headers are listed but not counted,
 /// a click and a number key select the server's own index, a fold hides its rows, a search shows

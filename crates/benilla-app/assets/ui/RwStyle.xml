@@ -1,0 +1,250 @@
+<Ui>
+    <!--
+        RustWrath's style sheet (`/rwstyle`): one window showing every part of the interface kit
+        (RwKit.xml), so the look can be judged in the client before a window is built on it.
+        Three tabs: Controls (text styles, buttons, inputs, slots, bars), List (500 rows with a
+        search) and Parchment (a reading page). The window itself shows the window base: drag
+        the title bar, drag the corner, change its scale, reset it.
+    -->
+    <Script><![CDATA[
+        if not RW or not RW.Window then
+            return
+        end
+
+        local NAME = "RustWrathStyleFrame"
+        local made = {}
+        local function section(name)
+            table.insert(made, name)
+        end
+
+        local frame = RW.Window({
+            name = NAME, title = "RustWrath style sheet", width = 660, height = 520,
+            resizable = true, minW = 600, minH = 460, maxW = 1100, maxH = 900,
+            medallion = "Interface\\Icons\\INV_Misc_Book_09",
+        })
+        section("panels")
+        local content = frame.content
+
+        local pages = {}
+        local function page()
+            local p = CreateFrame("Frame", nil, content)
+            p:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+            p:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+            p:Hide()
+            table.insert(pages, p)
+            return p
+        end
+
+        -- A label in the left gutter with its control to the right, one row down each call.
+        local function rows(parent, x, top)
+            local y = top
+            return function(label, control, gap)
+                if label then
+                    local l = RW.Text(parent, "label", label)
+                    l:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 3)
+                end
+                if control then
+                    control:SetPoint("TOPLEFT", parent, "TOPLEFT", x + 120, y)
+                end
+                y = y - (gap or 28)
+            end
+        end
+
+        -- Controls ---------------------------------------------------------------------------
+
+        local controls = page()
+        local S = { tick = true, speed = 5, mode = "Numeric", key = "shift" }
+
+        local heading = RW.Text(controls, "heading", "Controls")
+        heading:SetPoint("TOPLEFT", controls, "TOPLEFT", 4, -2)
+        section("text")
+        local sample = RW.Text(controls, "value", RW.Hex("gold") .. "Label|r  Value  "
+            .. RW.Hex("dim") .. "Secondary|r  " .. RW.Hex("q2") .. "Uncommon|r  "
+            .. RW.Hex("q3") .. "Rare|r  " .. RW.Hex("q4") .. "Epic|r  "
+            .. RW.Hex("q5") .. "Legendary|r")
+        sample:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -8)
+
+        local row = rows(controls, 4, -58)
+
+        local action = RW.Button(controls, "Accept", "action", 110)
+        local plain = RW.Button(controls, "Cancel", "plain", 110)
+        local off = RW.Button(controls, "Unavailable", "action", 110)
+        off:SetOn(false)
+        row("Buttons", action)
+        plain:SetPoint("LEFT", action, "RIGHT", 8, 0)
+        off:SetPoint("LEFT", plain, "RIGHT", 8, 0)
+        section("buttons")
+
+        row("Tick box", RW.Check(controls, "Show the thing",
+            function() return S.tick end, function(v) S.tick = v end))
+        row("Slider", RW.Slider(controls, {
+            min = 1, max = 10, step = 0.5, format = "%.1f", width = 180,
+            get = function() return S.speed end, set = function(v) S.speed = v end,
+        }))
+        row("Stepper", RW.Stepper(controls, {
+            values = { "None", "Numeric", "Percent", "Both" }, width = 160,
+            get = function() return S.mode end, set = function(v) S.mode = v end,
+        }))
+        row("Dropdown", RW.Dropdown(controls, {
+            items = {
+                { value = "shift", label = "SHIFT key" },
+                { value = "ctrl", label = "CTRL key" },
+                { value = "alt", label = "ALT key" },
+            },
+            width = 160,
+            get = function() return S.key end, set = function(v) S.key = v end,
+        }))
+        row("Search", RW.Search(controls, 200, nil), 34)
+        section("inputs")
+
+        local scale = RW.Slider(controls, {
+            min = 60, max = 150, step = 5, format = "%d%%", width = 180,
+            get = function() return math.floor(frame:GetWindowScale() * 100 + 0.5) end,
+            set = function(v) frame:SetWindowScale(v / 100) end,
+        })
+        row("Window scale", scale)
+        local reset = RW.Button(controls, "Reset window", "plain", 120)
+        row(nil, reset, 34)
+        reset:SetScript("OnClick", function()
+            RW.ResetWindow(NAME)
+            scale:Refresh()
+        end)
+
+        local fold = CreateFrame("Frame", nil, controls)
+        local head = RW.Section(controls, "Slots and bars", function(folded)
+            if folded then fold:Hide() else fold:Show() end
+        end)
+        head:SetPoint("TOPLEFT", controls, "TOPLEFT", 0, -292)
+        head:SetPoint("TOPRIGHT", controls, "TOPRIGHT", 0, -292)
+        fold:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -4)
+        fold:SetPoint("TOPRIGHT", head, "BOTTOMRIGHT", 0, -4)
+        fold:SetHeight(120)
+        RW.Panel(fold, "inset")
+
+        local icons = {
+            "Interface\\Icons\\INV_Sword_04", "Interface\\Icons\\INV_Shield_04",
+            "Interface\\Icons\\INV_Potion_54", "Interface\\Icons\\INV_Misc_Food_15",
+            "Interface\\Icons\\INV_Misc_Gem_01", "Interface\\Icons\\INV_Misc_Key_03",
+        }
+        for i = 1, 8 do
+            local slot = RW.Slot(fold, 36)
+            slot:SetPoint("TOPLEFT", fold, "TOPLEFT", 10 + (i - 1) * 40, -10)
+            if icons[i] then
+                slot:SetItem(icons[i], i == 3 and 12 or (i == 4 and 20 or 1), i - 1)
+            end
+        end
+        section("slots")
+
+        local bars = {
+            { "health", 0.82, "18420 / 22460" }, { "mana", 0.70, "70%" },
+            { "stamina", 0.64, "Stamina" }, { "rage", 0.35, "35" },
+            { "energy", 0.90, "90" }, { "focus", 0.50, "Craft Focus" },
+        }
+        for i, b in ipairs(bars) do
+            local bar = RW.Bar(fold, 180, 14, b[1])
+            local col, line = (i - 1) % 3, math.floor((i - 1) / 3)
+            bar:SetPoint("TOPLEFT", fold, "TOPLEFT", 10 + col * 190, -58 - line * 22)
+            bar:SetValue(b[2], b[3])
+        end
+        section("bars")
+
+        local hud = nil
+        local hudButton = RW.Button(controls, "Sample HUD element", "plain", 160)
+        hudButton:SetPoint("TOPLEFT", fold, "BOTTOMLEFT", 0, -10)
+        local hudHint = RW.Text(controls, "dim", "Shows a bar on screen; /rwedit lets you drag it.")
+        hudHint:SetPoint("LEFT", hudButton, "RIGHT", 10, 0)
+        hudButton:SetScript("OnClick", function()
+            if not hud then
+                hud = RW.Bar(UIParent, 220, 14, "stamina")
+                hud:SetValue(0.64, "Sample")
+                RW.Hud.Register({ name = "Sample", frame = hud,
+                    point = { "CENTER", "UIParent", "CENTER", 0, -180 } })
+            elseif hud:IsShown() then
+                hud:Hide()
+            else
+                hud:Show()
+            end
+        end)
+
+        -- List -------------------------------------------------------------------------------
+
+        local listPage = page()
+        local count = RW.Text(listPage, "dim", "")
+        local names = { "Lion's Claw", "Quickstep", "Stamp", "Storm Blade", "Flame Art", "Ward",
+            "Glintstone Pebble", "Bloodhound's Step", "Impaling Thrust", "Sacred Blade" }
+        local items = {}
+        for i = 1, 500 do
+            items[i] = { name = names[(i - 1) % #names + 1] .. " " .. i, cost = (i * 7) % 90 + 10,
+                quality = i % 6 }
+        end
+        local box = CreateFrame("Frame", nil, listPage)
+        box:SetPoint("TOPLEFT", listPage, "TOPLEFT", 0, -30)
+        box:SetPoint("BOTTOMRIGHT", listPage, "BOTTOMRIGHT", 0, 0)
+        RW.Panel(box, "inset")
+        local list = RW.List(box, {
+            rowHeight = 22,
+            render = function(r, item)
+                r.text:SetText(RW.Hex("q" .. item.quality) .. item.name .. "|r")
+                r.right:SetText(item.cost .. " mana")
+            end,
+            match = function(item, q)
+                return string.find(string.lower(item.name), q, 1, true) ~= nil
+            end,
+        })
+        list:SetPoint("TOPLEFT", box, "TOPLEFT", 3, -3)
+        list:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -3, 3)
+        local function recount()
+            count:SetText(#list.shown .. " of " .. #items)
+        end
+        local search = RW.Search(listPage, 220, function(text)
+            list:SetQuery(text)
+            recount()
+        end)
+        search:SetPoint("TOPLEFT", listPage, "TOPLEFT", 0, -2)
+        count:SetPoint("LEFT", search, "RIGHT", 10, 0)
+        list:SetItems(items)
+        recount()
+        section("list")
+
+        -- Parchment --------------------------------------------------------------------------
+
+        local paper = page()
+        RW.Panel(paper, "parchment")
+        local ph = RW.Text(paper, "inkHeading", "A page for reading")
+        ph:SetPoint("TOPLEFT", paper, "TOPLEFT", 28, -24)
+        local body = RW.Text(paper, "ink",
+            "Quest text, gossip greetings, books and the spellbook sit on a page like this one, "
+            .. "inside the dark frame. Ink on parchment reads as a document; gold on stone reads "
+            .. "as the interface.\n\nIf this page shows a flat tan colour, the parchment art did "
+            .. "not load from the install and the fallback colour is showing.")
+        body:SetPoint("TOPLEFT", ph, "BOTTOMLEFT", 0, -14)
+        body:SetPoint("RIGHT", paper, "RIGHT", -28, 0)
+        body:SetJustifyH("LEFT")
+        body:SetJustifyV("TOP")
+        section("parchment")
+
+        -- Tabs -------------------------------------------------------------------------------
+
+        local function show(i)
+            for n, p in ipairs(pages) do
+                if n == i then p:Show() else p:Hide() end
+            end
+        end
+        local tabs = RW.Tabs(frame, { "Controls", "List", "Parchment" }, show)
+        tabs:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 14, 1)
+        show(1)
+        frame.OnResized = function()
+            list:Refresh()
+        end
+
+        SLASH_RUSTWRATHSTYLE1 = "/rwstyle"
+        SlashCmdList["RUSTWRATHSTYLE"] = function()
+            frame:Toggle()
+        end
+
+        -- The sections built, for the tests and a live check.
+        function RustWrathStyle_View()
+            return table.concat(made, ",")
+        end
+    ]]></Script>
+</Ui>

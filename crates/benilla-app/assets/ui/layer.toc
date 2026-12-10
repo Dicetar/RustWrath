@@ -23,6 +23,11 @@ ScriptLogFrame.xml
 FrameXMLFixes.xml
 # The retail BackdropTemplate name over the stock frame's 3.3.5a backdrop methods.
 BackdropCompat.xml
+# RustWrath's interface kit, the table `RW`: the theme, the window base, the controls, the list,
+# the stock-window replacement helper and the HUD element registry. Before every RustWrath window.
+RwKit.xml
+# RustWrath's style sheet (`/rwstyle`): every part of the kit in one window.
+RwStyle.xml
 # RustWrath's Enchant Bottle panel, opened by the bottle item and `/bottle`.
 EnchantBottle.xml
 # RustWrath's experimental alchemy window, opened by `/alch` and `.alch`.

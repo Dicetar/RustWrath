@@ -1,0 +1,1278 @@
+<Ui>
+    <!--
+        RustWrath's interface kit: the one place the look and the window behaviour live, as the
+        global table `RW` (design: docs/superpowers/specs/2026-12-10-ui-rewrite-design.md). Every
+        RustWrath window is built from it, so a change to `RW.theme` restyles them all on /reload.
+
+        - RW.theme: every colour, font and install texture by name. A window holds no literal
+          colour. Art is a solid colour, a gradient, or a texture already in the 3.3.5a install;
+          a texture the install lacks falls back to the theme's solid colour (RW.Paint).
+        - RW.Load / RW.Save: settings as CVars named rwUi_<key>; a value that does not parse is
+          the default.
+        - RW.Window: title bar, close, medallion, drag, optional resize, scale; its place, size
+          and scale are kept, and it is brought back on screen at every show.
+        - Controls: Button, Check, Slider, Stepper, Dropdown, Search, Tabs, Section, Slot, Bar.
+        - RW.List: a pooled list for any number of rows, with a wheel, a bar and a search query.
+        - RW.Replace: our window takes a stock window's events behind the switch
+          rwUi_stock_<name>; an error in ours gives the events back to the stock window for the
+          session and says so in chat. RW.Guard is the same for a window with no stock one.
+        - RW.Hud: a frame registered as a HUD element keeps its place and can be dragged while
+          editing (/rwedit).
+
+        Nothing here touches a stock frame at load. Written in closures that read neither `this`
+        nor `self`; the 1.12 target, which has no GetNumGossipOptions, does not load it.
+    -->
+    <Script><![CDATA[
+        if not GetNumGossipOptions then
+            return
+        end
+
+        RW = {}
+
+        -- The theme ---------------------------------------------------------------------------
+
+        local BODY = "Fonts\\FRIZQT__.TTF"
+        if GameFontHighlight and GameFontHighlight.GetFont then
+            BODY = GameFontHighlight:GetFont() or BODY
+        end
+
+        RW.theme = {
+            color = {
+                bg = { 0.055, 0.055, 0.06, 0.96 },
+                grain = { 0.42, 0.40, 0.38, 0.35 },
+                titlebar = { 0.13, 0.115, 0.10, 1 },
+                inset = { 0.025, 0.025, 0.03, 0.85 },
+                field = { 0, 0, 0, 0.65 },
+                black = { 0, 0, 0, 1 },
+                metal = { 0.16, 0.15, 0.14, 1 },
+                bronze = { 0.45, 0.35, 0.20, 1 },
+                bronzeDim = { 0.26, 0.21, 0.13, 1 },
+                gold = { 1, 0.82, 0, 1 },
+                cream = { 0.95, 0.90, 0.80, 1 },
+                text = { 1, 1, 1, 1 },
+                dim = { 0.62, 0.62, 0.62, 1 },
+                off = { 0.40, 0.40, 0.40, 1 },
+                red = { 0.56, 0.07, 0.05, 1 },
+                redHi = { 0.74, 0.11, 0.08, 1 },
+                redDown = { 0.38, 0.04, 0.03, 1 },
+                plain = { 0.17, 0.17, 0.18, 1 },
+                plainHi = { 0.25, 0.25, 0.26, 1 },
+                plainDown = { 0.11, 0.11, 0.12, 1 },
+                hover = { 1, 1, 1, 0.07 },
+                select = { 1, 0.78, 0.1, 0.30 },
+                parchment = { 0.80, 0.70, 0.52, 1 },
+                ink = { 0.17, 0.10, 0.04, 1 },
+                mover = { 0.25, 0.65, 0.90, 0.40 },
+                health = { 0.12, 0.70, 0.16, 1 },
+                mana = { 0.16, 0.35, 0.85, 1 },
+                stamina = { 0.45, 0.68, 0.22, 1 },
+                rage = { 0.78, 0.14, 0.10, 1 },
+                energy = { 0.95, 0.85, 0.20, 1 },
+                focus = { 0.85, 0.55, 0.18, 1 },
+                q0 = { 0.62, 0.62, 0.62, 1 },
+                q1 = { 1, 1, 1, 1 },
+                q2 = { 0.12, 1, 0, 1 },
+                q3 = { 0, 0.44, 0.87, 1 },
+                q4 = { 0.64, 0.21, 0.93, 1 },
+                q5 = { 1, 0.5, 0, 1 },
+            },
+            font = { body = BODY, title = BODY },
+            -- Install art, by name. A missing file falls back to a solid colour (RW.Paint).
+            tex = {
+                grain = "Interface\\AchievementFrame\\UI-Achievement-AchievementBackground",
+                parchment = "Interface\\AchievementFrame\\UI-Achievement-Parchment-Horizontal",
+                ring = "Interface\\Minimap\\MiniMap-TrackingBorder",
+                tick = "Interface\\Buttons\\UI-CheckBox-Check",
+                knob = "Interface\\Buttons\\UI-SliderBar-Button-Horizontal",
+                grip = "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up",
+                glass = "Interface\\Common\\UI-Searchbox-Icon",
+                unknown = "Interface\\Icons\\INV_Misc_QuestionMark",
+            },
+            -- Text styles: size, colour name, shadow.
+            text = {
+                title = { 12, "gold", true },
+                heading = { 17, "cream", true },
+                label = { 12, "gold", true },
+                value = { 12, "text", true },
+                dim = { 11, "dim", true },
+                ink = { 13, "ink", false },
+                inkHeading = { 18, "ink", false },
+            },
+        }
+
+        function RW.Color(name)
+            local c = RW.theme.color[name] or RW.theme.color.text
+            return c[1], c[2], c[3], c[4] or 1
+        end
+
+        function RW.Hex(name)
+            local r, g, b = RW.Color(name)
+            return string.format("|cff%02x%02x%02x", math.floor(r * 255 + 0.5),
+                math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5))
+        end
+
+        function RW.Say(text)
+            if DEFAULT_CHAT_FRAME then
+                DEFAULT_CHAT_FRAME:AddMessage("|cffff7f3fRustWrath UI:|r " .. tostring(text))
+            end
+        end
+
+        -- Settings ----------------------------------------------------------------------------
+
+        local registered = {}
+
+        -- The saved value of `key`, in the type of `default`; the default when it is unset or
+        -- does not parse.
+        function RW.Load(key, default)
+            local name = "rwUi_" .. key
+            if not registered[name] and RegisterCVar then
+                RegisterCVar(name, tostring(default))
+                registered[name] = true
+            end
+            local raw = GetCVar and GetCVar(name) or nil
+            if raw == nil then
+                return default
+            end
+            if type(default) == "number" then
+                return tonumber(raw) or default
+            end
+            return tostring(raw)
+        end
+
+        function RW.Save(key, value)
+            local name = "rwUi_" .. key
+            if not registered[name] and RegisterCVar then
+                RegisterCVar(name, tostring(value))
+                registered[name] = true
+            end
+            if SetCVar then
+                SetCVar(name, tostring(value))
+            end
+        end
+
+        -- Paint -------------------------------------------------------------------------------
+
+        -- Install art by theme name, else the solid colour, else nothing. Answers whether the
+        -- art loaded.
+        function RW.Paint(texture, texKey, colorName)
+            local path = texKey and RW.theme.tex[texKey]
+            if path and texture:SetTexture(path) then
+                return true
+            end
+            if colorName then
+                texture:SetTexture(RW.Color(colorName))
+            else
+                texture:SetTexture(nil)
+                texture:Hide()
+            end
+            return false
+        end
+
+        local function solid(frame, layer, colorName)
+            local t = frame:CreateTexture(nil, layer)
+            t:SetTexture(RW.Color(colorName))
+            return t
+        end
+
+        local function fill(t, frame, inset)
+            t:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            t:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+        end
+
+        -- A colour as a top-lit vertical gradient.
+        local function lit(t, colorName)
+            local r, g, b, a = RW.Color(colorName)
+            t:SetTexture(1, 1, 1, 1)
+            t:SetGradientAlpha("VERTICAL", r * 0.72, g * 0.72, b * 0.72, a,
+                math.min(1, r * 1.18), math.min(1, g * 1.18), math.min(1, b * 1.18), a)
+        end
+
+        -- Four lines `thick` wide, `inset` in from the frame's edge.
+        local function edge(frame, inset, thick, colorName, layer)
+            local function line()
+                return solid(frame, layer or "BORDER", colorName)
+            end
+            local top, bottom, left, right = line(), line(), line(), line()
+            top:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            top:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset)
+            top:SetHeight(thick)
+            bottom:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            bottom:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+            bottom:SetHeight(thick)
+            left:SetPoint("TOPLEFT", frame, "TOPLEFT", inset, -inset)
+            left:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", inset, inset)
+            left:SetWidth(thick)
+            right:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -inset, -inset)
+            right:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -inset, inset)
+            right:SetWidth(thick)
+            return { top, bottom, left, right }
+        end
+
+        local function tint(lines, colorName)
+            for _, t in ipairs(lines) do
+                t:SetTexture(RW.Color(colorName))
+            end
+        end
+
+        -- A frame's ground and frame: "window" (stone in a metal frame with a bronze line),
+        -- "inset" (a sunken dark area), "parchment" (a page), "tip" (a small floating panel).
+        function RW.Panel(frame, kind)
+            if kind == "parchment" then
+                local page = frame:CreateTexture(nil, "BACKGROUND")
+                fill(page, frame, 1)
+                RW.Paint(page, "parchment", "parchment")
+                edge(frame, 0, 1, "bronzeDim")
+                return
+            end
+            if kind == "inset" then
+                fill(solid(frame, "BACKGROUND", "inset"), frame, 0)
+                edge(frame, 0, 1, "black")
+                return
+            end
+            fill(solid(frame, "BACKGROUND", "bg"), frame, 0)
+            if kind ~= "tip" then
+                local grain = frame:CreateTexture(nil, "BORDER")
+                fill(grain, frame, 4)
+                if RW.Paint(grain, "grain", nil) then
+                    grain:SetVertexColor(RW.Color("grain"))
+                end
+            end
+            edge(frame, 0, 1, "black", "ARTWORK")
+            if kind == "tip" then
+                edge(frame, 1, 1, "bronzeDim", "ARTWORK")
+            else
+                edge(frame, 1, 2, "metal", "ARTWORK")
+                edge(frame, 3, 1, "bronze", "ARTWORK")
+            end
+        end
+
+        function RW.Text(parent, style, text)
+            local s = RW.theme.text[style] or RW.theme.text.value
+            local fs = parent:CreateFontString(nil, "OVERLAY")
+            fs:SetFont(s[1] >= 16 and RW.theme.font.title or RW.theme.font.body, s[1])
+            fs:SetTextColor(RW.Color(s[2]))
+            if s[3] then
+                fs:SetShadowColor(0, 0, 0, 1)
+                fs:SetShadowOffset(1, -1)
+            end
+            if text then
+                fs:SetText(text)
+            end
+            return fs
+        end
+
+        local function tip(owner, text)
+            if not text then
+                return
+            end
+            owner:SetScript("OnEnter", function()
+                GameTooltip:SetOwner(owner, "ANCHOR_TOP")
+                GameTooltip:SetText(text, 1, 1, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            owner:SetScript("OnLeave", function()
+                GameTooltip:Hide()
+            end)
+        end
+
+        -- Buttons -----------------------------------------------------------------------------
+
+        -- kind "action" (red, the thing to do) or "plain" (grey). `b:SetOn(false)` greys it out.
+        function RW.Button(parent, text, kind, width)
+            local base = kind == "action" and "red" or "plain"
+            local b = CreateFrame("Button", nil, parent)
+            b:SetWidth(width or 110)
+            b:SetHeight(22)
+            edge(b, 0, 1, "black")
+            local line = edge(b, 1, 1, "bronzeDim")
+            local bg = b:CreateTexture(nil, "BACKGROUND")
+            fill(bg, b, 2)
+            local label = RW.Text(b, "label", text)
+            label:SetPoint("CENTER", b, "CENTER", 0, 0)
+            b.label = label
+            local on, over, down = true, false, false
+            local function paint()
+                if not on then
+                    lit(bg, "plainDown")
+                    label:SetTextColor(RW.Color("off"))
+                    tint(line, "black")
+                    return
+                end
+                lit(bg, base .. (down and "Down" or (over and "Hi" or "")))
+                label:SetTextColor(RW.Color(over and "text" or "gold"))
+                tint(line, over and "bronze" or "bronzeDim")
+                label:SetPoint("CENTER", b, "CENTER", down and 1 or 0, down and -1 or 0)
+            end
+            b:SetScript("OnEnter", function() over = true paint() end)
+            b:SetScript("OnLeave", function() over = false down = false paint() end)
+            b:SetScript("OnMouseDown", function() down = on paint() end)
+            b:SetScript("OnMouseUp", function() down = false paint() end)
+            function b:SetOn(flag)
+                on = flag and true or false
+                if on then b:Enable() else b:Disable() end
+                paint()
+            end
+            function b:SetLabel(t)
+                label:SetText(t)
+            end
+            paint()
+            return b
+        end
+
+        local function small(parent, glyph, size)
+            local b = RW.Button(parent, glyph, "plain", size)
+            b:SetHeight(size)
+            return b
+        end
+
+        -- A tick box with its label at the right. get() -> boolean, set(boolean).
+        function RW.Check(parent, label, get, set)
+            local c = CreateFrame("Button", nil, parent)
+            c:SetHeight(20)
+            local box = CreateFrame("Frame", nil, c)
+            box:SetWidth(18)
+            box:SetHeight(18)
+            box:SetPoint("LEFT", c, "LEFT", 0, 0)
+            fill(solid(box, "BACKGROUND", "field"), box, 0)
+            local line = edge(box, 0, 1, "bronzeDim")
+            local mark = box:CreateTexture(nil, "OVERLAY")
+            mark:SetPoint("TOPLEFT", box, "TOPLEFT", -3, 3)
+            mark:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 3, -3)
+            if not RW.Paint(mark, "tick", "gold") then
+                mark:ClearAllPoints()
+                fill(mark, box, 4)
+            end
+            local text = RW.Text(c, "value", label)
+            text:SetPoint("LEFT", box, "RIGHT", 8, 0)
+            c:SetWidth(30 + (text:GetStringWidth() or 100))
+            function c:Refresh()
+                if get() then mark:Show() else mark:Hide() end
+            end
+            c:SetScript("OnClick", function()
+                set(not get())
+                c:Refresh()
+            end)
+            c:SetScript("OnEnter", function() tint(line, "bronze") end)
+            c:SetScript("OnLeave", function() tint(line, "bronzeDim") end)
+            c:Refresh()
+            return c
+        end
+
+        local function get_or(o)
+            local v = o.get()
+            if type(v) ~= "number" then
+                return o.min
+            end
+            return v
+        end
+
+        -- A track with a knob, arrows at both ends and the value at the right.
+        -- o: min, max, step, get() -> number, set(number), format (string.format), width.
+        function RW.Slider(parent, o)
+            local step = o.step or 1
+            local f = CreateFrame("Frame", nil, parent)
+            f:SetWidth((o.width or 180) + 90)
+            f:SetHeight(20)
+            local lo = small(f, "<", 16)
+            lo:SetPoint("LEFT", f, "LEFT", 0, 0)
+            local s = CreateFrame("Slider", nil, f)
+            s:SetOrientation("HORIZONTAL")
+            s:SetWidth(o.width or 180)
+            s:SetHeight(16)
+            s:SetPoint("LEFT", lo, "RIGHT", 4, 0)
+            local track = solid(s, "BACKGROUND", "field")
+            track:SetPoint("LEFT", s, "LEFT", 0, 0)
+            track:SetPoint("RIGHT", s, "RIGHT", 0, 0)
+            track:SetHeight(4)
+            local knob = s:CreateTexture(nil, "OVERLAY")
+            knob:SetWidth(16)
+            knob:SetHeight(16)
+            if not RW.Paint(knob, "knob", "gold") then
+                knob:SetWidth(8)
+            end
+            s:SetThumbTexture(knob)
+            s:SetMinMaxValues(o.min, o.max)
+            s:SetValueStep(step)
+            local hi = small(f, ">", 16)
+            hi:SetPoint("LEFT", s, "RIGHT", 4, 0)
+            local value = RW.Text(f, "value")
+            value:SetPoint("LEFT", hi, "RIGHT", 8, 0)
+            local busy = false
+            local function show(v)
+                value:SetText(string.format(o.format or "%d", v))
+            end
+            function f:Refresh()
+                busy = true
+                s:SetValue(get_or(o))
+                busy = false
+                show(get_or(o))
+            end
+            local function put(v)
+                if v < o.min then v = o.min end
+                if v > o.max then v = o.max end
+                v = math.floor(v / step + 0.5) * step
+                o.set(v)
+                f:Refresh()
+            end
+            s:SetScript("OnValueChanged", function()
+                if busy then
+                    return
+                end
+                put(s:GetValue() or o.min)
+            end)
+            lo:SetScript("OnClick", function() put(get_or(o) - step) end)
+            hi:SetScript("OnClick", function() put(get_or(o) + step) end)
+            f.slider = s
+            f:Refresh()
+            return f
+        end
+
+        -- Left arrow, value, right arrow over a fixed list. o: values, labels, get, set, width.
+        function RW.Stepper(parent, o)
+            local f = CreateFrame("Frame", nil, parent)
+            f:SetWidth((o.width or 160) + 44)
+            f:SetHeight(20)
+            local lo = small(f, "<", 20)
+            lo:SetPoint("LEFT", f, "LEFT", 0, 0)
+            local box = CreateFrame("Frame", nil, f)
+            box:SetWidth(o.width or 160)
+            box:SetHeight(20)
+            box:SetPoint("LEFT", lo, "RIGHT", 2, 0)
+            fill(solid(box, "BACKGROUND", "plain"), box, 0)
+            edge(box, 0, 1, "black")
+            local text = RW.Text(box, "value")
+            text:SetPoint("CENTER", box, "CENTER", 0, 0)
+            local hi = small(f, ">", 20)
+            hi:SetPoint("LEFT", box, "RIGHT", 2, 0)
+            local function index()
+                local v = o.get()
+                for i, x in ipairs(o.values) do
+                    if x == v then
+                        return i
+                    end
+                end
+                return 1
+            end
+            function f:Refresh()
+                local i = index()
+                text:SetText(tostring((o.labels and o.labels[i]) or o.values[i] or ""))
+                lo:SetOn(i > 1)
+                hi:SetOn(i < #o.values)
+            end
+            local function move(by)
+                local i = index() + by
+                if i >= 1 and i <= #o.values then
+                    o.set(o.values[i])
+                    f:Refresh()
+                end
+            end
+            lo:SetScript("OnClick", function() move(-1) end)
+            hi:SetScript("OnClick", function() move(1) end)
+            f:Refresh()
+            return f
+        end
+
+        -- One shared pop-up list for every dropdown.
+        local menu = CreateFrame("Frame", "RustWrathKitMenu", UIParent)
+        menu:Hide()
+        menu:SetFrameStrata("FULLSCREEN_DIALOG")
+        menu:EnableMouse(true)
+        RW.Panel(menu, "tip")
+        menu.rows = {}
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathKitMenu")
+        end
+
+        local function open_menu(owner, items, current, pick)
+            if menu:IsShown() and menu.owner == owner then
+                menu:Hide()
+                return
+            end
+            menu.owner = owner
+            local h = 20
+            for i, item in ipairs(items) do
+                local row = menu.rows[i]
+                if not row then
+                    row = CreateFrame("Button", nil, menu)
+                    row:SetHeight(h)
+                    row.hover = solid(row, "HIGHLIGHT", "select")
+                    fill(row.hover, row, 0)
+                    row.text = RW.Text(row, "value")
+                    row.text:SetPoint("LEFT", row, "LEFT", 8, 0)
+                    menu.rows[i] = row
+                end
+                row:ClearAllPoints()
+                row:SetPoint("TOPLEFT", menu, "TOPLEFT", 3, -3 - (i - 1) * h)
+                row:SetPoint("TOPRIGHT", menu, "TOPRIGHT", -3, -3 - (i - 1) * h)
+                row.text:SetText(tostring(item.label or item.value))
+                row.text:SetTextColor(RW.Color(item.value == current and "gold" or "text"))
+                row:SetScript("OnClick", function()
+                    menu:Hide()
+                    pick(item.value)
+                end)
+                row:Show()
+            end
+            for i = #items + 1, #menu.rows do
+                menu.rows[i]:Hide()
+            end
+            menu:SetWidth(owner:GetWidth() or 160)
+            menu:SetHeight(#items * h + 6)
+            menu:ClearAllPoints()
+            menu:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -1)
+            menu:Show()
+        end
+
+        -- A value box with a gold arrow; a click lists the items. o: items ({value, label}),
+        -- get, set, width.
+        function RW.Dropdown(parent, o)
+            local d = CreateFrame("Button", nil, parent)
+            d:SetWidth(o.width or 160)
+            d:SetHeight(20)
+            fill(solid(d, "BACKGROUND", "field"), d, 0)
+            local line = edge(d, 0, 1, "bronzeDim")
+            local text = RW.Text(d, "value")
+            text:SetPoint("LEFT", d, "LEFT", 8, 0)
+            text:SetPoint("RIGHT", d, "RIGHT", -22, 0)
+            text:SetJustifyH("LEFT")
+            local arrow = RW.Text(d, "label", "v")
+            arrow:SetPoint("RIGHT", d, "RIGHT", -7, 0)
+            function d:Refresh()
+                local v = o.get()
+                local shown = ""
+                for _, item in ipairs(o.items) do
+                    if item.value == v then
+                        shown = item.label or item.value
+                    end
+                end
+                text:SetText(tostring(shown))
+            end
+            d:SetScript("OnClick", function()
+                open_menu(d, o.items, o.get(), function(v)
+                    o.set(v)
+                    d:Refresh()
+                end)
+            end)
+            d:SetScript("OnEnter", function() tint(line, "bronze") end)
+            d:SetScript("OnLeave", function() tint(line, "bronzeDim") end)
+            d:SetScript("OnHide", function()
+                if menu.owner == d then
+                    menu:Hide()
+                end
+            end)
+            d:Refresh()
+            return d
+        end
+
+        -- A search box; onChange(text) at every edit.
+        function RW.Search(parent, width, onChange)
+            local e = CreateFrame("EditBox", nil, parent)
+            e:SetAutoFocus(false)
+            e:SetWidth(width or 200)
+            e:SetHeight(20)
+            e:SetFont(RW.theme.font.body, 12)
+            e:SetTextColor(RW.Color("text"))
+            e:SetTextInsets(22, 6, 0, 0)
+            e:SetMaxLetters(64)
+            fill(solid(e, "BACKGROUND", "field"), e, 0)
+            edge(e, 0, 1, "bronzeDim")
+            local glass = e:CreateTexture(nil, "OVERLAY")
+            glass:SetWidth(12)
+            glass:SetHeight(12)
+            glass:SetPoint("LEFT", e, "LEFT", 6, -1)
+            RW.Paint(glass, "glass", nil)
+            local hint = RW.Text(e, "dim", "Search")
+            hint:SetPoint("LEFT", e, "LEFT", 22, 0)
+            e:SetScript("OnTextChanged", function()
+                local text = e:GetText() or ""
+                if text == "" then hint:Show() else hint:Hide() end
+                if onChange then
+                    onChange(text)
+                end
+            end)
+            e:SetScript("OnEscapePressed", function() e:ClearFocus() end)
+            e:SetScript("OnEnterPressed", function() e:ClearFocus() end)
+            return e
+        end
+
+        -- Tabs in a row; the caller anchors the row (under a window's bottom edge, usually).
+        function RW.Tabs(parent, labels, onSelect)
+            local bar = CreateFrame("Frame", nil, parent)
+            bar:SetHeight(24)
+            local tabs, x = {}, 0
+            for i, label in ipairs(labels) do
+                local t = CreateFrame("Button", nil, bar)
+                t:SetHeight(24)
+                t.bg = t:CreateTexture(nil, "BACKGROUND")
+                fill(t.bg, t, 1)
+                t.line = edge(t, 0, 1, "bronzeDim")
+                t.text = RW.Text(t, "label", label)
+                t.text:SetPoint("CENTER", t, "CENTER", 0, 0)
+                t:SetWidth((t.text:GetStringWidth() or 60) + 28)
+                t:SetPoint("TOPLEFT", bar, "TOPLEFT", x, 0)
+                x = x + (t:GetWidth() or 88) + 4
+                t:SetScript("OnClick", function() bar:Select(i) end)
+                tabs[i] = t
+            end
+            bar:SetWidth(math.max(x, 1))
+            bar.selected = 0
+            function bar:Select(i, quiet)
+                bar.selected = i
+                for n, t in ipairs(tabs) do
+                    local on = n == i
+                    lit(t.bg, on and "titlebar" or "plainDown")
+                    tint(t.line, on and "bronze" or "bronzeDim")
+                    t.text:SetTextColor(RW.Color(on and "gold" or "dim"))
+                end
+                if onSelect and not quiet then
+                    onSelect(i)
+                end
+            end
+            bar:Select(1, true)
+            return bar
+        end
+
+        -- A section header strip; a click folds it and calls onToggle(folded).
+        function RW.Section(parent, text, onToggle)
+            local s = CreateFrame("Button", nil, parent)
+            s:SetHeight(22)
+            local bg = s:CreateTexture(nil, "BACKGROUND")
+            fill(bg, s, 0)
+            lit(bg, "titlebar")
+            edge(s, 0, 1, "black")
+            local label = RW.Text(s, "label", text)
+            label:SetPoint("LEFT", s, "LEFT", 8, 0)
+            local mark = RW.Text(s, "label", "-")
+            mark:SetPoint("RIGHT", s, "RIGHT", -8, 0)
+            s.folded = false
+            s:SetScript("OnClick", function()
+                if not onToggle then
+                    return
+                end
+                s.folded = not s.folded
+                mark:SetText(s.folded and "+" or "-")
+                onToggle(s.folded)
+            end)
+            if not onToggle then
+                mark:Hide()
+            end
+            return s
+        end
+
+        -- An item slot: icon, count, and a border in the item's quality colour.
+        function RW.Slot(parent, size)
+            size = size or 36
+            local s = CreateFrame("Button", nil, parent)
+            s:SetWidth(size)
+            s:SetHeight(size)
+            fill(solid(s, "BACKGROUND", "field"), s, 0)
+            local line = edge(s, 0, 1, "bronzeDim", "ARTWORK")
+            s.icon = s:CreateTexture(nil, "BORDER")
+            fill(s.icon, s, 1)
+            s.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+            s.icon:Hide()
+            s.count = RW.Text(s, "value")
+            s.count:SetPoint("BOTTOMRIGHT", s, "BOTTOMRIGHT", -2, 2)
+            local hover = solid(s, "HIGHLIGHT", "hover")
+            fill(hover, s, 1)
+            function s:SetItem(texture, count, quality)
+                if texture then
+                    if not s.icon:SetTexture(texture) then
+                        RW.Paint(s.icon, "unknown", "plain")
+                    end
+                    s.icon:Show()
+                else
+                    s.icon:Hide()
+                end
+                s.count:SetText((count and count > 1) and tostring(count) or "")
+                local q = quality and RW.theme.color["q" .. quality]
+                tint(line, (q and quality >= 2) and ("q" .. quality) or "bronzeDim")
+            end
+            return s
+        end
+
+        -- A resource bar. SetValue(fraction 0..1, text).
+        function RW.Bar(parent, width, height, colorName)
+            local b = CreateFrame("Frame", nil, parent)
+            b:SetWidth(width or 160)
+            b:SetHeight(height or 14)
+            fill(solid(b, "BACKGROUND", "field"), b, 0)
+            edge(b, 0, 1, "black", "ARTWORK")
+            local bar = b:CreateTexture(nil, "BORDER")
+            bar:SetPoint("TOPLEFT", b, "TOPLEFT", 1, -1)
+            bar:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 1, 1)
+            lit(bar, colorName or "health")
+            local text = RW.Text(b, "value")
+            text:SetPoint("CENTER", b, "CENTER", 0, 0)
+            function b:SetValue(fraction, label)
+                fraction = tonumber(fraction) or 0
+                if fraction < 0 then fraction = 0 end
+                if fraction > 1 then fraction = 1 end
+                local room = (b:GetWidth() or width or 160) - 2
+                if fraction <= 0 then
+                    bar:Hide()
+                else
+                    bar:SetWidth(math.max(1, room * fraction))
+                    bar:Show()
+                end
+                text:SetText(label or "")
+            end
+            function b:SetColor(name)
+                lit(bar, name)
+            end
+            b:SetValue(1)
+            return b
+        end
+
+        -- The list ----------------------------------------------------------------------------
+
+        -- A pooled list for any number of rows. o: rowHeight, render(row, item, index),
+        -- onClick(item, index), match(item, lowercase query) -> boolean.
+        -- A row has `row.text` (left) and `row.right` (right) ready; render sets them.
+        function RW.List(parent, o)
+            local h = o.rowHeight or 20
+            local list = CreateFrame("Frame", nil, parent)
+            list.items, list.shown, list.query, list.offset = {}, {}, "", 0
+            list.selected = nil
+            local rows = {}
+            local bar = CreateFrame("Slider", nil, list)
+            bar:SetOrientation("VERTICAL")
+            bar:SetWidth(8)
+            bar:SetPoint("TOPRIGHT", list, "TOPRIGHT", 0, 0)
+            bar:SetPoint("BOTTOMRIGHT", list, "BOTTOMRIGHT", 0, 0)
+            fill(solid(bar, "BACKGROUND", "field"), bar, 0)
+            local thumb = solid(bar, "OVERLAY", "bronze")
+            thumb:SetWidth(8)
+            thumb:SetHeight(28)
+            bar:SetThumbTexture(thumb)
+            bar:SetMinMaxValues(0, 0)
+            bar:SetValueStep(1)
+            bar:SetValue(0)
+            bar:Hide()
+
+            local function row_frame(i)
+                local r = rows[i]
+                if r then
+                    return r
+                end
+                r = CreateFrame("Button", nil, list)
+                r:SetHeight(h)
+                r.pick = solid(r, "BACKGROUND", "select")
+                fill(r.pick, r, 0)
+                r.pick:Hide()
+                fill(solid(r, "HIGHLIGHT", "hover"), r, 0)
+                r.text = RW.Text(r, "value")
+                r.text:SetPoint("LEFT", r, "LEFT", 6, 0)
+                r.text:SetJustifyH("LEFT")
+                r.right = RW.Text(r, "dim")
+                r.right:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+                r.text:SetPoint("RIGHT", r.right, "LEFT", -6, 0)
+                r:SetScript("OnClick", function()
+                    if r.item == nil then
+                        return
+                    end
+                    list.selected = r.item
+                    list:Refresh()
+                    if o.onClick then
+                        o.onClick(r.item, r.index)
+                    end
+                end)
+                rows[i] = r
+                return r
+            end
+
+            local function fit()
+                local room = list:GetHeight() or 0
+                if room <= 0 then
+                    room = o.height or 200
+                end
+                return math.max(1, math.floor(room / h))
+            end
+
+            local busy = false
+            function list:Refresh()
+                local n = fit()
+                local top = math.max(0, #list.shown - n)
+                if list.offset > top then list.offset = top end
+                if list.offset < 0 then list.offset = 0 end
+                busy = true
+                bar:SetMinMaxValues(0, top)
+                bar:SetValue(list.offset)
+                busy = false
+                if top > 0 then bar:Show() else bar:Hide() end
+                for i = 1, n do
+                    local r = row_frame(i)
+                    local index = list.offset + i
+                    local item = list.shown[index]
+                    r.item, r.index = item, index
+                    if item ~= nil then
+                        r:ClearAllPoints()
+                        r:SetPoint("TOPLEFT", list, "TOPLEFT", 0, -(i - 1) * h)
+                        r:SetPoint("TOPRIGHT", list, "TOPRIGHT", top > 0 and -10 or 0, -(i - 1) * h)
+                        r.right:SetText("")
+                        if item == list.selected then r.pick:Show() else r.pick:Hide() end
+                        if o.render then
+                            o.render(r, item, index)
+                        else
+                            r.text:SetText(tostring(item))
+                        end
+                        r:Show()
+                    else
+                        r:Hide()
+                    end
+                end
+                for i = n + 1, #rows do
+                    rows[i].item = nil
+                    rows[i]:Hide()
+                end
+                list.rowCount = #rows
+            end
+
+            local function narrow()
+                local q = string.lower(list.query or "")
+                if q == "" then
+                    list.shown = list.items
+                    return
+                end
+                local out = {}
+                for _, item in ipairs(list.items) do
+                    local hit
+                    if o.match then
+                        hit = o.match(item, q)
+                    else
+                        hit = string.find(string.lower(tostring(item)), q, 1, true) ~= nil
+                    end
+                    if hit then
+                        table.insert(out, item)
+                    end
+                end
+                list.shown = out
+            end
+
+            function list:SetItems(items)
+                list.items = items or {}
+                narrow()
+                list:Refresh()
+            end
+
+            function list:SetQuery(text)
+                list.query = text or ""
+                list.offset = 0
+                narrow()
+                list:Refresh()
+            end
+
+            function list:ScrollTo(index)
+                list.offset = math.max(0, (index or 1) - 1)
+                list:Refresh()
+            end
+
+            bar:SetScript("OnValueChanged", function()
+                if busy then
+                    return
+                end
+                list.offset = math.floor((bar:GetValue() or 0) + 0.5)
+                list:Refresh()
+            end)
+            list:EnableMouseWheel(true)
+            list:SetScript("OnMouseWheel", function(_, delta)
+                delta = delta or arg1 or 0
+                list.offset = list.offset - delta * 3
+                list:Refresh()
+            end)
+            -- The room is known only once the parent is laid out; follow it.
+            local drawn = nil
+            list:SetScript("OnUpdate", function()
+                local room = list:GetHeight() or 0
+                if room > 0 and room ~= drawn then
+                    drawn = room
+                    list:Refresh()
+                end
+            end)
+            return list
+        end
+
+        -- Windows -----------------------------------------------------------------------------
+
+        local windows = {}
+
+        local function screen()
+            local w = UIParent:GetWidth() or 0
+            local h = UIParent:GetHeight() or 0
+            if w <= 0 then w = (GetScreenWidth and GetScreenWidth()) or 1024 end
+            if h <= 0 then h = (GetScreenHeight and GetScreenHeight()) or 768 end
+            return w, h
+        end
+
+        -- The saved "left,top,width,height,scale" of a window; nil fields where unset or bad.
+        local function window_state(name)
+            local raw = RW.Load("win_" .. name, "")
+            local l, t, w, h, s = string.match(raw or "",
+                "^(-?[%d%.]+),(-?[%d%.]+),([%d%.]+),([%d%.]+),([%d%.]+)$")
+            return tonumber(l), tonumber(t), tonumber(w), tonumber(h), tonumber(s)
+        end
+
+        -- o: name, title, width, height, resizable, minW, minH, maxW, maxH, medallion.
+        -- The window's own widgets go in `frame.content`.
+        function RW.Window(o)
+            local f = CreateFrame("Frame", o.name, UIParent)
+            f:Hide()
+            f:SetFrameStrata("MEDIUM")
+            f:SetToplevel(true)
+            f:EnableMouse(true)
+            f:SetMovable(true)
+            f:SetClampedToScreen(true)
+            RW.Panel(f, "window")
+
+            local bar = CreateFrame("Frame", nil, f)
+            bar:SetPoint("TOPLEFT", f, "TOPLEFT", 4, -4)
+            bar:SetPoint("TOPRIGHT", f, "TOPRIGHT", -4, -4)
+            bar:SetHeight(22)
+            bar:EnableMouse(true)
+            local barbg = bar:CreateTexture(nil, "BACKGROUND")
+            fill(barbg, bar, 0)
+            lit(barbg, "titlebar")
+            local under = solid(bar, "BORDER", "bronzeDim")
+            under:SetPoint("BOTTOMLEFT", bar, "BOTTOMLEFT", 0, 0)
+            under:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
+            under:SetHeight(1)
+            local title = RW.Text(bar, "title", o.title or "")
+            title:SetPoint("CENTER", bar, "CENTER", 0, 0)
+
+            local close = RW.Button(bar, "x", "action", 18)
+            close:SetHeight(18)
+            close:SetPoint("RIGHT", bar, "RIGHT", -2, 0)
+            close:SetScript("OnClick", function() f:Hide() end)
+
+            local content = CreateFrame("Frame", nil, f)
+            content:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -34)
+            content:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 12)
+            f.content = content
+
+            local minW, minH = o.minW or o.width, o.minH or o.height
+            local maxW, maxH = o.maxW or o.width, o.maxH or o.height
+            local scale = 1
+
+            local function keep()
+                local l, t = f:GetLeft(), f:GetTop()
+                if not l or not t then
+                    return
+                end
+                RW.Save("win_" .. o.name, string.format("%.1f,%.1f,%.1f,%.1f,%.2f",
+                    l * scale, t * scale, f:GetWidth() or o.width, f:GetHeight() or o.height,
+                    scale))
+            end
+
+            -- Size, scale and place from the saved state, pulled back on screen.
+            local function place()
+                local l, t, w, h, s = window_state(o.name)
+                scale = s or 1
+                if scale < 0.6 then scale = 0.6 end
+                if scale > 1.5 then scale = 1.5 end
+                w, h = w or o.width, h or o.height
+                if w < minW then w = minW end
+                if w > maxW then w = maxW end
+                if h < minH then h = minH end
+                if h > maxH then h = maxH end
+                local sw, sh = screen()
+                local pw, ph = w * scale, h * scale
+                if not l or not t then
+                    l, t = (sw - pw) / 2, (sh + ph) / 2
+                end
+                if l > sw - pw then l = sw - pw end
+                if l < 0 then l = 0 end
+                if t < ph then t = ph end
+                if t > sh then t = sh end
+                f:SetScale(scale)
+                f:SetWidth(w)
+                f:SetHeight(h)
+                f:ClearAllPoints()
+                f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l / scale, t / scale)
+                f.placed = { l, t, w, h, scale }
+            end
+
+            bar:SetScript("OnMouseDown", function() f:StartMoving() end)
+            bar:SetScript("OnMouseUp", function()
+                f:StopMovingOrSizing()
+                keep()
+                place()
+            end)
+
+            if o.resizable then
+                f:SetResizable(true)
+                f:SetMinResize(minW, minH)
+                f:SetMaxResize(maxW, maxH)
+                local grip = CreateFrame("Button", nil, f)
+                grip:SetWidth(16)
+                grip:SetHeight(16)
+                grip:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -5, 5)
+                grip:SetFrameLevel((f:GetFrameLevel() or 1) + 10)
+                local g = grip:CreateTexture(nil, "OVERLAY")
+                fill(g, grip, 0)
+                if not RW.Paint(g, "grip", "bronzeDim") then
+                    g:ClearAllPoints()
+                    fill(g, grip, 5)
+                end
+                grip:SetScript("OnMouseDown", function() f:StartSizing("BOTTOMRIGHT") end)
+                grip:SetScript("OnMouseUp", function()
+                    f:StopMovingOrSizing()
+                    keep()
+                    place()
+                    if f.OnResized then
+                        f.OnResized()
+                    end
+                end)
+            end
+
+            local medal = nil
+            -- A round medallion on the top-left corner: a unit's portrait, or an icon path.
+            function f:SetMedallion(what)
+                if not medal then
+                    medal = CreateFrame("Frame", nil, f)
+                    medal:SetWidth(54)
+                    medal:SetHeight(54)
+                    medal:SetPoint("TOPLEFT", f, "TOPLEFT", -14, 14)
+                    medal:SetFrameLevel((f:GetFrameLevel() or 1) + 10)
+                    medal.back = solid(medal, "BACKGROUND", "black")
+                    medal.back:SetPoint("TOPLEFT", medal, "TOPLEFT", 6, -6)
+                    medal.back:SetPoint("BOTTOMRIGHT", medal, "BOTTOMRIGHT", -6, 6)
+                    medal.icon = medal:CreateTexture(nil, "ARTWORK")
+                    medal.icon:SetPoint("TOPLEFT", medal, "TOPLEFT", 8, -8)
+                    medal.icon:SetPoint("BOTTOMRIGHT", medal, "BOTTOMRIGHT", -8, 8)
+                    medal.ring = medal:CreateTexture(nil, "OVERLAY")
+                    medal.ring:SetWidth(92)
+                    medal.ring:SetHeight(92)
+                    medal.ring:SetPoint("TOPLEFT", medal, "TOPLEFT", 0, 0)
+                    if not RW.Paint(medal.ring, "ring", nil) then
+                        edge(medal, 5, 2, "bronze", "OVERLAY")
+                    end
+                end
+                if what and UnitExists and UnitExists(what) and SetPortraitTexture then
+                    medal.icon:SetTexCoord(0, 1, 0, 1)
+                    SetPortraitTexture(medal.icon, what)
+                else
+                    medal.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+                    if not (what and medal.icon:SetTexture(what)) then
+                        RW.Paint(medal.icon, "unknown", "plain")
+                    end
+                end
+                medal.icon:Show()
+            end
+
+            function f:SetTitle(text)
+                title:SetText(text or "")
+            end
+
+            function f:SetWindowScale(s)
+                local l, t = f:GetLeft(), f:GetTop()
+                local old = scale
+                scale = s
+                if l and t then
+                    RW.Save("win_" .. o.name, string.format("%.1f,%.1f,%.1f,%.1f,%.2f",
+                        l * old, t * old, f:GetWidth() or o.width, f:GetHeight() or o.height, s))
+                end
+                place()
+            end
+
+            function f:GetWindowScale()
+                return scale
+            end
+
+            function f:Toggle()
+                if f:IsShown() then f:Hide() else f:Show() end
+            end
+
+            f:SetScript("OnShow", function()
+                place()
+                if f.OnOpened then
+                    f.OnOpened()
+                end
+            end)
+
+            if o.medallion then
+                f:SetMedallion(o.medallion)
+            end
+            if UISpecialFrames and o.name then
+                table.insert(UISpecialFrames, o.name)
+            end
+            f.Place = place
+            windows[o.name] = f
+            place()
+            return f
+        end
+
+        -- Forget a window's saved place, size and scale.
+        function RW.ResetWindow(name)
+            RW.Save("win_" .. name, "")
+            local f = windows[name]
+            if f then
+                f.Place()
+                if f.OnResized then
+                    f.OnResized()
+                end
+            end
+        end
+
+        -- Replacing a stock window ----------------------------------------------------------------
+
+        -- Run fn(...) for the window `name`; an error hides `frame` and prints one line.
+        function RW.Guard(name, frame, fn, ...)
+            local ok, err = pcall(fn, ...)
+            if ok then
+                return true
+            end
+            if frame then
+                pcall(frame.Hide, frame)
+            end
+            RW.Say(name .. " closed after an error: " .. tostring(err))
+            return false
+        end
+
+        RW.replaced = {}
+
+        -- Our window takes the stock frame's events. o: name, stock (global frame name), events,
+        -- open(event, ...), close(). The switch rwUi_stock_<name> = 1 keeps the stock window (it
+        -- takes effect at /reload). An error in `open` closes ours, gives the stock frame its
+        -- events back for the session, replays the event to it and prints one line.
+        function RW.Replace(o)
+            if RW.Load("stock_" .. o.name, 0) == 1 then
+                RW.replaced[o.name] = "stock"
+                return false
+            end
+            local stock = o.stock and _G[o.stock] or nil
+            local f = CreateFrame("Frame", nil, UIParent)
+            local failed = false
+            for _, ev in ipairs(o.events) do
+                if stock then
+                    stock:UnregisterEvent(ev)
+                end
+                f:RegisterEvent(ev)
+            end
+            f:SetScript("OnEvent", function(_, ev, ...)
+                ev = ev or event
+                if failed then
+                    return
+                end
+                local ok, err = pcall(o.open, ev, ...)
+                if ok then
+                    return
+                end
+                failed = true
+                RW.replaced[o.name] = "failed"
+                f:UnregisterAllEvents()
+                if o.close then
+                    pcall(o.close)
+                end
+                RW.Say(o.name .. " hit an error, so the stock window is back until /reload: "
+                    .. tostring(err))
+                if stock then
+                    for _, e in ipairs(o.events) do
+                        stock:RegisterEvent(e)
+                    end
+                    local handler = stock:GetScript("OnEvent")
+                    if handler then
+                        pcall(handler, stock, ev, ...)
+                    end
+                end
+            end)
+            RW.replaced[o.name] = "ours"
+            return true
+        end
+
+        -- HUD elements ------------------------------------------------------------------------
+
+        RW.Hud = { elements = {}, editing = false }
+
+        local function hud_state(name)
+            local raw = RW.Load("hud_" .. name, "")
+            local l, t, s, shown = string.match(raw or "",
+                "^(-?[%d%.]+),(-?[%d%.]+),([%d%.]+),([01])$")
+            return tonumber(l), tonumber(t), tonumber(s), shown
+        end
+
+        local function hud_apply(e)
+            local l, t, s, shown = hud_state(e.name)
+            local f = e.frame
+            f:ClearAllPoints()
+            if l and t then
+                s = s or 1
+                local sw, sh = screen()
+                if l > sw - 20 then l = sw - 20 end
+                if l < 0 then l = 0 end
+                if t > sh then t = sh end
+                if t < 20 then t = 20 end
+                f:SetScale(s)
+                f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", l / s, t / s)
+            else
+                local p = e.point or { "CENTER", "UIParent", "CENTER", 0, 0 }
+                f:SetPoint(p[1], _G[p[2]] or UIParent, p[3], p[4] or 0, p[5] or 0)
+            end
+            e.hidden = shown == "0"
+            if e.hidden then
+                f:Hide()
+            end
+        end
+
+        local function hud_keep(e)
+            local f = e.frame
+            local l, t = f:GetLeft(), f:GetTop()
+            if not l or not t then
+                return
+            end
+            local s = f:GetScale() or 1
+            RW.Save("hud_" .. e.name, string.format("%.1f,%.1f,%.2f,%d", l * s, t * s, s,
+                e.hidden and 0 or 1))
+        end
+
+        -- o: name, frame, point ({point, relativeFrameName, relativePoint, x, y}), settings.
+        function RW.Hud.Register(o)
+            RW.Hud.elements[o.name] = o
+            o.frame:SetMovable(true)
+            o.frame:SetClampedToScreen(true)
+            hud_apply(o)
+            return o
+        end
+
+        function RW.Hud.Reset(name)
+            local e = RW.Hud.elements[name]
+            if e then
+                RW.Save("hud_" .. name, "")
+                e.frame:SetScale(1)
+                hud_apply(e)
+            end
+        end
+
+        -- While editing, every element wears a box that drags it.
+        function RW.Hud.SetEditing(on)
+            RW.Hud.editing = on and true or false
+            for _, e in pairs(RW.Hud.elements) do
+                if on and not e.mover then
+                    local m = CreateFrame("Frame", nil, UIParent)
+                    m:SetFrameStrata("DIALOG")
+                    m:SetPoint("TOPLEFT", e.frame, "TOPLEFT", -2, 2)
+                    m:SetPoint("BOTTOMRIGHT", e.frame, "BOTTOMRIGHT", 2, -2)
+                    m:EnableMouse(true)
+                    fill(solid(m, "BACKGROUND", "mover"), m, 0)
+                    edge(m, 0, 1, "text")
+                    local label = RW.Text(m, "value", e.name)
+                    label:SetPoint("CENTER", m, "CENTER", 0, 0)
+                    m:SetScript("OnMouseDown", function() e.frame:StartMoving() end)
+                    m:SetScript("OnMouseUp", function()
+                        e.frame:StopMovingOrSizing()
+                        hud_keep(e)
+                    end)
+                    e.mover = m
+                end
+                if e.mover then
+                    if on then e.mover:Show() else e.mover:Hide() end
+                end
+            end
+        end
+
+        SLASH_RUSTWRATHEDIT1 = "/rwedit"
+        SlashCmdList["RUSTWRATHEDIT"] = function()
+            RW.Hud.SetEditing(not RW.Hud.editing)
+            RW.Say(RW.Hud.editing and "HUD editing on: drag the boxes, /rwedit again to finish."
+                or "HUD editing off.")
+        end
+    ]]></Script>
+</Ui>
