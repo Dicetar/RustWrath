@@ -366,7 +366,7 @@ fn kit_row(kit: &Kit, name: &str) -> Option<ActionId> {
 /// the kit has, else `Heavy1`. The server lists an Elden Ring Ash of War first (`Skill100`, from
 /// `scripts/er-skill-arts.py`) and the clip every kit has after it (`JumpHeavy`), so a kit built
 /// before the skill clips were imported still plays the skill. An attack skill (`pose` false)
-/// never takes a hitless pose clip (`ActionKind::Guard`): the server would wait for a hit that
+/// never takes a hitless clip (a pose, or a step such as Blinkbolt's): the server would wait for a hit that
 /// never comes, so it falls through to the next name.
 fn skill_row(kit: &Kit, clips: &str, pose: bool) -> Option<ActionId> {
     clips
@@ -375,7 +375,7 @@ fn skill_row(kit: &Kit, clips: &str, pose: bool) -> Option<ActionId> {
         .filter(|name| !name.is_empty())
         .find_map(|name| {
             kit.action_named(name)
-                .filter(|action| pose || action.kind != ActionKind::Guard)
+                .filter(|action| pose || !action.hits.is_empty())
                 .map(|action| action.id)
         })
         .or_else(|| kit_row(kit, "Heavy1"))
@@ -1451,43 +1451,68 @@ mod tests {
     }
 
     /// A skill plays the first of its listed clips the kit has: the Ash of War when the kit was
-    /// built with it, the borrowed clip otherwise, and `Heavy1` when the kit has neither.
+    /// built with it, the borrowed clip otherwise, and `Heavy1` when the kit has neither. An
+    /// attack skill skips a hitless clip (a pose, a step); a pose skill takes it.
     #[test]
     fn a_skill_plays_the_first_listed_clip_the_kit_has() {
-        let mut with_art = kit();
-        with_art
-            .actions
-            .push(action(130, "Skill100", ActionKind::MeleeHeavy, None));
+        // The rows an attack skill may take have a hit.
+        let struck = |mut row: KitAction| {
+            row.hits.push(benilla_combat_core::KitHit {
+                from: Milli(1_000),
+                to: Milli(2_000),
+                motion_value: Milli(1_000),
+                guard_damage: Milli::ZERO,
+                stamina: Milli::ZERO,
+                hit_stop: Milli::ZERO,
+                radius: Milli::ZERO,
+                blade: Vec::new(),
+            });
+            row
+        };
+        let mut base = kit();
+        base.actions = base.actions.into_iter().map(struck).collect();
+        let mut with_art = base.clone();
+        with_art.actions.push(struck(action(
+            130,
+            "Skill100",
+            ActionKind::MeleeHeavy,
+            None,
+        )));
         assert_eq!(
             skill_row(&with_art, "Skill100,RunHeavy", false),
             Some(ActionId(130))
         );
         assert_eq!(
-            skill_row(&kit(), "Skill100,RunHeavy", false),
+            skill_row(&base, "Skill100,RunHeavy", false),
             Some(ActionId(111))
         );
-        assert_eq!(skill_row(&kit(), "RunHeavy", false), Some(ActionId(111)));
+        assert_eq!(skill_row(&base, "RunHeavy", false), Some(ActionId(111)));
         assert_eq!(
-            skill_row(&kit(), " Skill100 , ,GuardCounter", false),
+            skill_row(&base, " Skill100 , ,GuardCounter", false),
             Some(ActionId(119))
         );
         assert_eq!(
-            skill_row(&kit(), "Skill100", false),
+            skill_row(&base, "Skill100", false),
             Some(ActionId(116)),
             "Heavy1"
         );
-        // A hitless pose clip plays only for a pose skill; an attack skill skips it.
-        let mut posed = kit();
-        posed
-            .actions
-            .push(action(131, "Skill651", ActionKind::Guard, None));
+        let mut hitless = base.clone();
+        hitless.actions.extend([
+            action(131, "Skill651", ActionKind::Guard, None),
+            action(132, "Skill4130", ActionKind::Dodge, None),
+        ]);
         assert_eq!(
-            skill_row(&posed, "Skill651,RunHeavy", true),
+            skill_row(&hitless, "Skill651,RunHeavy", true),
             Some(ActionId(131))
         );
         assert_eq!(
-            skill_row(&posed, "Skill651,RunHeavy", false),
+            skill_row(&hitless, "Skill651,RunHeavy", false),
             Some(ActionId(111))
+        );
+        assert_eq!(
+            skill_row(&hitless, "Skill4130,RunHeavy", false),
+            Some(ActionId(111)),
+            "a hitless step is no attack"
         );
     }
 
@@ -1497,9 +1522,9 @@ mod tests {
     fn a_step_ash_picks_its_side_under_a_lock() {
         let mut steps = kit();
         steps.actions.extend([
-            action(160, "Skill800", ActionKind::Guard, None),
-            action(161, "Skill800Back", ActionKind::Guard, None),
-            action(162, "Skill800Left", ActionKind::Guard, None),
+            action(160, "Skill800", ActionKind::Dodge, None),
+            action(161, "Skill800Back", ActionKind::Dodge, None),
+            action(162, "Skill800Left", ActionKind::Dodge, None),
         ]);
         let row = ActionId(160);
         assert_eq!(
