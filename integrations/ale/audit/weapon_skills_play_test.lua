@@ -617,7 +617,8 @@ send("SKILL_START\t65\tmain")
 send("SKILL_HIT\t65\t777\t1")
 assert(#DEALT == 0 and #CASTS == 0, "a burst takes no SKILL_HIT")
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
-assert(#MISSILES_CAST == 0, "a burst flies nothing")
+assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].spell == W.VFX[65].cast and MISSILES_CAST[1].guid == 42,
+    "a burst flies nothing; it shows its effect on the player")
 for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
 local hit777 = count(CASTS, function(c) return c.guid == 777 end) + count(DEALT, function(d) return d.guid == 777 end)
 local hit779 = count(CASTS, function(c) return c.guid == 779 end) + count(DEALT, function(d) return d.guid == 779 end)
@@ -648,6 +649,27 @@ ROWS[501] = { skill = 96 }
 send("SKILL_START\t96\tmain")
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
 assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 36312, "Blinkbolt's bolt through the line")
+-- Cragblade (76): its glow lasts the buff and is removed on time; login clears leftovers.
+player.RemoveAura = function(_, id) REMOVED[#REMOVED + 1] = { guid = 42, id = id } end
+fresh()
+LUA_EVENTS, MISSILES_CAST, REMOVED = {}, {}, {}
+ROWS[501] = { skill = 76 }
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply():match("^SKILL\t76\tOK"), "Cragblade starts: " .. tostring(last_reply()))
+assert(find(AURAS, function(a) return a.id == 36113 and a.guid == 42 end), "the Earthen Soul glow")
+local off = find(LUA_EVENTS, function(e) return e.ms == W.SKILLS[76].buff.ms end)
+assert(off, "the glow ends with the buff")
+off.fn()
+assert(find(REMOVED, function(r) return r.id == 36113 end), "the glow is removed")
+REMOVED = {}
+W.clear_vfx(player)
+assert(find(REMOVED, function(r) return r.id == 22518 end), "login clears every glow")
+-- Every effect is a buff skill's or a burst's, and a glow only goes on a buff.
+for id, v in pairs(W.VFX) do
+    local s = W.SKILLS[id]
+    assert(s and (s.buff or (W.MISSILES[id] and W.MISSILES[id].burst)), "effect of " .. id)
+    assert(not v.aura or s.buff, "a glow on a buff: " .. id)
+end
 -- The Parry Ash (59) is the Souls parry: the kit's Parry row as a pose, no mana, its cooldown,
 -- no hit to wait for; a parry inside W.PARRY_ASH_MS of the press takes its stance multiplier.
 fresh()

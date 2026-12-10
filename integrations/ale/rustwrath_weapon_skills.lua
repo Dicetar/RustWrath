@@ -1060,7 +1060,10 @@ function W.on_start(player, state, fields)
     end
     -- A buff applies at once; a skill with a hit (mv > 0, a stance Ash's strike) also opens its
     -- hit, so a skill can have both.
-    if skill.buff then apply_buff(player, S, id, skill.buff, now) end
+    if skill.buff then
+        apply_buff(player, S, id, skill.buff, now)
+        W.play_vfx(player, id, skill.buff.ms)
+    end
     if not skill.buff or (skill.mv or 0) > 0 then
         local hits = W.skill_hits(fields[4])
         -- A stance Ash's strike: SKILL_START's 5th field, light when absent.
@@ -1340,6 +1343,61 @@ W.MISSILES = {
     [104] = { burst = true },   -- The Poison Flower Blooms Twice
 }
 W.BURST_REACH = { 4, 90 }   -- a burst's area when the skill has none: yards, arc degrees
+
+-- Skill effects (owner 2026-12-10: "where is skill effects?"): stock 3.3.5 spells that only show a
+-- visual, cast on the player. `cast` flashes once: at a burst's landing, at a buff's press. `aura`
+-- glows for the buff's duration (set on the aura and removed on a timer; login clears leftovers).
+-- Every one is a DUMMY effect (or a dummy aura) on the caster, with no animation in its kits (it
+-- would fight the Ash's clip) and no script, condition or spell fix in AzerothCore.
+-- Missiles show their own spell. Unchecked in game: tune here.
+W.VFX = {
+    [49] = { cast = 35426 },  [50] = { cast = 35426 }, [101] = { cast = 35426 }, -- Arcane Explosion Visual
+    [60] = { cast = 46925 },  [99] = { cast = 46925 },  -- Chilled Breath
+    [61] = { cast = 56495 },  [63] = { cast = 56495 },  -- Lightning Nova
+    [64] = { cast = 33002 },                            -- Flame Strike Impact Visual
+    [65] = { cast = 54740 },  [68] = { cast = 54740 },  -- Dust Cloud Impact (Bigger)
+    [66] = { cast = 57771 },                            -- Holy Nova
+    [3] = { aura = 40158 },   [81] = { aura = 40158 },  -- Bulwark, Endure: Visual Shell Shield
+    [4] = { aura = 22518 },   [77] = { aura = 22518 }, [80] = { aura = 22518 }, -- the roars: Glowy (Red)
+    [10] = { cast = 57771 },  [73] = { cast = 57771 }, [74] = { cast = 57771 }, -- holy blades: Holy Nova
+    [72] = { cast = 57771, aura = 51619 },              -- Golden Vow: and a golden shield
+    [69] = { aura = 45775 },  [70] = { aura = 45775 },  -- Determination, Resolve: Divine Shield Blue
+    [71] = { aura = 56572 },  [85] = { aura = 56572 },  -- Assassin's Gambit, White Shadow's Lure: Dark Aura
+    [75] = { aura = 31309 },                            -- Seppuku: Spirit Particles (red, big)
+    [76] = { aura = 36113 },                            -- Cragblade: Earthen Soul
+}
+
+-- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
+function W.play_vfx(player, id, ms)
+    local v = W.VFX[id]
+    if not v then return end
+    if v.cast then
+        local ok, err = pcall(function() player:CastSpell(player, v.cast, true) end)
+        if not ok then trace("effect %d of skill %d failed: %s", v.cast, id, tostring(err)) end
+    end
+    if v.aura and ms and ms > 0 then
+        local ok, aura = pcall(function() return player:AddAura(v.aura, player) end)
+        if not ok then
+            trace("glow %d of skill %d failed: %s", v.aura, id, tostring(aura))
+            return
+        end
+        if type(aura) == "userdata" or type(aura) == "table" then
+            pcall(function() aura:SetMaxDuration(ms); aura:SetDuration(ms) end)
+        end
+        local pguid, spell = player:GetGUID(), v.aura
+        CreateLuaEvent(function()
+            local p = GetPlayerByGUID(pguid)
+            if p then pcall(function() p:RemoveAura(spell) end) end
+        end, ms, 1)
+    end
+end
+
+-- Login: drop any glow a logout kept past its timer.
+function W.clear_vfx(player)
+    for _, v in pairs(W.VFX) do
+        if v.aura then pcall(function() player:RemoveAura(v.aura) end) end
+    end
+end
 W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
 W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
 
@@ -1380,6 +1438,8 @@ function W.launch_missile(player, state, id, s)
         trace("skill %d missile dropped: the weapon changed", id)
         return
     end
+    -- A burst shows its effect whether or not anything stands in it.
+    if m.burst then W.play_vfx(player, id) end
     local units = W.missile_targets(player, A, skill, m)
     if #units == 0 then
         trace("%s (%d): the missile found nothing to fly at", skill.name, id)
@@ -1602,6 +1662,7 @@ local function each_item(player, fn)
 end
 
 local function on_login(_, player)
+    W.clear_vfx(player)
     local pguid = player:GetGUID()
     -- Half a second later: the movesets login handler has loaded and rolled the rows by then.
     CreateLuaEvent(function()
