@@ -1,5 +1,13 @@
 # 12 — B-009: installed addon compatibility
 
+**Unit-watch CI correction (2026-12-10):** The owner reported run 48500413257 failing
+restricted-handle registration. `fix/12-unit-watch-host` now unwraps with the existing
+Lua GetFrameHandleFrame helper before Rust converts the userdata argument, then uses
+the shared raw-frame validator. Register/query/unregister share the fix; {} and nil
+retain their rejection/false-query behavior. Four focused lupa checks with the actual
+embedded handle bootstrap pass; rustfmt passes. The expanded Rust case is unrun locally.
+See the unit-watch handoff's CI-correction section; no CI monitoring was performed.
+
 **Local continuation (2026-12-10):** `fix/12-unit-watch-host` replaces the no-op
 unit-watch fallback with immediate registration updates, visibility/state mode, registration
 queries, unregister, 0.2-second polling and stock refresh-event invalidation. The actual

@@ -16,7 +16,8 @@ methods exist. Watches immediately set visibility or `state-unitexists`, poll ev
 0.2 seconds, refresh on the stock event list and cache unit lookups per scan. Registered
 visibility watches return true; unregister retains their last output. A live stock
 SecureButton_GetUnit takes precedence; without it, only the direct unit attribute is
-resolved. Rust validates and canonicalizes frame wrappers/restricted handles. The host
+resolved. Lua unwraps restricted handles with the existing GetFrameHandleFrame helper;
+Rust validates the resulting frame wrappers. The host
 tick invokes watches before its empty-state-driver return and records callback errors.
 The hidden refresh-event frame is created lazily on the first registration.
 
@@ -50,3 +51,28 @@ full Questie-335. Every existing per-addon receiver/persistence checklist stays 
 Owner now authorizes one final branch push; the integrator owns main and CI results. The parallel
 quest branches have independent issue-18 source checkpoints: preserve all three when
 combining their Markdown additions; do not replace the ledger wholesale.
+
+## CI correction (2026-12-10)
+
+Owner-reported run 48500413257 failed this branch's native unit-watch case at the first
+RegisterUnitWatch(GetFrameHandle(Bar)). The shared Rust resolver cannot round-trip this
+full-userdata key: benilla-mlua's Lua::wrap maps VM User to LightUserData, and unwrap maps
+it back to VM Light. It therefore misses the Lua HANDLE_TO_FRAME table's User key.
+
+The unit-watch check now calls the existing Lua GetFrameHandleFrame before entering
+the Rust callback, retaining full-userdata identity for that established handle lookup.
+It then uses the existing resolve_frame_table/frame_handle_of validation for the raw
+wrapper. Register, query and unregister share this check; no new handle map or Rust
+userdata conversion path was added. {} and nil remain invalid for register/unregister,
+and the registration query returns false for them.
+
+The existing Rust case now queries registrations through handles, unregisters both
+handle-registered and wrapper-registered watches, and explicitly checks both invalid
+inputs. It remains unrun locally. The lupa fixture now installs the actual embedded
+FRAME_HANDLE_LUA together with UNIT_WATCH_LUA, so passing a proxy directly to its raw
+frame validator fails instead of being hidden by a proxy mock. Four focused cases pass
+with `python scripts/test-addon-host.py UnitWatchChecks`; standalone rustfmt --check
+and git diff --check pass. API reread: GetFrameHandleFrame returns frame,true or nil;
+the Lua `or` expression passes one raw-wrapper value to the unchanged Rust validator.
+Current origin/main c53305fbd was merged before the corrective push. No Cargo/rustc,
+CI lookup/watch/rerun/cancel, launch or process inspection; the integrator reads CI.

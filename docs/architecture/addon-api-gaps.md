@@ -2,6 +2,13 @@
 
 ## Local unit-watch continuation (2026-12-10)
 
+CI correction on this same branch: owner-reported run 48500413257 exposed userdata
+identity loss across the Rust callback. Unit watches now unwrap through the existing
+Lua GetFrameHandleFrame helper before raw-frame validation. All three watch APIs share
+that path. The four focused lupa checks pass with both actual embedded bootstraps,
+including restricted-handle and invalid-input cases; the expanded Rust regression is
+unrun locally. Rustfmt passes. This repair has no native-VM acceptance claim yet.
+
 Branch `fix/12-unit-watch-host`, base `c06266e09`. `secure.rs` now supplies a working
 bare-host unit-watch fallback: registration immediately updates visibility or the boolean
 `state-unitexists`; unregister retains the last output; registration queries include
