@@ -17,6 +17,9 @@ script answers that event with a bonus cache on top of the normal reward:
 A heroic run multiplies the chances and the gold. Every number is in K: tune it live (the file
 reloads on save).
 
+It also keeps Cromi, the free lock-reset NPC (mod-instance-reset), outside the inns of Stormwind,
+Orgrimmar and Dalaran: see the Cromi section at the end.
+
 Souls mode is read from rustwrath_souls.lua (RUSTWRATH_SOULS.is_on). Without it, the script falls
 back to the addon messages that file answers ("MODE\t1" whispered to oneself on prefix RWSOULS);
 after a reload the client's next MODE message restores that.
@@ -281,7 +284,8 @@ local function pay(player, quest, info)
             else
                 SendMail("Dungeon cache", "Your bags were full, so the gear came by mail.", player:GetGUIDLow(), 0,
                     K.MAIL_STATIONERY_DEFAULT, 0, 0, 0, entry, 1)
-                lines[#lines + 1] = "a piece of gear (by mail)"
+                lines[#lines + 1] = string.format("%s (bags full: sent by mail, without the extra enchant)",
+                    GetItemLink(entry))
             end
         end
     end
