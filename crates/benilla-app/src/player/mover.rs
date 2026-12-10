@@ -210,10 +210,16 @@ pub(super) fn step(
     } else if want_jump && player.souls.air_jump && !player.air_jumped {
         // The Souls mount's double jump (Elden Ring's Torrent): one more take-off in the air, a
         // new arc with its own `MSG_MOVE_JUMP` (`ArcEdges::jumped` restarts the arc mid-air).
+        // The held keys redirect it: the new arc leaves along them at the ride's speed, as a
+        // grounded take-off would, and its jump tail carries the new heading. With no key held
+        // it keeps the old momentum and, like a standing jump, has one steer in hand.
         player.air_jumped = true;
         player.vel_y = JUMP_SPEED;
         player.launch_vz = JUMP_SPEED;
         jumped = true;
+        if moving {
+            player.horiz_vel = input_horiz;
+        }
         player.arc_dirs_set = moving;
     } else if !player.airborne_prev {
         // A step-off: `StartFalling(0)` launches at exactly 0, which the wire tail sends and the
@@ -2112,6 +2118,70 @@ mod tests {
             v.z.abs() < 1.0e-4,
             "the second press must not steer again: {v:?}"
         );
+    }
+
+    /// The Souls mount's double jump leaves along the held keys at the ride's speed; with no key
+    /// held it keeps the first arc's momentum.
+    #[test]
+    fn the_mount_double_jump_is_redirected_by_the_keys() {
+        let flat: [(f32, f32); 2] = [(-3.0, 0.0), (3.0, 0.0)];
+        let double_jump = |moving: bool| {
+            world_from_profile(&flat)
+                .world_mut()
+                .run_system_once(move |world: benilla_world::collision::WorldCollision| {
+                    let capsule = player_capsule();
+                    let mut time = Time::default();
+                    time.advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+                    let mut player = Player::default();
+                    player.souls.air_jump = true;
+                    // A running take-off due east at the mount's 14 yd/s.
+                    step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        true,
+                        Vec3::X,
+                        14.0,
+                        true,
+                        false,
+                        None,
+                        None,
+                        7.0,
+                    );
+                    let first = player.horiz_vel;
+                    // In the air, the second jump with "west of north" held, or nothing.
+                    let out = step(
+                        &mut player,
+                        &time,
+                        &world,
+                        &capsule,
+                        moving,
+                        Vec3::new(-1.0, 0.0, -1.0),
+                        14.0,
+                        true,
+                        false,
+                        None,
+                        None,
+                        7.0,
+                    );
+                    (first, out.jumped, player.horiz_vel)
+                })
+                .unwrap()
+        };
+        let (first, jumped, v) = double_jump(true);
+        assert!(first.x > 13.9, "the first arc runs east: {first:?}");
+        assert!(jumped, "the second take-off goes out as a jump");
+        assert!(
+            (v.length() - 14.0).abs() < 1.0e-3
+                && v.x < 0.0
+                && v.z < 0.0
+                && (v.x - v.z).abs() < 1.0e-3,
+            "it leaves along the held keys at the ride's speed: {v:?}"
+        );
+        let (first, jumped, v) = double_jump(false);
+        assert!(jumped);
+        assert_eq!(v, first, "with no key held the momentum carries on");
     }
 
     /// The launch seeds both axes from the server, not the keys, and only ROOT refuses it: the
