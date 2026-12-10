@@ -99,6 +99,16 @@
             SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
         end
 
+        -- What the pot can use: the bags plus the Junk Bag (the server counts and spends both,
+        -- rustwrath_alchemy.lua; JunkBag.xml loads later, so its count is looked up at call time).
+        local function held(entry)
+            local n = GetItemCount(entry) or 0
+            if RustWrathJunkBag_Count then
+                n = n + (RustWrathJunkBag_Count(entry) or 0)
+            end
+            return n
+        end
+
         local function item_name(entry)
             if not entry then
                 return ""
@@ -409,7 +419,7 @@
                 GameTooltip:SetOwner(slot, "ANCHOR_RIGHT")
                 if slot.entry then
                     GameTooltip:SetHyperlink("item:" .. slot.entry)
-                    GameTooltip:AddLine("In your bags: " .. (GetItemCount(slot.entry) or 0), 0.6, 0.6, 0.6)
+                    GameTooltip:AddLine("You have: " .. held(slot.entry), 0.6, 0.6, 0.6)
                     GameTooltip:AddLine("Right-click to take it out.", 0.6, 0.6, 0.6)
                 else
                     GameTooltip:SetText(empty_text, 0.8, 0.8, 0.8, 1, 1)
@@ -960,7 +970,7 @@
             if not entry then
                 return "|cff9d9d9d" .. empty .. "|r"
             end
-            return item_name(entry) .. " |cff9d9d9d(" .. (GetItemCount(entry) or 0) .. " in bags)|r"
+            return item_name(entry) .. " |cff9d9d9d(" .. held(entry) .. " held)|r"
         end
 
         -- Which catalyst slots repeat a modifier an earlier slot already brings.
