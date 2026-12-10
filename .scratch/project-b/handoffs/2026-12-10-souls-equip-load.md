@@ -186,3 +186,20 @@ Still rough:
 - The client's kit bar and the server pool still count different costs. The HUD shows the
   server's bar, and the prediction only gates on its own count, plus the pull-down.
 - Not seen in game.
+
+## Semi-final polish (2026-12-10, evening)
+
+Checked against what landed around it:
+- Rolls: the kits' dodges are Roll*, Light/Medium/HeavyRoll* and Backstep, which `on_action`
+  covers. Parry is a dodge-kind row, but the server rightly does not charge it as a roll.
+- Ashes: Quickstep and Bloodhound's Step are stance buffs (the GuardCounter clip), not dodges.
+- Nightfall's Ember Heart and Alchemy's Vigor reach the regen through `RUSTWRATH_SOULS.mod`.
+- Charms' +Stamina raise capacity. Catalysts weigh as staff (4) and wand (0.5).
+
+Fixed: a dead overloaded player's ghost walked at 40%.
+- Death now lifts the walk, as a mount does. The run is put back if it is still at the walk's
+  speed; a speed the core has set since (the ghost's) is kept.
+- Resurrection slows again. souls_shot_test covers it, and the Lua is deployed.
+
+Mount double jump (0e43a7853): it steers along the held keys. It is client-only and needs a
+rebuild.
