@@ -150,18 +150,19 @@ The open question was how moving and casting coexist.
   - Never sold.
 - **Memorising** (my call: Elden Ring memorises at a site of grace, and the nearest WoW equivalent
   is the inn).
-  - `.memorize` opens a server-driven panel (`RustWrathPanel`). It is caught by
+  - `.memorize` opens the client's slots window (`SpellSlots.xml`, owner 2026-12-10: "fill the
+    slots like jewel sockets, with drag-and-drop from the spellbook"). It is caught by
     `PLAYER_EVENT_ON_COMMAND`, as `.moveset` is. It opens when the player stands within 10 yd of a
     creature with the innkeeper npcflag (0x10000) and is out of combat. Only creatures count, not
     rest areas.
-  - The panel lists the slots, then the player's spellbook: the highest known rank of every
-    active spell. It is built from `player:GetSpells()`, minus passives, professions and riding,
-    and auto-repeat spells. Lower ranks are dropped with the world DB's `spell_ranks`
-    (`first_spell_id`, `rank`). Instants are allowed: walking only matters to spells with a cast
-    time or a channel.
-  - Click a slot, then a spell, to put it there. A spell already slotted moves. Each slot also has
-    a clear button.
-  - A live flag lets the panel open anywhere, for testing.
+  - The window shows one socket per slot. A spell dragged from the spellbook onto a socket (or a
+    click with it on the cursor) sends `SET <slot> <spell>`; right-click sends `SET <slot> 0`; a
+    click on a filled socket selects it. The server accepts a known, active spell: no passives,
+    professions, riding or auto-repeat spells. Instants are allowed: walking only matters to
+    spells with a cast time or a channel. A spell already slotted moves. Each SET is checked like
+    the opening (innkeeper, out of combat), and slots are moved to the top known rank of their
+    chain (`spell_ranks`) at `HELLO`, at `.memorize` and when a spell is learnt.
+  - A live flag lets the window open anywhere, for testing.
 - **Slot list to the client.** The server sends
   `SLOTS <count> <spell1,spell2,...>` on `RWSOULS` at `HELLO`, after any change, and after a
   stone. The client keeps the list in a static.
@@ -264,7 +265,7 @@ them the stock cast clip plays. Local only: other players see the stock cast.
 ## Left to the builder
 
 - Exact HUD placement and size, and the empty-slot look.
-- The panel's row layout.
+- The slots window's layout.
 - Trace lines (`trace(...)` on the server, `info!` on the client).
 - How a slotted spell that is later unlearned (a respec) shows: my call is to grey it out, and
   the cast is refused by the server anyway.

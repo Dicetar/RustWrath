@@ -274,20 +274,28 @@ check("addon_ignores_other_senders", #SENT == n_sent and C.slots(slotted).select
 addon(30, slotted, 7, "RWCAST", "HELLO", slotted)
 check("hello_answers_slots_and_no_walkcast", last_sent() == "RWCAST\tSLOTS\t3\t3\t1\t133:h,0:-,2061:f")
 
+-- .memorize opens the client's slots window (a MEMORIZE line), at an innkeeper out of combat.
+local function opened()
+    local n = 0
+    for _, line in ipairs(SENT) do
+        if line == "RWCAST\tMEMORIZE" then n = n + 1 end
+    end
+    return n
+end
 local lonely = player(24, {})
 C.memorize(lonely)
-local refused = #RustWrathPanel.shown == 0 and #BROADCASTS > 0
+local refused = opened() == 0 and #BROADCASTS > 0
 local innkeeper = { GetNPCFlags = function() return 0x10001 end }
 local at_inn = player(25, { near = { innkeeper } })
 C.memorize(at_inn)
 local fighting = player(26, { near = { innkeeper }, combat = true })
 C.memorize(fighting)
-local shown_at_inn = #RustWrathPanel.shown == 1
+local shown_at_inn = opened() == 1
 K = C.K
 K.MEMORIZE_ANYWHERE = true
 C.memorize(lonely)
 K.MEMORIZE_ANYWHERE = false
-check("memorize_refused_away_from_inn", refused and shown_at_inn and #RustWrathPanel.shown == 2)
+check("memorize_refused_away_from_inn", refused and shown_at_inn and opened() == 2)
 
 SPELLS[116] = { mask = 0x82, name = "Frostbolt" }
 SPELLS[205] = { mask = 0x82, name = "Frostbolt" }
@@ -300,15 +308,17 @@ local ids = {}
 for _, id in ipairs(list) do ids[#ids + 1] = id end
 check("learnable_keeps_the_top_rank_of_active_spells", #ids == 2 and ids[1] == 133 and ids[2] == 205)
 
-local panel = RustWrathPanel.defs.memorize
+-- A spell dropped on a socket (SET), and a socket cleared.
 SLOT_ROWS[27] = nil
 C.forget(learner)
-panel.rows(learner)
-panel.on_click(learner, 2, "slot")
-panel.on_click(learner, 1001, "spell") -- the list's second entry, 205
-check("panel_click_slot_then_spell", C.slots(learner).spells[2] == 205)
-panel.on_click(learner, 102, "clear")
-check("panel_clear_empties_the_slot", C.slots(learner).spells[2] == 0)
+addon(30, learner, 7, "RWCAST", "SET\t2\t205", learner)
+local set_resent = last_sent() == "RWCAST\tSLOTS\t2\t1\t0\t0:-,205:h"
+check("set_fills_a_socket", C.slots(learner).spells[2] == 205 and set_resent)
+addon(30, learner, 7, "RWCAST", "SET\t2\t0", learner)
+check("set_zero_clears_a_socket", C.slots(learner).spells[2] == 0)
+addon(30, learner, 7, "RWCAST", "SET\t1\t999", learner)
+addon(30, learner, 7, "RWCAST", "SET\t1\t4242", learner)
+check("set_refuses_passive_and_unknown_spells", C.slots(learner).spells[1] == 0)
 
 local before_stones = (learner._bag[861010] or 0)
 C.give_stone(learner)
@@ -381,12 +391,10 @@ local sent_before = #SENT
 EVENTS["player:29"](29, bot)
 check("equip_outside_souls_sends_no_slots", #SENT == sent_before and C.slot_cache[41] == nil)
 
--- A panel click is checked as the opening was: at an innkeeper and out of combat.
+-- A drop is checked as the opening was: at an innkeeper and out of combat.
 local wanderer = player(42, { spells = { [133] = true } })
-panel.rows(wanderer)
-panel.on_click(wanderer, 1, "slot")
-panel.on_click(wanderer, 1000, "spell")
-check("panel_click_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
+addon(30, wanderer, 7, "RWCAST", "SET\t1\t133", wanderer)
+check("set_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
 
 -- Bolts (2026-12-10): a harmful spell with nobody to take it flies as a projectile, as a wand's
 -- shot. FREE charges its cost and cooldown when it is loosed; HIT lands the spell on what it struck.

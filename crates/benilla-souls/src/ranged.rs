@@ -312,6 +312,12 @@ const PHASE_SLACK_SECONDS: f32 = 0.4;
 /// ESTIMATE: a dodge may end a shot's recovery once this share of the fire clip's remainder
 /// after the arrow's release has played. `[live]` `dodge_cancel_shot`.
 const DODGE_CANCEL_SHOT: f32 = 0.35;
+/// ESTIMATE: a wand's bolt leaves this share of the way into its cast clip (owner, 2026-12-10:
+/// it left "at the beginning of the animation"). The clip is AttackThrown (107) for every wand
+/// visual, and its own release keys sit in the wind-up (Human Male 0.167 s, Human Female
+/// 0.17-0.2 s of 1 s), before the forward flick shows through the blend in. `[live]`
+/// `wand_release`, held inside 0.05 and 0.95.
+const WAND_RELEASE_SHARE: f32 = 0.4;
 /// Attack speed plays the cycle no slower and no faster than this.
 const SHOT_RATE_MIN: f32 = 0.5;
 const SHOT_RATE_MAX: f32 = 2.5;
@@ -425,6 +431,13 @@ fn wand_windows(clip: Option<(f32, Option<f32>)>, rate: f32, share: f32) -> (f32
         dodge_cancel_from(length, release, share) / rate,
         length / rate + PHASE_SLACK_SECONDS,
     )
+}
+
+/// A wand cast clip of `length` seconds as the Souls shot times it: its bolt leaves `release`
+/// of the way in ([`WAND_RELEASE_SHARE`]), not at the clip's own release keys. Fed to
+/// [`wand_windows`], so the dodge cancel never opens before the bolt is away.
+fn wand_clip(length: f32, release: f32) -> (f32, Option<f32>) {
+    (length, Some(length * release.clamp(0.05, 0.95)))
 }
 
 /// A dodge against the shot's cycle at time `t`: `None` outside a shot's recovery (the roll is
@@ -1298,6 +1311,7 @@ pub(super) fn ranged_stance(
             store.0.unit_ranged_attack_time(),
             config.live_number("shot_haste_share", 1.0),
         );
+        let wand_release = config.live_number("wand_release", WAND_RELEASE_SHARE);
         bolts::pace_draw(Some(entity), rate);
         let shows = |anim: u16| {
             driver.is_some_and(|driver| {
@@ -1327,11 +1341,11 @@ pub(super) fn ranged_stance(
                     .filter(|&anim| wand && anim != 0)
             });
             // A wand's cast clip is known only after its bolt is sent: once it is, its own
-            // length and release replace the fallback's windows.
+            // length (and the release share of it) replace the fallback's windows.
             if wand {
-                if let Some(clip) = fire.and_then(|anim| clip_times(anims, anim)) {
+                if let Some((length, _)) = fire.and_then(|anim| clip_times(anims, anim)) {
                     let (cancel_in, over_in) = wand_windows(
-                        Some(clip),
+                        Some(wand_clip(length, wand_release)),
                         rate,
                         config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
                     );
@@ -1354,8 +1368,8 @@ pub(super) fn ranged_stance(
         }
         if wand {
             // A wand has no draw: the press casts it, and its cast clip is the recovery. The
-            // clip's own length is not known here (the look is resolved as the bolt is sent), so
-            // the windows go by the fallback length.
+            // clip is resolved as the bolt is sent, so its length is the last cast's clip
+            // (the same wand's, as a rule), else the fallback length.
             if draw.since.is_some() {
                 // A bow's draw was held when the wand took its place: given up, pose and
                 // nocked arrow with it.
@@ -1373,11 +1387,16 @@ pub(super) fn ranged_stance(
                 souls.refused_until = t + REFUSAL_FLASH_SECONDS;
                 return;
             }
+            let length = clip_times(anims, benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
+                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length);
+            let clip = wand_clip(length, wand_release);
             let (cancel_in, over_in) = wand_windows(
-                None,
+                Some(clip),
                 rate,
                 config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
             );
+            // The bolt leaves this long after the press (`bolts::fly_wand_bolt` holds it).
+            release_in = clip.1.map(|at| at / rate);
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {
@@ -1593,7 +1612,14 @@ pub(super) fn ranged_stance(
     // A wand casts its own bolt with its own clip; everything else flies its ammunition.
     let fly = |commands: &mut Commands, aim: bolts::ArrowAim, token: u32| {
         if wand {
-            bolts::fly_wand_bolt(commands, entity, aim, speed, token);
+            bolts::fly_wand_bolt(
+                commands,
+                entity,
+                aim,
+                speed,
+                token,
+                release_in.unwrap_or(0.0),
+            );
         } else {
             bolts::fly_arrow(commands, entity, display, aim, speed, token, spell);
         }
@@ -2570,5 +2596,20 @@ mod tests {
         let (hasted_cancel, hasted_over) = wand_windows(Some((0.5, Some(0.2))), 2.0, share);
         assert!((hasted_cancel - cancel / 2.0).abs() < 1e-6);
         assert!((hasted_over - 0.25 - PHASE_SLACK_SECONDS).abs() < 1e-6);
+    }
+
+    /// A wand's bolt leaves its share of the way into the cast clip, held inside the clip, and
+    /// the dodge cancel opens only after it.
+    #[test]
+    fn a_wand_bolt_leaves_at_its_share_of_the_clip() {
+        assert_eq!(
+            wand_clip(1.0, WAND_RELEASE_SHARE),
+            (1.0, Some(WAND_RELEASE_SHARE))
+        );
+        assert_eq!(wand_clip(1.0, 2.0).1, Some(0.95));
+        assert_eq!(wand_clip(1.0, -1.0).1, Some(0.05));
+        let clip = wand_clip(1.0, WAND_RELEASE_SHARE);
+        let (cancel, _) = wand_windows(Some(clip), 1.0, DODGE_CANCEL_SHOT);
+        assert!(cancel >= WAND_RELEASE_SHARE);
     }
 }

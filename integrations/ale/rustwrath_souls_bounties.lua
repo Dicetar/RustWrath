@@ -2,7 +2,7 @@
 RustWrath Souls: bounties from a wanted board in towns. ALE (Eluna) Lua 5.2, live: no core rebuild,
 no client build. Design: docs/architecture/promoted-creatures-batch-2.md (section 4).
 
-A wanted board stands beside the innkeeper of the capitals and starter towns. A player in Souls mode
+A wanted board stands outside the inn of the capitals and starter towns (K.BOARD_SPOTS). A player in Souls mode
 reads up to three postings for their level: a creature spawn somewhere on the board's map, with the
 tier (elite or boss) and affixes it will have. Taking one (two at most, 24 h each) puts a marker on
 the map. When the holder comes near, the creature is promoted as posted (rustwrath_souls_bosses.lua
@@ -24,17 +24,56 @@ Install: copy into the server's `run\lua_scripts`.
 local K = {
     TRACE = true,
     BOARD_ENTRY = 254,
-    -- The board goes BOARD_STEP_YARDS in front of each of these innkeepers, facing them: Stormwind,
-    -- Goldshire, Kharanos, Ironforge, Darnassus, Dolanaar, Orgrimmar, Razor Hill, Bloodhoof
-    -- Village, Thunder Bluff, Brill, Undercity.
+    -- The towns, by their innkeeper: Stormwind, Goldshire, Kharanos, Ironforge, Dolanaar, Darnassus,
+    -- Orgrimmar, Razor Hill, Bloodhoof Village, Thunder Bluff, Brill, Undercity.
     BOARD_INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 },
-    BOARD_STEP_YARDS = 3,
+    -- Each board stands outside its inn, hand-picked (2026-12-10): 3 yd to the right of the town's
+    -- mailbox by the inn (Darnassus: Sentinel Kyra Starsong's post; Undercity: the guardian's post
+    -- on the inn's level; Dolanaar: outside the inn's northwest door), facing the way the anchor
+    -- faces. Cromi (Dungeon Finder) and Nightfall's rift crystal stand further along the same line;
+    -- their spots ride along so those scripts can read them.
+    BOARD_SPOTS = {
+        { innkeeper = 6740, map = 0, x = -8879.79, y = 650.96, z = 95.99, o = 5.070,
+            cromi = { x = -8883.07, y = 649.73 }, crystal = { x = -8887.28, y = 648.16 } },
+        { innkeeper = 295, map = 0, x = -9453.03, y = 45.32, z = 56.44, o = 1.405,
+            cromi = { x = -9449.58, y = 44.75 }, crystal = { x = -9445.14, y = 44.00 } },
+        { innkeeper = 1247, map = 0, x = -5603.59, y = -510.78, z = 401.57, o = 3.142,
+            cromi = { x = -5603.59, y = -507.28 }, crystal = { x = -5603.59, y = -502.78 } },
+        { innkeeper = 5111, map = 0, x = -4842.79, y = -879.07, z = 501.61, o = 1.649,
+            cromi = { x = -4839.30, y = -878.79 }, crystal = { x = -4834.81, y = -878.44 } },
+        { innkeeper = 6735, map = 1, x = 10116.50, y = 2234.00, z = 1328.00, o = 5.604,
+            cromi = { x = 10114.30, y = 2231.28 }, crystal = { x = 10111.48, y = 2227.77 } },
+        { innkeeper = 6736, map = 1, x = 9809.47, y = 960.79, z = 1308.87, o = 5.690,
+            cromi = { x = 9807.52, y = 957.89 }, crystal = { x = 9805.00, y = 954.16 } },
+        { innkeeper = 6929, map = 1, x = 1655.94, y = -4435.33, z = 17.48, o = 5.585,
+            cromi = { x = 1653.69, y = -4438.01 }, crystal = { x = 1650.80, y = -4441.46 } },
+        { innkeeper = 6928, map = 1, x = 324.99, y = -4708.42, z = 14.68, o = 1.038,
+            cromi = { x = 328.01, y = -4710.20 }, crystal = { x = 331.89, y = -4712.49 } },
+        { innkeeper = 6747, map = 1, x = -2336.85, y = -364.47, z = -8.53, o = 2.670,
+            cromi = { x = -2335.26, y = -361.35 }, crystal = { x = -2333.21, y = -357.34 } },
+        { innkeeper = 6746, map = 1, x = -1266.31, y = 44.50, z = 127.54, o = 4.730,
+            cromi = { x = -1269.81, y = 44.44 }, crystal = { x = -1274.31, y = 44.36 } },
+        { innkeeper = 5688, map = 0, x = 2239.08, y = 257.45, z = 34.01, o = 2.967,
+            cromi = { x = 2239.69, y = 260.90 }, crystal = { x = 2240.47, y = 265.33 } },
+        { innkeeper = 6741, map = 0, x = 1617.95, y = 195.16, z = -43.02, o = 3.630,
+            cromi = { x = 1616.31, y = 198.25 }, crystal = { x = 1614.20, y = 202.22 } },
+    },
     BOARD_SAME_YARDS = 6,
+    -- The first boards (saved spawns 3 yd in front of each innkeeper, inside the inns): taken out of
+    -- the world and the world DB at load.
+    OLD_BOARD_GUIDS = { 5714468, 5714469, 5714470, 5714471, 5714472, 5714473, 5714474, 5714475, 5714476,
+        5714477, 5714478, 5714479 },
+    -- Stock 254 is flagged GO_FLAG_INTERACT_COND (4: the client will not use it without a quest
+    -- condition) under faction 84. Cleared on every live board and in its template (for the next start).
+    GAMEOBJECT_FLAGS = 9,
+    GAMEOBJECT_FACTION = 15,
+    GO_FLAG_INTERACT_COND = 4,
     -- The player gossip menu the board's pages are sent as (alchemy's bargains use 858950).
     MENU = 858951,
     NPC_TEXT = 1,
     GOSSIP_EVENT_ON_HELLO = 1,
     GOSSIP_EVENT_ON_SELECT = 2,
+    GAMEOBJECT_EVENT_ON_AIUPDATE = 1,
     -- Postings: per board and 5-level band, refreshed every REFRESH_MS. A target is a spawn of a
     -- plain hostile creature on the board's map, LEVEL_BELOW..LEVEL_ABOVE around the band, at
     -- least MIN_BOARD_YARDS from any board; a camp (CAMP_MIN of its kind within CAMP_YARDS) first.
@@ -171,17 +210,62 @@ end
 -- Boards --------------------------------------------------------------------------------------------
 
 local function find_boards()
-    local q = WorldDBQuery(string.format(
-        "SELECT `id1`, `map`, `position_x`, `position_y`, `position_z`, `orientation` FROM `creature` WHERE `id1` IN (%s)",
-        table.concat(K.BOARD_INNKEEPERS, ", ")))
-    if not q then
+    for _, spot in ipairs(K.BOARD_SPOTS) do
+        boards[#boards + 1] = { map = spot.map, x = spot.x, y = spot.y, z = spot.z, o = spot.o }
+    end
+end
+
+-- Usable: without the interact-condition flag and the stock faction (see K).
+local function make_usable(object)
+    if object:HasFlag(K.GAMEOBJECT_FLAGS, K.GO_FLAG_INTERACT_COND) then
+        object:RemoveFlag(K.GAMEOBJECT_FLAGS, K.GO_FLAG_INTERACT_COND)
+    end
+    if (object:GetUInt32Value(K.GAMEOBJECT_FACTION) or 0) ~= 0 then
+        object:SetUInt32Value(K.GAMEOBJECT_FACTION, 0)
+    end
+end
+
+local function at_a_spot(object)
+    for _, board in ipairs(boards) do
+        if board.map == object:GetMapId()
+            and dist2(board.x, board.y, object:GetX(), object:GetY()) <= K.BOARD_SAME_YARDS then
+            return true
+        end
+    end
+    return false
+end
+
+-- Every live gameobject 254, once (a grid that loads again makes a new one): a board at its spot is
+-- made usable; any other (the first boards, inside the inns) leaves the world and the world DB.
+local seen_objects = {}
+
+local function on_board_update(_, object)
+    local gk = tostring(object:GetGUID())
+    if seen_objects[gk] then
         return
     end
-    repeat
-        local map, x, y, z, o = q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4), q:GetFloat(5)
-        boards[#boards + 1] = { map = map, x = x + math.cos(o) * K.BOARD_STEP_YARDS,
-            y = y + math.sin(o) * K.BOARD_STEP_YARDS, z = z, o = (o + math.pi) % (2 * math.pi) }
-    until not q:NextRow()
+    seen_objects[gk] = true
+    if at_a_spot(object) then
+        make_usable(object)
+    else
+        trace("stray wanted board on map %d at %.1f %.1f removed", object:GetMapId(), object:GetX(), object:GetY())
+        pcall(object.RemoveFromWorld, object, true)
+    end
+end
+
+-- The first boards, inside the inns, out of the world DB guid by guid (live ones go in
+-- on_board_update), and the template's flags fixed for objects made after the next start.
+local function remove_old_boards()
+    for _, low in ipairs(K.OLD_BOARD_GUIDS) do
+        if WorldDBQuery(string.format("SELECT `guid` FROM `gameobject` WHERE `guid` = %d AND `id` = %d",
+            low, K.BOARD_ENTRY)) then
+            WorldDBExecute(string.format("DELETE FROM `gameobject` WHERE `guid` = %d AND `id` = %d", low, K.BOARD_ENTRY))
+            trace("old wanted board %d deleted", low)
+        end
+    end
+    WorldDBExecute(string.format(
+        "UPDATE `gameobject_template_addon` SET `flags` = `flags` & ~%d, `faction` = 0 WHERE `entry` = %d",
+        K.GO_FLAG_INTERACT_COND, K.BOARD_ENTRY))
 end
 
 -- Spawn each board once, saved; a board already in the world DB at its place is left alone. Maps not
@@ -200,6 +284,7 @@ local function spawn_boards()
                     board.x, board.y, board.z, board.o, true)
                 if ok and object then
                     board.spawned = true
+                    make_usable(object)
                     trace("wanted board placed on map %d at %.1f %.1f %.1f", board.map, board.x, board.y, board.z)
                 end
             end
@@ -761,12 +846,14 @@ local function scan()
 end
 
 find_boards()
+remove_old_boards()
 load_held()
 
 RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards, post_lead = post_lead,
-    BOARD_INNKEEPERS = K.BOARD_INNKEEPERS }
+    BOARD_INNKEEPERS = K.BOARD_INNKEEPERS, BOARD_SPOTS = K.BOARD_SPOTS }
 
 RegisterGameObjectGossipEvent(K.BOARD_ENTRY, K.GOSSIP_EVENT_ON_HELLO, on_hello)
+RegisterGameObjectEvent(K.BOARD_ENTRY, K.GAMEOBJECT_EVENT_ON_AIUPDATE, on_board_update)
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, on_login)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)

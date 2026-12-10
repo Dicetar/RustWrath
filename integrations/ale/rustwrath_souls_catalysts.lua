@@ -19,11 +19,14 @@ What this file owns:
   against the addresses of the caster's own spells (`player:GetSpells()`, refreshed on login,
   equip, a learnt spell and every KNOWN_REFRESH_MS). Physical spells (school mask 1) are left alone,
   as are the Souls strikes, the shot and anything the caster does not know (item spells).
-- Spell slots, the Memory Stone and `.memorize` (below the spell power).
+- Spell slots, the Memory Stone and `.memorize` (below the spell power): the client's slots
+  window, filled by dragging spells from the spellbook.
 
 Channel RWCAST (addon whispers to oneself, TAB-separated):
   client -> server  HELLO                 -> SLOTS, then WALKCAST 1 when the server has SetWalkCast
                     SELECT <slot 1-10>    -> stores it, SLOTS
+                    SET <slot> <spell|0>  a spell dropped on a socket (0 clears it), at an
+                                          innkeeper out of combat -> SLOTS
                     FREE <spell> <token> <cost> <power> <cooldown ms>
                                           a harmful slotted spell loosed as a bolt along the aim
                                           (nobody to take it): its cost and cooldown are charged
@@ -31,6 +34,7 @@ Channel RWCAST (addon whispers to oneself, TAB-separated):
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
                     WALKCAST <0|1>
+                    MEMORIZE              .memorize: open the slots window
 The script also reads RWSOULS MODE (never answers it) to resend SLOTS when Souls mode flips.
 
 Install: copy into the server's `run\lua_scripts` with the other rustwrath_* files.
@@ -492,7 +496,9 @@ function C.upgrade_ranks(player)
     return changed
 end
 
--- .memorize: the panel, at an innkeeper (Elden Ring's site of grace) and out of combat.
+-- .memorize: the slots window, at an innkeeper (Elden Ring's site of grace) and out of combat. The
+-- client draws the slots as sockets (`SpellSlots.xml`); a spell dragged from the spellbook onto one
+-- comes back as SET.
 local function at_inn(player)
     for _, creature in ipairs(player:GetCreaturesInRange(K.INN_RANGE) or {}) do
         if has(creature:GetNPCFlags() or 0, K.INNKEEPER_FLAG) then
@@ -502,85 +508,56 @@ local function at_inn(player)
     return false
 end
 
-C.picking = C.picking or {} -- guid low -> the slot a spell click fills
-C.lists = C.lists or {}     -- guid low -> the panel's spell list
-
-local function spell_name(id)
-    local info = id ~= 0 and GetSpellInfo(id) or nil
-    return info and info:GetName() or "(empty)"
+-- Why `player` may not change slots now, or nil.
+local function memorize_refusal(player)
+    if K.MEMORIZE_ANYWHERE then
+        return nil
+    elseif player:IsInCombat() then
+        return "You cannot memorize spells in combat."
+    elseif not at_inn(player) then
+        return "Spells are memorized at an innkeeper."
+    end
+    return nil
 end
 
-local function panel_rows(player)
-    local low = player:GetGUIDLow()
-    local s = C.slots(player)
-    local pick = C.picking[low] or s.selected
-    local rows = {}
-    for i = 1, s.count do
-        rows[#rows + 1] = { id = i, kind = "button", button = "slot",
-            text = string.format("%sSlot %d: %s", i == pick and "> " or "", i, spell_name(s.spells[i])) }
-        if s.spells[i] ~= 0 then
-            rows[#rows + 1] = { id = 100 + i, kind = "button", button = "clear", text = "    clear slot " .. i }
-        end
-    end
-    rows[#rows + 1] = { id = 50, kind = "text", text = "Choose a spell for slot " .. pick .. ":" }
-    local list = C.learnable(player)
-    C.lists[low] = list
-    for i, id in ipairs(list) do
-        rows[#rows + 1] = { id = 1000 + i - 1, kind = "button", button = "spell", text = spell_name(id) }
-    end
-    return rows
+-- A spell a slot may hold: known, active, no profession, riding or auto-repeat spell, no Souls
+-- strike.
+function C.slottable(player, id)
+    local info = id and id ~= 0 and GetSpellInfo(id) or nil
+    return info ~= nil and player:HasSpell(id) and not info:IsPassive()
+        and not info:IsProfessionOrRiding() and not info:IsAutoRepeatRangedSpell()
+        and not excluded_addresses()[tostring(info)]
 end
 
-local function panel_click(player, row_id, button_id)
-    local low = player:GetGUIDLow()
-    -- As at the opening: a click away from the innkeeper or in combat changes nothing.
-    if not K.MEMORIZE_ANYWHERE and (player:IsInCombat() or not at_inn(player)) then
-        player:SendBroadcastMessage("Spells are memorized at an innkeeper, out of combat.")
-        RustWrathPanel.Close(player, "memorize")
-        return
+-- SET <slot> <spell or 0>: a spell dropped on a socket, or a socket cleared.
+function C.set_from_client(player, arg)
+    local slot, id = tostring(arg):match("^(%d+)\t(%d+)$")
+    slot, id = tonumber(slot), tonumber(id)
+    local refusal = memorize_refusal(player)
+    if not slot then
+        refusal = "unreadable"
+    elseif not refusal and id ~= 0 and not C.slottable(player, id) then
+        refusal = "That spell cannot be memorized."
     end
-    if button_id == "slot" then
-        C.picking[low] = row_id
-    elseif button_id == "clear" then
-        C.set_slot(player, row_id - 100, 0)
-    elseif button_id == "spell" then
-        local id = C.lists[low] and C.lists[low][row_id - 1000 + 1]
-        if id then
-            C.set_slot(player, C.picking[low] or C.slots(player).selected, id)
+    if refusal then
+        if refusal ~= "unreadable" then
+            player:SendBroadcastMessage(refusal)
         end
     else
-        return
+        C.set_slot(player, slot, id)
     end
     C.send_slots(player)
-    RustWrathPanel.Show(player, "memorize")
-end
-
-if RustWrathPanel and RustWrathPanel.Define then
-    RustWrathPanel.Define("memorize", {
-        title = "Memorize Spells",
-        rows = panel_rows,
-        on_click = guarded("panel", panel_click),
-        on_close = function(player) C.picking[player:GetGUIDLow()] = nil end,
-    })
 end
 
 function C.memorize(player)
-    if not (RustWrathPanel and RustWrathPanel.Show) then
-        player:SendBroadcastMessage("Memorize: the server panel script is not loaded.")
+    local refusal = memorize_refusal(player)
+    if refusal then
+        player:SendBroadcastMessage(refusal)
         return
     end
-    if not K.MEMORIZE_ANYWHERE then
-        if player:IsInCombat() then
-            player:SendBroadcastMessage("You cannot memorize spells in combat.")
-            return
-        end
-        if not at_inn(player) then
-            player:SendBroadcastMessage("Spells are memorized at an innkeeper.")
-            return
-        end
-    end
-    C.picking[player:GetGUIDLow()] = nil
-    RustWrathPanel.Show(player, "memorize")
+    C.upgrade_ranks(player)
+    C.send_slots(player)
+    send(player, "MEMORIZE")
 end
 
 -- The channel -----------------------------------------------------------------------------------
@@ -716,6 +693,8 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
             sender:SetWalkCast(on and true or false)
             send(sender, "WALKCAST\t1")
         end
+    elseif verb == "SET" then
+        C.set_from_client(sender, arg)
     elseif verb == "SELECT" then
         C.select(sender, arg)
         C.send_slots(sender)

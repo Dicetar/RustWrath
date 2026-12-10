@@ -408,6 +408,36 @@ pub const SPELL_WAND_SHOOT: u32 = 5019;
 /// watched as a draw's fire clip is ([`is_shot_clip`]).
 pub const WAND_CAST_ANIM: &str = "souls.wand_cast_anim";
 
+crate::live_state! {
+    /// A wand bolt cast and not yet let go (owner, 2026-12-10: it left at the beginning of the
+    /// cast clip). [`fly_wand_bolt`] parks it, and [`fly_loose_bolts`] sends it at `due`
+    /// (`Time::elapsed_secs`). The missile then leaves the hand at once rather than at the
+    /// clip's own release keys, which sit in AttackThrown's wind-up.
+    #[derive(Clone, Default)]
+    pub(crate) struct WandRelease {
+        pub due: f32,
+        pub spawn: Option<crate::creature_anim::MissileSpawn>,
+    }
+}
+/// Live-store name of the [`WandRelease`] waiting to be let go.
+const WAND_RELEASE: &str = "souls.wand_release";
+
+/// Let go the parked wand bolt once its time `now` has come.
+fn release_wand_bolt(commands: &mut Commands, now: f32) {
+    let parked = crate::live::var(WAND_RELEASE, WandRelease::default());
+    if parked.spawn.is_none() || now < parked.due {
+        return;
+    }
+    crate::live::set_var(WAND_RELEASE, WandRelease::default());
+    if let Some(spawn) = parked.spawn {
+        commands.queue(move |world: &mut World| {
+            if world.get_entity(spawn.caster).is_ok() {
+                world.write_message(spawn);
+            }
+        });
+    }
+}
+
 /// Whether `anim` is a clip of the Souls mode's shot: a draw clip ([`is_draw_clip`]), or the
 /// clip its wand was last cast with.
 pub fn is_shot_clip(anim: u16) -> bool {
@@ -905,12 +935,15 @@ pub fn fly_spell_bolt(
 /// an arrow, with the same `token`. The look is the wand's `SpellVisual` row, the one the
 /// stock Shoot borrows; a bolt at a unit lands with Shoot's impact. The clip's id goes to
 /// [`WAND_CAST_ANIM`] for the cycle to watch. A wand with no visual row casts nothing seen.
+/// The bolt leaves the hand `release_in` seconds after the cast (parked as a [`WandRelease`]),
+/// not at the clip's own release keys; 0 lets it go as the stock queue would.
 pub fn fly_wand_bolt(
     commands: &mut Commands,
     shooter: Entity,
     aim: ArrowAim,
     speed: f32,
     token: u32,
+    release_in: f32,
 ) {
     use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
     commands.queue(move |world: &mut World| {
@@ -937,7 +970,8 @@ pub fn fly_wand_bolt(
             });
         }
         let (targets, grounds) = aim_lists(aim);
-        world.write_message(MissileSpawn {
+        let held = release_in > 0.0 && cast.is_some();
+        let spawn = MissileSpawn {
             caster: shooter,
             // Shoot's id resolves the impact kit through the wand's visual; an unguided
             // flight's token rides here instead, and the flight names the impact.
@@ -952,9 +986,29 @@ pub fn fly_wand_bolt(
             grounds,
             weapon_visual: look.as_ref().map(|look| look.visual),
             missile_sound: look.as_ref().and_then(|look| look.sound),
-            // With no cast clip nothing would release it: it leaves at once.
-            awaits_release: cast.is_some(),
-        });
+            // Held here, it leaves the hand when it is sent. Else the clip's keys release it;
+            // with no cast clip nothing would, so it leaves at once.
+            awaits_release: !held && cast.is_some(),
+        };
+        if !held {
+            world.write_message(spawn);
+            return;
+        }
+        let now = world
+            .get_resource::<Time>()
+            .map_or(0.0, |time| time.elapsed_secs());
+        // A bolt still parked goes first: one cast never swallows another.
+        let before = crate::live::var(WAND_RELEASE, WandRelease::default());
+        if let Some(earlier) = before.spawn {
+            world.write_message(earlier);
+        }
+        crate::live::set_var(
+            WAND_RELEASE,
+            WandRelease {
+                due: now + release_in,
+                spawn: Some(spawn),
+            },
+        );
     });
 }
 
@@ -1306,6 +1360,7 @@ pub fn fly_loose_bolts(
             .as_deref()
             .map_or(default, |config| config.live_number(name, default))
     };
+    release_wand_bolt(&mut commands, now);
     let life = number("loose_bolt_seconds", LOOSE_BOLT_SECONDS).clamp(0.2, 10.0);
     let gravity = number("loose_arrow_gravity", LOOSE_ARROW_GRAVITY).clamp(0.0, 40.0);
     for (entity, mut tf, mut bolt) in &mut bolts {

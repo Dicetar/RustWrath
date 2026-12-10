@@ -9,6 +9,10 @@ os.time = function() return CLOCK end
 function RegisterPlayerEvent(ev, fn) EVENTS["p" .. ev] = fn end
 function RegisterServerEvent(ev, fn) EVENTS["s" .. ev] = fn end
 function RegisterGameObjectGossipEvent(entry, ev, fn) GO_GOSSIP[entry .. ":" .. ev] = fn end
+local GO_EVENTS = {}
+function RegisterGameObjectEvent(entry, ev, fn) GO_EVENTS[entry .. ":" .. ev] = fn end
+local WX = {}
+function WorldDBExecute(sql) WX[#WX + 1] = sql end
 function RegisterPlayerGossipEvent(menu, ev, fn) PL_GOSSIP[menu .. ":" .. ev] = fn end
 function CreateLuaEvent(fn, ms, times)
     if times == 1 then ONCE[#ONCE + 1] = fn else TICKS[#TICKS + 1] = fn end
@@ -35,15 +39,15 @@ end
 local WQ = {}
 function WorldDBQuery(sql)
     WQ[#WQ + 1] = sql
-    if sql:find("FROM `creature` WHERE `id1` IN") then
-        return result({ { 295, 0, 0, 0, 0, 0 } }) -- one innkeeper at the origin, facing +x
+    if sql:find("WHERE `guid` = 5714468 AND") then
+        return result({ { 5714468 } }) -- one old board still saved inside its inn
     elseif sql:find("FROM `gameobject`") then
         return nil
     elseif sql:find("JOIN `creature_template`") then
         return result({
             { 5001, 299, 500, 0, 0, 12, 87, "Kobold Tunneler", 20 },
             { 5002, 300, 600, 0, 0, 12, 0, "Gnoll Brute", 21 },
-            { 5003, 301, 100, 0, 0, 12, 0, "Too Close", 20 },
+            { 5003, 301, -9400, 45, 0, 12, 0, "Too Close", 20 }, -- 53 yd from the Goldshire board
             { 5004, 302, 700, 0, 0, 12, 0, "Murloc Raider", 19 },
         })
     end
@@ -125,10 +129,45 @@ local function item(pattern)
     for _, it in ipairs(MENU) do if it.text:find(pattern) then return it end end
 end
 
--- 1. The board stands a few steps in front of the innkeeper, saved so a reload adds no second one.
+-- 1. A board at each hand-picked spot outside the inns, saved so a reload adds no second one.
 TICKS[1]()
-assert(#SPAWNS == 1 and SPAWNS[1][2] == K.BOARD_ENTRY and math.abs(SPAWNS[1][5] - K.BOARD_STEP_YARDS) < 1e-6
-    and SPAWNS[1][9] == true, "board spawned and saved")
+assert(#SPAWNS == 12 and #K.BOARD_SPOTS == 12, "a board per town: " .. #SPAWNS)
+local goldshire
+for _, s in ipairs(SPAWNS) do if s[3] == 0 and math.abs(s[5] - -9453.03) < 0.01 then goldshire = s end end
+assert(goldshire and goldshire[2] == K.BOARD_ENTRY and math.abs(goldshire[6] - 45.32) < 0.01 and goldshire[9] == true,
+    "Goldshire's board at its spot, saved")
+assert(B.BOARD_SPOTS == K.BOARD_SPOTS and B.BOARD_SPOTS[1].cromi and B.BOARD_SPOTS[1].crystal, "spots exported")
+-- The first boards inside the inns are deleted from the world DB guid by guid; the template is fixed.
+local deleted, fixed = false, false
+for _, s in ipairs(WX) do
+    if s:find("DELETE FROM `gameobject` WHERE `guid` = 5714468 AND `id` = 254", 1, true) then deleted = true end
+    if s:find("UPDATE `gameobject_template_addon`", 1, true) and s:find("`faction` = 0", 1, true) then fixed = true end
+end
+assert(deleted and fixed, "old board deleted, template fixed")
+-- Live: a board at its spot loses the interact-condition flag (why it did nothing when clicked); one
+-- anywhere else (still standing inside an inn) leaves the world and the DB. Each object once.
+local update = GO_EVENTS[K.BOARD_ENTRY .. ":1"]
+local function live_board(guid, x, y)
+    local o = object({ flags = 4, faction = 84, removed = false, checks = 0 })
+    o.GetGUID = function() return guid end
+    o.GetMapId = function() return 0 end
+    o.GetX = function() return x end
+    o.GetY = function() return y end
+    o.HasFlag = function(self, i, f) self.checks = self.checks + 1; return i == 9 and self.flags % (2 * f) >= f end
+    o.RemoveFlag = function(self, i, f) if i == 9 then self.flags = self.flags - f end end
+    o.GetUInt32Value = function(self, i) if i == 15 then return self.faction end end
+    o.SetUInt32Value = function(self, i, v) if i == 15 then self.faction = v end end
+    o.RemoveFromWorld = function(self, del) self.removed = del end
+    return o
+end
+local good = live_board(9101, -9453.03, 45.32)
+local stray = live_board(9102, -9462.7, 16.2 + 3)
+update(1, good, 50)
+update(1, stray, 50)
+assert(good.flags == 0 and good.faction == 0 and good.removed == false, "the board outside is usable")
+assert(stray.removed == true, "the board inside the inn is removed with its row")
+update(1, good, 50)
+assert(good.checks == 1, "each object is looked at once")
 
 -- 2. Out of Souls mode the board offers nothing.
 hello(1, player, board)

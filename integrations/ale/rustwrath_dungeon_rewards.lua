@@ -349,20 +349,98 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     end
 end
 
--- Cromi (mod-instance-reset's NPC, creature 300000, free per InstanceReset.conf) stands in front
--- of the innkeeper in Stormwind, Orgrimmar and Dalaran, so locks can be reset without a GM.
--- Each spot is spawned once and saved; a Cromi already within CROMI_SAME_YARDS is left alone, and
--- a map that is not loaded yet is tried again on the next pass.
+-- Cromi (mod-instance-reset's NPC, creature 300000, free per InstanceReset.conf) stands outside the
+-- inns of Stormwind, Orgrimmar and Dalaran, so locks can be reset without a GM. In Stormwind and
+-- Orgrimmar she stands beside the wanted board on the street (rustwrath_souls_bounties.lua
+-- BOARD_SPOTS, which lists the same Cromi spots, with the Nightfall crystal on the board's other
+-- side). Each spot is spawned once and saved; a Cromi already within CROMI_SAME_YARDS is left alone,
+-- and a map that is not loaded yet is tried again on the next pass. Any other Cromi (the first ones,
+-- inside the inns) leaves the world DB and, when its grid is loaded, the world.
 local CROMI = 300000
-local CROMI_SAME_YARDS = 15
+local CROMI_SAME_YARDS = 3
+local CROMI_GONE_S = 30 * 24 * 3600
 local SPAWN_CREATURE = 1
+local CREATURE_EVENT_ON_ADD = 36
 local CROMI_SPOTS = {
-    { map = 0, x = -8866.4, y = 671.0, z = 98.1, o = 5.20 },   -- Stormwind, the Gilded Rose
-    { map = 1, x = 1631.2, y = -4438.3, z = 15.9, o = 2.76 },  -- Orgrimmar, the inn
-    { map = 571, x = 5849.5, y = 638.0, z = 647.7, o = 1.05 }, -- Dalaran, the Legerdemain Lounge
+    { map = 0, x = -8883.07, y = 649.73, z = 95.99, o = 5.070 },  -- Stormwind, Trade District street
+    { map = 1, x = 1653.69, y = -4438.01, z = 17.48, o = 5.585 }, -- Orgrimmar, Valley of Strength
+    { map = 571, x = 5812.5, y = 638.2, z = 647.8, o = 0.0 },     -- Dalaran, street west of the Lounge
 }
 
+local function at_cromi_spot(map, x, y)
+    for _, spot in ipairs(CROMI_SPOTS) do
+        if spot.map == map and math.abs(spot.x - x) < CROMI_SAME_YARDS
+            and math.abs(spot.y - y) < CROMI_SAME_YARDS then
+            return true
+        end
+    end
+    return false
+end
+
+-- A saved creature despawned with a month's respawn delay; its row is gone, so after a restart it
+-- does not come back at all.
+local function despawn_cromi(creature)
+    if creature.SetRespawnDelay then
+        pcall(creature.SetRespawnDelay, creature, CROMI_GONE_S)
+    end
+    pcall(creature.DespawnOrUnsummon, creature, 0)
+end
+
+-- The module's display, 24877 (Chromie's gnome form, a character-model display with baked skin), draws
+-- in RustWrath as hair and shoulder pads with no body. She wears 19315 instead, Nozari's young
+-- mortal form in the Caverns of Time: a plain creature model, no baking. The template row is fixed
+-- for spawns after a restart; live ones are dressed here.
+local CROMI_BROKEN_DISPLAY = 24877
+local CROMI_DISPLAY = 19315
+
+local function dress_cromi(creature)
+    if creature:GetDisplayId() ~= CROMI_DISPLAY then
+        creature:SetNativeDisplayId(CROMI_DISPLAY)
+        creature:SetDisplayId(CROMI_DISPLAY)
+        log("Cromi on map %d now wears display %d", creature:GetMapId(), CROMI_DISPLAY)
+    end
+end
+
+WorldDBExecute(string.format("UPDATE `creature_template_model` SET `CreatureDisplayID` = %d"
+    .. " WHERE `CreatureID` = %d AND `CreatureDisplayID` = %d", CROMI_DISPLAY, CROMI, CROMI_BROKEN_DISPLAY))
+
+local function remove_stray_cromi()
+    local q = WorldDBQuery(string.format(
+        "SELECT `guid`, `map`, `position_x`, `position_y` FROM `creature` WHERE `id1` = %d", CROMI))
+    if not q then
+        return
+    end
+    repeat
+        local low, map, x, y = q:GetUInt32(0), q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3)
+        if at_cromi_spot(map, x, y) then
+            local m = GetMapById(map, 0)
+            local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
+            if creature then
+                dress_cromi(creature)
+            end
+        else
+            WorldDBExecute(string.format("DELETE FROM `creature` WHERE `guid` = %d AND `id1` = %d", low, CROMI))
+            local m = GetMapById(map, 0)
+            local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
+            if creature then
+                despawn_cromi(creature)
+            end
+            log("old Cromi %d on map %d at %.1f %.1f removed", low, map, x, y)
+        end
+    until not q:NextRow()
+end
+
+-- A stray Cromi whose grid loads later (its spawn is still in memory until a restart) goes too.
+RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_ADD, function(_, creature)
+    if at_cromi_spot(creature:GetMapId(), creature:GetX(), creature:GetY()) then
+        dress_cromi(creature)
+    else
+        creature:RegisterEvent(function(_, _, _, c) despawn_cromi(c) end, 100, 1)
+    end
+end)
+
 local function place_cromi()
+    remove_stray_cromi()
     local left = 0
     for _, spot in ipairs(CROMI_SPOTS) do
         if not spot.placed then

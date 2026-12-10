@@ -13,7 +13,8 @@ the owner 2026-12-09). Plan: `docs/superpowers/plans/2026-12-10-souls-catalysts-
   - Spell slots: 2 to start, up to 10. A Memory Stone (item 861010, a consumable) unlocks one
     more. Stones come from promoted creatures (25 %, more with the charms' `catalyst_find`) and
     from every paid bounty.
-  - `.memorize` at an innkeeper, out of combat, opens the server panel to fill the slots.
+  - `.memorize` at an innkeeper, out of combat, opens the slots window: drag spells from the
+    spellbook onto its sockets, right-click empties one.
   - The `RWCAST` channel: `HELLO`, `SELECT`, `SLOTS`, `WALKCAST`.
   - Table `rw_spell_slots` (characters DB), created by the script.
 - **Client** (`crates/benilla-souls/src/catalyst.rs` and seams in `benilla-app`):
@@ -100,7 +101,7 @@ the true projectile over a stock cast at the aim point.
 - Stamina is never the catalyst's stat (a Stamina-topped staff sat at the +40 % cap).
 - The walk-cast follows the Souls script's state, not the `MODE` line's text.
 - Equip events send `SLOTS` only to Souls players (no queries for playerbots).
-- `.memorize` panel clicks are checked like the opening (innkeeper, out of combat).
+- `.memorize` drops (SET) are checked like the opening (innkeeper, out of combat).
 - A cast ends a running sprint; no wand or bow shot starts during a cast; the cast honours the
   heavy switch; a cast with no target or ground spot flashes the stamina bar.
 - The slot handshake runs again after a relog or a mode restart, and the walk-cast flag is
