@@ -1,6 +1,6 @@
 # Nightfall expeditions: design
 
-Status: draft for the owner's approval (2026-12-10). The owner handed the design calls to the
+Status: approved by the owner 2026-12-10 ("Approve and build"). The owner handed the design calls to the
 planning session ("do as you see fit"), so every choice below is the planner's call unless it is
 marked as the owner's.
 
