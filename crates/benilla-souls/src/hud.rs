@@ -617,14 +617,18 @@ impl StrikeBar {
     }
 }
 
-/// The player's mana as a fraction of its max, or `None` when it has no mana (max 0 or unknown).
-/// Power type 0 is mana whatever the display power is: a warrior's rage bar is the stock frame's,
-/// its mana is this line.
-pub(super) fn mana_fraction(view: Option<&WrathWorldView>, guid: Option<u64>) -> Option<f32> {
+/// The player's mana (power type 0, whatever the display power is: a warrior's rage bar is the
+/// stock frame's, its mana is this line) from the Wrath view, as [`mana_fraction`] reads it.
+fn self_mana(view: Option<&WrathWorldView>, guid: Option<u64>) -> Option<f32> {
     let resources = view?.resources(guid?)?;
-    let max = resources.max_powers[0].filter(|max| *max > 0)?;
-    let current = resources.powers[0].unwrap_or(0);
-    Some((current as f32 / max as f32).clamp(0.0, 1.0))
+    mana_fraction(resources.powers[0], resources.max_powers[0])
+}
+
+/// Mana as a fraction of its max, or `None` when there is no pool (max 0 or not yet sent). A
+/// current value not yet sent reads as empty, one over the max as full.
+pub(super) fn mana_fraction(current: Option<u32>, max: Option<u32>) -> Option<f32> {
+    let max = max.filter(|max| *max > 0)?;
+    Some((current.unwrap_or(0) as f32 / max as f32).clamp(0.0, 1.0))
 }
 
 fn shown(visible: bool) -> Visibility {
@@ -686,7 +690,7 @@ pub(super) fn drive_hud(
             _ => 0.0,
         },
     };
-    let mana = mana_fraction(wrath_view.as_deref(), self_guid.0).filter(|_| on);
+    let mana = self_mana(wrath_view.as_deref(), self_guid.0).filter(|_| on);
     let t = time.elapsed_secs();
     let fill = if t < souls.refused_until {
         Color::srgb(0.85, 0.15, 0.1)
@@ -992,5 +996,22 @@ pub(super) fn drive_hud(
             }
             HudPart::Bar | HudPart::Chip | HudPart::Mana | HudPart::Eye => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mana_fraction;
+
+    /// The mana line: no pool (a server without the mana feature) hides it; a warrior's pool
+    /// reads as a fraction; a value the server has not sent yet, or one past the max during a
+    /// max-mana drop, stays inside the bar.
+    #[test]
+    fn mana_fraction_reads_the_pool() {
+        assert_eq!(mana_fraction(Some(0), Some(0)), None);
+        assert_eq!(mana_fraction(Some(50), None), None);
+        assert_eq!(mana_fraction(Some(450), Some(900)), Some(0.5));
+        assert_eq!(mana_fraction(None, Some(900)), Some(0.0));
+        assert_eq!(mana_fraction(Some(1200), Some(900)), Some(1.0));
     }
 }
