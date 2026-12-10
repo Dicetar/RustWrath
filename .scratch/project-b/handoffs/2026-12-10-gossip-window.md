@@ -85,3 +85,4 @@ Built as planned (items 1-3). Deviations from the design note:
 - Checks: both files compile as Lua 5.1 (lupa) and parse as XML; the stubbed run gives the same
   views as before, plus `...` while waiting and its removal on a chat answer. No Cargo; not seen
   in game.
+- CI 48523573190 (main 5fdf67340, this pass merged): compiles; tests pass (benilla-app; the gossip window test is data-gated, so skipped there).
