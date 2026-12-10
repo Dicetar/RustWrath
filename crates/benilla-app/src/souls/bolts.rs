@@ -924,10 +924,25 @@ pub fn fly_spell_bolt(
 ) {
     use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
     commands.queue(move |world: &mut World| {
-        let Some(look) = crate::creature_anim::spell_visual::spell_missile_look(world, spell_id)
+        let Some(mut look) =
+            crate::creature_anim::spell_visual::spell_missile_look(world, spell_id)
         else {
             return;
         };
+        if look.path.is_none() {
+            // A spell with no missile of its own (Smite, Mind Blast) flies its school's default.
+            let stand_in = default_missile_spells(look.school)
+                .iter()
+                .find_map(|&other| {
+                    crate::creature_anim::spell_visual::spell_missile_look(world, other)
+                        .filter(|other| other.path.is_some())
+                });
+            if let Some(other) = stand_in {
+                look.path = other.path;
+                look.dest_tag = other.dest_tag;
+                look.sound = look.sound.or(other.sound);
+            }
+        }
         if let Some(kit_sound) = look.cast_sound {
             world.write_message(crate::creature_anim::SpellKitSound::Play {
                 entity: shooter,
@@ -964,6 +979,22 @@ pub fn fly_spell_bolt(
             awaits_release: look.cast_anim.is_some(),
         });
     });
+}
+
+/// The spells whose missile a cast bolt borrows when its own spell has none (owner, 2026-12-10:
+/// "for casting spells use default spell projectile"), by `School` index (0 physical, 1 holy,
+/// 2 fire, 3 nature, 4 frost, 5 shadow, 6 arcane), first with a missile wins: the school's
+/// signature bolt (Holy Shock's hit, Fireball, Wrath and Lightning Bolt, Frostbolt, Shadow Bolt,
+/// Arcane Missiles' bolt and Arcane Barrage), then Shadow Bolt, Fireball and Frostbolt.
+fn default_missile_spells(school: u32) -> &'static [u32] {
+    match school {
+        1 => &[25912, 686, 133, 116],
+        2 => &[133, 686, 116],
+        3 => &[5176, 403, 686, 133, 116],
+        4 => &[116, 686, 133],
+        6 => &[7268, 44425, 686, 133, 116],
+        _ => &[686, 133, 116],
+    }
 }
 
 /// Cast `shooter`'s wand for the Souls shot (owner, 2026-12-06: a wand's manual aim is
