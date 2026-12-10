@@ -501,4 +501,49 @@ EVENTS.s16(16)
 assert(rooted == false, "a reload lifts the root")
 run_once()
 
+-- Nightfall expeditions: an instance's rules, health_mult, no_roam, base health and the Sigil hook.
+local function fresh_creature(guid, instance)
+    for k in pairs(H.promoted) do H.promoted[k] = nil end -- the mock has one creature object for every record
+    creature.GetGUID = function() return guid end
+    WORLD[guid] = creature
+    creature.GetInstanceId = function() return instance end
+    creature.alive, creature.combat, creature.pct = true, false, 100
+    creature.scale, creature.max, creature.health = 1, 1000, 1000
+end
+local sigils = {}
+RUSTWRATH_NIGHTFALL = {
+    rules = { ["0:7"] = { chance = { rare = 1, elite = 0, boss = 0 }, min_affixes = 1, health_mult = 2 } },
+    base_health = { ["781"] = 500 },
+    on_promoted_kill = function(pl, tier) sigils[#sigils + 1] = tier end,
+}
+fresh_creature(778, 7)
+RANDOM = { 0.5 }
+TICKS[1]()
+local nr = H.promoted["778"]
+assert(nr and nr.tier == "rare", "the run's chance promotes")
+assert(#nr.affixes >= 1, "the run's affix floor")
+assert(creature.max == 3000, "the run's health multiplier: " .. tostring(creature.max))
+fresh_creature(779, 8)
+RANDOM = { 0.5 }
+TICKS[1]()
+assert(not H.promoted["779"], "another instance keeps the world chance")
+fresh_creature(780, 9)
+nr = H.promote(creature, "boss", { affixes = {}, health_mult = 2, no_roam = true, no_escort = true })
+assert(creature.max == 8000, "health_mult option: " .. tostring(creature.max))
+assert(not nr.roams, "no_roam")
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(#sigils == 1 and sigils[1] == "boss", "the Sigil hook on a Tyrant kill")
+fresh_creature(781, 9)
+creature.max = 600
+H.promote(creature, "rare", { affixes = {} })
+assert(creature.max == 750, "promoted from the expedition's base health: " .. tostring(creature.max))
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(creature.max == 500, "restored to the base health")
+assert(#sigils == 1, "no Sigil roll for a Hardened kill")
+RUSTWRATH_NIGHTFALL = nil
+
 print("souls_bosses_test: ok")

@@ -202,6 +202,7 @@ fn the_lfg_verbs_send_inside_their_call() {
             max_level: 28,
             kind: 1,
             side: -1,
+            ..Default::default()
         }]);
         script.set_unit(
             "player",

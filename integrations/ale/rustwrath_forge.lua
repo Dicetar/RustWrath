@@ -1,17 +1,24 @@
 --[[
 RustWrath crafting: the Work Panel's server side (docs/architecture/crafting-synthesis.md, ticket
-C01). ALE (Eluna) Lua 5.2, live: no core rebuild, no restart. The Anvil ('/forge', the server's
-'.forge') for Blacksmithing and the Sewing Table ('/sew', '.sew') for Tailoring; the rules
-themselves live in 'rustwrath_craft_core.lua' (global 'RustWrathCraftCore'), which must be in the
-same 'lua_scripts' folder (its name sorts first, so it loads first; nothing here touches it until a
-player uses the window, so a missing core is reported instead of breaking the load).
+C01; cooking from docs/architecture/fishing-and-cooking.md, ticket K01). ALE (Eluna) Lua 5.2, live:
+no core rebuild, no restart. The Anvil ('/forge', the server's '.forge') for Blacksmithing, the
+Sewing Table ('/sew', '.sew') for Tailoring and the Cooking Fire ('/cook', '.cook') for Cooking;
+the rules themselves live in 'rustwrath_craft_core.lua' (global 'RustWrathCraftCore'), which must
+be in the same 'lua_scripts' folder (its name sorts first, so it loads first; nothing here touches
+it until a player uses the window, so a missing core is reported instead of breaking the load).
 
 Each craft only brings its words: one name and one line of text for each of the core's sixteen
 shared action ids, the station, the chat text. A recipe has a level, a difficulty, a maximum
 quality, a durability and its ingredients; the work is a piece in progress (progress/quality/
 durability/focus/condition/rhythm/buffs, see the core) and the grade (Plain, Fine or Masterwork)
-is rolled at the end from the quality, exactly as the core says. A Fine or Masterwork piece
-carries the quality enchants in item enchantment slots 7+ (see "Crafted quality" below).
+is rolled at the end from the quality, exactly as the core says. A Fine or Masterwork piece of
+equipment carries the quality enchants in item enchantment slots 7+ (see "Crafted quality" below).
+
+A cooking dish has no stats to enchant, so its grades are separate item entries instead (see
+"Graded food" below): Plain gives the stock dish, Fine and Masterwork give "Fine <dish>" and
+"Masterwork <dish>" (862500+), and eating a graded dish makes the Well Fed it leads to 25% / 50%
+stronger (see "Well Fed"). Fine materials (F01's Fine fish, 862000+) raise the start quality and
+are used up before plain ones.
 
 A piece can also be started as Practice: the same panel with the same rules, but nothing is used
 up, nothing is given, no skill is gained and no DB row is written; the end says what the piece
@@ -60,12 +67,18 @@ local PREFIX = "RWFORGE"
 local EV = {
     ADDON_ON_MESSAGE = 30, PLAYER_ON_LOGIN = 3, PLAYER_ON_LOGOUT = 4, PLAYER_ON_COMMAND = 42,
     CHAT_MSG_WHISPER = 7, GAMEOBJECT_TYPE_SPELL_FOCUS = 8, MAIL_STATIONERY_DEFAULT = 41,
+    -- Server batch 1 (S01-03): Aura:GetEffect / AuraEffect:SetAmount, and Unit:GetAuras.
+    PLAYER_ON_AURA_APPLY = 64, PLAYER_ON_AURA_REMOVE = 67,
+    ITEM_ON_USE = 2, -- ITEM_EVENT_ON_USE: (event, player, item, target)
 }
 
 -- Tunables ---------------------------------------------------------------------------------------
 
 local K = {
     STATION_RANGE = 6,
+    -- How long after a graded dish is used its Well Fed may land (the food aura triggers it after
+    -- 10 s of eating; a meal broken by moving never lands, so the wait ends).
+    WELL_FED_WINDOW = 60,
 }
 
 -- The crafts. A craft gives each core action id (rustwrath_craft_core.lua ACTIONS, sixteen ids
@@ -130,8 +143,38 @@ local CRAFTS = {
             { id = "watch", name = "Wait and See", text = "Do nothing: let the work settle and a new condition come." },
         },
     },
+    cook = {
+        id = "cook", title = "The Cooking Fire", tag = "|cffff8c40[Cooking]|r ", mail_from = "The Cooking Fire",
+        command = "cook", skill_id = 185, skill_name = "Cooking",
+        focus = 4, -- a cooking fire (SpellFocusObject.dbc; see "The station" below)
+        station_text = "Stand at a cooking fire.",
+        act_station_text = "Stand at a cooking fire to cook the dish.",
+        start_text = "The pan is on the fire.",
+        busy_text = "Finish the dish on the fire first.",
+        fail_text = "The dish burned. The food is lost.",
+        quit_text = "You took the pan off the fire. The food is lost.",
+        hint = "Cook it through before the dish burns, or it is lost. Quality decides Fine and Masterwork, which are graded dishes.",
+        actions = {
+            { id = "hammer", name = "Sear", text = "A hot, quick sear that moves the dish along." },
+            { id = "heavy", name = "Flash Fry", text = "Very fast cooking: far more progress, but it can catch and burn." },
+            { id = "measured", name = "Simmer", text = "A steady simmer that moves the dish more for a little focus." },
+            { id = "polish", name = "Season", text = "Tastes and adjusts the dish toward a finer finish." },
+            { id = "fine_polish", name = "Fine Seasoning", text = "A careful, layered seasoning. Cheaper right after a Season." },
+            { id = "risky_polish", name = "Flambé", text = "A showy flare of heat that can scorch the whole pan." },
+            { id = "careful_polish", name = "Baste", text = "Slow, even basting: gentler on the dish, harder on focus." },
+            { id = "masterstroke", name = "Chef's Touch", text = "Spends your rhythm for one perfect adjustment." },
+            { id = "momentum", name = "Stoke the Fire", text = "Four steps of a hotter fire: more progress each." },
+            { id = "inspiration", name = "Taste and Adjust", text = "Four steps where every taste counts for more quality." },
+            { id = "steady_hands", name = "Steady Hand", text = "The next seasoning counts double." },
+            { id = "set_shape", name = "Plate It", text = "Sets the last garnish so a finishing touch lands it." },
+            { id = "temper", name = "Cool the Pan", text = "Lifts the pan from the heat and works out small burns: restores durability." },
+            { id = "spare", name = "Low Heat", text = "Four steps where the dish wears half as fast." },
+            { id = "second_wind", name = "Catch Your Breath", text = "Bright or brilliant work steadies you: restores focus." },
+            { id = "watch", name = "Let It Rest", text = "Do nothing: let the dish settle and a new condition come." },
+        },
+    },
 }
-local CRAFT_ORDER = { "smith", "tailor" }
+local CRAFT_ORDER = { "smith", "tailor", "cook" }
 for _, c in pairs(CRAFTS) do
     c.action = {}
     for _, a in ipairs(c.actions) do
@@ -139,11 +182,25 @@ for _, c in pairs(CRAFTS) do
     end
 end
 
--- The recipes. 'needs': { entry, count }. 'makes': the one item a finished piece is. 'tiers': the
--- grades by name (the core's 'grade' picks one at the end): 'mult' what the grade multiplies the
--- item's stats and armor by (its quality enchants, see "Crafted quality" below), 'extra' items
--- given beside the piece. The numbers start at the ticket's (level 30, 120, 240, 80) and are tuned
--- live from here.
+-- Fine materials (docs/architecture/fishing-and-cooking.md, the table both scripts share): the
+-- base fish -> its Fine entry. F01 writes the fish rows (862000-862499); FINE_ENTRY only names
+-- them, so a Fine entry that does not exist yet simply counts as zero (the plain fish is used).
+-- 862000 + n, in the design's order: 0 Raw Brilliant Smallfish, 1 Raw Longjaw Mud Snapper,
+-- 2 Raw Bristle Whisker Catfish, 3+ more as recipes need them.
+local FINE_ENTRY = {
+    [6291] = 862000, -- Raw Brilliant Smallfish -> Fine Raw Brilliant Smallfish
+    [6289] = 862001, -- Raw Longjaw Mud Snapper -> Fine Raw Longjaw Mud Snapper
+    [6308] = 862002, -- Raw Bristle Whisker Catfish -> Fine Raw Bristle Whisker Catfish
+}
+
+-- The recipes. 'needs': { entry, count }; a base entry in FINE_ENTRY also accepts its Fine entry,
+-- which is used up first and starts the piece with quality (the core's 'start_quality'). 'makes':
+-- the one item a finished piece is. 'tiers': the grades by name (the core's 'grade' picks one at
+-- the end): 'mult' what the grade multiplies the item's stats and armor by (its quality enchants,
+-- see "Crafted quality" below); 'entry' the item a grade makes instead of 'makes' (graded food,
+-- see "Graded food" below); 'food_mult' how much stronger the Well Fed it leads to is; 'extra'
+-- items given beside the piece. The equipment numbers start at the ticket's (level 30, 120, 240,
+-- 80) and are tuned live from here.
 local RECIPES = {
     girdle = {
         id = "girdle", craft = "smith", name = "Riveted Copper Girdle", skill = 30,
@@ -168,8 +225,52 @@ local RECIPES = {
             { name = "Masterwork", mult = 1.5 },
         },
     },
+    -- Cooking (K01). Stock counts from Spell.dbc 12340 (Reagent_1/ReagentCount_1: one fish or one
+    -- cut of meat). The girdle and vest are skill 30 at 120 difficulty, 240 quality and 80
+    -- durability; a dish is deliberately a short craft at its skill: two to three progress actions
+    -- (40 at Cooking 1, 90 at Cooking 50) and quality twice the difficulty, which is three or four
+    -- Seasoning actions. 'skill' is the stock recipe's learn rank (Longjaw Mud Snapper's recipe
+    -- item asks Cooking 50; the other two are rank 1).
+    brilliant = {
+        id = "brilliant", craft = "cook", name = "Brilliant Smallfish", skill = 1,
+        level = 1, difficulty = 40, max_quality = 80, durability = 50,
+        needs = { { 6291, 1 } }, -- Raw Brilliant Smallfish
+        makes = 6290, -- Brilliant Smallfish
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", entry = 862500, food_mult = 1.25 },
+            -- A Masterwork is two servings: the dish and one more of it.
+            { name = "Masterwork", entry = 862520, food_mult = 1.5, extra = { { 862520, 1 } } },
+        },
+    },
+    longjaw = {
+        id = "longjaw", craft = "cook", name = "Longjaw Mud Snapper", skill = 50,
+        level = 50, difficulty = 90, max_quality = 180, durability = 70,
+        needs = { { 6289, 1 } }, -- Raw Longjaw Mud Snapper
+        makes = 4592, -- Longjaw Mud Snapper
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", entry = 862501, food_mult = 1.25 },
+            { name = "Masterwork", entry = 862521, food_mult = 1.5, extra = { { 862521, 1 } } },
+        },
+    },
+    -- The meat dish, so a character who does not fish can cook: wolves in the early zones drop
+    -- Stringy Wolf Meat. Spiced Wolf Meat (stock Cooking 10, its use spell 5004 leads to Well Fed
+    -- 19705) rather than Charred Wolf Meat (433, no Well Fed), so one early dish shows the Well Fed
+    -- boost; the two fish dishes (433, 434) only restore.
+    wolfmeat = {
+        id = "wolfmeat", craft = "cook", name = "Spiced Wolf Meat", skill = 10,
+        level = 10, difficulty = 50, max_quality = 100, durability = 50,
+        needs = { { 2672, 1 }, { 2678, 1 } }, -- Stringy Wolf Meat, Mild Spices
+        makes = 2680, -- Spiced Wolf Meat
+        tiers = {
+            { name = "Plain" },
+            { name = "Fine", entry = 862502, food_mult = 1.25 },
+            { name = "Masterwork", entry = 862522, food_mult = 1.5, extra = { { 862522, 1 } } },
+        },
+    },
 }
-local RECIPE_ORDER = { "girdle", "vest" }
+local RECIPE_ORDER = { "girdle", "vest", "brilliant", "longjaw", "wolfmeat" }
 
 local function log(text)
     PrintInfo("[rustwrath_forge] " .. text)
@@ -574,20 +675,30 @@ local function ensure_quality()
         #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
--- Puts the finished piece in the bags with its grade's quality enchants: the first five in slots
--- 7-11 (the grade reads slot 7), any more as affixes when this build has Item:AddAffix, so there is
--- no line cap. False when the bags are full (nothing given; the caller keeps the piece owed).
+-- Puts the finished piece in the bags: a graded food's own entry when its tier names one, else
+-- the recipe's item, with its grade's quality enchants for equipment: the first five in slots 7-11
+-- (the grade reads slot 7), any more as affixes when this build has Item:AddAffix, so there is no
+-- line cap. False when the bags are full (nothing given; the caller keeps the piece owed).
 local function give_piece(player, r, tier)
-    local item = player:AddItem(r.makes, 1)
+    local entry = tier.entry or r.makes
+    if tier.entry and not GetItemTemplate(entry) then
+        -- The graded row was not made live (the rw_native bridge or the row copy failed): give
+        -- the stock dish rather than a piece that can never be delivered. The log names it.
+        PrintInfo(string.format("[rustwrath_forge] graded item %d is not live: %s is given instead",
+            entry, r.id))
+        entry = r.makes
+    end
+    local item = player:AddItem(entry, 1)
     if not item then
         return false
     end
     -- S02-02: the grade and maker go into the item's server-side data, where loot rules,
     -- vendors and mail read them without enchant slot 7 (the slot-7 write below stays for
-    -- clients without the row). A build without the data store keeps only the slot.
+    -- clients without the row). A build without the data store keeps only the slot. Graded food
+    -- already carries its grade in its own entry's Quality, so it gets no raise here.
     if type(item.SetData) == "function" then
         local band = QUALITY.BANDS[tier.name]
-        if band then
+        if band and tier.mult then
             item:SetData("grade", band.bump)
         end
         item:SetData("maker", player:GetGUIDLow())
@@ -615,6 +726,258 @@ local function give_piece(player, r, tier)
             tier.name, r.id))
     end
     return true
+end
+
+-- Graded food (K01, docs/architecture/fishing-and-cooking.md) -------------------------------------
+-- Things that stack keep their grade in the item entry, not in an enchant slot: each dish has a
+-- "Fine <dish>" (Uncommon) and a "Masterwork <dish>" (Rare) row in 862500-862999, copied from the
+-- stock dish (same use spell, stack size, class, food type) with the name, quality, vendor prices
+-- (x1.5 Fine, x2 Masterwork) and a tooltip line changed. Rows are inserted when missing and made
+-- live with the rw_native bridge's item_template upsert (H01-03), as rustwrath_charms.lua does.
+-- F01 owns the Fine fish rows (862000-862499); these are the food rows.
+local FOOD_AURA_PERIODIC_TRIGGER = 23 -- SPELL_AURA_PERIODIC_TRIGGER_SPELL
+local DISH = {} -- graded entry -> its recipe tier (food_mult, well_fed)
+
+local ITEM_COLUMNS
+local function item_columns()
+    if not ITEM_COLUMNS then
+        local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+            .. " AND TABLE_NAME = 'item_template' ORDER BY ORDINAL_POSITION")
+        if q then
+            ITEM_COLUMNS = {}
+            repeat
+                ITEM_COLUMNS[#ITEM_COLUMNS + 1] = q:GetString(0)
+            until not q:NextRow()
+        end
+    end
+    return ITEM_COLUMNS
+end
+
+local function sql_quote(text)
+    return "'" .. tostring(text):gsub("\\", "\\\\"):gsub("'", "''") .. "'"
+end
+
+-- The tooltip line of a graded dish (item_template.description, shown under the use text). It
+-- says what the Well Fed bonus is when the dish leads to one at all.
+local function food_description(tier, well_fed)
+    local percent = math.floor((tier.food_mult - 1) * 100 + 0.5)
+    if well_fed then
+        return tier.name .. " cooking: restores " .. percent .. "% more, and its Well Fed is "
+            .. percent .. "% stronger."
+    end
+    return tier.name .. " cooking: restores " .. percent .. "% more."
+end
+
+-- The INSERT that copies the stock dish into a graded entry: every column as it is, except the
+-- entry, name, quality, both vendor prices and the tooltip line. No server calls: the tests call
+-- it directly.
+local function food_sql(r, tier)
+    local columns = item_columns()
+    if not columns or #columns == 0 then
+        return nil, "no item_template column list"
+    end
+    local price = tier.name == "Masterwork" and "2" or "3 / 2"
+    local changes = {
+        entry = tostring(tier.entry),
+        name = sql_quote((tier.name == "Fine" and "Fine " or "Masterwork ") .. item_name(r.makes)),
+        Quality = tier.name == "Fine" and "2" or "3",
+        BuyPrice = "FLOOR(`BuyPrice` * " .. price .. ")",
+        SellPrice = "FLOOR(`SellPrice` * " .. price .. ")",
+        description = sql_quote(food_description(tier, tier.well_fed)),
+    }
+    local list = {}
+    for _, column in ipairs(columns) do
+        list[#list + 1] = changes[column] or ("`" .. column .. "`")
+    end
+    return string.format("INSERT INTO `item_template` SELECT %s FROM `item_template` WHERE `entry` = %d",
+        table.concat(list, ", "), r.makes)
+end
+
+-- The Well Fed spell a stock dish's use spell leads to, or nil. In 3.3.5 the dish's use spell is
+-- a "Food" spell (spellid_1 of the item row) that applies an eating aura with a periodic trigger
+-- (aura 23, 10 s) which casts the Well Fed spell (Spell.dbc 12340: Food 5004 has effect 2 aura 23
+-- with EffectTriggerSpell 19705; 33258 -> 33257 and so on). The item rows themselves are in
+-- item_template, so the chain is read there at load instead of being hard-coded per dish.
+local function well_fed_of(entry)
+    if type(LookupEntry) ~= "function" then
+        return nil
+    end
+    local q = WorldDBQuery("SELECT `spellid_1`, `spellid_2`, `spellid_3`, `spellid_4`, `spellid_5`"
+        .. " FROM `item_template` WHERE `entry` = " .. entry)
+    if not q then
+        return nil
+    end
+    -- Second value: the dish's own use spell (the eating aura), which every dish has; most early
+    -- dishes (Brilliant Smallfish 433, Longjaw Mud Snapper 434) lead to no Well Fed at all.
+    local food
+    for slot = 0, 4 do
+        local spell = q:GetUInt32(slot)
+        if spell > 0 and not food then
+            food = spell
+        end
+        local e = spell > 0 and LookupEntry("Spell", spell) or nil
+        if e and e.GetEffectApplyAuraName and e.GetEffectTriggerSpell then
+            -- ALE's SpellEntry effect getters return a 1-based table of all three effects.
+            local auras, triggers = e:GetEffectApplyAuraName(), e:GetEffectTriggerSpell()
+            for i = 1, 3 do
+                if auras and auras[i] == FOOD_AURA_PERIODIC_TRIGGER then
+                    local trigger = triggers and triggers[i] or 0
+                    if trigger > 0 then
+                        return trigger, spell
+                    end
+                end
+            end
+        end
+    end
+    return nil, food
+end
+
+-- Well Fed (K01): eating a graded dish makes the Well Fed aura it leads to stronger. The item's
+-- use sets a pending boost (only a graded entry is bound here, so a stock dish never sets one);
+-- the next matching aura application is multiplied once (x1.25 Fine, x1.5 Masterwork) through
+-- Aura:GetEffect(i) / AuraEffect:SetAmount (server batch 1, S01-03). A boosted aura is not
+-- boosted again while it lasts; it becomes eligible again when it fades.
+local PENDING = {} -- guid -> { spell, mult, at }
+local BOOSTED = {} -- guid -> the spell id of the aura that took the boost
+local BOUND = {} -- graded entry -> true, so a reload does not bind twice
+
+local function boosted_amount(amount, mult)
+    return math.floor(amount * mult + 0.5)
+end
+
+-- The aura an item use waits for; nil when the dish leads to no Well Fed.
+-- Every graded dish boosts its eating aura (the use spell's restore per tick); one that leads to a
+-- Well Fed also boosts that when it lands.
+local function on_dish_used(player, tier)
+    if not player or not (tier.food_spell or tier.well_fed) then
+        return
+    end
+    PENDING[player:GetGUIDLow()] = {
+        food = tier.food_spell, spell = tier.well_fed, mult = tier.food_mult, at = os.time(),
+    }
+end
+
+-- Multiplies an aura's positive effect amounts once; the number of effects changed.
+local function boost_aura(aura, mult)
+    local effects = 0
+    for i = 0, 2 do
+        local effect = aura:GetEffect(i)
+        if effect and effect.GetAmount and effect.SetAmount then
+            local amount = effect:GetAmount()
+            if amount and amount > 0 then
+                effect:SetAmount(boosted_amount(amount, mult))
+                effects = effects + 1
+            end
+        end
+    end
+    return effects
+end
+
+local function bind_dish(tier)
+    if BOUND[tier.entry] or not (tier.food_spell or tier.well_fed) or type(RegisterItemEvent) ~= "function" then
+        return
+    end
+    BOUND[tier.entry] = true
+    RegisterItemEvent(tier.entry, EV.ITEM_ON_USE, function(_, player)
+        on_dish_used(player, tier)
+    end)
+end
+
+local function on_aura_apply(_, player, aura)
+    if not player or not aura or not aura.GetAuraId or not aura.GetEffect then
+        return
+    end
+    local guid = player:GetGUIDLow()
+    local pending = PENDING[guid]
+    if not pending then
+        return
+    end
+    if os.time() > pending.at + K.WELL_FED_WINDOW then
+        PENDING[guid] = nil -- a meal broken by moving never lands its Well Fed
+        return
+    end
+    local spell = aura:GetAuraId()
+    if pending.food and spell == pending.food then
+        -- The eating aura: a fresh one each meal, so every graded meal restores more.
+        pending.food = nil
+        boost_aura(aura, pending.mult)
+        if not pending.spell then
+            PENDING[guid] = nil
+        end
+        return
+    end
+    if spell ~= pending.spell then
+        return
+    end
+    PENDING[guid] = nil
+    if BOOSTED[guid] == spell then
+        return -- already this aura's boost: a refresh does not stack it
+    end
+    local effects = boost_aura(aura, pending.mult)
+    if effects > 0 then
+        BOOSTED[guid] = spell
+        log(string.format("well fed %d boosted x%.2f for %d (%d effects)", spell, pending.mult, guid, effects))
+    end
+end
+
+local function on_aura_remove(_, player, aura)
+    if not player or not aura or not aura.GetAuraId then
+        return
+    end
+    local guid = player:GetGUIDLow()
+    if BOOSTED[guid] and aura:GetAuraId() == BOOSTED[guid] then
+        BOOSTED[guid] = nil
+    end
+end
+
+if type(RegisterPlayerEvent) == "function" then
+    RegisterPlayerEvent(EV.PLAYER_ON_AURA_APPLY, on_aura_apply)
+    RegisterPlayerEvent(EV.PLAYER_ON_AURA_REMOVE, on_aura_remove)
+end
+
+-- Finds or makes each graded dish's row and loads it live, then binds its use for the Well Fed
+-- boost. A dish whose stock row is missing (its use spell cannot be traced) still gets its row
+-- and no boost; nothing here is fatal to the craft.
+local function ensure_food()
+    if type(rw_native_apply) ~= "function" then
+        log("graded food not live: the rw_native bridge is not loaded")
+        return
+    end
+    local made, live, failed = 0, 0, {}
+    for _, id in ipairs(RECIPE_ORDER) do
+        local r = RECIPES[id]
+        local well_fed, food_spell
+        if r.craft == "cook" then
+            well_fed, food_spell = well_fed_of(r.makes)
+        end
+        for _, tier in ipairs(r.tiers) do
+            if tier.entry then
+                tier.well_fed = well_fed
+                tier.food_spell = food_spell
+                if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. tier.entry) then
+                    local sql, why = food_sql(r, tier)
+                    if sql then
+                        WorldDBQuery(sql)
+                        made = made + 1
+                    else
+                        failed[#failed + 1] = tier.entry .. ": " .. tostring(why)
+                    end
+                end
+                if not GetItemTemplate(tier.entry) then
+                    local ok, info = rw_native_apply("item_template", tier.entry)
+                    if ok then
+                        live = live + 1
+                    else
+                        failed[#failed + 1] = tier.entry .. ": " .. tostring(info)
+                    end
+                end
+                DISH[tier.entry] = tier
+                bind_dish(tier)
+            end
+        end
+    end
+    log(string.format("graded food: %d rows made, %d live%s", made, live,
+        #failed > 0 and ("; not live: " .. table.concat(failed, "; ")) or ""))
 end
 
 -- The grade raise a stored item carries: its slot-7 id's band, from item_instance.enchantments
@@ -748,7 +1111,11 @@ local function gm(player)
     return player.IsGM ~= nil and player:IsGM() == true
 end
 
--- The station objects of each focus a craft needs, read once.
+-- The station objects of each focus a craft needs, read once. A craft's 'focus' is a
+-- SpellFocusObject.dbc id: the Anvil is 1, the Cooking Fire is 4 (Spell.dbc 12340 gives the cooking
+-- spells 2538/7751/7753 'RequiresSpellFocus' 4, the same column the Anvil's 1 comes from;
+-- SpellFocusObject.dbc then names 4 "Cooking Fire"). A gameobject at the focus is station enough:
+-- the cooking fire gameobjects are type 8 (SPELL_FOCUS) with Data0 = 4.
 local STATION = {}
 for _, id in ipairs(CRAFT_ORDER) do
     local focus = CRAFTS[id].focus
@@ -785,6 +1152,36 @@ local function skill_of(player, c)
     return player:HasSkill(c.skill_id) and player:GetSkillValue(c.skill_id) or 0
 end
 
+-- A material's Fine entry (862000+), or nil when it has none yet.
+local function fine_entry_of(base)
+    return FINE_ENTRY[base]
+end
+
+-- Everything held of a need, plain and Fine together.
+local function material_count(player, need)
+    local n = have(player, need[1])
+    local fine = fine_entry_of(need[1])
+    if fine then
+        n = n + have(player, fine)
+    end
+    return n
+end
+
+-- How many of each need went in Fine: what the player holds of the Fine entry, up to the need.
+-- The server counts them itself (a START claim cannot raise the start quality), and the Fine item
+-- is used up before the plain one.
+local function fine_materials(player, recipe)
+    local fine = {}
+    for _, need in ipairs(recipe.needs) do
+        local entry = fine_entry_of(need[1])
+        local n = entry and math.min(need[2], have(player, entry)) or 0
+        if n > 0 then
+            fine[need[1]] = n
+        end
+    end
+    return fine
+end
+
 -- Why the player cannot start the recipe now (or start it as Practice), or nil. Practice needs the
 -- skill and the station, but no ingredients.
 local function start_problem(player, recipe, practice)
@@ -794,7 +1191,7 @@ local function start_problem(player, recipe, practice)
     end
     if not practice then
         for _, need in ipairs(recipe.needs) do
-            if have(player, need[1]) < need[2] then
+            if material_count(player, need) < need[2] then
                 return "You need " .. need[2] .. " " .. item_name(need[1]) .. "."
             end
         end
@@ -834,7 +1231,7 @@ local function send_recipe(player, r)
     local c = craft_of(r)
     local needs, tiers = {}, {}
     for _, need in ipairs(r.needs) do
-        needs[#needs + 1] = need[1] .. ":" .. need[2] .. ":" .. have(player, need[1])
+        needs[#needs + 1] = need[1] .. ":" .. need[2] .. ":" .. material_count(player, need)
     end
     for _, t in ipairs(r.tiers) do
         tiers[#tiers + 1] = t.name .. ":" .. tostring(t.mult or 1)
@@ -890,9 +1287,12 @@ local function settle(player, st)
         else
             local tier = tier_of(r, grade)
             st.tier = grade
-            local names = { item_name(r.makes) }
+            local names = { item_name(tier.entry or r.makes) }
             for _, g in ipairs(tier.extra or {}) do
-                names[#names + 1] = (g[2] > 1 and (g[2] .. " ") or "") .. item_name(g[1])
+                -- A count that is not one reads as "2 Copper Bar"; one more of the piece itself
+                -- reads as "1 Masterwork Brilliant Smallfish" rather than the name twice.
+                local count = (g[2] > 1 or g[1] == (tier.entry or r.makes)) and (g[2] .. " ") or ""
+                names[#names + 1] = count .. item_name(g[1])
             end
             d = { ok = true, grade = grade, text = grade .. " work: " .. table.concat(names, " and ") .. "." }
             SETTLED[st.sid] = d
@@ -990,14 +1390,19 @@ local function start(player, recipe_id, practice, fine_text)
         result(player, false, problem)
         return
     end
-    -- Fine materials: the START line names how many of each ingredient went in Fine. There are no
-    -- Fine item instances yet, so the field is accepted and every count is treated as zero: a
-    -- claimed count cannot raise the start quality. TODO(S02-02): Fine grade per item instance, and
-    -- the recipe page's Plain/Fine split, once S02-02's item data exists.
-    local start_quality = core().start_quality(r, r.needs, {})
+    -- Fine materials (K01): the Fine fish are their own item entries (FINE_ENTRY), so the server
+    -- counts what the player holds and ignores the START line's claim: a Fine fish starts the
+    -- piece at half the maximum quality for its share and goes before the plain fish. A Fine entry
+    -- F01 has not written yet is simply never held (zero Fine, the plain fish is used).
+    local fine = fine_materials(player, r)
+    local start_quality = core().start_quality(r, r.needs, fine)
     if not practice then
         for _, need in ipairs(r.needs) do
-            use_up(player, need[1], need[2])
+            local n = fine[need[1]] or 0
+            if n > 0 then
+                use_up(player, fine_entry_of(need[1]), n)
+            end
+            use_up(player, need[1], need[2] - n)
         end
     end
     SERIAL = SERIAL + 1
@@ -1171,8 +1576,11 @@ local function on_login(_, player)
 end
 
 local function on_logout(_, player)
-    SESSION[player:GetGUIDLow()] = nil
-    SENT_AUCTIONS[player:GetGUIDLow()] = nil -- a new login starts a new client session
+    local guid = player:GetGUIDLow()
+    SESSION[guid] = nil
+    SENT_AUCTIONS[guid] = nil -- a new login starts a new client session
+    PENDING[guid] = nil -- a meal does not carry over a logout
+    BOOSTED[guid] = nil
 end
 
 RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)
@@ -1187,16 +1595,22 @@ end
 
 -- For tuning from the console, and for the tests ('integrations/ale/audit/forge_test.py').
 RustWrathForge = {
-    crafts = CRAFTS, recipes = RECIPES, tunables = K,
+    crafts = CRAFTS, recipes = RECIPES, tunables = K, fine_entry = FINE_ENTRY,
     new_piece = new_piece, options_of = options_of, encode = encode, decode = decode, tier_of = tier_of,
     start_problem = start_problem, at_station = at_station, core = core,
+    material_count = material_count, fine_materials = fine_materials, fine_entry_of = fine_entry_of,
     roll = default_roll,
     sessions = SESSION, settled = SETTLED, settle = settle,
     quality = QUALITY, quality_effects = quality_effects, quality_ids = QUALITY_IDS, stored_bump = stored_bump,
     ensure_quality = ensure_quality, give_piece = give_piece,
+    dishes = DISH, food_sql = food_sql, food_description = food_description, well_fed_of = well_fed_of,
+    ensure_food = ensure_food, boosted_amount = boosted_amount, pending = PENDING, boosted = BOOSTED,
+    dish_used = on_dish_used,
 }
 
--- The quality enchants, from a deferred world-update event (the rw_native contract's safe slot).
+-- The quality enchants and the graded food rows, from a deferred world-update event (the rw_native
+-- contract's safe slot).
 CreateLuaEvent(ensure_quality, 1000, 1)
+CreateLuaEvent(ensure_food, 1000, 1)
 
 log("loaded")
