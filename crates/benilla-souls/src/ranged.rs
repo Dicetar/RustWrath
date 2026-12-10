@@ -518,7 +518,7 @@ fn body_centre(feet: Vec3, radius: f32) -> Vec3 {
 }
 
 /// The level direction a yaw faces (the inverse of `drive::yaw_toward`).
-pub(super) fn yaw_dir(yaw: f32) -> Vec3 {
+fn yaw_dir(yaw: f32) -> Vec3 {
     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
 }
 
