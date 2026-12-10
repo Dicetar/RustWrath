@@ -409,6 +409,9 @@ check(AURAS[861070] and AURAS[861070].stacks == 10, "ability cost aura: 10 stack
 check(AURAS[861078] and AURAS[861078].stacks == 8 and not AURAS[861071], "cooldown aura of the mage's family only")
 check(M.haste_effect(M.sum(player)) == 15, "5 attunement points = +15 % haste effect")
 check(AURAS[861081] and AURAS[861081].stacks == 3, "20 % haste x 15 % = +3 % cast speed")
+MSG = {}
+M.report(player)
+check(table.concat(MSG, " | "):find("Attunements together: %+15%% haste effect on spellcasting$"), "report sums the attunements")
 M.refresh(player)
 check(AURAS[861081].stacks == 3, "own aura left out of the base: no creep")
 CASTMOD = 1 / 1.5 -- a 50 % haste buff

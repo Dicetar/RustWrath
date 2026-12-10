@@ -93,6 +93,10 @@ Owner, 2026-12-10: attunement lines raise the impact of haste on spellcasting, a
 cooldown apply to every ability, not only weapon skills. The attunement lines no longer touch the
 weapon's elemental share. Charms found before keep their enchant ids; the load renames the rows
 whose text changed (the client reads names at login, online players are sent them at once).
+Known limit: the cooldown aura is the player's own class family only. A multiclass character's
+spells from a second class keep their full cooldown: putting all ten family auras on one player
+would make the client's spell-modifier cells (summed per mask bit, not per family) show ten times
+the cut in tooltips. Ability cost has no such limit (it is per school).
 
 ## Stats
 

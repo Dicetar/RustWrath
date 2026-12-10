@@ -1038,6 +1038,17 @@ function M.report(player)
         end
     end
     say(player, "Total: " .. (#parts > 0 and table.concat(parts, ", ") or "nothing"))
+    -- The five attunement lines share one cap: say what they add up to.
+    local points, cap = 0, M.BY_KEY.attune_4.cap
+    for _, s in ipairs(M.STATS) do
+        if s.haste then
+            points = points + (totals[s.key] or 0)
+        end
+    end
+    if points > 0 then
+        say(player, string.format("Attunements together: +%d%% haste effect on spellcasting%s", M.haste_effect(totals),
+            points > cap and " (most a pouch counts)" or ""))
+    end
     if not READY then
         say(player, "|cffff2020The charm auras are not live on this server yet.|r")
     end
