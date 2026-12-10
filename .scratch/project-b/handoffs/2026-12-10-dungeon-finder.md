@@ -57,6 +57,9 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   heroic boss Health 0.75 -> 1.4, Damage 0.50 -> 1.0; RewardScaling.Money 1 -> 0 (solo keeps full
   gold); reward.enable 0 -> 1 (emblem per boss in levelled old content).
   To revert: copy the backup back and restart.
+  Applied 2026-12-10: the owner OK'd a restart. All players were saved with a temporary ALE script,
+  worldserver was stopped by PID, then started through WMI. It reported "ready...": port 8095 open,
+  AutoBalance config loaded, ALE ran 55 Lua scripts with no errors, rw_dungeon watching 26 quests.
 - `challenge_modes.conf` is the hardcore/iron-man player challenges, not dungeon difficulty; no
   mythic-keystone module is installed.
 - `rustwrath_dungeon_rewards.lua` (live in run/lua_scripts since 2026-12-10, Server.log
