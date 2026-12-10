@@ -3557,10 +3557,10 @@ mod tests {
         seat(&mut s, &[(50, daily, slot(50, 0, 0))]);
         s.set_money(99);
         assert_eq!(is_complete(&s), None);
-        assert_eq!(s.model().poi_objective_mask(50), 0);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
         s.set_money(100);
         assert_eq!(is_complete(&s), Some(1));
-        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
         s.set_money(0);
         assert_eq!(is_complete(&s), None, "no client completion latch");
     }
@@ -3572,16 +3572,16 @@ mod tests {
         event.needs_complete_bit = true;
         event.objectives[0] = collect(900, 2);
         seat(&mut s, &[(50, event, slot(50, 0, 0))]);
-        assert_eq!(s.model().poi_objective_mask(50), 0x10000 | (1 << 4));
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0x10000 | (1 << 4));
         s.model_mut().quest_store.slots[0].state = SLOT_COMPLETE;
         assert_eq!(is_complete(&s), None);
-        assert_eq!(s.model().poi_objective_mask(50), 1 << 4);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 1 << 4);
         s.set_quest_item_counts([(900, 2)].into());
         assert_eq!(is_complete(&s), Some(1));
-        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
         s.model_mut().quest_store.slots[0].state = SLOT_COMPLETE | SLOT_FAILED;
         assert_eq!(is_complete(&s), Some(-1));
-        assert_eq!(s.model().poi_objective_mask(50), 0);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
     }
 
     #[test]
@@ -3594,12 +3594,12 @@ mod tests {
         seat(&mut s, &[(50, event, slot(50, 0, SLOT_COMPLETE))]);
         s.set_faction_standings([(72, 3000)].into());
         s.set_money(99);
-        assert_eq!(s.model().poi_objective_mask(50), 0);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
         s.set_money(100);
         s.set_faction_standings([(72, 2999)].into());
-        assert_eq!(s.model().poi_objective_mask(50), 0);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
         s.set_faction_standings([(72, 3000)].into());
-        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
     }
 
     #[test]
@@ -3608,16 +3608,16 @@ mod tests {
         let bare = record("Speak to the giver", 1, 12, "Fixture");
         seat(&mut s, &[(50, bare, slot(50, 0, 0))]);
         assert_eq!(is_complete(&s), None, "journal requires an objective");
-        assert_eq!(s.model().poi_objective_mask(50), u32::MAX);
+        assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
         s.model_mut().quest_store.latched.insert(50);
         assert_eq!(
-            s.model().poi_objective_mask(50),
+            s.model_ref().poi_objective_mask(50),
             0,
             "expired is not a turn-in"
         );
         s.model_mut().quest_store.latched.clear();
         s.set_quest_log_player(false);
-        assert_eq!(s.model().poi_objective_mask(50), 0, "no active player");
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0, "no active player");
     }
 
     #[test]
