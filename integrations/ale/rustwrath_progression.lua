@@ -10,7 +10,7 @@ so a player never learns their tier, their level cap, or what opens the next one
   - announces a new tier when the module rewards one of those quests (chat line plus the
     centre-screen notice). Rewards in the first seconds after login are the module's own
     login fix-ups (starting tier, death knights, excluded bot accounts) and are not announced.
-  - optional solo dungeon gates (SOLO_GATES, below; off until the owner picks them): a dungeon's
+  - solo dungeon gates (SOLO_GATES, below; owner chose them 2026-12-10): a dungeon's
     last boss records a tier the same way the module does.
 It reads and writes only the quest state the module already keeps, so it can never disagree
 with it. Check: `python integrations/ale/audit/progression_test.py` (lupa, no worldserver).
@@ -30,13 +30,13 @@ local EV = {
     PLAYER_ON_COMPLETE_QUEST = 54,
 }
 
--- Solo dungeon gates (proposal of 2026-12-10, OFF until the owner picks it). A five-player
+-- Solo dungeon gates (owner chose them on 2026-12-10). A five-player
 -- dungeon's last boss also advances the tier, so a solo player is not held at 60/70 by 40- and
 -- 25-player raids. The module cannot do this from config: it counts only kills above elite rank
 -- (`OnPlayerCreatureKill`), and these bosses are rank 1. Raid bosses keep working as before.
 -- Tiers 4-5 (the Ahn'Qiraj gong quests) and 7->8 ("Into the Breach") stay quests: they are
 -- soloable. Wrath tiers 14-18 lie past the last level cap and stay with the raids.
-local SOLO_GATES = false
+local SOLO_GATES = true
 -- [creature entry] = { tier it gives, who and where }. Entries and ranks checked against the
 -- core's base creature_template (all rank 1, levels 56-72).
 local GATE_BOSSES = {
