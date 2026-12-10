@@ -121,3 +121,13 @@ Built as planned (items 1-3). Deviations from the design note:
   look buttons and the greeting, so the layout holds.
 - Text: the dead-click line now reads `Gossip: <NPC> did not answer "<label>" (option N).` (it said
   "to available 1" for a quest row); the "Search" hint hides while the box has the cursor.
+
+## Long labels (round 3 follow-up, reported by the gossip-scroll session)
+
+- A row's label had only LEFT/RIGHT anchors and no authored size, so the engine measured it on one
+  line (no `wrap_width`) and a long label (weapon-skill stones, ~60 characters) ran past the row.
+  Each label now has an authored width (`WIDTH - 112`) and the row's height at every render, which
+  arms the stock ellipsis truncate (`ui_text` gate `0x771ec0`: width plus height): one line, cut
+  with an ellipsis, the whole label in the row's tooltip.
+- The "..." (waiting) and "(no response)" marks now lead the label, so the ellipsis cannot hide
+  them.

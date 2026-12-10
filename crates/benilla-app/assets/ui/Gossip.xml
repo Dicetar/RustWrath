@@ -30,6 +30,8 @@
         end
 
         local WIDTH = 384
+        -- A row is WIDTH - 72 wide; its label starts 40 in (number, then icon).
+        local LABEL_W = WIDTH - 112
         local MIN_H, MAX_H, DEFAULT_H = 320, 1000, 512
         local MIN_FONT, MAX_FONT, DEFAULT_FONT = 11, 20, 14
         local RESPONSE_WAIT = 1.0
@@ -358,7 +360,9 @@
             b.num:SetJustifyH("RIGHT")
             b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
             b.text:SetPoint("LEFT", b, "LEFT", 40, 0)
-            b.text:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+            -- An authored width and height (set at each render): the label stays one line inside
+            -- its row and a long one ends in an ellipsis, as stock; the tooltip has the whole.
+            b.text:SetWidth(LABEL_W)
             b.text:SetJustifyH("LEFT")
             b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
             b:SetScript("OnClick", function()
@@ -421,6 +425,8 @@
                 b:ClearAllPoints()
                 b:SetPoint("TOPLEFT", scroll, "TOPLEFT", 0, -(i - 1) * h)
                 b.text:SetFont(FONT, S.font)
+                b.text:SetWidth(LABEL_W)
+                b.text:SetHeight(h)
                 b.num:SetFont(FONT, math.max(S.font - 2, 9))
                 b.icon:SetWidth(math.min(S.font + 2, 18))
                 b.icon:SetHeight(math.min(S.font + 2, 18))
@@ -434,10 +440,11 @@
                         b.icon:Hide()
                     else
                         local label = e.label
+                        -- Marks go first: a long label ends in the ellipsis, which would hide them.
                         if pending and pending.entry == e then
-                            label = label .. DIM .. " ...|r"
+                            label = DIM .. "...|r " .. label
                         elseif M.dead[e.kind .. e.index] then
-                            label = label .. " " .. RED .. "(no response)|r"
+                            label = RED .. "(no response)|r " .. label
                         end
                         b.text:SetText(label)
                         if #M.numbered < MAX_KEYS then
