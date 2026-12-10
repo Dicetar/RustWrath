@@ -1,5 +1,7 @@
 # 16 — Real session to native receiver
 
+**Status (2026-12-10):** the receiver test frame defect is fixed on `fix/16-receiver-test-frame` (the store case passed a wire frame to `Observation.from_mapping` and moved the position timestamp); all four receiver cases pass under an ad-hoc pytest stub. Receiver handshake/store acceptance with a real receiver run remains owner work.
+
 **Status (2026-12-04 audit):** Partly done — GLM's bridge wiring is committed at `827ce851`, the Wrath feed adapter is in `crates/benilla-app/src/wrath.rs`, and the Python receiver/store/context code exists. Receiver handshake/store acceptance, stale rejection and disconnect invalidation are unrun (`docs/convergence/glm-producer.md`: receiver exercised = NO).
 
 **Status:** ready-for-agent
