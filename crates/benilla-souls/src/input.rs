@@ -518,8 +518,23 @@ fn left_action(kit: &Kit, running: Option<ActionId>, power_stance: bool) -> Opti
         .or_else(|| kit_row(kit, second))
 }
 
-/// Whether the running action is a dodge inside its i-frames.
-pub(super) fn in_iframes(playback: &CombatPlaybackState, profiles: &CombatProfiles) -> bool {
+/// Whether the running action is a dodge inside its i-frames. The kit's `Parry` is Dodge-kind
+/// but no dodge: it shields only inside its parry window ([`in_parry_window`]), so it is skipped
+/// here ([`dodge_shields`]).
+pub(super) fn in_iframes(
+    kit: Option<&Kit>,
+    playback: &CombatPlaybackState,
+    profiles: &CombatProfiles,
+) -> bool {
+    dodge_active(playback, profiles)
+        && dodge_shields(
+            kit.and_then(|kit| running_action(kit, playback))
+                .map(|(_, action, _)| action.name.as_str()),
+        )
+}
+
+/// Whether the running action is Dodge-kind and in its i-frames (the `Parry` too).
+fn dodge_active(playback: &CombatPlaybackState, profiles: &CombatProfiles) -> bool {
     let dodge = playback
         .engine
         .as_ref()
@@ -529,8 +544,30 @@ pub(super) fn in_iframes(playback: &CombatPlaybackState, profiles: &CombatProfil
     dodge && playback.phase(profiles) == Some(ActionPhase::Active)
 }
 
+/// Whether a Dodge-kind action named `name` (None: not known) shields as a dodge in its
+/// i-frames: every one but the kit's `Parry` (owner, 2026-12-10: "parry only").
+pub(super) fn dodge_shields(name: Option<&str>) -> bool {
+    name != Some("Parry")
+}
+
+/// What a hit meets in the running action: `(dodged, parried)`. `dodge_active` is a Dodge-kind
+/// action in its i-frames; `running` the kit row and frame. With `parry` off the `Parry` row is a
+/// plain animation.
+pub(super) fn shields(
+    iframes: bool,
+    parry: bool,
+    dodge_active: bool,
+    running: Option<(&KitAction, Milli)>,
+) -> (bool, bool) {
+    let dodged =
+        iframes && dodge_active && dodge_shields(running.map(|(action, _)| action.name.as_str()));
+    let parried = parry && running.is_some_and(|(action, frame)| parry_open(action, frame));
+    (dodged, parried)
+}
+
 /// The share of the kit's `iframes` row a `Parry` is active for. A parry is a read, not a
-/// default: the window is cut so a mistimed press is a commitment, where a dodge keeps its row.
+/// default: the window is cut so a mistimed press is a commitment, and past it a hit lands (the
+/// `Parry` gives no dodge i-frames, [`dodge_shields`]), where a dodge keeps its row.
 pub(super) const PARRY_WINDOW_SHARE: f32 = 0.65;
 
 /// The kit's `iframes` row cut to [`PARRY_WINDOW_SHARE`], starting where the row starts.
@@ -543,12 +580,15 @@ pub(super) fn parry_window((from, to): (Milli, Milli)) -> (Milli, Milli) {
 /// [`PARRY_WINDOW_SHARE`]): a hit there is deflected, and an enemy strike judged there is a parry
 /// ([`super::server`]).
 pub(super) fn in_parry_window(kit: &Kit, playback: &CombatPlaybackState) -> bool {
-    running_action(kit, playback).is_some_and(|(_, action, frame)| {
-        action.name == "Parry"
-            && action
-                .iframes
-                .is_some_and(|window| in_window(frame, parry_window(window)))
-    })
+    running_action(kit, playback).is_some_and(|(_, action, frame)| parry_open(action, frame))
+}
+
+/// Whether `action` at `frame` is the kit's `Parry` inside its window.
+pub(super) fn parry_open(action: &KitAction, frame: Milli) -> bool {
+    action.name == "Parry"
+        && action
+            .iframes
+            .is_some_and(|window| in_window(frame, parry_window(window)))
 }
 
 /// The grip switch, as Elden Ring's: any weapon in one hand or in both.
@@ -1378,9 +1418,16 @@ pub(super) fn souls_input(
     }
 
     // What shields the prediction from the next landed hit.
+    let (dodged, parried) = shields(
+        features.iframes,
+        features.parry,
+        dodge_active(&playback, &profiles),
+        kit_now
+            .and_then(|kit| running_action(kit, &playback))
+            .map(|(_, action, frame)| (action, frame)),
+    );
     let defense = Defense {
-        iframes: (features.iframes && in_iframes(&playback, &profiles))
-            || (features.parry && kit_now.is_some_and(|kit| in_parry_window(kit, &playback))),
+        iframes: dodged || parried,
         guarding: souls.guarding,
         poised: features.poise,
     };
@@ -1761,6 +1808,48 @@ mod tests {
         assert_eq!(melee_cancel_open(&roll, Milli(20_000), 0.5), None);
         let hitless = action(3, "Parry", ActionKind::MeleeLight, None);
         assert_eq!(melee_cancel_open(&hitless, Milli(20_000), 0.5), None);
+    }
+
+    /// The `Parry` shields only inside its window (the first 65 % of its `iframes` row): the late
+    /// 35 % takes the hit, and with the parry feature off it shields nothing. A roll keeps its
+    /// whole row.
+    #[test]
+    fn a_parry_shields_only_in_its_window() {
+        let mut parry = action(3, "Parry", ActionKind::Dodge, None);
+        parry.iframes = Some((Milli(2_000), Milli(12_000)));
+        // The window is 2.0 .. 8.5.
+        let at = |frame: i32, iframes: bool, on: bool| {
+            shields(iframes, on, true, Some((&parry, Milli(frame))))
+        };
+        assert_eq!(
+            at(5_000, true, true),
+            (false, true),
+            "in the window: parried"
+        );
+        assert_eq!(at(8_500, true, true), (false, false), "the late 35 %: hit");
+        assert_eq!(at(11_000, true, true), (false, false), "still hit");
+        assert_eq!(
+            at(5_000, true, false),
+            (false, false),
+            "parry off: a plain animation"
+        );
+        assert_eq!(at(11_000, true, false), (false, false));
+        let mut roll = action(2, "RollFront", ActionKind::Dodge, None);
+        roll.iframes = Some((Milli(2_000), Milli(12_000)));
+        assert_eq!(
+            shields(true, true, true, Some((&roll, Milli(11_000)))),
+            (true, false),
+            "a roll dodges its whole row"
+        );
+        assert_eq!(
+            shields(false, true, true, Some((&roll, Milli(5_000)))),
+            (false, false)
+        );
+        assert!(
+            dodge_shields(None),
+            "a dodge with no kit row known still dodges"
+        );
+        assert!(!dodge_shields(Some("Parry")));
     }
 
     /// A dodge pressed before a recovery's cancel window waits for it and then ends the

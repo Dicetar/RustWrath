@@ -1285,7 +1285,7 @@ pub(super) fn drive_link(
     }
 
     // Judge our strikes just after the end of their windup, and lay out the HUD's bars.
-    let dodging_now = config.features.iframes && in_iframes(&playback, &profiles);
+    let dodging_now = config.features.iframes && in_iframes(kit_now, &playback, &profiles);
     link.iframes_span = track_iframes(link.iframes_span, dodging_now, t);
     let iframes_span = link.iframes_span;
     let parrying_now =
