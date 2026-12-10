@@ -388,4 +388,66 @@ panel.on_click(wanderer, 1, "slot")
 panel.on_click(wanderer, 1000, "spell")
 check("panel_click_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
 
+-- Bolts (2026-12-10): a harmful spell with nobody to take it flies as a projectile, as a wand's
+-- shot. FREE charges its cost and cooldown when it is loosed; HIT lands the spell on what it struck.
+SPELLS[116] = { name = "Frostbolt", mask = 0x2 }
+SPELLS[2062] = { name = "Heal", mask = 0x2, positive = true }
+local foe = { GetGUID = function() return "Creature-77" end, IsAlive = function() return true end }
+local function bolter(guid, opts)
+    local p = player(guid, opts)
+    p._power, p._cds, p._casts, p._alive = { [0] = opts.mana or 100 }, {}, {}, true
+    function p.IsAlive(self) return self._alive end
+    function p.GetPower(self, t) return self._power[t] or 0 end
+    function p.ModifyPower(self, d, t) self._power[t] = (self._power[t] or 0) + d end
+    function p.HasSpellCooldown(self, id) return self._cds[id] ~= nil end
+    function p.AddSpellCooldown(self, id, ms) self._cds[id] = ms end
+    function p.GetUnfriendlyUnitsInRange() return { foe } end
+    function p.CastSpell(self, target, id, triggered)
+        self._casts[#self._casts + 1] = { target = target, id = id, triggered = triggered }
+    end
+    return p
+end
+local function staff_caster(guid, mana)
+    local p = bolter(guid, { gear = { [MAIN] = item(100, 2, 10, 5000 + guid) },
+        spells = { [116] = true, [2062] = true }, mana = mana })
+    C.set_slot(p, 1, 116)
+    C.set_slot(p, 2, 2062)
+    return p
+end
+
+local bolt = staff_caster(50, 100)
+addon(30, bolt, 7, "RWCAST", "FREE\t116\t4043309073\t30\t0\t8000", bolt)
+local charged = bolt._power[0] == 70 and bolt._cds[116] == 8000
+addon(30, bolt, 7, "RWCAST", "HIT\t4043309073\tCreature-77", bolt)
+local landed = #bolt._casts == 1 and bolt._casts[1].target == foe and bolt._casts[1].id == 116
+    and bolt._casts[1].triggered == true
+addon(30, bolt, 7, "RWCAST", "HIT\t4043309073\tCreature-77", bolt)
+check("bolt_is_charged_and_lands_once", charged and landed and #bolt._casts == 1)
+
+local stray = staff_caster(51, 100)
+addon(30, stray, 7, "RWCAST", "HIT\t4043309074\tCreature-77", stray)
+check("bolt_hit_needs_its_loosing", #stray._casts == 0)
+
+local poor = staff_caster(52, 10)
+addon(30, poor, 7, "RWCAST", "FREE\t116\t4043309075\t30\t0\t0", poor)
+addon(30, poor, 7, "RWCAST", "HIT\t4043309075\tCreature-77", poor)
+check("bolt_refused_without_power", poor._power[0] == 10 and #poor._casts == 0)
+
+local cooling = staff_caster(53, 100)
+cooling._cds[116] = 5000
+addon(30, cooling, 7, "RWCAST", "FREE\t116\t4043309076\t30\t0\t0", cooling)
+addon(30, cooling, 7, "RWCAST", "HIT\t4043309076\tCreature-77", cooling)
+check("bolt_refused_on_cooldown", cooling._power[0] == 100 and #cooling._casts == 0)
+
+local odd = staff_caster(54, 100)
+addon(30, odd, 7, "RWCAST", "FREE\t133\t4043309077\t0\t0\t0", odd)   -- not slotted
+addon(30, odd, 7, "RWCAST", "FREE\t2062\t4043309078\t0\t0\t0", odd)  -- not harmful
+addon(30, odd, 7, "RWCAST", "HIT\t4043309077\tCreature-77", odd)
+addon(30, odd, 7, "RWCAST", "HIT\t4043309078\tCreature-77", odd)
+local unarmed = bolter(55, { spells = { [116] = true } })
+C.set_slot(unarmed, 1, 116)
+addon(30, unarmed, 7, "RWCAST", "FREE\t116\t4043309079\t0\t0\t0", unarmed)
+addon(30, unarmed, 7, "RWCAST", "HIT\t4043309079\tCreature-77", unarmed)
+check("bolt_only_a_slotted_harmful_spell_from_a_catalyst", #odd._casts == 0 and #unarmed._casts == 0)
+
 return table.concat(out, "\n")

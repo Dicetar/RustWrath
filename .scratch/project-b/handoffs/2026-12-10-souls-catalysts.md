@@ -49,6 +49,26 @@ the owner 2026-12-09). Plan: `docs/superpowers/plans/2026-12-10-souls-catalysts-
   stock cast animation plays as the server sends it.
 - The ground point for `g` spells with no lock or target uses the scenery ray (45 yards).
 
+## Bolts: casts with nobody to take them (2026-12-10, owner)
+
+"Casts with no unit target is just ranged projectile shots as with firing a wand." The owner chose
+the true projectile over a stock cast at the aim point.
+
+- Client (`catalyst.rs`): a harmful slotted spell with no lock, hostile target or hip pick starts a
+  bolt cast. Cost, cast time, cooldown, GCD, speed and range come off the client's spell data
+  (`bolts::SpellBoltData`). At release it is loosed along the camera line as an unguided arrow
+  (`ranged::claim_arrow`, flown by `ranged::arrow_flight`) with the spell's own missile
+  (`bolts::fly_spell_bolt`), and `FREE` goes to the server. A body strike sends `HIT`; the
+  landing cast's GO is noted so it flies no second missile (`bolts::take_spell_bolt_go`).
+- Server (`rustwrath_souls_catalysts.lua`): `FREE` checks and charges (ModifyPower,
+  AddSpellCooldown); `HIT` casts the spell triggered on the struck enemy. Lua tests: 35 pass.
+- Rough: the client is trusted on the cost and cooldown numbers (the server Lua cannot read them).
+  The landing cast still waits its own flight time from the caster (distance over the spell's
+  speed), so the damage lands a little after the bolt strikes; an instant-hit triggered cast
+  needs a C++ batch. No precast pose or sound during the bolt's cast time and no cast bar. A
+  bolt striking scenery just ends (no impact effect there). Spells with no missile model fly
+  nothing visible. None of it seen in game; needs a client rebuild.
+
 ## Polish pass (2026-12-10, after batch 2)
 
 - The spell cycle key is `T` (was Mouse4, which the weapon skills took). Claimed while the ER
