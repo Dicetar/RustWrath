@@ -130,6 +130,12 @@ source-only: no cargo was run (the rules forbid it), so it is not compiled here.
   fish it clicks (no press arrives, the design's escape row).
 - `M.now()` is `GetCurrTime()`, milliseconds since the server started as a uint32; the press
   window compares two of them, so the one wrap in ~49.7 days could turn one click into an escape.
+- `crates/benilla-app/src/ui_script/shipped_xml_tests.rs::the_layer_does_not_grow` (an `#[ignore]`d
+  test that already fails on main) keeps a hard-coded `LAYER` list that now lacks `Fishing.xml`.
+  The ticket allows only the `wrath.rs` Rust change, so it was left alone; whoever next works on
+  that test adds `"Fishing.xml"` after `"Forge.xml"` with its reason line.
+- rustfmt/cargo were not run here (the rules forbid cargo); the `wrath.rs` edit is source-only and
+  its test was not executed, only the prefix list and one assertion read through.
 
 ## In-game checks for the owner
 
