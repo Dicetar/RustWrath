@@ -29,8 +29,7 @@
 //!
 //! `IsUnitOnQuest` reads a unit's quest-log window off its snapshot ([`super::UnitState`]).
 //!
-//! Not built: 12340's intermediate drop-item ids (the decoder maps the six required/collect items
-//! into the donor's four objective slots and has no slot for the drop item itself).
+//! Not built: 12340's intermediate drop-item ids. Required collect items retain all six slots.
 //!
 //! The 3.3.5 watch frame's extra verbs (`GetQuestWatchIndex`, `GetQuestSortIndex`,
 //! `ShiftQuestWatches`, `SortQuestWatches`, `GetQuestLogCompletionText`,
@@ -64,12 +63,12 @@ const GO_OBJECTIVE_BIT: u32 = 0x8000_0000;
 /// because a blank looks like a nameless objective.
 const NAME_PLACEHOLDER: &str = "...";
 
-/// One `PLAYER_QUEST_LOG` slot as the descriptor holds it: the quest id, the four 6-bit counters
+/// One `PLAYER_QUEST_LOG` slot: the quest id, four 16-bit Wrath counters (donor 6-bit values widen)
 /// and the state byte of the second dword, and the deadline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuestSlotView {
     pub quest_id: u32,
-    pub counters: [u8; 4],
+    pub counters: [u16; 4],
     /// Bit 0 complete, bit 1 failed.
     pub state: u8,
     /// The deadline in unix seconds (`time(nullptr) + limitTime`, vmangos `Player::AddQuest`), 0
@@ -100,6 +99,10 @@ pub struct QuestRecordView {
     /// Wrath's suggested party size and daily-quest flag from the query template.
     pub suggested_players: u32,
     pub xp_difficulty: u32,
+    /// Required PvP kills; the first server quest counter supplies progress.
+    pub required_player_kills: u32,
+    /// Full six-slot Wrath collect block; donor fixtures use their objective quads.
+    pub required_items: Vec<(u32, u32)>,
     pub daily: bool,
     /// The template's `ZoneOrSort`, the header group (`[template+0xc]`, `0x4de6de`).
     pub zone_or_sort: i32,
@@ -149,6 +152,17 @@ pub struct QuestRecordView {
     pub reward_title: u32,
     pub reward_title_name: Option<String>,
     pub reward_factions: Vec<(u32, i32)>,
+}
+
+/// Collect slots preserve their wire positions for POI objective indices 4..9.
+fn collect_items(record: &QuestRecordView) -> impl Iterator<Item = (u32, u32)> + '_ {
+    record.required_items.iter().copied().chain(
+        record
+            .objectives
+            .iter()
+            .filter(move |_| record.required_items.is_empty())
+            .map(|o| (o.item_id, o.item_count)),
+    )
 }
 
 /// One row of the display list `0xbb71c0`: a header, or a quest and its slot (`+0x4`).
@@ -543,10 +557,8 @@ fn turn_in_passes(
     if !model.quest_store.player || slot.state & SLOT_FAILED != 0 {
         return false;
     }
-    let any_objective = record
-        .objectives
-        .iter()
-        .any(|o| o.creature_or_go != 0 || o.item_id != 0);
+    let any_objective = record.objectives.iter().any(|o| o.creature_or_go != 0)
+        || collect_items(record).any(|(id, _)| id != 0);
     // 12340 IsQuestCompleteEx (0x005E0EA0): money-only daily/repeatable hand-ins are
     // constraints too. The POI caller passes a2=0 so an objective-free quest can turn in.
     if require_objective
@@ -554,6 +566,7 @@ fn turn_in_passes(
         && record.rep_min.0 == 0
         && record.rep_max.0 == 0
         && !any_objective
+        && record.required_player_kills == 0
         && (!model.is_wrath() || (record.required_money == 0 && record.reward_money == 0))
     {
         return false;
@@ -574,12 +587,15 @@ fn turn_in_passes(
         return false;
     }
     let store = &model.quest_store;
-    record.objectives.iter().enumerate().all(|(i, o)| {
-        (o.creature_or_go == 0 || u32::from(slot.counters[i]) >= o.required_count)
-            && (o.item_id == 0
-                || store.held.get(&o.item_id).copied().unwrap_or(0) as i64
-                    >= i64::from(o.item_count as i32))
-    })
+    u32::from(slot.counters[0]) >= record.required_player_kills
+        && record
+            .objectives
+            .iter()
+            .enumerate()
+            .all(|(i, o)| o.creature_or_go == 0 || u32::from(slot.counters[i]) >= o.required_count)
+        && collect_items(record).all(|(id, count)| {
+            id == 0 || store.held.get(&id).copied().unwrap_or(0) as i64 >= i64::from(count as i32)
+        })
 }
 
 /// The visible rows' count, `GetNumQuestLogEntries`'s first return (`[0xbb7490]`).
@@ -658,7 +674,9 @@ impl Model {
             if o.creature_or_go != 0 && u32::from(slot.counters[i]) < o.required_count {
                 mask |= 1 << i;
             }
-            if o.item_id != 0 && held(o.item_id) < o.item_count {
+        }
+        for (i, (id, count)) in collect_items(record).enumerate() {
+            if id != 0 && held(id) < count {
                 mask |= 1 << (i + 4);
             }
         }
@@ -766,6 +784,7 @@ enum Line {
     Event,
     Creature(usize),
     Item(usize),
+    Player,
     Reputation,
 }
 
@@ -777,21 +796,21 @@ fn lines(record: &QuestRecordView) -> impl Iterator<Item = Line> + '_ {
         .enumerate()
         .filter(|(_, o)| o.creature_or_go != 0)
         .map(|(i, _)| Line::Creature(i));
-    let items = record
-        .objectives
-        .iter()
+    let items = collect_items(record)
         .enumerate()
-        .filter(|(_, o)| {
+        .filter(|(_, (id, count))| {
             // `0x4e04fa`: a collect item is a line unless it is the quest's own starting item
             // held for one; a stack of two or more is still a line.
-            (o.item_id as i32) > 0 && (o.item_id != record.src_item_id || o.item_count > 1)
+            (*id as i32) > 0 && (*id != record.src_item_id || *count > 1)
         })
         .map(|(i, _)| Line::Item(i));
     let reputation = (record.rep_min.0 != 0).then_some(Line::Reputation);
+    let players = (record.required_player_kills != 0).then_some(Line::Player);
     event
         .into_iter()
         .chain(creatures)
         .chain(items)
+        .chain(players)
         .chain(reputation)
 }
 
@@ -841,6 +860,10 @@ fn leaderboard_values(lua: &Lua, parts: Option<LineParts>) -> mlua::Result<Multi
                 ],
             )
         }
+        LineText::Players { current, required } => fill(
+            &template("QUEST_PLAYERS_KILLED"),
+            &[Arg::D(i64::from(*current)), Arg::D(i64::from(*required))],
+        ),
     };
     Ok(MultiValue::from_vec(vec![
         Value::String(lua.create_string(&text)?),
@@ -890,6 +913,10 @@ fn standing_rank(standing: i32) -> u8 {
 enum LineText {
     /// The text as it is, under no format key (`0x4e0289`).
     Raw(String),
+    Players {
+        current: u32,
+        required: u32,
+    },
     /// `key` filled with the name and the two counts.
     Count {
         key: &'static str,
@@ -931,7 +958,7 @@ impl LineParts {
 
 /// Line `line` (1-based) of row `index`, read at the call. The event line is the end text,
 /// finished by the slot's complete bit alone (`test byte [slot+7],1`, `0x4e02a2`). A creature line
-/// takes the slot's 6-bit counter (`0x4e0302`); its override text is the name under
+/// takes the slot's counter (6-bit donor, 16-bit Wrath); its override text is the name under
 /// `QUEST_OBJECTS_FOUND` (`0x4e03e1`), else a GameObject's key is that one too (`0x4e031e`, its
 /// entry cleared of the top bit and looked up in the GameObject cache) and a creature's
 /// `QUEST_MONSTERS_KILLED` with its name looked up (`0x4e0461`). An item line holds the
@@ -942,6 +969,17 @@ fn line_parts(model: &mut Model, index: usize, line: usize) -> Option<LineParts>
     let (is_creature, o, counter) = {
         let (record, slot) = model.quest_row_parts(index)?;
         let (is_creature, i) = match line_at(record, line)? {
+            Line::Player => {
+                let current = u32::from(slot.counters[0]);
+                return Some(LineParts {
+                    text: LineText::Players {
+                        current,
+                        required: record.required_player_kills,
+                    },
+                    kind: "player",
+                    finished: current >= record.required_player_kills,
+                });
+            }
             Line::Event => {
                 return Some(LineParts {
                     text: LineText::Raw(record.end_text.clone()),
@@ -970,14 +1008,20 @@ fn line_parts(model: &mut Model, index: usize, line: usize) -> Option<LineParts>
             Line::Creature(i) => (true, i),
             Line::Item(i) => (false, i),
         };
-        let o = &record.objectives[i];
-        // The override text only names a creature line.
-        let text = is_creature && !o.text.is_empty();
-        let o = QuestObjectiveView {
-            text: if text { o.text.clone() } else { String::new() },
-            ..*o
-        };
-        (is_creature, o, slot.counters[i])
+        if is_creature {
+            (true, record.objectives[i].clone(), slot.counters[i])
+        } else {
+            let (item_id, item_count) = collect_items(record).nth(i)?;
+            (
+                false,
+                QuestObjectiveView {
+                    item_id,
+                    item_count,
+                    ..Default::default()
+                },
+                0,
+            )
+        }
     };
     if is_creature {
         let req = o.required_count;
@@ -1262,7 +1306,7 @@ impl super::UiScript {
                     && store
                         .records
                         .get(&row.quest_id)
-                        .is_some_and(|r| r.objectives.iter().any(|o| o.item_id == item_id))
+                        .is_some_and(|r| collect_items(r).any(|(id, _)| id == item_id))
             })
         };
         if needed {
@@ -1450,19 +1494,20 @@ fn abandon_items(model: &Model) -> Vec<String> {
     let Some(record) = (mark != 0).then(|| store.records.get(&mark)).flatten() else {
         return Vec::new();
     };
-    let mut kept: [u32; 4] = std::array::from_fn(|i| {
-        let id = record.objectives[i].item_id;
-        let held = store.held.get(&id).copied().unwrap_or(0) as i32;
-        let quest_item = model
-            .item_templates
-            .get(&id)
-            .is_some_and(|t| matches!(t.bonding, 4 | 5));
-        if (id as i32) > 0 && held > 0 && quest_item {
-            id
-        } else {
-            0
-        }
-    });
+    let mut kept: Vec<u32> = collect_items(record)
+        .map(|(id, _)| {
+            let held = store.held.get(&id).copied().unwrap_or(0) as i32;
+            let quest_item = model
+                .item_templates
+                .get(&id)
+                .is_some_and(|t| matches!(t.bonding, 4 | 5));
+            if (id as i32) > 0 && held > 0 && quest_item {
+                id
+            } else {
+                0
+            }
+        })
+        .collect();
     for row in &model.quest_log.entries {
         if row.is_header || row.quest_id == mark {
             continue;
@@ -1470,9 +1515,9 @@ fn abandon_items(model: &Model) -> Vec<String> {
         let Some(other) = store.records.get(&row.quest_id) else {
             continue;
         };
-        for o in &other.objectives {
+        for (id, _) in collect_items(other) {
             for k in kept.iter_mut() {
-                if (o.item_id as i32) > 0 && o.item_id == *k {
+                if (id as i32) > 0 && id == *k {
                     *k = 0;
                 }
             }
@@ -2623,7 +2668,7 @@ pub(crate) mod fixture {
     pub(crate) fn slot(quest_id: u32, counter: u8, state: u8) -> QuestSlotView {
         QuestSlotView {
             quest_id,
-            counters: [counter, 0, 0, 0],
+            counters: [u16::from(counter), 0, 0, 0],
             state,
             timer: 0,
         }
@@ -2658,11 +2703,12 @@ mod detail_tests;
 mod tests {
     use super::fixture::{collect, kill, record, seat, slot};
     use super::{
-        QuestObjectiveView, QuestRecordView, QuestSlotView, QUEST_LOG_SLOTS, SLOT_COMPLETE,
+        Line, QuestObjectiveView, QuestRecordView, QuestSlotView, QUEST_LOG_SLOTS, SLOT_COMPLETE,
         SLOT_FAILED,
     };
     use crate::script::tick::heard;
     use crate::script::{ItemTemplateView, UiScript};
+    use std::collections::HashMap;
 
     const VERMIN: u32 = 6;
     const WORKER: u32 = 257;
@@ -3549,6 +3595,113 @@ mod tests {
             "local t = {{ GetQuestLogTitle(2) }} return t[{index}]"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn wrath_pvp_leaderboard_and_completion_use_the_server_player_counter() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        s.run("QUEST_PLAYERS_KILLED = 'Players slain: %d/%d'")
+            .unwrap();
+        let mut pvp = record("PvP objective", 1, 12, "Fixture");
+        pvp.required_player_kills = 70;
+        seat(&mut s, &[(50, pvp, slot(50, 0, SLOT_COMPLETE))]);
+        assert_eq!(
+            s.eval::<u32>("return GetNumQuestLeaderBoards(2)").unwrap(),
+            1
+        );
+        assert_eq!(
+            is_complete(&s),
+            None,
+            "complete bit does not manufacture PvP credit"
+        );
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
+        for (count, expected) in [(63u16, None), (70, Some(1)), (65535, Some(1))] {
+            s.model_mut().quest_store.slots[0].counters[0] = count;
+            assert_eq!(is_complete(&s), expected);
+            let (text, kind, done): (String, String, Option<i64>) =
+                s.eval("return GetQuestLogLeaderBoard(1, 2)").unwrap();
+            assert_eq!(text, format!("Players slain: {count}/70"));
+            assert_eq!(kind, "player");
+            assert_eq!(done, expected);
+        }
+        s.model_mut().quest_store.slots[0].state = SLOT_FAILED;
+        assert_eq!(is_complete(&s), Some(-1));
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
+    }
+
+    #[test]
+    fn pvp_line_follows_normal_objectives_and_precedes_reputation() {
+        let mut record = record("Mixed", 1, 12, "Fixture");
+        record.end_text = "Event".into();
+        record.objectives[0] = kill(10, 1);
+        record.objectives[1] = collect(20, 1);
+        record.required_items = vec![(0, 0), (20, 1), (0, 0), (0, 0), (0, 0), (21, 1)];
+        record.required_player_kills = 2;
+        record.rep_min = (72, 3000);
+        assert_eq!(
+            super::lines(&record).collect::<Vec<_>>(),
+            [
+                Line::Event,
+                Line::Creature(0),
+                Line::Item(1),
+                Line::Item(5),
+                Line::Player,
+                Line::Reputation
+            ]
+        );
+    }
+
+    #[test]
+    fn all_six_collect_items_gate_completion_and_keep_the_sixth_poi_bit() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        s.run("QUEST_ITEMS_NEEDED = '%s: %d/%d'").unwrap();
+        let mut quest = record("Six requirements", 1, 12, "Fixture");
+        quest.required_items = vec![(900, 1), (901, 1), (902, 1), (903, 1), (904, 1), (905, 2)];
+        quest.required_player_kills = 2;
+        seat(&mut s, &[(50, quest, slot(50, 0, 0))]);
+        s.model_mut().quest_store.slots[0].counters[0] = 2;
+        let mut counts: HashMap<u32, u32> = (900..=905).map(|id| (id, 1)).collect();
+        s.set_quest_item_counts(counts.clone());
+        assert_eq!(
+            s.eval::<u32>("return GetNumQuestLeaderBoards(2)").unwrap(),
+            7
+        );
+        assert_eq!(is_complete(&s), None);
+        assert_eq!(s.model_ref().poi_objective_mask(50), 1 << 9);
+        let (text, kind, done): (String, String, Option<i64>) =
+            s.eval("return GetQuestLogLeaderBoard(6, 2)").unwrap();
+        assert!(text.ends_with(": 1/2"));
+        assert_eq!(kind, "item");
+        assert_eq!(done, None);
+        s.model_mut().quest_store.slots[0].counters[0] = 1;
+        counts.insert(905, 2);
+        s.set_quest_item_counts(counts);
+        assert_eq!(is_complete(&s), None, "player credit still gates turn-in");
+        s.model_mut().quest_store.slots[0].counters[0] = 2;
+        assert_eq!(is_complete(&s), Some(1));
+        assert_eq!(s.model_ref().poi_objective_mask(50), u32::MAX);
+    }
+
+    #[test]
+    fn collect_wire_slots_do_not_depend_on_free_creature_rows() {
+        let mut quest = record("Mixed", 1, 12, "Fixture");
+        for (i, objective) in quest.objectives.iter_mut().enumerate() {
+            *objective = kill(10 + i as u32, 1);
+        }
+        quest.required_items = vec![(0, 0), (900, 1), (0, 0), (0, 0), (901, 1), (902, 1)];
+        assert_eq!(
+            super::lines(&quest).collect::<Vec<_>>(),
+            [
+                Line::Creature(0),
+                Line::Creature(1),
+                Line::Creature(2),
+                Line::Creature(3),
+                Line::Item(1),
+                Line::Item(4),
+                Line::Item(5),
+            ]
+        );
+        assert_eq!(super::poi_line(&quest, 9), Some(7));
     }
 
     #[test]

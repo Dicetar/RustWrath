@@ -7233,6 +7233,8 @@ fn translate_gameplay(
                 quest_type: t.quest_type,
                 suggested_players: t.suggested_players,
                 xp_difficulty: t.xp_difficulty,
+                required_player_kills: t.required_player_kills,
+                required_items: t.required_items,
                 rep_objective_faction: t.rep_objective_faction,
                 rep_objective_value: t.rep_objective_value,
                 opposite_rep_faction: t.opposite_rep_faction,
@@ -14212,9 +14214,9 @@ fn wrath_quest_slots(
         let state = raw.word_or_zero((src + 1) as u16);
         let counts = u64::from(raw.word_or_zero((src + 2) as u16))
             | (u64::from(raw.word_or_zero((src + 3) as u16)) << 32);
-        let mut counters = [0u8; 4];
+        let mut counters = [0u16; 4];
         for (i, counter) in counters.iter_mut().enumerate() {
-            *counter = ((counts >> (i * 16)) & 0xffff).min(63) as u8;
+            *counter = ((counts >> (i * 16)) & 0xffff) as u16;
         }
         QuestSlotView {
             quest_id,
@@ -15265,7 +15267,7 @@ fn wrath_apply_world(world: &mut World) {
                     }
                     let mut packed = u32::from(s.state) << 24;
                     for (i, count) in s.counters.iter().enumerate() {
-                        packed |= u32::from(*count) << (i * 6);
+                        packed |= u32::from((*count).min(63)) << (i * 6);
                     }
                     let dst = 198 + slot * 3;
                     pairs.push((dst as u16, s.quest_id));
@@ -20866,6 +20868,16 @@ mod tests {
         assert_eq!(slots[24].counters, [1, 2, 5, 6]);
         assert_eq!(slots[24].state, 3);
         assert_eq!(slots[24].timer, 777);
+    }
+
+    #[test]
+    fn wrath_quest_counters_preserve_the_full_sixteen_bit_progress() {
+        let mut raw = vec![0u32; 158 + 5];
+        raw[158] = 50;
+        raw[160] = 70 | (65535 << 16);
+        raw[161] = 400 | (900 << 16);
+        let slots = wrath_quest_slots(&crate::wrath_inventory::WrathFieldWindow::from_dense(raw));
+        assert_eq!(slots[0].counters, [70, 65535, 400, 900]);
     }
 
     /// 3.3.5's two-field visible slots feed the 1.12 twelve-dword block: entry at +2, the packed

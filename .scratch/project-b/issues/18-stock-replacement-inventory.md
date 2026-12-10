@@ -8,6 +8,13 @@ unrun. F16 stays PARTIAL: stock FrameXML/reload, taint/lockdown, auto-hide and e
 per-addon owner/receiver check remain open. See the unit-watch handoff and current
 `docs/architecture/addon-api-gaps.md`. Local commits only; no Cargo or CI command.
 
+**Combined source slice (2026-12-10, F10 / issue 26):** `fix/26-quest-objectives`
+supersedes the two local branches recorded below. Required player kills and all six item
+slots coexist through decoding, adapters, completion, POIs and leaderboard. Pre-push test
+imports are corrected; the mixed test now keeps both completion gates and line order.
+Seven Rust cases and the combined wire fixture are unrun; rustfmt only. F10 stays PARTIAL
+with the same denominator and all owner quest/loot/reward/reconnect checks still open.
+
 **Status (2026-12-07 ledger re-check):** Partly done — the fixed 32-row denominator was re-read against `origin/main` `19bfaddd4`: **WORKING 0 · PARTIAL 31 · BROKEN 1** (D03: Spellwright, retired by the owner on 2026-12-05) **· UNKNOWN 0**. Per-row current evidence and the exact missing piece are in "2026-12-07 ledger re-check" below. No acceptance box is checked: no row has owner-recorded visible or receiver evidence.
 
 **Status (2026-12-09, C09):** Aura full-snapshot replacement is fixed at source with a focused reducer test; live aura behavior remains owner-run.
@@ -630,3 +637,15 @@ Recorded for ticket 21's remaining-variant acceptance line. Source read at `orig
 Slime on ADT and Rapids from ADT stay unreachable by the reference's own liquid dispatch, which
 the `LiquidKind` docs already name. Rendered water extent/height/transitions, no-fall-through and
 the base-versus-owner-profile collision/visibility comparison remain owner-run.
+
+### F10 / ticket 26 — PvP objective source slice (local, 2026-12-10)
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Required player-kill objectives | PARTIAL; local source coverage | `fix/26-pvp-objectives` retains the query requirement through protocol/shared/app/UI records, preserves 16-bit Wrath counters, and adds a `player` leaderboard line and completion gate. Four focused cases plus the updated wire-layout fixture are unrun; rustfmt only. Reference: preserved 12340 QuestLog.cpp, IsQuestCompleteEx 0x005E0EA0 and QUEST_PLAYERS_KILLED branch. Owner PvP credit, failure, one reward and reconnect checks remain open. No denominator/status count changes. |
+
+### F10 / ticket 26 — six collect-item slots (local, 2026-12-10)
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Multi-item collection quest variants | PARTIAL; local source coverage | `fix/26-six-item-objectives` retains all six required-item slots independently of four creature objectives. Completion, leaderboard, POI/held counts, toasts and abandon checks consume the full block. Three new cases and the expanded query fixture are unrun; rustfmt only. Reference: preserved 12340 QuestLog.cpp's six-slot collect loops. Owner must verify a real multi-item dungeon/world-event quest, one turn-in/reward and reconnect; instance/event lifecycle remains unproven. Fixed denominator unchanged. |

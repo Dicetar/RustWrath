@@ -68,6 +68,7 @@ end
 -- `max`: top value at level 80 (plain stats) or the top of the range (specials, `lo` the bottom).
 -- `unit`: what one point is worth. `aura`: { aura type, misc value }, `aura2` a second effect.
 -- `unique`: only uniques roll it. `special`: a charm-only special (grand charms and uniques).
+-- `cap`: the most a full pouch counts (grand charms stack; a skill must never cost nothing).
 local MAGIC, ALL_SCHOOLS = 126, 127
 M.STATS = {
     { key = "str", text = "+%d Strength", max = 14, spell = 861030, aura = { 29, 0 } },
@@ -86,16 +87,16 @@ M.STATS = {
     { key = "mp5", text = "+%d Mana per 5 sec.", max = 6, spell = 861042, aura = { 85, 0 } },
     { key = "resist", text = "+%d All Resistances", max = 10, spell = 861043, aura = { 22, MAGIC } },
     { key = "all", text = "+%d All Stats", max = 14, unique = true, adds = { "str", "agi", "sta", "int", "spi" } },
-    { key = "attune_4", text = "+%d%% Magic attunement", special = true, lo = 2, max = 5 },
-    { key = "attune_5", text = "+%d%% Cold attunement", special = true, lo = 2, max = 5 },
-    { key = "attune_6", text = "+%d%% Fire attunement", special = true, lo = 2, max = 5 },
-    { key = "attune_7", text = "+%d%% Sacred attunement", special = true, lo = 2, max = 5 },
-    { key = "attune_8", text = "+%d%% Lightning attunement", special = true, lo = 2, max = 5 },
-    { key = "skill_cost", text = "Weapon skills cost %d%% less mana", special = true, lo = 5, max = 12 },
-    { key = "skill_cooldown", text = "Weapon skill cooldowns %d%% shorter", special = true, lo = 4, max = 10 },
-    { key = "catalyst_find", text = "%d%% more catalysts and Memory Stones from wanderers", special = true, lo = 10, max = 25 },
-    { key = "stance_damage", text = "+%d%% stance damage", special = true, lo = 3, max = 8 },
-    { key = "wanderer_gold", text = "%d%% more gold from wanderers", special = true, lo = 15, max = 40 },
+    { key = "attune_4", text = "+%d%% Magic attunement", special = true, lo = 2, max = 5, cap = 15 },
+    { key = "attune_5", text = "+%d%% Cold attunement", special = true, lo = 2, max = 5, cap = 15 },
+    { key = "attune_6", text = "+%d%% Fire attunement", special = true, lo = 2, max = 5, cap = 15 },
+    { key = "attune_7", text = "+%d%% Sacred attunement", special = true, lo = 2, max = 5, cap = 15 },
+    { key = "attune_8", text = "+%d%% Lightning attunement", special = true, lo = 2, max = 5, cap = 15 },
+    { key = "skill_cost", text = "Weapon skills cost %d%% less mana", special = true, lo = 5, max = 12, cap = 40 },
+    { key = "skill_cooldown", text = "Weapon skill cooldowns %d%% shorter", special = true, lo = 4, max = 10, cap = 30 },
+    { key = "catalyst_find", text = "%d%% more catalysts and Memory Stones from wanderers", special = true, lo = 10, max = 25, cap = 100 },
+    { key = "stance_damage", text = "+%d%% stance damage", special = true, lo = 3, max = 8, cap = 25 },
+    { key = "wanderer_gold", text = "%d%% more gold from wanderers", special = true, lo = 15, max = 40, cap = 150 },
     -- Unique-only effects (2026-12-10, owner: "more unique effects"). Ratings and resistances
     -- scale with level; `flat` ones are percentages that do not.
     { key = "dodge", text = "+%d Dodge Rating", max = 14, unique = true, spell = 861050, aura = { 189, 4 } },
@@ -593,7 +594,14 @@ function M.sum(player)
             end
         end
     end
-    return totals, table.concat(sig, ","), unique, ignored, charms
+    local capped = {}
+    for key, v in pairs(totals) do
+        local cap = M.BY_KEY[key] and M.BY_KEY[key].cap
+        if cap and v > cap then
+            totals[key], capped[key] = cap, true
+        end
+    end
+    return totals, table.concat(sig, ","), unique, ignored, charms, capped
 end
 
 -- Applying ---------------------------------------------------------------------------------------
@@ -690,7 +698,7 @@ function M.give(player, entry, rolls, quiet)
         PENDING[g] = PENDING[g] or {}
         table.insert(PENDING[g], { entry = entry, rolls = rolls })
         player:SendBroadcastMessage(K.TAG .. "No room for " .. name_of(entry)
-            .. ". Make room and type .charms claim.")
+            .. ". Make room and type .charms claim before you log out.")
         return false
     end
     if rolls then
@@ -831,9 +839,10 @@ function M.on_any_kill(player, killed)
     end
 end
 
--- PLAYER_EVENT_ON_GIVE_XP (12): xp_bonus. Returns nothing when unchanged, so other hooks chain.
-local function on_xp(_, player, amount)
-    local pct = player and M.special(player, "xp_bonus") or 0
+-- PLAYER_EVENT_ON_GIVE_XP (12): xp_bonus, on kills only (a victim; quests and exploration have
+-- none). Returns nothing when unchanged, so other hooks chain.
+local function on_xp(_, player, amount, victim)
+    local pct = player and victim and M.special(player, "xp_bonus") or 0
     if pct > 0 and amount and amount > 0 then
         return math.floor(amount * (1 + pct / 100))
     end
@@ -876,7 +885,7 @@ local function say(player, text)
 end
 
 function M.report(player)
-    local totals, _, unique, ignored, charms = M.sum(player)
+    local totals, _, _, ignored, charms, capped = M.sum(player)
     local bag, pouch = M.pouch(player)
     if not bag then
         say(player, "No Charm Pouch in a bag slot: no charm counts.")
@@ -900,7 +909,7 @@ function M.report(player)
     local parts = {}
     for _, s in ipairs(M.STATS) do
         if totals[s.key] and not s.adds then
-            parts[#parts + 1] = M.text(s, totals[s.key])
+            parts[#parts + 1] = M.text(s, totals[s.key]) .. (capped[s.key] and " (most a pouch counts)" or "")
         end
     end
     say(player, "Total: " .. (#parts > 0 and table.concat(parts, ", ") or "nothing"))

@@ -186,10 +186,9 @@ fn item_added_to_quest(
     name: impl FnOnce() -> Option<String>,
 ) -> ItemAdd {
     let Some(need) = template
-        .objectives
-        .iter()
-        .find(|o| o.item_id == item_id)
-        .map(|o| o.item_count)
+        .required_item_pairs()
+        .find(|&(id, _)| id == item_id)
+        .map(|(_, count)| count)
     else {
         return ItemAdd::NotNeeded;
     };
@@ -701,6 +700,8 @@ fn record_view(t: &QuestTemplate, tables: &RecordTables) -> QuestRecordView {
         level: t.level,
         suggested_players: t.suggested_players,
         xp_difficulty: t.xp_difficulty,
+        required_player_kills: t.required_player_kills,
+        required_items: t.required_items.clone(),
         daily: t.flags & 0x1000 != 0,
         zone_or_sort: t.zone_or_sort,
         header,
@@ -780,7 +781,7 @@ pub(crate) fn slot_views(store: &ObjectFields) -> [QuestSlotView; QUEST_LOG_SLOT
             .player_quest_log(slot as u8)
             .map_or_else(QuestSlotView::default, |s| QuestSlotView {
                 quest_id: s.quest_id,
-                counters: s.counters,
+                counters: s.counters.map(u16::from),
                 state: s.state,
                 timer: s.timer,
             })
@@ -1270,9 +1271,8 @@ pub(crate) fn feed_quest_log(
                 .iter()
                 .filter_map(|s| quest_log.templates.get(s.quest_id))
                 .flat_map(|t| {
-                    t.objectives
-                        .iter()
-                        .map(|o| o.item_id)
+                    t.required_item_pairs()
+                        .map(|(id, _)| id)
                         // The watch frame's special item is the template's starting item, not an
                         // objective item; its held count feeds `GetQuestLogSpecialItemInfo`.
                         .chain(std::iter::once(t.src_item_id))
@@ -1531,6 +1531,44 @@ mod tests {
 
     fn none() -> [QuestObjective; 4] {
         std::array::from_fn(|_| obj(0, 0, 0, 0, ""))
+    }
+
+    #[test]
+    fn quest_record_keeps_required_player_kills() {
+        let states = crate::world_state::WorldStates::default();
+        let macros = crate::npc_text::MacroContext {
+            subject: None,
+            states: &states,
+        };
+        let tables = RecordTables {
+            titles: None,
+            headers: None,
+            tags: None,
+            macros: &macros,
+            spells: None,
+            factions: None,
+        };
+        let mut template = quest_template(50, none());
+        template.required_player_kills = 70;
+        assert_eq!(record_view(&template, &tables).required_player_kills, 70);
+    }
+
+    #[test]
+    fn sixth_required_item_uses_the_same_held_count_toast_path() {
+        let mut template = quest_template(50, none());
+        template.required_items = vec![(900, 1), (901, 1), (902, 1), (903, 1), (904, 1), (905, 2)];
+        assert_eq!(
+            item_added_to_quest(&template, 905, 1, || 1, || Some("Sixth item".into())),
+            ItemAdd::Toast(Toast {
+                quest_id: 50,
+                line: ToastLine::Count {
+                    key: "ERR_QUEST_ADD_ITEM_SII",
+                    name: "Sixth item".into(),
+                    cur: 2,
+                    need: 2,
+                }
+            })
+        );
     }
 
     #[test]

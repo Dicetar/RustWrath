@@ -58,6 +58,10 @@ pub struct QuestTemplate {
     pub suggested_players: u32,
     /// Wrath QuestXP.dbc difficulty column; absent on the donor wire.
     pub xp_difficulty: u32,
+    /// Wrath's required PvP player kills; absent from the donor wire.
+    pub required_player_kills: u32,
+    /// Full Wrath collect-item slots, including empty slots; empty on donor records.
+    pub required_items: Vec<(u32, u32)>,
     pub rep_objective_faction: u32,
     pub rep_objective_value: u32,
     /// The faction whose standing must not pass [`Self::opposite_rep_value`] at turn-in
@@ -90,6 +94,18 @@ pub struct QuestTemplate {
     pub details: String,
     pub end_text: String,
     pub objectives: [QuestObjective; QUEST_OBJECTIVES_COUNT as usize],
+}
+
+impl QuestTemplate {
+    /// All required item slots; donor records keep them in their objective quads.
+    pub fn required_item_pairs(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        self.required_items.iter().copied().chain(
+            self.objectives
+                .iter()
+                .filter(move |_| self.required_items.is_empty())
+                .map(|o| (o.item_id, o.item_count)),
+        )
+    }
 }
 
 // ── CMSG encoders ────────────────────────────────────────────────────────────────────────────────
@@ -190,6 +206,8 @@ pub(in crate::messages) fn read_quest_query_response(r: &mut &[u8]) -> io::Resul
         quest_type,
         suggested_players: 0,
         xp_difficulty: 0,
+        required_player_kills: 0,
+        required_items: Vec::new(),
         rep_objective_faction,
         rep_objective_value,
         opposite_rep_faction,
