@@ -1,8 +1,8 @@
 # 2026-12-10 F01 Fishing, the Bite
 
 Branch `feat/f01-fishing-bite`, worktree `D:/Projects/wow/worktrees/f01-fishing-bite`. Local
-commit `b45a9a98f` (the one F01 commit; the integrator merges the local branch, nothing was
-pushed).
+commits `b45a9a98f` (the feature) and `d82650295` (the fixes listed under "Fixes after the first
+commit"; the integrator merges the local branch, nothing was pushed).
 
 ## Server flow, confirmed from source
 
@@ -35,10 +35,14 @@ All of this is read-only; no server was built or run.
   channel (`Unit:InterruptSpell(2)` = CURRENT_CHANNELED_SPELL) and drop the bobber
   (`GameObject:Despawn`).
 - **Finding the bobber without polling everyone.** ALE has no `GetOwner` on GameObject, so
-  the script starts a 500 ms watch only on a Fishing (7620) cast, finds the closest ready
-  bobber with `Player:GetGameObjectsInRange(25, 35591)` + `GameObject:GetLootState() == 1`,
-  and stops the watch when it has rolled a bite or 45 s have passed. Idle players and the
-  ~1500 playerbots get no timer.
+  the script starts a 500 ms watch only on a Fishing (7620) cast from a client whose RustWrath
+  channel is open (`Player:HasRWChannel`, S02-01), finds the closest ready bobber with
+  `Player:GetGameObjectsInRange(40, 35591)` + `GameObject:GetLootState() == 1`, and stops the
+  watch when it has rolled a bite or 45 s have passed. Idle players get no timer. A stock client,
+  a dev boot without the layer (`WOW_STOCK_UI=1`) and the ~1500 playerbots get no Bite at all:
+  they are the clients that cannot show the panel or answer a press, and the bots fish (their
+  `UseBobberAction::Execute` clicks the bobber with `go->Use(bot)`, FishingAction.cpp:464-477),
+  so arming them would have made every bot click an escape.
 
 ## What was done
 
@@ -50,33 +54,61 @@ All of this is read-only; no server was built or run.
 - `M.fine_chance(kind, margin, press)`: margin base (cap 40) + press bonus (nibble 5, tug 10,
   heavy 20 at press 100), 0 below a good press (50).
 - `M.outcome(kind, key, press)`: "fall" / "plain" / "fine" - exactly the design's rows.
-- `M.zone_base(go)`: area first, then zone, from `skill_fishing_base_level`, as
-  `ObjectMgr.cpp:9413` reads it.
+- `M.zone_base(go)`: area first, then zone, from `skill_fishing_base_level`, as the core
+  reads it (`GameObject.cpp:1726-1734`, `ObjectMgr.cpp:9413`). The column is a signed smallint
+  and easy zones are negative (-70 for Elwynn/Durotar/Dun Morogh/Tirisfal, -20 elsewhere), so it
+  is read signed; a wrapped unsigned read gave every starting zone the worst odds and no Fine.
+- `armed(player)`: `Player:HasRWChannel` gates the whole Bite (see the finding above).
 - `M.find_bobber`, `M.watch_tick`, the cast/loot/logout/use/remove hooks and the RWFISH
   addon-message handler; `M.now()` (ALE `GetCurrTime`), `M.random` overridable.
-- Fine fish rows `M.FISH` (6291→862000, 6289→862001, 6308→862002), `M.fine_sql(f)` (the raw
-  row copied by INSERT ... SELECT; name `Fine <name>`, Quality 2, Buy and Sell price x1.5)
-  and the deferred `ensure_fish()` that inserts missing rows and `rw_native_apply`s them.
+- Fine fish rows `M.FISH` (6291→862000, 6289→862001, 6308→862002), `M.fine_sql(f)` (an
+  INSERT ... SELECT that copies every `item_template` column, read from
+  `information_schema.COLUMNS` in the database's order, and writes only the four the grade
+  changes: entry, `Fine Raw <raw fish name>`, Quality 2, Buy and Sell price x1.5 - so the icon,
+  stack, material and use spell come along, as the design's graded-stackables rule says) and the
+  deferred `ensure_fish()` that inserts missing rows and `rw_native_apply`s them.
 
 Client:
 
 - `crates/benilla-app/assets/ui/Fishing.xml` (new): the Bite panel near centre-bottom, the
   kind's word and colour, the press bar sweeping for the window, Hook (H) and Strike (J) keys,
-  Hook and Strike buttons, `/hook` and `/strike`. After a press it stops the bar and says to
-  click the bobber. The keys are captured only while the panel is up (`EnableKeyboard`); the
-  keybindings page lists only engine-dispatched commands, so no binding row was added.
+  Hook and Strike buttons, `/hook` and `/strike`. After a press it stops the bar, says to
+  click the bobber and gives the mouse and the keyboard back (`EnableMouse(false)`,
+  `EnableKeyboard(false)`), so the bobber under the panel can be clicked. The keys are captured
+  only while the panel is up and un-pressed (`EnableKeyboard`); the keybindings page lists only
+  engine-dispatched commands, so no binding row was added.
 - `layer.toc`: one `Fishing.xml` entry after `Forge.xml`.
 - `crates/benilla-app/src/wrath.rs`: `RWFISH` added to the RustWrath prefix list in
   `rw_addon_line` and to its S02-01 test (`RWFISH	BITE	heavy	2200`). rustfmt --check passes.
   This is the only Rust change.
 
+## Fixes after the first commit (d82650295)
+
+- The Bite is armed only for a client whose RustWrath channel is open (`Player:HasRWChannel`).
+  Without that check the ~1500 playerbot fishers and any stock client lost every fish: they
+  click the bobber with no press, which is the design's "no press" row, so the click escaped.
+- `skill_fishing_base_level.skill` is read with `GetInt32` and the area's own row wins even when
+  it is negative, as the core does; `GetUInt32` turned -70 into 4294967226, which gave every
+  starting zone the worst bite weights and a Fine chance of 0.
+- The Fine fish copy lists every `item_template` column (read from `information_schema.COLUMNS`,
+  the recipe `rustwrath_alchemy.lua:1736-1748` uses) instead of 22 named ones: the old list
+  dropped spellid_1..5, spelltrigger, spellcategory and FoodType, so a Fine fish had no use
+  spell, and it lost its "Raw" ("Fine Brilliant Smallfish" against the design's "Fine <raw fish
+  name>", i.e. "Fine Raw Brilliant Smallfish").
+- The bobber search went 25 -> 40 yards: the fishing spell can place the bobber at its full cast
+  range, so a 25-yard search missed far casts (no Bite, stock catch - safe but a silent hole).
+- The client gives the mouse and the keyboard back when the press is given, so the bobber under
+  the panel can be clicked inside the 5 s window.
+
 ## Tests
 
-`python integrations/ale/audit/fishing_test.py` (lupa, Lua 5.2): 15 cases, all PASS - bite
+`python integrations/ale/audit/fishing_test.py` (lupa, Lua 5.2): 17 cases, all PASS - bite
 weights by margin, every outcome row, the Fine chance range and cap, a watch for a Fishing cast
-and none for another spell, the ready bobber's BITE line, the watch's end, first press wins,
-the kept catch and its Fine chance, the Heavy Pull escape, no press, a late press, the loot swap
-once, bags full keeping the plain fish, junk and unknown fish untouched, and the three Fine rows.
+and none for another spell, a client without the RustWrath channel keeping stock fishing (no
+watch, no timer, no escape), the signed zone base (-70 gives margin 145; an unnamed area falls
+back to the zone), the ready bobber's BITE line, the watch's end, first press wins, the kept
+catch and its Fine chance, the Heavy Pull escape, no press, a late press, the loot swap once,
+bags full keeping the plain fish, junk and unknown fish untouched, and the three Fine rows.
 
 The `Fishing.xml` Lua chunk compiles under Lua 5.2 and the XML parses. The Rust change is
 source-only: no cargo was run (the rules forbid it), so it is not compiled here.
@@ -92,6 +124,12 @@ source-only: no cargo was run (the rules forbid it), so it is not compiled here.
 - The Fine rows need the client's item cache to pick them up: H01-07's refresh or a client
   reopen after the server has made them live.
 - Only the three design fish got Fine rows; more go in `M.FISH` and the design table together.
+- The Bite only arms a client with the RustWrath channel. A stock client, a dev boot without the
+  layer and the playerbots fish exactly as before; if the owner wants the Bite for everyone, drop
+  the `armed(player)` check in `on_cast` - but then every client without Fishing.xml loses every
+  fish it clicks (no press arrives, the design's escape row).
+- `M.now()` is `GetCurrTime()`, milliseconds since the server started as a uint32; the press
+  window compares two of them, so the one wrap in ~49.7 days could turn one click into an escape.
 
 ## In-game checks for the owner
 
@@ -102,3 +140,7 @@ source-only: no cargo was run (the rules forbid it), so it is not compiled here.
 4. A good press sometimes gives `Fine <fish>` (green) instead of the raw fish; with full bags
    the plain fish stays with a chat line.
 5. A cast in a low-skill zone is mostly Nibbles; a high-skill one more Heavy Pulls.
+6. Boot a dev build with `WOW_STOCK_UI=1` (no layer, so no Fishing.xml) and fish: no panel, the
+   click catches as before - the Bite must not cost a fish a client cannot answer for.
+7. A starting zone (Elwynn, Durotar, Dun Morogh, Tirisfal) should already show Heavy Pulls at a
+   low Fishing skill: its base is -70, not a wrapped unsigned number.
