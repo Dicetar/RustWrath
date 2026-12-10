@@ -86,3 +86,18 @@ Built as planned (items 1-3). Deviations from the design note:
   views as before, plus `...` while waiting and its removal on a chat answer. No Cargo; not seen
   in game.
 - CI 48523573190 (main 5fdf67340, this pass merged): compiles; tests pass (benilla-app; the gossip window test is data-gated, so skipped there).
+
+## Semi-final audit (2026-12-10)
+
+- Server menus checked: every ALE gossip (weapon skills and stone-lore, movesets, Nightfall,
+  bounties, enchant bottle, alchemy bargains). Their inert info rows (Nightfall `PAGE_NOP`,
+  bottle header, bounty "nothing") all re-send the menu or close it, so they never read as
+  "(no response)". No label starts with `--`, so nothing becomes a header by accident. Pages stay
+  at 20-30 rows (server cap 32).
+- Fixed: the list re-draws once its room is known (greeting measured, scroll frame possibly hidden),
+  instead of relying on OnSizeChanged; a drag-resize never leaves the bottom off screen; the A-,
+  A+ and spacing buttons have tooltips (the spacing one names the corner grip).
+- Deploy: client UI only. A dev (dx) build reads `assets/ui` from the source tree, so a UI reload or
+  client restart shows it; a player build embeds it and needs a rebuild. No server Lua changed.
+- Still rough: rows are one line (long labels clip; full text on hover); the per-menu memory keys
+  on NPC name + greeting; item and player-script menus show no portrait; nothing seen in game yet.

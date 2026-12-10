@@ -228,17 +228,26 @@
         end)
 
         -- The look buttons: smaller, larger, compact/roomy.
-        local function small_button(name, text, width, x)
+        local function small_button(name, text, width, x, tip)
             local b = CreateFrame("Button", name, frame, "UIPanelButtonTemplate")
             b:SetWidth(width)
             b:SetHeight(18)
             b:SetPoint("TOPRIGHT", frame, "TOPRIGHT", x, -40)
             b:SetText(text)
+            b:SetScript("OnEnter", function()
+                GameTooltip:SetOwner(b, "ANCHOR_TOP")
+                GameTooltip:SetText(tip, 1, 1, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function()
+                GameTooltip:Hide()
+            end)
             return b
         end
-        local smaller = small_button("RustWrathGossipFontSmaller", "A-", 28, -110)
-        local larger = small_button("RustWrathGossipFontLarger", "A+", 28, -80)
-        local spacing = small_button("RustWrathGossipSpacing", "", 58, -20)
+        local smaller = small_button("RustWrathGossipFontSmaller", "A-", 28, -110, "Smaller text")
+        local larger = small_button("RustWrathGossipFontLarger", "A+", 28, -80, "Larger text")
+        local spacing = small_button("RustWrathGossipSpacing", "", 58, -20,
+            "Row spacing: click to switch between roomy and compact rows. Drag the corner grip to make the window taller.")
 
         local greeting = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
         greeting:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -66)
@@ -472,6 +481,11 @@
         end)
         grip:SetScript("OnMouseUp", function()
             frame:StopMovingOrSizing()
+            -- Never past the bottom of the screen.
+            local top = frame:GetTop()
+            if top and frame:GetHeight() > top - 8 then
+                frame:SetHeight(math.max(MIN_H, top - 8))
+            end
             S.height = math.floor(frame:GetHeight() + 0.5)
             save("rwGossipHeight", S.height)
             RustWrathGossip_Render()
@@ -554,9 +568,17 @@
             end
         end
 
+        local drawn_area = nil
         frame:SetScript("OnUpdate", function()
             -- Typing a number into the search box stays typing.
             bind_keys((frame:IsMouseOver() and not search:HasFocus()) and true or false)
+            -- The list's room is known only once the greeting is measured and laid out; a hidden
+            -- scroll frame (every row fits) gets no OnSizeChanged, so follow it here.
+            local area = scroll:GetHeight() or 0
+            if area > 0 and area ~= drawn_area then
+                drawn_area = area
+                RustWrathGossip_Render()
+            end
         end)
 
         -- Opening and closing ------------------------------------------------------------------
