@@ -878,17 +878,57 @@ impl Plugin for UiSocialPlugin {
     }
 }
 
-/// `LFGDungeons.dbc` for the VM's looking-for-group lists.
+/// `LFGDungeons.dbc` for the VM's looking-for-group lists, with the Dungeon Finder's header and
+/// level-band tables (`LFGDungeonGroup.dbc`, `LFGDungeonExpansion.dbc`).
 #[derive(Resource)]
-struct LfgDungeonsRes(Vec<benilla_ui::script::LfgDungeon>);
+struct LfgDungeonsRes(
+    Vec<benilla_ui::script::LfgDungeon>,
+    Vec<benilla_ui::script::LfgDungeonGroup>,
+    Vec<benilla_ui::script::LfgDungeonExpansion>,
+);
 
 fn load_lfg_dungeons(mut commands: Commands, assets: Option<Res<benilla_assets::WorldAssets>>) {
     use benilla_assets::LockRecover;
     let Some(assets) = assets else { return };
-    let loaded = {
+    let (loaded, groups, expansions) = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_lfg_dungeons(&mut chain)
+        (
+            benilla_formats::load_lfg_dungeons(&mut chain),
+            benilla_formats::load_lfg_dungeon_groups(&mut chain),
+            benilla_formats::load_lfg_dungeon_expansions(&mut chain),
+        )
     };
+    let groups = groups
+        .unwrap_or_else(|e| {
+            warn!(
+                "ui_social: LFGDungeonGroup.dbc failed to load — no Dungeon Finder headers: {e:#}"
+            );
+            Vec::new()
+        })
+        .into_iter()
+        .map(|g| benilla_ui::script::LfgDungeonGroup {
+            id: g.id,
+            name: g.name,
+            order_index: g.order_index,
+            parent_group_id: g.parent_group_id,
+            kind: g.kind,
+        })
+        .collect();
+    let expansions = expansions
+        .unwrap_or_else(|e| {
+            warn!("ui_social: LFGDungeonExpansion.dbc failed to load: {e:#}");
+            Vec::new()
+        })
+        .into_iter()
+        .map(|e| benilla_ui::script::LfgDungeonExpansion {
+            lfg_id: e.lfg_id,
+            expansion_level: e.expansion_level,
+            hard_level_min: e.hard_level_min,
+            hard_level_max: e.hard_level_max,
+            target_level_min: e.target_level_min,
+            target_level_max: e.target_level_max,
+        })
+        .collect();
     match loaded {
         Ok(rows) => commands.insert_resource(LfgDungeonsRes(
             rows.into_iter()
@@ -900,8 +940,21 @@ fn load_lfg_dungeons(mut commands: Commands, assets: Option<Res<benilla_assets::
                     max_level: r.max_level,
                     kind: r.kind,
                     side: r.side,
+                    target_level: r.target_level,
+                    target_level_min: r.target_level_min,
+                    target_level_max: r.target_level_max,
+                    map_id: r.map_id,
+                    difficulty: r.difficulty,
+                    flags: r.flags,
+                    expansion_level: r.expansion_level,
+                    order_index: r.order_index,
+                    group_id: r.group_id,
+                    description: r.description,
+                    max_players: r.max_players,
                 })
                 .collect(),
+            groups,
+            expansions,
         )),
         Err(e) => {
             warn!("ui_social: LFGDungeons.dbc failed to load — the LFG lists stay empty: {e:#}")

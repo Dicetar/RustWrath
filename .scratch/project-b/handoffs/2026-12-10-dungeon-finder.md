@@ -1,0 +1,81 @@
+# Dungeon Finder end to end: the LFD window, solo queue, harder dungeons, bigger rewards
+
+Status: client landed (not compiled by me, not run); server reward Lua live; AutoBalance config
+staged for the next worldserver restart; lock-reset option waiting on the owner's pick
+Owner: Claude (session local_241dbeab side session), 2026-12-10
+Branch: feat/dungeon-finder (landed on main)
+Files: crates/benilla-ui/src/script/lfd.rs (new), wrath_natives.rs, model.rs, lfg.rs, instance.rs,
+mod.rs; crates/benilla-formats/src/lfg_dungeons.rs; crates/benilla-app/src/wrath.rs,
+ui_social/{mod,feed}.rs, ui_instance.rs, ui_script/wrath_rune_calendar_feed.rs;
+integrations/ale/rustwrath_dungeon_rewards.lua (new)
+
+Reference: D:/Projects/wow/reference/wowdecomp-reference, pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a,
+`WoW/Source/Ui/LFGInfo_Scripts.cpp`, `LFGInfo.cpp`, `CGLookingForGroup.cpp`.
+
+## What was missing (client)
+
+The wire side (opcodes, decoders, role check, proposal, boot, teleport, lock info, rewards) had
+landed in earlier slices. The window could not work because the list natives `LFDFrame.lua` builds
+its dungeon tree from did not exist, and `GetNumRandomDungeons` answered 0:
+
+- Missing, now in `lfd.rs`: GetLFDChoiceOrder, GetLFRChoiceOrder, GetLFDChoiceInfo,
+  GetLFDChoiceCollapseState, GetLFDChoiceEnabledState, GetLFDChoiceLockedState, GetLFGDungeonInfo,
+  GetLFGRandomDungeonInfo, GetRandomDungeonBestChoice, IsLFGDungeonJoinable, GetLFDLockPlayerCount,
+  SetLFGDungeonEnabled, SetLFGHeaderCollapsed, ClearLFGDungeon, IsInLFGDungeon, GetLFGInfoLocal,
+  GetLastQueueStatusIndex, GetPartyLFGBackfillInfo, PartyLFGStartBackfill, GetLFGProposalEncounter.
+- Wrong shapes, replaced (moved out of wrath_natives.rs): GetLFGProposal ("Dungeon #id", a 13-value
+  4.x order; the reference pushes 12: true, typeID, id, name, texture, role, responded, total,
+  completed, 5, isLeader, isHoliday), GetLFGProposalMember (reference: isLeader, role, 0, responded,
+  accepted, nil, nil), GetLFGInfoServer (first value is party membership; 10 values),
+  GetLFGQueueStats (13 values with myWait, DBC name, queued time in seconds; nothing when not
+  queued), CanPartyLFGBackfill (was constant false), SetLFGDungeon(id) (now carries the row's type
+  in the slot and the type rules; the old two-argument form is kept), JoinLFG (refuses without a
+  selection or a role, `ERR_LFG_NO_SLOTS_SELECTED` / `ERR_LFG_NO_ROLES_SELECTED`).
+- Data: `LFGDungeons.dbc` now loads the Wrath columns (target levels, map, difficulty, flags,
+  expansion, order, group, description) and MaxPlayers from `MapDifficulty.dbc`; new loaders for
+  `LFGDungeonGroup.dbc` (headers) and `LFGDungeonExpansion.dbc` (level bands by account expansion).
+- `SMSG_GROUP_LIST`'s LFG tail (dungeon slot, status byte) is now fed to the UI
+  (`WrathFeedEvent::LfgGroupSlot`), for IsInLFGDungeon (the eye menu's Teleport In/Out) and the
+  backfill getters; `InstanceInfo` gained `map_id`.
+
+Deviations named in lfd.rs: the ticked dungeons and collapsed headers live in the model (they
+survive world changes, not a client restart) instead of the reference's CVar arrays;
+`DungeonEncounter.dbc` is not loaded, so a specific dungeon's proposal reports no encounters; the
+three trailing role numbers of GetLFGInfoServer/Local read 0.
+
+Needs a client rebuild and restart (new model fields, new natives): not hot-patchable.
+
+## Server
+
+- Solo queue: SoloLfg is on (`SoloLFG.Enable = 1`); a solo JoinLFG needs a role ticked (the
+  reference's guard). Nothing else on the client stops it.
+- AutoBalance (`run/configs/modules/AutoBalance.conf`, backup
+  `D:/WOW/WM_BridgeLab/backups/AutoBalance.conf.2026-12-10-pre-dungeon-finder`), staged, applies at
+  the next worldserver restart:
+  MinPlayers 1 -> 2, MinPlayers.Heroic 1 -> 3; normal Health 0.75 -> 1.0, Damage 0.50 -> 0.85,
+  boss Health 0.75 -> 1.25, boss Damage 0.50 -> 0.9; heroic Health 0.75 -> 1.1, Damage 0.50 -> 0.9,
+  heroic boss Health 0.75 -> 1.4, Damage 0.50 -> 1.0; RewardScaling.Money 1 -> 0 (solo keeps full
+  gold); reward.enable 0 -> 1 (emblem per boss in levelled old content).
+  To revert: copy the backup back and restart.
+- `challenge_modes.conf` is the hardcore/iron-man player challenges, not dungeon difficulty; no
+  mythic-keystone module is installed.
+- `rustwrath_dungeon_rewards.lua` (live in run/lua_scripts since 2026-12-10, Server.log
+  "[rw_dungeon] 26 reward quests watched"): on the LFG reward quest it adds the quest's item reward
+  again, 75%/125% (normal/heroic) of its money, 10%/15% of a level's XP below 80, a 35%/60% chance
+  at rare gear (10%/25% of those epic, class-filtered, with an extra enchant), a charm roll, and
+  x1.5 on everything plus a catalyst roll in Souls mode. Numbers in its K table.
+  Only random/seasonal Dungeon Finder runs pay (AzerothCore rewards only those).
+
+## Lock resets (owner to pick)
+
+The installed instance-reset module has an NPC, Cromi (creature 300000), not spawned anywhere,
+configured free (`TransactionType = 0`), resetting every lock. Options are in the session report.
+
+## Owner checks
+
+1. Open the Dungeon Finder (I / LFD micro button): the Random list shows the level's random
+   dungeon; Specific Dungeons shows headers with dungeons, locks greyed with a reason.
+2. Tick a role, Find Group: the eye spins; SoloLfg forms a group at once; the "Enter Dungeon"
+   proposal shows the dungeon name and icon; Accept teleports in.
+3. Right-click the eye inside: Teleport Out / In works.
+4. Finish a random dungeon: the normal reward window plus a "[Dungeon] Dungeon cache: ..." line.

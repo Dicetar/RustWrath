@@ -2382,125 +2382,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // `GetLFGProposal` (`UIParent.lua:3571`, `LFGInfo_Scripts.cpp:414`): returns
-    // `(proposalExists, id, typeID, subtypeID, name, texture, role, hasResponded, totalEncounters,
-    // completedEncounters, numMembers, isLeader, isHoliday)` when a proposal is active.
-    lua.globals().set(
-        "GetLFGProposal",
-        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(proposal) = model.wrath_lfg.proposal.as_ref().filter(|p| !p.silent) else {
-                return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
-            };
-            let local = proposal.players.iter().find(|p| p.is_local).copied();
-            let role_str = match local.map_or(0, |p| p.role) {
-                r if r & 0x02 != 0 => "TANK",
-                r if r & 0x04 != 0 => "HEALER",
-                r if r & 0x08 != 0 => "DAMAGER",
-                _ => "NONE",
-            };
-            let is_leader = local.is_some_and(|p| p.role & 0x01 != 0);
-            let has_responded = local.is_some_and(|p| p.responded);
-            let dungeon_id = proposal.dungeon_id & 0x00FF_FFFF;
-            let completed = proposal.completed_mask.count_ones();
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(true),
-                Value::Integer(i64::from(proposal.proposal_id)),
-                Value::Integer(1),
-                Value::Integer(1),
-                Value::String(lua.create_string(format!("Dungeon #{dungeon_id}"))?),
-                Value::String(lua.create_string("")?),
-                Value::String(lua.create_string(role_str)?),
-                Value::Boolean(has_responded),
-                Value::Integer(0),
-                Value::Integer(i64::from(completed)),
-                Value::Integer(proposal.players.len() as i64),
-                Value::Boolean(is_leader),
-                Value::Boolean(false),
-            ]))
-        })?,
-    )?;
-    // `GetLFGProposalMember(index)` (`LFGInfo_Scripts.cpp:469`): `(role, isPlayer, isInDungeon,
-    // isSameGroup, hasResponded, accepted)`.
-    lua.globals().set(
-        "GetLFGProposalMember",
-        lua.create_function(|lua, index: Option<i64>| -> mlua::Result<MultiValue> {
-            let idx = index.unwrap_or(1).saturating_sub(1) as usize;
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(member) = model
-                .wrath_lfg
-                .proposal
-                .as_ref()
-                .and_then(|p| p.players.get(idx))
-            else {
-                return Ok(MultiValue::new());
-            };
-            let role_str = match member.role {
-                r if r & 0x02 != 0 => "TANK",
-                r if r & 0x04 != 0 => "HEALER",
-                r if r & 0x08 != 0 => "DAMAGER",
-                _ => "NONE",
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(role_str)?),
-                Value::Boolean(member.is_local),
-                Value::Boolean(member.in_dungeon),
-                Value::Boolean(member.in_same_group),
-                Value::Boolean(member.responded),
-                Value::Boolean(member.accepted),
-            ]))
-        })?,
-    )?;
-    // `GetLFGInfoServer` (`UIParent.lua:3572`, `LFGInfo_Scripts.cpp:250`): `(inParty, joined,
-    // queued, noPartialClear, achievements, lfgComment, slotCount)`.
-    lua.globals().set(
-        "GetLFGInfoServer",
-        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let lfg = &model.wrath_lfg;
-            let comment = if lfg.joined {
-                Value::String(lua.create_string(&lfg.comment)?)
-            } else {
-                Value::Nil
-            };
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(lfg.lfg_joined),
-                Value::Boolean(lfg.joined),
-                Value::Boolean(lfg.queued),
-                Value::Boolean(lfg.no_partial_clear),
-                Value::Boolean(lfg.achievements),
-                comment,
-                Value::Integer(lfg.queued_dungeons.len() as i64),
-            ]))
-        })?,
-    )?;
-    // `GetLFGQueueStats` (`LFGFrame.lua:392`, `LFGInfo_Scripts.cpp:365`):
-    // `(hasData, leaderNeeds, tankNeeds, healerNeeds, dpsNeeds, instanceType, instanceName,
-    // tankWait, healerWait, dpsWait, averageWait, queuedTime)`
-    lua.globals().set(
-        "GetLFGQueueStats",
-        lua.create_function(|lua, ()| -> mlua::Result<MultiValue> {
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let Some(stats) = model.wrath_lfg.queue_status else {
-                return Ok(MultiValue::from_vec(vec![Value::Boolean(false)]));
-            };
-            let dungeon_id = stats.dungeon_id & 0x00FF_FFFF;
-            Ok(MultiValue::from_vec(vec![
-                Value::Boolean(true),
-                Value::Integer(0),
-                Value::Integer(i64::from(stats.tanks_needed)),
-                Value::Integer(i64::from(stats.healers_needed)),
-                Value::Integer(i64::from(stats.dps_needed)),
-                Value::Integer(1),
-                Value::String(lua.create_string(format!("Dungeon #{dungeon_id}"))?),
-                Value::Integer(i64::from(stats.wait_time_tank)),
-                Value::Integer(i64::from(stats.wait_time_healer)),
-                Value::Integer(i64::from(stats.wait_time_dps)),
-                Value::Integer(i64::from(stats.wait_time_avg)),
-                Value::Integer(i64::from(stats.queued_time)),
-            ]))
-        })?,
-    )?;
     // `GetLFGRoleUpdate` (`Script_GetLFGRoleUpdate`, `0x554680`; `CGLookingForGroup.cpp:126`):
     // `(inProgress, slotCount, memberCount)`, the flag the reference's `m_roleCheckState == 2`
     // (`LFG_ROLECHECK_INITIALITING`).
@@ -4487,74 +4368,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     lua.globals().set(
-        "SetLFGDungeon",
-        lua.create_function(|lua, args: mlua::MultiValue| {
-            let slot = match (args.front(), args.get(1)) {
-                (Some(a), Some(b)) => {
-                    let kind = lua.coerce_integer(a.clone())?.unwrap_or(0) as u32;
-                    let id = lua.coerce_integer(b.clone())?.unwrap_or(0) as u32;
-                    if id > 0 && kind <= 0xFF {
-                        (id & 0x00FF_FFFF) | ((kind & 0xFF) << 24)
-                    } else {
-                        kind
-                    }
-                }
-                (Some(a), None) => lua.coerce_integer(a.clone())?.unwrap_or(0) as u32,
-                _ => 0,
-            };
-            if slot != 0 {
-                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-                if !model.wrath_lfg.selected_slots.contains(&slot)
-                    && model.wrath_lfg.selected_slots.len() < 50
-                {
-                    model.wrath_lfg.selected_slots.push(slot);
-                }
-            }
-            Ok(())
-        })?,
-    )?;
-    lua.globals().set(
         "ClearAllLFGDungeons",
         lua.create_function(|lua, _: mlua::MultiValue| {
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             model.wrath_lfg.selected_slots.clear();
-            Ok(())
-        })?,
-    )?;
-    lua.globals().set(
-        "JoinLFG",
-        lua.create_function(|lua, args: mlua::MultiValue| {
-            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
-            let mut slots = model.wrath_lfg.selected_slots.clone();
-            if slots.is_empty() {
-                for arg in &args {
-                    if let Ok(Some(slot)) = lua.coerce_integer(arg.clone()) {
-                        if slot > 0 && slots.len() < 50 {
-                            slots.push(slot as u32);
-                        }
-                    }
-                }
-            }
-            if let Some((session_epoch, world_generation)) = model.wrath_scope {
-                if model.wrath_scoped_commands.len() < 16 {
-                    let comment = model.wrath_lfg.comment.clone();
-                    let roles = model.wrath_lfg.roles;
-                    let no_partial_clear = model.wrath_lfg.no_partial_clear;
-                    let achievements = model.wrath_lfg.achievements;
-                    model.wrath_scoped_commands.push_back(
-                        super::model::WrathScopedCommand::LfgJoin {
-                            slots,
-                            comment,
-                            roles,
-                            no_partial_clear,
-                            achievements,
-                            needs: [0, 0, 0],
-                            session_epoch,
-                            world_generation,
-                        },
-                    );
-                }
-            }
             Ok(())
         })?,
     )?;
@@ -4707,19 +4524,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // LFG/dungeon finder is not wired: the stock frames see an empty dungeon list and no
-    // backfill. `RequestLFDPlayerLockInfo` returns false because no
-    // CMSG_LFG_PLAYER_LOCK_INFO_REQUEST is sent (reference 0x5569D0 returns true only
-    // after sending it). `GetAvailableRoles` still follows the character's class, as the
-    // reference reads ChrClasses.dbc.
-    lua.globals().set(
-        "CanPartyLFGBackfill",
-        lua.create_function(|_, ()| Ok(false))?,
-    )?;
-    lua.globals().set(
-        "GetNumRandomDungeons",
-        lua.create_function(|_, ()| Ok(0i64))?,
-    )?;
     // `GetLFGRandomCooldownExpiration` (0x558060, aura 71328) and `GetLFGDeserterExpiration`
     // (0x5580E0, aura 71041): the player's native aura end times, the fallback pair stock
     // `LFDQueueFrameRandomCooldownFrame_Update` (`LFDFrame.lua:955`, `:962`) reads.
@@ -5324,7 +5128,15 @@ impl super::UiScript {
         model.calendar_pending = None;
         model.wrath_scope = None;
         model.calendar_fetches.clear();
-        model.wrath_lfg = super::model::WrathLfgState::default();
+        // The Dungeon Finder's ticked dungeons and collapsed headers are client preferences (the
+        // reference's CVar arrays), not server state: they outlive the scope.
+        let enabled = std::mem::take(&mut model.wrath_lfg.enabled_dungeons);
+        let collapsed = std::mem::take(&mut model.wrath_lfg.collapsed_headers);
+        model.wrath_lfg = super::model::WrathLfgState {
+            enabled_dungeons: enabled,
+            collapsed_headers: collapsed,
+            ..Default::default()
+        };
         model.wrath_lfr = super::model::WrathLfrState::default();
         model.wrath_lfr_server_revision = 0;
         model.wrath_lfr_refresh_pending = false;
@@ -7602,7 +7414,8 @@ mod tests {
             String,
             i64,
         ) = s.eval("return GetLFGInfoServer()").unwrap();
-        assert!(in_party && joined && queued && achievements);
+        // Solo: the reference's first value is party membership, not the joined flag.
+        assert!(!in_party && joined && queued && achievements);
         assert_eq!(comment, "Heroic daily");
         assert_eq!(slots, 1);
 
@@ -7611,9 +7424,20 @@ mod tests {
         assert!(has_stats);
         assert_eq!((tanks, healers, dps), (0, 1, 2));
 
-        let (exists, prop_id, _, _, _, _, role, responded, _, completed, members, is_leader): (
+        // `PushLFGProposalInfo` answers nothing without the dungeon's DBC row.
+        assert_eq!(
+            s.eval::<i64>("return select('#', GetLFGProposal())")
+                .unwrap(),
+            0
+        );
+        s.set_lfg_dungeons(vec![crate::script::LfgDungeon {
+            id: 262,
+            name: "Utgarde Keep".to_string(),
+            kind: 5,
+            ..Default::default()
+        }]);
+        let (exists, kind, id, name, _, role, responded, _, _, members, is_leader): (
             bool,
-            i64,
             i64,
             i64,
             String,
@@ -7626,10 +7450,10 @@ mod tests {
             bool,
         ) = s.eval("return GetLFGProposal()").unwrap();
         assert!(exists);
-        assert_eq!(prop_id, 77);
+        assert_eq!((kind, id, name.as_str()), (0, 262, "Utgarde Keep"));
         assert_eq!(role, "TANK");
         assert!(responded && is_leader);
-        assert_eq!((completed, members), (2, 1));
+        assert_eq!(members, 5);
 
         s.run(
             r#"
@@ -8745,6 +8569,7 @@ mod tests {
             max_level: 28,
             kind: 1,
             side: -1,
+            ..Default::default()
         }]);
         s.set_wrath_lfg_completion_reward(Some(crate::script::WrathLfgCompletionReward {
             random_slot: 0x0100_00F0,
