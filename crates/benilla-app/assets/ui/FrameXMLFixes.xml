@@ -81,5 +81,31 @@
                 end
             end
         end
+
+        -- Deviation: the stock gossip window owns 32 rows (NUMGOSSIPBUTTONS, GossipFrame.lua)
+        -- and indexes a nil GossipTitleButton past them, which raises and leaves the window half
+        -- drawn. RustWrath's server menus list a hundred options, so before each update the pool
+        -- grows to the rows this menu needs: each quest group, then its hidden spacer row
+        -- (GossipFrameAvailableQuestsUpdate, GossipFrameActiveQuestsUpdate), then the options.
+        -- A new row is the stock template on the stock chain (GossipFrame.xml): a child of the
+        -- scroll child, TOPLEFT on the row above's BOTTOMLEFT, 3 below. The stock update then runs
+        -- unchanged; the scroll frame measures the grown child itself.
+        if GossipFrameUpdate and GetNumGossipOptions and GossipGreetingScrollChildFrame then
+            local refGossipFrameUpdate = GossipFrameUpdate
+            function GossipFrameUpdate()
+                local available = GetNumGossipAvailableQuests()
+                local active = GetNumGossipActiveQuests()
+                local rows = available + active + GetNumGossipOptions()
+                if available > 0 then rows = rows + 1 end
+                if active > 0 then rows = rows + 1 end
+                for i = NUMGOSSIPBUTTONS + 1, rows do
+                    local row = CreateFrame("Button", "GossipTitleButton" .. i,
+                        GossipGreetingScrollChildFrame, "GossipTitleButtonTemplate")
+                    row:SetPoint("TOPLEFT", "GossipTitleButton" .. (i - 1), "BOTTOMLEFT", 0, -3)
+                    NUMGOSSIPBUTTONS = i
+                end
+                refGossipFrameUpdate()
+            end
+        end
     ]]></Script>
 </Ui>

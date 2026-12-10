@@ -12,9 +12,6 @@ use super::GossipState;
 use crate::net::{ClientCommand, NetCommands};
 use crate::ui_quest::{row_is_active, row_is_one_click};
 
-/// The option slots the store holds (`0x4e2343`).
-const OPTION_SLOTS: u32 = 16;
-
 /// The gossip menu and the socket its selects send through.
 #[derive(SystemParam)]
 pub(crate) struct GossipVerbs<'w, 's> {
@@ -50,10 +47,12 @@ impl GossipVerbs<'_, '_> {
             GossipCall::Close => {}
             GossipCall::Option { index, code } => {
                 // `0x4e2320`: refused while the greeting is pending (`0xbbb670`, `0x4e2335`), for a
-                // slot outside the 16 (`0x4e233d`, `0x4e2346`) or an unused one, whose index is -1
-                // (`0x4e235f`).
+                // slot the message did not fill, or an unused one, whose index is -1 (`0x4e235f`).
+                // Deviation: the reference's store holds 16 slots and refuses any past them
+                // (`0x4e233d`, `0x4e2346`); RustWrath's server menus list a hundred, so every
+                // option the message carried is selectable.
                 let slot = index.wrapping_sub(1);
-                if state.text_pending() || slot >= OPTION_SLOTS {
+                if state.text_pending() {
                     return;
                 }
                 let Some(opt) = state
