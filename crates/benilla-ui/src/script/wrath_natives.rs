@@ -588,9 +588,10 @@ fn clamp_abs_month(month: i64, year: i64, today_year: i64) -> (i64, i64) {
 }
 
 /// The snapshot grid rows for one day, in the reference's order: events that have a pending
-/// invite row or are public/raid events (Calendar.cpp:3253-3290), sorted by start time. The
-/// reference also inserts multi-day sequences, holidays and raid resets; a snapshot event row
-/// carries one start time and this slice places it on that day.
+/// invite row, are public/raid events or are holiday rows (Calendar.cpp:3253-3290 and the
+/// holiday table), sorted by start time. The reference also inserts multi-day sequences and
+/// raid resets; a snapshot event row carries one start time and this slice places it on that
+/// day.
 fn calendar_day_events<'a>(
     state: &'a super::model::CalendarState,
     offset: i64,
@@ -611,7 +612,7 @@ fn calendar_day_events<'a>(
             event_month == month
                 && event_day == day as i64
                 && event_year == year
-                && (event.flags & 0x400 != 0
+                && (event.flags & 0x408 != 0
                     || state
                         .invites
                         .iter()
