@@ -583,6 +583,12 @@ local function arrive(player, b, now)
     end
     local target = find_target(player, b)
     if not target or not target:IsAlive() then
+        -- Promoted already and alive, only roaming out of sight: nothing to tell.
+        for _, p in pairs(B.promoted or {}) do
+            if p.bounty == b.spawn then
+                return
+            end
+        end
         if now >= (b.dead_told or 0) then
             b.dead_told = now + K.DEAD_TELL_MS
             player:SendBroadcastMessage(string.format("|cffff8040Your quarry, the %s, has not returned yet.|r", b.name))
@@ -741,6 +747,8 @@ local function scan()
         local mine = held[low]
         if mine and next(mine) and player:IsAlive() then
             if now >= (poi_at[low] or 0) then
+                -- Expiry rides on the marker's refresh, so a bounty does not outlive its day until a relog.
+                drop_expired(player)
                 send_poi(player)
             end
             for _, b in pairs(mine) do

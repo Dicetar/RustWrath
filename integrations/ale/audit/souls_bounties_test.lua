@@ -268,4 +268,25 @@ NOW = NOW + K.REFRESH_MS + 1
 local ok3 = B.post_lead(player, { types = { 1 }, stone = "attunement:9" })
 assert(ok3, "a new lead after the first is paid")
 
+-- 10. A promoted quarry that roamed out of sight is not "not returned yet"; a truly absent one is.
+for k in pairs(RUSTWRATH_SOULS_BOSSES.promoted) do RUSTWRATH_SOULS_BOSSES.promoted[k] = nil end
+RUSTWRATH_SOULS_BOSSES.promoted["9020"] = { tier = "elite", bounty = 5001 }
+NEAR = {}
+px = 500
+local told = #BROADCAST
+TICKS[1]()
+for i = told + 1, #BROADCAST do assert(not BROADCAST[i]:find("not returned"), "roamed quarry: " .. BROADCAST[i]) end
+RUSTWRATH_SOULS_BOSSES.promoted["9020"] = nil
+TICKS[1]()
+assert(BROADCAST[#BROADCAST]:find("not returned"), "an absent quarry is told")
+
+-- 11. Expiry while playing: the next map-marker refresh drops a bounty past 24 h, no relog needed.
+CLOCK = CLOCK + K.HOLD_S + 1
+NOW = NOW + K.POI_EVERY_MS + 1
+TICKS[1]()
+assert(not held[5001] and not held[5004], "expired in play")
+local expired = 0
+for _, s in ipairs(BROADCAST) do if s:find("Kobold Tunneler has expired") then expired = expired + 1 end end
+assert(expired == 1, "told once: " .. expired)
+
 print("souls_bounties_test: ok")

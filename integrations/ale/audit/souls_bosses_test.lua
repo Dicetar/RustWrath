@@ -186,7 +186,8 @@ assert(math.abs(p.windup - K.TIERS.boss.windup * 0.85) < 1e-6, "faster windups")
 creature.pct = 20
 RANDOM = { 0.99, 0.99 }
 H.plan(creature, m, player, NOW)
-assert(p.phase == 2 and math.abs(p.damage - K.TIERS.boss.damage * 1.2) < 1e-6, "phase 3 hits harder")
+assert(p.phase == 2 and math.abs(p.damage - K.TIERS.boss.damage * K.PHASES[2].damage) < 1e-6
+    and K.PHASES[2].damage > 1, "phase 3 hits harder")
 
 -- 6. A leap from range, then its follow-up slam on landing.
 p.moves = { "leap" }
@@ -321,7 +322,7 @@ creature.GetCreaturesInRange = function() return {} end
 RUSTWRATH_SOULS.boss = H
 p = H.promote(creature, "boss", { affixes = { "storm" } })
 assert(p.affixes[1] == "storm", "a bounty can fix the affixes")
-assert(BROADCAST[#BROADCAST]:find("hulking storm Young Wolf"), "affix in the announcement")
+assert(BROADCAST[#BROADCAST]:find("hulking storm%-wreathed Young Wolf prowls"), "affix in the announcement")
 TICKS[1]()
 local mark = drawn("mark")
 assert(mark and mark.id == "pc:777:tier" and mark.args[2] == "FF8000", "boss mark")
@@ -427,6 +428,7 @@ creature.DealDamage = function(_, target, amount, _, school)
 end
 player.GetMaxHealth = function() return 1000 end
 player.GetMapId = function() return 0 end
+player.GetInstanceId = function() return 0 end
 player.GetX = function() return 10 end
 local rooted
 player.SetRooted = function(_, on) rooted = on end
@@ -444,7 +446,18 @@ TICKS[1]()
 assert(drawn("ring", function(c) return c.args[6] == K.AFFIXES.burning.colour end), "fire patch drawn")
 NOW = NOW + 1000
 TICKS[1]()
-assert(DEALT[1] and DEALT[1].target == player and DEALT[1].amount == 30 and DEALT[1].school == 2, "the patch burns")
+assert(DEALT[1] and DEALT[1].target == player and DEALT[1].amount == math.floor(1000 * K.AFFIXES.burning.pct)
+    and DEALT[1].school == 2, "the patch burns")
+-- Patches stacked where it stands burn once a second, not once per patch.
+NOW = NOW + K.AFFIXES.burning.every_max_ms - 1000 -- the first patch still burns
+TICKS[1]()
+NOW = NOW + 1000
+local live_patches = 0
+for _, patch in pairs(p.patches) do if NOW < patch.until_at then live_patches = live_patches + 1 end end
+assert(live_patches == 2, "two patches burning: " .. live_patches)
+DEALT = {}
+TICKS[1]()
+assert(#DEALT == 1, "overlapping patches burn once: " .. #DEALT)
 -- Storm: a ring under the player, then a bolt if still inside.
 p = fresh("storm")
 TICKS[1]()
@@ -472,8 +485,42 @@ EVENTS.p7(7, player, creature)
 assert(drawn("ring", function(c) return c.args[5] == K.AFFIXES.frozen.radius end), "frost ring at death")
 run_once()
 assert(rooted == true, "rooted after the fuse")
+NOW = NOW + K.AFFIXES.frozen.root_ms
 run_once()
 assert(rooted == false, "root lifted")
+-- Two frost rings a second apart: the first one's end does not lift the second one's root.
+creature.alive = true
+H.promote(creature, "elite", { affixes = { "frozen" } })
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(rooted == true, "first ring roots")
+NOW = NOW + 1000
+creature.alive = true
+H.promote(creature, "elite", { affixes = { "frozen" } })
+creature.alive = false
+EVENTS.p7(7, player, creature)
+local queued = ONCE
+ONCE = {}
+-- queued[1] is the first root's end (queued before this death); the rest is this death's fuse and loot.
+for i = 2, #queued do queued[i]() end
+assert(rooted == true, "the second ring roots")
+NOW = NOW + 1000
+queued[1]()
+assert(rooted == true, "the second root holds past the first one's end")
+NOW = NOW + 1000
+run_once()
+assert(rooted == false, "lifted at the second root's end")
+-- A frost ring in another instance of the map roots nobody here.
+creature.GetInstanceId = function() return 5 end
+creature.alive = true
+H.promote(creature, "elite", { affixes = { "frozen" } })
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(rooted == false, "another instance's ring")
+creature.GetInstanceId = function() return 0 end
+run_once()
 -- Warded: at half health a ward absorbs, then ends with a burst.
 p = fresh("warded")
 creature.pct, creature.health = 45, 1100
@@ -502,6 +549,11 @@ assert(rooted == false, "a reload lifts the root")
 run_once()
 
 -- Nightfall expeditions: an instance's rules, health_mult, no_roam, base health and the Sigil hook.
+local function count_keys(t)
+    local n = 0
+    for _ in pairs(t or {}) do n = n + 1 end
+    return n
+end
 local function fresh_creature(guid, instance)
     for k in pairs(H.promoted) do H.promoted[k] = nil end -- the mock has one creature object for every record
     creature.GetGUID = function() return guid end
@@ -562,6 +614,30 @@ creature.alive = false
 EVENTS.p7(7, player, creature)
 run_once()
 assert(creature.max == 1000, "restored to AutoBalance's latest pool: " .. tostring(creature.max))
+-- An escort in a run takes the run's health but never its affix floor (no fire from every wolf).
+fresh_creature(783, 7)
+nr = H.promote(creature, "minion", { leader = "1" })
+assert(#nr.affixes == 0, "escort without affixes in a run: " .. #nr.affixes)
 RUSTWRATH_NIGHTFALL = nil
+
+-- A re-promotion keeps no more escorts than the new tier leads; a rare leads none.
+fresh_creature(784, 0)
+creature.GetCreaturesInRange = function()
+    return { make_mob(811, 14), make_mob(812, 14), make_mob(813, 14) }
+end
+nr = H.promote(creature, "boss", { affixes = {}, no_roam = true })
+assert(count_keys(nr.minions) == 3, "a boss leads three")
+creature.GetCreaturesInRange = function() return {} end
+nr = H.promote(creature, "elite", { affixes = {} })
+assert(count_keys(nr.minions) == 2, "an elite keeps two: " .. count_keys(nr.minions))
+local loose = 0
+for _, g in ipairs({ "811", "812", "813" }) do
+    if H.promoted[g] and not H.promoted[g].leader then loose = loose + 1 end
+end
+assert(loose == 1, "the third goes its own way: " .. loose)
+nr = H.promote(creature, "rare", { affixes = {} })
+for _, g in ipairs({ "811", "812", "813" }) do
+    assert(not (H.promoted[g] and H.promoted[g].leader), "a rare leads no escort: " .. g)
+end
 
 print("souls_bosses_test: ok")

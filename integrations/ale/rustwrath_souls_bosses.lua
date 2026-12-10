@@ -33,15 +33,17 @@ local K = {
     LEVEL_GAP = 10,
     -- Unpromoted creatures are not rolled again for this long (one roll per life, roughly).
     ROLLED_KEEP_MS = 30 * 60 * 1000,
+    -- Damage was trimmed 2026-12-10 when Souls strikes grew 20 % (rustwrath_souls.lua): a Tyrant's
+    -- blow stays near its old weight instead of compounding with phases, enrage and specials.
     TIERS = {
-        rare = { rank = 1, label = "Hardened", scale = 1.15, health = 1.5, stance = 1.5, damage = 1.15,
+        rare = { rank = 1, label = "Hardened", scale = 1.15, health = 1.5, stance = 1.5, damage = 1.05,
             windup = 1.0, moves = 1, combos = 0 },
-        elite = { rank = 2, label = "Dread", scale = 1.3, health = 2.5, stance = 2.0, damage = 1.3,
+        elite = { rank = 2, label = "Dread", scale = 1.3, health = 2.5, stance = 2.0, damage = 1.15,
             windup = 0.95, moves = 2, combos = 1 },
-        boss = { rank = 3, label = "Tyrant", scale = 1.5, health = 4.0, stance = 3.0, damage = 1.5,
+        boss = { rank = 3, label = "Tyrant", scale = 1.5, health = 4.0, stance = 3.0, damage = 1.3,
             windup = 0.9, moves = 3, combos = 2 },
         -- An elite's or boss's escort: never rolled, only recruited.
-        minion = { rank = 0, label = "Escort", scale = 1.1, health = 1.5, stance = 1.25, damage = 1.1,
+        minion = { rank = 0, label = "Escort", scale = 1.1, health = 1.5, stance = 1.25, damage = 1.0,
             windup = 1.0, moves = 0, combos = 0 },
     },
     -- Escort packs: a promoted elite or boss recruits neighbours of its own kind and faction.
@@ -60,6 +62,9 @@ local K = {
     AFFIX_ORDER = { "burning", "frozen", "storm", "vampiric", "warded" },
     AFFIX_COUNT = { elite = { 1, 1 }, boss = { 1, 2 } },
     AFFIX_CATALYST = 0.5,
+    -- How the Tyrant's announcement reads each affix ("A hulking storm-wreathed Young Wolf ...").
+    AFFIX_WORD = { burning = "burning", frozen = "frost-rimed", storm = "storm-wreathed",
+        vampiric = "blood-drinking", warded = "rune-warded" },
     AFFIXES = {
         burning = { colour = "FF6020", every_min_ms = 4000, every_max_ms = 6000, radius = 3, ms = 8000,
             max = 3, pct = 0.03, school = 2 },
@@ -88,7 +93,8 @@ local K = {
         charge = { category = "closer", min_yards = 5, max_yards = 18, speed_xy = 28, speed_z = 1.5,
             follow = { kind = "thrust", windup_scale = 0.8, weight = 1.2, reach = 2 } },
         shockwave = { category = "area", kind = "slam", reach = 4, windup_scale = 1.3, weight = 1.2 },
-        grab = { category = "hold", kind = "thrust", windup_scale = 1.1, weight = 2.0 },
+        -- The grab also stuns for GRAB_HOLD_MS: its blow need not be a double one as well.
+        grab = { category = "hold", kind = "thrust", windup_scale = 1.1, weight = 1.7 },
     },
     MOVE_ORDER = { "leap", "charge", "shockwave", "grab" },
     SPECIAL_CHANCE = 0.25,
@@ -121,7 +127,7 @@ local K = {
     -- Boss phases by health percent.
     PHASES = {
         { below = 60, windup = 0.85, damage = 1.0, combo = true, text = "%s roars, its fury rising!" },
-        { below = 30, windup = 0.88, damage = 1.2, combo = false, text = "%s is driven to a frenzy!" },
+        { below = 30, windup = 0.88, damage = 1.15, combo = false, text = "%s is driven to a frenzy!" },
     },
     EMOTE_ONESHOT_ROAR = 15,
     -- Roaming: a boss walks a loop of ROUTE_POINTS points ROUTE_YARDS around its home (spawn) point.
@@ -298,20 +304,25 @@ local function clear_looks(p, creature)
     p.looks = nil
 end
 
--- Players held by a frost ring: lifted when the root ends or the script reloads.
-local rooted = {}
+-- Players held by a frost ring: lifted when the root ends or the script reloads. A second ring
+-- while rooted extends the hold; the first ring's timer then finds it not yet due and leaves it.
+local rooted = {} -- pk -> { guid, until_at }
 
 local function root(player, ms, colour)
     local guid = player:GetGUID()
     local pk = key(guid)
     player:SetRooted(true)
-    rooted[pk] = guid
+    local until_at = now_ms() + ms
+    if not rooted[pk] or rooted[pk].until_at < until_at then
+        rooted[pk] = { guid = guid, until_at = until_at }
+    end
     local S = RUSTWRATH_SFX
     if S and type(S.mark) == "function" then
         pcall(S.mark, "pc:root:" .. pk, player, colour, ms / 1000)
     end
     CreateLuaEvent(function()
-        if rooted[pk] then
+        local r = rooted[pk]
+        if r and now_ms() >= r.until_at then
             rooted[pk] = nil
             local held = GetPlayerByGUID(guid)
             if held then
@@ -492,14 +503,17 @@ local promote
 -- creature type and faction, unpromoted and eligible, up to the tier's count.
 local function recruit(leader, ck, p, now, kept)
     p.minions = {}
+    local cap = K.ESCORTS[p.tier] or 0
     for mk in pairs(kept or {}) do
         local mp = promoted[mk]
-        if mp then
+        if mp and count(p.minions) < cap then
             mp.leader = ck
             p.minions[mk] = true
+        elseif mp and mp.leader == ck then
+            mp.leader = nil -- more than the new tier leads: it goes its own way
         end
     end
-    local want = (K.ESCORTS[p.tier] or 0) - count(p.minions)
+    local want = cap - count(p.minions)
     local kind, faction = leader:GetCreatureType(), leader:GetFaction()
     for _, other in ipairs(leader:GetCreaturesInRange(K.ESCORT_YARDS) or {}) do
         if want <= 0 then
@@ -564,7 +578,7 @@ function promote(creature, tier_name, now, opts)
     creature:SetMaxHealth(max)
     creature:SetHealth(max)
     p.affixes = opts.affixes or roll_affixes(tier_name)
-    if rules and not opts.affixes then
+    if rules and not opts.affixes and tier_name ~= "minion" then
         -- An expedition's floor and its curse's extra affixes, never one twice.
         local want = math.min(#K.AFFIX_ORDER, math.max(#p.affixes, rules.min_affixes or 0) + (rules.extra_affixes or 0))
         for _, name in ipairs(shuffled(K.AFFIX_ORDER)) do
@@ -581,7 +595,8 @@ function promote(creature, tier_name, now, opts)
         p.roams = not opts.no_roam
         p.leg = 1
         p.leg_at = 0
-        local adjective = p.affixes[1] and (p.affixes[1] .. " ") or ""
+        local word = p.affixes[1] and (K.AFFIX_WORD[p.affixes[1]] or p.affixes[1])
+        local adjective = word and (word .. " ") or ""
         tell_near(creature, string.format("|cffff8040A hulking %s%s prowls nearby.|r", adjective, p.name))
     end
     promoted[ck] = p
@@ -589,6 +604,14 @@ function promote(creature, tier_name, now, opts)
         tier_name, table.concat(p.moves, ","), #p.combos, table.concat(p.affixes, ","))
     if K.ESCORTS[tier_name] and not opts.no_escort then
         recruit(creature, ck, p, now, opts.minions)
+    else
+        -- A re-promotion to a tier that leads no pack lets the old escort go its own way.
+        for mk in pairs(opts.minions or {}) do
+            local mp = promoted[mk]
+            if mp and mp.leader == ck then
+                mp.leader = nil
+            end
+        end
     end
     return p
 end
@@ -1132,13 +1155,24 @@ local function burning(creature, ck, p, now)
         p.patches[p.patch_n] = { x = x, y = y, z = z, at = now, until_at = now + A.ms }
         draw(p, ck, "burn" .. p.patch_n, "ring", creature, x, y, z, A.radius, A.colour, A.ms / 1000, 0)
     end
+    local live = {}
     for i, patch in pairs(p.patches) do
         if now >= patch.until_at then
             p.patches[i] = nil
         elseif now > patch.at then
-            for _, player in ipairs(souls_players_near(creature)) do
-                if player:IsAlive() and dist(player, patch.x, patch.y, patch.z) <= A.radius then
+            live[#live + 1] = patch
+        end
+    end
+    if #live == 0 then
+        return
+    end
+    -- Patches overlap where it stands its ground: a player burns once a scan, however many.
+    for _, player in ipairs(souls_players_near(creature)) do
+        if player:IsAlive() then
+            for _, patch in ipairs(live) do
+                if dist(player, patch.x, patch.y, patch.z) <= A.radius then
                     creature:DealDamage(player, share(player, A.pct), true, A.school)
+                    break
                 end
             end
         end
@@ -1213,7 +1247,7 @@ end
 function frost_ring(creature, ck)
     local A = K.AFFIXES.frozen
     local x, y, z = creature:GetX(), creature:GetY(), creature:GetZ()
-    local map = creature:GetMapId()
+    local map, instance = creature:GetMapId(), creature:GetInstanceId()
     local S = RUSTWRATH_SFX
     if S and type(S.ring) == "function" then
         pcall(S.ring, look_id(ck, "frost"), creature, x, y, z, A.radius, A.colour, (A.fuse_ms + 300) / 1000, 0)
@@ -1224,7 +1258,8 @@ function frost_ring(creature, ck)
             return
         end
         for _, player in ipairs(souls_players()) do
-            if player:GetMapId() == map and player:IsAlive() and dist(player, x, y, z) <= A.radius then
+            if player:GetMapId() == map and player:GetInstanceId() == instance and player:IsAlive()
+                and dist(player, x, y, z) <= A.radius then
                 root(player, A.root_ms, A.colour)
             end
         end
@@ -1314,6 +1349,7 @@ local function scan()
             -- is over. (A scale effect alone, such as an alchemy shrink mid-fight, is not this.)
             -- Drop it without restoring, so the new life keeps its own body, and let it roll again.
             promoted[ck] = nil
+            clear_looks(p, creature)
             unlink(ck, p, nil, false)
             trace("%s has a new body: promotion dropped", ck)
         elseif creature:GetMaxHealth() ~= p.max and math.abs((creature:GetScale() or 0) - p.scale) <= 0.01 then
@@ -1348,9 +1384,9 @@ end
 
 local function on_close()
     generation = generation + 1
-    for pk, guid in pairs(rooted) do
+    for pk, r in pairs(rooted) do
         rooted[pk] = nil
-        local player = GetPlayerByGUID(guid)
+        local player = GetPlayerByGUID(r.guid)
         if player then
             pcall(player.SetRooted, player, false)
         end
