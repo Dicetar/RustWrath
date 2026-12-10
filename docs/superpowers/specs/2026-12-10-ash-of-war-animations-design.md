@@ -17,16 +17,17 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
   Funny-Bones/ELDEN-RING-Combat-Rewrite) writes `src/sim/extracted.rs`. Its bake
   (`tools/bake_anims.py`) writes `assets/player_anims.bin`. Neither reads the skill pack
   `chr/c0000_a9x.anibnd.dcx`, which the owner has unpacked into `er-files`.
-- A skill's TAE file is `a(100 + swordArtsTypeNew)`, where swordArtsTypeNew is a u16 at
-  SwordArtsParam offset 0x18 (found by the ash-catalogue session). It equals `a<art>` only for
-  arts 100..125; Blood Blade, 224, is `a172`. The script reads the file from the param. Its steps
-  follow the heavy attack's ids:
-  - 30500 is the press (wind-up, charge window, hit), 30501 the hold loop, 30505 the tail an early
-    release swaps in, as `Heavy1Charge` → `Heavy1` does for the heavy attack;
-  - 30510 and 30515 are the follow-up's;
-  - two-handed ids are 2000 higher.
-  - Hits come from BehaviorParam with the weapon's own variation, so every weapon has its own
-    windows and blade.
+- An Ash's TAE file is `a(600 + swordArtsTypeNew)`, where swordArtsTypeNew is a u16 at
+  SwordArtsParam offset 0x18. The ash-catalogue session found it and lists every Ash's file and
+  ids in [the TAE list](2026-12-10-ash-of-war-tae-list.md). Blood Blade (224) is `a672`. The
+  script reads the file from the param.
+  - 40000 is the usual press. Stamp's strike is 40010, and stance Ashes attack with 40060.
+    40001/40010/40020 are follow-ups, 40050..40053 a stance's enter and hold, and 4008x are steps.
+  - Attack judge J calls the shared BehaviorParam_PC row 300000000 + (J − 3000), "Shared [AOW]
+    <Ash>". The motion value and stamina come from there; timing and the blade come from the
+    clip and the weapon.
+  - `a(100 + t)` is not an Ash. It holds a weapon moveset's light and heavy attacks (305xx is a
+    heavy attack). An earlier draft of this design read the skills from it, and was wrong.
 - The kit importer (`crates/benilla-combat-core/src/kit_import.rs`) reads `extracted.rs` as text.
 - A skill's catalog row (`RWROW weapon_skill … clip=…`) names the kit action the skill key plays.
 
@@ -48,21 +49,27 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 3. **Every kit carries every catalogue art.** The script reads the arts from the server script:
    every `er_art` (the ash-catalogue session's 104 skills) and every `W.SKILL_ARTS` pick. The client
    picks one by name. Any weapon can then play any skill its moveset group allows, with hit
-   windows and blade from that weapon's own behaviour rows and span. Measured: 32 of the 95 arts have
-   a clip with a hit, giving 6,257 steps. `extracted.rs` grows from 3.2 MB to 19.7 MB, and the
-   extract takes 84 s. An art with no such clip plays its skill's fallback clip.
-4. **Names.** Kit actions:
-   - `Skill<art>` (30500, the press), `Skill<art>Release` (30505, the release tail);
-   - `Skill<art>Follow` (30510), `Skill<art>FollowRelease` (30515);
+   windows and blade from that weapon's own behaviour rows and span.
+   - **The press only.** Per weapon and grip, the press is the first of 40000, 40010 or 40060
+     in `a(600 + t)` whose events give a hit. It is stored as step 30500. Follow-ups, holds and
+     stance loops are left for later.
+   - **Behaviour rows.** Judges below 3000 are the weapon's own (the donor's rule). An Ash's
+     judges (3000 and up) read only the shared row 300000000 + (J − 3000). The weapon rule would
+     land on another variation's row. Per-weapon Ash rows exist (Charge Forth has
+     301701900..911), but their numbering is not known, so they are not read.
+   - Measured: see [the arts](#the-arts). An art with no press clip with a hit plays its
+     skill's fallback clip.
+4. **Names.** Kit action `Skill<art>`, the press:
    - `MeleeHeavy`, with no chain continuations, added after every other action so the kit's
      other ids do not move;
-   - a step without a hit is left out, as any attack without one is.
+   - a press without a hit is left out, as any attack without one is.
 
-   A grip with no clip of its own borrows the other grip's (Lion's Claw has only two-handed
-   ones). The skill key plays `Skill<art>` in full. The charge release is the heavy key's alone,
-   so the charged version always plays out, wind-up and all. 30505 starts mid-swing (its first
-   hit is at 0.2–0.4 s), so on its own it would look cut off. The press's first hit is at
-   0.9–1.7 s.
+   The importer also names steps 30505, 30510 and 30515 (`Skill<art>Release`, `…Follow`,
+   `…FollowRelease`), so later steps need no importer change. The script writes none yet.
+
+   A grip with no clip of its own borrows the other grip's (an Ash's 40xxx ids carry no
+   two-handed offset, so both grips mostly play the same clip). The skill key plays `Skill<art>`
+   in full.
 5. **The hook is the catalog row's `clip`, now a list.**
    - The server sends `clip=Skill100,JumpHeavy`, and the client plays the first name its kit has,
      else `Heavy1`.
@@ -71,51 +78,47 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    - A kit imported before the skill clips still plays the old borrowed clip.
    - The client needs no new field, static or system, so it is hot-patchable.
    - The skill session had ended when this landed. Its server checks are untouched:
-     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every press's first hit (1.7 s at the latest).
+     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every press's first hit (2.87 s at the latest, art 4180).
 
 ## The arts
 
 The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
 `er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
-Paramdex, through that session's `er-ashes.json`. Of the 32 arts extracted, every press hits
-within 2.0 s (`K.SKILL_HIT_WINDOW_MS` is 3 s). 31 of them reach all 26 weapon rows in both grips;
-Endure (700) reaches only 12 weapon-and-grip pairs.
+Paramdex, through that session's `er-ashes.json`. Of the 71 arts extracted, every press hits
+within 2.9 s (`K.SKILL_HIT_WINDOW_MS` is 3 s); the slowest are 4180 (2.87 s) and 653 (2.17 s).
+Most reach all 26 weapon rows in both grips. Some reach only a few weapon-and-grip pairs, and
+the others play the skill's fallback clip: 118 (12), 122 (50), 605 (4), 650 (4), 654 (6),
+700 (31), 4100, 4130 and 4150 (6 each), 4140 and 5050 (10 each), 4190 (4).
 
 | art | TAE | Elden Ring | Played by |
 |---|---|---|---|
-| 100 | a100 | Lion's Claw | 1 Leaping Strike, 8 Thunder Leap |
-| 101 | a101 | Impaling Thrust | 5 Lunge, 7 Frost Lunge |
-| 103 | a103 | Spinning Slash | 2 Whirlwind |
-| 110 | a110 | Wild Strikes | (spare) |
-| 111 | a111 | Spinning Strikes | 11 Venom Sweep |
-| 113 | a113 | Prelate's Charge | 13 Charging Rush |
-| 114 | a114 | Unsheathe | (spare) |
-| 214 | a163 | Flaming Strike | 6 Flame Slash |
-| 224 | a172 | Blood Blade | 9 Bloodletting |
-| 506 | a215 | Ground Slam | 12 Earthshaker |
+| 100 | a600 | Lion's Claw | 1 Leaping Strike, 8 Thunder Leap |
+| 101 | a601 | Impaling Thrust | 5 Lunge, 7 Frost Lunge |
+| 103 | a603 | Spinning Slash | 2 Whirlwind |
+| 110 | a610 | Wild Strikes | (spare) |
+| 111 | a611 | Spinning Strikes | 11 Venom Sweep |
+| 113 | a613 | Prelate's Charge | 13 Charging Rush |
+| 114 | a614 | Unsheathe | (spare) |
+| 214 | a663 | Flaming Strike | 6 Flame Slash |
+| 224 | a672 | Blood Blade | 9 Bloodletting |
+| 506 | a715 | Ground Slam | 12 Earthshaker |
 
 - Thunder Leap stays on Lion's Claw. Lightning Slash (217) is a slash, and the skill is a leap.
 - The pose skills (3 Bulwark, 4 War Cry, 10 Sacred Blade) keep the `GuardCounter` brace. War Cry
   (651) and Sacred Blade (201) do have clips with hits, but a pose skill sends no `SKILL_HIT`.
-- Ground Slam has one-handed clips only, so the two-handed grip borrows them.
 
 ## Not now (gaps found)
 
 - Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
   no hit.
-- Arts with no clips: Square Off (115), Charge Forth (105), Stamp (106), Piercing Fang, Giant
-  Hunt, Ice Spear, Storm Assault, Bloody Slash and about 25 more.
-  - None of Elden Ring's 14 player packs in `er-files/chr` has a TAE or clips for them. The game
-    has no `c0000_a7x` or `a8x` pack.
-  - The next lead (ash-catalogue session) is the player HKS (`action/script/c0000.hks`) and
-    `chr/c0000.behbnd.dcx`, neither of them unpacked yet.
-  - Once their clips are found, the pack goes in `SKILL_PACK`. The arts are picked up from the
-    catalogue by themselves.
+- 24 arts still have no clip with a hit in either layout: 204 216 225 226 302 501 503 505 509
+  600 601 602 603 604 606 652 850 2000 2001 4010 4060 4090 4110 4160. Some are pose or buff
+  arts; the rest may use other step ids or bullets. They play their skill's fallback clip.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
-- Follow-ups and holds: the kit has `Skill<art>Follow` and the `…Release` tails, but the skill key
-  plays only the full press (no tap/hold choice). The server takes one `SKILL_HIT` per start, so a
-  multi-hit art lands once, at the catalogue's motion value.
+- Follow-ups, holds and stances: only the press is extracted. Ashes with a second press
+  (40010/40020: Spinning Slash, Double Slash, Storm Blade) and stance loops (40050..40053) need
+  the skill key to chain, which it does not do yet.
 
 ## Owner run order
 
