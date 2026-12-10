@@ -31,6 +31,7 @@
 //! - [`targets`]: lock-on, and the hit test of the kit's blade against attackable units.
 //! - [`server`]: the link to the server script: mode, hit reports, sprint, enemy strikes.
 //! - [`hud`]: the stamina bar, the mode chip, the lock-on marker and the strike bars.
+//! - [`skill`]: the weapon skill (`Mouse4`): the skill in flight, its cooldowns and refusals.
 //! - [`retarget`]: the Elden Ring clips on the player's own rig: each kit action plays the clip it
 //!   was read from, and (on its own switch) locomotion plays the ER idle, walk, run, sprint,
 //!   crouch and airborne loops.
@@ -45,6 +46,7 @@ mod ranged;
 mod retarget;
 mod server;
 mod sfx;
+mod skill;
 mod soft_body;
 mod targets;
 
