@@ -274,6 +274,12 @@ pub fn import_kit(
         }
     }
     drafts.append(&mut other_rolls);
+    // What an Ash strike costs when its own rows charge nothing: the weapon's first heavy attack.
+    let heavy_cost = drafts
+        .iter()
+        .find(|draft| draft.name == "Heavy1")
+        .map(|draft| hits_stamina(&draft.def.hits))
+        .filter(|&cost| cost >= 500);
     // The skills come last, so every other action keeps the id it has without the table.
     // `fn skill`: the Ash of War steps RustWrath's `scripts/er-skill-arts.py` appends, every art
     // for this weapon and grip. A file without the table has no skills.
@@ -295,7 +301,15 @@ pub fn import_kit(
                 ));
                 continue;
             };
-            let def = parser.action_def(&def, line)?;
+            let mut def = parser.action_def(&def, line)?;
+            // A projectile Ash's strike (Sacred Blade, Storm Blade, Vacuum Slice, the mists)
+            // charges no stamina in its own rows. It costs a heavy attack, so the strike is kept
+            // and does not come free.
+            if !def.hits.is_empty() && hits_stamina(&def.hits) < 500 {
+                if let Some(cost) = heavy_cost {
+                    def.hits[0].stamina = Milli(i32::try_from(cost).unwrap_or(i32::MAX));
+                }
+            }
             // A step with no hit is a dodge when it has i-frames (Quickstep, Blinkbolt; it costs a
             // backstep, as the parry does), else a pose (a buff Ash, a stance's enter or hold): no
             // contact window, and it costs nothing.
@@ -325,16 +339,7 @@ pub fn import_kit(
             ActionKind::Dodge => None,
             ActionKind::Guard => None,
             _ if draft.def.hits.is_empty() => Some("an attack without a hit"),
-            _ if draft
-                .def
-                .hits
-                .iter()
-                .map(|hit| i64::from(hit.stamina.0))
-                .sum::<i64>()
-                < 500 =>
-            {
-                Some("costs no stamina")
-            }
+            _ if hits_stamina(&draft.def.hits) < 500 => Some("costs no stamina"),
             _ => None,
         };
         if let Some(reason) = reason {
@@ -541,6 +546,11 @@ struct AirDef {
     source: String,
     radius: Milli,
     blade: Vec<[Milli; 6]>,
+}
+
+/// What a swing's hits cost together, in thousandths of a point.
+fn hits_stamina(hits: &[KitHit]) -> i64 {
+    hits.iter().map(|hit| i64::from(hit.stamina.0)).sum()
 }
 
 struct Draft {
@@ -1480,6 +1490,10 @@ mod tests {
                 "1, false, 800, 30581",
                 def("Skill800Back", "").replace("iframes: (0.0, 0.0)", "iframes: (0.0, 9.0)"),
             ),
+            (
+                "1, false, 210, 30500",
+                def("Skill210", &hit.replace("stamina: 20.0", "stamina: 0.0")),
+            ),
             ("1, false, 101, 30300", def("Skill101", hit)),
             ("1, true, 103, 30500", def("Skill103", hit)),
             ("0, false, 103, 30500", def("Skill103", hit)),
@@ -1522,6 +1536,12 @@ mod tests {
             skipped("Skill101 step 30300"),
             Some("a skill step the client has no name for")
         );
+        // A projectile Ash's strike that charges nothing in its rows costs the heavy attack.
+        let missile = kit.action_named("Skill210").expect("a free strike is kept");
+        assert_eq!(missile.kind, ActionKind::MeleeHeavy);
+        let heavy = kit.action_named("Heavy1").expect("the heavy attack");
+        assert_eq!(missile.hits[0].stamina, heavy.hits[0].stamina);
+        assert!(missile.hits[0].stamina.0 > 0);
         // A step with no hit but with i-frames is a dodge, costing a backstep.
         let step = kit.action_named("Skill800Back").expect("a step");
         assert_eq!(step.kind, ActionKind::Dodge);
@@ -1536,7 +1556,7 @@ mod tests {
         }
         // The rest of the kit is unchanged by the table.
         let (plain, _) = import_kit(&sample(), Some(CONSTANTS), &options()).expect("import");
-        assert_eq!(kit.actions.len(), plain.actions.len() + 7);
+        assert_eq!(kit.actions.len(), plain.actions.len() + 8);
         assert!(plain.action_named("Skill100").is_none());
         for action in &plain.actions {
             assert_eq!(

@@ -96,6 +96,11 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      written `pose` in the kit file. A pose has no contact window and no i-frames, costs nothing,
      and is interruptible throughout. Kit validation and compile accept it, and the importer
      keeps it rather than skipping "an attack without a hit".
+   - Some projectile Ashes' strikes charge no stamina in their own rows: Sacred Blade 201, Storm
+     Blade 210, Vacuum Slice 220, Sacred Ring of Light 222, Blood Blade 224, and the mists 227
+     and 228. The importer gives the first hit of such a strike the weapon's `Heavy1` cost.
+     Without that cost, the strike was skipped as "costs no stamina" and the skill played its
+     fallback clip.
    - `Skill<art>.next_light` is `Skill<art>Follow` when the art has one. A skill-key press in the
      press's input window buffers into it. No other skill action continues. Skill actions come
      after every other action, so the kit's other ids do not move. The light key must not follow
@@ -158,8 +163,8 @@ plays Earthshaker (212) instead (a9e86befb).
     play Troll's Roar 653.
   - An attack skill must not list a pose's name before a hitting one. The client would play the
     pose and never send the `SKILL_HIT` the server waits for.
-  - The ash-catalogue session is adding server projectiles for the ranged Ashes. Those can play
-    their own pose clip.
+  - Since 87efd5983 the ranged Ashes in `W.MISSILES` are `pose = 1` and the server lands their
+    projectile. They play their own clip, and the server ignores the client's hits for them.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
 - Only one follow-up per strike: 40020 (Storm Blade's third strike, Double Slash's) and the
