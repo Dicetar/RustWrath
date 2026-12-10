@@ -554,8 +554,35 @@ W.SKILL_ARTS = {
     [8] = 100,  -- Thunder Leap: Lion's Claw (Lightning Slash, 217, is a slash, not a leap)
     [9] = 224,  -- Bloodletting: Blood Blade
     [11] = 111, -- Venom Sweep: Spinning Strikes
-    [12] = 506, -- Earthshaker: Ground Slam
+    [12] = 212, -- Earthshaker: its own Ash (Ground Slam, 506, hits through bullets only)
     [13] = 113, -- Charging Rush: Prelate's Charge
+    -- Ashes whose own clip has no hit (bullets, roars, stomps, parries): the closest Ash that has
+    -- one (design: the arts list in docs/superpowers/specs/2026-12-10-ash-of-war-animations-design.md).
+    [39] = 224, -- Bloody Slash: Blood Blade
+    [47] = 217, -- Thunderbolt: Lightning Slash
+    [49] = 212, -- Carian Grandeur: Earthshaker, the overhead slam
+    [50] = 220, -- Carian Greatsword: Vacuum Slice, the wide sweep
+    [56] = 202, -- Spectral Lance: Ice Spear
+    [59] = 4100, -- Parry: Swift Slash, the riposte
+    [60] = 106, -- Hoarfrost Stomp: Stamp (Upward Cut), which opens with a stamp
+    [61] = 107, -- Storm Stomp: Stamp (Sweep)
+    [62] = 4060, -- Kick: Raging Beast
+    [63] = 113, -- Lightning Ram: Prelate's Charge
+    [64] = 214, -- Flame of the Redmanes: Flaming Strike
+    [65] = 212, -- Ground Slam: Earthshaker
+    [66] = 213, -- Golden Slam: Golden Land
+    [68] = 212, -- Hoarah Loux's Earthshaker: Earthshaker
+    [78] = 653, -- Beast's Roar: Troll's Roar
+    [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
+    [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
+    [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
+    [89] = 205, -- Palm Blast: Lifesteal Fist
+    [92] = 102, -- Blind Spot: Piercing Fang
+    [96] = 105, -- Blinkbolt: Charge Forth
+    [99] = 106, -- Divine Beast Frost Stomp: Stamp (Upward Cut)
+    [101] = 225, -- Carian Sovereignty: Phantom Slash
+    [102] = 653, -- Shriek of Sorrow: Troll's Roar
+    [104] = 109, -- The Poison Flower Blooms Twice: Repeating Thrust
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
@@ -1454,7 +1481,9 @@ local MENU_ID, NPC_TEXT = 920720, 1
 local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
 local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
-local OPTION_PAGE = 20   -- a 3.3.5 gossip menu holds about 32 items
+-- AzerothCore asserts on more than 32 gossip items (GOSSIP_MAX_MENU_ITEMS); the client scrolls any
+-- number. A page leaves room for its "More" and "Cancel" items.
+local OPTION_PAGE = 30
 local OPTION_TEXT = 60   -- an option's "name: desc" is cut to this many characters
 
 local STONES = {
@@ -1532,6 +1561,8 @@ local function show_options(player, p, page)
         end
         if page + 1 < pages then
             player:GossipMenuAddItem(0, string.format("More skills (%d/%d)", page + 2, pages), S_PAGE, page + 1)
+        elseif pages > 1 then
+            player:GossipMenuAddItem(0, string.format("First skills (1/%d)", pages), S_PAGE, 0)
         end
     else
         for id = 1, 3 do
@@ -1851,7 +1882,7 @@ local function lore_main(player, npc)
 end
 
 -- The named stones, a page at a time: a 3.3.5 gossip menu holds about 32 items.
-local LORE_PAGE = 20
+local LORE_PAGE = 30   -- under the 32-item gossip limit, with "More" and "Back"
 local function lore_ask(player, npc, page)
     local items = {}
     for id = 1, #W.SKILLS do
@@ -1872,6 +1903,8 @@ local function lore_ask(player, npc, page)
     end
     if page + 1 < pages then
         player:GossipMenuAddItem(0, string.format("More stones (%d/%d)", page + 2, pages), L_ASK, page + 1)
+    elseif pages > 1 then
+        player:GossipMenuAddItem(0, string.format("First stones (1/%d)", pages), L_ASK, 0)
     end
     player:GossipMenuAddItem(0, "Back", L_MAIN, 0)
     lore_send(player, npc)
