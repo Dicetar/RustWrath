@@ -109,12 +109,21 @@ def art_files(src, rows):
 
 
 # BehaviorParam_PC ids of a hit: the weapon's own are 100000000 + variation × 1000 + judge (the
-# donor's `Source.judge`). An Ash's judges are 3000 and up and call the shared row 300000000 +
-# (judge - 3000): judge 3700 of Square Off is 300000700, "Shared [AOW] Square Off"; 3000 of Lion's
-# Claw is 300000000. The weapon's own rows are not tried for them: 100000000 + variation × 1000 +
-# 3xxx is another variation's row.
-SKILL_BEHAVIOR_BASE = 300000000
+# donor's `Source.judge`). An Ash's judges are 3000 and up: judge J calls (J // 1000) × 100000000 +
+# variation × 1000 + J % 1000, for the weapon's variation, its class's, or shared (variation 0).
+# Judge 3700 of Square Off is 300000700, "Shared [AOW] Square Off"; 3000 of Lion's Claw is
+# 300000000; 4011 of Spinning Strikes is 400000011; the DLC's 6060 is 600000060; Loretta's Slash's
+# 3441 has only class rows (301000441, 301600441, ...). The weapon's own rows are not tried for
+# them: 100000000 + variation × 1000 + 3xxx is another variation's row.
 SKILL_JUDGE_BASE = 3000
+
+
+def skill_row(src, variation, judge_id):
+    for var in (variation, variation // 100 * 100, 0):
+        row = src.behavior.get(judge_id // 1000 * 100000000 + var * 1000 + judge_id % 1000)
+        if row is not None:
+            return row
+    return None
 
 
 def skill_judge(src, donor_judge):
@@ -123,7 +132,7 @@ def skill_judge(src, donor_judge):
     def judge(variation, judge_id):
         if judge_id < SKILL_JUDGE_BASE:
             return donor_judge(variation, judge_id)
-        row = src.behavior.get(SKILL_BEHAVIOR_BASE + judge_id - SKILL_JUDGE_BASE)
+        row = skill_row(src, variation, judge_id)
         if row is None:
             return None
         (ref_id,) = struct.unpack_from("<i", row, 0x0C)

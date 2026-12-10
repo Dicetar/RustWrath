@@ -23,9 +23,9 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
   script reads the file from the param.
   - 40000 is the usual press. Stamp's strike is 40010, and stance Ashes attack with 40060.
     40001/40010/40020 are follow-ups, 40050..40053 a stance's enter and hold, and 4008x are steps.
-  - Attack judge J calls the shared BehaviorParam_PC row 300000000 + (J − 3000), "Shared [AOW]
-    <Ash>". The motion value and stamina come from there; timing and the blade come from the
-    clip and the weapon.
+  - Attack judge J calls a BehaviorParam_PC skill row, such as 300000000 + (J − 3000), "Shared
+    [AOW] <Ash>" (the rule is under decision 3). The motion value and stamina come from there;
+    timing and the blade come from the clip and the weapon.
   - `a(100 + t)` is not an Ash. It holds a weapon moveset's light and heavy attacks (305xx is a
     heavy attack). An earlier draft of this design read the skills from it, and was wrong.
 - The kit importer (`crates/benilla-combat-core/src/kit_import.rs`) reads `extracted.rs` as text.
@@ -54,9 +54,14 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      in `a(600 + t)` whose events give a hit. It is stored as step 30500. Follow-ups, holds and
      stance loops are left for later.
    - **Behaviour rows.** Judges below 3000 are the weapon's own (the donor's rule). An Ash's
-     judges (3000 and up) read only the shared row 300000000 + (J − 3000). The weapon rule would
-     land on another variation's row. Per-weapon Ash rows exist (Charge Forth has
-     301701900..911), but their numbering is not known, so they are not read.
+     judge J (3000 and up) reads (J ÷ 1000) × 100000000 + var × 1000 + J mod 1000. var is tried as
+     the weapon's variation, then its class's, then 0 (shared):
+     - 3700 → 300000700;
+     - 4011 (Spinning Strikes) → 400000011;
+     - 6060 (DLC) → 600000060;
+     - Loretta's Slash's 3441 has only class rows (301000441, …).
+
+     The weapon rule would land on another variation's row, so it is not tried for these judges.
    - Measured: see [the arts](#the-arts). An art with no press clip with a hit plays its
      skill's fallback clip.
 4. **Names.** Kit action `Skill<art>`, the press:
@@ -78,17 +83,22 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    - A kit imported before the skill clips still plays the old borrowed clip.
    - The client needs no new field, static or system, so it is hot-patchable.
    - The skill session had ended when this landed. Its server checks are untouched:
-     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every press's first hit (2.87 s at the latest, art 4180).
+     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every press's first hit (2.17 s at the latest, art 653).
 
 ## The arts
 
 The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
 `er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
-Paramdex, through that session's `er-ashes.json`. Of the 71 arts extracted, every press hits
-within 2.9 s (`K.SKILL_HIT_WINDOW_MS` is 3 s); the slowest are 4180 (2.87 s) and 653 (2.17 s).
-Most reach all 26 weapon rows in both grips. Some reach only a few weapon-and-grip pairs, and
-the others play the skill's fallback clip: 118 (12), 122 (50), 605 (4), 650 (4), 654 (6),
-700 (31), 4100, 4130 and 4150 (6 each), 4140 and 5050 (10 each), 4190 (4).
+Paramdex, through that session's `er-ashes.json`. Measured on the owner's files:
+- 56 of the 95 arts have a press with a hit, giving 2,870 steps;
+- `extracted.rs` grows from 3.2 MB to 13.0 MB, and the extract takes about 2 minutes;
+- every press hits within 2.17 s (the slowest is 653; `K.SKILL_HIT_WINDOW_MS` is 3 s);
+- all but one reach all 26 weapon rows in both grips. Loretta's Slash (118) has class rows only
+  for halberds, so it reaches 10 weapon-and-grip pairs; the others play the skill's fallback
+  clip.
+
+Ground Slam (506) does its damage through bullets and has no attack event, so 12 Earthshaker
+keeps its fallback clip.
 
 | art | TAE | Elden Ring | Played by |
 |---|---|---|---|
@@ -111,9 +121,13 @@ the others play the skill's fallback clip: 118 (12), 122 (50), 605 (4), 650 (4),
 
 - Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
   no hit.
-- 24 arts still have no clip with a hit in either layout: 204 216 225 226 302 501 503 505 509
-  600 601 602 603 604 606 652 850 2000 2001 4010 4060 4090 4110 4160. Some are pose or buff
-  arts; the rest may use other step ids or bullets. They play their skill's fallback clip.
+- 39 arts have no press with an attack event. They play their skill's fallback clip:
+  204 216 218 219 226 302 501 502 503 504 505 506 507 509 600 601 602 603 604 605 606 650 651
+  652 654 700 800 801 802 850 2000 2001 4010 4090 4130 4160 4180 4190 5050.
+  - Most deal their damage through bullets (Ground Slam, the stomps, the roars, Carian
+    Greatsword and Grandeur) or are buffs, steps and parries.
+  - Playing them needs the donor's extractor to read bullet events as hits, or the skill to send
+    its hit some other way.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
 - Follow-ups, holds and stances: only the press is extracted. Ashes with a second press
