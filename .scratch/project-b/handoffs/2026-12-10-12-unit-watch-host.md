@@ -1,0 +1,49 @@
+# Unit-watch host continuation
+
+Status: locally committed for integrator
+Owner: Sol
+Branch: fix/12-unit-watch-host
+Worktree: D:\Projects\wow\worktrees\12-unit-watch-host
+Issue: 12; ledger F16 remains PARTIAL
+Base: freshly fetched origin/main c06266e09
+Pre-handoff origin/main merge: fast-forward to b9db61fbf, before the final local commit.
+
+`secure.rs` replaces no-op unit watches with a Lua fallback installed after frame/clock
+methods exist. Watches immediately set visibility or `state-unitexists`, poll every
+0.2 seconds, refresh on the stock event list and cache unit lookups per scan. Registered
+visibility watches return true; unregister retains their last output. A live stock
+SecureButton_GetUnit takes precedence; without it, only the direct unit attribute is
+resolved. Rust validates and canonicalizes frame wrappers/restricted handles. The host
+tick invokes watches before its empty-state-driver return and records callback errors.
+The hidden refresh-event frame is created lazily on the first registration.
+
+Reference: preserved 12340 checkout e67b6ffef23655dc7da061cb2d36b7963f6ef71a has no
+reconstructed Lua unit-watch implementation. Alternate behavior evidence:
+[3.3.5 SecureStateDriver.lua](https://github.com/wowgaming/3.3.5-interface-files/blob/main/SecureStateDriver.lua),
+registration/query/update, throttle and refresh events. No source was copied from the
+reference or installed game content.
+
+Changed files: crates/benilla-ui/src/script/secure.rs; scripts/test-addon-host.py;
+docs/architecture/addon-api-gaps.md; issues 12 and 18; this note. Only F16's source
+checkpoint is changed in ticket 18. Fishing/cooking/Forge.xml, ticket 27 and D05/D08/D09
+are untouched.
+
+Verification: 15 lupa.lua51 cases passed, zero skips, with the installed addon root
+read in place. Four new cases execute the actual embedded Lua; the other eleven retain
+the prior host/addon coverage. The fixture supplies frames/unit existence/clock, so
+this is not native VM or game acceptance. One Rust host case adds tick-without-drivers,
+refresh-event and restricted-handle coverage, unrun. Standalone rustfmt --check and
+git diff --check pass. New Rust calls were checked against actual definitions:
+resolve_frame_table -> Result<Table>, frame_handle_of -> Result<FrameHandle>,
+Lua load/eval and Function::call, named registry Function storage, Model's crate-visible
+record_lua_error, UiScript::tick(f32) and fire_event(&str, Vec<ScriptValue>). No integer
+narrowing or extra imports are required. No Cargo, CI, launch, deploy or process command.
+
+Owner check: target/focus/pet visibility/state transitions, including unregister, then
+stock FrameXML, inherited/modified unit attributes, reload and combat entry/exit.
+Remaining source: taint/lockdown, auto-hide, stock restricted-FrameXML integration and
+full Questie-335. Every existing per-addon receiver/persistence checklist stays open.
+
+No push. The integrator merges this local branch and publishes once. The parallel
+quest branches have independent issue-18 source checkpoints: preserve all three when
+combining their Markdown additions; do not replace the ledger wholesale.

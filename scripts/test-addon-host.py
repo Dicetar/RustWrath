@@ -16,6 +16,7 @@ import lupa.lua51 as lua51
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "crates/benilla-ui/src/script/wrath_security.rs"
+UNIT_WATCH_SOURCE = ROOT / "crates/benilla-ui/src/script/secure.rs"
 ADDONS = None
 FIXTURE = r"""
 Frames = {}
@@ -62,6 +63,89 @@ function Fire(event, ...)
     end
 end
 """
+
+
+class UnitWatchChecks(unittest.TestCase):
+    def setUp(self):
+        self.lua = lua51.LuaRuntime(unpack_returned_tuples=True)
+        self.lua.execute(FIXTURE)
+        self.lua.execute("""
+            Clock = 0; Present = {}; Lookups = 0
+            function GetTime() return Clock end
+            function UnitExists(unit) Lookups = Lookups + 1; return Present[unit] end
+            function CheckWatchFrame(frame)
+                assert(IsFixtureFrame(frame), 'unit watch requires a frame')
+                return frame
+            end
+            A = CreateFrame('Frame'); B = CreateFrame('Frame')
+        """)
+        source = UNIT_WATCH_SOURCE.read_text(encoding="utf-8")
+        block = re.search(r'const UNIT_WATCH_LUA: &str = r##"(.*?)"##;', source, re.S)
+        self.assertIsNotNone(block, "embedded unit watch moved; update the harness")
+        init = self.lua.execute(block.group(1))
+        self.lua.globals().TickUnitWatches = init(self.lua.globals().CheckWatchFrame)
+
+    def check(self, source):
+        self.lua.execute(source)
+
+    def test_registration_visibility_and_unregister(self):
+        self.check("""
+            A:SetAttribute('unit', 'target')
+            RegisterUnitWatch(A)
+            assert(UnitWatchRegistered(A) and not A:IsShown())
+            Present.target = true
+            RegisterUnitWatch(A, false)
+            assert(A:IsShown())
+            UnregisterUnitWatch(A)
+            assert(not UnitWatchRegistered(A) and A:IsShown())
+            Present.target = false; TickUnitWatches()
+            assert(A:IsShown())
+            UnregisterUnitWatch(A)
+            assert(not pcall(RegisterUnitWatch, {}))
+            assert(not UnitWatchRegistered(nil) and not UnitWatchRegistered({}))
+        """)
+
+    def test_state_mode_sets_booleans_only_on_changes(self):
+        self.check("""
+            A:SetAttribute('unit', 'focus')
+            local writes, setter = 0, A.SetAttribute
+            A.SetAttribute = function(self, key, value)
+                writes = writes + 1; setter(self, key, value)
+            end
+            RegisterUnitWatch(A, 0) -- Lua treats 0 as true.
+            assert(A:GetAttribute('state-unitexists') == false and A:IsShown())
+            TickUnitWatches(); assert(writes == 1)
+            Present.focus = 1; Clock = 0.3; TickUnitWatches()
+            assert(A:GetAttribute('state-unitexists') == true and writes == 2)
+            Clock = 0.6; TickUnitWatches(); assert(writes == 2)
+            A:Hide(); Present.focus = false; Clock = 0.9; TickUnitWatches()
+            assert(A:GetAttribute('state-unitexists') == false and not A:IsShown())
+        """)
+
+    def test_poll_interval_event_refresh_and_per_scan_cache(self):
+        self.check("""
+            A:SetAttribute('unit', 'target'); B:SetAttribute('unit', 'target')
+            RegisterUnitWatch(A); RegisterUnitWatch(B)
+            Lookups = 0; TickUnitWatches(); assert(Lookups == 1)
+            Clock = 0.1; Present.target = true; TickUnitWatches()
+            assert(Lookups == 1 and not A:IsShown() and not B:IsShown())
+            Fire('PLAYER_TARGET_CHANGED'); TickUnitWatches()
+            assert(Lookups == 2 and A:IsShown() and B:IsShown())
+            Present.target = false; Clock = 0.2; TickUnitWatches()
+            assert(Lookups == 2 and A:IsShown())
+            Clock = 0.4; TickUnitWatches()
+            assert(Lookups == 3 and not A:IsShown() and not B:IsShown())
+        """)
+
+    def test_stock_unit_resolver_overrides_raw_attribute(self):
+        self.check("""
+            A:SetAttribute('unit', 'target'); Present.target = true
+            function SecureButton_GetUnit(frame) assert(frame == A); return 'focus' end
+            RegisterUnitWatch(A); assert(not A:IsShown())
+            Present.focus = true; Clock = 0.3; TickUnitWatches(); assert(A:IsShown())
+            SecureButton_GetUnit = function() return nil end
+            Clock = 0.6; TickUnitWatches(); assert(not A:IsShown())
+        """)
 
 
 class HostChecks(unittest.TestCase):

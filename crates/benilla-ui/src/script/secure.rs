@@ -7,6 +7,8 @@
 //! - `RegisterStateDriver` validates and stores a bounded `(state, condition)` row;
 //!   `tick_state_drivers` re-evaluates it and runs `_onstate-<state>` when the value changes,
 //!   matching `SecureHandler_StateOnAttributeChanged` (`SecureHandlers.lua`).
+//! - Unit watches update visibility or `state-unitexists` immediately on registration and on
+//!   the stock state-driver refresh cadence, using `SecureButton_GetUnit` when FrameXML supplies it.
 //! - `WrapScript` validates and stores bounded before/after bodies; `event::fire` runs them
 //!   around the wrapped widget script with the 3.3.5 signatures and return-value rules
 //!   (`LOCAL_Wrap_Handlers`/`CreateWrapClosure`, `SecureHandlers.lua`).
@@ -52,6 +54,71 @@ const FALLBACK_TEMPLATES: &[(&str, &str)] = &[
 ];
 
 const FALLBACK_CONTEXT: Option<&str> = Some("__benilla_secure_fallback");
+
+const REG_UNIT_WATCH_TICK: &str = "benilla.secure.unit_watch_tick";
+
+// Host fallback for SecureStateDriver.lua's unit-watch contract. Stock FrameXML can replace
+// these globals. Keep the executable Lua shared with scripts/test-addon-host.py's lupa checks.
+const UNIT_WATCH_LUA: &str = r##"
+return function(check_frame)
+    local watches = setmetatable({}, {__mode = "k"})
+    local manager
+    local next_scan = 0
+    local function update(frame, as_state, cache)
+        local unit
+        if SecureButton_GetUnit then
+            unit = SecureButton_GetUnit(frame)
+        else
+            unit = frame:GetAttribute("unit")
+        end
+        local exists = false
+        if unit then
+            if cache[unit] == nil then cache[unit] = not not UnitExists(unit) end
+            exists = cache[unit]
+        end
+        if as_state then
+            if frame:GetAttribute("state-unitexists") ~= exists then
+                frame:SetAttribute("state-unitexists", exists)
+            end
+        elseif exists then
+            frame:Show()
+        else
+            frame:Hide()
+        end
+    end
+    function RegisterUnitWatch(frame, as_state)
+        frame = check_frame(frame)
+        if not manager then
+            manager = CreateFrame("Frame")
+            manager:Hide()
+            manager:SetScript("OnEvent", function() next_scan = 0 end)
+            for _, event in ipairs({
+                "MODIFIER_STATE_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
+                "PLAYER_ENTERING_WORLD", "UPDATE_SHAPESHIFT_FORM", "UPDATE_STEALTH",
+                "PLAYER_TARGET_CHANGED", "PLAYER_FOCUS_CHANGED", "PLAYER_REGEN_DISABLED",
+                "PLAYER_REGEN_ENABLED", "UNIT_PET", "RAID_ROSTER_UPDATE", "PARTY_MEMBERS_CHANGED"
+            }) do manager:RegisterEvent(event) end
+        end
+        watches[frame] = not not as_state
+        update(frame, watches[frame], {})
+    end
+    function UnregisterUnitWatch(frame)
+        watches[check_frame(frame)] = nil
+    end
+    function UnitWatchRegistered(frame)
+        -- Querying an unregistered value is false, including nil and non-frame tables.
+        local valid, resolved = pcall(check_frame, frame)
+        return valid and watches[resolved] ~= nil
+    end
+    return function()
+        local now = GetTime()
+        if now < next_scan then return end
+        next_scan = now + 0.2
+        local cache = {}
+        for frame, as_state in pairs(watches) do update(frame, as_state, cache) end
+    end
+end
+"##;
 
 const MAX_STATE_LEN: usize = 64;
 const MAX_CONDITION_LEN: usize = 1024;
@@ -313,30 +380,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     if let Ok(unregister) = lua.globals().get::<Function>("UnregisterStateDriver") {
         lua.globals().set("UnregisterAttributeDriver", unregister)?;
     }
-    // 12340's SecureStateDriver.lua supplies the real unit watch; these fallbacks keep a bare
-    // harness VM from answering nil. The unit-existence projection is not wired here.
-    lua.globals().set(
-        "RegisterUnitWatch",
-        lua.create_function(|lua, (frame, as_state): (Value, Value)| {
-            let frame =
-                resolve_frame_table(lua, frame, "Usage: RegisterUnitWatch(frame [, asState])")?;
-            super::object::frame_handle_of(lua, &frame)?;
-            let _ = as_state;
-            Ok(())
-        })?,
-    )?;
-    lua.globals().set(
-        "UnregisterUnitWatch",
-        lua.create_function(|lua, frame: Value| {
-            let frame = resolve_frame_table(lua, frame, "Usage: UnregisterUnitWatch(frame)")?;
-            super::object::frame_handle_of(lua, &frame)?;
-            Ok(())
-        })?,
-    )?;
-    lua.globals().set(
-        "UnitWatchRegistered",
-        lua.create_function(|_, _frame: Value| Ok(false))?,
-    )?;
+    let check_frame = lua.create_function(|lua, frame: Value| {
+        let frame = resolve_frame_table(lua, frame, "Usage: unit watch requires a frame")?;
+        super::object::frame_handle_of(lua, &frame)?;
+        Ok(frame)
+    })?;
+    let init: Function = lua.load(UNIT_WATCH_LUA).eval()?;
+    let tick: Function = init.call(check_frame)?;
+    lua.set_named_registry_value(REG_UNIT_WATCH_TICK, tick)?;
     Ok(())
 }
 
@@ -345,6 +396,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// condition's resolved value changes. A non-visibility change also runs the frame's
 /// `_onstate-<name>` body, as `SecureHandler_StateOnAttributeChanged` does.
 pub(super) fn tick_state_drivers(lua: &Lua) {
+    // Run before the empty state-driver fast path: unit watches have their own registrations.
+    if let Ok(tick) = lua.named_registry_value::<Function>(REG_UNIT_WATCH_TICK) {
+        if let Err(error) = tick.call::<()>(()) {
+            if let Some(mut model) = lua.app_data_mut::<Model>() {
+                model.record_lua_error(&error);
+            }
+        }
+    }
     let entries: Vec<(u32, Vec<(String, String)>)> = {
         let Some(model) = lua.app_data_ref::<Model>() else {
             return;
@@ -816,6 +875,49 @@ mod tests {
             "#)
             .unwrap();
         script
+    }
+
+    #[test]
+    fn unit_watches_update_without_state_drivers_and_accept_restricted_handles() {
+        let mut script = script();
+        script
+            .run(
+                r#"
+                Present = false
+                UnitExists = function(unit) return unit == "target" and Present end
+                Bar:SetAttribute("unit", "target")
+                RegisterUnitWatch(GetFrameHandle(Bar))
+                assert(UnitWatchRegistered(Bar) and not Bar:IsShown())
+                Plain:SetAttribute("unit", "target")
+                RegisterUnitWatch(Plain, true)
+                assert(Plain:GetAttribute("state-unitexists") == false and Plain:IsShown())
+                assert(not pcall(RegisterUnitWatch, {}))
+                assert(not UnitWatchRegistered(nil) and not UnitWatchRegistered({}))
+                Present = true
+            "#,
+            )
+            .unwrap();
+        script.tick(0.25);
+        script
+            .run(
+                r#"
+                assert(Bar:IsShown() and Plain:GetAttribute("state-unitexists") == true)
+                Present = false
+            "#,
+            )
+            .unwrap();
+        // A stock refresh event invalidates the 0.2-second timer before the next host tick.
+        script.fire_event("PLAYER_TARGET_CHANGED", vec![]);
+        script.tick(0.01);
+        script
+            .run(
+                r#"
+                assert(not Bar:IsShown() and Plain:GetAttribute("state-unitexists") == false)
+                UnregisterUnitWatch(GetFrameHandle(Bar))
+                assert(not UnitWatchRegistered(Bar) and not Bar:IsShown())
+            "#,
+            )
+            .unwrap();
     }
 
     #[test]
