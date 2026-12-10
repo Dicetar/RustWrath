@@ -354,9 +354,29 @@ POS["19:0"] = charm(861209, { { key = "gold_find", value = 10 }, { key = "xp_bon
 M.refresh(player, true)
 M.on_any_kill(player, killed)
 check(MONEY == 20, "gold_find: 10 % of 200, got " .. MONEY)
-check(M.on_xp(12, player, 100) == 108, "xp +8 %")
+check(M.on_xp(12, player, 100, killed) == 108, "xp +8 % on a kill")
+check(M.on_xp(12, player, 100, nil) == nil, "no bonus on quest or exploration xp")
 check(M.on_rep(15, player, 1, 100, true) == 105 and M.on_rep(15, player, 1, -50, true) == nil
     and M.on_rep(15, player, 1, 3000, false) == nil, "rep +5 % on gains only")
+
+-- Caps: a full pouch of grand charms cannot push a special past its cap.
+POS = {}
+POS["255:19"] = new_item(861042, 12)
+for i = 0, 11 do
+    POS["19:" .. i] = charm(861032, { { key = "str", value = 1 }, { key = "agi", value = 1 }, { key = "skill_cost", value = 12 } })
+end
+local tc = M.refresh(player, true)
+check(tc.skill_cost == 40 and tc.str == 12, "skill cost capped at 40, plain stats not capped")
+MSG = {}
+M.report(player)
+check(table.concat(MSG, " | "):find("40%% less mana %(most a pouch counts%)"), "report marks the cap")
+local caps_ok = true
+for _, st in ipairs(M.STATS) do
+    if st.special and not st.cap then caps_ok = false end
+end
+check(caps_ok, "every stackable special has a cap")
+POS = {}
+POS["255:19"] = new_item(861040, 6)
 
 -- Full bags: waits for .charms claim.
 FULL = true
