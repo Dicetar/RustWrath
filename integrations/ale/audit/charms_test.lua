@@ -493,6 +493,18 @@ local m = 0
 for _ in pairs(POS) do m = m + 1 end
 check(m == n + 1, "claimed into the bags")
 check(#CHAR_PENDING == 0, "claim empties the queue")
+-- A first charm with full bags: the pouch waits too, and its hint comes when it is claimed.
+local saved = POS
+POS = {}
+FULL = true
+MSG = {}
+M.give_charm(player, "small", 20)
+check(not table.concat(MSG, " | "):find("Put the pouch") and #CHAR_PENDING == 2, "no pouch hint while it waits")
+FULL = false
+MSG = {}
+EVENTS[42](42, player, "charms claim")
+check(table.concat(MSG, " | "):find("Put the pouch") and #CHAR_PENDING == 0, "pouch hint on claim")
+POS = saved
 MSG = {}
 EVENTS[42](42, player, "charms claim")
 check(MSG[1]:find("Nothing waiting"), "second claim: nothing waiting")

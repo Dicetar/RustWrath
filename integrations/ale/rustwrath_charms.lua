@@ -841,6 +841,11 @@ local function owns_pouch(player)
     return false
 end
 
+local function pouch_hint(player)
+    player:SendBroadcastMessage(K.TAG .. "Put the pouch in a bag slot and your charms in the pouch: "
+        .. "only charms inside it count.")
+end
+
 local function link(entry, name)
     return string.format("|cffffffff|Hitem:%d:0:0:0:0:0:0:0|h[%s]|h|r", entry, name)
 end
@@ -905,9 +910,10 @@ function M.give_charm(player, kind, level, rnd)
         return false
     end
     if not owns_pouch(player) then
-        M.give(player, K.ITEM.pouch, nil)
-        player:SendBroadcastMessage(K.TAG .. "Put the pouch in a bag slot and your charms in the pouch: "
-            .. "only charms inside it count.")
+        -- (A pouch that found no room waits for the claim; the hint comes with it then.)
+        if M.give(player, K.ITEM.pouch, nil) then
+            pouch_hint(player)
+        end
     end
     return M.give(player, entry, M.roll(kind == "unique" and entry or kind, level, rnd))
 end
@@ -1107,7 +1113,9 @@ local function claim(player)
         return
     end
     for _, p in ipairs(list) do
-        M.give(player, p.entry, p.rolls)
+        if M.give(player, p.entry, p.rolls) and p.entry == K.ITEM.pouch then
+            pouch_hint(player)
+        end
     end
 end
 
