@@ -273,6 +273,8 @@ pub fn import_kit(
                 .push((air_name(landing), "an air swing without its landing")),
         }
     }
+    drafts.append(&mut other_rolls);
+    // The skills come last, so every other action keeps the id it has without the table.
     // `fn skill`: the Ash of War steps RustWrath's `scripts/er-skill-arts.py` appends, every art
     // for this weapon and grip. A file without the table has no skills.
     if parser.has_fn("skill") {
@@ -301,7 +303,6 @@ pub fn import_kit(
             });
         }
     }
-    drafts.append(&mut other_rolls);
 
     // Leave out what the engine cannot run, then number what is left.
     drafts.retain(|draft| {
@@ -599,14 +600,15 @@ fn skill_step<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, u32, u32)> 
 }
 
 /// The kit action name of an Ash of War step (its one-handed animation id), shaped like the heavy
-/// attack's: `Skill<art>Charge` (30500, the chargeable press), `Skill<art>` (30505, its tap),
-/// `Skill<art>FollowCharge` (30510) and `Skill<art>Follow` (30515).
+/// attack's: `Skill<art>` (30500, the press, played in full: wind-up, charge window and hit),
+/// `Skill<art>Release` (30505, the tail an early release swaps in), `Skill<art>Follow` (30510) and
+/// `Skill<art>FollowRelease` (30515).
 pub fn skill_name(art: u32, step: u32) -> Option<String> {
     let suffix = match step {
-        30500 => "Charge",
-        30505 => "",
-        30510 => "FollowCharge",
-        30515 => "Follow",
+        30500 => "",
+        30505 => "Release",
+        30510 => "Follow",
+        30515 => "FollowRelease",
         _ => return None,
     };
     Some(format!("Skill{art}{suffix}"))
@@ -1440,13 +1442,13 @@ mod tests {
              Some(match (weapon, two_hand, art, step) {\n",
         );
         let arms = [
-            ("1, false, 100, 30500", def("Skill100Charge", hit)),
-            ("1, false, 100, 30505", def("Skill100", hit)),
-            ("1, false, 100, 30515", def("Skill100Follow", hit)),
-            ("1, false, 101, 30505", def("Skill101", "")),
+            ("1, false, 100, 30500", def("Skill100", hit)),
+            ("1, false, 100, 30505", def("Skill100Release", hit)),
+            ("1, false, 100, 30515", def("Skill100FollowRelease", hit)),
+            ("1, false, 101, 30500", def("Skill101", "")),
             ("1, false, 101, 30300", def("Skill101", hit)),
-            ("1, true, 103, 30505", def("Skill103", hit)),
-            ("0, false, 103, 30505", def("Skill103", hit)),
+            ("1, true, 103, 30500", def("Skill103", hit)),
+            ("0, false, 103, 30500", def("Skill103", hit)),
         ];
         for (pattern, def) in arms {
             text.push_str(&format!("        ({pattern}) => {def},\n"));
@@ -1459,14 +1461,14 @@ mod tests {
     fn ash_of_war_steps_become_heavy_skill_actions() {
         let (kit, report) =
             import_kit(&sample_with_skills(), Some(CONSTANTS), &options()).expect("import");
-        let skill = kit.action_named("Skill100").expect("the tap step");
+        let skill = kit.action_named("Skill100").expect("the press");
         assert_eq!(skill.kind, ActionKind::MeleeHeavy);
         assert_eq!(skill.source, "t100_Skill100");
         assert_eq!(skill.hits.len(), 1);
         assert_eq!(skill.next_light, None);
         assert_eq!(skill.next_heavy, None);
-        assert!(kit.action_named("Skill100Charge").is_some());
-        assert!(kit.action_named("Skill100Follow").is_some());
+        assert!(kit.action_named("Skill100Release").is_some());
+        assert!(kit.action_named("Skill100FollowRelease").is_some());
         // Another grip's or weapon's arts are not this kit's.
         assert!(kit.action_named("Skill103").is_none());
         let skipped = |name: &str| {
@@ -1485,6 +1487,14 @@ mod tests {
         let (plain, _) = import_kit(&sample(), Some(CONSTANTS), &options()).expect("import");
         assert_eq!(kit.actions.len(), plain.actions.len() + 3);
         assert!(plain.action_named("Skill100").is_none());
+        for action in &plain.actions {
+            assert_eq!(
+                kit.action_named(&action.name).map(|same| same.id),
+                Some(action.id),
+                "{} keeps its id",
+                action.name
+            );
+        }
         let (two, _) = import_kit(
             &sample_with_skills(),
             Some(CONSTANTS),
@@ -1499,13 +1509,13 @@ mod tests {
 
     #[test]
     fn skill_steps_are_named_like_the_heavy_attack() {
-        assert_eq!(skill_name(100, 30500).as_deref(), Some("Skill100Charge"));
-        assert_eq!(skill_name(100, 30505).as_deref(), Some("Skill100"));
+        assert_eq!(skill_name(100, 30500).as_deref(), Some("Skill100"));
+        assert_eq!(skill_name(100, 30505).as_deref(), Some("Skill100Release"));
+        assert_eq!(skill_name(172, 30510).as_deref(), Some("Skill172Follow"));
         assert_eq!(
-            skill_name(172, 30510).as_deref(),
-            Some("Skill172FollowCharge")
+            skill_name(172, 30515).as_deref(),
+            Some("Skill172FollowRelease")
         );
-        assert_eq!(skill_name(172, 30515).as_deref(), Some("Skill172Follow"));
         assert_eq!(skill_name(100, 32505), None, "steps are the one-handed ids");
     }
 

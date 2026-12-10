@@ -19,7 +19,8 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
   `chr/c0000_a9x.anibnd.dcx`, which the owner has unpacked into `er-files`.
 - A skill's TAE file is `a<SwordArtsParam id>` (Lion's Claw is `a100`). Its steps follow the heavy
   attack's ids:
-  - 30500 is the chargeable press, 30501 the hold loop, 30505 the tap;
+  - 30500 is the press (wind-up, charge window, hit), 30501 the hold loop, 30505 the tail an early
+    release swaps in, as `Heavy1Charge` → `Heavy1` does for the heavy attack;
   - 30510 and 30515 are the follow-up's;
   - two-handed ids are 2000 higher.
   - Hits come from BehaviorParam with the weapon's own variation, so every weapon has its own
@@ -46,14 +47,18 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    play any skill its moveset group allows, with hit windows and blade from that weapon's own
    behaviour rows and span. There are nine arts × 26 weapon rows × both grips × up to four steps:
    1,872 steps. Measured: `extracted.rs` grows from 3.2 MB to 7.8 MB, and the extract takes 35 s.
-4. **Names.** Kit actions are named like the heavy attack:
-   - `Skill<art>Charge` (30500), `Skill<art>` (30505, the tap);
-   - `Skill<art>FollowCharge` (30510), `Skill<art>Follow` (30515);
-   - `MeleeHeavy`, with no chain continuations;
+4. **Names.** Kit actions:
+   - `Skill<art>` (30500, the press), `Skill<art>Release` (30505, the release tail);
+   - `Skill<art>Follow` (30510), `Skill<art>FollowRelease` (30515);
+   - `MeleeHeavy`, with no chain continuations, added after every other action so the kit's
+     other ids do not move;
    - a step without a hit is left out, as any attack without one is.
 
    A grip with no clip of its own borrows the other grip's (Lion's Claw has only two-handed
-   ones). The skill key plays `Skill<art>`, the tap.
+   ones). The skill key plays `Skill<art>` in full. The charge release is the heavy key's alone,
+   so the charged version always plays out, wind-up and all. 30505 starts mid-swing (its first
+   hit is at 0.2–0.4 s), so on its own it would look cut off. The press's first hit is at
+   0.9–1.7 s.
 5. **The hook is the catalog row's `clip`, now a list.**
    - The server sends `clip=Skill100,JumpHeavy`, and the client plays the first name its kit has,
      else `Heavy1`.
@@ -62,7 +67,7 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    - A kit imported before the skill clips still plays the old borrowed clip.
    - The client needs no new field, static or system, so it is hot-patchable.
    - The skill session had ended when this landed. Its server checks are untouched:
-     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every tap step's first hit.
+     `K.SKILL_HIT_WINDOW_MS` (3 s) covers every press's first hit (1.7 s at the latest).
 
 ## The arts
 
@@ -91,9 +96,19 @@ The pose skills (3 Bulwark, 4 War Cry, 10 Sacred Blade) keep the `GuardCounter` 
 - Square Off (115), the halberd's 105 and the greatsword's 106 have empty TAE tables, and their
   clips live elsewhere.
 - Arts ≥ 1000 (1034, 1041, 1171) have no `a<id>` TAE.
-- Follow-ups and holds: the kit has `Skill<art>Follow` and `…Charge`, but the skill key plays only
-  the tap. The server takes one `SKILL_HIT` per start.
+- Follow-ups and holds: the kit has `Skill<art>Follow` and the `…Release` tails, but the skill key
+  plays only the full press (no tap/hold choice). The server takes one `SKILL_HIT` per start, so a
+  multi-hit art lands once, at the catalogue's motion value.
 - Names of the arts beyond the default skills. The game's text (FMG) is not unpacked.
+- Closer matches. The weapon-skills session named these as nearer to its own picks:
+  - Flaming Strike for Flame Slash;
+  - Lightning Slash for Thunder Leap;
+  - Bloody Slash for Bloodletting;
+  - Ground Slam for Earthshaker;
+  - Barricade Shield, War Cry and Sacred Blade for the three pose skills.
+
+  Their art ids are unknown here. Once they are found, add them to `ARTS` in
+  `scripts/er-skill-arts.py` and to `W.SKILL_ARTS` in the server script.
 
 ## Owner run order
 
