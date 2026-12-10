@@ -95,7 +95,7 @@ Paths: `app/` = `crates/benilla-app/src`, `wire/` = `crates/benilla-protocol-wra
 | D11 | Economy inbound: bank, trade, mail, auction | PARTIAL | `wire/gameplay/economy.rs:1019` `mail_list_reads_rows_bodies_and_attachments` (the earlier app-level test name is gone; the app mapper test is `app/lib.rs:616`); `app/lib.rs:685` trade extended test | Two-client receiver check: 12-attachment mail and a socketed trade. |
 | D12 | Social inbound: party, who, friend, channel, guild | PARTIAL | `wire/gameplay/social.rs:1305` `party_member_stats_full_reads_every_defined_bit` (renamed from the 32-bit-HP test name); `app/ui_social/mod.rs:722` whois | Two-client party check. |
 | D13 | LFG and battleground wire | PARTIAL | `ui/wrath_natives.rs:6293` LFG/vehicle state test, `:7055` `lfg_join_sends_from_the_lfd_frame`; `wire/gameplay/wrath_systems.rs` LFG readers | Two-client Dungeon Finder queue. |
-| D14 | Calendar, rune and vehicle wire and natives | PARTIAL | `ui/wrath_natives.rs:7085` calendar test, `:7104` rune test, `:7124` vehicle test | Live DK rune, calendar and vehicle verification. |
+| D14 | Calendar, rune and vehicle wire and natives | PARTIAL | `ui/wrath_natives.rs:7085` calendar test, `:7104` rune test, `:7124` vehicle test; 2026-12-09 calendar event detail/alerts owned: `app/wrath.rs` `WrathCalendarDetail` applies `SMSG_CALENDAR_SEND_EVENT` + invite/status/moderator/removed/updated alerts (bounded notice queue, scope clear), `app/ui_script/wrath_rune_calendar_feed.rs` projects the detail and fires the stock calendar signals, `ui/wrath_natives.rs` `CalendarGetEventInfo`/`CalendarEventGetNumInvites`/`CalendarEventGetInvite`/`CalendarEventGetInviteResponseTime` read it | Live DK rune, calendar and vehicle verification; the calendar month-grid and outbound action natives remain open. |
 | D15 | `wrath_natives.rs` real state vs stubs | PARTIAL | `ui/wrath_natives.rs:7146` rune/calendar/vehicle test, `:4694` real player/pet/title test; tracked achievements now real (`:4824`); 2026-12-09: `GetArenaTeam`/`GetNumArenaTeamMembers`/`GetArenaTeamRosterInfo`/`IsArenaTeamCaptain` read state projected from `SMSG_ARENA_TEAM_QUERY_RESPONSE`/`_ROSTER`/`_STATS` (`app/wrath_arena_team.rs`, `ui/wrath_arena_team.rs`); 2026-12-09: `SMSG_ARENA_TEAM_INVITE`/`_EVENT`/`_COMMAND_RESULT` projected as `ARENA_TEAM_INVITE_REQUEST`/`ARENA_TEAM_ROSTER_UPDATE`/`ARENA_TEAM_COMMAND_RESULT` notices (`ui_script/wrath_arena_team_feed.rs`); outbound `CMSG_ARENA_TEAM_*` verbs wired with `ArenaTeam*`/`AcceptArenaTeam`/`DeclineArenaTeam` natives (focused tests) | Live `PVPFrame` behavior remains owner-run. |
 
 ### Corrections this pass makes to the older text
@@ -563,3 +563,19 @@ This addendum supersedes the 2026-11-29 line "execution is intentionally non-exe
 `RegisterStateDriver` only: the host now evaluates driver conditions and writes
 `state-<state>`, but it still does not run the addon's `_onstate-<state>` bodies. `WrapScript`
 remains store-only.
+
+## 2026-12-09 D14 calendar event detail and alerts (DeepSeek/OpenCode)
+
+The ten decoded-but-dropped calendar messages now have an app owner: `WrathCalendarDetail` in
+`crates/benilla-app/src/wrath.rs` keeps the open event's `SMSG_CALENDAR_SEND_EVENT` detail, applies
+the invite/status/moderator/removed/updated messages that name it, keeps the
+`SMSG_CALENDAR_SEND_NUM_PENDING` count, and queues one bounded notice per message (capacity 32;
+the serial never rewinds across a scope clear). `crates/benilla-app/src/ui_script/wrath_rune_calendar_feed.rs`
+projects the detail into the VM (names resolved through the same held name-cache reads the stock
+natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDATE_EVENT`/
+`CALENDAR_UPDATE_EVENT_LIST`/`CALENDAR_UPDATE_INVITE_LIST`/`CALENDAR_UPDATE_PENDING_INVITES`/
+`CALENDAR_CLOSE_EVENT` per notice. `crates/benilla-ui/src/script/wrath_natives.rs` adds
+`CalendarGetEventInfo`, `CalendarEventGetNumInvites`, `CalendarEventGetInvite` and
+`CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
+packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
+was run, and live calendar/rune/vehicle checks remain owner-run.
