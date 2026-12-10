@@ -58,6 +58,8 @@ pub struct QuestTemplate {
     pub suggested_players: u32,
     /// Wrath QuestXP.dbc difficulty column; absent on the donor wire.
     pub xp_difficulty: u32,
+    /// Wrath's required PvP player kills; absent from the donor wire.
+    pub required_player_kills: u32,
     pub rep_objective_faction: u32,
     pub rep_objective_value: u32,
     /// The faction whose standing must not pass [`Self::opposite_rep_value`] at turn-in
@@ -190,6 +192,7 @@ pub(in crate::messages) fn read_quest_query_response(r: &mut &[u8]) -> io::Resul
         quest_type,
         suggested_players: 0,
         xp_difficulty: 0,
+        required_player_kills: 0,
         rep_objective_faction,
         rep_objective_value,
         opposite_rep_faction,

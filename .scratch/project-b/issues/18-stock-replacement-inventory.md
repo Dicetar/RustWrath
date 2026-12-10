@@ -583,3 +583,9 @@ natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDA
 `CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
 packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
 was run, and live calendar/rune/vehicle checks remain owner-run.
+
+### F10 / ticket 26 — PvP objective source slice (local, 2026-12-10)
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Required player-kill objectives | PARTIAL; local source coverage | `fix/26-pvp-objectives` retains the query requirement through protocol/shared/app/UI records, preserves 16-bit Wrath counters, and adds a `player` leaderboard line and completion gate. Four focused cases plus the updated wire-layout fixture are unrun; rustfmt only. Reference: preserved 12340 QuestLog.cpp, IsQuestCompleteEx 0x005E0EA0 and QUEST_PLAYERS_KILLED branch. Owner PvP credit, failure, one reward and reconnect checks remain open. No denominator/status count changes. |

@@ -64,12 +64,12 @@ const GO_OBJECTIVE_BIT: u32 = 0x8000_0000;
 /// because a blank looks like a nameless objective.
 const NAME_PLACEHOLDER: &str = "...";
 
-/// One `PLAYER_QUEST_LOG` slot as the descriptor holds it: the quest id, the four 6-bit counters
+/// One `PLAYER_QUEST_LOG` slot: the quest id, four 16-bit Wrath counters (donor 6-bit values widen)
 /// and the state byte of the second dword, and the deadline.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QuestSlotView {
     pub quest_id: u32,
-    pub counters: [u8; 4],
+    pub counters: [u16; 4],
     /// Bit 0 complete, bit 1 failed.
     pub state: u8,
     /// The deadline in unix seconds (`time(nullptr) + limitTime`, vmangos `Player::AddQuest`), 0
@@ -100,6 +100,8 @@ pub struct QuestRecordView {
     /// Wrath's suggested party size and daily-quest flag from the query template.
     pub suggested_players: u32,
     pub xp_difficulty: u32,
+    /// Required PvP kills; the first server quest counter supplies progress.
+    pub required_player_kills: u32,
     pub daily: bool,
     /// The template's `ZoneOrSort`, the header group (`[template+0xc]`, `0x4de6de`).
     pub zone_or_sort: i32,
@@ -554,6 +556,7 @@ fn turn_in_passes(
         && record.rep_min.0 == 0
         && record.rep_max.0 == 0
         && !any_objective
+        && record.required_player_kills == 0
         && (!model.is_wrath() || (record.required_money == 0 && record.reward_money == 0))
     {
         return false;
@@ -574,12 +577,13 @@ fn turn_in_passes(
         return false;
     }
     let store = &model.quest_store;
-    record.objectives.iter().enumerate().all(|(i, o)| {
-        (o.creature_or_go == 0 || u32::from(slot.counters[i]) >= o.required_count)
-            && (o.item_id == 0
-                || store.held.get(&o.item_id).copied().unwrap_or(0) as i64
-                    >= i64::from(o.item_count as i32))
-    })
+    u32::from(slot.counters[0]) >= record.required_player_kills
+        && record.objectives.iter().enumerate().all(|(i, o)| {
+            (o.creature_or_go == 0 || u32::from(slot.counters[i]) >= o.required_count)
+                && (o.item_id == 0
+                    || store.held.get(&o.item_id).copied().unwrap_or(0) as i64
+                        >= i64::from(o.item_count as i32))
+        })
 }
 
 /// The visible rows' count, `GetNumQuestLogEntries`'s first return (`[0xbb7490]`).
@@ -766,6 +770,7 @@ enum Line {
     Event,
     Creature(usize),
     Item(usize),
+    Player,
     Reputation,
 }
 
@@ -788,10 +793,12 @@ fn lines(record: &QuestRecordView) -> impl Iterator<Item = Line> + '_ {
         })
         .map(|(i, _)| Line::Item(i));
     let reputation = (record.rep_min.0 != 0).then_some(Line::Reputation);
+    let players = (record.required_player_kills != 0).then_some(Line::Player);
     event
         .into_iter()
         .chain(creatures)
         .chain(items)
+        .chain(players)
         .chain(reputation)
 }
 
@@ -841,6 +848,10 @@ fn leaderboard_values(lua: &Lua, parts: Option<LineParts>) -> mlua::Result<Multi
                 ],
             )
         }
+        LineText::Players { current, required } => fill(
+            &template("QUEST_PLAYERS_KILLED"),
+            &[Arg::D(i64::from(*current)), Arg::D(i64::from(*required))],
+        ),
     };
     Ok(MultiValue::from_vec(vec![
         Value::String(lua.create_string(&text)?),
@@ -890,6 +901,10 @@ fn standing_rank(standing: i32) -> u8 {
 enum LineText {
     /// The text as it is, under no format key (`0x4e0289`).
     Raw(String),
+    Players {
+        current: u32,
+        required: u32,
+    },
     /// `key` filled with the name and the two counts.
     Count {
         key: &'static str,
@@ -931,7 +946,7 @@ impl LineParts {
 
 /// Line `line` (1-based) of row `index`, read at the call. The event line is the end text,
 /// finished by the slot's complete bit alone (`test byte [slot+7],1`, `0x4e02a2`). A creature line
-/// takes the slot's 6-bit counter (`0x4e0302`); its override text is the name under
+/// takes the slot's counter (6-bit donor, 16-bit Wrath); its override text is the name under
 /// `QUEST_OBJECTS_FOUND` (`0x4e03e1`), else a GameObject's key is that one too (`0x4e031e`, its
 /// entry cleared of the top bit and looked up in the GameObject cache) and a creature's
 /// `QUEST_MONSTERS_KILLED` with its name looked up (`0x4e0461`). An item line holds the
@@ -942,6 +957,17 @@ fn line_parts(model: &mut Model, index: usize, line: usize) -> Option<LineParts>
     let (is_creature, o, counter) = {
         let (record, slot) = model.quest_row_parts(index)?;
         let (is_creature, i) = match line_at(record, line)? {
+            Line::Player => {
+                let current = u32::from(slot.counters[0]);
+                return Some(LineParts {
+                    text: LineText::Players {
+                        current,
+                        required: record.required_player_kills,
+                    },
+                    kind: "player",
+                    finished: current >= record.required_player_kills,
+                });
+            }
             Line::Event => {
                 return Some(LineParts {
                     text: LineText::Raw(record.end_text.clone()),
@@ -2623,7 +2649,7 @@ pub(crate) mod fixture {
     pub(crate) fn slot(quest_id: u32, counter: u8, state: u8) -> QuestSlotView {
         QuestSlotView {
             quest_id,
-            counters: [counter, 0, 0, 0],
+            counters: [u16::from(counter), 0, 0, 0],
             state,
             timer: 0,
         }
@@ -3549,6 +3575,58 @@ mod tests {
             "local t = {{ GetQuestLogTitle(2) }} return t[{index}]"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn wrath_pvp_leaderboard_and_completion_use_the_server_player_counter() {
+        let mut s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+        s.run("QUEST_PLAYERS_KILLED = 'Players slain: %d/%d'")
+            .unwrap();
+        let mut pvp = record("PvP objective", 1, 12, "Fixture");
+        pvp.required_player_kills = 70;
+        seat(&mut s, &[(50, pvp, slot(50, 0, SLOT_COMPLETE))]);
+        assert_eq!(
+            s.eval::<u32>("return GetNumQuestLeaderBoards(2)").unwrap(),
+            1
+        );
+        assert_eq!(
+            is_complete(&s),
+            None,
+            "complete bit does not manufacture PvP credit"
+        );
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
+        for (count, expected) in [(63u16, None), (70, Some(1)), (65535, Some(1))] {
+            s.model_mut().quest_store.slots[0].counters[0] = count;
+            assert_eq!(is_complete(&s), expected);
+            let (text, kind, done): (String, String, Option<i64>) =
+                s.eval("return GetQuestLogLeaderBoard(1, 2)").unwrap();
+            assert_eq!(text, format!("Players slain: {count}/70"));
+            assert_eq!(kind, "player");
+            assert_eq!(done, expected);
+        }
+        s.model_mut().quest_store.slots[0].state = SLOT_FAILED;
+        assert_eq!(is_complete(&s), Some(-1));
+        assert_eq!(s.model_ref().poi_objective_mask(50), 0);
+    }
+
+    #[test]
+    fn pvp_line_follows_normal_objectives_and_precedes_reputation() {
+        let mut record = record("Mixed", 1, 12, "Fixture");
+        record.end_text = "Event".into();
+        record.objectives[0] = kill(10, 1);
+        record.objectives[1] = collect(20, 1);
+        record.required_player_kills = 2;
+        record.rep_min = (72, 3000);
+        assert_eq!(
+            lines(&record).collect::<Vec<_>>(),
+            [
+                Line::Event,
+                Line::Creature(0),
+                Line::Item(1),
+                Line::Player,
+                Line::Reputation
+            ]
+        );
     }
 
     #[test]

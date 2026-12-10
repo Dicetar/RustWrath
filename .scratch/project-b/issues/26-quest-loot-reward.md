@@ -154,11 +154,12 @@ distinguishes journal completion from objective-free POI turn-in eligibility.
 | Raid | Generic RAID/tag/log path exists; raid eligibility and raid loot/instance rules remain unproven. | Use a real raid group; verify eligibility, shared credit, reward and lockout/reset behavior. |
 | World event | Generic event/POI path exists; calendar/world-state-driven availability and event scripts remain unproven. | Accept during the real event, observe world-state objective changes, then check event end and reconnect. |
 | Group / Elite | Suggested party size and tag are projected; PARTY_ACCEPT event coverage above does not prove group credit generally. | Verify group/elite tag and size, shared objective credit and each member's own turn-in/reward. |
-| PvP | Still a source gap: Wrath decoder discards required-player-kill count (`_players_slain`), so generic objective-free/turn-in calculations cannot classify PvP-only objectives correctly. Needs retained query field, app adapter and leaderboard before acceptance. | After that source slice, perform qualifying PvP credit and verify player-count progress, incomplete→complete transition and one reward. |
+| PvP | Local source slice `fix/26-pvp-objectives` retains the required-player-kill field through both templates and the UI view; full 16-bit server counters drive a `player` leaderboard line and completion. Four new focused cases and the existing decoder fixture cover the path at source only, unrun. | Perform qualifying PvP credit and verify player-count progress above 63 where available, incomplete→complete and failed states, one reward and reconnect persistence. |
 | Vehicle | Still requires vehicle control/seat and objective integration; generic quest decoding is insufficient. | After that source slice, board/control the required vehicle, earn real objective credit, exit, turn in and reconnect. |
 
 Cross-type source limits: the shared donor-shaped query/view still drops item objectives 5/6,
-intermediate items, exact completion-log text and required PvP kill count. Do not use this
+intermediate items and exact completion-log text. PvP kill counts are retained by the local
+`fix/26-pvp-objectives` slice. Do not use the older slice as evidence for the other
 slice as evidence for those variants, even when their general quest tag is supported. Their
 carriers pass through shared `wrath.rs`; this branch leaves that file and ticket 18 files alone.
 The original `TBD-*` labels remain future-slice placeholders, not filed issue numbers.
@@ -167,5 +168,9 @@ Added cases (unrun locally): five UI completion/POI/donor cases, one app metadat
 case, one hidden-reward snapshot case and one repeatable panel-latch case. No Cargo,
 client/server/database start, deploy, game-data mutation or process inspection was performed.
 See `.scratch/project-b/handoffs/2026-12-10-26-quest-types.md` for CI and integration handoff.
+
+Local continuation (no push, 2026-12-10):
+`.scratch/project-b/handoffs/2026-12-10-26-pvp-objectives.md` records source identity,
+counter width, API review, unrun Rust tests and remaining owner acceptance.
 
 

@@ -701,6 +701,7 @@ fn record_view(t: &QuestTemplate, tables: &RecordTables) -> QuestRecordView {
         level: t.level,
         suggested_players: t.suggested_players,
         xp_difficulty: t.xp_difficulty,
+        required_player_kills: t.required_player_kills,
         daily: t.flags & 0x1000 != 0,
         zone_or_sort: t.zone_or_sort,
         header,
@@ -780,7 +781,7 @@ pub(crate) fn slot_views(store: &ObjectFields) -> [QuestSlotView; QUEST_LOG_SLOT
             .player_quest_log(slot as u8)
             .map_or_else(QuestSlotView::default, |s| QuestSlotView {
                 quest_id: s.quest_id,
-                counters: s.counters,
+                counters: s.counters.map(u16::from),
                 state: s.state,
                 timer: s.timer,
             })
@@ -1531,6 +1532,26 @@ mod tests {
 
     fn none() -> [QuestObjective; 4] {
         std::array::from_fn(|_| obj(0, 0, 0, 0, ""))
+    }
+
+    #[test]
+    fn quest_record_keeps_required_player_kills() {
+        let states = crate::world_state::WorldStates::default();
+        let macros = crate::npc_text::MacroContext {
+            subject: None,
+            states: &states,
+        };
+        let tables = RecordTables {
+            titles: None,
+            headers: None,
+            tags: None,
+            macros: &macros,
+            spells: None,
+            factions: None,
+        };
+        let mut template = quest_template(50, none());
+        template.required_player_kills = 70;
+        assert_eq!(record_view(&template, &tables).required_player_kills, 70);
     }
 
     #[test]

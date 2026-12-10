@@ -227,6 +227,7 @@ pub(crate) fn test_template(
         quest_type: 0,
         suggested_players: 0,
         xp_difficulty: 0,
+        required_player_kills: 0,
         rep_objective_faction: 0,
         rep_objective_value: 0,
         opposite_rep_faction: 0,

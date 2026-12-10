@@ -2062,6 +2062,7 @@ pub struct QuestTemplate {
     pub quest_type: u32,
     pub suggested_players: u32,
     pub xp_difficulty: u32,
+    pub required_player_kills: u32,
     pub rep_objective_faction: u32,
     pub rep_objective_value: u32,
     pub opposite_rep_faction: u32,
@@ -6207,7 +6208,7 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
     let src_item_id = r.u32()?;
     let flags = r.u32()?;
     let title_reward = r.u32()?;
-    let _players_slain = r.u32()?;
+    let required_player_kills = r.u32()?;
     let bonus_talents = r.u32()?;
     let bonus_arena_points = r.u32()?;
     let _unk = r.u32()?;
@@ -6299,6 +6300,7 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
         quest_type,
         suggested_players,
         xp_difficulty,
+        required_player_kills,
         rep_objective_faction,
         rep_objective_value,
         opposite_rep_faction,
@@ -7645,8 +7647,8 @@ mod tests {
         b.extend_from_slice(&0f32.to_le_bytes()); // honor multiplier
         b.extend_from_slice(&0u32.to_le_bytes()); // source item
         b.extend_from_slice(&8u32.to_le_bytes()); // flags
-        for _ in 0..5 {
-            b.extend_from_slice(&0u32.to_le_bytes()); // title, slain, talents, arena, unknown
+        for value in [0u32, 70, 0, 0, 0] {
+            b.extend_from_slice(&value.to_le_bytes()); // title, slain, talents, arena, unknown
         }
         for _ in 0..4 {
             b.extend_from_slice(&0u32.to_le_bytes()); // reward id
@@ -7682,6 +7684,7 @@ mod tests {
         let template = read_quest_template(&b).expect("parse");
         assert_eq!(template.quest_id, 338);
         assert_eq!(template.suggested_players, 3);
+        assert_eq!(template.required_player_kills, 70);
         assert_eq!(template.title, "Title");
         assert_eq!(template.objectives_text, "Objective");
         assert_eq!(template.details, "Details");
