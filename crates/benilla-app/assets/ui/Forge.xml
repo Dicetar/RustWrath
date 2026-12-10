@@ -1,8 +1,13 @@
 <Ui>
     <!--
         RustWrath's Work Panel (ticket C01, docs/architecture/crafting-synthesis.md): the crafting
-        itself, for the Anvil ('/forge', the server's '.forge', Blacksmithing) and the Sewing Table
-        ('/sew', '.sew', Tailoring). It replaces the old timing bars with the core's rules:
+        itself, for the Anvil ('/forge', the server's '.forge', Blacksmithing), the Sewing Table
+        ('/sew', '.sew', Tailoring), the Cooking Fire ('/cook', '.cook', Cooking; ticket K01,
+        docs/architecture/fishing-and-cooking.md) and the Tanning Rack ('/leather', '.leather',
+        Leatherworking; ticket LW01, docs/architecture/skinning-and-leatherworking.md). The crafts
+        are the server's: this window draws whichever craft it is told, and a new one needs only its
+        slash command here (the recipes, titles, action names and icons all arrive from it). It replaces
+        the old timing bars with the core's rules:
         progress toward the recipe's difficulty, quality toward its maximum (Fine and Masterwork
         chances on the bar), durability that runs out and ruins the piece, focus, the rolled
         condition (Steady, Bright, Brilliant, Dim), Rhythm, and the running buffs. The server
@@ -16,14 +21,16 @@
         - durability (number and pips) and the condition with its colour;
         - progress 'x / difficulty' and quality 'x / max' with the Fine and Masterwork chances;
         - focus and Rhythm (ten pips), then the buffs with the steps they have left;
-        - sixteen action buttons in two rows, this craft's names on them, icons from stock item and
-          spell icons, a tooltip with the line, the numbers and whether it would finish or ruin it;
+        - sixteen action buttons in two rows, this craft's names on them, the icon the server sent
+          with each action (LW01; the ICON table below is the fallback when a line names none), a
+          tooltip with the line, the numbers and whether it would finish or ruin it;
         - Calculations: a popup listing every action at its efficiency, greyed with the reason when
           it cannot be used;
         - Quit (materials lost, as before) and, once the piece ends, Back to the recipe;
         - the recipe page, before a piece: level, difficulty, durability, quality, ingredients with
-          what is held, the grades, the hint, and Start and Practice. Practice uses the same panel
-          and the same rules, uses nothing and gives nothing.
+          what is held (plain, and "N + M Fine" when Fine material is held too), the grades, the
+          hint, and Start and Practice. Practice uses the same panel and the same rules, uses
+          nothing and gives nothing.
 
         Risky actions (Heavy Blow, Risky Polish and their Tailoring twins) open the timing press
         first: a marker sweeps a bar for about 1.5 s; a click or any key stops it, and how close to
@@ -53,7 +60,8 @@
             dim = { name = "Dim", r = 0.6, g = 0.6, b = 0.6, hint = "quality x0.5" },
         }
 
-        -- Each core action id's icon: a stock item's icon, else a stock spell icon when the item is
+        -- Each core action id's icon, for a server that sends none (the OPT line's last field carries
+        -- the craft's own icon, LW01): a stock item's icon, else a stock spell icon when the item is
         -- not in the item cache yet. Every craft shares the ids; the names come from the server.
         local ICON = {
             hammer = { 5956, "Interface\\Icons\\Spell_Holy_FistOfJustice" }, -- Blacksmith Hammer
@@ -65,7 +73,7 @@
             careful_polish = { 2589, "Interface\\Icons\\Spell_Frost_FrostBolt02" }, -- Linen Cloth
             masterstroke = { nil, "Interface\\Icons\\Spell_Holy_Heal" },
             momentum = { nil, "Interface\\Icons\\Ability_Rogue_Sprint" },
-            inspiration = { nil, "Interface\\Icons\\Spell_Arcane_Intellect" },
+            inspiration = { nil, "Interface\\Icons\\Spell_Holy_ArcaneIntellect" },
             steady_hands = { nil, "Interface\\Icons\\Spell_Nature_Rejuvenation" },
             set_shape = { 2835, "Interface\\Icons\\Spell_Nature_EarthBind" }, -- Rough Stone
             temper = { nil, "Interface\\Icons\\Spell_Fire_Fire" },
@@ -74,7 +82,7 @@
             watch = { nil, "Interface\\Icons\\Spell_Holy_PrayerOfHealing" },
         }
         local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
-        local SLASH_CRAFT = { smith = "/forge", tailor = "/sew" }
+        local SLASH_CRAFT = { smith = "/forge", tailor = "/sew", cook = "/cook", leather = "/leather" }
 
         -- What the server last sent.
         local F = { craft = "smith", recipes = {}, order = {}, recipe = nil, piece = nil, opts = {}, incoming = nil,
@@ -595,7 +603,13 @@
             table.insert(lines, "Ingredients (your bags and the Junk Bag):")
             for _, n in ipairs(r.needs) do
                 local color = n.have >= n.count and GOOD or BAD
-                table.insert(lines, "   " .. color .. n.have .. "/" .. n.count .. "|r  " .. item_label(n.entry))
+                -- LW01: how much of the material is held plain and how much is Fine, as the server
+                -- counted it ("N + M Fine"); an older server sends no split and only the count shows.
+                local split = r.split[n.entry]
+                local fine = (split and split.fine > 0)
+                    and ("  (" .. split.plain .. " + " .. split.fine .. " Fine)") or ""
+                table.insert(lines, "   " .. color .. n.have .. "/" .. n.count .. "|r" .. fine
+                    .. "  " .. item_label(n.entry))
             end
             table.insert(lines, "")
             table.insert(lines, "Makes: " .. GOLD .. item_label(r.makes) .. "|r")
@@ -732,7 +746,8 @@
                 local b, o = slots[i], F.opts[i]
                 b.opt = o
                 if o and not F.done then
-                    b.icon:SetTexture(action_icon(o.id))
+                    -- LW01: the craft's own icon arrives with the action; ICON is the fallback.
+                    b.icon:SetTexture((o.icon and o.icon ~= "") and o.icon or action_icon(o.id))
                     if o.usable then
                         b.icon:SetVertexColor(1, 1, 1)
                     else
@@ -960,10 +975,14 @@
             elseif verb == "RECIPE" then
                 local r = { id = f[2], craft = f[3], name = f[4] or "", skill = num(f[5]), level = num(f[6]),
                     difficulty = num(f[7]), maxq = num(f[8]), durability = num(f[9]), makes = num(f[10]),
-                    needs = {}, tiers = {}, can_start = false, reason = "", can_practice = false,
+                    needs = {}, tiers = {}, split = {}, can_start = false, reason = "", can_practice = false,
                     practice_reason = "", skill_name = "", title = "The Work Panel", hint = "", extra = {} }
                 for entry, count, held in (f[11] or ""):gmatch("(%d+):(%d+):(%d+)") do
                     table.insert(r.needs, { entry = tonumber(entry), count = tonumber(count), have = tonumber(held) })
+                end
+                -- LW01: per material, what is held plain and what is its Fine entry (entry:plain:fine).
+                for entry, plain, fine in (f[13] or ""):gmatch("(%d+):(%d+):(%d+)") do
+                    r.split[tonumber(entry)] = { plain = tonumber(plain), fine = tonumber(fine) }
                 end
                 for name, mult in (f[12] or ""):gmatch("([^:,]+):([%d%.]+)") do
                     table.insert(r.tiers, { name = name, mult = tonumber(mult) or 1 })
@@ -1018,7 +1037,7 @@
                 table.insert(F.incoming, { id = f[2], name = f[3] or "", usable = f[4] == "1", reason = f[5] or "",
                     focus = num(f[6]), wear = num(f[7]), progress = num(f[8]), quality = num(f[9]),
                     chance = num(f[10]), eff_p = num(f[11]), eff_q = num(f[12]), risky = f[13] == "1",
-                    end_hit = f[14] or "", end_miss = f[15] or "", text = f[16] or "" })
+                    end_hit = f[14] or "", end_miss = f[15] or "", text = f[16] or "", icon = f[17] or "" })
                 return
             elseif verb == "OPT_END" then
                 F.opts = F.incoming or {}
@@ -1072,7 +1091,8 @@
             craftFocusText:SetText("Craft Focus " .. craft_focus())
         end)
 
-        -- /forge and /sew open the window on that craft (or close it when already on it).
+        -- /forge, /sew, /cook and /leather open the window on that craft (or close it when already
+        -- on it).
         local function open_craft(craft)
             if frame:IsShown() and F.craft == craft and not F.piece then
                 frame:Hide()
@@ -1089,5 +1109,9 @@
         SlashCmdList["RUSTWRATHFORGE"] = function() open_craft("smith") end
         SLASH_RUSTWRATHSEW1 = SLASH_CRAFT.tailor
         SlashCmdList["RUSTWRATHSEW"] = function() open_craft("tailor") end
+        SLASH_RUSTWRATHCOOK1 = SLASH_CRAFT.cook
+        SlashCmdList["RUSTWRATHCOOK"] = function() open_craft("cook") end
+        SLASH_RUSTWRATHLEATHER1 = SLASH_CRAFT.leather
+        SlashCmdList["RUSTWRATHLEATHER"] = function() open_craft("leather") end
     ]]></Script>
 </Ui>

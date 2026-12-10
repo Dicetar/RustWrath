@@ -86,8 +86,8 @@ Recon that shaped the pick:
   reach the opener's tier. The opener is teleported first and the rest follow into the same map.
   AutoBalance scales the dungeon to the party.
 - **The Nightfall Sigil** is one stackable item entry, created in the world DB on load the way the
-  charms' items are. **Ids:** this feature reserves item and spell ids 861200-861219 (planner's
-  call). Charms already use scattered ids up to 861166, so the builder confirms the block is free
+  charms' items are. **Ids:** this feature reserves item and spell ids 861300-861319 (planner's
+  call). Charm uniques reserve 861100-861299, so the builder confirms the block is free
   in `item_template` and `spell_dbc` before using it.
 
 ### 2. The dungeon

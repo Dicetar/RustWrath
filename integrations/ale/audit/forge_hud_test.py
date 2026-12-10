@@ -45,6 +45,7 @@ local function obj(name)
     function o.GetText(self) return self.text end
     function o.SetText(self, text) self.text = text end
     function o.RegisterEvent(self, ev) self.events[ev] = true end
+    function o.SetTexture(self, tex) self.texture = tex end
     setmetatable(o, { __index = function(t, k)
         local noop = function() end
         rawset(t, k, noop)
@@ -107,6 +108,54 @@ check("the row updates without a server message", focus_text() == "Craft Focus 1
 GetRWStat = nil
 RustWrathForge_Render()
 check("a stock client reads 0", focus_text() == "Craft Focus 0")
+
+-- K01: the third craft is the server's; /cook opens the same window on it.
+check("/cook is bound", type(SlashCmdList["RUSTWRATHCOOK"]) == "function")
+SlashCmdList["RUSTWRATHCOOK"]()
+check("/cook opens the Cooking Fire", SENT[#SENT] == "RWFORGE|OPEN\tcook")
+
+-- LW01: the fourth craft, the plain/Fine split and the icons the server sends.
+check("/leather is bound", type(SlashCmdList["RUSTWRATHLEATHER"]) == "function")
+SlashCmdList["RUSTWRATHLEATHER"]()
+check("/leather opens the Tanning Rack", SENT[#SENT] == "RWFORGE|OPEN\tleather")
+
+-- The smith piece from above is still open, so the window would stay on its work page.
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "IDLE")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "OPEN\tleather")
+EVENT("CHAT_MSG_ADDON", "RWFORGE",
+    "RECIPE\tb1\tleather\tHandstitched Leather Boots\t1\t1\t50\t100\t60\t2302"
+    .. "\t2318:2:2,2320:1:1\tPlain:1,Fine:1.25,Masterwork:1.5\t2318:1:1,2320:1:0")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "META\tb1\t1\t\t1\t\tLeatherworking")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "TIP\tb1\tThe Tanning Rack\t")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "HINT\tb1\tClose the stitching first.\t")
+RustWrathForge_Render()
+local page
+for _, o in ipairs(ALL) do
+    if o.text and type(o.text) == "string" and o.text:find("Handstitched Leather Boots", 1, true) then page = o.text end
+end
+check("the recipe page names the piece", page ~= nil)
+check("the recipe page shows the plain/Fine split", page and page:find("1 + 1 Fine", 1, true) ~= nil)
+check("a material with no Fine entry shows the count only", page and page:find("1/1|r  Item2320", 1, true) ~= nil)
+
+EVENT("CHAT_MSG_ADDON", "RWFORGE",
+    "STATE\ts2\t1\tb1\t0\t1\t0\t50\t0\t100\t60\t60\t5\t10\tsteady\t0\t\t0\t0\t10\t8")
+EVENT("CHAT_MSG_ADDON", "RWFORGE",
+    "OPT\thammer\tStitch\t1\t\t0\t10\t20\t0\t100\t100\t0\t0\t\t\tA plain, sure stitch."
+    .. "\tInterface\\Icons\\Trade_LeatherWorking")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "OPT_END")
+RustWrathForge_Render()
+local action = FRAMES.RustWrathForgeAction1
+check("the action button uses the icon the server sent",
+    action.icon.texture == "Interface\\Icons\\Trade_LeatherWorking")
+-- A new STATE starts a new OPT list; the empty icon field means "use the client's table".
+EVENT("CHAT_MSG_ADDON", "RWFORGE",
+    "STATE\ts2\t1\tb1\t0\t1\t0\t50\t0\t100\t60\t60\t5\t10\tsteady\t0\t\t0\t0\t10\t8")
+EVENT("CHAT_MSG_ADDON", "RWFORGE",
+    "OPT\thammer\tStitch\t1\t\t0\t10\t20\t0\t100\t100\t0\t0\t\t\tA plain, sure stitch.\t")
+EVENT("CHAT_MSG_ADDON", "RWFORGE", "OPT_END")
+RustWrathForge_Render()
+check("an empty icon field falls back to the client's own table",
+    action.icon.texture == "Interface\\Icons\\Icon5956")
 '''
 rt.execute(test)
 failed = 0

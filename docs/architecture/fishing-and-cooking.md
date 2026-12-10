@@ -72,11 +72,15 @@ Cooking becomes the **third craft on the Work Panel**, beside the Anvil and the 
   Low Heat (spare), Catch Your Breath, Let It Rest (watch).
 - **First recipes** (fish that early zones give, so Fishing feeds them from day one):
   Brilliant Smallfish (6290, from Raw Brilliant Smallfish 6291) and Longjaw Mud Snapper (4592,
-  from Raw Longjaw Mud Snapper 6289); K01 may add one meat dish so non-fishers can cook. Fine fish
-  count as Fine materials in the recipe's Plain/Fine split.
+  from Raw Longjaw Mud Snapper 6289), and Spiced Wolf Meat (2680, Cooking 10, from Stringy Wolf
+  Meat 2672 and Mild Spices 2678) so non-fishers can cook. Fine fish count as Fine materials in
+  the recipe's Plain/Fine split.
 - **Grades for food:** Plain gives the stock dish; Fine and Masterwork give the graded entries.
-  Eating a graded dish makes its Well Fed effect stronger: **x1.25 (Fine), x1.5 (Masterwork)**,
-  applied with `AuraEffect:SetAmount` (S01-03) once the Well Fed aura lands. A Masterwork also
+  Eating a graded dish restores more and, if the dish leads to Well Fed, makes that stronger too:
+  **x1.25 (Fine), x1.5 (Masterwork)**, applied with `AuraEffect:SetAmount` (S01-03) to the eating
+  aura and then to the Well Fed aura when it lands. The two fish dishes only restore (use spells
+  433 and 434, world DB checked 2026-12-10); Spiced Wolf Meat (5004) leads to Well Fed 19705, which
+  is why it is the meat dish rather than Charred Wolf Meat (433). A Masterwork also
   gives one extra serving. Known limit: the 3.3.5 aura packet carries no amount, so the buff's
   tooltip still shows the stock number (the effect is real); the item tooltip says the bonus.
 - Later: food that raises Craft Skill / Finesse / Focus (crafting phase 3, after S02-03 stats).
@@ -98,7 +102,14 @@ agree without waiting:
 | 0 | 6291 Raw Brilliant Smallfish | 862000 |
 | 1 | 6289 Raw Longjaw Mud Snapper | 862001 |
 | 2 | 6308 Raw Bristle Whisker Catfish | 862002 |
-| 3+ | more raw fish as recipes need them, appended in this table | 862003+ |
+| 3 | 6303 Raw Slitherskin Mackerel | 862003 |
+| 4 | 6361 Raw Rainbow Fin Albacore | 862004 |
+| 5 | 6362 Raw Rockscale Cod | 862005 |
+| 6 | 8365 Raw Mithril Head Trout | 862006 |
+| 7+ | more raw fish as recipes need them, appended in this table | 862007+ |
+
+Rows 3-6 were added on 2026-12-10: every raw fish of item level 35 or less in the fishing loot
+references (world DB).
 
 F01 owns writing the fish rows; K01 owns the food rows (862500+). Both scripts are live Lua: they
 deploy by copying into `lua_scripts` (auto-reload), with the client UI in the owner's next client
@@ -108,4 +119,5 @@ build. Tests: lupa (Lua 5.2) under `integrations/ale/audit/`, like the forge's.
 
 - Bite feel: is two keys (Hook/Strike) right, or one key with the timing alone?
 - Should a missed Heavy Pull cost the bait/lure once lures exist?
-- Which profession pair after these (Leatherworking + Skinning would mirror this gather/craft pair).
+- Which profession pair after these: Skinning + Leatherworking (planned 2026-12-10,
+  `skinning-and-leatherworking.md`).

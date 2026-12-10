@@ -57,6 +57,9 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   heroic boss Health 0.75 -> 1.4, Damage 0.50 -> 1.0; RewardScaling.Money 1 -> 0 (solo keeps full
   gold); reward.enable 0 -> 1 (emblem per boss in levelled old content).
   To revert: copy the backup back and restart.
+  Applied 2026-12-10: the owner OK'd a restart. All players were saved with a temporary ALE script,
+  worldserver was stopped by PID, then started through WMI. It reported "ready...": port 8095 open,
+  AutoBalance config loaded, ALE ran 55 Lua scripts with no errors, rw_dungeon watching 26 quests.
 - `challenge_modes.conf` is the hardcore/iron-man player challenges, not dungeon difficulty; no
   mythic-keystone module is installed.
 - `rustwrath_dungeon_rewards.lua` (live in run/lua_scripts since 2026-12-10, Server.log
@@ -66,10 +69,37 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   x1.5 on everything plus a catalyst roll in Souls mode. Numbers in its K table.
   Only random/seasonal Dungeon Finder runs pay (AzerothCore rewards only those).
 
-## Lock resets (owner to pick)
+## Other loot and reward modules (checked, left as they are)
 
-The installed instance-reset module has an NPC, Cromi (creature 300000), not spawned anywhere,
-configured free (`TransactionType = 0`), resetting every lock. Options are in the session report.
+- `mod-rdf-expansion.conf`: `RDF.Expansion = 2`, the Wrath default: each level band queues its own
+  random dungeon. `lfg_dungeon_rewards` holds Classic (258), Burning Crusade (259, 260), Lich King
+  (261, 262) and the four holiday bosses (285-288). The rewards Lua reads every row, so it pays in
+  every band.
+- `mod_dynamic_loot_rates.conf`: dungeon boss loot ×2 (`Dungeon.Rate.GroupAmount` and
+  `ReferencedAmount` 2; raids ×1). This covers "more drops from bosses" in any dungeon, LFG or not.
+  It doesn't overlap the Lua, which pays once at the end of a Dungeon Finder run.
+- `reward_system.conf`: one roll per hour online (`RewardTime = 1`, `MaxRoll = 1000`, rewards in
+  `acore_characters.reward_system`). It has nothing to do with dungeons.
+- AutoBalance `reward.enable = 1` (staged) adds an emblem per boss in levelled content. Together
+  with the loot ×2 and the end cache, a solo heroic now pays well. If it turns out too generous,
+  lower `GOLD_SHARE` and `GEAR_CHANCE` in the Lua's K table first; they reload live.
+
+## Lock resets (owner picked: spawn Cromi, free)
+
+The installed instance-reset module's NPC, Cromi (creature 300000, free per
+`instanceReset.TransactionType = 0`), resets every lock through its gossip. On 2026-12-10
+`rustwrath_dungeon_rewards.lua` placed and saved one in front of each innkeeper (it skips a spot
+that already has a Cromi within 15 yards, and retries maps that aren't loaded yet):
+Stormwind Gilded Rose (map 0, -8866.4 671.0 98.1, guid 9201418), Orgrimmar inn (map 1,
+1631.2 -4438.3 15.9, guid 9201419), Dalaran Legerdemain Lounge (map 571, 5849.5 638.0 647.7,
+guid 9201420). Positions are 3 yards in front of the innkeeper and haven't been checked in game;
+to move one, `.npc move` it in game, or delete its row and let the script place it again.
+
+## Status of the landing
+
+Client code on main in 7c1a9cee2..b9db61fbf; CI run 48453980065 failed on three missing DBC path
+constants in `lfg_dungeons.rs` (a script edit had dropped them); fixed in 619c327f6 (merge
+2c06d6798). The fix's CI run is the task's verdict: see the session report.
 
 ## Owner checks
 

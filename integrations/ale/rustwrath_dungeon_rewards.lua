@@ -279,6 +279,52 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     end
 end
 
+-- Cromi (mod-instance-reset's NPC, creature 300000, free per InstanceReset.conf) stands in front
+-- of the innkeeper in Stormwind, Orgrimmar and Dalaran, so locks can be reset without a GM.
+-- Each spot is spawned once and saved; a Cromi already within CROMI_SAME_YARDS is left alone, and
+-- a map that is not loaded yet is tried again on the next pass.
+local CROMI = 300000
+local CROMI_SAME_YARDS = 15
+local SPAWN_CREATURE = 1
+local CROMI_SPOTS = {
+    { map = 0, x = -8866.4, y = 671.0, z = 98.1, o = 5.20 },   -- Stormwind, the Gilded Rose
+    { map = 1, x = 1631.2, y = -4438.3, z = 15.9, o = 2.76 },  -- Orgrimmar, the inn
+    { map = 571, x = 5849.5, y = 638.0, z = 647.7, o = 1.05 }, -- Dalaran, the Legerdemain Lounge
+}
+
+local function place_cromi()
+    local left = 0
+    for _, spot in ipairs(CROMI_SPOTS) do
+        if not spot.placed then
+            local q = WorldDBQuery(string.format("SELECT `guid` FROM `creature` WHERE `id1` = %d AND `map` = %d"
+                .. " AND ABS(`position_x` - %f) < %d AND ABS(`position_y` - %f) < %d LIMIT 1", CROMI,
+                spot.map, spot.x, CROMI_SAME_YARDS, spot.y, CROMI_SAME_YARDS))
+            if q then
+                spot.placed = true
+            else
+                local ok, creature = pcall(PerformIngameSpawn, SPAWN_CREATURE, CROMI, spot.map, 0,
+                    spot.x, spot.y, spot.z, spot.o, true)
+                if ok and creature then
+                    spot.placed = true
+                    log("Cromi placed on map %d at %.1f %.1f %.1f", spot.map, spot.x, spot.y, spot.z)
+                end
+            end
+            if not spot.placed then left = left + 1 end
+        end
+    end
+    return left
+end
+
+local cromi_event
+cromi_event = CreateLuaEvent(function()
+    local ok, left = pcall(place_cromi)
+    if not ok then
+        log("Cromi placing failed: %s", tostring(left))
+    elseif left == 0 and cromi_event then
+        RemoveEventById(cromi_event)
+    end
+end, 10000, 0)
+
 load_tables()
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMPLETE_QUEST, on_complete_quest)
 RegisterServerEvent(K.ADDON_EVENT_ON_MESSAGE, on_addon)

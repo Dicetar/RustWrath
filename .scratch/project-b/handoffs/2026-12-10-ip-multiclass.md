@@ -109,3 +109,14 @@ Nothing was seen in game. Still to check: `.progress` output; the advance notice
 the Multiclass button at character selection; one rebirth (owner-driven); the `/multiclass`
 talents; the owned-class spellbook and a cast from it; an added-class trainer; and the Resources
 frame.
+
+## Owner decision (2026-12-10): "Yes, both"
+
+- Solo dungeon gates: `SOLO_GATES = true`, copied to `run/lua_scripts`; ALE reloaded 55 scripts
+  with no errors.
+- `IndividualProgression.EnforceGroupRules = 0` in `run/configs/modules/individualProgression.conf`.
+  Backup of the old file: `D:\WOW\WM_BridgeLab\backups\2026-12-10-ip-group-rules`.
+- Worldserver restart: SaveAllPlayers from a temporary Lua script, stopped PID 68364, WMI Create
+  started PID 69292. Port 8095 came up and all 55 Lua scripts ran. "Multiclass schema v8 ready" is
+  in the log. Errors.log has only the usual startup noise.
+- Not seen in game: a gate kill, and inviting bots at another tier.

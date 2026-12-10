@@ -11,6 +11,9 @@ use crate::dbc::{i32_at, loc_str, loc_str_index, parse, str_at, u32_at};
 use crate::Chain;
 
 const LFG_DUNGEONS: &str = "DBFilesClient\\LFGDungeons.dbc";
+const LFG_DUNGEON_GROUP: &str = "DBFilesClient\\LFGDungeonGroup.dbc";
+const LFG_DUNGEON_EXPANSION: &str = "DBFilesClient\\LFGDungeonExpansion.dbc";
+const MAP_DIFFICULTY: &str = "DBFilesClient\\MapDifficulty.dbc";
 
 /// One row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -3,7 +3,18 @@
 -- RustWrathCraftCore is loaded first, as ALE loads rustwrath_craft_core.lua before this file.
 local NAMES = { [2840] = "Copper Bar", [2835] = "Rough Stone", [2589] = "Linen Cloth", [2851] = "Copper Chain Belt",
     [2857] = "Runed Copper Belt", [813] = "Broken Cog", [5370] = "Bent Spoon", [2996] = "Bolt of Linen Cloth",
-    [2320] = "Coarse Thread", [2568] = "Brown Linen Vest" }
+    [2320] = "Coarse Thread", [2568] = "Brown Linen Vest",
+    -- Cooking (K01): the stock dishes, the Fine fish, and the graded food rows.
+    [6291] = "Raw Brilliant Smallfish", [6290] = "Brilliant Smallfish",
+    [6289] = "Raw Longjaw Mud Snapper", [4592] = "Longjaw Mud Snapper",
+    [2672] = "Stringy Wolf Meat", [2678] = "Mild Spices", [2680] = "Spiced Wolf Meat",
+    [862000] = "Fine Raw Brilliant Smallfish", [862001] = "Fine Raw Longjaw Mud Snapper",
+    [862500] = "Fine Brilliant Smallfish", [862520] = "Masterwork Brilliant Smallfish",
+    [862501] = "Fine Longjaw Mud Snapper", [862521] = "Masterwork Longjaw Mud Snapper",
+    [862502] = "Fine Spiced Wolf Meat", [862522] = "Masterwork Spiced Wolf Meat",
+    -- Leatherworking (LW01): the stock items and SK01's Fine Light Leather row.
+    [2934] = "Ruined Leather Scraps", [2318] = "Light Leather", [2302] = "Handstitched Leather Boots",
+    [4239] = "Embossed Leather Gloves", [863000] = "Fine Light Leather" }
 local EVENTS, HOOKS, SERVER, MAIL = {}, {}, {}, {}
 local ROWS = {} -- rw_forge_session by id
 local ENCHANTS = {} -- spellitemenchantment_dbc rows inserted, by id: the INSERT text
@@ -35,9 +46,62 @@ local GRADE_ROWS = { mail = {}, auction = {}, affix = {} } -- what the mail/AH q
 -- Whether the build has Item:AddAffix (S01-05) and Item:SetData (S02-02), as give_piece detects them.
 AFFIX_API = true
 DATA_API = true
+
+-- Graded food (K01): the stock dish rows the script copies (spellid_1 is the food's use spell),
+-- the rows it inserts, and the spell chain its Well Fed lookup walks. Spell.dbc 12340: Food 5004
+-- applies a 10 s periodic trigger (aura 23) that casts Well Fed 19705; Food 433 only heals.
+-- The spells are the world DB's item_template.spellid_1 (checked 2026-12-10): the two fish dishes
+-- only restore (433, 434); Spiced Wolf Meat (5004) leads to Well Fed.
+local FOODROW = { [6290] = { spell = 433 }, [4592] = { spell = 434 }, [2680] = { spell = 5004 } }
+FOOD_SQL, FOOD_EXISTS, FOOD_LIVE = {}, {}, {}
+local ITEM_COLUMNS = { "entry", "class", "subclass", "name", "displayid", "Quality", "BuyPrice",
+    "SellPrice", "stackable", "spellid_1", "spelltrigger_1", "description" }
+local SPELL_EFFECTS = {
+    [5004] = { aura = { 84, 23, 0 }, trigger = { 0, 19705, 0 } }, -- Food: heal + Well Fed trigger
+    [433] = { aura = { 84, 0, 0 }, trigger = { 0, 0, 0 } }, -- Food: heal only
+    [434] = { aura = { 84, 0, 0 }, trigger = { 0, 0, 0 } }, -- Food: heal only
+}
+function LookupEntry(_, id)
+    local s = SPELL_EFFECTS[id]
+    if not s then return nil end
+    -- ALE's SpellEntry effect getters return a 1-based table of all three effects.
+    return { GetEffectApplyAuraName = function() return s.aura end,
+        GetEffectTriggerSpell = function() return s.trigger end }
+end
+local ITEM_HOOKS = {}
+function RegisterItemEvent(entry, event, fn)
+    assert(event == 2, "ITEM_EVENT_ON_USE")
+    ITEM_HOOKS[entry] = fn
+    return function() end
+end
 function WorldDBQuery(sql)
-    if sql:find("gameobject_template", 1, true) then -- the anvil list: one anvil, entry 1
-        return query({ 1 })
+    if sql:find("information_schema", 1, true) then -- item_template's columns, for the row copy
+        local list = {}
+        for _, c in ipairs(ITEM_COLUMNS) do list[#list + 1] = { c } end
+        return rows_query(list)
+    end
+    if sql:find("INSERT INTO `item_template`", 1, true) then
+        local entry = tonumber(sql:match("^INSERT INTO `item_template` SELECT (%d+),"))
+        FOOD_SQL[entry] = sql
+        FOOD_EXISTS[entry] = true
+        return nil
+    end
+    local exists = sql:match("^SELECT 1 FROM `item_template` WHERE `entry` = (%d+)$")
+    if exists then
+        exists = tonumber(exists)
+        if FOODROW[exists] or FOOD_EXISTS[exists] or TEMPLATES[exists] then
+            return query({ 1 })
+        end
+        return nil
+    end
+    local spi = sql:match("^SELECT `spellid_1`, .- FROM `item_template` WHERE `entry` = (%d+)$")
+    if spi then
+        local row = FOODROW[tonumber(spi)]
+        return row and query({ row.spell, 0, 0, 0, 0 }) or nil
+    end
+    if sql:find("gameobject_template", 1, true) then -- the stations: focus 1 anvil, focus 4 fire
+        local focus = tonumber(sql:match("`Data0` = (%d+)"))
+        return query({ focus == 4 and 2 or 1 })
     end
     local entry = sql:match("FROM `item_template` WHERE `entry` = (%d+)")
     if entry then
@@ -82,6 +146,11 @@ function WorldDBQuery(sql)
     return nil
 end
 function rw_native_apply(table_name, id)
+    if table_name == "item_template" then
+        if not (FOODROW[id] or FOOD_EXISTS[id]) then return nil, "no row" end
+        FOOD_LIVE[id] = true
+        return true
+    end
     assert(table_name == "spellitemenchantment_dbc")
     if not ENCHANTS[id] then return nil, "no row" end
     APPLIED[id] = true
@@ -138,7 +207,10 @@ function CharDBQuery(sql)
     end
     return nil
 end
-function GetItemTemplate(e) return { GetName = function() return NAMES[e] or ("item " .. e) end } end
+function GetItemTemplate(e)
+    if e >= 862500 and not FOOD_LIVE[e] then return nil end
+    return { GetName = function() return NAMES[e] or ("item " .. e) end }
+end
 function CreateLuaEvent(fn) table.insert(EVENTS, fn) end
 function RegisterPlayerEvent(id, fn) HOOKS[id] = fn end
 function RegisterServerEvent(id, fn) SERVER[id] = fn end
@@ -266,7 +338,34 @@ local function fresh(bags, junk)
     end
     P = make_player()
     P.bags, P.junk = bags or { [2840] = 4, [2835] = 1, [2589] = 1 }, junk or {}
+    -- The Well Fed queue and the boosted-aura memory are keyed by guid, which every case shares.
+    for k in pairs(F.pending) do F.pending[k] = nil end
+    for k in pairs(F.boosted) do F.boosted[k] = nil end
     HOOKS[3](3, P)
+end
+local function line_for(verb, id)
+    for i = #P.addon, 1, -1 do
+        local line = P.addon[i]
+        if line:sub(1, #verb + 1) == verb .. "\t" then
+            local f = fields(line)
+            if f[2] == id then return f end
+        end
+    end
+end
+local fire = function() return { { GetEntry = function() return 2 end } } end
+local function aura_effect(amount)
+    local e = { amount = amount }
+    function e.GetAmount(self) return self.amount end
+    function e.SetAmount(self, value) self.amount = value end
+    return e
+end
+local function aura(spell, amounts)
+    local list = {}
+    for i, amount in ipairs(amounts) do list[i - 1] = aura_effect(amount) end
+    local a = {}
+    function a.GetAuraId() return spell end
+    function a.GetEffect(_, i) return list[i] end
+    return a
 end
 
 local results = {}
@@ -783,4 +882,412 @@ case("affixes (S01-05): a mail list sends each affixed item's ids by item guid",
     GRADE_ROWS.affix = {}
 end)
 
+
+-- Cooking (K01): the third craft, graded dishes and the Well Fed boost.
+case("cooking: the third craft, its station, its own sixteen words", function()
+    fresh({ [6291] = 1 })
+    P.GetGameObjectsInRange = function() return {} end -- nowhere near a fire
+    P.addon = {}
+    send("OPEN\tcook")
+    local recipes = {}
+    for _, line in ipairs(P.addon) do
+        if line:sub(1, 7) == "RECIPE\t" then recipes[#recipes + 1] = fields(line) end
+    end
+    eq(#recipes, 3, "three dishes")
+    eq(recipes[1][2], "brilliant", "first")
+    eq(recipes[1][3], "cook", "craft")
+    eq(tonumber(recipes[1][5]), 1, "Brilliant Smallfish is Cooking 1")
+    eq(tonumber(recipes[1][7]), 40, "a short craft: difficulty 40")
+    eq(tonumber(recipes[1][8]), 80, "quality 80")
+    eq(tonumber(recipes[1][9]), 50, "durability 50")
+    eq(tonumber(recipes[1][10]), 6290, "makes the stock dish")
+    eq(recipes[1][11], "6291:1:1", "one raw fish, held")
+    eq(recipes[2][2], "longjaw", "then Longjaw")
+    eq(tonumber(recipes[2][5]), 50, "Longjaw Mud Snapper is Cooking 50")
+    eq(recipes[3][2], "wolfmeat", "then the meat dish")
+    eq(tonumber(recipes[3][5]), 10, "Spiced Wolf Meat is Cooking 10")
+    eq(recipes[3][11], "2672:1:0,2678:1:0", "from Stringy Wolf Meat and Mild Spices")
+    eq(fields(last("TIP"))[3], "The Cooking Fire", "title")
+    local meta = line_for("META", "brilliant")
+    eq(meta[3], "0", "no fire, no cooking")
+    assert(meta[4]:find("cooking fire", 1, true), "the refusal names the fire")
+    eq(meta[7], "Cooking", "skill name")
+    send("START\tbrilliant")
+    assert(fields(last("RESULT"))[3]:find("cooking fire", 1, true), "START is refused too")
+    P.addon = {}
+    eq(HOOKS[42](42, P, "cook"), false, "the .cook command is handled")
+    eq(P.addon[1], "SHOW\tcook", "and opens the Cooking Fire")
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    eq(fields(last("RESULT"))[2], "1", "a fire is station enough")
+    local names = {
+        hammer = "Sear", heavy = "Flash Fry", measured = "Simmer", polish = "Season",
+        fine_polish = "Fine Seasoning", risky_polish = "Flambé", careful_polish = "Baste",
+        masterstroke = "Chef's Touch", momentum = "Stoke the Fire", inspiration = "Taste and Adjust",
+        steady_hands = "Steady Hand", set_shape = "Plate It", temper = "Cool the Pan",
+        spare = "Low Heat", second_wind = "Catch Your Breath", watch = "Let It Rest",
+    }
+    for id, name in pairs(names) do
+        local o = opt(id)
+        eq(o[3], name, id)
+        assert(o[16] ~= "", "a line of text for " .. id)
+    end
+    eq(F.crafts.cook.action.heavy.chance, nil, "the chance is the core's")
+    eq(opt("heavy")[10], "50", "Flash Fry is a 50% action")
+    eq(opt("heavy")[13], "1", "and risky")
+    send("QUIT\t" .. state().sid)
+end)
+
+case("cooking: plain fish finishes a short craft and gives the stock dish", function()
+    fresh({ [6291] = 1 })
+    P.skill = 1 -- a fresh cook
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    eq(P.bags[6291], 0, "the raw fish is used")
+    local st = state()
+    eq(st.recipe, "brilliant", "the dish")
+    eq(st.quality, 0, "plain fish start at zero")
+    eq(st.difficulty, 40, "two Searches")
+    eq(st.maxq, 80, "quality 80")
+    eq(st.dur, 50, "five actions at most")
+    eq(st.basep, 20, "base progress at Cooking 1")
+    eq(st.baseq, 16, "base quality at Cooking 1")
+    HIT, COND, GRADE = 1, 100, 100 -- every action lands, the grade rolls Plain
+    route("hammer polish polish polish hammer")
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "done")
+    eq(d[4], "Plain", "plain")
+    eq(d[5], "Plain work: Brilliant Smallfish.", "the stock dish is named")
+    eq(P.bags[6290], 1, "one Brilliant Smallfish")
+    eq(P.bags[862500], nil, "no graded dish")
+    eq(P.bags[862520], nil, "no extra serving")
+    eq(P.skill, 2, "a Cooking point")
+end)
+
+case("cooking: Fine fish raise the start quality and are used before plain fish", function()
+    fresh({ [6291] = 1, [862000] = 1 })
+    P.skill = 1
+    P.GetGameObjectsInRange = fire
+    send("OPEN\tcook")
+    eq(line_for("RECIPE", "brilliant")[11], "6291:1:2", "plain and Fine both count as held")
+    send("START\tbrilliant")
+    eq(P.bags[862000], 0, "the Fine fish goes")
+    eq(P.bags[6291], 1, "the plain fish stays")
+    eq(state().quality, 40, "all Fine: half the maximum quality")
+    send("QUIT\t" .. state().sid)
+    fresh({ [862000] = 1 }) -- a Fine fish and no plain one still starts the dish
+    P.skill = 1
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    eq(fields(last("RESULT"))[2], "1", "a Fine material alone is enough")
+    eq(P.bags[862000], 0, "and is the one used")
+    eq(state().quality, 40, "still half the maximum quality")
+    send("QUIT\t" .. state().sid)
+end)
+
+case("cooking: Fine and Masterwork give the graded dish entries", function()
+    fresh({ [6291] = 1 })
+    P.skill = 1
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    HIT, COND, GRADE = 1, 100, 10 -- quality 52/80: Fine 26%, Masterwork 9%
+    route("hammer polish polish polish hammer")
+    local st = state()
+    eq(st.quality, 52, "three Seasonings")
+    eq(st.fine, 26, "Fine chance")
+    eq(st.master, 9, "Masterwork chance")
+    local d = fields(last("DONE"))
+    eq(d[4], "Fine", "fine")
+    eq(d[5], "Fine work: Fine Brilliant Smallfish.", "the graded dish is named")
+    eq(P.bags[862500], 1, "one Fine Brilliant Smallfish")
+    eq(P.bags[6290], nil, "not the stock dish")
+    eq(P.items[1].data and P.items[1].data.grade, nil, "no quality raise on food")
+    fresh({ [6291] = 1 })
+    P.skill = 1
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    HIT, COND, GRADE = 1, 100, 1
+    route("hammer polish polish polish hammer")
+    d = fields(last("DONE"))
+    eq(d[4], "Masterwork", "masterwork")
+    eq(d[5], "Masterwork work: Masterwork Brilliant Smallfish and 1 Masterwork Brilliant Smallfish.",
+        "the extra serving is named")
+    eq(P.bags[862520], 2, "two servings: the dish and one more")
+    eq(P.bags[862500], nil, "not the Fine dish")
+end)
+
+case("cooking: the graded rows copy the stock dish, and every graded dish is bound", function()
+    assert(F.dishes[862500], "the Fine row is known")
+    eq(F.dishes[862500].well_fed, nil, "Brilliant Smallfish's Food 433 leads to no Well Fed")
+    eq(F.dishes[862500].food_spell, 433, "its eating aura is 433")
+    eq(F.dishes[862502].well_fed, 19705, "Spiced Wolf Meat's Food 5004 leads to Well Fed 19705")
+    eq(F.dishes[862502].food_spell, 5004, "its eating aura is 5004")
+    local fine = FOOD_SQL[862500]
+    assert(fine, "the Fine row was inserted")
+    assert(fine:find("INSERT INTO `item_template` SELECT 862500, `class`, `subclass`, 'Fine Brilliant Smallfish', `displayid`, 2,"
+        .. " FLOOR(`BuyPrice` * 3 / 2), FLOOR(`SellPrice` * 3 / 2)", 1, true),
+        "entry, name, Uncommon and the x1.5 prices: " .. fine)
+    assert(fine:find("`stackable`, `spellid_1`, `spelltrigger_1`", 1, true), "stack size and use spell copied")
+    assert(fine:find("WHERE `entry` = 6290", 1, true), "copied from the stock dish")
+    assert(fine:find("'Fine cooking: restores 25% more.'", 1, true), "the tooltip line: " .. fine)
+    assert(not fine:find("Well Fed", 1, true), "no Well Fed promise without the aura")
+    local master = FOOD_SQL[862520]
+    assert(master:find("SELECT 862520, `class`, `subclass`, 'Masterwork Brilliant Smallfish', `displayid`, 3,"
+        .. " FLOOR(`BuyPrice` * 2), FLOOR(`SellPrice` * 2)", 1, true), "Rare and the x2 prices: " .. master)
+    assert(master:find("restores 50% more.", 1, true), "Masterwork's tooltip line")
+    local meat = FOOD_SQL[862502]
+    assert(meat:find("restores 25% more, and its Well Fed is 25% stronger.", 1, true), "the Well Fed dish: " .. meat)
+    assert(FOOD_LIVE[862500] and FOOD_LIVE[862520] and FOOD_LIVE[862502], "rows made live")
+    assert(ITEM_HOOKS[862500] and ITEM_HOOKS[862520] and ITEM_HOOKS[862502], "every graded dish bound")
+    eq(ITEM_HOOKS[6290], nil, "the stock dish is never bound")
+    local before = 0
+    for _ in pairs(FOOD_SQL) do before = before + 1 end
+    F.ensure_food()
+    local after = 0
+    for _ in pairs(FOOD_SQL) do after = after + 1 end
+    eq(after, before, "a reload finds the rows and inserts nothing")
+end)
+
+case("cooking: a graded dish's eating aura and Well Fed are boosted once, only its own auras", function()
+    fresh()
+    -- A fish dish: only its eating aura (433), and the pending boost ends there.
+    ITEM_HOOKS[862500](2, P, {})
+    local unrelated = aura(5004, { 8 })
+    HOOKS[64](64, P, unrelated)
+    eq(unrelated:GetEffect(0).amount, 8, "another dish's aura is left alone")
+    local fish = aura(433, { 8 })
+    HOOKS[64](64, P, fish)
+    eq(fish:GetEffect(0).amount, 10, "the fish dish restores x1.25")
+    eq(F.pending[7], nil, "no Well Fed to wait for")
+    -- The Well Fed dish: its eating aura, then its Well Fed.
+    ITEM_HOOKS[862502](2, P, {})
+    local eating = aura(5004, { 8 })
+    HOOKS[64](64, P, eating)
+    eq(eating:GetEffect(0).amount, 10, "the eating aura restores x1.25")
+    local fine = aura(19705, { 2, 2 })
+    HOOKS[64](64, P, fine)
+    eq(fine:GetEffect(0).amount, 3, "2 x1.25 rounds to 3")
+    eq(fine:GetEffect(1).amount, 3, "every effect")
+    ITEM_HOOKS[862502](2, P, {})
+    HOOKS[64](64, P, aura(5004, { 8 }))
+    local again = aura(19705, { 2, 2 })
+    HOOKS[64](64, P, again)
+    eq(again:GetEffect(0).amount, 2, "a boosted aura does not stack")
+    eq(F.pending[7], nil, "the pending boost is spent")
+    HOOKS[67](67, P, aura(19705, {})) -- it fades
+    ITEM_HOOKS[862522](2, P, {})
+    HOOKS[64](64, P, aura(5004, { 8 }))
+    local master = aura(19705, { 8, 8 })
+    HOOKS[64](64, P, master)
+    eq(master:GetEffect(0).amount, 12, "8 x1.5")
+    eq(master:GetEffect(1).amount, 12, "every effect")
+    eq(F.boosted_amount(2, 1.25), 3, "rounding up")
+    eq(F.boosted_amount(8, 1.25), 10, "8 x1.25")
+    eq(F.boosted_amount(8, 1.5), 12, "8 x1.5")
+    HOOKS[67](67, P, aura(19705, {}))
+    ITEM_HOOKS[862502](2, P, {})
+    F.pending[7].at = os.time() - 61
+    local stale = aura(19705, { 8, 8 })
+    HOOKS[64](64, P, stale)
+    eq(stale:GetEffect(0).amount, 8, "a meal broken by moving never boosts")
+end)
+
+case("cooking: Longjaw asks Cooking 50, and practice still needs the fire", function()
+    fresh({ [6289] = 1 })
+    P.GetGameObjectsInRange = fire
+    P.skill = 30
+    send("START\tlongjaw")
+    assert(fields(last("RESULT"))[3]:find("Cooking 50", 1, true), "skill")
+    P.skill = 50
+    send("PRACTICE\tlongjaw")
+    eq(fields(last("RESULT"))[2], "1", "practice at 50")
+    send("QUIT\t" .. state().sid)
+    P.GetGameObjectsInRange = function() return {} end
+    send("PRACTICE\tlongjaw")
+    assert(fields(last("RESULT"))[3]:find("cooking fire", 1, true), "practice needs the fire too")
+end)
+
+-- Leatherworking (LW01): the fourth craft, its recipes, the graded Light Leather and the icons and
+-- split the polish added. SK01 writes the Fine leather rows (863000+); the forge only names them.
+case("leather: the fourth craft, no station, its own sixteen words", function()
+    fresh({ [2934] = 3, [2318] = 4, [2320] = 3 })
+    P.GetGameObjectsInRange = function() return {} end -- nowhere near anything: leather needs no station
+    P.addon = {}
+    send("OPEN\tleather")
+    local recipes = {}
+    for _, line in ipairs(P.addon) do
+        if line:sub(1, 7) == "RECIPE\t" then recipes[#recipes + 1] = fields(line) end
+    end
+    eq(#recipes, 3, "three recipes")
+    eq(recipes[1][2], "light", "Light Leather first")
+    eq(recipes[1][3], "leather", "craft")
+    eq(tonumber(recipes[1][5]), 1, "Light Leather is Leatherworking 1")
+    eq(tonumber(recipes[1][7]), 40, "a short craft: difficulty 40")
+    eq(tonumber(recipes[1][8]), 80, "quality 80")
+    eq(tonumber(recipes[1][9]), 50, "durability 50")
+    eq(tonumber(recipes[1][10]), 2318, "makes Light Leather")
+    eq(recipes[1][11], "2934:3:3", "three Ruined Leather Scraps")
+    eq(recipes[1][12], "Plain:1,Fine:1,Masterwork:1",
+        "a stackable: its grades are entries, not stat multipliers")
+    eq(recipes[2][2], "boots", "then the boots")
+    eq(tonumber(recipes[2][5]), 1, "Handstitched Leather Boots is Leatherworking 1")
+    eq(tonumber(recipes[2][10]), 2302, "Handstitched Leather Boots")
+    eq(recipes[2][11], "2318:2:4,2320:1:3", "two Light Leather and a Coarse Thread")
+    eq(recipes[3][2], "gloves", "then the gloves")
+    eq(tonumber(recipes[3][10]), 4239, "Embossed Leather Gloves")
+    eq(recipes[3][11], "2318:3:4,2320:2:3", "stock reagents: three Light Leather, two Coarse Thread")
+    eq(fields(last("TIP"))[3], "The Tanning Rack", "title")
+    local meta = line_for("META", "gloves")
+    eq(meta[3], "1", "no station, so it can start")
+    eq(meta[5], "1", "and practice")
+    eq(meta[7], "Leatherworking", "skill name")
+    P.addon = {}
+    eq(HOOKS[42](42, P, "leather"), false, "the .leather command is handled")
+    eq(P.addon[1], "SHOW\tleather", "and opens the Tanning Rack")
+    send("START\tlight")
+    eq(fields(last("RESULT"))[2], "1", "a piece starts with no station")
+    local names = {
+        hammer = "Stitch", heavy = "Heavy Stitch", measured = "Saddle Stitch", polish = "Burnish",
+        fine_polish = "Fine Burnish", risky_polish = "Quick Tool", careful_polish = "Careful Tooling",
+        masterstroke = "Master's Mark", momentum = "Work the Hide", inspiration = "Eye for Grain",
+        steady_hands = "Firm Grip", set_shape = "Cut to Pattern", temper = "Oil the Leather",
+        spare = "Spare the Hide", second_wind = "Catch Your Breath", watch = "Let It Rest",
+    }
+    for id, name in pairs(names) do
+        eq(opt(id)[3], name, id)
+        assert(opt(id)[16] ~= "", "a line of text for " .. id)
+    end
+    eq(opt("heavy")[10], "50", "Heavy Stitch is a 50% action")
+    eq(opt("heavy")[13], "1", "and risky")
+    send("QUIT\t" .. state().sid)
+end)
+
+case("leather: Light Leather's grades are Fine Light Leather 863000, two at Masterwork", function()
+    eq(FOOD_SQL[863000], nil, "the forge never writes SK01's Fine leather row")
+    fresh({ [2934] = 3 })
+    P.skill = 1 -- a fresh leatherworker
+    send("START\tlight")
+    eq(P.bags[2934], 0, "the scraps are used")
+    local st = state()
+    eq(st.difficulty, 40, "two Stitches")
+    eq(st.maxq, 80, "quality 80")
+    eq(st.dur, 50, "five actions at most")
+    eq(st.basep, 20, "base progress at Leatherworking 1")
+    eq(st.baseq, 16, "base quality at Leatherworking 1")
+    HIT, COND, GRADE = 1, 100, 100 -- every action lands, the grade rolls Plain
+    route("hammer polish polish polish hammer")
+    local d = fields(last("DONE"))
+    eq(d[3], "1", "done")
+    eq(d[4], "Plain", "plain")
+    eq(d[5], "Plain work: Light Leather.", "the stock leather is named")
+    eq(P.bags[2318], 1, "one Light Leather")
+    eq(P.bags[863000], nil, "no graded leather")
+    eq(P.items[1].data and P.items[1].data.grade, nil, "no quality raise on a graded stackable")
+    eq(P.skill, 2, "a Leatherworking point")
+    FOOD_LIVE[863000] = true -- SK01's row is written and live
+    fresh({ [2934] = 3 })
+    P.skill = 1
+    send("START\tlight")
+    HIT, COND, GRADE = 1, 100, 10 -- quality 52/80: Fine 26%, Masterwork 9%
+    route("hammer polish polish polish hammer")
+    d = fields(last("DONE"))
+    eq(d[4], "Fine", "fine")
+    eq(d[5], "Fine work: Fine Light Leather.", "the Fine entry is named")
+    eq(P.bags[863000], 1, "one Fine Light Leather")
+    eq(P.bags[2318], nil, "not the plain leather")
+    fresh({ [2934] = 3 })
+    P.skill = 1
+    send("START\tlight")
+    HIT, COND, GRADE = 1, 100, 1
+    route("hammer polish polish polish hammer")
+    d = fields(last("DONE"))
+    eq(d[4], "Masterwork", "masterwork")
+    eq(d[5], "Masterwork work: Fine Light Leather and 1 Fine Light Leather.", "the second one is named")
+    eq(P.bags[863000], 2, "a Masterwork gives two Fine Light Leather")
+    FOOD_LIVE[863000] = nil -- SK01 has not written the row yet
+    fresh({ [2934] = 3 })
+    P.skill = 1
+    send("START\tlight")
+    HIT, COND, GRADE = 1, 100, 1
+    route("hammer polish polish polish hammer")
+    d = fields(last("DONE"))
+    eq(d[4], "Masterwork", "the roll still names the grade")
+    eq(d[5], "Masterwork work: Light Leather and 1 Light Leather.", "named as the plain item")
+    eq(P.bags[2318], 2, "two plain Light Leather")
+    eq(P.bags[863000], nil, "no entry the bags cannot hold")
+    eq(FOOD_SQL[863000], nil, "and the forge still wrote no row")
+end)
+
+case("leather: a Fine Light Leather starts the boots higher, and the grade rides slot 7", function()
+    TEMPLATES[2302] = { 20, { 7, 3 } } -- the boots' armor and Stamina, as item_template has them
+    F.ensure_quality()
+    local ids = F.quality_ids.boots
+    assert(ids and ids.Fine and ids.Masterwork, "the boots have their two grades")
+    fresh({ [2318] = 2, [863000] = 1, [2320] = 1 })
+    P.skill = 1
+    send("START\tboots")
+    eq(P.bags[863000], 0, "the Fine leather is used first")
+    eq(P.bags[2318], 1, "the plain leather stays")
+    eq(P.bags[2320], 0, "the thread goes")
+    eq(state().quality, 16, "one of three pieces Fine: half the quality, a third of it")
+    HIT, COND, GRADE = 1, 100, 1
+    route("hammer polish polish polish hammer hammer")
+    local d = fields(last("DONE"))
+    eq(d[4], "Masterwork", "masterwork")
+    eq(P.bags[2302], 1, "one pair of Handstitched Leather Boots")
+    eq(P.items[1].fields[43], ids.Masterwork[1], "slot 7 carries the grade")
+    -- Gloves: two of the three Light Leather Fine, of five pieces of material in all.
+    fresh({ [2318] = 2, [863000] = 2, [2320] = 2 })
+    P.skill = 1
+    send("START\tgloves")
+    eq(state().quality, 24, "two of five pieces Fine: half of 120, two fifths")
+    eq(P.bags[863000], 0, "both Fine leathers go")
+    eq(P.bags[2318], 1, "the plain one stays")
+    eq(P.bags[2320], 0, "both Coarse Thread go (the thread has no Fine entry)")
+    send("QUIT\t" .. state().sid)
+end)
+
+case("split: the recipe line carries what is held plain and what is Fine", function()
+    fresh({ [2318] = 1, [863000] = 2, [2320] = 1 })
+    P.addon = {}
+    send("OPEN\tleather")
+    local r = line_for("RECIPE", "boots")
+    eq(r[11], "2318:2:3,2320:1:1", "plain and Fine both count as held")
+    eq(r[13], "2318:1:2,2320:1:0", "one plain and two Fine; the thread has no Fine entry")
+    eq(line_for("RECIPE", "gloves")[13], "2318:1:2,2320:1:0", "the same materials for the gloves")
+    eq(line_for("RECIPE", "light")[13], "2934:0:0", "Ruined Leather Scraps have no Fine entry")
+    fresh({ [2934] = 2 })
+    send("OPEN\tleather")
+    local meta = line_for("META", "light")
+    eq(meta[3], "0", "two scraps are not three")
+    assert(meta[4]:find("You need 3 Ruined Leather Scraps", 1, true), "the refusal names them")
+end)
+
+case("icons: every action of every craft is sent with that craft's own icon", function()
+    assert(F.crafts.cook.action.hammer.icon ~= F.crafts.smith.action.hammer.icon, "cooking has its own icons")
+    assert(F.crafts.tailor.action.polish.icon ~= F.crafts.smith.action.polish.icon, "sewing has its own")
+    assert(F.crafts.leather.action.risky_polish.icon ~= F.crafts.smith.action.risky_polish.icon,
+        "leatherworking has its own")
+    for _, id in ipairs({ "girdle", "vest", "brilliant", "longjaw", "wolfmeat", "light", "boots", "gloves" }) do
+        local r = F.recipes[id]
+        fresh({})
+        P.skill = 100
+        P.GetGameObjectsInRange = (r.craft == "cook") and fire or nil
+        P.addon = {}
+        send("PRACTICE\t" .. id)
+        eq(fields(last("RESULT"))[2], "1", id .. ": practice started")
+        local count = 0
+        for _, line in ipairs(P.addon) do
+            if line:sub(1, 4) == "OPT\t" then
+                count = count + 1
+                local f = fields(line)
+                assert(#line < 255, id .. " " .. f[2] .. ": a line of " .. #line .. " bytes")
+                assert(f[17] and f[17]:find("^Interface\\Icons\\"), id .. " " .. f[2] .. ": a stock icon path")
+                eq(f[17], F.crafts[r.craft].action[f[2]].icon, id .. " " .. f[2] .. ": its craft's icon")
+            end
+        end
+        eq(count, 16, id .. ": sixteen action lines, each with an icon")
+        send("QUIT\t" .. state().sid)
+    end
+end)
 return table.concat(results, "\n") .. "\n"
