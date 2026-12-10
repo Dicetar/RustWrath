@@ -3,6 +3,7 @@
 //! readers, plus the transient `SMSG_ARENA_TEAM_INVITE`/`_EVENT`/`_COMMAND_RESULT` notices, all
 //! projected into the Wrath UI VM by `ui_script::wrath_arena_team_feed`.
 
+use crate::ui_action::UiError;
 use benilla_protocol_wrath::gameplay::arena_team as wire;
 use benilla_ui::script::{WrathArenaTeamMemberView, WrathArenaTeamNotice, WrathArenaTeamView};
 
