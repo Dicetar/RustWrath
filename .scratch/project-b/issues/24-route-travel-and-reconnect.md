@@ -2,6 +2,13 @@
 
 **Status (2026-12-04 audit):** Partly done — scope/reconnect handling is present (session reconnect merge `e8596f764`, bounded session delivery, worldport/loading discard) and WM publisher retirement exists. Open: the ten-minute route, water/structure/entity/selection/chat exercise, disconnect/return and a map transition all need the owner's live run; no raw scenario identity is recorded.
 
+**Queue 10 source continuation (2026-12-10, DeepSeek):** `fix/24-session-scope-boundaries`
+keeps old-world tail traffic out of the new scope (teleport relays and orders in the Loading
+window, queued near-teleport orders at `SMSG_NEW_WORLD`, pending lifecycle retirements at
+`start_session`); `fix/24-reconnect-realm-list` answers only the newest realm list on an
+unattended reconnect. Both are source plus focused protocol/glue cases, pushed once; no compile,
+test or live result is claimed here. The acceptance bullets below still need the owner's run.
+
 **Status:** ready-for-agent
 
 **Plan reference:** C09. Owner approved ticket sizes and blockers on 2026-10-25. See [the approved completion queue](../completion-index.md).
