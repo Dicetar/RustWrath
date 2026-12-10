@@ -207,11 +207,20 @@ return function(is_frame_wrapper)
         "GetBindingKey", "IsModifiedClick",
     }
 
-    local function make_restricted_env(control_handle, owner_handle)
-        local env = {
+    -- SecureHandlers.lua keeps one environment per header. RunFor, ChildUpdate and wrapped
+    -- scripts change self, while retaining the header's owner, control and snippet globals.
+    local ENVIRONMENTS = setmetatable({}, { __mode = "k" })
+    local function get_restricted_env(control_handle)
+        local frame = check_handle(control_handle)
+        local env = ENVIRONMENTS[frame]
+        if env then
+            return env
+        end
+        env = {
             control = control_handle,
-            owner = owner_handle,
+            owner = control_handle,
         }
+        env._G = env
         for i = 1, #RESTRICTED_GLOBALS do
             local k = RESTRICTED_GLOBALS[i]
             local v = _G[k]
@@ -221,6 +230,7 @@ return function(is_frame_wrapper)
         end
         env.GetFrameHandle = GetFrameHandle
         env.IsFrameHandle = IsFrameHandle
+        ENVIRONMENTS[frame] = env
         return env
     end
 
@@ -235,7 +245,7 @@ return function(is_frame_wrapper)
         if not chunk then
             error(err, 3)
         end
-        local env = make_restricted_env(control_handle, target_handle)
+        local env = get_restricted_env(control_handle)
         setfenv(chunk, env)
         local fn = chunk()
         setfenv(fn, env)
@@ -703,6 +713,30 @@ end
 #[cfg(test)]
 mod tests {
     use crate::script::{UiScript, UiTarget};
+
+    #[test]
+    fn restricted_globals_belong_to_the_header_across_child_update_and_runfor() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.run(
+            r#"
+            local header = CreateFrame("Frame", "PersistentHeader", nil, "SecureHandlerStateTemplate")
+            local child = CreateFrame("Button", "PersistentChild", header, "SecureActionButtonTemplate")
+            child:SetAttribute("_childupdate-help", [[assist = message]])
+            local control = GetFrameHandle(header)
+            control:ChildUpdate("help", "focus")
+            control:RunFor(GetFrameHandle(child), [[
+                assert(owner:GetName() == "PersistentHeader")
+                assert(self:GetName() == "PersistentChild")
+                assert(_G.assist == assist)
+                self:SetAttribute("unit", assist)
+            ]])
+            assert(child:GetAttribute("unit") == "focus")
+            assert(assist == nil)
+            assert(GetFrameHandle(child):Run("return assist") == nil)
+            "#,
+        )
+        .unwrap();
+    }
 
     /// The restricted frame-handle binding must return a distinct, cached userdata proxy for a
     /// live frame, reject plain tables, and stay idempotent when passed an existing handle (the

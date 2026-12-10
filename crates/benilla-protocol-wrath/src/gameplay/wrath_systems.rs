@@ -1247,6 +1247,12 @@ pub fn encode_calendar_get_calendar() -> Vec<u8> {
     Vec::new()
 }
 
+/// `CMSG_CALENDAR_GET_EVENT` (`HandleCalendarGetEvent`, `CalendarHandler.cpp:188-192`; client
+/// `CGCalendar::GetEvent`, `Calendar.cpp:1756-1776`): the event id the month grid opened.
+pub fn encode_calendar_get_event(event_id: u64) -> Vec<u8> {
+    event_id.to_le_bytes().to_vec()
+}
+
 /// `CMSG_CALENDAR_EVENT_SIGNUP` (`HandleCalendarEventSignup`, `CalendarHandler.cpp:604-628`):
 /// `u64 event_id, u8 tentative`. Signing up creates the invite, which is how a player joins a
 /// guild or public event it was not invited to.

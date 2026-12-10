@@ -45,23 +45,10 @@ fn with_scroll<T>(
 /// effective scale (`+0x7c`): at full precision for the horizontal (`0x786e9f`-`0x786eaa`), rounded
 /// to f32 for the vertical (`0x786ea5`, `0x786ece`). The child's own scale is never read. All of it
 /// is in layout units, the rects' own, as the ranges are stored.
-fn scroll_ranges(model: &Model, h: FrameHandle) -> [f32; 2] {
-    let child = match model.arena.frame(h).map(|f| &f.kind_state) {
-        Some(KindState::Scroll(s)) => s.child,
-        _ => None,
-    };
-    let (Some(child), Some(frame), Some(&rect)) =
-        (child, model.arena.frame(h), model.frame_rects.get(&h))
-    else {
+fn scroll_ranges(model: &Model, h: FrameHandle, content: &SpanBox) -> [f32; 2] {
+    let (Some(frame), Some(&rect)) = (model.arena.frame(h), model.frame_rects.get(&h)) else {
         return [0.0, 0.0];
     };
-    let mut content = SpanBox {
-        left: f32::MAX,
-        bottom: f32::MAX,
-        right: 0.0,
-        top: 0.0,
-    };
-    join_subtree(model, child, &mut content);
     let floor = |x: f64| if x > 0.0 { x } else { 0.0 };
     let inv = 1.0 / f64::from(frame.effective_scale);
     let x =
@@ -69,6 +56,24 @@ fn scroll_ranges(model: &Model, h: FrameHandle) -> [f32; 2] {
     let y = floor(f64::from(content.top) - f64::from(content.bottom) - f64::from(rect.height()))
         * f64::from(inv as f32);
     [x as f32, y as f32]
+}
+
+/// Frame `h`'s scroll child's content box, `0x786f80`'s walk from an empty box; `None` with no
+/// live scroll child.
+fn content_box(model: &Model, h: FrameHandle) -> Option<SpanBox> {
+    let child = match model.arena.frame(h).map(|f| &f.kind_state) {
+        Some(KindState::Scroll(s)) => s.child,
+        _ => None,
+    }?;
+    model.arena.frame(child)?;
+    let mut content = SpanBox {
+        left: f32::MAX,
+        bottom: f32::MAX,
+        right: 0.0,
+        top: 0.0,
+    };
+    join_subtree(model, child, &mut content);
+    Some(content)
 }
 
 /// The content box `0x786f80` grows, in the layout's units.
@@ -86,6 +91,11 @@ impl SpanBox {
         self.bottom = self.bottom.min(r.bottom);
         self.right = self.right.max(r.right);
         self.top = self.top.max(r.top);
+    }
+
+    /// The box's width and height, the two numbers the ranges are taken from.
+    fn extent(&self) -> [f32; 2] {
+        [self.right - self.left, self.top - self.bottom]
     }
 }
 
@@ -328,21 +338,32 @@ fn fire_scroll(lua: &Lua, this: &Table, script: &str, value: f64) -> mlua::Resul
 /// The rects it reads are the ones the pump's drain before the walk (`0x7656ba`) resolved: the
 /// recompute reads them through `0x768320`, which never resolves, so a resize made earlier in the
 /// walk counts from the next tick, and the size it notes is the one that drain applied.
+///
+/// The content mark: the reference's scrolled descendants mark their scroll frame themselves when
+/// they show, resize or redraw (`CSimpleFrame::NotifyScrollParent`, from `OnFrameSizeChanged`,
+/// `OnLayerShow` and `NotifyDrawLayerChanged`), which is how stock `GossipFrameUpdate` gets its
+/// range with no `UpdateScrollChildRect`. Our layout has no such per-frame hook, so the update
+/// measures the child's content box while the frame has a rect and a child, and a change in its
+/// width or height marks the range. Deviation: a descendant that only moves and so stretches
+/// the box marks it too, where the reference's range would stay stale until the next mark.
 pub(super) fn update(lua: &Lua, h: FrameHandle) {
     let notify = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         let rect = model.frame_rects.get(&h).copied();
         let eps = SIZE_EPS;
         let units = model.layout_units();
+        let content = rect.and_then(|_| content_box(&model, h));
         let Some(s) = scroll_state(&mut model, h) else {
             return;
         };
         see_size(s, rect, eps);
+        if let Some(content) = &content {
+            see_extent(s, content.extent(), eps);
+        }
         if !s.range_dirty {
             return;
         }
-        let has_child = s.child.is_some();
-        let measured = (rect.is_some() && has_child).then(|| scroll_ranges(&model, h));
+        let measured = content.map(|content| scroll_ranges(&model, h, &content));
         let Some(s) = scroll_state(&mut model, h) else {
             return;
         };
@@ -396,6 +417,22 @@ fn see_size(s: &mut ScrollFrameState, rect: Option<crate::layout::Rect>, eps: f6
         s.range_dirty = true;
     }
     s.seen_size = size;
+}
+
+/// Note the scroll child's content extent; a width or height change of `eps` or more since the
+/// last note, or the first note, marks the range. A NaN edge is a change only on entering or
+/// leaving NaN, so an unplaceable box does not re-mark every update.
+fn see_extent(s: &mut ScrollFrameState, extent: [f32; 2], eps: f64) {
+    let moved = s.seen_extent.is_none_or(|seen| {
+        (0..2).any(|i| {
+            let (a, b) = (seen[i], extent[i]);
+            a.is_nan() != b.is_nan() || (f64::from(a) - f64::from(b)).abs() >= eps
+        })
+    });
+    if moved {
+        s.range_dirty = true;
+    }
+    s.seen_extent = Some(extent);
 }
 
 /// The re-anchor (`0x787100`): when the frame holds a child, clear its points (`0x787110` →

@@ -1959,6 +1959,9 @@ pub(super) fn writer_loop(
                         // writer can see them. Kept exhaustive so a donor session cannot fall through.
                         ClientCommand::GuildBank { .. }
                         | ClientCommand::OpenCalendar { .. }
+                        | ClientCommand::CalendarGetEvent { .. }
+                        | ClientCommand::CalendarEventRsvp { .. }
+                        | ClientCommand::CalendarEventSignUp { .. }
                         | ClientCommand::EquipmentSetSave(_)
                         | ClientCommand::EquipmentSetDelete { .. }
                         | ClientCommand::EquipmentSetUse(_)

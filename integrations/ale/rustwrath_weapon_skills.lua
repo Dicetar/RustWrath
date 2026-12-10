@@ -1435,6 +1435,7 @@ local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
 local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
 local OPTION_PAGE = 20   -- a 3.3.5 gossip menu holds about 32 items
+local OPTION_TEXT = 60   -- an option's "name: desc" is cut to this many characters
 
 local STONES = {
     [COMMON_SKILL] = { name = "Common Skill Stone", display = 6851, quality = 2, stack = 20,
@@ -1505,7 +1506,9 @@ local function show_options(player, p, page)
         page = math.max(0, math.min(math.floor(tonumber(page) or 0), pages - 1))
         for i = page * OPTION_PAGE + 1, math.min(#ids, (page + 1) * OPTION_PAGE) do
             local s = W.SKILLS[ids[i]]
-            player:GossipMenuAddItem(3, s.name .. ": " .. s.desc, S_OPTION, ids[i])
+            local text = s.name .. ": " .. s.desc
+            if #text > OPTION_TEXT then text = text:sub(1, OPTION_TEXT - 3) .. "..." end
+            player:GossipMenuAddItem(3, text, S_OPTION, ids[i])
         end
         if page + 1 < pages then
             player:GossipMenuAddItem(0, string.format("More skills (%d/%d)", page + 2, pages), S_PAGE, page + 1)

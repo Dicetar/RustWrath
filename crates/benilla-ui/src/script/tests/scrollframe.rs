@@ -1040,7 +1040,8 @@ fn the_range_is_recomputed_in_the_walk_and_fires_once_per_change() {
 }
 
 /// The getters answer the stored value (`0x7917d0`, `[+0x320]` at `0x791873`), which the ctor
-/// zeroes (`0x786a63`) and only a marked recompute moves: a child resized with no mark leaves it.
+/// zeroes (`0x786a63`) and only a marked recompute moves; a scrolled child's resize marks it
+/// (`CSimpleFrame::NotifyScrollParent` from `OnFrameSizeChanged`), so the next update reads it.
 #[test]
 fn the_getters_answer_the_stored_range() {
     let mut s = script();
@@ -1056,13 +1057,16 @@ fn the_getters_answer_the_stored_range() {
     s.tick(0.016);
     assert_eq!(ranged(&s).2, 400.0);
     s.run("Child:SetHeight(900)").unwrap();
+    assert_eq!(ranged(&s).2, 400.0, "stored until the walk");
     s.resolve();
     s.tick(0.016);
     assert_eq!(
         ranged(&s),
-        (1, 400.0, 400.0),
-        "a child's resize marks nothing"
+        (2, 700.0, 700.0),
+        "the child's resize marked the range, with no UpdateScrollChildRect"
     );
+    s.tick(0.016);
+    assert_eq!(ranged(&s).0, 2, "an unchanged child marks nothing more");
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 
@@ -1126,7 +1130,7 @@ fn a_resize_marks_the_range() {
 
 /// The mark rides the frame's `OnSizeChanged` override, behind `ApplyRect`'s gate (`0x76b5e7`,
 /// `0x76b602`), which is 2⁻²² in the reference's units, the screen diagonal as 1: a jitter under it
-/// marks nothing, so a child's unmarked resize stays unreported until a real resize.
+/// marks nothing, so the stored range keeps the pre-jitter height until a real resize.
 #[test]
 fn a_sub_threshold_jitter_does_not_mark_the_range() {
     let mut s = script();
@@ -1136,15 +1140,14 @@ fn a_sub_threshold_jitter_does_not_mark_the_range() {
     s.resolve();
     s.tick(0.016);
     assert_eq!(ranged(&s), (1, 400.0, 400.0));
-    s.run("Child:SetHeight(700) SF:SetHeight(200.0001)")
-        .unwrap();
+    s.run("SF:SetHeight(200.0001)").unwrap();
     s.resolve();
     s.tick(0.016);
     assert_eq!(ranged(&s), (1, 400.0, 400.0), "a jitter marks nothing");
     s.run("SF:SetHeight(201)").unwrap();
     s.resolve();
     s.tick(0.016);
-    assert_eq!(ranged(&s), (2, 499.0, 499.0));
+    assert_eq!(ranged(&s), (2, 399.0, 399.0));
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
 

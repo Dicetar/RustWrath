@@ -1,5 +1,48 @@
 # Addon API gaps (issue 12 slice)
 
+## Current alpha source checkpoint (2026-12-10)
+
+This checkpoint supersedes the December 4 gap statuses below, which remain historical
+evidence. Base `7aeb6f2cb`; branch `fix/12-addon-alpha`. The channel join, click/override
+binding natives, spell classification, wrapped-script dispatch and state-handler dispatch
+are now present in source. They are no longer missing-native tasks.
+
+This branch repairs header-owned restricted environments in `wrath_security.rs`: snippet
+globals persist across Execute/RunFor/ChildUpdate/wrapped dispatch, each header is isolated,
+and `owner` remains the header while `self` changes. Contract corroboration:
+[3.3.5 SecureHandlers.lua](https://github.com/wowgaming/3.3.5-interface-files/blob/main/SecureHandlers.lua),
+`ManagedEnvironmentsIndex`, `SecureHandler_Other_Execute`, `LOCAL_CTRL:RunFor` and
+`ChildUpdate_Helper`. The pinned local decompilation has no reconstructed implementation
+of these managed-environment helpers; no reference implementation was copied.
+
+`python scripts/test-addon-host.py --addon-root <Interface/AddOns>` passed **11 cases**
+using `lupa.lua51`. Six exercise the actual embedded host runner with a frame fixture;
+five read installed addon code without copying it: WMBridge HELLO/kill tuple and self-whisper
+fallback; WMQuestieCompat late load/filter; Bagnon live/cached item adapter; multiclass
+spellbook combat deferral/pet fallback; Bartender assist child-update→action-refresh snippets.
+The mocks supply native inputs; these are Lua logic checks, not Rust native, XML/template,
+in-house VM, rendering or network acceptance. A corresponding Rust regression case was
+added for CI; no local Cargo command ran.
+
+| Addon | Owner check still required in game |
+|---|---|
+| WMBridge 0.1.0 | Cold login: confirmed private-channel join; HELLO reaches WM through self-whisper after CHANNEL refusal. One owner-driven kill produces one received KILL; `/towm` receives a response. |
+| WM_Multiclass | Load talents and owned-class spellbook; server-approved learned spell appears and casts from its secure button; change class/spec, reload and reconnect without stale state. BonusXp/Hunt panels must consume actual server snapshots. |
+| WMQuestieCompat 0.1.0 | Load before and after Questie-335; custom missing-quest warning is filtered while ordinary errors survive. Verify tracker cleanup with actual SavedVariables. |
+| Bagnon 2.13.3 | Open inventory/bank/keyring; move/split/loot an item, inspect locked/count/quality rows; verify cached character bags after reload/reconnect and load-on-demand. |
+| Bartender4 4.4.2-2 | Bind and click actions; change stance/page and combat visibility; change assist target then refresh/drag action and cast; verify pet/vehicle overrides and saved layout after reload. |
+| Questie-335 9.5.1 (second wave) | Full database/TOC and map/tracker load remains unproven; accept/progress/turn in a real quest, inspect pins and tracker after reload/reconnect. This harness loads its compat receiver, not the full addon. |
+
+Remaining source limitations are separate from those owner checks: the restricted host is
+an allowlist without full taint/combat enforcement; unit-watch/auto-hide helpers remain
+partial; pointer motion and multi-owner wrap ordering retain the limits recorded in the
+December 4 secure-handler handoff. Full stock restricted-FrameXML integration and the
+Questie database surface need their own host coverage; the checks here do not close them.
+Spellwright was retired by owner decision on 2026-12-05 and is not an alpha acceptance path.
+Issue 12 remains open until the owner records addon loading and behavior in the real client.
+
+## Historical audit (2026-12-04)
+
 Source audit, 2026-12-04. **Source-observed only; no addon was loaded and no Cargo, client,
 server or database command was run.** This note lists the WoW 3.3.5a API functions and events
 the installed addons call and the Rust UI host does not implement, stubs, or implements only

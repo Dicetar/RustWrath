@@ -1140,6 +1140,95 @@ mod tests {
         assert_eq!(snap.reward_money, 40);
     }
 
+    #[test]
+    fn hidden_rewards_appear_only_when_the_offer_arrives() {
+        let mut giver = QuestGiver::default();
+        let detail = QuestDetails {
+            extra: benilla_protocol::messages::QuestPanelExtra {
+                flags: benilla_protocol::messages::quest_flags::HIDDEN_REWARDS,
+                ..Default::default()
+            },
+            npc: 0x42,
+            quest_id: 50,
+            title: "Hidden reward".into(),
+            details: String::new(),
+            objectives: String::new(),
+            auto_finish: 0,
+            choices: Vec::new(),
+            rewards: Vec::new(),
+            money: 0,
+            reward_spell: 0,
+        };
+        giver.open(0x42, QuestView::Detail(detail));
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let states = crate::world_state::WorldStates::default();
+        let macros = crate::npc_text::MacroContext {
+            subject: None,
+            states: &states,
+        };
+        let items = Items::default();
+        let view = |giver: &QuestGiver| {
+            snapshot(giver, &items, None, Ask::New(&commands), &macros, None).unwrap()
+        };
+        let before = view(&giver);
+        assert!(before.choices.is_empty() && before.rewards.is_empty());
+        assert_eq!(before.reward_money, 0);
+        giver.open(
+            0x42,
+            QuestView::Reward(QuestOfferReward {
+                extra: Default::default(),
+                npc: 0x42,
+                quest_id: 50,
+                title: "Hidden reward".into(),
+                offer_text: String::new(),
+                auto_finish: 0,
+                choices: vec![triple(3000)],
+                rewards: vec![triple(3001)],
+                money: 100,
+                quest_flags: benilla_protocol::messages::quest_flags::HIDDEN_REWARDS,
+                reward_spell: 0,
+            }),
+        );
+        let after = view(&giver);
+        assert_eq!(after.choices[0].item_id, 3000);
+        assert_eq!(after.rewards[0].item_id, 3001);
+        assert_eq!(after.reward_money, 100);
+    }
+
+    #[test]
+    fn republished_repeatable_offer_retires_the_prior_panel_latches() {
+        let mut giver = QuestGiver::default();
+        let offer = QuestOfferReward {
+            extra: Default::default(),
+            npc: 0x42,
+            quest_id: 50,
+            title: "Repeatable".into(),
+            offer_text: String::new(),
+            auto_finish: 0,
+            choices: vec![triple(3000)],
+            rewards: Vec::new(),
+            money: 0,
+            quest_flags: 0,
+            reward_spell: 0,
+        };
+        giver.open(0x42, QuestView::Reward(offer.clone()));
+        let prior = giver.panels;
+        giver.acted = true;
+        giver.chosen_reward = 3000;
+        assert!(
+            giver.acted,
+            "a repeated click on this panel is still guarded"
+        );
+        giver.open(0x42, QuestView::Reward(offer));
+        assert_ne!(giver.panels, prior);
+        assert!(
+            !giver.acted,
+            "a fresh server offer permits the next turn-in"
+        );
+        assert_eq!(giver.chosen_reward, 0);
+    }
+
     /// `GetQuestItemInfo`'s quality (`0x501700`): -1 for a template whose inventory type is 0
     /// (`0x5017fa`), its own quality otherwise, and the seeded 0 while the template is in flight
     /// (`0x501728`).

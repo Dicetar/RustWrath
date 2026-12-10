@@ -428,6 +428,170 @@ fn shipped_gossip_rows_grow_to_their_wrapped_labels() {
     );
 }
 
+/// A RustWrath server menu of 100 options, one of them long. Our fixes layer grows the stock
+/// 32-row pool (`FrameXMLFixes.xml`), the scroll frame measures the grown child with no
+/// `UpdateScrollChildRect` (the content mark in `scrollframe::update`), the wheel and the bar both
+/// pan it, the long label wraps inside its row, and a click on row 100 selects slot 100.
+#[test]
+fn shipped_gossip_frame_holds_and_scrolls_a_hundred_options() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    s.set_text_measurer(Box::new(super::FixedWidthFont(6.0)));
+    load_xml(&s, r"Interface\FrameXML\GlobalStrings.lua");
+    load_xml(&s, r"Interface\FrameXML\Fonts.xml");
+    load_xml(&s, r"Interface\FrameXML\BasicControls.xml");
+    load_xml(&s, r"Interface\FrameXML\LocaleProperties.lua");
+    load_xml(&s, r"Interface\FrameXML\UIParent.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, r"Interface\FrameXML\StaticPopup.xml");
+    load_xml(&s, "Interface\\FrameXML\\GossipFrame.xml");
+    load_xml(&s, "ScrollTemplates.xml"); // our scroll kits
+    load_xml(&s, "FrameXMLFixes.xml"); // our fixes, the row pool's growth among them
+    assert!(s.errors().is_empty(), "load errors: {:?}", s.errors());
+
+    const LONG: &str = "Teach me Glintstone Pebble, the sorcery that hurls a shard of starlight \
+                        at a foe, and tell me what it costs to keep it in my memory.";
+    s.set_gossip(Some(GossipMenu {
+        greeting: "Which skill would you learn?".into(),
+        quests: Vec::new(),
+        options: (1..=100)
+            .map(|i| GossipOptionView {
+                label: if i == 2 {
+                    LONG.into()
+                } else {
+                    format!("Skill {i}")
+                },
+                icon_type: "trainer".into(),
+            })
+            .collect(),
+    }));
+    s.fire_event("GOSSIP_SHOW", vec![]);
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+
+    // The host's batch answers: 6 px a character, wrapped at the request's width, 14 px a line.
+    let answer_measures = |s: &mut UiScript| {
+        let answers: Vec<(u32, f32, f32, u64)> = s
+            .fontstrings_needing_measure()
+            .into_iter()
+            .map(|r| {
+                let ink = r.text.chars().count() as f32 * 6.0;
+                match r.wrap_width {
+                    Some(w) => {
+                        let lines = (ink / w).ceil().max(1.0);
+                        (r.id, ink.min(w), lines * 14.0, r.key)
+                    }
+                    None => (r.id, ink, 14.0, r.key),
+                }
+            })
+            .collect();
+        s.set_measured_text_unwrapped(&answers);
+    };
+    for _ in 0..3 {
+        answer_measures(&mut s);
+        s.resolve();
+        s.tick(0.016);
+    }
+    s.resolve();
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+
+    // Every option has its row; the pool stops at the menu's 100.
+    let (pool, last_shown, last_text, past): (i64, bool, String, bool) = s
+        .eval(
+            "return NUMGOSSIPBUTTONS, GossipTitleButton100:IsVisible(), \
+             GossipTitleButton100:GetText(), GossipTitleButton101 == nil",
+        )
+        .unwrap();
+    assert_eq!(
+        (pool, last_shown, last_text.as_str(), past),
+        (100, true, "Skill 100", true)
+    );
+
+    // The long label wraps inside its row and the scroll frame, no spill to the right.
+    let (text_h, label_right, row_top, row_bottom, frame_right): (f32, f32, f32, f32, f32) = s
+        .eval(
+            "return GossipTitleButton2:GetTextHeight(), \
+             GossipTitleButton2:GetFontString():GetRight(), \
+             GossipTitleButton2:GetTop(), GossipTitleButton2:GetBottom(), \
+             GossipGreetingScrollFrame:GetRight()",
+        )
+        .unwrap();
+    assert!(text_h >= 28.0, "the long label wraps: height {text_h}");
+    assert!(
+        (row_top - row_bottom - (text_h + 2.0)).abs() < 0.5,
+        "its row grows to the wrapped label + 2"
+    );
+    assert!(
+        label_right <= frame_right + 0.5,
+        "the label ends inside the scroll frame: {label_right} vs {frame_right}"
+    );
+
+    // The range is the grown child's overhang: scroll child top to the spacer under row 100,
+    // less the frame's 334, measured with no UpdateScrollChildRect in the stock update.
+    let (range, child_top, spacer_bottom, bar_max): (f32, f32, f32, f32) = s
+        .eval(
+            "local _, barMax = GossipGreetingScrollFrameScrollBar:GetMinMaxValues() \
+             return GossipGreetingScrollFrame:GetVerticalScrollRange(), \
+             GossipGreetingScrollChildFrame:GetTop(), GossipSpacerFrame:GetBottom(), barMax",
+        )
+        .unwrap();
+    assert!(
+        range > 1000.0,
+        "100 rows overhang the 334 px frame: range {range}"
+    );
+    assert!(
+        (range - (child_top - spacer_bottom - 334.0)).abs() < 0.5,
+        "range {range} is the content's {} less 334",
+        child_top - spacer_bottom
+    );
+    assert!(
+        (bar_max - range).abs() < 0.5,
+        "the bar spans the range: {bar_max}"
+    );
+
+    // The wheel over the list scrolls it down.
+    let quads = s.extract();
+    let pane = frame_rect(&quads, 300.0, 334.0);
+    s.mouse_wheel(pane.left + 20.0, pane.top - 20.0, -1.0);
+    assert!(s.errors().is_empty(), "wheel errors: {:?}", s.errors());
+    let wheeled = s
+        .eval::<f32>("return GossipGreetingScrollFrame:GetVerticalScroll()")
+        .unwrap();
+    assert!(wheeled > 0.0, "wheel-down scrolled the list: {wheeled}");
+
+    // The bar's end shows the last row inside the frame.
+    s.run("GossipGreetingScrollFrameScrollBar:SetValue(select(2, GossipGreetingScrollFrameScrollBar:GetMinMaxValues()))")
+        .unwrap();
+    s.resolve();
+    let (offset, top, bottom, frame_top, frame_bottom): (f32, f32, f32, f32, f32) = s
+        .eval(
+            "return GossipGreetingScrollFrame:GetVerticalScroll(), \
+             GossipTitleButton100:GetTop(), GossipTitleButton100:GetBottom(), \
+             GossipGreetingScrollFrame:GetTop(), GossipGreetingScrollFrame:GetBottom()",
+        )
+        .unwrap();
+    assert!(
+        (offset - range).abs() < 0.5,
+        "the bar's end is the range: {offset}"
+    );
+    assert!(
+        bottom >= frame_bottom - 0.5 && top <= frame_top + 0.5,
+        "row 100 ({bottom}..{top}) is inside the frame ({frame_bottom}..{frame_top})"
+    );
+
+    // A click on row 100, through the scroll clip, selects slot 100.
+    let _ = s.take_gossip_selects();
+    let (cx, cy): (f32, f32) = s.eval("return GossipTitleButton100:GetCenter()").unwrap();
+    s.mouse_button(cx, cy, "LeftButton", true);
+    s.mouse_button(cx, cy, "LeftButton", false);
+    assert_eq!(s.take_gossip_selects(), vec![100]);
+    assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
+}
+
 /// The window's OnShow and OnHide play the kits (`GossipFrame.xml:445`, `:454`).
 #[test]
 fn gossip_show_hide_plays_open_and_close_kits() {

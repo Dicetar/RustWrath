@@ -118,13 +118,57 @@ pub(crate) struct RuneSlotState {
     pub(crate) received_at: f64,
 }
 
-/// The decoded `SMSG_CALENDAR_SEND_CALENDAR` facts the stock date and invite-count natives read.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+/// One event row of `SMSG_CALENDAR_SEND_CALENDAR`, as the stock month grid reads it. The
+/// wire's `dungeon_id` word is the client's texture id and its `event_type` is `m_eventType`;
+/// `flags` is the client's `m_type`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CalendarEventRow {
+    pub event_id: u64,
+    pub title: String,
+    pub event_type: u32,
+    pub time: u32,
+    pub flags: u32,
+    pub dungeon_id: i32,
+    pub creator: u64,
+    /// The creator (or inviter) name the feed resolved, empty until the cache answers.
+    pub creator_name: String,
+}
+
+/// One pending-invite row of `SMSG_CALENDAR_SEND_CALENDAR`: the grid's pending flag, role and
+/// invite status, and the ids an RSVP addresses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CalendarInviteRow {
+    pub event_id: u64,
+    pub invite_id: u64,
+    pub status: u8,
+    pub rank: u8,
+    pub invite_type: u8,
+    pub inviter: u64,
+}
+
+/// The grid row the stock detail frame selected, resolved against the month it was opened in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CalendarSelection {
+    pub month_offset: i32,
+    pub day: usize,
+    pub index: usize,
+}
+
+/// The decoded `SMSG_CALENDAR_SEND_CALENDAR` facts the stock month grid, date and invite-count
+/// natives read.
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct CalendarState {
     pub(crate) server_time: u32,
     pub(crate) zone_time: u32,
     pub(crate) pending_invites: usize,
     pub(crate) revision: u64,
+    pub(crate) events: Vec<CalendarEventRow>,
+    pub(crate) invites: Vec<CalendarInviteRow>,
+    /// The grid's displayed month (0-based) and year since 2000; `None` until the stock frame
+    /// first asks.
+    pub(crate) abs_month: Option<(i32, i32)>,
+    /// The event the detail frame opened.
+    pub(crate) selected: Option<CalendarSelection>,
 }
 
 /// One invitee row of the open calendar event, as `CalendarEventGetInvite` reads it.
@@ -511,6 +555,21 @@ pub struct WrathBattlegroundType {
     pub is_random: bool,
 }
 
+/// One outbound calendar send, the stock calendar natives' payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrathCalendarRequest {
+    /// `CMSG_CALENDAR_GET_EVENT`: the event id the month grid opened.
+    GetEvent { event_id: u64 },
+    /// `CMSG_CALENDAR_EVENT_RSVP`: event, invite and `CALENDAR_STATUS_*`.
+    Rsvp {
+        event_id: u64,
+        invite_id: u64,
+        status: u8,
+    },
+    /// `CMSG_CALENDAR_EVENT_SIGNUP`: event and the tentative byte.
+    SignUp { event_id: u64, tentative: bool },
+}
+
 /// One 3.3.5a battlefield-manager send, the `BattlefieldMgr*` script verbs' payload
 /// (`BattlefieldInfo.cpp:1698-1750`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -649,6 +708,12 @@ pub enum WrathScopedCommand {
     },
     DestroyTotem {
         slot: u8,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// One `CMSG_CALENDAR_*` send (`CalendarHandler.cpp`), scoped to the active Wrath world.
+    Calendar {
+        request: WrathCalendarRequest,
         session_epoch: u64,
         world_generation: u64,
     },
