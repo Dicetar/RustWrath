@@ -532,7 +532,9 @@ end
 
 -- Why `player` may not change slots now, or nil.
 local function memorize_refusal(player)
-    if K.MEMORIZE_ANYWHERE then
+    if not player:IsAlive() then
+        return "You cannot memorize spells while dead."
+    elseif K.MEMORIZE_ANYWHERE then
         return nil
     elseif player:IsInCombat() then
         return "You cannot memorize spells in combat."

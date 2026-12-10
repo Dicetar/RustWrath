@@ -117,7 +117,8 @@ local function player(guid, opts)
     local p = { _guid = guid, _souls = opts.souls ~= false, _level = opts.level or 80,
         _stats = opts.stats or { [0] = 100, [1] = 100, [2] = 100, [3] = 740, [4] = 370 },
         _gear = opts.gear or {}, _spells = opts.spells or {}, _bag = opts.bag or {},
-        _combat = opts.combat or false, _near = opts.near or {} }
+        _combat = opts.combat or false, _near = opts.near or {}, _alive = not opts.dead }
+    function p.IsAlive(self) return self._alive end
     function p.GetGUIDLow() return guid end
     function p.GetGUID() return "Player-" .. guid end
     function p.GetLevel(self) return self._level end
@@ -395,6 +396,13 @@ check("equip_outside_souls_sends_no_slots", #SENT == sent_before and C.slot_cach
 local wanderer = player(42, { spells = { [133] = true } })
 addon(30, wanderer, 7, "RWCAST", "SET\t1\t133", wanderer)
 check("set_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
+
+-- A ghost at the innkeeper memorizes nothing.
+local ghost = player(43, { spells = { [133] = true }, near = { innkeeper }, dead = true })
+local told = #BROADCASTS
+addon(30, ghost, 7, "RWCAST", "SET\t1\t133", ghost)
+check("set_refused_while_dead", C.slots(ghost).spells[1] == 0
+    and BROADCASTS[told + 1] == "You cannot memorize spells while dead.")
 
 -- Bolts (2026-12-10): a harmful spell with nobody to take it flies as a projectile, as a wand's
 -- shot. FREE charges its cost and cooldown when it is loosed; HIT lands the spell on what it struck.
