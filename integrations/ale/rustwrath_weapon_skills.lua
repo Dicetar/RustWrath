@@ -146,13 +146,13 @@ W.SKILL_ARTS = {
     [1] = 100,  -- Leaping Strike: Lion's Claw, the forward flip and slam
     [2] = 103,  -- Whirlwind: Spinning Slash
     [5] = 101,  -- Lunge: Impaling Thrust
-    [6] = 117,  -- Flame Slash: the torch's flame sweep
+    [6] = 214,  -- Flame Slash: Flaming Strike
     [7] = 101,  -- Frost Lunge: Impaling Thrust
-    [8] = 100,  -- Thunder Leap: Lion's Claw
-    [9] = 110,  -- Bloodletting: Wild Strikes
-    [11] = 103, -- Venom Sweep: Spinning Slash
-    [12] = 113, -- Earthshaker: the colossal weapon's skill
-    [13] = 172, -- Charging Rush: a running charge (estimate: Charge Forth)
+    [8] = 100,  -- Thunder Leap: Lion's Claw (Lightning Slash, 217, is a slash, not a leap)
+    [9] = 224,  -- Bloodletting: Blood Blade
+    [11] = 111, -- Venom Sweep: Spinning Strikes
+    [12] = 506, -- Earthshaker: Ground Slam
+    [13] = 113, -- Charging Rush: Prelate's Charge
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the

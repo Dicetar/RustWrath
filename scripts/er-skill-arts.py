@@ -16,6 +16,7 @@ donor's `bake_anims.py` with the skill clips added. Both read the skill pack `c0
 the donor's tools leave out. Everything written is game-derived and stays on the owner's machine.
 """
 import os
+import struct
 import sys
 from pathlib import Path
 
@@ -23,24 +24,37 @@ DONOR = Path(os.environ.get("ER_DONOR", r"D:/Projects/elden-ring-combat-rewrite-
 sys.path.insert(0, str(DONOR / "tools"))
 
 import extract  # noqa: E402  (the donor's, from DONOR/tools)
+import param  # noqa: E402  (the donor's)
 
 # The pack that holds the skill TAE files' clips (a100..a2xx).
 SKILL_PACK = "c0000_a9x"
 
-# The arts every kit carries (SwordArtsParam id = TAE file a<id>). A weapon skill plays one through
-# its catalog row's `art` (integrations/ale/rustwrath_weapon_skills.lua), so any weapon can play
-# any art its moveset group allows. Names are the weapons' default skills.
+# The arts every kit carries, by SwordArtsParam id. A weapon skill plays one through
+# `W.SKILL_ARTS` (integrations/ale/rustwrath_weapon_skills.lua), so any weapon can play any art its
+# moveset group allows. Names from WitchyBND's Paramdex (the ash-catalogue session's er-ashes.json).
 ARTS = [
     (100, "Lion's Claw"),
     (101, "Impaling Thrust"),
     (103, "Spinning Slash"),
     (110, "Wild Strikes"),
-    (113, "Colossal Weapon's skill"),
+    (111, "Spinning Strikes"),
+    (113, "Prelate's Charge"),
     (114, "Unsheathe"),
-    (117, "Torch's skill"),
-    (125, "Flail's skill"),
-    (172, "a running charge (estimate: Charge Forth)"),
+    (214, "Flaming Strike"),
+    (224, "Blood Blade"),
+    (506, "Ground Slam"),
 ]
+# SwordArtsParam's swordArtsTypeNew (u16): an art's TAE file is a(100 + it), not a<art> (they
+# agree only for 100..125: Blood Blade, 224, is a172).
+TYPE_NEW_OFFSET = 0x18
+
+
+def tae_file(art):
+    row = param.rows("SwordArtsParam").get(art)
+    if row is None:
+        sys.exit("SwordArtsParam has no row %d" % art)
+    (type_new,) = struct.unpack_from("<H", row, TYPE_NEW_OFFSET)
+    return "a%d" % (100 + type_new)
 
 # One-handed animation ids of a skill's steps, and their kit names; two-handed ones are +2000.
 # The pattern is the heavy attack's: the press (played in full; it has the charge window), the tail
@@ -84,10 +98,11 @@ def step_anim(src, file, step, two_hand):
 def gather_skills(src):
     """(weapon index, two_hand, art, step, literal, file, anim id) for every usable step."""
     rows = []
+    files = {art: tae_file(art) for art, _label in ARTS}
     for index, weapon in enumerate(weapons(src)):
         for two_hand in (False, True):
             for art, _label in ARTS:
-                file = "a%d" % art
+                file = files[art]
                 for step, suffix in STEPS:
                     anim_id = step_anim(src, file, step, two_hand)
                     if anim_id is None:
