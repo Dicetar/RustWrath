@@ -518,7 +518,7 @@ fn body_centre(feet: Vec3, radius: f32) -> Vec3 {
 }
 
 /// The level direction a yaw faces (the inverse of `drive::yaw_toward`).
-fn yaw_dir(yaw: f32) -> Vec3 {
+pub(super) fn yaw_dir(yaw: f32) -> Vec3 {
     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
 }
 
@@ -1362,7 +1362,7 @@ pub(super) fn ranged_stance(
                 end_draw(&mut commands, entity);
                 return;
             }
-            if !input.just_pressed(light) || t - *last_shot < pace {
+            if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
                 return;
             }
             if playback
@@ -1390,7 +1390,8 @@ pub(super) fn ranged_stance(
             drawn = Some(1.0);
         } else {
             let Some(since) = draw.since else {
-                if !input.just_pressed(light) || t - *last_shot < pace {
+                if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting()
+                {
                     return;
                 }
                 if playback
@@ -1488,7 +1489,7 @@ pub(super) fn ranged_stance(
                 config.live_number("full_draw_seconds", FULL_DRAW_SECONDS),
             ));
         }
-    } else if !input.just_pressed(light) || t - *last_shot < pace {
+    } else if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
         return;
     }
     let (units, relations, selection) = aim;
@@ -1606,33 +1607,17 @@ pub(super) fn ranged_stance(
     benilla_app::live::set_var(bolts::SHOT_PUFF, !wand && !sticks);
     // An unguided flight toward a point, for at most the reach ([`arrow_flight`] flies it).
     let loose_toward = |commands: &mut Commands, toward: Vec3| {
-        // A free slot, else the one whose arrow has been out longest.
-        let slot = (0..bolts::ARROW_SLOTS)
-            .map(|slot| {
-                let arrow =
-                    benilla_app::live::var(&bolts::arrow_key(slot), bolts::Arrow::default());
-                (arrow.token != 0, arrow.born, slot)
-            })
-            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
-            .map_or(0, |(.., slot)| slot);
-        let count = benilla_app::live::var(ARROW_COUNT, 0_u32).wrapping_add(1);
-        benilla_app::live::set_var(ARROW_COUNT, count);
-        let token = bolts::arrow_token(slot, count);
-        benilla_app::live::set_var(
-            &bolts::arrow_key(slot),
-            bolts::Arrow {
-                token,
-                born: t,
-                toward,
-                speed,
-                gravity,
-                reach,
-                // It lands with the stock shot's impact: the weapon's own hit sound.
-                impact: spell,
-                sticks,
-                ..default()
-            },
-        );
+        // It lands with the stock shot's impact: the weapon's own hit sound.
+        let token = claim_arrow(bolts::Arrow {
+            born: t,
+            toward,
+            speed,
+            gravity,
+            reach,
+            impact: spell,
+            sticks,
+            ..default()
+        });
         fly(commands, bolts::ArrowAim::Point(toward), token);
         // The flight's token names the shot to the script too (`LOOSE`, then `ARROW`).
         token
@@ -1704,6 +1689,23 @@ pub(super) fn ranged_stance(
         }
     );
     link.loose(strength, token);
+}
+
+/// Put `arrow` in the air: a free slot, else the one whose arrow has been out longest, and a new
+/// token for it, which it is given and which is returned. [`arrow_flight`] flies it.
+pub(super) fn claim_arrow(arrow: bolts::Arrow) -> u32 {
+    let slot = (0..bolts::ARROW_SLOTS)
+        .map(|slot| {
+            let arrow = benilla_app::live::var(&bolts::arrow_key(slot), bolts::Arrow::default());
+            (arrow.token != 0, arrow.born, slot)
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+        .map_or(0, |(.., slot)| slot);
+    let count = benilla_app::live::var(ARROW_COUNT, 0_u32).wrapping_add(1);
+    benilla_app::live::set_var(ARROW_COUNT, count);
+    let token = bolts::arrow_token(slot, count);
+    benilla_app::live::set_var(&bolts::arrow_key(slot), bolts::Arrow { token, ..arrow });
+    token
 }
 
 /// The unguided arrows in flight ([`bolts::Arrow`], one a slot). Each waits for the bow to let
@@ -1805,23 +1807,41 @@ pub(super) fn arrow_flight(
                     arrow.landed = Some(t);
                     arrow.struck = Some(unit);
                     arrow.hit = true;
-                    info!(
-                        "souls ranged: the arrow struck {guid:#x}{}",
-                        if head { ", in the head" } else { "" }
-                    );
-                    link.arrow(guid, head, arrow.token);
+                    if let Some(spell) = super::catalyst::spell_bolt(arrow.token) {
+                        // A catalyst's spell bolt: the server casts the spell on the unit.
+                        info!("souls cast: spell {spell} struck {guid:#x}");
+                        super::catalyst::bolt_struck(arrow.token, guid);
+                        if let Ok(shooter) = me.single() {
+                            bolts::await_spell_bolt_go(shooter, spell, t);
+                        }
+                    } else {
+                        info!(
+                            "souls ranged: the arrow struck {guid:#x}{}",
+                            if head { ", in the head" } else { "" }
+                        );
+                        link.arrow(guid, head, arrow.token);
+                    }
                     benilla_app::live::set_var(HIT_MARK, HitMark { at: Some(t), head });
                 }
                 (_, Some((_, point))) => {
                     arrow.at = point;
                     arrow.landed = Some(t);
                     arrow.hit = true;
+                    // A spell bolt plays its spell's impact there; a shot rings its weapon's hit.
+                    let spell_bolt = super::catalyst::spell_bolt(arrow.token);
+                    if let Some(spell) = spell_bolt {
+                        bolts::spell_impact_at(&mut commands, point, spell);
+                    }
+                    let spell_bolt = spell_bolt.is_some();
                     // The weapon's own hit sound, where it struck.
-                    if let Ok(shooter) = me.single() {
+                    if let (false, Ok(shooter)) = (spell_bolt, me.single()) {
                         bolts::impact_sound_at(&mut commands, shooter, point);
                     }
                     // What leaves nothing in the wall bursts there instead.
-                    if !arrow.sticks && benilla_app::live::var(bolts::SHOT_PUFF, false) {
+                    if !spell_bolt
+                        && !arrow.sticks
+                        && benilla_app::live::var(bolts::SHOT_PUFF, false)
+                    {
                         let effect = config.live_number("shot_puff_effect", SHOT_PUFF_EFFECT);
                         bolts::shot_puff_at(&mut commands, point, effect.max(0.0) as u32);
                     }

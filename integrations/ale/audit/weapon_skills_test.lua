@@ -366,7 +366,7 @@ SQL = {}
 assert(ITEM_EVENTS[861020](2, pl5, cstone) == false)
 assert(#MENU == 2 and MENU[1].sender == 1 and MENU[1].intid == 15 and MENU[2].text == "Close", menu_texts())
 pick(pl5, 1, 15)
--- the dagger's common skills, 20 a page, then a "More" item (sender 5) for the next page
+-- the dagger's common skills, 30 a page (a "More" item, sender 5, when there are more)
 local want = {}
 for id = 1, #W.SKILLS do
     if W.SKILLS[id].kind == "common" and W.fits(id, "dagger") then want[#want + 1] = id end
@@ -380,12 +380,12 @@ local function option_ids()
     return ids, more
 end
 local ids, more = option_ids()
-assert(#want > 20 and #ids == 20 and more == 1, #want .. " commons, " .. #ids .. " shown")
-for i = 1, 20 do assert(ids[i] == want[i], "page 1 order") end
+assert(#MENU <= 32, "a page fits AzerothCore's 32-item gossip limit")
+assert(#ids == math.min(30, #want) and (more == 1) == (#want > 30), #want .. " commons, " .. #ids .. " shown")
+for i = 1, #ids do assert(ids[i] == want[i], "page 1 order") end
 assert(ids[1] == 1 and ids[2] == 3 and ids[3] == 4 and ids[4] == 5, "the old four first")
-pick(pl5, 5, 1)
-ids = option_ids()
-assert(#ids == math.min(20, #want - 20) and ids[1] == want[21], "page 2")
+pick(pl5, 5, 7)
+assert(option_ids()[1] == want[1], "a page past the end shows the last page")
 pick(pl5, 2, 4)
 assert(#REMOVED == 0 and MENU[1].sender == 3, "no spend before confirm")
 pick(pl5, 3, 0)
@@ -630,11 +630,11 @@ end }
 lp.money = 10000
 lore_hello(lp)
 lore_pick(lp, lore_item("Ask about a stone"))
--- the list is paged (20 a page, a "More stones" item); walk every page
+-- the list is paged (30 a page, a "More stones" item); walk every page
 local seen, pages = {}, 0
 while true do
     pages = pages + 1
-    assert(#LMENU <= 22, "a page fits a gossip menu: " .. #LMENU)
+    assert(#LMENU <= 32, "a page fits a gossip menu: " .. #LMENU)
     for _, m in ipairs(LMENU) do seen[m.text] = m end
     local more = lore_item("More stones")
     if not more then break end
@@ -746,5 +746,38 @@ assert(#LORE_SPAWNS == before_spawns, "a reload spawns no second stone-lore")
 local exported = false
 for _, s in ipairs(WSQL) do if s:find("`id1` IN (777, 778)", 1, true) then exported = true end end
 assert(exported, "the bounties' innkeepers when exported")
+
+-- The catalogue's own consistency: each Ash pick is an attack skill's, names an Ash some skill
+-- carries (the kit is built from those), and every named stone says where it drops.
+local carried = {}
+for id = 1, #W.SKILLS do
+    local s = W.SKILLS[id]
+    if s.er_art then carried[s.er_art] = true end
+    assert(s.name and s.desc and s.clip and s.groups, "skill " .. id .. " has its fields")
+    if s.kind == "named" then
+        assert(W.STONE_POOLS["skill:" .. id], s.name .. " has a stone pool")
+    end
+end
+for id, art in pairs(W.SKILL_ARTS) do
+    local s = W.SKILLS[id]
+    assert(s and (s.mv or 0) > 0, "SKILL_ARTS " .. id .. " is an attack skill")
+    assert(carried[art], "SKILL_ARTS " .. id .. ": Ash " .. art .. " is some skill's er_art")
+    local clips = W.skill_clips(id)
+    assert(clips == "Skill" .. art .. "," .. s.clip, clips)
+end
+-- er-skill-arts.py writes these Ashes as hitless poses (or dodges): an attack skill playing one
+-- first would never send its SKILL_HIT, so it must borrow a hitting Ash (W.SKILL_ARTS).
+local POSE_ARTS = {}
+for _, a in ipairs({ 600, 601, 602, 603, 604, 605, 606, 650, 651, 652, 654, 700, 802, 850, 204, 216,
+    218, 219, 226, 302, 501, 502, 503, 504, 505, 506, 507, 509, 4010, 4160, 4180, 4190, 5050,
+    800, 801, 4130, 2000, 2001 }) do POSE_ARTS[a] = true end
+for id = 1, #W.SKILLS do
+    local s = W.SKILLS[id]
+    local first = tonumber((W.skill_clips(id) or ""):match("^Skill(%d+)"))
+    assert(not ((s.mv or 0) > 0 and first and POSE_ARTS[first] and not W.MISSILES[id]),
+        s.name .. " plays the hitless Ash " .. tostring(first) .. " first")
+end
+assert(W.skill_clips(3) == W.SKILLS[3].clip, "a pose skill with no Ash keeps its brace")
+assert(W.skill_clips(4) == "Skill651," .. W.SKILLS[4].clip, "War Cry plays its roar, else the brace")
 
 print("weapon_skills_test: OK")

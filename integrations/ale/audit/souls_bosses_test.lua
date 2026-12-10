@@ -544,6 +544,24 @@ EVENTS.p7(7, player, creature)
 run_once()
 assert(creature.max == 500, "restored to the base health")
 assert(#sigils == 1, "no Sigil roll for a Hardened kill")
+-- AutoBalance gives a promoted creature a new pool when the party size changes (same body, same
+-- scale): the tier and the run's multiplier go back on top of the new pool, health kept as a share.
+fresh_creature(782, 9)
+nr = H.promote(creature, "boss", { affixes = {}, health_mult = 2, no_roam = true, no_escort = true })
+assert(creature.max == 8000, "boss pool before the re-pool")
+creature.max, creature.health = 1500, 1500
+TICKS[1]()
+assert(H.promoted["782"] == nr, "a re-pool keeps the promotion")
+assert(creature.max == 12000 and creature.health == 12000, "re-pooled out of combat: " .. creature.max .. "/" .. creature.health)
+creature.combat = true
+creature.max, creature.health = 1000, 500
+TICKS[1]()
+assert(creature.max == 8000 and creature.health == 4000, "re-pooled mid-fight keeps the share: " .. creature.max .. "/" .. creature.health)
+creature.combat = false
+creature.alive = false
+EVENTS.p7(7, player, creature)
+run_once()
+assert(creature.max == 1000, "restored to AutoBalance's latest pool: " .. tostring(creature.max))
 RUSTWRATH_NIGHTFALL = nil
 
 print("souls_bosses_test: ok")

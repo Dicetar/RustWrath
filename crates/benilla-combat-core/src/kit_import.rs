@@ -295,11 +295,22 @@ pub fn import_kit(
                 ));
                 continue;
             };
+            let def = parser.action_def(&def, line)?;
+            // A step with no hit is a dodge when it has i-frames (Quickstep, Blinkbolt; it costs a
+            // backstep, as the parry does), else a pose (a buff Ash, a stance's enter or hold): no
+            // contact window, and it costs nothing.
+            let (kind, cost) = if !def.hits.is_empty() {
+                (ActionKind::MeleeHeavy, None)
+            } else if def.iframes.is_some() {
+                (ActionKind::Dodge, Some(backstep_cost))
+            } else {
+                (ActionKind::Guard, None)
+            };
             drafts.push(Draft {
                 name,
-                kind: ActionKind::MeleeHeavy,
-                cost: None,
-                def: parser.action_def(&def, line)?,
+                kind,
+                cost,
+                def,
             });
         }
     }
@@ -312,6 +323,7 @@ pub fn import_kit(
                 Some("costs no stamina")
             }
             ActionKind::Dodge => None,
+            ActionKind::Guard => None,
             _ if draft.def.hits.is_empty() => Some("an attack without a hit"),
             _ if draft
                 .def
@@ -417,7 +429,14 @@ fn continuations(
     let roll = ["Roll", "LightRoll", "HeavyRoll"]
         .iter()
         .any(|prefix| name.starts_with(prefix));
-    let next_light = if roll && name != "RollAttack" {
+    // An Ash of War's press (`Skill<art>`) continues into its follow-up: the skill key pressed
+    // again inside the press's input window buffers into it, as a light chain does.
+    let skill_press = name
+        .strip_prefix("Skill")
+        .is_some_and(|art| !art.is_empty() && art.bytes().all(|b| b.is_ascii_digit()));
+    let next_light = if skill_press {
+        id_of(&format!("{name}Follow"))
+    } else if roll && name != "RollAttack" {
         id_of("RollAttack")
     } else {
         match name {
@@ -599,16 +618,25 @@ fn skill_step<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, u32, u32)> 
     }
 }
 
-/// The kit action name of an Ash of War step (its one-handed animation id), shaped like the heavy
-/// attack's: `Skill<art>` (30500, the press, played in full: wind-up, charge window and hit),
-/// `Skill<art>Release` (30505, the tail an early release swaps in), `Skill<art>Follow` (30510) and
-/// `Skill<art>FollowRelease` (30515).
+/// The kit action name of an Ash of War step, by the table's step id:
+/// - `Skill<art>` (30500): the press, a stance's light attack, a pose Ash's pose, or a step's
+///   forward step;
+/// - `Skill<art>Follow` (30510): the strike after the press, or a stance's heavy attack;
+/// - `Skill<art>Enter` (30502) and `Skill<art>Hold` (30501): a stance's enter and hold loop;
+/// - `Skill<art>Back`, `…Left`, `…Right` (30581..30583): a step's other directions;
+/// - `Skill<art>Release` (30505) and `Skill<art>FollowRelease` (30515): release tails, kept for a
+///   table that has them.
 pub fn skill_name(art: u32, step: u32) -> Option<String> {
     let suffix = match step {
         30500 => "",
+        30501 => "Hold",
+        30502 => "Enter",
         30505 => "Release",
         30510 => "Follow",
         30515 => "FollowRelease",
+        30581 => "Back",
+        30582 => "Left",
+        30583 => "Right",
         _ => return None,
     };
     Some(format!("Skill{art}{suffix}"))
@@ -1444,8 +1472,14 @@ mod tests {
         let arms = [
             ("1, false, 100, 30500", def("Skill100", hit)),
             ("1, false, 100, 30505", def("Skill100Release", hit)),
+            ("1, false, 100, 30510", def("Skill100Follow", hit)),
             ("1, false, 100, 30515", def("Skill100FollowRelease", hit)),
             ("1, false, 101, 30500", def("Skill101", "")),
+            ("1, false, 101, 30502", def("Skill101Enter", "")),
+            (
+                "1, false, 800, 30581",
+                def("Skill800Back", "").replace("iframes: (0.0, 0.0)", "iframes: (0.0, 9.0)"),
+            ),
             ("1, false, 101, 30300", def("Skill101", hit)),
             ("1, true, 103, 30500", def("Skill103", hit)),
             ("0, false, 103, 30500", def("Skill103", hit)),
@@ -1465,7 +1499,13 @@ mod tests {
         assert_eq!(skill.kind, ActionKind::MeleeHeavy);
         assert_eq!(skill.source, "t100_Skill100");
         assert_eq!(skill.hits.len(), 1);
-        assert_eq!(skill.next_light, None);
+        let follow = kit.action_named("Skill100Follow").expect("the follow-up");
+        assert_eq!(
+            skill.next_light,
+            Some(follow.id),
+            "the press continues into its follow-up"
+        );
+        assert_eq!(follow.next_light, None);
         assert_eq!(skill.next_heavy, None);
         assert!(kit.action_named("Skill100Release").is_some());
         assert!(kit.action_named("Skill100FollowRelease").is_some());
@@ -1478,14 +1518,25 @@ mod tests {
                 .find(|(n, _)| n == name)
                 .map(|(_, why)| *why)
         };
-        assert_eq!(skipped("Skill101"), Some("an attack without a hit"));
         assert_eq!(
             skipped("Skill101 step 30300"),
             Some("a skill step the client has no name for")
         );
+        // A step with no hit but with i-frames is a dodge, costing a backstep.
+        let step = kit.action_named("Skill800Back").expect("a step");
+        assert_eq!(step.kind, ActionKind::Dodge);
+        assert!(step.hits.is_empty() && step.iframes.is_some());
+        assert!(step.stamina.0 > 0, "a dodge must cost stamina");
+        // Without i-frames it is a pose: no hits, no stamina, kept.
+        for name in ["Skill101", "Skill101Enter"] {
+            let pose = kit.action_named(name).expect("a pose");
+            assert_eq!(pose.kind, ActionKind::Guard, "{name}");
+            assert!(pose.hits.is_empty(), "{name}");
+            assert_eq!(skipped(name), None, "{name}");
+        }
         // The rest of the kit is unchanged by the table.
         let (plain, _) = import_kit(&sample(), Some(CONSTANTS), &options()).expect("import");
-        assert_eq!(kit.actions.len(), plain.actions.len() + 3);
+        assert_eq!(kit.actions.len(), plain.actions.len() + 7);
         assert!(plain.action_named("Skill100").is_none());
         for action in &plain.actions {
             assert_eq!(
@@ -1516,6 +1567,11 @@ mod tests {
             skill_name(172, 30515).as_deref(),
             Some("Skill172FollowRelease")
         );
+        assert_eq!(skill_name(615, 30501).as_deref(), Some("Skill615Hold"));
+        assert_eq!(skill_name(615, 30502).as_deref(), Some("Skill615Enter"));
+        assert_eq!(skill_name(800, 30581).as_deref(), Some("Skill800Back"));
+        assert_eq!(skill_name(800, 30582).as_deref(), Some("Skill800Left"));
+        assert_eq!(skill_name(800, 30583).as_deref(), Some("Skill800Right"));
         assert_eq!(skill_name(100, 32505), None, "steps are the one-handed ids");
     }
 

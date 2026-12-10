@@ -294,7 +294,7 @@ SPELLS[205] = { mask = 0x82, name = "Frostbolt" }
 SPELLS[999].passive = true
 RANKS[116] = { 116, 1 }
 RANKS[205] = { 116, 2 }
-local learner = player(27, { spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
+local learner = player(27, { near = { innkeeper }, spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
 local list = C.learnable(learner)
 local ids = {}
 for _, id in ipairs(list) do ids[#ids + 1] = id end
@@ -333,6 +333,7 @@ local flags = {}
 walker.SetWalkCast = function(_, on) flags[#flags + 1] = on end
 addon(30, walker, 7, "RWCAST", "HELLO", walker)
 local said = sent_walkcast()
+walker._souls = false -- the Souls script handled MODE 0 first
 addon(30, walker, 7, "RWSOULS", "MODE\t0", walker)
 check("walkcast_only_with_the_method", none and said == "RWCAST\tWALKCAST\t1"
     and flags[1] == true and flags[#flags] == false)
@@ -355,5 +356,107 @@ SPELLS[7269] = { name = "Not Known", school = 64 }
 C.invalidate(mage)
 check("triggered_child_scales_by_its_parents_name", hit(0, mage, {}, 100, GetSpellInfo(7268)) == 107
     and hit(0, mage, {}, 100, GetSpellInfo(7269)) == nil)
+
+-- Polish pass (2026-12-10) ----------------------------------------------------------------------
+
+-- Stamina is a body stat, not a spell stat: a level 80 has ~2000 of it against an expected 740,
+-- so a Stamina-topped staff would sit at the cap. The pick ignores it.
+ITEM_STATS[103] = { { 7, 50 }, { 5, 40 } } -- Sta 50, Int 40
+ITEM_STATS[104] = { { 7, 30 } }            -- Sta only
+ITEM_STATS[105] = { { 7, 60 }, { 6, 20 } } -- Sta 60, Spi 20
+check("stamina_is_never_the_spell_stat", same(C.catalyst_stats(item(103, 2, 10, 5103)), { 3 })
+    and same(C.catalyst_stats(item(104, 2, 10, 5104)), { 3 })
+    and same(C.catalyst_stats(item(105, 2, 10, 5105)), { 4 }))
+
+-- The walk-cast follows the Souls script's own state, not the text of a MODE line.
+local liar = player(40, { souls = false })
+local liar_flags = {}
+liar.SetWalkCast = function(_, on) liar_flags[#liar_flags + 1] = on end
+addon(30, liar, 7, "RWSOULS", "MODE\t1", liar)
+check("mode_line_cannot_turn_walkcast_on", liar_flags[#liar_flags] == false)
+
+-- Gear changes outside Souls mode (playerbots too) send nothing and query nothing.
+local bot = player(41, { souls = false })
+local sent_before = #SENT
+EVENTS["player:29"](29, bot)
+check("equip_outside_souls_sends_no_slots", #SENT == sent_before and C.slot_cache[41] == nil)
+
+-- A panel click is checked as the opening was: at an innkeeper and out of combat.
+local wanderer = player(42, { spells = { [133] = true } })
+panel.rows(wanderer)
+panel.on_click(wanderer, 1, "slot")
+panel.on_click(wanderer, 1000, "spell")
+check("panel_click_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
+
+-- Bolts (2026-12-10): a harmful spell with nobody to take it flies as a projectile, as a wand's
+-- shot. FREE charges its cost and cooldown when it is loosed; HIT lands the spell on what it struck.
+SPELLS[116] = { name = "Frostbolt", mask = 0x2 }
+SPELLS[2062] = { name = "Heal", mask = 0x2, positive = true }
+local foe = { GetGUID = function() return "Creature-77" end, IsAlive = function() return true end }
+local function bolter(guid, opts)
+    local p = player(guid, opts)
+    p._power, p._cds, p._casts, p._alive = { [0] = opts.mana or 100 }, {}, {}, true
+    function p.IsAlive(self) return self._alive end
+    function p.GetPower(self, t) return self._power[t] or 0 end
+    function p.ModifyPower(self, d, t) self._power[t] = (self._power[t] or 0) + d end
+    function p.HasSpellCooldown(self, id) return self._cds[id] ~= nil end
+    function p.AddSpellCooldown(self, id, ms) self._cds[id] = ms end
+    function p.GetUnfriendlyUnitsInRange() return { foe } end
+    function p.CastSpell(self, target, id, triggered)
+        self._casts[#self._casts + 1] = { target = target, id = id, triggered = triggered }
+    end
+    return p
+end
+local function staff_caster(guid, mana)
+    local p = bolter(guid, { gear = { [MAIN] = item(100, 2, 10, 5000 + guid) },
+        spells = { [116] = true, [2062] = true }, mana = mana })
+    C.set_slot(p, 1, 116)
+    C.set_slot(p, 2, 2062)
+    return p
+end
+
+local bolt = staff_caster(50, 100)
+addon(30, bolt, 7, "RWCAST", "FREE\t116\t4043309073\t30\t0\t8000", bolt)
+local charged = bolt._power[0] == 70 and bolt._cds[116] == 8000
+addon(30, bolt, 7, "RWCAST", "HIT\t4043309073\tCreature-77", bolt)
+local landed = #bolt._casts == 1 and bolt._casts[1].target == foe and bolt._casts[1].id == 116
+    and bolt._casts[1].triggered == true
+addon(30, bolt, 7, "RWCAST", "HIT\t4043309073\tCreature-77", bolt)
+check("bolt_is_charged_and_lands_once", charged and landed and #bolt._casts == 1)
+
+local stray = staff_caster(51, 100)
+addon(30, stray, 7, "RWCAST", "HIT\t4043309074\tCreature-77", stray)
+check("bolt_hit_needs_its_loosing", #stray._casts == 0)
+
+local poor = staff_caster(52, 10)
+addon(30, poor, 7, "RWCAST", "FREE\t116\t4043309075\t30\t0\t0", poor)
+addon(30, poor, 7, "RWCAST", "HIT\t4043309075\tCreature-77", poor)
+check("bolt_refused_without_power", poor._power[0] == 10 and #poor._casts == 0)
+
+local cooling = staff_caster(53, 100)
+cooling._cds[116] = 5000
+addon(30, cooling, 7, "RWCAST", "FREE\t116\t4043309076\t30\t0\t0", cooling)
+addon(30, cooling, 7, "RWCAST", "HIT\t4043309076\tCreature-77", cooling)
+check("bolt_refused_on_cooldown", cooling._power[0] == 100 and #cooling._casts == 0)
+
+local odd = staff_caster(54, 100)
+addon(30, odd, 7, "RWCAST", "FREE\t133\t4043309077\t0\t0\t0", odd)   -- not slotted
+addon(30, odd, 7, "RWCAST", "FREE\t2062\t4043309078\t0\t0\t0", odd)  -- not harmful
+addon(30, odd, 7, "RWCAST", "HIT\t4043309077\tCreature-77", odd)
+addon(30, odd, 7, "RWCAST", "HIT\t4043309078\tCreature-77", odd)
+local unarmed = bolter(55, { spells = { [116] = true } })
+C.set_slot(unarmed, 1, 116)
+addon(30, unarmed, 7, "RWCAST", "FREE\t116\t4043309079\t0\t0\t0", unarmed)
+addon(30, unarmed, 7, "RWCAST", "HIT\t4043309079\tCreature-77", unarmed)
+check("bolt_only_a_slotted_harmful_spell_from_a_catalyst", #odd._casts == 0 and #unarmed._casts == 0)
+
+-- With S03-02 the landing cast lands at once (Unit:CastSpellLanded), not flown again.
+local quick = staff_caster(56, 100)
+quick._landed = {}
+function quick.CastSpellLanded(self, target, id) self._landed[#self._landed + 1] = { target = target, id = id } end
+addon(30, quick, 7, "RWCAST", "FREE\t116\t4043309080\t30\t0\t0", quick)
+addon(30, quick, 7, "RWCAST", "HIT\t4043309080\tCreature-77", quick)
+check("bolt_lands_at_once_with_s03_02", #quick._landed == 1 and quick._landed[1].target == foe
+    and quick._landed[1].id == 116 and #quick._casts == 0)
 
 return table.concat(out, "\n")

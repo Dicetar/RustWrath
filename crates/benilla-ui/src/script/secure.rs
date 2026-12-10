@@ -60,7 +60,11 @@ const REG_UNIT_WATCH_TICK: &str = "benilla.secure.unit_watch_tick";
 // Host fallback for SecureStateDriver.lua's unit-watch contract. Stock FrameXML can replace
 // these globals. Keep the executable Lua shared with scripts/test-addon-host.py's lupa checks.
 const UNIT_WATCH_LUA: &str = r##"
-return function(check_frame)
+return function(check_raw_frame)
+    local function check_frame(frame)
+        -- Unwrap before the Rust callback: its Value adapter loses full-userdata identity.
+        return check_raw_frame(GetFrameHandleFrame(frame) or frame)
+    end
     local watches = setmetatable({}, {__mode = "k"})
     local manager
     local next_scan = 0
@@ -888,10 +892,15 @@ mod tests {
                 Bar:SetAttribute("unit", "target")
                 RegisterUnitWatch(GetFrameHandle(Bar))
                 assert(UnitWatchRegistered(Bar) and not Bar:IsShown())
+                assert(UnitWatchRegistered(GetFrameHandle(Bar)))
                 Plain:SetAttribute("unit", "target")
                 RegisterUnitWatch(Plain, true)
                 assert(Plain:GetAttribute("state-unitexists") == false and Plain:IsShown())
+                assert(UnitWatchRegistered(GetFrameHandle(Plain)))
                 assert(not pcall(RegisterUnitWatch, {}))
+                assert(not pcall(RegisterUnitWatch, nil))
+                assert(not pcall(UnregisterUnitWatch, {}))
+                assert(not pcall(UnregisterUnitWatch, nil))
                 assert(not UnitWatchRegistered(nil) and not UnitWatchRegistered({}))
                 Present = true
             "#,
@@ -915,6 +924,9 @@ mod tests {
                 assert(not Bar:IsShown() and Plain:GetAttribute("state-unitexists") == false)
                 UnregisterUnitWatch(GetFrameHandle(Bar))
                 assert(not UnitWatchRegistered(Bar) and not Bar:IsShown())
+                assert(not UnitWatchRegistered(GetFrameHandle(Bar)))
+                UnregisterUnitWatch(Plain)
+                assert(not UnitWatchRegistered(GetFrameHandle(Plain)))
             "#,
             )
             .unwrap();

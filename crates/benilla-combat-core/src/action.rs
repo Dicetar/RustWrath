@@ -23,8 +23,8 @@ use crate::time::{TickRate, TickWindow};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct ActionId(pub u32);
 
-/// The action families this schema models today. `Guard` is reserved: no compiler emits it yet
-/// and no consumer may treat it as playable.
+/// The action families this schema models today. The kit importer emits `Guard` for a pose: an
+/// Ash of War step with no hit and no i-frames (a buff, a stance's enter or hold).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ActionKind {
     /// A light weapon swing: chains, low commitment.
@@ -33,7 +33,8 @@ pub enum ActionKind {
     MeleeHeavy,
     /// The release-versus-sprint dodge with authored i-frames.
     Dodge,
-    /// A shield guard hold. Reserved; arrives with the guard slice.
+    /// A windowless action: no contact, no i-frames, no stamina. Kits write it `pose` (an Ash of
+    /// War buff, a stance hold); a shield guard hold may use it later.
     Guard,
     /// An instant spell: no windup, a short recovery.
     SpellInstant,
@@ -138,7 +139,7 @@ impl ActionSpec {
             ));
         }
         // Window presence by kind: a dodge owns i-frames alone; a strike or spell owns a contact
-        // window alone; the reserved guard owns neither yet.
+        // window alone; a guard (a pose) owns neither.
         let needs_contact = matches!(
             self.kind,
             ActionKind::MeleeLight
@@ -162,7 +163,7 @@ impl ActionSpec {
             ActionKind::Guard => {
                 if self.iframes.is_some() || self.contact.is_some() {
                     return Err(CombatError::InvalidConfig(
-                        "the reserved guard carries no windows",
+                        "a guard (a pose) carries no windows",
                     ));
                 }
             }

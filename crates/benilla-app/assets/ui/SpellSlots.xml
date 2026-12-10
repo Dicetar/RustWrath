@@ -7,7 +7,7 @@
         RWCAST as `SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>`; the Souls cast module
         reads the same line. This draws the selected slot's icon, its cooldown and `n/count` left
         of the Souls stamina bar, while the server says a catalyst is in hand and the slot holds a
-        spell. The cycle key (`[live] spell_cycle_key`, Mouse4) moves the selection.
+        spell. The cycle key (`[live] spell_cycle_key`, T) moves the selection.
 
         Written in closures that read neither `this` nor `self`, so it runs in either dialect.
     -->

@@ -46,3 +46,6 @@ ServerPanel.xml
 ManaBars.xml
 # RustWrath's Souls spell slot: the selected slot's icon and cooldown while a catalyst is in hand.
 SpellSlots.xml
+# RustWrath's gossip window over the stock one: font size, spacing, taller window, search, headers,
+# number keys under the mouse, and a mark on a click the server never answered.
+Gossip.xml

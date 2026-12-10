@@ -69,6 +69,11 @@ class UnitWatchChecks(unittest.TestCase):
     def setUp(self):
         self.lua = lua51.LuaRuntime(unpack_returned_tuples=True)
         self.lua.execute(FIXTURE)
+        frame_source = SOURCE.read_text(encoding="utf-8")
+        frame_block = re.search(r'const FRAME_HANDLE_LUA: &str = r##"(.*?)"##;', frame_source, re.S)
+        self.assertIsNotNone(frame_block, "embedded frame handles moved; update the harness")
+        frame_init = self.lua.execute(frame_block.group(1))
+        frame_init(self.lua.globals().IsFixtureFrame)
         self.lua.execute("""
             Clock = 0; Present = {}; Lookups = 0
             function GetTime() return Clock end
@@ -91,17 +96,22 @@ class UnitWatchChecks(unittest.TestCase):
     def test_registration_visibility_and_unregister(self):
         self.check("""
             A:SetAttribute('unit', 'target')
-            RegisterUnitWatch(A)
+            RegisterUnitWatch(GetFrameHandle(A))
             assert(UnitWatchRegistered(A) and not A:IsShown())
+            assert(UnitWatchRegistered(GetFrameHandle(A)))
             Present.target = true
             RegisterUnitWatch(A, false)
             assert(A:IsShown())
-            UnregisterUnitWatch(A)
+            UnregisterUnitWatch(GetFrameHandle(A))
             assert(not UnitWatchRegistered(A) and A:IsShown())
+            assert(not UnitWatchRegistered(GetFrameHandle(A)))
             Present.target = false; TickUnitWatches()
             assert(A:IsShown())
             UnregisterUnitWatch(A)
             assert(not pcall(RegisterUnitWatch, {}))
+            assert(not pcall(RegisterUnitWatch, nil))
+            assert(not pcall(UnregisterUnitWatch, {}))
+            assert(not pcall(UnregisterUnitWatch, nil))
             assert(not UnitWatchRegistered(nil) and not UnitWatchRegistered({}))
         """)
 

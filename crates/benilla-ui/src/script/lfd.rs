@@ -834,7 +834,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(i64::from(stats.wait_time_dps)),
                     Value::Integer(i64::from(stats.wait_time)),
                     Value::Integer(i64::from(stats.wait_time_avg)),
-                    Value::Number(f64::from(stats.queued_time) * 0.001),
+                    Value::Number(lfg.queued_at),
                 ]),
                 None => out.extend(std::iter::repeat_n(Value::Nil, 8)),
             }
@@ -935,7 +935,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::script::model::{WrathLfgPlayerDungeon, WrathScopedCommand};
+    use crate::script::model::{
+        WrathLfgPlayerDungeon, WrathLfgQueueStatusState, WrathScopedCommand,
+    };
     use crate::script::{LfgDungeon, LfgDungeonGroup, UiScript, UiTarget};
 
     fn row(id: u32, name: &str, kind: u32, flags: u32, group: u32) -> LfgDungeon {
@@ -1023,5 +1025,47 @@ mod tests {
             c,
             WrathScopedCommand::LfgJoin { slots, .. } if slots == &[206 | (1 << 24)]
         )));
+
+        // The group list's LFG slot, not the queue, makes the party an LFG party: it holds after
+        // the queue ends, inside the dungeon.
+        assert!(!s.eval::<bool>("return IsPartyLFG()").unwrap());
+        s.set_wrath_lfg_group_slot(206 | (1 << 24), 0);
+        assert!(s.eval::<bool>("return IsPartyLFG() == 1").unwrap());
+    }
+
+    /// `LFDSearchStatus` shows `GetTime() - queuedTime`: the packet's seconds-in-queue become a
+    /// start time when the status lands, and the feed's repeated pushes of it do not move it.
+    #[test]
+    fn queue_stats_answer_the_queue_start_on_the_get_time_clock() {
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.set_lfg_dungeons(vec![row(261, "Random Lich King Dungeon", 6, 0, 0)]);
+        s.set_now(1000.0);
+        let status = WrathLfgQueueStatusState {
+            dungeon_id: 261 | (6 << 24),
+            queued_time: 90,
+            ..Default::default()
+        };
+        let push = |s: &mut UiScript, status: WrathLfgQueueStatusState| {
+            s.set_wrath_lfg_server_state(
+                true,
+                true,
+                true,
+                false,
+                false,
+                vec![261],
+                None,
+                None,
+                Some(status),
+                None,
+            );
+        };
+        push(&mut s, status);
+        s.set_now(1030.0);
+        push(&mut s, status);
+        let (name, elapsed): (String, f64) = s
+            .eval("local t = {GetLFGQueueStats()} return t[7], GetTime() - t[13]")
+            .unwrap();
+        assert_eq!(name, "Random Lich King Dungeon");
+        assert!((elapsed - 120.0).abs() < 1e-6, "elapsed {elapsed}");
     }
 }

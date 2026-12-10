@@ -1,0 +1,58 @@
+From 40259ba067832305d843ed0501af247d0bb73802 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Thu, 10 Dec 2026 12:44:33 +0100
+Subject: [PATCH] S03-02: a Souls spell bolt's landing cast lands at once
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/LuaFunctions.cpp      |  1 +
+ src/LuaEngine/methods/UnitMethods.h | 21 +++++++++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/src/LuaEngine/LuaFunctions.cpp b/src/LuaEngine/LuaFunctions.cpp
+index 4e09bc8..a9c019d 100644
+--- a/src/LuaEngine/LuaFunctions.cpp
++++ b/src/LuaEngine/LuaFunctions.cpp
+@@ -436,6 +436,7 @@ ALERegister<Unit> UnitMethods[] =
+     { "SendUnitSay", &LuaUnit::SendUnitSay },
+     { "SendUnitYell", &LuaUnit::SendUnitYell },
+     { "CastSpell", &LuaUnit::CastSpell },
++    { "CastSpellLanded", &LuaUnit::CastSpellLanded },
+     { "CastCustomSpell", &LuaUnit::CastCustomSpell },
+     { "CastSpellAoF", &LuaUnit::CastSpellAoF },
+     { "Kill", &LuaUnit::Kill },
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index 7d0030e..fa451b8 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -2428,6 +2428,27 @@ namespace LuaUnit
+         return 0;
+     }
+ 
++    /**
++     * Makes the [Unit] cast the spell on the target, triggered, landing at once (RustWrath
++     * S03-02, the Souls spell bolt): a spell with a missile speed does not fly again from the
++     * caster, its effects are applied as the cast goes. For a [Player] caster only; any other
++     * caster casts it as [Unit:CastSpell] with triggered set.
++     *
++     * @param [Unit] target
++     * @param uint32 spell : entry of a spell
++     */
++    int CastSpellLanded(lua_State* L, Unit* unit)
++    {
++        Unit* target = ALE::CHECKOBJ<Unit>(L, 2);
++        uint32 spell = ALE::CHECKVAL<uint32>(L, 3);
++        if (!sSpellMgr->GetSpellInfo(spell))
++            return 0;
++        if (unit->IsPlayer())
++            ::SetLandsAtOnce(unit->GetGUID().GetCounter(), spell, true);
++        unit->CastSpell(target, spell, true);
++        return 0;
++    }
++
+     /**
+      * Casts the [Spell] at target [Unit] with custom basepoints or casters.
+      * See also [Unit:CastSpell].
+-- 
+2.41.0.windows.3
+
