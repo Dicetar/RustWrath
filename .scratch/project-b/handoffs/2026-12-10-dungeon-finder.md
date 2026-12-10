@@ -66,10 +66,22 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   x1.5 on everything plus a catalyst roll in Souls mode. Numbers in its K table.
   Only random/seasonal Dungeon Finder runs pay (AzerothCore rewards only those).
 
-## Lock resets (owner to pick)
+## Lock resets (owner picked: spawn Cromi, free)
 
-The installed instance-reset module has an NPC, Cromi (creature 300000), not spawned anywhere,
-configured free (`TransactionType = 0`), resetting every lock. Options are in the session report.
+The installed instance-reset module's NPC, Cromi (creature 300000, free per
+`instanceReset.TransactionType = 0`), resets every lock through its gossip. On 2026-12-10
+`rustwrath_dungeon_rewards.lua` placed and saved one in front of each innkeeper (it skips a spot
+that already has a Cromi within 15 yards, and retries maps that aren't loaded yet):
+Stormwind Gilded Rose (map 0, -8866.4 671.0 98.1, guid 9201418), Orgrimmar inn (map 1,
+1631.2 -4438.3 15.9, guid 9201419), Dalaran Legerdemain Lounge (map 571, 5849.5 638.0 647.7,
+guid 9201420). Positions are 3 yards in front of the innkeeper and haven't been checked in game;
+to move one, `.npc move` it in game, or delete its row and let the script place it again.
+
+## Status of the landing
+
+Client code on main in 7c1a9cee2..b9db61fbf; CI run 48453980065 failed on three missing DBC path
+constants in `lfg_dungeons.rs` (a script edit had dropped them); fixed in 619c327f6 (merge
+2c06d6798). The fix's CI run is the task's verdict: see the session report.
 
 ## Owner checks
 
