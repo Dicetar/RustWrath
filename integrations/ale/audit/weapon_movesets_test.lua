@@ -32,7 +32,7 @@ function WorldDBQuery(sql)
     if entry then return result({ { DELAY[tonumber(entry)] or 0 } }) end
     if sql:find("JOIN `creature`") then return result({ { 5001 }, { 5002 } }) end
     if sql:find("SELECT 1 FROM `item_template`") then return result({ { 1 } }) end
-    if sql:find("SELECT `description` FROM `item_template`") then return result({ { "Use: old text" } }) end
+    if sql:find("SELECT `description`, `SellPrice` FROM `item_template`", 1, true) then return result({ { "Changes how a wielded weapon swings, and which moves it uses.", 12500 } }) end
     if sql:find("UPDATE `item_template` SET `description`") then STONE_UPDATED = sql end
     return nil
 end
@@ -121,7 +121,7 @@ check(M.pick_type("poles", "Balanced Pole", 3100, 1, 3, false) == "twinblade", "
 check(M.pick_type("poles", "Iron Pike", 3100, 1, 3, false) == "great-spear", "pike")
 check(M.pick_type("poles", "Hunting Spears", 3700, 1, 3, false) == "short-spear", "plural spear")
 check(M.pick_type("poles", "Double-bladed Staff", 3700, 1, 3, false) == "twinblade", "hyphenated keyword")
-check(STONE_UPDATED and STONE_UPDATED:find("Changes how a wielded weapon swings"), "old stone text updated")
+check(STONE_UPDATED and STONE_UPDATED:find("`SellPrice` = 0", 1, true), "a sellable stone from an earlier load is made unsellable")
 check(APPLIED[1] == "item_template 861000", "updated stone reloaded live")
 local key, origin = M.pick_type("poles", "Plain Pole", 0, 13, 3, false)
 check(origin == 1 and key == M.pool("poles", "Plain Pole")[13 % 4 + 1], "stable entry pick")

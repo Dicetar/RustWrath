@@ -41,6 +41,7 @@ local STONE = 861000 -- "Moveset Stone"
 local STONE_DISPLAY = 6851 -- a rough grey gem
 local STONE_SPELL = 18282 -- stock "Dummy Spell": gives the item a use; the script stops the cast
 local STONE_PRICE = 500000 -- 50 gold at a vendor
+-- Not sellable: elites drop it (all dungeon trash is elite), and a sell price would make it a gold farm.
 local STONE_TEXT = "Changes how a wielded weapon swings, and which moves it uses."
 local MENU_ID = 920710
 local NPC_TEXT = 1
@@ -655,12 +656,12 @@ local function ensure_stone()
             .. " `spellcooldown_1`, `spellcategory_1`, `spellcategorycooldown_1`)"
             .. " VALUES (%d, 0, 8, -1, 'Moveset Stone', %d, 3, 1, %d, %d, 0, -1, -1, 1, 0, 20, 0,"
             .. " '%s', 4, %d, 0, 0, -1, 0, -1)",
-            STONE, STONE_DISPLAY, STONE_PRICE, math.floor(STONE_PRICE / 4), STONE_TEXT, STONE_SPELL))
+            STONE, STONE_DISPLAY, STONE_PRICE, 0, STONE_TEXT, STONE_SPELL))
     else
         -- A row from an earlier version of this script gets the current text, loaded live below.
-        local q = WorldDBQuery("SELECT `description` FROM `item_template` WHERE `entry` = " .. STONE)
-        if q and q:GetString(0) ~= STONE_TEXT then
-            WorldDBQuery(string.format("UPDATE `item_template` SET `description` = '%s' WHERE `entry` = %d",
+        local q = WorldDBQuery("SELECT `description`, `SellPrice` FROM `item_template` WHERE `entry` = " .. STONE)
+        if q and (q:GetString(0) ~= STONE_TEXT or q:GetUInt32(1) ~= 0) then
+            WorldDBQuery(string.format("UPDATE `item_template` SET `description` = '%s', `SellPrice` = 0 WHERE `entry` = %d",
                 STONE_TEXT, STONE))
             if type(rw_native_apply) == "function" then
                 local ok, why = rw_native_apply("item_template", STONE)
