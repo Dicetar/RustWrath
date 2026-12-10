@@ -578,6 +578,27 @@ send("SKILL_START\t38\tmain")
 ROWS[501] = { skill = 1 }
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
 assert(#MISSILES_CAST == 0, "the weapon changed: no missile")
+-- A burst (Ground Slam, 65, a 5 yard ring): no spell, every unit in the ring struck at the delay.
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 65 }
+send("SKILL_START\t65\tmain")
+send("SKILL_HIT\t65\t777\t1")
+assert(#DEALT == 0 and #CASTS == 0, "a burst takes no SKILL_HIT")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#MISSILES_CAST == 0, "a burst flies nothing")
+for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
+local hit777 = count(CASTS, function(c) return c.guid == 777 end) + count(DEALT, function(d) return d.guid == 777 end)
+local hit779 = count(CASTS, function(c) return c.guid == 779 end) + count(DEALT, function(d) return d.guid == 779 end)
+assert(hit777 > 0 and hit779 > 0, "the ring strikes in front and behind")
+assert(count(DEALT, function(d) return d.guid == 778 end) == 0, "not the unit 30 yards off")
+-- Blinkbolt (96): a bolt down a 10 yard, 30 degree line.
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 96 }
+send("SKILL_START\t96\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 36312, "Blinkbolt's bolt through the line")
 -- Every missile names a skill.
 for id in pairs(W.MISSILES) do assert(W.SKILLS[id] and (W.SKILLS[id].mv or 0) > 0, "missile " .. id) end
 table.remove(UNITS)
