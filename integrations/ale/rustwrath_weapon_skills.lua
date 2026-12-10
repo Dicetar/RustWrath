@@ -1299,7 +1299,8 @@ W.MISSILES = {
     [96] = { spell = 36312, speed = 40, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a bolt
     -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
     -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
-    -- after the press. A skill with no area strikes W.BURST_REACH yards ahead.
+    -- after the press. A skill with no area strikes one unit W.BURST_REACH yards ahead (the
+    -- selection, else the nearest).
     [39] = { burst = true },    -- Bloody Slash
     [49] = { burst = true },    -- Carian Grandeur
     [50] = { burst = true },    -- Carian Greatsword
@@ -1338,7 +1339,8 @@ function W.missile_targets(player, A, skill, m)
         end
     end
     table.sort(list, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
-    if m.pierce or m.burst or #list <= 1 then return list end
+    -- A burst with an area strikes all of it; one with none (Kick, Palm Blast) is a single blow.
+    if m.pierce or (m.burst and skill.area) or #list <= 1 then return list end
     local ok, sel = pcall(function() return player:GetSelection() end)
     local want = ok and sel and tostring(sel:GetGUID()) or nil
     for _, u in ipairs(list) do

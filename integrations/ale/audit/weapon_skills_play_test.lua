@@ -623,6 +623,24 @@ local hit777 = count(CASTS, function(c) return c.guid == 777 end) + count(DEALT,
 local hit779 = count(CASTS, function(c) return c.guid == 779 end) + count(DEALT, function(d) return d.guid == 779 end)
 assert(hit777 > 0 and hit779 > 0, "the ring strikes in front and behind")
 assert(count(DEALT, function(d) return d.guid == 778 end) == 0, "not the unit 30 yards off")
+-- Kick (62) has no area: a single blow on the nearest unit in front, not the whole cone.
+local NEAR2 = unit(781, 2.5, 0)      -- a second unit inside Kick's 4 yard reach
+UNITS[#UNITS + 1] = NEAR2
+BY_GUID[781] = NEAR2
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 62 }
+send("SKILL_START\t62\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+local kicked = {}
+for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
+for _, c in ipairs(CASTS) do kicked[c.guid] = true end
+for _, d in ipairs(DEALT) do kicked[d.guid] = true end
+local nk = 0
+for _ in pairs(kicked) do nk = nk + 1 end
+assert(nk == 1 and kicked[777], "Kick strikes the nearest unit only, struck " .. nk)
+table.remove(UNITS)
+BY_GUID[781] = nil
 -- Blinkbolt (96): a bolt down a 10 yard, 30 degree line.
 fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
