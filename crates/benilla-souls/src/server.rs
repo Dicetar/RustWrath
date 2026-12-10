@@ -772,6 +772,10 @@ impl SoulsLink {
     /// (`light` on release, `heavy` on the heavy key). The stance itself sends nothing, so the
     /// cost, cooldown and hit window start at the strike.
     pub(crate) fn report_stance_strike(&mut self, id: u32, hand: Hand, windows: u32, heavy: bool) {
+        let hand = match hand {
+            Hand::Main => "main",
+            Hand::Off => "off",
+        };
         let windows = windows.max(1);
         let kind = if heavy { "heavy" } else { "light" };
         self.outbox
