@@ -1329,7 +1329,7 @@ W.MISSILES = {
     [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
     [54] = { spell = 66425, speed = 10, pierce = true },  -- Blood Blade: a red banish orb
     [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
-    [100] = { spell = 45101, speed = 40 },                -- Flame Spear: a fire shot
+    [100] = { spell = 42142, speed = 20 },                -- Flame Spear: a fire trail (Headless Horseman)
     [96] = { spell = 26639, speed = 30, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a lightning streak
     -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
     -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`

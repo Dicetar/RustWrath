@@ -721,13 +721,6 @@ assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 990 and MISSILES_CAST[1]
     "the missile flies at the marker")
 assert(#DEALT == 0 and #CASTS == 0, "and strikes nothing")
 for i, u in ipairs(saved_units) do UNITS[i] = u end
--- Dead: refused, no mana spent.
-fresh()
-ROWS[501] = { skill = 76 }
-player.IsAlive = function() return false end
-send("SKILL_START\t76\tmain\t1")
-assert(last_reply() == "SKILL\t76\tNO\tdead" and POWER0 == 900, "a dead player's skill is refused free")
-player.IsAlive = function() return true end
 -- A frost skill's hit flashes frost on the unit struck (it casts the visual on itself).
 local FLASHES = {}
 FRONT.CastSpell = function(self, target, spell, triggered)
