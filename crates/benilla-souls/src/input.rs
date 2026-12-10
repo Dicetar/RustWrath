@@ -305,6 +305,12 @@ fn light_action(
             return Some(action.id);
         }
     }
+    // A light press during an Ash does not follow its `next_light` (the importer links
+    // `Skill<art>` to `Skill<art>Follow`): only the skill key plays the follow-up and reports it.
+    let running = running.filter(|id| {
+        kit.action(*id)
+            .is_none_or(|action| !action.name.starts_with("Skill"))
+    });
     resolve_press(kit, running, Press::Light, 0)
 }
 
@@ -359,14 +365,42 @@ fn kit_row(kit: &Kit, name: &str) -> Option<ActionId> {
 /// A weapon skill's action: the first of its catalog row's `clip` names (comma-separated) that
 /// the kit has, else `Heavy1`. The server lists an Elden Ring Ash of War first (`Skill100`, from
 /// `scripts/er-skill-arts.py`) and the clip every kit has after it (`JumpHeavy`), so a kit built
-/// before the skill clips were imported still plays the skill.
-fn skill_row(kit: &Kit, clips: &str) -> Option<ActionId> {
+/// before the skill clips were imported still plays the skill. An attack skill (`pose` false)
+/// never takes a hitless pose clip (`ActionKind::Guard`): the server would wait for a hit that
+/// never comes, so it falls through to the next name.
+fn skill_row(kit: &Kit, clips: &str, pose: bool) -> Option<ActionId> {
     clips
         .split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .find_map(|name| kit.action_named(name).map(|action| action.id))
+        .find_map(|name| {
+            kit.action_named(name)
+                .filter(|action| pose || action.kind != ActionKind::Guard)
+                .map(|action| action.id)
+        })
         .or_else(|| kit_row(kit, "Heavy1"))
+}
+
+/// A step Ash's direction (Quickstep, Bloodhound's Step): `Skill<art>Back`, `Left` or `Right`
+/// for the held `flags` when the kit has it, else the forward `row`. Only under a lock does a
+/// held key pick a side; free, the body already faces where it moves.
+fn step_row(kit: &Kit, row: ActionId, flags: u32, locked: bool) -> ActionId {
+    let Some(name) = kit.action(row).map(|action| action.name.as_str()) else {
+        return row;
+    };
+    let side = if !locked {
+        None
+    } else if flags & move_flags::BACKWARD != 0 {
+        Some("Back")
+    } else if flags & move_flags::STRAFE_LEFT != 0 {
+        Some("Left")
+    } else if flags & move_flags::STRAFE_RIGHT != 0 {
+        Some("Right")
+    } else {
+        None
+    };
+    side.and_then(|side| kit.action_named(&format!("{name}{side}")))
+        .map_or(row, |action| action.id)
 }
 
 /// An Ash of War's follow-up: `Skill<art>Follow` while `Skill<art>` runs (the kit importer's
@@ -392,14 +426,22 @@ fn stance_of(
     off_hand: bool,
 ) -> Option<super::skill::StanceHold> {
     let name = &kit.action(row)?.name;
-    let named = |suffix: &str| kit.action_named(&format!("{name}{suffix}")).map(|a| a.id.0);
+    // Only hitless stance pieces make a stance: a looped attack (Wild Strikes, Spinning
+    // Strikes) has hits in its Enter and Hold and plays as a plain Ash.
+    let named = |suffix: &str| {
+        kit.action_named(&format!("{name}{suffix}"))
+            .filter(|action| action.hits.is_empty())
+            .map(|action| action.id.0)
+    };
     Some(super::skill::StanceHold {
         skill_id,
         off_hand,
         enter: named("Enter")?,
         hold: named("Hold")?,
         light: row.0,
-        heavy: named("Follow").unwrap_or(0),
+        heavy: kit
+            .action_named(&format!("{name}Follow"))
+            .map_or(0, |action| action.id.0),
         seen: false,
     })
 }
@@ -1110,7 +1152,10 @@ pub(super) fn souls_input(
                 super::skill::refuse(t);
                 return None;
             }
-            let row = kit_now.and_then(|kit| skill_row(kit, &info.clip))?;
+            let row = kit_now.and_then(|kit| {
+                let row = skill_row(kit, &info.clip, info.pose)?;
+                Some(step_row(kit, row, flags, locked))
+            })?;
             let hand = if hand_off {
                 super::server::Hand::Off
             } else {
@@ -1414,16 +1459,91 @@ mod tests {
             .actions
             .push(action(130, "Skill100", ActionKind::MeleeHeavy, None));
         assert_eq!(
-            skill_row(&with_art, "Skill100,RunHeavy"),
+            skill_row(&with_art, "Skill100,RunHeavy", false),
             Some(ActionId(130))
         );
-        assert_eq!(skill_row(&kit(), "Skill100,RunHeavy"), Some(ActionId(111)));
-        assert_eq!(skill_row(&kit(), "RunHeavy"), Some(ActionId(111)));
         assert_eq!(
-            skill_row(&kit(), " Skill100 , ,GuardCounter"),
+            skill_row(&kit(), "Skill100,RunHeavy", false),
+            Some(ActionId(111))
+        );
+        assert_eq!(skill_row(&kit(), "RunHeavy", false), Some(ActionId(111)));
+        assert_eq!(
+            skill_row(&kit(), " Skill100 , ,GuardCounter", false),
             Some(ActionId(119))
         );
-        assert_eq!(skill_row(&kit(), "Skill100"), Some(ActionId(116)), "Heavy1");
+        assert_eq!(
+            skill_row(&kit(), "Skill100", false),
+            Some(ActionId(116)),
+            "Heavy1"
+        );
+        // A hitless pose clip plays only for a pose skill; an attack skill skips it.
+        let mut posed = kit();
+        posed
+            .actions
+            .push(action(131, "Skill651", ActionKind::Guard, None));
+        assert_eq!(
+            skill_row(&posed, "Skill651,RunHeavy", true),
+            Some(ActionId(131))
+        );
+        assert_eq!(
+            skill_row(&posed, "Skill651,RunHeavy", false),
+            Some(ActionId(111))
+        );
+    }
+
+    /// A step Ash picks its side from the held key under a lock, and steps forward otherwise or
+    /// when the kit lacks that side.
+    #[test]
+    fn a_step_ash_picks_its_side_under_a_lock() {
+        let mut steps = kit();
+        steps.actions.extend([
+            action(160, "Skill800", ActionKind::Guard, None),
+            action(161, "Skill800Back", ActionKind::Guard, None),
+            action(162, "Skill800Left", ActionKind::Guard, None),
+        ]);
+        let row = ActionId(160);
+        assert_eq!(
+            step_row(&steps, row, move_flags::BACKWARD, true),
+            ActionId(161)
+        );
+        assert_eq!(
+            step_row(&steps, row, move_flags::STRAFE_LEFT, true),
+            ActionId(162)
+        );
+        assert_eq!(
+            step_row(&steps, row, move_flags::STRAFE_RIGHT, true),
+            row,
+            "no Right"
+        );
+        assert_eq!(
+            step_row(&steps, row, move_flags::BACKWARD, false),
+            row,
+            "free"
+        );
+        assert_eq!(step_row(&steps, row, 0, true), row);
+        assert_eq!(
+            step_row(&kit(), ActionId(116), move_flags::BACKWARD, true),
+            ActionId(116)
+        );
+    }
+
+    /// A light press during an Ash starts the light chain; it never plays the Ash's follow-up
+    /// through the Ash's `next_light`.
+    #[test]
+    fn a_light_press_during_an_ash_does_not_follow_it() {
+        let mut ashes = kit();
+        let mut ash = action(130, "Skill100", ActionKind::MeleeHeavy, None);
+        ash.next_light = Some(ActionId(131));
+        ashes.actions.extend([
+            ash,
+            action(131, "Skill100Follow", ActionKind::MeleeHeavy, None),
+            action(100, "Light1", ActionKind::MeleeLight, None),
+        ]);
+        let features = SoulsFeatures::default();
+        assert_ne!(
+            light_action(&ashes, Some(ActionId(130)), false, &features),
+            Some(ActionId(131))
+        );
     }
 
     /// An Ash's follow-up is `Skill<art>Follow`, and only out of `Skill<art>` itself.
@@ -1464,6 +1584,29 @@ mod tests {
         );
         assert!(stance.off_hand && !stance.seen && stance.skill_id == 6);
         assert_eq!(stance_of(&ashes, ActionId(150), 6, false), None, "no Hold");
+        // A looped attack (hits in its Hold) is no stance.
+        let mut looped = ashes.clone();
+        let mut hold = action(171, "Skill110Hold", ActionKind::MeleeHeavy, None);
+        hold.hits.push(benilla_combat_core::KitHit {
+            from: Milli(1_000),
+            to: Milli(2_000),
+            motion_value: Milli(1_000),
+            guard_damage: Milli::ZERO,
+            stamina: Milli::ZERO,
+            hit_stop: Milli::ZERO,
+            radius: Milli::ZERO,
+            blade: Vec::new(),
+        });
+        looped.actions.extend([
+            action(170, "Skill110", ActionKind::MeleeHeavy, None),
+            action(172, "Skill110Enter", ActionKind::Guard, None),
+            hold,
+        ]);
+        assert_eq!(
+            stance_of(&looped, ActionId(170), 6, false),
+            None,
+            "Wild Strikes"
+        );
         assert_eq!(
             stance_of(&ashes, ActionId(116), 6, false),
             None,
