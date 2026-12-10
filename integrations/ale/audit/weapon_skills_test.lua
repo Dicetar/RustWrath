@@ -162,7 +162,7 @@ ROWS[900] = { item_guid = 900, moveset = "pole-a", moves = "", origin = 0, skill
 ROWS[901] = { item_guid = 901, moveset = "pole-a", moves = "", origin = 0, skill = 3, attunement = 1 }
 local pl = full_player{ [15] = old_item, [16] = fresh_item, [17] = plain }
 for _, h in ipairs(HANDLERS[3]) do h(3, pl) end
-assert(count("weapon_skill") == 13, "13 skill rows, got " .. count("weapon_skill"))
+assert(count("weapon_skill") == #W.SKILLS, #W.SKILLS .. " skill rows, got " .. count("weapon_skill"))
 assert(count("weapon_attunement") == 11, "11 attunement rows")
 for _, r in ipairs(SENT) do
     if r.kind == "weapon_skill" and r.id == 3 then
@@ -183,7 +183,7 @@ assert(SQL[1]:find("REPLACE INTO rw_weapon_traits", 1, true) and SQL[1]:find("90
 -- level up resends the catalog
 local before = count("weapon_skill")
 for _, h in ipairs(HANDLERS[13]) do h(13, pl) end
-assert(count("weapon_skill") == before + 13)
+assert(count("weapon_skill") == before + #W.SKILLS)
 -- equip backfills that item
 ROWS[903] = { item_guid = 903, moveset = "pole-a", moves = "", origin = 0, skill = 0, attunement = 0 }
 local eq = { group = "poles", GetGUIDLow = function() return 903 end }
@@ -366,9 +366,26 @@ SQL = {}
 assert(ITEM_EVENTS[861020](2, pl5, cstone) == false)
 assert(#MENU == 2 and MENU[1].sender == 1 and MENU[1].intid == 15 and MENU[2].text == "Close", menu_texts())
 pick(pl5, 1, 15)
-local ids = {}
-for _, m in ipairs(MENU) do if m.sender == 2 then ids[#ids + 1] = m.intid end end
-assert(table.concat(ids, ",") == "1,3,4,5", table.concat(ids, ","))
+-- the dagger's common skills, 20 a page, then a "More" item (sender 5) for the next page
+local want = {}
+for id = 1, #W.SKILLS do
+    if W.SKILLS[id].kind == "common" and W.fits(id, "dagger") then want[#want + 1] = id end
+end
+local function option_ids()
+    local ids, more = {}, nil
+    for _, m in ipairs(MENU) do
+        if m.sender == 2 then ids[#ids + 1] = m.intid end
+        if m.sender == 5 then more = m.intid end
+    end
+    return ids, more
+end
+local ids, more = option_ids()
+assert(#want > 20 and #ids == 20 and more == 1, #want .. " commons, " .. #ids .. " shown")
+for i = 1, 20 do assert(ids[i] == want[i], "page 1 order") end
+assert(ids[1] == 1 and ids[2] == 3 and ids[3] == 4 and ids[4] == 5, "the old four first")
+pick(pl5, 5, 1)
+ids = option_ids()
+assert(#ids == math.min(20, #want - 20) and ids[1] == want[21], "page 2")
 pick(pl5, 2, 4)
 assert(#REMOVED == 0 and MENU[1].sender == 3, "no spend before confirm")
 pick(pl5, 3, 0)
@@ -613,9 +630,28 @@ end }
 lp.money = 10000
 lore_hello(lp)
 lore_pick(lp, lore_item("Ask about a stone"))
-for id = 6, 13 do assert(lore_item(W.SKILLS[id].name), W.SKILLS[id].name) end
-for id = 4, 10 do assert(lore_item(W.ATTUNEMENTS[id].name), W.ATTUNEMENTS[id].name) end
-assert(not lore_item("Leaping Strike") and not lore_item("Heavy"), "no common ones")
+-- the list is paged (20 a page, a "More stones" item); walk every page
+local seen, pages = {}, 0
+while true do
+    pages = pages + 1
+    assert(#LMENU <= 22, "a page fits a gossip menu: " .. #LMENU)
+    for _, m in ipairs(LMENU) do seen[m.text] = m end
+    local more = lore_item("More stones")
+    if not more then break end
+    lore_pick(lp, more)
+end
+local function seen_name(text) return seen[text] end
+for id = 1, #W.SKILLS do
+    local s = W.SKILLS[id]
+    assert((seen_name(s.name .. " (skill)") ~= nil) == (s.kind == "named"), s.name)
+end
+for id = 4, 10 do
+    local m = seen_name(W.ATTUNEMENTS[id].name .. " (attunement)")
+    assert(m and m.intid == 1000 + id, W.ATTUNEMENTS[id].name)
+end
+assert(pages > 1 and not seen_name("Leaping Strike (skill)") and not seen_name("Heavy (attunement)"), "no common ones")
+lore_hello(lp)
+lore_pick(lp, lore_item("Ask about a stone"))
 lore_pick(lp, lore_item("Bloodletting"))
 assert(LMSGS[#LMSGS]:find("carried by beasts and humanoids", 1, true), LMSGS[#LMSGS])
 local lead = lore_item("Post a lead (fee: 80s)")
@@ -636,7 +672,7 @@ LEAD_OK = true
 lp.money = 100
 lore_hello(lp)
 lore_pick(lp, lore_item("Ask about a stone"))
-lore_pick(lp, lore_item("Fire"))
+lore_pick(lp, seen_name("Fire (attunement)"))   -- on a later page: its code is 1000 + 6
 lore_pick(lp, lore_item("Post a lead"))
 assert(#LEADS == 2 and lp.money == 100, "no lead without the fee")
 

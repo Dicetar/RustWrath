@@ -10,7 +10,7 @@ Globals:
   RUSTWRATH_WEAPON_SKILLS = W
     W.ATTUNEMENTS[id] = { key, name, school, stats, kind, desc }   school: SpellSchool or nil
     W.SKILLS[id]      = { key, name, kind, groups, clip, cd_ms, desc, mv, stance, area, element,
-                          buff, ... }
+                          buff, er_art, ... }
     W.expected_stat(level), W.attune_split(player, id), W.skill_cost(max_mana, level),
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
@@ -81,11 +81,15 @@ end
 -- stance_pct (extra stance damage on heavy hits), guard_pct (change to the guard's stamina cost,
 -- -50 = half), poise_pct, holy_share of each hit, heal_pct of max health per swing.
 -- Other keys: counter (counts as a counter hit), blood / poison (counter added per target hit).
+-- er_art: the Elden Ring Ash of War the skill is, as its SwordArtsParam id (the Ash ids 14 and up
+-- are one Ash each, from EquipParamGem; groups follow the Ash's Elden Ring weapon types). The
+-- art's animations are TAE a<100 + swordArtsTypeNew>: docs/superpowers/specs/
+-- 2026-12-10-ash-of-war-catalogue.md.
 W.SKILLS = {
-    [1] = { key = "leaping-strike", name = "Leaping Strike", kind = "common",
+    [1] = { key = "leaping-strike", name = "Leaping Strike", kind = "common", er_art = 100,
         groups = set(ALL_MELEE), clip = "JumpHeavy", cd_ms = 8000, mv = 1.6, stance = 1.5,
         desc = "Leap onto the target with a heavy blow and break its stance." },
-    [2] = { key = "whirlwind", name = "Whirlwind", kind = "common",
+    [2] = { key = "whirlwind", name = "Whirlwind", kind = "common", er_art = 103,
         groups = set(BLADES, { "poles", "axe-2h", "blunt-2h" }), clip = "Heavy2Charge",
         cd_ms = 10000, mv = 1.2, stance = 1, area = { 5, 360 },
         desc = "Spin and strike everything within 5 yards." },
@@ -93,48 +97,447 @@ W.SKILLS = {
         clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
         buff = { ms = 6000, guard_pct = -50, poise_pct = 50 },
         desc = "Brace for 6 seconds: guarding costs half the stamina and poise is up 50%." },
-    [4] = { key = "war-cry", name = "War Cry", kind = "common", groups = set(ALL_MELEE),
+    [4] = { key = "war-cry", name = "War Cry", kind = "common", er_art = 651,
+        groups = set(ALL_MELEE),
         clip = "GuardCounter", cd_ms = 25000, mv = 0, stance = 1,
         buff = { ms = 10000, damage_pct = 15, stance_pct = 25 },
         desc = "For 10 seconds, deal 15% more damage; heavy hits break stance 25% harder." },
-    [5] = { key = "lunge", name = "Lunge", kind = "common",
+    [5] = { key = "lunge", name = "Lunge", kind = "common", er_art = 101,
         groups = set({ "blades-1h", "poles", "dagger" }), clip = "RollAttack", cd_ms = 8000,
         mv = 1.4, stance = 1, counter = true,
         desc = "A quick thrust that counts as a counter hit." },
-    [6] = { key = "flame-slash", name = "Flame Slash", kind = "named",
+    [6] = { key = "flame-slash", name = "Flame Slash", kind = "named", er_art = 117,
         groups = set(BLADES, AXES), clip = "Heavy1Charge", cd_ms = 12000, mv = 1, stance = 1,
         area = { 4, 90 },
         element = { school = SCHOOL_FIRE, share = 1.0, dot_ms = 6000 },
         desc = "A fiery sweep: +100% of the roll as fire to a 4 yard cone, then a 6 second burn." },
-    [7] = { key = "frost-lunge", name = "Frost Lunge", kind = "named",
+    [7] = { key = "frost-lunge", name = "Frost Lunge", kind = "named", er_art = 101,
         groups = set({ "poles", "blades-1h" }), clip = "RollAttack", cd_ms = 12000, mv = 1,
         stance = 1,
         element = { school = SCHOOL_FROST, share = 0.8, slow_pct = 60, slow_ms = 4000 },
         desc = "A freezing thrust: +80% frost and the target is slowed 60% for 4 seconds." },
-    [8] = { key = "thunder-leap", name = "Thunder Leap", kind = "named", groups = set(ALL_MELEE),
+    [8] = { key = "thunder-leap", name = "Thunder Leap", kind = "named", er_art = 100,
+        groups = set(ALL_MELEE),
         clip = "JumpHeavy", cd_ms = 14000, mv = 1, stance = 1, area = { 6, 360 },
         element = { school = SCHOOL_NATURE, share = 0.9 },
         desc = "Land in a 6 yard ring of lightning: +90% nature." },
-    [9] = { key = "bloodletting", name = "Bloodletting", kind = "named",
+    [9] = { key = "bloodletting", name = "Bloodletting", kind = "named", er_art = 110,
         groups = set(BLADES, { "dagger", "fists" }, AXES), clip = "BackstepAttack",
         cd_ms = 10000, mv = 1, stance = 1, blood = 3,
         desc = "Open the wound: +3 blood counter on each target hit." },
-    [10] = { key = "sacred-blade", name = "Sacred Blade", kind = "named", groups = set(ALL_MELEE),
+    [10] = { key = "sacred-blade", name = "Sacred Blade", kind = "named", er_art = 201,
+        groups = set(ALL_MELEE),
         clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
         buff = { ms = 15000, holy_share = 0.20, heal_pct = 2 },
         desc = "For 15 seconds, +20% of each hit as holy and heal 2% max health per swing." },
-    [11] = { key = "venom-sweep", name = "Venom Sweep", kind = "named",
+    [11] = { key = "venom-sweep", name = "Venom Sweep", kind = "named", er_art = 103,
         groups = set({ "poles", "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 1,
         stance = 1, area = { 4, 360 }, poison = 3,
         desc = "Sweep within 4 yards, +3 poison counter on each target." },
-    [12] = { key = "earthshaker", name = "Earthshaker", kind = "named",
+    [12] = { key = "earthshaker", name = "Earthshaker", kind = "named", er_art = 212,
         groups = set({ "blunt-2h", "mace-1h", "axe-2h" }), clip = "JumpHeavy", cd_ms = 16000,
         mv = 1.3, stance = 2.0, area = { 8, 360 },
         desc = "Slam an 8 yard ring: stance damage doubled, so it breaks stance hard." },
-    [13] = { key = "charging-rush", name = "Charging Rush", kind = "named",
+    [13] = { key = "charging-rush", name = "Charging Rush", kind = "named", er_art = 113,
         groups = set({ "blades-1h", "axe-1h", "mace-1h", "dagger", "held-offhand" }),
         clip = "RunHeavy", cd_ms = 10000, mv = 1.5, stance = 1.75,
         desc = "Charge into the target with a heavy blow and +75% stance damage." },
+    -- Elden Ring Ashes of War, one each (er_art), from EquipParamGem.
+    [14] = { key = "lions-claw", name = "Lion's Claw", kind = "common", er_art = 100,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "JumpHeavy",
+        cd_ms = 10000, mv = 1.7, stance = 2.2,
+        desc = "Flip forward and slam the target with a heavy blow that breaks stance." },
+    [15] = { key = "impaling-thrust", name = "Impaling Thrust", kind = "common", er_art = 101,
+        groups = set(BLADES, { "poles", "fists", "dagger" }), clip = "RollAttack", cd_ms = 7000,
+        mv = 1.5, stance = 1.3, counter = true,
+        desc = "A quick impaling thrust that counts as a counter hit." },
+    [16] = { key = "piercing-fang", name = "Piercing Fang", kind = "common", er_art = 102,
+        groups = set(BLADES, { "poles" }), clip = "RollAttack", cd_ms = 9000, mv = 1.7,
+        stance = 1.4, counter = true,
+        desc = "A charged, piercing thrust at 1.7x the roll that counts as a counter hit." },
+    [17] = { key = "spinning-slash", name = "Spinning Slash", kind = "common", er_art = 103,
+        groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 9000,
+        mv = 1.1, stance = 1.2, area = { 4, 360 },
+        desc = "Spin and slash everything within 4 yards." },
+    [18] = { key = "charge-forth", name = "Charge Forth", kind = "common", er_art = 105,
+        groups = set({ "blades-2h", "poles" }), clip = "RunHeavy", cd_ms = 10000, mv = 1.6,
+        stance = 1.8,
+        desc = "Charge forward with the point leading and +80% stance damage." },
+    [19] = { key = "stamp-upward-cut", name = "Stamp (Upward Cut)", kind = "common", er_art = 106,
+        groups = set(AXES, { "blades-2h", "blunt-2h", "mace-1h" }), clip = "Heavy1Charge",
+        cd_ms = 10000, mv = 1.5, stance = 1.8, buff = { ms = 6000, poise_pct = 60 },
+        desc = "Stamp into a stance and cut upward: +80% stance damage, poise up 60% for 6 seconds." },
+    [20] = { key = "stamp-sweep", name = "Stamp (Sweep)", kind = "common", er_art = 107,
+        groups = set(AXES, { "blades-2h", "blunt-2h", "mace-1h" }), clip = "Heavy2Charge",
+        cd_ms = 11000, mv = 1.2, stance = 1.6, area = { 4, 180 },
+        buff = { ms = 6000, poise_pct = 60 },
+        desc = "Stamp into a stance and sweep everything in a 4 yard half circle, poise up 60% for 6 seconds." },
+    [21] = { key = "blood-tax", name = "Blood Tax", kind = "named", er_art = 108,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 10000,
+        mv = 1.2, stance = 1.1, blood = 3,
+        desc = "Twin thrusts that tax the target's blood: +3 blood counter on hit." },
+    [22] = { key = "repeating-thrust", name = "Repeating Thrust", kind = "common", er_art = 109,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 8000,
+        mv = 1.5, stance = 1.1,
+        desc = "A rapid string of thrusts at 1.5x the roll." },
+    [23] = { key = "wild-strikes", name = "Wild Strikes", kind = "common", er_art = 110,
+        groups = set(BLADES, AXES, { "blunt-2h", "mace-1h" }), clip = "BackstepAttack",
+        cd_ms = 9000, mv = 1.4, stance = 1.4, area = { 3, 120 },
+        desc = "Wild swings that strike everything in a 3 yard arc in front." },
+    [24] = { key = "spinning-strikes", name = "Spinning Strikes", kind = "common", er_art = 111,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 1.2, stance = 1.2,
+        area = { 4, 360 },
+        desc = "Spin the polearm and strike everything within 4 yards." },
+    [25] = { key = "double-slash", name = "Double Slash", kind = "common", er_art = 112,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 7000,
+        mv = 1.4, stance = 1.1, area = { 3, 120 },
+        desc = "Two quick slashes across a 3 yard arc in front." },
+    [26] = { key = "prelates-charge", name = "Prelate's Charge", kind = "named", er_art = 113,
+        groups = set({ "blunt-2h", "axe-2h" }), clip = "RunHeavy", cd_ms = 16000, mv = 1.4,
+        stance = 2.2, area = { 4, 90 },
+        element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 0.7 },
+        desc = "Charge in a burst of flame: +70% fire to a 4 yard cone, a 5 second burn and heavy stance damage." },
+    [27] = { key = "unsheathe", name = "Unsheathe", kind = "common", er_art = 114,
+        groups = set({ "blades-1h" }), clip = "BackstepAttack", cd_ms = 8000, mv = 1.7,
+        stance = 1.5,
+        desc = "Draw and cut in one quick, heavy slash with +50% stance damage." },
+    [28] = { key = "square-off", name = "Square Off", kind = "common", er_art = 115,
+        groups = set({ "blades-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
+        buff = { ms = 6000, poise_pct = 40 },
+        desc = "Square off and cut upward: +80% stance damage, poise up 40% for 6 seconds." },
+    [29] = { key = "giant-hunt", name = "Giant Hunt", kind = "common", er_art = 116,
+        groups = set({ "blades-2h", "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.6,
+        stance = 2,
+        desc = "Skewer the target and heave it up with double stance damage." },
+    [30] = { key = "lorettas-slash", name = "Loretta's Slash", kind = "named", er_art = 118,
+        groups = set({ "poles" }), clip = "JumpHeavy", cd_ms = 14000, mv = 1.2, stance = 1.5,
+        area = { 5, 120 }, element = { school = SCHOOL_ARCANE, share = 0.9 },
+        desc = "Leap and cut a glintstone arc: +90% arcane to a 5 yard arc in front." },
+    [31] = { key = "poison-moth-flight", name = "Poison Moth Flight", kind = "named", er_art = 119,
+        groups = set({ "blades-1h", "dagger" }), clip = "BackstepAttack", cd_ms = 10000, mv = 1.2,
+        stance = 1.1, area = { 3, 90 }, poison = 4,
+        desc = "Spring up and slash through a poison mist: +4 poison counter in a 3 yard cone." },
+    [32] = { key = "spinning-weapon", name = "Spinning Weapon", kind = "common", er_art = 120,
+        groups = set(BLADES, { "poles", "dagger", "axe-1h", "mace-1h" }), clip = "Heavy2Charge",
+        cd_ms = 10000, mv = 1.4, stance = 1.2, area = { 3, 90 },
+        desc = "Whirl the weapon in front for a string of hits in a 3 yard cone." },
+    [33] = { key = "storm-assault", name = "Storm Assault", kind = "common", er_art = 122,
+        groups = set({ "blades-2h", "poles" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.2,
+        stance = 1.6, area = { 5, 360 },
+        desc = "Leap up on a gust and crash down in a 5 yard ring." },
+    [34] = { key = "stormcaller", name = "Stormcaller", kind = "common", er_art = 123,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "Heavy2Charge",
+        cd_ms = 12000, mv = 1.1, stance = 1.4, area = { 5, 360 },
+        desc = "Spin up a whirlwind that strikes everything within 5 yards." },
+    [35] = { key = "sword-dance", name = "Sword Dance", kind = "common", er_art = 124,
+        groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "RunHeavy", cd_ms = 9000,
+        mv = 1.5, stance = 1.2,
+        desc = "Dash in with a flurry of slashes at 1.5x the roll." },
+    [36] = { key = "glintblade-phalanx", name = "Glintblade Phalanx", kind = "named", er_art = 200,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 0.9,
+        stance = 1, area = { 8, 60 }, element = { school = SCHOOL_ARCANE, share = 0.8 },
+        desc = "Glintblades fly forward after the strike: +80% arcane to an 8 yard cone." },
+    [37] = { key = "ice-spear", name = "Ice Spear", kind = "named", er_art = 202,
+        groups = set({ "poles" }), clip = "RollAttack", cd_ms = 14000, mv = 1.2, stance = 1.2,
+        area = { 10, 30 },
+        element = { school = SCHOOL_FROST, share = 0.8, slow_ms = 4000, slow_pct = 60 },
+        desc = "Thrust out a spear of ice: +80% frost in a 10 yard line, targets slowed 60% for 4 seconds." },
+    [38] = { key = "glintstone-pebble", name = "Glintstone Pebble", kind = "named", er_art = 203,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 8000, mv = 0.9,
+        stance = 1, area = { 12, 15 }, element = { school = SCHOOL_ARCANE, share = 1 },
+        desc = "Loose a glintstone pebble: +100% arcane down a 12 yard line." },
+    [39] = { key = "bloody-slash", name = "Bloody Slash", kind = "named", er_art = 204,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.4,
+        stance = 1.3, area = { 5, 90 }, blood = 4,
+        desc = "A blood-soaked slash: 1.4x the roll and +4 blood counter in a 5 yard cone." },
+    [40] = { key = "lifesteal-fist", name = "Lifesteal Fist", kind = "named", er_art = 205,
+        groups = set({ "fists" }), clip = "Heavy1Charge", cd_ms = 16000, mv = 1.6, stance = 1.8,
+        desc = "A heavy straight punch at 1.6x the roll with heavy stance damage." },
+    [41] = { key = "eruption", name = "Eruption", kind = "named", er_art = 207,
+        groups = set({ "blades-2h", "blunt-2h", "axe-2h" }), clip = "JumpHeavy", cd_ms = 16000,
+        mv = 1, stance = 1.8, area = { 6, 90 },
+        element = { school = SCHOOL_FIRE, dot_ms = 6000, share = 1 },
+        desc = "Slam the ground and erupt lava: +100% fire to a 6 yard cone and a 6 second burn." },
+    [42] = { key = "prayerful-strike", name = "Prayerful Strike", kind = "named", er_art = 208,
+        groups = set(AXES, { "blunt-2h", "mace-1h" }), clip = "Heavy1Charge", cd_ms = 14000,
+        mv = 1.5, stance = 1.8, element = { school = SCHOOL_HOLY, share = 0.6 },
+        desc = "A two-handed prayerful smash at 1.5x the roll with +60% holy." },
+    [43] = { key = "gravitas", name = "Gravitas", kind = "named", er_art = 209,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 16000, mv = 1, stance = 1.4, area = { 6, 360 },
+        element = { school = SCHOOL_ARCANE, share = 0.8 },
+        desc = "Plunge the weapon into the ground: +80% arcane gravity in a 6 yard ring." },
+    [44] = { key = "storm-blade", name = "Storm Blade", kind = "common", er_art = 210,
+        groups = set(BLADES, { "dagger" }), clip = "BackstepAttack", cd_ms = 9000, mv = 1.3,
+        stance = 1.3, area = { 8, 30 },
+        desc = "Send a blade of wind down an 8 yard line." },
+    [45] = { key = "golden-land", name = "Golden Land", kind = "named", er_art = 213,
+        groups = set({ "blades-2h", "poles", "blunt-2h", "axe-2h" }), clip = "Heavy1Charge",
+        cd_ms = 16000, mv = 1, stance = 1.6, area = { 8, 45 },
+        element = { school = SCHOOL_HOLY, share = 0.9 },
+        desc = "Drive a golden wave along the ground: +90% holy in an 8 yard line." },
+    [46] = { key = "flaming-strike", name = "Flaming Strike", kind = "named", er_art = 214,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "Heavy2Charge", cd_ms = 12000, mv = 1, stance = 1.2, area = { 4, 120 },
+        element = { school = SCHOOL_FIRE, dot_ms = 6000, share = 0.9 },
+        desc = "Sweep the weapon through flame: +90% fire to a 4 yard arc and a 6 second burn." },
+    [47] = { key = "thunderbolt", name = "Thunderbolt", kind = "named", er_art = 216,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.8, stance = 1,
+        element = { school = SCHOOL_NATURE, share = 1.2 },
+        desc = "Call a lightning bolt down on the target: +120% nature." },
+    [48] = { key = "lightning-slash", name = "Lightning Slash", kind = "named", er_art = 217,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 14000, mv = 1.2, stance = 1.4, area = { 4, 90 },
+        element = { school = SCHOOL_NATURE, share = 0.9 },
+        desc = "Leap and slash down in a burst of lightning: +90% nature to a 4 yard cone." },
+    [49] = { key = "carian-grandeur", name = "Carian Grandeur", kind = "named", er_art = 218,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.3,
+        stance = 2, area = { 6, 60 }, element = { school = SCHOOL_ARCANE, share = 1.1 },
+        desc = "Swing a colossal glintstone blade: +110% arcane to a 6 yard cone and double stance damage." },
+    [50] = { key = "carian-greatsword", name = "Carian Greatsword", kind = "named", er_art = 219,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.2,
+        stance = 1.4, area = { 5, 180 }, element = { school = SCHOOL_ARCANE, share = 0.9 },
+        desc = "Sweep a glintstone greatblade: +90% arcane to a 5 yard half-circle." },
+    [51] = { key = "vacuum-slice", name = "Vacuum Slice", kind = "common", er_art = 220,
+        groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 10000,
+        mv = 1.4, stance = 1.3, area = { 9, 30 },
+        desc = "Cut the air itself: a slash that reaches down a 9 yard line." },
+    [52] = { key = "black-flame-tornado", name = "Black Flame Tornado", kind = "named", er_art = 221,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 18000, mv = 0.9, stance = 1.3,
+        area = { 5, 360 }, element = { school = SCHOOL_FIRE, dot_ms = 8000, share = 0.9 },
+        desc = "Raise a black flame tornado: +90% fire within 5 yards and an 8 second burn." },
+    [53] = { key = "sacred-ring-of-light", name = "Sacred Ring of Light", kind = "named", er_art = 222,
+        groups = set({ "poles" }), clip = "BackstepAttack", cd_ms = 12000, mv = 0.8, stance = 1,
+        area = { 10, 30 }, element = { school = SCHOOL_HOLY, share = 1 },
+        desc = "Hurl a sacred ring of light: +100% holy down a 10 yard line." },
+    [54] = { key = "blood-blade", name = "Blood Blade", kind = "named", er_art = 224,
+        groups = set({ "blades-1h", "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 10000,
+        mv = 1.1, stance = 1, area = { 8, 30 }, blood = 3,
+        desc = "Fling a blade of blood: an 8 yard line, +3 blood counter on each target." },
+    [55] = { key = "phantom-slash", name = "Phantom Slash", kind = "named", er_art = 225,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.5, stance = 1.6,
+        area = { 6, 120 },
+        desc = "A phantom warrior sweeps beside you: 1.5x the roll in a 6 yard arc." },
+    [56] = { key = "spectral-lance", name = "Spectral Lance", kind = "named", er_art = 226,
+        groups = set({ "poles" }), clip = "RollAttack", cd_ms = 14000, mv = 0.9, stance = 1.2,
+        area = { 12, 20 }, element = { school = SCHOOL_HOLY, share = 1 },
+        desc = "Hurl a spectral lance: +100% holy down a 12 yard line." },
+    [57] = { key = "chilling-mist", name = "Chilling Mist", kind = "named", er_art = 227,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.9, stance = 1, area = { 5, 60 },
+        element = { school = SCHOOL_FROST, share = 0.8, slow_ms = 4000, slow_pct = 60 },
+        desc = "Slash through a chilling mist: +80% frost to a 5 yard cone, targets slowed 60% for 4 seconds." },
+    [58] = { key = "poisonous-mist", name = "Poisonous Mist", kind = "named", er_art = 228,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.9, stance = 1, area = { 5, 60 }, poison = 4,
+        desc = "Slash through a poisonous mist: +4 poison counter in a 5 yard cone." },
+    [59] = { key = "parry", name = "Parry", kind = "common", er_art = 302,
+        groups = set({ "blades-1h", "fists", "dagger" }), clip = "GuardCounter", cd_ms = 6000,
+        mv = 1.3, stance = 1.5, counter = true,
+        desc = "Turn the blow aside and riposte: a counter hit with +50% stance damage." },
+    [60] = { key = "hoarfrost-stomp", name = "Hoarfrost Stomp", kind = "named", er_art = 501,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 14000, mv = 0.8, stance = 1.4, area = { 6, 60 },
+        element = { school = SCHOOL_FROST, share = 1, slow_ms = 4000, slow_pct = 60 },
+        desc = "Stomp out a wave of frost: +100% frost to a 6 yard cone, targets slowed 60% for 4 seconds." },
+    [61] = { key = "storm-stomp", name = "Storm Stomp", kind = "common", er_art = 502,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 10000, mv = 0.9, stance = 1.8, area = { 4, 360 },
+        desc = "Stomp up a storm that staggers everything within 4 yards." },
+    [62] = { key = "kick", name = "Kick", kind = "common", er_art = 503,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "RollAttack", cd_ms = 6000, mv = 1, stance = 2, counter = true,
+        desc = "A quick kick that breaks stance at double rate and counts as a counter hit." },
+    [63] = { key = "lightning-ram", name = "Lightning Ram", kind = "named", er_art = 504,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "RunHeavy", cd_ms = 14000, mv = 1.1, stance = 1.8, area = { 3, 90 },
+        element = { school = SCHOOL_NATURE, share = 0.8 },
+        desc = "Ram forward wreathed in lightning: +80% nature to a 3 yard cone." },
+    [64] = { key = "flame-of-the-redmanes", name = "Flame of the Redmanes", kind = "named", er_art = 505,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 14000, mv = 0.8, stance = 1, area = { 6, 60 },
+        element = { school = SCHOOL_FIRE, dot_ms = 6000, share = 1 },
+        desc = "Breathe a gout of flame: +100% fire to a 6 yard cone and a 6 second burn." },
+    [65] = { key = "ground-slam", name = "Ground Slam", kind = "common", er_art = 506,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 14000, mv = 1.3, stance = 2.2, area = { 5, 360 },
+        desc = "Slam the ground and crush everything within 5 yards." },
+    [66] = { key = "golden-slam", name = "Golden Slam", kind = "named", er_art = 507,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 15000, mv = 1.1, stance = 1.8, area = { 6, 60 },
+        element = { school = SCHOOL_HOLY, share = 0.8 },
+        desc = "Slam the ground and burst golden light: +80% holy to a 6 yard cone." },
+    [67] = { key = "waves-of-darkness", name = "Waves of Darkness", kind = "named", er_art = 508,
+        groups = set({ "blades-2h", "poles", "blunt-2h", "axe-2h" }), clip = "JumpHeavy",
+        cd_ms = 16000, mv = 0.9, stance = 1.4, area = { 6, 360 },
+        element = { school = SCHOOL_ARCANE, share = 1 },
+        desc = "Slam out waves of darkness: +100% arcane in a 6 yard ring." },
+    [68] = { key = "hoarah-louxs-earthshaker", name = "Hoarah Loux's Earthshaker", kind = "named", er_art = 509,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 18000, mv = 1.2, stance = 2.5, area = { 7, 360 },
+        desc = "Hoarah Loux's ground-shaking slam: a 7 yard ring at the highest stance damage." },
+    [69] = { key = "determination", name = "Determination", kind = "common", er_art = 600,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
+        buff = { damage_pct = 20, ms = 6000, stance_pct = 20 },
+        desc = "Steel yourself: for 6 seconds deal 20% more damage and heavy hits break stance 20% harder." },
+    [70] = { key = "royal-knights-resolve", name = "Royal Knight's Resolve", kind = "named", er_art = 601,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 25000, mv = 0, stance = 1,
+        buff = { damage_pct = 20, ms = 6000, stance_pct = 40 },
+        desc = "A knight's resolve: for 6 seconds deal 20% more damage and heavy hits break stance 40% harder." },
+    [71] = { key = "assassins-gambit", name = "Assassin's Gambit", kind = "named", er_art = 602,
+        groups = set({ "blades-1h", "poles", "dagger" }), clip = "GuardCounter", cd_ms = 25000,
+        mv = 0, stance = 1, buff = { damage_pct = 20, ms = 8000, stance_pct = 25 },
+        desc = "Prepare an ambush: for 8 seconds deal 20% more damage and break stance 25% harder." },
+    [72] = { key = "golden-vow", name = "Golden Vow", kind = "named", er_art = 603,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { damage_pct = 15, holy_share = 0.1, ms = 20000, poise_pct = 30 },
+        desc = "Swear the golden vow: for 20 seconds deal 15% more damage, +10% of each hit as holy, poise up 30%." },
+    [73] = { key = "sacred-order", name = "Sacred Order", kind = "named", er_art = 604,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { damage_pct = 10, holy_share = 0.25, ms = 15000 },
+        desc = "Bless the weapon: for 15 seconds deal 10% more damage and +25% of each hit as holy." },
+    [74] = { key = "shared-order", name = "Shared Order", kind = "named", er_art = 605,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { holy_share = 0.2, ms = 15000 },
+        desc = "Bless the weapon: for 15 seconds +20% of each hit as holy." },
+    [75] = { key = "seppuku", name = "Seppuku", kind = "named", er_art = 606,
+        groups = set(BLADES, { "poles" }), clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { damage_pct = 20, ms = 20000, stance_pct = 20 },
+        desc = "Cut yourself to coat the blade: for 20 seconds deal 20% more damage and break stance 20% harder." },
+    [76] = { key = "cragblade", name = "Cragblade", kind = "common", er_art = 607,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { damage_pct = 10, ms = 20000, stance_pct = 40 },
+        desc = "Coat the weapon in rock: for 20 seconds deal 10% more damage and heavy hits break stance 40% harder." },
+    [77] = { key = "barbaric-roar", name = "Barbaric Roar", kind = "common", er_art = 650,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 25000, mv = 0, stance = 1,
+        buff = { damage_pct = 15, ms = 15000, stance_pct = 20 },
+        desc = "Roar: for 15 seconds deal 15% more damage and heavy hits break stance 20% harder." },
+    [78] = { key = "beasts-roar", name = "Beast's Roar", kind = "common", er_art = 652,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 1.2, stance = 1.5, area = { 6, 60 },
+        desc = "Roar out a beastly shockwave that strikes a 6 yard cone." },
+    [79] = { key = "trolls-roar", name = "Troll's Roar", kind = "common", er_art = 653,
+        groups = set({ "blades-2h", "blunt-2h", "axe-2h" }), clip = "Heavy2Charge", cd_ms = 12000,
+        mv = 1.3, stance = 1.6, area = { 5, 120 },
+        desc = "Bellow a troll's roar and swing through a 5 yard arc." },
+    [80] = { key = "braggarts-roar", name = "Braggart's Roar", kind = "common", er_art = 654,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        buff = { damage_pct = 20, ms = 15000, stance_pct = 30 },
+        desc = "Bellow: for 15 seconds deal 20% more damage and heavy hits break stance 30% harder." },
+    [81] = { key = "endure", name = "Endure", kind = "common", er_art = 700,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
+        buff = { guard_pct = -30, ms = 8000, poise_pct = 100 },
+        desc = "Brace for 8 seconds: poise doubled and guarding costs 30% less stamina." },
+    [82] = { key = "quickstep", name = "Quickstep", kind = "common", er_art = 800,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 10000, mv = 0, stance = 1,
+        buff = { guard_pct = -30, ms = 6000, poise_pct = 40 },
+        desc = "Steady your footing: for 6 seconds poise up 40% and guarding costs 30% less stamina." },
+    [83] = { key = "bloodhounds-step", name = "Bloodhound's Step", kind = "named", er_art = 801,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 10000, mv = 0, stance = 1,
+        buff = { guard_pct = -40, ms = 6000, poise_pct = 50 },
+        desc = "Ready the hound's step: for 6 seconds poise up 50% and guarding costs 40% less stamina." },
+    [84] = { key = "raptor-of-the-mists", name = "Raptor of the Mists", kind = "named", er_art = 802,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 10000, mv = 1.4, stance = 1.5, counter = true,
+        desc = "Rise like a raptor and strike down: a counter hit with +50% stance damage." },
+    [85] = { key = "white-shadows-lure", name = "White Shadow's Lure", kind = "named", er_art = 850,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
+        buff = { guard_pct = -40, ms = 8000, poise_pct = 40 },
+        desc = "Whistle to draw foes in: for 8 seconds poise up 40% and guarding costs 40% less stamina." },
+    [86] = { key = "dryleaf-whirlwind", name = "Dryleaf Whirlwind", kind = "named", er_art = 2000,
+        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 1.3, stance = 1.4,
+        area = { 4, 360 },
+        desc = "Spinning dryleaf kicks that strike everything within 4 yards." },
+    [87] = { key = "aspects-of-the-crucible-wings", name = "Aspects of the Crucible: Wings", kind = "named", er_art = 2001,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.6,
+        stance = 1.6, area = { 3, 360 },
+        desc = "Sprout crucible wings, leap and dive onto the target and anything within 3 yards." },
+    [88] = { key = "spinning-gravity-thrust", name = "Spinning Gravity Thrust", kind = "named", er_art = 4000,
+        groups = set({ "blades-2h" }), clip = "RunHeavy", cd_ms = 14000, mv = 1.3, stance = 1.6,
+        area = { 6, 30 }, element = { school = SCHOOL_ARCANE, share = 0.7 },
+        desc = "A spinning gravity-charged thrust: +70% arcane down a 6 yard line." },
+    [89] = { key = "palm-blast", name = "Palm Blast", kind = "named", er_art = 4010,
+        groups = set({ "fists" }), clip = "Heavy1Charge", cd_ms = 10000, mv = 1.5, stance = 2,
+        counter = true,
+        desc = "A palm strike at 1.5x the roll with double stance damage that counts as a counter hit." },
+    [90] = { key = "raging-beast", name = "Raging Beast", kind = "named", er_art = 4060,
+        groups = set({ "fists" }), clip = "BackstepAttack", cd_ms = 12000, mv = 1.5, stance = 1.3,
+        blood = 2,
+        desc = "A frenzy of beastly lunges: 1.5x the roll and +2 blood counter." },
+    [91] = { key = "savage-claws", name = "Savage Claws", kind = "named", er_art = 4070,
+        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 1.2, stance = 1.2,
+        area = { 4, 360 }, blood = 2,
+        desc = "Spinning claw swipes within 4 yards, +2 blood counter on each target." },
+    [92] = { key = "blind-spot", name = "Blind Spot", kind = "named", er_art = 4090,
+        groups = set({ "dagger" }), clip = "RollAttack", cd_ms = 7000, mv = 1.5, stance = 1.2,
+        counter = true,
+        desc = "Slip to the target's blind spot and stab: 1.5x the roll, a counter hit." },
+    [93] = { key = "swift-slash", name = "Swift Slash", kind = "named", er_art = 4100,
+        groups = set({ "dagger" }), clip = "BackstepAttack", cd_ms = 6000, mv = 1.3, stance = 1,
+        counter = true,
+        desc = "A dashing slash at 1.3x the roll that counts as a counter hit." },
+    [94] = { key = "overhead-stance", name = "Overhead Stance", kind = "named", er_art = 4110,
+        groups = set({ "blades-2h" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.8, stance = 2.2,
+        buff = { ms = 6000, poise_pct = 80 },
+        desc = "Raise the blade overhead and bring it down: +120% stance damage, poise up 80% for 6 seconds." },
+    [95] = { key = "wing-stance", name = "Wing Stance", kind = "named", er_art = 4120,
+        groups = set({ "blades-1h" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.3, stance = 1.6,
+        area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
+        desc = "Spread the blade like a wing and leap in, cutting a 4 yard arc: +60% stance damage, poise up 40% for 6 seconds." },
+    [96] = { key = "blinkbolt", name = "Blinkbolt", kind = "named", er_art = 4130,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "RunHeavy", cd_ms = 12000, mv = 1.1, stance = 1.3,
+        element = { school = SCHOOL_NATURE, share = 0.7 },
+        desc = "Flash forward as a bolt of lightning and strike: +70% nature." },
+    [97] = { key = "flame-skewer", name = "Flame Skewer", kind = "named", er_art = 4140,
+        groups = set(BLADES, { "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.1,
+        stance = 1.2, element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 0.8 },
+        desc = "Skewer the target on a burning blade: +80% fire and a 5 second burn." },
+    [98] = { key = "savage-lions-claw", name = "Savage Lion's Claw", kind = "named", er_art = 4150,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "JumpHeavy",
+        cd_ms = 14000, mv = 1.8, stance = 2.4,
+        desc = "Two savage flipping slams in a row at 1.8x the roll that shatter stance." },
+    [99] = { key = "divine-beast-frost-stomp", name = "Divine Beast Frost Stomp", kind = "named", er_art = 4160,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "JumpHeavy", cd_ms = 16000, mv = 0.9, stance = 1.6, area = { 7, 360 },
+        element = { school = SCHOOL_FROST, share = 1, slow_ms = 5000, slow_pct = 60 },
+        desc = "Stomp a ring of divine frost: +100% frost within 7 yards, targets slowed 60% for 5 seconds." },
+    [100] = { key = "flame-spear", name = "Flame Spear", kind = "named", er_art = 4170,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "RollAttack", cd_ms = 14000, mv = 0.9,
+        stance = 1.2, area = { 12, 20 },
+        element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 1 },
+        desc = "Hurl a spear of flame: +100% fire down a 12 yard line and a 5 second burn." },
+    [101] = { key = "carian-sovereignty", name = "Carian Sovereignty", kind = "named", er_art = 4180,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.4,
+        stance = 2, area = { 6, 60 }, element = { school = SCHOOL_ARCANE, share = 1 },
+        desc = "A sovereign glintstone slash: 1.4x the roll, +100% arcane to a 6 yard cone and double stance damage." },
+    [102] = { key = "shriek-of-sorrow", name = "Shriek of Sorrow", kind = "named", er_art = 4190,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "Heavy1Charge", cd_ms = 14000, mv = 0.9, stance = 1.3, area = { 6, 90 },
+        element = { school = SCHOOL_ARCANE, share = 0.9 },
+        desc = "Let out a shriek of sorrow: +90% arcane to a 6 yard cone." },
+    [103] = { key = "ghostflame-call", name = "Ghostflame Call", kind = "named", er_art = 4220,
+        groups = set(BLADES, { "poles" }), clip = "Heavy2Charge", cd_ms = 16000, mv = 0.9,
+        stance = 1.2, area = { 5, 360 },
+        element = { school = SCHOOL_FROST, share = 0.8, slow_ms = 4000, slow_pct = 60 },
+        desc = "Call up ghostflame: +80% frost within 5 yards, targets slowed 60% for 4 seconds." },
+    [104] = { key = "the-poison-flower-blooms-twice", name = "The Poison Flower Blooms Twice", kind = "named", er_art = 5050,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
+        clip = "RollAttack", cd_ms = 10000, mv = 1.3, stance = 1.2, counter = true, poison = 4,
+        desc = "Two darting stabs that bloom with poison: +4 poison counter, a counter hit." },
 }
 
 -- The Elden Ring Ash of War each skill plays (SwordArtsParam id; design
@@ -156,10 +559,12 @@ W.SKILL_ARTS = {
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
--- borrowed kit clip.
+-- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art) when the
+-- skill has a hit; a pose skill keeps its brace.
 function W.skill_clips(id)
-    local s, art = W.SKILLS[id], W.SKILL_ARTS[id]
+    local s = W.SKILLS[id]
     if not s then return nil end
+    local art = W.SKILL_ARTS[id] or ((s.mv or 0) > 0 and s.er_art or nil)
     if art then return "Skill" .. art .. "," .. s.clip end
     return s.clip
 end
@@ -183,6 +588,65 @@ W.STONE_POOLS = {
     ["attunement:8"] = { types = { 4, 9 }, text = "carried by elementals and mechanical creatures" },
     ["attunement:9"] = { types = { 1, 7 }, text = "carried by beasts and humanoids" },
     ["attunement:10"] = { types = { 1, 7 }, text = "carried by spiders and other beasts, and humanoids" },
+    ["skill:21"] = { types = { 7, 1, 6 }, text = "carried by blood-drinking humanoids, beasts and the restless dead" },
+    ["skill:26"] = { types = { 3, 5, 7 }, text = "carried by fire giants, demons and fire-worshipping humanoids" },
+    ["skill:30"] = { types = { 7, 6, 4 }, text = "carried by knightly humanoids, spectral undead and arcane elementals" },
+    ["skill:31"] = { types = { 1, 7, 3 }, text = "carried by venomous beasts, assassins and demons" },
+    ["skill:36"] = { types = { 7, 4, 6 }, text = "carried by sorcerers, arcane elementals and spectral undead" },
+    ["skill:37"] = { types = { 4, 2, 5 }, text = "carried by frost elementals, ice dragons and frost giants" },
+    ["skill:38"] = { types = { 7, 4 }, text = "carried by sorcerers and arcane elementals" },
+    ["skill:39"] = { types = { 7, 1, 3 }, text = "carried by bloodthirsty humanoids, beasts and demons" },
+    ["skill:40"] = { types = { 7, 1, 6 }, text = "carried by brawlers, beasts and vampiric undead" },
+    ["skill:41"] = { types = { 4, 3, 5 }, text = "carried by fire elementals, demons and fire giants" },
+    ["skill:42"] = { types = { 7, 6 }, text = "carried by clerics and holy humanoids, and feared by the undead" },
+    ["skill:43"] = { types = { 4, 3, 7 }, text = "carried by gravity-touched elementals, demons and alabaster lords" },
+    ["skill:45"] = { types = { 7, 5, 6 }, text = "carried by golden knights, giants and the zealous undead-hunters" },
+    ["skill:46"] = { types = { 4, 3, 7 }, text = "carried by fire elementals, demons and fire-worshipping humanoids" },
+    ["skill:47"] = { types = { 2, 4, 9 }, text = "carried by storm dragons, lightning elementals and mechanical creatures" },
+    ["skill:48"] = { types = { 2, 4, 9 }, text = "carried by storm dragons, lightning elementals and mechanical creatures" },
+    ["skill:49"] = { types = { 7, 4, 5 }, text = "carried by sorcerer-knights, arcane elementals and giants" },
+    ["skill:50"] = { types = { 7, 4 }, text = "carried by sorcerer-knights and arcane elementals" },
+    ["skill:52"] = { types = { 3, 6, 7 }, text = "carried by demons, death-touched undead and godskin apostles" },
+    ["skill:53"] = { types = { 7, 6 }, text = "carried by holy humanoids, and feared by the undead" },
+    ["skill:54"] = { types = { 7, 1, 3 }, text = "carried by bloodthirsty humanoids, beasts and demons" },
+    ["skill:55"] = { types = { 6, 7 }, text = "carried by spectral undead and knightly humanoids" },
+    ["skill:56"] = { types = { 6, 7 }, text = "carried by spectral undead and knightly humanoids" },
+    ["skill:57"] = { types = { 4, 2, 6 }, text = "carried by frost elementals, ice dragons and frozen undead" },
+    ["skill:58"] = { types = { 1, 3, 7 }, text = "carried by venomous beasts, demons and poisoners" },
+    ["skill:60"] = { types = { 4, 2, 5 }, text = "carried by frost elementals, ice dragons and frost giants" },
+    ["skill:63"] = { types = { 2, 4, 1 }, text = "carried by storm dragons, lightning elementals and great beasts" },
+    ["skill:64"] = { types = { 7, 5, 3 }, text = "carried by Redmane soldiers, fire giants and demons" },
+    ["skill:66"] = { types = { 7, 5 }, text = "carried by golden knights and giants" },
+    ["skill:67"] = { types = { 6, 3, 4 }, text = "carried by night-touched undead, demons and dark elementals" },
+    ["skill:68"] = { types = { 5, 7, 1 }, text = "carried by giants, warlords and great beasts" },
+    ["skill:70"] = { types = { 7, 6 }, text = "carried by knights and their risen dead" },
+    ["skill:71"] = { types = { 7, 3 }, text = "carried by assassins and demons that strike from the dark" },
+    ["skill:72"] = { types = { 7, 6, 5 }, text = "carried by sworn knights, their dead and giants of old oaths" },
+    ["skill:73"] = { types = { 7, 6 }, text = "carried by holy orders and the dead they hunt" },
+    ["skill:74"] = { types = { 7, 6 }, text = "carried by holy orders and the dead they hunt" },
+    ["skill:75"] = { types = { 7, 3 }, text = "carried by blood-sworn warriors and demons" },
+    ["skill:83"] = { types = { 1, 7 }, text = "carried by hounds and the knights who run with them" },
+    ["skill:84"] = { types = { 1, 7, 4 }, text = "carried by birds of prey, mist-walkers and elementals" },
+    ["skill:85"] = { types = { 7, 6 }, text = "carried by shadows of the night and the restless dead" },
+    ["skill:86"] = { types = { 7, 1 }, text = "carried by monk-like humanoids and beasts" },
+    ["skill:87"] = { types = { 2, 1, 7 }, text = "carried by dragonkin, crucible beasts and ancient knights" },
+    ["skill:88"] = { types = { 3, 4, 7 }, text = "carried by gravity-touched demons, elementals and alabaster lords" },
+    ["skill:89"] = { types = { 7, 1 }, text = "carried by monk-like humanoids and beasts" },
+    ["skill:90"] = { types = { 1, 7 }, text = "carried by feral beasts and beastmen" },
+    ["skill:91"] = { types = { 1, 7 }, text = "carried by feral beasts and beastmen" },
+    ["skill:92"] = { types = { 7, 3 }, text = "carried by assassins and demons" },
+    ["skill:93"] = { types = { 7, 1 }, text = "carried by assassins and nimble beasts" },
+    ["skill:94"] = { types = { 7, 5 }, text = "carried by great swordsmen and giants" },
+    ["skill:95"] = { types = { 7, 2 }, text = "carried by winged knights and dragonkin" },
+    ["skill:96"] = { types = { 2, 4, 9 }, text = "carried by storm dragons, lightning elementals and mechanical creatures" },
+    ["skill:97"] = { types = { 3, 4, 7 }, text = "carried by demons, fire elementals and fire-worshipping humanoids" },
+    ["skill:98"] = { types = { 1, 5, 7 }, text = "carried by great beasts, giants and warlords" },
+    ["skill:99"] = { types = { 1, 4, 2 }, text = "carried by divine beasts, frost elementals and ice dragons" },
+    ["skill:100"] = { types = { 3, 4, 7 }, text = "carried by demons, fire elementals and fire-worshipping humanoids" },
+    ["skill:101"] = { types = { 7, 4, 6 }, text = "carried by sorcerer-royalty, arcane elementals and spectral undead" },
+    ["skill:102"] = { types = { 6, 3, 7 }, text = "carried by grieving undead, demons and cursed humanoids" },
+    ["skill:103"] = { types = { 6, 2, 4 }, text = "carried by death-touched undead, ghostflame dragons and frost elementals" },
+    ["skill:104"] = { types = { 7, 1, 3 }, text = "carried by poisoners, venomous beasts and demons" },
 }
 
 -- Tuning.
@@ -525,9 +989,10 @@ function W.on_start(player, state, fields)
     cds = cds or {}
     W.cooldowns[low] = cds
     cds[id] = now + cd
-    if skill.buff then
-        apply_buff(player, S, id, skill.buff, now)
-    else
+    -- A buff applies at once; a skill with a hit (mv > 0, a stance Ash's strike) also opens its
+    -- hit, so a skill can have both.
+    if skill.buff then apply_buff(player, S, id, skill.buff, now) end
+    if not skill.buff or (skill.mv or 0) > 0 then
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
             hit = false }
     end
@@ -968,7 +1433,8 @@ local STONE_SELL_PRICE = 0              -- no stone sells (extraction is free: a
 local MENU_ID, NPC_TEXT = 920720, 1
 local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
-local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL = 1, 2, 3, 4
+local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
+local OPTION_PAGE = 20   -- a 3.3.5 gossip menu holds about 32 items
 
 local STONES = {
     [COMMON_SKILL] = { name = "Common Skill Stone", display = 6851, quality = 2, stack = 20,
@@ -1027,14 +1493,22 @@ local function show_hands(player)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
 end
 
-local function show_options(player, p)
+local function show_options(player, p, page)
     player:GossipClearMenu()
     if p.kind == "skill" then
+        local ids = {}
         for id = 1, #W.SKILLS do
             local s = W.SKILLS[id]
-            if s.kind == "common" and W.fits(id, p.group) then
-                player:GossipMenuAddItem(3, s.name .. ": " .. s.desc, S_OPTION, id)
-            end
+            if s.kind == "common" and W.fits(id, p.group) then ids[#ids + 1] = id end
+        end
+        local pages = math.max(1, math.ceil(#ids / OPTION_PAGE))
+        page = math.max(0, math.min(math.floor(tonumber(page) or 0), pages - 1))
+        for i = page * OPTION_PAGE + 1, math.min(#ids, (page + 1) * OPTION_PAGE) do
+            local s = W.SKILLS[ids[i]]
+            player:GossipMenuAddItem(3, s.name .. ": " .. s.desc, S_OPTION, ids[i])
+        end
+        if page + 1 < pages then
+            player:GossipMenuAddItem(0, string.format("More skills (%d/%d)", page + 2, pages), S_PAGE, page + 1)
         end
     else
         for id = 1, 3 do
@@ -1162,6 +1636,14 @@ function W.stone_select(player, sender, intid)
         end
         p.id = intid
         show_confirm(player, p)
+    elseif sender == S_PAGE then
+        -- Paging is only for a common stone's options, after the hand.
+        if p.named or not p.hand then
+            PENDING[low] = nil
+            player:GossipComplete()
+            return
+        end
+        show_options(player, p, intid)
     elseif sender == S_CONFIRM then
         PENDING[low] = nil
         player:GossipComplete()
@@ -1318,10 +1800,11 @@ local function place_lore()
     end
 end
 
--- "skill:9" <-> gossip intid: a skill id as is, an attunement id + 100.
-local function pool_code(kind, id) return kind == "skill" and id or 100 + id end
+-- "skill:9" <-> gossip intid: a skill id as is, an attunement id + 1000 (skill ids pass 100).
+local ATTUNE_CODE = 1000
+local function pool_code(kind, id) return kind == "skill" and id or ATTUNE_CODE + id end
 local function pool_key(code)
-    if code > 100 then return "attunement:" .. (code - 100), "attunement", code - 100 end
+    if code > ATTUNE_CODE then return "attunement:" .. (code - ATTUNE_CODE), "attunement", code - ATTUNE_CODE end
     return "skill:" .. code, "skill", code
 end
 local function stone_title(kind, id)
@@ -1344,17 +1827,28 @@ local function lore_main(player, npc)
     lore_send(player, npc)
 end
 
-local function lore_ask(player, npc)
-    player:GossipClearMenu()
+-- The named stones, a page at a time: a 3.3.5 gossip menu holds about 32 items.
+local LORE_PAGE = 20
+local function lore_ask(player, npc, page)
+    local items = {}
     for id = 1, #W.SKILLS do
         if W.SKILLS[id].kind == "named" then
-            player:GossipMenuAddItem(0, W.SKILLS[id].name .. " (skill)", L_POOL, pool_code("skill", id))
+            items[#items + 1] = { W.SKILLS[id].name .. " (skill)", pool_code("skill", id) }
         end
     end
     for id = 1, 10 do
         if W.ATTUNEMENTS[id].kind == "named" then
-            player:GossipMenuAddItem(0, W.ATTUNEMENTS[id].name .. " (attunement)", L_POOL, pool_code("attunement", id))
+            items[#items + 1] = { W.ATTUNEMENTS[id].name .. " (attunement)", pool_code("attunement", id) }
         end
+    end
+    local pages = math.max(1, math.ceil(#items / LORE_PAGE))
+    page = math.max(0, math.min(math.floor(tonumber(page) or 0), pages - 1))
+    player:GossipClearMenu()
+    for i = page * LORE_PAGE + 1, math.min(#items, (page + 1) * LORE_PAGE) do
+        player:GossipMenuAddItem(0, items[i][1], L_POOL, items[i][2])
+    end
+    if page + 1 < pages then
+        player:GossipMenuAddItem(0, string.format("More stones (%d/%d)", page + 2, pages), L_ASK, page + 1)
     end
     player:GossipMenuAddItem(0, "Back", L_MAIN, 0)
     lore_send(player, npc)
@@ -1531,7 +2025,7 @@ function W.lore_select(player, npc, sender, intid)
     LORE[low] = LORE[low] or {}
     local state = LORE[low]
     if sender == L_MAIN then return lore_main(player, npc) end
-    if sender == L_ASK then return lore_ask(player, npc) end
+    if sender == L_ASK then return lore_ask(player, npc, intid) end
     if sender == L_POOL then return lore_pool(player, npc, intid) end
     if sender == L_EXTRACT then return lore_extract(player, npc) end
     if sender == L_PICK then return lore_pick(player, npc, intid) end

@@ -446,6 +446,17 @@ assert(find(REPLIES, function(r) return r == "AURA\tguard\t50\t6000" end), "guar
 assert(find(REPLIES, function(r) return r == "AURA\tpoise\t150\t6000" end), "poise aura sent")
 assert(state.skill == nil, "a buff has no hit window")
 
+-- A stance Ash: a buff and a hit. The poise buff applies at once and the hit window opens.
+local STAMP
+for id, sk in ipairs(W.SKILLS) do if sk.key == "stamp-upward-cut" then STAMP = id end end
+assert(STAMP and W.SKILLS[STAMP].buff and W.SKILLS[STAMP].mv > 0, "stamp has a buff and a hit")
+fresh()
+ROWS[501] = { skill = STAMP }
+send("SKILL_START	" .. STAMP .. "	main")
+assert(last_reply():match("^SKILL	" .. STAMP .. "	OK	"), "stamp starts: " .. tostring(last_reply()))
+assert(RUSTWRATH_SOULS.mod("42", "poise") == 100 + W.SKILLS[STAMP].buff.poise_pct, "stamp poise")
+assert(state.skill and state.skill.id == STAMP and state.skill.hit == false, "stamp opens its hit")
+
 -- War Cry: a following plain HIT lands x1.15; it ends after 10 s.
 fresh()
 ROWS[501] = { skill = 4 }
