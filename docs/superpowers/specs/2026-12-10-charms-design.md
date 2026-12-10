@@ -160,7 +160,10 @@ A unique drop picks one the character does not already own (bags or bank).
 
 The charm script has its own kill handler and does not edit `rustwrath_souls_bosses.lua`. One
 tick after a kill it reads `RUSTWRATH_SOULS_BOSSES.killed(guid)` (agreed with the
-wandering-bosses session): escorts give nothing.
+wandering-bosses session): escorts give nothing. A pet's or totem's killing blow
+(`PLAYER_EVENT_ON_PET_KILL`, 58) counts as the owner's kill. In a group only the player (or pet
+owner) with the killing blow rolls. The bosses script records a wanderer's spoils on the
+player-kill hook only, so a pet-killed wanderer gives no charm until that script also hooks 58.
 
 | wanderer | charm | unique | Large Charm Pouch | Grand Charm Pouch |
 |---|---|---|---|---|
@@ -170,7 +173,9 @@ wandering-bosses session): escorts give nothing.
 
 The first charm a character gets comes with a Charm Pouch if it owns none (bags or bank). A
 charm that does not fit (bags full) waits; `.charms claim` hands it out when there is room
-(kept in memory until logout). *(All odds my call, in `K`.)*
+(kept in the character DB table `rw_charm_pending`, so it survives a relog or a script
+reload; login reminds the player). A pouch that waits gets its "put it in a bag slot" hint when
+claimed. *(All odds my call, in `K`.)*
 
 ## Commands
 
