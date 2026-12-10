@@ -21,7 +21,9 @@ Cut**, a press during the cast that decides how clean the hide comes off.
    Skinning spell ranks; the client sees its own cast start, the server's
    `PLAYER_EVENT_ON_SPELL_CAST` only fires at `Spell::cast`, `Spell.cpp:3776`, i.e. at the end). A
    marker sweeps a bar with a small sweet spot; one press. The client sends
-   `RWSKIN CUT <press 0-100>`; the server keeps it for the next few seconds.
+   `RWSKIN CUT <press 0-100>`; the server keeps it for the next few seconds. The server takes a
+   press only while the player casts a Skinning rank (any of the six, `GetCurrentSpell`) or within
+   1.5 s of that cast ending, so a client cannot send a perfect Cut without skinning.
 2. **At the loot:** `Spell::EffectSkinning` sends the skinning loot (`SpellEffects.cpp:4869`); each
    looted item fires `PLAYER_EVENT_ON_LOOT_ITEM` (32) with the corpse's guid. A leather or hide with
    a fresh Cut press rolls a **Fine chance** (skill margin over the corpse's required skill + the
@@ -53,7 +55,8 @@ Recipes (stock counts, short crafts at low skill):
   Masterwork gives two). Missing row: plain.
 - **Handstitched Leather Boots** (2302) from Light Leather x2 and Coarse Thread (2320) x1, skill 1:
   equipment, graded by the slot-7 quality enchant like the vest.
-- **Embossed Leather Gloves** (4239), stock counts and skill (LW01 reads them from the stock recipe),
+- **Embossed Leather Gloves** (4239), stock counts, learned at Leatherworking 55 (the trainers'
+  `trainer_spell` rank for 3756),
   equipment.
 Fine Light Leather (863000) counts as the Fine material for the two pieces of gear.
 

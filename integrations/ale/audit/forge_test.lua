@@ -1135,9 +1135,10 @@ case("leather: the fourth craft, no station, its own sixteen words", function()
     eq(recipes[2][11], "2318:2:4,2320:1:3", "two Light Leather and a Coarse Thread")
     eq(recipes[3][2], "gloves", "then the gloves")
     eq(tonumber(recipes[3][10]), 4239, "Embossed Leather Gloves")
+    eq(tonumber(recipes[3][5]), 55, "Embossed Leather Gloves is Leatherworking 55 (trainer_spell 3756)")
     eq(recipes[3][11], "2318:3:4,2320:2:3", "stock reagents: three Light Leather, two Coarse Thread")
     eq(fields(last("TIP"))[3], "The Tanning Rack", "title")
-    local meta = line_for("META", "gloves")
+    local meta = line_for("META", "boots")
     eq(meta[3], "1", "no station, so it can start")
     eq(meta[5], "1", "and practice")
     eq(meta[7], "Leatherworking", "skill name")
@@ -1238,9 +1239,9 @@ case("leather: a Fine Light Leather starts the boots higher, and the grade rides
     eq(P.items[1].fields[43], ids.Masterwork[1], "slot 7 carries the grade")
     -- Gloves: two of the three Light Leather Fine, of five pieces of material in all.
     fresh({ [2318] = 2, [863000] = 2, [2320] = 2 })
-    P.skill = 1
+    P.skill = 55
     send("START\tgloves")
-    eq(state().quality, 24, "two of five pieces Fine: half of 120, two fifths")
+    eq(state().quality, 40, "two of five pieces Fine: half of 200, two fifths")
     eq(P.bags[863000], 0, "both Fine leathers go")
     eq(P.bags[2318], 1, "the plain one stays")
     eq(P.bags[2320], 0, "both Coarse Thread go (the thread has no Fine entry)")

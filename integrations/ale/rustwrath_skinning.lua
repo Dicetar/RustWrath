@@ -45,6 +45,7 @@ local PREFIX = "RWSKIN"
 local EV = {
     ADDON_ON_MESSAGE = 30,
     PLAYER_ON_LOGOUT = 4,
+    PLAYER_ON_SPELL_CAST = 5,
     PLAYER_ON_LOOT_ITEM = 32,
     CHAT_MSG_WHISPER = 7,
 }
@@ -55,6 +56,14 @@ local K = {
     -- A Cut press is fresh for this long (the cast is about 2 s and the loot window opens right
     -- after it; the player may take a few seconds to click the item).
     PRESS_TTL_MS = 10000,
+
+    -- A press counts only during a Skinning cast, or this soon after one ends (a press in the
+    -- cast's last moment arrives after it): the client's number is not trusted on its own.
+    -- The six ranks are world DB spell_ranks first_spell_id 8613 (checked 2026-12-10).
+    SKINNING_SPELLS = { [8613] = true, [8617] = true, [8618] = true, [10768] = true,
+        [32678] = true, [50305] = true },
+    CURRENT_GENERIC_SPELL = 1, -- SharedDefines CurrentSpellTypes
+    CAST_GRACE_MS = 1500,
 
     SKILL_SKINNING = 393,    -- SharedDefines.h:3196
 
@@ -167,9 +176,31 @@ function M.corpse(player, guid)
     return obj
 end
 
--- The press, from the client: a press only for a client with the RustWrath channel.
+-- When each player's last Skinning cast finished (PLAYER_EVENT_ON_SPELL_CAST fires at the end of
+-- the cast, Spell.cpp:3776): player guid low -> server ms.
+local CAST_END = {}
+M.CAST_END = CAST_END
+
+local function on_spell_cast(_, player, spell)
+    if player and spell and K.SKINNING_SPELLS[spell:GetEntry()] then
+        CAST_END[player:GetGUIDLow()] = M.now()
+    end
+end
+
+-- Whether the player is skinning right now, or finished a Skinning cast a moment ago.
+function M.skinning(player)
+    local spell = player:GetCurrentSpell(K.CURRENT_GENERIC_SPELL)
+    if spell and K.SKINNING_SPELLS[spell:GetEntry()] then
+        return true
+    end
+    local ended = CAST_END[player:GetGUIDLow()]
+    return ended ~= nil and M.age(ended) <= K.CAST_GRACE_MS
+end
+
+-- The press, from the client: a press only for a client with the RustWrath channel, and only
+-- while that player skins.
 local function on_cut(player, value)
-    if not armed(player) then
+    if not armed(player) or not M.skinning(player) then
         return
     end
     CUT[player:GetGUIDLow()] = {
@@ -332,6 +363,7 @@ end
 
 local function on_logout(_, player)
     CUT[player:GetGUIDLow()] = nil
+    CAST_END[player:GetGUIDLow()] = nil
 end
 
 -- Wiring -----------------------------------------------------------------------------------------
@@ -353,6 +385,7 @@ end
 
 RegisterPlayerEvent(EV.PLAYER_ON_LOOT_ITEM, on_loot)
 RegisterPlayerEvent(EV.PLAYER_ON_LOGOUT, on_logout)
+RegisterPlayerEvent(EV.PLAYER_ON_SPELL_CAST, on_spell_cast)
 RegisterServerEvent(EV.ADDON_ON_MESSAGE, on_addon)
 
 -- Deferred: the bridge loads after this file (alphabetical), and rw_native calls belong in a

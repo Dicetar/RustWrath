@@ -415,9 +415,10 @@ local RECIPES = {
             { name = "Masterwork", mult = 1.5 },
         },
     },
+    -- Trainer rank 55 (world DB trainer_spell 3756, checked 2026-12-10); sized like Longjaw (Cooking 50).
     gloves = {
-        id = "gloves", craft = "leather", name = "Embossed Leather Gloves", skill = 1,
-        level = 1, difficulty = 60, max_quality = 120, durability = 70,
+        id = "gloves", craft = "leather", name = "Embossed Leather Gloves", skill = 55,
+        level = 55, difficulty = 100, max_quality = 200, durability = 70,
         needs = { { 2318, 3 }, { 2320, 2 } }, -- Light Leather, Coarse Thread
         makes = 4239, -- Embossed Leather Gloves
         tiers = {

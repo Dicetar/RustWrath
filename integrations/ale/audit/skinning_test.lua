@@ -49,7 +49,8 @@ function GetItemTemplate() return nil end
 
 local P
 local function make_player()
-    local p = { bags = {}, skill = 200, msgs = {}, items = {}, addon = {}, rw = {}, full = false }
+    local p = { bags = {}, skill = 200, msgs = {}, items = {}, addon = {}, rw = {}, full = false,
+        casting = 8613 }
     return setmetatable(p, { __index = {
         GetGUIDLow = function() return 7 end, GetGUID = function() return 700 end,
         -- S02-01: only our client can show the Cut bar and answer the press.
@@ -59,6 +60,12 @@ local function make_player()
             return s.skill
         end,
         GetMap = function() return MAP end,
+        -- Casting Skinning (rank 1) unless a case says otherwise.
+        GetCurrentSpell = function(s, kind)
+            assert(kind == 1, "the generic spell slot")
+            if s.casting == nil then return nil end
+            return { GetEntry = function() return s.casting end }
+        end,
         SendAddonMessage = function(s, _, text) table.insert(s.addon, text) end,
         SendRW = function(s, _, text) table.insert(s.rw, text) end,
         SendBroadcastMessage = function(s, t) table.insert(s.msgs, t) end,
@@ -112,6 +119,7 @@ local function item(entry) return { entry = entry, GetEntry = function(self) ret
 local function loot(guid, entry, n) HOOKS[32](32, P, item(entry), n or 1, guid) end
 local function clear()
     for k in pairs(F.CUT) do F.CUT[k] = nil end
+    for k in pairs(F.CAST_END) do F.CAST_END[k] = nil end
     EVENTS = {}
     MAP.objects = {}
     P = make_player()
@@ -307,6 +315,31 @@ case("the CUT words: presses are parsed and clamped, other words are ignored", f
     eq(F.CUT[7].press, 70, "not a self whisper")
     SERVER[30](30, P, 7, "RWFISH", "CUT\t100", P)
     eq(F.CUT[7].press, 70, "another prefix is not ours")
+end)
+
+case("a press counts only while skinning, or just after the cast ends", function()
+    clear()
+    P.casting = nil
+    press(100)
+    eq(F.CUT[7], nil, "no cast: a bare CUT 100 is ignored")
+    P.casting = 133 -- Fireball
+    press(100)
+    eq(F.CUT[7], nil, "another spell's cast does not count")
+    P.casting = 50305 -- Grand Master
+    press(60)
+    eq(F.CUT[7].press, 60, "every rank counts")
+    clear()
+    P.casting = nil
+    HOOKS[5](5, P, { GetEntry = function() return 8618 end })
+    CLOCK = CLOCK + F.K.CAST_GRACE_MS
+    press(90)
+    eq(F.CUT[7].press, 90, "a press in the cast's last moment still lands")
+    F.CUT[7] = nil
+    CLOCK = CLOCK + 1
+    press(90)
+    eq(F.CUT[7], nil, "but not after the grace")
+    HOOKS[4](4, P)
+    eq(F.CAST_END[7], nil, "logout clears the cast time")
 end)
 
 case("logout clears the press", function()
