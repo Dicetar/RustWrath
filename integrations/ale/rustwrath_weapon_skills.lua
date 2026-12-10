@@ -336,9 +336,9 @@ W.SKILLS = {
         clip = "Heavy1Charge", cd_ms = 12000, mv = 0.9, stance = 1, area = { 5, 60 }, poison = 4,
         desc = "Slash through a poisonous mist: +4 poison counter in a 5 yard cone." },
     [59] = { key = "parry", name = "Parry", kind = "common", er_art = 302,
-        groups = set({ "blades-1h", "fists", "dagger" }), clip = "GuardCounter", cd_ms = 6000,
-        mv = 1.3, stance = 1.5, counter = true,
-        desc = "Turn the blow aside and riposte: a counter hit with +50% stance damage." },
+        groups = set({ "blades-1h", "fists", "dagger" }), clip = "Parry", cd_ms = 6000,
+        mv = 0, stance = 1.5, parry = true, cost_scale = 0,
+        desc = "Parry the next blow at no mana cost; the riposte after it deals +50% stance damage." },
     [60] = { key = "hoarfrost-stomp", name = "Hoarfrost Stomp", kind = "named", er_art = 501,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "JumpHeavy", cd_ms = 14000, mv = 0.8, stance = 1.4, area = { 6, 60 },
@@ -578,7 +578,6 @@ W.SKILL_ARTS = {
     -- Ashes whose own clip has no hit and whose damage the server cannot land itself (a parry, a
     -- step, Ashes with no clip in the game's packs): the closest Ash that has one. The bullet Ashes
     -- play their own clip; W.MISSILES lands them.
-    [59] = 4100, -- Parry: Swift Slash, the riposte
     [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
     [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
     [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
@@ -593,6 +592,8 @@ W.SKILL_ARTS = {
 function W.skill_clips(id)
     local s = W.SKILLS[id]
     if not s then return nil end
+    -- The Parry Ash is the Souls parry itself: the kit's Parry row, its window and deflect.
+    if s.parry then return s.clip end
     local art = W.SKILL_ARTS[id] or s.er_art
     if art then return "Skill" .. art .. "," .. s.clip end
     return s.clip
@@ -883,6 +884,17 @@ end
 
 W.cooldowns = {}   -- [player guid low][skill id] = ms the skill is ready again (survives swaps)
 W.buffs = {}       -- [player guid low][skill id] = { ends, damage_pct, stance_pct, holy_share, heal_pct }
+W.parries = {}     -- [player guid low] = { at = ms, id = skill } of the last Parry Ash press
+W.PARRY_ASH_MS = 2000   -- a parry this soon after the Ash's press is the Ash's (the row runs ~1.3 s)
+
+-- The stance multiplier the riposte after this player's parry takes: the Parry Ash's own when
+-- it was pressed in the last W.PARRY_ASH_MS, else 1. rustwrath_souls.lua asks on every parry.
+function W.ash_parry_stance(player, now)
+    local p = W.parries[player:GetGUIDLow()]
+    if not p or now - p.at > W.PARRY_ASH_MS then return 1 end
+    local s = W.SKILLS[p.id]
+    return s and s.stance or 1
+end
 W.POWER_MANA = 0
 W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the reach
 -- A skill lands one hit per striking window of the clip playing it (SKILL_START's 4th field,
@@ -1032,12 +1044,20 @@ function W.on_start(player, state, fields)
     local low = player:GetGUIDLow()
     local cds = W.cooldowns[low]
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
-    local cost, paid = spend_mana(player)
+    local cost, paid = spend_mana(player, skill.cost_scale)
     if not paid then return refuse(player, A, id, "mana") end
     local cd = math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100))
     cds = cds or {}
     W.cooldowns[low] = cds
     cds[id] = now + cd
+    if skill.parry then
+        -- The client plays the Souls parry; its VERDICT parry is the Souls script's. Nothing to
+        -- land here: the press only marks the riposte for W.ash_parry_stance.
+        W.parries[low] = { at = now, id = id }
+        A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
+        trace("%s (%d) started by %d: a parry, %d ms cooldown", skill.name, id, low, cd)
+        return
+    end
     -- A buff applies at once; a skill with a hit (mv > 0, a stance Ash's strike) also opens its
     -- hit, so a skill can have both.
     if skill.buff then apply_buff(player, S, id, skill.buff, now) end
@@ -1460,7 +1480,7 @@ function W.send_catalog(player)
     if type(rw_native_send_row) ~= "function" then return end
     for id = 1, #W.SKILLS do
         local s = W.SKILLS[id]
-        local pose = ((s.buff and s.mv == 0) or W.MISSILES[id]) and "1" or "0"
+        local pose = ((s.buff and s.mv == 0) or W.MISSILES[id] or s.parry) and "1" or "0"
         rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
             { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
             { "stance", s.stance_art and "1" or "0" } })

@@ -102,6 +102,12 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      written `pose` in the kit file. A pose has no contact window and no i-frames, costs nothing,
      and is interruptible throughout. Kit validation and compile accept it, and the importer
      keeps it rather than skipping "an attack without a hit".
+   - The kit's authored `Parry` (a `Dodge`, costing a backstep, window frames 6 to 14) plays the
+     Parry Ash's clip: `Skill302`'s source, so 42000, 42800 or 44800 where the weapon type has its
+     own version. Its timing and window stay authored, because the donor reads no parry window
+     from the TAE. A kit file without the skill table keeps `authored_parry`, and the client
+     plays the rig's `Parry1H`. Skill 59 (the Parry Ash) sends `clip = "Parry"`, so both keys
+     play this row.
    - Some projectile Ashes' strikes charge no stamina in their own rows: Sacred Blade 201, Storm
      Blade 210, Vacuum Slice 220, Sacred Ring of Light 222, Blood Blade 224, and the mists 227
      and 228. The importer gives the first hit of such a strike the weapon's `Heavy1` cost.

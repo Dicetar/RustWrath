@@ -1795,9 +1795,11 @@ local function land_attack(player, state, unit, attack, opts)
     if buff then
         attack = attack * (1 + (tonumber(buff.damage_pct) or 0) / 100)
     end
+    local ash_parry = opts.riposte and m and m.parry_stance or 1
     if opts.riposte and m then
         m.parried_until = nil
         m.parried_by = nil
+        m.parry_stance = nil
     end
     local attunement, phys_mult, elem_share, school = 0, 1, 0, nil
     if not opts.bash and weapon_skills() then
@@ -1867,7 +1869,7 @@ local function land_attack(player, state, unit, attack, opts)
     end
     if m and not m.broken_until and unit:IsAlive() then
         local cost = K.STANCE_PER_MOTION * stance_mv * cleave
-            * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1)
+            * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1) * ash_parry
         if buff and (stance_mv > 1 or skill) then
             cost = cost * (1 + (tonumber(buff.stance_pct) or 0) / 100)
         end
@@ -2941,6 +2943,10 @@ local function resolve_strike(creature, ck, m, now)
         elseif outcome == "parry" then
             m.parried_until = now + K.RIPOSTE_MS
             m.parried_by = strike.victim_key
+            -- The Parry Ash's parry: its riposte takes the Ash's stance multiplier.
+            local Wsk = weapon_skills()
+            local ok, ash = pcall(function() return Wsk and Wsk.ash_parry_stance(victim, now) or 1 end)
+            m.parry_stance = ok and tonumber(ash) or 1
             m.next_at = now + K.PARRY_STAGGER_MS
             creature:PerformEmote(K.EMOTE_ONESHOT_WOUND)
             send(victim, string.format("PARRIED\t%s\t%d", ck, K.RIPOSTE_MS))

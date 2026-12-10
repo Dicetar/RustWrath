@@ -328,6 +328,17 @@ pub fn import_kit(
             });
         }
     }
+    // The parry plays the Parry Ash's own clip (art 302's press, this weapon type's version where
+    // the TAE has one), keeping its authored timing, window and cost.
+    if let Some(clip) = drafts
+        .iter()
+        .find(|draft| draft.name == PARRY_CLIP_ROW)
+        .map(|draft| draft.def.source.clone())
+    {
+        if let Some(parry) = drafts.iter_mut().find(|draft| draft.name == "Parry") {
+            parry.def.source = clip;
+        }
+    }
 
     // Leave out what the engine cannot run, then number what is left.
     drafts.retain(|draft| {
@@ -459,8 +470,13 @@ fn continuations(
     (next_light, next_heavy)
 }
 
+/// The skill row whose clip the parry plays: the Parry Ash's press (Elden Ring art 302).
+const PARRY_CLIP_ROW: &str = "Skill302";
+
 /// The authored parry (ESTIMATE, in 30 fps frames): a 40-frame action whose window is frames 6
-/// to 14, that the dodge can cancel from 24 and anything from 30; it costs a backstep.
+/// to 14, that the dodge can cancel from 24 and anything from 30; it costs a backstep. Its clip is
+/// the Parry Ash's when the kit file has that ([`PARRY_CLIP_ROW`]), else none (`authored_parry`),
+/// and the client plays the rig's own parry.
 fn parry(cost: Milli) -> Draft {
     let frame = Milli::whole;
     Draft {
@@ -1494,6 +1510,7 @@ mod tests {
                 "1, false, 210, 30500",
                 def("Skill210", &hit.replace("stamina: 20.0", "stamina: 0.0")),
             ),
+            ("1, false, 302, 30500", def("Skill302", "")),
             ("1, false, 101, 30300", def("Skill101", hit)),
             ("1, true, 103, 30500", def("Skill103", hit)),
             ("0, false, 103, 30500", def("Skill103", hit)),
@@ -1542,6 +1559,11 @@ mod tests {
         let heavy = kit.action_named("Heavy1").expect("the heavy attack");
         assert_eq!(missile.hits[0].stamina, heavy.hits[0].stamina);
         assert!(missile.hits[0].stamina.0 > 0);
+        // The parry plays the Parry Ash's clip and keeps its own window and kind.
+        let parry = kit.action_named("Parry").expect("the parry");
+        assert_eq!(parry.source, "t100_Skill302");
+        assert_eq!(parry.kind, ActionKind::Dodge);
+        assert_eq!(parry.iframes, Some((Milli::whole(6), Milli::whole(14))));
         // A step with no hit but with i-frames is a dodge, costing a backstep.
         let step = kit.action_named("Skill800Back").expect("a step");
         assert_eq!(step.kind, ActionKind::Dodge);
@@ -1556,7 +1578,7 @@ mod tests {
         }
         // The rest of the kit is unchanged by the table.
         let (plain, _) = import_kit(&sample(), Some(CONSTANTS), &options()).expect("import");
-        assert_eq!(kit.actions.len(), plain.actions.len() + 8);
+        assert_eq!(kit.actions.len(), plain.actions.len() + 9);
         assert!(plain.action_named("Skill100").is_none());
         for action in &plain.actions {
             assert_eq!(
@@ -1837,7 +1859,11 @@ mod tests {
         let (kit, report) = import_kit(&sample(), Some(CONSTANTS), &two_handed).expect("import");
         assert_eq!(kit.label, "Test Blade, two-handed, light load");
         assert_eq!((report.dodges, report.attacks), (10, 1));
-        assert!(kit.action_named("Parry").is_some(), "every grip parries");
+        let parry = kit.action_named("Parry").expect("every grip parries");
+        assert_eq!(
+            parry.source, "authored_parry",
+            "no Parry Ash clip: none of its own"
+        );
         assert_eq!(kit.actions[5].hits[0].stamina, Milli::whole(9));
         assert_eq!(
             kit.actions[5].next_light, None,
