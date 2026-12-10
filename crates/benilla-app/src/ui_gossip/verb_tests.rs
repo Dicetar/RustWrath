@@ -185,18 +185,31 @@ fn a_coded_option_asks_for_its_code_and_sends_it() {
     }
 }
 
-/// A slot whose index is -1 is unused (`0x4e235f`), and only 16 slots exist (`0x4e2343`).
+/// A slot whose index is -1 is unused (`0x4e235f`), and a slot past the message's options sends
+/// nothing. Deviation: the reference stops at 16 slots (`0x4e2343`); a long server menu's 100th
+/// option sends its own wire index.
 #[test]
-fn an_unused_slot_and_a_slot_past_sixteen_send_nothing() {
+fn an_unused_slot_and_a_slot_past_the_list_send_nothing_but_slot_100_sends() {
     let mut c = Client::new(0);
     menu_of(&mut c, vec![option(u32::MAX, false)], true);
     c.sent();
     c.run("SelectGossipOption(1)").unwrap();
     assert!(c.sent().is_empty());
-    menu_of(&mut c, (0..17).map(|i| option(i, false)).collect(), true);
+    menu_of(
+        &mut c,
+        (0..100).map(|i| option(1000 + i, false)).collect(),
+        true,
+    );
     c.sent();
-    c.run("SelectGossipOption(17)").unwrap();
-    assert!(c.sent().is_empty());
+    c.run("SelectGossipOption(101)").unwrap();
+    assert!(c.sent().is_empty(), "past the list");
+    c.run("SelectGossipOption(100)").unwrap();
+    assert_eq!(
+        c.sent(),
+        [format!(
+            "GossipSelectOption {{ guid: {NPC}, option: 1099, code: None }}"
+        )]
+    );
 }
 
 /// The quest rows' selects test only for the active player (`0x4e250b`, `0x4e2657`), not the
