@@ -88,6 +88,19 @@ SENT = {}
 SlashCmdList["RUSTWRATHJUNK"]("")
 SlashCmdList["RUSTWRATHJUNK"]("collect")
 ok("/junk asks the bag window to switch; /junk collect sweeps", RustWrathJunkBag_Request == true and SENT[1] == "COLLECT")
+SENT = {}
+EVENT("PLAYER_ENTERING_WORLD")
+EVENT("BAG_UPDATE", 0) -- a loot: same slot total
+local quiet = #SENT == 1
+GetContainerNumSlots = function(b) return b == 0 and 16 or (b == 1 and 10 or 0) end
+EVENT("BAG_UPDATE", 1) -- a 10-slot bag equipped
+ok("bag swap asks for the listing again, a loot does not", quiet and SENT[1] == "HELLO" and SENT[2] == "HELLO" and #SENT == 2)
+local SOUNDS = {}
+PlaySound = function(n) table.insert(SOUNDS, n) end
+RustWrathJunkBag_Click(1, "LeftButton")
+RustWrathJunkBag_Click(1, "RightButton")
+ok("pick and put down play the grab and drop sounds", SOUNDS[1] == "INTERFACESOUND_CURSORGRABOBJECT"
+    and SOUNDS[2] == "INTERFACESOUND_CURSORDROPOBJECT" and #SOUNDS == 2)
 return table.concat(out, "\n")
 '''
 out = rt.execute(test)

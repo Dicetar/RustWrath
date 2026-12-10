@@ -126,10 +126,29 @@
         local listener = CreateFrame("Frame")
         listener:RegisterEvent("CHAT_MSG_ADDON")
         listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+        listener:RegisterEvent("BAG_UPDATE")
+        -- The Junk Bag has as many slots as the bags: a bag swapped for a bigger or smaller one
+        -- asks for the listing again (BAG_UPDATE fires on every loot too, so only on a change).
+        local bag_slots = nil
+        local function total_bag_slots()
+            local n = 0
+            for b = 0, (NUM_BAG_FRAMES or 4) do
+                n = n + (GetContainerNumSlots(b) or 0)
+            end
+            return n
+        end
         listener:SetScript("OnEvent", function(_, ev, prefix, msg)
             ev = ev or event
             if ev == "PLAYER_ENTERING_WORLD" then
+                bag_slots = total_bag_slots()
                 send("HELLO")
+                return
+            elseif ev == "BAG_UPDATE" then
+                local n = total_bag_slots()
+                if bag_slots and n ~= bag_slots then
+                    send("HELLO")
+                end
+                bag_slots = n
                 return
             end
             prefix = prefix or arg1
@@ -292,6 +311,7 @@
             GameTooltip:SetText("Junk Bag")
             GameTooltip:AddLine(string.format("%d/%d slots. Click to switch between your bags and the Junk Bag.",
                 n, J.cap), 1, 1, 1, 1)
+            GameTooltip:AddLine("Right-click an item to take it out, or to sell it at a vendor.", 0.62, 0.62, 0.62, 1)
             GameTooltip:Show()
         end
 

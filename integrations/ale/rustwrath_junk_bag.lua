@@ -571,7 +571,7 @@ local function withdraw(player, slot)
         mark_dirty(player)
     end
     if got == 0 then
-        err(player, "Your bags are full.")
+        err(player, "Inventory is full.") -- the game's own ERR_INV_FULL
     end
     return got
 end
