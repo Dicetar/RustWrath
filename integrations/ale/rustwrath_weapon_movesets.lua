@@ -719,6 +719,8 @@ local function on_kill(_, player, killed)
     if chance > 0 and math.random() < chance then
         if player:AddItem(STONE, 1) then
             say(player, "you found a Moveset Stone.")
+        else
+            say(player, "a Moveset Stone dropped, but your bags are full.")
         end
     end
 end

@@ -472,15 +472,14 @@ mod tests {
         assert!(data.maker.is_none());
     }
 
-    /// A weapon's moveset and move picks arrive by item guid and ask the kit to reload.
+    /// A weapon's moveset and move picks arrive by item guid (the kit reload rule is tested in
+    /// `weapon_traits`).
     #[test]
     fn weapon_traits_rows_name_the_moveset_and_picks() {
         let row =
             parse("RWROW\tweapon_traits\t920011\tmoveset=rapier\tmoves=Light2:Light4\tskill=7")
                 .expect("a row");
-        crate::weapon_traits::take_changed();
         assert!(apply(&mut World::new(), &row));
-        assert!(crate::weapon_traits::take_changed(), "the kit reloads");
         let traits = crate::weapon_traits::traits(920_011).expect("stored");
         assert_eq!(traits.moveset, "rapier");
         assert_eq!(

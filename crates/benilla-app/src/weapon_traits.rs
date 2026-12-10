@@ -56,16 +56,33 @@ pub(crate) fn parse_moves(text: &str) -> Vec<(String, String)> {
 }
 
 static TRAITS: Mutex<BTreeMap<u32, WeaponTraits>> = Mutex::new(BTreeMap::new());
-/// Set by every stored row; the kit selection reloads on it ([`take_changed`]).
+/// Set when a wielded item's row changes; the kit selection reloads on it ([`take_changed`]).
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Store an item's traits (`guid` is the item guid low).
+/// Flags a kit reload only when a wielded item's traits really changed: the login sweep sends a
+/// row for every weapon in the bags and bank, and those need no reload. A row that comes before
+/// the hands are known is picked up by [`set_wielded`]'s own change.
 pub(crate) fn set_traits(guid: u32, traits: WeaponTraits) {
-    TRAITS
+    let old = TRAITS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(guid, traits);
-    CHANGED.store(true, Ordering::Release);
+        .insert(guid, traits.clone());
+    if needs_reload(guid, wielded(), old.as_ref(), &traits) {
+        CHANGED.store(true, Ordering::Release);
+    }
+}
+
+/// Whether a row for `guid` changes what the hands swing: the item is wielded and its traits
+/// differ from the stored ones.
+fn needs_reload(
+    guid: u32,
+    (main, off): (u64, u64),
+    old: Option<&WeaponTraits>,
+    new: &WeaponTraits,
+) -> bool {
+    let in_hand = guid != 0 && (main as u32 == guid || off as u32 == guid);
+    in_hand && old != Some(new)
 }
 
 /// The traits of the item `guid` (its low part is the key).
@@ -96,7 +113,7 @@ pub(crate) fn wielded() -> (u64, u64) {
     *WIELDED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether a row arrived since the last call.
+/// Whether a wielded item's row changed since the last call.
 pub(crate) fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::AcqRel)
 }
@@ -321,6 +338,30 @@ end
             ],
         );
         assert_eq!(out, kit());
+    }
+
+    #[test]
+    fn only_a_changed_wielded_row_reloads_the_kit() {
+        let rapier = WeaponTraits::from_fields([("moveset", "rapier"), ("moves", "")]);
+        let picked = WeaponTraits::from_fields([("moveset", "rapier"), ("moves", "Light1:Light2")]);
+        let hands = (0x4000_0000_0000_0007, 9);
+        assert!(
+            needs_reload(7, hands, None, &rapier),
+            "first row for the main hand"
+        );
+        assert!(
+            needs_reload(9, hands, Some(&rapier), &picked),
+            "off hand picks changed"
+        );
+        assert!(
+            !needs_reload(7, hands, Some(&rapier), &rapier),
+            "same row again"
+        );
+        assert!(
+            !needs_reload(8, hands, None, &rapier),
+            "a weapon in the bags"
+        );
+        assert!(!needs_reload(0, (0, 0), None, &rapier), "empty hands");
     }
 
     #[test]

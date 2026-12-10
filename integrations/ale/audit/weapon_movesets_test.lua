@@ -240,6 +240,15 @@ local types = 0
 for _, m in ipairs(MENU) do if m.sender == 2 then types = types + 1 end end
 check(types == 1, "dagger offers one type")
 
+-- An elite's stone with full bags says so instead of vanishing quietly.
+local said, real_random = nil, math.random
+player.AddItem = function() return nil end
+player.SendBroadcastMessage = function(_, text) said = text end
+math.random = function() return 0 end
+EVENTS[7](7, player, { IsElite = function() return true end, GetGUID = function() return 1 end })
+math.random = real_random
+check(said and said:find("bags are full", 1, true), "full bags: the drop is announced")
+
 if fails == 0 then
     print("weapon_movesets_test: all passed")
 else
