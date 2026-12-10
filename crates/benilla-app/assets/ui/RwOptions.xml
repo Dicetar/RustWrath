@@ -1,0 +1,404 @@
+<Ui>
+    <!--
+        RustWrath's options window: it takes the place of the stock Interface Options window
+        (design: docs/superpowers/specs/2026-12-10-ui-rewrite-design.md, step 2). One window on
+        the kit (RwKit.xml): a category tree at the left, a search box over it, the chosen page
+        at the right, Defaults for the page, and a window scale.
+
+        The pages are the stock ones. Every stock or addon options page is a frame the stock
+        window parents into its own container (InterfaceOptionsList_DisplayPanel); this window
+        parents the same frame into its container instead, so each control keeps its own stock
+        script: its CVar, its dependents, its dropdown. What this window adds is the frame, the
+        tree, and a search over every page's control labels that opens the page and marks the
+        control.
+
+        - Opening: the stock window's OnShow is hooked; it is hidden again at once and this one
+          shows. InterfaceOptionsFrame_OpenToCategory (addons' "open my options") selects the
+          page here.
+        - A change applies as the stock control applies it. Closing runs every page's `okay`,
+          as the stock Okay button does. There is no Cancel.
+        - Video, Sound and Key Bindings are rows that open their stock windows.
+        - rwUi_stock_options = 1 keeps the stock window (at /reload). An error while this one
+          opens leaves the stock window up for the session and says so in chat.
+    -->
+    <Script><![CDATA[
+        if not RW or not RW.Window or not InterfaceOptionsFrame then
+            return
+        end
+        if RW.Load("stock_options", 0) == 1 then
+            return
+        end
+
+        local NAME = "RustWrathOptionsFrame"
+        local TREE_W, PAGE_W, PAGE_H = 200, 623, 568
+
+        local frame = RW.Window({
+            name = NAME, title = "Options",
+            width = TREE_W + 14 + PAGE_W + 28, height = PAGE_H + 34 + 38 + 14,
+            medallion = "Interface\\Icons\\INV_Misc_Gear_01",
+        })
+        frame:SetFrameStrata("HIGH")
+        local content = frame.content
+
+        local container = CreateFrame("Frame", "RustWrathOptionsPage", content)
+        container:SetWidth(PAGE_W)
+        container:SetHeight(PAGE_H)
+        container:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, 0)
+        RW.Panel(container, "inset")
+
+        -- State ------------------------------------------------------------------------------
+
+        local shown = nil      -- the page in the container
+        local back = nil       -- the frame the stock window would return to (the game menu)
+        local failed = false
+        local tree, index = {}, {}
+        local list
+
+        local function pages()
+            local out = {}
+            for _, set in ipairs({ INTERFACEOPTIONS_FRAMECATEGORIES, INTERFACEOPTIONS_ADDONCATEGORIES }) do
+                if type(set) == "table" then
+                    for _, p in ipairs(set) do
+                        if type(p) == "table" and p.SetParent then
+                            table.insert(out, p)
+                        end
+                    end
+                end
+            end
+            return out
+        end
+
+        local function page_name(p)
+            return tostring(p.name or (p.GetName and p:GetName()) or "?")
+        end
+
+        -- The label a stock control shows: its `<name>Text` or `<name>Label` font string.
+        local function control_label(c)
+            local name = c.GetName and c:GetName()
+            if not name then
+                return nil
+            end
+            local fs = _G[name .. "Text"] or _G[name .. "Label"]
+            local text = fs and fs.GetText and fs:GetText()
+            if text and text ~= "" then
+                return text
+            end
+            return nil
+        end
+
+        local function strip(text)
+            text = string.gsub(text or "", "|c%x%x%x%x%x%x%x%x", "")
+            return (string.gsub(text, "|r", ""))
+        end
+
+        local function open_stock(which)
+            frame:Hide()
+            if which == "video" and VideoOptionsFrame then
+                ShowUIPanel(VideoOptionsFrame)
+            elseif which == "audio" and AudioOptionsFrame then
+                ShowUIPanel(AudioOptionsFrame)
+            elseif which == "keys" then
+                if KeyBindingFrame_LoadUI then
+                    KeyBindingFrame_LoadUI()
+                end
+                if KeyBindingFrame then
+                    ShowUIPanel(KeyBindingFrame)
+                end
+            end
+        end
+
+        -- The tree (headers, pages, the System rows) and the search index (every page and every
+        -- labelled control on it), rebuilt at each open: an addon may have added a page.
+        local function build()
+            tree, index = {}, {}
+            local function group(title, set)
+                if type(set) ~= "table" or #set == 0 then
+                    return
+                end
+                table.insert(tree, { header = title })
+                for _, p in ipairs(set) do
+                    if type(p) == "table" and p.SetParent then
+                        table.insert(tree, { page = p, label = page_name(p), sub = p.parent ~= nil })
+                    end
+                end
+            end
+            group("Gameplay", INTERFACEOPTIONS_FRAMECATEGORIES)
+            group("AddOns", INTERFACEOPTIONS_ADDONCATEGORIES)
+            table.insert(tree, { header = "System" })
+            table.insert(tree, { action = "video", label = VIDEOOPTIONS_MENU or "Video" })
+            table.insert(tree, { action = "audio", label = SOUNDOPTIONS_MENU or "Sound" })
+            table.insert(tree, { action = "keys", label = KEY_BINDINGS or "Key Bindings" })
+            for _, p in ipairs(pages()) do
+                table.insert(index, { page = p, label = page_name(p), found = true })
+                if type(p.controls) == "table" then
+                    for _, c in ipairs(p.controls) do
+                        local text = type(c) == "table" and control_label(c)
+                        if text then
+                            table.insert(index, { page = p, control = c, label = strip(text),
+                                found = true })
+                        end
+                    end
+                end
+            end
+        end
+
+        -- A gold box over a control the search found, for a moment.
+        local mark = CreateFrame("Frame", nil, container)
+        mark:SetFrameStrata("DIALOG")
+        mark:Hide()
+        do
+            local function line()
+                local t = mark:CreateTexture(nil, "OVERLAY")
+                t:SetTexture(RW.Color("gold"))
+                return t
+            end
+            local top, bottom, left, right = line(), line(), line(), line()
+            top:SetPoint("TOPLEFT", mark, "TOPLEFT", 0, 0)
+            top:SetPoint("TOPRIGHT", mark, "TOPRIGHT", 0, 0)
+            top:SetHeight(2)
+            bottom:SetPoint("BOTTOMLEFT", mark, "BOTTOMLEFT", 0, 0)
+            bottom:SetPoint("BOTTOMRIGHT", mark, "BOTTOMRIGHT", 0, 0)
+            bottom:SetHeight(2)
+            left:SetPoint("TOPLEFT", mark, "TOPLEFT", 0, 0)
+            left:SetPoint("BOTTOMLEFT", mark, "BOTTOMLEFT", 0, 0)
+            left:SetWidth(2)
+            right:SetPoint("TOPRIGHT", mark, "TOPRIGHT", 0, 0)
+            right:SetPoint("BOTTOMRIGHT", mark, "BOTTOMRIGHT", 0, 0)
+            right:SetWidth(2)
+        end
+        local mark_left = 0
+        mark:SetScript("OnUpdate", function(_, elapsed)
+            mark_left = mark_left - (elapsed or arg1 or 0)
+            if mark_left <= 0 then
+                mark:Hide()
+            end
+        end)
+
+        local function flash(control)
+            mark:ClearAllPoints()
+            mark:SetPoint("TOPLEFT", control, "TOPLEFT", -4, 4)
+            mark:SetPoint("BOTTOMRIGHT", control, "BOTTOMRIGHT", 4, -4)
+            mark_left = 2.5
+            mark:Show()
+        end
+
+        local function display(page)
+            if shown and shown ~= page then
+                shown:Hide()
+            end
+            mark:Hide()
+            shown = page
+            page:SetParent(container)
+            page:ClearAllPoints()
+            page:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
+            page:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+            page:Show()
+            for _, item in ipairs(tree) do
+                if item.page == page then
+                    list.selected = item
+                end
+            end
+            list:Refresh()
+        end
+
+        -- A page by its frame or by its name, as InterfaceOptionsFrame_OpenToCategory takes it.
+        local function find(what)
+            for _, p in ipairs(pages()) do
+                if p == what or p.name == what then
+                    return p
+                end
+            end
+            return nil
+        end
+
+        -- The tree and the search ---------------------------------------------------------
+
+        local treeBox = CreateFrame("Frame", nil, content)
+        treeBox:SetWidth(TREE_W)
+        treeBox:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -28)
+        treeBox:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 0, 34)
+        RW.Panel(treeBox, "inset")
+
+        list = RW.List(treeBox, {
+            rowHeight = 20,
+            height = PAGE_H - 28,
+            render = function(r, item)
+                local x = 8
+                if item.header then
+                    r.text:SetText(RW.Hex("cream") .. item.header .. "|r")
+                elseif item.found then
+                    r.text:SetText(item.label)
+                    r.right:SetText(item.control and page_name(item.page) or "")
+                else
+                    x = item.sub and 30 or 18
+                    r.text:SetText(RW.Hex("gold") .. item.label .. "|r")
+                end
+                r.text:SetPoint("LEFT", r, "LEFT", x, 0)
+            end,
+            match = function(item, q)
+                return string.find(string.lower(item.label or ""), q, 1, true) ~= nil
+            end,
+            onClick = function(item)
+                if item.header then
+                    list.selected = nil
+                    list:Refresh()
+                elseif item.action then
+                    open_stock(item.action)
+                elseif item.page then
+                    RW.Guard("Options", nil, display, item.page)
+                    if item.control then
+                        RW.Guard("Options", nil, flash, item.control)
+                    end
+                end
+            end,
+        })
+        list:SetPoint("TOPLEFT", treeBox, "TOPLEFT", 3, -3)
+        list:SetPoint("BOTTOMRIGHT", treeBox, "BOTTOMRIGHT", -3, 3)
+
+        local search = RW.Search(content, TREE_W, function(text)
+            if text == "" then
+                list:SetItems(tree)
+                list:SetQuery("")
+            else
+                list:SetItems(index)
+                list:SetQuery(text)
+            end
+        end)
+        search:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -2)
+
+        -- The bottom row ---------------------------------------------------------------------
+
+        local close = RW.Button(content, CLOSE or "Close", "action", 110)
+        close:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 2)
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local defaults = RW.Button(content, DEFAULTS or "Defaults", "plain", 110)
+        defaults:SetPoint("RIGHT", close, "LEFT", -8, 0)
+        defaults:SetScript("OnClick", function()
+            if not shown then
+                return
+            end
+            if type(shown.default) == "function" then
+                RW.Guard("Options", nil, shown.default, shown)
+            end
+            if type(shown.refresh) == "function" then
+                RW.Guard("Options", nil, shown.refresh, shown)
+            end
+        end)
+
+        local scale = RW.Stepper(content, {
+            values = { 0.7, 0.8, 0.9, 1, 1.1, 1.2, 1.3 },
+            labels = { "70%", "80%", "90%", "100%", "110%", "120%", "130%" },
+            width = 70,
+            get = function() return math.floor(frame:GetWindowScale() * 10 + 0.5) / 10 end,
+            set = function(v) frame:SetWindowScale(v) end,
+        })
+        scale:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 44, 3)
+        local scaleLabel = RW.Text(content, "label", "Scale")
+        scaleLabel:SetPoint("BOTTOMLEFT", content, "BOTTOMLEFT", 2, 8)
+
+        -- Opening and closing ------------------------------------------------------------------
+
+        local function open()
+            build()
+            search:SetText("")
+            list:SetItems(tree)
+            list:SetQuery("")
+            -- As the stock window does at its own OnShow: each page reads its settings.
+            for _, p in ipairs(pages()) do
+                if type(p.refresh) == "function" then
+                    pcall(p.refresh, p)
+                end
+            end
+            local first = InterfaceOptionsFramePanelContainer
+                and InterfaceOptionsFramePanelContainer.displayedPanel
+            if not first or not first.SetParent then
+                first = pages()[1]
+            end
+            scale:Refresh()
+            frame:Show()
+            if first then
+                display(first)
+            end
+        end
+
+        frame:SetScript("OnHide", function()
+            mark:Hide()
+            if failed then
+                return
+            end
+            -- As the stock Okay button does: each page keeps what it holds.
+            for _, p in ipairs(pages()) do
+                if type(p.okay) == "function" then
+                    pcall(p.okay, p)
+                end
+            end
+            local to = back
+            back = nil
+            if to and to.Show then
+                pcall(ShowUIPanel, to)
+            end
+        end)
+
+        InterfaceOptionsFrame:HookScript("OnShow", function()
+            if failed then
+                return
+            end
+            local ok, err = pcall(open)
+            if ok then
+                -- The stock window would go back to the game menu when it hides; this one does
+                -- that when it closes.
+                back = InterfaceOptionsFrame.lastFrame
+                InterfaceOptionsFrame.lastFrame = nil
+                InterfaceOptionsFrame:Hide()
+                return
+            end
+            failed = true
+            frame:Hide()
+            if shown and InterfaceOptionsList_DisplayPanel then
+                pcall(InterfaceOptionsList_DisplayPanel, shown)
+            end
+            RW.Say("Options hit an error, so the stock window is back until /reload: "
+                .. tostring(err))
+        end)
+
+        if hooksecurefunc and InterfaceOptionsFrame_OpenToCategory then
+            hooksecurefunc("InterfaceOptionsFrame_OpenToCategory", function(what)
+                if failed or not frame:IsShown() then
+                    return
+                end
+                local page = find(what)
+                if page then
+                    RW.Guard("Options", nil, display, page)
+                end
+            end)
+        end
+
+        SLASH_RUSTWRATHOPTIONS1 = "/rwoptions"
+        SlashCmdList["RUSTWRATHOPTIONS"] = function()
+            if frame:IsShown() then
+                frame:Hide()
+            elseif failed then
+                InterfaceOptionsFrame:Show()
+            else
+                RW.Guard("Options", frame, open)
+            end
+        end
+
+        -- For the tests and a live check: the tree's rows, one a line; then the shown page.
+        function RustWrathOptions_View()
+            local out = {}
+            for _, item in ipairs(list.shown) do
+                table.insert(out, item.header and ("# " .. item.header)
+                    or ((item.action and "> " or "  ") .. tostring(item.label)))
+            end
+            table.insert(out, "page: " .. (shown and page_name(shown) or "none"))
+            return table.concat(out, "\n")
+        end
+
+        function RustWrathOptions_Search(text)
+            search:SetText(text or "")
+            return #list.shown
+        end
+    ]]></Script>
+</Ui>

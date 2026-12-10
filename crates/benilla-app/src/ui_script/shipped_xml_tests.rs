@@ -335,6 +335,74 @@ fn the_kit_and_style_sheet_load_on_wrath() {
     );
 }
 
+/// RustWrath's options window (`RwOptions.xml`) takes the stock Interface Options window's place:
+/// showing the stock window opens ours and hides the stock one, the tree lists the stock pages
+/// under Gameplay and the System rows, a page is parented into our container, and a search over the
+/// control labels narrows the list and comes back to the tree when cleared.
+#[test]
+fn the_options_window_replaces_the_stock_one() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("RwOptions.xml"))
+        .collect();
+    assert!(ours.is_empty(), "RwOptions.xml load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+
+    s.run("InterfaceOptionsFrame:Show()").unwrap();
+    s.resolve();
+    s.tick(0.016);
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathOptionsFrame:IsShown() == 1 and not InterfaceOptionsFrame:IsShown()"
+        )
+        .unwrap(),
+        "ours opens, the stock window is hidden again"
+    );
+    let view = s.eval::<String>("return RustWrathOptions_View()").unwrap();
+    assert!(view.starts_with("# Gameplay\n"), "the tree: {view}");
+    assert!(view.contains("# System\n> "), "the System rows: {view}");
+    assert!(!view.ends_with("page: none"), "a page is shown: {view}");
+    assert!(
+        s.eval::<bool>(
+            "local p = INTERFACEOPTIONS_FRAMECATEGORIES[1] \
+             return p:GetParent() == RustWrathOptionsPage and p:IsShown() == 1"
+        )
+        .unwrap(),
+        "the first stock page sits in our container"
+    );
+
+    // A search over the control labels narrows the list; clearing it is the tree again.
+    let rows = s.eval::<i64>("return RustWrathOptions_Search('')").unwrap();
+    let hits = s
+        .eval::<i64>(
+            "local c = INTERFACEOPTIONS_FRAMECATEGORIES[1].controls[1] \
+             local t = _G[c:GetName() .. 'Text'] or _G[c:GetName() .. 'Label'] \
+             return RustWrathOptions_Search(t:GetText())",
+        )
+        .unwrap();
+    assert!(hits >= 1, "the first control's own label finds it");
+    assert_eq!(
+        s.eval::<i64>("return RustWrathOptions_Search('')").unwrap(),
+        rows
+    );
+
+    s.run("RustWrathOptionsFrame:Hide()").unwrap();
+    s.resolve();
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:#?}",
+        s.errors()
+    );
+}
+
 /// RustWrath's gossip window takes the stock one's place: a menu with a quest, two `-- Header --`
 /// rows and options opens it (the stock frame stays hidden), headers are listed but not counted,
 /// a click and a number key select the server's own index, a fold hides its rows, a search shows
