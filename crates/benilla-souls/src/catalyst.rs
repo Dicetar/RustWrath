@@ -1157,6 +1157,7 @@ pub(super) fn cast_slots(
                 });
             let Some(at) = at else {
                 info!("souls cast: spell {spell_id} needs a place on the ground in sight");
+                bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::NoGround);
                 souls.refused_until = time.elapsed_secs() + REFUSAL_FLASH_SECONDS;
                 return;
             };
@@ -1182,6 +1183,12 @@ pub(super) fn cast_slots(
             let gcd_until = var(GCD_UNTIL, 0.0_f32);
             if let Some(why) = bolt_refusal(&numbers, power, now, ready_at, gcd_until) {
                 info!("souls cast: spell {spell_id} refused as a bolt: {why}");
+                let shown = if why == "not enough power" {
+                    bolts::CastRefusal::NoPower(u32::from(numbers.power_type))
+                } else {
+                    bolts::CastRefusal::NotReady
+                };
+                bolts::show_cast_refusal(&mut commands, shown);
                 souls.refused_until = now + REFUSAL_FLASH_SECONDS;
                 return;
             }
@@ -1196,6 +1203,7 @@ pub(super) fn cast_slots(
             });
             if out_of_reach {
                 info!("souls cast: spell {spell_id} is out of reach");
+                bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::OutOfRange);
                 souls.refused_until = now + REFUSAL_FLASH_SECONDS;
                 return;
             }

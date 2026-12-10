@@ -176,7 +176,7 @@ pub(crate) const CAST_FAIL_KEYS: [&str; 146] = [
 
 /// A spell's power type (`SpellRec+0x7c`) to its NO_POWER key (the reference's table `0x8118dc`);
 /// health is -2.
-fn no_power_key(power_type: u32) -> &'static str {
+pub(crate) fn no_power_key(power_type: u32) -> &'static str {
     match power_type {
         1 => "ERR_OUT_OF_RAGE",
         2 => "ERR_OUT_OF_FOCUS",

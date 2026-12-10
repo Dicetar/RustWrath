@@ -981,6 +981,34 @@ pub fn fly_spell_bolt(
     });
 }
 
+/// Why the Souls mode refused a spell cast on the client, before the server heard of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CastRefusal {
+    /// On its cooldown or the global cooldown.
+    NotReady,
+    /// Short of the spell's power, by its power type.
+    NoPower(u32),
+    /// The aimed unit is past the spell's reach.
+    OutOfRange,
+    /// A ground spell with no place on the ground in sight.
+    NoGround,
+}
+
+/// Show `why` as the stock client shows a refused cast: the red error line and its sound.
+pub fn show_cast_refusal(commands: &mut Commands, why: CastRefusal) {
+    let key = match why {
+        CastRefusal::NotReady => "ERR_SPELL_COOLDOWN",
+        CastRefusal::NoPower(power_type) => crate::ui_action::no_power_key(power_type),
+        CastRefusal::OutOfRange => "SPELL_FAILED_OUT_OF_RANGE",
+        CastRefusal::NoGround => "SPELL_FAILED_LINE_OF_SIGHT",
+    };
+    commands.queue(move |world: &mut World| {
+        if let Some(errors) = world.get_resource::<crate::ui_action::UiErrorKeys>() {
+            errors.push(crate::ui_action::UiError::key(key));
+        }
+    });
+}
+
 /// The spells whose missile a cast bolt borrows when its own spell has none (owner, 2026-12-10:
 /// "for casting spells use default spell projectile"), by `School` index (0 physical, 1 holy,
 /// 2 fire, 3 nature, 4 frost, 5 shadow, 6 arcane), first with a missile wins: the school's

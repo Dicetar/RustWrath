@@ -56,6 +56,7 @@ mod weapon_icon;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct CooldownEvents;
 
+pub(crate) use cast_fail::no_power_key;
 pub(crate) use cast_fail::report_reaches_pop;
 pub(crate) use cast_fail::CAST_FAIL_KEYS;
 pub(crate) use errors::{
