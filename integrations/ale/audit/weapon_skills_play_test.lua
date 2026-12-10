@@ -726,7 +726,7 @@ fresh()
 ROWS[501] = { skill = 76 }
 player.IsAlive = function() return false end
 send("SKILL_START\t76\tmain\t1")
-assert(last_reply() == "SKILL\t76\tNO\tbusy" and POWER0 == 900, "a dead player's skill is refused free")
+assert(last_reply() == "SKILL\t76\tNO\tdead" and POWER0 == 900, "a dead player's skill is refused free")
 player.IsAlive = function() return true end
 -- A frost skill's hit flashes frost on the unit struck (it casts the visual on itself).
 local FLASHES = {}
@@ -872,5 +872,12 @@ W.on_start = function() error("start boom") end
 send("SKILL_START\t1\tmain")
 assert(find(LOG, function(l) return l:find("start boom", 1, true) end), "the failure is traced")
 W.on_start = on_start
+
+-- Logout drops the buffs, parry press and glow timers login cannot show again; cooldowns stay.
+W.buffs[42], W.parries[42], W.glow_end[42] = { [10] = { ends = NOW + 15000 } }, { at = NOW, id = 9 }, { [1] = NOW }
+W.cooldowns[42] = { [10] = NOW + 5000 }
+W.on_logout(player)
+assert(W.buffs[42] == nil and W.parries[42] == nil and W.glow_end[42] == nil, "logout clears them")
+assert(W.cooldowns[42] and W.cooldowns[42][10], "cooldowns survive a relog")
 
 print("weapon skills play: all ok")

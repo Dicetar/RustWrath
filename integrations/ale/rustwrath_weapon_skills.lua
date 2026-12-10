@@ -2483,10 +2483,14 @@ if type(PerformIngameSpawn) == "function" and type(WorldDBQuery) == "function" t
     CreateLuaEvent(guarded("stone-lore placing", place_lore), 10000, 0)
 end
 
-RegisterPlayerEvent(EV_LOGOUT, function(_, player)
-    PENDING[player:GetGUIDLow()] = nil
-    LORE[player:GetGUIDLow()] = nil
-end)
+-- Logout ends what login cannot show again: a buff whose glow login strips, a parry press, glow
+-- timers. Cooldowns stay (a relog is no reset).
+function W.on_logout(player)
+    local low = player:GetGUIDLow()
+    PENDING[low], LORE[low] = nil, nil
+    W.buffs[low], W.parries[low], W.glow_end[low] = nil, nil, nil
+end
+RegisterPlayerEvent(EV_LOGOUT, function(_, player) W.on_logout(player) end)
 if type(RegisterItemEvent) == "function" then
     -- A second after load, so the rw_native bridge is there to load the item rows live.
     CreateLuaEvent(guarded("stones", start_stones), 1000, 1)
