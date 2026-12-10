@@ -331,6 +331,7 @@ K.EQUIP_TIERS = {
 -- Overloaded, the run is this share of the run speed (ER's overloaded walk; a walk is ~0.36).
 K.OVERLOAD_RATE = 0.4
 K.EQUIP_TIER_NAMES = { light = "Light", medium = "Medium", heavy = "Heavy", overloaded = "Overloaded" }
+K.EQUIP_SAY_GAP_MS = 8000        -- the shortest gap between two equip load chat lines
 K.EQUIP_TIER_NOTES = {
     light = ". Fast roll, stamina regenerates 50% faster.",
     medium = ". Normal roll and stamina regeneration.",
@@ -2159,9 +2160,12 @@ local function send_load(player, state, force)
         send(player, text)
     end
     -- A chat line when the tier changes (and when Souls mode turns on): the client's HUD has no
-    -- text, so this is where the percent and the tier are read.
-    if state.load_tier ~= load.tier then
+    -- text, so this is where the percent and the tier are read. At most one a K.EQUIP_SAY_GAP_MS:
+    -- a weapon swap back and forth across a tier line says the first change at once and the tier
+    -- it settled on after the gap, not a line a swap (the HUD's meter follows every change).
+    if state.load_tier ~= load.tier and now_ms() >= (state.load_said_until or 0) then
         state.load_tier = load.tier
+        state.load_said_until = now_ms() + K.EQUIP_SAY_GAP_MS
         player:SendBroadcastMessage(string.format(
             "|cffd0a060Equip load:|r %s, %d%% (%.1f of %.1f)%s", K.EQUIP_TIER_NAMES[load.tier],
             load.percent, load.weight, load.capacity, K.EQUIP_TIER_NOTES[load.tier]))

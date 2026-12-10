@@ -674,6 +674,34 @@ dress(1, weapon(10), nil, nil)
 tick()
 assert(SPEED == 7 and BACK == 4.5, "the run is restored: " .. SPEED .. " " .. BACK)
 
+-- The chat line: a weapon swap back and forth across a tier line says the first change at once,
+-- then nothing until the gap is up, then the tier it settled on.
+local SAID = {}
+player.SendBroadcastMessage = function(_, text) SAID[#SAID + 1] = text end
+STA = 1000
+NOW = NOW + 10000
+tick()                                             -- the light tier above is said, if pending
+NOW = NOW + 10000
+SAID = {}
+dress(4, weapon(7), armour(6), weapon(16))         -- heavy
+tick()
+assert(#SAID == 1 and SAID[1]:find("Heavy", 1, true), "the first change is said at once")
+for _ = 1, 3 do
+    dress(1, weapon(10), nil, nil)                 -- light
+    tick()
+    dress(4, weapon(7), armour(6), weapon(16))     -- heavy
+    tick()
+end
+dress(1, weapon(10), nil, nil)
+tick()
+assert(#SAID == 1, "swaps inside the gap say nothing: " .. #SAID)
+NOW = NOW + 8000
+tick()
+assert(#SAID == 2 and SAID[2]:find("Light", 1, true), "the settled tier is said after the gap")
+NOW = NOW + 8000
+tick()
+assert(#SAID == 2, "an unchanged tier is not said again")
+
 -- A dodge's start (SWING) is the core's roll; a roll attack or a swing is not.
 rolls = ROLLS
 for _, action in ipairs({ "RollFront", "LightRollBack", "MediumRollLeft", "Backstep" }) do
