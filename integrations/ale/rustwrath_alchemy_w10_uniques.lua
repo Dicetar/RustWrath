@@ -1332,7 +1332,7 @@ local function moth(u, s, d, gentle)
                 local maxp = v:GetMaxPower(0) or 0
                 if maxp > 0 then
                     local p = v:GetPower(0) or 0
-                    v:SetPower(0, math.max(0, p - math.floor(maxp * 0.03 * cur.s)))
+                    v:SetPower(math.max(0, p - math.floor(maxp * 0.03 * cur.s)), 0)
                 end
             end
         end
