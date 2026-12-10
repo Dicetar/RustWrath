@@ -361,6 +361,7 @@ local CROMI_SAME_YARDS = 3
 local CROMI_GONE_S = 30 * 24 * 3600
 local SPAWN_CREATURE = 1
 local CREATURE_EVENT_ON_ADD = 36
+local CREATURE_EVENT_ON_AIUPDATE = 7
 local CROMI_SPOTS = {
     { map = 0, x = -8883.07, y = 649.73, z = 95.99, o = 5.070 },  -- Stormwind, Trade District street
     { map = 1, x = 1653.69, y = -4438.01, z = 17.48, o = 5.585 }, -- Orgrimmar, Valley of Strength
@@ -382,6 +383,8 @@ end
 local function despawn_cromi(creature)
     if creature.SetRespawnDelay then
         pcall(creature.SetRespawnDelay, creature, CROMI_GONE_S)
+    else
+        log("no SetRespawnDelay: a stray Cromi comes back after its respawn time until a restart")
     end
     pcall(creature.DespawnOrUnsummon, creature, 0)
 end
@@ -430,13 +433,31 @@ local function remove_stray_cromi()
     until not q:NextRow()
 end
 
--- A stray Cromi whose grid loads later (its spawn is still in memory until a restart) goes too.
-RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_ADD, function(_, creature)
-    if at_cromi_spot(creature:GetMapId(), creature:GetX(), creature:GetY()) then
+-- Every live Cromi is judged on its first AI update, whatever its guid: one in the world before this
+-- script loaded (the old inn spawns, which respawn from memory every 5 minutes until a restart) as
+-- well as one whose grid loads later. At a spot she is dressed; anywhere else she is despawned for a
+-- month. A respawn is a new add and is judged again.
+local cromi_judged = {}
+local function judge_cromi(creature)
+    local key = tostring(creature:GetGUID())
+    if cromi_judged[key] then
+        return
+    end
+    cromi_judged[key] = true
+    local map, x, y = creature:GetMapId(), creature:GetX(), creature:GetY()
+    if at_cromi_spot(map, x, y) then
         dress_cromi(creature)
     else
-        creature:RegisterEvent(function(_, _, _, c) despawn_cromi(c) end, 100, 1)
+        log("stray Cromi on map %d at %.1f %.1f despawned", map, x, y)
+        despawn_cromi(creature)
     end
+end
+
+RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_ADD, function(_, creature)
+    cromi_judged[tostring(creature:GetGUID())] = nil
+end)
+RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_AIUPDATE, function(_, creature)
+    judge_cromi(creature)
 end)
 
 local function place_cromi()
