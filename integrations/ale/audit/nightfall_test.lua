@@ -1,0 +1,394 @@
+-- Mock-world test for rustwrath_nightfall.lua: the rules, opening, arrival, the meter, the Nightlord,
+-- the cache, deaths, abandoning, a reload and the Sigil hooks. Run:
+--   python run_lua_test.py nightfall_test.lua ../rustwrath_nightfall.lua
+local LOG, EVENTS, TICKS, ONCE, GO_GOSSIP, PL_GOSSIP = {}, {}, {}, {}, {}, {}
+local NOW = 100000
+function PrintInfo(s) LOG[#LOG + 1] = s end
+function GetCurrTime() return NOW end
+function RegisterPlayerEvent(ev, fn) EVENTS["p" .. ev] = fn end
+function RegisterServerEvent(ev, fn) EVENTS["s" .. ev] = fn end
+function RegisterGameObjectGossipEvent(entry, ev, fn) GO_GOSSIP[entry .. ":" .. ev] = fn end
+function RegisterPlayerGossipEvent(menu, ev, fn) PL_GOSSIP[menu .. ":" .. ev] = fn end
+function CreateLuaEvent(fn, ms, times)
+    if times == 1 then ONCE[#ONCE + 1] = fn else TICKS[#TICKS + 1] = fn end
+end
+local function run_once()
+    local list = ONCE
+    ONCE = {}
+    for _, fn in ipairs(list) do fn() end
+end
+
+local function result(rows)
+    if not rows or #rows == 0 then return nil end
+    local i = 1
+    local q = {}
+    local function col(c) return rows[i][c + 1] end
+    q.GetUInt32 = function(_, c) return col(c) end
+    q.GetFloat = q.GetUInt32
+    q.GetString = function(_, c) return tostring(col(c)) end
+    q.NextRow = function() i = i + 1; return i <= #rows end
+    return q
+end
+local BEST, RUNROWS, CX = {}, {}, {}
+function CharDBQuery(sql)
+    if sql:find("FROM `rw_nightfall_run`") then
+        return result(RUNROWS)
+    end
+    local g = sql:match("`guid` = (%d+)")
+    if g and BEST[tonumber(g)] then
+        return result({ { BEST[tonumber(g)] } })
+    end
+    return nil
+end
+function CharDBExecute(sql) CX[#CX + 1] = sql end
+local function cx(pattern)
+    for _, s in ipairs(CX) do if s:find(pattern) then return s end end
+end
+function WorldDBQuery(sql)
+    if sql:find("FROM `creature` WHERE `id1` IN") then
+        return result({ { 0, 0, 0, 0, 0 } })
+    elseif sql:find("areatrigger_teleport") then
+        return result({ { 500, 600, 10, 1 } })
+    end
+    return nil
+end
+function GetItemTemplate() return true end
+local MAILS = {}
+function SendMail(...) MAILS[#MAILS + 1] = { ... } end
+local SPAWNED_GO = {}
+function PerformIngameSpawn(...) SPAWNED_GO[#SPAWNED_GO + 1] = { ... }; return {} end
+
+-- Creatures: the world's alive and dead lists, as GetCreaturesInRange sees them.
+local ALIVE, DEAD, WORLD = {}, {}, {}
+local function make_creature(guid, entry, level, opts)
+    opts = opts or {}
+    local c = { guid = guid, entry = entry, level = level, max = 1000, health = 1000, alive = true,
+        boss = opts.boss, rank = opts.rank or 1, combat = false }
+    setmetatable(c, { __index = {
+        GetGUID = function(s) return s.guid end, GetEntry = function(s) return s.entry end,
+        GetLevel = function(s) return s.level end, GetName = function(s) return "Mob" .. s.entry end,
+        IsAlive = function(s) return s.alive end, IsInCombat = function(s) return s.combat end,
+        GetMaxHealth = function(s) return s.max end, SetMaxHealth = function(s, v) s.max = v end,
+        GetHealth = function(s) return s.health end, SetHealth = function(s, v) s.health = v end,
+        IsDungeonBoss = function(s) return s.boss == true end, IsWorldBoss = function() return false end,
+        GetRank = function(s) return s.rank end, GetCreatureType = function() return 7 end,
+        GetNPCFlags = function() return 0 end,
+        DespawnOrUnsummon = function(s) s.despawned = true end,
+    } })
+    WORLD[guid] = c
+    return c
+end
+local function kill(c)
+    c.alive = false
+    for i, a in ipairs(ALIVE) do if a == c then table.remove(ALIVE, i) break end end
+    DEAD[#DEAD + 1] = c
+end
+function GetMapById() return { GetWorldObject = function(_, g) return WORLD[g] end } end
+
+-- Players.
+local PLAYERS = {}
+local SPAWNS = {}
+local NEXT_GUID = 9000
+local function make_player(low, opts)
+    opts = opts or {}
+    local p = { low = low, guid = 1000 + low, map = 0, inst = 0, x = opts.x or 0, y = 0, z = 0,
+        alive = true, money = 1000000, items = {}, msgs = {}, tele = {}, unbinds = {}, level = opts.level or 30,
+        bot = opts.bot, health = 500, maxh = 1000, gm = opts.gm, instance_for = opts.instance or 7 }
+    setmetatable(p, { __index = {
+        GetGUID = function(s) return s.guid end, GetGUIDLow = function(s) return s.low end,
+        GetName = function(s) return "P" .. s.low end, GetLevel = function(s) return s.level end,
+        GetMapId = function(s) return s.map end, GetInstanceId = function(s) return s.inst end,
+        GetX = function(s) return s.x end, GetY = function(s) return s.y end, GetZ = function(s) return s.z end,
+        GetO = function() return 0 end, IsInWorld = function() return true end,
+        IsAlive = function(s) return s.alive end, IsBot = function(s) return s.bot == true end,
+        IsGM = function(s) return s.gm == true end,
+        GetDistance = function(s, o) return math.abs(s.x - o.x) end,
+        SendBroadcastMessage = function(s, t) s.msgs[#s.msgs + 1] = t end,
+        SendAreaTriggerMessage = function() end,
+        GetCoinage = function(s) return s.money end, ModifyMoney = function(s, c) s.money = s.money + c end,
+        HasItem = function(s, e, n) return (s.items[e] or 0) >= (n or 1) end,
+        RemoveItem = function(s, e, n) s.items[e] = (s.items[e] or 0) - n end,
+        GetItemCount = function(s, e) return s.items[e] or 0 end,
+        AddItem = function(s, e, n)
+            if s.full then return nil end
+            s.items[e] = (s.items[e] or 0) + n
+            return {}
+        end,
+        UnbindInstance = function(s, map) s.unbinds[#s.unbinds + 1] = map end,
+        Teleport = function(s, map, x, y, z)
+            s.tele[#s.tele + 1] = { map, x, y, z }
+            s.map, s.x, s.y, s.z = map, x, y, z
+            s.inst = map == 0 and 0 or s.instance_for
+        end,
+        ResurrectPlayer = function(s, pct) s.alive = true; s.rezzed = pct end,
+        GetMaxHealth = function(s) return s.maxh end, GetHealth = function(s) return s.health end,
+        SetHealth = function(s, v) s.health = v end,
+        GetGroup = function(s) return s.group end,
+        GetRelativePoint = function(s, d) return s.x + d, s.y, s.z end,
+        GetCreaturesInRange = function(_, _, _, _, dead)
+            local src = dead == 2 and DEAD or ALIVE
+            local out = {}
+            for i, c in ipairs(src) do out[i] = c end
+            return out
+        end,
+        SpawnCreature = function(s, entry, x, y, z, o, kind)
+            NEXT_GUID = NEXT_GUID + 1
+            local c = make_creature(NEXT_GUID, entry, 30, { rank = 0 })
+            ALIVE[#ALIVE + 1] = c
+            SPAWNS[#SPAWNS + 1] = { entry = entry, kind = kind, c = c }
+            return c
+        end,
+        GossipClearMenu = function(s) s.menu = {} end,
+        GossipMenuAddItem = function(s, _, text, _, intid) s.menu[#s.menu + 1] = { text = text, intid = intid } end,
+        GossipSendMenu = function() end, GossipComplete = function() end,
+    } })
+    PLAYERS[p.guid] = p
+    return p
+end
+function GetPlayerByGUID(g) return PLAYERS[g] end
+
+-- The other scripts.
+local MODS, PROMOTES = {}, {}
+RUSTWRATH_SOULS = {
+    is_on = function(p) return true end,
+    modify = function(u, name, v) MODS[#MODS + 1] = { u = u, name = name, v = v } ; return true end,
+    mod = function() return nil end,
+}
+local KILLED = {}
+RUSTWRATH_SOULS_BOSSES = {
+    K = { AFFIX_ORDER = { "burning", "frozen", "storm", "vampiric", "warded" } },
+    promoted = {},
+    killed = function(ck) return KILLED[ck] end,
+    promote = function(c, t, o) PROMOTES[#PROMOTES + 1] = { c = c, t = t, o = o } end,
+    give_catalyst = function(p, r) p.cats = (p.cats or 0) + 1 end,
+    give_gear = function(p, k, r, n) p.gear = n end,
+}
+RustWrathCharms = { give_charm = function(p, kind) p.charm = kind; return true end }
+
+-- A scripted random.
+local RANDOM = {}
+local real_random = math.random
+math.random = function(a, b)
+    if #RANDOM > 0 then
+        local v = table.remove(RANDOM, 1)
+        if a == nil then return v end
+        return a + math.floor(v * ((b or a) - a + 0.999))
+    end
+    if a == nil then return real_random() end
+    return real_random(a, b)
+end
+
+-- A run cut short before this load: its Sigil comes back by mail.
+RUNROWS = { { 77, 4, "sigil", 0 } }
+dofile(arg and arg[1] or "rustwrath_nightfall.lua")
+RUNROWS = {}
+local N = RUSTWRATH_NIGHTFALL
+local K = N.K
+assert(#MAILS == 1 and MAILS[1][3] == 77 and MAILS[1][9] == K.SIGIL, "a cut-short run's Sigil is mailed back")
+assert(cx("DELETE FROM `rw_nightfall_run`$"), "the cut-short rows are cleared")
+assert(LOG[#LOG]:find("1 cut%-short runs refunded"), LOG[#LOG])
+
+-- 1. The rules.
+local c, b = N.counts(1); assert(c == 1 and b == 1, "counts(1)")
+c, b = N.counts(3); assert(c == 2 and b == 1, "counts(3)")
+c, b = N.counts(12); assert(c == 4 and b == 3, "counts(12)")
+c, b = N.counts(20); assert(c == 4 and b == 3, "counts(20)")
+for tier = 1, 15 do
+    local m = N.roll_modifiers(tier)
+    local seen = {}
+    for _, k in ipairs(m.curses) do assert(not seen[k], "a curse twice"); seen[k] = true end
+    for _, k in ipairs(m.blessings) do assert(not seen[k], "a blessing twice"); seen[k] = true end
+    local cc, bb = N.counts(tier)
+    assert(#m.curses == cc and #m.blessings == bb, "rolled counts at tier " .. tier)
+end
+assert(math.abs(N.multiplier(10, 4, true) - 2.6) < 1e-9, "multiplier beaten")
+assert(math.abs(N.multiplier(10, 4, false) - 1.56) < 1e-9, "multiplier missed")
+local nb, beat = N.climb(3, 3, 400000, 900000); assert(nb == 5 and beat, "fast clear climbs 2")
+nb, beat = N.climb(3, 3, 600000, 900000); assert(nb == 4 and beat, "clear climbs 1")
+nb, beat = N.climb(5, 2, 1000000, 900000); assert(nb == 5 and not beat, "missed: no climb")
+nb = N.climb(9, 2, 100000, 900000); assert(nb == 9, "never falls")
+assert(N.pick_dungeon(80).min >= 76, "a level-80 dungeon")
+assert(N.pick_dungeon(20).max <= 32, "a level-20 dungeon")
+assert(N.gear_affixes(20) == 5 and N.nightlord_affixes(1) == 1, "caps")
+local f = N.mod_factors({ curses = { "heavy_night" }, blessings = { "ember_heart", "steady_feet" } })
+assert(math.abs(f.regen - 0.875) < 1e-9 and math.abs(f.poise - 1.3) < 1e-9, "modifier factors")
+
+-- 2. The crystal: placed beside the board on the first tick.
+run_once()
+TICKS[1]()
+assert(#SPAWNED_GO == 1 and SPAWNED_GO[1][2] == K.OBELISK, "the crystal is placed")
+
+-- 3. Refusals.
+local opener = make_player(1, { level = 20 })
+BEST[1] = 3
+local offer = { tier = 4, curses = { "heavy_night" }, blessings = { "long_night" } }
+local run, why = N.open(opener, offer)
+assert(not run and why:find("beyond you"), "above the best tier")
+offer.tier = 2
+run, why = N.open(opener, offer)
+assert(not run and why:find("Sigil"), "a Sigil is needed")
+opener.map = 36
+run, why = N.open(opener, { tier = 1, curses = {}, blessings = {} })
+assert(not run and why:find("inside a dungeon"), "not from inside a dungeon")
+opener.map = 0
+
+-- 4. Opening with a party: a bot in reach comes, a friend far away does not.
+local bot = make_player(2, { level = 20, bot = true, x = 10 })
+local far = make_player(3, { level = 20, x = 200 })
+local group = { GetMembers = function() return { opener, bot, far } end,
+    GetLeaderGUID = function() return opener:GetGUID() end }
+opener.group, bot.group, far.group = group, group, group
+opener.items[K.SIGIL] = 1
+run = assert(N.open(opener, offer))
+assert(opener.items[K.SIGIL] == 0, "the Sigil is spent")
+assert(run.members[2] and run.members[2].bot and not run.members[3], "the bot in reach comes, the far one not")
+assert(opener.unbinds[1] == run.map and bot.unbinds[1] == run.map, "saves cleared")
+assert(#opener.tele == 1 and opener.map == run.map, "the opener goes first")
+assert(#bot.tele == 0, "the rest wait for the opener")
+assert(cx("REPLACE INTO `rw_nightfall_run`.*'sigil'"), "the run row")
+run2, why = N.open(opener, offer)
+assert(not run2 and why:find("already"), "one run at a time")
+
+-- 5. Arrival keys the run by the opener's copy; the rest follow; the rules are set.
+TICKS[1]()
+local rk = run.map .. ":7"
+assert(N.runs[rk] == run and run.state == "running", "keyed by the opener's copy")
+assert(#bot.tele == 1 and bot.map == run.map, "the bot follows")
+assert(N.rules[rk] and math.abs(N.rules[rk].health_mult - 1.12) < 1e-9, "health rule for tier 2")
+assert(math.abs(N.damage[rk] - 1.08) < 1e-9, "damage rule for tier 2")
+assert(opener.msgs[#opener.msgs]:find("Night falls"), "told")
+
+-- 6. Creatures are scaled; the curse and blessing set the player's modifiers.
+local mob = make_creature(501, 300, 22)
+ALIVE[#ALIVE + 1] = mob
+NOW = NOW + 2000
+TICKS[1]()
+assert(mob.max == 1120 and N.base_health[tostring(mob.guid)] == 1000, "scaled once, base kept")
+TICKS[1]()
+assert(mob.max == 1120, "not twice")
+local regen
+for _, m in ipairs(MODS) do if m.u == opener and m.name == "regen" then regen = m.v end end
+assert(regen == 70, "Heavy Night: regen 70 % (" .. tostring(regen) .. ")")
+
+-- 7. The meter: an elite corpse is worth 10; a dungeon boss 15; at 100 the Nightlord rises.
+for i = 1, 8 do
+    local m = make_creature(600 + i, 310, 23)
+    KILLED[tostring(m.guid)] = { promoted = "elite" }
+    kill(m)
+end
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.meter == 80, "eight Dread: " .. run.meter)
+assert(not run.nightlord, "not yet")
+local boss = make_creature(700, 320, 25, { boss = true, rank = 3 })
+kill(boss)
+kill(mob)
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.meter == 96, "a dungeon boss and a common one: " .. run.meter)
+local m2 = make_creature(701, 330, 24)
+kill(m2)
+local m3 = make_creature(702, 330, 24)
+kill(m3)
+local m4 = make_creature(703, 330, 24)
+kill(m4)
+local m5 = make_creature(704, 330, 24)
+kill(m5)
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.meter == 100 and run.nightlord, "the Nightlord rises at 100")
+assert(SPAWNS[1].entry == 330, "the highest-level slain entry that was no dungeon boss: " .. SPAWNS[1].entry)
+local pr = PROMOTES[#PROMOTES]
+assert(pr.t == "boss" and pr.o.no_roam and #pr.o.affixes == 1, "a staying Tyrant with tier 2's affixes")
+TICKS[1]()
+assert(#SPAWNS == 1, "only one Nightlord")
+
+-- 8. A death: 30 s on the timer, back at the entrance after 10 s at half health.
+opener.alive = false
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.penalty == 30000, "the death penalty")
+NOW = NOW + 10000
+TICKS[1]()
+assert(opener.alive and opener.rezzed == 50, "raised at half health")
+assert(opener.tele[#opener.tele][2] == 500, "at the entrance")
+
+-- 9. The Nightlord falls: the real player is paid and climbs; the bot gets nothing.
+local lord = SPAWNS[1].c
+kill(lord)
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.state == "done", "done")
+assert(opener.items[K.SIGIL] == 1, "a Sigil in the cache")
+assert(opener.gear == N.gear_affixes(2) and opener.charm and (opener.cats or 0) >= 2, "the cache")
+assert((bot.items[K.SIGIL] or 0) == 0 and not bot.gear, "the bot gets nothing")
+assert(cx("INSERT INTO `rw_nightfall` .*VALUES %(1, 4,"), "a fast clear: best tier 2 -> 4")
+assert(cx("DELETE FROM `rw_nightfall_run` WHERE `opener` = 1"), "the run row is cleared")
+
+-- 10. A minute later everyone is home and the world is as it was.
+NOW = NOW + 60000
+TICKS[1]()
+assert(run.state == "over" and opener.map == 0 and bot.map == 0, "back at the crystal")
+assert(not N.runs[rk] and not N.rules[rk] and not N.damage[rk], "the rules are gone")
+assert(not N.member_of[1] and not N.member_of[2], "free to go again")
+
+-- 11. Two runs at once stay apart; one empty for two minutes is abandoned.
+ALIVE, DEAD = {}, {}
+local a = make_player(11, { level = 70, instance = 21 })
+local b2 = make_player(12, { level = 70, instance = 22 })
+local ra = assert(N.open(a, { tier = 1, curses = {}, blessings = {} }))
+local rb = assert(N.open(b2, { tier = 1, curses = {}, blessings = {} }))
+assert(a.money < 1000000, "tier 1 costs gold")
+TICKS[1]()
+assert(ra.instance == 21 and rb.instance == 22 and ra ~= rb, "two copies")
+local corpse = make_creature(801, 400, 70)
+kill(corpse)
+b2.map = 0 -- b2 leaves; only a sees the corpse
+NOW = NOW + 2000
+TICKS[1]()
+assert(ra.meter == 1 and rb.meter == 0, "kills count for their own run")
+NOW = NOW + K.ABANDON_MS + 2000
+TICKS[1]()
+assert(rb.state == "over" and ra.state == "running", "the empty run is abandoned")
+
+-- 12. A reload: everyone goes back, the run's row stays for the next load to refund.
+local before = #CX
+EVENTS.s16(16)
+assert(ra.state == "over" and a.map == 0, "a reload sends them back")
+for i = before + 1, #CX do
+    assert(not CX[i]:find("DELETE FROM `rw_nightfall_run` WHERE `opener` = 11"), "the row is kept for the refund")
+end
+
+-- 13. Sigil drops and the bounty's Sigil; never to a bot.
+local killer = make_player(20)
+RANDOM = { 0.02 }
+N.on_promoted_kill(killer, "elite")
+assert(killer.items[K.SIGIL] == 1, "Dread at 0.02 drops")
+RANDOM = { 0.04 }
+N.on_promoted_kill(killer, "elite")
+assert(killer.items[K.SIGIL] == 1, "Dread at 0.04 does not")
+RANDOM = { 0.1 }
+N.on_promoted_kill(killer, "boss")
+assert(killer.items[K.SIGIL] == 2, "Tyrant at 0.1 drops")
+N.on_promoted_kill(bot, "boss")
+N.on_bounty_paid(bot)
+assert((bot.items[K.SIGIL] or 0) == 0, "no Sigil for a bot")
+N.on_bounty_paid(killer)
+assert(killer.items[K.SIGIL] == 3, "a Sigil per bounty")
+killer.full = true
+N.on_bounty_paid(killer)
+assert(MAILS[#MAILS][9] == K.SIGIL, "full bags: by mail")
+
+-- 14. The menu: tier 1 and the unlocked tiers; the confirm page shows the roll.
+local shopper = make_player(30, { level = 40 })
+BEST[30] = 3
+GO_GOSSIP[K.OBELISK .. ":1"](1, shopper, {})
+local opens = 0
+for _, it in ipairs(shopper.menu) do if it.intid > K.OPEN then opens = opens + 1 end end
+assert(opens == 3, "tiers 1, 3 and 2 offered: " .. opens)
+PL_GOSSIP[K.MENU .. ":2"](2, shopper, nil, nil, K.OPEN + 3)
+local confirm = false
+for _, it in ipairs(shopper.menu) do if it.intid == K.PAGE_CONFIRM then confirm = true end end
+assert(confirm, "a confirm page")
+
+print("nightfall_test: ok")

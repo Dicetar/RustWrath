@@ -57,6 +57,14 @@ kill meter, a Nightlord at the end and a tier-scaled cache.
 - Modify: `integrations/ale/rustwrath_souls_bounties.lua`: the payout adds a Sigil.
 - Test: `integrations/ale/audit/souls_bosses_test.lua` (extend it).
 
+**Built differently (2026-12-10):** the hooks read one global table, `RUSTWRATH_NIGHTFALL`, so
+they hold whichever script reloads first:
+- `.rules[map:instance]` and `.damage[map:instance]`;
+- `.base_health[ck]`, the creature's pool before the run scaled it, used as the promotion's `max0`;
+- `.on_promoted_kill(killer, tier)` and `.on_bounty_paid(player)`.
+
+Ironhide and Quickened are replaced by Cruel Night. The plan text below is the first draft.
+
 **Interfaces:**
 - Produces:
   - `RUSTWRATH_SOULS_BOSSES.rules`: a table keyed `map .. ":" .. instance`, each value
