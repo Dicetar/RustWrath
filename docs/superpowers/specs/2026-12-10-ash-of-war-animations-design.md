@@ -78,6 +78,12 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      - Loretta's Slash's 3441 has only class rows (301000441, …).
 
      The weapon rule would land on another variation's row, so it is not tried for these judges.
+
+     A weapon with no row for a judge, under either rule, borrows the row of the first weapon (in
+     the donor's `WEAPONS` order) that has one, that is, a weapon type the Ash is native to.
+     Loretta's Slash takes the Short Spear's class row 301600441. Prayerful Strike's judge 2 takes
+     the Greatsword's 100400002, a marker with no motion value. It is no hit on any weapon, so
+     nothing was missing there except the warning.
    - Measured: see [the arts](#the-arts).
 4. **Names and kinds.** The table's step ids and the kit names the importer gives them
    (agreed with the weapon-skills session, which handles the keys for follow-ups and holds):
@@ -124,15 +130,15 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
 `er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
 Paramdex, through that session's `er-ashes.json`. Measured on the owner's files:
-- 93 of the 95 arts are extracted, giving 7,290 steps (both grips). 2000 and 2001 (Dryleaf
+- 93 of the 95 arts are extracted, giving 7,332 steps (both grips). 2000 and 2001 (Dryleaf
   Whirlwind, Wings of the Crucible) have no clip in the loaded packs;
 - 57 arts have a press with a hit, and 36 are poses (bullets, buffs, parries and steps without
   a hit). The 6 stances (110, 111, 114, 115, 4110, 4120) carry `Enter`, `Hold` and `Follow`,
   and 18 strikes carry a `Follow`;
 - `extracted.rs` grows from 3.2 MB to 24.3 MB, and the extract takes about 80 s;
 - every press hits within 2.17 s (the slowest is 653; `K.SKILL_HIT_WINDOW_MS` is 3 s);
-- every hitting step reaches all 26 weapons, except Loretta's Slash (118). It has class rows
-  only for halberds, so it reaches 5 weapons; the others play the skill's fallback clip.
+- every hitting step reaches all 26 weapons. Loretta's Slash (118) gets there through the Short
+  Spear's row (decision 3). There are 7,332 steps, and the extract prints no "no behaviour row".
 
 Ground Slam (506) does its damage through bullets and has no attack event, so 12 Earthshaker
 plays Earthshaker (212) instead (a9e86befb).

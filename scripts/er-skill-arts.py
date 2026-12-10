@@ -173,9 +173,24 @@ def skill_row(src, variation, judge_id):
 
 
 def skill_judge(src, donor_judge):
-    """`Source.judge` with an Ash's judges read from the skill rows, as the donor reads its own."""
+    """`Source.judge` with an Ash's judges read from the skill rows, as the donor reads its own.
+
+    A weapon with no row of its own for a judge borrows the row of the first weapon (in
+    `extract.WEAPONS` order) that has one: a weapon type the Ash is native to. Loretta's Slash has
+    rows only for the polearms (3441: 301600441 for the Short Spear's class, ...). Prayerful Strike's
+    judge 2 exists only for the greatswords, hammers, greataxes and colossal weapons, and is a
+    marker with no motion value."""
+    natives = [src.weapon(row_id)["variation"] for _name, row_id in extract.WEAPONS]
 
     def judge(variation, judge_id):
+        got = own_judge(variation, judge_id)
+        for native in natives:
+            if got is not None:
+                break
+            got = own_judge(native, judge_id)
+        return got
+
+    def own_judge(variation, judge_id):
         if judge_id < SKILL_JUDGE_BASE:
             return donor_judge(variation, judge_id)
         row = skill_row(src, variation, judge_id)
