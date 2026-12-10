@@ -1533,7 +1533,39 @@ impl LandingClip {
         }
         start.1
     }
+
+    /// The landing clip's frame at `elapsed` for a body that touched down at `touchdown` (baked
+    /// frames of the action). The phase map squeezes a short landing hit into a long air hit
+    /// window (a heavy jump's air hit can run 15 frames against the slam's 5), which played the
+    /// slam at a third of its speed. From touchdown the clip plays at least at its own pace and
+    /// rejoins the map when it catches up, so the recovery still ends with the action.
+    fn frame_from(&self, elapsed: f32, touchdown: Option<f32>) -> f32 {
+        let mapped = self.frame(elapsed);
+        match touchdown {
+            Some(at) if elapsed >= at => mapped
+                .max(self.frame(at) + (elapsed - at))
+                .min(self.phases[2].1),
+            _ => mapped,
+        }
+    }
 }
+
+/// The local player's touchdown frame in the running action ([`JUMP_TOUCHDOWN`]), latched the
+/// first frame it is `grounded` at `elapsed`; None while it is in the air.
+fn jump_touchdown(grounded: bool, elapsed: f32) -> Option<f32> {
+    let mut at = benilla_app::live::var(JUMP_TOUCHDOWN, -1.0_f32);
+    if grounded && at < 0.0 {
+        at = elapsed;
+        benilla_app::live::set_var(JUMP_TOUCHDOWN, at);
+    }
+    (at >= 0.0).then_some(at)
+}
+
+/// Live-store name of the baked frame of the local player's running jump attack at which the
+/// body touched down (`f32`, negative before it does): the landing clip plays on from there at
+/// its own pace ([`LandingClip::frame_from`]). Not a [`Retarget`] field, which would be a new
+/// layout for a value the live store can hold.
+const JUMP_TOUCHDOWN: &str = "souls.jump_touchdown";
 
 /// Resolve the companion once per action. A jump without a usable landing clip gives the
 /// grounded pose back to stock when its last air sample has played.
@@ -1572,13 +1604,15 @@ impl GroundClip {
         original: &str,
         elapsed: f32,
         grounded: Option<bool>,
+        touchdown: Option<f32>,
     ) -> Option<(SwingPart, &'a ErClip, f32)> {
         if let Self::Jump(landing) = self {
             let air = clips.clips.get(original);
             let past_air = air.is_none_or(|clip| elapsed >= clip.frames as f32);
             if let (true, Some(land)) = (grounded.unwrap_or(past_air), landing) {
                 if let Some(clip) = clips.clips.get(&land.source) {
-                    return Some((SwingPart::Landing, clip, land.frame(elapsed)));
+                    let frame = land.frame_from(elapsed, touchdown);
+                    return Some((SwingPart::Landing, clip, frame));
                 }
             }
             if grounded != Some(false) && past_air {
@@ -2109,12 +2143,16 @@ pub(super) fn drive_retarget(
                                     end,
                                 })
                             });
+                        benilla_app::live::set_var(JUMP_TOUCHDOWN, -1.0_f32);
                     }
+                    let elapsed = baked_frame(kit, frame);
+                    let touchdown = jump_touchdown(r.grounded, elapsed);
                     let (part, clip, frame) = r.ground_clip.sample(
                         clips,
                         &action.source,
-                        baked_frame(kit, frame),
+                        elapsed,
                         Some(r.grounded),
+                        touchdown,
                     )?;
                     Some((ClipKey::Action(instance, part), frame, false, clip))
                 },
@@ -2277,9 +2315,13 @@ pub(super) fn drive_retarget(
             .filter(|_| matches!(key, ClipKey::Loco(..)))
             .and_then(|carry| {
                 let elapsed = carry.frame(tick);
-                let (_, clip, frame) =
-                    r.ground_clip
-                        .sample(clips, &carry.source, elapsed, Some(r.grounded))?;
+                let (_, clip, frame) = r.ground_clip.sample(
+                    clips,
+                    &carry.source,
+                    elapsed,
+                    Some(r.grounded),
+                    jump_touchdown(r.grounded, elapsed),
+                )?;
                 Some((carry.weight(elapsed), clip, frame))
             });
         if let Some((weight, clip, frame)) = carried {
@@ -2650,7 +2692,7 @@ fn drive_remote_retarget(
             }
             let (part, clip, sample) = state
                 .ground_clip
-                .sample(clips?, &a.source, frame, grounded)?;
+                .sample(clips?, &a.source, frame, grounded, None)?;
             if matches!(state.ground_clip, GroundClip::Jump(_)) {
                 pose_airborne = part == SwingPart::Swing && grounded != Some(true);
             }
@@ -3194,6 +3236,39 @@ mod tests {
             gait_frame(&mut phase, Some(RUN), RUN, 23, 23.0).round(),
             1.0
         );
+    }
+
+    /// The Great Spear's heavy jump: its air hit runs 15 frames (15..30), the slam's 5 (15..20).
+    /// Down at frame 18 the slam plays on at its own pace, not a third of it, and still ends with
+    /// the action; down before the hit, or not down yet, the phase map stands.
+    #[test]
+    fn a_landing_slam_plays_at_its_own_pace() {
+        let land = LandingClip {
+            source: String::new(),
+            phases: [(15., 15.), (30., 20.), (66., 66.)],
+        };
+        assert!(
+            (land.frame(21.) - 17.).abs() < 1e-4,
+            "the map: a third of the pace"
+        );
+        let at = land.frame(18.);
+        assert!(
+            (land.frame_from(21., Some(18.)) - (at + 3.)).abs() < 1e-4,
+            "its own pace"
+        );
+        assert!(land.frame_from(40., Some(18.)) >= land.frame(40.));
+        assert_eq!(land.frame_from(66., Some(18.)), 66., "ends with the action");
+        assert_eq!(
+            land.frame_from(90., Some(18.)),
+            66.,
+            "never past the clip's end"
+        );
+        assert_eq!(
+            land.frame_from(21., None),
+            land.frame(21.),
+            "in the air: the map"
+        );
+        assert_eq!(land.frame_from(10., Some(18.)), land.frame(10.));
     }
 
     #[test]
