@@ -586,12 +586,14 @@ W.SKILL_ARTS = {
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
--- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art) when the
--- skill has a hit; a pose skill keeps its brace.
+-- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art). A pose or
+-- buff skill plays its Ash too (War Cry's roar, Quickstep's step) once the kit carries the press
+-- (er-skill-arts.py writes hitless presses for them); the client reports no hit for a pose, and
+-- a kit without it keeps the brace.
 function W.skill_clips(id)
     local s = W.SKILLS[id]
     if not s then return nil end
-    local art = W.SKILL_ARTS[id] or ((s.mv or 0) > 0 and s.er_art or nil)
+    local art = W.SKILL_ARTS[id] or s.er_art
     if art then return "Skill" .. art .. "," .. s.clip end
     return s.clip
 end
