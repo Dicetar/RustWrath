@@ -280,6 +280,28 @@ NOW = NOW + 3500
 send("SKILL_HIT\t1\t777\t1")
 assert(#CASTS == 0, "past the 3000 ms window")
 
+-- A multi-hit start: 3 windows announced, each lands mv / 3, a 4th lands nothing; the window
+-- grows 1 s per extra window (5000 ms for 3).
+fresh()
+send("SKILL_START\t1\tmain\t3")
+assert(state.skill.hits == 3 and state.skill.window_ms == 5000, "three windows announced")
+local third = math.floor(100 * 1.6 / 3 * W.mana_bonus(89) + 0.5)
+for n = 1, 3 do
+    reset()
+    NOW = NOW + 1200
+    send("SKILL_HIT\t1\t777\t1")
+    assert(#CASTS == 1 and CASTS[1].damage == third,
+        "window " .. n .. " lands a third: " .. third .. " vs " .. tostring(CASTS[1] and CASTS[1].damage))
+end
+reset()
+send("SKILL_HIT\t1\t777\t1")
+assert(#CASTS == 0 and #DEALT == 0, "a fourth window lands nothing")
+send("SKILL_START\t1\tmain")
+assert(last_reply() == "SKILL\t1\tNO\tcooldown", "all hits used: not busy, on cooldown")
+-- An absurd window count is clamped; a missing one is 1.
+assert(W.skill_hits("99") == W.MAX_SKILL_HITS and W.skill_hits(nil) == 1 and W.skill_hits("0") == 1,
+    "window count clamped")
+
 -- Busy: a started skill still waiting for its hit refuses another start.
 fresh()
 ROWS[502] = { skill = 5 }

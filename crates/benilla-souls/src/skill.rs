@@ -3,8 +3,9 @@
 //! the cooldowns and the last refusal, all in the live store ([`benilla_app::live`]) so a patch
 //! keeps them.
 //!
-//! The press ([`super::input`]) sends `SKILL_START` and sets [`ActiveSkill`]; the skill's first
-//! hit window that strikes something ([`super::targets`]) sends `SKILL_HIT` in place of `HIT`;
+//! The press ([`super::input`]) sends `SKILL_START` with its clip's striking windows and sets
+//! [`ActiveSkill`]; each of the skill's hit windows that strikes something ([`super::targets`])
+//! sends `SKILL_HIT` in place of `HIT`, one per window;
 //! the server's `SKILL` reply ([`super::server`]) sets the cooldown or the refusal; the HUD chip
 //! ([`super::hud`]) shows them.
 
@@ -25,16 +26,28 @@ pub(super) const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// The skill's action must be running this soon after its press, or the skill is over: the frame
 /// it starts may not show it running yet.
 const START_GRACE_SECONDS: f32 = 0.25;
-/// The server takes a `SKILL_HIT` this long after its `SKILL_START` at most; a later window of
-/// the skill reports nothing.
+/// The server takes a `SKILL_HIT` this long after its `SKILL_START` at most, plus
+/// [`EXTRA_HIT_SECONDS`] for each striking window past the first; a later window of the skill
+/// reports nothing.
 const HIT_SECONDS: f32 = 3.0;
+const EXTRA_HIT_SECONDS: f32 = 1.0;
+/// The server takes at most this many hits per skill (`W.MAX_SKILL_HITS`).
+pub(super) const MAX_HITS: u32 = 8;
+
+/// How long after its press a skill of `hits` striking windows may still report one.
+fn hit_seconds(hits: u32) -> f32 {
+    HIT_SECONDS + hits.clamp(1, MAX_HITS).saturating_sub(1) as f32 * EXTRA_HIT_SECONDS
+}
 
 benilla_app::live_state! {
     /// A skill pressed and sent (`SKILL_START`): its catalog id, the kit action playing it, when
-    /// it was pressed (app seconds), and whether its hit was reported (or needs none: a pose, or
-    /// a skill the server refused). `instance_started` is the running instance's start tick
-    /// ([`Instance::started`]), latched the first frame the action runs: a later instance of the
-    /// same action (a heavy pressed during a skill that fell back to `Heavy1`) is not the skill.
+    /// it was pressed (app seconds), and whether all its hits were reported (or it needs none: a
+    /// pose, or a skill the server refused). `hits` is how many striking windows its clip has
+    /// (sent with `SKILL_START`), `hits_left` how many of them may still report one; every
+    /// striking window reports its own `SKILL_HIT`. `instance_started` is the running instance's
+    /// start tick ([`Instance::started`]), latched the first frame the action runs: a later
+    /// instance of the same action (a heavy pressed during a skill that fell back to `Heavy1`) is
+    /// not the skill.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(crate) struct ActiveSkill {
         pub(crate) skill_id: u32,
@@ -42,6 +55,8 @@ benilla_app::live_state! {
         pub(crate) instance_started: Option<u64>,
         pub(crate) started_at: f32,
         pub(crate) reported: bool,
+        pub(crate) hits: u32,
+        pub(crate) hits_left: u32,
     }
 }
 
@@ -59,9 +74,9 @@ benilla_app::live_state! {
 /// What a striking hit window of the running action reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SkillReport {
-    /// The skill's first striking window: `SKILL_HIT`.
+    /// One of the skill's striking windows, while it has hits left: `SKILL_HIT`.
     Skill,
-    /// A window of the skill that is not its hit (later windows, a pose, a refused skill, a
+    /// A window of the skill with no hit left (past its windows, a pose, a refused skill, a
     /// window past [`HIT_SECONDS`]): the server lands the skill alone.
     Nothing,
     /// Not the skill: a plain `HIT`.
@@ -81,7 +96,7 @@ pub(crate) fn skill_report(
     if skill.action_id != running.id.0 || skill.instance_started != Some(running.started) {
         return SkillReport::Plain;
     }
-    if skill.reported || now - skill.started_at > HIT_SECONDS {
+    if skill.reported || skill.hits_left == 0 || now - skill.started_at > hit_seconds(skill.hits) {
         SkillReport::Nothing
     } else {
         SkillReport::Skill
@@ -164,11 +179,28 @@ pub(super) fn track(running: Option<Instance>, now: f32) {
     }
 }
 
-/// The skill in flight is spent: its hit was reported, or the server refused it.
+/// The skill in flight is spent: the server refused it, so no window reports a hit.
 pub(super) fn spend(skill_id: u32) {
     if let Some(mut skill) = active().filter(|skill| skill.skill_id == skill_id) {
         skill.reported = true;
         set_active(Some(skill));
+    }
+}
+
+/// One of the skill's hits was reported; the last one spends it.
+pub(super) fn report_one(skill_id: u32) {
+    if let Some(skill) = active().filter(|skill| skill.skill_id == skill_id) {
+        set_active(Some(after_hit(skill)));
+    }
+}
+
+/// `skill` after one of its windows reported its hit.
+pub(crate) fn after_hit(skill: ActiveSkill) -> ActiveSkill {
+    let hits_left = skill.hits_left.saturating_sub(1);
+    ActiveSkill {
+        hits_left,
+        reported: skill.reported || hits_left == 0,
+        ..skill
     }
 }
 
@@ -234,7 +266,44 @@ mod tests {
             instance_started: Some(500),
             started_at: 10.0,
             reported: false,
+            hits: 1,
+            hits_left: 1,
         }
+    }
+
+    /// A clip of three striking windows reports three `SKILL_HIT`s, then nothing; its window is
+    /// a second longer for each window past the first.
+    #[test]
+    fn every_striking_window_reports_its_hit() {
+        let own = instance(116, 500);
+        let mut three = ActiveSkill {
+            hits: 3,
+            hits_left: 3,
+            ..skill()
+        };
+        for window in 1..=3 {
+            assert_eq!(
+                skill_report(Some(&three), own, 10.5),
+                SkillReport::Skill,
+                "window {window}"
+            );
+            three = after_hit(three);
+        }
+        assert!(three.reported && three.hits_left == 0);
+        assert_eq!(skill_report(Some(&three), own, 10.6), SkillReport::Nothing);
+        let fresh = ActiveSkill {
+            hits: 3,
+            hits_left: 3,
+            ..skill()
+        };
+        assert_eq!(
+            skill_report(Some(&fresh), own, 14.5),
+            SkillReport::Skill,
+            "5 s for three windows"
+        );
+        assert_eq!(skill_report(Some(&fresh), own, 15.5), SkillReport::Nothing);
+        assert_eq!(hit_seconds(0), 3.0);
+        assert_eq!(hit_seconds(99), 3.0 + (MAX_HITS - 1) as f32);
     }
 
     /// The skill's own instance reports `SKILL_HIT` once, inside its time; everything else

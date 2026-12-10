@@ -637,13 +637,17 @@ impl SoulsLink {
     }
 
     /// Queue weapon skill `id`'s start (`SKILL_START`), swung with the `hand` weapon's skill: the
-    /// server spends its mana and starts its cooldown, and answers `SKILL`.
-    pub(crate) fn report_skill_start(&mut self, id: u32, hand: Hand) {
+    /// server spends its mana and starts its cooldown, and answers `SKILL`. `windows` is how many
+    /// striking windows the skill's clip has: the server takes that many `SKILL_HIT`s, each with
+    /// its share of the skill's motion value.
+    pub(crate) fn report_skill_start(&mut self, id: u32, hand: Hand, windows: u32) {
         let hand = match hand {
             Hand::Main => "main",
             Hand::Off => "off",
         };
-        self.outbox.push(format!("SKILL_START\t{id}\t{hand}"));
+        let windows = windows.max(1);
+        self.outbox
+            .push(format!("SKILL_START\t{id}\t{hand}\t{windows}"));
     }
 
     /// Queue weapon skill `id`'s hit on `guids` (nearest first, `SKILL_HIT`), in place of the
@@ -1540,16 +1544,18 @@ mod tests {
     #[test]
     fn a_skill_reports_its_start_and_its_hit() {
         let mut link = SoulsLink::default();
-        link.report_skill_start(6, Hand::Main);
-        link.report_skill_start(6, Hand::Off);
+        link.report_skill_start(6, Hand::Main, 1);
+        link.report_skill_start(6, Hand::Off, 3);
+        link.report_skill_start(6, Hand::Main, 0);
         link.report_skill_hit(6, &[42, 7], true);
         link.report_skill_hit(6, &[], false);
         link.report_skill_hit(6, &[5], false);
         assert_eq!(
             link.outbox,
             vec![
-                "SKILL_START\t6\tmain".to_owned(),
-                "SKILL_START\t6\toff".to_owned(),
+                "SKILL_START\t6\tmain\t1".to_owned(),
+                "SKILL_START\t6\toff\t3".to_owned(),
+                "SKILL_START\t6\tmain\t1".to_owned(),
                 "SKILL_HIT\t6\t42,7\t2".to_owned(),
                 "SKILL_HIT\t6\t5\t1".to_owned(),
             ]

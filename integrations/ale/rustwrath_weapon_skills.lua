@@ -855,6 +855,17 @@ W.cooldowns = {}   -- [player guid low][skill id] = ms the skill is ready again 
 W.buffs = {}       -- [player guid low][skill id] = { ends, damage_pct, stance_pct, holy_share, heal_pct }
 W.POWER_MANA = 0
 W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the reach
+-- A skill lands one hit per striking window of the clip playing it (SKILL_START's 4th field,
+-- the clip's window count; 1 when absent), each with mv / windows: the skill's whole motion value
+-- is spread over its swings, so a client claiming more windows gains nothing.
+W.MAX_SKILL_HITS = 8
+W.SKILL_EXTRA_HIT_MS = 1000   -- the hit window grows this much for each window past the first
+
+-- How many hits a SKILL_START announces: its 4th field, clamped to 1..W.MAX_SKILL_HITS.
+function W.skill_hits(field)
+    local n = math.floor(tonumber(field) or 1)
+    return math.max(1, math.min(W.MAX_SKILL_HITS, n))
+end
 W.BURN_SHARE = 0.10           -- a burn deals this share of the skill's element each tick...
 W.BURN_TICK_MS = 1000         -- ...this often, for the element's dot_ms
 W.SLOW_AURA = 31589           -- stock Slow (60 %, 15 s); removed after the skill's slow_ms
@@ -970,7 +981,8 @@ function W.on_start(player, state, fields)
     if not item or not row or tonumber(row.skill) ~= id then return refuse(player, A, id, "weapon") end
     local now = now_ms()
     local pending = state.skill
-    if pending and not pending.hit and now - pending.at <= K.SKILL_HIT_WINDOW_MS then
+    if pending and not pending.hit
+        and now - pending.at <= (pending.window_ms or K.SKILL_HIT_WINDOW_MS) then
         return refuse(player, A, id, "busy")
     end
     local low = player:GetGUIDLow()
@@ -993,8 +1005,10 @@ function W.on_start(player, state, fields)
     -- hit, so a skill can have both.
     if skill.buff then apply_buff(player, S, id, skill.buff, now) end
     if not skill.buff or (skill.mv or 0) > 0 then
+        local hits = W.skill_hits(fields[4])
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
-            hit = false }
+            hit = false, hits = hits, hits_left = hits,
+            window_ms = K.SKILL_HIT_WINDOW_MS + (hits - 1) * W.SKILL_EXTRA_HIT_MS }
     end
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
     trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
@@ -1048,7 +1062,8 @@ function W.area_target(player, u)
     return true
 end
 
--- SKILL_HIT <id> <guid,...> <hands>: one hit per started skill, inside the window, with the same
+-- SKILL_HIT <id> <guid,...> <hands>: one hit per striking window the start announced (mv split
+-- evenly over them), inside the window, with the same
 -- weapon still in that hand. Reported units count within the reach (the skill's radius if
 -- larger) plus slack and inside its arc; an area skill adds the unfriendly units in its area
 -- itself (W.area_target) and has no target cap. A heal buff (Sacred Blade) heals once per swing.
@@ -1059,9 +1074,14 @@ function W.on_hit(player, state, fields)
     local id = tonumber(fields[2])
     local s = state.skill
     local now = now_ms()
-    if not s or s.id ~= id or s.hit or now - s.at > K.SKILL_HIT_WINDOW_MS then return end
-    s.hit = true
+    if not s or s.id ~= id or s.hit or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS) then
+        return
+    end
+    s.hits_left = (s.hits_left or 1) - 1
+    s.hit = s.hits_left <= 0
     local skill = W.SKILLS[id]
+    -- This window's share of the skill's motion value.
+    local mv = (skill.mv or 0) / (s.hits or 1)
     local item, row = hand_item(player, s.hand, K)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         trace("skill %d hit dropped: the weapon changed", id)
@@ -1119,15 +1139,15 @@ function W.on_hit(player, state, fields)
         local m = managed[k]
         local riposte = m and m.parried_until and now < m.parried_until or false
         local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
-        local attack = roll * skill.mv * grip * bonus * counter
+        local attack = roll * mv * grip * bonus * counter
             * (riposte and K.RIPOSTE_MULTIPLIER or 1)
         if m and m.broken_until and now < m.broken_until then
             attack = attack * K.BROKEN_MULTIPLIER
         end
         local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
-            skill.key, k, roll, skill.mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
+            skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
         local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
-            share = share[i], stance_mv = skill.mv, riposte = riposte, note = note, skill = as_skill })
+            share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
         heal = math.max(heal, tonumber(healed) or 0)
         if e and u:IsAlive() then
             if e.dot_ms then

@@ -35,20 +35,23 @@ this note covers the data and the catalogue.
   (BehaviorParam_PC 300000700/701/705/706 "Shared [AOW] Square Off", 300000270..281 and
   301701900..911 Charge Forth, 300000290/295 Stamp (Upward Cut)).
 - About 30 more base-game Ashes are missing the same way (the table below marks them).
-- **Not in any Elden Ring pack.** UXM's Elden Ring list names 14 player packs: c0000, a00_hi/md/lo,
-  a0x..a6x, a9x, dlc01, dlc02. All 14 are in `er-files/chr`. A scan of all of them (2026-12-10)
-  finds no a105, a106, a115 or a271 TAE and no clips under those numbers. (An earlier note named
-  `c0000_a7x`/`a8x`; those packs belong to Dark Souls 1 and 3, not Elden Ring.) Since
-  `swordArtsTypeNew` really is 5/6/15/171 for these arts, the game must pick their animations
-  another way, probably in the player HKS script (`action/script/c0000.hks`) or the
-  behaviour graph (`chr/c0000.behbnd.dcx`). Neither has been unpacked yet.
+- **Corrected (2026-12-10): every Ash's TAE is `a(600 + swordArtsTypeNew)`, ids 40000 and up.**
+  The proof is its attack events. Judge J calls BehaviorParam_PC 300000000 + (J - 3000), the "Shared [AOW] <Ash>"
+  row (Square Off a615: 3700/3701/3705/3706 = 300000700..706; Lion's Claw a600: 3000 = 300000000).
+  **`a(100+t)` is not an Ash.** a172 holds R1 chains 30000..30040 and 305xx/325xx with judges 100..115
+  and 300..315: a weapon moveset's normal and heavy attacks. The earlier `a(100+t)` rule, and the
+  Skill<art> clips built from it, are wrong. All 115 Ashes have clips in a(600+t), own or borrowed
+  through `hkx_from` (Repeating Thrust a609 uses a608's). The per-Ash list is
+  [2026-12-10-ash-of-war-tae-list.md](2026-12-10-ash-of-war-tae-list.md). Ids: 40000 press, 40005
+  the same clip with the next judge, 40001/40010/40020 follow-ups, stances 40050 enter, 40051..53 hold,
+  40060/40070 attacks, steps 4008x. (`c0000_a7x`/`a8x` are Dark Souls packs, not Elden Ring.)
 - **Arts ≥ 1000** are weapon-unique skills, not Ashes, and follow the same rule:
   - 1034 Bloodboon Ritual (Mohgwyn's Sacred Spear) → a334;
   - 1041 Onyx Lords' Repulsion → a341.
 
   Both use anim ids 90100..90332, not 305xx. They have no melee hit events: their damage is
   bullets.
-  - 1171 Dynast's Finesse (Bloody Helice) → a271, which does not exist in any pack (see above). Its behaviour rows are 300602900..908.
+  - 1171 Dynast's Finesse (Bloody Helice) → its clips are in a771 (40000, 40010, 40020), not a271. Its behaviour rows are 300602900..908.
 
 ## Ash list and weapon types
 
@@ -85,9 +88,8 @@ this note covers the data and the catalogue.
 
 ## Owner steps (not done by agents)
 
-1. To chase the missing Ashes: unpack `action/script/c0000.hks` and `chr/c0000.behbnd.dcx`
-   with UXM Selective Unpack (both are in its Elden Ring list) so an agent can trace how the
-   game picks an art's animation. There are no a7x/a8x packs to unpack.
+1. Nothing to unpack: the missing Ashes are in `a(600+t)` (above). The er-skill-anims pipeline
+   needs a second step table for the 40xxx layout.
 2. After the er-skill-anims pipeline lands:
    - run its extract and bake;
    - run `scripts/import-kits.ps1`;

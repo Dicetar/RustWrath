@@ -35,11 +35,13 @@ Client -> server
   SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
-  SKILL_START <skill id> <main|off>   the weapon skill of that hand's weapon starts: the server
+  SKILL_START <skill id> <main|off> [windows]   the weapon skill of that hand's weapon starts
+                                (windows: its clip's striking windows, 1 if absent): the server
                                 checks the weapon's skill, the cooldown and the mana, spends
                                 it, and applies a buff skill at once -> SKILL
   SKILL_HIT <skill id> <guid,guid,...> <hands 1|2>   the started skill's hit window struck
-                                these units; one per start, within K.SKILL_HIT_WINDOW_MS
+                                these units; one per announced window (each mv / windows),
+                                within K.SKILL_HIT_WINDOW_MS + 1 s per extra window
                                 (rustwrath_weapon_skills.lua, W.on_start and W.on_hit)
 
 Server -> client
