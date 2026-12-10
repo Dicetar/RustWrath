@@ -2858,6 +2858,11 @@ local function resolve_strike(creature, ck, m, now)
         weight = weight * (strike.weight or 1)
         -- Every Souls-mode blow, so a telegraphed strike that lands is worth fearing.
         weight = weight * K.SOULS_STRIKE_DAMAGE
+        -- A Nightfall expedition's tier and curses (rustwrath_nightfall.lua), keyed map:instance.
+        local nightfall = RUSTWRATH_NIGHTFALL
+        if nightfall and nightfall.damage then
+            weight = weight * (nightfall.damage[creature:GetMapId() .. ":" .. creature:GetInstanceId()] or 1)
+        end
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
         if outcome == "hit" then
