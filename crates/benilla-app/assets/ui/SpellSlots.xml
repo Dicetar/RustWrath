@@ -9,6 +9,12 @@
         of the Souls stamina bar, while the server says a catalyst is in hand and the slot holds a
         spell. The cycle key (`[live] spell_cycle_key`, T) moves the selection.
 
+        The slots window (`.memorize` at an innkeeper; the server answers `MEMORIZE`): one socket
+        per slot. A spell dragged from the spellbook onto a socket (or a click with one on the
+        cursor) memorizes it there (`SET <slot> <spell>`); right-click empties it (`SET <slot> 0`);
+        a click on a filled socket selects it (`SELECT <slot>`). The server checks every change and
+        answers `SLOTS`.
+
         Written in closures that read neither `this` nor `self`, so it runs in either dialect.
     -->
     <Script><![CDATA[
@@ -75,6 +81,173 @@
             frame:Show()
         end
 
+        -- The slots window -------------------------------------------------------------------
+
+        local SOCKET, GAP, PER_ROW, MAX = 40, 12, 5, 10
+        local WIDTH = PER_ROW * (SOCKET + GAP) - GAP + 56
+        local win = CreateFrame("Frame", "RustWrathSpellSockets", UIParent)
+        win:Hide()
+        win:SetWidth(WIDTH)
+        win:SetHeight(160)
+        win:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+        win:SetFrameStrata("DIALOG")
+        win:SetToplevel(true)
+        win:EnableMouse(true)
+        win:SetMovable(true)
+        win:SetClampedToScreen(true)
+        win:RegisterForDrag("LeftButton")
+        win:SetScript("OnDragStart", function() win:StartMoving() end)
+        win:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
+        win:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathSpellSockets")
+        end
+        local header = win:CreateTexture(nil, "ARTWORK")
+        header:SetTexture("Interface\\DialogFrame\\UI-DialogBox-Header")
+        header:SetWidth(256)
+        header:SetHeight(64)
+        header:SetPoint("TOP", win, "TOP", 0, 12)
+        local title = win:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOP", header, "TOP", 0, -14)
+        title:SetText("Memorized Spells")
+        local close = CreateFrame("Button", "RustWrathSpellSocketsClose", win, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", win, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function() win:Hide() end)
+        local hint = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        hint:SetPoint("BOTTOM", win, "BOTTOM", 0, 22)
+        hint:SetWidth(WIDTH - 40)
+
+        local function say(text)
+            SendAddonMessage("RWCAST", text, "WHISPER", UnitName("player"))
+        end
+
+        -- The spell on the cursor, taken off it; nil when the cursor holds none.
+        local function take_spell()
+            if not GetCursorInfo then
+                return nil
+            end
+            local kind, slot, book = GetCursorInfo()
+            if kind ~= "spell" then
+                return nil
+            end
+            local ok, link = pcall(GetSpellLink, slot, book)
+            local id = ok and link and tonumber(string.match(link, "Hspell:(%d+)"))
+            ClearCursor()
+            return id
+        end
+
+        local sockets = {}
+        local function filled(i)
+            local id = state.spells[i]
+            if id and id ~= 0 then
+                return id
+            end
+            return nil
+        end
+        for i = 1, MAX do
+            local b = CreateFrame("Button", "RustWrathSpellSocket" .. i, win)
+            b:SetWidth(SOCKET)
+            b:SetHeight(SOCKET)
+            local row = math.floor((i - 1) / PER_ROW)
+            local col = (i - 1) - row * PER_ROW
+            b:SetPoint("TOPLEFT", win, "TOPLEFT", 28 + col * (SOCKET + GAP), -40 - row * (SOCKET + GAP))
+            b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            -- The selected socket's gold edge, behind the socket.
+            b.ring = b:CreateTexture(nil, "BACKGROUND")
+            b.ring:SetPoint("TOPLEFT", b, "TOPLEFT", -3, 3)
+            b.ring:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 3, -3)
+            b.ring:SetTexture(1, 0.82, 0, 0.9)
+            local back = b:CreateTexture(nil, "BORDER")
+            back:SetTexture("Interface\\Buttons\\UI-EmptySlot")
+            back:SetWidth(64)
+            back:SetHeight(64)
+            back:SetPoint("CENTER", b, "CENTER", 0, 0)
+            local socket = b:CreateTexture(nil, "ARTWORK")
+            socket:SetTexture("Interface\\ItemSocketingFrame\\UI-EmptySocket-Prismatic")
+            socket:SetAllPoints(b)
+            b.icon = b:CreateTexture(nil, "OVERLAY")
+            b.icon:SetAllPoints(b)
+            b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            local function drop()
+                local id = take_spell()
+                if id then
+                    say("SET\t" .. i .. "\t" .. id)
+                    return true
+                end
+                return false
+            end
+            b:SetScript("OnReceiveDrag", drop)
+            b:SetScript("OnClick", function(_, which)
+                which = which or arg1
+                if drop() then
+                    return
+                end
+                if which == "RightButton" then
+                    if filled(i) then
+                        say("SET\t" .. i .. "\t0")
+                    end
+                elseif filled(i) then
+                    say("SELECT\t" .. i)
+                end
+            end)
+            b:SetScript("OnEnter", function()
+                GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+                local id = filled(i)
+                if id and GameTooltip.SetSpellByID then
+                    GameTooltip:SetSpellByID(id)
+                elseif id then
+                    GameTooltip:SetHyperlink("spell:" .. id)
+                else
+                    GameTooltip:SetText("Empty slot " .. i, 0.8, 0.8, 0.8, 1, 1)
+                end
+                if id then
+                    GameTooltip:AddLine("Click to select it, right-click to empty it.", 0.6, 0.6, 0.6)
+                else
+                    GameTooltip:AddLine("Drag a spell here from your spellbook.", 0.6, 0.6, 0.6)
+                end
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            sockets[i] = b
+        end
+
+        local function refresh_window()
+            if not win:IsShown() then
+                return
+            end
+            for i = 1, MAX do
+                local b = sockets[i]
+                if i <= state.count then
+                    local id = filled(i)
+                    local texture = id and GetSpellTexture(id)
+                    if texture then
+                        b.icon:SetTexture(texture)
+                        b.icon:Show()
+                    else
+                        b.icon:Hide()
+                    end
+                    if i == state.selected and texture then
+                        b.ring:Show()
+                    else
+                        b.ring:Hide()
+                    end
+                    b:Show()
+                else
+                    b:Hide()
+                end
+            end
+            hint:SetText("Drag spells from your spellbook onto the sockets.\n"
+                .. state.count .. " of " .. MAX .. " slots: Memory Stones open more.")
+            local rows = math.max(1, math.ceil(state.count / PER_ROW))
+            win:SetHeight(96 + rows * (SOCKET + GAP))
+        end
+        win:SetScript("OnShow", refresh_window)
+
         local listener = CreateFrame("Frame")
         for _, ev in ipairs({ "CHAT_MSG_ADDON", "SPELL_UPDATE_COOLDOWN", "PLAYER_ENTERING_WORLD" }) do
             listener:RegisterEvent(ev)
@@ -84,9 +257,13 @@
                 if prefix ~= "RWCAST" or not message then
                     return
                 end
+                if message == "MEMORIZE" then
+                    win:Show()
+                end
                 parse(message)
             end
             refresh()
+            refresh_window()
         end)
     ]]></Script>
 </Ui>
