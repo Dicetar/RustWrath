@@ -583,3 +583,11 @@ natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDA
 `CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
 packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
 was run, and live calendar/rune/vehicle checks remain owner-run.
+
+### F05 / ticket 25 — reflected outcome attribution (2026-12-10, Sol)
+
+This source-slice row refines F05 and the combat-log frame row; the fixed denominator is unchanged.
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Reflected spell source identity and name resolution | PARTIAL; source gap closed | `fix/25-reflected-spell-source`, `ui_script/wrath_combat_log_feed.rs`: hitInfo 0x10 attributes GUID/name/type flags to the target, skips original-caster name waits, and preserves split bit 0x8 precedence. Three focused cases added, unrun locally. Reference: preserved 12340 pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a, `HandleSpellNonMeleeDamageLog` 0x006D3840. Owner checks reflected/normal/split log rows, filters/history and one delivery per result. F05 remains PARTIAL. |
