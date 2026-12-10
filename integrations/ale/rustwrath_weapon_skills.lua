@@ -14,7 +14,11 @@ Globals:
     W.expected_stat(level), W.attune_split(player, id), W.skill_cost(max_mana, level),
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
-    W.recent_promoted_kill[player guid low] = os.time() of a promoted kill (filled by the stones)
+    W.K                                   tuning: drop chances, the named window, the traits miss cache
+    W.recent_promoted_kill[player guid low] = os.time() of a boss-tier kill; the first weapon
+                                          looted within K.NAMED_WINDOW_S rolls a named skill
+    W.traits_of(item)                     a weapon's traits row for every hit: group first, misses cached
+    W.area_target(player, unit)           whether an area skill may add the unit itself
     W.status[target guid key] = { blood, poison, at }   blood and poison counters
     W.status_hit(player, unit, attunement_id, cap, add) after each landed hit: counts, bursts
                                                         blood, starts the poison DoT
@@ -72,11 +76,11 @@ end
 
 -- Skills. mv: motion value of the hit (1 = the weapon's roll). stance: multiplier on the stance
 -- damage. area: { radius yards, arc degrees }. element: the skill's own damage on top of the hit:
--- share of the roll as `school`, optional burn (dot_ms) and slow. buff (no hit window): duration,
--- damage_pct, stance_pct (extra stance damage on heavy hits), guard_pct (change to the guard's
--- stamina cost, -50 = half), poise_pct, holy_share of each hit, heal_pct of max health per hit.
--- Other keys: counter (counts as a counter hit), blood / poison (counter added per target hit),
--- knockdown (on a broken stance).
+-- share of the roll as `school`, optional burn (dot_ms) and slow (slow_pct is the stock aura's
+-- own 60 %, W.SLOW_AURA; slow_ms how long it stays). buff (no hit window): duration, damage_pct,
+-- stance_pct (extra stance damage on heavy hits), guard_pct (change to the guard's stamina cost,
+-- -50 = half), poise_pct, holy_share of each hit, heal_pct of max health per swing.
+-- Other keys: counter (counts as a counter hit), blood / poison (counter added per target hit).
 W.SKILLS = {
     [1] = { key = "leaping-strike", name = "Leaping Strike", kind = "common",
         groups = set(ALL_MELEE), clip = "JumpHeavy", cd_ms = 8000, mv = 1.6, stance = 1.5,
@@ -105,8 +109,8 @@ W.SKILLS = {
     [7] = { key = "frost-lunge", name = "Frost Lunge", kind = "named",
         groups = set({ "poles", "blades-1h" }), clip = "RollAttack", cd_ms = 12000, mv = 1,
         stance = 1,
-        element = { school = SCHOOL_FROST, share = 0.8, slow_pct = 40, slow_ms = 4000 },
-        desc = "A freezing thrust: +80% frost and the target is slowed 40% for 4 seconds." },
+        element = { school = SCHOOL_FROST, share = 0.8, slow_pct = 60, slow_ms = 4000 },
+        desc = "A freezing thrust: +80% frost and the target is slowed 60% for 4 seconds." },
     [8] = { key = "thunder-leap", name = "Thunder Leap", kind = "named", groups = set(ALL_MELEE),
         clip = "JumpHeavy", cd_ms = 14000, mv = 1, stance = 1, area = { 6, 360 },
         element = { school = SCHOOL_NATURE, share = 0.9 },
@@ -118,15 +122,15 @@ W.SKILLS = {
     [10] = { key = "sacred-blade", name = "Sacred Blade", kind = "named", groups = set(ALL_MELEE),
         clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
         buff = { ms = 15000, holy_share = 0.20, heal_pct = 2 },
-        desc = "For 15 seconds, +20% of each hit as holy and heal 2% max health per hit." },
+        desc = "For 15 seconds, +20% of each hit as holy and heal 2% max health per swing." },
     [11] = { key = "venom-sweep", name = "Venom Sweep", kind = "named",
         groups = set({ "poles", "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 1,
         stance = 1, area = { 4, 360 }, poison = 3,
         desc = "Sweep within 4 yards, +3 poison counter on each target." },
     [12] = { key = "earthshaker", name = "Earthshaker", kind = "named",
         groups = set({ "blunt-2h", "mace-1h", "axe-2h" }), clip = "JumpHeavy", cd_ms = 16000,
-        mv = 1.3, stance = 2.0, area = { 8, 360 }, knockdown = true,
-        desc = "Slam an 8 yard ring: stance damage doubled, knockdown on a broken stance." },
+        mv = 1.3, stance = 2.0, area = { 8, 360 },
+        desc = "Slam an 8 yard ring: stance damage doubled, so it breaks stance hard." },
     [13] = { key = "charging-rush", name = "Charging Rush", kind = "named",
         groups = set({ "blades-1h", "axe-1h", "mace-1h", "dagger", "held-offhand" }),
         clip = "RunHeavy", cd_ms = 10000, mv = 1.5, stance = 1.75,
@@ -154,9 +158,25 @@ W.STONE_POOLS = {
     ["attunement:10"] = { types = { 1, 7 }, text = "carried by spiders and other beasts, and humanoids" },
 }
 
--- Promoted-kill times (os.time seconds) by player guid low; the stones script fills it.
+-- Tuning.
+--   DROP_ELITE, DROP_BOSS  a named stone's drop chance from a promoted creature
+--                          (rustwrath_souls_bosses.lua) of a non-boss tier (not an escort), and
+--                          of the boss tier; stock elites and escorts drop none
+--   NAMED_WINDOW_S         after a boss-tier kill, the first weapon looted within this long rolls
+--                          a named skill
+--   TRAITS_MISS_MS         a weapon with no traits row is not asked for one again for this long
+local K = {
+    DROP_ELITE = 0.04,
+    DROP_BOSS = 0.25,
+    NAMED_WINDOW_S = 120,
+    TRAITS_MISS_MS = 10000,
+    TRAITS_MISS_MAX = 2000,
+}
+W.K = K
+
+-- Boss-tier kill times (os.time seconds) by player guid low (on_kill fills it; the first looted
+-- weapon's roll clears it).
 W.recent_promoted_kill = {}
-local NAMED_WINDOW_S = 120
 
 -- Formulas ---------------------------------------------------------------------------------
 
@@ -362,11 +382,46 @@ local function souls_api()
     return A, S
 end
 
--- The hand's item and its traits row (nil when either is missing).
-local function hand_item(player, hand, K)
-    local item = player:GetEquippedItemBySlot(hand == "off" and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
+-- A weapon's traits row, or nil, cheap enough for every hit: an item of no weapon group is never
+-- looked up, and a grouped one with no row (the movesets script queries the database on a miss)
+-- is not looked up again for K.TRAITS_MISS_MS. write_row and a new roll clear its miss.
+W.traits_miss = {}   -- [item guid low] = ms the miss expires
+local traits_misses = 0
+
+function W.forget_miss(guid)
+    if guid and W.traits_miss[guid] then
+        W.traits_miss[guid] = nil
+        traits_misses = traits_misses - 1
+    end
+end
+
+function W.traits_of(item)
     if not item or type(rw_weapon_traits) ~= "function" then return nil end
-    return item, rw_weapon_traits(item:GetGUIDLow())
+    if type(rw_weapon_group) == "function" and not rw_weapon_group(item) then return nil end
+    local guid = item:GetGUIDLow()
+    local now = now_ms()
+    local miss = W.traits_miss[guid]
+    if miss and now < miss then return nil end
+    local row = rw_weapon_traits(guid)
+    if row then
+        W.forget_miss(guid)
+    else
+        if not miss then
+            if traits_misses >= K.TRAITS_MISS_MAX then
+                W.traits_miss, traits_misses = {}, 0
+            end
+            traits_misses = traits_misses + 1
+        end
+        W.traits_miss[guid] = now + K.TRAITS_MISS_MS
+    end
+    return row
+end
+
+-- The hand's item and its traits row (nil when either is missing).
+local function hand_item(player, hand, SK)
+    local item = player:GetEquippedItemBySlot(hand == "off" and SK.SLOT_OFFHAND or SK.SLOT_MAINHAND)
+    if not item then return nil end
+    return item, W.traits_of(item)
 end
 
 local function refuse(player, A, id, why)
@@ -490,10 +545,21 @@ local function start_slow(player, unit, ms)
     end, ms, 1)
 end
 
+-- Whether an area skill may add `u` itself (Ruling K): alive, no critter or totem, and hostile to
+-- the player or already in combat (a neutral creature minding its own business is left alone).
+local CREATURE_CRITTER, CREATURE_TOTEM = 8, 11
+function W.area_target(player, u)
+    if not u:IsAlive() then return false end
+    local ctype = u.GetCreatureType and u:GetCreatureType() or nil
+    if ctype == CREATURE_CRITTER or ctype == CREATURE_TOTEM then return false end
+    if not player:IsHostileTo(u) and not u:IsInCombat() then return false end
+    return true
+end
+
 -- SKILL_HIT <id> <guid,...> <hands>: one hit per started skill, inside the window, with the same
 -- weapon still in that hand. Reported units count within the reach (the skill's radius if
 -- larger) plus slack and inside its arc; an area skill adds the unfriendly units in its area
--- itself and has no target cap.
+-- itself (W.area_target) and has no target cap. A heal buff (Sacred Blade) heals once per swing.
 function W.on_hit(player, state, fields)
     local A, S = souls_api()
     if not A then return end
@@ -534,7 +600,8 @@ function W.on_hit(player, state, fields)
     if area then
         for _, u in ipairs(around) do
             local k = tostring(u:GetGUID())
-            if not seen[k] and u:IsAlive() and A.centre_distance(player, u) <= radius and in_arc(u) then
+            if not seen[k] and W.area_target(player, u) and A.centre_distance(player, u) <= radius
+                and in_arc(u) then
                 seen[k] = true
                 units[#units + 1] = u
             end
@@ -554,6 +621,7 @@ function W.on_hit(player, state, fields)
     local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
         poison = skill.poison }
     local e = skill.element
+    local heal = 0
     for i, u in ipairs(units) do
         local k = tostring(u:GetGUID())
         local m = managed[k]
@@ -566,8 +634,9 @@ function W.on_hit(player, state, fields)
         end
         local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
             skill.key, k, roll, skill.mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
-        S.land_attack(player, state, u, attack, { off = off, procs = true, share = share[i],
-            stance_mv = skill.mv, riposte = riposte, note = note, skill = as_skill })
+        local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
+            share = share[i], stance_mv = skill.mv, riposte = riposte, note = note, skill = as_skill })
+        heal = math.max(heal, tonumber(healed) or 0)
         if e and u:IsAlive() then
             if e.dot_ms then
                 start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
@@ -576,6 +645,7 @@ function W.on_hit(player, state, fields)
             if e.slow_ms then start_slow(player, u, e.slow_ms) end
         end
     end
+    if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
     A.unhide(player, state, true)
 end
 
@@ -619,17 +689,15 @@ function W.roll_attunement()
 end
 
 -- Hook: the movesets script calls it before inserting a new row. -----------------------------
+-- Every new weapon rolls here the same way, looted, bought or crafted (the store event rolls it
+-- before anything says where it came from); a boss's forced named skill comes on the loot event.
 
 rw_weapon_traits_on_roll = rw_weapon_traits_on_roll or {}
 rw_weapon_traits_on_roll.weapon_skills = function(player, item, row, origin)
     local group = rw_weapon_group and rw_weapon_group(item)
     if not group then return end
-    local named = false
-    if player and player.GetGUIDLow then
-        local t = W.recent_promoted_kill[player:GetGUIDLow()]
-        named = t ~= nil and os.time() - t <= NAMED_WINDOW_S
-    end
-    row.skill = W.roll_skill(group, named)
+    if item.GetGUIDLow then W.forget_miss(item:GetGUIDLow()) end
+    row.skill = W.roll_skill(group, false)
     row.attunement = W.roll_attunement()
 end
 
@@ -652,22 +720,28 @@ end
 
 -- Rows ----------------------------------------------------------------------------------------
 
-local EV_LOGIN, EV_KILL, EV_LEVEL, EV_EQUIP = 3, 7, 13, 29
+local EV_LOGIN, EV_KILL, EV_LEVEL, EV_EQUIP, EV_LOOT = 3, 7, 13, 29, 32
 local STONE_SKILL, STONE_ATTUNEMENT = 861022, 861023
 local ORIGIN_STONE = 2
-local DROP_ELITE, DROP_PROMOTED = 0.04, 0.25
+
+-- A quoted SQL string of moveset text: the movesets script's own rule (letters, digits, - : ,).
+local function sql_text(text)
+    return "'" .. string.gsub(tostring(text or ""), "[^%w%-:,]", "") .. "'"
+end
 
 -- Writes the row and keeps the movesets script's cached row in step.
 local function write_row(row)
     CharDBExecute(string.format("REPLACE INTO rw_weapon_traits (item_guid, moveset, moves, origin, skill,"
-        .. " attunement) VALUES (%d, '%s', '%s', %d, %d, %d)", row.item_guid, row.moveset or "",
-        row.moves or "", row.origin or 0, row.skill or 0, row.attunement or 0))
+        .. " attunement) VALUES (%d, %s, %s, %d, %d, %d)", row.item_guid, sql_text(row.moveset),
+        sql_text(row.moves), row.origin or 0, row.skill or 0, row.attunement or 0))
+    W.forget_miss(row.item_guid)
     local cached = type(rw_weapon_traits) == "function" and rw_weapon_traits(row.item_guid) or nil
     if cached and cached ~= row then
         cached.moveset, cached.moves, cached.origin = row.moveset, row.moves, row.origin
         cached.skill, cached.attunement = row.skill, row.attunement
     end
 end
+W.write_row = write_row
 
 -- A named stone: kind "skill" or "attunement". Returns the item, nil when it was not added.
 function W.give_named_stone(player, kind, id)
@@ -777,18 +851,34 @@ local function pools_for(ctype)
     return keys
 end
 
+-- The promoted tier of a killed creature ("rare", "elite", "boss", "minion"), or nil. The bosses
+-- script forgets a promotion in its own kill handler and keeps it as the spoils' `promoted`, so
+-- either order of the two handlers finds it.
+local function promoted_tier(killed)
+    local B = RUSTWRATH_SOULS_BOSSES
+    if type(B) ~= "table" then return nil end
+    local ck = tostring(killed:GetGUID())
+    local p = type(B.promoted) == "table" and B.promoted[ck] or nil
+    if type(p) == "table" and p.tier then return p.tier end
+    if type(B.killed) == "function" then
+        local s = B.killed(ck)
+        if type(s) == "table" and s.promoted then return s.promoted end
+    end
+    return nil
+end
+
+-- A named stone's chance from a creature of `tier`: none unpromoted or an escort.
+function W.drop_chance(tier)
+    if tier == "boss" then return K.DROP_BOSS end
+    if tier and tier ~= "minion" then return K.DROP_ELITE end
+    return 0
+end
+
 local function on_kill(_, player, killed)
     if not killed then return end
-    local chance = 0
-    if killed.IsElite and killed:IsElite() then chance = DROP_ELITE end
-    local B = RUSTWRATH_SOULS_BOSSES
-    if B then
-        local ck = tostring(killed:GetGUID())
-        if (B.promoted and B.promoted[ck]) or (type(B.killed) == "function" and B.killed(ck)) then
-            chance = DROP_PROMOTED
-            W.recent_promoted_kill[player:GetGUIDLow()] = os.time()
-        end
-    end
+    local tier = promoted_tier(killed)
+    if tier == "boss" then W.recent_promoted_kill[player:GetGUIDLow()] = os.time() end
+    local chance = W.drop_chance(tier)
     if chance <= 0 or math.random() >= chance then return end
     local keys = pools_for(killed:GetCreatureType())
     if #keys == 0 then return end
@@ -802,6 +892,31 @@ local function on_kill(_, player, killed)
     end
 end
 
+-- Ruling J: the first weapon looted within K.NAMED_WINDOW_S of a boss-tier kill rolls a named
+-- skill (its attunement stays). Only the loot event does this, so a vendor purchase or a craft in
+-- that window rolls as usual. The window closes on that roll.
+local function on_loot(_, player, item)
+    if not item or not player then return end
+    local low = player:GetGUIDLow()
+    local t = W.recent_promoted_kill[low]
+    if not t then return end
+    if os.time() - t > K.NAMED_WINDOW_S then
+        W.recent_promoted_kill[low] = nil
+        return
+    end
+    local group = type(rw_weapon_group) == "function" and rw_weapon_group(item)
+    if not group or type(rw_weapon_traits) ~= "function" then return end
+    local row = rw_weapon_traits(item:GetGUIDLow())
+    if not row or tonumber(row.origin) == ORIGIN_STONE or (row.moveset or "") == "" then return end
+    local skill = W.roll_skill(group, true)
+    if skill == 0 then return end
+    W.recent_promoted_kill[low] = nil
+    row.skill = skill
+    write_row(row)
+    if type(rw_weapon_traits_send) == "function" then rw_weapon_traits_send(player, item) end
+    trace("boss loot %d rolled named skill %d for %d", item:GetGUIDLow(), skill, low)
+end
+
 local function guarded(name, fn)
     return function(...)
         local ok, err = pcall(fn, ...)
@@ -811,6 +926,7 @@ local function guarded(name, fn)
 end
 
 RegisterPlayerEvent(EV_LOGIN, guarded("login", on_login))
+RegisterPlayerEvent(EV_LOOT, guarded("loot", on_loot))
 RegisterPlayerEvent(EV_LEVEL, guarded("level", function(_, player) W.send_catalog(player) end))
 RegisterPlayerEvent(EV_EQUIP, guarded("equip", function(_, player, item)
     if item then backfill(player, item) end
@@ -821,6 +937,7 @@ RegisterPlayerEvent(EV_KILL, guarded("kill", on_kill))
 
 local COMMON_SKILL, COMMON_ATTUNE = 861020, 861021
 local STONE_SPELL = 18282               -- stock "Dummy Spell": makes the item usable; the use returns false
+local STONE_SELL_PRICE = 0              -- no stone sells (extraction is free: a price would mint gold)
 local MENU_ID, NPC_TEXT = 920720, 1
 local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
@@ -954,13 +1071,19 @@ local function confirm(player, p)
         say(player, "that weapon has no traits yet; nothing changed.")
         return
     end
+    -- The stone goes first: if it cannot be taken, nothing is written.
+    local removed, err = pcall(player.RemoveItem, player, stone, 1)
+    if not removed then
+        trace("stone %d not taken: %s", p.stone, tostring(err))
+        say(player, "the stone could not be used; nothing changed.")
+        return
+    end
     if p.kind == "skill" then row.skill = p.id else row.attunement = p.id end
     write_row(row)
     if p.named then
         CharDBExecute("DELETE FROM rw_weapon_traits WHERE item_guid = " .. p.stone)
         W.stone_rows[p.stone] = nil
     end
-    player:RemoveItem(stone, 1)
     if type(rw_weapon_traits_send) == "function" then rw_weapon_traits_send(player, weapon) end
     say(player, string.format("%s now carries %s.", weapon:GetName(), entry_name(p.kind, p.id)))
 end
@@ -974,7 +1097,9 @@ function W.stone_select(player, sender, intid)
         return
     end
     if sender == S_HAND then
-        local weapon, group = hand_weapon(player, intid)
+        -- Only the two hands: a forged intid could name any bag slot.
+        local weapon, group
+        if intid == SLOT_MAIN or intid == SLOT_OFF then weapon, group = hand_weapon(player, intid) end
         if not weapon then
             say(player, "there is no suitable weapon in that hand.")
             PENDING[low] = nil
@@ -996,7 +1121,9 @@ function W.stone_select(player, sender, intid)
         end
     elseif sender == S_OPTION then
         local ok
-        if p.kind == "skill" then
+        if p.named or not p.hand then
+            ok = false   -- a named stone holds its own id; an option comes after the hand
+        elseif p.kind == "skill" then
             ok = W.SKILLS[intid] and W.SKILLS[intid].kind == "common" and W.fits(intid, p.group)
         else
             ok = intid >= 1 and intid <= 3
@@ -1011,6 +1138,8 @@ function W.stone_select(player, sender, intid)
     elseif sender == S_CONFIRM then
         PENDING[low] = nil
         player:GossipComplete()
+        -- A forged confirm before the hand (or, for a common stone, the option) does nothing.
+        if not p.hand or not p.weapon or (tonumber(p.id) or 0) == 0 then return end
         confirm(player, p)
     end
 end
@@ -1026,13 +1155,20 @@ local function ensure_items()
                 .. " `spelltrigger_1`, `spellcharges_1`, `spellcooldown_1`, `spellcategory_1`,"
                 .. " `spellcategorycooldown_1`) VALUES (%d, 0, 8, -1, '%s', %d, %d, 1, %d, %d, 0, -1, -1,"
                 .. " 1, 0, %d, 0, '%s', 4, %d, 0, 0, -1, 0, -1)", entry, d.name, d.display, d.quality,
-                d.buy, d.buy > 0 and math.floor(d.buy / 4) or 10000, d.stack, d.desc, STONE_SPELL))
+                d.buy, STONE_SELL_PRICE, d.stack, d.desc, STONE_SPELL))
         end
-        if not (type(GetItemTemplate) == "function" and GetItemTemplate(entry)) then
-            if type(rw_native_apply) ~= "function" then return nil, "the rw_native bridge is not loaded" end
-            local ok, why = rw_native_apply("item_template", entry)
-            if not ok then return nil, tostring(why) end
-        end
+    end
+    -- No stone sells to a vendor: extraction is free, so a sell price would mint gold. The rows an
+    -- earlier load inserted (1 g for a named stone) are fixed here and reloaded live.
+    local ids = {}
+    for entry in pairs(STONES) do ids[#ids + 1] = entry end
+    table.sort(ids)
+    WorldDBQuery(string.format("UPDATE `item_template` SET `SellPrice` = %d WHERE `entry` IN (%s)",
+        STONE_SELL_PRICE, table.concat(ids, ", ")))
+    if type(rw_native_apply) ~= "function" then return nil, "the rw_native bridge is not loaded" end
+    for _, entry in ipairs(ids) do
+        local ok, why = rw_native_apply("item_template", entry)
+        if not ok then return nil, tostring(why) end
     end
     return true
 end

@@ -1508,16 +1508,19 @@ local function weapon_skills()
     return type(W) == "table" and W or nil
 end
 
--- The attunement of the swinging hand's weapon: the main hand's, or (`off`) the off hand's.
+-- The attunement of the swinging hand's weapon: the main hand's, or (`off`) the off hand's. Read
+-- through W.traits_of, which skips items of no weapon group and caches a miss (no database query
+-- per hit).
 local function attunement_of(player, off)
-    if type(rw_weapon_traits) ~= "function" then
+    local W = weapon_skills()
+    if not W or type(W.traits_of) ~= "function" then
         return 0
     end
     local item = player:GetEquippedItemBySlot(off and K.SLOT_OFFHAND or K.SLOT_MAINHAND)
     if not item then
         return 0
     end
-    local row = rw_weapon_traits(item:GetGUIDLow())
+    local row = W.traits_of(item)
     return row and tonumber(row.attunement) or 0
 end
 
@@ -1532,8 +1535,9 @@ function RUSTWRATH_SOULS.status_hit(player, unit, attunement_id, add)
 end
 
 -- Lands one unit's share of an attack (the roll x motion value x grip x counter x riposte x
--- sneak x broken, before armour). Returns what it dealt, whether it crit, and how much of that
--- the core's native swing landed (its rage is the core's own).
+-- sneak x broken, before armour). Returns what it dealt, whether it crit, how much of that the
+-- core's native swing landed (its rage is the core's own), and the heal buff's percent of max
+-- health (0 without one): the caller heals that once per swing (heal_swing), not per target.
 -- opts:
 --   off        the off hand's weapon swings (its attunement, spell and crit chance)
 --   bash       a shield bash: never split, no procs
@@ -1550,7 +1554,7 @@ end
 -- A weapon-skill buff (War Cry, Sacred Blade: W.hit_buff) rides every hit landed here, a plain
 -- HIT's too: damage_pct more attack, stance_pct more stance damage on a heavy hit (motion value
 -- over 1, or a skill hit), holy_share of the attack as its own holy part, and heal_pct of the
--- player's max health healed per hit.
+-- player's max health, returned for the caller to heal once per swing.
 -- The attunement splits `attack`: phys_mult x (1 - share) of it goes through armour and the strike
 -- spell, `share` of it through DealDamage with its school (the target's resistance and absorbs
 -- apply), doubled when the physical part crit. The stance damage uses the whole attack, as before.
@@ -1683,19 +1687,35 @@ local function land_attack(player, state, unit, attack, opts)
         end
     end
     local heal_pct = buff and tonumber(buff.heal_pct) or 0
-    if heal_pct > 0 and player:IsAlive() then
-        local ok, err = pcall(function()
-            local max = player:GetMaxHealth() or 0
-            local hp = player:GetHealth() or 0
-            player:SetHealth(math.min(max, hp + math.floor(max * heal_pct / 100)))
-        end)
-        if not ok then
-            trace("skill heal failed: %s", tostring(err))
-        end
-    end
-    return dealt, crit, native_dealt
+    return dealt, crit, native_dealt, heal_pct
 end
 RUSTWRATH_SOULS.land_attack = land_attack
+
+-- A swing's heal buff (land_attack's fourth value): heal_pct of max health, once per swing.
+local function heal_swing(player, heal_pct)
+    if not heal_pct or heal_pct <= 0 or not player:IsAlive() then
+        return
+    end
+    local ok, err = pcall(function()
+        local max = player:GetMaxHealth() or 0
+        local hp = player:GetHealth() or 0
+        player:SetHealth(math.min(max, hp + math.floor(max * heal_pct / 100)))
+    end)
+    if not ok then
+        trace("skill heal failed: %s", tostring(err))
+    end
+end
+
+-- The per-second budget HIT and SKILL_START share: false once a client sent more than
+-- K.HITS_PER_SECOND of them this second (the rest are dropped silently).
+local function within_hit_budget(state)
+    local second = math.floor(now_ms() / 1000)
+    if state.hit_second ~= second then
+        state.hit_second, state.hits = second, 0
+    end
+    state.hits = state.hits + 1
+    return state.hits <= K.HITS_PER_SECOND
+end
 
 -- What the weapon skills script (W.on_start, W.on_hit) needs of this one. `managed` is a getter:
 -- a reload replaces the table.
@@ -1710,17 +1730,13 @@ RUSTWRATH_SOULS.skill_api = {
     angle_diff = angle_diff,
     two_handing_one_hander = two_handing_one_hander,
     unhide = unhide,
+    heal_swing = heal_swing,
     managed = function() return managed end,
 }
 
 local function on_hit(player, state, fields)
     local now = now_ms()
-    local second = math.floor(now / 1000)
-    if state.hit_second ~= second then
-        state.hit_second, state.hits = second, 0
-    end
-    state.hits = state.hits + 1
-    if state.hits > K.HITS_PER_SECOND then
+    if not within_hit_budget(state) then
         return
     end
     local mv = math.max(0, math.min(tonumber(fields[2]) or 100, 500)) / 100
@@ -1785,7 +1801,7 @@ local function on_hit(player, state, fields)
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
     local roll = bash and shield_roll(player) or weapon_roll(player, off)
-    local dealt, critical, native_dealt = 0, false, 0
+    local dealt, critical, native_dealt, heal_pct = 0, false, 0, 0
     local hidden = state.hidden
     for i, unit in ipairs(units) do
         local m = managed[key(unit:GetGUID())]
@@ -1812,14 +1828,17 @@ local function on_hit(player, state, fields)
             counter, riposte and " x riposte" or "", attack) or nil
         -- A swing a queued strike rode already procced through the strike's own cast, and a
         -- shield bash is no weapon swing: both land raw, with no weapon procs.
-        local landed_damage, crit, landed_native = land_attack(player, state, unit, attack, {
+        local landed_damage, crit, landed_native, healed = land_attack(player, state, unit, attack, {
             off = off, bash = bash, procs = not native and not strike and not bash, native = native,
             share = share[i], stance_mv = mv, riposte = riposte, note = note,
         })
         dealt = dealt + landed_damage
         native_dealt = native_dealt + landed_native
         critical = critical or crit == true
+        heal_pct = math.max(heal_pct, healed or 0)
     end
+    -- A heal buff heals once per swing, however many it cleaved.
+    heal_swing(player, heal_pct)
     -- One swing, one auto-attack's rage, on all it dealt (a cleave is still one swing). A swing a
     -- strike rode earns none, as a stock on-next-swing hit does not. A native swing's rage is the
     -- core's own, so only damage that had to land the old way earns the script's.
@@ -2360,8 +2379,13 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         on_verdict(sender, fields)
     elseif state and (verb == "SKILL_START" or verb == "SKILL_HIT") then
         -- Weapon skills live in rustwrath_weapon_skills.lua; without it the verbs do nothing.
+        -- A SKILL_START spends the HIT budget (each answers with a reply, a trace and maybe a
+        -- notification); over it, it is dropped with no reply.
         local W = weapon_skills()
         local handler = W and (verb == "SKILL_START" and W.on_start or W.on_hit)
+        if verb == "SKILL_START" and not within_hit_budget(state) then
+            handler = nil
+        end
         if type(handler) == "function" then
             local ok, err = pcall(handler, sender, state, fields)
             if not ok then

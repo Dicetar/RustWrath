@@ -106,21 +106,26 @@ for id = 6, 13 do assert(W.STONE_POOLS["skill:" .. id].text) end
 local row = { skill = 0, attunement = 0 }
 rw_weapon_traits_on_roll.weapon_skills(p, item{ group = "poles" }, row, 0)
 assert(row.skill > 0 and W.fits(row.skill, "poles"))
--- a recent promoted kill forces a named skill; an old one does not
+-- Ruling J: the roll itself is never forced named (a vendor purchase or a craft rolls here too);
+-- the boss window is spent on the loot event, and the roll leaves it open.
 W.recent_promoted_kill[p:GetGUIDLow()] = os.time()
-for _ = 1, 30 do
-    row = {}
-    rw_weapon_traits_on_roll.weapon_skills(p, item{ group = "poles" }, row, 0)
-    assert(W.SKILLS[row.skill].kind == "named")
-end
-W.recent_promoted_kill[p:GetGUIDLow()] = os.time() - 500
 local common = 0
 for _ = 1, 100 do
     row = {}
     rw_weapon_traits_on_roll.weapon_skills(p, item{ group = "poles" }, row, 0)
     if W.SKILLS[row.skill].kind == "common" then common = common + 1 end
 end
-assert(common > 70)
+assert(common > 70, "a store roll is not forced named: " .. common)
+assert(W.recent_promoted_kill[p:GetGUIDLow()], "the window stays open for a loot")
+W.recent_promoted_kill[p:GetGUIDLow()] = nil
+
+-- descs: Earthshaker promises no knockdown; Frost Lunge says the stock aura's 60 % slow
+assert(W.SKILLS[12].knockdown == nil and not W.SKILLS[12].desc:lower():find("knock"), W.SKILLS[12].desc)
+assert(W.SKILLS[7].desc:find("60%", 1, true) and W.SKILLS[7].element.slow_pct == 60, W.SKILLS[7].desc)
+-- drop chances live in K
+assert(W.K.DROP_ELITE == 0.04 and W.K.DROP_BOSS == 0.25)
+assert(W.drop_chance("boss") == 0.25 and W.drop_chance("elite") == 0.04 and W.drop_chance("rare") == 0.04)
+assert(W.drop_chance("minion") == 0 and W.drop_chance(nil) == 0)
 -- no group: row untouched
 row = { skill = 0, attunement = 0 }
 rw_weapon_traits_on_roll.weapon_skills(p, item{}, row, 0)
@@ -183,34 +188,101 @@ local eq = { group = "poles", GetGUIDLow = function() return 903 end }
 for _, h in ipairs(HANDLERS[29]) do h(29, pl, eq) end
 assert(ROWS[903].skill > 0 and RESENT[#RESENT] == 903)
 
--- kill: a promoted creature drops a named stone (random stubbed to 0) and marks the kill
+-- kill: a boss-tier creature drops a named stone (random stubbed to R) and opens the window
 local real_random = math.random
-math.random = function(a, b) if a then return a end return 0 end
-RUSTWRATH_SOULS_BOSSES = { promoted = { ["guid-boss"] = true } }
+local R = 0
+math.random = function(a, b) if a then return a end return R end
+RUSTWRATH_SOULS_BOSSES = { promoted = { ["guid-boss"] = { tier = "boss" },
+    ["guid-elite"] = { tier = "elite" }, ["guid-rare"] = { tier = "rare" },
+    ["guid-minion"] = { tier = "minion" } } }
 local function creature(guid, ctype, elite)
     return { GetGUID = function() return guid end, GetCreatureType = function() return ctype end,
         IsElite = function() return elite end }
 end
+local function kill(c) for _, h in ipairs(HANDLERS[7]) do h(7, pl, c) end end
 SQL = {}
-for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-boss", 4, false)) end
+kill(creature("guid-boss", 4, false))
 assert(#GIVEN == 1 and (GIVEN[1].entry == 861022 or GIVEN[1].entry == 861023), "one named stone")
 assert(W.recent_promoted_kill[7] and os.time() - W.recent_promoted_kill[7] <= 1)
 assert(#SQL == 1 and SQL[1]:find("REPLACE INTO rw_weapon_traits", 1, true)
     and SQL[1]:find(tostring(GIVEN[1].guid), 1, true) and SQL[1]:find("''", 1, true), SQL[1])
 assert(#MSGS == 1)
--- an elite that is not promoted: 4 % chance, random 0 drops; a plain creature never drops
-for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-x", 6, true)) end
-assert(#GIVEN == 2)
-for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-y", 6, false)) end
-assert(#GIVEN == 2)
+-- a promoted elite drops (4 %) but opens no named window
+W.recent_promoted_kill[7] = nil
+kill(creature("guid-elite", 6, true))
+assert(#GIVEN == 2 and W.recent_promoted_kill[7] == nil, "an elite tier opens no window")
+-- a promoted rare is the elite chance too; an escort drops nothing
+kill(creature("guid-rare", 6, false))
+assert(#GIVEN == 3)
+kill(creature("guid-minion", 6, false))
+assert(#GIVEN == 3, "an escort drops nothing")
+-- a stock elite (not promoted) and a plain creature drop nothing
+kill(creature("guid-x", 6, true))
+kill(creature("guid-y", 6, false))
+assert(#GIVEN == 3, "a stock elite drops nothing")
+-- the rates: 0.05 is past the elite's 4 % but inside the boss's 25 %; 0.3 is past both
+R = 0.05
+kill(creature("guid-elite", 6, true))
+assert(#GIVEN == 3)
+kill(creature("guid-boss", 4, false))
+assert(#GIVEN == 4)
+R = 0.3
+kill(creature("guid-boss", 4, false))
+assert(#GIVEN == 4)
+R = 0
 -- a creature type in no pool drops nothing
-for _, h in ipairs(HANDLERS[7]) do h(7, pl, creature("guid-boss", 10, false)) end
-assert(#GIVEN == 2)
+kill(creature("guid-boss", 10, false))
+assert(#GIVEN == 4)
+-- the bosses script forgot the promotion first: its spoils still name the tier
+W.recent_promoted_kill[7] = nil
+RUSTWRATH_SOULS_BOSSES.killed = function(ck) if ck == "guid-dead" then return { promoted = "boss" } end end
+kill(creature("guid-dead", 4, false))
+assert(#GIVEN == 5 and W.recent_promoted_kill[7], "a forgotten boss still counts")
 math.random = real_random
--- the on-roll hook gives a named skill within 120 s of the kill
-row = {}
-rw_weapon_traits_on_roll.weapon_skills(pl, item{ group = "poles" }, row, 0)
-assert(W.SKILLS[row.skill].kind == "named")
+
+-- loot: the first grouped weapon looted inside the window rolls a named skill, then it closes
+assert(HANDLERS[32], "loot handler")
+local function loot(it) for _, h in ipairs(HANDLERS[32]) do h(32, pl, it, 1) end end
+ROWS[950] = { item_guid = 950, moveset = "pole-a", moves = "", origin = 0, skill = 1, attunement = 2 }
+ROWS[951] = { item_guid = 951, moveset = "pole-a", moves = "", origin = 0, skill = 1, attunement = 0 }
+ROWS[952] = { item_guid = 952, moveset = "", moves = "", origin = 2, skill = 1, attunement = 0 }
+local l950 = { group = "poles", GetGUIDLow = function() return 950 end }
+local l951 = { group = "poles", GetGUIDLow = function() return 951 end }
+local l952 = { group = "poles", GetGUIDLow = function() return 952 end }
+local lnone = { GetGUIDLow = function() return 953 end }
+loot(lnone)
+assert(W.recent_promoted_kill[7], "an ungrouped loot leaves the window open")
+loot(l952)
+assert(ROWS[952].skill == 1 and W.recent_promoted_kill[7], "a stone is not rolled")
+loot(l950)
+assert(W.SKILLS[ROWS[950].skill].kind == "named" and W.fits(ROWS[950].skill, "poles") and ROWS[950].attunement == 2)
+assert(RESENT[#RESENT] == 950 and W.recent_promoted_kill[7] == nil, "resent, the window closed")
+loot(l951)
+assert(ROWS[951].skill == 1, "only the first loot")
+-- an expired window forces nothing
+W.recent_promoted_kill[7] = os.time() - 500
+loot(l951)
+assert(ROWS[951].skill == 1 and W.recent_promoted_kill[7] == nil)
+
+-- write_row strips quotes and backslashes from the moveset text
+SQL = {}
+W.write_row({ item_guid = 960, moveset = "po'le\\-a", moves = "L1:L2'); DROP TABLE x; --", origin = 0,
+    skill = 1, attunement = 0 })
+assert(SQL[1]:find("'pole-a'", 1, true) and not SQL[1]:find("\\", 1, true), SQL[1])
+assert(select(2, SQL[1]:gsub("'", "")) == 4, "only the four quotes of the two strings: " .. SQL[1])
+
+-- traits_of: an ungrouped item is never looked up; a grouped miss is cached until write_row
+local asks, real_traits = 0, rw_weapon_traits
+rw_weapon_traits = function(g) asks = asks + 1 return ROWS[g] end
+assert(W.traits_of({ GetGUIDLow = function() return 970 end }) == nil and asks == 0, "no group, no query")
+local g970 = { group = "poles", GetGUIDLow = function() return 970 end }
+assert(W.traits_of(g970) == nil and asks == 1)
+assert(W.traits_of(g970) == nil and asks == 1, "the miss is cached")
+ROWS[970] = { item_guid = 970, moveset = "pole-a", moves = "", origin = 0, skill = 1, attunement = 3 }
+W.write_row(ROWS[970])
+asks = 0
+assert(W.traits_of(g970) == ROWS[970] and asks == 1, "write_row clears the miss")
+rw_weapon_traits = real_traits
 
 -- give_named_stone writes the row readable through the cache when present
 ROWS[NEXT_GUID + 1] = { item_guid = NEXT_GUID + 1, moveset = "x", moves = "", origin = 0, skill = 0, attunement = 0 }
@@ -229,10 +301,27 @@ for _, e in ipairs({ 861020, 861021, 861022, 861023 }) do
         end
     end
     assert(found, "insert " .. e)
+    -- no stone sells: SellPrice (the column after BuyPrice) is 0
+    for _, s in ipairs(WSQL) do
+        if s:find("INSERT INTO `item_template`", 1, true) and s:find("VALUES (" .. e .. ",", 1, true) then
+            local sell = s:match("VALUES %(%d+, 0, 8, %-1, '[^']*', %d+, %d+, 1, %d+, (%d+),")
+            assert(sell == "0", "sell price of " .. e .. ": " .. tostring(sell))
+        end
+    end
     local applied = false
     for _, a in ipairs(APPLIED) do if a == "item_template:" .. e then applied = true end end
     assert(applied, "applied " .. e)
 end
+-- rows an earlier load inserted are fixed: one UPDATE to SellPrice 0, then each applied live
+local update_at, applied_after = nil, 0
+for i, s in ipairs(WSQL) do
+    if s == "UPDATE `item_template` SET `SellPrice` = 0 WHERE `entry` IN (861020, 861021, 861022, 861023)" then
+        update_at = i
+    end
+end
+assert(update_at, "the sell price UPDATE")
+for _, a in ipairs(APPLIED) do if a:find("^item_template:8610") then applied_after = applied_after + 1 end end
+assert(applied_after >= 4, "all four applied live")
 assert(#VENDOR_ADDS == 4 and #VENDOR_REMOVES == 4, "two items on each of two vendors")
 local vend = {}
 for _, a in ipairs(VENDOR_ADDS) do vend[a[1] .. ":" .. a[2]] = true end
@@ -363,6 +452,43 @@ ITEM_EVENTS[861020](2, pl14, cs2)
 assert(#MENU == 1 and MENU[1].text == "Close", menu_texts())
 pick(pl14, 4, 0)
 assert(#REMOVED == before_removed)
+
+-- forged gossip: a confirm with no option picked (no id) on a common attunement stone does nothing
+local forge = stone_item(861021, 420)
+local plf = stone_player({ [15] = dagger }, { [23] = forge })
+local att300 = ROWS[300].attunement
+SQL = {}
+ITEM_EVENTS[861021](2, plf, forge)
+pick(plf, 1, 15)
+pick(plf, 3, 0)
+assert(#REMOVED == before_removed and ROWS[300].attunement == att300 and #SQL == 0,
+    "a forged confirm with no id: " .. tostring(ROWS[300].attunement))
+-- a confirm before any hand does nothing
+ITEM_EVENTS[861021](2, plf, forge)
+pick(plf, 3, 0)
+assert(#REMOVED == before_removed and #SQL == 0, "a forged confirm with no hand")
+-- an option before the hand is refused
+ITEM_EVENTS[861021](2, plf, forge)
+pick(plf, 2, 1)
+pick(plf, 3, 0)
+assert(#REMOVED == before_removed and ROWS[300].attunement == att300 and #SQL == 0, "an option before the hand")
+-- a forged hand intid naming a bag slot (24) with a grouped weapon in it is refused
+local bagged = weapon(306, "poles", "Bagged Staff")
+ROWS[306] = { item_guid = 306, moveset = "pole-a", moves = "", origin = 0, skill = 0, attunement = 0 }
+local plb = stone_player({}, { [23] = forge, [24] = bagged })
+ITEM_EVENTS[861021](2, plb, forge)
+pick(plb, 1, 24)
+pick(plb, 2, 1)
+pick(plb, 3, 0)
+assert(#REMOVED == before_removed and ROWS[306].attunement == 0 and #SQL == 0, "a bag slot is no hand")
+-- the stone goes first: when it cannot be taken, nothing is written
+local plr = stone_player({ [15] = dagger }, { [23] = forge })
+function plr:RemoveItem() error("no such item") end
+ITEM_EVENTS[861021](2, plr, forge)
+pick(plr, 1, 15)
+pick(plr, 2, 1)
+pick(plr, 3, 0)
+assert(ROWS[300].attunement == att300 and #SQL == 0, "no write without the stone")
 
 -- give_named_stone: caches the row and sends it to the client
 SENT = {}

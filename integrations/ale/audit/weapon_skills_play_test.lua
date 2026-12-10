@@ -56,8 +56,8 @@ end
 
 -- Units by guid, at (x, y); the player stands at (0, 0) facing +x (orientation 0).
 local REMOVED = {}
-local function unit(guid, x, y)
-    return object({
+local function unit(guid, x, y, extra)
+    local u = {
         GetGUID = function() return guid end, IsAlive = function() return true end,
         GetFloatValue = function() return 1.5 end, GetX = function() return x end, GetY = function() return y end,
         GetLevel = function() return 1 end, GetEntry = function() return 1 end,
@@ -71,7 +71,9 @@ local function unit(guid, x, y)
             local dx, dy = x - o:GetX(), y - o:GetY()
             return math.sqrt(dx * dx + dy * dy) - 3
         end,
-    })
+    }
+    for name, v in pairs(extra or {}) do u[name] = v end
+    return object(u)
 end
 local FRONT = unit(777, 1, 0)      -- in reach, in front
 local FAR = unit(778, 30, 0)       -- 30 yd away
@@ -97,6 +99,8 @@ player = object({
     GetEquippedItemBySlot = function(_, slot) return SLOTS[slot] end,
     GetFloatValue = function(_, f) return FIELDS[f] or 1.5 end,
     GetUInt32Value = function() return 2000 end,
+    -- A unit is hostile unless built with hostile = false (a neutral creature).
+    IsHostileTo = function(_, u) return u.hostile ~= false end,
     GetUnfriendlyUnitsInRange = function(_, range)
         local out = {}
         for _, u in ipairs(UNITS) do
@@ -305,6 +309,78 @@ send("SKILL_HIT\t2\t777,778\t1")
 assert(#CASTS == 2, "two hits: " .. #CASTS .. " " .. tostring(LOG[#LOG]))
 assert(count(CASTS, function(c) return c.guid == 778 end) == 0, "the far unit is dropped")
 assert(count(CASTS, function(c) return c.guid == 779 end) == 1, "the unit behind is added")
+
+-- Ruling K: Whirlwind adds no critter, no totem, no neutral creature out of combat and no dead
+-- unit; a neutral creature already in combat is added.
+local CRITTER = unit(780, 0, 2, { GetCreatureType = function() return 8 end })
+local TOTEM = unit(781, 0, -2, { GetCreatureType = function() return 11 end })
+local NEUTRAL = unit(782, 2, 2, { hostile = false, IsInCombat = function() return false end })
+local FIGHTING = unit(783, 2, -2, { hostile = false, IsInCombat = function() return true end })
+local DEAD = unit(784, -2, 2, { IsAlive = function() return false end })
+local base_units = UNITS
+UNITS = { FRONT, FAR, BEHIND, CRITTER, TOTEM, NEUTRAL, FIGHTING, DEAD }
+fresh()
+ROWS[501] = { skill = 2 }
+send("SKILL_START\t2\tmain")
+send("SKILL_HIT\t2\t777\t1")
+local hit_guids = {}
+for _, c in ipairs(CASTS) do hit_guids[#hit_guids + 1] = c.guid end
+table.sort(hit_guids)
+assert(table.concat(hit_guids, ",") == "777,779,783",
+    "area: front, behind and the fighting neutral only: " .. table.concat(hit_guids, ","))
+UNITS = base_units
+
+-- Sacred Blade heals once per swing: a Whirlwind cleaving 3 units heals 2 %, not 6 %.
+fresh()
+local SIDE = unit(785, 0, 2)
+UNITS = { FRONT, FAR, BEHIND, SIDE }
+ROWS[501] = { skill = 2 }
+HEALTH = 5000
+W.buffs[42] = { [10] = { ends = NOW + 15000, holy_share = 0.20, heal_pct = 2 } }
+send("SKILL_START\t2\tmain")
+send("SKILL_HIT\t2\t777\t1")
+assert(#CASTS == 3, "the swing cleaves 3: " .. #CASTS)
+assert(HEALTH == 5200, "healed once per swing (2 % of 10000): " .. HEALTH)
+-- A plain HIT cleaving the same units heals once too.
+NOW = NOW + 1000
+HEALTH = 5000
+reset()
+send("HIT\t100\t777,779,785\t1")
+assert(HEALTH == 5200, "a plain swing heals once: " .. HEALTH)
+UNITS = base_units
+
+-- SKILL_START shares the HIT budget (12 a second): the 13th in one second gets no reply.
+fresh()
+for _ = 1, 20 do send("SKILL_START\t99\tmain") end
+assert(count(REPLIES, function(r) return r:match("^SKILL\t") ~= nil end) == 12,
+    "12 replies a second: " .. count(REPLIES, function(r) return r:match("^SKILL\t") ~= nil end))
+NOW = NOW + 1000
+send("SKILL_START\t99\tmain")
+assert(count(REPLIES, function(r) return r:match("^SKILL\t") ~= nil end) == 13, "the next second answers")
+
+-- The per-hit attunement lookup: an item of no weapon group is never looked up, and a grouped
+-- weapon with no row is not asked again while its miss is cached.
+fresh()
+local asks, real_traits = 0, rw_weapon_traits
+rw_weapon_traits = function(guid) asks = asks + 1 return ROWS[guid] end
+rw_weapon_group = function() return nil end
+send("HIT\t100\t777\t1")
+assert(#CASTS == 1 and asks == 0, "no group, no lookup: " .. asks)
+rw_weapon_group = function() return "blades-1h" end
+ROWS[501] = nil
+W.traits_miss = {}
+NOW = NOW + 1000
+send("HIT\t100\t777\t1")
+NOW = NOW + 1000
+send("HIT\t100\t777\t1")
+assert(asks == 1, "a miss is asked once: " .. asks)
+W.write_row({ item_guid = 501, moveset = "a", moves = "", origin = 0, skill = 1, attunement = 0 })
+asks = 0
+NOW = NOW + 1000
+send("HIT\t100\t777\t1")
+assert(asks == 1, "write_row clears the miss: " .. asks)
+rw_weapon_traits, rw_weapon_group = real_traits, nil
+ROWS[501] = { skill = 1 }
 
 -- Leaping Strike (no area) ignores the far unit too, and adds no one.
 fresh()
