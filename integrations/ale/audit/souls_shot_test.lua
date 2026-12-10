@@ -257,13 +257,13 @@ NOW = NOW + 5000
 local raw = #RAW
 msg("SHOT\t777\t0\t0\t1")
 assert(land() == 1 and #CASTS == n + 6, "a wand's bolt is not the shot spell")
-assert(#RAW == raw + 1 and RAW[raw + 1] == 200 and SCHOOLS[#SCHOOLS] == 2,
-    "the wand's own roll (no draw scaling) in its school, fire: " .. tostring(RAW[raw + 1]) .. " "
+assert(#RAW == raw + 1 and RAW[raw + 1] == 300 and SCHOOLS[#SCHOOLS] == 2,
+    "the wand's own roll (K.WAND_DAMAGE, no draw) in its school, fire: " .. tostring(RAW[raw + 1]) .. " "
     .. tostring(SCHOOLS[#SCHOOLS]))
 NOW = NOW + 5000
 msg("LOOSE\t0")
 msg("ARROW\t777\t1")
-assert(#RAW == raw + 2 and RAW[raw + 2] == 300, "an unguided bolt on the head: " .. tostring(RAW[raw + 2]))
+assert(#RAW == raw + 2 and RAW[raw + 2] == 450, "an unguided bolt on the head: " .. tostring(RAW[raw + 2]))
 WorldDBQuery = stock_query
 SLOTS[17] = weapon(2)
 NOW = NOW + 5000
@@ -523,7 +523,7 @@ ALE_RUSTWRATH_S01 = 1
 NOW = NOW + 6000
 msg("SHOT\t777\t0\t0\t1")
 assert(land() == 1, "the wand bolt lands")
-assert(#CALLS == 1 and CALLS[1].damage == 200 and CALLS[1].school == 2 and CALLS[1].spell == 5019,
+assert(#CALLS == 1 and CALLS[1].damage == 300 and CALLS[1].school == 2 and CALLS[1].spell == 5019,
     "the S01 wand asks for its Shoot: " .. tostring(CALLS[1] and CALLS[1].spell))
 ALE_RUSTWRATH_S01 = nil
 NOW = NOW + 6000

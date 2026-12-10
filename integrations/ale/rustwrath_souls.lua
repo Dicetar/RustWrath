@@ -529,6 +529,9 @@ K.SHOT_NEEDS_AMMO = false
 -- gives one back at this chance, and never more than the shots spent since login.
 K.AMMO_RECOVER_CHANCE = 0.6
 K.SCHOOL_ARCANE = 6               -- a wand whose school cannot be read strikes as this
+-- ESTIMATE (owner, 2026-12-10: "wand shot is a bit weak"): a wand's bolt lands this share of
+-- its roll. A bow's full draw lands 1.7 (K.SHOT_FULL) and a wand has no draw to earn it.
+K.WAND_DAMAGE = 1.5
 -- A shot from the hip or at a locked target reaches the weapon's base range; an aimed one (the
 -- client's manual aim) five times that (owner, 2026-12-06). Both doubled 2026-12-08 (owner): the
 -- client holds 70 and 350; these allow for the target's and the wire's drift.
@@ -2261,7 +2264,7 @@ local function land_shot(player, state, shot)
     -- target's resistance and absorbs take from (no armour, no shot spell).
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
     if weapon and weapon:GetClass() == K.ITEM_CLASS_WEAPON and weapon:GetSubClass() == K.SUBCLASS_WAND then
-        roll = roll * (shot.head and K.SHOT_HEAD or 1)
+        roll = roll * K.WAND_DAMAGE * (shot.head and K.SHOT_HEAD or 1)
         local sneak = state.hidden and unaware(state, unit)
         if sneak then
             roll = roll * K.SNEAK_MULTIPLIER

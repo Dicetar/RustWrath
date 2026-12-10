@@ -141,12 +141,12 @@ Open from before this session:
 Every one has a `[live]` setting in `souls.toml` or a constant in the script:
 
 - Client: `<arrow|bolt|bullet|thrown>_speed`, `<...>_gravity`, `wand_speed`,
-  `wand_speed_span`, `bow_strength_bonus`, `hip_zone_across`, `hip_zone_up`, `shot_range`,
+  `wand_speed_span`, `wand_release` (2026-12-10: the share of the cast clip a wand bolt leaves at, 0.4), `bow_strength_bonus`, `hip_zone_across`, `hip_zone_up`, `shot_range`,
   `shot_body`, `full_draw_seconds`, `dodge_cancel_shot`, `dodge_cancel_melee`,
   `shot_haste_share`, `arrow_embed`, `arrow_stuck_scale`, `arrow_length`, `arrow_body_slack`,
   `arrows_stuck`, `arrow_stuck_seconds`. Switches: `arrows_stick`, `wand_script`,
   `crouch_swings`, `ranged_lock_steers`, `aim_hold`, `crosshair`.
-- Script (`rustwrath_souls.lua`): `K.SHOT_QUICK`, `K.SHOT_BASE_DRAW`, `K.SHOT_FULL`,
+- Script (`rustwrath_souls.lua`): `K.WAND_DAMAGE` (2026-12-10, 1.5), `K.SHOT_QUICK`, `K.SHOT_BASE_DRAW`, `K.SHOT_FULL`,
   `K.SHOT_DRAW_CURVE`, `K.SHOT_OVERDRAW_CURVE`, `K.SHOT_HEAD`, `K.SNEAK_MULTIPLIER`,
   `K.SHOT_PACE`, `K.SHOT_HIP_RANGE_YARDS`, `K.SHOT_RANGE_YARDS`.
 - The expected Intelligence for a level (`ranged::expected_intellect`): 20 + level + level
