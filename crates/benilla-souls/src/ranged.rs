@@ -318,6 +318,11 @@ const DODGE_CANCEL_SHOT: f32 = 0.35;
 /// 0.17-0.2 s of 1 s), before the forward flick shows through the blend in. `[live]`
 /// `wand_release`, held inside 0.05 and 0.95.
 const WAND_RELEASE_SHARE: f32 = 0.4;
+/// A wand shot's wind-up before a release may loose it, seconds at the wand's own speed
+/// (`[live]` `wand_windup`): the press winds up, the held light holds it, the release shoots.
+const WAND_WINDUP_SECONDS: f32 = 0.45;
+/// How soon after the release the wand's bolt leaves, seconds: at once.
+const WAND_LOOSE_SECONDS: f32 = 0.02;
 /// Attack speed plays the cycle no slower and no faster than this.
 const SHOT_RATE_MIN: f32 = 0.5;
 const SHOT_RATE_MAX: f32 = 2.5;
@@ -515,6 +520,7 @@ fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
 /// pose let go and the arrow off the string.
 fn end_draw(commands: &mut Commands, entity: Entity) {
     benilla_app::live::set_var(DRAW, BowDraw::default());
+    super::catalyst::wand_drop();
     bolts::release_draw(commands, entity);
     bolts::unnock(commands, entity);
 }
@@ -1367,26 +1373,47 @@ pub(super) fn ranged_stance(
             benilla_app::live::set_var(DRAW, draw.clone());
         }
         if wand {
-            // A wand has no draw: the press casts it, and its cast clip is the recovery. The
-            // clip is resolved as the bolt is sent, so its length is the last cast's clip
-            // (the same wand's, as a rule), else the fallback length.
-            if draw.since.is_some() {
-                // A bow's draw was held when the wand took its place: given up, pose and
-                // nocked arrow with it.
+            // A wand winds up as a bow draws (owner, 2026-12-10): the press begins Glintstone
+            // Pebble's motion, a held light holds it at its release, and letting go once it is
+            // wound up looses the bolt at once. The wand's cast clip is the recovery; it is
+            // resolved as the bolt is sent, so its length is the last cast's clip (the same
+            // wand's, as a rule), else the fallback length.
+            let Some(_) = draw.since else {
+                if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting()
+                {
+                    return;
+                }
+                if playback
+                    .engine
+                    .as_ref()
+                    .is_some_and(|engine| engine.stamina() < cost)
+                {
+                    souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+                    return;
+                }
+                let windup = config.live_number("wand_windup", WAND_WINDUP_SECONDS) / rate;
+                benilla_app::live::set_var(
+                    DRAW,
+                    BowDraw {
+                        since: Some(t),
+                        full_at: t + windup,
+                        ..default()
+                    },
+                );
+                super::catalyst::wand_windup(t, windup);
+                return;
+            };
+            // A bow's draw held when the wand took its place, or a wind-up a roll ended: given up.
+            if acting || !super::catalyst::wand_winding() {
                 end_draw(&mut commands, entity);
                 return;
             }
-            if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
+            draw.let_go |= !input.down(light);
+            if t < draw.full_at || !draw.let_go {
+                benilla_app::live::set_var(DRAW, draw);
                 return;
             }
-            if playback
-                .engine
-                .as_ref()
-                .is_some_and(|engine| engine.stamina() < cost)
-            {
-                souls.refused_until = t + REFUSAL_FLASH_SECONDS;
-                return;
-            }
+            super::catalyst::wand_loose(t);
             let length = clip_times(anims, benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
                 .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length);
             let clip = wand_clip(length, wand_release);
@@ -1395,8 +1422,8 @@ pub(super) fn ranged_stance(
                 rate,
                 config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
             );
-            // The bolt leaves this long after the press (`bolts::fly_wand_bolt` holds it).
-            release_in = clip.1.map(|at| at / rate);
+            // The bolt leaves as the button is let go (`bolts::fly_wand_bolt` holds it a moment).
+            release_in = Some(WAND_LOOSE_SECONDS);
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {

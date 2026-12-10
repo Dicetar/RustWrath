@@ -319,6 +319,48 @@ impl ErCast {
     }
 }
 
+/// The wand shot's wind-up, as a bow's draw (owner, 2026-12-10: "wind up and shoot on release"):
+/// Glintstone Pebble's motion winds up over `windup` seconds and holds at its release while the
+/// light is held; [`wand_loose`] plays the follow-through.
+pub(super) fn wand_windup(now: f32, windup: f32) {
+    benilla_app::live::set_var(
+        ER_CAST,
+        ErCast::new(
+            bolts::SPELL_WAND_SHOOT,
+            ER_PEBBLE,
+            now,
+            (windup.max(0.0) * 1000.0) as u32,
+        ),
+    );
+}
+
+/// Whether the wand's wind-up is held (begun, not yet loosed, not dropped by a roll).
+pub(super) fn wand_winding() -> bool {
+    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
+    cast.spell == bolts::SPELL_WAND_SHOOT && cast.released < 0.0
+}
+
+/// The wand's bolt leaves at `now`: the motion follows through.
+pub(super) fn wand_loose(now: f32) {
+    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
+    if cast.spell == bolts::SPELL_WAND_SHOOT && cast.released < 0.0 {
+        benilla_app::live::set_var(
+            ER_CAST,
+            ErCast {
+                released: now,
+                ..cast
+            },
+        );
+    }
+}
+
+/// The wand's wind-up given up: no motion.
+pub(super) fn wand_drop() {
+    if wand_winding() {
+        benilla_app::live::set_var(ER_CAST, ErCast::default());
+    }
+}
+
 /// The ER cast motion playing now: its clip id, frame and weight.
 pub(super) fn er_cast_pose(now: f32) -> Option<(u32, f32, f32)> {
     let cast = benilla_app::live::var(ER_CAST, ErCast::default());
