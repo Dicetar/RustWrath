@@ -212,7 +212,14 @@
         end
         if UIPanelWindows then
             -- The stock GossipFrame's slot: a left panel that the vendor or a quest replaces.
-            UIPanelWindows["RustWrathGossipFrame"] = { area = "left", pushable = 0 }
+            -- Its own entry copied, whileDead among it: a ghost talks to the spirit healer here,
+            -- and ShowUIPanel refuses a panel without whileDead to the dead.
+            local entry = { area = "left", pushable = 0, whileDead = 1 }
+            for k, v in pairs(UIPanelWindows["GossipFrame"] or {}) do
+                entry[k] = v
+            end
+            entry.whileDead = 1
+            UIPanelWindows["RustWrathGossipFrame"] = entry
         end
 
         local portrait = frame:CreateTexture(nil, "ARTWORK")
@@ -681,7 +688,9 @@
             "GUILDBANKFRAME_OPENED", "AUCTION_HOUSE_SHOW", "PETITION_SHOW", "TABARD_FRAME_OPEN",
             "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_GREETING",
             "CONFIRM_BINDER", "CONFIRM_TALENT_WIPE", "CONFIRM_XP_LOSS", "PET_STABLE_SHOW",
-            "BARBER_SHOP_OPEN", "MAIL_SHOW", "TRADE_SKILL_SHOW",
+            "BARBER_SHOP_OPEN", "MAIL_SHOW", "TRADE_SKILL_SHOW", "BATTLEFIELDS_SHOW",
+            "GUILD_REGISTRAR_SHOW", "PETITION_VENDOR_SHOW", "ARENA_REGISTRAR_SHOW",
+            "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_UNGHOST", "PLAYER_ALIVE",
             "CHAT_MSG_SYSTEM", "CHAT_MSG_SAY", "CHAT_MSG_WHISPER", "CHAT_MSG_YELL",
             "CHAT_MSG_MONSTER_SAY", "CHAT_MSG_MONSTER_WHISPER", "CHAT_MSG_MONSTER_YELL",
             "CHAT_MSG_MONSTER_EMOTE", "CHAT_MSG_RAID_BOSS_WHISPER", "CHAT_MSG_ADDON",

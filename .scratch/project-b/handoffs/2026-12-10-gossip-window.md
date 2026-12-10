@@ -101,3 +101,14 @@ Built as planned (items 1-3). Deviations from the design note:
   client restart shows it; a player build embeds it and needs a rebuild. No server Lua changed.
 - Still rough: rows are one line (long labels clip; full text on hover); the per-menu memory keys
   on NPC name + greeting; item and player-script menus show no portrait; nothing seen in game yet.
+
+## Polish round 1 (2026-12-10)
+
+- Dead players: the window's panel entry now copies the stock GossipFrame's and always carries
+  `whileDead`; without it `ShowUIPanel` refuses the dead, so a ghost's spirit-healer menu opened and
+  closed at once.
+- More answers count for the click check: battlemaster list, guild and arena registrars, arena
+  charter vendor, a teleport or zone change, resurrection.
+- Unseen: everything in game. Edge cases reviewed in source: relog and reload (menu memory is
+  per session; the look survives in CVars), mounted and grouped (nothing differs), full bags
+  (a buy's error message is an answer).
