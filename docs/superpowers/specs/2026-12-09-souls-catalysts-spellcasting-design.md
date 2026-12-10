@@ -245,6 +245,19 @@ The cast time plays the spell's precast kit (its clip, sound loop and hand effec
 `SMSG_SPELL_START` would; the release plays the cast kit. A bolt that strikes scenery plays the
 spell's impact kit there.
 
+Every catalyst cast (stock or bolt) moves the body with an Elden Ring cast motion, chosen by the
+spell's kind and shape: a ground spell Glintstone Cometshard (`a000_050020`), a heal Heal
+(`050340`), another helpful or untargeted spell Flame, Grant Me Strength (`050310`), a channel
+Comet Azur (`050070`), an area around the caster Wrath of Gold (`050290`), and a harmful spell at
+one foe by school: fire Flame Sling (`050170`), nature and holy Lightning Spear (`050360`), the
+rest Glintstone Pebble (`050010`). The clip is ER's `a00` `50000 + 10 × Magic.param refType`.
+Its wind-up runs over the cast time (never slower than ER's pace; at least 0.45 s) and holds at
+the release frame (TAE event 65) until the server's cast or channel ends or the bolt looses; the
+follow-through plays to the first cancel window and fades. Only its upper body plays, over the
+ER locomotion's legs, so the walking cast keeps its gait. It needs the clips in
+`player_anims.bin`: `python scripts/er-skill-arts.py bake` adds them (`CAST_CLIPS`); without
+them the stock cast clip plays. Local only: other players see the stock cast.
+
 `SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
 (the script reads `RWSOULS MODE` itself, read-only).
 

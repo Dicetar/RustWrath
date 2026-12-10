@@ -643,7 +643,38 @@ pub struct SpellBoltData<'w> {
     items: Res<'w, crate::items::Items>,
 }
 
+/// What a spell is, as far as choosing the body's cast motion goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpellCastShape {
+    /// `School`: 0 physical, 1 holy, 2 fire, 3 nature, 4 frost, 5 shadow, 6 arcane.
+    pub school: u32,
+    /// An effect heals (`SPELL_EFFECT_HEAL` 10, `HEAL_MAX_HEALTH` 67, `HEAL_PCT` 136).
+    pub heals: bool,
+    /// An effect's target starts at the caster (`TARGET_SRC_CASTER` 22): an area around it.
+    pub around_caster: bool,
+    /// A channel (`AttributesEx` `0x4` or `0x40`).
+    pub channel: bool,
+}
+
+impl SpellCastShape {
+    /// The shape of the `Spell.dbc` row `def`.
+    pub fn of(def: &benilla_formats::SpellDisplay) -> Self {
+        Self {
+            school: def.school,
+            heals: def.effects.iter().any(|e| matches!(e, 10 | 67 | 136)),
+            around_caster: def.effect_implicit_target_a.contains(&22),
+            channel: def.attributes_ex & 0x44 != 0,
+        }
+    }
+}
+
 impl SpellBoltData<'_> {
+    /// `spell_id`'s shape; `None` with no spell data.
+    pub fn shape(&self, spell_id: u32) -> Option<SpellCastShape> {
+        let spells = self.spells.as_deref()?;
+        Some(SpellCastShape::of(spells.catalog.get(spell_id)?))
+    }
+
     /// `spell_id`'s numbers for the player whose fields are `me`; `None` with no spell data.
     pub fn numbers(&self, me: &crate::net::ObjectStore, spell_id: u32) -> Option<SpellBoltNumbers> {
         let spells = self.spells.as_deref()?;

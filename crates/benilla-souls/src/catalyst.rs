@@ -146,6 +146,178 @@ benilla_app::live_state! {
     }
 }
 
+/// An Elden Ring cast motion: an `a000` clip, `50000 + 10 × Magic.param refType`, and its frames
+/// (30 a second) from its TAE: where the spell leaves the hand (the first event 65) and where the
+/// follow-through may be cancelled (the first cancel window after it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ErCastClip {
+    pub(super) id: u32,
+    pub(super) release: f32,
+    pub(super) end: f32,
+}
+
+const fn er_clip(id: u32, release: f32, end: f32) -> ErCastClip {
+    ErCastClip { id, release, end }
+}
+
+/// Glintstone Pebble: frost, arcane, shadow and physical at one foe.
+pub(super) const ER_PEBBLE: ErCastClip = er_clip(50010, 57.0, 99.0);
+/// Flame Sling: fire at one foe.
+pub(super) const ER_FLAME_SLING: ErCastClip = er_clip(50170, 40.0, 65.0);
+/// Lightning Spear: nature and holy at one foe.
+pub(super) const ER_LIGHTNING_SPEAR: ErCastClip = er_clip(50360, 70.0, 125.0);
+/// Glintstone Cometshard: a spell put on the ground.
+pub(super) const ER_COMETSHARD: ErCastClip = er_clip(50020, 33.0, 60.0);
+/// Wrath of Gold: an area around the caster.
+pub(super) const ER_WRATH_OF_GOLD: ErCastClip = er_clip(50290, 35.0, 70.0);
+/// Comet Azur: a channel, held at its release while the channel lasts.
+pub(super) const ER_COMET_AZUR: ErCastClip = er_clip(50070, 31.0, 50.0);
+/// Heal: a heal.
+pub(super) const ER_HEAL: ErCastClip = er_clip(50340, 40.0, 80.0);
+/// Flame, Grant Me Strength: any other helpful or untargeted spell.
+pub(super) const ER_BLESSING: ErCastClip = er_clip(50310, 40.0, 69.0);
+
+/// Every cast clip: the bake (`scripts/er-skill-arts.py` `CAST_CLIPS`) must hold them all.
+#[cfg(test)]
+const ER_CAST_CLIPS: [ErCastClip; 8] = [
+    ER_PEBBLE,
+    ER_FLAME_SLING,
+    ER_LIGHTNING_SPEAR,
+    ER_COMETSHARD,
+    ER_WRATH_OF_GOLD,
+    ER_COMET_AZUR,
+    ER_HEAL,
+    ER_BLESSING,
+];
+
+/// The ER cast motion for a `kind` spell of `shape`.
+pub(super) fn er_cast_clip(kind: Kind, shape: bolts::SpellCastShape) -> ErCastClip {
+    match kind {
+        Kind::Ground => ER_COMETSHARD,
+        Kind::Help if shape.heals => ER_HEAL,
+        Kind::Help => ER_BLESSING,
+        _ if shape.channel => ER_COMET_AZUR,
+        _ if shape.around_caster => ER_WRATH_OF_GOLD,
+        Kind::NoTarget if shape.heals => ER_HEAL,
+        Kind::NoTarget => ER_BLESSING,
+        Kind::Harm => match shape.school {
+            2 => ER_FLAME_SLING,
+            1 | 3 => ER_LIGHTNING_SPEAR,
+            _ => ER_PEBBLE,
+        },
+    }
+}
+
+/// The shortest wind-up an ER cast motion is squeezed into (an instant spell's), seconds.
+const ER_MIN_WINDUP_SECONDS: f32 = 0.45;
+/// The fade into and out of an ER cast motion, seconds.
+const ER_FADE_SECONDS: f32 = 0.18;
+/// A stock cast the server never started within this long (seconds) plays no motion.
+const ER_STOCK_START_SECONDS: f32 = 1.0;
+
+benilla_app::live_state! {
+    /// The ER cast motion the body plays (spell 0: none). The wind-up runs up to the clip's
+    /// release over the spell's cast time and holds there until `released` (seconds; negative
+    /// while held); then the follow-through plays and fades.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct ErCast {
+        pub(super) spell: u32,
+        pub(super) clip: u32,
+        pub(super) release_frame: f32,
+        pub(super) end_frame: f32,
+        pub(super) started: f32,
+        /// The spell's cast time, seconds (0 for an instant or a channel).
+        pub(super) windup: f32,
+        pub(super) released: f32,
+        /// The wind-up's end releases it: an instant stock cast.
+        pub(super) auto: bool,
+        /// A stock cast: the server's cast or channel was seen holding the body.
+        pub(super) stock: bool,
+        pub(super) seen: bool,
+    }
+}
+
+const ER_CAST: &str = "souls.cast.er_cast";
+
+impl ErCast {
+    fn new(spell: u32, clip: ErCastClip, now: f32, cast_ms: u32) -> Self {
+        Self {
+            spell,
+            clip: clip.id,
+            release_frame: clip.release,
+            end_frame: clip.end,
+            started: now,
+            windup: cast_ms as f32 / 1000.0,
+            released: -1.0,
+            auto: false,
+            stock: false,
+            seen: false,
+        }
+    }
+
+    fn windup_secs(&self) -> f32 {
+        self.windup.max(ER_MIN_WINDUP_SECONDS)
+    }
+
+    /// When the spell left the hand, if it has.
+    fn released_at(&self) -> Option<f32> {
+        if self.released >= 0.0 {
+            Some(self.released)
+        } else if self.auto {
+            Some(self.started + self.windup_secs())
+        } else {
+            None
+        }
+    }
+
+    /// The clip frame and the layer's weight at `now`; `None` once it has faded out.
+    pub(super) fn pose_at(&self, now: f32) -> Option<(f32, f32)> {
+        if self.spell == 0 || self.clip == 0 {
+            return None;
+        }
+        let fps = 30.0;
+        let elapsed = (now - self.started).max(0.0);
+        // Never slower than ER plays it; faster when the cast time is shorter than the wind-up.
+        let rate = (self.release_frame / (self.windup_secs() * fps)).max(1.0);
+        let frame = match self.released_at().filter(|&at| now >= at) {
+            None => (elapsed * fps * rate).min(self.release_frame),
+            Some(at) => self.release_frame + (now - at) * fps,
+        };
+        let fade = ER_FADE_SECONDS * fps;
+        if frame >= self.end_frame + fade {
+            return None;
+        }
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let weight = ease(elapsed / ER_FADE_SECONDS) * ease((self.end_frame + fade - frame) / fade);
+        Some((frame.min(self.end_frame), weight))
+    }
+}
+
+/// The ER cast motion playing now: its clip id, frame and weight.
+pub(super) fn er_cast_pose(now: f32) -> Option<(u32, f32, f32)> {
+    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
+    let (frame, weight) = cast.pose_at(now)?;
+    Some((cast.clip, frame, weight))
+}
+
+/// Follows a stock cast's ER motion: released when the server's cast or channel ends (after it
+/// was seen), dropped when the server never started it.
+fn follow_stock_cast(cast: &mut ErCast, holding_it: bool, now: f32) {
+    if !cast.stock || cast.auto || cast.released >= 0.0 {
+        return;
+    }
+    if holding_it {
+        cast.seen = true;
+    } else if cast.seen {
+        cast.released = now;
+    } else if now - cast.started > ER_STOCK_START_SECONDS {
+        *cast = ErCast::default();
+    }
+}
+
 benilla_app::live_state! {
     /// A spell bolt in the air: its flight's token and its spell.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -414,6 +586,7 @@ pub(super) fn cast_slots(
         // Out of the world (a relog, a loading screen): the next entry says HELLO again.
         set_var(CASTING, false);
         set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
         set_var(PENDING, false);
         set_var(FORCE_WALK, false);
         set_var(HELLO_FOR, 0u64);
@@ -427,6 +600,7 @@ pub(super) fn cast_slots(
             bolts::spell_bolt_edge(&mut commands, entity, ended, bolts::SpellBoltEdge::Cancel);
         }
         set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
         set_var(PENDING, false);
         set_var(IN_HAND, false);
         set_var(FORCE_WALK, false);
@@ -448,6 +622,17 @@ pub(super) fn cast_slots(
         (holding || pressed || bolt_running) && walkcast(),
     );
     let now = time.elapsed_secs();
+
+    // The ER cast motion follows the server's cast; a roll ends it, and a faded one is dropped.
+    let mut er_cast = var(ER_CAST, ErCast::default());
+    if er_cast.spell != 0 {
+        let holding_it = cast_spell == Some(er_cast.spell) || channel == er_cast.spell;
+        follow_stock_cast(&mut er_cast, holding_it, now);
+        if rolled || er_cast.pose_at(now).is_none() {
+            er_cast = ErCast::default();
+        }
+        set_var(ER_CAST, er_cast);
+    }
 
     // The line to ourselves, by name, as the Souls link sends.
     let own_name = self_guid.0.and_then(|guid| {
@@ -509,6 +694,7 @@ pub(super) fn cast_slots(
     }
     if bolt_running && (rolled || !catalyst) {
         set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
         bolts::spell_bolt_edge(
             &mut commands,
             entity,
@@ -532,6 +718,15 @@ pub(super) fn cast_slots(
             Err(_) => (chest, super::ranged::yaw_dir(player.facing())),
         };
         let far = from + dir * bolt_cast.reach;
+        if er_cast.spell == bolt_cast.spell && er_cast.released < 0.0 {
+            set_var(
+                ER_CAST,
+                ErCast {
+                    released: now,
+                    ..er_cast
+                },
+            );
+        }
         let toward = scenery.first_hit(from, far, 0.05, 0.0).unwrap_or(far);
         bolts::spell_bolt_edge(
             &mut commands,
@@ -687,6 +882,16 @@ pub(super) fn cast_slots(
             set_var(GCD_UNTIL, now + numbers.gcd_ms as f32 / 1000.0);
             // The cast time shows as a stock cast's does: the precast clip, loop and effects.
             bolts::spell_bolt_edge(&mut commands, entity, spell_id, bolts::SpellBoltEdge::Start);
+            let shape = bolt_data.shape(spell_id).unwrap_or_default();
+            set_var(
+                ER_CAST,
+                ErCast::new(
+                    spell_id,
+                    er_cast_clip(Kind::Harm, shape),
+                    now,
+                    numbers.cast_ms,
+                ),
+            );
             set_var(
                 BOLT_CAST,
                 BoltCast {
@@ -711,6 +916,16 @@ pub(super) fn cast_slots(
         slots.selected
     );
     send(command);
+    // The body plays the ER cast motion the spell's kind and shape call for.
+    if let Some(shape) = bolt_data.shape(spell_id) {
+        let cast_ms = bolt_data
+            .numbers(store, spell_id)
+            .map_or(0, |numbers| numbers.cast_ms);
+        let mut er_cast = ErCast::new(spell_id, er_cast_clip(kind, shape), now, cast_ms);
+        er_cast.stock = true;
+        er_cast.auto = cast_ms == 0 && !shape.channel;
+        set_var(ER_CAST, er_cast);
+    }
 }
 
 #[cfg(test)]
@@ -828,6 +1043,101 @@ mod tests {
             bolt_refusal(&numbers, 30, 5.0, 0.0, 5.5),
             Some("on the global cooldown")
         );
+    }
+
+    #[test]
+    fn er_cast_clips_follow_the_spells_kind_and_shape() {
+        use bolts::SpellCastShape as Shape;
+        let school = |school| Shape {
+            school,
+            ..Shape::default()
+        };
+        assert_eq!(er_cast_clip(Kind::Harm, school(4)), ER_PEBBLE);
+        assert_eq!(er_cast_clip(Kind::Harm, school(6)), ER_PEBBLE);
+        assert_eq!(er_cast_clip(Kind::Harm, school(2)), ER_FLAME_SLING);
+        assert_eq!(er_cast_clip(Kind::Harm, school(3)), ER_LIGHTNING_SPEAR);
+        assert_eq!(er_cast_clip(Kind::Harm, school(1)), ER_LIGHTNING_SPEAR);
+        let channel = Shape {
+            channel: true,
+            ..school(6)
+        };
+        assert_eq!(er_cast_clip(Kind::Harm, channel), ER_COMET_AZUR);
+        let around = Shape {
+            around_caster: true,
+            ..school(4)
+        };
+        assert_eq!(er_cast_clip(Kind::NoTarget, around), ER_WRATH_OF_GOLD);
+        assert_eq!(er_cast_clip(Kind::Ground, school(4)), ER_COMETSHARD);
+        let heal = Shape {
+            heals: true,
+            ..school(1)
+        };
+        assert_eq!(er_cast_clip(Kind::Help, heal), ER_HEAL);
+        assert_eq!(er_cast_clip(Kind::Help, school(1)), ER_BLESSING);
+        assert_eq!(er_cast_clip(Kind::NoTarget, school(6)), ER_BLESSING);
+    }
+
+    #[test]
+    fn an_er_cast_winds_up_over_the_cast_time_holds_then_follows_through() {
+        // Pebble: release 57, end 99. A 2.5 s cast plays the wind-up at ER's pace and holds.
+        let cast = ErCast::new(116, ER_PEBBLE, 10.0, 2500);
+        let (frame, weight) = cast.pose_at(11.0).unwrap();
+        assert!((frame - 30.0).abs() < 0.01 && weight > 0.99);
+        assert_eq!(cast.pose_at(12.4).unwrap().0, 57.0);
+        // Released at 12.5: the follow-through at ER's pace, then a fade, then nothing.
+        let released = ErCast {
+            released: 12.5,
+            ..cast
+        };
+        assert!((released.pose_at(13.0).unwrap().0 - 72.0).abs() < 0.01);
+        let (end, fading) = released.pose_at(12.5 + 43.0 / 30.0).unwrap();
+        assert_eq!(end, 99.0);
+        assert!(fading < 1.0);
+        assert!(released.pose_at(15.0).is_none());
+        // A 1 s cast squeezes the 1.9 s wind-up into it.
+        let quick = ErCast::new(116, ER_PEBBLE, 0.0, 1000);
+        assert_eq!(quick.pose_at(1.0).unwrap().0, 57.0);
+        // An instant releases itself after the shortest wind-up.
+        let instant = ErCast {
+            auto: true,
+            ..ErCast::new(2136, ER_FLAME_SLING, 0.0, 0)
+        };
+        assert_eq!(instant.pose_at(ER_MIN_WINDUP_SECONDS).unwrap().0, 40.0);
+        assert!((instant.pose_at(ER_MIN_WINDUP_SECONDS + 0.5).unwrap().0 - 55.0).abs() < 0.01);
+        assert!(ErCast::default().pose_at(1.0).is_none());
+    }
+
+    #[test]
+    fn a_stock_er_cast_releases_when_the_servers_cast_ends() {
+        let mut cast = ErCast {
+            stock: true,
+            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
+        };
+        follow_stock_cast(&mut cast, false, 0.5);
+        assert!(cast.released < 0.0 && !cast.seen);
+        follow_stock_cast(&mut cast, true, 0.6);
+        assert!(cast.seen);
+        follow_stock_cast(&mut cast, false, 2.6);
+        assert_eq!(cast.released, 2.6);
+        // Never started by the server: no motion.
+        let mut refused = ErCast {
+            stock: true,
+            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
+        };
+        follow_stock_cast(&mut refused, false, ER_STOCK_START_SECONDS + 0.1);
+        assert_eq!(refused, ErCast::default());
+    }
+
+    #[test]
+    fn the_bake_holds_every_er_cast_clip() {
+        let script = include_str!("../../../scripts/er-skill-arts.py");
+        for clip in ER_CAST_CLIPS {
+            assert!(
+                script.contains(&clip.id.to_string()),
+                "scripts/er-skill-arts.py does not bake a000_{:06}",
+                clip.id
+            );
+        }
     }
 
     #[test]

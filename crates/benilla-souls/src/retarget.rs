@@ -2070,6 +2070,8 @@ pub(super) fn drive_retarget(
         r.ceremony = [0.0; 2];
     }
 
+    // A catalyst's ER cast motion: its upper body over the locomotion (laid on below).
+    let er_cast = super::catalyst::er_cast_pose(now).filter(|_| features.retarget);
     // What plays.
     let mut target: Option<(ClipKey, f32, bool, &ErClip)> = None;
     let mut has_action = false;
@@ -2127,11 +2129,14 @@ pub(super) fn drive_retarget(
                 // A bow's draw on the torso is no reason to give the legs up: the locomotion
                 // plays, and the stock upper body is laid over it below.
                 let draw = |id: u16| souls.ranged && super::ranged::draw_clip(id);
-                let stock_loco = driver.is_none_or(|d| {
-                    let (base, overlay) = d.playing();
-                    overlay.is_none_or(|id| own(id) || draw(id))
-                        && base.is_some_and(|b| stands_in_for(b) || own(b))
-                });
+                // The ER cast motion stands in for the stock cast clip.
+                let er_casting = er_cast.is_some_and(|(id, ..)| clips.named(id).is_some());
+                let stock_loco = er_casting
+                    || driver.is_none_or(|d| {
+                        let (base, overlay) = d.playing();
+                        overlay.is_none_or(|id| own(id) || draw(id))
+                            && base.is_some_and(|b| stands_in_for(b) || own(b))
+                    });
                 if !features.retarget_locomotion || !stock_loco {
                     return None;
                 }
@@ -2321,6 +2326,21 @@ pub(super) fn drive_retarget(
                 draw_upper,
                 true,
             );
+        }
+        // The ER cast motion: its upper body, facing as it stands, over the gait's legs.
+        let cast_layer = er_cast
+            .filter(|_| in_loco)
+            .and_then(|(id, frame, weight)| Some((clips.named(id)?, frame, weight)));
+        if let Some((clip, frame, weight)) = cast_layer {
+            let mut upper: Vec<Transform> = rig.locals.clone();
+            for b in map.bones(&rig.parents) {
+                upper[b] = r.stock[b];
+            }
+            let mut pose = clips.sample(clip, frame, false);
+            pose.both_hands = join_hands;
+            map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
+            let lower = map.lower_bones(&rig.parents);
+            blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, true);
         }
     }
 
