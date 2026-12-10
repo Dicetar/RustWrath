@@ -1,0 +1,212 @@
+<Ui>
+    <!--
+        RustWrath's Fishing Bite panel (ticket F01, docs/architecture/fishing-and-cooking.md):
+        the read-and-press moment at the splash. The server (integrations/ale/rustwrath_fishing.lua)
+        owns every number; this window only shows the bite it is sent and answers with the press.
+
+        On BITE <nibble|tug|heavy> <window ms> a small panel appears near the screen's
+        centre-bottom with the kind and a press bar sweeping for the window. Hook is right for a
+        Nibble and a Tug, Strike for a Heavy Pull. The middle of the bar is the press 100 (the
+        same triangle as Forge.xml's timing press), sent as HOOK <hook|strike> <0-100>. While the
+        panel is up it takes the keyboard: H is Hook, J is Strike, Escape closes it without a
+        press. The two buttons and /hook and /strike do the same. Our keybindings page only lists
+        commands the engine dispatches, so there is no new binding for these two keys.
+
+        The window talks over addon whispers to oneself under the prefix RWFISH; the protocol is
+        written out in the server script. Written in closures that read neither 'this' nor 'self',
+        so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWFISH"
+        local WIDTH, HEIGHT = 340, 124
+        local BAR = 250
+        local WHITE = "Interface\\Buttons\\WHITE8X8"
+
+        local KIND = {
+            nibble = { name = "Nibble", color = "|cff9dff9d", hint = "A quick little bite: Hook." },
+            tug = { name = "Tug", color = "|cffffe08a", hint = "A steady pull: Hook." },
+            heavy = { name = "Heavy Pull", color = "|cffff7070", hint = "Something big: Strike!" },
+        }
+        local F = { kind = nil, t = 0, span = 0, pressed = false, hide_at = nil }
+
+        local function solid(parent, layer, r, g, b, a)
+            local tex = parent:CreateTexture(nil, layer)
+            tex:SetTexture(WHITE)
+            tex:SetVertexColor(r, g, b, a or 1)
+            return tex
+        end
+
+        local frame = CreateFrame("Frame", "RustWrathFishingBiteFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(WIDTH)
+        frame:SetHeight(HEIGHT)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, -150)
+        frame:SetFrameStrata("FULLSCREEN_DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+
+        local icon = frame:CreateTexture("RustWrathFishingKindIcon", "ARTWORK")
+        icon:SetWidth(32)
+        icon:SetHeight(32)
+        icon:SetPoint("TOPLEFT", frame, "TOPLEFT", 24, -24)
+        icon:SetTexture("Interface\\Icons\\Trade_Fishing")
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", icon, "TOPRIGHT", 10, 0)
+        title:SetWidth(WIDTH - 90)
+        title:SetJustifyH("LEFT")
+        title:SetText("The line tugs!")
+
+        local kindText = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        kindText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
+        kindText:SetWidth(WIDTH - 90)
+        kindText:SetJustifyH("LEFT")
+
+        local back = solid(frame, "BACKGROUND", 0.08, 0.06, 0.04, 1)
+        back:SetWidth(BAR)
+        back:SetHeight(16)
+        back:SetPoint("TOP", frame, "TOP", 0, -66)
+
+        local edge = solid(frame, "BORDER", 0, 0, 0, 1)
+        edge:SetWidth(BAR + 2)
+        edge:SetHeight(18)
+        edge:SetPoint("TOP", back, "TOP", 0, 1)
+
+        local centre = solid(frame, "ARTWORK", 0.3, 1, 0.4, 0.55)
+        centre:SetWidth(14)
+        centre:SetHeight(16)
+        centre:SetPoint("CENTER", back, "CENTER", 0, 0)
+
+        local marker = solid(frame, "OVERLAY", 1, 0.95, 0.6, 1)
+        marker:SetWidth(3)
+        marker:SetHeight(22)
+        marker:SetPoint("CENTER", back, "LEFT", 0, 0)
+
+        local hint = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        hint:SetPoint("TOP", back, "BOTTOM", 0, -8)
+        hint:SetWidth(WIDTH - 40)
+        hint:SetJustifyH("CENTER")
+
+        local hookButton = CreateFrame("Button", "RustWrathFishingHook", frame, "UIPanelButtonTemplate")
+        hookButton:SetWidth(96)
+        hookButton:SetHeight(20)
+        hookButton:SetText("Hook (H)")
+        hookButton:SetPoint("BOTTOMLEFT", frame, "BOTTOMLEFT", 62, 14)
+
+        local strikeButton = CreateFrame("Button", "RustWrathFishingStrike", frame, "UIPanelButtonTemplate")
+        strikeButton:SetWidth(96)
+        strikeButton:SetHeight(20)
+        strikeButton:SetText("Strike (J)")
+        strikeButton:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -62, 14)
+
+        local function press_value()
+            if F.span <= 0 then
+                return 0
+            end
+            local frac = math.max(0, math.min(1, F.t / F.span))
+            return math.floor(100 * (1 - math.abs(frac * 2 - 1)) + 0.5)
+        end
+
+        local function finish(key)
+            if not F.kind or F.pressed then
+                return
+            end
+            F.pressed = true
+            SendAddonMessage(PREFIX, "HOOK\t" .. key .. "\t" .. press_value(), "WHISPER", UnitName("player"))
+            hint:SetText("Click the bobber to land it.")
+            hookButton:Disable()
+            strikeButton:Disable()
+            F.hide_at = 2.5
+        end
+
+        local function show(kind, span)
+            local k = KIND[kind] or KIND.tug
+            F.kind, F.t, F.span, F.pressed, F.hide_at = kind, 0, span, false, nil
+            kindText:SetText(k.color .. k.name .. "|r")
+            hint:SetText(k.hint .. "  H / J, the buttons, or /hook and /strike.")
+            marker:ClearAllPoints()
+            marker:SetPoint("CENTER", back, "LEFT", 0, 0)
+            marker:SetVertexColor(1, 0.95, 0.6, 1)
+            hookButton:Enable()
+            strikeButton:Enable()
+            frame:Show()
+            frame:EnableKeyboard(true)
+        end
+
+        hookButton:SetScript("OnClick", function() finish("hook") end)
+        strikeButton:SetScript("OnClick", function() finish("strike") end)
+
+        frame:SetScript("OnKeyDown", function(_, key)
+            key = key or arg1
+            if key == "ESCAPE" then
+                frame:Hide()
+            elseif key == "H" then
+                finish("hook")
+            elseif key == "J" then
+                finish("strike")
+            end
+        end)
+
+        frame:SetScript("OnHide", function()
+            frame:EnableKeyboard(false)
+            F.kind = nil
+        end)
+
+        frame:SetScript("OnUpdate", function(_, elapsed)
+            elapsed = elapsed or arg1 or 0
+            if F.pressed then
+                if F.hide_at then
+                    F.hide_at = F.hide_at - elapsed
+                    if F.hide_at <= 0 then
+                        frame:Hide()
+                    end
+                end
+                return
+            end
+            if not F.kind then
+                return
+            end
+            F.t = F.t + elapsed
+            local frac = math.max(0, math.min(1, F.t / F.span))
+            marker:ClearAllPoints()
+            marker:SetPoint("CENTER", back, "LEFT", math.floor(BAR * frac), 0)
+            if F.t >= F.span then
+                frame:Hide()
+            end
+        end)
+
+        -- The server link -------------------------------------------------------------------
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:SetScript("OnEvent", function(_, _, prefix, msg)
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" then
+                return
+            end
+            local kind, span = msg:match("^BITE\t(%a+)\t(%d+)$")
+            if kind then
+                show(kind, tonumber(span) or 2000)
+            end
+        end)
+
+        SLASH_RWFISHHOOK1 = "/hook"
+        SlashCmdList["RWFISHHOOK"] = function()
+            if frame:IsShown() then
+                finish("hook")
+            end
+        end
+        SLASH_RWFISHSTRIKE1 = "/strike"
+        SlashCmdList["RWFISHSTRIKE"] = function()
+            if frame:IsShown() then
+                finish("strike")
+            end
+        end
+    ]]></Script>
+</Ui>
