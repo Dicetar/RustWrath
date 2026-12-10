@@ -529,8 +529,11 @@ pub(crate) fn feed(
             let hit = world.spell_damages[index];
             if hit.session_epoch != world.session_epoch
                 || hit.world_generation != world.world_generation
+                || (hit.damage == 0
+                    && hit.hit_info & 0x8 == 0
+                    && spell_damage_miss(&hit).is_none())
             {
-                // A row from a retired world is never delivered into the replacement chain.
+                // Retired scopes and zero-damage rows with no outcome never create an event.
                 world.spell_damages.remove(index);
                 continue;
             }
@@ -1526,6 +1529,7 @@ pub(crate) fn feed(
             let hit = world.spell_misses[index];
             if hit.session_epoch != world.session_epoch
                 || hit.world_generation != world.world_generation
+                || hit.miss_type == 0
             {
                 world.spell_misses.remove(index);
                 continue;
@@ -1944,22 +1948,41 @@ fn swing_missed_args(
 
 /// `HandleSpellNonMeleeDamageLog` (`UnitCombatLog_C.cpp:2520`) picks the row by
 /// `hitInfo & 0x8` first (event 42 `DAMAGE_SPLIT`), then by the spell's
-/// `AttributesEx3 & 0x8000` for nonzero damage (event 3 `RANGE_DAMAGE`), else event 9
-/// `SPELL_DAMAGE`. A zero-damage row is `RANGE_MISSED`, which is outside this slice.
+/// `AttributesEx3 & 0x8000` for ranged outcomes. Zero damage uses event 4 `RANGE_MISSED`
+/// or event 8 `SPELL_MISSED`; nonzero damage uses event 3 or 9 respectively.
 fn spell_damage_subevent(
     hit: &WrathSpellDamage,
     spells: Option<&crate::ui_action::Spells>,
 ) -> &'static str {
     if hit.hit_info & 0x8 != 0 {
         "DAMAGE_SPLIT"
-    } else if hit.damage != 0
-        && spells
-            .and_then(|spells| spells.catalog.get(hit.spell_id))
-            .is_some_and(|def| def.melee_white_damage())
+    } else if spells
+        .and_then(|spells| spells.catalog.get(hit.spell_id))
+        .is_some_and(|def| def.melee_white_damage())
     {
-        "RANGE_DAMAGE"
+        if hit.damage == 0 {
+            "RANGE_MISSED"
+        } else {
+            "RANGE_DAMAGE"
+        }
+    } else if hit.damage == 0 {
+        "SPELL_MISSED"
     } else {
         "SPELL_DAMAGE"
+    }
+}
+
+/// UnitCombatLogSpellDamage (0x00751C40): full mitigation is absorb, then block, then
+/// resist. A zero-damage packet with none of those amounts creates no combat-log row.
+fn spell_damage_miss(hit: &WrathSpellDamage) -> Option<(&'static str, i64)> {
+    if hit.absorb != 0 {
+        Some(("ABSORB", i64::from(hit.absorb)))
+    } else if hit.blocked != 0 {
+        Some(("BLOCK", i64::from(hit.blocked)))
+    } else if hit.resist != 0 {
+        Some(("RESIST", i64::from(hit.resist)))
+    } else {
+        None
     }
 }
 
@@ -1972,7 +1995,8 @@ fn spell_damage_subevent(
 /// Absent resisted/blocked/absorbed are nil, not 0. Critical/glancing/crushing are 1.0 or nil.
 /// `HandleSpellNonMeleeDamageLog` reads crit as `hitInfo & 0x2`; the spell non-melee path
 /// passes glancing/crushing as false to `SendDamageEvent`. If the spell record is missing,
-/// `PushEvent` pushes nil name and 0 school.
+/// `PushEvent` pushes nil name and 0 school. Full mitigation instead has 13 values:
+/// the same header and spell trio, a miss string and the integer mitigation amount.
 fn spell_damage_args(
     timestamp: f64,
     hit: &WrathSpellDamage,
@@ -1980,6 +2004,10 @@ fn spell_damage_args(
     target_name: &str,
     spells: Option<&crate::ui_action::Spells>,
 ) -> Vec<ScriptValue> {
+    let missed = hit.damage == 0 && hit.hit_info & 0x8 == 0;
+    if missed && spell_damage_miss(hit).is_none() {
+        return Vec::new();
+    }
     let mut args = combat_log_header(
         timestamp,
         spell_damage_subevent(hit, spells),
@@ -1997,6 +2025,13 @@ fn spell_damage_args(
     args.push(ScriptValue::Int(i64::from(hit.spell_id)));
     args.push(spell_name.map_or(ScriptValue::Nil, ScriptValue::Str));
     args.push(ScriptValue::Int(i64::from(spell_school)));
+    if missed {
+        if let Some((kind, amount)) = spell_damage_miss(hit) {
+            args.push(ScriptValue::Str(kind.to_owned()));
+            args.push(ScriptValue::Int(amount));
+        }
+        return args;
+    }
     args.extend([
         ScriptValue::Number(f64::from(hit.damage)),
         ScriptValue::Number(f64::from(hit.overkill)),
@@ -2620,6 +2655,9 @@ fn spell_miss_args(
     target_name: &str,
     spells: Option<&crate::ui_action::Spells>,
 ) -> Vec<ScriptValue> {
+    if hit.miss_type == 0 {
+        return Vec::new();
+    }
     let mut args = combat_log_header(
         timestamp,
         "SPELL_MISSED",
@@ -3822,6 +3860,92 @@ mod tests {
         assert_eq!(args[8], ScriptValue::Int(75));
         assert_eq!(args[9], ScriptValue::Str("Auto Shot".to_owned()));
         assert_eq!(args.len(), 20);
+    }
+
+    #[test]
+    fn full_spell_mitigation_uses_miss_shape_and_reference_precedence() {
+        let mut hit = spell_damage_hit();
+        hit.damage = 0;
+        for (absorb, blocked, resist, kind, amount) in [
+            (30, 20, 10, "ABSORB", 30),
+            (0, 20, 10, "BLOCK", 20),
+            (0, 0, 10, "RESIST", 10),
+        ] {
+            hit.absorb = absorb;
+            hit.blocked = blocked;
+            hit.resist = resist;
+            let args = spell_damage_args(10.0, &hit, "Caster", "Target", None);
+            assert_eq!(args[1], ScriptValue::Str("SPELL_MISSED".into()));
+            assert_eq!(args[11], ScriptValue::Str(kind.into()));
+            assert_eq!(args[12], ScriptValue::Int(amount));
+            assert_eq!(args.len(), 13);
+        }
+    }
+
+    #[test]
+    fn fully_absorbed_ranged_damage_uses_the_ranged_miss_family() {
+        let mut display = cast_display(75, "Auto Shot");
+        display.attributes_ex3 = 0x8000;
+        let spells = cast_spells([(75, display)]);
+        let mut hit = spell_damage_hit();
+        hit.spell_id = 75;
+        hit.damage = 0;
+        hit.absorb = 25;
+        let args = spell_damage_args(10.0, &hit, "Caster", "Target", Some(&spells));
+        assert_eq!(args[1], ScriptValue::Str("RANGE_MISSED".into()));
+        assert_eq!(args[11], ScriptValue::Str("ABSORB".into()));
+        assert_eq!(args[12], ScriptValue::Int(25));
+        assert_eq!(args.len(), 13);
+    }
+
+    #[test]
+    fn empty_damage_is_silent_but_split_damage_keeps_the_damage_tuple() {
+        let mut hit = spell_damage_hit();
+        hit.damage = 0;
+        assert!(spell_damage_args(10.0, &hit, "Caster", "Target", None).is_empty());
+        assert!(spell_miss_args(10.0, &spell_miss_hit(0), "Caster", "Target", None).is_empty());
+        hit.hit_info = 0x8;
+        let args = spell_damage_args(10.0, &hit, "Caster", "Target", None);
+        assert_eq!(args[1], ScriptValue::Str("DAMAGE_SPLIT".into()));
+        assert_eq!(args.len(), 20);
+    }
+
+    #[test]
+    fn feed_retires_empty_outcomes_without_waiting_for_names() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut script = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+            Seen = 0
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            f:SetScript("OnEvent", function() Seen = Seen + 1 end)
+        "#,
+            )
+            .unwrap();
+        let mut view = WrathWorldView::default();
+        view.phase = Some(benilla_protocol_wrath::session::Phase::InWorld);
+        view.player_guid = 0x11;
+        view.session_epoch = 4;
+        view.world_generation = 5;
+        let mut hit = spell_damage_hit();
+        hit.damage = 0;
+        view.apply_spell_damage(hit, 4, 5, 97.0);
+        view.apply_spell_miss(spell_miss_hit(0), 4, 5, 97.0);
+        let mut app = App::new();
+        app.insert_resource(view).insert_non_send_resource(script);
+        app.world_mut().run_system_once(feed).unwrap();
+        let view = app.world().resource::<WrathWorldView>();
+        assert!(view.spell_damages.is_empty() && view.spell_misses.is_empty());
+        assert_eq!(view.spell_damage_unresolved, 0);
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<i64>("return Seen")
+                .unwrap(),
+            0
+        );
     }
 
     /// `SPELL_INSTAKILL` posts the eight header values and the spell trio = 11 values.
