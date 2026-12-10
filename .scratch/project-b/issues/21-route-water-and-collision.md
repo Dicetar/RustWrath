@@ -1,5 +1,7 @@
 # 21 — Make route water and collision usable
 
+**Status (2026-12-10):** the remaining liquid/material/structure variants are recorded in the C03 ledger on `docs/21-liquid-variant-ledger` (Rapids is WMO nibble 8 only, unusable liquid types are named and left dry, ADT MDDF carries no doodad set). Visible water extent/height/transitions, no-fall-through and the base-vs-owner profile comparison remain owner-run.
+
 **Status (2026-12-04 audit):** Partly done — `LiquidType.dbc` resolution (`9ac3e8c7e`), named MH2O drop diagnostics (`ad3b05f50`), exterior-WMO ground type (`ec03f7bc5`) and the variant ledger (`4d34bee73`, issue 18) are landed; focused tests exist. Open: visible water extent/height/transitions and no-fall-through (owner run), and a base-vs-owner profile collision/visibility comparison.
 
 **Status:** ready-for-agent

@@ -583,3 +583,18 @@ natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDA
 `CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
 packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
 was run, and live calendar/rune/vehicle checks remain owner-run.
+
+## 2026-12-10 liquid/material/structure variants handed from ticket 21
+
+Recorded for ticket 21's remaining-variant acceptance line. Source read at `origin/main`
+`4ad3299c1`; no Cargo, client, server or database command was run.
+
+| Variant | Current source disposition | Evidence |
+|---|---|---|
+| `LiquidKind::Rapids` | Defined and reachable only through a WMO tile nibble 8 (`from_nibble`); no shipped MCLQ/MLIQ cell carries 8 and the ADT path cannot select it. Not a route gap, but a named unsupported data variant until real data is found. | `crates/benilla-formats/src/liquid.rs` (`Rapids`, `from_nibble`, ADT class comment) |
+| MH2O `liquid_type` with no `LiquidType.dbc` row, or a row whose `m_soundBank` has no render path | The cell stays dry and the chunk is named once with its grid coordinates; never a guessed surface. | `crates/benilla-formats/src/liquid.rs` (warn paths), `liquid_type.rs` (`kind`) |
+| ADT MDDF doodad set | Not a selectable variant: the MDDF record carries no doodad set, so the spawn path uses set 0 by definition. WMO MODF doodads keep their set. | `crates/benilla-world/src/terrain_stream.rs` (`// M2 doodads carry no doodad set`) |
+
+Slime on ADT and Rapids from ADT stay unreachable by the reference's own liquid dispatch, which
+the `LiquidKind` docs already name. Rendered water extent/height/transitions, no-fall-through and
+the base-versus-owner-profile collision/visibility comparison remain owner-run.
