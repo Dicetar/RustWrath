@@ -35,18 +35,16 @@ this note covers the data and the catalogue.
   (BehaviorParam_PC 300000700/701/705/706 "Shared [AOW] Square Off", 300000270..281 and
   301701900..911 Charge Forth, 300000290/295 Stamp (Upward Cut)).
 - About 30 more base-game Ashes are missing the same way (the table below marks them).
-- **Found (2026-12-10): the second layout is `a(600 + swordArtsTypeNew)`, with ids 40000 and up.**
-  Ashes come in two layouts, both in `c0000.anibnd` (TAE) and `c0000_a9x` (clips):
-  - `a(100+t)` with 305xx (one hand) and 325xx (two hands): press, release, follow, follow release;
-  - `a(600+t)` with 40xxx: 40000 the press, 40001/40005/40010/40020 follow-ups or holds, 402xx/403xx
-    variants, 4005x..40070 stances (40050 enter, 40051..40053 hold, 40060/40070 the two attacks,
-    as in Square Off a615 and Overhead and Wing Stance), 4008x steps (Quickstep a755), and 42xxx..45xxx
-    extras (4590x/4580x look like the two-handed or charged form).
-  Of the 68 Ashes with no 305xx/325xx clip in `a(100+t)`, 60 have clips in `a(600+t)`: Charge
-  Forth a605, Stamp a606/a607, Square Off a615, Dynast's Finesse a771, Quickstep a755, and others.
-  The 8 with neither are Repeating Thrust 109, Thops's Barrier 309, Waves of Darkness 508,
-  Royal Knight's Resolve 601, Shared Order 605, Shriek of Sorrow 4190, Igon's Drake Hunt 4210
-  and Shield Strike 8000. (`c0000_a7x`/`a8x` do not exist in Elden Ring; they are Dark Souls packs.)
+- **Corrected (2026-12-10): every Ash's TAE is `a(600 + swordArtsTypeNew)`, ids 40000 and up.**
+  The proof is its attack events. Judge J calls BehaviorParam_PC 300000000 + (J - 3000), the "Shared [AOW] <Ash>"
+  row (Square Off a615: 3700/3701/3705/3706 = 300000700..706; Lion's Claw a600: 3000 = 300000000).
+  **`a(100+t)` is not an Ash.** a172 holds R1 chains 30000..30040 and 305xx/325xx with judges 100..115
+  and 300..315: a weapon moveset's normal and heavy attacks. The earlier `a(100+t)` rule, and the
+  Skill<art> clips built from it, are wrong. All 115 Ashes have clips in a(600+t), own or borrowed
+  through `hkx_from` (Repeating Thrust a609 uses a608's). The per-Ash list is
+  [2026-12-10-ash-of-war-tae-list.md](2026-12-10-ash-of-war-tae-list.md). Ids: 40000 press, 40005
+  the same clip with the next judge, 40001/40010/40020 follow-ups, stances 40050 enter, 40051..53 hold,
+  40060/40070 attacks, steps 4008x. (`c0000_a7x`/`a8x` are Dark Souls packs, not Elden Ring.)
 - **Arts ≥ 1000** are weapon-unique skills, not Ashes, and follow the same rule:
   - 1034 Bloodboon Ritual (Mohgwyn's Sacred Spear) → a334;
   - 1041 Onyx Lords' Repulsion → a341.
