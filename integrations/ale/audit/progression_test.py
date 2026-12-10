@@ -21,6 +21,7 @@ function mkplayer(rewarded, opts)
   function p:GetAccountName() return opts.account or "OWNER" end
   function p:GetGroup() return opts.group end
   function p:GetMapId() return 1 end
+  function p:GetInstanceId() return opts.instance or 1 end
   p.dist = opts.dist or 5; function p:GetDistance(o) return o.dist end
   function p:GetName() return opts.name or "Tester" end
   function p:AddQuest(q) if not opts.full then qs[q] = 1 end end
@@ -63,8 +64,9 @@ run(r'''
 local bot = mkplayer({}, {account="RNDBOT123", guid=9})
 local low = mkplayer({}, {level=55, guid=10})
 local far = mkplayer({}, {dist=500, guid=11})
+local other = mkplayer({}, {instance=2, guid=14})
 local p
-p = mkplayer({[66001]=true}, {group={GetMembers=function() return {p, bot, low, far} end}})
+p = mkplayer({[66001]=true}, {group={GetMembers=function() return {p, bot, low, far, other} end}})
 EVENTS[3](3, p)
 local realtime = os.time; os.time = function() return realtime() + 60 end
 OUT = {}; EVENTS[42](42, p, "progress"); for _, l in ipairs(OUT) do print(l) end
@@ -75,6 +77,7 @@ assert(p:GetQuestRewardStatus(66003), "tier 3 recorded")
 assert(not p:GetQuestRewardStatus(66002), "only the gate's own quest")
 assert(not bot:GetQuestRewardStatus(66003), "bot skipped")
 assert(not far:GetQuestRewardStatus(66003), "far skipped")
+assert(not other:GetQuestRewardStatus(66003), "another instance of the map skipped")
 -- the module counts kills at any level; so does the gate
 assert(low:GetQuestRewardStatus(66003), "low-level member recorded")
 -- lower gate after higher: nothing
@@ -87,6 +90,10 @@ assert(not full:GetQuestRewardStatus(66001))
 local broken = mkplayer({}, {broken=true, guid=13})
 OUT = {}; LOG = {}; EVENTS[7](7, broken, {GetEntry=function() return 9019 end})
 assert(OUT[1]:find("did not record") and LOG[1]:find("did not record"))
+-- a pet or totem killing blow credits its owner (event 58)
+local hunter = mkplayer({}, {guid=15})
+OUT = {}; EVENTS[58](58, hunter, {GetEntry=function() return 9019 end})
+assert(hunter:GetQuestRewardStatus(66001), "pet kill recorded")
 -- a kill that is not a gate does nothing
 OUT = {}; EVENTS[7](7, p, {GetEntry=function() return 448 end}); assert(#OUT == 0)
 print("on OK")

@@ -161,3 +161,17 @@ frame.
   their raids, not TBC five-player maps; levels keep players out of those anyway.
 - Live copies of `rustwrath_progression.lua` and `rustwrath_souls.lua` matched origin/main before
   this deploy.
+
+## Polish round 1 of 3 (2026-12-10)
+
+- Gate kills by a pet or totem now count. A pet or totem killing blow goes to the core's
+  `OnPlayerCreatureKilledByPet`, not `OnPlayerCreatureKill`, so a hunter's or warlock's pet
+  finishing a gate boss gave no tier. ALE event 58 (PLAYER_EVENT_ON_PET_KILL) now runs the same
+  handler for the owner. A guardian or summon finish (for example an alchemy summon) still gives
+  none. ALE creature death events were ruled out: binding them swaps in ALE's AI and would drop the
+  bosses' own C++ scripts.
+- Group credit also requires the same instance id, not only the same map.
+- Tests: pet-kill and other-instance cases added; `off OK`, `on OK`. Deployed; 58 scripts, clean.
+- Startup noise: `Multiclass.Massacre.ZoneRespawns.Enable` is missing from the live
+  mod_multiclass.conf. The default (on) matches the dist file, so behaviour is right; adding the
+  line silences the warning at the next restart. Live config left untouched.

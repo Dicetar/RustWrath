@@ -27,7 +27,7 @@ local LOGIN_QUIET_SECONDS = 10
 
 local EV = {
     PLAYER_ON_LOGIN = 3, PLAYER_ON_LOGOUT = 4, PLAYER_ON_KILL_CREATURE = 7, PLAYER_ON_COMMAND = 42,
-    PLAYER_ON_COMPLETE_QUEST = 54,
+    PLAYER_ON_COMPLETE_QUEST = 54, PLAYER_ON_PET_KILL = 58,
 }
 
 -- Solo dungeon gates (owner chose them on 2026-12-10). A five-player
@@ -194,6 +194,7 @@ local function on_kill_creature(_, killer, killed)
     end
     for _, member in pairs(group:GetMembers() or {}) do
         if member ~= killer and member:GetMapId() == killer:GetMapId()
+            and member:GetInstanceId() == killer:GetInstanceId()
             and killer:GetDistance(member) <= GATE_RANGE then
             advance(member, gate[1], gate[2])
         end
@@ -247,5 +248,7 @@ end
 RegisterPlayerEvent(EV.PLAYER_ON_LOGIN, on_login)
 RegisterPlayerEvent(EV.PLAYER_ON_LOGOUT, on_logout)
 RegisterPlayerEvent(EV.PLAYER_ON_KILL_CREATURE, on_kill_creature)
+-- A pet or totem landing the killing blow skips the event above; its owner gets this one instead.
+RegisterPlayerEvent(EV.PLAYER_ON_PET_KILL, on_kill_creature)
 RegisterPlayerEvent(EV.PLAYER_ON_COMMAND, on_command)
 RegisterPlayerEvent(EV.PLAYER_ON_COMPLETE_QUEST, on_complete_quest)
