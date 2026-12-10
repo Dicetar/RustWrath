@@ -368,6 +368,16 @@ say_("MOVE\t2\t5") -- 20 onto 5: 15 merge, 5 stay
 local sent2 = table.concat(P.addon, "|")
 check("MOVE: swap, move, merge", J.count(P, 555) == 25 and sent2:find("ITEMS\t2:555:5,5:555:20") ~= nil)
 
+-- Smaller bags after a fill: slot 20 is past the 16-slot capacity, and the window still shows it.
+fresh()
+DB.junk[junk_key(1, 20)] = { entry = 555, count = 3 }
+HOOKS[3](3, P)
+P.addon = {}
+say_("HELLO")
+local sent3 = table.concat(P.addon, "|")
+check("shrunk bags: window shows the last used slot", sent3:find("BAG\t20\t1") ~= nil
+    and sent3:find("ITEMS\t20:555:3") ~= nil)
+
 fresh()
 loot(878, 3)
 say_("SELL\t1")

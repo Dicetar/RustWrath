@@ -503,12 +503,15 @@ end
 send_bag = function(player)
     DIRTY[player:GetGUIDLow()] = nil
     local bag = bag_of(player)
-    panel(player, "BAG\t" .. capacity(player) .. "\t" .. used(bag))
     local slots = {}
     for slot in pairs(bag) do
         table.insert(slots, slot)
     end
     table.sort(slots)
+    -- After a swap to smaller bags the capacity can fall below a used slot: the window still shows
+    -- up to the last used slot, so nothing stored is hidden (new items only go within capacity).
+    local shown = math.max(capacity(player), slots[#slots] or 0)
+    panel(player, "BAG\t" .. shown .. "\t" .. used(bag))
     local line = {}
     for _, slot in ipairs(slots) do
         local s = bag[slot]

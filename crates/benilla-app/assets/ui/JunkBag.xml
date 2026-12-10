@@ -64,12 +64,24 @@
         float.icon:SetAllPoints(float)
         float:Hide()
 
+        -- The game's own generic grab and drop sounds: this cursor is not the game's, so the item
+        -- gesture sounds the bags make do not play for it.
+        local function sound(name)
+            if PlaySound then
+                PlaySound(name)
+            end
+        end
+
         local function drop()
+            if held then
+                sound("INTERFACESOUND_CURSORDROPOBJECT")
+            end
             held = nil
             float:Hide()
         end
 
         local function pick(slot, entry)
+            sound("INTERFACESOUND_CURSORGRABOBJECT")
             held = { slot = slot, entry = entry, left = HOLD_SECONDS }
             float.icon:SetTexture(item_icon(entry))
             float:Show()
