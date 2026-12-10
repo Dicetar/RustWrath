@@ -45,8 +45,11 @@ local function cx(pattern)
     for _, s in ipairs(CX) do if s:find(pattern) then return s end end
 end
 function WorldDBQuery(sql)
-    if sql:find("FROM `creature` WHERE `id1` IN") then
-        return result({ { 0, 0, 0, 0, 0 } })
+    if sql:find("SELECT `guid`, `map`, `position_x`, `position_y` FROM `gameobject`") then
+        -- the old crystal in an inn, and one already beside the board
+        return result({ { 77, 0, 900, 900 }, { 78, 0, 0, 4 } })
+    elseif sql:find("FROM `gameobject` WHERE `id`") then
+        return nil
     elseif sql:find("areatrigger_teleport") then
         return result({ { 500, 600, 10, 1 } })
     end
@@ -56,7 +59,23 @@ function GetItemTemplate() return true end
 local MAILS = {}
 function SendMail(...) MAILS[#MAILS + 1] = { ... } end
 local SPAWNED_GO = {}
-function PerformIngameSpawn(...) SPAWNED_GO[#SPAWNED_GO + 1] = { ... }; return {} end
+local WDX = {}
+function WorldDBExecute(sql) WDX[#WDX + 1] = sql end
+local REMOVED = {}
+local function make_go(guid, x, y)
+    return { guid = guid, x = x, y = y,
+        GetGUIDLow = function(s) return s.guid end, GetMapId = function() return 0 end,
+        GetX = function(s) return s.x end, GetY = function(s) return s.y end,
+        SetScale = function(s, v) s.scale = v end,
+        RemoveFromWorld = function(s, db) REMOVED[#REMOVED + 1] = { s.guid, db } end }
+end
+function GetObjectGUID(low, entry) return "go:" .. low end
+function PerformIngameSpawn(...)
+    local o = make_go(500 + #SPAWNED_GO, select(5, ...), select(6, ...))
+    SPAWNED_GO[#SPAWNED_GO + 1] = { ... }
+    return o
+end
+RUSTWRATH_SOULS_BOUNTIES = { boards = { { map = 0, x = 0, y = 0, z = 0, o = 0 } } }
 
 -- Creatures: the world's alive and dead lists, as GetCreaturesInRange sees them.
 local ALIVE, DEAD, WORLD = {}, {}, {}
@@ -102,6 +121,7 @@ local function make_player(low, opts)
         GetO = function() return 0 end, IsInWorld = function() return true end,
         IsAlive = function(s) return s.alive end, IsBot = function(s) return s.bot == true end,
         IsGM = function(s) return s.gm == true end,
+        GetGameObjectsInRange = function(s) return s.near_go or {} end,
         GetDistance = function(s, o) return math.abs(s.x - o.x) end,
         SendBroadcastMessage = function(s, t) s.msgs[#s.msgs + 1] = t end,
         SendAreaTriggerMessage = function() end,
@@ -146,6 +166,11 @@ local function make_player(low, opts)
     return p
 end
 function GetPlayerByGUID(g) return PLAYERS[g] end
+function GetPlayersInWorld()
+    local out = {}
+    for _, p in pairs(PLAYERS) do out[#out + 1] = p end
+    return out
+end
 
 -- The other scripts.
 local MODS, PROMOTES = {}, {}
@@ -213,10 +238,25 @@ assert(N.gear_affixes(20) == 5 and N.nightlord_affixes(1) == 1, "caps")
 local f = N.mod_factors({ curses = { "heavy_night" }, blessings = { "ember_heart", "steady_feet" } })
 assert(math.abs(f.regen - 0.875) < 1e-9 and math.abs(f.poise - 1.3) < 1e-9, "modifier factors")
 
--- 2. The crystal: placed beside the board on the first tick.
+-- 2. The crystals: beside each wanted board (outdoors, wherever the bounties script put it), not
+-- the inns; the old inn spawns removed; the model shrunk.
+assert(WDX[1]:find("UPDATE `gameobject_template` SET `size` = 0.3 WHERE `entry` = 180601"), "template size")
+WORLD["go:77"] = make_go(77, 900, 900)
 run_once()
 TICKS[1]()
 assert(#SPAWNED_GO == 1 and SPAWNED_GO[1][2] == K.OBELISK, "the crystal is placed")
+assert(math.abs(SPAWNED_GO[1][5]) < 1e-9 and math.abs(SPAWNED_GO[1][6] - 4) < 1e-9, "4 yards to the board's side")
+assert(REMOVED[1][1] == 77 and REMOVED[1][2] == true, "the old inn crystal is deleted with its row")
+local placed = make_go(500, 0, 4.2)
+WORLD["go:500"] = placed
+local looker = make_player(90)
+local inn_go = make_go(79, 950, 950)
+looker.near_go = { inn_go, placed }
+NOW = NOW + K.OBELISK_RETRY_MS
+TICKS[1]()
+assert(placed.scale == 0.3, "the placed crystal is shrunk")
+assert(REMOVED[#REMOVED][1] == 79, "an old crystal in sight is removed")
+looker.near_go = nil
 
 -- 3. Refusals.
 local opener = make_player(1, { level = 20 })

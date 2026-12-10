@@ -38,12 +38,16 @@ local K = {
     SIGIL_LOOK = 20725, -- Nexus Crystal's display
     SIGIL_FALLBACK_LOOK = 6265,
     OBELISK = 180601, -- Unstable Rift Crystal: questgiver type, unspawned, no quests or scripts
-    -- The crystal stands OBELISK_STEP yards in front of each innkeeper the wanted boards use, then
-    -- OBELISK_SIDE yards to the side, so it sits beside the board.
-    INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 },
-    OBELISK_STEP = 3,
+    -- The crystal stands OBELISK_SIDE yards to the side of each wanted board
+    -- (RUSTWRATH_SOULS_BOUNTIES.boards), wherever the boards stand (outside the inns, owner
+    -- 2026-12-10). A saved crystal near no board is an old spawn and is removed.
     OBELISK_SIDE = 4,
     OBELISK_SAME_YARDS = 6,
+    -- The stock model is a floor-to-ceiling crystal: this scale makes it about head high.
+    OBELISK_SCALE = 0.3,
+    -- The ground there is used when it lies this close to the board's own height.
+    OBELISK_GROUND_YARDS = 3,
+    OBELISK_SCAN_YARDS = 80,
     SPAWN_TYPE_GAMEOBJECT = 2,
     MENU = 858952,
     NPC_TEXT = 1,
@@ -434,23 +438,97 @@ end
 
 -- The crystals ----------------------------------------------------------------------------------
 
+-- A crystal's place beside a board: OBELISK_SIDE yards to the board's left, on the ground there.
+function N.obelisk_spot(board)
+    local side = board.o + math.pi / 2
+    local x, y = board.x + math.cos(side) * K.OBELISK_SIDE, board.y + math.sin(side) * K.OBELISK_SIDE
+    local z = board.z
+    local map = GetMapById(board.map)
+    local ground = map and map.GetHeight and map:GetHeight(x, y)
+    if ground and math.abs(ground - board.z) <= K.OBELISK_GROUND_YARDS then
+        z = ground
+    end
+    return { map = board.map, x = x, y = y, z = z, o = board.o }
+end
+
+-- The spots beside the wanted boards; empty until the bounties script has placed its boards.
 local function find_obelisks()
+    local B = RUSTWRATH_SOULS_BOUNTIES
+    if #obelisks > 0 or not B or type(B.boards) ~= "table" or #B.boards == 0 then
+        return #obelisks > 0
+    end
+    for _, board in ipairs(B.boards) do
+        obelisks[#obelisks + 1] = N.obelisk_spot(board)
+    end
+    return true
+end
+
+local function near_spot(map, x, y)
+    for _, ob in ipairs(obelisks) do
+        if ob.map == map and math.abs(ob.x - x) < K.OBELISK_SAME_YARDS and math.abs(ob.y - y) < K.OBELISK_SAME_YARDS then
+            return true
+        end
+    end
+    return false
+end
+
+local function shrink(object)
+    if object and object.SetScale then
+        object:SetScale(K.OBELISK_SCALE)
+    end
+end
+
+-- Saved crystals near no board: the old spawns inside the inns, by guid -> map. Each is deleted
+-- (world and DB) once its grid is loaded; until then it is tried again every pass.
+local stale = {}
+local stale_found = false
+
+local function find_stale()
+    stale_found = true
     local q = WorldDBQuery(string.format(
-        "SELECT `map`, `position_x`, `position_y`, `position_z`, `orientation` FROM `creature` WHERE `id1` IN (%s)",
-        table.concat(K.INNKEEPERS, ", ")))
+        "SELECT `guid`, `map`, `position_x`, `position_y` FROM `gameobject` WHERE `id` = %d", K.OBELISK))
     if not q then
         return
     end
     repeat
-        local map, x, y, z, o = q:GetUInt32(0), q:GetFloat(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4)
-        local fx, fy = x + math.cos(o) * K.OBELISK_STEP, y + math.sin(o) * K.OBELISK_STEP
-        local side = o + math.pi / 2
-        obelisks[#obelisks + 1] = { map = map, x = fx + math.cos(side) * K.OBELISK_SIDE,
-            y = fy + math.sin(side) * K.OBELISK_SIDE, z = z, o = (o + math.pi) % (2 * math.pi) }
+        local guid, map, x, y = q:GetUInt32(0), q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3)
+        if not near_spot(map, x, y) then
+            stale[guid] = map
+        end
     until not q:NextRow()
 end
 
+local function remove_stale()
+    for guid, mapid in pairs(stale) do
+        local map = GetMapById(mapid)
+        local object = map and map:GetWorldObject(GetObjectGUID(guid, K.OBELISK))
+        if object then
+            object:RemoveFromWorld(true)
+            stale[guid] = nil
+            trace("old rift crystal %d removed on map %d", guid, mapid)
+        end
+    end
+end
+
+-- The live crystals at the spots, shrunk (a saved spawn loads at the template's full size).
+local function shrink_placed()
+    for _, ob in ipairs(obelisks) do
+        local map = ob.guid and GetMapById(ob.map)
+        shrink(map and map:GetWorldObject(GetObjectGUID(ob.guid, K.OBELISK)))
+    end
+end
+
 local function spawn_obelisks()
+    if not find_obelisks() then
+        return
+    end
+    if not stale_found then
+        find_stale()
+        local n = 0
+        for _ in pairs(stale) do n = n + 1 end
+        PrintInfo(string.format("[nightfall] %d crystals beside the wanted boards, %d old spawns to remove",
+            #obelisks, n))
+    end
     for _, ob in ipairs(obelisks) do
         if not ob.spawned then
             local q = WorldDBQuery(string.format(
@@ -458,14 +536,31 @@ local function spawn_obelisks()
                     .. " AND ABS(`position_y` - %f) < %d LIMIT 1",
                 K.OBELISK, ob.map, ob.x, K.OBELISK_SAME_YARDS, ob.y, K.OBELISK_SAME_YARDS))
             if q then
-                ob.spawned = true
+                ob.spawned, ob.guid = true, q:GetUInt32(0)
             else
                 local ok, object = pcall(PerformIngameSpawn, K.SPAWN_TYPE_GAMEOBJECT, K.OBELISK, ob.map, 0,
                     ob.x, ob.y, ob.z, ob.o, true)
                 if ok and object then
                     ob.spawned = true
+                    ob.guid = object:GetGUIDLow() -- on a continent the low guid is the spawn id
+                    shrink(object)
                     trace("rift crystal placed on map %d at %.1f %.1f %.1f", ob.map, ob.x, ob.y, ob.z)
                 end
+            end
+        end
+    end
+    remove_stale()
+    shrink_placed()
+    -- Crystals in sight of a player: an old one is removed, a placed one shrunk (in case its guid
+    -- lookup missed).
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        for _, object in ipairs(player:GetGameObjectsInRange(K.OBELISK_SCAN_YARDS, K.OBELISK) or {}) do
+            if near_spot(object:GetMapId(), object:GetX(), object:GetY()) then
+                shrink(object)
+            else
+                stale[object:GetGUIDLow()] = nil
+                object:RemoveFromWorld(true)
+                trace("old rift crystal removed near %s", player:GetName())
             end
         end
     end
@@ -1190,7 +1285,8 @@ local function show_offer(player, offer)
     player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
 end
 
-local function on_hello(_, player)
+local function on_hello(_, player, object)
+    shrink(object)
     show_menu(player)
     return true
 end
@@ -1317,9 +1413,10 @@ end
 N.end_run = end_run
 N.tick = tick
 N.on_close = on_close
-
 ensure_tables()
-find_obelisks()
+-- Saved crystals load at the template's size after a restart: keep it at the shrunk scale.
+WorldDBExecute(string.format("UPDATE `gameobject_template` SET `size` = %s WHERE `entry` = %d",
+    tostring(K.OBELISK_SCALE), K.OBELISK))
 local refunded = refund_rows()
 CreateLuaEvent(function()
     local ok, why = pcall(ensure_item)
@@ -1333,5 +1430,4 @@ RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILLED_BY_CREATURE, on_killed)
 RegisterServerEvent(K.ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
-PrintInfo(string.format("[nightfall] loaded: %d crystals, %d dungeons, %d cut-short runs refunded",
-    #obelisks, #K.DUNGEONS, refunded))
+PrintInfo(string.format("[nightfall] loaded: %d dungeons, %d cut-short runs refunded", #K.DUNGEONS, refunded))
