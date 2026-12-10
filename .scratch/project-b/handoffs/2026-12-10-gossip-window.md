@@ -112,3 +112,12 @@ Built as planned (items 1-3). Deviations from the design note:
 - Unseen: everything in game. Edge cases reviewed in source: relog and reload (menu memory is
   per session; the look survives in CVars), mounted and grouped (nothing differs), full bags
   (a buy's error message is an answer).
+
+## Polish round 2 (2026-12-10)
+
+- Logs: `benilla-config/Logs/FrameXML.log` (client loads at 18:26 and 19:52) has no Gossip or Server
+  Panel errors. No other thread changed the gossip code; the UI kit (e3aa3672b, 9082d80f8) dresses
+  the window (`RW.Dress`, `RW.Chrome`, `RW.Field`): its title bar and corner portrait clear the
+  look buttons and the greeting, so the layout holds.
+- Text: the dead-click line now reads `Gossip: <NPC> did not answer "<label>" (option N).` (it said
+  "to available 1" for a quest row); the "Search" hint hides while the box has the cursor.

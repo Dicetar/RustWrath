@@ -311,6 +311,18 @@
         local hint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         hint:SetPoint("LEFT", search, "LEFT", 2, 0)
         hint:SetText("Search")
+        -- The hint steps aside while the box has the cursor (the template keeps its own scripts).
+        local function follow_focus()
+            if search:GetText() == "" and not search:HasFocus() then
+                hint:Show()
+            else
+                hint:Hide()
+            end
+        end
+        if search.HookScript then
+            search:HookScript("OnEditFocusGained", follow_focus)
+            search:HookScript("OnEditFocusLost", follow_focus)
+        end
 
         local count = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         count:SetPoint("LEFT", search, "RIGHT", 10, 0)
@@ -451,7 +463,7 @@
             else
                 count:SetText(shown .. " of " .. total)
             end
-            if search:GetText() == "" then
+            if search:GetText() == "" and not search:HasFocus() then
                 hint:Show()
             else
                 hint:Hide()
@@ -722,9 +734,10 @@
             pending = nil
             M.dead[e.kind .. e.index] = true
             if DEFAULT_CHAT_FRAME then
-                DEFAULT_CHAT_FRAME:AddMessage("|cffff7f3fGossip:|r no response from "
-                    .. (npc_name() ~= "" and npc_name() or "this menu") .. " to " .. e.kind
-                    .. " " .. e.index .. " (" .. strip(e.label) .. ")")
+                DEFAULT_CHAT_FRAME:AddMessage("|cffff7f3fGossip:|r "
+                    .. (npc_name() ~= "" and npc_name() or "The menu") .. " did not answer \""
+                    .. strip(e.label) .. "\" (" .. (e.kind == "option" and "option " or "quest ")
+                    .. e.index .. ").")
             end
             if frame:IsShown() then
                 RustWrathGossip_Render()
