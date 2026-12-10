@@ -969,6 +969,14 @@ case("cooking: Fine fish raise the start quality and are used before plain fish"
     eq(P.bags[6291], 1, "the plain fish stays")
     eq(state().quality, 40, "all Fine: half the maximum quality")
     send("QUIT\t" .. state().sid)
+    fresh({ [862000] = 1 }) -- a Fine fish and no plain one still starts the dish
+    P.skill = 1
+    P.GetGameObjectsInRange = fire
+    send("START\tbrilliant")
+    eq(fields(last("RESULT"))[2], "1", "a Fine material alone is enough")
+    eq(P.bags[862000], 0, "and is the one used")
+    eq(state().quality, 40, "still half the maximum quality")
+    send("QUIT\t" .. state().sid)
 end)
 
 case("cooking: Fine and Masterwork give the graded dish entries", function()
