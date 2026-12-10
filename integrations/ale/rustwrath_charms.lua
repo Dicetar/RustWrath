@@ -782,7 +782,55 @@ end
 
 -- Drops ------------------------------------------------------------------------------------------
 
-local PENDING = {} -- player guid low -> list of { entry, rolls }
+-- Items that found no room wait for `.charms claim` in the character DB, so a relog, a crash or a
+-- script reload (every live deploy) cannot lose them. Rolls are kept as "key=value;...".
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_pending` ("
+    .. "`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, `guid` INT UNSIGNED NOT NULL, "
+    .. "`entry` INT UNSIGNED NOT NULL, `rolls` VARCHAR(255) NOT NULL DEFAULT '', "
+    .. "PRIMARY KEY (`id`), KEY `guid` (`guid`)) ENGINE=InnoDB")
+
+function M.rolls_text(rolls)
+    local parts = {}
+    for _, r in ipairs(rolls or {}) do
+        parts[#parts + 1] = r.key .. "=" .. r.value
+    end
+    return table.concat(parts, ";")
+end
+
+function M.rolls_parse(text)
+    local rolls = {}
+    for key, value in tostring(text or ""):gmatch("([%w_]+)=(%d+)") do
+        if M.BY_KEY[key] then
+            rolls[#rolls + 1] = { key = key, value = tonumber(value) }
+        end
+    end
+    return rolls
+end
+
+local function pend(player, entry, rolls)
+    CharDBQuery(string.format("INSERT INTO `rw_charm_pending` (`guid`, `entry`, `rolls`) VALUES (%d, %d, '%s')",
+        player:GetGUIDLow(), entry, M.rolls_text(rolls)))
+end
+
+-- The waiting items of `player` as { entry, rolls (nil for a pouch) }, taken off the list.
+local function take_pending(player)
+    local g = player:GetGUIDLow()
+    local list = {}
+    local q = CharDBQuery("SELECT `entry`, `rolls` FROM `rw_charm_pending` WHERE `guid` = " .. g .. " ORDER BY `id`")
+    if q then
+        repeat
+            local entry, text = q:GetUInt32(0), q:GetString(1)
+            list[#list + 1] = { entry = entry, rolls = not POUCH_SLOTS[entry] and M.rolls_parse(text) or nil }
+        until not q:NextRow()
+        CharDBQuery("DELETE FROM `rw_charm_pending` WHERE `guid` = " .. g)
+    end
+    return list
+end
+
+function M.pending_count(player)
+    local q = CharDBQuery("SELECT COUNT(*) FROM `rw_charm_pending` WHERE `guid` = " .. player:GetGUIDLow())
+    return q and q:GetUInt32(0) or 0
+end
 
 local function owns_pouch(player)
     for entry in pairs(POUCH_SLOTS) do
@@ -815,15 +863,13 @@ local function describe(rolls)
 end
 
 -- Gives one item (with rolls for a charm). Returns true when it went into the bags; otherwise
--- it waits in PENDING for `.charms claim`.
+-- it waits in the character DB for `.charms claim`.
 function M.give(player, entry, rolls, quiet)
     local item = player:AddItem(entry, 1)
     if not item then
-        local g = player:GetGUIDLow()
-        PENDING[g] = PENDING[g] or {}
-        table.insert(PENDING[g], { entry = entry, rolls = rolls })
-        player:SendBroadcastMessage(K.TAG .. "No room for " .. name_of(entry)
-            .. ". Make room and type .charms claim before you log out.")
+        pend(player, entry, rolls)
+        player:SendBroadcastMessage(K.TAG .. "|cffff2020No room for " .. name_of(entry)
+            .. ".|r Make room and type .charms claim: it waits for you, also after a relog.")
         return false
     end
     if rolls then
@@ -949,7 +995,7 @@ function M.on_any_kill(player, killed)
         player:SetHealth(math.min(max, player:GetHealth() + math.floor(max * heal / 100)))
     end
     local mana = M.special(player, "kill_mana")
-    local max_mana = mana > 0 and player:GetMaxPower(0) or 0
+    local max_mana = mana > 0 and player:IsAlive() and player:GetMaxPower(0) or 0
     if max_mana > 0 then
         player:ModifyPower(math.floor(max_mana * mana / 100), 0)
     end
@@ -1055,9 +1101,7 @@ function M.report(player)
 end
 
 local function claim(player)
-    local g = player:GetGUIDLow()
-    local list = PENDING[g] or {}
-    PENDING[g] = nil
+    local list = take_pending(player)
     if #list == 0 then
         say(player, "Nothing waiting.")
         return
@@ -1109,12 +1153,18 @@ end
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, function(_, player)
     STATE[player:GetGUIDLow()] = nil
     M.refresh(player, true)
+    local waiting = M.pending_count(player)
+    if waiting > 0 then
+        say(player, string.format("%d charm item%s waiting for you: make room and type .charms claim.", waiting,
+            waiting == 1 and "" or "s"))
+    end
 end)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, function(_, player)
     STATE[player:GetGUIDLow()] = nil
-    PENDING[player:GetGUIDLow()] = nil
 end)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+-- A pet's or totem's killing blow comes as PLAYER_EVENT_ON_PET_KILL (owner, killed) instead.
+RegisterPlayerEvent(58, on_kill)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
 RegisterPlayerEvent(12, on_xp) -- PLAYER_EVENT_ON_GIVE_XP
 RegisterPlayerEvent(15, on_rep) -- PLAYER_EVENT_ON_REPUTATION_CHANGE

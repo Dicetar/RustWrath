@@ -41,6 +41,31 @@ function WorldDBQuery(sql)
     end
     return nil
 end
+-- The claim queue table (rw_charm_pending), in memory.
+CHAR_PENDING = {}
+function CharDBQuery(sql)
+    local g, e, r = sql:match("INSERT INTO `rw_charm_pending`.-VALUES %((%d+), (%d+), '(.-)'%)")
+    if g then CHAR_PENDING[#CHAR_PENDING + 1] = { tonumber(g), tonumber(e), r }; return nil end
+    local sg = sql:match("SELECT `entry`, `rolls` FROM `rw_charm_pending` WHERE `guid` = (%d+)")
+    if sg then
+        local rows = {}
+        for _, row in ipairs(CHAR_PENDING) do if row[1] == tonumber(sg) then rows[#rows + 1] = { row[2], row[3] } end end
+        return #rows > 0 and result(rows) or nil
+    end
+    local cg = sql:match("SELECT COUNT%(%*%) FROM `rw_charm_pending` WHERE `guid` = (%d+)")
+    if cg then
+        local n = 0
+        for _, row in ipairs(CHAR_PENDING) do if row[1] == tonumber(cg) then n = n + 1 end end
+        return result({ { n } })
+    end
+    local dg = sql:match("DELETE FROM `rw_charm_pending` WHERE `guid` = (%d+)")
+    if dg then
+        local keep = {}
+        for _, row in ipairs(CHAR_PENDING) do if row[1] ~= tonumber(dg) then keep[#keep + 1] = row end end
+        CHAR_PENDING = keep
+    end
+    return nil
+end
 local SENT_ROWS = {}
 function rw_native_send_rows(_, t, a, b) SENT_ROWS[#SENT_ROWS + 1] = t .. " " .. a .. "-" .. b; return 1 end
 
@@ -141,6 +166,7 @@ local M = RustWrathCharms
 dofile((arg[1]:gsub("rustwrath_charms%.lua$", "rustwrath_charms_uniques.lua")))
 check(M ~= nil, "global RustWrathCharms")
 check(EVENTS[3] and EVENTS[4] and EVENTS[7] and EVENTS[42] and EVENTS[12] and EVENTS[15], "login, logout, kill, command, xp and rep hooked")
+check(EVENTS[58] == EVENTS[7], "pet and totem kills count as the owner's")
 check(#TIMERS == 2 and TIMERS[2].ms == 1500 and TIMERS[2].times == 0, "deferred ensure + 1.5 s poll")
 
 -- Load: items, enchant rows, aura spells ------------------------------------------------------
@@ -452,6 +478,13 @@ FULL = true
 MSG = {}
 check(M.give_charm(player, "small", 20) == false, "full bags: not given")
 check(MSG[#MSG]:find("%.charms claim"), "told to claim")
+check(#CHAR_PENDING == 1 and CHAR_PENDING[1][3]:find("^[%w_]+=%d+$"), "kept in the character DB: " .. tostring(CHAR_PENDING[1] and CHAR_PENDING[1][3]))
+EVENTS[4](4, player) -- relog
+MSG = {}
+EVENTS[3](3, player)
+check(table.concat(MSG, " | "):find("1 charm item waiting for you"), "reminded at login")
+local back = M.rolls_parse("str=3;skill_cost=7;nope=2")
+check(#back == 2 and back[2].key == "skill_cost" and back[2].value == 7, "rolls round-trip, unknown keys dropped")
 FULL = false
 local n = 0
 for _ in pairs(POS) do n = n + 1 end
@@ -459,6 +492,10 @@ check(EVENTS[42](42, player, "charms claim") == false, "claim consumes the comma
 local m = 0
 for _ in pairs(POS) do m = m + 1 end
 check(m == n + 1, "claimed into the bags")
+check(#CHAR_PENDING == 0, "claim empties the queue")
+MSG = {}
+EVENTS[42](42, player, "charms claim")
+check(MSG[1]:find("Nothing waiting"), "second claim: nothing waiting")
 
 -- Commands.
 MSG = {}
