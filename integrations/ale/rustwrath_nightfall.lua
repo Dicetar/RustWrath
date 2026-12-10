@@ -38,9 +38,25 @@ local K = {
     SIGIL_LOOK = 20725, -- Nexus Crystal's display
     SIGIL_FALLBACK_LOOK = 6265,
     OBELISK = 180601, -- Unstable Rift Crystal: questgiver type, unspawned, no quests or scripts
-    -- The crystal stands OBELISK_SIDE yards to the side of each wanted board
-    -- (RUSTWRATH_SOULS_BOUNTIES.boards), wherever the boards stand (outside the inns, owner
-    -- 2026-12-10). A saved crystal near no board is an old spawn and is removed.
+    -- The crystal stands outside each inn in a line with the wanted board and Cromi (owner
+    -- 2026-12-10: not in the taverns): RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS[i].crystal, or this copy
+    -- of that table (the bounties script's spots, z = the anchor's ground, o = the board's facing).
+    -- With neither, OBELISK_SIDE yards beside each board in RUSTWRATH_SOULS_BOUNTIES.boards.
+    -- A saved crystal near no spot is an old spawn and is removed.
+    OBELISK_SPOTS = {
+        { map = 0, x = -8887.28, y = 648.16, z = 95.99, o = 5.070 }, -- Stormwind (6740)
+        { map = 0, x = -9445.14, y = 44.00, z = 56.44, o = 1.405 }, -- Goldshire (295)
+        { map = 0, x = -5603.59, y = -502.78, z = 401.57, o = 3.142 }, -- Kharanos (1247)
+        { map = 0, x = -4834.81, y = -878.44, z = 501.61, o = 1.649 }, -- Ironforge (5111)
+        { map = 1, x = 10111.48, y = 2227.77, z = 1328.00, o = 5.604 }, -- Dolanaar (6735)
+        { map = 1, x = 9805.00, y = 954.16, z = 1308.87, o = 5.690 }, -- Darnassus (6736)
+        { map = 1, x = 1650.80, y = -4441.46, z = 17.48, o = 5.585 }, -- Orgrimmar (6929)
+        { map = 1, x = 331.89, y = -4712.49, z = 14.68, o = 1.038 }, -- Razor Hill (6928)
+        { map = 1, x = -2333.21, y = -357.34, z = -8.53, o = 2.670 }, -- Bloodhoof (6747)
+        { map = 1, x = -1274.31, y = 44.36, z = 127.54, o = 4.730 }, -- Thunder Bluff (6746)
+        { map = 0, x = 2240.47, y = 265.33, z = 34.01, o = 2.967 }, -- Brill (5688)
+        { map = 0, x = 1614.20, y = 202.22, z = -43.02, o = 3.630 }, -- Undercity (6741)
+    },
     OBELISK_SIDE = 4,
     OBELISK_SAME_YARDS = 6,
     -- The stock model is a floor-to-ceiling crystal: this scale makes it about head high.
@@ -452,15 +468,48 @@ function N.obelisk_spot(board)
 end
 
 -- The spots beside the wanted boards; empty until the bounties script has placed its boards.
-local function find_obelisks()
+-- A fixed spot on the ground there (the ground is used when it lies near the spot's own height).
+local function grounded(spot)
+    local z = spot.z
+    local map = GetMapById(spot.map)
+    local ground = map and map.GetHeight and map:GetHeight(spot.x, spot.y)
+    if ground and math.abs(ground - spot.z) <= K.OBELISK_GROUND_YARDS then
+        z = ground
+    end
+    return { map = spot.map, x = spot.x, y = spot.y, z = z, o = spot.o }
+end
+
+function N.obelisk_spots()
     local B = RUSTWRATH_SOULS_BOUNTIES
-    if #obelisks > 0 or not B or type(B.boards) ~= "table" or #B.boards == 0 then
-        return #obelisks > 0
+    local out = {}
+    if B and type(B.BOARD_SPOTS) == "table" and #B.BOARD_SPOTS > 0 then
+        for _, b in ipairs(B.BOARD_SPOTS) do
+            if b.crystal then
+                out[#out + 1] = grounded({ map = b.map, x = b.crystal.x or b.crystal[1],
+                    y = b.crystal.y or b.crystal[2], z = b.z, o = b.o })
+            end
+        end
     end
-    for _, board in ipairs(B.boards) do
-        obelisks[#obelisks + 1] = N.obelisk_spot(board)
+    if #out == 0 then
+        for _, spot in ipairs(K.OBELISK_SPOTS) do
+            out[#out + 1] = grounded(spot)
+        end
     end
-    return true
+    if #out == 0 and B and type(B.boards) == "table" then
+        for _, board in ipairs(B.boards) do
+            out[#out + 1] = N.obelisk_spot(board)
+        end
+    end
+    return out
+end
+
+local function find_obelisks()
+    if #obelisks == 0 then
+        for _, spot in ipairs(N.obelisk_spots()) do
+            obelisks[#obelisks + 1] = spot
+        end
+    end
+    return #obelisks > 0
 end
 
 local function near_spot(map, x, y)

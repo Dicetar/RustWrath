@@ -75,7 +75,9 @@ function PerformIngameSpawn(...)
     SPAWNED_GO[#SPAWNED_GO + 1] = { ... }
     return o
 end
-RUSTWRATH_SOULS_BOUNTIES = { boards = { { map = 0, x = 0, y = 0, z = 0, o = 0 } } }
+RUSTWRATH_SOULS_BOUNTIES = { boards = { { map = 0, x = 50, y = 50, z = 0, o = 0 } },
+    BOARD_SPOTS = { { innkeeper = 6740, map = 0, x = 3, y = 0, z = 0, o = 0, cromi = { x = 6.5, y = 0 },
+        crystal = { x = 0, y = 4 } } } }
 
 -- Creatures: the world's alive and dead lists, as GetCreaturesInRange sees them.
 local ALIVE, DEAD, WORLD = {}, {}, {}
@@ -245,7 +247,13 @@ WORLD["go:77"] = make_go(77, 900, 900)
 run_once()
 TICKS[1]()
 assert(#SPAWNED_GO == 1 and SPAWNED_GO[1][2] == K.OBELISK, "the crystal is placed")
-assert(math.abs(SPAWNED_GO[1][5]) < 1e-9 and math.abs(SPAWNED_GO[1][6] - 4) < 1e-9, "4 yards to the board's side")
+assert(math.abs(SPAWNED_GO[1][5]) < 1e-9 and math.abs(SPAWNED_GO[1][6] - 4) < 1e-9, "at the spot BOARD_SPOTS names")
+-- Without BOARD_SPOTS, the script's own copy of the outdoor spots: Stormwind first.
+local spots_ = RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS
+RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS = nil
+local own = N.obelisk_spots()
+assert(#own == 12 and own[1].map == 0 and math.abs(own[1].x + 8887.28) < 1e-6, "the copied outdoor spots")
+RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS = spots_
 assert(REMOVED[1][1] == 77 and REMOVED[1][2] == true, "the old inn crystal is deleted with its row")
 local placed = make_go(500, 0, 4.2)
 WORLD["go:500"] = placed
