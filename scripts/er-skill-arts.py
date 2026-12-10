@@ -27,8 +27,11 @@ sys.path.insert(0, str(DONOR / "tools"))
 import extract  # noqa: E402  (the donor's, from DONOR/tools)
 import param  # noqa: E402  (the donor's)
 
-# The pack that holds the skill TAE files' clips (a100..a2xx).
-SKILL_PACK = "c0000_a9x"
+# The packs that hold the skill TAE files' clips: a6xx..a8xx in c0000_a9x, and the Ashes of
+# c0000_dlc01 (Dryleaf Whirlwind's a858, Wings of the Crucible's a856), which the donor does not
+# read. They are read after the donor's packs, so a clip that is in both keeps the donor's copy.
+SKILL_PACKS = ("c0000_a9x", "c0000_dlc01")
+SKILL_PACK = SKILL_PACKS[0]
 
 # The catalyst's cast motions: each spell's own TAE file (a4xx, its clips in SKILL_PACK) and its
 # right-hand cast, which `crates/benilla-souls/src/catalyst.rs` plays as its ER_* clips: Glintstone
@@ -272,9 +275,12 @@ def gather_steps(src):
 
 
 
+def add_packs(module):
+    module.PACKS = module.PACKS + tuple(pack for pack in SKILL_PACKS if pack not in module.PACKS)
+
+
 def source():
-    if SKILL_PACK not in extract.PACKS:
-        extract.PACKS = extract.PACKS + (SKILL_PACK,)
+    add_packs(extract)
     return extract.Source()
 
 
@@ -309,10 +315,8 @@ def run_bake():
     src_holder = {}
     import bake_anims  # the donor's
 
-    if SKILL_PACK not in bake_anims.PACKS:
-        bake_anims.PACKS = bake_anims.PACKS + (SKILL_PACK,)
-    if SKILL_PACK not in extract.PACKS:
-        extract.PACKS = extract.PACKS + (SKILL_PACK,)
+    add_packs(bake_anims)
+    add_packs(extract)
     donor_wanted = bake_anims.wanted_clips
 
     def wanted_clips(src, gathered=None):
