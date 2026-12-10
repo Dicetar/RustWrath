@@ -543,7 +543,12 @@ SLOTS[17] = weapon(2)
 local TUNING, ASKED = nil, {}
 player.SetRWSoulsTuning = function(_, tuning) TUNING = tuning end
 msg("MODE\t1")
-assert(TUNING == RWSouls.TUNING, "the tuning is pushed when Souls is turned on")
+-- The push is the player's tuning (the Stamina curve and the equip load tier's numbers), a copy
+-- of RWSouls.TUNING with those overrides, not the table itself.
+assert(type(TUNING) == "table" and TUNING.hit_cost == RWSouls.TUNING.hit_cost
+    and TUNING.max_stamina == RWSouls.max_stamina_for(player)
+    and TUNING.roll_cost and TUNING.iframe_ms and TUNING.regen_per_second,
+    "the tuning is pushed when Souls is turned on")
 
 -- An accepted swing asks about its target and stamina cost, and lands.
 player.ValidateRWSoulsHit = function(_, target, cost)
