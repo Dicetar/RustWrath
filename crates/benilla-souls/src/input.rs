@@ -965,14 +965,12 @@ pub(super) fn souls_input(
         && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY))
     {
         // The weapon skill (`[live]` `skill`): the held weapon's, the left-hand one's while that
-        // is held in both hands. Refused on its cooldown or short of mana, it flashes the chip
-        // and does nothing else.
+        // is held in both hands. Refused on its cooldown, it flashes the chip and does nothing
+        // else. Mana is the server's call (a charm can cut the cost): it answers NO mana.
         let hand_off = kit.off_in_both_hands();
-        let (mana, max_mana, level) = super::skill::mana_and_level(relations.me_store());
         benilla_app::weapon_skills::held_skill(hand_off).and_then(|info| {
-            let cost = benilla_app::weapon_skills::skill_cost(max_mana, level);
             let cooldown = super::skill::cooldown_end(info.id);
-            if let Err(why) = super::skill::skill_ready(t, cooldown, mana, max_mana, cost) {
+            if let Err(why) = super::skill::skill_ready(t, cooldown) {
                 debug!("souls: skill {} refused ({why:?})", info.name);
                 super::skill::refuse(t);
                 return None;

@@ -114,23 +114,15 @@ pub(crate) fn tracked(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     Cooldown,
-    Mana,
 }
 
-/// Whether a skill may be pressed at `now`: not before its cooldown ends, and not short of mana.
-/// A max mana of 0 (none, or unknown) makes the skill free.
-pub(crate) fn skill_ready(
-    now: f32,
-    cooldown_end: Option<f32>,
-    mana: u32,
-    max: u32,
-    cost: u32,
-) -> Result<(), Refusal> {
+/// Whether a skill may be pressed at `now`: not before its cooldown ends. Mana is the server's
+/// call: a charm (`skill_cost`) can cut the cost below the raw one the client knows, so a press
+/// short of the raw cost is still sent, and the server answers `SKILL <id> NO mana` when it is
+/// really short. The chip's red for short mana ([`mana_short`]) is a hint at the raw cost only.
+pub(crate) fn skill_ready(now: f32, cooldown_end: Option<f32>) -> Result<(), Refusal> {
     if cooldown_end.is_some_and(|end| now < end) {
         return Err(Refusal::Cooldown);
-    }
-    if max > 0 && mana < cost {
-        return Err(Refusal::Mana);
     }
     Ok(())
 }
@@ -309,20 +301,20 @@ mod tests {
         assert_eq!(tracked(skill(), None, 11.0), None);
     }
 
-    /// A press waits out its cooldown and needs the mana; with no mana pool it is free.
+    /// A press waits out its cooldown; mana is left to the server (a charm may cut the cost).
     #[test]
-    fn a_skill_is_ready_off_cooldown_with_the_mana() {
-        assert_eq!(
-            skill_ready(10.0, Some(12.0), 500, 1_000, 81),
-            Err(Refusal::Cooldown)
-        );
-        assert_eq!(
-            skill_ready(10.0, None, 80, 1_000, 81),
-            Err(Refusal::Mana),
-            "short of mana"
-        );
-        assert_eq!(skill_ready(10.0, None, 0, 0, 81), Ok(()), "no pool");
-        assert_eq!(skill_ready(12.0, Some(12.0), 81, 1_000, 81), Ok(()));
-        assert_eq!(skill_ready(10.0, None, 500, 1_000, 81), Ok(()));
+    fn a_skill_is_ready_off_cooldown() {
+        assert_eq!(skill_ready(10.0, Some(12.0)), Err(Refusal::Cooldown));
+        assert_eq!(skill_ready(12.0, Some(12.0)), Ok(()));
+        assert_eq!(skill_ready(10.0, None), Ok(()));
+    }
+
+    /// The chip's short-mana hint is the raw cost; with no mana pool it never shows.
+    #[test]
+    fn mana_short_is_a_hint_at_the_raw_cost() {
+        let cost = benilla_app::weapon_skills::skill_cost(1_000, 80);
+        assert!(mana_short(cost - 1, 1_000, 80));
+        assert!(!mana_short(cost, 1_000, 80));
+        assert!(!mana_short(0, 0, 80), "no pool");
     }
 }
