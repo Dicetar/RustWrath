@@ -592,7 +592,8 @@ function promote(creature, tier_name, now, opts)
     end
     p.leader = opts.leader
     if tier_name == "boss" then
-        p.roams = not opts.no_roam
+        -- Only in the open world: in a dungeon its loop would drag it through the next packs.
+        p.roams = not opts.no_roam and (creature:GetInstanceId() or 0) == 0
         p.leg = 1
         p.leg_at = 0
         local word = p.affixes[1] and (K.AFFIX_WORD[p.affixes[1]] or p.affixes[1])
@@ -1017,8 +1018,8 @@ local function give_gear(player, killed, tier_rank, count, label)
         end
         local added = enchant(item, count or K.GEAR_AFFIXES, tier_rank,
             math.max(p:GetLevel(), item:GetRequiredLevel() or 0))
-        p:SendBroadcastMessage(string.format("|cffff8000%s: %s, with %d extra enchant%s.|r",
-            label or "The tyrant's spoils", item:GetName(), added, added == 1 and "" or "s"))
+        local extra = added > 0 and string.format(", with %d extra enchant%s", added, added == 1 and "" or "s") or ""
+        p:SendBroadcastMessage(string.format("|cffff8000%s: %s%s.|r", label or "The tyrant's spoils", item:GetName(), extra))
     end)
 end
 
@@ -1083,8 +1084,8 @@ local function on_loot(_, player, item, count, guid)
         later(player, function(p)
             local held = p:GetItemByGUID(item_guid)
             if held and enchant(held, 1, rank, math.max(p:GetLevel(), held:GetRequiredLevel() or 0)) > 0 then
-                p:SendBroadcastMessage(string.format("|cff1eff00%s carries the %s's strength.|r",
-                    held:GetName(), K.TIERS[s.tier].label:lower()))
+                p:SendBroadcastMessage(string.format("|cff1eff00%s carries the strength of a %s foe.|r",
+                    held:GetName(), K.TIERS[s.tier].label))
             end
         end)
     elseif K.DOUBLE_CLASSES[class] and math.random() < (K.DOUBLE_CHANCE[s.tier] or 0) then

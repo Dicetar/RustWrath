@@ -224,6 +224,7 @@ local sword = make_item(77, 2, 2)
 EVENTS.p32(32, player, sword, 1, 777)
 run_once()
 assert(#sword.affixes == 1, "looted weapon enchanted")
+assert(BROADCAST[#BROADCAST]:find("carries the strength of a Tyrant foe", 1, true), BROADCAST[#BROADCAST])
 local cloth = make_item(88, 7, 1)
 RANDOM = { 0.1 }
 EVENTS.p32(32, player, cloth, 2, 777)
@@ -233,6 +234,14 @@ local quest = make_item(99, 12, 1)
 EVENTS.p32(32, player, quest, 1, 777)
 run_once()
 assert(not BAG[99], "quest items never doubled")
+-- Without the enchant script the gear still comes, and the message does not boast "0 extra enchants".
+local enchants = RUSTWRATH_RANDOM_ENCHANTS
+RUSTWRATH_RANDOM_ENCHANTS = nil
+H.give_gear(player, creature, 3)
+run_once()
+assert(BROADCAST[#BROADCAST]:find("The tyrant's spoils", 1, true) and not BROADCAST[#BROADCAST]:find("0 extra", 1, true),
+    BROADCAST[#BROADCAST])
+RUSTWRATH_RANDOM_ENCHANTS = enchants
 
 -- 9. A reload hands everything back.
 creature.alive = true
@@ -619,6 +628,11 @@ fresh_creature(783, 7)
 nr = H.promote(creature, "minion", { leader = "1" })
 assert(#nr.affixes == 0, "escort without affixes in a run: " .. #nr.affixes)
 RUSTWRATH_NIGHTFALL = nil
+
+-- A Tyrant rolled inside a dungeon instance holds its post: a loop there drags it through other packs.
+fresh_creature(785, 3)
+nr = H.promote(creature, "boss", { affixes = {}, no_escort = true })
+assert(not nr.roams, "no roaming in an instance")
 
 -- A re-promotion keeps no more escorts than the new tier leads; a rare leads none.
 fresh_creature(784, 0)
