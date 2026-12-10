@@ -167,7 +167,7 @@ assert(count("weapon_attunement") == 11, "11 attunement rows")
 for _, r in ipairs(SENT) do
     if r.kind == "weapon_skill" and r.id == 3 then
         local f = {} for _, kv in ipairs(r.fields) do f[kv[1]] = kv[2] end
-        assert(f.name == "Bulwark" and f.clip == "GuardCounter" and f.cd == 20000 and f.kind == "common" and f.pose == "1")
+        assert(f.name == "Bulwark" and f.clip == "GuardCounter" and f.cd == 0 and f.kind == "common" and f.pose == "1")
     end
     if r.kind == "weapon_skill" and r.id == 1 then
         local f = {} for _, kv in ipairs(r.fields) do f[kv[1]] = kv[2] end

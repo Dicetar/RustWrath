@@ -885,6 +885,9 @@ end
 W.cooldowns = {}   -- [player guid low][skill id] = ms the skill is ready again (survives swaps)
 W.buffs = {}       -- [player guid low][skill id] = { ends, damage_pct, stance_pct, holy_share, heal_pct }
 W.parries = {}     -- [player guid low] = { at = ms, id = skill } of the last Parry Ash press
+-- Owner 2026-12-10: no skill cooldowns, as in Elden Ring; mana is the only gate (and the hit window
+-- the "busy" refusal keeps). cd_ms stays in each row for a later switch back.
+W.COOLDOWNS = false
 W.PARRY_ASH_MS = 2000   -- a parry this soon after the Ash's press is the Ash's (the row runs ~1.3 s)
 
 -- The stance multiplier the riposte after this player's parry takes: the Parry Ash's own when
@@ -1046,7 +1049,8 @@ function W.on_start(player, state, fields)
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
     local cost, paid = spend_mana(player, skill.cost_scale)
     if not paid then return refuse(player, A, id, "mana") end
-    local cd = math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100))
+    local cd = W.COOLDOWNS
+        and math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100)) or 0
     cds = cds or {}
     W.cooldowns[low] = cds
     cds[id] = now + cd
@@ -1367,6 +1371,8 @@ W.VFX = {
     [76] = { aura = 36113 },                            -- Cragblade: Earthen Soul
 }
 
+W.glow_end = {}   -- [player guid low][aura spell] = ms the latest press's glow ends
+
 -- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
 function W.play_vfx(player, id, ms)
     local v = W.VFX[id]
@@ -1384,8 +1390,15 @@ function W.play_vfx(player, id, ms)
         if type(aura) == "userdata" or type(aura) == "table" then
             pcall(function() aura:SetMaxDuration(ms); aura:SetDuration(ms) end)
         end
-        local pguid, spell = player:GetGUID(), v.aura
+        -- A press again refreshes the glow: only the latest press's timer takes it off.
+        local pguid, spell, low = player:GetGUID(), v.aura, player:GetGUIDLow()
+        W.glow_end[low] = W.glow_end[low] or {}
+        local ends = now_ms() + ms
+        W.glow_end[low][spell] = ends
         CreateLuaEvent(function()
+            local mine = W.glow_end[low]
+            if not mine or mine[spell] ~= ends then return end
+            mine[spell] = nil
             local p = GetPlayerByGUID(pguid)
             if p then pcall(function() p:RemoveAura(spell) end) end
         end, ms, 1)
@@ -1427,6 +1440,26 @@ function W.missile_targets(player, A, skill, m)
     return { list[1] }
 end
 
+W.MARKER_ENTRY = 12999   -- World Invisible Trigger: no AI, no script, unselectable, invisible
+W.MARKER_MS = 3000       -- the marker despawns this long after it is placed
+
+-- A missile with nothing in its line flies at an invisible marker placed at its full range ahead,
+-- so the player sees it leave (it strikes nothing). The range is the missile's or the area's.
+function W.fly_empty(player, skill, m)
+    local range = m.range or (skill.area and skill.area[1]) or 20
+    local o = player:GetO()
+    local x, y, z = player:GetX() + math.cos(o) * range, player:GetY() + math.sin(o) * range,
+        player:GetZ() + 1
+    local ok, marker = pcall(function()
+        return player:SpawnCreature(W.MARKER_ENTRY, x, y, z, o, 3, W.MARKER_MS)
+    end)
+    if not ok or not marker then
+        trace("no marker for the empty %s missile: %s", skill.key, tostring(marker))
+        return
+    end
+    pcall(function() player:CastSpell(marker, m.spell, true) end)
+end
+
 -- Fly skill `id`'s missile now: the same weapon must still be in that hand. Each unit is struck
 -- when the missile reaches it (distance / speed).
 function W.launch_missile(player, state, id, s)
@@ -1442,6 +1475,8 @@ function W.launch_missile(player, state, id, s)
     if m.burst then W.play_vfx(player, id) end
     local units = W.missile_targets(player, A, skill, m)
     if #units == 0 then
+        -- As in Elden Ring, the projectile flies anyway: at a marker at its full range.
+        if m.spell then W.fly_empty(player, skill, m) end
         trace("%s (%d): the missile found nothing to fly at", skill.name, id)
         return
     end
@@ -1542,7 +1577,7 @@ function W.send_catalog(player)
         local s = W.SKILLS[id]
         local pose = ((s.buff and s.mv == 0) or W.MISSILES[id] or s.parry) and "1" or "0"
         rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
-            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
+            { "cd", W.COOLDOWNS and s.cd_ms or 0 }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
             { "stance", s.stance_art and "1" or "0" } })
     end
     for id = 0, 10 do

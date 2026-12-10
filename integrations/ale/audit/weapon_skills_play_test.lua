@@ -155,6 +155,8 @@ EVENTS.loaded = true
 LUA_EVENTS = {}
 local W = RUSTWRATH_WEAPON_SKILLS
 assert(type(W) == "table", "weapon skills loaded")
+assert(W.COOLDOWNS == false, "no skill cooldowns by default (owner 2026-12-10)")
+W.COOLDOWNS = true   -- the cooldown path stays tested; the no-cooldown default is checked below
 
 local on_addon = EVENTS["s" .. 30]
 local src = io.open(SOULS):read("*a")
@@ -696,6 +698,45 @@ end
 local plain, ash = riposte_stance(nil), riposte_stance(1.5)
 assert(plain > 0 and math.abs(ash / plain - 1.5) < 0.01,
     string.format("an Ash parry's riposte deals 1.5x stance: %s vs %s", tostring(ash), tostring(plain)))
+-- Vacuum Slice (51) with nothing in its line: the missile still flies, at a marker at full range,
+-- and lands on nothing.
+local SPAWNED = {}
+player.SpawnCreature = function(_, entry, x, y, z, o, kind, ms)
+    local m = unit(990, x, y)
+    SPAWNED[#SPAWNED + 1] = { entry = entry, x = x, y = y, kind = kind, ms = ms, unit = m }
+    return m
+end
+local saved_units = {}
+for i, u in ipairs(UNITS) do saved_units[i] = u end
+for i = #UNITS, 1, -1 do UNITS[i] = nil end
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 51 }
+send("SKILL_START\t51\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#SPAWNED == 1 and SPAWNED[1].entry == W.MARKER_ENTRY and SPAWNED[1].kind == 3,
+    "a marker for the empty line")
+assert(math.abs(SPAWNED[1].x - W.SKILLS[51].area[1]) < 0.01, "at the line's full range")
+assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 990 and MISSILES_CAST[1].spell == W.MISSILES[51].spell,
+    "the missile flies at the marker")
+assert(#DEALT == 0 and #CASTS == 0, "and strikes nothing")
+for i, u in ipairs(saved_units) do UNITS[i] = u end
+-- No cooldowns (the default): a buff again at once is OK with cooldown 0, pays its mana again and
+-- keeps the glow to the second press's end.
+W.COOLDOWNS = false
+fresh()
+LUA_EVENTS, REMOVED = {}, {}
+ROWS[501] = { skill = 76 }
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply() == "SKILL\t76\tOK\t0", "no cooldown: " .. tostring(last_reply()))
+local after_one = POWER0
+NOW = NOW + 5000
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply() == "SKILL\t76\tOK\t0", "again at once: " .. tostring(last_reply()))
+assert(POWER0 < after_one, "the second press pays its mana")
+for _, e in ipairs(LUA_EVENTS) do if e.ms == W.SKILLS[76].buff.ms then e.fn() end end
+assert(#REMOVED == 1, "only the second press's timer takes the glow off, " .. #REMOVED)
+W.COOLDOWNS = true
 -- Every missile names a skill.
 for id in pairs(W.MISSILES) do assert(W.SKILLS[id] and (W.SKILLS[id].mv or 0) > 0, "missile " .. id) end
 table.remove(UNITS)
