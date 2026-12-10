@@ -384,6 +384,13 @@ assert(#MENU <= 32, "a page fits AzerothCore's 32-item gossip limit")
 assert(#ids == math.min(30, #want) and (more == 1) == (#want > 30), #want .. " commons, " .. #ids .. " shown")
 for i = 1, #ids do assert(ids[i] == want[i], "page 1 order") end
 assert(ids[1] == 1 and ids[2] == 3 and ids[3] == 4 and ids[4] == 5, "the old four first")
+-- an option shows the skill's whole description (gossip rows wrap long labels)
+for _, m in ipairs(MENU) do
+    if m.sender == 2 then
+        local s = W.SKILLS[m.intid]
+        assert(m.text == s.name .. ": " .. s.desc, "the whole text: " .. m.text)
+    end
+end
 pick(pl5, 5, 7)
 assert(option_ids()[1] == want[1], "a page past the end shows the last page")
 pick(pl5, 2, 4)

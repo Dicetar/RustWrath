@@ -1701,7 +1701,6 @@ local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
 -- AzerothCore asserts on more than 32 gossip items (GOSSIP_MAX_MENU_ITEMS); the client scrolls any
 -- number. A page leaves room for its "More" and "Cancel" items.
 local OPTION_PAGE = 30
-local OPTION_TEXT = 60   -- an option's "name: desc" is cut to this many characters
 
 local STONES = {
     [COMMON_SKILL] = { name = "Common Skill Stone", display = 6851, quality = 2, stack = 20,
@@ -1772,8 +1771,7 @@ local function show_options(player, p, page)
         page = math.max(0, math.min(math.floor(tonumber(page) or 0), pages - 1))
         for i = page * OPTION_PAGE + 1, math.min(#ids, (page + 1) * OPTION_PAGE) do
             local s = W.SKILLS[ids[i]]
-            local text = s.name .. ": " .. s.desc
-            if #text > OPTION_TEXT then text = text:sub(1, OPTION_TEXT - 3) .. "..." end
+            local text = s.name .. ": " .. s.desc   -- whole: gossip rows wrap long labels
             player:GossipMenuAddItem(3, text, S_OPTION, ids[i])
         end
         if page + 1 < pages then
