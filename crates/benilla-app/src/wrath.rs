@@ -5837,6 +5837,7 @@ fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
             | "RWJUNK"
             | "RWFORGE"
             | "RWFISH"
+            | "RWSKIN"
             | "RWBOTTLE"
             | "RWALCH"
             | "RWPANEL"
@@ -20196,6 +20197,7 @@ mod tests {
             rw_addon_line("RWFISH\tBITE\theavy\t2200"),
             Some(("RWFISH", "BITE\theavy\t2200"))
         );
+        assert_eq!(rw_addon_line("RWSKIN\tCUT\t80"), Some(("RWSKIN", "CUT\t80")));
         assert_eq!(
             rw_addon_line("RWPANEL\tCLICK\tvendor\t1\tbuy"),
             Some(("RWPANEL", "CLICK\tvendor\t1\tbuy"))

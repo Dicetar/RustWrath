@@ -37,6 +37,8 @@ JunkBag.xml
 Forge.xml
 # RustWrath's Fishing Bite panel: the read-and-press moment at the splash (server `RWFISH`).
 Fishing.xml
+# RustWrath's Cut bar: the press during a skinning cast (server `RWSKIN`).
+Skinning.xml
 # RustWrath's generic server-driven panel: a window the server describes (vendors, boards, menus).
 ServerPanel.xml
 # RustWrath's second mana bar under the player and target power bars, for a unit whose display power
