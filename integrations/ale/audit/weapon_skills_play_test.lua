@@ -422,39 +422,21 @@ local attack6 = 100 * W.mana_bonus(89)
 local fire = find(DEALT, function(d) return d.school == 2 end)
 assert(fire and fire.damage == math.floor(attack6), "fire part: " .. tostring(fire and fire.damage))
 local burn = LUA_EVENTS[#LUA_EVENTS]
-assert(burn and burn.ms == 1000 and burn.times == 1, "a burn tick scheduled")
+assert(burn and burn.ms == 1000 and burn.times == 6, "a 6 tick burn")
 DEALT = {}
 burn.fn()
 assert(#DEALT == 1 and DEALT[1].school == 2 and DEALT[1].damage == math.floor(math.floor(attack6) * 0.10),
     "a burn tick: " .. tostring(DEALT[1] and DEALT[1].damage))
 assert(RUSTWRATH_SOULS.status_dealing == nil, "the burn clears the status flag")
--- The burn schedules its next tick, six in all, then ends.
-local ticks = 1
-while true do
-    local nxt = LUA_EVENTS[#LUA_EVENTS]
-    if nxt == burn then break end
-    burn = nxt
-    burn.fn()
-    ticks = ticks + 1
-    assert(ticks <= 6, "the burn ends after six ticks")
-end
-assert(ticks == 6 and next(W.burns) == nil, "six ticks, then gone: " .. ticks)
--- Reapplied: the windows of one strike stack their shares into one burn; another strike
--- refreshes it and keeps the stronger tick. The duration is refreshed either way.
+-- Every application is its own stack: two hits on a burning target, two burns of their own.
 local fire_e = W.SKILLS[6].element
-local u777 = BY_GUID[777]
-local strike_a, strike_b = {}, {}
 LUA_EVENTS = {}
-W.start_burn(player, u777, 10, fire_e, strike_a)
-W.start_burn(player, u777, 10, fire_e, strike_a)
-local b = W.burns["777:" .. tostring(fire_e.school)]
-assert(b.per == 20 and #LUA_EVENTS == 1, "one strike's windows stack into one burn")
-b.left = 2
-W.start_burn(player, u777, 15, fire_e, strike_b)
-assert(b.per == 20 and b.left == 6, "another strike refreshes, keeping the stronger tick")
-W.start_burn(player, u777, 30, fire_e, {})
-assert(b.per == 30, "a stronger strike's tick takes over")
-W.burns = {}
+W.start_burn(player, BY_GUID[777], 10, fire_e)
+W.start_burn(player, BY_GUID[777], 15, fire_e)
+assert(#LUA_EVENTS == 2 and LUA_EVENTS[1].times == 6 and LUA_EVENTS[2].times == 6, "two burns")
+DEALT = {}
+LUA_EVENTS[1].fn(); LUA_EVENTS[2].fn()
+assert(#DEALT == 2 and DEALT[1].damage == 10 and DEALT[2].damage == 15, "each ticks its own damage")
 
 -- Frost Lunge: +80 % frost, slow aura 31589 on the target, removed after 4 s.
 fresh()

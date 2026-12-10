@@ -1100,50 +1100,23 @@ function W.on_follow(player, state, fields)
         cost, windows)
 end
 
--- Burns by unit (tostring of its GUID): { per, left = ticks left, school, pguid, strike }. One
--- burn per unit and school ticks once a W.BURN_TICK_MS. A burn reapplied refreshes it to the
--- element's full dot_ms: the windows of one strike (`strike`, the skill's state table) stack their
--- shares, since each carries a part of the strike's damage; another strike keeps the stronger
--- tick instead of adding to it.
-W.burns = {}
-
-local function burn_tick(key)
-    local b = W.burns[key]
-    if not b then return false end
-    local p = GetPlayerByGUID(b.pguid)
-    local map = p and p:GetMap()
-    local u = map and map:GetWorldObject(b.uguid)
-    if not u or not u.IsAlive or not u:IsAlive() then
-        W.burns[key] = nil
-        return false
-    end
-    local ok, err = deal_status(p, u, b.per, false, b.school)
-    if not ok then trace("burn tick failed: %s", tostring(err)) end
-    b.left = b.left - 1
-    if b.left <= 0 then
-        W.burns[key] = nil
-        return false
-    end
-    return true
-end
-
-local function start_burn(player, unit, per, e, strike)
+-- A burn: `per` of the element's school each tick for the element's dot_ms. Every application is
+-- its own stack with its own ticks and duration (owner, 2026-12-10): each hit of a multi-hit skill
+-- puts down a burn of its share, and a burning target hit again burns once more on top. The player
+-- and the target are found again by guid each tick; status damage, so it takes no riposte window.
+local function start_burn(player, unit, per, e)
     local ticks = math.floor((e.dot_ms or 0) / W.BURN_TICK_MS)
     if per <= 0 or ticks <= 0 then return end
-    local key = tostring(unit:GetGUID()) .. ":" .. tostring(e.school)
-    local b = W.burns[key]
-    if b then
-        b.per = (strike and b.strike == strike) and b.per + per or math.max(b.per, per)
-        b.left, b.strike, b.pguid = ticks, strike, player:GetGUID()
-        return
-    end
-    W.burns[key] = { per = per, left = ticks, school = e.school, pguid = player:GetGUID(),
-        uguid = unit:GetGUID(), strike = strike }
-    -- One tick per event, the next scheduled while the burn lasts.
-    local function step()
-        if burn_tick(key) then CreateLuaEvent(step, W.BURN_TICK_MS, 1) end
-    end
-    CreateLuaEvent(step, W.BURN_TICK_MS, 1)
+    local pguid, uguid = player:GetGUID(), unit:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        local map = p and p:GetMap()
+        local u = map and map:GetWorldObject(uguid)
+        if u and u.IsAlive and u:IsAlive() then
+            local ok, err = deal_status(p, u, per, false, e.school)
+            if not ok then trace("burn tick failed: %s", tostring(err)) end
+        end
+    end, W.BURN_TICK_MS, ticks)
 end
 W.start_burn = start_burn
 
@@ -1223,7 +1196,7 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
         if e and u:IsAlive() then
             if e.dot_ms then
                 start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
-                    * W.BURN_SHARE), e, s)
+                    * W.BURN_SHARE), e)
             end
             if e.slow_ms then start_slow(player, u, e.slow_ms) end
         end
