@@ -88,7 +88,27 @@ local K = {
     -- How long after a graded dish is used its Well Fed may land (the food aura triggers it after
     -- 10 s of eating; a meal broken by moving never lands, so the wait ends).
     WELL_FED_WINDOW = 60,
+    -- A dish is instant: its eating aura lands in the same server tick as the use. The use hook
+    -- runs before the cast's own checks (SpellHandler.cpp:197), so a use whose cast then fails
+    -- (mounted, say) sets a boost no meal follows; with no eating aura this soon the boost is
+    -- dropped, and a plain meal of the same food eaten later is never boosted by it.
+    EAT_MS = 1000,
 }
+
+-- The server clock in ms and the wrap-safe time since (ALE GetCurrTime / GetTimeDiff).
+local function now_ms()
+    if type(GetCurrTime) == "function" then
+        return GetCurrTime()
+    end
+    return os.time() * 1000
+end
+
+local function ms_since(at)
+    if type(GetTimeDiff) == "function" then
+        return GetTimeDiff(at)
+    end
+    return now_ms() - at
+end
 
 -- The crafts. A craft gives each core action id (rustwrath_craft_core.lua ACTIONS, sixteen ids
 -- shared by every craft) its own name and one line of text; the numbers are the core's.
@@ -1023,6 +1043,7 @@ local function on_dish_used(player, tier)
     end
     PENDING[player:GetGUIDLow()] = {
         food = tier.food_spell, spell = tier.well_fed, mult = tier.food_mult, at = os.time(),
+        used_ms = now_ms(),
     }
 end
 
@@ -1066,6 +1087,10 @@ local function on_aura_apply(_, player, aura)
         return
     end
     local spell = aura:GetAuraId()
+    if pending.food and ms_since(pending.used_ms) > K.EAT_MS then
+        PENDING[guid] = nil -- the use's cast failed: no meal began, so nothing is boosted
+        return
+    end
     if pending.food and spell == pending.food then
         -- The eating aura: a fresh one each meal, so every graded meal restores more.
         pending.food = nil

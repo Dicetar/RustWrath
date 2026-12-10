@@ -1107,6 +1107,25 @@ case("cooking: a graded dish's eating aura and Well Fed are boosted once, only i
     eq(stale:GetEffect(0).amount, 8, "a meal broken by moving never boosts")
 end)
 
+case("cooking: a Fine dish whose eat failed never boosts a later plain meal", function()
+    fresh()
+    local clock = 5000
+    GetCurrTime = function() return clock end
+    GetTimeDiff = function(old) return (clock - old) % 4294967296 end
+    ITEM_HOOKS[862500](2, P, {}) -- the Fine fish used, but its cast fails: no eating aura follows
+    clock = clock + 1001
+    local plain = aura(433, { 8 }) -- a plain Brilliant Smallfish eaten later: the same food spell
+    HOOKS[64](64, P, plain)
+    eq(plain:GetEffect(0).amount, 8, "the plain meal is not boosted")
+    eq(F.pending[7], nil, "the stale boost is dropped")
+    ITEM_HOOKS[862500](2, P, {})
+    clock = clock + 1000
+    local fine = aura(433, { 8 })
+    HOOKS[64](64, P, fine)
+    eq(fine:GetEffect(0).amount, 10, "a real meal in the same tick (or a second later) is")
+    GetCurrTime, GetTimeDiff = nil, nil
+end)
+
 case("cooking: Longjaw asks Cooking 50, and practice still needs the fire", function()
     fresh({ [6289] = 1 })
     P.GetGameObjectsInRange = fire
