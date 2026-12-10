@@ -184,8 +184,10 @@ The open question was how moving and casting coexist.
 - **Light press** still swings the staff's pole moveset (or shoots the wand). The Souls rules for
   a swing during a cast are WoW's: a melee swing does not cancel the cast server-side, but the
   client does not start a swing while the player's own cast or channel runs.
-- **Cycle key:** `Mouse4` by default, a `[live]` setting (`spell_cycle_key`). Not a new `[binds]`
-  field (hot-patch rule).
+- **Cycle key:** `T` by default (changed from `Mouse4` on 2026-12-10: the weapon skills took
+  `Mouse4`, and one press would have fired a staff's skill and cycled too), a `[live]` setting
+  (`spell_cycle_key`), claimed like the other Souls keys. Not a new `[binds]` field (hot-patch
+  rule).
 - **Roll cancels.** A dodge press during the player's own cast or channel sends
   `CMSG_CANCEL_CAST` (channels: `CMSG_CANCEL_CHANNELLING`) and then rolls.
 - **Walking mid-cast:**

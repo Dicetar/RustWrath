@@ -255,3 +255,20 @@ shape in the bosses file, the modifier set within section 5's limits, and the me
 - A client HUD for the timer and meter.
 - Nightfall in the open world (approach B) as a second mode.
 - Weekly seeded runs with a fixed dungeon and fixed modifiers.
+
+## As built (2026-12-10, after the polish pass)
+
+- The crystal is the stock "Unstable Rift Crystal" (gameobject 180601), so that is its in-game name.
+- Curses: Ironhide and Quickened had no lever on unpromoted creatures, so Cruel Night (creatures
+  strike 15 % harder) replaces them.
+- The Nightlord's health is ×0.6 on top of the Tyrant's 4× and the tier. Dungeon trash is DB elite,
+  and AutoBalance now counts at least 2 players (`MinPlayers = 2`, the Dungeon Finder change).
+- Tier scaling follows AutoBalance: when AutoBalance gives a creature a new pool (the party size
+  changed), the tier multiplier is applied to that pool, out of combat.
+- Deaths:
+  - Only a death inside the run counts. It is seen by the tick, or reported by the kill event if
+    the ghost was released at once.
+  - A member who left and died elsewhere is not pulled back in.
+  - A bot's death costs no time.
+  - Someone lying dead in the dungeon when the Nightlord falls still gets the cache.
+- A Sigil from a bot's kill goes to its group's leader when that's a real player on the same map.

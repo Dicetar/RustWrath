@@ -294,7 +294,7 @@ SPELLS[205] = { mask = 0x82, name = "Frostbolt" }
 SPELLS[999].passive = true
 RANKS[116] = { 116, 1 }
 RANKS[205] = { 116, 2 }
-local learner = player(27, { spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
+local learner = player(27, { near = { innkeeper }, spells = { [116] = true, [205] = true, [133] = true, [999] = true } })
 local list = C.learnable(learner)
 local ids = {}
 for _, id in ipairs(list) do ids[#ids + 1] = id end
@@ -333,6 +333,7 @@ local flags = {}
 walker.SetWalkCast = function(_, on) flags[#flags + 1] = on end
 addon(30, walker, 7, "RWCAST", "HELLO", walker)
 local said = sent_walkcast()
+walker._souls = false -- the Souls script handled MODE 0 first
 addon(30, walker, 7, "RWSOULS", "MODE\t0", walker)
 check("walkcast_only_with_the_method", none and said == "RWCAST\tWALKCAST\t1"
     and flags[1] == true and flags[#flags] == false)
@@ -355,5 +356,36 @@ SPELLS[7269] = { name = "Not Known", school = 64 }
 C.invalidate(mage)
 check("triggered_child_scales_by_its_parents_name", hit(0, mage, {}, 100, GetSpellInfo(7268)) == 107
     and hit(0, mage, {}, 100, GetSpellInfo(7269)) == nil)
+
+-- Polish pass (2026-12-10) ----------------------------------------------------------------------
+
+-- Stamina is a body stat, not a spell stat: a level 80 has ~2000 of it against an expected 740,
+-- so a Stamina-topped staff would sit at the cap. The pick ignores it.
+ITEM_STATS[103] = { { 7, 50 }, { 5, 40 } } -- Sta 50, Int 40
+ITEM_STATS[104] = { { 7, 30 } }            -- Sta only
+ITEM_STATS[105] = { { 7, 60 }, { 6, 20 } } -- Sta 60, Spi 20
+check("stamina_is_never_the_spell_stat", same(C.catalyst_stats(item(103, 2, 10, 5103)), { 3 })
+    and same(C.catalyst_stats(item(104, 2, 10, 5104)), { 3 })
+    and same(C.catalyst_stats(item(105, 2, 10, 5105)), { 4 }))
+
+-- The walk-cast follows the Souls script's own state, not the text of a MODE line.
+local liar = player(40, { souls = false })
+local liar_flags = {}
+liar.SetWalkCast = function(_, on) liar_flags[#liar_flags + 1] = on end
+addon(30, liar, 7, "RWSOULS", "MODE\t1", liar)
+check("mode_line_cannot_turn_walkcast_on", liar_flags[#liar_flags] == false)
+
+-- Gear changes outside Souls mode (playerbots too) send nothing and query nothing.
+local bot = player(41, { souls = false })
+local sent_before = #SENT
+EVENTS["player:29"](29, bot)
+check("equip_outside_souls_sends_no_slots", #SENT == sent_before and C.slot_cache[41] == nil)
+
+-- A panel click is checked as the opening was: at an innkeeper and out of combat.
+local wanderer = player(42, { spells = { [133] = true } })
+panel.rows(wanderer)
+panel.on_click(wanderer, 1, "slot")
+panel.on_click(wanderer, 1000, "spell")
+check("panel_click_refused_away_from_inn", C.slots(wanderer).spells[1] == 0)
 
 return table.concat(out, "\n")

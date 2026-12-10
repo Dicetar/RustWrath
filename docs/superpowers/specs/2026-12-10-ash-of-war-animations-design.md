@@ -98,7 +98,7 @@ Paramdex, through that session's `er-ashes.json`. Measured on the owner's files:
   clip.
 
 Ground Slam (506) does its damage through bullets and has no attack event, so 12 Earthshaker
-keeps its fallback clip.
+plays Earthshaker (212) instead (a9e86befb).
 
 | art | TAE | Elden Ring | Played by |
 |---|---|---|---|
@@ -111,7 +111,7 @@ keeps its fallback clip.
 | 114 | a614 | Unsheathe | (spare) |
 | 214 | a663 | Flaming Strike | 6 Flame Slash |
 | 224 | a672 | Blood Blade | 9 Bloodletting |
-| 506 | a715 | Ground Slam | 12 Earthshaker |
+| 212 | a661 | Earthshaker | 12 Earthshaker (Ground Slam, 506, has no attack event) |
 
 - Thunder Leap stays on Lion's Claw. Lightning Slash (217) is a slash, and the skill is a leap.
 - The pose skills (3 Bulwark, 4 War Cry, 10 Sacred Blade) keep the `GuardCounter` brace. War Cry
@@ -121,13 +121,17 @@ keeps its fallback clip.
 
 - Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
   no hit.
-- 39 arts have no press with an attack event. They play their skill's fallback clip:
+- 39 arts have no press with an attack event:
   204 216 218 219 226 302 501 502 503 504 505 506 507 509 600 601 602 603 604 605 606 650 651
   652 654 700 800 801 802 850 2000 2001 4010 4090 4130 4160 4180 4190 5050.
   - Most deal their damage through bullets (Ground Slam, the stomps, the roars, Carian
     Greatsword and Grandeur) or are buffs, steps and parries.
-  - Playing them needs the donor's extractor to read bullet events as hits, or the skill to send
-    its hit some other way.
+  - Since a9e86befb, `W.SKILL_ARTS` gives each of the 26 attack skills among them the closest
+    Ash that has a press with a hit. For example, Ground Slam plays Earthshaker 212, the stomps
+    play Stamp, and the roars play Troll's Roar 653. Only the pose and buff skills still play
+    their fallback clip.
+  - Their own clips need the donor's extractor to read bullet events as hits, or the skill to
+    send its hit some other way.
 - Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
   no melee hits. 1171's `a271` does not exist.
 - Follow-ups, holds and stances: only the press is extracted. Ashes with a second press
