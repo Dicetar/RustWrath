@@ -15,7 +15,10 @@ param(
     # release or release set).
     [switch]$WaitForStartupMarker,
     [scriptblock]$HealthPredicate = $null,
+    # Multiclass turns on by itself when WM_Multiclass and its Glue script are installed;
+    # -WithMulticlass requires them, -NoMulticlass keeps it off.
     [switch]$WithMulticlass,
+    [switch]$NoMulticlass,
     [string]$MulticlassGluePath = 'D:\Projects\wow\server\wm-project\client_extensions\multiclass\multiclass_glue.lua',
     [bool]$WithMovementHotpatch = $true,
     # The diagnostic boot the stock interface alone. The layer is the player path: it carries
@@ -406,6 +409,17 @@ if ($StateHome) {
     $env:BENILLA_HOME = $statePath
 }
 if (!(Test-Path -LiteralPath $DataPath)) { throw "Game data folder missing: $DataPath" }
+if ($WithMulticlass -and $NoMulticlass) { throw 'Use either -WithMulticlass or -NoMulticlass' }
+# The live realm runs mod-multiclass, so a normal launch turns the WM_Multiclass host on whenever
+# its addon and Glue script are installed. -WithMulticlass makes a missing file an error.
+if (!$WithMulticlass -and !$NoMulticlass -and !$StockUi -and $WithAddons) {
+    $autoDir = Join-Path (Split-Path -Parent $DataPath) 'Interface\AddOns\WM_Multiclass'
+    $autoGlue = (Test-Path -LiteralPath $MulticlassGluePath -PathType Leaf) -or
+        (Test-Path -LiteralPath (Join-Path $autoDir 'multiclass_glue.lua') -PathType Leaf)
+    if ((Test-Path -LiteralPath (Join-Path $autoDir 'WM_Multiclass.toc') -PathType Leaf) -and $autoGlue) {
+        $WithMulticlass = [switch]::Present
+    }
+}
 if ($WithMulticlass) {
     if (!$WithAddons) { throw 'Multiclass requires -WithAddons $true' }
     $multiclassDir = Join-Path (Split-Path -Parent $DataPath) 'Interface\AddOns\WM_Multiclass'
