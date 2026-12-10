@@ -1975,6 +1975,27 @@ pub enum ClientCommand {
         session_epoch: u64,
         world_generation: u64,
     },
+    /// `CMSG_CALENDAR_GET_EVENT`, the month grid's open of a raid/public event.
+    CalendarGetEvent {
+        event_id: u64,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_CALENDAR_EVENT_RSVP`, the open event's answer for one invite row.
+    CalendarEventRsvp {
+        event_id: u64,
+        invite_id: u64,
+        status: u8,
+        session_epoch: u64,
+        world_generation: u64,
+    },
+    /// `CMSG_CALENDAR_EVENT_SIGNUP`, signing up to the open event.
+    CalendarEventSignUp {
+        event_id: u64,
+        tentative: bool,
+        session_epoch: u64,
+        world_generation: u64,
+    },
     /// `CMSG_LFG_JOIN`, scoped to the active Wrath world generation.
     LfgJoin {
         slots: Vec<u32>,

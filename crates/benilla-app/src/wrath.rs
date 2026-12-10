@@ -9389,6 +9389,62 @@ fn wrath_tap_commands(
                     ))
                 }
             }
+            ClientCommand::CalendarGetEvent {
+                event_id,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_GET_EVENT,
+                        gameplay::wrath_systems::encode_calendar_get_event(event_id),
+                    ))
+                }
+            }
+            ClientCommand::CalendarEventRsvp {
+                event_id,
+                invite_id,
+                status,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_EVENT_RSVP,
+                        gameplay::wrath_systems::encode_calendar_event_rsvp(
+                            event_id, invite_id, status,
+                        ),
+                    ))
+                }
+            }
+            ClientCommand::CalendarEventSignUp {
+                event_id,
+                tentative,
+                session_epoch,
+                world_generation,
+            } => {
+                if !view.entered_world
+                    || view.session_epoch != session_epoch
+                    || view.world_generation != world_generation
+                {
+                    None
+                } else {
+                    Some((
+                        benilla_protocol_wrath::opcode::CMSG_CALENDAR_EVENT_SIGNUP,
+                        gameplay::wrath_systems::encode_calendar_event_signup(event_id, tentative),
+                    ))
+                }
+            }
             ClientCommand::LfgJoin {
                 slots,
                 comment,

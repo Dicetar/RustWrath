@@ -6,9 +6,10 @@ use benilla_protocol_wrath::gameplay::item_refund::ItemRefundResult;
 use benilla_protocol_wrath::gameplay::wrath_systems::LfgPlayerReward;
 use benilla_protocol_wrath::session::Phase;
 use benilla_ui::script::{
-    BankAction, CalendarEventState, CalendarInviteeState, ScriptValue, UiTarget,
-    WrathItemRefundData, WrathLfgBootProposalState, WrathLfgCompletionReward, WrathLfgRewardItem,
-    WrathLfgRoleCheckMemberState, WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
+    BankAction, CalendarEventRow, CalendarEventState, CalendarInviteRow, CalendarInviteeState,
+    ScriptValue, UiTarget, WrathCalendarRequest, WrathItemRefundData, WrathLfgBootProposalState,
+    WrathLfgCompletionReward, WrathLfgRewardItem, WrathLfgRoleCheckMemberState,
+    WrathLfgRoleCheckState, WrathTotemSlot, WrathWorldPvpQueueSlot,
 };
 use bevy::prelude::*;
 
@@ -221,6 +222,7 @@ pub(crate) fn feed(
     mut battlefield_delivered: Local<ScopedSerial>,
     mut world_pvp_delivered: Local<ScopedSerial>,
     mut calendar_event_delivered: Local<ScopedSerial>,
+    mut calendar_list_delivered: Local<ScopedSerial>,
     mut calendar_notice_delivered: Local<ScopedSerial>,
 ) {
     vm.feed(|script, p, fires| {
@@ -351,6 +353,49 @@ pub(crate) fn feed(
         // The open event and its invite rows, re-projected only when the app's detail revision
         // advances. Names come from the same cache the stock native reads, held record only.
         let calendar_scope = (world.session_epoch, world.world_generation);
+        // The month grid's event and invite rows, re-projected once per calendar reply (the
+        // snapshot replaces them, so the revision is the whole identity).
+        if scoped_pending(
+            world.calendar_revision,
+            &mut calendar_list_delivered,
+            calendar_scope,
+        ) > 0
+        {
+            if let Some(calendar) = &world.calendar {
+                let events = calendar
+                    .events
+                    .iter()
+                    .map(|event| CalendarEventRow {
+                        event_id: event.event_id,
+                        title: event.title.clone(),
+                        event_type: event.event_type,
+                        time: event.time,
+                        flags: event.flags,
+                        dungeon_id: event.dungeon_id,
+                        creator: event.creator,
+                        creator_name: roster_name(
+                            names.as_deref(),
+                            group.as_deref(),
+                            event.creator,
+                        )
+                        .unwrap_or_default(),
+                    })
+                    .collect();
+                let invites = calendar
+                    .invites
+                    .iter()
+                    .map(|invite| CalendarInviteRow {
+                        event_id: invite.event_id,
+                        invite_id: invite.invite_id,
+                        status: invite.status,
+                        rank: invite.rank,
+                        invite_type: invite.invite_type,
+                        inviter: invite.inviter,
+                    })
+                    .collect();
+                script.set_calendar_rows(events, invites);
+            }
+        }
         let detail = &world.calendar_detail;
         if scoped_pending(
             detail.event_revision,
@@ -1267,6 +1312,44 @@ pub(crate) fn feed(
                         session_epoch,
                         world_generation,
                     });
+                }
+                C::Calendar {
+                    request,
+                    session_epoch,
+                    world_generation,
+                } if session_epoch == world.session_epoch
+                    && world_generation == world.world_generation =>
+                {
+                    let command = match request {
+                        WrathCalendarRequest::GetEvent { event_id } => {
+                            ClientCommand::CalendarGetEvent {
+                                event_id,
+                                session_epoch,
+                                world_generation,
+                            }
+                        }
+                        WrathCalendarRequest::Rsvp {
+                            event_id,
+                            invite_id,
+                            status,
+                        } => ClientCommand::CalendarEventRsvp {
+                            event_id,
+                            invite_id,
+                            status,
+                            session_epoch,
+                            world_generation,
+                        },
+                        WrathCalendarRequest::SignUp {
+                            event_id,
+                            tentative,
+                        } => ClientCommand::CalendarEventSignUp {
+                            event_id,
+                            tentative,
+                            session_epoch,
+                            world_generation,
+                        },
+                    };
+                    let _ = net.0.send(command);
                 }
                 C::ArenaTeamRoster {
                     team_id,
