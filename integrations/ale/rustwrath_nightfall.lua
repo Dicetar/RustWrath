@@ -345,10 +345,12 @@ local function give_sigil(player, n, why)
 end
 
 local function ensure_tables()
-    CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_nightfall` (`guid` INT UNSIGNED NOT NULL PRIMARY KEY,"
+    -- CharDBQuery, not Execute: the CREATE must be done before the SELECTs below run (a query on a
+    -- missing table makes AzerothCore abort the worldserver).
+    CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_nightfall` (`guid` INT UNSIGNED NOT NULL PRIMARY KEY,"
         .. " `best_tier` INT UNSIGNED NOT NULL DEFAULT 1, `runs` INT UNSIGNED NOT NULL DEFAULT 0,"
         .. " `clears` INT UNSIGNED NOT NULL DEFAULT 0, `fastest_ms` INT UNSIGNED NOT NULL DEFAULT 0)")
-    CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_nightfall_run` (`opener` INT UNSIGNED NOT NULL PRIMARY KEY,"
+    CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_nightfall_run` (`opener` INT UNSIGNED NOT NULL PRIMARY KEY,"
         .. " `tier` INT UNSIGNED NOT NULL, `paid` VARCHAR(8) NOT NULL, `gold` INT UNSIGNED NOT NULL DEFAULT 0,"
         .. " `started` BIGINT UNSIGNED NOT NULL DEFAULT 0)")
 end
