@@ -70,7 +70,8 @@ local K = {
     GO_FLAG_INTERACT_COND = 4,
     -- The player gossip menu the board's pages are sent as (alchemy's bargains use 858950).
     MENU = 858951,
-    NPC_TEXT = 1,
+    -- The gossip header: stock npc_text 7274, "Jobs/Lost & Found/Wanted:".
+    NPC_TEXT = 7274,
     GOSSIP_EVENT_ON_HELLO = 1,
     GOSSIP_EVENT_ON_SELECT = 2,
     GAMEOBJECT_EVENT_ON_AIUPDATE = 1,
@@ -513,7 +514,7 @@ local function show_board(player, object)
     player:GossipClearMenu()
     local i = object and board_index(object)
     if not souls_on(player) or not i then
-        player:GossipMenuAddItem(0, "The board's notices mean nothing to you.", 0, K.PAGE_NOTHING)
+        player:GossipMenuAddItem(0, "These bounties are for those who walk the Souls path.", 0, K.PAGE_NOTHING)
     else
         local shown = {}
         for _, b in ipairs(postings_for(i, player)) do
@@ -522,6 +523,10 @@ local function show_board(player, object)
                 player:GossipMenuAddItem(0, string.format("Wanted: %s, %s. Reward: %s.", title(b), b.place,
                     reward_text(b)), 0, K.TAKE + #shown)
             end
+        end
+        if #shown == 0 then
+            -- Every posting taken or paid, or nothing on this map for the level (61+ in the old world).
+            player:GossipMenuAddItem(0, "No quarry here suits your strength. Check again later.", 0, K.PAGE_NOTHING)
         end
         open[low] = shown
         local n = 0
@@ -547,6 +552,9 @@ local function show_held(player)
         local hours = math.max(0, math.floor((K.HOLD_S - (os.time() - b.taken_at)) / 3600))
         player:GossipMenuAddItem(0, string.format("Abandon: %s, %s (%d h left)", title(b), b.place, hours), 0,
             K.ABANDON + n)
+    end
+    if #list == 0 then
+        player:GossipMenuAddItem(0, "You hold no bounties.", 0, K.PAGE_NOTHING)
     end
     player:GossipMenuAddItem(0, "Close", 0, K.PAGE_CLOSE)
     player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
@@ -641,7 +649,7 @@ local function on_select(_, player, _, _, intid)
         local b = shown.held[intid - K.ABANDON]
         if b and held_of(low)[b.spawn] then
             clear(low, b.spawn)
-            player:SendBroadcastMessage(string.format("You abandon the bounty on the %s.", b.name))
+            player:SendBroadcastMessage(string.format("|cffff8040You abandon the bounty on the %s.|r", b.name))
         end
     elseif intid > K.TAKE and intid < K.ABANDON then
         local b = shown[intid - K.TAKE]

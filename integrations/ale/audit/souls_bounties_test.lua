@@ -43,6 +43,8 @@ function WorldDBQuery(sql)
         return result({ { 5714468 } }) -- one old board still saved inside its inn
     elseif sql:find("FROM `gameobject`") then
         return nil
+    elseif sql:find("JOIN `creature_template`") and sql:find("BETWEEN 75 AND", 1, true) then
+        return nil -- nothing of level 75+ on these maps
     elseif sql:find("JOIN `creature_template`") then
         return result({
             { 5001, 299, 500, 0, 0, 12, 87, "Kobold Tunneler", 20 },
@@ -66,17 +68,19 @@ function GetAreaName(id) return AREAS[id] end
 function GetMapById() return object({ GetAreaId = function() return 0 end }) end
 
 -- The player.
+LEVEL, MENU_TEXT = 20, nil
 local BROADCAST, MENU, POI, MONEY = {}, {}, {}, 0
 local px = 0
 local player = object({
     GetGUID = function() return 42 end, GetGUIDLow = function() return 42 end,
-    GetLevel = function() return 20 end, GetMapId = function() return 0 end,
+    GetLevel = function() return LEVEL end, GetMapId = function() return 0 end,
     IsAlive = function() return true end, IsInWorld = function() return true end,
     GetX = function() return px end, GetY = function() return 0 end, GetZ = function() return 0 end,
     SendBroadcastMessage = function(_, s) BROADCAST[#BROADCAST + 1] = s end,
     GossipClearMenu = function() MENU = {} end,
     GossipMenuAddItem = function(_, icon, text, sender, intid) MENU[#MENU + 1] = { text = text, intid = intid } end,
     GossipSendPOI = function(_, x, y, icon, flags, data, name) POI[#POI + 1] = { x = x, y = y, name = name } end,
+    GossipSendMenu = function(_, text) MENU_TEXT = text end,
     ModifyMoney = function(_, c) MONEY = MONEY + c end,
     IsFriendlyTo = function() return false end,
 })
@@ -171,7 +175,7 @@ assert(good.checks == 1, "each object is looked at once")
 
 -- 2. Out of Souls mode the board offers nothing.
 hello(1, player, board)
-assert(item("mean nothing") and not item("Wanted"), "no postings outside Souls")
+assert(item("Souls path") and not item("Wanted") and MENU_TEXT == 7274, "no postings outside Souls; the board's own header")
 
 -- 3. In Souls mode: three postings, none near the board, each with its place and reward.
 SOULS = true
@@ -327,5 +331,15 @@ assert(not held[5001] and not held[5004], "expired in play")
 local expired = 0
 for _, s in ipairs(BROADCAST) do if s:find("Kobold Tunneler has expired") then expired = expired + 1 end end
 assert(expired == 1, "told once: " .. expired)
+
+-- 12. A board with nothing for the player's level says so; an empty bounty page says so.
+for low in pairs(B.held) do for spawn in pairs(B.held[low]) do B.held[low][spawn] = nil end end
+LEVEL = 80
+hello(1, player, board)
+assert(item("No quarry here suits your strength") and not item("^Wanted"), "an empty board says so")
+assert(MENU_TEXT == 7274, "the board's header")
+choose(item("Your bounties").intid)
+assert(item("You hold no bounties"), "an empty bounty page says so")
+LEVEL = 20
 
 print("souls_bounties_test: ok")
