@@ -53,3 +53,29 @@ reopens where it was left.
   level cannot be read gets the stock backdrop and one chat line.
 - No Rust changed. No Cargo run, and not seen in the client: positions inside each title bar are
   unjudged until the owner looks.
+
+## Step 1b, first part: stock backdrops and input fields (2026-12-10)
+
+The owner looked at the re-framed windows and said to continue.
+
+- `RwKit.xml`, `RW.Repaint` / `RW.RepaintAll`: the light repaint of the stock interface, limited
+  to what it draws with a backdrop. A frame in the stock dialog border (static pop-ups, the game
+  menu, the interface, video and sound options windows, the colour picker and the like) loses that
+  backdrop and gets the kit's panel under it, without a title bar; a frame in the stock tooltip
+  border (tooltips, dropdown menus, the boxes inside the options windows) keeps its border art in
+  the theme's colours, and `TOOLTIP_DEFAULT_COLOR` / `TOOLTIP_DEFAULT_BACKGROUND_COLOR` are set so a
+  tooltip keeps them after it hides. The sweep runs at load, on `ADDON_LOADED` (a stock window
+  that loads on demand) and on `PLAYER_ENTERING_WORLD`. No size, anchor, script or text of a stock
+  frame is touched. `rwUi_repaint = 0` turns it off at `/reload`.
+- `RW.Field`: a stock `InputBoxTemplate` box as the kit's sunken field. Used by the gossip search
+  and Alchemy's search and note boxes.
+- In the kit file on purpose, so `/reload` shows it without a client build.
+
+Not repainted: the stock windows drawn from baked art (character sheet, spellbook, quest log,
+bags, merchant, talents and the rest). Those cannot be recoloured; they are replaced in steps 2-6.
+
+Checks: every script compiles as Lua 5.1; the stubbed run covers a dialog frame repainted once, a
+tooltip frame tinted, a frame with no backdrop left alone, the sweep over `EnumerateFrames`, and
+the field hiding the stock border. Not seen in the client. Existing data-gated tests that load the
+whole default interface and read a stock dialog's backdrop or level were not run and may need the
+switch off (`rwUi_repaint = 0`) or an update.

@@ -22,8 +22,13 @@
           (the RustWrath windows written before the kit), with the stock dialog frame as the
           fallback.
 
-        Nothing here touches a stock frame at load. Written in closures that read neither `this`
-        nor `self`; the 1.12 target, which has no GetNumGossipOptions, does not load it.
+        - RW.Field: a stock input box as the kit's sunken field.
+        - RW.Repaint / RW.RepaintAll: the one part that touches stock frames at load, and only
+          their backdrop: a stock dialog border becomes the kit's panel, a stock tooltip border
+          takes the theme's colours. Off with rwUi_repaint = 0.
+
+        Written in closures that read neither `this` nor `self`; the 1.12 target, which has no
+        GetNumGossipOptions, does not load it.
     -->
     <Script><![CDATA[
         if not GetNumGossipOptions then
@@ -1472,6 +1477,109 @@
                     RW.Paint(ring, "ring", nil)
                 end
             end)
+        end
+
+        -- A stock input box (InputBoxTemplate) as the kit's sunken field: its three border
+        -- pieces hidden, the field drawn on a frame one level under the box, so the text and
+        -- the cursor stay on top.
+        function RW.Field(box)
+            return pcall(function()
+                local name = box:GetName()
+                if name then
+                    for _, part in ipairs({ "Left", "Middle", "Right" }) do
+                        local piece = _G[name .. part]
+                        if piece then
+                            piece:Hide()
+                        end
+                    end
+                end
+                local under = CreateFrame("Frame", nil, box)
+                under:SetPoint("TOPLEFT", box, "TOPLEFT", -6, 0)
+                under:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 2, 0)
+                under:SetFrameLevel(math.max(0, (box:GetFrameLevel() or 1) - 1))
+                fill(solid(under, "BACKGROUND", "field"), under, 0)
+                edge(under, 0, 1, "bronzeDim")
+                sunk(under, 1, 5)
+            end)
+        end
+
+        -- The stock interface's backdrops -------------------------------------------------------
+
+        -- A light repaint of what the stock interface draws with a backdrop, so it does not look
+        -- foreign beside our windows: a frame in the stock dialog border (pop-ups, the game
+        -- menu, the options windows) gets the kit's panel under it, and a frame in the stock
+        -- tooltip border (tooltips, dropdown menus, option boxes) keeps its border art in the
+        -- theme's colours. Nothing else of a stock frame is touched: no size, anchor, script or
+        -- text. rwUi_repaint = 0 leaves the stock look (at /reload).
+        local painted = {}
+
+        local function backdrop_edge(frame)
+            if type(frame) ~= "table" or type(frame.GetBackdrop) ~= "function" then
+                return nil
+            end
+            local ok, bd = pcall(frame.GetBackdrop, frame)
+            if ok and type(bd) == "table" and type(bd.edgeFile) == "string" then
+                return string.lower(bd.edgeFile)
+            end
+            return nil
+        end
+
+        function RW.Repaint(frame)
+            if painted[frame] then
+                return false
+            end
+            local e = backdrop_edge(frame)
+            if not e then
+                return false
+            end
+            if string.find(e, "ui-dialogbox-border", 1, true) then
+                painted[frame] = true
+                pcall(frame.SetBackdrop, frame, nil)
+                RW.Dress(frame, { bar = false })
+                return true
+            end
+            if string.find(e, "ui-tooltip-border", 1, true) then
+                painted[frame] = true
+                local r, g, b = RW.Color("bgBottom")
+                pcall(frame.SetBackdropColor, frame, r * 2, g * 2, b * 2, 0.95)
+                pcall(frame.SetBackdropBorderColor, frame, RW.Color("bronze"))
+                return true
+            end
+            return false
+        end
+
+        -- Every frame there is now; called again when a stock window loads on demand.
+        function RW.RepaintAll()
+            local count = 0
+            if not EnumerateFrames then
+                return count
+            end
+            local f = EnumerateFrames()
+            local guard = 0
+            while f and guard < 20000 do
+                guard = guard + 1
+                local ok, did = pcall(RW.Repaint, f)
+                if ok and did then
+                    count = count + 1
+                end
+                f = EnumerateFrames(f)
+            end
+            return count
+        end
+
+        if RW.Load("repaint", 1) ~= 0 then
+            -- A tooltip sets these two back each time it hides (GameTooltip_OnHide).
+            local r, g, b = RW.Color("bgBottom")
+            TOOLTIP_DEFAULT_BACKGROUND_COLOR = { r = r * 2, g = g * 2, b = b * 2 }
+            local br, bg, bb = RW.Color("bronze")
+            TOOLTIP_DEFAULT_COLOR = { r = br, g = bg, b = bb }
+            local sweeper = CreateFrame("Frame", nil, UIParent)
+            sweeper:RegisterEvent("ADDON_LOADED")
+            sweeper:RegisterEvent("PLAYER_ENTERING_WORLD")
+            sweeper:SetScript("OnEvent", function()
+                pcall(RW.RepaintAll)
+            end)
+            pcall(RW.RepaintAll)
         end
 
         -- Replacing a stock window ----------------------------------------------------------------

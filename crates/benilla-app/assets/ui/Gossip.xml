@@ -297,6 +297,9 @@
         search:SetAutoFocus(false)
         search:SetWidth(190)
         search:SetHeight(20)
+        if RW and RW.Field then
+            RW.Field(search)
+        end
         search:SetPoint("TOPLEFT", greeting, "BOTTOMLEFT", 6, -10)
         local hint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         hint:SetPoint("LEFT", search, "LEFT", 2, 0)

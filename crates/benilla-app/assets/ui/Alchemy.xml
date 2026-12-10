@@ -704,6 +704,9 @@
         local searchBox = CreateFrame("EditBox", "RustWrathAlchemySearch", bookPage, "InputBoxTemplate")
         searchBox:SetWidth(170)
         searchBox:SetHeight(20)
+        if RW and RW.Field then
+            RW.Field(searchBox)
+        end
         searchBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 197, -2)
         searchBox:SetAutoFocus(false)
         searchBox:SetMaxLetters(40)
@@ -882,6 +885,9 @@
         local noteBox = CreateFrame("EditBox", "RustWrathAlchemyNote", bookPage, "InputBoxTemplate")
         noteBox:SetWidth(492)
         noteBox:SetHeight(20)
+        if RW and RW.Field then
+            RW.Field(noteBox)
+        end
         noteBox:SetPoint("TOPLEFT", bookPage, "TOPLEFT", 9, noteTop - 16)
         noteBox:SetAutoFocus(false)
         noteBox:SetMaxLetters(200)
