@@ -255,12 +255,14 @@ local RECIPES = {
         },
     },
     -- The meat dish, so a character who does not fish can cook: wolves in the early zones drop
-    -- Stringy Wolf Meat, and Charred Wolf Meat is the stock Cooking 1 recipe for it.
+    -- Stringy Wolf Meat. Spiced Wolf Meat (stock Cooking 10, its use spell 5004 leads to Well Fed
+    -- 19705) rather than Charred Wolf Meat (433, no Well Fed), so one early dish shows the Well Fed
+    -- boost; the two fish dishes (433, 434) only restore.
     wolfmeat = {
-        id = "wolfmeat", craft = "cook", name = "Charred Wolf Meat", skill = 1,
-        level = 1, difficulty = 40, max_quality = 80, durability = 50,
-        needs = { { 2672, 1 } }, -- Stringy Wolf Meat
-        makes = 2679, -- Charred Wolf Meat
+        id = "wolfmeat", craft = "cook", name = "Spiced Wolf Meat", skill = 10,
+        level = 10, difficulty = 50, max_quality = 100, durability = 50,
+        needs = { { 2672, 1 }, { 2678, 1 } }, -- Stringy Wolf Meat, Mild Spices
+        makes = 2680, -- Spiced Wolf Meat
         tiers = {
             { name = "Plain" },
             { name = "Fine", entry = 862502, food_mult = 1.25 },
@@ -760,9 +762,10 @@ end
 local function food_description(tier, well_fed)
     local percent = math.floor((tier.food_mult - 1) * 100 + 0.5)
     if well_fed then
-        return tier.name .. " cooking: the Well Fed this dish grants is " .. percent .. "% stronger."
+        return tier.name .. " cooking: restores " .. percent .. "% more, and its Well Fed is "
+            .. percent .. "% stronger."
     end
-    return tier.name .. " cooking."
+    return tier.name .. " cooking: restores " .. percent .. "% more."
 end
 
 -- The INSERT that copies the stock dish into a graded entry: every column as it is, except the
@@ -804,8 +807,14 @@ local function well_fed_of(entry)
     if not q then
         return nil
     end
+    -- Second value: the dish's own use spell (the eating aura), which every dish has; most early
+    -- dishes (Brilliant Smallfish 433, Longjaw Mud Snapper 434) lead to no Well Fed at all.
+    local food
     for slot = 0, 4 do
         local spell = q:GetUInt32(slot)
+        if spell > 0 and not food then
+            food = spell
+        end
         local e = spell > 0 and LookupEntry("Spell", spell) or nil
         if e and e.GetEffectApplyAuraName and e.GetEffectTriggerSpell then
             -- ALE's SpellEntry effect getters return a 1-based table of all three effects.
@@ -814,13 +823,13 @@ local function well_fed_of(entry)
                 if auras and auras[i] == FOOD_AURA_PERIODIC_TRIGGER then
                     local trigger = triggers and triggers[i] or 0
                     if trigger > 0 then
-                        return trigger
+                        return trigger, spell
                     end
                 end
             end
         end
     end
-    return nil
+    return nil, food
 end
 
 -- Well Fed (K01): eating a graded dish makes the Well Fed aura it leads to stronger. The item's
@@ -837,15 +846,35 @@ local function boosted_amount(amount, mult)
 end
 
 -- The aura an item use waits for; nil when the dish leads to no Well Fed.
+-- Every graded dish boosts its eating aura (the use spell's restore per tick); one that leads to a
+-- Well Fed also boosts that when it lands.
 local function on_dish_used(player, tier)
-    if not player or not tier.well_fed then
+    if not player or not (tier.food_spell or tier.well_fed) then
         return
     end
-    PENDING[player:GetGUIDLow()] = { spell = tier.well_fed, mult = tier.food_mult, at = os.time() }
+    PENDING[player:GetGUIDLow()] = {
+        food = tier.food_spell, spell = tier.well_fed, mult = tier.food_mult, at = os.time(),
+    }
+end
+
+-- Multiplies an aura's positive effect amounts once; the number of effects changed.
+local function boost_aura(aura, mult)
+    local effects = 0
+    for i = 0, 2 do
+        local effect = aura:GetEffect(i)
+        if effect and effect.GetAmount and effect.SetAmount then
+            local amount = effect:GetAmount()
+            if amount and amount > 0 then
+                effect:SetAmount(boosted_amount(amount, mult))
+                effects = effects + 1
+            end
+        end
+    end
+    return effects
 end
 
 local function bind_dish(tier)
-    if BOUND[tier.entry] or not tier.well_fed or type(RegisterItemEvent) ~= "function" then
+    if BOUND[tier.entry] or not (tier.food_spell or tier.well_fed) or type(RegisterItemEvent) ~= "function" then
         return
     end
     BOUND[tier.entry] = true
@@ -868,6 +897,15 @@ local function on_aura_apply(_, player, aura)
         return
     end
     local spell = aura:GetAuraId()
+    if pending.food and spell == pending.food then
+        -- The eating aura: a fresh one each meal, so every graded meal restores more.
+        pending.food = nil
+        boost_aura(aura, pending.mult)
+        if not pending.spell then
+            PENDING[guid] = nil
+        end
+        return
+    end
     if spell ~= pending.spell then
         return
     end
@@ -875,17 +913,7 @@ local function on_aura_apply(_, player, aura)
     if BOOSTED[guid] == spell then
         return -- already this aura's boost: a refresh does not stack it
     end
-    local effects = 0
-    for i = 0, 2 do
-        local effect = aura:GetEffect(i)
-        if effect and effect.GetAmount and effect.SetAmount then
-            local amount = effect:GetAmount()
-            if amount and amount > 0 then
-                effect:SetAmount(boosted_amount(amount, pending.mult))
-                effects = effects + 1
-            end
-        end
-    end
+    local effects = boost_aura(aura, pending.mult)
     if effects > 0 then
         BOOSTED[guid] = spell
         log(string.format("well fed %d boosted x%.2f for %d (%d effects)", spell, pending.mult, guid, effects))
@@ -918,10 +946,14 @@ local function ensure_food()
     local made, live, failed = 0, 0, {}
     for _, id in ipairs(RECIPE_ORDER) do
         local r = RECIPES[id]
-        local well_fed = r.craft == "cook" and well_fed_of(r.makes) or nil
+        local well_fed, food_spell
+        if r.craft == "cook" then
+            well_fed, food_spell = well_fed_of(r.makes)
+        end
         for _, tier in ipairs(r.tiers) do
             if tier.entry then
                 tier.well_fed = well_fed
+                tier.food_spell = food_spell
                 if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. tier.entry) then
                     local sql, why = food_sql(r, tier)
                     if sql then

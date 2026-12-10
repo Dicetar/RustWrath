@@ -7,11 +7,11 @@ local NAMES = { [2840] = "Copper Bar", [2835] = "Rough Stone", [2589] = "Linen C
     -- Cooking (K01): the stock dishes, the Fine fish, and the graded food rows.
     [6291] = "Raw Brilliant Smallfish", [6290] = "Brilliant Smallfish",
     [6289] = "Raw Longjaw Mud Snapper", [4592] = "Longjaw Mud Snapper",
-    [2672] = "Stringy Wolf Meat", [2679] = "Charred Wolf Meat",
+    [2672] = "Stringy Wolf Meat", [2678] = "Mild Spices", [2680] = "Spiced Wolf Meat",
     [862000] = "Fine Raw Brilliant Smallfish", [862001] = "Fine Raw Longjaw Mud Snapper",
     [862500] = "Fine Brilliant Smallfish", [862520] = "Masterwork Brilliant Smallfish",
     [862501] = "Fine Longjaw Mud Snapper", [862521] = "Masterwork Longjaw Mud Snapper",
-    [862502] = "Fine Charred Wolf Meat", [862522] = "Masterwork Charred Wolf Meat" }
+    [862502] = "Fine Spiced Wolf Meat", [862522] = "Masterwork Spiced Wolf Meat" }
 local EVENTS, HOOKS, SERVER, MAIL = {}, {}, {}, {}
 local ROWS = {} -- rw_forge_session by id
 local ENCHANTS = {} -- spellitemenchantment_dbc rows inserted, by id: the INSERT text
@@ -47,13 +47,16 @@ DATA_API = true
 -- Graded food (K01): the stock dish rows the script copies (spellid_1 is the food's use spell),
 -- the rows it inserts, and the spell chain its Well Fed lookup walks. Spell.dbc 12340: Food 5004
 -- applies a 10 s periodic trigger (aura 23) that casts Well Fed 19705; Food 433 only heals.
-local FOODROW = { [6290] = { spell = 5004 }, [4592] = { spell = 5004 }, [2679] = { spell = 433 } }
+-- The spells are the world DB's item_template.spellid_1 (checked 2026-12-10): the two fish dishes
+-- only restore (433, 434); Spiced Wolf Meat (5004) leads to Well Fed.
+local FOODROW = { [6290] = { spell = 433 }, [4592] = { spell = 434 }, [2680] = { spell = 5004 } }
 FOOD_SQL, FOOD_EXISTS, FOOD_LIVE = {}, {}, {}
 local ITEM_COLUMNS = { "entry", "class", "subclass", "name", "displayid", "Quality", "BuyPrice",
     "SellPrice", "stackable", "spellid_1", "spelltrigger_1", "description" }
 local SPELL_EFFECTS = {
     [5004] = { aura = { 84, 23, 0 }, trigger = { 0, 19705, 0 } }, -- Food: heal + Well Fed trigger
     [433] = { aura = { 84, 0, 0 }, trigger = { 0, 0, 0 } }, -- Food: heal only
+    [434] = { aura = { 84, 0, 0 }, trigger = { 0, 0, 0 } }, -- Food: heal only
 }
 function LookupEntry(_, id)
     local s = SPELL_EFFECTS[id]
@@ -899,8 +902,8 @@ case("cooking: the third craft, its station, its own sixteen words", function()
     eq(recipes[2][2], "longjaw", "then Longjaw")
     eq(tonumber(recipes[2][5]), 50, "Longjaw Mud Snapper is Cooking 50")
     eq(recipes[3][2], "wolfmeat", "then the meat dish")
-    eq(tonumber(recipes[3][5]), 1, "Charred Wolf Meat is Cooking 1")
-    eq(recipes[3][11], "2672:1:0", "from Stringy Wolf Meat")
+    eq(tonumber(recipes[3][5]), 10, "Spiced Wolf Meat is Cooking 10")
+    eq(recipes[3][11], "2672:1:0,2678:1:0", "from Stringy Wolf Meat and Mild Spices")
     eq(fields(last("TIP"))[3], "The Cooking Fire", "title")
     local meta = line_for("META", "brilliant")
     eq(meta[3], "0", "no fire, no cooking")
@@ -1010,10 +1013,12 @@ case("cooking: Fine and Masterwork give the graded dish entries", function()
     eq(P.bags[862500], nil, "not the Fine dish")
 end)
 
-case("cooking: the graded rows copy the stock dish, and only a Well Fed dish is bound", function()
+case("cooking: the graded rows copy the stock dish, and every graded dish is bound", function()
     assert(F.dishes[862500], "the Fine row is known")
-    eq(F.dishes[862500].well_fed, 19705, "Food 5004 leads to Well Fed 19705")
-    eq(F.dishes[862502].well_fed, nil, "Charred Wolf Meat's Food 433 leads to no Well Fed")
+    eq(F.dishes[862500].well_fed, nil, "Brilliant Smallfish's Food 433 leads to no Well Fed")
+    eq(F.dishes[862500].food_spell, 433, "its eating aura is 433")
+    eq(F.dishes[862502].well_fed, 19705, "Spiced Wolf Meat's Food 5004 leads to Well Fed 19705")
+    eq(F.dishes[862502].food_spell, 5004, "its eating aura is 5004")
     local fine = FOOD_SQL[862500]
     assert(fine, "the Fine row was inserted")
     assert(fine:find("INSERT INTO `item_template` SELECT 862500, `class`, `subclass`, 'Fine Brilliant Smallfish', `displayid`, 2,"
@@ -1021,17 +1026,16 @@ case("cooking: the graded rows copy the stock dish, and only a Well Fed dish is 
         "entry, name, Uncommon and the x1.5 prices: " .. fine)
     assert(fine:find("`stackable`, `spellid_1`, `spelltrigger_1`", 1, true), "stack size and use spell copied")
     assert(fine:find("WHERE `entry` = 6290", 1, true), "copied from the stock dish")
-    assert(fine:find("the Well Fed this dish grants is 25% stronger.", 1, true), "the tooltip line")
+    assert(fine:find("'Fine cooking: restores 25% more.'", 1, true), "the tooltip line: " .. fine)
+    assert(not fine:find("Well Fed", 1, true), "no Well Fed promise without the aura")
     local master = FOOD_SQL[862520]
     assert(master:find("SELECT 862520, `class`, `subclass`, 'Masterwork Brilliant Smallfish', `displayid`, 3,"
         .. " FLOOR(`BuyPrice` * 2), FLOOR(`SellPrice` * 2)", 1, true), "Rare and the x2 prices: " .. master)
-    assert(master:find("50% stronger.", 1, true), "Masterwork's tooltip line")
+    assert(master:find("restores 50% more.", 1, true), "Masterwork's tooltip line")
     local meat = FOOD_SQL[862502]
-    assert(meat:find("Fine cooking.'", 1, true), "no Well Fed promise without the aura")
-    assert(not meat:find("stronger", 1, true), "nothing to boost")
+    assert(meat:find("restores 25% more, and its Well Fed is 25% stronger.", 1, true), "the Well Fed dish: " .. meat)
     assert(FOOD_LIVE[862500] and FOOD_LIVE[862520] and FOOD_LIVE[862502], "rows made live")
-    assert(ITEM_HOOKS[862500] and ITEM_HOOKS[862520], "graded dishes bound")
-    eq(ITEM_HOOKS[862502], nil, "no Well Fed, no binding")
+    assert(ITEM_HOOKS[862500] and ITEM_HOOKS[862520] and ITEM_HOOKS[862502], "every graded dish bound")
     eq(ITEM_HOOKS[6290], nil, "the stock dish is never bound")
     local before = 0
     for _ in pairs(FOOD_SQL) do before = before + 1 end
@@ -1041,23 +1045,35 @@ case("cooking: the graded rows copy the stock dish, and only a Well Fed dish is 
     eq(after, before, "a reload finds the rows and inserts nothing")
 end)
 
-case("cooking: a graded dish's Well Fed is boosted once, only for its own aura", function()
+case("cooking: a graded dish's eating aura and Well Fed are boosted once, only its own auras", function()
     fresh()
+    -- A fish dish: only its eating aura (433), and the pending boost ends there.
     ITEM_HOOKS[862500](2, P, {})
-    local other = aura(5004, { 2, 2 })
-    HOOKS[64](64, P, other)
-    eq(other:GetEffect(0).amount, 2, "the food aura itself is not boosted")
+    local unrelated = aura(5004, { 8 })
+    HOOKS[64](64, P, unrelated)
+    eq(unrelated:GetEffect(0).amount, 8, "another dish's aura is left alone")
+    local fish = aura(433, { 8 })
+    HOOKS[64](64, P, fish)
+    eq(fish:GetEffect(0).amount, 10, "the fish dish restores x1.25")
+    eq(F.pending[7], nil, "no Well Fed to wait for")
+    -- The Well Fed dish: its eating aura, then its Well Fed.
+    ITEM_HOOKS[862502](2, P, {})
+    local eating = aura(5004, { 8 })
+    HOOKS[64](64, P, eating)
+    eq(eating:GetEffect(0).amount, 10, "the eating aura restores x1.25")
     local fine = aura(19705, { 2, 2 })
     HOOKS[64](64, P, fine)
     eq(fine:GetEffect(0).amount, 3, "2 x1.25 rounds to 3")
     eq(fine:GetEffect(1).amount, 3, "every effect")
-    ITEM_HOOKS[862500](2, P, {})
+    ITEM_HOOKS[862502](2, P, {})
+    HOOKS[64](64, P, aura(5004, { 8 }))
     local again = aura(19705, { 2, 2 })
     HOOKS[64](64, P, again)
     eq(again:GetEffect(0).amount, 2, "a boosted aura does not stack")
     eq(F.pending[7], nil, "the pending boost is spent")
     HOOKS[67](67, P, aura(19705, {})) -- it fades
-    ITEM_HOOKS[862520](2, P, {})
+    ITEM_HOOKS[862522](2, P, {})
+    HOOKS[64](64, P, aura(5004, { 8 }))
     local master = aura(19705, { 8, 8 })
     HOOKS[64](64, P, master)
     eq(master:GetEffect(0).amount, 12, "8 x1.5")
@@ -1066,7 +1082,7 @@ case("cooking: a graded dish's Well Fed is boosted once, only for its own aura",
     eq(F.boosted_amount(8, 1.25), 10, "8 x1.25")
     eq(F.boosted_amount(8, 1.5), 12, "8 x1.5")
     HOOKS[67](67, P, aura(19705, {}))
-    ITEM_HOOKS[862500](2, P, {})
+    ITEM_HOOKS[862502](2, P, {})
     F.pending[7].at = os.time() - 61
     local stale = aura(19705, { 8, 8 })
     HOOKS[64](64, P, stale)
