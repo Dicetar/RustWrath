@@ -648,6 +648,32 @@ ROWS[501] = { skill = 96 }
 send("SKILL_START\t96\tmain")
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
 assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 36312, "Blinkbolt's bolt through the line")
+-- The Parry Ash (59) is the Souls parry: the kit's Parry row as a pose, no mana, its cooldown,
+-- no hit to wait for; a parry inside W.PARRY_ASH_MS of the press takes its stance multiplier.
+fresh()
+ROWS[501] = { skill = 59 }
+assert(W.skill_clips(59) == "Parry", "the Parry Ash plays the kit's Parry row")
+send("SKILL_START\t59\tmain\t1")
+assert(last_reply() == "SKILL\t59\tOK\t6000", "parry start: " .. tostring(last_reply()))
+assert(POWER0 == 900, "the Parry Ash costs no mana")
+assert(state.skill == nil, "the Parry Ash opens no hit")
+assert(W.ash_parry_stance(player, NOW) == 1.5, "a parry now is the Ash's")
+assert(W.ash_parry_stance(player, NOW + W.PARRY_ASH_MS + 1) == 1, "a late parry is the plain one")
+send("SKILL_START\t59\tmain\t1")
+assert(last_reply():match("^SKILL\t59\tNO\tcooldown"), "the parry has its cooldown")
+-- The riposte's stance damage takes the recorded multiplier once.
+local function riposte_stance(mult)
+    local managed = RUSTWRATH_SOULS.skill_api.managed()
+    local m = { stance = 100000, stance_max = 100000, parried_until = NOW + 1000, parry_stance = mult }
+    managed[tostring(FRONT:GetGUID())] = m
+    RUSTWRATH_SOULS.land_attack(player, state, FRONT, 100, { riposte = true, stance_mv = 1, share = 1 })
+    managed[tostring(FRONT:GetGUID())] = nil
+    assert(m.parry_stance == nil, "the riposte takes the parry's multiplier")
+    return 100000 - m.stance
+end
+local plain, ash = riposte_stance(nil), riposte_stance(1.5)
+assert(plain > 0 and math.abs(ash / plain - 1.5) < 0.01,
+    string.format("an Ash parry's riposte deals 1.5x stance: %s vs %s", tostring(ash), tostring(plain)))
 -- Every missile names a skill.
 for id in pairs(W.MISSILES) do assert(W.SKILLS[id] and (W.SKILLS[id].mv or 0) > 0, "missile " .. id) end
 table.remove(UNITS)
