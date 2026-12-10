@@ -369,6 +369,51 @@ fn skill_row(kit: &Kit, clips: &str) -> Option<ActionId> {
         .or_else(|| kit_row(kit, "Heavy1"))
 }
 
+/// An Ash of War's follow-up: `Skill<art>Follow` while `Skill<art>` runs (the kit importer's
+/// names, `scripts/er-skill-arts.py`). None for any other running action, and for a follow-up
+/// itself.
+fn follow_action(kit: &Kit, running: ActionId) -> Option<ActionId> {
+    let name = &kit.action(running)?.name;
+    let art = name.strip_prefix("Skill")?;
+    if art.is_empty() || !art.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    kit.action_named(&format!("{name}Follow"))
+        .map(|action| action.id)
+}
+
+/// A stance Ash's actions when the kit has them: `Skill<art>Enter` and `Skill<art>Hold` beside
+/// the skill's own `row` (the light strike), and `Skill<art>Follow` for the heavy one (0 when
+/// absent). None for any other skill, which plays `row` on the press.
+fn stance_of(
+    kit: &Kit,
+    row: ActionId,
+    skill_id: u32,
+    off_hand: bool,
+) -> Option<super::skill::StanceHold> {
+    let name = &kit.action(row)?.name;
+    let named = |suffix: &str| kit.action_named(&format!("{name}{suffix}")).map(|a| a.id.0);
+    Some(super::skill::StanceHold {
+        skill_id,
+        off_hand,
+        enter: named("Enter")?,
+        hold: named("Hold")?,
+        light: row.0,
+        heavy: named("Follow").unwrap_or(0),
+        seen: false,
+    })
+}
+
+/// The skill in flight's follow-up, while it plays its own Ash and has had none: the skill's id
+/// and the follow-up's action.
+fn skill_follow(kit: &Kit, running: ActionId) -> Option<(u32, ActionId)> {
+    let skill = super::skill::active()?;
+    if !super::skill::may_follow(skill.skill_id, running.0) {
+        return None;
+    }
+    Some((skill.skill_id, follow_action(kit, running)?))
+}
+
 /// The left-hand press: the running left-hand chain's next swing, else the chain's first
 /// (`LeftLight1`, else `PairedLight1`, as the kit importer names them). In power stance (the same
 /// weapon type in both hands) the paired chain comes first.
@@ -891,12 +936,36 @@ pub(super) fn souls_input(
     let mut heavy_pressed = None;
     // The weapon skill pressed this frame and the hand it is swung with.
     let mut skill_pressed = None;
+    // The weapon skill's follow-up pressed this frame (`Skill<art>Follow`): the skill's id.
+    let mut follow_pressed = None;
     let mut air_row = None;
     let (units, relations, mut link) = critical;
     let mut crit = None;
     // The ranged stance shoots on light ([`super::ranged`]); only the dodge stays a press.
     let melee = !souls.ranged;
     let mut rolled = false;
+    // A stance Ash held ([`super::skill::StanceHold`]): its step this frame. Over once anything
+    // else plays; a roll is still a roll (the stance ends the next frame).
+    let mut stance_cut = false;
+    let stance_now = super::skill::stance().and_then(|mut stance| {
+        let running = active.map(|id| id.0);
+        if !stance.seen && running.is_some_and(|id| id == stance.enter || id == stance.hold) {
+            stance.seen = true;
+            super::skill::set_stance(Some(stance));
+        }
+        let skill_key = config.live_key("skill", super::config::SKILL_KEY);
+        // A light press strikes too, as a release would.
+        let held = input.raw_down(skill_key) && !input.just_pressed(binds.light);
+        let heavy = features.heavy && input.just_pressed(binds.heavy);
+        match super::skill::stance_step(stance, running, held, heavy) {
+            super::skill::StanceStep::End => {
+                super::skill::set_stance(None);
+                None
+            }
+            _ if dodge_press || mounted || jumping => None,
+            step => Some((stance, step)),
+        }
+    });
     let request = if mounted {
         None
     } else if let Some(row) = landing {
@@ -921,6 +990,27 @@ pub(super) fn souls_input(
         // Overloaded: no roll. The bar flashes as for a press short of stamina.
         souls.refused_until = t + REFUSAL_FLASH_SECONDS;
         None
+    } else if let Some((stance, step)) = stance_now {
+        // A stance Ash held: loop its hold, or strike out of it (cutting the stance clip short).
+        match step {
+            super::skill::StanceStep::Loop(hold) => Some(ActionId(hold)),
+            super::skill::StanceStep::Strike { action, heavy } => {
+                super::skill::set_stance(None);
+                let hand = if stance.off_hand {
+                    super::server::Hand::Off
+                } else {
+                    super::server::Hand::Main
+                };
+                benilla_app::weapon_skills::held_skill(stance.off_hand)
+                    .filter(|info| info.id == stance.skill_id)
+                    .map(|info| {
+                        stance_cut = true;
+                        skill_pressed = Some((info, hand, Some(heavy)));
+                        ActionId(action)
+                    })
+            }
+            super::skill::StanceStep::Wait | super::skill::StanceStep::End => None,
+        }
     } else if dodge_press {
         rolled = true;
         // A roll ends the player's own cast ([`super::catalyst`]).
@@ -991,6 +1081,20 @@ pub(super) fn souls_input(
         kit_now.and_then(|kit_now| left_action(kit_now, active, kit.power_stance()))
     } else if features.parry && input.just_pressed(binds.parry) {
         kit_now.and_then(|kit| kit_row(kit, "Parry"))
+    } else if let Some((skill_id, follow)) = (!idle
+        && link.reporting()
+        && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY)))
+    .then(|| {
+        kit_now
+            .zip(active)
+            .and_then(|(kit, running)| skill_follow(kit, running))
+    })
+    .flatten()
+    {
+        // The skill key again while the skill's Ash plays: its follow-up, buffered into the
+        // chain like a light press (the engine keeps the kit's own input window).
+        follow_pressed = Some(skill_id);
+        Some(follow)
     } else if idle
         && link.reporting()
         && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY))
@@ -1012,7 +1116,13 @@ pub(super) fn souls_input(
             } else {
                 super::server::Hand::Main
             };
-            skill_pressed = Some((info, hand));
+            // A stance Ash (`Skill<art>Enter` and `Skill<art>Hold` in the kit) only takes the
+            // stance; its strike out of it is the skill ([`super::skill::stance_step`]).
+            if let Some(stance) = kit_now.and_then(|kit| stance_of(kit, row, info.id, hand_off)) {
+                super::skill::set_stance(Some(stance));
+                return Some(ActionId(stance.enter));
+            }
+            skill_pressed = Some((info, hand, None));
             Some(row)
         })
     } else {
@@ -1022,6 +1132,14 @@ pub(super) fn souls_input(
         // A dodge in a recovery's late cancel window ends what is left of the running action
         // first, so the roll starts now. Not with an empty bar: the roll would be refused and
         // the recovery would have been skipped for nothing.
+        // A strike out of a stance cuts the stance clip short, so it starts now.
+        if stance_cut {
+            if let Some(engine) = playback.engine.as_mut() {
+                if let Err(error) = engine.release(now) {
+                    warn!("souls: the stance strike could not end the stance: {error}");
+                }
+            }
+        }
         if rolled && late_cancel {
             if let Some(engine) = playback
                 .engine
@@ -1114,7 +1232,17 @@ pub(super) fn souls_input(
             // The weapon skill goes to the server, and its cooldown is guessed from the catalog
             // until the server's `SKILL OK` sets its own. A pose-only skill plays and reports no
             // hit.
-            if let Some((info, hand)) = skill_pressed.take() {
+            // A follow-up gives the skill in flight a new set of striking windows.
+            if let Some(skill_id) = follow_pressed.take() {
+                let hits = kit_now
+                    .and_then(|kit| kit.action(action))
+                    .map_or(1, |row| row.hits.len() as u32)
+                    .clamp(1, super::skill::MAX_HITS);
+                info!("souls: skill {skill_id} follow-up ({hits} hits)");
+                link.report_skill_follow(skill_id, hits);
+                super::skill::follow(skill_id, action.0, hits);
+            }
+            if let Some((info, hand, strike)) = skill_pressed.take() {
                 info!("souls: skill {} ({})", info.name, info.id);
                 // Every striking window of its clip lands a share of the skill (the server
                 // splits the skill's motion value over the windows it is told of).
@@ -1122,7 +1250,10 @@ pub(super) fn souls_input(
                     .and_then(|kit| kit.action(action))
                     .map_or(1, |row| row.hits.len() as u32)
                     .clamp(1, super::skill::MAX_HITS);
-                link.report_skill_start(info.id, hand, hits);
+                match strike {
+                    Some(heavy) => link.report_stance_strike(info.id, hand, hits, heavy),
+                    None => link.report_skill_start(info.id, hand, hits),
+                }
                 let total = info.cd_ms as f32 / 1000.0;
                 super::skill::set_cooldown(info.id, t + total, total);
                 // Its instance is latched the first frame it runs (`skill::track`).
@@ -1134,6 +1265,7 @@ pub(super) fn souls_input(
                     reported: info.pose,
                     hits,
                     hits_left: hits,
+                    ..Default::default()
                 }));
             }
         }
@@ -1292,6 +1424,51 @@ mod tests {
             Some(ActionId(119))
         );
         assert_eq!(skill_row(&kit(), "Skill100"), Some(ActionId(116)), "Heavy1");
+    }
+
+    /// An Ash's follow-up is `Skill<art>Follow`, and only out of `Skill<art>` itself.
+    #[test]
+    fn an_ash_follows_up_into_its_own_follow_clip() {
+        let mut ashes = kit();
+        ashes.actions.extend([
+            action(130, "Skill100", ActionKind::MeleeHeavy, None),
+            action(131, "Skill100Follow", ActionKind::MeleeHeavy, None),
+            action(132, "Skill117", ActionKind::MeleeHeavy, None),
+        ]);
+        assert_eq!(follow_action(&ashes, ActionId(130)), Some(ActionId(131)));
+        assert_eq!(
+            follow_action(&ashes, ActionId(131)),
+            None,
+            "no follow of a follow"
+        );
+        assert_eq!(follow_action(&ashes, ActionId(132)), None, "no follow clip");
+        assert_eq!(follow_action(&ashes, ActionId(116)), None, "not an Ash");
+    }
+
+    /// A stance Ash needs both its Enter and Hold clips; its heavy strike is the Follow clip.
+    #[test]
+    fn a_stance_ash_has_enter_and_hold() {
+        let mut ashes = kit();
+        ashes.actions.extend([
+            action(140, "Skill107", ActionKind::MeleeHeavy, None),
+            action(141, "Skill107Enter", ActionKind::MeleeHeavy, None),
+            action(142, "Skill107Hold", ActionKind::MeleeHeavy, None),
+            action(143, "Skill107Follow", ActionKind::MeleeHeavy, None),
+            action(150, "Skill108", ActionKind::MeleeHeavy, None),
+            action(151, "Skill108Enter", ActionKind::MeleeHeavy, None),
+        ]);
+        let stance = stance_of(&ashes, ActionId(140), 6, true).unwrap();
+        assert_eq!(
+            (stance.enter, stance.hold, stance.light, stance.heavy),
+            (141, 142, 140, 143)
+        );
+        assert!(stance.off_hand && !stance.seen && stance.skill_id == 6);
+        assert_eq!(stance_of(&ashes, ActionId(150), 6, false), None, "no Hold");
+        assert_eq!(
+            stance_of(&ashes, ActionId(116), 6, false),
+            None,
+            "not an Ash"
+        );
     }
 
     /// A swing's tunable dodge cancel opens a share of the way through the recovery after its
