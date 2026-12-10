@@ -72,7 +72,8 @@ the true projectile over a stock cast at the aim point.
 - Owner follow-up: "Character cast animations must be from ER". Every catalyst cast plays an ER
   cast motion's upper body over the ER locomotion (`catalyst::er_cast_clip`, `ErCast`,
   `retarget::drive_retarget`'s cast layer): Pebble, Flame Sling, Lightning Spear, Cometshard,
-  Wrath of Gold, Comet Azur, Heal, Flame Grant Me Strength (`a000_0500x0`; table and frames in
+  Wrath of Gold, Comet Azur, Heal, Flame Grant Me Strength (each spell's own TAE `a4xx_045010`
+  in pack `c0000_a9x`; the `a00` `0500x0` clips first used were item use, eating; table and frames in
   `catalyst.rs`, measured from the TAE). The owner re-runs `python scripts/er-skill-arts.py bake`
   (it now adds `CAST_CLIPS`) and rebuilds; until then the stock cast clip plays. The WoW precast
   kit's sound and hand effects stay. Local only (peers see the stock cast).

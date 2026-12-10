@@ -169,9 +169,11 @@ benilla_app::live_state! {
     }
 }
 
-/// An Elden Ring cast motion: an `a000` clip, `50000 + 10 × Magic.param refType`, and its frames
-/// (30 a second) from its TAE: where the spell leaves the hand (the first event 65) and where the
-/// follow-through may be cancelled (the first cancel window after it).
+/// An Elden Ring cast motion: the spell's own TAE file (`a4xx`, one per spell, in pack
+/// `c0000_a9x`), its right-hand cast (`045010`; `145xxx` are the left hand's), and its frames
+/// (30 a second): where the spell leaves the hand (the first event 64) and where the
+/// follow-through may be cancelled (the first cancel window after it). `id` is the baked clip
+/// `a{file}_{anim}` as one number, `file × 1_000_000 + anim` (`retarget` names it back).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ErCastClip {
     pub(super) id: u32,
@@ -179,26 +181,30 @@ pub(super) struct ErCastClip {
     pub(super) end: f32,
 }
 
-const fn er_clip(id: u32, release: f32, end: f32) -> ErCastClip {
-    ErCastClip { id, release, end }
+const fn er_clip(file: u32, anim: u32, release: f32, end: f32) -> ErCastClip {
+    ErCastClip {
+        id: file * 1_000_000 + anim,
+        release,
+        end,
+    }
 }
 
 /// Glintstone Pebble: frost, arcane, shadow and physical at one foe.
-pub(super) const ER_PEBBLE: ErCastClip = er_clip(50010, 57.0, 99.0);
+pub(super) const ER_PEBBLE: ErCastClip = er_clip(401, 45010, 12.0, 22.0);
 /// Flame Sling: fire at one foe.
-pub(super) const ER_FLAME_SLING: ErCastClip = er_clip(50170, 40.0, 65.0);
+pub(super) const ER_FLAME_SLING: ErCastClip = er_clip(417, 45010, 46.0, 63.0);
 /// Lightning Spear: nature and holy at one foe.
-pub(super) const ER_LIGHTNING_SPEAR: ErCastClip = er_clip(50360, 70.0, 125.0);
+pub(super) const ER_LIGHTNING_SPEAR: ErCastClip = er_clip(436, 45010, 44.0, 68.0);
 /// Glintstone Cometshard: a spell put on the ground.
-pub(super) const ER_COMETSHARD: ErCastClip = er_clip(50020, 33.0, 60.0);
+pub(super) const ER_COMETSHARD: ErCastClip = er_clip(402, 45010, 37.0, 52.0);
 /// Wrath of Gold: an area around the caster.
-pub(super) const ER_WRATH_OF_GOLD: ErCastClip = er_clip(50290, 35.0, 70.0);
+pub(super) const ER_WRATH_OF_GOLD: ErCastClip = er_clip(429, 45010, 31.0, 65.0);
 /// Comet Azur: a channel, held at its release while the channel lasts.
-pub(super) const ER_COMET_AZUR: ErCastClip = er_clip(50070, 31.0, 50.0);
+pub(super) const ER_COMET_AZUR: ErCastClip = er_clip(407, 45010, 20.0, 35.0);
 /// Heal: a heal.
-pub(super) const ER_HEAL: ErCastClip = er_clip(50340, 40.0, 80.0);
+pub(super) const ER_HEAL: ErCastClip = er_clip(434, 45011, 20.0, 62.0);
 /// Flame, Grant Me Strength: any other helpful or untargeted spell.
-pub(super) const ER_BLESSING: ErCastClip = er_clip(50310, 40.0, 69.0);
+pub(super) const ER_BLESSING: ErCastClip = er_clip(431, 45010, 15.0, 32.0);
 
 /// Every cast clip: the bake (`scripts/er-skill-arts.py` `CAST_CLIPS`) must hold them all.
 #[cfg(test)]
@@ -1402,31 +1408,31 @@ mod tests {
 
     #[test]
     fn an_er_cast_winds_up_over_the_cast_time_holds_then_follows_through() {
-        // Pebble: release 57, end 99. A 2.5 s cast plays the wind-up at ER's pace and holds.
+        // Pebble: release 12, end 22. A 2.5 s cast plays the wind-up at ER's pace and holds.
         let cast = ErCast::new(116, ER_PEBBLE, 10.0, 2500);
-        let (frame, weight) = cast.pose_at(11.0).unwrap();
-        assert!((frame - 30.0).abs() < 0.01 && weight > 0.99);
-        assert_eq!(cast.pose_at(12.4).unwrap().0, 57.0);
+        let (frame, weight) = cast.pose_at(10.2).unwrap();
+        assert!((frame - 6.0).abs() < 0.01 && weight > 0.99);
+        assert_eq!(cast.pose_at(12.4).unwrap().0, 12.0);
         // Released at 12.5: the follow-through at ER's pace, then a fade, then nothing.
         let released = ErCast {
             released: 12.5,
             ..cast
         };
-        assert!((released.pose_at(13.0).unwrap().0 - 72.0).abs() < 0.01);
-        let (end, fading) = released.pose_at(12.5 + 43.0 / 30.0).unwrap();
-        assert_eq!(end, 99.0);
+        assert!((released.pose_at(12.6).unwrap().0 - 15.0).abs() < 0.01);
+        let (end, fading) = released.pose_at(12.5 + 12.0 / 30.0).unwrap();
+        assert_eq!(end, 22.0);
         assert!(fading < 1.0);
         assert!(released.pose_at(15.0).is_none());
-        // A 1 s cast squeezes the 1.9 s wind-up into it.
+        // A 1 s cast reaches the release within it.
         let quick = ErCast::new(116, ER_PEBBLE, 0.0, 1000);
-        assert_eq!(quick.pose_at(1.0).unwrap().0, 57.0);
+        assert_eq!(quick.pose_at(1.0).unwrap().0, 12.0);
         // An instant releases itself after the shortest wind-up.
         let instant = ErCast {
             auto: true,
             ..ErCast::new(2136, ER_FLAME_SLING, 0.0, 0)
         };
-        assert_eq!(instant.pose_at(ER_MIN_WINDUP_SECONDS).unwrap().0, 40.0);
-        assert!((instant.pose_at(ER_MIN_WINDUP_SECONDS + 0.5).unwrap().0 - 55.0).abs() < 0.01);
+        assert_eq!(instant.pose_at(ER_MIN_WINDUP_SECONDS).unwrap().0, 46.0);
+        assert!((instant.pose_at(ER_MIN_WINDUP_SECONDS + 0.5).unwrap().0 - 61.0).abs() < 0.01);
         assert!(ErCast::default().pose_at(1.0).is_none());
     }
 
@@ -1519,10 +1525,10 @@ mod tests {
     fn the_bake_holds_every_er_cast_clip() {
         let script = include_str!("../../../scripts/er-skill-arts.py");
         for clip in ER_CAST_CLIPS {
+            let entry = format!("(\"a{}\", {})", clip.id / 1_000_000, clip.id % 1_000_000);
             assert!(
-                script.contains(&clip.id.to_string()),
-                "scripts/er-skill-arts.py does not bake a000_{:06}",
-                clip.id
+                script.contains(&entry),
+                "scripts/er-skill-arts.py does not bake {entry}"
             );
         }
     }

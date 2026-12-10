@@ -413,7 +413,9 @@ impl ErClips {
     }
 
     fn named(&self, id: u32) -> Option<&ErClip> {
-        self.clips.get(&format!("a000_{id:06}"))
+        // An id past a million names its own TAE file: `file × 1_000_000 + anim` (a spell's cast).
+        self.clips
+            .get(&format!("a{:03}_{:06}", id / 1_000_000, id % 1_000_000))
     }
 
     /// The clip in a weapon stance's bank (`a{bank:03}`), else the common one: a stance carries

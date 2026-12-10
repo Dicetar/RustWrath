@@ -30,11 +30,13 @@ import param  # noqa: E402  (the donor's)
 # The pack that holds the skill TAE files' clips (a100..a2xx).
 SKILL_PACK = "c0000_a9x"
 
-# The catalyst's cast motions (`a00` 50000 + 10 * Magic.param refType, in the base pack
-# c0000_a00_hi), which `crates/benilla-souls/src/catalyst.rs` plays as its ER_* clips: Glintstone
+# The catalyst's cast motions: each spell's own TAE file (a4xx, its clips in SKILL_PACK) and its
+# right-hand cast, which `crates/benilla-souls/src/catalyst.rs` plays as its ER_* clips: Glintstone
 # Pebble, Flame Sling, Lightning Spear, Glintstone Cometshard, Wrath of Gold, Comet Azur, Heal and
-# Flame, Grant Me Strength. Baked with the skill clips, as `a000_<id>`.
-CAST_CLIPS = (50010, 50170, 50360, 50020, 50290, 50070, 50340, 50310)
+# Flame, Grant Me Strength. Baked with the skill clips, as `a<file>_<id>`. (The `a00` 05xxxx clips
+# are item use - eating and drinking - not casts.)
+CAST_CLIPS = (("a401", 45010), ("a417", 45010), ("a436", 45010), ("a402", 45010),
+              ("a429", 45010), ("a407", 45010), ("a434", 45011), ("a431", 45010))
 
 # The arts every kit carries, by SwordArtsParam id: every art the server's skill catalogue names
 # (`er_art = <id>` and `W.SKILL_ARTS` in integrations/ale/rustwrath_weapon_skills.lua), so any
@@ -317,7 +319,7 @@ def run_bake():
         wanted = donor_wanted(src, gathered)
         src_holder["src"] = src
         extra = [(file, anim_id) for *_rest, file, anim_id in gather_skills(src)]
-        extra += [("a00", anim_id) for anim_id in CAST_CLIPS if src.hkx_name("a00", anim_id)]
+        extra += [(file, anim_id) for file, anim_id in CAST_CLIPS if src.hkx_name(file, anim_id)]
         return list(dict.fromkeys(wanted + extra))
 
     bake_anims.wanted_clips = wanted_clips

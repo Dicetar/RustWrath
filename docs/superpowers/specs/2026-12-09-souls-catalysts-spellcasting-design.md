@@ -247,13 +247,15 @@ The cast time plays the spell's precast kit (its clip, sound loop and hand effec
 spell's impact kit there.
 
 Every catalyst cast (stock or bolt) moves the body with an Elden Ring cast motion, chosen by the
-spell's kind and shape: a ground spell Glintstone Cometshard (`a000_050020`), a heal Heal
-(`050340`), another helpful or untargeted spell Flame, Grant Me Strength (`050310`), a channel
-Comet Azur (`050070`), an area around the caster Wrath of Gold (`050290`), and a harmful spell at
-one foe by school: fire Flame Sling (`050170`), nature and holy Lightning Spear (`050360`), the
-rest Glintstone Pebble (`050010`). The clip is ER's `a00` `50000 + 10 × Magic.param refType`.
+spell's kind and shape: a ground spell Glintstone Cometshard (`a402_045010`), a heal Heal
+(`a434_045011`), another helpful or untargeted spell Flame, Grant Me Strength (`a431_045010`), a
+channel Comet Azur (`a407_045010`), an area around the caster Wrath of Gold (`a429_045010`), and a
+harmful spell at one foe by school: fire Flame Sling (`a417_045010`), nature and holy Lightning
+Spear (`a436_045010`), the rest Glintstone Pebble (`a401_045010`). The clip is the spell's own ER
+TAE file (`a4xx`, pack `c0000_a9x`) and its right-hand cast; the `a00` `05xxxx` clips are item
+use (eating, drinking), not casts (owner, 2026-12-10).
 Its wind-up runs over the cast time (never slower than ER's pace; at least 0.45 s) and holds at
-the release frame (TAE event 65) until the server's cast or channel ends or the bolt looses; the
+the release frame (TAE event 64) until the server's cast or channel ends or the bolt looses; the
 follow-through plays to the first cancel window and fades. Only its upper body plays, over the
 ER locomotion's legs, so the walking cast keeps its gait. It needs the clips in
 `player_anims.bin`: `python scripts/er-skill-arts.py bake` adds them (`CAST_CLIPS`); without
