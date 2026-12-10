@@ -42,6 +42,14 @@ local K = {
     -- Gear: chance of a piece at all, and of it being epic rather than rare.
     GEAR_CHANCE = { normal = 0.35, heroic = 0.60 },
     EPIC_SHARE = { normal = 0.10, heroic = 0.25 },
+    -- Highest item level the gear roll may give at the old level caps, where raid tier shares the
+    -- required level with dungeon loot: dungeon level, a step up in a heroic. Levels outside
+    -- these brackets roll levelling gear, which has no raid tier, uncapped.
+    ITEM_LEVEL_CAP = {
+        { min = 80, max = 80, normal = 200, heroic = 219 },
+        { min = 70, max = 72, normal = 115, heroic = 141 },
+        { min = 60, max = 62, normal = 63, heroic = 66 },
+    },
     -- Extra enchants on the gear piece (rustwrath_random_enchants.lua), Souls mode adds one.
     GEAR_ENCHANTS = 1,
     -- Charm drops: { kind, chance } in order; at most one per run, then a unique roll.
@@ -116,17 +124,68 @@ local function give(player, entry, count)
     end
 end
 
--- A rare or epic weapon or armour piece for the player's level and class, or nil.
-local function gear_entry(player, quality)
+-- What each class can wear and wield, so the gear roll never hands a mage plate or a priest an
+-- axe. Armour subclasses (item class 4): 1 cloth, 2 leather, 3 mail, 4 plate, 6 shield; `early` is
+-- the armour below level 40, before the mail/plate training. Weapon subclasses (item class 2):
+-- 0/1 axe, 2 bow, 3 gun, 4/5 mace, 6 polearm, 7/8 sword, 10 staff, 13 fist, 15 dagger,
+-- 16 thrown, 18 crossbow, 19 wand. `offhand` allows held-in-off-hand items.
+local CLASS_GEAR = {
+    [1] = { armor = 4, early = 3, shield = true, weapons = "0,1,2,3,4,5,6,7,8,10,13,15,16,18" },
+    [2] = { armor = 4, early = 3, shield = true, offhand = true, weapons = "0,1,4,5,6,7,8" },
+    [3] = { armor = 3, early = 2, weapons = "0,1,2,3,6,7,8,10,13,15,18" },
+    [4] = { armor = 2, weapons = "2,3,4,7,13,15,16,18" },
+    [5] = { armor = 1, offhand = true, weapons = "4,10,15,19" },
+    [6] = { armor = 4, weapons = "0,1,4,5,6,7,8" },
+    [7] = { armor = 3, early = 2, shield = true, offhand = true, weapons = "0,1,4,5,10,13,15" },
+    [8] = { armor = 1, offhand = true, weapons = "7,10,15,19" },
+    [9] = { armor = 1, offhand = true, weapons = "7,10,15,19" },
+    [11] = { armor = 2, offhand = true, weapons = "4,5,6,10,13,15" },
+}
+
+-- The item_template filter for a class: its armour (not shirts or tabards), cloaks, necks, rings
+-- and trinkets for everyone, shields and off-hands where usable, and its weapons.
+local function gear_filter(class, level)
+    local g = CLASS_GEAR[class]
+    if not g then
+        return "`class` = 4 AND `subclass` = 0 AND `InventoryType` IN (2, 11, 12)"
+    end
+    local armor = (level < 40 and g.early) or g.armor
+    local misc = g.offhand and "2, 11, 12, 23" or "2, 11, 12"
+    local parts = {
+        string.format("(`class` = 4 AND `subclass` = %d AND `InventoryType` NOT IN (4, 19))", armor),
+        "(`class` = 4 AND `InventoryType` = 16)",
+        string.format("(`class` = 4 AND `subclass` = 0 AND `InventoryType` IN (%s))", misc),
+        string.format("(`class` = 2 AND `subclass` IN (%s))", g.weapons),
+    }
+    if g.shield then
+        parts[#parts + 1] = "(`class` = 4 AND `subclass` = 6)"
+    end
+    return "(" .. table.concat(parts, " OR ") .. ")"
+end
+
+-- The item level cap for a level and mode (K.ITEM_LEVEL_CAP), a large number for none.
+local function item_level_cap(level, mode)
+    for _, bracket in ipairs(K.ITEM_LEVEL_CAP) do
+        if level >= bracket.min and level <= bracket.max then
+            return bracket[mode]
+        end
+    end
+    return 1000
+end
+
+-- A rare or epic weapon or armour piece the player can use at their level, or nil.
+local function gear_entry(player, quality, mode)
     local level = player:GetLevel()
-    local class_mask = math.floor(2 ^ (player:GetClass() - 1))
+    local class = player:GetClass()
+    local class_mask = math.floor(2 ^ (class - 1))
     local q = WorldDBQuery(string.format(
-        "SELECT `entry` FROM `item_template` WHERE `class` IN (2, 4) AND `Quality` = %d"
-            .. " AND `RequiredLevel` BETWEEN %d AND %d AND `ItemLevel` > 0"
+        "SELECT `entry` FROM `item_template` WHERE %s AND `Quality` = %d"
+            .. " AND `RequiredLevel` BETWEEN %d AND %d AND `ItemLevel` BETWEEN 1 AND %d"
             .. " AND (`AllowableClass` = -1 OR (`AllowableClass` & %d) <> 0)"
             .. " AND `name` NOT LIKE '%%Test%%' AND `name` NOT LIKE '%%Deprecated%%'"
             .. " AND `name` NOT LIKE 'Monster%%' ORDER BY RAND() LIMIT 1",
-        quality, math.max(1, level - 4), math.max(1, level), class_mask))
+        gear_filter(class, level), quality, math.max(1, level - 4), math.max(1, level),
+        item_level_cap(level, mode), class_mask))
     return q and q:GetUInt32(0) or nil
 end
 
@@ -201,7 +260,7 @@ local function pay(player, quest, info)
 
     if chance(K.GEAR_CHANCE[mode] * mult) then
         local quality = chance(K.EPIC_SHARE[mode] * mult) and 4 or 3
-        local entry = gear_entry(player, quality) or (quality == 4 and gear_entry(player, 3))
+        local entry = gear_entry(player, quality, mode) or (quality == 4 and gear_entry(player, 3, mode))
         if entry then
             local piece = player:AddItem(entry, 1)
             if piece then

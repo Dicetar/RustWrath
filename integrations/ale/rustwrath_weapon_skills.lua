@@ -11,6 +11,9 @@ Globals:
     W.ATTUNEMENTS[id] = { key, name, school, stats, kind, desc }   school: SpellSchool or nil
     W.SKILLS[id]      = { key, name, kind, groups, clip, cd_ms, desc, mv, stance, area, element,
                           buff, er_art, ... }
+                          stance_art: an Elden Ring stance Ash (held, then a light or heavy
+                          strike, heavy_mv); follows / follow_mv: SKILL_FOLLOWs taken (1) and
+                          their motion value (mv)
     W.expected_stat(level), W.attune_split(player, id), W.skill_cost(max_mana, level),
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
@@ -199,11 +202,11 @@ W.SKILLS = {
         desc = "Charge in a burst of flame: +70% fire to a 4 yard cone, a 5 second burn and heavy stance damage." },
     [27] = { key = "unsheathe", name = "Unsheathe", kind = "common", er_art = 114,
         groups = set({ "blades-1h" }), clip = "BackstepAttack", cd_ms = 8000, mv = 1.7,
-        stance = 1.5,
+        stance = 1.5, stance_art = true, heavy_mv = 2.0,
         desc = "Draw and cut in one quick, heavy slash with +50% stance damage." },
     [28] = { key = "square-off", name = "Square Off", kind = "common", er_art = 115,
         groups = set({ "blades-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
-        buff = { ms = 6000, poise_pct = 40 },
+        stance_art = true, heavy_mv = 1.7, buff = { ms = 6000, poise_pct = 40 },
         desc = "Square off and cut upward: +80% stance damage, poise up 40% for 6 seconds." },
     [29] = { key = "giant-hunt", name = "Giant Hunt", kind = "common", er_art = 116,
         groups = set({ "blades-2h", "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.6,
@@ -491,11 +494,11 @@ W.SKILLS = {
         desc = "A dashing slash at 1.3x the roll that counts as a counter hit." },
     [94] = { key = "overhead-stance", name = "Overhead Stance", kind = "named", er_art = 4110,
         groups = set({ "blades-2h" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.8, stance = 2.2,
-        buff = { ms = 6000, poise_pct = 80 },
+        stance_art = true, heavy_mv = 2.1, buff = { ms = 6000, poise_pct = 80 },
         desc = "Raise the blade overhead and bring it down: +120% stance damage, poise up 80% for 6 seconds." },
     [95] = { key = "wing-stance", name = "Wing Stance", kind = "named", er_art = 4120,
         groups = set({ "blades-1h" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.3, stance = 1.6,
-        area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
+        stance_art = true, heavy_mv = 1.6, area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
         desc = "Spread the blade like a wing and leap in, cutting a 4 yard arc: +60% stance damage, poise up 40% for 6 seconds." },
     [96] = { key = "blinkbolt", name = "Blinkbolt", kind = "named", er_art = 4130,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
@@ -554,17 +557,27 @@ W.SKILL_ARTS = {
     [8] = 100,  -- Thunder Leap: Lion's Claw (Lightning Slash, 217, is a slash, not a leap)
     [9] = 224,  -- Bloodletting: Blood Blade
     [11] = 111, -- Venom Sweep: Spinning Strikes
-    [12] = 506, -- Earthshaker: Ground Slam
+    [12] = 212, -- Earthshaker: its own Ash (Ground Slam, 506, hits through bullets only)
     [13] = 113, -- Charging Rush: Prelate's Charge
+    -- Ashes whose own clip has no hit and whose damage the server cannot land itself (a parry, a
+    -- step, Ashes with no clip in the game's packs): the closest Ash that has one. The bullet Ashes
+    -- play their own clip; W.MISSILES lands them.
+    [59] = 4100, -- Parry: Swift Slash, the riposte
+    [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
+    [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
+    [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
+    [92] = 102, -- Blind Spot: Piercing Fang
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
--- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art) when the
--- skill has a hit; a pose skill keeps its brace.
+-- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art). A pose or
+-- buff skill plays its Ash too (War Cry's roar, Quickstep's step) once the kit carries the press
+-- (er-skill-arts.py writes hitless presses for them); the client reports no hit for a pose, and
+-- a kit without it keeps the brace.
 function W.skill_clips(id)
     local s = W.SKILLS[id]
     if not s then return nil end
-    local art = W.SKILL_ARTS[id] or ((s.mv or 0) > 0 and s.er_art or nil)
+    local art = W.SKILL_ARTS[id] or s.er_art
     if art then return "Skill" .. art .. "," .. s.clip end
     return s.clip
 end
@@ -698,7 +711,8 @@ end
 W.charm = charm
 
 -- Returns the physical multiplier, the elemental share of the hit and its school (nil: physical).
--- An elemental attunement's share gains the `attune_<id>` charm's points.
+-- (The `attune_<id>` charm lines no longer add to the share: since 2026-12-10 they raise the
+-- haste effect on spellcasting, in rustwrath_charms.lua.)
 function W.attune_split(player, id)
     local a = W.ATTUNEMENTS[id]
     if not a then return 1, 0, nil end
@@ -709,7 +723,7 @@ function W.attune_split(player, id)
     elseif a.school then
         local r = stat_ratio(player, a.stats[1]) - 0.5
         if r < 0 then r = 0 elseif r > 1 then r = 1 end
-        local share = 0.30 + 0.15 * r + charm(player, "attune_" .. id) / 100
+        local share = 0.30 + 0.15 * r
         if share < 0 then share = 0 elseif share > 1 then share = 1 end
         return 1, share, a.school
     end
@@ -926,6 +940,19 @@ local function hand_item(player, hand, SK)
     return item, W.traits_of(item)
 end
 
+-- What a press of a skill costs `player` now (charm-cut), 0 with no mana pool, and whether they
+-- have it. Spent at once when they do.
+local function spend_mana(player)
+    local max = player:GetMaxPower(W.POWER_MANA) or 0
+    if max <= 0 then return 0, true end
+    local cost = math.floor(W.skill_cost(max, player:GetLevel())
+        * math.max(0, 1 - charm(player, "skill_cost") / 100))
+    local have = player:GetPower(W.POWER_MANA) or 0
+    if have < cost then return cost, false end
+    player:SetPower(have - cost, W.POWER_MANA)
+    return cost, true
+end
+
 local function refuse(player, A, id, why)
     A.send(player, string.format("SKILL\t%d\tNO\t%s", id, why))
     pcall(function() player:SendNotification(W.NO_TEXT[why]) end)
@@ -988,15 +1015,8 @@ function W.on_start(player, state, fields)
     local low = player:GetGUIDLow()
     local cds = W.cooldowns[low]
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
-    local cost = 0
-    local max = player:GetMaxPower(W.POWER_MANA) or 0
-    if max > 0 then
-        cost = math.floor(W.skill_cost(max, player:GetLevel())
-            * math.max(0, 1 - charm(player, "skill_cost") / 100))
-        local have = player:GetPower(W.POWER_MANA) or 0
-        if have < cost then return refuse(player, A, id, "mana") end
-        player:SetPower(have - cost, W.POWER_MANA)
-    end
+    local cost, paid = spend_mana(player)
+    if not paid then return refuse(player, A, id, "mana") end
     local cd = math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100))
     cds = cds or {}
     W.cooldowns[low] = cds
@@ -1006,12 +1026,56 @@ function W.on_start(player, state, fields)
     if skill.buff then apply_buff(player, S, id, skill.buff, now) end
     if not skill.buff or (skill.mv or 0) > 0 then
         local hits = W.skill_hits(fields[4])
+        -- A stance Ash's strike: SKILL_START's 5th field, light when absent.
+        local heavy = skill.stance_art and fields[5] == "heavy"
+        local mv = heavy and (skill.heavy_mv or skill.mv) or (skill.mv or 0)
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
-            hit = false, hits = hits, hits_left = hits,
+            hit = false, hits = hits, hits_left = hits, mv_hit = mv / hits, follows = 0,
             window_ms = K.SKILL_HIT_WINDOW_MS + (hits - 1) * W.SKILL_EXTRA_HIT_MS }
+        if W.MISSILES[id] then
+            -- Nothing to wait for from the client: the missile flies on its own.
+            state.skill.hit = true
+            W.schedule_missile(player, state, id, state.skill)
+        end
     end
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
     trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
+end
+
+-- SKILL_FOLLOW <id> <windows>: the follow-up strike of the running skill (Skill<art>Follow), played
+-- out of its press. Taken while the skill's hit window is open, up to skill.follows (1) times, with
+-- the same weapon in that hand and the mana paid again (charm-cut; no new cooldown: a free follow
+-- would be free damage for any client). It opens a new segment of `windows` hits at
+-- (follow_mv or mv) / windows each; hits of the press not yet reported are dropped.
+function W.on_follow(player, state, fields)
+    local A = souls_api()
+    if not A then return end
+    local K = A.K
+    local id = tonumber(fields[2]) or 0
+    local skill = W.SKILLS[id]
+    local s = state.skill
+    local now = now_ms()
+    if not skill or not s or s.id ~= id or W.MISSILES[id]
+        or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS)
+        or (s.follows or 0) >= (skill.follows or 1) then
+        return refuse(player, A, id, "busy")
+    end
+    local item, row = hand_item(player, s.hand, K)
+    if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
+        return refuse(player, A, id, "weapon")
+    end
+    local cost, paid = spend_mana(player)
+    if not paid then return refuse(player, A, id, "mana") end
+    local windows = W.skill_hits(fields[3])
+    s.follows = (s.follows or 0) + 1
+    s.spent, s.hit, s.hits, s.hits_left = cost, false, windows, windows
+    s.mv_hit = (skill.follow_mv or skill.mv or 0) / windows
+    s.window_ms = (now - s.at) + K.SKILL_HIT_WINDOW_MS + (windows - 1) * W.SKILL_EXTRA_HIT_MS
+    local cds = W.cooldowns[player:GetGUIDLow()]
+    local left = math.max(0, ((cds and cds[id]) or now) - now)
+    A.send(player, string.format("SKILL\t%d\tOK\t%d", id, left))
+    trace("%s (%d) follow-up by %d: %d mana, %d window(s)", skill.name, id, player:GetGUIDLow(),
+        cost, windows)
 end
 
 -- A burn: `per` of the element's school each tick for the element's dot_ms. The player and the
@@ -1062,6 +1126,45 @@ function W.area_target(player, u)
     return true
 end
 
+-- Land the skill on `units` (nearest first), each with its cleave share: one hit's worth (`mv`)
+-- at `grip`. SKILL_HIT and the missiles (W.launch_missile) both land here.
+local function land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+    local K = A.K
+    local off = s.hand == "off"
+    local roll = A.weapon_roll(player, off)
+    local bonus = W.mana_bonus(s.spent or 0)
+    local managed = A.managed()
+    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
+        poison = skill.poison }
+    local e = skill.element
+    local heal = 0
+    for i, u in ipairs(units) do
+        local k = tostring(u:GetGUID())
+        local m = managed[k]
+        local riposte = m and m.parried_until and now < m.parried_until or false
+        local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
+        local attack = roll * mv * grip * bonus * counter
+            * (riposte and K.RIPOSTE_MULTIPLIER or 1)
+        if m and m.broken_until and now < m.broken_until then
+            attack = attack * K.BROKEN_MULTIPLIER
+        end
+        local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
+            skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
+        local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
+            share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
+        heal = math.max(heal, tonumber(healed) or 0)
+        if e and u:IsAlive() then
+            if e.dot_ms then
+                start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
+                    * W.BURN_SHARE), e)
+            end
+            if e.slow_ms then start_slow(player, u, e.slow_ms) end
+        end
+    end
+    if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
+    A.unhide(player, state, true)
+end
+
 -- SKILL_HIT <id> <guid,...> <hands>: one hit per striking window the start announced (mv split
 -- evenly over them), inside the window, with the same
 -- weapon still in that hand. Reported units count within the reach (the skill's radius if
@@ -1077,11 +1180,12 @@ function W.on_hit(player, state, fields)
     if not s or s.id ~= id or s.hit or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS) then
         return
     end
+    if W.MISSILES[id] then return end
     s.hits_left = (s.hits_left or 1) - 1
     s.hit = s.hits_left <= 0
     local skill = W.SKILLS[id]
     -- This window's share of the skill's motion value.
-    local mv = (skill.mv or 0) / (s.hits or 1)
+    local mv = s.mv_hit or (skill.mv or 0) / (s.hits or 1)
     local item, row = hand_item(player, s.hand, K)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         trace("skill %d hit dropped: the weapon changed", id)
@@ -1127,38 +1231,132 @@ function W.on_hit(player, state, fields)
     end
     local share = A.shares(units, c)
     local grip = (fields[4] == "2" and A.two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
-    local roll = A.weapon_roll(player, off)
-    local bonus = W.mana_bonus(s.spent or 0)
-    local managed = A.managed()
-    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
-        poison = skill.poison }
-    local e = skill.element
-    local heal = 0
-    for i, u in ipairs(units) do
-        local k = tostring(u:GetGUID())
-        local m = managed[k]
-        local riposte = m and m.parried_until and now < m.parried_until or false
-        local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
-        local attack = roll * mv * grip * bonus * counter
-            * (riposte and K.RIPOSTE_MULTIPLIER or 1)
-        if m and m.broken_until and now < m.broken_until then
-            attack = attack * K.BROKEN_MULTIPLIER
-        end
-        local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
-            skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
-        local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
-            share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
-        heal = math.max(heal, tonumber(healed) or 0)
-        if e and u:IsAlive() then
-            if e.dot_ms then
-                start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
-                    * W.BURN_SHARE), e)
-            end
-            if e.slow_ms then start_slow(player, u, e.slow_ms) end
+    land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+end
+
+
+-- Missiles -----------------------------------------------------------------------------------
+-- A ranged Ash flies a missile at what it is aimed at and lands the skill on arrival, through the
+-- same path as a SKILL_HIT (attunement, element, stance, crit, status). These skills (and the
+-- bursts below) are poses to the client (the catalog row's pose=1): it plays the Ash's own clip,
+-- hitless or not, and reports no hit. The missile is a stock
+-- 3.3.5 spell whose only effect is a dummy: it deals nothing, and the client draws it from the
+-- SMSG_SPELL_GO (no core script or condition uses these ids). `pierce` flies through every unit
+-- in the skill's area (its line or cone), nearest first; otherwise it flies at the player's
+-- target when that is in the area, else the nearest. `range` is for a skill with no area.
+W.MISSILES = {
+    [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
+    [37] = { spell = 43571, speed = 38, pierce = true },  -- Ice Spear: Ice Lance's missile
+    [38] = { spell = 40758, speed = 15 },                 -- Glintstone Pebble: a blue bolt
+    [44] = { spell = 73499, speed = 15, pierce = true },  -- Storm Blade: a sonic boom
+    [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
+    [47] = { spell = 36312, speed = 40, range = 25 },     -- Thunderbolt: a lightning bolt
+    [51] = { spell = 73499, speed = 15, pierce = true },  -- Vacuum Slice: a sonic boom
+    [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
+    [54] = { spell = 72313, speed = 25, pierce = true },  -- Blood Blade: blood rain
+    [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
+    [100] = { spell = 45913, speed = 20 },                -- Flame Spear: a fireball
+    [96] = { spell = 36312, speed = 40, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a bolt
+    -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
+    -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
+    -- after the press. A skill with no area strikes W.BURST_REACH yards ahead.
+    [39] = { burst = true },    -- Bloody Slash
+    [49] = { burst = true },    -- Carian Grandeur
+    [50] = { burst = true },    -- Carian Greatsword
+    [60] = { burst = true },    -- Hoarfrost Stomp
+    [61] = { burst = true },    -- Storm Stomp
+    [62] = { burst = true },    -- Kick
+    [63] = { burst = true },    -- Lightning Ram
+    [64] = { burst = true },    -- Flame of the Redmanes
+    [65] = { burst = true },    -- Ground Slam
+    [66] = { burst = true },    -- Golden Slam
+    [68] = { burst = true, delay_ms = 1200 }, -- Hoarah Loux's Earthshaker
+    [78] = { burst = true },    -- Beast's Roar
+    [89] = { burst = true },    -- Palm Blast
+    [99] = { burst = true },    -- Divine Beast Frost Stomp
+    [101] = { burst = true },   -- Carian Sovereignty
+    [102] = { burst = true },   -- Shriek of Sorrow
+    [104] = { burst = true },   -- The Poison Flower Blooms Twice
+}
+W.BURST_REACH = { 4, 90 }   -- a burst's area when the skill has none: yards, arc degrees
+W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
+W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
+
+-- The units a missile skill flies at, nearest first: unfriendly ones the skill may strike
+-- (W.area_target), inside its area (or `range` and W.MISSILE_ARC), in line of sight.
+function W.missile_targets(player, A, skill, m)
+    local area = skill.area or (m.burst and W.BURST_REACH) or nil
+    local range = m.range or (area and area[1]) or 20
+    local half_arc = math.rad(m.arc or (area and area[2]) or W.MISSILE_ARC) / 2
+    local facing = player:GetO()
+    local list = {}
+    for _, u in ipairs(player:GetUnfriendlyUnitsInRange(range) or {}) do
+        if W.area_target(player, u) and A.centre_distance(player, u) <= range
+            and A.angle_diff(facing, player:GetAngle(u)) <= half_arc then
+            local ok, seen = pcall(function() return player:IsWithinLoS(u) end)
+            if not ok or seen ~= false then list[#list + 1] = u end
         end
     end
-    if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
-    A.unhide(player, state, true)
+    table.sort(list, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
+    if m.pierce or m.burst or #list <= 1 then return list end
+    local ok, sel = pcall(function() return player:GetSelection() end)
+    local want = ok and sel and tostring(sel:GetGUID()) or nil
+    for _, u in ipairs(list) do
+        if tostring(u:GetGUID()) == want then return { u } end
+    end
+    return { list[1] }
+end
+
+-- Fly skill `id`'s missile now: the same weapon must still be in that hand. Each unit is struck
+-- when the missile reaches it (distance / speed).
+function W.launch_missile(player, state, id, s)
+    local A, S = souls_api()
+    if not A then return end
+    local skill, m = W.SKILLS[id], W.MISSILES[id]
+    local item, row = hand_item(player, s.hand, A.K)
+    if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
+        trace("skill %d missile dropped: the weapon changed", id)
+        return
+    end
+    local units = W.missile_targets(player, A, skill, m)
+    if #units == 0 then
+        trace("%s (%d): the missile found nothing to fly at", skill.name, id)
+        return
+    end
+    local c = A.cleave_of(player, s.hand == "off")
+    local share = A.shares(units, c)
+    local pguid = player:GetGUID()
+    for i, u in ipairs(units) do
+        if m.spell then
+            local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
+            if not ok then trace("missile %d at %s failed: %s", m.spell, tostring(u:GetGUID()), tostring(err)) end
+        end
+        local uguid, part = u:GetGUID(), share[i]
+        local flight = m.speed and math.max(1, math.floor(A.centre_distance(player, u) / m.speed * 1000)) or 1
+        CreateLuaEvent(function()
+            local p = GetPlayerByGUID(pguid)
+            local map = p and p:GetMap()
+            local target = map and map:GetWorldObject(uguid)
+            if target and target:IsAlive() then
+                local done, why = pcall(land_units, p, state, A, S, skill, s, { target }, { part },
+                    skill.mv or 0, 1, now_ms())
+                if not done then trace("missile of %s landed badly: %s", skill.key, tostring(why)) end
+            end
+        end, flight, 1)
+    end
+    trace("%s (%d): %s at %d unit(s)", skill.name, id, m.spell and ("missile " .. m.spell) or "burst", #units)
+end
+
+-- Fly the missile W.MISSILE_DELAY_MS after the press, the player found again by guid.
+function W.schedule_missile(player, state, id, s)
+    local pguid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        if p and p:IsInWorld() and p:IsAlive() then
+            local ok, err = pcall(W.launch_missile, p, state, id, s)
+            if not ok then trace("missile of skill %d failed: %s", id, tostring(err)) end
+        end
+    end, W.MISSILES[id].delay_ms or W.MISSILE_DELAY_MS, 1)
 end
 
 -- Rolls ------------------------------------------------------------------------------------
@@ -1220,9 +1418,10 @@ function W.send_catalog(player)
     if type(rw_native_send_row) ~= "function" then return end
     for id = 1, #W.SKILLS do
         local s = W.SKILLS[id]
-        local pose = (s.buff and s.mv == 0) and "1" or "0"
+        local pose = ((s.buff and s.mv == 0) or W.MISSILES[id]) and "1" or "0"
         rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
-            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose } })
+            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
+            { "stance", s.stance_art and "1" or "0" } })
     end
     for id = 0, 10 do
         local a = W.ATTUNEMENTS[id]
@@ -1454,7 +1653,9 @@ local MENU_ID, NPC_TEXT = 920720, 1
 local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
 local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
-local OPTION_PAGE = 20   -- a 3.3.5 gossip menu holds about 32 items
+-- AzerothCore asserts on more than 32 gossip items (GOSSIP_MAX_MENU_ITEMS); the client scrolls any
+-- number. A page leaves room for its "More" and "Cancel" items.
+local OPTION_PAGE = 30
 local OPTION_TEXT = 60   -- an option's "name: desc" is cut to this many characters
 
 local STONES = {
@@ -1532,6 +1733,8 @@ local function show_options(player, p, page)
         end
         if page + 1 < pages then
             player:GossipMenuAddItem(0, string.format("More skills (%d/%d)", page + 2, pages), S_PAGE, page + 1)
+        elseif pages > 1 then
+            player:GossipMenuAddItem(0, string.format("First skills (1/%d)", pages), S_PAGE, 0)
         end
     else
         for id = 1, 3 do
@@ -1851,7 +2054,7 @@ local function lore_main(player, npc)
 end
 
 -- The named stones, a page at a time: a 3.3.5 gossip menu holds about 32 items.
-local LORE_PAGE = 20
+local LORE_PAGE = 30   -- under the 32-item gossip limit, with "More" and "Back"
 local function lore_ask(player, npc, page)
     local items = {}
     for id = 1, #W.SKILLS do
@@ -1872,6 +2075,8 @@ local function lore_ask(player, npc, page)
     end
     if page + 1 < pages then
         player:GossipMenuAddItem(0, string.format("More stones (%d/%d)", page + 2, pages), L_ASK, page + 1)
+    elseif pages > 1 then
+        player:GossipMenuAddItem(0, string.format("First stones (1/%d)", pages), L_ASK, 0)
     end
     player:GossipMenuAddItem(0, "Back", L_MAIN, 0)
     lore_send(player, npc)

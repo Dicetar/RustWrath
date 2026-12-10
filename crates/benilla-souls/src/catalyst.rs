@@ -6,13 +6,21 @@
 //! spell's own cast time, cost, cooldown and effect. The slots are the server's
 //! (`rustwrath_souls_catalysts.lua`, prefix `RWCAST`): it sends `SLOTS <count> <selected>
 //! <catalyst> <id:kind,...>` and `WALKCAST <0|1>`, and stores the selection the cycle key
-//! (`[live] spell_cycle_key`, Mouse4) sends as `SELECT <n>`. The UI layer draws the slot
+//! (`[live] spell_cycle_key`, `T`) sends as `SELECT <n>`. The UI layer draws the slot
 //! (`SpellSlots.xml`) from the same lines.
 //!
 //! Souls rules on top of the cast: a roll cancels it ([`super::input`] raises
 //! [`ROLLED`]), no light swing or sprint starts during it, and moving is held still
 //! ([`super::drive`]) until the server holds a walking cast (`WALKCAST 1`, the S03-01 build); then
 //! the gait is walk for as long as the cast runs (`player::walk`, [`FORCE_WALK`]).
+//!
+//! A harmful spell with nobody to take it (no lock, no hostile target, nothing in the hip's
+//! zone) is a projectile shot, as a wand's (owner, 2026-12-10): after the spell's cast time, its
+//! own missile is loosed along the aim and flown as an unguided arrow (`ranged::arrow_flight`).
+//! The cast's cost and cooldowns come off the client's spell data and go to the server with the
+//! bolt (`FREE <spell> <token> <cost> <power> <cooldown ms>`), which charges them; the first
+//! enemy body the bolt strikes is named back (`HIT <token> <guid>`), and the server casts the
+//! spell on it, its GO flying no second missile here (`bolts::take_spell_bolt_go`).
 //!
 //! The press reaches here through the live store, set by [`super::input::souls_input`] (it runs
 //! first in the dispatcher) when [`wants_cast`] says the heavy is a cast.
@@ -33,7 +41,6 @@ use crate::query_cache::Ask;
 use crate::target::{RelationWorld, Selection};
 use crate::ui_script::UiKeyboardCapture;
 use benilla_app::souls::bolts;
-use benilla_app::souls::config::SoulsKey;
 use benilla_app::souls::server::{CAST_INBOX, CAST_PREFIX, FORCE_WALK};
 
 /// The live-store names this module and its neighbours share.
@@ -50,12 +57,34 @@ const WALKCAST: &str = "souls.cast.walkcast";
 const IN_HAND: &str = "souls.cast.in_hand";
 /// The self guid the `HELLO` went out for, so a relog says it again.
 const HELLO_FOR: &str = "souls.cast.hello_for";
+/// The bolt cast running ([`BoltCast`]; spell 0 for none).
+const BOLT_CAST: &str = "souls.cast.bolt_cast";
+/// The spell bolts in the air (`Vec<SpellBolt>`).
+const BOLTS: &str = "souls.cast.bolts";
+/// The bolts that struck an enemy, to be named to the server (`Vec<BoltHit>`).
+const HITS: &str = "souls.cast.hits";
+/// When each bolt-cast spell is off its cooldown again (`Vec<Ready>`), and the global cooldown
+/// (`f32`, seconds).
+const READY: &str = "souls.cast.ready";
+const GCD_UNTIL: &str = "souls.cast.gcd_until";
 
 /// The most slots a character can have (Memory Stones).
 const MAX_SLOTS: u8 = 10;
 /// A ground spell with no unit chosen lands where the camera's line meets the scenery, within
 /// this many yards of the camera.
 const GROUND_REACH_YARDS: f32 = 45.0;
+/// A cast with nobody or nowhere to take it flashes the stamina bar this long, as a refused press.
+const REFUSAL_FLASH_SECONDS: f32 = 0.4;
+/// A spell bolt with no missile speed of its own flies this fast, yards a second.
+const BOLT_SPEED_YARDS: f32 = 30.0;
+/// A spell bolt with no range of its own reaches this far, yards; none reaches further than the
+/// longest.
+const BOLT_REACH_YARDS: f32 = 30.0;
+const BOLT_REACH_MAX_YARDS: f32 = 45.0;
+/// A struck bolt's landing cast is waited for this long, seconds, before its note is dropped.
+const BOLT_GO_WAIT_SECONDS: f32 = 3.0;
+/// The bolt goes from the chest, this high above the feet, yards, when the hand has not let it go.
+const CHEST_YARDS: f32 = 1.3;
 /// `ItemClass` weapon, subclasses staff and wand.
 const WEAPON: u8 = 2;
 const STAFF: u8 = 10;
@@ -102,6 +131,219 @@ benilla_app::live_state! {
 }
 
 impl benilla_app::live::LiveValue for Kind {}
+
+benilla_app::live_state! {
+    /// A spell cast as a bolt with no unit to take it: it looses at `release_at` (seconds).
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(super) struct BoltCast {
+        pub(super) spell: u32,
+        pub(super) release_at: f32,
+        pub(super) cost: u32,
+        pub(super) power_type: u8,
+        pub(super) cooldown_ms: u32,
+        pub(super) speed: f32,
+        pub(super) reach: f32,
+    }
+}
+
+/// An Elden Ring cast motion: an `a000` clip, `50000 + 10 × Magic.param refType`, and its frames
+/// (30 a second) from its TAE: where the spell leaves the hand (the first event 65) and where the
+/// follow-through may be cancelled (the first cancel window after it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ErCastClip {
+    pub(super) id: u32,
+    pub(super) release: f32,
+    pub(super) end: f32,
+}
+
+const fn er_clip(id: u32, release: f32, end: f32) -> ErCastClip {
+    ErCastClip { id, release, end }
+}
+
+/// Glintstone Pebble: frost, arcane, shadow and physical at one foe.
+pub(super) const ER_PEBBLE: ErCastClip = er_clip(50010, 57.0, 99.0);
+/// Flame Sling: fire at one foe.
+pub(super) const ER_FLAME_SLING: ErCastClip = er_clip(50170, 40.0, 65.0);
+/// Lightning Spear: nature and holy at one foe.
+pub(super) const ER_LIGHTNING_SPEAR: ErCastClip = er_clip(50360, 70.0, 125.0);
+/// Glintstone Cometshard: a spell put on the ground.
+pub(super) const ER_COMETSHARD: ErCastClip = er_clip(50020, 33.0, 60.0);
+/// Wrath of Gold: an area around the caster.
+pub(super) const ER_WRATH_OF_GOLD: ErCastClip = er_clip(50290, 35.0, 70.0);
+/// Comet Azur: a channel, held at its release while the channel lasts.
+pub(super) const ER_COMET_AZUR: ErCastClip = er_clip(50070, 31.0, 50.0);
+/// Heal: a heal.
+pub(super) const ER_HEAL: ErCastClip = er_clip(50340, 40.0, 80.0);
+/// Flame, Grant Me Strength: any other helpful or untargeted spell.
+pub(super) const ER_BLESSING: ErCastClip = er_clip(50310, 40.0, 69.0);
+
+/// Every cast clip: the bake (`scripts/er-skill-arts.py` `CAST_CLIPS`) must hold them all.
+#[cfg(test)]
+const ER_CAST_CLIPS: [ErCastClip; 8] = [
+    ER_PEBBLE,
+    ER_FLAME_SLING,
+    ER_LIGHTNING_SPEAR,
+    ER_COMETSHARD,
+    ER_WRATH_OF_GOLD,
+    ER_COMET_AZUR,
+    ER_HEAL,
+    ER_BLESSING,
+];
+
+/// The ER cast motion for a `kind` spell of `shape`.
+pub(super) fn er_cast_clip(kind: Kind, shape: bolts::SpellCastShape) -> ErCastClip {
+    match kind {
+        Kind::Ground => ER_COMETSHARD,
+        Kind::Help if shape.heals => ER_HEAL,
+        Kind::Help => ER_BLESSING,
+        _ if shape.channel => ER_COMET_AZUR,
+        _ if shape.around_caster => ER_WRATH_OF_GOLD,
+        Kind::NoTarget if shape.heals => ER_HEAL,
+        Kind::NoTarget => ER_BLESSING,
+        Kind::Harm => match shape.school {
+            2 => ER_FLAME_SLING,
+            1 | 3 => ER_LIGHTNING_SPEAR,
+            _ => ER_PEBBLE,
+        },
+    }
+}
+
+/// The shortest wind-up an ER cast motion is squeezed into (an instant spell's), seconds.
+const ER_MIN_WINDUP_SECONDS: f32 = 0.45;
+/// The fade into and out of an ER cast motion, seconds.
+const ER_FADE_SECONDS: f32 = 0.18;
+/// A stock cast the server never started within this long (seconds) plays no motion.
+const ER_STOCK_START_SECONDS: f32 = 1.0;
+
+benilla_app::live_state! {
+    /// The ER cast motion the body plays (spell 0: none). The wind-up runs up to the clip's
+    /// release over the spell's cast time and holds there until `released` (seconds; negative
+    /// while held); then the follow-through plays and fades.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct ErCast {
+        pub(super) spell: u32,
+        pub(super) clip: u32,
+        pub(super) release_frame: f32,
+        pub(super) end_frame: f32,
+        pub(super) started: f32,
+        /// The spell's cast time, seconds (0 for an instant or a channel).
+        pub(super) windup: f32,
+        pub(super) released: f32,
+        /// The wind-up's end releases it: an instant stock cast.
+        pub(super) auto: bool,
+        /// A stock cast: the server's cast or channel was seen holding the body.
+        pub(super) stock: bool,
+        pub(super) seen: bool,
+    }
+}
+
+const ER_CAST: &str = "souls.cast.er_cast";
+
+impl ErCast {
+    fn new(spell: u32, clip: ErCastClip, now: f32, cast_ms: u32) -> Self {
+        Self {
+            spell,
+            clip: clip.id,
+            release_frame: clip.release,
+            end_frame: clip.end,
+            started: now,
+            windup: cast_ms as f32 / 1000.0,
+            released: -1.0,
+            auto: false,
+            stock: false,
+            seen: false,
+        }
+    }
+
+    fn windup_secs(&self) -> f32 {
+        self.windup.max(ER_MIN_WINDUP_SECONDS)
+    }
+
+    /// When the spell left the hand, if it has.
+    fn released_at(&self) -> Option<f32> {
+        if self.released >= 0.0 {
+            Some(self.released)
+        } else if self.auto {
+            Some(self.started + self.windup_secs())
+        } else {
+            None
+        }
+    }
+
+    /// The clip frame and the layer's weight at `now`; `None` once it has faded out.
+    pub(super) fn pose_at(&self, now: f32) -> Option<(f32, f32)> {
+        if self.spell == 0 || self.clip == 0 {
+            return None;
+        }
+        let fps = 30.0;
+        let elapsed = (now - self.started).max(0.0);
+        // Never slower than ER plays it; faster when the cast time is shorter than the wind-up.
+        let rate = (self.release_frame / (self.windup_secs() * fps)).max(1.0);
+        let frame = match self.released_at().filter(|&at| now >= at) {
+            None => (elapsed * fps * rate).min(self.release_frame),
+            Some(at) => self.release_frame + (now - at) * fps,
+        };
+        let fade = ER_FADE_SECONDS * fps;
+        if frame >= self.end_frame + fade {
+            return None;
+        }
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let weight = ease(elapsed / ER_FADE_SECONDS) * ease((self.end_frame + fade - frame) / fade);
+        Some((frame.min(self.end_frame), weight))
+    }
+}
+
+/// The ER cast motion playing now: its clip id, frame and weight.
+pub(super) fn er_cast_pose(now: f32) -> Option<(u32, f32, f32)> {
+    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
+    let (frame, weight) = cast.pose_at(now)?;
+    Some((cast.clip, frame, weight))
+}
+
+/// Follows a stock cast's ER motion: released when the server's cast or channel ends (after it
+/// was seen), dropped when the server never started it.
+fn follow_stock_cast(cast: &mut ErCast, holding_it: bool, now: f32) {
+    if !cast.stock || cast.auto || cast.released >= 0.0 {
+        return;
+    }
+    if holding_it {
+        cast.seen = true;
+    } else if cast.seen {
+        cast.released = now;
+    } else if now - cast.started > ER_STOCK_START_SECONDS {
+        *cast = ErCast::default();
+    }
+}
+
+benilla_app::live_state! {
+    /// A spell bolt in the air: its flight's token and its spell.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct SpellBolt {
+        pub(super) token: u32,
+        pub(super) spell: u32,
+    }
+}
+
+benilla_app::live_state! {
+    /// A spell bolt that struck the enemy `guid`.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct BoltHit {
+        pub(super) token: u32,
+        pub(super) guid: u64,
+    }
+}
+
+benilla_app::live_state! {
+    /// When `spell` is off its cooldown again, seconds.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Ready {
+        pub(super) spell: u32,
+        pub(super) at: f32,
+    }
+}
 
 /// One line of the `RWCAST` channel.
 #[derive(Clone, Debug, PartialEq)]
@@ -210,16 +452,74 @@ pub(super) fn hold(cast: Option<u32>, channel: u32) -> bool {
     cast.is_some_and(|spell| spell != 0) || channel != 0
 }
 
+/// Why a bolt cast of `numbers` may not start at `now` (seconds) with `power` of its power, its
+/// spell off cooldown at `ready_at` and the global cooldown at `gcd_until`; `None` when it may.
+pub(super) fn bolt_refusal(
+    numbers: &bolts::SpellBoltNumbers,
+    power: u32,
+    now: f32,
+    ready_at: f32,
+    gcd_until: f32,
+) -> Option<&'static str> {
+    if now < ready_at {
+        Some("on cooldown")
+    } else if now < gcd_until {
+        Some("on the global cooldown")
+    } else if power < numbers.cost {
+        Some("not enough power")
+    } else {
+        None
+    }
+}
+
+/// How far a bolt of a spell whose range is `range` yards reaches.
+pub(super) fn bolt_reach(range: f32) -> f32 {
+    if range > 0.0 {
+        range.min(BOLT_REACH_MAX_YARDS)
+    } else {
+        BOLT_REACH_YARDS
+    }
+}
+
+/// How fast a bolt of a spell whose missile speed is `speed` flies.
+pub(super) fn bolt_speed(speed: f32) -> f32 {
+    if speed > 0.0 {
+        speed
+    } else {
+        BOLT_SPEED_YARDS
+    }
+}
+
+/// The spell of the bolt whose flight is `token`, if it is a spell bolt.
+pub(super) fn spell_bolt(token: u32) -> Option<u32> {
+    if token == 0 {
+        return None;
+    }
+    benilla_app::live::var(BOLTS, Vec::<SpellBolt>::new())
+        .iter()
+        .find(|bolt| bolt.token == token)
+        .map(|bolt| bolt.spell)
+}
+
+/// The spell bolt `token` struck the enemy `guid`: named to the server on the next pass.
+pub(super) fn bolt_struck(token: u32, guid: u64) {
+    benilla_app::live::with_var::<Vec<BoltHit>, _>(HITS, |hits| {
+        hits.push(BoltHit { token, guid });
+    });
+}
+
 /// Whether a heavy press now is a cast (last frame's catalyst and slots).
 pub(super) fn wants_cast() -> bool {
     let slots = benilla_app::live::var(SLOTS, Slots::default());
     wants(&slots, benilla_app::live::var(IN_HAND, false))
 }
 
-/// Whether the player's own cast or channel runs (last frame's reading), or a cast press waits to
-/// be sent ([`PENDING`]).
+/// Whether the player's own cast or channel runs (last frame's reading), a cast press waits to
+/// be sent ([`PENDING`]), or a bolt cast runs ([`BOLT_CAST`]).
 pub(super) fn casting() -> bool {
-    benilla_app::live::var(CASTING, false) || benilla_app::live::var(PENDING, false)
+    benilla_app::live::var(CASTING, false)
+        || benilla_app::live::var(PENDING, false)
+        || benilla_app::live::var(BOLT_CAST, BoltCast::default()).spell != 0
 }
 
 /// Whether the server holds a walking cast.
@@ -247,15 +547,18 @@ pub(super) fn cast_slots(
     ),
     view: Res<CombatModeView>,
     config: Res<SoulsConfig>,
-    souls: Res<SoulsState>,
+    time: Res<Time>,
+    mut souls: ResMut<SoulsState>,
     link: Res<SoulsLink>,
     player: Res<Player>,
+    mut commands: Commands,
+    bolt_data: bolts::SpellBoltData,
     ids: (
         Res<SelfGuid>,
         Option<Res<NameCache>>,
         Option<Res<NetCommands>>,
     ),
-    me: Query<(&Wielded, &ObjectStore, Option<&Casting>), With<SelfPlayer>>,
+    me: Query<(Entity, &Wielded, &ObjectStore, Option<&Casting>), With<SelfPlayer>>,
     aim: (Units, RelationWorld, Res<Selection>),
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     scenery: bolts::Scenery,
@@ -279,25 +582,57 @@ pub(super) fn cast_slots(
     set_var(PRESS, false);
     set_var(ROLLED, false);
     set_var(PENDING, pressed);
-    let Ok((wielded, store, cast)) = me.single() else {
+    let Ok((entity, wielded, store, cast)) = me.single() else {
+        // Out of the world (a relog, a loading screen): the next entry says HELLO again.
         set_var(CASTING, false);
+        set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
         set_var(PENDING, false);
         set_var(FORCE_WALK, false);
+        set_var(HELLO_FOR, 0u64);
+        set_var(WALKCAST, false);
         return;
     };
     if !souls_on(&view) {
         set_var(CASTING, false);
+        let ended = var(BOLT_CAST, BoltCast::default()).spell;
+        if ended != 0 {
+            bolts::spell_bolt_edge(&mut commands, entity, ended, bolts::SpellBoltEdge::Cancel);
+        }
+        set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
         set_var(PENDING, false);
         set_var(IN_HAND, false);
         set_var(FORCE_WALK, false);
+        // The mode's next start says HELLO again, and the server answers WALKCAST anew.
+        set_var(HELLO_FOR, 0u64);
+        set_var(WALKCAST, false);
         return;
     }
     let channel = store.0.unit_channel_spell();
     let cast_spell = cast.map(|cast| cast.spell_id);
     let holding = hold(cast_spell, channel);
     set_var(CASTING, holding);
-    set_var(IN_HAND, in_hand(wielded, souls.ranged));
-    set_var(FORCE_WALK, (holding || pressed) && walkcast());
+    let catalyst = in_hand(wielded, souls.ranged);
+    set_var(IN_HAND, catalyst);
+    let bolt_cast = var(BOLT_CAST, BoltCast::default());
+    let bolt_running = bolt_cast.spell != 0;
+    set_var(
+        FORCE_WALK,
+        (holding || pressed || bolt_running) && walkcast(),
+    );
+    let now = time.elapsed_secs();
+
+    // The ER cast motion follows the server's cast; a roll ends it, and a faded one is dropped.
+    let mut er_cast = var(ER_CAST, ErCast::default());
+    if er_cast.spell != 0 {
+        let holding_it = cast_spell == Some(er_cast.spell) || channel == er_cast.spell;
+        follow_stock_cast(&mut er_cast, holding_it, now);
+        if rolled || er_cast.pose_at(now).is_none() {
+            er_cast = ErCast::default();
+        }
+        set_var(ER_CAST, er_cast);
+    }
 
     // The line to ourselves, by name, as the Souls link sends.
     let own_name = self_guid.0.and_then(|guid| {
@@ -323,8 +658,11 @@ pub(super) fn cast_slots(
             });
         }
     };
-    // Once per character in the world, while the server script answers the link.
-    if link.reporting() && own_name.is_some() {
+    // Once per character in the world, while the server script answers the link; a link that
+    // drops (a relog, the server script reloaded) is greeted again when it comes back.
+    if !link.reporting() {
+        set_var(HELLO_FOR, 0u64);
+    } else if own_name.is_some() {
         let guid = self_guid.0.unwrap_or(0);
         if var(HELLO_FOR, 0u64) != guid {
             say("HELLO".to_owned());
@@ -348,9 +686,103 @@ pub(super) fn cast_slots(
         info!("souls cast: rolled out of the cast");
     }
 
+    // The spell bolts: the struck ones are named to the server, and a running bolt cast looses
+    // when its time is up (a roll, or the catalyst put away, ends it first).
+    bolts::forget_spell_bolt_gos(now - BOLT_GO_WAIT_SECONDS);
+    for hit in with_var::<Vec<BoltHit>, _>(HITS, std::mem::take) {
+        say(format!("HIT\t{}\t{}", hit.token, hit.guid));
+    }
+    if bolt_running && (rolled || !catalyst) {
+        set_var(BOLT_CAST, BoltCast::default());
+        set_var(ER_CAST, ErCast::default());
+        bolts::spell_bolt_edge(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::SpellBoltEdge::Cancel,
+        );
+        info!(
+            "souls cast: the bolt cast of spell {} ended",
+            bolt_cast.spell
+        );
+    } else if bolt_running && now >= bolt_cast.release_at {
+        set_var(BOLT_CAST, BoltCast::default());
+        // Along the camera's line, from where it passes the chest, to the first scenery on it or
+        // the end of the reach.
+        let chest = player.pos + Vec3::Y * CHEST_YARDS;
+        let (from, dir) = match camera.single() {
+            Ok(cam) => {
+                let (origin, dir) = (cam.translation(), *cam.forward());
+                (origin + dir * (chest - origin).dot(dir).max(0.0), dir)
+            }
+            Err(_) => (chest, super::ranged::yaw_dir(player.facing())),
+        };
+        let far = from + dir * bolt_cast.reach;
+        if er_cast.spell == bolt_cast.spell && er_cast.released < 0.0 {
+            set_var(
+                ER_CAST,
+                ErCast {
+                    released: now,
+                    ..er_cast
+                },
+            );
+        }
+        let toward = scenery.first_hit(from, far, 0.05, 0.0).unwrap_or(far);
+        bolts::spell_bolt_edge(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::SpellBoltEdge::Release,
+        );
+        let token = super::ranged::claim_arrow(bolts::Arrow {
+            born: now,
+            toward,
+            speed: bolt_cast.speed,
+            gravity: 0.0,
+            reach: bolt_cast.reach,
+            impact: bolt_cast.spell,
+            sticks: false,
+            ..default()
+        });
+        bolts::fly_spell_bolt(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::ArrowAim::Point(toward),
+            bolt_cast.speed,
+            token,
+        );
+        with_var::<Vec<SpellBolt>, _>(BOLTS, |list| {
+            list.push(SpellBolt {
+                token,
+                spell: bolt_cast.spell,
+            });
+            while list.len() > bolts::ARROW_SLOTS as usize {
+                list.remove(0);
+            }
+        });
+        with_var::<Vec<Ready>, _>(READY, |list| {
+            list.retain(|ready| ready.spell != bolt_cast.spell && ready.at > now);
+            if bolt_cast.cooldown_ms > 0 {
+                list.push(Ready {
+                    spell: bolt_cast.spell,
+                    at: now + bolt_cast.cooldown_ms as f32 / 1000.0,
+                });
+            }
+        });
+        say(format!(
+            "FREE\t{}\t{token}\t{}\t{}\t{}",
+            bolt_cast.spell, bolt_cast.cost, bolt_cast.power_type, bolt_cast.cooldown_ms
+        ));
+        info!(
+            "souls cast: spell {} loosed along the aim, {:.0} yd/s",
+            bolt_cast.spell, bolt_cast.speed
+        );
+    }
+
     let (keys, mouse, capture, er) = raw;
     let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
-    let cycle = config.live_key("spell_cycle_key", SoulsKey::Mouse(MouseButton::Forward));
+    let cycle = config.live_key("spell_cycle_key", super::config::SPELL_CYCLE_KEY);
     if input.key_just_pressed(cycle) {
         let mut slots = var(SLOTS, Slots::default());
         if let Some(next) = next_filled(&slots) {
@@ -420,6 +852,7 @@ pub(super) fn cast_slots(
                 });
             let Some(at) = at else {
                 info!("souls cast: spell {spell_id} needs a place on the ground in sight");
+                souls.refused_until = time.elapsed_secs() + REFUSAL_FLASH_SECONDS;
                 return;
             };
             ClientCommand::CastSpellAtDest {
@@ -429,7 +862,52 @@ pub(super) fn cast_slots(
             }
         }
         Target::None => {
-            info!("souls cast: spell {spell_id} has nobody to take it");
+            // Nobody to take it: a bolt along the aim, after the spell's cast time.
+            let Some(numbers) = bolt_data.numbers(store, spell_id) else {
+                info!("souls cast: spell {spell_id} has no spell data for a bolt");
+                souls.refused_until = now + REFUSAL_FLASH_SECONDS;
+                return;
+            };
+            let power = store.0.unit_power(numbers.power_type).unwrap_or(0);
+            let ready_at = var(READY, Vec::<Ready>::new())
+                .iter()
+                .find(|ready| ready.spell == spell_id)
+                .map_or(0.0, |ready| ready.at);
+            let gcd_until = var(GCD_UNTIL, 0.0_f32);
+            if let Some(why) = bolt_refusal(&numbers, power, now, ready_at, gcd_until) {
+                info!("souls cast: spell {spell_id} refused as a bolt: {why}");
+                souls.refused_until = now + REFUSAL_FLASH_SECONDS;
+                return;
+            }
+            set_var(GCD_UNTIL, now + numbers.gcd_ms as f32 / 1000.0);
+            // The cast time shows as a stock cast's does: the precast clip, loop and effects.
+            bolts::spell_bolt_edge(&mut commands, entity, spell_id, bolts::SpellBoltEdge::Start);
+            let shape = bolt_data.shape(spell_id).unwrap_or_default();
+            set_var(
+                ER_CAST,
+                ErCast::new(
+                    spell_id,
+                    er_cast_clip(Kind::Harm, shape),
+                    now,
+                    numbers.cast_ms,
+                ),
+            );
+            set_var(
+                BOLT_CAST,
+                BoltCast {
+                    spell: spell_id,
+                    release_at: now + numbers.cast_ms as f32 / 1000.0,
+                    cost: numbers.cost,
+                    power_type: numbers.power_type,
+                    cooldown_ms: numbers.cooldown_ms,
+                    speed: bolt_speed(numbers.speed),
+                    reach: bolt_reach(numbers.range),
+                },
+            );
+            info!(
+                "souls cast: slot {} spell {spell_id} as a bolt, {} ms",
+                slots.selected, numbers.cast_ms
+            );
             return;
         }
     };
@@ -438,6 +916,16 @@ pub(super) fn cast_slots(
         slots.selected
     );
     send(command);
+    // The body plays the ER cast motion the spell's kind and shape call for.
+    if let Some(shape) = bolt_data.shape(spell_id) {
+        let cast_ms = bolt_data
+            .numbers(store, spell_id)
+            .map_or(0, |numbers| numbers.cast_ms);
+        let mut er_cast = ErCast::new(spell_id, er_cast_clip(kind, shape), now, cast_ms);
+        er_cast.stock = true;
+        er_cast.auto = cast_ms == 0 && !shape.channel;
+        set_var(ER_CAST, er_cast);
+    }
 }
 
 #[cfg(test)]
@@ -534,6 +1022,146 @@ mod tests {
             cast_target(Kind::NoTarget, None, None, None),
             Target::SelfCast
         );
+    }
+
+    #[test]
+    fn bolt_cast_refusals() {
+        let numbers = bolts::SpellBoltNumbers {
+            cost: 30,
+            ..Default::default()
+        };
+        assert_eq!(bolt_refusal(&numbers, 30, 5.0, 0.0, 0.0), None);
+        assert_eq!(
+            bolt_refusal(&numbers, 29, 5.0, 0.0, 0.0),
+            Some("not enough power")
+        );
+        assert_eq!(
+            bolt_refusal(&numbers, 30, 5.0, 6.0, 0.0),
+            Some("on cooldown")
+        );
+        assert_eq!(
+            bolt_refusal(&numbers, 30, 5.0, 0.0, 5.5),
+            Some("on the global cooldown")
+        );
+    }
+
+    #[test]
+    fn er_cast_clips_follow_the_spells_kind_and_shape() {
+        use bolts::SpellCastShape as Shape;
+        let school = |school| Shape {
+            school,
+            ..Shape::default()
+        };
+        assert_eq!(er_cast_clip(Kind::Harm, school(4)), ER_PEBBLE);
+        assert_eq!(er_cast_clip(Kind::Harm, school(6)), ER_PEBBLE);
+        assert_eq!(er_cast_clip(Kind::Harm, school(2)), ER_FLAME_SLING);
+        assert_eq!(er_cast_clip(Kind::Harm, school(3)), ER_LIGHTNING_SPEAR);
+        assert_eq!(er_cast_clip(Kind::Harm, school(1)), ER_LIGHTNING_SPEAR);
+        let channel = Shape {
+            channel: true,
+            ..school(6)
+        };
+        assert_eq!(er_cast_clip(Kind::Harm, channel), ER_COMET_AZUR);
+        let around = Shape {
+            around_caster: true,
+            ..school(4)
+        };
+        assert_eq!(er_cast_clip(Kind::NoTarget, around), ER_WRATH_OF_GOLD);
+        assert_eq!(er_cast_clip(Kind::Ground, school(4)), ER_COMETSHARD);
+        let heal = Shape {
+            heals: true,
+            ..school(1)
+        };
+        assert_eq!(er_cast_clip(Kind::Help, heal), ER_HEAL);
+        assert_eq!(er_cast_clip(Kind::Help, school(1)), ER_BLESSING);
+        assert_eq!(er_cast_clip(Kind::NoTarget, school(6)), ER_BLESSING);
+    }
+
+    #[test]
+    fn an_er_cast_winds_up_over_the_cast_time_holds_then_follows_through() {
+        // Pebble: release 57, end 99. A 2.5 s cast plays the wind-up at ER's pace and holds.
+        let cast = ErCast::new(116, ER_PEBBLE, 10.0, 2500);
+        let (frame, weight) = cast.pose_at(11.0).unwrap();
+        assert!((frame - 30.0).abs() < 0.01 && weight > 0.99);
+        assert_eq!(cast.pose_at(12.4).unwrap().0, 57.0);
+        // Released at 12.5: the follow-through at ER's pace, then a fade, then nothing.
+        let released = ErCast {
+            released: 12.5,
+            ..cast
+        };
+        assert!((released.pose_at(13.0).unwrap().0 - 72.0).abs() < 0.01);
+        let (end, fading) = released.pose_at(12.5 + 43.0 / 30.0).unwrap();
+        assert_eq!(end, 99.0);
+        assert!(fading < 1.0);
+        assert!(released.pose_at(15.0).is_none());
+        // A 1 s cast squeezes the 1.9 s wind-up into it.
+        let quick = ErCast::new(116, ER_PEBBLE, 0.0, 1000);
+        assert_eq!(quick.pose_at(1.0).unwrap().0, 57.0);
+        // An instant releases itself after the shortest wind-up.
+        let instant = ErCast {
+            auto: true,
+            ..ErCast::new(2136, ER_FLAME_SLING, 0.0, 0)
+        };
+        assert_eq!(instant.pose_at(ER_MIN_WINDUP_SECONDS).unwrap().0, 40.0);
+        assert!((instant.pose_at(ER_MIN_WINDUP_SECONDS + 0.5).unwrap().0 - 55.0).abs() < 0.01);
+        assert!(ErCast::default().pose_at(1.0).is_none());
+    }
+
+    #[test]
+    fn a_stock_er_cast_releases_when_the_servers_cast_ends() {
+        let mut cast = ErCast {
+            stock: true,
+            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
+        };
+        follow_stock_cast(&mut cast, false, 0.5);
+        assert!(cast.released < 0.0 && !cast.seen);
+        follow_stock_cast(&mut cast, true, 0.6);
+        assert!(cast.seen);
+        follow_stock_cast(&mut cast, false, 2.6);
+        assert_eq!(cast.released, 2.6);
+        // Never started by the server: no motion.
+        let mut refused = ErCast {
+            stock: true,
+            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
+        };
+        follow_stock_cast(&mut refused, false, ER_STOCK_START_SECONDS + 0.1);
+        assert_eq!(refused, ErCast::default());
+    }
+
+    #[test]
+    fn the_bake_holds_every_er_cast_clip() {
+        let script = include_str!("../../../scripts/er-skill-arts.py");
+        for clip in ER_CAST_CLIPS {
+            assert!(
+                script.contains(&clip.id.to_string()),
+                "scripts/er-skill-arts.py does not bake a000_{:06}",
+                clip.id
+            );
+        }
+    }
+
+    #[test]
+    fn bolt_reach_and_speed_have_floors() {
+        assert_eq!(bolt_reach(0.0), BOLT_REACH_YARDS);
+        assert_eq!(bolt_reach(36.0), 36.0);
+        assert_eq!(bolt_reach(100.0), BOLT_REACH_MAX_YARDS);
+        assert_eq!(bolt_speed(0.0), BOLT_SPEED_YARDS);
+        assert_eq!(bolt_speed(28.0), 28.0);
+    }
+
+    #[test]
+    fn spell_bolts_are_known_by_token() {
+        benilla_app::live::set_var(
+            BOLTS,
+            vec![SpellBolt {
+                token: 0xF100_0011,
+                spell: 116,
+            }],
+        );
+        assert_eq!(spell_bolt(0xF100_0011), Some(116));
+        assert_eq!(spell_bolt(0xF100_0012), None);
+        assert_eq!(spell_bolt(0), None);
+        benilla_app::live::set_var(BOLTS, Vec::<SpellBolt>::new());
     }
 
     #[test]

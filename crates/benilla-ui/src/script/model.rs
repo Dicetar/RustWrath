@@ -432,6 +432,11 @@ pub struct WrathLfgState {
     pub queued_dungeons: Vec<u32>,
     pub last_join_result: Option<(u32, u32)>,
     pub queue_status: Option<WrathLfgQueueStatusState>,
+    /// The `GetTime()` second the queue began, stamped when a new `SMSG_LFG_QUEUE_STATUS` lands:
+    /// the reference's `m_queuedTime` (`OsGetAsyncTimeMs() - 1000 * queuedTime`,
+    /// `LFGInfo.cpp:1000`), which `GetLFGQueueStats` answers and `LFDSearchStatus` subtracts from
+    /// `GetTime()`.
+    pub queued_at: f64,
     pub proposal: Option<WrathLfgProposalState>,
     /// `SMSG_LFG_PARTY_INFO`'s member lock rows, empty until a reply arrives.
     pub party_lock: Vec<WrathLfgPartyLock>,

@@ -32,8 +32,12 @@ function WorldDBQuery(sql)
     if entry then return result({ { DELAY[tonumber(entry)] or 0 } }) end
     if sql:find("JOIN `creature`") then return result({ { 5001 }, { 5002 } }) end
     if sql:find("SELECT 1 FROM `item_template`") then return result({ { 1 } }) end
+    if sql:find("SELECT `description` FROM `item_template`") then return result({ { "Use: old text" } }) end
+    if sql:find("UPDATE `item_template` SET `description`") then STONE_UPDATED = sql end
     return nil
 end
+local APPLIED = {}
+function rw_native_apply(t, entry) APPLIED[#APPLIED + 1] = t .. " " .. entry; return true end
 local DB, CQ = {}, {}
 function CharDBQuery(sql)
     CQ[#CQ + 1] = sql
@@ -111,6 +115,14 @@ check(M.pick_type("dagger", "Shiv", 1500, 1, 0, true) == "dagger", "dagger fixed
 check(M.pick_type("mace-1h", "Spiked Morning Star", 2000, 1, 1, false) == "flail", "morning star -> flail")
 check(M.pick_type("mace-1h", "Cudgel", 2000, 1, 1, false) == "club", "mace -> club")
 check(M.pick_type("blades-2h", "Iron Estoc", 3000, 1, 3, false) == "heavy-thrusting-sword", "2h estoc")
+-- Keywords count at the start of a word only.
+check(M.pick_type("poles", "Spiked Polearm", 3100, 1, 3, false) == "twinblade", "spiked is no pike (speed band)")
+check(M.pick_type("poles", "Balanced Pole", 3100, 1, 3, false) == "twinblade", "balanced is no lance")
+check(M.pick_type("poles", "Iron Pike", 3100, 1, 3, false) == "great-spear", "pike")
+check(M.pick_type("poles", "Hunting Spears", 3700, 1, 3, false) == "short-spear", "plural spear")
+check(M.pick_type("poles", "Double-bladed Staff", 3700, 1, 3, false) == "twinblade", "hyphenated keyword")
+check(STONE_UPDATED and STONE_UPDATED:find("Changes how a wielded weapon swings"), "old stone text updated")
+check(APPLIED[1] == "item_template 861000", "updated stone reloaded live")
 local key, origin = M.pick_type("poles", "Plain Pole", 0, 13, 3, false)
 check(origin == 1 and key == M.pool("poles", "Plain Pole")[13 % 4 + 1], "stable entry pick")
 local reaper_plain, reaper_scythe = false, false
@@ -204,6 +216,10 @@ choose(find("Main hand").sender, 15)
 choose(find("^Confirm").sender, 0)
 check(DB[501].moves == "Light2:Light4,Heavy1:Heavy2", "no stone: unchanged")
 STONES = 1
+ITEM_EVENTS["861000:2"](2, player)
+choose(find("Main hand").sender, 15)
+choose(find("^Confirm").sender, 0)
+check(STONES == 1, "confirming no change keeps the stone")
 ITEM_EVENTS["861000:2"](2, player)
 choose(find("Main hand").sender, 15)
 BAG["255:15"] = item(777, 100, 2, 7, "Other Sword", 3)

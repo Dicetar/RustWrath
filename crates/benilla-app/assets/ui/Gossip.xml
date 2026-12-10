@@ -1,0 +1,764 @@
+<Ui>
+    <!--
+        RustWrath's own gossip window: it replaces the stock GossipFrame and reads the same verbs
+        (GetGossipText, GetGossipOptions, GetGossipAvailableQuests, GetGossipActiveQuests,
+        SelectGossip*), so every server menu works in it unchanged. It adds what long server menus
+        need (design: owner brainstorm 2026-12-10, step B):
+
+        - readability: a font size (- and +) and a compact/roomy spacing, both kept in CVars, and a
+          window you can drag taller (the width stays the panel width, so the left-panel layout
+          still pushes its neighbours);
+        - a search box over the rows (plain, case-insensitive, colour codes ignored) and a count;
+        - an option whose label is shaped like "== Text ==" with two or more dashes in place of each = is drawn as a header: not clickable, a click
+          folds the rows under it until the next header; real rows keep the server's own index;
+        - numbers 1-9 on the first nine clickable rows on screen; the keys 1-9 pick them only while
+          the mouse is over the window (override bindings, cleared on leave), so the action bar
+          keeps its keys in a fight;
+        - a click that gets no answer within a second (no menu, window, chat line, addon message,
+          error, cast, money or bag change) marks its row "(no response)" and says so in chat;
+        - each menu (NPC name and greeting) keeps its scroll position, folds and search for the
+          session.
+
+        Quests stay first, as stock. Coded and gold-confirm options keep the stock StaticPopups.
+        The stock single-non-gossip-option shortcut (a lone vendor or trainer option opens at
+        once) is kept. Written in closures that read neither `this` nor `self`; the 1.12 target,
+        which has no GetNumGossipOptions, keeps its stock window.
+    -->
+    <Script><![CDATA[
+        if not GetNumGossipOptions then
+            return
+        end
+
+        local WIDTH = 384
+        local MIN_H, MAX_H, DEFAULT_H = 320, 1000, 512
+        local MIN_FONT, MAX_FONT, DEFAULT_FONT = 11, 20, 14
+        local RESPONSE_WAIT = 1.0
+        local MAX_KEYS = 9
+        local GOLD = "|cffffd100"
+        local DIM = "|cff9d9d9d"
+        local RED = "|cffff5555"
+        local FONT = "Fonts\\FRIZQT__.TTF"
+        if GameFontHighlight and GameFontHighlight.GetFont then
+            FONT = GameFontHighlight:GetFont() or FONT
+        end
+
+        -- Settings ---------------------------------------------------------------------------
+
+        if RegisterCVar then
+            RegisterCVar("rwGossipFontSize", tostring(DEFAULT_FONT))
+            RegisterCVar("rwGossipRoomy", "1")
+            RegisterCVar("rwGossipHeight", tostring(DEFAULT_H))
+        end
+
+        local function cvar_num(name, default, lo, hi)
+            local v = tonumber(GetCVar and GetCVar(name) or nil) or default
+            if v < lo then v = lo end
+            if v > hi then v = hi end
+            return math.floor(v)
+        end
+
+        local function save(name, value)
+            if SetCVar then
+                SetCVar(name, tostring(value))
+            end
+        end
+
+        -- S.font, S.roomy, S.height: the look. M: the open menu. Mem: per-menu memory by key.
+        local S = {
+            font = cvar_num("rwGossipFontSize", DEFAULT_FONT, MIN_FONT, MAX_FONT),
+            roomy = cvar_num("rwGossipRoomy", 1, 0, 1) == 1,
+            height = cvar_num("rwGossipHeight", DEFAULT_H, MIN_H, MAX_H),
+        }
+        local M = { key = nil, entries = {}, list = {}, numbered = {}, filter = "", dead = {} }
+        local Mem = {}
+        local pending = nil
+
+        local function row_height()
+            return S.font + (S.roomy and 12 or 5)
+        end
+
+        -- Words ------------------------------------------------------------------------------
+
+        local function strip(text)
+            text = string.gsub(text or "", "|c%x%x%x%x%x%x%x%x", "")
+            text = string.gsub(text, "|r", "")
+            return text
+        end
+
+        -- "-- Strength --" (two or more dashes each side) is a header named "Strength".
+        local function header_of(label)
+            local name = string.match(strip(label), "^%s*%-%-+%s*(.-)%s*%-%-+%s*$")
+            if name and name ~= "" then
+                return name
+            end
+            return nil
+        end
+
+        local function npc_name()
+            return (UnitName and UnitName("npc")) or ""
+        end
+
+        -- The model ----------------------------------------------------------------------------
+
+        -- A list's values and their number: the 3.3.5 quest rows end in nil flags, which `#`
+        -- would not count.
+        local function pack(...)
+            return { ... }, select("#", ...)
+        end
+
+        -- A 3.3.5 quest list is flat, `stride` fields a quest; the title is first.
+        local function quests(values, n, count, active, out)
+            if not count or count <= 0 then
+                return
+            end
+            local stride = math.floor(n / count)
+            if stride < 1 then
+                return
+            end
+            for i = 1, count do
+                local base = (i - 1) * stride
+                local title = values[base + 1] or ""
+                local icon
+                if active then
+                    -- isComplete is the fourth field of an active row.
+                    icon = values[base + 4] and "Interface\\GossipFrame\\ActiveQuestIcon"
+                        or "Interface\\GossipFrame\\IncompleteQuestIcon"
+                else
+                    icon = "Interface\\GossipFrame\\AvailableQuestIcon"
+                end
+                table.insert(out, { kind = active and "active" or "available", index = i,
+                    label = title, icon = icon })
+            end
+        end
+
+        local function build()
+            local entries = {}
+            local available, na = pack(GetGossipAvailableQuests())
+            quests(available, na, GetNumGossipAvailableQuests(), false, entries)
+            local active, nb = pack(GetGossipActiveQuests())
+            quests(active, nb, GetNumGossipActiveQuests(), true, entries)
+            local o = { GetGossipOptions() }
+            for i = 1, math.floor(#o / 2) do
+                local label, kind = o[2 * i - 1] or "", o[2 * i] or "gossip"
+                local name = header_of(label)
+                if name then
+                    table.insert(entries, { kind = "header", index = i, label = name,
+                        key = i .. ":" .. name })
+                else
+                    table.insert(entries, { kind = "option", index = i, label = label,
+                        icon = "Interface\\GossipFrame\\" .. kind .. "GossipIcon" })
+                end
+            end
+            M.entries = entries
+        end
+
+        -- The rows on the list after the search and the folds; the clickable count and the
+        -- matching count.
+        local function visible()
+            local mem = Mem[M.key] or { folded = {} }
+            local q = string.lower(M.filter or "")
+            local out, total, shown = {}, 0, 0
+            local header, header_put = nil, false
+            for _, e in ipairs(M.entries) do
+                if e.kind == "header" then
+                    header, header_put = e, false
+                    if q == "" then
+                        table.insert(out, e)
+                    end
+                else
+                    total = total + 1
+                    local match = q == ""
+                        or string.find(string.lower(strip(e.label)), q, 1, true) ~= nil
+                    if match then
+                        shown = shown + 1
+                        if q == "" then
+                            if not (header and mem.folded[header.key]) then
+                                table.insert(out, e)
+                            end
+                        else
+                            if header and not header_put then
+                                table.insert(out, header)
+                                header_put = true
+                            end
+                            table.insert(out, e)
+                        end
+                    end
+                end
+            end
+            return out, total, shown
+        end
+
+        -- The frame ---------------------------------------------------------------------------
+
+        local frame = CreateFrame("Frame", "RustWrathGossipFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(WIDTH)
+        frame:SetHeight(S.height)
+        frame:SetPoint("TOPLEFT", UIParent, "TOPLEFT", 16, -104)
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetResizable(true)
+        frame:SetMinResize(WIDTH, MIN_H)
+        frame:SetMaxResize(WIDTH, MAX_H)
+        frame:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+            tile = true, tileSize = 32, edgeSize = 32,
+            insets = { left = 11, right = 12, top = 12, bottom = 11 },
+        })
+        if UIPanelWindows then
+            -- The stock GossipFrame's slot: a left panel that the vendor or a quest replaces.
+            UIPanelWindows["RustWrathGossipFrame"] = { area = "left", pushable = 0 }
+        end
+
+        local portrait = frame:CreateTexture(nil, "ARTWORK")
+        portrait:SetWidth(44)
+        portrait:SetHeight(44)
+        portrait:SetPoint("TOPLEFT", frame, "TOPLEFT", 16, -16)
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 68, -22)
+        title:SetWidth(WIDTH - 110)
+        title:SetJustifyH("LEFT")
+
+        local close = CreateFrame("Button", "RustWrathGossipFrameClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        close:SetScript("OnClick", function()
+            HideUIPanel(frame)
+        end)
+
+        -- The look buttons: smaller, larger, compact/roomy.
+        local function small_button(name, text, width, x)
+            local b = CreateFrame("Button", name, frame, "UIPanelButtonTemplate")
+            b:SetWidth(width)
+            b:SetHeight(18)
+            b:SetPoint("TOPRIGHT", frame, "TOPRIGHT", x, -40)
+            b:SetText(text)
+            return b
+        end
+        local smaller = small_button("RustWrathGossipFontSmaller", "A-", 28, -110)
+        local larger = small_button("RustWrathGossipFontLarger", "A+", 28, -80)
+        local spacing = small_button("RustWrathGossipSpacing", "", 58, -20)
+
+        local greeting = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        greeting:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -66)
+        greeting:SetWidth(WIDTH - 44)
+        greeting:SetJustifyH("LEFT")
+        greeting:SetJustifyV("TOP")
+
+        -- A greeting past GREETING_MAX characters is cut at a word, so the list keeps its room;
+        -- hovering it shows the whole text.
+        local GREETING_MAX = 320
+        local greeting_full = ""
+        local greeting_hover = CreateFrame("Frame", nil, frame)
+        greeting_hover:SetPoint("TOPLEFT", greeting, "TOPLEFT", 0, 0)
+        greeting_hover:SetPoint("BOTTOMRIGHT", greeting, "BOTTOMRIGHT", 0, 0)
+        greeting_hover:EnableMouse(true)
+        greeting_hover:SetScript("OnEnter", function()
+            if greeting_full == greeting:GetText() then
+                return
+            end
+            GameTooltip:SetOwner(greeting_hover, "ANCHOR_RIGHT")
+            GameTooltip:SetText(greeting_full, 1, 1, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        greeting_hover:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+
+        local function set_greeting(text)
+            greeting_full = text or ""
+            local shown = greeting_full
+            if string.len(shown) > GREETING_MAX then
+                local cut = string.sub(shown, 1, GREETING_MAX)
+                cut = string.match(cut, "^(.*)%s") or cut
+                shown = cut .. " " .. DIM .. "(more)|r"
+            end
+            greeting:SetText(shown)
+        end
+
+        local search = CreateFrame("EditBox", "RustWrathGossipSearch", frame, "InputBoxTemplate")
+        search:SetAutoFocus(false)
+        search:SetWidth(190)
+        search:SetHeight(20)
+        search:SetPoint("TOPLEFT", greeting, "BOTTOMLEFT", 6, -10)
+        local hint = search:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        hint:SetPoint("LEFT", search, "LEFT", 2, 0)
+        hint:SetText("Search")
+
+        local count = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        count:SetPoint("LEFT", search, "RIGHT", 10, 0)
+        count:SetJustifyH("LEFT")
+
+        local scroll = CreateFrame("ScrollFrame", "RustWrathGossipScroll", frame, "FauxScrollFrameTemplate")
+        scroll:SetPoint("TOPLEFT", search, "BOTTOMLEFT", -6, -8)
+        scroll:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -36, 26)
+        scroll.offset = 0
+
+        local grip = CreateFrame("Button", "RustWrathGossipSizeGrip", frame)
+        grip:SetWidth(16)
+        grip:SetHeight(16)
+        grip:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -8, 8)
+        grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+        grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+        grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+
+        -- The row pool grows to what the window's height holds.
+        local rows = {}
+        local function row_frame(i)
+            local b = rows[i]
+            if b then
+                return b
+            end
+            b = CreateFrame("Button", "RustWrathGossipRow" .. i, frame)
+            b:SetWidth(WIDTH - 72)
+            b.icon = b:CreateTexture(nil, "ARTWORK")
+            b.icon:SetPoint("LEFT", b, "LEFT", 18, 0)
+            b.num = b:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+            b.num:SetPoint("LEFT", b, "LEFT", 0, 0)
+            b.num:SetWidth(16)
+            b.num:SetJustifyH("RIGHT")
+            b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+            b.text:SetPoint("LEFT", b, "LEFT", 40, 0)
+            b.text:SetPoint("RIGHT", b, "RIGHT", 0, 0)
+            b.text:SetJustifyH("LEFT")
+            b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+            b:SetScript("OnClick", function()
+                RustWrathGossip_Activate(b.entry)
+            end)
+            b:SetScript("OnEnter", function()
+                local e = b.entry
+                if not e or e.kind == "header" then
+                    return
+                end
+                GameTooltip:SetOwner(b, "ANCHOR_RIGHT")
+                GameTooltip:SetText(e.label, 1, 1, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            b:SetScript("OnLeave", function()
+                GameTooltip:Hide()
+            end)
+            rows[i] = b
+            return b
+        end
+
+        -- Rendering ----------------------------------------------------------------------------
+
+        -- The greeting and the spacing button; the rows take the look at each render.
+        local function apply_look()
+            greeting:SetFont(FONT, S.font)
+            spacing:SetText(S.roomy and "Roomy" or "Compact")
+        end
+
+        local function scroll_bar()
+            return getglobal("RustWrathGossipScrollScrollBar")
+        end
+
+        function RustWrathGossip_Render()
+            local list, total, shown = visible()
+            M.list = list
+            local h = row_height()
+            local area = scroll:GetHeight() or 0
+            if area <= 0 then
+                area = S.height - 160
+            end
+            local fit = math.max(1, math.floor(area / h))
+            M.fit = fit
+            local mem = Mem[M.key]
+            local folded = mem and mem.folded or {}
+            FauxScrollFrame_Update(scroll, #list, fit, h)
+            local offset = scroll.offset or 0
+            local top = math.max(0, #list - fit)
+            if offset > top then
+                offset = top
+            end
+            scroll.offset = offset
+            if mem then
+                mem.offset = offset
+            end
+            M.numbered = {}
+            for i = 1, fit do
+                local b = row_frame(i)
+                b:SetHeight(h)
+                b:ClearAllPoints()
+                b:SetPoint("TOPLEFT", scroll, "TOPLEFT", 0, -(i - 1) * h)
+                b.text:SetFont(FONT, S.font)
+                b.num:SetFont(FONT, math.max(S.font - 2, 9))
+                b.icon:SetWidth(math.min(S.font + 2, 18))
+                b.icon:SetHeight(math.min(S.font + 2, 18))
+                local e = list[offset + i]
+                b.entry = e
+                if e then
+                    if e.kind == "header" then
+                        local mark = folded[e.key] and "[+] " or "[-] "
+                        b.text:SetText(GOLD .. mark .. e.label .. "|r")
+                        b.num:SetText("")
+                        b.icon:Hide()
+                    else
+                        local label = e.label
+                        if pending and pending.entry == e then
+                            label = label .. DIM .. " ...|r"
+                        elseif M.dead[e.kind .. e.index] then
+                            label = label .. " " .. RED .. "(no response)|r"
+                        end
+                        b.text:SetText(label)
+                        if #M.numbered < MAX_KEYS then
+                            table.insert(M.numbered, e)
+                            b.num:SetText(DIM .. #M.numbered .. "|r")
+                        else
+                            b.num:SetText("")
+                        end
+                        b.icon:SetTexture(e.icon)
+                        b.icon:Show()
+                    end
+                    b:Show()
+                else
+                    b:Hide()
+                end
+            end
+            for i = fit + 1, #rows do
+                rows[i].entry = nil
+                rows[i]:Hide()
+            end
+            if (M.filter or "") == "" then
+                count:SetText(total .. (total == 1 and " option" or " options"))
+            else
+                count:SetText(shown .. " of " .. total)
+            end
+            if search:GetText() == "" then
+                hint:Show()
+            else
+                hint:Hide()
+            end
+        end
+
+        local function scroll_to(offset)
+            scroll.offset = offset
+            local bar = scroll_bar()
+            if bar then
+                bar:SetValue(offset * row_height())
+            end
+        end
+
+        -- The wheel anywhere over the window: the stock FauxScrollFrame_Update hides the scroll
+        -- frame itself when every row fits, and the rows sit over it.
+        frame:EnableMouseWheel(true)
+        frame:SetScript("OnMouseWheel", function(_, delta)
+            delta = delta or arg1 or 0
+            local top = math.max(0, #M.list - (M.fit or 1))
+            local offset = (scroll.offset or 0) - delta * 3
+            if offset < 0 then offset = 0 end
+            if offset > top then offset = top end
+            scroll_to(offset)
+            RustWrathGossip_Render()
+        end)
+        scroll:SetScript("OnVerticalScroll", function(_, value)
+            value = value or arg1 or 0
+            local bar = scroll_bar()
+            if bar then
+                bar:SetValue(value)
+            end
+            scroll.offset = math.floor(value / row_height() + 0.5)
+            RustWrathGossip_Render()
+        end)
+        scroll:SetScript("OnSizeChanged", function()
+            if frame:IsShown() then
+                RustWrathGossip_Render()
+            end
+        end)
+
+        grip:SetScript("OnMouseDown", function()
+            frame:StartSizing("BOTTOM")
+        end)
+        grip:SetScript("OnMouseUp", function()
+            frame:StopMovingOrSizing()
+            S.height = math.floor(frame:GetHeight() + 0.5)
+            save("rwGossipHeight", S.height)
+            RustWrathGossip_Render()
+        end)
+
+        local function set_font(size)
+            if size < MIN_FONT then size = MIN_FONT end
+            if size > MAX_FONT then size = MAX_FONT end
+            S.font = size
+            save("rwGossipFontSize", size)
+            apply_look()
+            RustWrathGossip_Render()
+        end
+        smaller:SetScript("OnClick", function() set_font(S.font - 1) end)
+        larger:SetScript("OnClick", function() set_font(S.font + 1) end)
+        spacing:SetScript("OnClick", function()
+            S.roomy = not S.roomy
+            save("rwGossipRoomy", S.roomy and 1 or 0)
+            apply_look()
+            RustWrathGossip_Render()
+        end)
+
+        search:SetScript("OnTextChanged", function()
+            local text = search:GetText() or ""
+            if text == M.filter then
+                return
+            end
+            M.filter = text
+            if Mem[M.key] then
+                Mem[M.key].filter = text
+            end
+            scroll_to(0)
+            RustWrathGossip_Render()
+        end)
+        search:SetScript("OnEscapePressed", function()
+            search:ClearFocus()
+        end)
+        search:SetScript("OnEnterPressed", function()
+            search:ClearFocus()
+            -- Enter picks the one row a search leaves.
+            local only = nil
+            for _, e in ipairs(M.list) do
+                if e.kind ~= "header" then
+                    if only then
+                        return
+                    end
+                    only = e
+                end
+            end
+            if only then
+                RustWrathGossip_Activate(only)
+            end
+        end)
+
+        -- Number keys while the mouse is over the window --------------------------------------
+
+        for k = 1, MAX_KEYS do
+            local key = CreateFrame("Button", "RustWrathGossipKey" .. k, frame)
+            key:SetWidth(1)
+            key:SetHeight(1)
+            key:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+            key:SetScript("OnClick", function()
+                RustWrathGossip_Key(k)
+            end)
+        end
+
+        local bound = false
+        local function bind_keys(on)
+            if on == bound or not SetOverrideBindingClick then
+                return
+            end
+            bound = on
+            if on then
+                for k = 1, MAX_KEYS do
+                    SetOverrideBindingClick(frame, true, tostring(k), "RustWrathGossipKey" .. k)
+                    SetOverrideBindingClick(frame, true, "NUMPAD" .. k, "RustWrathGossipKey" .. k)
+                end
+            else
+                ClearOverrideBindings(frame)
+            end
+        end
+
+        frame:SetScript("OnUpdate", function()
+            -- Typing a number into the search box stays typing.
+            bind_keys((frame:IsMouseOver() and not search:HasFocus()) and true or false)
+        end)
+
+        -- Opening and closing ------------------------------------------------------------------
+
+        local function remember()
+            local mem = Mem[M.key]
+            if mem then
+                mem.offset = scroll.offset or 0
+                mem.filter = M.filter
+            end
+        end
+
+        local function open_menu()
+            local key = npc_name() .. "\n" .. (GetGossipText() or "")
+            if key ~= M.key then
+                remember()
+                M.key = key
+                M.dead = {}
+            end
+            local mem = Mem[key]
+            if not mem then
+                mem = { offset = 0, folded = {}, filter = "" }
+                Mem[key] = mem
+            end
+            build()
+            M.filter = mem.filter or ""
+            search:SetText(M.filter)
+            title:SetText(npc_name())
+            if UnitExists and UnitExists("npc") and SetPortraitTexture then
+                SetPortraitTexture(portrait, "npc")
+                portrait:Show()
+            else
+                portrait:Hide()
+            end
+            set_greeting(GetGossipText() or "")
+            apply_look()
+            scroll_to(mem.offset or 0)
+            RustWrathGossip_Render()
+            -- A restored offset needs the bar's range, which the first render set.
+            scroll_to(scroll.offset or 0)
+        end
+
+        frame:SetScript("OnHide", function()
+            remember()
+            bind_keys(false)
+            pending = nil
+            search:ClearFocus()
+            CloseGossip()
+        end)
+
+        frame:RegisterEvent("GOSSIP_SHOW")
+        frame:RegisterEvent("GOSSIP_CLOSED")
+        frame:SetScript("OnEvent", function(_, ev)
+            ev = ev or event
+            if ev == "GOSSIP_SHOW" then
+                -- Stock: a lone option that is not plain gossip (a vendor, a trainer) opens at once.
+                if GetNumGossipAvailableQuests() == 0 and GetNumGossipActiveQuests() == 0
+                    and GetNumGossipOptions() == 1 and not (ForceGossip and ForceGossip()) then
+                    local _, kind = GetGossipOptions()
+                    if kind ~= "gossip" then
+                        SelectGossipOption(1)
+                        return
+                    end
+                end
+                if not frame:IsShown() then
+                    ShowUIPanel(frame)
+                    if not frame:IsShown() then
+                        CloseGossip()
+                        return
+                    end
+                end
+                open_menu()
+            elseif ev == "GOSSIP_CLOSED" then
+                HideUIPanel(frame)
+            end
+        end)
+
+        -- The stock window gives its two events to this one.
+        if GossipFrame then
+            GossipFrame:UnregisterEvent("GOSSIP_SHOW")
+            GossipFrame:UnregisterEvent("GOSSIP_CLOSED")
+        end
+
+        -- No answer to a click -----------------------------------------------------------------
+
+        local watch = CreateFrame("Frame", "RustWrathGossipWatch", UIParent)
+        for _, ev in ipairs({
+            "GOSSIP_SHOW", "GOSSIP_CLOSED", "GOSSIP_CONFIRM", "GOSSIP_ENTER_CODE",
+            "MERCHANT_SHOW", "TRAINER_SHOW", "TAXIMAP_OPENED", "BANKFRAME_OPENED",
+            "GUILDBANKFRAME_OPENED", "AUCTION_HOUSE_SHOW", "PETITION_SHOW", "TABARD_FRAME_OPEN",
+            "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_GREETING",
+            "CONFIRM_BINDER", "CONFIRM_TALENT_WIPE", "CONFIRM_XP_LOSS", "PET_STABLE_SHOW",
+            "BARBER_SHOP_OPEN", "MAIL_SHOW", "TRADE_SKILL_SHOW",
+            "CHAT_MSG_SYSTEM", "CHAT_MSG_SAY", "CHAT_MSG_WHISPER", "CHAT_MSG_YELL",
+            "CHAT_MSG_MONSTER_SAY", "CHAT_MSG_MONSTER_WHISPER", "CHAT_MSG_MONSTER_YELL",
+            "CHAT_MSG_MONSTER_EMOTE", "CHAT_MSG_RAID_BOSS_WHISPER", "CHAT_MSG_ADDON",
+            "UI_ERROR_MESSAGE", "UI_INFO_MESSAGE", "UNIT_SPELLCAST_START",
+            "UNIT_SPELLCAST_SUCCEEDED", "PLAYER_MONEY", "BAG_UPDATE", "LEARNED_SPELL_IN_TAB",
+            "SKILL_LINES_CHANGED",
+        }) do
+            watch:RegisterEvent(ev)
+        end
+        watch:SetScript("OnEvent", function(_, ev, unit)
+            ev = ev or event
+            unit = unit or arg1
+            -- Someone else's cast is no answer to us.
+            if string.sub(ev or "", 1, 5) == "UNIT_" and unit ~= "player" then
+                return
+            end
+            if pending then
+                pending = nil
+                if frame:IsShown() then
+                    RustWrathGossip_Render() -- the row's "..." goes
+                end
+            end
+        end)
+        watch:SetScript("OnUpdate", function()
+            if not pending or GetTime() - pending.t < RESPONSE_WAIT then
+                return
+            end
+            local e = pending.entry
+            pending = nil
+            M.dead[e.kind .. e.index] = true
+            if DEFAULT_CHAT_FRAME then
+                DEFAULT_CHAT_FRAME:AddMessage("|cffff7f3fGossip:|r no response from "
+                    .. (npc_name() ~= "" and npc_name() or "this menu") .. " to " .. e.kind
+                    .. " " .. e.index .. " (" .. strip(e.label) .. ")")
+            end
+            if frame:IsShown() then
+                RustWrathGossip_Render()
+            end
+        end)
+
+        -- What other code and the tests call ---------------------------------------------------
+
+        -- A row's click: a header folds, a quest or an option is selected by its server index.
+        function RustWrathGossip_Activate(e)
+            if not e then
+                return false
+            end
+            if e.kind == "header" then
+                local mem = Mem[M.key]
+                if mem then
+                    mem.folded[e.key] = not mem.folded[e.key] or nil
+                end
+                RustWrathGossip_Render()
+                return true
+            end
+            pending = { t = GetTime(), entry = e }
+            if e.kind == "available" then
+                SelectGossipAvailableQuest(e.index)
+            elseif e.kind == "active" then
+                SelectGossipActiveQuest(e.index)
+            else
+                SelectGossipOption(e.index)
+            end
+            -- Still waiting (no answer inside the call): the row shows "..." until one comes.
+            if pending and frame:IsShown() then
+                RustWrathGossip_Render()
+            end
+            return true
+        end
+
+        -- The n-th numbered row on screen (keys 1-9).
+        function RustWrathGossip_Key(n)
+            return RustWrathGossip_Activate(M.numbered[n])
+        end
+
+        -- The n-th row on the list as it stands (search and folds applied).
+        function RustWrathGossip_ClickRow(n)
+            return RustWrathGossip_Activate(M.list[n])
+        end
+
+        function RustWrathGossip_SetFilter(text)
+            search:SetText(text or "")
+            M.filter = text or ""
+            if Mem[M.key] then
+                Mem[M.key].filter = M.filter
+            end
+            scroll_to(0)
+            RustWrathGossip_Render()
+        end
+
+        -- The list as one line per row, for the tests and a live debug: the count, then
+        -- `<kind>;<index>;<label>` (headers `header;<index>;<name>;folded|open`).
+        function RustWrathGossip_View()
+            local out = { count:GetText() or "" }
+            local mem = Mem[M.key]
+            for _, e in ipairs(M.list) do
+                if e.kind == "header" then
+                    local folded = mem and mem.folded[e.key]
+                    table.insert(out, "header;" .. e.index .. ";" .. e.label .. ";"
+                        .. (folded and "folded" or "open"))
+                else
+                    local line = e.kind .. ";" .. e.index .. ";" .. strip(e.label)
+                    if M.dead[e.kind .. e.index] then
+                        line = line .. ";dead"
+                    end
+                    table.insert(out, line)
+                end
+            end
+            return table.concat(out, "\n")
+        end
+    ]]></Script>
+</Ui>

@@ -339,6 +339,7 @@ pub(super) const WRATH_LAYER: &[&str] = &[
     "ServerPanel.xml",
     "ManaBars.xml",
     "SpellSlots.xml",
+    "Gossip.xml",
 ];
 
 /// The in-game UI, the core, then the layer unless [`layer_enabled`] says no, then every
@@ -409,6 +410,7 @@ mod tests {
                 "ServerPanel.xml",
                 "ManaBars.xml",
                 "SpellSlots.xml",
+                "Gossip.xml",
             ]
         );
         let files = Addon::layer().toc.files;
