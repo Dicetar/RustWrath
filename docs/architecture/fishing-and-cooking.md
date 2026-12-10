@@ -102,7 +102,14 @@ agree without waiting:
 | 0 | 6291 Raw Brilliant Smallfish | 862000 |
 | 1 | 6289 Raw Longjaw Mud Snapper | 862001 |
 | 2 | 6308 Raw Bristle Whisker Catfish | 862002 |
-| 3+ | more raw fish as recipes need them, appended in this table | 862003+ |
+| 3 | 6303 Raw Slitherskin Mackerel | 862003 |
+| 4 | 6361 Raw Rainbow Fin Albacore | 862004 |
+| 5 | 6362 Raw Rockscale Cod | 862005 |
+| 6 | 8365 Raw Mithril Head Trout | 862006 |
+| 7+ | more raw fish as recipes need them, appended in this table | 862007+ |
+
+Rows 3-6 were added on 2026-12-10: every raw fish of item level 35 or less in the fishing loot
+references (world DB).
 
 F01 owns writing the fish rows; K01 owns the food rows (862500+). Both scripts are live Lua: they
 deploy by copying into `lua_scripts` (auto-reload), with the client UI in the owner's next client

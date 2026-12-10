@@ -245,7 +245,7 @@ case("a bobber that never turns ready is dropped at the watch's end", function()
     BOBBERS = { bobber(500, 5) }
     BOBBERS[1].state = 0
     cast()
-    CLOCK = F.WATCH[7].until_ms + 1
+    CLOCK = F.WATCH[7].started + F.K.WATCH_MS + 1
     tick()
     eq(F.WATCH[7], nil, "the watch stopped at its end")
     eq(#P.rw, 0, "nothing sent")
@@ -322,6 +322,27 @@ case("a late press is no press", function()
     BOBBERS = {}
 end)
 
+case("the press window survives the server clock's uint32 wrap", function()
+    clear()
+    F.random = function() return 1 end
+    BOBBERS = { bobber(500, 5) }
+    cast()
+    tick()
+    send("HOOK\thook\t100")
+    F.BITE[7].at = 4294967296 - 200 -- the bite just before the wrap
+    F.BITE[7].press_at = 300 -- the press 500 ms later, after it
+    eq(use(BOBBERS[1]), false, "in time across the wrap: caught")
+    BOBBERS = {}
+    clear()
+    BOBBERS = { bobber(500, 5) }
+    cast()
+    tick()
+    send("HOOK\thook\t100")
+    F.BITE[7].press_at = F.BITE[7].at - 10 -- before the bite: no press
+    eq(use(BOBBERS[1]), true, "a press before the bite is refused")
+    BOBBERS = {}
+end)
+
 case("the loot swap turns a raw fish into its Fine entry once", function()
     clear()
     F.random = function() return 1 end
@@ -363,21 +384,21 @@ case("a junk loot or another fish is left alone", function()
     clear()
     F.random = function() return 1 end
     BOBBERS = { bobber(500, 5) }
-    P.bags = { [6303] = 1 }
+    P.bags = { [4603] = 1 }
     cast()
     tick()
     send("HOOK\thook\t100")
     local go = BOBBERS[1]
     use(go)
-    loot(go, item(6303), 1)
-    eq(P.bags[6303], 1, "the other fish stays")
+    loot(go, item(4603), 1)
+    eq(P.bags[4603], 1, "the other fish stays")
     loot(go, item(2589), 1)
     eq(P.bags[862002], nil, "no Fine row for cloth")
     BOBBERS = {}
 end)
 
 case("the Fine fish rows: the raw row copied whole, named, green and dearer", function()
-    eq(#INSERTS, 3, "three rows")
+    eq(#INSERTS, 7, "seven rows")
     local sql = "SELECT 862000, class, subclass, 'Fine Raw Brilliant Smallfish', displayid, 2,"
         .. " FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), stackable, spellid_1, spelltrigger_1,"
         .. " Material, description FROM item_template WHERE entry = 6291"
@@ -387,10 +408,11 @@ case("the Fine fish rows: the raw row copied whole, named, green and dearer", fu
     assert(INSERTS[2]:find("WHERE entry = 6289", 1, true), "from its raw fish")
     assert(INSERTS[3]:find("WHERE entry = 6308", 1, true), "the third")
     eq(APPLIED[1], 862000, "made live")
-    eq(APPLIED[3], 862002, "the last one too")
+    eq(APPLIED[7], 862006, "the last one too")
     eq(F.fine_for(6291), 862000, "the swap table")
     eq(F.fine_for(6289), 862001, "the second")
     eq(F.fine_for(6308), 862002, "the third")
+    eq(F.fine_for(8365), 862006, "Mithril Head Trout")
     eq(F.fine_for(2589), nil, "not a fish")
 end)
 
