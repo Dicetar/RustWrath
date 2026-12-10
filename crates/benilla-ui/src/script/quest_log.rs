@@ -3539,13 +3539,12 @@ mod tests {
 
     /// `isComplete` of one quest seated alone, row 2 under its header.
     fn is_complete(s: &UiScript) -> Option<i64> {
-        let index = if s.target() == crate::script::UiTarget::Wrath335 {
-            7
+        let chunk = if s.target() == crate::script::UiTarget::Wrath335 {
+            "local _,_,_,_,_,_,c = GetQuestLogTitle(2) return c"
         } else {
-            6
+            "local _,_,_,_,_,c = GetQuestLogTitle(2) return c"
         };
-        s.eval::<Option<i64>>(&format!("return (select({index}, GetQuestLogTitle(2)))"))
-            .unwrap()
+        s.eval::<Option<i64>>(chunk).unwrap()
     }
 
     #[test]

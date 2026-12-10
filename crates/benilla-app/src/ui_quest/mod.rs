@@ -1169,7 +1169,17 @@ mod tests {
         };
         let items = Items::default();
         let view = |giver: &QuestGiver| {
-            snapshot(giver, &items, None, Ask::New(&commands), &macros, None).unwrap()
+            snapshot_in_target(
+                giver,
+                &items,
+                None,
+                Ask::New(&commands),
+                &macros,
+                None,
+                None,
+                benilla_ui::script::UiTarget::Wrath335,
+            )
+            .unwrap()
         };
         let before = view(&giver);
         assert!(before.choices.is_empty() && before.rewards.is_empty());
