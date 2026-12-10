@@ -39,10 +39,15 @@
 
         local bars = {}
 
+        -- In a vehicle the player frame shows the vehicle, whose power bar is not the player's.
+        local function in_vehicle(unit)
+            return unit == "player" and UnitHasVehicleUI ~= nil and UnitHasVehicleUI("player")
+        end
+
         local function refresh(entry)
             local unit = entry.unit
             local max = UnitExists(unit) and UnitPowerMax(unit, MANA) or 0
-            if max > 0 and UnitPowerType(unit) ~= MANA then
+            if max > 0 and UnitPowerType(unit) ~= MANA and not in_vehicle(unit) then
                 entry.bar:SetMinMaxValues(0, max)
                 entry.bar:SetValue(UnitPower(unit, MANA))
                 entry.bar:Show()
