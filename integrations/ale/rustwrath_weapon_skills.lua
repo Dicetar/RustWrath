@@ -916,7 +916,8 @@ W.BURN_SHARE = 0.10           -- a burn deals this share of the skill's element 
 W.BURN_TICK_MS = 1000         -- ...this often, for the element's dot_ms
 W.SLOW_AURA = 31589           -- stock Slow (60 %, 15 s); removed after the skill's slow_ms
 W.NO_TEXT = { mana = "Not enough mana", cooldown = "Not ready yet",
-    weapon = "That weapon has no such skill", busy = "Not ready yet" }
+    weapon = "That weapon has no such skill", busy = "Not ready yet",
+    dead = "You are dead", mounted = "You can't do that while mounted" }
 
 local function trace(fmt, ...)
     if type(PrintInfo) == "function" then
@@ -1039,8 +1040,10 @@ function W.on_start(player, state, fields)
     local item, row = hand_item(player, hand, K)
     if not item or not row or tonumber(row.skill) ~= id then return refuse(player, A, id, "weapon") end
     -- The client sends no skill dead or mounted; the server holds to that too.
-    local ok, able = pcall(function() return player:IsAlive() and not player:IsMounted() end)
-    if ok and not able then return refuse(player, A, id, "busy") end
+    local ok, alive = pcall(function() return player:IsAlive() end)
+    if ok and not alive then return refuse(player, A, id, "dead") end
+    local mok, mounted = pcall(function() return player:IsMounted() end)
+    if mok and mounted then return refuse(player, A, id, "mounted") end
     local now = now_ms()
     local pending = state.skill
     if pending and not pending.hit

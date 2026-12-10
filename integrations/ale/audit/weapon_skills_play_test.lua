@@ -821,13 +821,14 @@ send("SKILL_FOLLOW\t1\t1")
 assert(last_reply() == "SKILL\t1\tNO\tmana" and POWER0 == 1, "no mana for the follow-up")
 
 -- Dead or mounted, a press is refused and costs nothing.
-for _, f in ipairs({ "IsAlive", "IsMounted" }) do
+for f, why in pairs({ IsAlive = "dead", IsMounted = "mounted" }) do
     fresh()
     ROWS[501] = { skill = 1 }
     local real = player[f]
     player[f] = function() return f == "IsMounted" end
     send("SKILL_START\t1\tmain")
-    assert(last_reply() == "SKILL\t1\tNO\tbusy" and POWER0 == 900, f .. ": " .. tostring(last_reply()))
+    assert(last_reply() == "SKILL\t1\tNO\t" .. why and POWER0 == 900, f .. ": " .. tostring(last_reply()))
+    assert(W.NO_TEXT[why], "a text for " .. why)
     player[f] = real
 end
 
