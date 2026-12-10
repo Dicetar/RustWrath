@@ -320,6 +320,15 @@ function N.mod_factors(mods)
 end
 
 -- The dungeon for a level: one whose band holds it, else the nearest band.
+-- The lowest level the night opens to: the first pool dungeon's band.
+function N.min_level()
+    local low
+    for _, d in ipairs(K.DUNGEONS) do
+        low = math.min(low or d.min, d.min)
+    end
+    return math.max(1, (low or 1) - K.BAND_BELOW)
+end
+
 function N.pick_dungeon(level, rnd)
     rnd = rnd or math.random
     local fits = {}
@@ -814,6 +823,12 @@ function N.open(opener, offer, free)
     if not souls_on(opener) then
         return nil, "only those who fight in the Souls way may enter"
     end
+    if opener:GetLevel() < N.min_level() then
+        return nil, string.format("the night opens to those of level %d and above", N.min_level())
+    end
+    if opener:IsInCombat() then
+        return nil, "not while you fight"
+    end
     if not free and (tier < 1 or tier > N.best(low)) then
         return nil, string.format("tier %d is beyond you: your best is tier %d", tier, N.best(low))
     end
@@ -1301,7 +1316,10 @@ local function show_menu(player)
         local sigils = player:GetItemCount(K.SIGIL, true)
         player:GossipMenuAddItem(0, string.format("Best tier: %d. Nightfall Sigils: %d.", best, sigils), 0, K.PAGE_NOP)
         local run = member_of[low]
-        if run then
+        if not run and player:GetLevel() < N.min_level() then
+            player:GossipMenuAddItem(0, string.format("The night opens to those of level %d and above.", N.min_level()),
+                0, K.PAGE_NOP)
+        elseif run then
             player:GossipMenuAddItem(0, string.format("Abandon your expedition (tier %d, %s).", run.tier, run.dungeon),
                 0, K.PAGE_ABANDON)
         else

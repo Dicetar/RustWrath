@@ -122,7 +122,7 @@ local function make_player(low, opts)
         GetX = function(s) return s.x end, GetY = function(s) return s.y end, GetZ = function(s) return s.z end,
         GetO = function() return 0 end, IsInWorld = function() return true end,
         IsAlive = function(s) return s.alive end, IsBot = function(s) return s.bot == true end,
-        IsGM = function(s) return s.gm == true end,
+        IsGM = function(s) return s.gm == true end, IsInCombat = function(s) return s.combat == true end,
         GetGameObjectsInRange = function(s) return s.near_go or {} end,
         GetDistance = function(s, o) return math.abs(s.x - o.x) end,
         SendBroadcastMessage = function(s, t) s.msgs[#s.msgs + 1] = t end,
@@ -268,6 +268,14 @@ looker.near_go = nil
 
 -- 3. Refusals.
 local opener = make_player(1, { level = 20 })
+assert(N.min_level() == 11, "the level floor: " .. N.min_level())
+local young = make_player(31, { level = 8 })
+local _, why_young = N.open(young, { tier = 1, curses = {}, blessings = {} })
+assert(why_young and why_young:find("level 11"), "too young: " .. tostring(why_young))
+opener.combat = true
+local _, why_fight = N.open(opener, { tier = 1, curses = {}, blessings = {} })
+assert(why_fight == "not while you fight", "in combat: " .. tostring(why_fight))
+opener.combat = nil
 BEST[1] = 3
 local offer = { tier = 4, curses = { "heavy_night" }, blessings = { "long_night" } }
 local run, why = N.open(opener, offer)
