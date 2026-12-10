@@ -524,6 +524,120 @@ local _, share6b = W.attune_split(player, 6)
 assert(math.abs(share6b - 0.30) < 1e-9, "raising charm ignored")
 RustWrathCharms = nil
 
+-- Missiles: Ice Spear (37, pierce, a 10 yard line) flies Ice Lance's missile after the press at
+-- every unit in its line and lands on arrival; its SKILL_HIT is ignored. Glintstone Pebble (38,
+-- no pierce) flies at the player's target when that is in its line, else the nearest.
+local MISSILES_CAST = {}
+player.CastSpell = function(_, target, spell, triggered)
+    MISSILES_CAST[#MISSILES_CAST + 1] = { guid = target:GetGUID(), spell = spell, triggered = triggered }
+end
+local MID = unit(780, 7, 0)          -- 7 yd ahead, in the line
+UNITS[#UNITS + 1] = MID
+BY_GUID[780] = MID
+fresh()
+LUA_EVENTS = {}
+ROWS[501] = { skill = 37 }
+send("SKILL_START\t37\tmain")
+assert(last_reply():match("^SKILL\t37\tOK"), tostring(last_reply()))
+send("SKILL_HIT\t37\t777\t1")
+assert(#DEALT == 0 and #CASTS == 0, "a missile skill takes no SKILL_HIT")
+local launch = find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end)
+assert(launch, "the missile is scheduled after the press")
+LUA_EVENTS = {}
+launch.fn()
+assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 43571 and MISSILES_CAST[1].triggered,
+    "Ice Lance's missile at both units in the line: " .. #MISSILES_CAST)
+assert(MISSILES_CAST[1].guid == 777 and MISSILES_CAST[2].guid == 780, "nearest first")
+assert(#DEALT == 0 and #CASTS == 0, "nothing lands before the missile arrives")
+assert(#LUA_EVENTS == 2 and LUA_EVENTS[2].ms > LUA_EVENTS[1].ms, "the farther unit is struck later")
+for _, e in ipairs(LUA_EVENTS) do e.fn() end
+assert(count(CASTS, function(c) return c.guid == 777 end) + count(DEALT, function(d) return d.guid == 777 end) > 0,
+    "the near unit is struck")
+assert(count(CASTS, function(c) return c.guid == 780 end) + count(DEALT, function(d) return d.guid == 780 end) > 0,
+    "the far unit is struck")
+assert(find(DEALT, function(d) return d.school == 4 end), "Ice Spear's frost part lands")
+-- Glintstone Pebble: the selected unit (the far one) when it is in the line.
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 38 }
+player.GetSelection = function() return MID end
+send("SKILL_START\t38\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 780 and MISSILES_CAST[1].spell == 40758,
+    "the pebble flies at the target")
+player.GetSelection = function() return nil end
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+send("SKILL_START\t38\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 777, "no target: the nearest")
+-- A weapon swapped before the missile leaves drops it.
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+send("SKILL_START\t38\tmain")
+ROWS[501] = { skill = 1 }
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+assert(#MISSILES_CAST == 0, "the weapon changed: no missile")
+-- Every missile names a skill.
+for id in pairs(W.MISSILES) do assert(W.SKILLS[id] and (W.SKILLS[id].mv or 0) > 0, "missile " .. id) end
+table.remove(UNITS)
+BY_GUID[780] = nil
+player.CastSpell = nil
+LUA_EVENTS = {}
+
+-- SKILL_FOLLOW: the follow-up strike pays the mana again, keeps the cooldown, opens a new segment
+-- of windows at the skill's mv / windows each, and only once.
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain\t1")
+local after_start = POWER0
+send("SKILL_HIT\t1\t777\t1")
+local first = #CASTS + #DEALT
+assert(first > 0, "the press lands")
+NOW = NOW + 1000
+send("SKILL_FOLLOW\t1\t2")
+assert(last_reply():match("^SKILL\t1\tOK\t%d+$"), tostring(last_reply()))
+assert(POWER0 < after_start, "the follow-up costs mana again")
+assert(state.skill.hits_left == 2 and math.abs(state.skill.mv_hit - W.SKILLS[1].mv / 2) < 1e-9,
+    "two windows at half the mv each")
+reset()
+send("SKILL_HIT\t1\t777\t1")
+send("SKILL_HIT\t1\t777\t1")
+send("SKILL_HIT\t1\t777\t1")
+assert(count(CASTS, function(c) return c.guid == 777 end) + count(DEALT, function(d) return d.guid == 777 and not d.school end) == 2,
+    "the follow-up's two windows land, a third does not")
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "one follow-up only: " .. tostring(last_reply()))
+-- No follow-up after the window, nor for another skill, nor for a missile skill.
+fresh()
+send("SKILL_START\t1\tmain\t1")
+NOW = NOW + 5000
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "the window is over")
+fresh()
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "no skill running")
+-- Short of mana for the follow-up: refused, nothing spent.
+fresh()
+send("SKILL_START\t1\tmain\t1")
+POWER0 = 1
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tmana" and POWER0 == 1, "no mana for the follow-up")
+
+-- A stance Ash (Square Off, 28) strikes light by default and heavy with the 5th field.
+fresh()
+ROWS[501] = { skill = 28 }
+assert(W.SKILLS[28].stance_art and W.SKILLS[28].heavy_mv, "Square Off is a stance Ash")
+send("SKILL_START\t28\tmain\t1")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[28].mv) < 1e-9, "light by default")
+fresh()
+send("SKILL_START\t28\tmain\t1\theavy")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[28].heavy_mv) < 1e-9, "the heavy strike")
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain\t1\theavy")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[1].mv) < 1e-9, "heavy means nothing off a stance Ash")
+
 -- A failing W handler is traced, and Souls keeps going.
 local on_start = W.on_start
 W.on_start = function() error("start boom") end
