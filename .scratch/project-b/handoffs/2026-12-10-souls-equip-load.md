@@ -203,3 +203,27 @@ Fixed: a dead overloaded player's ghost walked at 40%.
 
 Mount double jump (0e43a7853): it steers along the held keys. It is client-only and needs a
 rebuild.
+
+## Polish rounds 1-3 (2026-12-10, night)
+
+- **Sprint bar (363efd68c).** The HUD bar showed the server's pool alone, which never pays for
+  the sprint, so it stayed full while sprinting. It now shows the lower of the prediction and
+  the server's pool. This supersedes "the HUD shows the server's bar" above.
+- **Chat throttle (fcd0787a5).** A weapon swap back and forth across a tier line no longer
+  prints a line per swap. The first change is said at once; after it, at most one line in 8 s,
+  naming the settled tier.
+- **Checked, nothing to fix:**
+  - No other script sets player speeds or the Souls tuning.
+  - Taxis count as mounted, so a flight is not slowed.
+  - The `rustwrath_weapon_skills.lua:1446` load error in Server.log was another thread's, and
+    later reloads are clean.
+
+Still unseen in game: the tiers, the overloaded walk and refusal, the dodge verdicts, the
+double-jump steer and the sprint bar. The souls trace (`K.TRACE`) is off, so the log shows
+none of them.
+
+Try in game:
+- Sprint: the bar drains, yellow.
+- Mounted, double-jump while holding a new direction: the second arc turns that way.
+- Swap a two-hander for a one-hander a few times: one chat line, then the settled tier after
+  8 s.
