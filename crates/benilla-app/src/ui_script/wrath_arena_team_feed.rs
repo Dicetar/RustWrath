@@ -1,7 +1,8 @@
 //! Projects the decoded 12340 arena-team slots and transient notices from [`WrathWorldView`]
 //! into the Wrath UI VM: `ARENA_TEAM_UPDATE` on a query/stats change, `ARENA_TEAM_ROSTER_UPDATE`
-//! on a roster change, and the invite/command-result events on a notice, as `ArenaTeamFrame`'s
-//! handlers expect.
+//! on a roster or membership-event notice, and `ARENA_TEAM_INVITE_REQUEST` on an invite, as the
+//! stock handlers expect. The command-result and event error texts are native lines, not Lua
+//! events (`wrath_arena_team::command_result_line`/`event_line`), so they are not fired here.
 
 use benilla_ui::script::{ScriptValue, UiTarget, WrathArenaTeamNotice, WrathArenaTeamView};
 use bevy::prelude::*;
@@ -50,20 +51,8 @@ pub(crate) fn feed(mut vm: VmWith<Option<Res<'static, WrathWorldView>>>) {
                     WrathArenaTeamNotice::Event { .. } => {
                         fires.post("ARENA_TEAM_ROSTER_UPDATE", Vec::new());
                     }
-                    WrathArenaTeamNotice::CommandResult {
-                        action,
-                        team,
-                        player,
-                        error,
-                    } => fires.post(
-                        "ARENA_TEAM_COMMAND_RESULT",
-                        vec![
-                            ScriptValue::Int(i64::from(*action)),
-                            ScriptValue::Str(team.clone()),
-                            ScriptValue::Str(player.clone()),
-                            ScriptValue::Int(i64::from(*error)),
-                        ],
-                    ),
+                    // The command result's line is a native DisplayError, not an event.
+                    WrathArenaTeamNotice::CommandResult { .. } => {}
                 }
             }
         }
