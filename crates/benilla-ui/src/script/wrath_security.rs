@@ -595,19 +595,23 @@ return function(is_frame_wrapper)
         end
     end
 
-    function HANDLE_METHODS:RegisterAutoHide(_delay)
-        check_handle(self)
+    function HANDLE_METHODS:RegisterAutoHide(delay)
+        return _G.RegisterAutoHide(check_handle(self), tonumber(delay))
     end
 
     function HANDLE_METHODS:UnregisterAutoHide()
-        check_handle(self)
+        return _G.UnregisterAutoHide(check_handle(self))
     end
 
     function HANDLE_METHODS:AddToAutoHide(other)
-        check_handle(self)
-        if other ~= nil and not GetFrameHandle(other) then
+        local frame = check_handle(self)
+        if not IsFrameHandle(other) then
             error("Invalid frame handle for AddToAutoHide", 2)
         end
+        local child = check_handle(other)
+        local _, explicit = child:IsProtected()
+        if not explicit then error("Invalid frame handle for AddToAutoHide", 2) end
+        return _G.AddToAutoHide(frame, child)
     end
 
     HANDLE_MT.__index = HANDLE_METHODS
@@ -678,14 +682,25 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_named_registry_value(REG_HANDLE_TO_FRAME, handle_to_frame)?;
     lua.set_named_registry_value(REG_RUN_RESTRICTED, run_with_control)?;
 
-    // `forceinsecure()`: the host never enforces taint, so the call is a no-op.
+    // `forceinsecure()` still lacks the VM's per-invocation taint stamp; keep this limitation
+    // explicit rather than permanently tagging a function and tainting later clean invocations.
     lua.globals()
         .set("forceinsecure", lua.create_function(|_, ()| Ok(()))?)?;
-    // `securecallfunction(f, ...)`: the function-value form of securecall.
-    lua.globals().set(
-        "securecallfunction",
-        lua.create_function(|_, (f, args): (Function, MultiValue)| f.call::<MultiValue>(args))?,
-    )?;
+    // Error isolation does not grant an insecure caller a secure execution context.
+    // The existing stack scanner retains both caller and callee provenance during the call.
+    let secure_call = lua.create_function(|lua, (f, args): (Function, MultiValue)| {
+        let result = f.call::<MultiValue>(args);
+        match result {
+            Ok(values) => Ok(values),
+            Err(error) => {
+                lua.app_data_mut::<super::Model>()
+                    .expect("model app_data")
+                    .record_lua_error(&error);
+                Ok(MultiValue::new())
+            }
+        }
+    })?;
+    lua.globals().set("securecallfunction", secure_call)?;
 
     let issecure = lua.create_function(|lua, _args: ()| {
         Ok(matches!(
@@ -701,7 +716,7 @@ function securecall(f, ...)
     if type(f) == "string" then
         f = _G[f]
     end
-    return f(...)
+    return securecallfunction(f, ...)
 end
 "#,
     )
@@ -713,6 +728,28 @@ end
 #[cfg(test)]
 mod tests {
     use crate::script::{UiScript, UiTarget};
+
+    #[test]
+    fn secure_calls_preserve_taint_and_contain_errors() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        s.run(r#"
+            function CleanProbe() return issecure() end
+            function AddonProbe() return issecure() end
+            RunScript("DirectProbe = CleanProbe(); BoundaryProbe = securecallfunction(CleanProbe); NamedProbe = securecall('CleanProbe')")
+            assert(DirectProbe == false and BoundaryProbe == false and NamedProbe == false)
+        "#).unwrap();
+        let f: mlua::Function = s.lua().globals().get("AddonProbe").unwrap();
+        crate::script::taint::tag(
+            s.lua(),
+            &f,
+            &crate::script::taint::Context::Addon("Fixture".into()),
+        );
+        assert!(!s
+            .eval::<bool>("return securecallfunction(AddonProbe)")
+            .unwrap());
+        s.run("assert(select('#', securecallfunction(function() error('fixture') end)) == 0); assert(issecure()); local a,b,c = securecallfunction(function() return 1,nil,3 end); assert(a == 1 and b == nil and c == 3)").unwrap();
+        assert!(s.errors().iter().any(|error| error.contains("fixture")));
+    }
 
     #[test]
     fn restricted_globals_belong_to_the_header_across_child_update_and_runfor() {

@@ -1,6 +1,6 @@
 //! The minimum 3.3.5a `SecureHandler*` surface installed addons need to load. The host evaluates
-//! wrapped scripts and state-driver handlers through its restricted snippet runner, but it has no
-//! taint or combat-lockdown enforcement.
+//! wrapped scripts and state-driver handlers through its restricted snippet runner. Stack-context
+//! taint blocks covered protected-frame mutations during combat; data-value taint remains absent.
 //!
 //! - `SecureHandlerStateTemplate`/`SecureHandlerClickTemplate` are registered as native empty
 //!   templates so `CreateFrame` resolves them and the frame loads.
@@ -15,9 +15,8 @@
 //! - `hasSecureHandler` is a true field on a frame created with one of those templates, matching
 //!   the client's marker without claiming the frame is protected from taint.
 //!
-//! The restricted environment is an allowlist, not a sandbox. Combat lockdown, secure-call
-//! provenance and `IsWrapEligible` gating are not enforced; callers must not treat this surface as
-//! a security boundary.
+//! The restricted environment is an allowlist, not a sandbox. Data-value taint, complete protected
+//! dependency tracking and `IsWrapEligible` gating are absent; this is not a security boundary.
 
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, Value};
 
@@ -56,11 +55,12 @@ const FALLBACK_TEMPLATES: &[(&str, &str)] = &[
 const FALLBACK_CONTEXT: Option<&str> = Some("__benilla_secure_fallback");
 
 const REG_UNIT_WATCH_TICK: &str = "benilla.secure.unit_watch_tick";
+const REG_AUTO_HIDE_TICK: &str = "benilla.secure.auto_hide_tick";
 
 // Host fallback for SecureStateDriver.lua's unit-watch contract. Stock FrameXML can replace
 // these globals. Keep the executable Lua shared with scripts/test-addon-host.py's lupa checks.
 const UNIT_WATCH_LUA: &str = r##"
-return function(check_raw_frame)
+return function(check_raw_frame, can_change)
     local function check_frame(frame)
         -- Unwrap before the Rust callback: its Value adapter loses full-userdata identity.
         return check_raw_frame(GetFrameHandleFrame(frame) or frame)
@@ -92,6 +92,7 @@ return function(check_raw_frame)
     end
     function RegisterUnitWatch(frame, as_state)
         frame = check_frame(frame)
+        if not can_change(frame, "RegisterUnitWatch") then return end
         if not manager then
             manager = CreateFrame("Frame")
             manager:Hide()
@@ -107,7 +108,8 @@ return function(check_raw_frame)
         update(frame, watches[frame], {})
     end
     function UnregisterUnitWatch(frame)
-        watches[check_frame(frame)] = nil
+        frame = check_frame(frame)
+        if can_change(frame, "UnregisterUnitWatch") then watches[frame] = nil end
     end
     function UnitWatchRegistered(frame)
         -- Querying an unregistered value is false, including nil and non-frame tables.
@@ -120,6 +122,72 @@ return function(check_raw_frame)
         next_scan = now + 0.2
         local cache = {}
         for frame, as_state in pairs(watches) do update(frame, as_state, cache) end
+    end
+end
+"##;
+
+// Host fallback: track cursor entry/exit over a snapshot of screen-space rectangles.
+// This implements the SecureHoverDriver contract without importing stock FrameXML.
+const AUTO_HIDE_LUA: &str = r##"
+return function(check_raw_frame, can_change)
+    local active = setmetatable({}, {__mode = "k"})
+    local function frame_of(frame)
+        return check_raw_frame(GetFrameHandleFrame(frame) or frame)
+    end
+    local function rect(frame)
+        local l, b, w, h = frame:GetRect()
+        if not (l and b and w and h) then return {0, 0, 0, 0} end
+        local scale = frame:GetEffectiveScale()
+        return {l * scale, (l + w) * scale, b * scale, (b + h) * scale}
+    end
+    local function over(r, x, y)
+        return x >= r[1] and x <= r[2] and y >= r[3] and y <= r[4]
+    end
+    function RegisterAutoHide(frame, duration)
+        frame = frame_of(frame)
+        if not can_change(frame, "RegisterAutoHide") then return end
+        duration = tonumber(duration)
+        if not duration then return end
+        active[frame] = {state = "new", ttl = math.max(0, duration), rects = {rect(frame)}}
+    end
+    function AddToAutoHide(frame, child)
+        frame, child = frame_of(frame), frame_of(child)
+        if not can_change(frame, "AddToAutoHide") then return end
+        local row = active[frame]
+        if not row then error("Parent frame is not registered for auto-hide", 2) end
+        if row.state ~= "new" then error("Parent frame is not freshly registered", 2) end
+        row.rects[#row.rects + 1] = rect(child)
+    end
+    function UnregisterAutoHide(frame)
+        frame = frame_of(frame)
+        if can_change(frame, "UnregisterAutoHide") then active[frame] = nil end
+    end
+    return function()
+        local x, y = GetCursorPosition()
+        local now, pending = GetTime(), {}
+        for frame, row in pairs(active) do
+            if not frame:IsVisible() then
+                active[frame] = nil
+            else
+                local inside = false
+                for _, r in ipairs(row.rects) do if over(r, x, y) then inside = true; break end end
+                if inside then
+                    row.state = true
+                elseif row.state == true then
+                    local current, original = rect(frame), row.rects[1]
+                    local same = true
+                    for i = 1, 4 do if current[i] ~= original[i] then same = false end end
+                    if same then row.state = now + row.ttl else active[frame] = nil end
+                elseif row.state == "new" then
+                    row.state = false
+                end
+                if active[frame] == row and type(row.state) == "number" and now >= row.state then
+                    active[frame] = nil
+                    pending[#pending + 1] = frame
+                end
+            end
+        end
+        for _, frame in ipairs(pending) do frame:Hide(); frame:SetAttribute("statehidden", true) end
     end
 end
 "##;
@@ -321,6 +389,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: RegisterStateDriver(frame, state, values)",
             )?;
             let owner = super::object::frame_handle_of(lua, &frame)?;
+            if !super::object::can_change_protected(lua, owner, "RegisterStateDriver") {
+                return Ok(());
+            }
             // 12340's SecureStateDriver.lua silently ignores a nil/empty state or condition;
             // raising here would abort the secure-header setup an addon expects to tolerate.
             let Some(state) = lua.coerce_string(state)? else {
@@ -359,6 +430,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let frame =
                 resolve_frame_table(lua, frame, "Usage: UnregisterStateDriver(frame, state)")?;
             let owner = super::object::frame_handle_of(lua, &frame)?;
+            if !super::object::can_change_protected(lua, owner, "UnregisterStateDriver") {
+                return Ok(());
+            }
             let Some(state) = lua.coerce_string(state)? else {
                 return Ok(());
             };
@@ -389,9 +463,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         super::object::frame_handle_of(lua, &frame)?;
         Ok(frame)
     })?;
+    let can_change = lua.create_function(|lua, (frame, method): (Table, String)| {
+        let h = super::object::frame_handle_of(lua, &frame)?;
+        Ok(super::object::can_change_protected(lua, h, &method))
+    })?;
     let init: Function = lua.load(UNIT_WATCH_LUA).eval()?;
-    let tick: Function = init.call(check_frame)?;
+    let tick: Function = init.call((check_frame.clone(), can_change.clone()))?;
     lua.set_named_registry_value(REG_UNIT_WATCH_TICK, tick)?;
+    let init: Function = lua.load(AUTO_HIDE_LUA).eval()?;
+    let tick: Function = init.call((check_frame, can_change))?;
+    lua.set_named_registry_value(REG_AUTO_HIDE_TICK, tick)?;
     Ok(())
 }
 
@@ -401,10 +482,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// `_onstate-<name>` body, as `SecureHandler_StateOnAttributeChanged` does.
 pub(super) fn tick_state_drivers(lua: &Lua) {
     // Run before the empty state-driver fast path: unit watches have their own registrations.
-    if let Ok(tick) = lua.named_registry_value::<Function>(REG_UNIT_WATCH_TICK) {
-        if let Err(error) = tick.call::<()>(()) {
-            if let Some(mut model) = lua.app_data_mut::<Model>() {
-                model.record_lua_error(&error);
+    for registry in [REG_UNIT_WATCH_TICK, REG_AUTO_HIDE_TICK] {
+        if let Ok(tick) = lua.named_registry_value::<Function>(registry) {
+            if let Err(error) = tick.call::<()>(()) {
+                if let Some(mut model) = lua.app_data_mut::<Model>() {
+                    model.record_lua_error(&error);
+                }
             }
         }
     }
@@ -658,6 +741,9 @@ pub(super) fn mark_frame(model: &mut Model, h: FrameHandle) {
 
 fn unwrap_script(lua: &Lua, (this, target, script): (Table, Value, Value)) -> mlua::Result<()> {
     let owner = super::object::frame_handle_of(lua, &this)?;
+    if !super::object::can_change_protected(lua, owner, "UnwrapScript") {
+        return Ok(());
+    }
     let target_table = resolve_frame_table(
         lua,
         target,
@@ -686,6 +772,9 @@ fn unwrap_script(lua: &Lua, (this, target, script): (Table, Value, Value)) -> ml
 
 fn execute_body(lua: &Lua, (this, body): (Table, Value)) -> mlua::Result<()> {
     let owner = super::object::frame_handle_of(lua, &this)?;
+    if !super::object::can_change_protected(lua, owner, "Execute") {
+        return Ok(());
+    }
     let body = text_arg(lua, &body, "Usage: SecureHandler:Execute(body)")?;
     if body.len() > MAX_WRAP_LEN {
         return Err(mlua::Error::runtime(
@@ -707,7 +796,10 @@ fn execute_body(lua: &Lua, (this, body): (Table, Value)) -> mlua::Result<()> {
 }
 
 fn set_frame_ref(lua: &Lua, (this, label, ref_frame): (Table, Value, Value)) -> mlua::Result<()> {
-    let _owner = super::object::frame_handle_of(lua, &this)?;
+    let owner = super::object::frame_handle_of(lua, &this)?;
+    if !super::object::can_change_protected(lua, owner, "SetFrameRef") {
+        return Ok(());
+    }
     let label = text_arg(
         lua,
         &label,
@@ -743,6 +835,9 @@ fn wrap_script(
 ) -> mlua::Result<()> {
     const USAGE: &str = "Usage: SecureHandler:WrapScript(frame, scriptName, preBody [, postBody])";
     let owner = super::object::frame_handle_of(lua, &this)?;
+    if !super::object::can_change_protected(lua, owner, "WrapScript") {
+        return Ok(());
+    }
     let target_table = resolve_frame_table(lua, target, USAGE)?;
     let target = super::object::frame_handle_of(lua, &target_table)?;
     let script = text_arg(lua, &script, USAGE)?;
@@ -945,6 +1040,73 @@ mod tests {
         script
             .run(r#"local b = CreateFrame("Button", "SecureHandlerTestButton", nil, "SecureHandlerClickTemplate"); assert(b.hasSecureHandler)"#)
             .unwrap();
+    }
+
+    #[test]
+    fn combat_blocks_insecure_frame_changes_and_delayed_driver_registration() {
+        let mut s = script();
+        s.run(
+            r#"
+            Bar:SetAttribute('unit', 'target')
+            Bar:SetAttribute('probe', 'original')
+            Child = CreateFrame('Frame', nil, Bar)
+            Blocked = 0
+            local listener = CreateFrame('Frame')
+            listener:RegisterEvent('MACRO_ACTION_BLOCKED')
+            listener:SetScript('OnEvent', function() Blocked = Blocked + 1 end)
+        "#,
+        )
+        .unwrap();
+        let mut player = crate::script::UnitState::default();
+        player.exists = true;
+        player.in_combat = true;
+        s.set_unit("player", Some(player.clone()));
+        s.run(
+            r#"
+            RunScript([[
+                Bar:Hide(); Child:Hide(); Bar:SetAttribute('probe', 'changed')
+                Bar:SetWidth(123); Bar:ClearAllPoints(); Bar:SetParent(nil)
+                RegisterStateDriver(Bar, 'visibility', 'hide')
+                RegisterUnitWatch(Bar)
+                RegisterAutoHide(Bar, 0)
+                securecallfunction(Bar.Hide, Bar)
+                Plain:Hide()
+            ]])
+            assert(Bar:IsShown() and Child:IsShown() and not Plain:IsShown())
+            assert(Bar:GetAttribute('probe') == 'original')
+            assert(not UnitWatchRegistered(Bar))
+            assert(Blocked == 10)
+        "#,
+        )
+        .unwrap();
+        assert!(s.model_ref().secure_drivers.is_empty());
+        player.in_combat = false;
+        s.set_unit("player", Some(player));
+        s.run("RunScript([[Bar:Hide(); Bar:SetAttribute('probe', 'out of combat')]]); assert(not Bar:IsShown()); assert(Bar:GetAttribute('probe') == 'out of combat')").unwrap();
+    }
+
+    #[test]
+    fn auto_hide_fallback_runs_from_the_host_tick_without_state_drivers() {
+        let mut s = script();
+        s.run(
+            r#"
+            -- Geometry/cursor fixtures; the clock, wrapper validation and mutations are native.
+            Bar.GetRect = function() return 10, 10, 20, 20 end
+            Bar.GetEffectiveScale = function() return 1 end
+            Bar.IsVisible = function(self) return self:IsShown() end
+            CursorX = 20
+            GetCursorPosition = function() return CursorX, 20 end
+            GetFrameHandle(Bar):RegisterAutoHide(0)
+        "#,
+        )
+        .unwrap();
+        s.tick(0.01);
+        assert!(s.eval::<bool>("return Bar:IsShown()").unwrap());
+        s.run("CursorX = 100").unwrap();
+        s.tick(0.01);
+        assert!(s
+            .eval::<bool>("return not Bar:IsShown() and Bar:GetAttribute('statehidden') == true")
+            .unwrap());
     }
 
     #[test]

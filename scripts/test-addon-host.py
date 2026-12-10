@@ -41,6 +41,9 @@ function methods:RegisterEvent(key) self.events[key] = true end
 function methods:Show() self.shown = true end
 function methods:Hide() self.shown = false end
 function methods:IsShown() return self.shown end
+function methods:IsVisible() return self.shown and (not self.parent or self.parent:IsVisible()) end
+function methods:GetRect() return unpack(self.rect or {0, 0, 20, 20}) end
+function methods:GetEffectiveScale() return self.scale or 1 end
 function methods:GetFrameLevel() return 1 end
 function methods:CreateTexture() return CreateFrame('Texture') end
 function methods:CreateFontString() return CreateFrame('FontString') end
@@ -82,13 +85,24 @@ class UnitWatchChecks(unittest.TestCase):
                 assert(IsFixtureFrame(frame), 'unit watch requires a frame')
                 return frame
             end
+            function CanChangeFixture(frame) return not frame.blocked end
+            CursorX = 0; CursorY = 0
+            function GetCursorPosition() return CursorX, CursorY end
             A = CreateFrame('Frame'); B = CreateFrame('Frame')
         """)
         source = UNIT_WATCH_SOURCE.read_text(encoding="utf-8")
         block = re.search(r'const UNIT_WATCH_LUA: &str = r##"(.*?)"##;', source, re.S)
         self.assertIsNotNone(block, "embedded unit watch moved; update the harness")
         init = self.lua.execute(block.group(1))
-        self.lua.globals().TickUnitWatches = init(self.lua.globals().CheckWatchFrame)
+        self.lua.globals().TickUnitWatches = init(
+            self.lua.globals().CheckWatchFrame, self.lua.globals().CanChangeFixture
+        )
+        auto_block = re.search(r'const AUTO_HIDE_LUA: &str = r##"(.*?)"##;', source, re.S)
+        self.assertIsNotNone(auto_block, "embedded auto-hide moved; update the harness")
+        auto_init = self.lua.execute(auto_block.group(1))
+        self.lua.globals().TickAutoHide = auto_init(
+            self.lua.globals().CheckWatchFrame, self.lua.globals().CanChangeFixture
+        )
 
     def check(self, source):
         self.lua.execute(source)
@@ -155,6 +169,58 @@ class UnitWatchChecks(unittest.TestCase):
             Present.focus = true; Clock = 0.3; TickUnitWatches(); assert(A:IsShown())
             SecureButton_GetUnit = function() return nil end
             Clock = 0.6; TickUnitWatches(); assert(not A:IsShown())
+        """)
+
+
+class AutoHideChecks(unittest.TestCase):
+    setUp = UnitWatchChecks.setUp
+    check = UnitWatchChecks.check
+
+    def test_entry_exit_delay_reentry_and_one_shot_hide(self):
+        self.check("""
+            A.rect = {10, 10, 20, 20}; CursorX = 100; CursorY = 100
+            GetFrameHandle(A):RegisterAutoHide(0.5)
+            Clock = 100; TickAutoHide(); assert(A:IsShown())
+            CursorX = 20; CursorY = 20; TickAutoHide()
+            CursorX = 100; Clock = 100.1; TickAutoHide()
+            Clock = 100.3; TickAutoHide(); assert(A:IsShown())
+            CursorX = 20; Clock = 100.4; TickAutoHide()
+            CursorX = 100; Clock = 100.5; TickAutoHide()
+            Clock = 100.9; TickAutoHide(); assert(A:IsShown())
+            Clock = 101.1; TickAutoHide()
+            assert(not A:IsShown() and A:GetAttribute('statehidden') == true)
+            A:Show(); Clock = 200; TickAutoHide(); assert(A:IsShown())
+        """)
+
+    def test_added_scaled_rect_and_fresh_registration_rule(self):
+        self.check("""
+            A.rect = {10, 10, 20, 20}; B.rect = {50, 50, 20, 20}; B.scale = 2
+            GetFrameHandle(A):RegisterAutoHide(0.2)
+            GetFrameHandle(A):AddToAutoHide(GetFrameHandle(B))
+            assert(not pcall(function() GetFrameHandle(A):AddToAutoHide({}) end))
+            CursorX = 110; CursorY = 110; TickAutoHide()
+            assert(not pcall(AddToAutoHide, A, B))
+            CursorX = 500; Clock = 0.1; TickAutoHide()
+            Clock = 0.2; TickAutoHide(); assert(A:IsShown())
+            Clock = 0.4; TickAutoHide(); assert(not A:IsShown())
+        """)
+
+    def test_move_hide_unregister_and_zero_delay(self):
+        self.check("""
+            A.rect = {10, 10, 20, 20}; CursorX = 20; CursorY = 20
+            A.blocked = true; RegisterAutoHide(A, 0); TickAutoHide()
+            A.blocked = false; CursorX = 500; TickAutoHide(); assert(A:IsShown())
+            CursorX = 20
+            RegisterAutoHide(A, 0); TickAutoHide()
+            A.rect = {80, 10, 20, 20}; CursorX = 500; TickAutoHide()
+            Clock = 100; TickAutoHide(); assert(A:IsShown())
+            RegisterAutoHide(A, 0); A:Hide(); TickAutoHide(); A:Show()
+            TickAutoHide(); assert(A:IsShown())
+            RegisterAutoHide(A, -1); CursorX = 90; TickAutoHide()
+            GetFrameHandle(A):UnregisterAutoHide(); CursorX = 500
+            TickAutoHide(); assert(A:IsShown())
+            RegisterAutoHide(A, -1); CursorX = 90; TickAutoHide()
+            CursorX = 500; TickAutoHide(); assert(not A:IsShown())
         """)
 
 

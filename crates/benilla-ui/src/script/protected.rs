@@ -314,6 +314,22 @@ pub(crate) fn forbid_tainted(lua: &Lua, function: &str) -> bool {
     true
 }
 
+/// A protected frame mutation during combat uses the blocked-action event family.
+pub(crate) fn block_tainted(lua: &Lua, function: &str) -> bool {
+    let context = taint::current(lua);
+    if context == Context::Client {
+        return false;
+    }
+    signal_tainted_action(
+        lua,
+        &context,
+        "MACRO_ACTION_BLOCKED",
+        "ADDON_ACTION_BLOCKED",
+        function,
+    );
+    true
+}
+
 /// `CGGameUI::CanPerformAction(9)`: LFR join and leave are allowed from stock/input code, and
 /// from tainted code only while a binding, button click, or edit-box Enter handler is running.
 /// A tainted call outside those input events raises the corresponding blocked-action event.

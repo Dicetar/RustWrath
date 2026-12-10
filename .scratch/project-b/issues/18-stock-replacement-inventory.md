@@ -1,5 +1,12 @@
 # 18 — Inventory the complete stock replacement gate
 
+**F16 source continuation (2026-12-10):** `fix/12-secure-lockdown-autohide` adds
+secure-call error isolation, stack-taint combat guards on covered protected-frame and
+driver-registration mutations, and real auto-hide globals/handle forwarders driven by
+the host tick. Seven lupa checks pass; three new Rust cases are unrun; rustfmt only.
+F16 remains PARTIAL: full taint/provenance, uncovered mutation/dependency paths, stock
+FrameXML/reload and every owner addon/receiver/visible-behavior check stay open.
+
 **Local source slice (2026-12-10, F16 / issue 12):** `fix/12-unit-watch-host` replaces
 the secure unit-watch no-ops with registration/query/unregister and visibility or
 `state-unitexists` updates on the stock polling/refresh cadence. Four new embedded-Lua

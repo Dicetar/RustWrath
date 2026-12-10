@@ -16,8 +16,8 @@ use super::{decode_id, draw_layer_from_str, frame_handle_of, frame_wrapper, stra
 /// Populate `m`'s visibility, hierarchy, strata, backdrop and input methods.
 pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     if lua.app_data_ref::<Model>().expect("model").target == crate::script::UiTarget::Wrath335 {
-        // Stock `SecureTemplates.lua` calls this on every secure-header child. The host has no
-        // taint to allow, so the method only has to exist.
+        // Stock `SecureTemplates.lua` calls this on every secure-header child. The temporary
+        // attribute-permission override is still unsupported; covered mutation gates remain active.
         m.set(
             "AllowAttributeChanges",
             lua.create_function(|lua, this: Table| {
@@ -25,8 +25,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 Ok(())
             })?,
         )?;
-        // 3.3.5a's fixed-strata/level flags stop a stray SetFrameStrata; the host has no taint to
-        // protect, so the setters accept their flag and leave the current layout.
+        // 3.3.5a's fixed-strata/level flags remain unsupported; these setters leave the layout.
         for name in ["SetFixedFrameStrata", "SetFixedFrameLevel"] {
             m.set(
                 name,
@@ -303,6 +302,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             let h = frame_handle_of(lua, &this)?;
             let who = binding_abi::frame_name(&lua.app_data_ref::<Model>().expect("model"), h);
+            if !super::can_change_protected(lua, h, "SetParent") {
+                return Ok(());
+            }
             let parent_arg = it.next();
             // `_G[name]` is read with no guard alive and no `$parent` expansion: `0x7a1550` calls
             // `0x76c760` directly, and only the layout path's `0x76c700` expands the token.
@@ -350,6 +352,11 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 }
             };
             // The cycle guard raises (`0x7a177f`'s ancestor walk, the frame itself included).
+            if let Some(parent) = new_parent {
+                if !super::can_change_protected(lua, parent, "SetParent") {
+                    return Ok(());
+                }
+            }
             if let Some(np) = new_parent {
                 let model = lua.app_data_ref::<Model>().expect("model");
                 if np == h || model.arena.is_ancestor(h, np) {
@@ -905,6 +912,9 @@ fn strata_name(s: Strata) -> &'static str {
 
 fn set_shown(lua: &Lua, this: &Table, shown: bool) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
+    if !super::can_change_protected(lua, h, if shown { "Show" } else { "Hide" }) {
+        return Ok(());
+    }
     visibility::set_shown(lua, h, shown);
     Ok(())
 }
@@ -912,7 +922,7 @@ fn set_shown(lua: &Lua, this: &Table, shown: bool) -> mlua::Result<()> {
 /// Returns `(is_protected, is_explicit)` matching WoW 3.3.5a: `is_explicit` when the frame
 /// itself carries `protected="true"` or a secure template; `is_protected` when it or any
 /// ancestor is explicitly protected.
-fn is_protected_state(model: &Model, h: crate::widget::FrameHandle) -> (bool, bool) {
+pub(super) fn is_protected_state(model: &Model, h: crate::widget::FrameHandle) -> (bool, bool) {
     let Some(self_frame) = model.arena.frame(h) else {
         return (false, false);
     };

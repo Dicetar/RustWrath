@@ -64,6 +64,9 @@ pub(super) fn install(lua: &Lua, methods: &Table) -> mlua::Result<()> {
         "SetAttribute",
         lua.create_function(|lua, (this, name, value): (Table, String, Value)| {
             let h = frame_handle_of(lua, &this)?;
+            if !super::can_change_protected(lua, h, "SetAttribute") {
+                return Ok(());
+            }
             let id = lua.app_data_mut::<Model>().expect("model").frame_id(h);
             let attributes: Table = lua.named_registry_value(REG_ATTRIBUTES)?;
             let per = match attributes.raw_get::<Option<Table>>(id)? {

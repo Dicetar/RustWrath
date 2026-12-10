@@ -37,6 +37,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     set_shared(lua, m, Side::Frame, "ClearAllPoints", |lua, this: Table| {
         let h = frame_handle_of(lua, &this)?;
+        if !super::can_change_protected(lua, h, "ClearAllPoints") {
+            return Ok(());
+        }
         let mut model = lua.app_data_mut::<Model>().expect("model");
         // `0x767620` frees the anchors and unhooks each from its target, and queues no resolve:
         // the frame keeps its rect until its own next invalidate. Named, as the graph loses the
@@ -100,6 +103,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetAllPoints",
         |lua, (this, rest): (Table, MultiValue)| {
             let h = frame_handle_of(lua, &this)?;
+            if !super::can_change_protected(lua, h, "SetAllPoints") {
+                return Ok(());
+            }
             // `who` and `$parent`, then the `_G` read, then the model guard, as in `set_point`.
             let (who, base) = frame_ladder_context(lua, h);
             let target = parse_set_all_points(lua, rest.front(), &base);
@@ -132,6 +138,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetWidth",
         |lua, (this, w): (Table, f32)| {
             let h = frame_handle_of(lua, &this)?;
+            if !super::can_change_protected(lua, h, "SetWidth") {
+                return Ok(());
+            }
             let mut model = lua.app_data_mut::<Model>().expect("model");
             let input = model.layout_inputs.entry(h).or_default();
             let changed = input.width.bits() != crate::layout::Len::Script(w).bits();
@@ -153,6 +162,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetHeight",
         |lua, (this, ht): (Table, f32)| {
             let h = frame_handle_of(lua, &this)?;
+            if !super::can_change_protected(lua, h, "SetHeight") {
+                return Ok(());
+            }
             let mut model = lua.app_data_mut::<Model>().expect("model");
             let input = model.layout_inputs.entry(h).or_default();
             let changed = input.height.bits() != crate::layout::Len::Script(ht).bits();
@@ -173,6 +185,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
             "SetSize",
             |lua, (this, width, height): (Table, f32, f32)| {
                 let h = frame_handle_of(lua, &this)?;
+                if !super::can_change_protected(lua, h, "SetSize") {
+                    return Ok(());
+                }
                 let mut model = lua.app_data_mut::<Model>().expect("model");
                 let width = crate::layout::Len::Script(width);
                 let height = crate::layout::Len::Script(height);
@@ -443,6 +458,9 @@ fn size_read(lua: &Lua, h: FrameHandle, width: bool) -> f64 {
 /// regions; this side supplies the default parent and commits the anchor.
 fn set_point(lua: &Lua, this: &Table, args: &MultiValue) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
+    if !super::can_change_protected(lua, h, "SetPoint") {
+        return Ok(());
+    }
     let (who, base) = frame_ladder_context(lua, h);
     // No model guard is alive across the ladder: its `_G` read is a `lua_gettable`, and an
     // `__index` can call back in.

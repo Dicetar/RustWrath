@@ -67,6 +67,18 @@ pub(crate) fn frame_handle_of(lua: &Lua, this: &Table) -> mlua::Result<FrameHand
         .ok_or_else(|| mlua::Error::runtime(ERR_WRONG_TYPE))
 }
 
+/// Refuse insecure changes to a protected frame or its descendants while in combat.
+/// No model borrow spans the blocked-action event, which can run arbitrary handlers.
+pub(crate) fn can_change_protected(lua: &Lua, h: FrameHandle, function: &str) -> bool {
+    let locked = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        model.is_wrath()
+            && model.unit("player").is_some_and(|u| u.in_combat)
+            && frame_state::is_protected_state(&model, h).0
+    };
+    !locked || !super::protected::block_tainted(lua, function)
+}
+
 /// The class a method table's methods test their receiver against, the type id the reference's
 /// prologue hands the object's `IsA` slot (`call [eax+0x10]`, `0x775894`).
 #[derive(Clone, Copy)]

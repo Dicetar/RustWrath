@@ -1,5 +1,23 @@
 # Addon API gaps (issue 12 slice)
 
+## Security and auto-hide source continuation (2026-12-10)
+
+`fix/12-secure-lockdown-autohide` adds error isolation for securecall/function while
+preserving tainted caller/callee context. Covered protected-frame writes and deferred
+driver registrations now refuse insecure combat changes using the real player state and
+existing protection ancestry; blocked-action events use the existing recursion guard.
+Auto-hide globals and handle methods now register snapshot rectangles, count down after
+cursor exit, reset on re-entry and hide once with statehidden; hidden/moved owners and
+unregister cancel. The existing UI tick pumps these registrations without state drivers.
+
+Seven focused lupa Lua 5.1 checks passed; three new native Rust cases are unrun. The
+handoff `2026-12-10-12-secure-lockdown-autohide.md` records exact APIs, coverage and
+alternate contract references. No stock FrameXML or game data is copied into the repo.
+Full data/closure/script-slot taint, forceinsecure, all remaining mutation/protection
+dependencies and stock restricted-FrameXML/reload remain source work. Owner must verify
+actual Bartender/WM combat actions, refused edits and auto-hide pointer transitions;
+all per-addon acceptance below stays open. This source slice is not a security boundary.
+
 ## Local unit-watch continuation (2026-12-10)
 
 CI correction on this same branch: owner-reported run 48500413257 exposed userdata

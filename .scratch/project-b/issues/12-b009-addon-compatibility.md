@@ -1,5 +1,14 @@
 # 12 — B-009: installed addon compatibility
 
+**Security/auto-hide continuation (2026-12-10):** `fix/12-secure-lockdown-autohide`
+adds secure-call error isolation without washing caller/callee taint, blocks insecure
+combat writes on covered protected-frame and driver-registration paths, and implements
+the bare-host auto-hide globals/handle methods with cursor/clock-driven updates. Seven
+focused lupa checks pass; three new Rust cases are unrun. See the security/auto-hide
+handoff for exact paths and API review. Value/closure/slot taint, forceinsecure, complete
+protected dependencies/mutators and stock FrameXML/reload remain SOURCE gaps, alongside
+all owner addon/combat/hover/receiver checks. This is not full taint or security acceptance.
+
 **Unit-watch CI correction (2026-12-10):** The owner reported run 48500413257 failing
 restricted-handle registration. `fix/12-unit-watch-host` now unwraps with the existing
 Lua GetFrameHandleFrame helper before Rust converts the userdata argument, then uses
