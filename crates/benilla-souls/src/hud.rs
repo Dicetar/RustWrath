@@ -631,6 +631,17 @@ pub(super) fn mana_fraction(current: Option<u32>, max: Option<u32>) -> Option<f3
     Some((current.unwrap_or(0) as f32 / max as f32).clamp(0.0, 1.0))
 }
 
+/// The stamina bar's fill: the lower of the engine's prediction and the server's pool, each a
+/// fraction of its own max. Either alone stands in for the other; neither is empty.
+pub(super) fn bar_fraction(predicted: Option<f32>, server: Option<f32>) -> f32 {
+    let fill = match (predicted, server) {
+        (Some(p), Some(s)) => p.min(s),
+        (Some(f), None) | (None, Some(f)) => f,
+        (None, None) => 0.0,
+    };
+    fill.clamp(0.0, 1.0)
+}
+
 fn shown(visible: bool) -> Visibility {
     if visible {
         Visibility::Visible
@@ -675,21 +686,18 @@ pub(super) fn drive_hud(
     let on = souls_on(&view) && config.features.hud && me.single().is_ok();
     let engine = playback.engine.as_ref().filter(|_| on);
     let max = profiles.stamina.map_or(0, |stamina| stamina.max);
-    // S02-04: once the server sent our Souls state, its stamina pool is the bar; the engine's
-    // prediction stands in before that (or for a client without the server half).
+    // S02-04: the server's stamina pool caps the bar, but the bar is the engine's prediction.
+    // The server never charges the sprint, a guarded blow or a swing's own kit cost, so a bar
+    // of the server's pool alone stayed full through a sprint.
     let server = self_guid
         .0
         .and_then(crate::rw_souls::get)
-        .filter(|souls| souls.max_stamina > 0);
-    let fraction = match server {
-        Some(souls) => (souls.stamina as f32 / souls.max_stamina as f32).clamp(0.0, 1.0),
-        None => match (engine, max) {
-            (Some(engine), max) if max > 0 => {
-                (engine.stamina() as f32 / max as f32).clamp(0.0, 1.0)
-            }
-            _ => 0.0,
-        },
-    };
+        .filter(|souls| souls.max_stamina > 0)
+        .map(|souls| souls.stamina as f32 / souls.max_stamina as f32);
+    let predicted = engine
+        .filter(|_| max > 0)
+        .map(|engine| engine.stamina() as f32 / max as f32);
+    let fraction = bar_fraction(predicted, server);
     let mana = self_mana(wrath_view.as_deref(), self_guid.0).filter(|_| on);
     let t = time.elapsed_secs();
     let fill = if t < souls.refused_until {
@@ -1001,7 +1009,27 @@ pub(super) fn drive_hud(
 
 #[cfg(test)]
 mod tests {
-    use super::mana_fraction;
+    use super::{bar_fraction, mana_fraction};
+
+    /// A sprint drains only the prediction (the server never charges it), so the bar must
+    /// follow the lower of the two; the server's pool still shows a charge the client missed.
+    #[test]
+    fn the_stamina_bar_shows_the_lower_of_prediction_and_server() {
+        assert_eq!(
+            bar_fraction(Some(0.4), Some(1.0)),
+            0.4,
+            "a sprint drains the bar"
+        );
+        assert_eq!(
+            bar_fraction(Some(0.9), Some(0.6)),
+            0.6,
+            "a server charge shows"
+        );
+        assert_eq!(bar_fraction(None, Some(0.5)), 0.5);
+        assert_eq!(bar_fraction(Some(0.5), None), 0.5);
+        assert_eq!(bar_fraction(None, None), 0.0);
+        assert_eq!(bar_fraction(Some(1.3), Some(1.2)), 1.0);
+    }
 
     /// The mana line: no pool (a server without the mana feature) hides it; a warrior's pool
     /// reads as a fraction; a value the server has not sent yet, or one past the max during a
