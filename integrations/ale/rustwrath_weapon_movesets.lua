@@ -41,6 +41,7 @@ local STONE = 861000 -- "Moveset Stone"
 local STONE_DISPLAY = 6851 -- a rough grey gem
 local STONE_SPELL = 18282 -- stock "Dummy Spell": gives the item a use; the script stops the cast
 local STONE_PRICE = 500000 -- 50 gold at a vendor
+local STONE_TEXT = "Changes how a wielded weapon swings, and which moves it uses."
 local MENU_ID = 920710
 local NPC_TEXT = 1
 
@@ -166,7 +167,8 @@ local function keyword_type(group, name)
         local give = rule[2][group]
         if give then
             for _, word in ipairs(rule[1]) do
-                if string.find(lower, word, 1, true) then
+                -- At the start of a word: "Spiked" is no pike, "Balanced" no lance.
+                if string.find(lower, "%f[%a]" .. string.gsub(word, "%-", "%%-")) then
                     return give
                 end
             end
@@ -570,6 +572,10 @@ local function confirm(player, p)
     if not row then
         return
     end
+    if row.moveset == p.moveset and row.moves == M.format_moves(p.picks) then
+        say(player, "you changed nothing; the stone is kept.")
+        return
+    end
     player:RemoveItem(STONE, 1)
     row.moveset = p.moveset
     row.moves = M.format_moves(p.picks)
@@ -648,8 +654,22 @@ local function ensure_stone()
             .. " `bonding`, `description`, `Material`, `spellid_1`, `spelltrigger_1`, `spellcharges_1`,"
             .. " `spellcooldown_1`, `spellcategory_1`, `spellcategorycooldown_1`)"
             .. " VALUES (%d, 0, 8, -1, 'Moveset Stone', %d, 3, 1, %d, %d, 0, -1, -1, 1, 0, 20, 0,"
-            .. " 'Use: change how a wielded weapon swings, and choose its moves.', 4, %d, 0, 0, -1, 0, -1)",
-            STONE, STONE_DISPLAY, STONE_PRICE, math.floor(STONE_PRICE / 4), STONE_SPELL))
+            .. " '%s', 4, %d, 0, 0, -1, 0, -1)",
+            STONE, STONE_DISPLAY, STONE_PRICE, math.floor(STONE_PRICE / 4), STONE_TEXT, STONE_SPELL))
+    else
+        -- A row from an earlier version of this script gets the current text, loaded live below.
+        local q = WorldDBQuery("SELECT `description` FROM `item_template` WHERE `entry` = " .. STONE)
+        if q and q:GetString(0) ~= STONE_TEXT then
+            WorldDBQuery(string.format("UPDATE `item_template` SET `description` = '%s' WHERE `entry` = %d",
+                STONE_TEXT, STONE))
+            if type(rw_native_apply) == "function" then
+                local ok, why = rw_native_apply("item_template", STONE)
+                if not ok then
+                    return nil, tostring(why)
+                end
+            end
+            return true
+        end
     end
     if GetItemTemplate(STONE) then
         return true

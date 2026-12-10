@@ -269,6 +269,18 @@ assert(mob.max == 1120, "not twice")
 local regen
 for _, m in ipairs(MODS) do if m.u == opener and m.name == "regen" then regen = m.v end end
 assert(regen == 70, "Heavy Night: regen 70 % (" .. tostring(regen) .. ")")
+-- AutoBalance gives the creature a new pool when the party changes: the tier applies to it again.
+mob.max, mob.health = 2000, 2000
+TICKS[1]()
+assert(mob.max == 2240 and N.base_health[tostring(mob.guid)] == 2000, "rescaled from AutoBalance's pool: " .. mob.max)
+mob.combat = true
+mob.max = 3000
+TICKS[1]()
+assert(mob.max == 3000, "not mid-fight")
+mob.combat = false
+mob.max, mob.health = 1000, 1000
+TICKS[1]()
+assert(mob.max == 1120, "back to the first pool")
 
 -- 7. The meter: an elite corpse is worth 10; a dungeon boss 15; at 100 the Nightlord rises.
 for i = 1, 8 do
@@ -300,9 +312,11 @@ assert(run.meter == 100 and run.nightlord, "the Nightlord rises at 100")
 assert(SPAWNS[1].entry == 330, "the highest-level slain entry that was no dungeon boss: " .. SPAWNS[1].entry)
 local pr = PROMOTES[#PROMOTES]
 assert(pr.t == "boss" and pr.o.no_roam and #pr.o.affixes == 1, "a staying Tyrant with tier 2's affixes")
+assert(math.abs(pr.o.health_mult - 0.6 * 1.12) < 1e-9, "the Nightlord's health: " .. pr.o.health_mult)
 TICKS[1]()
 assert(#SPAWNS == 1, "only one Nightlord")
 
+local lord_dummy = make_creature(999, 1, 1)
 -- 8. A death: 30 s on the timer, back at the entrance after 10 s at half health.
 opener.alive = false
 NOW = NOW + 2000
@@ -310,10 +324,32 @@ TICKS[1]()
 assert(run.penalty == 30000, "the death penalty")
 NOW = NOW + 10000
 TICKS[1]()
-assert(opener.alive and opener.rezzed == 50, "raised at half health")
+assert(opener.alive and opener.rezzed == 0.5, "raised at half health (a fraction)")
 assert(opener.tele[#opener.tele][2] == 500, "at the entrance")
 
--- 9. The Nightlord falls: the real player is paid and climbs; the bot gets nothing.
+-- 8b. A ghost released at once is still brought back; a bot's death costs no time.
+EVENTS.p8(8, lord_dummy, opener)
+opener.alive = false
+opener.map = 0 -- released: the graveyard is outside
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.penalty == 60000, "the kill event counts the death: " .. run.penalty)
+NOW = NOW + 10000
+TICKS[1]()
+assert(opener.alive and opener.map == run.map, "the ghost is raised and brought back in")
+bot.alive = false
+NOW = NOW + 2000
+TICKS[1]()
+assert(run.penalty == 60000, "a bot's death costs no time")
+NOW = NOW + 10000
+TICKS[1]()
+assert(bot.alive and bot.map == run.map, "the bot is raised too")
+
+-- 9. The Nightlord falls while the opener lies dead in the dungeon: still paid and climbs; the bot
+-- gets nothing.
+opener.alive = false
+NOW = NOW + 2000
+TICKS[1]()
 local lord = SPAWNS[1].c
 kill(lord)
 NOW = NOW + 2000
@@ -323,6 +359,9 @@ assert(opener.items[K.SIGIL] == 1, "a Sigil in the cache")
 assert(opener.gear == N.gear_affixes(2) and opener.charm and (opener.cats or 0) >= 2, "the cache")
 assert((bot.items[K.SIGIL] or 0) == 0 and not bot.gear, "the bot gets nothing")
 assert(cx("INSERT INTO `rw_nightfall` .*VALUES %(1, 4,"), "a fast clear: best tier 2 -> 4")
+NOW = NOW + 10000
+TICKS[1]()
+assert(opener.alive, "raised after the clear")
 assert(cx("DELETE FROM `rw_nightfall_run` WHERE `opener` = 1"), "the run row is cleared")
 
 -- 10. A minute later everyone is home and the world is as it was.
@@ -331,6 +370,20 @@ TICKS[1]()
 assert(run.state == "over" and opener.map == 0 and bot.map == 0, "back at the crystal")
 assert(not N.runs[rk] and not N.rules[rk] and not N.damage[rk], "the rules are gone")
 assert(not N.member_of[1] and not N.member_of[2], "free to go again")
+
+-- 10b. A member who left and died elsewhere is not dragged into a dungeon.
+local wanderer = make_player(40, { level = 30 })
+local rw_ = assert(N.open(wanderer, { tier = 1, curses = {}, blessings = {} }))
+TICKS[1]()
+wanderer.map = 0
+wanderer.alive = false
+local tele = #wanderer.tele
+NOW = NOW + 2000
+TICKS[1]()
+NOW = NOW + 12000
+TICKS[1]()
+assert(not wanderer.alive and #wanderer.tele == tele, "not raised into the dungeon")
+N.end_run(rw_)
 
 -- 11. Two runs at once stay apart; one empty for two minutes is abandoned.
 ALIVE, DEAD = {}, {}
@@ -361,6 +414,14 @@ end
 
 -- 13. Sigil drops and the bounty's Sigil; never to a bot.
 local killer = make_player(20)
+-- A bot's kill: its group's leader, a real player on the same map, keeps the Sigil.
+local leaderp = make_player(21)
+local helper = make_player(22, { bot = true })
+local g2 = { GetMembers = function() return { leaderp, helper } end, GetLeaderGUID = function() return leaderp:GetGUID() end }
+leaderp.group, helper.group = g2, g2
+RANDOM = { 0.01 }
+N.on_promoted_kill(helper, "elite")
+assert(leaderp.items[K.SIGIL] == 1 and (helper.items[K.SIGIL] or 0) == 0, "a bot's Sigil goes to its leader")
 RANDOM = { 0.02 }
 N.on_promoted_kill(killer, "elite")
 assert(killer.items[K.SIGIL] == 1, "Dread at 0.02 drops")
@@ -370,6 +431,7 @@ assert(killer.items[K.SIGIL] == 1, "Dread at 0.04 does not")
 RANDOM = { 0.1 }
 N.on_promoted_kill(killer, "boss")
 assert(killer.items[K.SIGIL] == 2, "Tyrant at 0.1 drops")
+bot.group = nil
 N.on_promoted_kill(bot, "boss")
 N.on_bounty_paid(bot)
 assert((bot.items[K.SIGIL] or 0) == 0, "no Sigil for a bot")
