@@ -151,6 +151,23 @@ the one you stand in. The AutoBalance keys are all real (`RewardScaling.Money = 
   Finder teleport is not refused. The Souls strike/bolt increases stack on the harder AutoBalance in
   dungeons: not tuned together yet, needs play.
 
+## Cromi fixes and polish round 1 (2026-12-10)
+
+- Cromi stood on the wanted board's spot (both 3 yd in front of the innkeeper), inside. She now
+  stands on the street beside the moved boards (Stormwind, Orgrimmar; the spots in
+  rustwrath_souls_bounties.lua BOARD_SPOTS) and west of the Legerdemain Lounge (Dalaran).
+- Display 24877 (Chromie's gnome-female character display) draws in RustWrath as hair and shoulder
+  pads, no body, though its baked skin is in common.mpq: a client gap with that character model.
+  She wears 19315 (Nozari's young form, a plain creature model) instead; the template row is changed.
+- The first inn spawns lived on in memory after their rows went (respawn 300 s; the guid lookup and
+  the AI hook missed them). A 15 s sweep around players near the three towns now despawns any Cromi
+  off a spot for a month; it found and removed all three.
+- Proposal events: in a party update, types 1 and 16 also end a proposal as succeeded
+  (`LFGInfo.cpp:1151`), as the reference does.
+- Every native the stock LFD/LFG/minimap code calls exists (38; GetLFGMode and
+  ToggleLFDParentFrame are FrameXML Lua). No Dungeon Finder run is in Server.log yet: the cache
+  payout is unseen in play.
+
 ## Owner checks
 
 1. Open the Dungeon Finder (I / LFD micro button): the Random list shows the level's random

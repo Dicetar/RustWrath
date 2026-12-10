@@ -4131,13 +4131,15 @@ impl WrathWorldView {
     }
 
     /// The signals of one `SMSG_LFG_UPDATE_PLAYER` or `SMSG_LFG_UPDATE_PARTY`
-    /// (`LFGInfo.cpp:1043-1090`): a pending proposal ends when the update leaves the queue or
-    /// requeues, `LFG_PROPOSAL_SUCCEEDED` for update type 10 (group found) and
-    /// `LFG_PROPOSAL_FAILED` otherwise; then `LFG_UPDATE`. Runs before the update's own state.
-    fn signal_lfg_update(&mut self, update_type: u8, joined: bool, queued: bool) {
+    /// (`LFGInfo.cpp:1043-1090`, `1140-1157`): a pending proposal ends when the update leaves the
+    /// queue or requeues, `LFG_PROPOSAL_SUCCEEDED` for update type 10 (group found), and for a
+    /// party update also 1 (leader) and 16 (group disbanded), `LFG_PROPOSAL_FAILED` otherwise;
+    /// then `LFG_UPDATE`. Runs before the update's own state.
+    fn signal_lfg_update(&mut self, update_type: u8, joined: bool, queued: bool, party: bool) {
         if self.lfg_proposal.is_some() && (!joined || queued) {
             self.lfg_proposal = None;
-            self.push_lfg_signal(if update_type == 10 {
+            let succeeded = update_type == 10 || (party && matches!(update_type, 1 | 16));
+            self.push_lfg_signal(if succeeded {
                 "LFG_PROPOSAL_SUCCEEDED"
             } else {
                 "LFG_PROPOSAL_FAILED"
@@ -13097,6 +13099,7 @@ fn wrath_net_drain(
                         update.update_type,
                         update.joined,
                         update.queued.unwrap_or(false),
+                        false,
                     );
                     if !update.joined {
                         view.lfg_queue_status = None;
@@ -13138,6 +13141,7 @@ fn wrath_net_drain(
                         update.update_type,
                         update.joined,
                         update.queued.unwrap_or(false),
+                        true,
                     );
                     if !update.joined {
                         view.lfg_queue_status = None;
@@ -21459,11 +21463,11 @@ mod tests {
             }],
         };
         let mut view = WrathWorldView::default();
-        view.signal_lfg_update(6, true, true);
+        view.signal_lfg_update(5, true, true, false);
         view.apply_lfg_proposal(proposal(7, None));
         view.apply_lfg_proposal(proposal(7, Some(true)));
         // Group found (update type 10): the proposal ends as succeeded.
-        view.signal_lfg_update(10, false, false);
+        view.signal_lfg_update(10, false, false, false);
         assert!(view.lfg_proposal.is_none());
         // A second proposal the player declines fails at once.
         view.apply_lfg_proposal(proposal(8, Some(false)));

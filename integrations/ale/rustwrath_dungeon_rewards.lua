@@ -458,12 +458,34 @@ end
 -- player are judged too. The judged set is cleared each sweep so a stray that survived is tried again.
 local CROMI_SWEEP_MS = 15000
 local CROMI_SWEEP_YARDS = 80
+-- Only players this close to a Cromi spot or a first (inn) spot are swept around: the server's
+-- playerbots elsewhere cost nothing.
+local CROMI_TOWN_YARDS = 150
+local CROMI_OLD_SPOTS = {
+    { map = 0, x = -8866.4, y = 671.0 },
+    { map = 1, x = 1631.2, y = -4438.3 },
+    { map = 571, x = 5849.5, y = 638.0 },
+}
+local function near_cromi_town(player)
+    local map, x, y = player:GetMapId(), player:GetX(), player:GetY()
+    for _, list in ipairs({ CROMI_SPOTS, CROMI_OLD_SPOTS }) do
+        for _, spot in ipairs(list) do
+            if spot.map == map and math.abs(spot.x - x) < CROMI_TOWN_YARDS
+                and math.abs(spot.y - y) < CROMI_TOWN_YARDS then
+                return true
+            end
+        end
+    end
+    return false
+end
 CreateLuaEvent(function()
     local ok, err = pcall(function()
         cromi_judged = {}
         for _, player in ipairs(GetPlayersInWorld() or {}) do
-            for _, creature in ipairs(player:GetCreaturesInRange(CROMI_SWEEP_YARDS, CROMI) or {}) do
-                judge_cromi(creature)
+            if near_cromi_town(player) then
+                for _, creature in ipairs(player:GetCreaturesInRange(CROMI_SWEEP_YARDS, CROMI) or {}) do
+                    judge_cromi(creature)
+                end
             end
         end
     end)
