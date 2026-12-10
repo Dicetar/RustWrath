@@ -3554,7 +3554,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Some(value) => lua.coerce_integer(value)?.unwrap_or(0) - 2000,
                     None => current.1,
                 };
-                let (month, year) = clamp_abs_month(month - 1, year, today_year);
+                let (month, year) = clamp_abs_month(i64::from(month) - 1, year, today_year);
                 let (days, weekday) = month_shape(month, year);
                 let mut out = MultiValue::new();
                 out.push_back(Value::Number((month + 1) as f64));
@@ -3577,7 +3577,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             )?;
             let mut model = lua.app_data_mut::<Model>().expect("model app_data");
             if let Some(calendar) = model.calendar.as_mut() {
-                let (month, year, _, _) = calendar_month(Some(calendar), offset);
+                let (month, year, _, _) = calendar_month(Some(calendar), i64::from(offset));
                 calendar.abs_month = Some((month as i32, year as i32));
             }
             Ok(())
@@ -3608,7 +3608,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                             (i64::from(month), i64::from(year))
                         });
                     let year = year.map_or(current.1, |year| year - 2000);
-                    let (month, year) = clamp_abs_month(month - 1, year, today_year);
+                    let (month, year) = clamp_abs_month(i64::from(month) - 1, year, today_year);
                     calendar.abs_month = Some((month as i32, year as i32));
                 }
                 Ok(())
@@ -3688,7 +3688,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(model.calendar.as_ref().map_or(0, |calendar| {
-                calendar_day_events(calendar, offset, day as usize).len() as i64
+                calendar_day_events(calendar, i64::from(offset), day as usize).len() as i64
             }))
         })?,
     )?;
@@ -3708,7 +3708,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     if day < 0 || index < 0 {
                         return None;
                     }
-                    calendar_day_events(calendar, offset, day as usize)
+                    calendar_day_events(calendar, i64::from(offset), day as usize)
                         .get(index as usize)
                         .copied()
                 });
@@ -3735,7 +3735,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let found = model.calendar.as_ref().is_some_and(|calendar| {
                     day >= 0
                         && index >= 0
-                        && calendar_day_events(calendar, offset, day as usize)
+                        && calendar_day_events(calendar, i64::from(offset), day as usize)
                             .get(index as usize)
                             .is_some()
                 });
@@ -3761,7 +3761,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let model = lua.app_data_ref::<Model>().expect("model app_data");
             Ok(model.calendar.as_ref().map_or(0, |calendar| {
-                calendar_day_events(calendar, offset, day as usize)
+                calendar_day_events(calendar, i64::from(offset), day as usize)
                     .iter()
                     .position(|event| {
                         calendar
@@ -3812,7 +3812,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(calendar) = model.calendar.as_mut() else {
                     return Ok(());
                 };
-                let Some(event) = calendar_day_events(calendar, offset, day as usize)
+                let Some(event) = calendar_day_events(calendar, i64::from(offset), day as usize)
                     .get(index as usize)
                     .map(|event| (*event).clone())
                 else {
