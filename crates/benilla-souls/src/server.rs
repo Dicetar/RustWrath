@@ -659,6 +659,16 @@ pub(crate) enum Hand {
     Off,
 }
 
+impl Hand {
+    /// The hand's word on the wire (`main`, `off`).
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Hand::Main => "main",
+            Hand::Off => "off",
+        }
+    }
+}
+
 /// The hand of hit `index` (from 0) of the kit action `action`. Dual wielding, the left-hand chain
 /// is the off hand, and power stance's paired attacks alternate, the main hand first (an
 /// approximation: the kit does not say which blade each hit is). Otherwise every hit is the main
@@ -759,10 +769,7 @@ impl SoulsLink {
     /// striking windows the skill's clip has: the server takes that many `SKILL_HIT`s, each with
     /// its share of the skill's motion value.
     pub(crate) fn report_skill_start(&mut self, id: u32, hand: Hand, windows: u32) {
-        let hand = match hand {
-            Hand::Main => "main",
-            Hand::Off => "off",
-        };
+        let hand = hand.word();
         let windows = windows.max(1);
         self.outbox
             .push(format!("SKILL_START\t{id}\t{hand}\t{windows}"));
@@ -772,6 +779,7 @@ impl SoulsLink {
     /// (`light` on release, `heavy` on the heavy key). The stance itself sends nothing, so the
     /// cost, cooldown and hit window start at the strike.
     pub(crate) fn report_stance_strike(&mut self, id: u32, hand: Hand, windows: u32, heavy: bool) {
+        let hand = hand.word();
         let windows = windows.max(1);
         let kind = if heavy { "heavy" } else { "light" };
         self.outbox
