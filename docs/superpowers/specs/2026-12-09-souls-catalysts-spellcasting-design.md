@@ -279,6 +279,14 @@ server makes the charged spell's hits deal `CHARGE_DAMAGE` (1.5) times as much f
 `CHARGE_WINDOW_MS` (4 s) after it lands (event 70, matched by the spell). A unit farther than the
 spell's range refuses the cast. These casts no longer show the server's cast bar.
 
+A cast the client refuses says why, as a stock cast does: the red error line and its sound
+(`bolts::show_cast_refusal`): on a cooldown or the global cooldown `ERR_SPELL_COOLDOWN`, short of
+power the stock power key (`ERR_OUT_OF_MANA` and kin), a unit past the reach
+`SPELL_FAILED_OUT_OF_RANGE`, a ground spell with no ground in sight `SPELL_FAILED_LINE_OF_SIGHT`.
+A spell with no missile model of its own flies its school's default bolt (owner, 2026-12-10:
+"for casting spells use default spell projectile"; `bolts::default_missile_spells`). Spell slots
+are not memorized while dead.
+
 `SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
 (the script reads `RWSOULS MODE` itself, read-only).
 

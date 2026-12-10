@@ -115,3 +115,20 @@ the true projectile over a stock cast at the aim point.
   goes out the frame before the cast. Mana for every class and equip load do not touch the cast
   path (an overloaded roll is refused before it can cancel a cast). The Stamina curve reads
   Stamina; the catalyst no longer does.
+
+## ER cast clips and polish rounds (2026-12-10, evening)
+
+- The ER cast motions were `a00` `0500x0` clips: item use (the owner saw eating). Each spell's cast
+  is its own TAE file `a4xx` (pack `c0000_a9x`), `045010` the right hand: Pebble `a401`, Flame
+  Sling `a417`, Lightning Spear `a436`, Cometshard `a402`, Wrath of Gold `a429`, Comet Azur
+  `a407`, Heal `a434_045011`, Flame Grant Me Strength `a431`. Release is the first event 64.
+  Re-baked; the client's `benilla-config/combat/player_anims.bin` is the new bake. f42c97d13.
+- A cast bolt whose spell has no missile flies its school's default (47e74da6a).
+- Round 1 (25fcd9424): no memorizing while dead. Round 2 (41287d536): a client-refused cast
+  shows the stock red error line. Both hot-patched / deployed.
+- Unseen in game: the new motions, the borrowed missiles (stand-in spell ids picked from memory;
+  a school whose candidates have no missile still flies invisibly), charged damage, the refusal
+  lines, the wand wind-up (now 0.4 s to Pebble's release).
+- Gap, not built: no cue when a charge completes (ER glows and rings).
+- Owner's call: "default spell projectile" was read as the missile-less fallback; if plain WoW
+  casting (server missile, no aim or charge) was meant, cast-time spells go back to stock casts.
