@@ -558,7 +558,8 @@ function promote(creature, tier_name, now, opts)
     p.scale = p.scale0 * tier.scale
     creature:SetScale(p.scale)
     local rules = run_rules(creature)
-    local max = math.floor(p.max0 * tier.health * (opts.health_mult or (rules and rules.health_mult) or 1))
+    p.health_mult = tier.health * (opts.health_mult or (rules and rules.health_mult) or 1)
+    local max = math.floor(p.max0 * p.health_mult)
     p.max = max
     creature:SetMaxHealth(max)
     creature:SetHealth(max)
@@ -605,6 +606,22 @@ local function restore(creature, p)
             end
         end)
     end
+end
+
+-- A record from before health_mult was stored (a live reload keeps old records) derives it.
+local function repool(creature, ck, p)
+    local pool = creature:GetMaxHealth()
+    if not pool or pool <= 0 then
+        return
+    end
+    local mult = p.health_mult or (p.max0 > 0 and p.max / p.max0) or K.TIERS[p.tier].health
+    local share = math.max(0, math.min(1, (creature:GetHealth() or pool) / pool))
+    p.health_mult = mult
+    p.max0 = pool
+    p.max = math.floor(pool * mult)
+    creature:SetMaxHealth(p.max)
+    creature:SetHealth(math.max(1, math.floor(p.max * share + 0.5)))
+    trace("%s re-pooled to %d: health %d", ck, pool, p.max)
 end
 
 local function enrage(leader, lck, lp)
@@ -1299,6 +1316,10 @@ local function scan()
             promoted[ck] = nil
             unlink(ck, p, nil, false)
             trace("%s has a new body: promotion dropped", ck)
+        elseif creature:GetMaxHealth() ~= p.max and math.abs((creature:GetScale() or 0) - p.scale) <= 0.01 then
+            -- Same body, new pool: AutoBalance re-pooled it after the party size changed. Put the tier
+            -- back on top of the new pool, keeping the share of health it had.
+            repool(creature, ck, p)
         else
             draw_marks(creature, ck, p, now)
             affix_tick(creature, ck, p, now)
