@@ -218,6 +218,112 @@ fn the_anvil_window_loads() {
     );
 }
 
+/// RustWrath's gossip window takes the stock one's place: a menu with a quest, two `-- Header --`
+/// rows and options opens it (the stock frame stays hidden), headers are listed but not counted,
+/// a click and a number key select the server's own index, a fold hides its rows, a search shows
+/// the matches under their header, and a lone vendor option opens at once as stock does.
+#[test]
+fn the_gossip_window_replaces_the_stock_one() {
+    use benilla_ui::script::{GossipMenu, GossipOptionView, GossipQuestRow};
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("Gossip.xml"))
+        .collect();
+    assert!(ours.is_empty(), "Gossip.xml load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+
+    let option = |label: &str, icon: &str| GossipOptionView {
+        label: label.into(),
+        icon_type: icon.into(),
+    };
+    s.set_gossip(Some(GossipMenu {
+        greeting: "Choose a skill to bind to your blade.".into(),
+        quests: vec![GossipQuestRow {
+            title: "A Blade Unbound".into(),
+            level: 80,
+            active: false,
+            complete: false,
+        }],
+        options: vec![
+            option("-- Strength --", "gossip"),
+            option("Lion's Claw", "trainer"),
+            option("Stamp (Upward Cut)", "trainer"),
+            option("-- Dexterity --", "gossip"),
+            option("|cff00ff00Quickstep|r", "trainer"),
+        ],
+    }));
+    s.fire_event("GOSSIP_SHOW", vec![]);
+    s.resolve();
+    s.tick(0.016);
+    s.resolve();
+    let view = |s: &mut benilla_ui::script::UiScript| -> String {
+        s.eval::<String>("return RustWrathGossip_View()").unwrap()
+    };
+    assert!(
+        s.eval::<bool>("return RustWrathGossipFrame:IsShown() == 1 and not GossipFrame:IsShown()")
+            .unwrap(),
+        "ours opens, the stock frame stays hidden"
+    );
+    assert_eq!(
+        view(&mut s),
+        "4 options\navailable;1;A Blade Unbound\nheader;1;Strength;open\noption;2;Lion's Claw\n\
+         option;3;Stamp (Upward Cut)\nheader;4;Dexterity;open\noption;5;Quickstep"
+    );
+
+    // A click on the list's fourth row (an option under the header) selects slot 3; key 2 is the
+    // second numbered row on screen, Lion's Claw, slot 2; the quest goes by its own list.
+    let _ = s.take_gossip_selects();
+    s.run("RustWrathGossip_ClickRow(4)").unwrap();
+    s.run("RustWrathGossip_Key(2)").unwrap();
+    assert_eq!(s.take_gossip_selects(), vec![3, 2]);
+    s.run("RustWrathGossip_Key(1)").unwrap();
+    assert_eq!(s.take_gossip_quest_selects(), vec![(false, 1)]);
+
+    // A header click folds its rows away; a second unfolds them.
+    s.run("RustWrathGossip_ClickRow(2)").unwrap();
+    assert_eq!(
+        view(&mut s),
+        "4 options\navailable;1;A Blade Unbound\nheader;1;Strength;folded\n\
+         header;4;Dexterity;open\noption;5;Quickstep"
+    );
+    assert!(
+        s.take_gossip_selects().is_empty(),
+        "a header selects nothing"
+    );
+    s.run("RustWrathGossip_ClickRow(2)").unwrap();
+
+    // A search shows the matching rows under their header, colour codes ignored.
+    s.run("RustWrathGossip_SetFilter('QUICK')").unwrap();
+    assert_eq!(
+        view(&mut s),
+        "1 of 4\nheader;4;Dexterity;open\noption;5;Quickstep"
+    );
+    s.run("RustWrathGossip_SetFilter('')").unwrap();
+
+    // A lone vendor option opens at once, as the stock frame does.
+    s.set_gossip(Some(GossipMenu {
+        greeting: "Wares?".into(),
+        quests: Vec::new(),
+        options: vec![option("Let me browse your goods.", "vendor")],
+    }));
+    s.fire_event("GOSSIP_SHOW", vec![]);
+    assert_eq!(s.take_gossip_selects(), vec![1]);
+
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:?}",
+        s.errors()
+    );
+}
+
 /// The test crate window loads without errors, opens on a crate, shows a server listing and
 /// closes when the same crate is used again.
 #[test]
