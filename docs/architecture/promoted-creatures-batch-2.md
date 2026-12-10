@@ -166,7 +166,7 @@ escort), so promotion stays in one place.
   *Builder's call.* A spawn that turns out not hostile or not eligible when the player arrives is
   swapped for a fitting row within 60 yd, and the player is told.
 - Bounties are a Souls feature, as promotion is: the board offers postings only to a player in
-  Souls mode (others see "The board's notices mean nothing to you." and Close), and arrival
+  Souls mode (others are told the bounties are for the Souls path), and arrival
   promotes only for a holder in Souls mode, so a target never fights without its specials.
 - The location text is the zone and subzone of the spawn point (`GetAreaId` on its map, then the
   area's name).
@@ -235,10 +235,23 @@ Builder's calls made while building:
 - **Escorts** are recruited once, at promotion; a re-promotion (a bounty replacing a random
   promotion) keeps the pack. An escort that lost its leader out of a fight follows again.
 - **Boards** are stock gameobject 254 ("Wanted: Chok'Sul", wanted-board model, no quests or
-  spawns), saved once 3 yd in front of twelve town innkeepers (Stormwind, Goldshire, Kharanos,
-  Ironforge, Darnassus, Dolanaar, Orgrimmar, Razor Hill, Bloodhoof Village, Thunder Bluff,
-  Brill, Undercity). No restart was needed. A board that lands in a wall can be moved with
-  `.gob move` or the innkeeper list edited.
+  spawns). No restart was needed. A board that lands in a wall can be moved with `.gob move` or
+  its row in `K.BOARD_SPOTS` edited.
+  - *2026-12-10:* 254's template carries `GO_FLAG_INTERACT_COND` (4) under faction 84, so the
+    client never used it and the board did nothing. Every live board has both cleared (a
+    gameobject AI-update hook, once per object), and the template addon is fixed for the next start.
+  - *2026-12-10:* the boards moved out of the inns to hand-picked spots per town
+    (`K.BOARD_SPOTS`, exported as `RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS`): 3 yd to the right of
+    the inn's mailbox, by a guard post in Darnassus and Undercity, and outside the northwest door in
+    Dolanaar. Each spot carries places for Cromi (Dungeon Finder) and Nightfall's rift crystal along
+    the same line. The first in-inn boards were deleted, and any 254 away from a spot is removed.
+  - The towns are Stormwind, Goldshire, Kharanos, Ironforge, Dolanaar, Darnassus, Orgrimmar,
+    Razor Hill, Bloodhoof Village, Thunder Bluff, Brill and Undercity. There is no board for
+    Outland or Northrend, so above about level 66 a board has nothing to post and says so.
+- **Board text:** the stock header "Jobs/Lost & Found/Wanted:" (npc_text 7274). Outside Souls mode
+  the board says the bounties are for the Souls path. An empty board or bounty page says so.
+- **Kills by a pet or totem** (`PLAYER_EVENT_ON_PET_KILL`, 58) count as the owner's for spoils and
+  bounty pay.
 - **Postings** span the 5-level band, one level under to two over; hostility is a list of
   creature factions in K. A target that turns out friendly is not promoted (no swap); the
   holder abandons it on the board.

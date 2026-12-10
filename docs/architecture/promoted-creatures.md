@@ -17,20 +17,23 @@ into alchemy. The owner handed every other call to the builder (AFK); those call
   swing, so a roaming boss can be seen and avoided (Night's Cavalry). A creature already in a
   fight does not roll (promotion would heal it); it rolls once the fight is over.
 - **What a tier gives.** Body scale x1.15 / x1.3 / x1.5; health x1.5 / x2.5 / x4; stance x1.5 /
-  x2 / x3; blow damage x1.15 / x1.3 / x1.5. Kept modest: Diablo's lesson is that a tougher
-  monster should be one with more moves, not one with mountains of health.
-- **Announcement.** A boss tells nearby Souls players it is there ("A hulking X prowls nearby.").
-- **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat; the
-  loop is laid out the first time it stands near its spawn. It returns home on evade as any
-  creature does, untouched by the loop, and resumes 4 s after getting there. A script reload
-  sends a roamer home.
+  x2 / x3; blow damage x1.05 / x1.15 / x1.3 (trimmed from x1.15 / x1.3 / x1.5 on 2026-12-10, when
+  Souls strikes grew 20 %). Kept modest: Diablo's lesson is that a tougher monster should be one
+  with more moves, not one with mountains of health. When AutoBalance gives a promoted creature a
+  new health pool (the party size changed), the tier is put back on top of it.
+- **Announcement.** A boss tells nearby Souls players it is there ("A hulking storm-wreathed X
+  prowls nearby.", its first affix as a word).
+- **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat, in the
+  open world only: inside a dungeon instance it holds its post. The loop is laid out the first
+  time it stands near its spawn. It returns home on evade as any creature does, untouched by the
+  loop, and resumes 4 s after getting there. A script reload sends a roamer home.
 - **Moves, by category** (Diablo groups monster affixes so bad combinations cannot stack; here a
   creature draws at most one move from each category):
   - gap closer: **leap** (a jump onto the target, then a fast slam) or **charge** (a flat dash,
     then a long thrust); never out of a root, and not across a height gap over 8 yd (leap) or
     3 yd (charge);
   - area: **shockwave** (a slam with +4 yd reach and a long windup);
-  - hold: **grab** (a narrow thrust that, on a hit, stuns 1.5 s and hits for 2x; spell 56
+  - hold: **grab** (a narrow thrust that, on a hit, stuns 1.5 s and hits for 1.7x; spell 56
     "Stun", lifted early).
   Rare: one move. Elite: two moves and one combo. Boss: all categories it can roll and two combos.
 - **Combos.** Strings of 2-4 of the three shapes (sweep, thrust, slam) with 250-500 ms gaps:
