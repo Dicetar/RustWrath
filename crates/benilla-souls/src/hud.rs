@@ -14,6 +14,10 @@
 //! A thin blue mana line sits under the stamina bar while the player has mana (every class has it on
 //! a server with mod-rustwrath's mana feature; weapon skills spend it): [`mana_fraction`].
 //!
+//! A short equip load meter sits under the mana line at the bar's left end ([`LoadMeter`]): the
+//! share of capacity carried, teal while light, sand medium, orange heavy, red overloaded, with
+//! ticks at 30 % and 70 %.
+//!
 //! The weapon skill chip sits at the bar's right end while a weapon with a skill is held
 //! ([`SkillChip`]): blue when ready, grey over the share of its cooldown still to run, red for a
 //! moment after a refused press or while mana is short of its cost.
@@ -116,6 +120,140 @@ fn skill_chip_color(refused: bool, mana_short: bool) -> Color {
         Color::srgb(0.85, 0.15, 0.1)
     } else {
         Color::srgb(0.25, 0.5, 0.95)
+    }
+}
+
+/// The equip load meter under the stamina bar's left end: a dark track, filled to the share of
+/// the capacity carried in the tier's colour, with ticks at the light and heavy thresholds (30 %
+/// and 70 %). Spawned lazily by [`drive_load_meter`] (a live patch adds no startup system), so
+/// not a [`HudPart`]. The server names the percent and the tier in chat when the tier changes.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum LoadMeter {
+    Track,
+    Fill,
+    Tick,
+}
+
+/// The load meter's size, its gap under the mana line, and its tick's overhang, px.
+const LOAD_WIDTH: f32 = 72.0;
+const LOAD_HEIGHT: f32 = 4.0;
+const LOAD_GAP: f32 = 3.0;
+const LOAD_TICK: f32 = 1.0;
+/// The tier thresholds the ticks mark, percent of capacity.
+const LOAD_TICKS: [f32; 2] = [30.0, 70.0];
+
+/// The load meter fill's colour for a tier.
+fn load_color(tier: super::server::LoadTier) -> Color {
+    use super::server::LoadTier;
+    match tier {
+        LoadTier::Light => Color::srgb(0.3, 0.8, 0.75),
+        LoadTier::Medium => Color::srgb(0.8, 0.75, 0.45),
+        LoadTier::Heavy => Color::srgb(0.95, 0.55, 0.15),
+        LoadTier::Overloaded => Color::srgb(0.9, 0.15, 0.1),
+    }
+}
+
+/// Spawn the load meter, hidden; [`drive_load_meter`] shows and fills it.
+fn spawn_load_meter(commands: &mut Commands) {
+    commands
+        .spawn((
+            LoadMeter::Track,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                bottom: Val::Px(BAR_BOTTOM - MANA_GAP - MANA_HEIGHT - LOAD_GAP - LOAD_HEIGHT),
+                width: Val::Px(LOAD_WIDTH),
+                height: Val::Px(LOAD_HEIGHT),
+                margin: UiRect {
+                    left: Val::Px(-BAR_WIDTH / 2.0),
+                    ..default()
+                },
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+            GlobalZIndex(900),
+            Visibility::Hidden,
+        ))
+        .with_children(|track| {
+            track.spawn((
+                LoadMeter::Fill,
+                Node {
+                    width: Val::Percent(0.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(load_color(super::server::LoadTier::Medium)),
+                Visibility::Inherited,
+            ));
+            for at in LOAD_TICKS {
+                track.spawn((
+                    LoadMeter::Tick,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Percent(at),
+                        top: Val::Px(-LOAD_TICK),
+                        width: Val::Px(1.0),
+                        height: Val::Px(LOAD_HEIGHT + 2.0 * LOAD_TICK),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.7)),
+                    Visibility::Inherited,
+                ));
+            }
+        });
+}
+
+/// The equip load meter: shown while the Souls HUD is and the server has sent our load.
+pub(super) fn drive_load_meter(
+    view: Res<CombatModeView>,
+    config: Res<SoulsConfig>,
+    link: Res<SoulsLink>,
+    me: Query<(), With<SelfPlayer>>,
+    mut commands: Commands,
+    mut meter: Query<(&LoadMeter, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    let on = souls_on(&view) && config.features.hud && me.single().is_ok();
+    let load = super::server::equip_load(&link).filter(|_| on);
+    if meter.is_empty() {
+        if load.is_some() {
+            spawn_load_meter(&mut commands);
+        }
+        return;
+    }
+    for (part, mut node, mut color, mut visibility) in &mut meter {
+        match (part, load) {
+            (LoadMeter::Track, None) => {
+                if *visibility != Visibility::Hidden {
+                    *visibility = Visibility::Hidden;
+                }
+            }
+            (LoadMeter::Track, Some(_)) => {
+                if *visibility != Visibility::Visible {
+                    *visibility = Visibility::Visible;
+                }
+            }
+            (LoadMeter::Fill, Some((tier, percent))) => {
+                // An older server sends no percent: the fill stands at the tier's middle.
+                let share = percent.map_or(
+                    match tier {
+                        super::server::LoadTier::Light => 15.0,
+                        super::server::LoadTier::Medium => 50.0,
+                        super::server::LoadTier::Heavy => 85.0,
+                        super::server::LoadTier::Overloaded => 100.0,
+                    },
+                    |percent| (percent as f32).min(100.0),
+                );
+                let width = Val::Percent(share);
+                if node.width != width {
+                    node.width = width;
+                }
+                let want = load_color(tier);
+                if color.0 != want {
+                    color.0 = want;
+                }
+            }
+            _ => {}
+        }
     }
 }
 

@@ -261,6 +261,13 @@ impl ActionEngine {
             .min(self.stamina.config.max);
     }
 
+    /// Take `amount` from the bar (to zero at most), without touching the spend and
+    /// regeneration clocks: a share of the normal regeneration held back, such as the Souls
+    /// client's heavy equip load.
+    pub fn take_stamina(&mut self, amount: u32) {
+        self.stamina.current = self.stamina.current.saturating_sub(amount);
+    }
+
     /// The pinned table.
     pub fn table(&self) -> &ActionTable {
         &self.table

@@ -138,6 +138,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, input::grip_toggle);
     live::run(world, input::grip_stow);
     live::run(world, input::souls_input);
+    live::run(world, server::follow_server_stamina);
     live::run(world, catalyst::cast_slots);
     live::run(world, ranged::ranged_stance);
     live::run(world, ranged::arrow_flight);
@@ -152,6 +153,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, benilla_app::souls::server::strike_impacts);
     live::run(world, targets::hold_clip);
     live::run(world, hud::drive_hud);
+    live::run(world, hud::drive_load_meter);
     // The server-described effects: in any combat mode, they are the world's.
     live::run(world, sfx::receive);
     live::run(world, sfx::draw);
