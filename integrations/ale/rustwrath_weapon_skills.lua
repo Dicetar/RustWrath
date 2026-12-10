@@ -730,7 +730,8 @@ end
 W.charm = charm
 
 -- Returns the physical multiplier, the elemental share of the hit and its school (nil: physical).
--- An elemental attunement's share gains the `attune_<id>` charm's points.
+-- (The `attune_<id>` charm lines no longer add to the share: since 2026-12-10 they raise the
+-- haste effect on spellcasting, in rustwrath_charms.lua.)
 function W.attune_split(player, id)
     local a = W.ATTUNEMENTS[id]
     if not a then return 1, 0, nil end
@@ -741,7 +742,7 @@ function W.attune_split(player, id)
     elseif a.school then
         local r = stat_ratio(player, a.stats[1]) - 0.5
         if r < 0 then r = 0 elseif r > 1 then r = 1 end
-        local share = 0.30 + 0.15 * r + charm(player, "attune_" .. id) / 100
+        local share = 0.30 + 0.15 * r
         if share < 0 then share = 0 elseif share > 1 then share = 1 end
         return 1, share, a.school
     end

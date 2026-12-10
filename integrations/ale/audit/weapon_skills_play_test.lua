@@ -505,8 +505,8 @@ local holy = find(DEALT, function(d) return d.school == 1 end)
 assert(holy and holy.damage == 20, "holy 20: " .. tostring(holy and holy.damage))
 assert(HEALTH == 5200, "healed 2 % of 10000: " .. HEALTH)
 
--- Charms: skill_cost and skill_cooldown points cut the cost and cooldown; attune_<id> adds to
--- an elemental attunement's share.
+-- Charms: skill_cost and skill_cooldown points cut the cost and cooldown; attune_<id> no longer
+-- touches the share (it is the charms script's spell haste effect now).
 fresh()
 ROWS[501] = { skill = 1 }
 local SPECIAL = { skill_cost = 50, skill_cooldown = 25, attune_6 = 10, attune_1 = 10 }
@@ -515,7 +515,7 @@ send("SKILL_START\t1\tmain")
 assert(last_reply() == "SKILL\t1\tOK\t6000", "charmed cooldown: " .. tostring(last_reply()))
 assert(POWER0 == 900 - 44, "charmed cost 44: " .. POWER0)
 local _, share6 = W.attune_split(player, 6)
-assert(math.abs(share6 - 0.40) < 1e-9, "fire share 0.30 + 0.10: " .. share6)
+assert(math.abs(share6 - 0.30) < 1e-9, "fire share ignores attune charms: " .. share6)
 local mult1, share1 = W.attune_split(player, 1)
 assert(mult1 == 1 and share1 == 0, "a schoolless attunement gets nothing")
 -- A charm whose special raises is ignored.
