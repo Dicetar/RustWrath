@@ -17,8 +17,10 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
   Funny-Bones/ELDEN-RING-Combat-Rewrite) writes `src/sim/extracted.rs`. Its bake
   (`tools/bake_anims.py`) writes `assets/player_anims.bin`. Neither reads the skill pack
   `chr/c0000_a9x.anibnd.dcx`, which the owner has unpacked into `er-files`.
-- A skill's TAE file is `a<SwordArtsParam id>` (Lion's Claw is `a100`). Its steps follow the heavy
-  attack's ids:
+- A skill's TAE file is `a(100 + swordArtsTypeNew)`, where swordArtsTypeNew is a u16 at
+  SwordArtsParam offset 0x18 (found by the ash-catalogue session). It equals `a<art>` only for
+  arts 100..125; Blood Blade, 224, is `a172`. The script reads the file from the param. Its steps
+  follow the heavy attack's ids:
   - 30500 is the press (wind-up, charge window, hit), 30501 the hold loop, 30505 the tail an early
     release swaps in, as `Heavy1Charge` → `Heavy1` does for the heavy attack;
   - 30510 and 30515 are the follow-up's;
@@ -45,8 +47,8 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
    donor crate still compiles with the table in place.
 3. **Every kit carries every curated art.** The client picks one by name. Any weapon can then
    play any skill its moveset group allows, with hit windows and blade from that weapon's own
-   behaviour rows and span. There are nine arts × 26 weapon rows × both grips × up to four steps:
-   1,872 steps. Measured: `extracted.rs` grows from 3.2 MB to 7.8 MB, and the extract takes 35 s.
+   behaviour rows and span. There are ten arts × 26 weapon rows × both grips × up to four steps:
+   1,976 steps. `extracted.rs` grows from 3.2 MB to about 8 MB.
 4. **Names.** Kit actions:
    - `Skill<art>` (30500, the press), `Skill<art>Release` (30505, the release tail);
    - `Skill<art>Follow` (30510), `Skill<art>FollowRelease` (30515);
@@ -71,44 +73,41 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 
 ## The arts
 
-The names are the weapons' default skills, which tell us what each art is. 172 is a guess, from
-its motion: 5.3 m forward, moving while held.
+Names are from WitchyBND's Paramdex, through the ash-catalogue session's `er-ashes.json` (in the
+side-session notes folder). Each press's first hit comes at 0.9–1.75 s, and every art has a press
+for all 26 weapon rows and both grips. Measured: 1,976 steps, and the extract takes 37 s.
 
-| art | Elden Ring | Played by |
-|---|---|---|
-| 100 | Lion's Claw | 1 Leaping Strike, 8 Thunder Leap |
-| 101 | Impaling Thrust | 5 Lunge, 7 Frost Lunge |
-| 103 | Spinning Slash | 2 Whirlwind, 11 Venom Sweep |
-| 110 | Wild Strikes | 9 Bloodletting |
-| 113 | the colossal weapon's skill | 12 Earthshaker |
-| 114 | Unsheathe | (spare) |
-| 117 | the torch's skill (a flame sweep) | 6 Flame Slash |
-| 125 | the flail's skill | (spare) |
-| 172 | a running charge (estimate: Charge Forth) | 13 Charging Rush |
+| art | TAE | Elden Ring | Played by |
+|---|---|---|---|
+| 100 | a100 | Lion's Claw | 1 Leaping Strike, 8 Thunder Leap |
+| 101 | a101 | Impaling Thrust | 5 Lunge, 7 Frost Lunge |
+| 103 | a103 | Spinning Slash | 2 Whirlwind |
+| 110 | a110 | Wild Strikes | (spare) |
+| 111 | a111 | Spinning Strikes | 11 Venom Sweep |
+| 113 | a113 | Prelate's Charge | 13 Charging Rush |
+| 114 | a114 | Unsheathe | (spare) |
+| 214 | a163 | Flaming Strike | 6 Flame Slash |
+| 224 | a172 | Blood Blade | 9 Bloodletting |
+| 506 | a215 | Ground Slam | 12 Earthshaker |
 
-The pose skills (3 Bulwark, 4 War Cry, 10 Sacred Blade) keep the `GuardCounter` brace.
+- Thunder Leap stays on Lion's Claw. Lightning Slash (217) is a slash, and the skill is a leap.
+- The pose skills (3 Bulwark, 4 War Cry, 10 Sacred Blade) keep the `GuardCounter` brace. War Cry
+  (651) and Sacred Blade (201) do have clips with hits, but a pose skill sends no `SKILL_HIT`.
+- Ground Slam has one-handed clips only, so the two-handed grip borrows them.
 
 ## Not now (gaps found)
 
-- The arts with no hit: war cries, Quickstep and the other buffs and steps (503, 650, 700, 800).
-  The engine refuses an attack with no hit. A pose skill could play one, once the importer has a
-  "pose" kind.
-- Square Off (115), the halberd's 105 and the greatsword's 106 have empty TAE tables, and their
-  clips live elsewhere.
-- Arts ≥ 1000 (1034, 1041, 1171) have no `a<id>` TAE.
+- Clips for the pose skills. Playing War Cry's clip needs the pose skill to keep its buff and send
+  no hit.
+- Arts with no clips in any unpacked pack: Square Off (115), Charge Forth (105), Stamp (106),
+  Piercing Fang, Giant Hunt, Ice Spear, Storm Assault, Bloody Slash and about 25 more. They are
+  most likely in `chr/c0000_a7x` and `c0000_a8x`, which were never unpacked. That is an owner
+  UXM step; then add the packs to `SKILL_PACK` and the arts to `ARTS`.
+- Arts ≥ 1000: 1034 is `a334` and 1041 is `a341`. Both deal their damage through bullets and have
+  no melee hits. 1171's `a271` does not exist.
 - Follow-ups and holds: the kit has `Skill<art>Follow` and the `…Release` tails, but the skill key
   plays only the full press (no tap/hold choice). The server takes one `SKILL_HIT` per start, so a
   multi-hit art lands once, at the catalogue's motion value.
-- Names of the arts beyond the default skills. The game's text (FMG) is not unpacked.
-- Closer matches. The weapon-skills session named these as nearer to its own picks:
-  - Flaming Strike for Flame Slash;
-  - Lightning Slash for Thunder Leap;
-  - Bloody Slash for Bloodletting;
-  - Ground Slam for Earthshaker;
-  - Barricade Shield, War Cry and Sacred Blade for the three pose skills.
-
-  Their art ids are unknown here. Once they are found, add them to `ARTS` in
-  `scripts/er-skill-arts.py` and to `W.SKILL_ARTS` in the server script.
 
 ## Owner run order
 
