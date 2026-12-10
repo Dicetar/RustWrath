@@ -1036,6 +1036,11 @@ function W.on_start(player, state, fields)
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
             hit = false, hits = hits, hits_left = hits,
             window_ms = K.SKILL_HIT_WINDOW_MS + (hits - 1) * W.SKILL_EXTRA_HIT_MS }
+        if W.MISSILES[id] then
+            -- Nothing to wait for from the client: the missile flies on its own.
+            state.skill.hit = true
+            W.schedule_missile(player, state, id, state.skill)
+        end
     end
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
     trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
@@ -1089,6 +1094,45 @@ function W.area_target(player, u)
     return true
 end
 
+-- Land the skill on `units` (nearest first), each with its cleave share: one hit's worth (`mv`)
+-- at `grip`. SKILL_HIT and the missiles (W.launch_missile) both land here.
+local function land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+    local K = A.K
+    local off = s.hand == "off"
+    local roll = A.weapon_roll(player, off)
+    local bonus = W.mana_bonus(s.spent or 0)
+    local managed = A.managed()
+    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
+        poison = skill.poison }
+    local e = skill.element
+    local heal = 0
+    for i, u in ipairs(units) do
+        local k = tostring(u:GetGUID())
+        local m = managed[k]
+        local riposte = m and m.parried_until and now < m.parried_until or false
+        local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
+        local attack = roll * mv * grip * bonus * counter
+            * (riposte and K.RIPOSTE_MULTIPLIER or 1)
+        if m and m.broken_until and now < m.broken_until then
+            attack = attack * K.BROKEN_MULTIPLIER
+        end
+        local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
+            skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
+        local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
+            share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
+        heal = math.max(heal, tonumber(healed) or 0)
+        if e and u:IsAlive() then
+            if e.dot_ms then
+                start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
+                    * W.BURN_SHARE), e)
+            end
+            if e.slow_ms then start_slow(player, u, e.slow_ms) end
+        end
+    end
+    if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
+    A.unhide(player, state, true)
+end
+
 -- SKILL_HIT <id> <guid,...> <hands>: one hit per striking window the start announced (mv split
 -- evenly over them), inside the window, with the same
 -- weapon still in that hand. Reported units count within the reach (the skill's radius if
@@ -1104,6 +1148,7 @@ function W.on_hit(player, state, fields)
     if not s or s.id ~= id or s.hit or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS) then
         return
     end
+    if W.MISSILES[id] then return end
     s.hits_left = (s.hits_left or 1) - 1
     s.hit = s.hits_left <= 0
     local skill = W.SKILLS[id]
@@ -1154,38 +1199,106 @@ function W.on_hit(player, state, fields)
     end
     local share = A.shares(units, c)
     local grip = (fields[4] == "2" and A.two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
-    local roll = A.weapon_roll(player, off)
-    local bonus = W.mana_bonus(s.spent or 0)
-    local managed = A.managed()
-    local as_skill = { stance = skill.stance, element = skill.element, blood = skill.blood,
-        poison = skill.poison }
-    local e = skill.element
-    local heal = 0
-    for i, u in ipairs(units) do
-        local k = tostring(u:GetGUID())
-        local m = managed[k]
-        local riposte = m and m.parried_until and now < m.parried_until or false
-        local counter = (skill.counter or (m and m.strike)) and K.COUNTER_BONUS or 1
-        local attack = roll * mv * grip * bonus * counter
-            * (riposte and K.RIPOSTE_MULTIPLIER or 1)
-        if m and m.broken_until and now < m.broken_until then
-            attack = attack * K.BROKEN_MULTIPLIER
-        end
-        local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
-            skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
-        local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
-            share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
-        heal = math.max(heal, tonumber(healed) or 0)
-        if e and u:IsAlive() then
-            if e.dot_ms then
-                start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
-                    * W.BURN_SHARE), e)
-            end
-            if e.slow_ms then start_slow(player, u, e.slow_ms) end
+    land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+end
+
+
+-- Missiles -----------------------------------------------------------------------------------
+-- A ranged Ash flies a missile at what it is aimed at and lands the skill on arrival, through the
+-- same path as a SKILL_HIT (attunement, element, stance, crit, status). The missile is a stock
+-- 3.3.5 spell whose only effect is a dummy: it deals nothing, and the client draws it from the
+-- SMSG_SPELL_GO (no core script or condition uses these ids). `pierce` flies through every unit
+-- in the skill's area (its line or cone), nearest first; otherwise it flies at the player's
+-- target when that is in the area, else the nearest. `range` is for a skill with no area.
+W.MISSILES = {
+    [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
+    [37] = { spell = 43571, speed = 38, pierce = true },  -- Ice Spear: Ice Lance's missile
+    [38] = { spell = 40758, speed = 15 },                 -- Glintstone Pebble: a blue bolt
+    [44] = { spell = 73499, speed = 15, pierce = true },  -- Storm Blade: a sonic boom
+    [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
+    [47] = { spell = 36312, speed = 40, range = 25 },     -- Thunderbolt: a lightning bolt
+    [51] = { spell = 73499, speed = 15, pierce = true },  -- Vacuum Slice: a sonic boom
+    [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
+    [54] = { spell = 72313, speed = 25, pierce = true },  -- Blood Blade: blood rain
+    [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
+    [100] = { spell = 45913, speed = 20 },                -- Flame Spear: a fireball
+}
+W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
+W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
+
+-- The units a missile skill flies at, nearest first: unfriendly ones the skill may strike
+-- (W.area_target), inside its area (or `range` and W.MISSILE_ARC), in line of sight.
+function W.missile_targets(player, A, skill, m)
+    local area = skill.area
+    local range = m.range or (area and area[1]) or 20
+    local half_arc = math.rad(area and area[2] or W.MISSILE_ARC) / 2
+    local facing = player:GetO()
+    local list = {}
+    for _, u in ipairs(player:GetUnfriendlyUnitsInRange(range) or {}) do
+        if W.area_target(player, u) and A.centre_distance(player, u) <= range
+            and A.angle_diff(facing, player:GetAngle(u)) <= half_arc then
+            local ok, seen = pcall(function() return player:IsWithinLoS(u) end)
+            if not ok or seen ~= false then list[#list + 1] = u end
         end
     end
-    if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
-    A.unhide(player, state, true)
+    table.sort(list, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
+    if m.pierce or #list <= 1 then return list end
+    local ok, sel = pcall(function() return player:GetSelection() end)
+    local want = ok and sel and tostring(sel:GetGUID()) or nil
+    for _, u in ipairs(list) do
+        if tostring(u:GetGUID()) == want then return { u } end
+    end
+    return { list[1] }
+end
+
+-- Fly skill `id`'s missile now: the same weapon must still be in that hand. Each unit is struck
+-- when the missile reaches it (distance / speed).
+function W.launch_missile(player, state, id, s)
+    local A, S = souls_api()
+    if not A then return end
+    local skill, m = W.SKILLS[id], W.MISSILES[id]
+    local item, row = hand_item(player, s.hand, A.K)
+    if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
+        trace("skill %d missile dropped: the weapon changed", id)
+        return
+    end
+    local units = W.missile_targets(player, A, skill, m)
+    if #units == 0 then
+        trace("%s (%d): the missile found nothing to fly at", skill.name, id)
+        return
+    end
+    local c = A.cleave_of(player, s.hand == "off")
+    local share = A.shares(units, c)
+    local pguid = player:GetGUID()
+    for i, u in ipairs(units) do
+        local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
+        if not ok then trace("missile %d at %s failed: %s", m.spell, tostring(u:GetGUID()), tostring(err)) end
+        local uguid, part = u:GetGUID(), share[i]
+        local flight = math.max(1, math.floor(A.centre_distance(player, u) / m.speed * 1000))
+        CreateLuaEvent(function()
+            local p = GetPlayerByGUID(pguid)
+            local map = p and p:GetMap()
+            local target = map and map:GetWorldObject(uguid)
+            if target and target:IsAlive() then
+                local done, why = pcall(land_units, p, state, A, S, skill, s, { target }, { part },
+                    skill.mv or 0, 1, now_ms())
+                if not done then trace("missile of %s landed badly: %s", skill.key, tostring(why)) end
+            end
+        end, flight, 1)
+    end
+    trace("%s (%d): missile %d at %d unit(s)", skill.name, id, m.spell, #units)
+end
+
+-- Fly the missile W.MISSILE_DELAY_MS after the press, the player found again by guid.
+function W.schedule_missile(player, state, id, s)
+    local pguid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(pguid)
+        if p and p:IsInWorld() and p:IsAlive() then
+            local ok, err = pcall(W.launch_missile, p, state, id, s)
+            if not ok then trace("missile of skill %d failed: %s", id, tostring(err)) end
+        end
+    end, W.MISSILE_DELAY_MS, 1)
 end
 
 -- Rolls ------------------------------------------------------------------------------------
