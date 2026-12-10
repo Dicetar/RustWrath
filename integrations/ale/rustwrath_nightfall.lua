@@ -721,10 +721,12 @@ local function despawn_nightlord(run)
     end
 end
 
+-- Everyone in the dungeon, and a ghost of the run released outside (its corpse lies in a copy about
+-- to be let go), is raised and taken back to where the run was opened.
 local function send_back(run)
     for _, o in ipairs(online(run)) do
         local b = o.m.back
-        if b and (in_run(run, o.player) or run.instance == nil) then
+        if b and (in_run(run, o.player) or run.instance == nil or (run.dead[o.low] and not o.player:IsAlive())) then
             if not o.player:IsAlive() then
                 o.player:ResurrectPlayer(K.RESURRECT_SHARE)
             end

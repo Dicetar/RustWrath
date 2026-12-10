@@ -444,6 +444,20 @@ NOW = NOW + 12000
 TICKS[1]()
 assert(not wanderer.alive and #wanderer.tele == tele, "not raised into the dungeon")
 N.end_run(rw_)
+assert(not wanderer.alive and #wanderer.tele == tele, "nor raised when that run ends")
+
+-- 10c. A ghost of the run released outside when the run ends is raised and taken back.
+local late = make_player(41, { level = 30 })
+local rl = assert(N.open(late, { tier = 1, curses = {}, blessings = {} }))
+TICKS[1]()
+late.alive = false
+NOW = NOW + 2000
+TICKS[1]()
+assert(rl.dead[41], "the death is seen in the dungeon")
+late.map = 0
+local tl = #late.tele
+N.end_run(rl)
+assert(late.alive and #late.tele == tl + 1, "raised and sent back")
 
 -- 11. Two runs at once stay apart; one empty for two minutes is abandoned.
 ALIVE, DEAD = {}, {}
