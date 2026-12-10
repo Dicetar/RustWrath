@@ -72,7 +72,11 @@ local K = {
     LONG_NIGHT_MS = 3 * 60 * 1000,
     DEATH_PENALTY_MS = 30 * 1000,
     RESURRECT_MS = 10 * 1000,
-    RESURRECT_PCT = 50,
+    RESURRECT_SHARE = 0.5, -- ResurrectPlayer takes a fraction of max health (0-1)
+    -- The Nightlord's health on top of the Tyrant's 4x and the tier: dungeon trash is DB elite and
+    -- AutoBalance counts at least 2 players (MinPlayers = 2), so a full 4x elite is a slog solo.
+    NIGHTLORD_HEALTH = 0.6,
+    PLAYER_EVENT_ON_KILLED_BY_CREATURE = 8,
     ABANDON_MS = 2 * 60 * 1000,
     EXIT_MS = 60 * 1000,
     WARN_AT = { 600000, 300000, 120000, 60000 },
@@ -569,7 +573,7 @@ local function send_back(run)
         local b = o.m.back
         if b and (in_run(run, o.player) or run.instance == nil) then
             if not o.player:IsAlive() then
-                o.player:ResurrectPlayer(K.RESURRECT_PCT)
+                o.player:ResurrectPlayer(K.RESURRECT_SHARE)
             end
             o.player:Teleport(b.map, b.x, b.y, b.z, b.o)
         end
@@ -787,21 +791,27 @@ local function keep_mods(run, player)
 end
 
 -- Scales an unpromoted creature the run meets, once; a creature mid-fight waits.
+-- AutoBalance sets a new pool when the party size changes (members arriving or leaving): a creature
+-- whose pool is no longer the one this script set is scaled again from the new one.
 local function scale(run, creature)
     local B = RUSTWRATH_SOULS_BOSSES
     local ck = key(creature:GetGUID())
-    if run.scaled[ck] or (B and B.promoted[ck]) or creature:IsInCombat() then
+    if (B and B.promoted[ck]) or creature:IsInCombat() then
         return
     end
-    if K.SKIP_TYPES[creature:GetCreatureType() or 0] or (creature:GetNPCFlags() or 0) ~= 0 then
-        return
-    end
+    local s = run.scaled[ck]
     local max = creature:GetMaxHealth()
-    run.scaled[ck] = { guid = creature:GetGUID(), max = max }
-    N.base_health[ck] = max
+    if s and max == s.to then
+        return
+    end
+    if not s and (K.SKIP_TYPES[creature:GetCreatureType() or 0] or (creature:GetNPCFlags() or 0) ~= 0) then
+        return
+    end
     local m = N.health_mult(run.tier)
-    if m > 1 then
-        local new = math.floor(max * m)
+    local new = math.floor(max * m)
+    run.scaled[ck] = { guid = creature:GetGUID(), max = max, to = new }
+    N.base_health[ck] = max
+    if new ~= max then
         creature:SetMaxHealth(new)
         creature:SetHealth(new)
     end
@@ -856,7 +866,8 @@ local function raise_nightlord(run)
         affixes = draw(order, N.nightlord_affixes(run.tier), math.random)
     end
     if B and type(B.promote) == "function" then
-        B.promote(c, "boss", { affixes = affixes, health_mult = N.health_mult(run.tier), no_roam = true })
+        B.promote(c, "boss", { affixes = affixes, health_mult = K.NIGHTLORD_HEALTH * N.health_mult(run.tier),
+            no_roam = true })
     end
     run.nightlord = { guid = c:GetGUID(), ck = key(c:GetGUID()), name = c:GetName() }
     warn(run, string.format("Nightlord %s rises!", c:GetName()))
@@ -916,7 +927,8 @@ function N.finish(run, nightlord, now)
     run.state = "done"
     run.exit_at = now + K.EXIT_MS
     for _, o in ipairs(online(run)) do
-        if not o.m.bot and in_run(run, o.player) then
+        -- In the dungeon, or fallen in it (a ghost on its way back still earned the cache).
+        if not o.m.bot and (in_run(run, o.player) or run.dead[o.low]) then
             local old = N.best(o.low)
             local best, beaten = N.climb(old, run.tier, elapsed, limit)
             pay_cache(run, o.player, nightlord, beaten)
@@ -980,6 +992,25 @@ local function tend_creatures(run, player)
     end
 end
 
+-- A death in the run: seen in the dungeon by the tick, or reported there by the kill event (a ghost
+-- released before the tick stands at a graveyard outside). A bot's death costs no time.
+local function died_in_run(run, low, now, player)
+    if run.dead[low] then
+        return
+    end
+    run.dead[low] = now
+    local m = run.members[low]
+    if m and m.bot then
+        return
+    end
+    if run.state == "running" then
+        run.penalty = run.penalty + K.DEATH_PENALTY_MS
+    end
+    say(player, "You fall. The night takes 30 seconds; you rise again at the entrance.")
+end
+
+-- Only those who died in the run are raised and brought back: a member who left and died elsewhere
+-- is not dragged into the dungeon.
 local function tend_deaths(run, o, now)
     local p = o.player
     if p:IsAlive() then
@@ -988,14 +1019,12 @@ local function tend_deaths(run, o, now)
     end
     local at = run.dead[o.low]
     if not at then
-        run.dead[o.low] = now
-        if run.state == "running" then
-            run.penalty = run.penalty + K.DEATH_PENALTY_MS
+        if in_run(run, p) then
+            died_in_run(run, o.low, now, p)
         end
-        say(p, "You fall. The night takes 30 seconds; you rise again at the entrance.")
     elseif now - at >= K.RESURRECT_MS then
         run.dead[o.low] = nil
-        p:ResurrectPlayer(K.RESURRECT_PCT)
+        p:ResurrectPlayer(K.RESURRECT_SHARE)
         p:Teleport(run.door.map, run.door.x, run.door.y, run.door.z, run.door.o)
     end
 end
@@ -1029,9 +1058,7 @@ local function tick_run(run, now)
                 tend_creatures(run, p)
             end
         end
-        if in_run(run, p) or not p:IsAlive() then
-            tend_deaths(run, o, now)
-        end
+        tend_deaths(run, o, now)
     end
     if here == 0 then
         run.away_since = run.away_since or now
@@ -1072,14 +1099,37 @@ end
 
 -- Hooks for the other scripts ------------------------------------------------------------------
 
+-- Who keeps a Sigil a kill drops: the killer, or for a playerbot its group's leader when that is a
+-- real player on the same map (the owner's bots kill most of the Dread and Tyrants).
+local function sigil_keeper(killer)
+    if not is_bot(killer) then
+        return killer
+    end
+    local group = killer:GetGroup()
+    local leader = group and player_of(group:GetLeaderGUID())
+    if leader and not is_bot(leader) and leader:GetMapId() == killer:GetMapId() then
+        return leader
+    end
+    return nil
+end
+
 function N.on_promoted_kill(killer, tier)
-    if not killer or not killer.GetGUIDLow or is_bot(killer) then
+    if not killer or not killer.GetGUIDLow then
         return
     end
     local chance = K.SIGIL_DROP[tier]
-    if chance and math.random() < chance then
-        give_sigil(killer, 1, "Nightfall")
-        say(killer, "|cff9482c9A Nightfall Sigil falls from the corpse.|r")
+    local keeper = chance and sigil_keeper(killer)
+    if keeper and math.random() < chance then
+        give_sigil(keeper, 1, "Nightfall")
+        say(keeper, "|cff9482c9A Nightfall Sigil falls from the corpse.|r")
+    end
+end
+
+-- A member killed in the run's dungeon (event 8): noted even if the ghost is released at once.
+local function on_killed(_, _, killed)
+    local run = killed and member_of[killed:GetGUIDLow()]
+    if run and run.state ~= "over" and in_run(run, killed) then
+        died_in_run(run, killed:GetGUIDLow(), now_ms(), killed)
     end
 end
 
@@ -1276,6 +1326,7 @@ CreateLuaEvent(tick, K.TICK_MS, 0)
 RegisterGameObjectGossipEvent(K.OBELISK, K.GOSSIP_EVENT_ON_HELLO, on_hello)
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILLED_BY_CREATURE, on_killed)
 RegisterServerEvent(K.ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
 PrintInfo(string.format("[nightfall] loaded: %d crystals, %d dungeons, %d cut-short runs refunded",
     #obelisks, #K.DUNGEONS, refunded))

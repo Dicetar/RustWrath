@@ -441,6 +441,12 @@ local function run_rules(creature)
     return rules and rules[creature:GetMapId() .. ":" .. creature:GetInstanceId()] or nil
 end
 
+-- The creature's own max health: an expedition may have scaled it already (its base, or nil).
+local function run_base_health(ck)
+    local N = RUSTWRATH_NIGHTFALL
+    return N and N.base_health and N.base_health[ck] or nil
+end
+
 local function roll_tier(creature)
     local r = math.random()
     local rules = run_rules(creature)
@@ -534,9 +540,7 @@ function promote(creature, tier_name, now, opts)
         tier = tier_name,
         name = creature:GetName(),
         scale0 = creature:GetScale(),
-        -- An expedition may have scaled the creature already: restore to its own pool.
-        max0 = (RUSTWRATH_NIGHTFALL and RUSTWRATH_NIGHTFALL.base_health
-            and RUSTWRATH_NIGHTFALL.base_health[ck]) or creature:GetMaxHealth(),
+        max0 = run_base_health(ck) or creature:GetMaxHealth(),
         windup = tier.windup,
         damage = tier.damage,
         moves = draw_moves(tier.moves),
