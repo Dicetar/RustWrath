@@ -1533,6 +1533,34 @@ mod tests {
         std::array::from_fn(|_| obj(0, 0, 0, 0, ""))
     }
 
+    #[test]
+    fn event_and_daily_templates_keep_their_server_owned_metadata() {
+        let states = crate::world_state::WorldStates::default();
+        let macros = crate::npc_text::MacroContext {
+            subject: None,
+            states: &states,
+        };
+        let tables = RecordTables {
+            titles: None,
+            headers: None,
+            tags: None,
+            macros: &macros,
+            spells: None,
+            factions: None,
+        };
+        for flags in [quest_flags::PARTY_ACCEPT, quest_flags::EXPLORATION] {
+            let mut template = quest_template(50, none());
+            template.flags = flags | 0x1000;
+            template.suggested_players = 3;
+            template.money = -100;
+            let record = record_view(&template, &tables);
+            assert!(record.needs_complete_bit);
+            assert!(record.daily);
+            assert_eq!(record.suggested_players, 3);
+            assert_eq!(record.required_money, 100);
+        }
+    }
+
     /// Quest `quest_id` in group 0, the reference's missing header, so it is row 2. Its level is
     /// its id, so the rows sort in id order (`0x4decd9`), where one level and title would leave
     /// them in `qsort`'s.
