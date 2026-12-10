@@ -1223,6 +1223,7 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
         local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
             share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
         heal = math.max(heal, tonumber(healed) or 0)
+        W.hit_flash(u, skill, fresh)
         if e and u:IsAlive() then
             if e.dot_ms then
                 start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
@@ -1316,17 +1317,17 @@ end
 -- target when that is in the area, else the nearest. `range` is for a skill with no area.
 W.MISSILES = {
     [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
-    [37] = { spell = 43571, speed = 38, pierce = true },  -- Ice Spear: Ice Lance's missile
-    [38] = { spell = 40758, speed = 15 },                 -- Glintstone Pebble: a blue bolt
-    [44] = { spell = 73499, speed = 15, pierce = true },  -- Storm Blade: a sonic boom
+    [37] = { spell = 43613, speed = 40, pierce = true },  -- Ice Spear: a frostbolt missile (Cold Stare)
+    [38] = { spell = 2400, speed = 30 },                  -- Glintstone Pebble: a blue spirit (Transfer Power)
+    [44] = { spell = 45931, speed = 45, pierce = true },  -- Storm Blade: a sonic boom
     [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
-    [47] = { spell = 36312, speed = 40, range = 25 },     -- Thunderbolt: a lightning bolt
-    [51] = { spell = 73499, speed = 15, pierce = true },  -- Vacuum Slice: a sonic boom
+    [47] = { spell = 26639, speed = 30, range = 25 },     -- Thunderbolt: a lightning streak
+    [51] = { spell = 45931, speed = 45, pierce = true },  -- Vacuum Slice: a sonic boom
     [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
-    [54] = { spell = 72313, speed = 25, pierce = true },  -- Blood Blade: blood rain
+    [54] = { spell = 66425, speed = 10, pierce = true },  -- Blood Blade: a red banish orb
     [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
-    [100] = { spell = 45913, speed = 20 },                -- Flame Spear: a fireball
-    [96] = { spell = 36312, speed = 40, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a bolt
+    [100] = { spell = 45101, speed = 40 },                -- Flame Spear: a fire shot
+    [96] = { spell = 26639, speed = 30, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a lightning streak
     -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
     -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
     -- after the press. A skill with no area strikes one unit W.BURST_REACH yards ahead (the
@@ -1376,6 +1377,29 @@ W.VFX = {
 
 W.glow_end = {}   -- [player guid low][aura spell] = ms the latest press's glow ends
 
+-- A skill hit's flash on the unit struck, by the skill's element, else its blood or poison (on the
+-- strike that builds it up). The unit casts a caster-only visual spell on itself (triggered:
+-- nothing else happens). Same rules as W.VFX: dummy effects, no animation, no script in
+-- AzerothCore. A physical skill flashes nothing: its hit is the swing.
+W.HIT_VFX = {
+    [1] = 57771,   -- holy: Holy Nova
+    [2] = 33002,   -- fire: Flame Strike Impact Visual
+    [3] = 34396,   -- nature (lightning): Zap
+    [4] = 32995,   -- frost: Water Elemental Impact Visual
+    [6] = 70509,   -- arcane: Blue Explosion
+    blood = 36599,  -- Bloody Explosion
+    poison = 51929, -- Bloody Explosion (Green)
+}
+
+function W.hit_flash(unit, skill, fresh)
+    local e = skill.element
+    local spell = e and W.HIT_VFX[e.school]
+        or (fresh and skill.blood and W.HIT_VFX.blood)
+        or (fresh and skill.poison and W.HIT_VFX.poison)
+    if not spell then return end
+    pcall(function() unit:CastSpell(unit, spell, true) end)
+end
+
 -- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
 function W.play_vfx(player, id, ms)
     local v = W.VFX[id]
@@ -1413,6 +1437,11 @@ function W.clear_vfx(player)
     for _, v in pairs(W.VFX) do
         if v.aura then pcall(function() player:RemoveAura(v.aura) end) end
     end
+end
+
+-- A script reload drops every pending timer, so a glow would stay forever: clear them on load.
+if type(GetPlayersInWorld) == "function" then
+    for _, p in ipairs(GetPlayersInWorld() or {}) do W.clear_vfx(p) end
 end
 W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
 W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)

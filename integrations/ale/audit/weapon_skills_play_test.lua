@@ -578,7 +578,7 @@ local launch = find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS en
 assert(launch, "the missile is scheduled after the press")
 LUA_EVENTS = {}
 launch.fn()
-assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 43571 and MISSILES_CAST[1].triggered,
+assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == W.MISSILES[37].spell and MISSILES_CAST[1].triggered,
     "Ice Lance's missile at both units in the line: " .. #MISSILES_CAST)
 assert(MISSILES_CAST[1].guid == 777 and MISSILES_CAST[2].guid == 780, "nearest first")
 assert(#DEALT == 0 and #CASTS == 0, "nothing lands before the missile arrives")
@@ -596,7 +596,7 @@ ROWS[501] = { skill = 38 }
 player.GetSelection = function() return MID end
 send("SKILL_START\t38\tmain")
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
-assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 780 and MISSILES_CAST[1].spell == 40758,
+assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 780 and MISSILES_CAST[1].spell == W.MISSILES[38].spell,
     "the pebble flies at the target")
 player.GetSelection = function() return nil end
 fresh()
@@ -650,7 +650,7 @@ LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 96 }
 send("SKILL_START\t96\tmain")
 find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
-assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == 36312, "Blinkbolt's bolt through the line")
+assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == W.MISSILES[96].spell, "Blinkbolt's bolt through the line")
 -- Cragblade (76): its glow lasts the buff and is removed on time; login clears leftovers.
 player.RemoveAura = function(_, id) REMOVED[#REMOVED + 1] = { guid = 42, id = id } end
 fresh()
@@ -721,6 +721,27 @@ assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 990 and MISSILES_CAST[1]
     "the missile flies at the marker")
 assert(#DEALT == 0 and #CASTS == 0, "and strikes nothing")
 for i, u in ipairs(saved_units) do UNITS[i] = u end
+-- Dead: refused, no mana spent.
+fresh()
+ROWS[501] = { skill = 76 }
+player.IsAlive = function() return false end
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply() == "SKILL\t76\tNO\tbusy" and POWER0 == 900, "a dead player's skill is refused free")
+player.IsAlive = function() return true end
+-- A frost skill's hit flashes frost on the unit struck (it casts the visual on itself).
+local FLASHES = {}
+FRONT.CastSpell = function(self, target, spell, triggered)
+    FLASHES[#FLASHES + 1] = { by = self:GetGUID(), on = target:GetGUID(), spell = spell, triggered = triggered }
+end
+fresh()
+LUA_EVENTS, MISSILES_CAST = {}, {}
+ROWS[501] = { skill = 60 }
+send("SKILL_START\t60\tmain")
+find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
+assert(#FLASHES == 1 and FLASHES[1].by == 777 and FLASHES[1].on == 777
+    and FLASHES[1].spell == W.HIT_VFX[4] and FLASHES[1].triggered, "a frost flash on the unit struck")
+FRONT.CastSpell = nil
 -- No cooldowns (the default): a buff again at once is OK with cooldown 0, pays its mana again and
 -- keeps the glow to the second press's end.
 W.COOLDOWNS = false
