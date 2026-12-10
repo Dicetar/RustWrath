@@ -45,7 +45,19 @@ time.
   `D:\WOW\WM_BridgeLab\backups\2026-12-09-batch1`. rw_native verified the new PDB and loaded
   (S01-09 needed no rebuild). Wait for the old process to release `worldserver.exe` before
   copying: the first copy failed on the lock.
-- Waiting for the next batch: S03-01 walk-cast (`patches/core/S03-01-walk-cast.patch`,
-  `patches/mod-ale/S03-01-walk-cast.patch`; dev branches `s03-walkcast` in both clones, worktrees
-  `rw-dev\wt\S03-01-core` and `rw-dev\wt\S03-01-ale`). Not built. Without it the Souls cast keeps
-  the feet planted; with it the server sends `WALKCAST 1` and the client walks while casting.
+- Batch 2 built and deployed 2026-12-10 (owner: 8 compilers, normal priority, no CI wait):
+  `rw/batch2` in both clones = `rw/batch1` + `s02-04-iframe` (which carries S02-02 and S02-03),
+  `s02-05` (core only) and `s03-walkcast`; mod-rustwrath from main (mana for every class, item
+  data, stats, Souls state). The module junction `rw-dev\azerothcore\modules\mod-rustwrath` now
+  points at the worktree `D:\Projects\wow\worktrees\server-batch2`, not `server-batch1`. Build
+  scripts `rw-dev\b2-configure.bat`, `b2-build.bat`, `b2-all.bat` (`/MP8`).
+  - With `/MP8` six mod-playerbots files failed with C1060 (compiler out of heap; free commit was
+    ~11 GB), and the next link failed with LNK1201 on the PDB while a stale `mspdbsrv` held it.
+    Rerunning the build finished the files; stopping our own idle `mspdbsrv` and moving the old
+    PDB aside let the link pass. Prefer `/MP4` when other builds or games are running.
+  - Deploy: `item_instance_data` (S02-02 update `_01`, then the S02-03 `ALTER` `_02`) into the
+    characters DB, `mod_rustwrath.conf(.dist)` into `run\configs\modules`, then the exe and PDB
+    into `run\bin` (old ones kept there as `*.batch1`). Backups: old exe, PDB and a characters
+    dump in `D:\WOW\WM_BridgeLab\backups\2026-12-10-batch2`. Restart: SaveAllPlayers from a
+    temporary Lua script, `Stop-Process`, the WMI Create recipe; port 8095 in ~20 s, 52 Lua
+    scripts executed with no errors, rw_native verified the new PDB and its upserts work.
