@@ -1,0 +1,111 @@
+From 9d232d97c18c62ef26d888cda41acc813a5ba79f Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Thu, 10 Dec 2026 12:44:32 +0100
+Subject: [PATCH] S03-02: a Souls spell bolt's landing cast lands at once
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/server/game/Spells/Spell.cpp | 45 ++++++++++++++++++++++++++++++--
+ src/server/game/Spells/Spell.h   |  8 ++++++
+ 2 files changed, 51 insertions(+), 2 deletions(-)
+
+diff --git a/src/server/game/Spells/Spell.cpp b/src/server/game/Spells/Spell.cpp
+index 82c1431..ea9b071 100644
+--- a/src/server/game/Spells/Spell.cpp
++++ b/src/server/game/Spells/Spell.cpp
+@@ -60,6 +60,7 @@
+ #include "GridNotifiersImpl.h"
+ #include "IVMapMgr.h"
+ #include "VMapMgr2.h"
++#include <map>
+ #include <mutex>
+ #include <unordered_set>
+ 
+@@ -86,6 +87,39 @@ bool HasWalkCast(Unit const* unit)
+     return walkCasters.count(unit->GetGUID().GetCounter()) != 0;
+ }
+ 
++namespace
++{
++    std::mutex landNowLock;
++    // Caster low guid and spell id, to the game time (ms) the mark lapses.
++    std::map<std::pair<ObjectGuid::LowType, uint32>, uint64> landNow;
++    constexpr uint32 LAND_NOW_LIFE_MS = 2000;
++}
++
++void SetLandsAtOnce(ObjectGuid::LowType guid, uint32 spellId, bool on)
++{
++    std::lock_guard<std::mutex> guard(landNowLock);
++    if (on)
++        landNow[{ guid, spellId }] = uint64(GameTime::GetGameTimeMS().count()) + LAND_NOW_LIFE_MS;
++    else
++        landNow.erase({ guid, spellId });
++}
++
++bool LandsAtOnce(Unit const* caster, uint32 spellId)
++{
++    if (!caster || !caster->IsPlayer())
++        return false;
++    std::lock_guard<std::mutex> guard(landNowLock);
++    auto const mark = landNow.find({ caster->GetGUID().GetCounter(), spellId });
++    if (mark == landNow.end())
++        return false;
++    if (mark->second < uint64(GameTime::GetGameTimeMS().count()))
++    {
++        landNow.erase(mark);
++        return false;
++    }
++    return true;
++}
++
+ bool WalkCastMoving(Unit const* unit)
+ {
+     return HasWalkCast(unit) && unit->HasUnitMovementFlag(MOVEMENTFLAG_WALKING)
+@@ -2399,7 +2433,9 @@ void Spell::AddUnitTarget(Unit* target, uint32 effectMask, bool checkIfValid /*=
+ 
+     // Spell have speed - need calculate incoming time
+     // Incoming time is zero for self casts. At least I think so.
+-    if (m_spellInfo->Speed > 0.0f && m_caster != target)
++    // RustWrath S03-02: a Souls bolt's landing cast arrives at once.
++    if (m_spellInfo->Speed > 0.0f && m_caster != target
++        && !(IsTriggered() && LandsAtOnce(m_caster, m_spellInfo->Id)))
+     {
+         // calculate spell incoming interval
+         /// @todo: this is a hack
+@@ -3966,8 +4002,13 @@ void Spell::_cast(bool skipCheck)
+         }
+     }
+ 
++    // RustWrath S03-02: a Souls bolt's landing cast is handled at once, and its mark is used up.
++    bool const landsNow = IsTriggered() && LandsAtOnce(m_caster, m_spellInfo->Id);
++    if (landsNow)
++        SetLandsAtOnce(m_caster->GetGUID().GetCounter(), m_spellInfo->Id, false);
++
+     // Okay, everything is prepared. Now we need to distinguish between immediate and evented delayed spells
+-    if ((m_spellInfo->Speed > 0.0f && !m_spellInfo->IsChanneled())/* xinef: we dont need this || m_spellInfo->Id == 14157*/)
++    if ((m_spellInfo->Speed > 0.0f && !m_spellInfo->IsChanneled() && !landsNow)/* xinef: we dont need this || m_spellInfo->Id == 14157*/)
+     {
+         // Remove used for cast item if need (it can be already nullptr after TakeReagents call
+         // in case delayed spell remove item at cast delay start
+diff --git a/src/server/game/Spells/Spell.h b/src/server/game/Spells/Spell.h
+index d784293..35a4d58 100644
+--- a/src/server/game/Spells/Spell.h
++++ b/src/server/game/Spells/Spell.h
+@@ -302,6 +302,14 @@ AC_GAME_API bool HasWalkCast(Unit const* unit);
+ /// Whether `unit` walks on the ground under a walk-cast (the exemption all checks share).
+ AC_GAME_API bool WalkCastMoving(Unit const* unit);
+ 
++// RustWrath S03-02: a Souls spell bolt's landing cast. The client flew the bolt and saw it strike;
++// the triggered cast that lands it must not fly again from the caster. A caster and spell marked
++// here (Unit:CastSpellLanded) land their next triggered cast of that spell at once: no missile
++// delay, immediate handling. The mark is used up by that cast, or lapses after 2 seconds. A
++// file-static map, so no struct layout changes.
++AC_GAME_API void SetLandsAtOnce(ObjectGuid::LowType guid, uint32 spellId, bool on);
++AC_GAME_API bool LandsAtOnce(Unit const* caster, uint32 spellId);
++
+ class Spell
+ {
+     friend void Unit::SetCurrentCastedSpell(Spell* pSpell);
+-- 
+2.41.0.windows.3
+

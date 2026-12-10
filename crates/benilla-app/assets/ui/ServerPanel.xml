@@ -114,7 +114,12 @@
         scroll.offset = 0
         scroll:EnableMouseWheel(true)
         scroll:SetScript("OnMouseWheel", function(_, delta)
-            BenillaFauxScrollFrame_OnMouseWheel(scroll, delta or arg1)
+            -- One row a notch. The 1.12 kit (`ScrollTemplates.xml`) is not in the Wrath layer, so
+            -- the bar is stepped here; its OnValueChanged scrolls and renders.
+            local bar = getglobal("RustWrathServerPanelScrollScrollBar")
+            if bar then
+                bar:SetValue(bar:GetValue() - (delta or arg1 or 0) * ROW_H)
+            end
         end)
         scroll:SetScript("OnVerticalScroll", function(_, offset)
             offset = offset or arg1
@@ -128,7 +133,7 @@
 
         local rows = {}
         for i = 1, ROWS do
-            local b = CreateFrame("Button", "RustWrathServerPanelRow" .. i, scroll)
+            local b = CreateFrame("Button", "RustWrathServerPanelRow" .. i, frame) -- not the scroll frame: FauxScrollFrame_Update hides it when every row fits
             b:SetWidth(WIDTH - 80)
             b:SetHeight(ROW_H)
             b:SetPoint("TOPLEFT", scroll, "TOPLEFT", 0, -(i - 1) * ROW_H)

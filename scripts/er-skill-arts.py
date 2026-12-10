@@ -30,6 +30,12 @@ import param  # noqa: E402  (the donor's)
 # The pack that holds the skill TAE files' clips (a100..a2xx).
 SKILL_PACK = "c0000_a9x"
 
+# The catalyst's cast motions (`a00` 50000 + 10 * Magic.param refType, in the base pack
+# c0000_a00_hi), which `crates/benilla-souls/src/catalyst.rs` plays as its ER_* clips: Glintstone
+# Pebble, Flame Sling, Lightning Spear, Glintstone Cometshard, Wrath of Gold, Comet Azur, Heal and
+# Flame, Grant Me Strength. Baked with the skill clips, as `a000_<id>`.
+CAST_CLIPS = (50010, 50170, 50360, 50020, 50290, 50070, 50340, 50310)
+
 # The arts every kit carries, by SwordArtsParam id: every art the server's skill catalogue names
 # (`er_art = <id>` and `W.SKILL_ARTS` in integrations/ale/rustwrath_weapon_skills.lua), so any
 # weapon can play any skill its moveset group allows. An art with no TAE file, no clip or no hit
@@ -296,6 +302,7 @@ def run_bake():
         wanted = donor_wanted(src, gathered)
         src_holder["src"] = src
         extra = [(file, anim_id) for *_rest, file, anim_id in gather_skills(src)]
+        extra += [("a00", anim_id) for anim_id in CAST_CLIPS if src.hkx_name("a00", anim_id)]
         return list(dict.fromkeys(wanted + extra))
 
     bake_anims.wanted_clips = wanted_clips

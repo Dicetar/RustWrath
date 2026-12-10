@@ -246,6 +246,37 @@
         greeting:SetJustifyH("LEFT")
         greeting:SetJustifyV("TOP")
 
+        -- A greeting past GREETING_MAX characters is cut at a word, so the list keeps its room;
+        -- hovering it shows the whole text.
+        local GREETING_MAX = 320
+        local greeting_full = ""
+        local greeting_hover = CreateFrame("Frame", nil, frame)
+        greeting_hover:SetPoint("TOPLEFT", greeting, "TOPLEFT", 0, 0)
+        greeting_hover:SetPoint("BOTTOMRIGHT", greeting, "BOTTOMRIGHT", 0, 0)
+        greeting_hover:EnableMouse(true)
+        greeting_hover:SetScript("OnEnter", function()
+            if greeting_full == greeting:GetText() then
+                return
+            end
+            GameTooltip:SetOwner(greeting_hover, "ANCHOR_RIGHT")
+            GameTooltip:SetText(greeting_full, 1, 1, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        greeting_hover:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+
+        local function set_greeting(text)
+            greeting_full = text or ""
+            local shown = greeting_full
+            if string.len(shown) > GREETING_MAX then
+                local cut = string.sub(shown, 1, GREETING_MAX)
+                cut = string.match(cut, "^(.*)%s") or cut
+                shown = cut .. " " .. DIM .. "(more)|r"
+            end
+            greeting:SetText(shown)
+        end
+
         local search = CreateFrame("EditBox", "RustWrathGossipSearch", frame, "InputBoxTemplate")
         search:SetAutoFocus(false)
         search:SetWidth(190)
@@ -332,6 +363,7 @@
                 area = S.height - 160
             end
             local fit = math.max(1, math.floor(area / h))
+            M.fit = fit
             local mem = Mem[M.key]
             local folded = mem and mem.folded or {}
             FauxScrollFrame_Update(scroll, #list, fit, h)
@@ -364,7 +396,9 @@
                         b.icon:Hide()
                     else
                         local label = e.label
-                        if M.dead[e.kind .. e.index] then
+                        if pending and pending.entry == e then
+                            label = label .. DIM .. " ...|r"
+                        elseif M.dead[e.kind .. e.index] then
                             label = label .. " " .. RED .. "(no response)|r"
                         end
                         b.text:SetText(label)
@@ -406,10 +440,12 @@
             end
         end
 
-        scroll:EnableMouseWheel(true)
-        scroll:SetScript("OnMouseWheel", function(_, delta)
+        -- The wheel anywhere over the window: the stock FauxScrollFrame_Update hides the scroll
+        -- frame itself when every row fits, and the rows sit over it.
+        frame:EnableMouseWheel(true)
+        frame:SetScript("OnMouseWheel", function(_, delta)
             delta = delta or arg1 or 0
-            local top = math.max(0, #M.list - 1)
+            local top = math.max(0, #M.list - (M.fit or 1))
             local offset = (scroll.offset or 0) - delta * 3
             if offset < 0 then offset = 0 end
             if offset > top then offset = top end
@@ -555,7 +591,7 @@
             else
                 portrait:Hide()
             end
-            greeting:SetText(GetGossipText() or "")
+            set_greeting(GetGossipText() or "")
             apply_look()
             scroll_to(mem.offset or 0)
             RustWrathGossip_Render()
@@ -630,7 +666,12 @@
             if string.sub(ev or "", 1, 5) == "UNIT_" and unit ~= "player" then
                 return
             end
-            pending = nil
+            if pending then
+                pending = nil
+                if frame:IsShown() then
+                    RustWrathGossip_Render() -- the row's "..." goes
+                end
+            end
         end)
         watch:SetScript("OnUpdate", function()
             if not pending or GetTime() - pending.t < RESPONSE_WAIT then
@@ -671,6 +712,10 @@
                 SelectGossipActiveQuest(e.index)
             else
                 SelectGossipOption(e.index)
+            end
+            -- Still waiting (no answer inside the call): the row shows "..." until one comes.
+            if pending and frame:IsShown() then
+                RustWrathGossip_Render()
             end
             return true
         end

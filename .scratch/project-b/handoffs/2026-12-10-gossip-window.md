@@ -69,3 +69,20 @@ Built as planned (items 1-3). Deviations from the design note:
   one), and `ServerPanel.xml`'s mouse wheel calls `BenillaFauxScrollFrame_OnMouseWheel`, which is
   nil there: wheeling over a server panel raises a script error.
 - Buff tooltips show placeholder text instead of time remaining (owner report).
+
+## Polish pass (feat/gossip-polish)
+
+- Gossip window: the wheel scrolls from anywhere over the window (stock `FauxScrollFrame_Update`
+  hides the scroll frame when every row fits, so a wheel handler on it alone goes dead), and stops
+  at the last full page; a clicked row shows `...` until an answer comes (another unit's cast no
+  longer counts as one); a greeting over 320 characters is cut at a word with `(more)` and shows
+  in full on hover, so the list keeps its room.
+- `ServerPanel.xml`, two Wrath bugs from "Found in passing": the wheel called
+  `BenillaFauxScrollFrame_OnMouseWheel`, nil on Wrath (`ScrollTemplates.xml` is 1.12-only), and now
+  steps the bar one row a notch itself; its rows were children of the scroll frame, which
+  `FauxScrollFrame_Update` hides when every row fits, so a short panel drew no rows. They are now
+  children of the window, anchored as before.
+- Checks: both files compile as Lua 5.1 (lupa) and parse as XML; the stubbed run gives the same
+  views as before, plus `...` while waiting and its removal on a chat answer. No Cargo; not seen
+  in game.
+- CI 48523573190 (main 5fdf67340, this pass merged): compiles; tests pass (benilla-app; the gossip window test is data-gated, so skipped there).

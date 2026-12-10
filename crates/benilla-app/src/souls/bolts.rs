@@ -643,7 +643,38 @@ pub struct SpellBoltData<'w> {
     items: Res<'w, crate::items::Items>,
 }
 
+/// What a spell is, as far as choosing the body's cast motion goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpellCastShape {
+    /// `School`: 0 physical, 1 holy, 2 fire, 3 nature, 4 frost, 5 shadow, 6 arcane.
+    pub school: u32,
+    /// An effect heals (`SPELL_EFFECT_HEAL` 10, `HEAL_MAX_HEALTH` 67, `HEAL_PCT` 136).
+    pub heals: bool,
+    /// An effect's target starts at the caster (`TARGET_SRC_CASTER` 22): an area around it.
+    pub around_caster: bool,
+    /// A channel (`AttributesEx` `0x4` or `0x40`).
+    pub channel: bool,
+}
+
+impl SpellCastShape {
+    /// The shape of the `Spell.dbc` row `def`.
+    pub fn of(def: &benilla_formats::SpellDisplay) -> Self {
+        Self {
+            school: def.school,
+            heals: def.effects.iter().any(|e| matches!(e, 10 | 67 | 136)),
+            around_caster: def.effect_implicit_target_a.contains(&22),
+            channel: def.attributes_ex & 0x44 != 0,
+        }
+    }
+}
+
 impl SpellBoltData<'_> {
+    /// `spell_id`'s shape; `None` with no spell data.
+    pub fn shape(&self, spell_id: u32) -> Option<SpellCastShape> {
+        let spells = self.spells.as_deref()?;
+        Some(SpellCastShape::of(spells.catalog.get(spell_id)?))
+    }
+
     /// `spell_id`'s numbers for the player whose fields are `me`; `None` with no spell data.
     pub fn numbers(&self, me: &crate::net::ObjectStore, spell_id: u32) -> Option<SpellBoltNumbers> {
         let spells = self.spells.as_deref()?;
@@ -728,6 +759,88 @@ pub(crate) fn take_spell_bolt_go(caster: Entity, spell_id: u32) -> bool {
             .position(|note| note.caster == caster.to_bits() && note.spell == spell_id);
         at.map(|at| list.remove(at)).is_some()
     })
+}
+
+/// An edge of a Souls spell bolt's cast, which no server packet marks (the server hears of the
+/// bolt only once it is loosed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpellBoltEdge {
+    /// The cast time begins: the spell's precast kit (its hold clip, sound loop and hand
+    /// effects) plays on the caster, as a stock `SMSG_SPELL_START` plays it.
+    Start,
+    /// The bolt is loosed: the precast ends; [`fly_spell_bolt`] plays the cast kit.
+    Release,
+    /// A roll or the catalyst put away ended the cast: the precast ends with nothing loosed.
+    Cancel,
+}
+
+/// Play `caster`'s spell bolt cast edge `edge` for `spell_id` (owner, 2026-12-10: the cast time
+/// needs its animation and sound).
+pub fn spell_bolt_edge(
+    commands: &mut Commands,
+    caster: Entity,
+    spell_id: u32,
+    edge: SpellBoltEdge,
+) {
+    use crate::creature_anim::{CastEvent, CastEventKind, PlaySeq};
+    commands.queue(move |world: &mut World| {
+        let seq = world
+            .get_resource_mut::<PlaySeq>()
+            .map_or(0, |mut seq| seq.next());
+        world.write_message(CastEvent {
+            entity: caster,
+            spell_id,
+            kind: match edge {
+                SpellBoltEdge::Start => CastEventKind::Start,
+                SpellBoltEdge::Release => CastEventKind::Reap,
+                SpellBoltEdge::Cancel => CastEventKind::Fail,
+            },
+            cast_flags: 0,
+            item_cast: false,
+            seq,
+        });
+    });
+}
+
+/// Play spell `spell_id`'s impact (its impact kit: effect and sound) at the point `at`, where its
+/// bolt struck scenery (owner, 2026-12-10). It plays on a bare carrier there, as
+/// [`shot_puff_at`]'s flashes do, the carriers freed in turn.
+pub fn spell_impact_at(commands: &mut Commands, at: Vec3, spell_id: u32) {
+    use crate::creature_anim::{CastEvent, CastEventKind, PlaySeq};
+    if spell_id == 0 || !at.is_finite() {
+        return;
+    }
+    commands.queue(move |world: &mut World| {
+        let carrier = world
+            .spawn((
+                Transform::from_translation(at),
+                GlobalTransform::from_translation(at),
+            ))
+            .id();
+        let mut carriers = crate::live::var(SHOT_PUFF_CARRIERS, Vec::<Entity>::new());
+        carriers.push(carrier);
+        while carriers.len() > SHOT_PUFF_KEEP {
+            let old = carriers.remove(0);
+            if let Ok(entity) = world.get_entity_mut(old) {
+                entity.despawn();
+            }
+        }
+        crate::live::set_var(SHOT_PUFF_CARRIERS, carriers);
+        let seq = world
+            .get_resource_mut::<PlaySeq>()
+            .map_or(0, |mut seq| seq.next());
+        world.write_message(CastEvent {
+            entity: carrier,
+            spell_id,
+            kind: CastEventKind::Impact {
+                weapon_visual: None,
+                wound: false,
+            },
+            cast_flags: 0,
+            item_cast: false,
+            seq,
+        });
+    });
 }
 
 /// Fly `shooter`'s spell `spell_id` as a bolt with no unit to home on (owner, 2026-12-10): the

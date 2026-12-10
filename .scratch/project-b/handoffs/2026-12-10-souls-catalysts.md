@@ -62,12 +62,24 @@ the true projectile over a stock cast at the aim point.
   landing cast's GO is noted so it flies no second missile (`bolts::take_spell_bolt_go`).
 - Server (`rustwrath_souls_catalysts.lua`): `FREE` checks and charges (ModifyPower,
   AddSpellCooldown); `HIT` casts the spell triggered on the struck enemy. Lua tests: 35 pass.
+- Owner follow-up (same day): the landing cast lands at once with S03-02
+  (`integrations/server/patches/{core,mod-ale}/S03-02-bolt-lands-at-once.patch`, dev branches
+  `s03-landnow` from `rw/batch2`; not built, for the next batch); the Lua uses
+  `Unit:CastSpellLanded` when it exists. The cast time plays the spell's precast kit (clip, sound
+  loop, hand effects) through a synthetic `CastEvent` Start, reaped at release, failed on a
+  roll; a bolt striking scenery plays the spell's impact kit on a carrier there.
+- Owner follow-up: "Character cast animations must be from ER". Every catalyst cast plays an ER
+  cast motion's upper body over the ER locomotion (`catalyst::er_cast_clip`, `ErCast`,
+  `retarget::drive_retarget`'s cast layer): Pebble, Flame Sling, Lightning Spear, Cometshard,
+  Wrath of Gold, Comet Azur, Heal, Flame Grant Me Strength (`a000_0500x0`; table and frames in
+  `catalyst.rs`, measured from the TAE). The owner re-runs `python scripts/er-skill-arts.py bake`
+  (it now adds `CAST_CLIPS`) and rebuilds; until then the stock cast clip plays. The WoW precast
+  kit's sound and hand effects stay. Local only (peers see the stock cast).
 - Rough: the client is trusted on the cost and cooldown numbers (the server Lua cannot read them).
-  The landing cast still waits its own flight time from the caster (distance over the spell's
-  speed), so the damage lands a little after the bolt strikes; an instant-hit triggered cast
-  needs a C++ batch. No precast pose or sound during the bolt's cast time and no cast bar. A
-  bolt striking scenery just ends (no impact effect there). Spells with no missile model fly
-  nothing visible. None of it seen in game; needs a client rebuild.
+  No cast bar during a bolt's cast time. Spells with speed 0 and no missile model (Smite, Shadow
+  Word: Pain, Corruption, Fire Blast, Mind Blast, Moonfire, the Shocks, Immolate, Curse of
+  Agony, Exorcism, Starfire, Chain Lightning, Icy Touch, Fear) fly nothing visible at 30 yd/s.
+  None of it seen in game; needs a client rebuild.
 
 ## Polish pass (2026-12-10, after batch 2)
 
