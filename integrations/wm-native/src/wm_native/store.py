@@ -370,6 +370,11 @@ class ObservationStore:
             state = "valid"
             if max(clock_skew_ms, export_skew_ms) > self._max_future_skew_ms:
                 state = "stale"
+            elif age_ms > self._max_age_ms:
+                # Freshness is measured from the source observation time, not from receipt or
+                # repeated export: an observation older than the configured age is hidden even
+                # while the source health is still current.
+                state = "stale"
             elif self._source_health is None:
                 state = "stale"
             elif self._source_health.state != "in_world":

@@ -1,5 +1,7 @@
 # 17 — WM consumes native state with fallback
 
+**Status (2026-12-10):** the runtime/context source gap is closed on `fix/17-runtime-context-tests`: `ObservationStore.status_for` now enforces its configured `max_age_ms`, so an expired snapshot is stale and falls back, with focused runtime/context-adapter tests. WM-project lifecycle tests and real receiver-to-context evidence remain owner work.
+
 **Status (2026-12-04 audit):** Partly done — `integrations/wm-native/src/wm_native/{receiver,store,runtime,context_adapter}.py` and the consumer contract exist, but the WM service does not start the receiver or inject the loader into its context/fallback lifecycle; there is no context-read evidence.
 
 **Status (2026-12-07 revalidation):** RustWrath source half is already on `origin/main` at `d73ca9fec`: one runtime lifecycle, native-first context adapter, DB fallback, health/shutdown handling, and all three existing context call sites. This branch records the precise wm-project verification/integration handoff; that repository remains separately dirty and was not edited. Focused WM tests and real receiver-to-context evidence remain owner work.
