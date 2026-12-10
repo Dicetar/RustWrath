@@ -646,6 +646,14 @@ local function pay(player, b)
     if catalysts and type(catalysts.give_stone) == "function" then
         catalysts.give_stone(player)
     end
+    -- A Nightfall Sigil with every paid bounty (rustwrath_nightfall.lua).
+    local nightfall = RUSTWRATH_NIGHTFALL
+    if nightfall and type(nightfall.on_bounty_paid) == "function" then
+        local ok, err = pcall(nightfall.on_bounty_paid, player)
+        if not ok then
+            trace("nightfall bounty hook failed: %s", tostring(err))
+        end
+    end
 end
 
 local function in_group(killer, player)

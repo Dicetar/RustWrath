@@ -451,6 +451,15 @@ pub struct WrathLfgState {
     pub boot_vote_local: Option<bool>,
     /// Whether a `SMSG_LFG_PLAYER_INFO` reply has landed; the reference's `m_valid`.
     pub player_lock_valid: bool,
+    /// The dungeons ticked in the specific-dungeon list (the reference's `lfdSelectedDungeons`
+    /// CVar array, `SetLFGDungeonEnabled`).
+    pub enabled_dungeons: std::collections::BTreeSet<u32>,
+    /// The collapsed list headers by group id (`lfdCollapsedHeaders`, `SetLFGHeaderCollapsed`).
+    pub collapsed_headers: std::collections::BTreeSet<u32>,
+    /// `SMSG_GROUP_LIST`'s LFG tail (`CGPartyInfo::m_lfgSlot`, `m_playerLFGFlags`): the party's
+    /// Dungeon Finder slot (0 outside an LFG group) and its state byte (`0x2` the dungeon is done).
+    pub group_slot: u32,
+    pub group_status: u8,
 }
 
 /// `CGItem_C::ItemPurchaseData` (`Item_C.h`), one refundable purchase's cost as
@@ -1199,6 +1208,9 @@ pub(crate) struct Model {
     pub(crate) who_to_ui: bool,
     /// `LFGDungeons.dbc`, pushed by the app.
     pub(crate) lfg_dungeons: Vec<super::lfg::LfgDungeon>,
+    /// `LFGDungeonGroup.dbc` and `LFGDungeonExpansion.dbc`, pushed by the app.
+    pub(crate) lfg_dungeon_groups: Vec<super::lfg::LfgDungeonGroup>,
+    pub(crate) lfg_dungeon_expansions: Vec<super::lfg::LfgDungeonExpansion>,
     /// The client-local LFG slot words (`[0xbc70a0]`) and comment (`[0xbc6e98]`, 0x80 bytes) that
     /// `SetLookingForGroup` writes and `GetLookingForGroup` reads; the reference's slots stay 0.
     pub(crate) lfg_slots: [u32; 3],
@@ -2473,6 +2485,8 @@ impl Model {
             social: social::SocialState::default(),
             who_to_ui: false,
             lfg_dungeons: Vec::new(),
+            lfg_dungeon_groups: Vec::new(),
+            lfg_dungeon_expansions: Vec::new(),
             lfg_slots: [0; 3],
             lfg_comment: String::new(),
             guild: guild::GuildState::default(),

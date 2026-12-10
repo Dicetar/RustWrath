@@ -611,6 +611,7 @@ pub(crate) fn feed(
                 .collect()
         });
         script.set_wrath_lfg_party_lock(party_lock);
+        script.set_wrath_lfg_group_slot(world.lfg_group_slot, world.lfg_group_status);
         let player_lock = world
             .lfg_player_info
             .as_ref()
@@ -1479,6 +1480,7 @@ mod tests {
             max_level: 28,
             kind: 1,
             side: -1,
+            ..Default::default()
         }
     }
 

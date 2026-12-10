@@ -39,6 +39,10 @@
 //! - **Alchemy.** `AURA <regen|guard|poise> <percent> <ms>` sets a brew's modifier of our stamina
 //!   regen, guarded-hit stamina cost or full poise for a while ([`SoulsLink::aura`]); the input
 //!   system applies them.
+//! - **Equip load.** `LOAD <score> <percent> <tier>` ([`LoadTier`], [`equip_load`]): the score
+//!   picks the roll's rows and distance (`combat_kit::roll_load`), the tier its pace
+//!   ([`ROLL_SPEED`]), the stamina regen's share and, overloaded, refuses the roll and the
+//!   sprint. The predicted bar follows the server's pool ([`follow_server_stamina`]).
 //!
 //! Everything resets the frame the mode or the switch is off.
 
@@ -380,6 +384,114 @@ impl Eye {
     }
 }
 
+/// The live-store names of the equip load the server's `LOAD` carries after the roll score
+/// (`LOAD <score> <percent> <tier>`): the share of capacity carried, percent (`u32`), and the
+/// tier ([`LoadTier`] as `u32`). The store, not [`Inbound::Load`] or a [`SoulsLink`] field, so
+/// both stay in the shape the running client holds. Read through [`equip_load`].
+const LOAD_PERCENT: &str = "souls.load.percent";
+const LOAD_TIER: &str = "souls.load.tier";
+
+/// The equip load tier (owner 2026-12-10, Elden Ring's): the share of the capacity carried sets
+/// the roll and the stamina regen. Light under 30 %: the fast, long roll, regen +50 %. Medium to
+/// 70 %: the roll as before. Heavy to 100 %: the slow, short fat roll, regen -20 %. Overloaded
+/// past it: no roll and a slow walk (the server slows the run), regen -20 %.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LoadTier {
+    Light = 1,
+    Medium = 2,
+    Heavy = 3,
+    Overloaded = 4,
+}
+
+impl LoadTier {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "light" => Self::Light,
+            "medium" => Self::Medium,
+            "heavy" => Self::Heavy,
+            "overloaded" => Self::Overloaded,
+            _ => return None,
+        })
+    }
+
+    fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            1 => Self::Light,
+            2 => Self::Medium,
+            3 => Self::Heavy,
+            4 => Self::Overloaded,
+            _ => return None,
+        })
+    }
+
+    /// The tier an older server's bare roll score falls in (its bands: 0-6 light, 7-26 medium,
+    /// 27 and up heavy; it has no overloaded).
+    fn of_score(score: u8) -> Self {
+        match score {
+            0..=6 => Self::Light,
+            7..=26 => Self::Medium,
+            _ => Self::Heavy,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Medium => "Medium",
+            Self::Heavy => "Heavy",
+            Self::Overloaded => "Overloaded",
+        }
+    }
+
+    /// The stamina regen, times normal, as the server tunes it for this tier.
+    pub(crate) fn regen(self) -> f32 {
+        match self {
+            Self::Light => 1.5,
+            Self::Medium => 1.0,
+            Self::Heavy | Self::Overloaded => 0.8,
+        }
+    }
+
+    /// The roll's playback speed, per-mille of the authored (`combat_playback` reads it as
+    /// `souls.roll_speed` while a dodge runs). The heavy fat roll plays slower, so it is slow as
+    /// well as short (`combat_kit::roll_load`'s distance). The light roll keeps the authored
+    /// pace: its speed is its distance (twice ER's in the same time), and a quicker clock would
+    /// shorten its i-frames, which are meant to be the longest.
+    pub(crate) fn roll_speed(self) -> u32 {
+        match self {
+            Self::Light | Self::Medium | Self::Overloaded => 1000,
+            Self::Heavy => 800,
+        }
+    }
+}
+
+/// The live-store name of the roll's playback speed, per-mille (`u32`), read by
+/// `combat_playback::advance_playback` while a dodge is the running action.
+pub(crate) const ROLL_SPEED: &str = "souls.roll_speed";
+
+/// Records a `LOAD` line's percent and tier (absent from an older server's: the tier is then the
+/// score's band).
+fn record_load(score: u8, percent: Option<u32>, tier: Option<LoadTier>) {
+    let tier = tier.unwrap_or(LoadTier::of_score(score));
+    benilla_app::live::set_var(LOAD_PERCENT, percent);
+    benilla_app::live::set_var(LOAD_TIER, tier as u32);
+    benilla_app::live::set_var(ROLL_SPEED, tier.roll_speed());
+}
+
+/// Our equip load as the server last sent it, `(tier, percent)`; `None` before a `LOAD` (or once
+/// the link reset).
+pub(crate) fn equip_load(link: &SoulsLink) -> Option<(LoadTier, Option<u32>)> {
+    let score = link.load?;
+    let tier = LoadTier::from_code(benilla_app::live::var(LOAD_TIER, 0_u32))
+        .unwrap_or(LoadTier::of_score(score));
+    Some((tier, benilla_app::live::var(LOAD_PERCENT, None::<u32>)))
+}
+
+/// Whether we are overloaded: no roll, no sprint.
+pub(crate) fn overloaded(link: &SoulsLink) -> bool {
+    equip_load(link).is_some_and(|(tier, _)| tier == LoadTier::Overloaded)
+}
+
 fn parse(body: &str) -> Option<Inbound> {
     let mut fields = body.split('\t');
     let verb = fields.next()?;
@@ -415,7 +527,13 @@ fn parse(body: &str) -> Option<Inbound> {
             player: next()?.parse().ok()?,
             action: next()?.to_owned(),
         },
-        "LOAD" => Inbound::Load(next()?.parse::<u32>().ok()?.min(255) as u8),
+        "LOAD" => {
+            let score = next()?.parse::<u32>().ok()?.min(255) as u8;
+            let percent = next().and_then(|percent| percent.parse::<u32>().ok());
+            let tier = next().and_then(LoadTier::parse);
+            record_load(score, percent, tier);
+            Inbound::Load(score)
+        }
         "EYE" => Inbound::Eye(Eye::parse(next()?, next()?, next()?)?),
         "SNEAK" => Inbound::Sneak(next()?.parse().ok()?),
         "POISE" => Inbound::Poise {
@@ -1044,13 +1162,15 @@ pub(super) fn drive_link(
                 }
             }
             Inbound::Load(score) => {
-                if link.load != Some(score) {
+                let changed = link.load != Some(score);
+                link.load = Some(score);
+                if changed {
                     info!(
-                        "souls link: equipment load {score}: {:?}",
+                        "souls link: equip load {:?} (roll score {score}): {:?}",
+                        equip_load(&link),
                         crate::combat_kit::roll_load(Some(score))
                     );
                 }
-                link.load = Some(score);
             }
             Inbound::Eye(eye) => {
                 if link.eye.map(|old| old.mode) != Some(eye.mode) {
@@ -1317,6 +1437,64 @@ pub(super) fn drive_link(
     }
 }
 
+/// The share of the bar the prediction may stray from the server's pool before it is pulled
+/// back to it, and for how long, seconds (a roll the server has not counted yet is a short gap).
+const FOLLOW_GAP: f32 = 0.15;
+const FOLLOW_AFTER_SECONDS: f32 = 0.6;
+/// The live-store name of when the prediction first strayed past [`FOLLOW_GAP`] (`Option<f32>`,
+/// app seconds).
+const FOLLOW_STRAYED_AT: &str = "souls.stamina.strayed_at";
+
+/// The predicted stamina follows the server's (S02-04's `RWROW souls` row), which is the
+/// authority: its max grows with the Stamina stat and its regen with the equip load, neither of
+/// which the kit's own bar knows. The two count in different points, so the shares are
+/// compared; idle and strayed past [`FOLLOW_GAP`] for [`FOLLOW_AFTER_SECONDS`], the prediction
+/// takes the server's share. `[live]` `stamina_follows_server` (on) turns it off.
+pub(super) fn follow_server_stamina(
+    time: Res<Time>,
+    view: Res<CombatModeView>,
+    config: Res<SoulsConfig>,
+    self_guid: Res<SelfGuid>,
+    profiles: Res<CombatProfiles>,
+    mut playback: ResMut<CombatPlaybackState>,
+    mut link: ResMut<SoulsLink>,
+) {
+    let t = time.elapsed_secs();
+    let server = self_guid
+        .0
+        .and_then(crate::rw_souls::get)
+        .filter(|souls| souls.max_stamina > 0);
+    let max = profiles.stamina.map_or(0, |stamina| stamina.max);
+    let follows = souls_on(&view) && config.live_flag("stamina_follows_server", true);
+    let (Some(server), Some(engine), true, true) =
+        (server, playback.engine.as_mut(), max > 0, follows)
+    else {
+        benilla_app::live::set_var(FOLLOW_STRAYED_AT, None::<f32>);
+        return;
+    };
+    let want = (server.stamina as f32 / server.max_stamina as f32).clamp(0.0, 1.0);
+    let have = engine.stamina() as f32 / max as f32;
+    if (want - have).abs() < FOLLOW_GAP || engine.active().is_some() {
+        benilla_app::live::set_var(FOLLOW_STRAYED_AT, None::<f32>);
+        return;
+    }
+    let strayed_at = benilla_app::live::var(FOLLOW_STRAYED_AT, None::<f32>).unwrap_or(t);
+    benilla_app::live::set_var(FOLLOW_STRAYED_AT, Some(strayed_at));
+    if t - strayed_at < FOLLOW_AFTER_SECONDS {
+        return;
+    }
+    let target = (want * max as f32).round() as u32;
+    let bar = engine.stamina();
+    if target > bar {
+        engine.add_stamina(target - bar);
+    } else {
+        engine.take_stamina(bar - target);
+    }
+    // Not a regeneration: the regen top-up must not scale it.
+    link.regen_seen = Some(engine.stamina());
+    benilla_app::live::set_var(FOLLOW_STRAYED_AT, None::<f32>);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1560,6 +1738,32 @@ mod tests {
                 "SKILL_HIT\t6\t5\t1".to_owned(),
             ]
         );
+    }
+
+    /// `LOAD <score> <percent> <tier>` keeps the score for the roll and records the equip load;
+    /// an older server's bare score still gives a tier, from its band.
+    #[test]
+    fn the_equip_load_line_carries_its_tier_and_percent() {
+        let link = SoulsLink {
+            load: Some(40),
+            ..Default::default()
+        };
+        assert_eq!(parse("LOAD\t40\t103\toverloaded"), Some(Inbound::Load(40)));
+        assert_eq!(equip_load(&link), Some((LoadTier::Overloaded, Some(103))));
+        assert!(overloaded(&link));
+        assert_eq!(benilla_app::live::var(ROLL_SPEED, 0_u32), 1000);
+        assert_eq!(parse("LOAD\t30\t80\theavy"), Some(Inbound::Load(30)));
+        assert_eq!(benilla_app::live::var(ROLL_SPEED, 0_u32), 800);
+        assert_eq!(parse("LOAD\t11"), Some(Inbound::Load(11)));
+        let link = SoulsLink {
+            load: Some(11),
+            ..Default::default()
+        };
+        assert_eq!(equip_load(&link), Some((LoadTier::Medium, None)));
+        assert!(!overloaded(&link));
+        assert_eq!(equip_load(&SoulsLink::default()), None, "no LOAD yet");
+        assert_eq!(LoadTier::of_score(6), LoadTier::Light);
+        assert_eq!(LoadTier::of_score(27), LoadTier::Heavy);
     }
 
     #[test]

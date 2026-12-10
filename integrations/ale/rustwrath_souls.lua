@@ -32,7 +32,8 @@ Client -> server
                                 the weapon's pace and may land once (see on_loose)
   ARROW <guid> <head 0|1> [id]   an unguided arrow struck that unit: the loosed shot of that id
                                 (with none, the oldest) lands on it now (see on_arrow)
-  SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>
+  SWING <action>                 relayed to Souls players nearby as SWING <guid> <action>; a
+                                dodge's start is also the core's roll (RWSouls.on_action)
   VERDICT <id> <hit|guard|parry|dodge|miss> [age ms]   the client's judgement of strike <id>;
                                 a parry carries how long the blow sat inside its 65 % window
   SKILL_START <skill id> <main|off> [windows]   the weapon skill of that hand's weapon starts
@@ -60,7 +61,10 @@ Server -> client
                                 stamina cost or poise, in percent of normal, for <ms>; 100 or
                                 0 ms ends it (see "Alchemy hooks")
   REFUSED <reason>              the server's Souls state refused a roll or a hit (its stamina
-                                pool, attack window or i-frame window): the stamina bar flashes
+                                pool, attack window or i-frame window, or an overloaded roll):
+                                the stamina bar flashes
+  LOAD <score> <percent> <tier> the equip load (RWSouls.equip_load): the older roll score, the
+                                share of capacity carried and light|medium|heavy|overloaded
   POISEBREAK                    the server's poise buffer broke
   SKILL <id> OK <cooldown ms>   a SKILL_START was accepted: mana spent, cooldown started
   SKILL <id> NO <mana|cooldown|weapon|busy>   refused (with a notification line); nothing spent
@@ -116,13 +120,9 @@ K.ITEM_CLASS_ARMOR = 4
 K.INVTYPE_2HWEAPON = 17
 K.ARMOR_SUBCLASS_SHIELD = 6
 K.SLOT_RANGED = 17
--- The equipment load the client picks its roll tier from: head, shoulders, chest, waist, legs,
--- feet, wrists, hands score their armour type (cloth 1, leather 2, mail 3, plate 4)...
+-- The armour slots (head, shoulders, chest, waist, legs, feet, wrists, hands) the stealth's armour
+-- weight counts. The equip load (the roll tier) is RWSouls.equip_load below.
 K.LOAD_ARMOR_SLOTS = { 0, 2, 4, 5, 6, 7, 8, 9 }
-K.LOAD_BY_ARMOR = { [1] = 1, [2] = 2, [3] = 3, [4] = 4 }
--- ...each hand its weapon (mace 2, axe 1, a two-hander 1 more; a shield 1), the ranged slot a gun 1.
-K.LOAD_BY_WEAPON = { [0] = 1, [1] = 1, [4] = 2, [5] = 2 }
-K.WEAPON_SUBCLASS_GUN = 3
 K.EMOTE_ONESHOT_WOUND = 33
 K.EMOTE_ONESHOT_WOUND_CRITICAL = 34
 K.EMOTE_STATE_NONE = 0
@@ -256,21 +256,159 @@ function RWSouls.max_stamina_for(player)
     return math.floor(K.STAMINA_CURVE_BASE
         + K.STAMINA_CURVE_RANGE * (1 - math.exp(-sta / K.STAMINA_CURVE_SCALE)) + 0.5)
 end
-RWSouls._stamina_pushed = RWSouls._stamina_pushed or {}
-local stamina_pushed = RWSouls._stamina_pushed
+
+-- Equip load (owner 2026-12-10), Elden Ring style: what is worn and held weighs something, the
+-- character carries up to a capacity that grows with Stamina (ER's Endurance), and the share
+-- carried sets the roll and the stamina regen:
+--   light       under 30 %    the fast, long roll, the longest i-frames, regen +50 %
+--   medium      30-70 %       the roll as before, regen as before
+--   heavy       70-100 %      the slow, short fat roll, fewer i-frames, regen -20 %
+--   overloaded  over 100 %    no roll, a slow walk (no sprint), regen -20 %
+-- Weights are ER-like units. Armour: a chest piece weighs its material's figure, every other
+-- slot a share of it by size; a full set of cloth weighs ~9, leather ~22, mail ~31, plate ~45.
+-- Back 0.5; neck, rings, trinkets nothing. Tuned so that at level 80 (~1000 Stamina) a caster
+-- in cloth is light (~20 %), leather and mail wearers medium (~38 % and ~60 % with their usual
+-- weapons), full plate with a two-hander or a shield heavy (~75-82 %). Only plate with two
+-- two-handed maces (Titan's Grip) and a gun reaches 100 %, so overloaded stays rare.
+K.EQUIP_BY_ARMOR = { [1] = 2, [2] = 5, [3] = 7, [4] = 10 }  -- cloth, leather, mail, plate chest
+-- Equipment slot -> its share of a chest's weight.
+K.EQUIP_ARMOR_SLOTS = {
+    [0] = 0.55,  -- head
+    [2] = 0.55,  -- shoulders
+    [4] = 1.0,   -- chest
+    [5] = 0.35,  -- waist
+    [6] = 0.8,   -- legs
+    [7] = 0.5,   -- feet
+    [8] = 0.3,   -- wrists
+    [9] = 0.4,   -- hands
+}
+K.EQUIP_BACK_SLOT = 14
+K.EQUIP_BACK = 0.5
+K.EQUIP_SHIELD = 6               -- a shield (armour subclass 6) in the off hand
+K.EQUIP_HELD = 0.5               -- anything else held in the off hand (a tome, an orb)
+-- A weapon's weight by subclass (main hand, off hand, ranged slot alike).
+K.EQUIP_BY_WEAPON = {
+    [0] = 4.5,   -- 1H axe
+    [1] = 9,     -- 2H axe
+    [2] = 3,     -- bow
+    [3] = 4,     -- gun
+    [4] = 4.5,   -- 1H mace
+    [5] = 10,    -- 2H mace
+    [6] = 8,     -- polearm
+    [7] = 3.5,   -- 1H sword
+    [8] = 9,     -- 2H sword
+    [10] = 4,    -- staff
+    [13] = 2,    -- fist weapon
+    [14] = 1,    -- miscellaneous
+    [15] = 1.5,  -- dagger
+    [16] = 0.5,  -- thrown
+    [17] = 7,    -- spear
+    [18] = 5,    -- crossbow
+    [19] = 0.5,  -- wand
+    [20] = 1,    -- fishing pole
+}
+K.EQUIP_WEAPON_OTHER = 3         -- a weapon subclass not listed
+-- Capacity: 58 + 28 * (1 - e^(-Stamina/2000)), the max stamina curve's shape. ~60 while levelling,
+-- ~69 at a fresh level 80, ~76 in raid gear (~2000), ~80 at ~3000: more Stamina carries more.
+K.EQUIP_CAPACITY_BASE = 58
+K.EQUIP_CAPACITY_RANGE = 28
+K.EQUIP_CAPACITY_SCALE = 2000
+K.EQUIP_LIGHT_MAX = 30           -- percent: under this light
+K.EQUIP_MEDIUM_MAX = 70          -- up to this medium
+K.EQUIP_HEAVY_MAX = 100          -- up to this heavy, over it overloaded
+-- Per tier: stamina regen times RWSouls.TUNING's, the roll's i-frames (ms) and its cost. An
+-- overloaded roll costs more than any pool holds (the core clamps it to 100000), so the core's
+-- StartRoll refuses it: the roll-refused flag without a rebuild.
+K.EQUIP_TIERS = {
+    light = { regen = 1.5, iframe_ms = 700, roll_cost = 25 },
+    medium = { regen = 1.0, iframe_ms = 600, roll_cost = 25 },
+    heavy = { regen = 0.8, iframe_ms = 450, roll_cost = 30 },
+    overloaded = { regen = 0.8, iframe_ms = 0, roll_cost = 100000 },
+}
+-- Overloaded, the run is this share of the run speed (ER's overloaded walk; a walk is ~0.36).
+K.OVERLOAD_RATE = 0.4
+K.EQUIP_TIER_NAMES = { light = "light", medium = "medium", heavy = "heavy", overloaded = "OVERLOADED" }
+K.EQUIP_TIER_NOTES = {
+    light = ": fast roll, stamina regen +50%",
+    medium = "",
+    heavy = ": slow fat roll, stamina regen -20%",
+    overloaded = ": no roll, slow walk, stamina regen -20%",
+}
+
+function RWSouls.equip_item_weight(item, offhand)
+    local class, subclass = item:GetClass(), item:GetSubClass()
+    if class == K.ITEM_CLASS_WEAPON then
+        return K.EQUIP_BY_WEAPON[subclass] or K.EQUIP_WEAPON_OTHER
+    end
+    if class == K.ITEM_CLASS_ARMOR and offhand then
+        return subclass == K.ARMOR_SUBCLASS_SHIELD and K.EQUIP_SHIELD or K.EQUIP_HELD
+    end
+    return 0
+end
+
+-- The player's equip load: { weight, capacity, percent (whole), tier }.
+function RWSouls.equip_load(player)
+    local weight = 0
+    for slot, share in pairs(K.EQUIP_ARMOR_SLOTS) do
+        local item = player:GetEquippedItemBySlot(slot)
+        if item and item:GetClass() == K.ITEM_CLASS_ARMOR then
+            weight = weight + (K.EQUIP_BY_ARMOR[item:GetSubClass()] or 0) * share
+        end
+    end
+    if player:GetEquippedItemBySlot(K.EQUIP_BACK_SLOT) then
+        weight = weight + K.EQUIP_BACK
+    end
+    for _, slot in ipairs({ K.SLOT_MAINHAND, K.SLOT_OFFHAND, K.SLOT_RANGED }) do
+        local item = player:GetEquippedItemBySlot(slot)
+        if item then
+            weight = weight + RWSouls.equip_item_weight(item, slot == K.SLOT_OFFHAND)
+        end
+    end
+    local sta = (player.GetStat and player:GetStat(2)) or 0
+    if sta < 0 then sta = 0 end
+    local capacity = K.EQUIP_CAPACITY_BASE
+        + K.EQUIP_CAPACITY_RANGE * (1 - math.exp(-sta / K.EQUIP_CAPACITY_SCALE))
+    local percent = math.floor(100 * weight / capacity + 0.5)
+    local tier
+    if percent < K.EQUIP_LIGHT_MAX then
+        tier = "light"
+    elseif percent <= K.EQUIP_MEDIUM_MAX then
+        tier = "medium"
+    elseif percent <= K.EQUIP_HEAVY_MAX then
+        tier = "heavy"
+    else
+        tier = "overloaded"
+    end
+    return { weight = weight, capacity = capacity, percent = percent, tier = tier }
+end
+
+-- The tuning pushed to the core for this player: RWSouls.TUNING, the Stamina-curve max stamina
+-- and the equip load tier's regen, i-frames and roll cost.
+function RWSouls.tuning_for(player)
+    local tuning = {}
+    for name, value in pairs(RWSouls.TUNING) do tuning[name] = value end
+    tuning.max_stamina = RWSouls.max_stamina_for(player)
+    local load = RWSouls.equip_load(player)
+    local tier = K.EQUIP_TIERS[load.tier]
+    tuning.regen_per_second = math.floor(RWSouls.TUNING.regen_per_second * tier.regen + 0.5)
+    tuning.iframe_ms = tier.iframe_ms
+    tuning.roll_cost = tier.roll_cost
+    return tuning, load
+end
+
+-- What was last pushed, by guid low: "<max stamina> <tier>".
+RWSouls._tuning_pushed = RWSouls._tuning_pushed or {}
 function RWSouls.set_tuning(player)
     if player.SetRWSoulsTuning then
-        local tuning = {}
-        for name, value in pairs(RWSouls.TUNING) do tuning[name] = value end
-        tuning.max_stamina = RWSouls.max_stamina_for(player)
-        stamina_pushed[tostring(player:GetGUIDLow())] = tuning.max_stamina
+        local tuning, load = RWSouls.tuning_for(player)
+        RWSouls._tuning_pushed[tostring(player:GetGUIDLow())] = tuning.max_stamina .. " " .. load.tier
         player:SetRWSoulsTuning(tuning)
     end
 end
--- Re-push when gear, buffs or a level change move the curve's answer.
+-- Re-push when gear, buffs or a level change move the stamina curve or the equip load tier.
 function RWSouls.refresh_stamina(player)
-    local want = RWSouls.max_stamina_for(player)
-    if stamina_pushed[tostring(player:GetGUIDLow())] ~= want then
+    local want = RWSouls.max_stamina_for(player) .. " " .. RWSouls.equip_load(player).tier
+    if RWSouls._tuning_pushed[tostring(player:GetGUIDLow())] ~= want then
         RWSouls.set_tuning(player)
     end
 end
@@ -728,9 +866,12 @@ local function restore_speed(player, state)
     restore_back(player, state)
 end
 
--- The stance's run-rate factor: a roll's own rate, a sprint's (a crouched one only a run's), the
--- crouch's, else 1.
+-- The stance's run-rate factor: overloaded a slow walk whatever the stance (no roll, no sprint),
+-- else a roll's own rate, a sprint's (a crouched one only a run's), the crouch's, else 1.
 local function stance_factor(state)
+    if state.overloaded then
+        return K.OVERLOAD_RATE
+    end
     if state.roll then
         return state.roll
     end
@@ -752,8 +893,8 @@ local function apply_speed(player, state)
         state.sprint_rate = natural_rate(player, state)
     end
     player:SetSpeed(K.MOVE_RUN, state.sprint_rate * factor, true)
-    -- A roll back carries as fast as one forward.
-    if state.roll then
+    -- A roll back carries as fast as one forward; overloaded, walking back is as slow as forward.
+    if state.roll or state.overloaded then
         if not state.back_rate then
             state.back_rate = player:GetSpeed(K.MOVE_RUN_BACK) / K.BASE_RUN_BACK_SPEED
         end
@@ -1938,39 +2079,45 @@ end
 
 local on_critical
 
--- The equipment load score (0-44): the client's roll tier and distance.
-local function load_of(player)
-    local load = 0
-    for _, slot in ipairs(K.LOAD_ARMOR_SLOTS) do
-        local item = player:GetEquippedItemBySlot(slot)
-        if item and item:GetClass() == K.ITEM_CLASS_ARMOR then
-            load = load + (K.LOAD_BY_ARMOR[item:GetSubClass()] or 0)
-        end
+-- The roll score an older client picks its roll from (its `LOAD <score>`: 0-6 the light roll,
+-- 7-26 the medium, 27-37 the heavy, each farther the lower it is), drawn from the tier and the
+-- percent so an unrebuilt client already rolls by the equip load. Overloaded is past the heavy
+-- band; the server refuses that roll.
+function RWSouls.load_score(load)
+    local p = load.percent
+    if load.tier == "light" then
+        return math.floor(6 * p / K.EQUIP_LIGHT_MAX + 0.5)
+    elseif load.tier == "medium" then
+        return 7 + math.floor(19 * (p - K.EQUIP_LIGHT_MAX) / (K.EQUIP_MEDIUM_MAX - K.EQUIP_LIGHT_MAX) + 0.5)
+    elseif load.tier == "heavy" then
+        return 27 + math.floor(10 * (p - K.EQUIP_MEDIUM_MAX) / (K.EQUIP_HEAVY_MAX - K.EQUIP_MEDIUM_MAX) + 0.5)
     end
-    for _, slot in ipairs({ K.SLOT_MAINHAND, K.SLOT_OFFHAND }) do
-        local item = player:GetEquippedItemBySlot(slot)
-        if item and item:GetClass() == K.ITEM_CLASS_WEAPON then
-            load = load + (K.LOAD_BY_WEAPON[item:GetSubClass()] or 0)
-            if item:GetInventoryType() == K.INVTYPE_2HWEAPON then
-                load = load + 1
-            end
-        elseif item and item:GetClass() == K.ITEM_CLASS_ARMOR and item:GetSubClass() == K.ARMOR_SUBCLASS_SHIELD then
-            load = load + 1
-        end
-    end
-    local ranged = player:GetEquippedItemBySlot(K.SLOT_RANGED)
-    if ranged and ranged:GetClass() == K.ITEM_CLASS_WEAPON and ranged:GetSubClass() == K.WEAPON_SUBCLASS_GUN then
-        load = load + 1
-    end
-    return load
+    return 40
 end
 
--- Tell the client its load when it changed, or always with `force`.
+-- Tell the client its equip load when it changed, or always with `force`:
+-- LOAD <roll score> <percent> <light|medium|heavy|overloaded>. Overloaded slows the run
+-- (stance_factor), so a change of it re-applies the speed.
 local function send_load(player, state, force)
-    local load = load_of(player)
-    if force or state.load ~= load then
-        state.load = load
-        send(player, "LOAD\t" .. load)
+    local load = RWSouls.equip_load(player)
+    local text = "LOAD\t" .. RWSouls.load_score(load) .. "\t" .. load.percent .. "\t" .. load.tier
+    if force or state.load ~= text then
+        state.load = text
+        send(player, text)
+    end
+    -- A chat line when the tier changes (and when Souls mode turns on): the client's HUD has no
+    -- text, so this is where the percent and the tier are read.
+    if state.load_tier ~= load.tier then
+        state.load_tier = load.tier
+        player:SendBroadcastMessage(string.format(
+            "|cffd0a060Equip load:|r %d%% of %.0f (%s)%s", load.percent, load.capacity,
+            K.EQUIP_TIER_NAMES[load.tier], K.EQUIP_TIER_NOTES[load.tier]))
+    end
+    local overloaded = load.tier == "overloaded" or nil
+    if state.overloaded ~= overloaded then
+        state.overloaded = overloaded
+        trace("%s equip load %d%% %s", key(player:GetGUID()), load.percent, load.tier)
+        apply_speed(player, state)
     end
 end
 
@@ -1980,6 +2127,30 @@ K.BROKE_COVER_MS = 500
 local function broke_cover(player, state)
     if state.hidden or now_ms() - (state.unhid_at or -K.BROKE_COVER_MS) < K.BROKE_COVER_MS then
         unhide(player, state, true)
+    end
+end
+
+-- The client paces its own roll and never sends ROLL; what it does send is SWING <action> as each
+-- action starts. A dodge's start (a roll row of any load, `Roll…` but not `RollAttack`, or the
+-- backstep) is the roll the core's state must know of: it spends the roll's stamina and opens
+-- the i-frame window the dodge verdict is judged against. Before this, no roll ever reached
+-- StartRWSoulsRoll, so every dodge verdict met a closed window. Overloaded, or short of the
+-- core's stamina, the roll is refused: REFUSED flashes the bar and a dodge verdict is a hit.
+function RWSouls.on_action(player, state, name)
+    if type(name) ~= "string" then
+        return
+    end
+    local bare = name:gsub("^Light", ""):gsub("^Medium", ""):gsub("^Heavy", "")
+    local dodge = (bare:sub(1, 4) == "Roll" and not bare:find("Attack", 1, true)) or name == "Backstep"
+    if not dodge then
+        return
+    end
+    if state.overloaded then
+        send(player, "REFUSED\toverloaded")
+    elseif RWSouls.start_roll(player) == false then
+        send(player, "REFUSED\tstamina")
+    else
+        broke_cover(player, state)
     end
 end
 
@@ -2403,6 +2574,7 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
     elseif state and verb == "PICKUP" then
         on_pickup(sender, state, fields)
     elseif state and verb == "SWING" then
+        RWSouls.on_action(sender, state, fields[2])
         on_swing(sender, fields)
     elseif state and verb == "VERDICT" then
         on_verdict(sender, fields)
@@ -2686,6 +2858,11 @@ local function resolve_strike(creature, ck, m, now)
         weight = weight * (strike.weight or 1)
         -- Every Souls-mode blow, so a telegraphed strike that lands is worth fearing.
         weight = weight * K.SOULS_STRIKE_DAMAGE
+        -- A Nightfall expedition's tier and curses (rustwrath_nightfall.lua), keyed map:instance.
+        local nightfall = RUSTWRATH_NIGHTFALL
+        if nightfall and nightfall.damage then
+            weight = weight * (nightfall.damage[creature:GetMapId() .. ":" .. creature:GetInstanceId()] or 1)
+        end
         -- The player's armour, on the same curve.
         local roll = defended(creature, victim, weapon_roll(creature) * weight)
         if outcome == "hit" then

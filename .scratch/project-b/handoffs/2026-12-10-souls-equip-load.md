@@ -1,0 +1,142 @@
+# Souls: Elden Ring equip load
+
+Status: landed on main; server half live, client half needs a rebuild
+Owner: Claude (side session of the Souls batch-2 session)
+Branch: feat/souls-equip-load (landed with `git push origin HEAD:main`)
+Next: owner rebuilds the client, then tries each tier in game (checklist below).
+
+Owner decision 2026-12-10: equip load sets the roll and the stamina regen, as in Elden Ring.
+light under 30 % of capacity, medium 30-70 %, heavy 70-100 %, overloaded over 100 %.
+
+## What landed
+
+### Server (`integrations/ale/rustwrath_souls.lua`, deployed to `lua_scripts`, live now)
+
+- `RWSouls.equip_load(player)` returns weight, capacity, percent and tier. It replaces the old
+  0-44 `load_of` score.
+- Weight, in ER-like units (my calls):
+  - Armour: a chest weighs its material's figure: cloth 2, leather 5, mail 7, plate 10. Every
+    other slot weighs a share of that by size: head and shoulders 0.55, legs 0.8, feet 0.5,
+    hands 0.4, waist 0.35, wrists 0.3. A full set weighs about 9 in cloth, 22 in leather, 31 in
+    mail and 45 in plate.
+  - A cloak weighs 0.5, a shield 6 and any other off-hand item 0.5.
+  - Weapons by subclass, in every slot including ranged: dagger 1.5, 1H sword 3.5, 1H axe and
+    1H mace 4.5, staff 4, 2H axe and 2H sword 9, 2H mace 10, polearm 8, bow 3, gun 4,
+    crossbow 5, wand and thrown 0.5.
+  - There is no `K.WEAPON` table in the souls script (the brief named one), so the weapon
+    weights are a new table, `K.EQUIP_BY_WEAPON`.
+- Capacity = 58 + 28 * (1 - e^(-Stamina/2000)), the same shape as the max stamina curve. That
+  is about 60 while levelling, 69 at a fresh level 80, 76 at about 2000 Stamina and 80 at about
+  3000.
+- What that gives (checked with lupa on mock characters):
+
+  | Character | Load | Tier |
+  |---|---|---|
+  | Cloth caster, level 80 | 20 % | light |
+  | Leather rogue or druid | 38 % | medium |
+  | Mail hunter with a 2H weapon and a bow | 63 % | medium |
+  | Mail with a shield | 61 % | medium |
+  | Plate with a 2H weapon or a shield, fresh level 80 | 80 % | heavy |
+  | Plate 2H at about 2000 Stamina | 71 % | heavy |
+  | Plate with a shield at about 3000 Stamina | 69 % | medium (Stamina earns a lighter roll, as Endurance does) |
+  | Titan's Grip with two 2H maces and a gun | 100 % at 1000 Stamina, 103 % at 800 | overloaded only at 103 % |
+
+  Overloaded is rare: only that last build gets there.
+- Per-tier tuning goes through `SetRWSoulsTuning`. `RWSouls.tuning_for` builds it,
+  `set_tuning` pushes it, and `refresh_stamina` re-pushes from the Souls tick whenever the
+  "max stamina + tier" key changes:
+
+  | Tier | Regen | i-frames | Roll cost |
+  |---|---|---|---|
+  | light | 30/s (+50 %) | 700 ms | 25 |
+  | medium | 20/s | 600 ms | 25 |
+  | heavy | 16/s (-20 %) | 450 ms | 30 |
+  | overloaded | 16/s (-20 %) | 0 | 100000 |
+
+  The core clamps the overloaded roll cost to 100000, so `StartRoll` always refuses. That is
+  the roll-refused flag, done without a rebuild.
+- Overloaded also slows the run to 0.4 of the run speed, forward and back. A sprint, a crouch
+  or a roll does not change that (`stance_factor`). The server sets the speed, so this works on
+  the current client.
+- `LOAD <score> <percent> <tier>`: the first field is still the old roll score, drawn from the
+  tier and the percent (light 0-6, medium 7-26, heavy 27-37, overloaded 40). That means the
+  unrebuilt client already picks its Light, Medium or Heavy roll and its distance from the new
+  equip load.
+- A chat line names the percent and the tier when the tier changes (and when Souls mode turns
+  on), for example `Equip load: 80% of 69 (heavy): slow fat roll, stamina regen -20%`.
+
+### A pre-existing bug fixed on the way: no roll ever reached the core
+
+The client paces its own roll and never sends `ROLL`, so `StartRWSoulsRoll` never ran. Every
+dodge verdict therefore met a closed i-frame window and was turned into a hit (`REFUSED
+iframes`), and roll stamina was never spent on the server.
+
+The client does send `SWING <action>` at each action start. `RWSouls.on_action` now treats a
+dodge's start as the core's roll:
+- A dodge is any `Roll…` row of any load prefix except `RollAttack`, plus `Backstep`.
+- An accepted roll starts the core's roll, which spends its stamina and opens the window.
+- Overloaded, the roll is refused with `REFUSED overloaded`. Short of stamina, it is refused
+  with `REFUSED stamina`.
+
+The window opens when the SWING arrives, so a roll pressed later than a round trip before the
+blow lands can still be judged outside it. On the local server the round trip is a few ms.
+
+### Client (needs a client rebuild; every change is written hot-patchable)
+
+- `server.rs`:
+  - The `LOAD` line's percent and tier go into the live store (`souls.load.percent`,
+    `souls.load.tier`). `Inbound::Load` and `SoulsLink` keep their shape.
+  - `LoadTier`, `equip_load`, `overloaded`.
+  - An older server's bare score still gives a tier from its band.
+- `combat_playback.rs`: a running dodge plays at `souls.roll_speed`, 800 per-mille for the
+  heavy fat roll, so it is slower as well as shorter (`roll_load`'s 0.95-0.7 distance). Light
+  and medium keep the authored pace. Light's speed is already its 2x distance, and a quicker
+  clock would shorten the light i-frames, which are meant to be the longest.
+- `input.rs`:
+  - Overloaded, the dodge press does not roll and flashes the bar red; sprint is off too.
+  - The predicted regen top-up now multiplies Alchemy's Vigor by the tier's regen (1.5 or 0.8)
+    and can also hold regen back. That uses the new `ActionEngine::take_stamina` in
+    `benilla-combat-core/src/engine.rs`, which leaves the clocks alone.
+- `server::follow_server_stamina` (new system in `combat_pass`): the predicted bar takes the
+  server pool's share when the two differ by 15 % of the bar for 0.6 s while idle.
+  - Why: the kit's bar (`stamina_max` x `STAMINA_SCALE`, flat `REGEN_PER_SECOND`) knows nothing
+    of the Stamina-curve max (100-400) or the tier regen.
+  - The two pools count in different points, so the shares are compared.
+  - `[live]` `stamina_follows_server = false` turns it off.
+- `hud.rs`: a small load meter under the mana line at the stamina bar's left end, filled to the
+  percent. Teal while light, sand medium, orange heavy, red overloaded, with ticks at 30 and
+  70 %. It is spawned lazily, as the skill chip is. The HUD has no text (the build has no
+  bevy_text), so the percent is read from the chat line.
+- Unit test: `the_equip_load_line_carries_its_tier_and_percent` (server.rs).
+
+## Checks
+
+- lupa (Lua 5.2) `load` of `rustwrath_souls.lua`: OK.
+- A lupa simulation of `RWSouls.equip_load` and `RWSouls.load_score` on mock characters gives
+  the table above.
+- Deployed twice. Each reload logged `Executed 52 Lua scripts` with no Lua error.
+  - During the first reload another script's item-template reload hit `Lost connection to
+    MySQL server during query`. That logged `Loaded 0 item templates` and, after it,
+    `[weapon skills] loaded without the stones`.
+  - AC's `LoadItemTemplates` returns before touching the store on an empty result, so no item
+    was lost.
+  - The second reload loaded all 46098 templates and the stones. This was not caused by the
+    souls script, but every ALE reload repeats that item-template reload, so a MySQL hiccup
+    during one can briefly unload the weapon-skill stones.
+- rustfmt --check (edition 2021) on the touched Rust files: clean.
+- Not run: Cargo, the client, in-game play. CI runs on the landing push.
+
+## In game, after the client rebuild
+
+1. In cloth, toggle F10: the chat line says light, the meter is teal and short, and the roll
+   goes far and fast.
+2. In full plate with a 2H weapon or a shield: heavy. The fat roll is visibly slower and
+   shorter, and the bar refills more slowly.
+3. Overloaded (Titan's Grip with two 2H maces and a gun at low Stamina, or temporarily lower
+   `K.EQUIP_CAPACITY_BASE`): the dodge flashes the bar and does not roll, sprint does nothing,
+   and the run is a slow walk.
+4. Dodge a telegraphed strike in time. It should now count as a dodge, where before it always
+   came back as `REFUSED iframes`.
+
+Tuning lives in `K.EQUIP_*` and `K.OVERLOAD_RATE` in the souls script. Each change goes live on
+save.

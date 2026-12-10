@@ -55,7 +55,10 @@ mod itemsets;
 pub use itemsets::{load_item_sets, ItemSetCatalog, ItemSetInfo};
 mod gm_survey;
 mod lfg_dungeons;
-pub use lfg_dungeons::{load_lfg_dungeons, LfgDungeon};
+pub use lfg_dungeons::{
+    load_lfg_dungeon_expansions, load_lfg_dungeon_groups, load_lfg_dungeons, LfgDungeon,
+    LfgDungeonExpansion, LfgDungeonGroup,
+};
 mod vehicles;
 pub use vehicles::VehicleSeats;
 mod skill_tiers;

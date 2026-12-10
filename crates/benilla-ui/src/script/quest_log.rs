@@ -3544,8 +3544,11 @@ mod tests {
         } else {
             6
         };
-        s.eval::<Option<i64>>(&format!("return (select({index}, GetQuestLogTitle(2)))"))
-            .unwrap()
+        // A table, not `select`: the 1.12 target's Lua 5.0 has no `select`.
+        s.eval::<Option<i64>>(&format!(
+            "local t = {{ GetQuestLogTitle(2) }} return t[{index}]"
+        ))
+        .unwrap()
     }
 
     #[test]

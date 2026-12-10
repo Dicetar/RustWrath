@@ -1,0 +1,284 @@
+--[[
+RustWrath dungeon rewards: a bigger end-of-dungeon payout for the Dungeon Finder. ALE (Eluna) Lua
+5.2, live: no core rebuild, no restart, no client build.
+
+AzerothCore pays a random (or seasonal) Dungeon Finder run by rewarding one of the quests in
+`lfg_dungeon_rewards` (LFGMgr::FinishDungeon), which fires PLAYER_EVENT_ON_COMPLETE_QUEST. This
+script answers that event with a bonus cache on top of the normal reward:
+
+- the quest's own item reward again (the satchel or the emblems: the "bigger bag"),
+- bonus gold, a share of the quest's money,
+- bonus XP below the level cap, a share of the current level's XP,
+- a chance at a rare (sometimes epic) piece of gear for the player's level and class,
+- a chance at a charm (rustwrath_charms.lua), bigger in a heroic,
+- and, for a player in Souls mode, everything above scaled up plus a chance at a catalyst
+  (rustwrath_souls_bosses.lua).
+
+A heroic run multiplies the chances and the gold. Every number is in K: tune it live (the file
+reloads on save).
+
+Souls mode is read from the same addon messages rustwrath_souls.lua answers ("MODE\t1" whispered
+to oneself on prefix RWSOULS); after a reload the client's next MODE message restores it.
+
+Install: copy into the server's `run\lua_scripts`. Optional neighbours: rustwrath_charms.lua,
+rustwrath_souls_bosses.lua, rustwrath_random_enchants.lua.
+]]
+
+local K = {
+    TAG = "|cff66ccff[Dungeon]|r ",
+    PLAYER_EVENT_ON_COMPLETE_QUEST = 54,
+    ADDON_EVENT_ON_MESSAGE = 30,
+    CHAT_MSG_WHISPER = 7,
+    SOULS_PREFIX = "RWSOULS",
+    MAX_LEVEL = 80,
+    MAIL_STATIONERY_DEFAULT = 41,
+
+    -- The quest's item reward given again: this many extra copies (normal, heroic).
+    EXTRA_ITEM_COPIES = { normal = 1, heroic = 1 },
+    -- Bonus gold as a share of the quest's money.
+    GOLD_SHARE = { normal = 0.75, heroic = 1.25 },
+    -- Bonus XP as a share of the XP needed for the next level (below the cap only).
+    XP_SHARE = { normal = 0.10, heroic = 0.15 },
+    -- Gear: chance of a piece at all, and of it being epic rather than rare.
+    GEAR_CHANCE = { normal = 0.35, heroic = 0.60 },
+    EPIC_SHARE = { normal = 0.10, heroic = 0.25 },
+    -- Extra enchants on the gear piece (rustwrath_random_enchants.lua), Souls mode adds one.
+    GEAR_ENCHANTS = 1,
+    -- Charm drops: { kind, chance } in order; at most one per run, then a unique roll.
+    CHARMS = {
+        normal = { { "grand", 0.03 }, { "large", 0.12 }, { "small", 0.35 } },
+        heroic = { { "grand", 0.08 }, { "large", 0.25 }, { "small", 0.45 } },
+    },
+    UNIQUE_CHARM = { normal = 0.01, heroic = 0.03 },
+    -- Souls mode: multiplies gold, XP and every chance (capped at 1), and rolls a catalyst.
+    SOULS_MULT = 1.5,
+    SOULS_CATALYST = { rare = 0.50, legendary = 0.05 },
+}
+
+local function log(fmt, ...)
+    PrintInfo("[rw_dungeon] " .. string.format(fmt, ...))
+end
+
+-- quest id -> { dungeon, first } from `lfg_dungeon_rewards`.
+local QUESTS = {}
+-- player guid string -> true while that player is in Souls mode.
+local SOULS = {}
+-- level -> XP for the next level (`player_xp_for_level`).
+local XP_FOR_LEVEL = {}
+
+local function load_tables()
+    local q = WorldDBQuery("SELECT `dungeonId`, `firstQuestId`, `otherQuestId` FROM `lfg_dungeon_rewards`")
+    local n = 0
+    if q then
+        repeat
+            local dungeon, first, other = q:GetUInt32(0), q:GetUInt32(1), q:GetUInt32(2)
+            if first > 0 then
+                QUESTS[first] = { dungeon = dungeon, first = true }
+                n = n + 1
+            end
+            if other > 0 then
+                QUESTS[other] = { dungeon = dungeon, first = false }
+                n = n + 1
+            end
+        until not q:NextRow()
+    end
+    local x = WorldDBQuery("SELECT `Level`, `Experience` FROM `player_xp_for_level`")
+    if x then
+        repeat
+            XP_FOR_LEVEL[x:GetUInt32(0)] = x:GetUInt32(1)
+        until not x:NextRow()
+    end
+    log("%d reward quests watched", n)
+end
+
+local function chance(p)
+    return math.random() < math.min(1, p)
+end
+
+local function coin_text(copper)
+    copper = math.floor(copper)
+    local g, s, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. "g" end
+    if s > 0 then parts[#parts + 1] = s .. "s" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "c" end
+    return table.concat(parts, " ")
+end
+
+-- Items into the bags, the rest by mail.
+local function give(player, entry, count)
+    local before = player:GetItemCount(entry, true)
+    player:AddItem(entry, count)
+    local got = player:GetItemCount(entry, true) - before
+    if got < count then
+        SendMail("Dungeon cache", "Your bags were full, so the rest came by mail.", player:GetGUIDLow(), 0,
+            K.MAIL_STATIONERY_DEFAULT, 0, 0, 0, entry, count - got)
+    end
+end
+
+-- A rare or epic weapon or armour piece for the player's level and class, or nil.
+local function gear_entry(player, quality)
+    local level = player:GetLevel()
+    local class_mask = math.floor(2 ^ (player:GetClass() - 1))
+    local q = WorldDBQuery(string.format(
+        "SELECT `entry` FROM `item_template` WHERE `class` IN (2, 4) AND `Quality` = %d"
+            .. " AND `RequiredLevel` BETWEEN %d AND %d AND `ItemLevel` > 0"
+            .. " AND (`AllowableClass` = -1 OR (`AllowableClass` & %d) <> 0)"
+            .. " AND `name` NOT LIKE '%%Test%%' AND `name` NOT LIKE '%%Deprecated%%'"
+            .. " AND `name` NOT LIKE 'Monster%%' ORDER BY RAND() LIMIT 1",
+        quality, math.max(1, level - 4), math.max(1, level), class_mask))
+    return q and q:GetUInt32(0) or nil
+end
+
+-- Extra enchants, as rustwrath_souls_bosses.lua adds them: affixes when the build has them, else
+-- an empty random-enchant slot.
+local function enchant(item, count, level)
+    local R = RUSTWRATH_RANDOM_ENCHANTS
+    if not R or type(R.pick) ~= "function" then
+        return 0
+    end
+    local added = 0
+    for _ = 1, count do
+        local id = R.pick(item, (item:GetQuality() or 1) + 1, level)
+        if not id then
+            break
+        end
+        local done = false
+        if type(item.AddAffix) == "function" then
+            done = item:AddAffix(id) ~= false
+        else
+            for _, slot in ipairs({ 0, 1, 5 }) do
+                if (item:GetEnchantmentId(slot) or 0) == 0 then
+                    done = item:SetEnchantment(id, slot) and true or false
+                    break
+                end
+            end
+        end
+        if not done then
+            break
+        end
+        added = added + 1
+    end
+    return added
+end
+
+local function pay(player, quest, info)
+    local map = player:GetMap()
+    local mode = (map and map:IsHeroic()) and "heroic" or "normal"
+    local souls = SOULS[tostring(player:GetGUID())] and true or false
+    local mult = souls and K.SOULS_MULT or 1
+    local lines = {}
+
+    -- The bag again: the quest's first item reward.
+    local q = WorldDBQuery(string.format(
+        "SELECT `RewardItem1`, `RewardAmount1`, `RewardMoney` FROM `quest_template` WHERE `ID` = %d", quest))
+    local item, amount, money = 0, 0, 0
+    if q then
+        item, amount, money = q:GetUInt32(0), q:GetUInt32(1), q:GetInt32(2)
+    end
+    if item > 0 and amount > 0 then
+        local copies = amount * K.EXTRA_ITEM_COPIES[mode]
+        if copies > 0 then
+            give(player, item, copies)
+            lines[#lines + 1] = string.format("%dx %s", copies, GetItemLink(item))
+        end
+    end
+
+    local gold = math.floor(math.max(0, money) * K.GOLD_SHARE[mode] * mult)
+    if gold > 0 then
+        player:ModifyMoney(gold)
+        lines[#lines + 1] = coin_text(gold)
+    end
+
+    local level = player:GetLevel()
+    if level < K.MAX_LEVEL and XP_FOR_LEVEL[level] then
+        local xp = math.floor(XP_FOR_LEVEL[level] * K.XP_SHARE[mode] * mult)
+        if xp > 0 then
+            player:GiveXP(xp)
+            lines[#lines + 1] = xp .. " experience"
+        end
+    end
+
+    if chance(K.GEAR_CHANCE[mode] * mult) then
+        local quality = chance(K.EPIC_SHARE[mode] * mult) and 4 or 3
+        local entry = gear_entry(player, quality) or (quality == 4 and gear_entry(player, 3))
+        if entry then
+            local piece = player:AddItem(entry, 1)
+            if piece then
+                local added = enchant(piece, K.GEAR_ENCHANTS + (souls and 1 or 0), level)
+                lines[#lines + 1] = piece:GetItemLink() .. (added > 0 and string.format(" (+%d enchant%s)",
+                    added, added == 1 and "" or "s") or "")
+            else
+                SendMail("Dungeon cache", "Your bags were full, so the gear came by mail.", player:GetGUIDLow(), 0,
+                    K.MAIL_STATIONERY_DEFAULT, 0, 0, 0, entry, 1)
+                lines[#lines + 1] = "a piece of gear (by mail)"
+            end
+        end
+    end
+
+    local C = RustWrathCharms
+    if C and type(C.give_charm) == "function" then
+        for _, pick in ipairs(K.CHARMS[mode]) do
+            if chance(pick[2] * mult) then
+                C.give_charm(player, pick[1], level)
+                break
+            end
+        end
+        if chance(K.UNIQUE_CHARM[mode] * mult) then
+            C.give_charm(player, "unique", level)
+        end
+    end
+
+    local H = RUSTWRATH_SOULS_BOSSES
+    if souls and H and type(H.give_catalyst) == "function" then
+        if chance(K.SOULS_CATALYST.rare) then
+            H.give_catalyst(player, "rare")
+        end
+        if chance(K.SOULS_CATALYST.legendary) then
+            H.give_catalyst(player, "legendary")
+        end
+    end
+
+    local head = string.format("%s%s cache%s: ", K.TAG, mode == "heroic" and "Heroic" or "Dungeon",
+        souls and " (Souls bonus)" or "")
+    player:SendBroadcastMessage(head .. (#lines > 0 and table.concat(lines, ", ") or "nothing extra this time") .. ".")
+    log("%s finished dungeon %d (%s, quest %d, souls %s)", player:GetName(), info.dungeon, mode, quest,
+        tostring(souls))
+end
+
+local function on_complete_quest(_, player, quest)
+    if not player or not quest then
+        return
+    end
+    local id = quest:GetId()
+    local info = QUESTS[id]
+    if not info then
+        return
+    end
+    -- One tick later, after the core has finished the quest reward and sent the LFG reward packet.
+    local guid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(guid)
+        if p then
+            pay(p, id, info)
+        end
+    end, 1, 1)
+end
+
+-- Watch the Souls client's mode messages (rustwrath_souls.lua owns and answers them).
+local function on_addon(_, sender, msg_type, prefix, msg, target)
+    if prefix ~= K.SOULS_PREFIX or msg_type ~= K.CHAT_MSG_WHISPER or not sender or not target then
+        return
+    end
+    if tostring(target:GetGUID()) ~= tostring(sender:GetGUID()) then
+        return
+    end
+    local verb, value = string.match(msg or "", "^(%w+)\t?(%d?)")
+    if verb == "MODE" then
+        SOULS[tostring(sender:GetGUID())] = (value == "1") or nil
+    end
+end
+
+load_tables()
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMPLETE_QUEST, on_complete_quest)
+RegisterServerEvent(K.ADDON_EVENT_ON_MESSAGE, on_addon)

@@ -96,6 +96,7 @@ pub(super) fn feed_social(
         if !fed.lfg_pushed {
             if let Some(d) = dungeons.as_deref() {
                 script.set_lfg_dungeons(d.0.clone());
+                script.set_lfg_dungeon_tables(d.1.clone(), d.2.clone());
                 fed.lfg_pushed = true;
             }
         }
