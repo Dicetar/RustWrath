@@ -585,6 +585,59 @@ BY_GUID[780] = nil
 player.CastSpell = nil
 LUA_EVENTS = {}
 
+-- SKILL_FOLLOW: the follow-up strike pays the mana again, keeps the cooldown, opens a new segment
+-- of windows at the skill's mv / windows each, and only once.
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain\t1")
+local after_start = POWER0
+send("SKILL_HIT\t1\t777\t1")
+local first = #CASTS + #DEALT
+assert(first > 0, "the press lands")
+NOW = NOW + 1000
+send("SKILL_FOLLOW\t1\t2")
+assert(last_reply():match("^SKILL\t1\tOK\t%d+$"), tostring(last_reply()))
+assert(POWER0 < after_start, "the follow-up costs mana again")
+assert(state.skill.hits_left == 2 and math.abs(state.skill.mv_hit - W.SKILLS[1].mv / 2) < 1e-9,
+    "two windows at half the mv each")
+reset()
+send("SKILL_HIT\t1\t777\t1")
+send("SKILL_HIT\t1\t777\t1")
+send("SKILL_HIT\t1\t777\t1")
+assert(count(CASTS, function(c) return c.guid == 777 end) + count(DEALT, function(d) return d.guid == 777 and not d.school end) == 2,
+    "the follow-up's two windows land, a third does not")
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "one follow-up only: " .. tostring(last_reply()))
+-- No follow-up after the window, nor for another skill, nor for a missile skill.
+fresh()
+send("SKILL_START\t1\tmain\t1")
+NOW = NOW + 5000
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "the window is over")
+fresh()
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tbusy", "no skill running")
+-- Short of mana for the follow-up: refused, nothing spent.
+fresh()
+send("SKILL_START\t1\tmain\t1")
+POWER0 = 1
+send("SKILL_FOLLOW\t1\t1")
+assert(last_reply() == "SKILL\t1\tNO\tmana" and POWER0 == 1, "no mana for the follow-up")
+
+-- A stance Ash (Square Off, 28) strikes light by default and heavy with the 5th field.
+fresh()
+ROWS[501] = { skill = 28 }
+assert(W.SKILLS[28].stance_art and W.SKILLS[28].heavy_mv, "Square Off is a stance Ash")
+send("SKILL_START\t28\tmain\t1")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[28].mv) < 1e-9, "light by default")
+fresh()
+send("SKILL_START\t28\tmain\t1\theavy")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[28].heavy_mv) < 1e-9, "the heavy strike")
+fresh()
+ROWS[501] = { skill = 1 }
+send("SKILL_START\t1\tmain\t1\theavy")
+assert(math.abs(state.skill.mv_hit - W.SKILLS[1].mv) < 1e-9, "heavy means nothing off a stance Ash")
+
 -- A failing W handler is traced, and Souls keeps going.
 local on_start = W.on_start
 W.on_start = function() error("start boom") end

@@ -11,6 +11,9 @@ Globals:
     W.ATTUNEMENTS[id] = { key, name, school, stats, kind, desc }   school: SpellSchool or nil
     W.SKILLS[id]      = { key, name, kind, groups, clip, cd_ms, desc, mv, stance, area, element,
                           buff, er_art, ... }
+                          stance_art: an Elden Ring stance Ash (held, then a light or heavy
+                          strike, heavy_mv); follows / follow_mv: SKILL_FOLLOWs taken (1) and
+                          their motion value (mv)
     W.expected_stat(level), W.attune_split(player, id), W.skill_cost(max_mana, level),
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
@@ -199,11 +202,11 @@ W.SKILLS = {
         desc = "Charge in a burst of flame: +70% fire to a 4 yard cone, a 5 second burn and heavy stance damage." },
     [27] = { key = "unsheathe", name = "Unsheathe", kind = "common", er_art = 114,
         groups = set({ "blades-1h" }), clip = "BackstepAttack", cd_ms = 8000, mv = 1.7,
-        stance = 1.5,
+        stance = 1.5, stance_art = true, heavy_mv = 2.0,
         desc = "Draw and cut in one quick, heavy slash with +50% stance damage." },
     [28] = { key = "square-off", name = "Square Off", kind = "common", er_art = 115,
         groups = set({ "blades-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
-        buff = { ms = 6000, poise_pct = 40 },
+        stance_art = true, heavy_mv = 1.7, buff = { ms = 6000, poise_pct = 40 },
         desc = "Square off and cut upward: +80% stance damage, poise up 40% for 6 seconds." },
     [29] = { key = "giant-hunt", name = "Giant Hunt", kind = "common", er_art = 116,
         groups = set({ "blades-2h", "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.6,
@@ -491,11 +494,11 @@ W.SKILLS = {
         desc = "A dashing slash at 1.3x the roll that counts as a counter hit." },
     [94] = { key = "overhead-stance", name = "Overhead Stance", kind = "named", er_art = 4110,
         groups = set({ "blades-2h" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.8, stance = 2.2,
-        buff = { ms = 6000, poise_pct = 80 },
+        stance_art = true, heavy_mv = 2.1, buff = { ms = 6000, poise_pct = 80 },
         desc = "Raise the blade overhead and bring it down: +120% stance damage, poise up 80% for 6 seconds." },
     [95] = { key = "wing-stance", name = "Wing Stance", kind = "named", er_art = 4120,
         groups = set({ "blades-1h" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.3, stance = 1.6,
-        area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
+        stance_art = true, heavy_mv = 1.6, area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
         desc = "Spread the blade like a wing and leap in, cutting a 4 yard arc: +60% stance damage, poise up 40% for 6 seconds." },
     [96] = { key = "blinkbolt", name = "Blinkbolt", kind = "named", er_art = 4130,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
@@ -955,6 +958,19 @@ local function hand_item(player, hand, SK)
     return item, W.traits_of(item)
 end
 
+-- What a press of a skill costs `player` now (charm-cut), 0 with no mana pool, and whether they
+-- have it. Spent at once when they do.
+local function spend_mana(player)
+    local max = player:GetMaxPower(W.POWER_MANA) or 0
+    if max <= 0 then return 0, true end
+    local cost = math.floor(W.skill_cost(max, player:GetLevel())
+        * math.max(0, 1 - charm(player, "skill_cost") / 100))
+    local have = player:GetPower(W.POWER_MANA) or 0
+    if have < cost then return cost, false end
+    player:SetPower(have - cost, W.POWER_MANA)
+    return cost, true
+end
+
 local function refuse(player, A, id, why)
     A.send(player, string.format("SKILL\t%d\tNO\t%s", id, why))
     pcall(function() player:SendNotification(W.NO_TEXT[why]) end)
@@ -1017,15 +1033,8 @@ function W.on_start(player, state, fields)
     local low = player:GetGUIDLow()
     local cds = W.cooldowns[low]
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
-    local cost = 0
-    local max = player:GetMaxPower(W.POWER_MANA) or 0
-    if max > 0 then
-        cost = math.floor(W.skill_cost(max, player:GetLevel())
-            * math.max(0, 1 - charm(player, "skill_cost") / 100))
-        local have = player:GetPower(W.POWER_MANA) or 0
-        if have < cost then return refuse(player, A, id, "mana") end
-        player:SetPower(have - cost, W.POWER_MANA)
-    end
+    local cost, paid = spend_mana(player)
+    if not paid then return refuse(player, A, id, "mana") end
     local cd = math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100))
     cds = cds or {}
     W.cooldowns[low] = cds
@@ -1035,8 +1044,11 @@ function W.on_start(player, state, fields)
     if skill.buff then apply_buff(player, S, id, skill.buff, now) end
     if not skill.buff or (skill.mv or 0) > 0 then
         local hits = W.skill_hits(fields[4])
+        -- A stance Ash's strike: SKILL_START's 5th field, light when absent.
+        local heavy = skill.stance_art and fields[5] == "heavy"
+        local mv = heavy and (skill.heavy_mv or skill.mv) or (skill.mv or 0)
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
-            hit = false, hits = hits, hits_left = hits,
+            hit = false, hits = hits, hits_left = hits, mv_hit = mv / hits, follows = 0,
             window_ms = K.SKILL_HIT_WINDOW_MS + (hits - 1) * W.SKILL_EXTRA_HIT_MS }
         if W.MISSILES[id] then
             -- Nothing to wait for from the client: the missile flies on its own.
@@ -1046,6 +1058,42 @@ function W.on_start(player, state, fields)
     end
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
     trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
+end
+
+-- SKILL_FOLLOW <id> <windows>: the follow-up strike of the running skill (Skill<art>Follow), played
+-- out of its press. Taken while the skill's hit window is open, up to skill.follows (1) times, with
+-- the same weapon in that hand and the mana paid again (charm-cut; no new cooldown: a free follow
+-- would be free damage for any client). It opens a new segment of `windows` hits at
+-- (follow_mv or mv) / windows each; hits of the press not yet reported are dropped.
+function W.on_follow(player, state, fields)
+    local A = souls_api()
+    if not A then return end
+    local K = A.K
+    local id = tonumber(fields[2]) or 0
+    local skill = W.SKILLS[id]
+    local s = state.skill
+    local now = now_ms()
+    if not skill or not s or s.id ~= id or W.MISSILES[id]
+        or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS)
+        or (s.follows or 0) >= (skill.follows or 1) then
+        return refuse(player, A, id, "busy")
+    end
+    local item, row = hand_item(player, s.hand, K)
+    if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
+        return refuse(player, A, id, "weapon")
+    end
+    local cost, paid = spend_mana(player)
+    if not paid then return refuse(player, A, id, "mana") end
+    local windows = W.skill_hits(fields[3])
+    s.follows = (s.follows or 0) + 1
+    s.spent, s.hit, s.hits, s.hits_left = cost, false, windows, windows
+    s.mv_hit = (skill.follow_mv or skill.mv or 0) / windows
+    s.window_ms = (now - s.at) + K.SKILL_HIT_WINDOW_MS + (windows - 1) * W.SKILL_EXTRA_HIT_MS
+    local cds = W.cooldowns[player:GetGUIDLow()]
+    local left = math.max(0, ((cds and cds[id]) or now) - now)
+    A.send(player, string.format("SKILL\t%d\tOK\t%d", id, left))
+    trace("%s (%d) follow-up by %d: %d mana, %d window(s)", skill.name, id, player:GetGUIDLow(),
+        cost, windows)
 end
 
 -- A burn: `per` of the element's school each tick for the element's dot_ms. The player and the
@@ -1155,7 +1203,7 @@ function W.on_hit(player, state, fields)
     s.hit = s.hits_left <= 0
     local skill = W.SKILLS[id]
     -- This window's share of the skill's motion value.
-    local mv = (skill.mv or 0) / (s.hits or 1)
+    local mv = s.mv_hit or (skill.mv or 0) / (s.hits or 1)
     local item, row = hand_item(player, s.hand, K)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         trace("skill %d hit dropped: the weapon changed", id)
@@ -1364,7 +1412,8 @@ function W.send_catalog(player)
         local s = W.SKILLS[id]
         local pose = (s.buff and s.mv == 0) and "1" or "0"
         rw_native_send_row(player, "weapon_skill", id, { { "name", s.name }, { "clip", W.skill_clips(id) },
-            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose } })
+            { "cd", s.cd_ms }, { "desc", s.desc }, { "kind", s.kind }, { "pose", pose },
+            { "stance", s.stance_art and "1" or "0" } })
     end
     for id = 0, 10 do
         local a = W.ATTUNEMENTS[id]
