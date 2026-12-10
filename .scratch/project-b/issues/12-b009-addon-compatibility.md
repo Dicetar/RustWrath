@@ -1,5 +1,16 @@
 # 12 — B-009: installed addon compatibility
 
+**Status (2026-12-10 alpha source slice):** Source repair and 11 lupa Lua 5.1 checks
+complete on `fix/12-addon-alpha`; owner acceptance remains open. The December 4 missing
+native/dispatch items below have landed. This branch preserves header-owned restricted
+globals (Bartender assist state) and adds a reproducible read-only addon harness.
+See the current checkpoint and per-addon in-game checklist in
+`docs/architecture/addon-api-gaps.md`, and
+`.scratch/project-b/handoffs/2026-12-10-12-addon-alpha.md` for limits and CI state.
+Spellwright is retired (owner decision, 2026-12-05). Full taint/unit-watch/auto-hide,
+stock restricted-FrameXML integration and full Questie-335 coverage remain source work;
+these are not reclassified as owner-only checks. The older findings below are historical.
+
 **Status (2026-12-04 audit):** Partly done — the installed-build/API surface is inventoried and focused host tests exist for WMBridge, WM_Multiclass, WMQuestieCompat, Bagnon and Bartender4 (issue 18 Wave 1/2 addendum; `docs/architecture/multiclass-host-2026-11-05.md`), but no target addon has a behavior-level live check, and Bagnon/Bartender remain PARTIAL. The API-gap list is maintained inside issue 18.
 
 **What to build:** port selected WotLK FrameXML/Lua behavior so the installed WM addons load and behave (WMBridge, WM_Multiclass, WMQuestieCompat, Spellwright flow first; owner-picked Bagnon/Bartender4/Questie-335 exact builds second). Audits: API returns, event argument order, load-on-demand, SavedVariables, templates, secure/action semantics, reload lifecycle. Opening without errors is not behavior.
