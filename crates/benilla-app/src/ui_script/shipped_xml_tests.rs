@@ -2297,6 +2297,9 @@ fn the_layer_does_not_grow() {
         // `RWFISH`): a server feature's own window, which the stock interface has no counterpart
         // for.
         "Fishing.xml",
+        // RustWrath's Cut bar, the press during a skinning cast (server `RWSKIN`): a server
+        // feature's own window, which the stock interface has no counterpart for.
+        "Skinning.xml",
     ];
     assert_eq!(
         super::addons::Addon::layer().toc.files,
