@@ -585,4 +585,96 @@ assert(RWSouls.take_hit(player, 20) == true and ASKED.poise == 20, "the poise bu
 player.GetRWSoulsStamina = function() return 55 end
 assert(RWSouls.stamina(player) == 55, "the stamina pool is readable")
 
+-- Equip load (owner 2026-12-10): the gear's weight against a Stamina-grown capacity sets the
+-- tier, the tier the core's regen, i-frames and roll cost, and overloaded a slow walk.
+local function armour(sub)
+    return object({ GetClass = function() return 4 end, GetSubClass = function() return sub end })
+end
+local function dress(sub, main, off, ranged)
+    for slot in pairs(SLOTS) do SLOTS[slot] = nil end
+    for _, slot in ipairs({ 0, 2, 4, 5, 6, 7, 8, 9 }) do SLOTS[slot] = armour(sub) end
+    SLOTS[14], SLOTS[15], SLOTS[16], SLOTS[17] = armour(1), main, off, ranged
+end
+local STA = 1000
+player.GetStat = function(_, stat) return stat == 2 and STA or (stat == 0 and 50 or 0) end
+local SPEED, BACK, MOUNTED = 7, 4.5, false
+player.GetSpeed = function(_, kind) return kind == 2 and BACK or SPEED end
+player.SetSpeed = function(_, kind, rate)
+    if kind == 2 then BACK = rate * 4.5 else SPEED = rate * 7 end
+end
+player.IsMounted = function() return MOUNTED end
+local function last(prefix)
+    for i = #SENT, 1, -1 do
+        if SENT[i]:sub(1, #prefix) == prefix then return SENT[i] end
+    end
+end
+msg("CROUCH\t0")
+msg("ROLL\t0")         -- the ROLL steps above left a roll running
+
+dress(1, weapon(10), nil, weapon(19))              -- cloth, a staff and a wand
+tick()
+assert(last("LOAD"):match("^LOAD\t%d\t%d+\tlight$"), "cloth is light: " .. last("LOAD"))
+assert(TUNING.regen_per_second == 30 and TUNING.iframe_ms == 700 and TUNING.roll_cost == 25,
+    "light: regen +50 %, the longest i-frames")
+dress(4, weapon(5, 17), nil, weapon(16))           -- plate, a two-handed mace, a thrown weapon
+tick()
+local score = tonumber(last("LOAD"):match("^LOAD\t(%d+)\t%d+\theavy$"))
+assert(score and score >= 27 and score <= 37, "plate with a two-hander is heavy, in the old heavy band")
+assert(TUNING.regen_per_second == 16 and TUNING.iframe_ms == 450 and TUNING.roll_cost == 30,
+    "heavy: regen -20 %, fewer i-frames")
+-- The Stamina curve: more Stamina carries more, and the max stamina rises with it.
+dress(4, weapon(7), armour(6), weapon(16))         -- plate, a sword and a shield
+tick()
+local max_before = TUNING.max_stamina
+assert(RWSouls.equip_load(player).tier == "heavy", "plate and a shield at 1000 Stamina is heavy")
+STA = 3000
+tick()
+assert(RWSouls.equip_load(player).tier == "medium" and TUNING.max_stamina > max_before
+    and TUNING.regen_per_second == 20, "at 3000 Stamina it is medium, with more max stamina")
+
+-- Overloaded: the roll is refused (the core's cost is past any pool, and the script refuses the
+-- dodge itself), and the run is a walk, forward and back.
+STA = 800
+dress(4, weapon(5, 17), weapon(5, 17), weapon(3)) -- Titan's Grip: two 2H maces and a gun
+tick()
+assert(last("LOAD"):match("\toverloaded$") and TUNING.roll_cost == 100000, "overloaded")
+assert(math.abs(SPEED - 2.8) < 0.01 and math.abs(BACK - 2.8) < 0.01, "overloaded walks: " .. SPEED)
+local rolls = ROLLS
+msg("SWING\tHeavyRollFront")
+assert(ROLLS == rolls and SENT[#SENT] == "REFUSED\toverloaded", "an overloaded roll is refused")
+-- A mount carries the load: its speed is the core's and stays; dismounted, the walk is back.
+MOUNTED, SPEED, BACK = true, 14, 9
+tick()
+assert(SPEED == 14 and BACK == 9, "a mount is not slowed")
+MOUNTED, SPEED, BACK = false, 7, 4.5
+tick()
+assert(math.abs(SPEED - 2.8) < 0.01, "dismounted, the walk again")
+-- The core recomputing the speed (an aura ending) does not lift the walk.
+SPEED = 7
+tick()
+assert(math.abs(SPEED - 2.8) < 0.01, "the walk is held against the core's recompute")
+-- Lighter again: the run comes back.
+dress(1, weapon(10), nil, nil)
+tick()
+assert(SPEED == 7 and BACK == 4.5, "the run is restored: " .. SPEED .. " " .. BACK)
+
+-- A dodge's start (SWING) is the core's roll; a roll attack or a swing is not.
+rolls = ROLLS
+for _, action in ipairs({ "RollFront", "LightRollBack", "MediumRollLeft", "Backstep" }) do
+    msg("SWING\t" .. action)
+end
+assert(ROLLS == rolls + 4, "every dodge row starts the core's roll")
+for _, action in ipairs({ "RollAttack", "LightRollAttack", "BackstepAttack", "Light1" }) do
+    msg("SWING\t" .. action)
+end
+assert(ROLLS == rolls + 4, "attacks are no roll")
+
+-- Alchemy's Vigor counts in the core's regen too (the client follows that pool).
+RUSTWRATH_SOULS.modify(player, "regen", 150, 5000)
+tick()
+assert(TUNING.regen_per_second == 45, "light and Vigor: " .. TUNING.regen_per_second)
+NOW = NOW + 6000
+tick()
+assert(TUNING.regen_per_second == 30, "Vigor ended")
+
 print("souls shot: all ok")

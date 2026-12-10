@@ -689,17 +689,11 @@ pub(super) fn souls_input(
                 let bar = engine.stamina();
                 let rose = link.regen_seen.map_or(0, |seen| bar.saturating_sub(seen));
                 let regen = aura.regen(t) * load_regen;
-                if rose > 0 && regen != 1.0 {
-                    link.regen_owed += rose as f32 * (regen - 1.0);
-                    if link.regen_owed >= 1.0 {
-                        let whole = link.regen_owed.floor();
-                        link.regen_owed -= whole;
-                        engine.add_stamina(whole as u32);
-                    } else if link.regen_owed <= -1.0 {
-                        let whole = (-link.regen_owed).floor();
-                        link.regen_owed += whole;
-                        engine.take_stamina(whole as u32);
-                    }
+                let whole = regen_adjust(&mut link.regen_owed, rose, regen);
+                if whole > 0 {
+                    engine.add_stamina(u32::try_from(whole).unwrap_or(u32::MAX));
+                } else if whole < 0 {
+                    engine.take_stamina(u32::try_from(-whole).unwrap_or(u32::MAX));
                 }
                 link.regen_seen = Some(engine.stamina());
             }
@@ -1409,10 +1403,48 @@ fn release_charge(
     submit_and_play(playback, swing, entity, profiles, play_seq, actions);
 }
 
+/// The whole points to add (positive) or take back (negative) for `rose` points regenerated
+/// this frame at `regen` times normal (Vigor times the equip load tier), carrying the fraction
+/// in `owed` to the next frame.
+fn regen_adjust(owed: &mut f32, rose: u32, regen: f32) -> i64 {
+    if rose == 0 || (regen - 1.0).abs() < f32::EPSILON {
+        return 0;
+    }
+    *owed += rose as f32 * (regen - 1.0);
+    let whole = owed.trunc();
+    *owed -= whole;
+    whole as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use benilla_combat_core::{KitAction, KitCancels, Milli};
+
+    /// The light tier's regen tops the bar up by half of what it regenerated, the heavy tier's
+    /// holds a fifth back, and the fractions carry over rather than being lost.
+    #[test]
+    fn regen_is_topped_up_or_held_back_by_the_load() {
+        let mut owed = 0.0;
+        assert_eq!(regen_adjust(&mut owed, 10, 1.5), 5);
+        // Exact in binary; the heavy tier's 0.8 is checked below for nothing lost.
+        assert_eq!(regen_adjust(&mut owed, 8, 0.75), -2);
+        assert_eq!(
+            regen_adjust(&mut owed, 10, 1.0),
+            0,
+            "medium changes nothing"
+        );
+        assert_eq!(regen_adjust(&mut owed, 0, 1.5), 0, "nothing regenerated");
+        let mut owed = 0.0;
+        let held: i64 = (0..10).map(|_| regen_adjust(&mut owed, 1, 0.8)).sum();
+        // Ten frames of one point each hold back two tenths each: two points in all, as wholes
+        // taken plus the fraction still owed, none of it lost to rounding.
+        assert!((held as f32 + owed + 2.0).abs() < 0.001, "{held} {owed}");
+        assert!(held <= -1);
+        // Vigor 150 % on the light tier: 2.25 times normal.
+        let mut owed = 0.0;
+        assert_eq!(regen_adjust(&mut owed, 4, 1.5 * 1.5), 5);
+    }
 
     fn action(id: u32, name: &str, kind: ActionKind, next_heavy: Option<u32>) -> KitAction {
         KitAction {

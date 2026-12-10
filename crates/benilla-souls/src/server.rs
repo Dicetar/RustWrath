@@ -1012,6 +1012,9 @@ pub(super) fn drive_link(
         }
         if !link.is_reset() {
             *link = SoulsLink::default();
+            // The equip load is forgotten with the link: the roll plays at its authored pace
+            // until a server sends `LOAD` again.
+            benilla_app::live::set_var(ROLL_SPEED, 1000_u32);
         }
         let wanted: Vec<Entity> = Vec::new();
         if mute.0 != wanted {
@@ -1468,25 +1471,38 @@ pub(super) fn drive_link(
     }
 }
 
-/// The share of the bar the prediction may stray from the server's pool before it is pulled
-/// back to it, and for how long, seconds (a roll the server has not counted yet is a short gap).
+/// How far, as a share of the bar, the prediction may sit above the server's pool before it is
+/// pulled down to it, and for how long, seconds (a roll the server has not counted yet is a
+/// short gap).
 const FOLLOW_GAP: f32 = 0.15;
 const FOLLOW_AFTER_SECONDS: f32 = 0.6;
-/// The live-store name of when the prediction first strayed past [`FOLLOW_GAP`] (`Option<f32>`,
-/// app seconds).
+/// The live-store name of when the prediction first rose past [`FOLLOW_GAP`] over the server's
+/// pool (`Option<f32>`, app seconds).
 const FOLLOW_STRAYED_AT: &str = "souls.stamina.strayed_at";
 
-/// The predicted stamina follows the server's (S02-04's `RWROW souls` row), which is the
-/// authority: its max grows with the Stamina stat and its regen with the equip load, neither of
-/// which the kit's own bar knows. The two count in different points, so the shares are
-/// compared; idle and strayed past [`FOLLOW_GAP`] for [`FOLLOW_AFTER_SECONDS`], the prediction
-/// takes the server's share. `[live]` `stamina_follows_server` (on) turns it off.
+/// Whether a prediction at `have` (a share of its bar) stands far enough above the server's
+/// `want` to be pulled down. Only down: the server charges rolls and reported hits, but the
+/// sprint, a guarded blow and each swing's own cost are the client's alone, so a prediction
+/// below the server's is the client's honest count, and lifting it would hand out stamina (an
+/// endless sprint).
+fn pulled_down(have: f32, want: f32) -> bool {
+    have - want >= FOLLOW_GAP
+}
+
+/// The predicted stamina follows the server's (S02-04's `RWROW souls` row) down: the server
+/// refuses a roll or a hit its own pool cannot pay, and its pool also counts the Stamina-curve
+/// max and the equip load's regen, which the kit's bar does not. The two count in different
+/// points, so the shares are compared; idle, not sprinting and above the server's share by
+/// [`FOLLOW_GAP`] for [`FOLLOW_AFTER_SECONDS`], the prediction takes the server's share.
+/// `[live]` `stamina_follows_server` (on) turns it off.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn follow_server_stamina(
     time: Res<Time>,
     view: Res<CombatModeView>,
     config: Res<SoulsConfig>,
     self_guid: Res<SelfGuid>,
     profiles: Res<CombatProfiles>,
+    souls: Res<SoulsState>,
     mut playback: ResMut<CombatPlaybackState>,
     mut link: ResMut<SoulsLink>,
 ) {
@@ -1505,7 +1521,7 @@ pub(super) fn follow_server_stamina(
     };
     let want = (server.stamina as f32 / server.max_stamina as f32).clamp(0.0, 1.0);
     let have = engine.stamina() as f32 / max as f32;
-    if (want - have).abs() < FOLLOW_GAP || engine.active().is_some() {
+    if !pulled_down(have, want) || engine.active().is_some() || souls.sprinting {
         benilla_app::live::set_var(FOLLOW_STRAYED_AT, None::<f32>);
         return;
     }
@@ -1515,13 +1531,8 @@ pub(super) fn follow_server_stamina(
         return;
     }
     let target = (want * max as f32).round() as u32;
-    let bar = engine.stamina();
-    if target > bar {
-        engine.add_stamina(target - bar);
-    } else {
-        engine.take_stamina(bar - target);
-    }
-    // Not a regeneration: the regen top-up must not scale it.
+    engine.take_stamina(engine.stamina().saturating_sub(target));
+    // Not a regeneration: the regen top-up must not count it.
     link.regen_seen = Some(engine.stamina());
     benilla_app::live::set_var(FOLLOW_STRAYED_AT, None::<f32>);
 }
@@ -1776,6 +1787,20 @@ mod tests {
                 "SKILL_START\t6\tmain\t2\tlight".to_owned(),
                 "SKILL_START\t6\toff\t1\theavy".to_owned(),
             ]
+        );
+    }
+
+    /// The prediction is pulled down to the server's pool, never lifted to it.
+    #[test]
+    fn the_prediction_is_only_pulled_down_to_the_server() {
+        assert!(
+            pulled_down(0.8, 0.5),
+            "above the server's share by more than the gap"
+        );
+        assert!(!pulled_down(0.6, 0.5), "within the gap");
+        assert!(
+            !pulled_down(0.2, 0.9),
+            "below the server's (a sprint, a guard): never lifted"
         );
     }
 

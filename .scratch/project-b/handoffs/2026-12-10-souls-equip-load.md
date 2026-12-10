@@ -140,3 +140,49 @@ blow lands can still be judged outside it. On the local server the round trip is
 
 Tuning lives in `K.EQUIP_*` and `K.OVERLOAD_RATE` in the souls script. Each change goes live on
 save.
+
+## Polish pass (2026-12-10, later)
+
+An audit of the work above. These fixes landed together; the Lua is deployed and reloaded with
+no errors.
+
+- **Fixed: the client's stamina follow handed out stamina.**
+  - The server never charges the sprint, a guarded blow or a swing's own kit cost. The follow
+    lifted the predicted bar to the server's share after 0.6 s idle, which made an endless
+    sprint.
+  - It now only pulls the prediction **down** to the server's share (`pulled_down`), and never
+    while sprinting.
+- **Fixed: Alchemy's Vigor would be undone by that follow.**
+  - The client boosts its own regen, but the server pool did not.
+  - `RWSouls.tuning_for` now multiplies the regen by Vigor's percent as well (light with Vigor:
+    45/s).
+  - The tuning key includes the regen, so Vigor starting or ending re-pushes the tuning.
+- **Fixed: overloaded slowed a mount, and a speed aura lifted the walk.**
+  - `RWSouls.keep_overload` runs every tick. It slows only on foot (`overload_slow`).
+  - Mounting forgets the rates held from afoot, so the mount keeps the core's speed, and
+    dismounting brings the walk back.
+  - A run speed off the walk's (the core recomputed it for an aura) is taken as the new natural
+    rate and slowed again.
+- **Fixed: `souls.roll_speed` outlived the link.**
+  - A heavy pace could stick after Souls mode was turned off, or on a server without the script.
+  - It now resets to 1000 when the link resets.
+- **Chat line reworded**, for example `Equip load: Heavy, 80% (55.5 of 69.0). Slow, short roll,
+  stamina regenerates 20% slower.`
+- **Tests:**
+  - `audit/souls_shot_test.lua` has failed since the Stamina-curve commit 4ad3299c1, because it
+    expected the pushed tuning to be `RWSouls.TUNING` itself. That assertion is now fixed.
+  - It now covers the light, heavy and overloaded tuning, the Stamina curve moving plate and a
+    shield from heavy to medium, the overloaded walk (refused roll, mount, dismount, core
+    recompute, restore), which SWING names start the core's roll, and Vigor in the regen.
+    Run it with `python run_lua_test.py souls_shot_test.lua ../rustwrath_souls.lua`; it passes.
+  - Two new Rust unit tests: `regen_is_topped_up_or_held_back_by_the_load` (the regen top-up and
+    hold-back arithmetic is now `input::regen_adjust`) and
+    `the_prediction_is_only_pulled_down_to_the_server`.
+
+Still rough:
+- A weapon swap during a roll changes its distance and pace mid-roll.
+- The core's i-frame window opens when the SWING arrives, so a last-moment roll can lose the
+  network delay.
+- The client's kit bar and the server pool still count different costs. The HUD shows the
+  server's bar, and the prediction only gates on its own count, plus the pull-down.
+- Not seen in game.

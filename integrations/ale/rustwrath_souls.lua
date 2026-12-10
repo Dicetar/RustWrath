@@ -330,12 +330,12 @@ K.EQUIP_TIERS = {
 }
 -- Overloaded, the run is this share of the run speed (ER's overloaded walk; a walk is ~0.36).
 K.OVERLOAD_RATE = 0.4
-K.EQUIP_TIER_NAMES = { light = "light", medium = "medium", heavy = "heavy", overloaded = "OVERLOADED" }
+K.EQUIP_TIER_NAMES = { light = "Light", medium = "Medium", heavy = "Heavy", overloaded = "Overloaded" }
 K.EQUIP_TIER_NOTES = {
-    light = ": fast roll, stamina regen +50%",
-    medium = "",
-    heavy = ": slow fat roll, stamina regen -20%",
-    overloaded = ": no roll, slow walk, stamina regen -20%",
+    light = ". Fast roll, stamina regenerates 50% faster.",
+    medium = ". Normal roll and stamina regeneration.",
+    heavy = ". Slow, short roll, stamina regenerates 20% slower.",
+    overloaded = ". You cannot roll or run, and stamina regenerates 20% slower.",
 }
 
 function RWSouls.equip_item_weight(item, offhand)
@@ -393,24 +393,35 @@ function RWSouls.tuning_for(player)
     tuning.max_stamina = RWSouls.max_stamina_for(player)
     local load = RWSouls.equip_load(player)
     local tier = K.EQUIP_TIERS[load.tier]
-    tuning.regen_per_second = math.floor(RWSouls.TUNING.regen_per_second * tier.regen + 0.5)
+    -- Alchemy's Vigor (`regen`, percent of normal) counts here too: the client scales its own
+    -- regen by it and by the tier, then follows this pool, so leaving it out would pull a
+    -- Vigor-boosted bar back down.
+    local vigor = (RUSTWRATH_SOULS and RUSTWRATH_SOULS.mod
+        and RUSTWRATH_SOULS.mod(tostring(player:GetGUID()), "regen")) or 100
+    tuning.regen_per_second = math.floor(RWSouls.TUNING.regen_per_second * tier.regen * vigor / 100 + 0.5)
     tuning.iframe_ms = tier.iframe_ms
     tuning.roll_cost = tier.roll_cost
     return tuning, load
 end
 
--- What was last pushed, by guid low: "<max stamina> <tier>".
+-- The tuning's key: what, changed, needs a new push.
+function RWSouls.tuning_key(tuning, load)
+    return tuning.max_stamina .. " " .. load.tier .. " " .. tuning.regen_per_second
+end
+
+-- What was last pushed, by guid low (RWSouls.tuning_key).
 RWSouls._tuning_pushed = RWSouls._tuning_pushed or {}
 function RWSouls.set_tuning(player)
     if player.SetRWSoulsTuning then
         local tuning, load = RWSouls.tuning_for(player)
-        RWSouls._tuning_pushed[tostring(player:GetGUIDLow())] = tuning.max_stamina .. " " .. load.tier
+        RWSouls._tuning_pushed[tostring(player:GetGUIDLow())] = RWSouls.tuning_key(tuning, load)
         player:SetRWSoulsTuning(tuning)
     end
 end
--- Re-push when gear, buffs or a level change move the stamina curve or the equip load tier.
+-- Re-push when gear, buffs or a level change move the stamina curve or the equip load tier, or a
+-- Vigor brew starts or ends. Worked from the Souls tick.
 function RWSouls.refresh_stamina(player)
-    local want = RWSouls.max_stamina_for(player) .. " " .. RWSouls.equip_load(player).tier
+    local want = RWSouls.tuning_key(RWSouls.tuning_for(player))
     if RWSouls._tuning_pushed[tostring(player:GetGUIDLow())] ~= want then
         RWSouls.set_tuning(player)
     end
@@ -869,10 +880,11 @@ local function restore_speed(player, state)
     restore_back(player, state)
 end
 
--- The stance's run-rate factor: overloaded a slow walk whatever the stance (no roll, no sprint),
--- else a roll's own rate, a sprint's (a crouched one only a run's), the crouch's, else 1.
+-- The stance's run-rate factor: overloaded on foot a slow walk whatever the stance (no roll, no
+-- sprint; RWSouls.keep_overload keeps `overload_slow`), else a roll's own rate, a sprint's (a
+-- crouched one only a run's), the crouch's, else 1.
 local function stance_factor(state)
-    if state.overloaded then
+    if state.overload_slow then
         return K.OVERLOAD_RATE
     end
     if state.roll then
@@ -897,7 +909,7 @@ local function apply_speed(player, state)
     end
     player:SetSpeed(K.MOVE_RUN, state.sprint_rate * factor, true)
     -- A roll back carries as fast as one forward; overloaded, walking back is as slow as forward.
-    if state.roll or state.overloaded then
+    if state.roll or state.overload_slow then
         if not state.back_rate then
             state.back_rate = player:GetSpeed(K.MOVE_RUN_BACK) / K.BASE_RUN_BACK_SPEED
         end
@@ -905,6 +917,33 @@ local function apply_speed(player, state)
         player:SetSpeed(K.MOVE_RUN_BACK, back, true)
     else
         restore_back(player, state)
+    end
+end
+
+-- Holds the overloaded walk, worked every tick after the stance's own speed:
+-- - It slows only on foot. A mount carries the load, and mounting set the core's own mount
+--   speed, so the rates held from afoot are forgotten (restoring them would undo the mount's).
+--   Dismounting brings the walk back.
+-- - The core recomputes the speed whenever a speed aura comes or goes, which drops our walk; a
+--   run speed off the walk's is taken as the new natural rate and slowed again.
+function RWSouls.keep_overload(player, state)
+    local mounted = player:IsMounted()
+    local slow = (state.overloaded and not mounted) or nil
+    if slow ~= state.overload_slow then
+        state.overload_slow = slow
+        if mounted then
+            state.sprint_rate, state.back_rate = nil, nil
+        else
+            apply_speed(player, state)
+        end
+        return
+    end
+    if slow and state.sprint_rate then
+        local want = state.sprint_rate * stance_factor(state) * K.BASE_RUN_SPEED
+        if math.abs(player:GetSpeed(K.MOVE_RUN) - want) > 0.05 then
+            state.sprint_rate = nil
+            apply_speed(player, state)
+        end
     end
 end
 
@@ -2113,15 +2152,15 @@ local function send_load(player, state, force)
     if state.load_tier ~= load.tier then
         state.load_tier = load.tier
         player:SendBroadcastMessage(string.format(
-            "|cffd0a060Equip load:|r %d%% of %.0f (%s)%s", load.percent, load.capacity,
-            K.EQUIP_TIER_NAMES[load.tier], K.EQUIP_TIER_NOTES[load.tier]))
+            "|cffd0a060Equip load:|r %s, %d%% (%.1f of %.1f)%s", K.EQUIP_TIER_NAMES[load.tier],
+            load.percent, load.weight, load.capacity, K.EQUIP_TIER_NOTES[load.tier]))
     end
     local overloaded = load.tier == "overloaded" or nil
     if state.overloaded ~= overloaded then
         state.overloaded = overloaded
         trace("%s equip load %d%% %s", key(player:GetGUID()), load.percent, load.tier)
-        apply_speed(player, state)
     end
+    RWSouls.keep_overload(player, state)
 end
 
 -- A sprint or a roll breaks hiding with the cooldown. The client stands up for either, and its
@@ -3160,6 +3199,7 @@ local function tick()
                 player:AttackStop()
             end
             keep_speed(player, state)
+            RWSouls.keep_overload(player, state)
             stealth_tick(player, state, now)
             RWSouls.refresh_stamina(player)
         end
