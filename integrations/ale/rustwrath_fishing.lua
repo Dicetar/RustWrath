@@ -60,7 +60,7 @@ local K = {
     BOBBER = 35591,          -- gameobject_template entry, type 17 FISHINGNODE
     FISHING_SPELL = 7620,    -- "Fishing", the channel that spawns the bobber
     SKILL_FISHING = 356,
-    SEARCH_RANGE = 25,       -- yards around the player to look for the bobber
+    SEARCH_RANGE = 40,       -- yards around the player to look for the bobber (the cast's range)
     POLL_MS = 500,           -- the bobber watch's step
     WATCH_MS = 45000,        -- stop watching this long after the cast
     SLACK_MS = 500,          -- network slack after the window for a press
@@ -83,6 +83,8 @@ local K = {
         per_margin = 0.5, cap = 40, good_press = 50,
         weight = { nibble = 5, tug = 10, heavy = 20 },
     },
+    -- The Fine fish rows' quality: Uncommon (the design's graded stackables).
+    FINE_QUALITY = 2,
 }
 M.K = K
 
@@ -177,22 +179,25 @@ function M.outcome(kind, key, press)
     return "fine"
 end
 
--- The zone's base fishing skill, as the core reads it (ObjectMgr.cpp:9413): the area first, then
--- the zone. 0 for a place the DB does not name.
+-- The zone's base fishing skill, as the core reads it (GameObject.cpp:1726-1734, ObjectMgr.cpp:9413):
+-- the area first, then the zone, 0 for a place the DB does not name. The column is a signed
+-- smallint and easy zones are negative (-70, -20; skill_fishing_base_level.sql), so it is read
+-- signed: a starting zone's margin is the player's skill over that number, not over a wrapped
+-- unsigned one (which would make every starting zone the worst bite and never Fine).
 local function base_skill(id)
     if not id or id == 0 then
-        return 0
+        return nil
     end
     local q = WorldDBQuery("SELECT skill FROM skill_fishing_base_level WHERE entry = " .. math.floor(id))
-    return q and q:GetUInt32(0) or 0
+    return q and q:GetInt32(0) or nil
 end
 
 function M.zone_base(go)
     local area = base_skill(go:GetAreaId())
-    if area > 0 then
+    if area then
         return area
     end
-    return base_skill(go:GetZoneId())
+    return base_skill(go:GetZoneId()) or 0
 end
 
 -- The Bite ---------------------------------------------------------------------------------------
@@ -265,9 +270,16 @@ function M.watch_tick(guid)
     end, K.POLL_MS, 1)
 end
 
--- A Fishing cast starts the watch; no other cast does, so idle players and bots get no timer.
+-- A Fishing cast starts the watch; no other cast does, so idle players get no timer. Only a client
+-- whose RustWrath channel is open (S02-01) can show the panel and answer the press: a stock client,
+-- a dev boot without the layer (WOW_STOCK_UI=1) and a playerbot keep stock fishing, so their click
+-- is still a catch and no fish is lost to a press they cannot give (~1500 playerbots fish).
+local function armed(player)
+    return type(player.HasRWChannel) == "function" and player:HasRWChannel() == true
+end
+
 local function on_cast(_, player, spell)
-    if not player or not spell or spell:GetEntry() ~= K.FISHING_SPELL then
+    if not player or not spell or spell:GetEntry() ~= K.FISHING_SPELL or not armed(player) then
         return
     end
     local guid = player:GetGUIDLow()
@@ -322,11 +334,12 @@ end
 
 -- Fine fish -------------------------------------------------------------------------------------
 
--- The design's table order: 862000 + n for the n-th raw fish. K01 reads the same ids.
+-- The design's table order: 862000 + n for the n-th raw fish, named "Fine <raw fish name>" (the
+-- design's graded-stackables rule). K01 reads the same ids.
 M.FISH = {
-    { base = 6291, fine = 862000, name = "Brilliant Smallfish" },
-    { base = 6289, fine = 862001, name = "Longjaw Mud Snapper" },
-    { base = 6308, fine = 862002, name = "Bristle Whisker Catfish" },
+    { base = 6291, fine = 862000, name = "Raw Brilliant Smallfish" },
+    { base = 6289, fine = 862001, name = "Raw Longjaw Mud Snapper" },
+    { base = 6308, fine = 862002, name = "Raw Bristle Whisker Catfish" },
 }
 local FINE_BY_BASE = {}
 for _, f in ipairs(M.FISH) do
@@ -338,11 +351,45 @@ function M.fine_for(entry)
     return FINE_BY_BASE[entry]
 end
 
--- The INSERT for one Fine fish: the raw row copied, with its name, quality and price changed.
--- Exposed for the test.
-function M.fine_sql(f)
-    return string.format("INSERT INTO item_template (entry, class, subclass, SoundOverrideSubclass, name, displayid, Quality, BuyCount, BuyPrice, SellPrice, InventoryType, AllowableClass, AllowableRace, ItemLevel, RequiredLevel, maxcount, stackable, ContainerSlots, BagFamily, Material, description, bonding) SELECT %d, class, subclass, SoundOverrideSubclass, 'Fine %s', displayid, 2, BuyCount, FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), InventoryType, AllowableClass, AllowableRace, ItemLevel, RequiredLevel, maxcount, stackable, ContainerSlots, BagFamily, Material, description, bonding FROM item_template WHERE entry = %d",
-        f.fine, f.name, f.base)
+-- The item_template columns in the database's own order, so the copy lists all of them: the Fine
+-- fish keeps the raw fish's icon, stack, material and use spell (raw fish carry one) and a schema
+-- change keeps working. The alchemy rows use the same recipe (rustwrath_alchemy.lua:1736-1748).
+local COLUMNS
+local function item_columns()
+    if not COLUMNS then
+        COLUMNS = {}
+        local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+            .. " AND TABLE_NAME = 'item_template' ORDER BY ORDINAL_POSITION")
+        if q then
+            repeat
+                COLUMNS[#COLUMNS + 1] = q:GetString(0)
+            until not q:NextRow()
+        end
+    end
+    return COLUMNS
+end
+
+local function sql_text(text)
+    return "'" .. tostring(text):gsub("\\", "\\\\"):gsub("'", "''") .. "'"
+end
+
+-- The INSERT for one Fine fish: every column copied from the raw row, with the four the grade
+-- changes written out (entry, name, quality Uncommon, vendor price x1.5). Exposed for the test.
+function M.fine_sql(f, columns)
+    columns = columns or item_columns()
+    local changes = {
+        entry = tostring(f.fine),
+        name = sql_text("Fine " .. f.name),
+        Quality = tostring(K.FINE_QUALITY),
+        BuyPrice = "FLOOR(BuyPrice * 1.5)",
+        SellPrice = "FLOOR(SellPrice * 1.5)",
+    }
+    local list = {}
+    for _, column in ipairs(columns) do
+        list[#list + 1] = changes[column] or column
+    end
+    return string.format("INSERT INTO item_template SELECT %s FROM item_template WHERE entry = %d",
+        table.concat(list, ", "), f.base)
 end
 
 local function ensure_fish()

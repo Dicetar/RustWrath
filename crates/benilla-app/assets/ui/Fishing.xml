@@ -122,6 +122,10 @@
             hint:SetText("Click the bobber to land it.")
             hookButton:Disable()
             strikeButton:Disable()
+            -- The press is given; the click that lands the fish is the world's, so the panel stops
+            -- taking the mouse and the keyboard and the bobber can be clicked under it.
+            frame:EnableMouse(false)
+            frame:EnableKeyboard(false)
             F.hide_at = 2.5
         end
 
@@ -136,6 +140,7 @@
             hookButton:Enable()
             strikeButton:Enable()
             frame:Show()
+            frame:EnableMouse(true)
             frame:EnableKeyboard(true)
         end
 

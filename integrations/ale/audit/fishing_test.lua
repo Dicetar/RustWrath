@@ -21,11 +21,21 @@ end
 function CreatePacket(opcode, size) return { opcode = opcode, size = size } end
 function GetPlayersInWorld() return {} end
 
+local COLUMNS = { "entry", "class", "subclass", "name", "displayid", "Quality", "BuyPrice", "SellPrice",
+    "stackable", "spellid_1", "spelltrigger_1", "Material", "description" }
 local function query(cols)
     return { GetUInt32 = function(_, i) return cols[i + 1] or 0 end,
+        GetInt32 = function(_, i) return cols[i + 1] or 0 end,
         GetString = function(_, i) return tostring(cols[i + 1]) end }
 end
 function WorldDBQuery(sql)
+    if sql:find("information_schema.COLUMNS", 1, true) then -- the item_template column list
+        local list = {}
+        for _, name in ipairs(COLUMNS) do list[#list + 1] = { name } end
+        local at = 1
+        return { GetString = function(_, i) return list[at][i + 1] end,
+            NextRow = function() at = at + 1; return at <= #list end }
+    end
     local zone = sql:match("skill_fishing_base_level WHERE entry = (%d+)")
     if zone then
         local skill = ZONE_SKILL[tonumber(zone)]
@@ -53,6 +63,8 @@ local function make_player()
         interrupted = 0, full = false, items = {} }
     return setmetatable(p, { __index = {
         GetGUIDLow = function() return 7 end, GetGUID = function() return 700 end,
+        -- S02-01: only our client can show the Bite panel and answer the press.
+        HasRWChannel = function(s) return s.channel ~= false end,
         GetSkillValue = function(s) return s.skill end,
         GetGameObjectsInRange = function() return BOBBERS end,
         GetDistance = function(_, go) return go.d or 0 end,
@@ -96,13 +108,13 @@ tick() -- the deferred Fine fish load
 local F = RustWrathFishing
 
 -- A bobber that is ready (loot state GO_READY) and near the player.
-local function bobber(low, d)
+local function bobber(low, d, area, zone)
     return { low = low or 500, d = d or 5, state = 1, despawned = false,
         GetGUID = function(self) return self.low end,
         GetGUIDLow = function(self) return self.low end,
         GetLootState = function(self) return self.state end,
-        GetAreaId = function() return 12 end,
-        GetZoneId = function() return 1519 end,
+        GetAreaId = function() return area or 12 end,
+        GetZoneId = function() return zone or 1519 end,
         Despawn = function(self) self.despawned = true end }
 end
 local function spell(entry) return { GetEntry = function() return entry end } end
@@ -194,6 +206,37 @@ case("the ready bobber rolls the bite and sends BITE to its owner", function()
     eq(F.BITE[7].kind, "nibble", "state kind")
     eq(F.BITE[7].window, 3000, "state window")
     eq(F.BITE[7].margin, 0, "skill 75 over the area's 75")
+    BOBBERS = {}
+end)
+
+case("a client that cannot answer keeps stock fishing: no watch, no bite, no escape", function()
+    clear()
+    P.channel = false -- a stock client, a dev boot without the layer, a playerbot
+    BOBBERS = { bobber(500, 5) }
+    cast()
+    eq(F.WATCH[7], nil, "no watch")
+    eq(#EVENTS, 0, "no timer")
+    eq(use(BOBBERS[1]), nil, "the stock catch runs")
+    eq(#P.packets, 0, "no escaped message")
+    BOBBERS = {}
+end)
+
+case("the zone base skill is signed: an easy starting zone gives a real margin", function()
+    clear()
+    F.random = function() return 1 end
+    ZONE_SKILL[14] = -70 -- a starting zone's row (skill_fishing_base_level.sql)
+    BOBBERS = { bobber(500, 5, 14, 14) }
+    cast()
+    tick()
+    eq(F.BITE[7].margin, 145, "skill 75 over -70")
+    -- An area the table does not name falls back to the zone's row.
+    clear()
+    F.random = function() return 1 end
+    BOBBERS = { bobber(500, 5, 777, 1519) }
+    cast()
+    tick()
+    eq(F.BITE[7].margin, 74, "skill 75 over the zone's 1")
+    ZONE_SKILL[14] = nil
     BOBBERS = {}
 end)
 
@@ -333,14 +376,16 @@ case("a junk loot or another fish is left alone", function()
     BOBBERS = {}
 end)
 
-case("the Fine fish rows: the raw row copied, named, green and dearer", function()
+case("the Fine fish rows: the raw row copied whole, named, green and dearer", function()
     eq(#INSERTS, 3, "three rows")
-    assert(INSERTS[1]:find("SELECT 862000,", 1, true), "the first Fine entry")
-    assert(INSERTS[1]:find("'Fine Brilliant Smallfish'", 1, true), "its name")
-    assert(INSERTS[1]:find("WHERE entry = 6291", 1, true), "from its raw fish")
-    assert(INSERTS[1]:find("Quality, BuyCount", 1, true), "the column list")
-    assert(INSERTS[1]:find("displayid, 2, BuyCount", 1, true), "quality 2, Uncommon")
-    assert(INSERTS[1]:find("FLOOR(BuyPrice * 1.5)", 1, true), "price x1.5")
+    local sql = "SELECT 862000, class, subclass, 'Fine Raw Brilliant Smallfish', displayid, 2,"
+        .. " FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), stackable, spellid_1, spelltrigger_1,"
+        .. " Material, description FROM item_template WHERE entry = 6291"
+    assert(INSERTS[1]:find(sql, 1, true), "every column copied, the grade's four changed: " .. INSERTS[1])
+    assert(INSERTS[1]:find("spellid_1", 1, true), "the use spell comes along")
+    assert(INSERTS[2]:find("'Fine Raw Longjaw Mud Snapper'", 1, true), "the second name")
+    assert(INSERTS[2]:find("WHERE entry = 6289", 1, true), "from its raw fish")
+    assert(INSERTS[3]:find("WHERE entry = 6308", 1, true), "the third")
     eq(APPLIED[1], 862000, "made live")
     eq(APPLIED[3], 862002, "the last one too")
     eq(F.fine_for(6291), 862000, "the swap table")
