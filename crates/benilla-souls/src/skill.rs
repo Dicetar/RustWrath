@@ -222,6 +222,23 @@ pub(super) fn may_follow(skill_id: u32, running: u32) -> bool {
     })
 }
 
+/// Whether skill `skill_id`, running as `running`, may take its next loop piece (a looping
+/// Ash's hold again, or its finisher): it is the skill in flight, playing its own action (the
+/// press or a loop, latched by [`tracked`]), with no piece sent and not yet running, and the
+/// server has not refused one (a refusal spends the skill with hits still left).
+pub(crate) fn loop_allowed(skill: &ActiveSkill, skill_id: u32, running: u32) -> bool {
+    skill.skill_id == skill_id
+        && skill.action_id == running
+        && skill.instance_started.is_some()
+        && skill.follow_action == 0
+        && !(skill.reported && skill.hits_left > 0)
+}
+
+/// [`loop_allowed`] for the skill in flight.
+pub(super) fn may_loop(skill_id: u32, running: u32) -> bool {
+    active().is_some_and(|skill| loop_allowed(&skill, skill_id, running))
+}
+
 /// `skill` after its follow-up `action` of `windows` striking windows was pressed and sent.
 pub(crate) fn after_follow(skill: ActiveSkill, action: u32, windows: u32) -> ActiveSkill {
     let windows = windows.clamp(1, MAX_HITS);
@@ -508,6 +525,35 @@ mod tests {
             99,
         );
         assert_eq!((full.hits, full.hits_left), (MAX_HITS, MAX_HITS));
+    }
+
+    /// A looping Ash takes a loop piece each time the last one runs, one at a time, and stops
+    /// once the server refuses one.
+    #[test]
+    fn a_loop_takes_one_piece_at_a_time() {
+        let press = skill();
+        assert!(loop_allowed(&press, 6, 116));
+        assert!(!loop_allowed(&press, 7, 116), "another skill");
+        assert!(!loop_allowed(&press, 6, 117), "another action");
+        let sent = after_follow(press, 118, 2);
+        assert!(!loop_allowed(&sent, 6, 116), "a piece already sent");
+        let looping = tracked(sent, Some(instance(118, 600)), 11.0).unwrap();
+        assert!(
+            loop_allowed(&looping, 6, 118),
+            "the loop runs: the next one"
+        );
+        // Its hits all landed: still looping.
+        let mut struck = looping;
+        for _ in 0..2 {
+            struck = after_hit(struck);
+        }
+        assert!(loop_allowed(&struck, 6, 118));
+        // The server refused the loop (spent with hits left): no more.
+        let refused = ActiveSkill {
+            reported: true,
+            ..looping
+        };
+        assert!(!loop_allowed(&refused, 6, 118));
     }
 
     /// A clip of three striking windows reports three `SKILL_HIT`s, then nothing; its window is

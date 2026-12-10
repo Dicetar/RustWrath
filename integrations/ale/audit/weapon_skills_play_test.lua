@@ -422,12 +422,39 @@ local attack6 = 100 * W.mana_bonus(89)
 local fire = find(DEALT, function(d) return d.school == 2 end)
 assert(fire and fire.damage == math.floor(attack6), "fire part: " .. tostring(fire and fire.damage))
 local burn = LUA_EVENTS[#LUA_EVENTS]
-assert(burn and burn.ms == 1000 and burn.times == 6, "a 6 tick burn")
+assert(burn and burn.ms == 1000 and burn.times == 1, "a burn tick scheduled")
 DEALT = {}
 burn.fn()
 assert(#DEALT == 1 and DEALT[1].school == 2 and DEALT[1].damage == math.floor(math.floor(attack6) * 0.10),
     "a burn tick: " .. tostring(DEALT[1] and DEALT[1].damage))
 assert(RUSTWRATH_SOULS.status_dealing == nil, "the burn clears the status flag")
+-- The burn schedules its next tick, six in all, then ends.
+local ticks = 1
+while true do
+    local nxt = LUA_EVENTS[#LUA_EVENTS]
+    if nxt == burn then break end
+    burn = nxt
+    burn.fn()
+    ticks = ticks + 1
+    assert(ticks <= 6, "the burn ends after six ticks")
+end
+assert(ticks == 6 and next(W.burns) == nil, "six ticks, then gone: " .. ticks)
+-- Reapplied: the windows of one strike stack their shares into one burn; another strike
+-- refreshes it and keeps the stronger tick. The duration is refreshed either way.
+local fire_e = W.SKILLS[6].element
+local u777 = BY_GUID[777]
+local strike_a, strike_b = {}, {}
+LUA_EVENTS = {}
+W.start_burn(player, u777, 10, fire_e, strike_a)
+W.start_burn(player, u777, 10, fire_e, strike_a)
+local b = W.burns["777:" .. tostring(fire_e.school)]
+assert(b.per == 20 and #LUA_EVENTS == 1, "one strike's windows stack into one burn")
+b.left = 2
+W.start_burn(player, u777, 15, fire_e, strike_b)
+assert(b.per == 20 and b.left == 6, "another strike refreshes, keeping the stronger tick")
+W.start_burn(player, u777, 30, fire_e, {})
+assert(b.per == 30, "a stronger strike's tick takes over")
+W.burns = {}
 
 -- Frost Lunge: +80 % frost, slow aura 31589 on the target, removed after 4 s.
 fresh()
@@ -439,8 +466,22 @@ assert(find(DEALT, function(d) return d.school == 4 end), "a frost part")
 assert(#AURAS == 1 and AURAS[1].id == 31589 and AURAS[1].guid == 777, "slowed")
 local unslow = find(LUA_EVENTS, function(e) return e.ms == 4000 and e.times == 1 end)
 assert(unslow, "a timed removal")
+NOW = NOW + 4000
 unslow.fn()
 assert(#REMOVED == 1 and REMOVED[1].id == 31589 and REMOVED[1].guid == 777, "the slow is removed")
+-- Reapplied, the slow lasts from the last hit: the first hit's removal leaves it on.
+REMOVED, LUA_EVENTS = {}, {}
+W.start_slow(player, BY_GUID[777], 4000)
+local first_off = LUA_EVENTS[#LUA_EVENTS]
+NOW = NOW + 2000
+W.start_slow(player, BY_GUID[777], 4000)
+local second_off = LUA_EVENTS[#LUA_EVENTS]
+NOW = NOW + 2000
+first_off.fn()
+assert(#REMOVED == 0, "the refreshed slow stays on at the first hit's end")
+NOW = NOW + 2000
+second_off.fn()
+assert(#REMOVED == 1, "and ends at the second's")
 
 -- Lunge counts as a counter hit.
 fresh()
@@ -668,6 +709,26 @@ send("SKILL_START\t1\tmain\t1")
 POWER0 = 1
 send("SKILL_FOLLOW\t1\t1")
 assert(last_reply() == "SKILL\t1\tNO\tmana" and POWER0 == 1, "no mana for the follow-up")
+
+-- A looping Ash (Wild Strikes, 23): each loop and the finisher is a SKILL_FOLLOW, up to ten,
+-- costing 35 % of a press's mana and dealing 60 % of its motion value; an eleventh is refused.
+fresh()
+ROWS[501] = { skill = 23 }
+assert(W.SKILLS[23].follows == 10 and W.SKILLS[11].follows == 10, "the looping Ashes loop")
+send("SKILL_START\t23\tmain\t1")
+local press_cost = 900 - POWER0
+for n = 1, 10 do
+    local before = POWER0
+    NOW = NOW + 1200
+    send("SKILL_FOLLOW\t23\t2")
+    assert(last_reply():match("^SKILL\t23\tOK\t"), "loop " .. n .. ": " .. tostring(last_reply()))
+    assert(before - POWER0 == math.floor(press_cost * 0.35), "a loop costs 35 %: " .. (before - POWER0))
+    assert(math.abs(state.skill.mv_hit - W.SKILLS[23].mv * 0.6 / 2) < 1e-9, "60 % of the mv over 2 windows")
+end
+NOW = NOW + 1200
+send("SKILL_FOLLOW\t23\t2")
+assert(last_reply() == "SKILL\t23\tNO\tbusy", "an eleventh loop is refused")
+assert(W.SKILLS[1].follows == nil, "a plain Ash follows once")
 
 -- A stance Ash (Square Off, 28) strikes light by default and heavy with the 5th field.
 fresh()

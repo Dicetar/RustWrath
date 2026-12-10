@@ -446,6 +446,43 @@ fn stance_of(
     })
 }
 
+/// A looping Ash's next piece after `running` (Wild Strikes, Spinning Strikes: their
+/// `Skill<art>Hold` strikes): its hold loop while the skill key is `held`, out of the press or a
+/// loop; released in a loop, its finisher (`Skill<art>Follow`). None for an Ash whose hold has no
+/// hit (a stance's), a released press, or anything else.
+fn loop_piece(kit: &Kit, running: ActionId, held: bool) -> Option<ActionId> {
+    let name = kit.action(running)?.name.as_str();
+    let base = name.strip_suffix("Hold").unwrap_or(name);
+    let art = base.strip_prefix("Skill")?;
+    if art.is_empty() || !art.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let hold = kit
+        .action_named(&format!("{base}Hold"))
+        .filter(|action| !action.hits.is_empty())?;
+    if held {
+        Some(hold.id)
+    } else if running == hold.id {
+        kit.action_named(&format!("{base}Follow"))
+            .map(|action| action.id)
+    } else {
+        None
+    }
+}
+
+/// The skill in flight's next loop piece ([`loop_piece`]), on the same terms as a follow-up
+/// ([`skill_follow`]): the skill's id and the piece.
+fn skill_loop(kit: &Kit, running: ActionId, held: bool) -> Option<(u32, ActionId)> {
+    let skill = super::skill::active()?;
+    if !super::skill::may_loop(skill.skill_id, running.0)
+        || benilla_app::weapon_skills::skill(skill.skill_id).is_none_or(|info| info.pose)
+    {
+        return None;
+    }
+    super::skill::cooldown_end(skill.skill_id)?;
+    Some((skill.skill_id, loop_piece(kit, running, held)?))
+}
+
 /// The skill in flight's follow-up, while it plays its own Ash and has had none: the skill's id
 /// and the follow-up's action.
 fn skill_follow(kit: &Kit, running: ActionId) -> Option<(u32, ActionId)> {
@@ -1124,6 +1161,19 @@ pub(super) fn souls_input(
         kit_now.and_then(|kit_now| left_action(kit_now, active, kit.power_stance()))
     } else if features.parry && input.just_pressed(binds.parry) {
         kit_now.and_then(|kit| kit_row(kit, "Parry"))
+    } else if let Some((skill_id, next)) = (!idle && link.reporting())
+        .then(|| {
+            let held = input.raw_down(config.live_key("skill", super::config::SKILL_KEY));
+            kit_now
+                .zip(active)
+                .and_then(|(kit, running)| skill_loop(kit, running, held))
+        })
+        .flatten()
+    {
+        // A looping Ash: held, it queues its hold loop again; released in the loop, its finisher.
+        // Each piece is the skill's follow-up (`SKILL_FOLLOW`), queued once the engine takes it.
+        follow_pressed = Some(skill_id);
+        Some(next)
     } else if let Some((skill_id, follow)) = (!idle
         && link.reporting()
         && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY)))

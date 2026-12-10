@@ -543,6 +543,22 @@ W.SKILLS = {
         desc = "Two darting stabs that bloom with poison: +4 poison counter, a counter hit." },
 }
 
+-- Looping Ashes (Wild Strikes, Spinning Strikes, and the skills that play them): held, the press
+-- runs into its hold loop (Skill<art>Hold, which strikes), again and again while the key is down,
+-- and a release ends in the finisher (Skill<art>Follow). The client sends each loop and the
+-- finisher as a SKILL_FOLLOW: up to `follows` of them (mana runs out first for most), each costing `cost` of a press's mana and
+-- dealing `mv` of the skill's motion value.
+W.LOOPS = {
+    [11] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Venom Sweep
+    [23] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Wild Strikes
+    [24] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Spinning Strikes
+    [86] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Dryleaf Whirlwind
+}
+for id, l in pairs(W.LOOPS) do
+    local s = W.SKILLS[id]
+    s.follows, s.follow_cost, s.follow_mv = l.follows, l.cost, (s.mv or 0) * l.mv
+end
+
 -- The Elden Ring Ash of War each skill plays (SwordArtsParam id; design
 -- docs/superpowers/specs/2026-12-10-ash-of-war-animations-design.md). A kit built by
 -- scripts/import-kits.ps1 after scripts/er-skill-arts.py carries it as the action `Skill<art>`;
@@ -943,10 +959,10 @@ end
 
 -- What a press of a skill costs `player` now (charm-cut), 0 with no mana pool, and whether they
 -- have it. Spent at once when they do.
-local function spend_mana(player)
+local function spend_mana(player, scale)
     local max = player:GetMaxPower(W.POWER_MANA) or 0
     if max <= 0 then return 0, true end
-    local cost = math.floor(W.skill_cost(max, player:GetLevel())
+    local cost = math.floor(W.skill_cost(max, player:GetLevel()) * (scale or 1)
         * math.max(0, 1 - charm(player, "skill_cost") / 100))
     local have = player:GetPower(W.POWER_MANA) or 0
     if have < cost then return cost, false end
@@ -1044,8 +1060,9 @@ function W.on_start(player, state, fields)
 end
 
 -- SKILL_FOLLOW <id> <windows>: the follow-up strike of the running skill (Skill<art>Follow), played
--- out of its press. Taken while the skill's hit window is open, up to skill.follows (1) times, with
--- the same weapon in that hand and the mana paid again (charm-cut; no new cooldown: a free follow
+-- out of its press, or a loop of a looping Ash (W.LOOPS). Taken while the skill's hit window is
+-- open, up to skill.follows (1, more for a loop) times, with the same weapon in that hand and the
+-- mana paid again (charm-cut, follow_cost of it for a loop; no new cooldown: a free follow
 -- would be free damage for any client). It opens a new segment of `windows` hits at
 -- (follow_mv or mv) / windows each; hits of the press not yet reported are dropped.
 function W.on_follow(player, state, fields)
@@ -1065,7 +1082,7 @@ function W.on_follow(player, state, fields)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         return refuse(player, A, id, "weapon")
     end
-    local cost, paid = spend_mana(player)
+    local cost, paid = spend_mana(player, skill.follow_cost)
     if not paid then return refuse(player, A, id, "mana") end
     local windows = W.skill_hits(fields[3])
     s.follows = (s.follows or 0) + 1
@@ -1083,25 +1100,59 @@ function W.on_follow(player, state, fields)
         cost, windows)
 end
 
--- A burn: `per` of the element's school each tick for the element's dot_ms. The player and the
--- target are found again by guid each tick; status damage, so it takes no riposte window.
-local function start_burn(player, unit, per, e)
-    local ticks = math.floor((e.dot_ms or 0) / W.BURN_TICK_MS)
-    if per <= 0 or ticks <= 0 then return end
-    local pguid, uguid = player:GetGUID(), unit:GetGUID()
-    CreateLuaEvent(function()
-        local p = GetPlayerByGUID(pguid)
-        local map = p and p:GetMap()
-        local u = map and map:GetWorldObject(uguid)
-        if u and u.IsAlive and u:IsAlive() then
-            local ok, err = deal_status(p, u, per, false, e.school)
-            if not ok then trace("burn tick failed: %s", tostring(err)) end
-        end
-    end, W.BURN_TICK_MS, ticks)
+-- Burns by unit (tostring of its GUID): { per, left = ticks left, school, pguid, strike }. One
+-- burn per unit and school ticks once a W.BURN_TICK_MS. A burn reapplied refreshes it to the
+-- element's full dot_ms: the windows of one strike (`strike`, the skill's state table) stack their
+-- shares, since each carries a part of the strike's damage; another strike keeps the stronger
+-- tick instead of adding to it.
+W.burns = {}
+
+local function burn_tick(key)
+    local b = W.burns[key]
+    if not b then return false end
+    local p = GetPlayerByGUID(b.pguid)
+    local map = p and p:GetMap()
+    local u = map and map:GetWorldObject(b.uguid)
+    if not u or not u.IsAlive or not u:IsAlive() then
+        W.burns[key] = nil
+        return false
+    end
+    local ok, err = deal_status(p, u, b.per, false, b.school)
+    if not ok then trace("burn tick failed: %s", tostring(err)) end
+    b.left = b.left - 1
+    if b.left <= 0 then
+        W.burns[key] = nil
+        return false
+    end
+    return true
 end
 
--- A slow: the stock Slow aura on the target, removed after `ms` (a reload leaves it to its own
--- 15 s).
+local function start_burn(player, unit, per, e, strike)
+    local ticks = math.floor((e.dot_ms or 0) / W.BURN_TICK_MS)
+    if per <= 0 or ticks <= 0 then return end
+    local key = tostring(unit:GetGUID()) .. ":" .. tostring(e.school)
+    local b = W.burns[key]
+    if b then
+        b.per = (strike and b.strike == strike) and b.per + per or math.max(b.per, per)
+        b.left, b.strike, b.pguid = ticks, strike, player:GetGUID()
+        return
+    end
+    W.burns[key] = { per = per, left = ticks, school = e.school, pguid = player:GetGUID(),
+        uguid = unit:GetGUID(), strike = strike }
+    -- One tick per event, the next scheduled while the burn lasts.
+    local function step()
+        if burn_tick(key) then CreateLuaEvent(step, W.BURN_TICK_MS, 1) end
+    end
+    CreateLuaEvent(step, W.BURN_TICK_MS, 1)
+end
+W.start_burn = start_burn
+
+-- Slows by unit (tostring of its GUID): the ms the slow ends.
+W.slows = {}
+
+-- A slow: the stock Slow aura on the target for `ms`. Reapplied, it lasts `ms` from the new hit:
+-- an earlier hit's removal finds the later end and leaves the aura on. A reload leaves the aura to
+-- its own 15 s.
 local function start_slow(player, unit, ms)
     if not player.AddAura then
         trace("no AddAura: the slow is skipped")
@@ -1112,13 +1163,19 @@ local function start_slow(player, unit, ms)
         trace("slow failed: %s", tostring(err))
         return
     end
+    local key = tostring(unit:GetGUID())
+    local ends = now_ms() + ms
+    W.slows[key] = math.max(W.slows[key] or 0, ends)
     local uguid, map_id, instance = unit:GetGUID(), unit:GetMapId(), unit:GetInstanceId()
     CreateLuaEvent(function()
+        if (W.slows[key] or 0) > now_ms() then return end   -- a later hit refreshed it
+        W.slows[key] = nil
         local map = GetMapById(map_id, instance)
         local u = map and map:GetWorldObject(uguid)
         if u then u:RemoveAura(W.SLOW_AURA) end
     end, ms, 1)
 end
+W.start_slow = start_slow
 
 -- Whether an area skill may add `u` itself (Ruling K): alive, no critter or totem, and hostile to
 -- the player or already in combat (a neutral creature minding its own business is left alone).
@@ -1166,7 +1223,7 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
         if e and u:IsAlive() then
             if e.dot_ms then
                 start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
-                    * W.BURN_SHARE), e)
+                    * W.BURN_SHARE), e, s)
             end
             if e.slow_ms then start_slow(player, u, e.slow_ms) end
         end
