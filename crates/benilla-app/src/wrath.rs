@@ -5831,7 +5831,15 @@ fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
     let (prefix, message) = text.split_once('\t')?;
     matches!(
         prefix,
-        "RWROW" | "RWNATIVE" | "RWCRATE" | "RWJUNK" | "RWFORGE" | "RWBOTTLE" | "RWALCH" | "RWPANEL"
+        "RWROW"
+            | "RWNATIVE"
+            | "RWCRATE"
+            | "RWJUNK"
+            | "RWFORGE"
+            | "RWFISH"
+            | "RWBOTTLE"
+            | "RWALCH"
+            | "RWPANEL"
     )
     .then_some((prefix, message))
 }
@@ -20184,6 +20192,10 @@ mod tests {
             Some(("RWFORGE", "PANEL\tx"))
         );
         assert_eq!(rw_addon_line("RWJUNK\tHELLO"), Some(("RWJUNK", "HELLO")));
+        assert_eq!(
+            rw_addon_line("RWFISH\tBITE\theavy\t2200"),
+            Some(("RWFISH", "BITE\theavy\t2200"))
+        );
         assert_eq!(
             rw_addon_line("RWPANEL\tCLICK\tvendor\t1\tbuy"),
             Some(("RWPANEL", "CLICK\tvendor\t1\tbuy"))

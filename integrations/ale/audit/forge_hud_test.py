@@ -107,6 +107,11 @@ check("the row updates without a server message", focus_text() == "Craft Focus 1
 GetRWStat = nil
 RustWrathForge_Render()
 check("a stock client reads 0", focus_text() == "Craft Focus 0")
+
+-- K01: the third craft is the server's; /cook opens the same window on it.
+check("/cook is bound", type(SlashCmdList["RUSTWRATHCOOK"]) == "function")
+SlashCmdList["RUSTWRATHCOOK"]()
+check("/cook opens the Cooking Fire", SENT[#SENT] == "RWFORGE|OPEN\tcook")
 '''
 rt.execute(test)
 failed = 0

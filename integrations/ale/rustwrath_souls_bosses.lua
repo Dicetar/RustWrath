@@ -433,17 +433,28 @@ local function eligible(creature, player)
     return not player or creature:GetLevel() + K.LEVEL_GAP >= player:GetLevel()
 end
 
+-- A Nightfall expedition's rules for the instance the creature stands in, or nil
+-- (rustwrath_nightfall.lua: { chance = { rare, elite, boss }, min_affixes, extra_affixes, health_mult }).
+local function run_rules(creature)
+    local N = RUSTWRATH_NIGHTFALL
+    local rules = N and N.rules
+    return rules and rules[creature:GetMapId() .. ":" .. creature:GetInstanceId()] or nil
+end
+
 local function roll_tier(creature)
     local r = math.random()
+    local rules = run_rules(creature)
+    local chance = rules and rules.chance or K.CHANCE
     local rank = creature:GetRank() or 0
-    if rank == 1 or rank == 2 then
-        return r < K.CHANCE.boss * K.DB_ELITE_BOSS_FACTOR and "boss" or nil
+    -- In an expedition every creature rolls every step: dungeon trash is mostly DB elite.
+    if not rules and (rank == 1 or rank == 2) then
+        return r < chance.boss * K.DB_ELITE_BOSS_FACTOR and "boss" or nil
     end
-    if r < K.CHANCE.boss then
+    if r < chance.boss then
         return "boss"
-    elseif r < K.CHANCE.boss + K.CHANCE.elite then
+    elseif r < chance.boss + chance.elite then
         return "elite"
-    elseif r < K.CHANCE.boss + K.CHANCE.elite + K.CHANCE.rare then
+    elseif r < chance.boss + chance.elite + chance.rare then
         return "rare"
     end
     return nil
@@ -523,7 +534,9 @@ function promote(creature, tier_name, now, opts)
         tier = tier_name,
         name = creature:GetName(),
         scale0 = creature:GetScale(),
-        max0 = creature:GetMaxHealth(),
+        -- An expedition may have scaled the creature already: restore to its own pool.
+        max0 = (RUSTWRATH_NIGHTFALL and RUSTWRATH_NIGHTFALL.base_health
+            and RUSTWRATH_NIGHTFALL.base_health[ck]) or creature:GetMaxHealth(),
         windup = tier.windup,
         damage = tier.damage,
         moves = draw_moves(tier.moves),
@@ -540,14 +553,27 @@ function promote(creature, tier_name, now, opts)
     end
     p.scale = p.scale0 * tier.scale
     creature:SetScale(p.scale)
-    local max = math.floor(p.max0 * tier.health)
+    local rules = run_rules(creature)
+    local max = math.floor(p.max0 * tier.health * (opts.health_mult or (rules and rules.health_mult) or 1))
     p.max = max
     creature:SetMaxHealth(max)
     creature:SetHealth(max)
     p.affixes = opts.affixes or roll_affixes(tier_name)
+    if rules and not opts.affixes then
+        -- An expedition's floor and its curse's extra affixes, never one twice.
+        local want = math.min(#K.AFFIX_ORDER, math.max(#p.affixes, rules.min_affixes or 0) + (rules.extra_affixes or 0))
+        for _, name in ipairs(shuffled(K.AFFIX_ORDER)) do
+            if #p.affixes >= want then
+                break
+            end
+            if not has_affix(p, name) then
+                p.affixes[#p.affixes + 1] = name
+            end
+        end
+    end
     p.leader = opts.leader
     if tier_name == "boss" then
-        p.roams = true
+        p.roams = not opts.no_roam
         p.leg = 1
         p.leg_at = 0
         local adjective = p.affixes[1] and (p.affixes[1] .. " ") or ""
@@ -932,7 +958,8 @@ local function gear_entry(killed)
     return q and q:GetUInt32(0) or nil
 end
 
-local function give_gear(player, killed, tier_rank)
+-- `count` extra enchants (K.GEAR_AFFIXES when nil); `label` names the spoils in the message.
+local function give_gear(player, killed, tier_rank, count, label)
     local entry = gear_entry(killed)
     if not entry then
         return
@@ -944,9 +971,10 @@ local function give_gear(player, killed, tier_rank)
                 K.MAIL_STATIONERY_DEFAULT, 0, 0, 0, entry, 1)
             return
         end
-        local added = enchant(item, K.GEAR_AFFIXES, tier_rank, math.max(p:GetLevel(), item:GetRequiredLevel() or 0))
-        p:SendBroadcastMessage(string.format("|cffff8000The tyrant's spoils: %s, with %d extra enchant%s.|r",
-            item:GetName(), added, added == 1 and "" or "s"))
+        local added = enchant(item, count or K.GEAR_AFFIXES, tier_rank,
+            math.max(p:GetLevel(), item:GetRequiredLevel() or 0))
+        p:SendBroadcastMessage(string.format("|cffff8000%s: %s, with %d extra enchant%s.|r",
+            label or "The tyrant's spoils", item:GetName(), added, added == 1 and "" or "s"))
     end)
 end
 
@@ -985,6 +1013,14 @@ local function on_kill(_, killer, killed)
     end
     if p.tier == "boss" then
         give_gear(killer, killed, tier.rank)
+    end
+    -- A Dread or Tyrant may drop a Nightfall Sigil (rustwrath_nightfall.lua rolls it).
+    local N = RUSTWRATH_NIGHTFALL
+    if (p.tier == "elite" or p.tier == "boss") and N and type(N.on_promoted_kill) == "function" then
+        local ok, err = pcall(N.on_promoted_kill, killer, p.tier)
+        if not ok then
+            trace("nightfall sigil hook failed: %s", tostring(err))
+        end
     end
 end
 
@@ -1341,6 +1377,8 @@ H.promoted = promoted
 -- For rustwrath_souls_bounties.lua: a posting's affixes, a bounty's catalyst.
 H.roll_affixes = roll_affixes
 H.give_catalyst = give_catalyst
+-- For rustwrath_nightfall.lua's cache: give_gear(player, killed, tier_rank, count, label).
+H.give_gear = give_gear
 -- What a creature killed by a player was: { promoted = tier, bounty = spawn id or nil }, or nil.
 function H.killed(ck)
     return spoils[ck]
