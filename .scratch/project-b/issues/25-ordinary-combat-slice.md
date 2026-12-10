@@ -1,5 +1,11 @@
 # 25 — Perform normal attacks and one real spell
 
+**Queue 10 source continuation (2026-12-10, Sol):** `fix/25-combat-outcomes` repairs
+full-mitigation spell/ranged damage event tuples and retires empty outcomes. Four focused
+source tests are added; no local Cargo or gameplay run. F05 source-slice evidence is in
+issue 18 and `.scratch/project-b/handoffs/2026-12-10-25-combat-outcomes.md`.
+Owner-run acceptance remains unchanged. The older table below is historical source evidence.
+
 **Status (2026-12-04 audit):** Partly done — the combat source path is covered (action/cast/cooldown/aura/outcome owners, combat-log feed and history: `f902a884c`…`8a78e95ef`) and the class combat ledger now exists in issue 18 (2026-11-24). Open: the pinned Firna/Young Wolf/Heroic Strike slice, accepted swing/cast outcomes and visible refusal text are owner-run.
 
 **Status:** ready-for-agent

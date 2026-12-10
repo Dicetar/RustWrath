@@ -583,3 +583,11 @@ natives use) and fires `CALENDAR_OPEN_EVENT`/`CALENDAR_NEW_EVENT`/`CALENDAR_UPDA
 `CalendarEventGetInviteResponseTime`, and `CalendarGetNumPendingInvites` now prefers the pending
 packet over the snapshot count. D14 stays PARTIAL: no Cargo, client, server or database command
 was run, and live calendar/rune/vehicle checks remain owner-run.
+
+### F05 / ticket 25 — full-mitigation outcomes (2026-12-10, Sol)
+
+This source-slice row refines F05 and the combat-log frame row; it adds no release-denominator row.
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Full spell/ranged mitigation and empty outcomes | PARTIAL; source gap closed | `fix/25-combat-outcomes`, `ui_script/wrath_combat_log_feed.rs`: zero damage emits SPELL_MISSED/RANGE_MISSED with ABSORB→BLOCK→RESIST precedence and the integer amount; split damage retains its damage row; empty outcomes retire silently. Four focused cases added, unrun locally; standalone rustfmt check only. 12340 `UnitCombatLogSpellDamage` 0x00751C40 / `UnitCombatLogSplitDamage` 0x00752DE0 at preserved pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a. Owner must observe real mitigation and stock combat-log filtering/history; F05 and the fixed 32-row counts stay unchanged. |
