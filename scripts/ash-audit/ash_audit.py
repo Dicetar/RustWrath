@@ -147,6 +147,7 @@ for r in rows:
             break
     first = names_[0] if names_ else ""
     own = "Skill%s" % r["er_art"]
+    own_k = kit_summary(own) if r["er_art"] != "nil" else None
     if r["parry"] == "true":
         k = kit_summary("Parry")
         anim_cell = "real ER Parry clip on the kit's Parry row: %s" % (k["src"] if k else "unverified")
@@ -154,9 +155,14 @@ for r in rows:
         anim_cell = "real ER clip `%s`: %s" % (played, anim["src"])
         if anim["kits"] < nkits:
             anim_cell += "; missing in %d kits" % (nkits - anim["kits"])
+    elif played and played.startswith("Skill") and own_k and max(own_k["hits"]) > 0:
+        # W.SKILL_ARTS picked another Ash for its look though the skill's own also hits.
+        anim_cell = "real ER clip `%s`, a design pick (`%s` hits too): %s" % (
+            played, own, anim["src"])
     elif played and played.startswith("Skill"):
         anim_cell = "borrowed `%s` (own Ash %s: %s): %s" % (
-            played, r["er_art"], "hitless" if kit_summary(own) else "not extracted", anim["src"])
+            played, r["er_art"], "hitless in the kits" if own_k else "not in the kits",
+            anim["src"])
         gaps["borrowed animation"].append("%d %s" % (r["id"], r["name"]))
     elif played:
         anim_cell = "kit/WoW fallback `%s` (no `%s` row with %s)" % (

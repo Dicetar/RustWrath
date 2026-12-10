@@ -33,13 +33,13 @@
 
 ### Handed off
 
-- **er-skill-anims** (extraction):
-  - Spinning Slash (art 103) and Blind Spot (4090): the TAE has attack judges, yet the extracted
-    press `Skill103` / `Skill4090` is hitless, so Venom Sweep and Blind Spot borrow another clip.
-  - Raptor of the Mists (802): the press is the jump; its attack is in 40010.
-  - Flame Slash (117) and Bloodletting (110): their own presses are hitless (110 is Wild Strikes'
-    loop Ash).
-  - Dryleaf Whirlwind (2000) and Aspects of the Crucible: Wings (2001) have no clip in the packs.
+- **er-skill-anims** answered:
+  - Blind Spot (4090) hits in the kits, so it plays its own Ash now.
+  - Flame Slash, Bloodletting and Venom Sweep play another Ash by design; their own Ashes hit too.
+  - Raptor of the Mists (802): no clip has an attack event (the plunge is not a melee hit in ER's
+    data), so it keeps Storm Assault's clip.
+  - Dryleaf Whirlwind (2000) and Wings (2001) are extracted from the DLC pack (1851f581c). They
+    keep their borrow until the kits are imported again, then the borrow comes out.
 - **Effects session:** every "no ER effect" and "no ER sound" cell. The 39 skills with no visual
   at all are mostly physical Ashes; ER draws theirs with FXR trails.
 

@@ -581,7 +581,6 @@ W.SKILL_ARTS = {
     [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
     [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
     [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
-    [92] = 102, -- Blind Spot: Piercing Fang
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
