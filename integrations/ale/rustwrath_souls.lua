@@ -1191,10 +1191,9 @@ local function light_share(player, state, now)
     return share
 end
 
+-- By the spell, not the class: mod-multiclass lets any class add Rogue and learn Stealth, while
+-- GetClass() stays the character's first class.
 local function rogue_rank(player)
-    if player:GetClass() ~= K.CLASS_ROGUE then
-        return nil
-    end
     for _, id in ipairs(K.ROGUE_STEALTH) do
         if player:HasSpell(id) then
             return id
@@ -1312,7 +1311,7 @@ local function work_suspicion(player, state, now)
         local pk = key(player:GetGUID())
         local damp = RUSTWRATH_SOULS.mod(pk, "unseen") and 0
             or (RUSTWRATH_SOULS.mod(pk, "suspicion") or 1)
-        local share = player:GetClass() == K.CLASS_ROGUE and K.ROGUE_SHARE or 1
+        local share = (player:GetClass() == K.CLASS_ROGUE or rogue_rank(player)) and K.ROGUE_SHARE or 1
         local moving = player:IsMoving()
         local weight = armor_weight(player)
         local sight_base = K.SIGHT_YARDS * light_share(player, state, now) * (moving and 1 or K.SIGHT_STILL)

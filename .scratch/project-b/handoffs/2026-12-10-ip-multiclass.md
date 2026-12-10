@@ -144,3 +144,20 @@ frame.
     `by_name.rs` follows the reference parse and has tests.
   - Action-bar cost checks read each spell's own power type (`spell/usable.rs`), so energy and
     rage abilities work on a mana-display character.
+
+## Semi-final polish (2026-12-10): checks against neighbouring features
+
+- Multiclass and Souls stealth (fixed, `rustwrath_souls.lua`): `rogue_rank` and the quieter
+  movement share checked `GetClass() == ROGUE`, which stays the character's first class. A
+  character who added Rogue through multiclass and learned Stealth got neither the Stealth aura on
+  hiding nor the rogue noise share. Both now follow owning a Stealth rank (Stealth comes only from
+  Rogue). Deployed; ALE reloaded 57 scripts cleanly.
+- Left alone, by design: `rustwrath_dungeon_rewards.lua` gear rolls and the charms cooldown spell
+  use the first class only, so added classes get no class-specific rewards or cooldown charm.
+- Gates vs Nightfall, wandering bosses and the Dungeon Finder: no gate entry appears in another
+  script. The Nightlord copies a creature already killed in the run, so a gate-boss copy only
+  rises after the real boss has given the tier. Promotions keep a creature's entry. Dungeon Finder
+  kills count like any kill. The module's teleport checks gate Outland (map 530), Northrend and
+  their raids, not TBC five-player maps; levels keep players out of those anyway.
+- Live copies of `rustwrath_progression.lua` and `rustwrath_souls.lua` matched origin/main before
+  this deploy.
