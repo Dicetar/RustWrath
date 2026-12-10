@@ -123,7 +123,8 @@ gap with its owner or blocker. Server-seam items cannot be completed client-side
 
 ## Gaps named for slice 1
 
-- `Guard` is a reserved kind; no compiler emits it and no parry exists yet.
+- `Guard` has no compiler of its own; the kit importer emits it (`pose`) for Ash of War steps
+  with no hit and no i-frames. No parry exists yet.
 - Enemy attack cadence, poise/stagger, and per-encounter assignment enter with slices 4–5.
 - Spell delivery policy (projectile speed, radius, target policy) enters with the spell-binding
   work (RFC step 4), not the timing compiler.

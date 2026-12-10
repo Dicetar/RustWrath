@@ -35,7 +35,7 @@
 //! label <free text>
 //! frame_rate <hz>
 //! stamina_max <points>                       (optional)
-//! action <id> <light|heavy|dodge>
+//! action <id> <light|heavy|dodge|pose>    (a pose: no hits, no i-frames, costs nothing)
 //!   name <free text>
 //!   source <clip id>
 //!   total <frames>
@@ -205,7 +205,8 @@ pub struct KitAction {
     pub name: String,
     /// The animation clip this was read from.
     pub source: String,
-    /// [`ActionKind::MeleeLight`], [`ActionKind::MeleeHeavy`] or [`ActionKind::Dodge`].
+    /// [`ActionKind::MeleeLight`], [`ActionKind::MeleeHeavy`], [`ActionKind::Dodge`] or
+    /// [`ActionKind::Guard`] (a pose).
     pub kind: ActionKind,
     /// Frame the animation ends and control returns on its own.
     pub total: Milli,
@@ -263,6 +264,8 @@ fn kind_word(kind: ActionKind) -> Option<&'static str> {
         ActionKind::MeleeLight => Some("light"),
         ActionKind::MeleeHeavy => Some("heavy"),
         ActionKind::Dodge => Some("dodge"),
+        // A pose Ash of War, a stance's enter or hold, a step: played with no windows.
+        ActionKind::Guard => Some("pose"),
         _ => None,
     }
 }
@@ -272,6 +275,7 @@ fn kind_from_word(word: &str) -> Option<ActionKind> {
         "light" => Some(ActionKind::MeleeLight),
         "heavy" => Some(ActionKind::MeleeHeavy),
         "dodge" => Some(ActionKind::Dodge),
+        "pose" => Some(ActionKind::Guard),
         _ => None,
     }
 }
@@ -355,7 +359,13 @@ impl KitAction {
                     .sum::<i64>();
                 (None, Some(contact), cost, Some(contact.from))
             }
-            _ => return Err(fail("only light, heavy and dodge actions compile".into())),
+            // A pose has no contact or i-frames and costs nothing; a hit interrupts it throughout.
+            ActionKind::Guard => (None, None, 0, Some(total)),
+            _ => {
+                return Err(fail(
+                    "only light, heavy, dodge and pose actions compile".into(),
+                ))
+            }
         };
         let stamina_cost = u32::try_from((cost.max(0) + 500) / 1000)
             .map_err(|_| fail("stamina cost is out of range".into()))?;
@@ -455,7 +465,7 @@ impl Kit {
                 return Err(fail("source must be one word"));
             }
             if kind_word(action.kind).is_none() {
-                return Err(fail("kind must be light, heavy or dodge"));
+                return Err(fail("kind must be light, heavy, dodge or pose"));
             }
             if action.total.0 <= 0 {
                 return Err(fail("total must be positive"));
@@ -493,6 +503,11 @@ impl Kit {
                 ActionKind::Dodge => {
                     if action.iframes.is_none() || !action.hits.is_empty() {
                         return Err(fail("a dodge needs i-frames and no hits"));
+                    }
+                }
+                ActionKind::Guard => {
+                    if action.iframes.is_some() || !action.hits.is_empty() {
+                        return Err(fail("a pose has no i-frames and no hits"));
                     }
                 }
                 _ => {
@@ -699,7 +714,7 @@ impl Kit {
                             .and_then(|word| word.parse::<u32>().ok())
                             .ok_or_else(|| KitError::at(line, "action needs a numeric id"))?;
                         let kind = words.next().and_then(kind_from_word).ok_or_else(|| {
-                            KitError::at(line, "action kind must be light, heavy or dodge")
+                            KitError::at(line, "action kind must be light, heavy, dodge or pose")
                         })?;
                         if words.next().is_some() {
                             return Err(KitError::at(line, "action takes an id and a kind"));
@@ -1230,6 +1245,39 @@ mod tests {
             table.inputs(ActionId(3)).expect("inputs").cancel_guard,
             None
         );
+    }
+
+    /// A pose (an Ash of War with no hit, a stance's hold) has no windows and costs nothing, and
+    /// survives the text form.
+    #[test]
+    fn a_pose_compiles_without_windows() {
+        let mut kit = kit();
+        let mut pose = roll(4);
+        pose.name = "Skill651".to_string();
+        pose.kind = ActionKind::Guard;
+        pose.iframes = None;
+        kit.actions.push(pose);
+        kit.validate().expect("a pose is valid");
+        let text = kit.to_text();
+        assert!(text.contains("action 4 pose\n"), "{text}");
+        assert_eq!(Kit::parse(&text).expect("parse"), kit);
+
+        let rate = TickRate::new(100).expect("100 Hz");
+        let table = kit.to_table(ActionRevision(1), rate).expect("table");
+        let spec = table.get(ActionId(4)).expect("pose");
+        assert_eq!(spec.kind, ActionKind::Guard);
+        assert_eq!(spec.iframes, None);
+        assert_eq!(spec.contact, None);
+        assert_eq!(spec.stamina_cost, 0);
+        assert_eq!(spec.interruptible_until, Some(80));
+
+        let broken = |change: fn(&mut KitAction)| {
+            let mut kit = kit.clone();
+            change(kit.actions.last_mut().expect("the pose"));
+            kit.validate().expect_err("must be refused").message
+        };
+        assert!(broken(|pose| pose.iframes = Some((m("0"), m("9")))).contains("pose"));
+        assert!(broken(|pose| pose.hits = swing(9, "x").hits).contains("pose"));
     }
 
     /// At 60 ticks a second a frame is exactly two ticks; offsets past the end become never and
