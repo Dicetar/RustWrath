@@ -112,4 +112,5 @@ build. Tests: lupa (Lua 5.2) under `integrations/ale/audit/`, like the forge's.
 
 - Bite feel: is two keys (Hook/Strike) right, or one key with the timing alone?
 - Should a missed Heavy Pull cost the bait/lure once lures exist?
-- Which profession pair after these (Leatherworking + Skinning would mirror this gather/craft pair).
+- Which profession pair after these: Skinning + Leatherworking (planned 2026-12-10,
+  `skinning-and-leatherworking.md`).
