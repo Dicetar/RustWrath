@@ -35,18 +35,20 @@ this note covers the data and the catalogue.
   (BehaviorParam_PC 300000700/701/705/706 "Shared [AOW] Square Off", 300000270..281 and
   301701900..911 Charge Forth, 300000290/295 Stamp (Upward Cut)).
 - About 30 more base-game Ashes are missing the same way (the table below marks them).
-- **Likely home: `chr/c0000_a7x.anibnd.dcx` and `chr/c0000_a8x.anibnd.dcx`.** The game ships both
-  (UXM's EldenRingDictionary lists them), but neither the game folder's unpacked `chr/` nor
-  `er-files/chr/` has them, and `finish_setup.py` does not copy them. This is unverified: we know
-  only that the packs exist.
+- **Not in any Elden Ring pack.** UXM's Elden Ring list names 14 player packs: c0000, a00_hi/md/lo,
+  a0x..a6x, a9x, dlc01, dlc02. All 14 are in `er-files/chr`. A scan of all of them (2026-12-10)
+  finds no a105, a106, a115 or a271 TAE and no clips under those numbers. (An earlier note named
+  `c0000_a7x`/`a8x`; those packs belong to Dark Souls 1 and 3, not Elden Ring.) Since
+  `swordArtsTypeNew` really is 5/6/15/171 for these arts, the game must pick their animations
+  another way, probably in the player HKS script (`action/script/c0000.hks`) or the
+  behaviour graph (`chr/c0000.behbnd.dcx`). Neither has been unpacked yet.
 - **Arts ≥ 1000** are weapon-unique skills, not Ashes, and follow the same rule:
   - 1034 Bloodboon Ritual (Mohgwyn's Sacred Spear) → a334;
   - 1041 Onyx Lords' Repulsion → a341.
 
   Both use anim ids 90100..90332, not 305xx. They have no melee hit events: their damage is
   bullets.
-  - 1171 Dynast's Finesse (Bloody Helice) → a271, which does not exist. It is likely in a7x/a8x
-    too. Its behaviour rows are 300602900..908.
+  - 1171 Dynast's Finesse (Bloody Helice) → a271, which does not exist in any pack (see above). Its behaviour rows are 300602900..908.
 
 ## Ash list and weapon types
 
@@ -83,9 +85,9 @@ this note covers the data and the catalogue.
 
 ## Owner steps (not done by agents)
 
-1. Unpack `chr/c0000_a7x.anibnd.dcx` and `chr/c0000_a8x.anibnd.dcx` with UXM Selective Unpack.
-   Copy them to `er-files/chr`, and tell the er-skill-anims thread to add them to the pack
-   lists. That settles Square Off and the other missing Ashes.
+1. To chase the missing Ashes: unpack `action/script/c0000.hks` and `chr/c0000.behbnd.dcx`
+   with UXM Selective Unpack (both are in its Elden Ring list) so an agent can trace how the
+   game picks an art's animation. There are no a7x/a8x packs to unpack.
 2. After the er-skill-anims pipeline lands:
    - run its extract and bake;
    - run `scripts/import-kits.ps1`;
