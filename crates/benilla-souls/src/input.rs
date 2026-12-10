@@ -1098,7 +1098,13 @@ pub(super) fn souls_input(
             // hit.
             if let Some((info, hand)) = skill_pressed.take() {
                 info!("souls: skill {} ({})", info.name, info.id);
-                link.report_skill_start(info.id, hand);
+                // Every striking window of its clip lands a share of the skill (the server
+                // splits the skill's motion value over the windows it is told of).
+                let hits = kit_now
+                    .and_then(|kit| kit.action(action))
+                    .map_or(1, |row| row.hits.len() as u32)
+                    .clamp(1, super::skill::MAX_HITS);
+                link.report_skill_start(info.id, hand, hits);
                 let total = info.cd_ms as f32 / 1000.0;
                 super::skill::set_cooldown(info.id, t + total, total);
                 // Its instance is latched the first frame it runs (`skill::track`).
@@ -1108,6 +1114,8 @@ pub(super) fn souls_input(
                     instance_started: None,
                     started_at: t,
                     reported: info.pose,
+                    hits,
+                    hits_left: hits,
                 }));
             }
         }
