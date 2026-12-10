@@ -436,7 +436,8 @@ fn advance_playback(
 ) {
     // Attack speed, Experimental (F10) only: while a melee swing is the running action the
     // playback clock itself runs faster, so the swing, its hit, its chain window and its
-    // recovery all come sooner together. Rolls, parries and everything else keep real time.
+    // recovery all come sooner together. A roll runs at its load's pace (below); parries and
+    // everything else keep real time.
     // - Rage's ER bonus: +0.15 % per point, 0..100 reading 0..150 per-mille.
     // - The body's haste: the share of it the Souls crate works out and publishes in the live
     //   store as `souls.swing_haste`, per-mille of the authored speed.
@@ -450,14 +451,22 @@ fn advance_playback(
         .filter(|resources| resources.power_type == Some(1))
         .and_then(|resources| resources.power)
         .map_or(0, |power| power.min(100) * 15 / 10);
-    let swinging = state
+    let running = state
         .engine
         .as_ref()
         .and_then(|engine| engine.active())
         .and_then(|id| profiles.table.as_ref()?.get(id))
-        .is_some_and(|spec| matches!(spec.kind, ActionKind::MeleeLight | ActionKind::MeleeHeavy));
+        .map(|spec| spec.kind);
+    let swinging = matches!(
+        running,
+        Some(ActionKind::MeleeLight | ActionKind::MeleeHeavy)
+    );
+    // - A roll runs at the equip load's pace (`souls.roll_speed`, per-mille, set from the
+    //   server's `LOAD`): the light roll quicker, the heavy fat roll slow.
     let speed = if experimental && swinging {
         (crate::live::var("souls.swing_haste", 1000_u32) + rage).clamp(700, 1500)
+    } else if experimental && running == Some(ActionKind::Dodge) {
+        crate::live::var("souls.roll_speed", 1000_u32).clamp(600, 1400)
     } else {
         1000
     };

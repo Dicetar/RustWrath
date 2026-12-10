@@ -577,25 +577,35 @@ pub(super) fn souls_input(
     if souls.mount_moves != mount_moves {
         souls.mount_moves = mount_moves;
     }
-    // Sprinting is the body's, or a ground mount's.
-    let may_sprint = !mounted || mount_moves;
+    // Sprinting is the body's, unless overloaded, or a ground mount's.
+    let may_sprint = (!mounted && !super::server::overloaded(&critical.2)) || mount_moves;
 
-    // Alchemy's Vigor (the server's `AURA regen`): what the bar regenerated since last frame is
-    // topped up by the bonus share. Only a rise counts, so spends and the regen delay are the
-    // engine's as always.
+    // The regen's share of normal: Alchemy's Vigor (the server's `AURA regen`) times the equip
+    // load tier's (light 1.5, heavy and overloaded 0.8, as the server tunes its own pool). What
+    // the bar regenerated since last frame is topped up, or held back, by the difference. Only a
+    // rise counts, so spends and the regen delay are the engine's as always.
     let aura = critical.2.aura;
+    let load_regen = super::server::equip_load(&critical.2).map_or(1.0, |(tier, _)| tier.regen());
+    // Overloaded (Elden Ring's): no roll and no sprint; the server slows the run to a walk.
+    let overloaded = super::server::overloaded(&critical.2);
     {
         let link = &mut *critical.2;
         match playback.engine.as_mut() {
             Some(engine) => {
                 let bar = engine.stamina();
                 let rose = link.regen_seen.map_or(0, |seen| bar.saturating_sub(seen));
-                let regen = aura.regen(t);
-                if rose > 0 && regen > 1.0 {
+                let regen = aura.regen(t) * load_regen;
+                if rose > 0 && regen != 1.0 {
                     link.regen_owed += rose as f32 * (regen - 1.0);
-                    let whole = link.regen_owed.floor();
-                    link.regen_owed -= whole;
-                    engine.add_stamina(whole as u32);
+                    if link.regen_owed >= 1.0 {
+                        let whole = link.regen_owed.floor();
+                        link.regen_owed -= whole;
+                        engine.add_stamina(whole as u32);
+                    } else if link.regen_owed <= -1.0 {
+                        let whole = (-link.regen_owed).floor();
+                        link.regen_owed += whole;
+                        engine.take_stamina(whole as u32);
+                    }
                 }
                 link.regen_seen = Some(engine.stamina());
             }
@@ -903,6 +913,10 @@ pub(super) fn souls_input(
         air_row
             .and_then(|name| kit_now?.action_named(name))
             .map(|row| row.id)
+    } else if dodge_press && overloaded {
+        // Overloaded: no roll. The bar flashes as for a press short of stamina.
+        souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+        None
     } else if dodge_press {
         rolled = true;
         // A roll ends the player's own cast ([`super::catalyst`]).
