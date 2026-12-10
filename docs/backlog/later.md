@@ -53,6 +53,16 @@ Each entry says when it was parked, who sent it and why it waits.
 - **Summoned helpers.** Spirit-ash style summons, made by alchemy.
   Parked 2026-12-09, brainstorm. Waits: deferred in the brainstorm.
 
+## Professions
+
+- **Rich nodes.** Each gathering node has a rare variant (Rich, Ancient or Moonlit) that yields
+  more and rarer materials, sometimes with a guardian. Harvesting a zone too much thins its
+  nodes for a while, and material prices follow.
+  Parked 2026-12-10 by the owner, sent by the project handoff session. Waits: the owner liked it
+  but parked it. When picked up, coordinate with the Alchemy/professions thread
+  (local_8884b18f-cbe6-4b32-82fd-f371f07bc98c), which owns Fishing, Cooking, Skinning and
+  Leatherworking.
+
 ## Nightfall expeditions
 
 Sent 2026-12-10 by the Nightfall expeditions planning session. Each waits as the "Later"
