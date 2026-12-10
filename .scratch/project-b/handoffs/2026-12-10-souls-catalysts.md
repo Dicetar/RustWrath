@@ -21,13 +21,13 @@ the owner 2026-12-09). Plan: `docs/superpowers/plans/2026-12-10-souls-catalysts-
     the selected slot as the stock cast. Targets: the lock, else a hostile WoW target, else the
     hip assist's pick; a helpful spell takes a friendly target, else the caster; a ground spell
     goes to the lock's or the target's feet, else where the camera's line meets the ground.
-  - Mouse4 (`[live] spell_cycle_key`) cycles the filled slots.
+  - `T` (`[live] spell_cycle_key`; Mouse4 is the weapon skill) cycles the filled slots.
   - A roll cancels the cast. No swing or sprint starts during it.
   - Moving is held still during the cast. Once the server sends `WALKCAST 1`, the player walks
     instead, with the walk set on the wire.
   - The slot widget (`assets/ui/SpellSlots.xml`): the selected spell's icon, its cooldown and
     `n/count`, left of the stamina bar.
-- **Server C++ for the next batch**, not built: S03-01 walk-cast
+- **Server C++**, built and deployed with batch 2 (2026-12-10): S03-01 walk-cast
   (`integrations/server/patches/{core,mod-ale}/S03-01-walk-cast.patch`; dev branches
   `s03-walkcast`).
 
@@ -35,9 +35,9 @@ the owner 2026-12-09). Plan: `docs/superpowers/plans/2026-12-10-souls-catalysts-
 
 1. Build and launch the client from dx (Rust changed: a new module, so a full rebuild, not a
    hot patch).
-2. In game: Souls mode, a staff, `.memorize` at an innkeeper, fill a slot, then heavy. Use Mouse4
+2. In game: Souls mode, a staff, `.memorize` at an innkeeper, fill a slot, then heavy. Use `T`
    to cycle. A wand works the same in the ranged stance.
-3. With the next server batch, build S03-01. Until then, casting plants the feet.
+3. S03-01 is live: casting walks instead of planting the feet (after the client rebuild).
 
 ## Not seen in game (all of it)
 
@@ -48,3 +48,40 @@ the owner 2026-12-09). Plan: `docs/superpowers/plans/2026-12-10-souls-catalysts-
 - The cast animation over walking legs (the spec's upper-body cast hold) is not built: the
   stock cast animation plays as the server sends it.
 - The ground point for `g` spells with no lock or target uses the scenery ray (45 yards).
+
+## Bolts: casts with nobody to take them (2026-12-10, owner)
+
+"Casts with no unit target is just ranged projectile shots as with firing a wand." The owner chose
+the true projectile over a stock cast at the aim point.
+
+- Client (`catalyst.rs`): a harmful slotted spell with no lock, hostile target or hip pick starts a
+  bolt cast. Cost, cast time, cooldown, GCD, speed and range come off the client's spell data
+  (`bolts::SpellBoltData`). At release it is loosed along the camera line as an unguided arrow
+  (`ranged::claim_arrow`, flown by `ranged::arrow_flight`) with the spell's own missile
+  (`bolts::fly_spell_bolt`), and `FREE` goes to the server. A body strike sends `HIT`; the
+  landing cast's GO is noted so it flies no second missile (`bolts::take_spell_bolt_go`).
+- Server (`rustwrath_souls_catalysts.lua`): `FREE` checks and charges (ModifyPower,
+  AddSpellCooldown); `HIT` casts the spell triggered on the struck enemy. Lua tests: 35 pass.
+- Rough: the client is trusted on the cost and cooldown numbers (the server Lua cannot read them).
+  The landing cast still waits its own flight time from the caster (distance over the spell's
+  speed), so the damage lands a little after the bolt strikes; an instant-hit triggered cast
+  needs a C++ batch. No precast pose or sound during the bolt's cast time and no cast bar. A
+  bolt striking scenery just ends (no impact effect there). Spells with no missile model fly
+  nothing visible. None of it seen in game; needs a client rebuild.
+
+## Polish pass (2026-12-10, after batch 2)
+
+- The spell cycle key is `T` (was Mouse4, which the weapon skills took). Claimed while the ER
+  layout is on, so WoW's own `T` binding does not fire.
+- Stamina is never the catalyst's stat (a Stamina-topped staff sat at the +40 % cap).
+- The walk-cast follows the Souls script's state, not the `MODE` line's text.
+- Equip events send `SLOTS` only to Souls players (no queries for playerbots).
+- `.memorize` panel clicks are checked like the opening (innkeeper, out of combat).
+- A cast ends a running sprint; no wand or bow shot starts during a cast; the cast honours the
+  heavy switch; a cast with no target or ground spot flashes the stamina bar.
+- The slot handshake runs again after a relog or a mode restart, and the walk-cast flag is
+  cleared with it.
+- Checked with batch 2: S03-01 is live (the server answers `WALKCAST 1`); the forced walk's flag
+  goes out the frame before the cast. Mana for every class and equip load do not touch the cast
+  path (an overloaded roll is refused before it can cancel a cast). The Stamina curve reads
+  Stamina; the catalyst no longer does.

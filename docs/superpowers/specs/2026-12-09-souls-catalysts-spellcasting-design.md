@@ -184,8 +184,10 @@ The open question was how moving and casting coexist.
 - **Light press** still swings the staff's pole moveset (or shoots the wand). The Souls rules for
   a swing during a cast are WoW's: a melee swing does not cancel the cast server-side, but the
   client does not start a swing while the player's own cast or channel runs.
-- **Cycle key:** `Mouse4` by default, a `[live]` setting (`spell_cycle_key`). Not a new `[binds]`
-  field (hot-patch rule).
+- **Cycle key:** `T` by default (changed from `Mouse4` on 2026-12-10: the weapon skills took
+  `Mouse4`, and one press would have fired a staff's skill and cycled too), a `[live]` setting
+  (`spell_cycle_key`), claimed like the other Souls keys. Not a new `[binds]` field (hot-patch
+  rule).
 - **Roll cancels.** A dodge press during the player's own cast or channel sends
   `CMSG_CANCEL_CAST` (channels: `CMSG_CANCEL_CHANNELLING`) and then rolls.
 - **Walking mid-cast:**
@@ -229,6 +231,16 @@ the client needs no `Spell.dbc` lookup. TAB-separated, an addon whisper to onese
 | client → server | `SELECT <slot>` | the cycle key's choice; stored (clamped to the unlocked slots) and echoed as `SLOTS` |
 | server → client | `SLOTS <count> <selected> <catalyst 0\|1> <id:kind,...>` | always the full state; `count` entries, an empty slot `0:-`. Kinds: `h` harmful unit, `f` friendly unit or self, `g` ground, `s` no target. `catalyst` is 1 in Souls mode with a staff in the main hand or a wand in the ranged slot. A malformed line is dropped whole |
 | server → client | `WALKCAST <0\|1>` | the server holds a walking cast |
+| client → server | `FREE <spell> <token> <cost> <power> <cooldown ms>` | a harmful spell with nobody to take it was loosed as a bolt (below). The server checks it (Souls mode, a catalyst worn, the spell slotted, known, harmful, off cooldown, the power there) and charges the cost and the cooldown the client read off its spell data |
+| client → server | `HIT <token> <guid>` | that bolt struck the enemy `guid`; the server casts the spell on it, triggered (no second cost), once per bolt, within 50 yards and 8 seconds |
+
+A harmful spell with nobody to take it (no lock, no hostile WoW target, nothing in the hip's zone)
+is a projectile shot, as a wand's (owner, 2026-12-10). After the spell's cast time (feet planted, or
+walking with S03-01; a roll or putting the catalyst away ends it) the client flies the spell's own
+missile along the camera's line as an unguided arrow, at the spell's speed (30 yd/s without one)
+to its range (30 yards without one, 45 at most). The first enemy body in its way takes it; the
+server's cast that lands it flies no second missile. The client gates the cast on its own reading
+of the cost, the spell's cooldown and the global cooldown; the server checks again before charging.
 
 `SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
 (the script reads `RWSOULS MODE` itself, read-only).

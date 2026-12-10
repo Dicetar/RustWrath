@@ -87,13 +87,15 @@ M.STATS = {
     { key = "mp5", text = "+%d Mana per 5 sec.", max = 6, spell = 861042, aura = { 85, 0 } },
     { key = "resist", text = "+%d All Resistances", max = 10, spell = 861043, aura = { 22, MAGIC } },
     { key = "all", text = "+%d All Stats", max = 14, unique = true, adds = { "str", "agi", "sta", "int", "spi" } },
-    { key = "attune_4", text = "+%d%% Magic attunement", special = true, lo = 2, max = 5, cap = 15 },
-    { key = "attune_5", text = "+%d%% Cold attunement", special = true, lo = 2, max = 5, cap = 15 },
-    { key = "attune_6", text = "+%d%% Fire attunement", special = true, lo = 2, max = 5, cap = 15 },
-    { key = "attune_7", text = "+%d%% Sacred attunement", special = true, lo = 2, max = 5, cap = 15 },
-    { key = "attune_8", text = "+%d%% Lightning attunement", special = true, lo = 2, max = 5, cap = 15 },
-    { key = "skill_cost", text = "Weapon skills cost %d%% less mana", special = true, lo = 5, max = 12, cap = 40 },
-    { key = "skill_cooldown", text = "Weapon skill cooldowns %d%% shorter", special = true, lo = 4, max = 10, cap = 30 },
+    { key = "attune_4", text = "Magic attunement: +%d%% haste effect on spellcasting", special = true, lo = 2, max = 5, unit = 3, cap = 15, haste = true },
+    { key = "attune_5", text = "Cold attunement: +%d%% haste effect on spellcasting", special = true, lo = 2, max = 5, unit = 3, cap = 15, haste = true },
+    { key = "attune_6", text = "Fire attunement: +%d%% haste effect on spellcasting", special = true, lo = 2, max = 5, unit = 3, cap = 15, haste = true },
+    { key = "attune_7", text = "Sacred attunement: +%d%% haste effect on spellcasting", special = true, lo = 2, max = 5, unit = 3, cap = 15, haste = true },
+    { key = "attune_8", text = "Lightning attunement: +%d%% haste effect on spellcasting", special = true, lo = 2, max = 5, unit = 3, cap = 15, haste = true },
+    { key = "skill_cost", text = "Abilities cost %d%% less", special = true, lo = 5, max = 12, cap = 40, unit = -1,
+        spell = 861070, aura = { 72, ALL_SCHOOLS } },
+    { key = "skill_cooldown", text = "Ability cooldowns %d%% shorter", special = true, lo = 4, max = 10, cap = 30, unit = -1,
+        by_class = true },
     { key = "catalyst_find", text = "%d%% more catalysts and Memory Stones from wanderers", special = true, lo = 10, max = 25, cap = 100 },
     { key = "stance_damage", text = "+%d%% stance damage", special = true, lo = 3, max = 8, cap = 25 },
     { key = "wanderer_gold", text = "%d%% more gold from wanderers", special = true, lo = 15, max = 40, cap = 150 },
@@ -409,6 +411,46 @@ local function ensure_items()
 end
 
 -- Enchant rows: name-only, one per stat and value.
+-- The row name each enchant id should carry.
+function M.enchant_names()
+    local names = {}
+    for _, s in ipairs(M.STATS) do
+        for v = 1, s.max do
+            names[s.base + v - 1] = M.text(s, v)
+        end
+    end
+    return names
+end
+
+-- Renames rows whose text changed since they were made (2026-12-10: the attunement, ability cost
+-- and cooldown lines got new meanings). Charms keep their ids; the client reads the names from the
+-- world DB at login (the bridge's enchant rows), and online players get them now. The server's own
+-- loaded copy keeps the old name, which nothing shows. Returns how many rows were renamed.
+local function rename_enchants()
+    local names = M.enchant_names()
+    local q = WorldDBQuery(string.format("SELECT `ID`, `Name_Lang_enUS` FROM `spellitemenchantment_dbc`"
+        .. " WHERE `ID` BETWEEN %d AND %d", K.ENCHANT_FIRST, M.ENCHANT_LAST))
+    local renamed, first, last = 0, nil, nil
+    if q then
+        repeat
+            local id, name = q:GetUInt32(0), q:GetString(1)
+            if names[id] and names[id] ~= name then
+                WorldDBQuery(string.format("UPDATE `spellitemenchantment_dbc` SET `Name_Lang_enUS` = %s WHERE `ID` = %d",
+                    sql_text(names[id]), id))
+                renamed = renamed + 1
+                first, last = math.min(first or id, id), math.max(last or id, id)
+            end
+        until not q:NextRow()
+    end
+    if renamed > 0 and type(rw_native_send_rows) == "function" then
+        for _, player in ipairs(GetPlayersInWorld() or {}) do
+            rw_native_send_rows(player, "spellitemenchantment_dbc", first, last)
+        end
+    end
+    return renamed
+end
+M.rename_enchants = rename_enchants
+
 local function ensure_enchants()
     local want = M.ENCHANT_LAST - K.ENCHANT_FIRST + 1
     local q = WorldDBQuery(string.format("SELECT COUNT(*) FROM `spellitemenchantment_dbc` WHERE `ID` BETWEEN %d AND %d",
@@ -440,34 +482,66 @@ end
 
 -- Aura spells: cloned from the seeded "Self All Stats" shell, hidden, passive, stacking to 255.
 local SHELL_SELF_AURA = 851500
--- Two id ranges: the first stats, and the unique-only effects.
-local SPELL_RANGES = { { 861030, 861043 }, { 861050, 861069 } }
+-- Three id ranges: the first stats, the unique-only effects, and (2026-12-10) the ability cost,
+-- cooldown and spell haste effects.
+local SPELL_RANGES = { { 861030, 861043 }, { 861050, 861069 }, { 861070, 861081 } }
+
+-- Ability cooldowns: WotLK has no general cooldown reduction, so each class gets a percent
+-- SPELLMOD_COOLDOWN (ADD_PCT_MODIFIER, misc 11) row of its own spell family with every class mask
+-- bit set: it shortens every spell of that class (SpellInfo::IsAffectedBySpellMod). Class id ->
+-- { spell family, aura spell }.
+M.COOLDOWN_SPELL = {
+    [1] = { 4, 861071 }, [2] = { 10, 861072 }, [3] = { 9, 861073 }, [4] = { 8, 861074 },
+    [5] = { 6, 861075 }, [6] = { 15, 861076 }, [7] = { 11, 861077 }, [8] = { 3, 861078 },
+    [9] = { 5, 861079 }, [11] = { 7, 861080 },
+}
+-- The attunement lines' "haste effect on spellcasting": SPELL_AURA_HASTE_SPELLS (216), 1 % cast
+-- speed a stack, recomputed from the player's own spell haste on every poll.
+M.HASTE_SPELL = 861081
+local ALL_BITS = "4294967295"
+
+local function aura_row(id, name, aura, misc, unit, aura2, extra)
+    local set = {
+        Attributes = "(`Attributes` | 64 | 128)", -- PASSIVE, DO_NOT_DISPLAY
+        AttributesEx3 = "(`AttributesEx3` | 1048576)", -- DEATH_PERSISTENT
+        DurationIndex = "21", CumulativeAura = "255", Targets = "0",
+        Effect_1 = "6", EffectAura_1 = tostring(aura), EffectMiscValue_1 = tostring(misc),
+        EffectBasePoints_1 = tostring(unit - 1), EffectDieSides_1 = "1",
+        EffectRealPointsPerLevel_1 = "0", ImplicitTargetA_1 = "1", ImplicitTargetB_1 = "0",
+    }
+    if aura2 then
+        set.Effect_2 = "6"
+        set.EffectAura_2 = tostring(aura2[1])
+        set.EffectMiscValue_2 = tostring(aura2[2])
+        set.EffectBasePoints_2 = tostring(unit - 1)
+        set.EffectDieSides_2 = "1"
+        set.EffectRealPointsPerLevel_2 = "0"
+        set.ImplicitTargetA_2 = "1"
+        set.ImplicitTargetB_2 = "0"
+    end
+    for k, v in pairs(extra or {}) do
+        set[k] = v
+    end
+    return { id = id, name = name, shell = SHELL_SELF_AURA, set = set }
+end
 
 function M.spell_list()
     local list = {}
     for _, s in ipairs(M.STATS) do
         if s.spell then
-            local set = {
-                Attributes = "(`Attributes` | 64 | 128)", -- PASSIVE, DO_NOT_DISPLAY
-                AttributesEx3 = "(`AttributesEx3` | 1048576)", -- DEATH_PERSISTENT
-                DurationIndex = "21", CumulativeAura = "255", Targets = "0",
-                Effect_1 = "6", EffectAura_1 = tostring(s.aura[1]), EffectMiscValue_1 = tostring(s.aura[2]),
-                EffectBasePoints_1 = tostring(s.unit - 1), EffectDieSides_1 = "1",
-                EffectRealPointsPerLevel_1 = "0", ImplicitTargetA_1 = "1", ImplicitTargetB_1 = "0",
-            }
-            if s.aura2 then
-                set.Effect_2 = "6"
-                set.EffectAura_2 = tostring(s.aura2[1])
-                set.EffectMiscValue_2 = tostring(s.aura2[2])
-                set.EffectBasePoints_2 = tostring(s.unit - 1)
-                set.EffectDieSides_2 = "1"
-                set.EffectRealPointsPerLevel_2 = "0"
-                set.ImplicitTargetA_2 = "1"
-                set.ImplicitTargetB_2 = "0"
-            end
-            list[#list + 1] = { id = s.spell, name = "Charm " .. s.key, shell = SHELL_SELF_AURA, set = set }
+            list[#list + 1] = aura_row(s.spell, "Charm " .. s.key, s.aura[1], s.aura[2], s.unit, s.aura2)
         end
     end
+    for class = 1, 11 do
+        local c = M.COOLDOWN_SPELL[class]
+        if c then
+            list[#list + 1] = aura_row(c[2], "Charm cooldown " .. class, 108, 11, -1, nil, {
+                SpellClassSet = tostring(c[1]), EffectSpellClassMaskA_1 = ALL_BITS,
+                EffectSpellClassMaskB_1 = ALL_BITS, EffectSpellClassMaskC_1 = ALL_BITS,
+            })
+        end
+    end
+    list[#list + 1] = aura_row(M.HASTE_SPELL, "Charm spell haste", 216, 0, 1)
     return list
 end
 
@@ -508,8 +582,10 @@ local function ensure()
         end
         spells = spells + made
     end
+    local renamed = rename_enchants()
     READY = true
-    log("loaded: %d items made (%d made live), %d enchant rows, %d aura spells made", made, loaded, rows, spells)
+    log("loaded: %d items made (%d made live), %d enchant rows (%d renamed), %d aura spells made", made, loaded,
+        rows, renamed, spells)
 end
 
 -- A charm item's rolls, from its slots 7-11: a list of { stat, value }.
@@ -608,26 +684,72 @@ end
 
 local STATE = {} -- player guid low -> { sig, totals }
 
+-- Puts `want` stacks of an aura spell on the player (none removes it).
+local function set_stacks(player, spell, want)
+    want = math.max(0, math.min(255, math.floor(want or 0)))
+    local aura = player:GetAura(spell)
+    if want <= 0 then
+        if aura then
+            player:RemoveAura(spell)
+        end
+        return
+    end
+    aura = aura or player:AddAura(spell, player)
+    if aura and aura:GetStackAmount() ~= want then
+        aura:SetStackAmount(want)
+    end
+end
+
+-- The haste effect percent of the attunement lines: their points times 3, at most the cap.
+function M.haste_effect(totals)
+    local points = 0
+    for _, s in ipairs(M.STATS) do
+        if s.haste then
+            points = points + (totals[s.key] or 0)
+        end
+    end
+    return math.min(M.BY_KEY.attune_4.cap, points) * M.BY_KEY.attune_4.unit
+end
+
+-- The extra cast speed, in whole percent, for `effect` percent more haste effect: the player's
+-- spell haste without this aura's own part (UNIT_MOD_CAST_SPEED is 1 / (1 + haste)), times effect.
+local UNIT_MOD_CAST_SPEED = 6 + 0x4A
+function M.haste_stacks(player, effect)
+    if effect <= 0 then
+        return 0
+    end
+    local mod = player:GetFloatValue(UNIT_MOD_CAST_SPEED) or 1
+    local aura = player:GetAura(M.HASTE_SPELL)
+    local own = aura and aura:GetStackAmount() or 0
+    local base = mod * (1 + own / 100)
+    if base <= 0 then
+        return 0
+    end
+    local haste = 1 / base - 1
+    if haste <= 0 then
+        return 0
+    end
+    return math.floor(haste * effect + 0.5)
+end
+
+local function apply_haste(player, totals)
+    set_stacks(player, M.HASTE_SPELL, M.haste_stacks(player, M.haste_effect(totals)))
+end
+
 local function apply(player, totals)
     if not READY then
         return
     end
     for _, s in ipairs(M.STATS) do
         if s.spell then
-            local want = math.min(255, totals[s.key] or 0)
-            local aura = player:GetAura(s.spell)
-            if want <= 0 then
-                if aura then
-                    player:RemoveAura(s.spell)
-                end
-            else
-                aura = aura or player:AddAura(s.spell, player)
-                if aura and aura:GetStackAmount() ~= want then
-                    aura:SetStackAmount(want)
-                end
-            end
+            set_stacks(player, s.spell, totals[s.key])
         end
     end
+    local mine = M.COOLDOWN_SPELL[player:GetClass()]
+    for _, c in pairs(M.COOLDOWN_SPELL) do
+        set_stacks(player, c[2], c == mine and totals.skill_cooldown or 0)
+    end
+    apply_haste(player, totals)
 end
 
 -- Re-sums one player and applies on a change (or always with `force`).
@@ -641,6 +763,9 @@ function M.refresh(player, force)
         trace("%s: pouch %s", player:GetName(), sig)
     else
         st.totals = totals
+        if READY then
+            apply_haste(player, totals)
+        end
     end
     return totals
 end

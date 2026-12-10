@@ -2931,11 +2931,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 != 0)
         })?,
     )?;
+    // `IsPartyLFG` (`Script_IsPartyLFG`, `PartyFrame_Scripts.cpp`): 1 while the group list carries
+    // a Dungeon Finder slot (`CGPartyInfo::m_lfgSlot`), so it stays true inside the dungeon after
+    // the queue ends (the eye menu's Teleport In/Out, `GetLFGMode`'s "lfgparty").
     lua.globals().set(
         "IsPartyLFG",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.wrath_lfg.lfg_joined)
+            Ok((model.wrath_lfg.group_slot != 0).then_some(1i64))
         })?,
     )?;
 
@@ -5185,6 +5188,13 @@ impl super::UiScript {
             model.wrath_lfg.comment = comment.to_owned();
         }
         model.wrath_lfg.last_join_result = last_join_result;
+        // The packet carries the seconds already queued; the snapshot is pushed every feed, so
+        // the start is stamped only when a different status arrives.
+        if queue_status != model.wrath_lfg.queue_status {
+            if let Some(status) = queue_status {
+                model.wrath_lfg.queued_at = model.now - f64::from(status.queued_time);
+            }
+        }
         model.wrath_lfg.queue_status = queue_status;
         model.wrath_lfg.proposal = proposal;
     }

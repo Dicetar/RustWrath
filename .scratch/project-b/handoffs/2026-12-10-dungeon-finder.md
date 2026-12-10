@@ -101,6 +101,31 @@ Client code on main in 7c1a9cee2..b9db61fbf; CI run 48453980065 failed on three 
 constants in `lfg_dungeons.rs` (a script edit had dropped them); fixed in 619c327f6 (merge
 2c06d6798). The fix's CI run is the task's verdict: see the session report.
 
+## Polish pass (2026-12-10)
+
+Checked against the stock 3.3.5a FrameXML (LFDFrame, LFGFrame, LFRFrame, Minimap, UIParent,
+read from the install's patch-enUS-3.mpq): every native they call exists, every event they
+register is fired, and the list getters' table shapes match how `LFGFrame.lua` reads them
+(negative header ids, `groupID` negated, collapse state keyed by dungeon id).
+
+Fixed:
+- The queue timer. `GetLFGQueueStats`'s 13th value was the packet's seconds-in-queue × 0.001, but
+  `LFDSearchStatus` shows `GetTime() - queuedTime`, so "time in queue" read as the whole session.
+  It is now the `GetTime()` second the queue began (`queued_at`, stamped when a new status
+  arrives), as the reference does (`LFGInfo.cpp:1000`).
+- `IsPartyLFG` read the queue's joined flag, which clears when the group forms. It now reads the
+  group list's LFG slot, as the reference does (`CGPartyInfo::m_lfgSlot`). Inside the dungeon, the
+  eye's Teleport Out/In menu and `GetLFGMode`'s "lfgparty"/"abandonedInDungeon" depend on it.
+- Reward gear: only armour the class wears (mail/plate from 40), cloaks, necks, rings, trinkets,
+  shields and off-hands where usable, and the class's weapons. Item level is capped at the old
+  level caps, where raid tier shares the required level: 80 normal 200 / heroic 219, 70-72
+  115 / 141, 60-62 63 / 66. Each class and bracket's query was run read-only first (all parse, every
+  pool non-empty).
+
+Checked, left as is: the Cromi reset is free. Its greeting is the module's stock text (C++,
+changing it needs a rebuild). It clears normal, heroic and raid locks for every instance except
+the one you stand in. The AutoBalance keys are all real (`RewardScaling.Money = 0` means full money).
+
 ## Owner checks
 
 1. Open the Dungeon Finder (I / LFD micro button): the Random list shows the level's random

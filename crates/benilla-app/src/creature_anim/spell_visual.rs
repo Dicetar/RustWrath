@@ -379,6 +379,47 @@ pub(crate) fn ranged_look(world: &World, unit: Entity) -> Option<RangedLook> {
     })
 }
 
+/// What a spell's own missile looks like when the Souls mode flies it with no unit to home on
+/// (`crate::souls::bolts::fly_spell_bolt`): the spell's `SpellVisual` row, as a GO resolves it
+/// with no ranged weapon to fill from.
+pub(crate) struct SpellMissileLook {
+    pub(crate) path: Option<String>,
+    pub(crate) dest_tag: Option<u16>,
+    pub(crate) sound: Option<u32>,
+    /// The cast kit's clip, when it plays one: the missile then waits for its release key.
+    pub(crate) cast_anim: Option<u16>,
+    pub(crate) cast_sound: Option<u32>,
+    pub(crate) school: u32,
+    pub(crate) harmful: bool,
+}
+
+/// [`SpellMissileLook`] of `spell_id`; `None` with no client data or no visual row.
+pub(crate) fn spell_missile_look(world: &World, spell_id: u32) -> Option<SpellMissileLook> {
+    let spells = world.get_resource::<crate::ui_action::Spells>()?;
+    let visuals = &world.get_resource::<SpellVisuals>()?.0;
+    let display = spells.catalog.get(spell_id)?;
+    let stages = resolve_stages(spells, visuals, spell_id, || None)?;
+    let cast_kit = (stages.cast != 0)
+        .then(|| visuals.kit(stages.cast))
+        .flatten();
+    Some(SpellMissileLook {
+        path: (stages.missile_model >= 1).then(|| {
+            visuals
+                .effect_path(stages.missile_model)
+                .unwrap_or(ERROR_CUBE)
+                .to_string()
+        }),
+        dest_tag: MISSILE_ATTACH_TABLE
+            .get(stages.missile_attach as usize)
+            .copied(),
+        sound: stages.missile_sound,
+        cast_anim: cast_kit.and_then(|kit| kit.positive_anim()),
+        cast_sound: cast_kit.and_then(|kit| kit.sound),
+        school: display.school,
+        harmful: display.is_harmful(),
+    })
+}
+
 /// Whether `0x6ec220` starts its precast: the caster is a unit (`0x6ec245`, type mask bit 3)
 /// and the spell resolves a visual for it (`0x60d450` returns a row, else `0x6ec2a9`). A caster
 /// with no [`NetEntity`] counts as a unit.
@@ -1155,6 +1196,11 @@ pub(super) fn route_cast_visuals(
                 );
             }
         } else if let Some(caster) = go.caster {
+            // A Souls spell bolt already flew and struck this unit: the server's cast that lands
+            // it flies nothing more (`crate::souls::bolts::fly_spell_bolt`).
+            if crate::souls::bolts::take_spell_bolt_go(caster, go.spell_id) {
+                continue;
+            }
             // No caster unit flies nothing (`0x6e8219`), nor does a spell with no visual row
             // (`0x6e8041`); the launcher needs the visual's field 6 or the wire's ammo
             // (`0x6e8a7f`, `0x6e8a88`).

@@ -286,6 +286,10 @@ pub enum SoulsKey {
 /// `Forward`; `Mouse5` is the left-hand chain's).
 pub const SKILL_KEY: SoulsKey = SoulsKey::Mouse(MouseButton::Forward);
 
+/// The spell slot cycle's key when `[live]` `spell_cycle_key` names none: `T`. Not Mouse4, which
+/// is the weapon skill's ([`SKILL_KEY`]): one press would fire a staff's skill and cycle too.
+pub const SPELL_CYCLE_KEY: SoulsKey = SoulsKey::Key(KeyCode::KeyT);
+
 /// A combat bind: a key or button, with Shift held or not. A plain bind whose key also has a
 /// Shift bind waits for Shift up ([`super::input::KeyRead`]), so `MouseLeft` and
 /// `Shift+MouseLeft` are two presses.
