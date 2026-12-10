@@ -68,3 +68,9 @@ edited in `RwKit.xml` and picked up by `/reload`.
 - The grain, ring, tick, knob, grip, search-glass and parchment textures are named from memory of
   the 3.3.5a install and were not checked against it; each has a solid-colour fallback.
 - Fonts are the stock UI face throughout; the reference's heading face is close to it.
+
+## CI
+
+- Run 48603482460 (main f1a386c4e, this change): cancelled by a newer main push, not failed.
+- Run 48605785498 (main 60d6a28ba, which contains f1a386c4e): success, the `windows` job
+  compiles and its tests pass. The kit's own test is data-gated, so skipped there.
