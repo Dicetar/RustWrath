@@ -288,12 +288,16 @@
         frame:RegisterForDrag("LeftButton")
         frame:SetScript("OnDragStart", function() frame:StartMoving() end)
         frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
-        frame:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(frame, { name = "Alchemy" })
+        else
+            frame:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
         if UISpecialFrames then
             table.insert(UISpecialFrames, "RustWrathAlchemyFrame")
         end
@@ -309,6 +313,9 @@
 
         local close = CreateFrame("Button", "RustWrathAlchemyFrameClose", frame, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        if RW and RW.Chrome then
+            RW.Chrome(frame, { title = title, close = close, header = header })
+        end
         close:SetScript("OnClick", function() frame:Hide() end)
 
         local status = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -321,14 +328,18 @@
             box:SetWidth(width)
             box:SetHeight(height)
             box:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
-            box:SetBackdrop({
-                bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-                edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-                tile = true, tileSize = 16, edgeSize = 16,
-                insets = { left = 4, right = 4, top = 4, bottom = 4 },
-            })
-            box:SetBackdropColor(0.04, 0.03, 0.08, 0.85)
-            box:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+            if RW and RW.Dress then
+                RW.Dress(box, { kind = "inset" })
+            else
+                box:SetBackdrop({
+                    bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
+                    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+                    tile = true, tileSize = 16, edgeSize = 16,
+                    insets = { left = 4, right = 4, top = 4, bottom = 4 },
+                })
+                box:SetBackdropColor(0.04, 0.03, 0.08, 0.85)
+                box:SetBackdropBorderColor(0.6, 0.6, 0.6, 1)
+            end
             return box
         end
 

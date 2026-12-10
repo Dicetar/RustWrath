@@ -98,12 +98,16 @@
         win:RegisterForDrag("LeftButton")
         win:SetScript("OnDragStart", function() win:StartMoving() end)
         win:SetScript("OnDragStop", function() win:StopMovingOrSizing() end)
-        win:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(win, { name = "SpellSockets" })
+        else
+            win:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
         if UISpecialFrames then
             table.insert(UISpecialFrames, "RustWrathSpellSockets")
         end
@@ -117,6 +121,9 @@
         title:SetText("Memorized Spells")
         local close = CreateFrame("Button", "RustWrathSpellSocketsClose", win, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", win, "TOPRIGHT", -6, -6)
+        if RW and RW.Chrome then
+            RW.Chrome(win, { title = title, close = close, header = header })
+        end
         close:SetScript("OnClick", function() win:Hide() end)
         local hint = win:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         hint:SetPoint("BOTTOM", win, "BOTTOM", 0, 22)

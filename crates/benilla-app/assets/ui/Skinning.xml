@@ -55,12 +55,16 @@
         frame:SetFrameStrata("FULLSCREEN_DIALOG")
         frame:SetToplevel(true)
         frame:EnableMouse(true)
-        frame:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(frame, { bar = false })
+        else
+            frame:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
 
         -- K is an override binding while the bar waits for the press (as Gossip's number keys
         -- are), so every other key still reaches the game: moving, Escape, abilities.

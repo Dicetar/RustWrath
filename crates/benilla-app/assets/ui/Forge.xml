@@ -204,12 +204,16 @@
         frame:RegisterForDrag("LeftButton")
         frame:SetScript("OnDragStart", function() frame:StartMoving() end)
         frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
-        frame:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(frame, { name = "Forge" })
+        else
+            frame:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
         if UISpecialFrames then
             table.insert(UISpecialFrames, "RustWrathForgeFrame")
         end
@@ -233,6 +237,9 @@
 
         local close = CreateFrame("Button", "RustWrathForgeFrameClose", frame, "UIPanelCloseButton")
         close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        if RW and RW.Chrome then
+            RW.Chrome(frame, { title = title, close = close })
+        end
         close:SetScript("OnClick", function() frame:Hide() end)
 
         -- The recipe page --------------------------------------------------------------------
@@ -455,12 +462,16 @@
         calcPanel:SetHeight(392)
         calcPanel:SetPoint("CENTER", frame, "CENTER", 0, -6)
         calcPanel:SetFrameStrata("FULLSCREEN_DIALOG")
-        calcPanel:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(calcPanel, { bar = false })
+        else
+            calcPanel:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
         calcPanel:Hide()
         local calcTitle = calcPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         calcTitle:SetPoint("TOPLEFT", calcPanel, "TOPLEFT", 18, -16)
@@ -486,12 +497,16 @@
         pressPanel:SetHeight(96)
         pressPanel:SetPoint("CENTER", frame, "CENTER", 0, -20)
         pressPanel:SetFrameStrata("FULLSCREEN_DIALOG")
-        pressPanel:SetBackdrop({
-            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-            edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
-            tile = true, tileSize = 32, edgeSize = 32,
-            insets = { left = 11, right = 12, top = 12, bottom = 11 },
-        })
+        if RW and RW.Dress then
+            RW.Dress(pressPanel, { bar = false })
+        else
+            pressPanel:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
         pressPanel:EnableMouse(true)
         pressPanel:Hide()
         local pressTitle = pressPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
