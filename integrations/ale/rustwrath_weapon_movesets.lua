@@ -507,13 +507,20 @@ end
 
 local function show_hands(player)
     player:GossipClearMenu()
+    local any = false
     for _, hand in ipairs({ { SLOT_MAIN, "Main hand" }, { SLOT_OFF, "Off hand" } }) do
         local item = hand_item(player, hand[1])
         local row = item and M.group(item) and M.ensure(player, item, false)
         if row and row.moveset ~= "" then
+            any = true
             player:GossipMenuAddItem(3, string.format("%s: %s (%s)", hand[2], item:GetName(),
                 M.NAMES[row.moveset] or row.moveset), S_HAND, hand[1])
         end
+    end
+    if not any then
+        say(player, "wield the weapon you want to change first.")
+        player:GossipComplete()
+        return
     end
     player:GossipMenuAddItem(0, "Close", S_CANCEL, 0)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
@@ -583,7 +590,9 @@ local function confirm(player, p)
     row.origin = ORIGIN_STONE
     save(row)
     send_row(player, row)
-    say(player, string.format("%s now swings as a %s%s.", item:GetName(), M.NAMES[row.moveset],
+    local type_name = M.NAMES[row.moveset] or row.moveset
+    say(player, string.format("%s now swings as %s %s%s.", item:GetName(),
+        type_name:find("^[AEIOUaeiou]") and "an" or "a", type_name,
         row.moves ~= "" and " with your chosen moves" or ""))
 end
 

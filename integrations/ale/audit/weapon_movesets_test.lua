@@ -249,6 +249,11 @@ EVENTS[7](7, player, { IsElite = function() return true end, GetGUID = function(
 math.random = real_random
 check(said and said:find("bags are full", 1, true), "full bags: the drop is announced")
 
+-- No weapon in either hand: the stone says what to do instead of an empty menu.
+BAG["255:15"], BAG["255:16"], said = nil, nil, nil
+M.open(player)
+check(said and said:find("wield the weapon", 1, true), "no weapon: told to wield one")
+
 if fails == 0 then
     print("weapon_movesets_test: all passed")
 else
