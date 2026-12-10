@@ -34,6 +34,17 @@ Each entry says when it was parked, who sent it and why it waits.
   travel. With it, losing what you carry on death: drop the XP and gold earned since your last
   rest, recoverable at the spot.
   Parked 2026-12-09, brainstorm. Waits: deferred in the brainstorm.
+  Proposal from the project handoff session, parked again 2026-12-10, not to be built yet:
+  - Every graveyard (spirit healer) and inn gets a glowing marker. Resting there refills health,
+    mana and flasks, sets your respawn point, respawns creatures you killed nearby, and unlocks
+    travel, from a menu at any site, to every site you've rested at.
+  - New Crimson (heal) and Cerulean (mana) flasks share charges, 4 to start, refilled only by
+    resting. Seeds from wanderers add charges; tears from bosses make each sip stronger.
+  - On death you drop what you gathered since your last rest at a bloodstain. Touch it to
+    recover everything; die again before reaching it and it's gone.
+  - Open: what drops. A: gold and XP progress since your last rest, with no deleveling (the
+    proposal). B: a new Runes currency, spent at sites. C: gold only.
+  - Souls-mode players only. Server ALE, plus a flask counter on the client HUD.
 - **Messages on the ground.** Written by the WM brain from real events.
   Parked 2026-12-09, brainstorm. Waits: deferred in the brainstorm.
 

@@ -28,7 +28,6 @@ local K = {
     TRACE = false,
     POLL_MS = 1500,
     ITEM = { small = 861030, large = 861031, grand = 861032, pouch = 861040, pouch9 = 861041, pouch12 = 861042 },
-    UNIQUE_FIRST = 861033, UNIQUE_LAST = 861035,
     ENCHANT_FIRST = 101000,
     -- Whole-pouch bag-family rule: container subclass 1 (soul bag) takes BagFamily 4 items only.
     BAG_FAMILY = 4,
@@ -97,6 +96,34 @@ M.STATS = {
     { key = "catalyst_find", text = "%d%% more catalysts and Memory Stones from wanderers", special = true, lo = 10, max = 25 },
     { key = "stance_damage", text = "+%d%% stance damage", special = true, lo = 3, max = 8 },
     { key = "wanderer_gold", text = "%d%% more gold from wanderers", special = true, lo = 15, max = 40 },
+    -- Unique-only effects (2026-12-10, owner: "more unique effects"). Ratings and resistances
+    -- scale with level; `flat` ones are percentages that do not.
+    { key = "dodge", text = "+%d Dodge Rating", max = 14, unique = true, spell = 861050, aura = { 189, 4 } },
+    { key = "parry", text = "+%d Parry Rating", max = 14, unique = true, spell = 861051, aura = { 189, 8 } },
+    { key = "block", text = "+%d Block Rating", max = 14, unique = true, spell = 861052, aura = { 189, 16 } },
+    { key = "expertise", text = "+%d Expertise Rating", max = 12, unique = true, spell = 861053, aura = { 189, 8388608 } },
+    { key = "armor_pen", text = "+%d Armor Penetration Rating", max = 12, unique = true, spell = 861054, aura = { 189, 16777216 } },
+    { key = "resilience", text = "+%d Resilience Rating", max = 14, unique = true, spell = 861055, aura = { 189, 114688 } },
+    { key = "res_fire", text = "+%d Fire Resistance", max = 20, unique = true, spell = 861056, aura = { 22, 4 } },
+    { key = "res_frost", text = "+%d Frost Resistance", max = 20, unique = true, spell = 861057, aura = { 22, 16 } },
+    { key = "res_nature", text = "+%d Nature Resistance", max = 20, unique = true, spell = 861058, aura = { 22, 8 } },
+    { key = "res_shadow", text = "+%d Shadow Resistance", max = 20, unique = true, spell = 861059, aura = { 22, 32 } },
+    { key = "res_arcane", text = "+%d Arcane Resistance", max = 20, unique = true, spell = 861060, aura = { 22, 64 } },
+    { key = "move_speed", text = "+%d%% movement speed", flat = true, unique = true, lo = 2, max = 5, spell = 861061, aura = { 31, 0 } },
+    { key = "dmg_done", text = "+%d%% damage done", flat = true, unique = true, lo = 1, max = 3, spell = 861062, aura = { 79, ALL_SCHOOLS } },
+    { key = "dmg_taken", text = "%d%% less damage taken", flat = true, unique = true, lo = 1, max = 3, unit = -1, spell = 861063, aura = { 87, ALL_SCHOOLS } },
+    { key = "heal_taken", text = "+%d%% healing received", flat = true, unique = true, lo = 2, max = 6, spell = 861064, aura = { 118, 0 } },
+    { key = "health_pct", text = "+%d%% maximum health", flat = true, unique = true, lo = 1, max = 4, spell = 861065, aura = { 133, 0 } },
+    { key = "crit_dmg", text = "+%d%% critical damage", flat = true, unique = true, lo = 2, max = 6, spell = 861066, aura = { 163, ALL_SCHOOLS } },
+    { key = "mount_speed", text = "+%d%% mounted speed", flat = true, unique = true, lo = 4, max = 10, spell = 861067, aura = { 32, 0 } },
+    { key = "swim_speed", text = "+%d%% swim speed", flat = true, unique = true, lo = 10, max = 30, spell = 861068, aura = { 58, 0 } },
+    { key = "combat_regen", text = "%d%% of health regeneration continues in combat", flat = true, unique = true, lo = 5, max = 15, spell = 861069, aura = { 116, 0 } },
+    -- Applied by this script's hooks, no aura.
+    { key = "kill_heal", text = "Heals %d%% of your health on a kill", flat = true, unique = true, lo = 1, max = 3 },
+    { key = "kill_mana", text = "Restores %d%% of your mana on a kill", flat = true, unique = true, lo = 1, max = 4 },
+    { key = "xp_bonus", text = "+%d%% experience from kills", flat = true, unique = true, lo = 3, max = 8 },
+    { key = "rep_bonus", text = "+%d%% reputation gains", flat = true, unique = true, lo = 3, max = 8 },
+    { key = "gold_find", text = "+%d%% gold from every kill", flat = true, unique = true, lo = 5, max = 15 },
 }
 
 M.BY_KEY = {}
@@ -136,17 +163,22 @@ end
 
 -- The tooltip text of `value` points of a stat.
 function M.text(s, value)
-    return string.format(s.text, value * s.unit)
+    return string.format(s.text, math.abs(value * s.unit))
+end
+
+-- Percentages and charm-only specials do not scale with level.
+local function flat(s)
+    return s.special or s.flat
 end
 
 -- Rolls -----------------------------------------------------------------------------------------
 
 -- The top value of a plain stat at `level`: ceil(max x (level / 80)^curve), at least 1.
 function M.top(s, level)
-    if s.special then
+    if flat(s) then
         return s.max
     end
-    local f = (math.max(1, math.min(80, tonumber(level) or 1)) / 80) ^ K.LEVEL_CURVE
+    local f =(math.max(1, math.min(80, tonumber(level) or 1)) / 80) ^ K.LEVEL_CURVE
     return math.max(1, math.min(s.max, math.ceil(s.max * f)))
 end
 
@@ -155,9 +187,9 @@ end
 function M.value(s, level, high, rnd)
     rnd = rnd or math.random
     local top = M.top(s, level)
-    local lo = s.special and s.lo or math.max(1, math.ceil(top / 2))
+    local lo = flat(s) and s.lo or math.max(1, math.ceil(top / 2))
     if high then
-        if not s.special then
+        if not flat(s) then
             return top
         end
         lo = math.max(lo, math.ceil((lo + top) / 2))
@@ -188,23 +220,64 @@ end
 
 local PLAIN, SPECIALS = {}, {}
 for _, s in ipairs(M.STATS) do
-    if s.special then
-        SPECIALS[#SPECIALS + 1] = s
-    elseif not s.unique then
-        PLAIN[#PLAIN + 1] = s
+    if not s.unique then
+        if s.special then
+            SPECIALS[#SPECIALS + 1] = s
+        else
+            PLAIN[#PLAIN + 1] = s
+        end
     end
 end
 
--- The unique charms: entry, name, description, and their stats (a list of keys; "attune" is one
--- random attunement).
+-- The unique charms: entry, name, and their stats (a list of keys, at most five; "attune" is one
+-- random attunement). The first three are here; rustwrath_charms_uniques.lua adds the rest
+-- (861100+) through M.add_uniques, in whichever order the two files load.
 M.UNIQUES = {
-    { entry = 861033, name = "Tyrant's Heart", stats = { "all", "crit", "stance_damage", "wanderer_gold" } },
-    { entry = 861034, name = "Wanderer's Eye", stats = { "sta", "haste", "catalyst_find", "wanderer_gold" } },
-    { entry = 861035, name = "Stormbound Sigil", stats = { "attune", "sp", "ap", "skill_cost", "skill_cooldown" } },
+    { entry = 861033, name = "Tyrant's Heart", look = 12363, stats = { "all", "crit", "stance_damage", "wanderer_gold" } },
+    { entry = 861034, name = "Wanderer's Eye", look = 12361, stats = { "sta", "haste", "catalyst_find", "wanderer_gold" } },
+    { entry = 861035, name = "Stormbound Sigil", look = 12800, stats = { "attune", "sp", "ap", "skill_cost", "skill_cooldown" } },
 }
 local UNIQUE_BY_ENTRY = {}
 for _, u in ipairs(M.UNIQUES) do
     UNIQUE_BY_ENTRY[u.entry] = u
+end
+
+-- Stock gems and trinkets whose icons the added uniques cycle through (read at load; missing ones
+-- fall back to the Soul Shard's).
+local LOOKS = { 774, 818, 1210, 1206, 1705, 1529, 3864, 7909, 7910, 12361, 12364, 12799, 12800, 12363,
+    23077, 21929, 23112, 23079, 23117, 23107, 36917, 36929, 36920, 36923, 36926, 36932 }
+
+-- Adds or replaces unique charms. Returns how many were taken; an entry that is not a number in
+-- 861100-861299, or a stat key that does not exist, is skipped with a log line.
+function M.add_uniques(list)
+    local n = 0
+    for _, u in ipairs(list or {}) do
+        local ok = type(u.entry) == "number" and u.entry >= 861100 and u.entry <= 861299
+            and type(u.name) == "string" and type(u.stats) == "table" and #u.stats >= 1 and #u.stats <= 5
+        for _, key in ipairs(ok and u.stats or {}) do
+            if key ~= "attune" and not M.BY_KEY[key] then
+                ok = false
+            end
+        end
+        if ok then
+            local old = UNIQUE_BY_ENTRY[u.entry]
+            if old then
+                for i, x in ipairs(M.UNIQUES) do
+                    if x == old then
+                        M.UNIQUES[i] = u
+                    end
+                end
+            else
+                M.UNIQUES[#M.UNIQUES + 1] = u
+            end
+            u.look = u.look or LOOKS[(u.entry % #LOOKS) + 1]
+            UNIQUE_BY_ENTRY[u.entry] = u
+            n = n + 1
+        else
+            PrintInfo("[rustwrath_charms] unique skipped: " .. tostring(u.entry) .. " " .. tostring(u.name))
+        end
+    end
+    return n
 end
 
 -- A charm's rolls: a list of { key, value } (at most five: slots 7-11). `kind` is small, large,
@@ -214,9 +287,21 @@ function M.roll(kind, level, rnd)
     local out = {}
     local u = UNIQUE_BY_ENTRY[kind]
     if u then
+        local has = {}
+        for _, key in ipairs(u.stats) do
+            has[key] = true
+        end
         for _, key in ipairs(u.stats) do
             if key == "attune" then
-                key = "attune_" .. rnd(4, 8)
+                -- One random attunement the charm does not already carry.
+                local free = {}
+                for id = 4, 8 do
+                    if not has["attune_" .. id] then
+                        free[#free + 1] = "attune_" .. id
+                    end
+                end
+                key = free[rnd(1, #free)]
+                has[key] = true
             end
             local s = M.BY_KEY[key]
             out[#out + 1] = { key = key, value = M.value(s, level, true, rnd) }
@@ -241,7 +326,7 @@ end
 
 local function is_charm(entry)
     return entry == K.ITEM.small or entry == K.ITEM.large or entry == K.ITEM.grand
-        or (entry >= K.UNIQUE_FIRST and entry <= K.UNIQUE_LAST)
+        or UNIQUE_BY_ENTRY[entry] ~= nil
 end
 M.is_charm = is_charm
 
@@ -255,14 +340,24 @@ local ITEMS = {
     { entry = K.ITEM.small, name = "Small Charm", quality = 2, look = 1705, sell = 500, charm = true },
     { entry = K.ITEM.large, name = "Large Charm", quality = 3, look = 1529, sell = 1500, charm = true },
     { entry = K.ITEM.grand, name = "Grand Charm", quality = 4, look = 7910, sell = 5000, charm = true },
-    { entry = 861033, name = "Tyrant's Heart", quality = 5, look = 12363, sell = 10000, charm = true, unique = true },
-    { entry = 861034, name = "Wanderer's Eye", quality = 5, look = 12361, sell = 10000, charm = true, unique = true },
-    { entry = 861035, name = "Stormbound Sigil", quality = 5, look = 12800, sell = 10000, charm = true, unique = true },
     { entry = K.ITEM.pouch, name = "Charm Pouch", quality = 1, look = 22243, sell = 100, slots = 6 },
     { entry = K.ITEM.pouch9, name = "Large Charm Pouch", quality = 2, look = 21340, sell = 2500, slots = 9 },
     { entry = K.ITEM.pouch12, name = "Grand Charm Pouch", quality = 3, look = 21341, sell = 10000, slots = 12 },
 }
 M.ITEMS = ITEMS
+
+-- Every item row this script owns: ITEMS and one row per unique charm.
+function M.all_items()
+    local list = {}
+    for _, it in ipairs(ITEMS) do
+        list[#list + 1] = it
+    end
+    for _, u in ipairs(M.UNIQUES) do
+        list[#list + 1] = { entry = u.entry, name = u.name, quality = 5, look = u.look, sell = 10000,
+            charm = true, unique = true }
+    end
+    return list
+end
 
 local function sql_text(s)
     return "'" .. tostring(s):gsub("'", "''") .. "'"
@@ -296,7 +391,7 @@ end
 local function ensure_items()
     local made, loaded = 0, 0
     local fallback = display_of(6265) or 0
-    for _, it in ipairs(ITEMS) do
+    for _, it in ipairs(M.all_items()) do
         if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. it.entry) then
             WorldDBQuery(M.item_sql(it, display_of(it.look) or fallback))
             made = made + 1
@@ -344,7 +439,8 @@ end
 
 -- Aura spells: cloned from the seeded "Self All Stats" shell, hidden, passive, stacking to 255.
 local SHELL_SELF_AURA = 851500
-local SPELL_FIRST, SPELL_LAST = 861030, 861043
+-- Two id ranges: the first stats, and the unique-only effects.
+local SPELL_RANGES = { { 861030, 861043 }, { 861050, 861069 } }
 
 function M.spell_list()
     local list = {}
@@ -396,10 +492,20 @@ local function ensure()
         log("aura spells not live: rustwrath_enchant_rows.lua is not loaded")
         return
     end
-    local spells, swhy = R.ensure_spells(M.spell_list(), SPELL_FIRST, SPELL_LAST)
-    if not spells then
-        log("aura spells not live: %s", tostring(swhy))
-        return
+    local spells = 0
+    for _, range in ipairs(SPELL_RANGES) do
+        local part = {}
+        for _, sp in ipairs(M.spell_list()) do
+            if sp.id >= range[1] and sp.id <= range[2] then
+                part[#part + 1] = sp
+            end
+        end
+        local made, swhy = R.ensure_spells(part, range[1], range[2])
+        if not made then
+            log("aura spells not live: %s", tostring(swhy))
+            return
+        end
+        spells = spells + made
     end
     READY = true
     log("loaded: %d items made (%d made live), %d enchant rows, %d aura spells made", made, loaded, rows, spells)
@@ -559,7 +665,7 @@ local function link(entry, name)
 end
 
 local function name_of(entry)
-    for _, it in ipairs(ITEMS) do
+    for _, it in ipairs(M.all_items()) do
         if it.entry == entry then
             return it.name
         end
@@ -701,10 +807,52 @@ function M.on_wanderer_kill(player, tier, level, entry, rnd)
     end
 end
 
+-- Unique effects on every kill: health, mana, gold. Reads the last poll's totals.
+local GOLD_CACHE = {}
+function M.on_any_kill(player, killed)
+    local heal = M.special(player, "kill_heal")
+    if heal > 0 and player:IsAlive() then
+        local max = player:GetMaxHealth()
+        player:SetHealth(math.min(max, player:GetHealth() + math.floor(max * heal / 100)))
+    end
+    local mana = M.special(player, "kill_mana")
+    local max_mana = mana > 0 and player:GetMaxPower(0) or 0
+    if max_mana > 0 then
+        player:ModifyPower(math.floor(max_mana * mana / 100), 0)
+    end
+    local gold = M.special(player, "gold_find")
+    if gold > 0 then
+        local entry = killed:GetEntry()
+        GOLD_CACHE[entry] = GOLD_CACHE[entry] or creature_gold(entry)
+        local bonus = math.floor(GOLD_CACHE[entry] * gold / 100)
+        if bonus > 0 then
+            player:ModifyMoney(bonus)
+        end
+    end
+end
+
+-- PLAYER_EVENT_ON_GIVE_XP (12): xp_bonus. Returns nothing when unchanged, so other hooks chain.
+local function on_xp(_, player, amount)
+    local pct = player and M.special(player, "xp_bonus") or 0
+    if pct > 0 and amount and amount > 0 then
+        return math.floor(amount * (1 + pct / 100))
+    end
+end
+
+-- PLAYER_EVENT_ON_REPUTATION_CHANGE (15): rep_bonus, on gains only (an increment above 0).
+local function on_rep(_, player, _, standing, incremental)
+    local pct = player and M.special(player, "rep_bonus") or 0
+    if pct > 0 and incremental and standing and standing > 0 then
+        return math.floor(standing * (1 + pct / 100))
+    end
+end
+M.on_xp, M.on_rep = on_xp, on_rep
+
 local function on_kill(_, killer, killed)
     if not killer or not killed then
         return
     end
+    M.on_any_kill(killer, killed)
     local ck = tostring(killed:GetGUID())
     local level, entry = killed:GetLevel(), killed:GetEntry()
     local guid = killer:GetGUID()
@@ -823,6 +971,12 @@ RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, function(_, player)
 end)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
+RegisterPlayerEvent(12, on_xp) -- PLAYER_EVENT_ON_GIVE_XP
+RegisterPlayerEvent(15, on_rep) -- PLAYER_EVENT_ON_REPUTATION_CHANGE
+-- The unique list from rustwrath_charms_uniques.lua, when that file loaded first.
+if RUSTWRATH_CHARM_UNIQUES then
+    M.add_uniques(RUSTWRATH_CHARM_UNIQUES)
+end
 -- Deferred: the bridge and rustwrath_enchant_rows.lua load after this file (alphabetical), and
 -- rw_native calls belong in a world-update event. A reload re-applies everyone's auras.
 CreateLuaEvent(function()
