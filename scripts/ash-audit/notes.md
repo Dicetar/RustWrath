@@ -12,7 +12,9 @@
   Each one is a DUMMY-effect spell with no body animation in its kits (one would cut off the Ash
   clip) and no script, condition or spell fix in AzerothCore.
 - **No cooldowns** (owner 2026-12-10, as in ER). Mana (FP) is the only gate, besides the open
-  hit window ("busy").
+  hit window ("busy"). A class with no mana (warrior, rogue, death knight) pays nothing, so it
+  keeps the old cooldowns: **owner to decide** whether those classes should pay rage, energy or
+  runic power instead.
 - **Projectiles always fly.** With nothing in the line, the missile flies at an invisible marker
   at full range.
 
@@ -25,6 +27,9 @@
   Pebble, Storm Blade, Thunderbolt, Vacuum Slice, Blood Blade, Blinkbolt and Flame Spear.
 - Every elemental, blood or poison skill hit flashes on the unit struck.
 - A buff pressed again keeps its glow to the second press's end.
+- Round 2: Flame Spear's missile was a ranged shot (needs a bow); now a scriptless fire trail.
+- Round 3: the hit flash goes off before the blow, so a killing blow flashes too; manaless
+  classes keep cooldowns (above).
 
 ### Handed off
 

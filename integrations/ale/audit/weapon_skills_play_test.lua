@@ -750,6 +750,16 @@ assert(last_reply() == "SKILL\t76\tOK\t0", "again at once: " .. tostring(last_re
 assert(POWER0 < after_one, "the second press pays its mana")
 for _, e in ipairs(LUA_EVENTS) do if e.ms == W.SKILLS[76].buff.ms then e.fn() end end
 assert(#REMOVED == 1, "only the second press's timer takes the glow off, " .. #REMOVED)
+-- A class with no mana pays nothing, so it keeps the cooldown.
+local had_max = MAXPOWER0
+fresh()
+MAXPOWER0 = 0
+ROWS[501] = { skill = 76 }
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply() == "SKILL\t76\tOK\t" .. W.SKILLS[76].cd_ms, "manaless cooldown: " .. tostring(last_reply()))
+send("SKILL_START\t76\tmain\t1")
+assert(last_reply() == "SKILL\t76\tNO\tcooldown", "manaless again at once: " .. tostring(last_reply()))
+MAXPOWER0 = had_max
 W.COOLDOWNS = true
 -- Every missile names a skill.
 for id in pairs(W.MISSILES) do assert(W.SKILLS[id] and (W.SKILLS[id].mv or 0) > 0, "missile " .. id) end

@@ -1055,7 +1055,9 @@ function W.on_start(player, state, fields)
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
     local cost, paid = spend_mana(player, skill.cost_scale)
     if not paid then return refuse(player, A, id, "mana") end
-    local cd = W.COOLDOWNS
+    -- A class with no mana pays nothing, so it keeps the cooldowns (else nothing gates its Ashes).
+    local manaless = (player:GetMaxPower(W.POWER_MANA) or 0) <= 0
+    local cd = (W.COOLDOWNS or manaless)
         and math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100)) or 0
     cds = cds or {}
     W.cooldowns[low] = cds
@@ -1223,10 +1225,11 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
         end
         local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
             skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
+        -- Before the blow: the unit casts its own flash, and a unit the blow kills cannot cast.
+        W.hit_flash(u, skill, fresh)
         local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
             share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
         heal = math.max(heal, tonumber(healed) or 0)
-        W.hit_flash(u, skill, fresh)
         if e and u:IsAlive() then
             if e.dot_ms then
                 start_burn(player, u, math.floor(math.floor(attack * (e.share or 0) * share[i])
