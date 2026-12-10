@@ -26,22 +26,25 @@ pub(super) fn answer_reconnect(
     abandon: Option<Res<LoginAbandon>>,
 ) {
     let kept = roster.pending_pick.is_some();
-    for list in lists.read() {
-        if !kept || list.failed {
-            continue;
-        }
-        let Some(name) = roster.realm.as_ref().map(|r| r.name.as_str()) else {
-            continue;
-        };
-        match list.realms.iter().find(|r| r.name == name) {
-            Some(realm) => {
-                info!("reconnect: dialing {name} again for the kept pick");
-                let _ = choice.0.send(RealmRequest::Enter {
-                    realm: realm.clone(),
-                    generation: LoginAbandon::now(abandon.as_deref()),
-                });
+    // A realm list is a full snapshot: only the newest one in the frame is answered. Answering
+    // each would queue a second `Enter` behind the first, and the park would service it on the
+    // new link as a realm change, dropping the session just made.
+    if let Some(list) = lists.read().last() {
+        if kept && !list.failed {
+            if let Some(name) = roster.realm.as_ref().map(|r| r.name.as_str()) {
+                match list.realms.iter().find(|r| r.name == name) {
+                    Some(realm) => {
+                        info!("reconnect: dialing {name} again for the kept pick");
+                        let _ = choice.0.send(RealmRequest::Enter {
+                            realm: realm.clone(),
+                            generation: LoginAbandon::now(abandon.as_deref()),
+                        });
+                    }
+                    None => warn!(
+                        "reconnect: {name} is not on the realm list — the pick is not re-made"
+                    ),
+                }
             }
-            None => warn!("reconnect: {name} is not on the realm list — the pick is not re-made"),
         }
     }
     if auths.read().last().is_some() && kept {
@@ -120,5 +123,28 @@ mod tests {
         reconnect(&mut app);
         assert!(realms.try_recv().is_err());
         assert!(picks.try_recv().is_err());
+    }
+
+    /// A realm list is a full snapshot: two lists in one frame queue one dial, not two. The
+    /// second `Enter` would be serviced on the new link as a realm change and drop it.
+    #[test]
+    fn only_the_newest_realm_list_dials() {
+        let (mut app, realms, picks) = reconnect_app(true);
+        for _ in 0..2 {
+            app.world_mut().write_message(RealmListMessage {
+                realms: vec![realm("Alpha"), realm("Beta")],
+                failed: false,
+            });
+        }
+        app.update();
+        assert!(matches!(
+            realms.try_recv(),
+            Ok(RealmRequest::Enter { realm, .. }) if realm.name == "Beta"
+        ));
+        assert!(realms.try_recv().is_err(), "one dial per frame");
+        assert!(
+            picks.try_recv().is_err(),
+            "the roster is asked on authentication, not a realm list"
+        );
     }
 }
