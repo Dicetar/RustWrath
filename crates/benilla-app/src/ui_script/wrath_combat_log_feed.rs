@@ -537,7 +537,7 @@ pub(crate) fn feed(
                 world.spell_damages.remove(index);
                 continue;
             }
-            let source = endpoint_name(script, world, names.as_deref(), hit.attacker, ask);
+            let source = endpoint_name(script, world, names.as_deref(), spell_damage_source(&hit), ask);
             let target = endpoint_name(script, world, names.as_deref(), hit.target, ask);
             let timestamp = if hit.received_at > 0.0 {
                 hit.received_at
@@ -1986,6 +1986,16 @@ fn spell_damage_miss(hit: &WrathSpellDamage) -> Option<(&'static str, i64)> {
     }
 }
 
+/// HandleSpellNonMeleeDamageLog (0x006D3840): hitInfo 0x10 attributes a reflected
+/// result to its target. The split-damage branch returns before that substitution.
+fn spell_damage_source(hit: &WrathSpellDamage) -> u64 {
+    if hit.hit_info & 0x8 == 0 && hit.hit_info & 0x10 != 0 {
+        hit.target
+    } else {
+        hit.attacker
+    }
+}
+
 /// The twenty values `CombatLogEntry::PushEvent` sends for `SPELL_DAMAGE`, `DAMAGE_SPLIT`
 /// and `RANGE_DAMAGE` (`UnitCombatLog_C.cpp:1241-1361`, `SendDamageEvent` at `:2373`,
 /// `HandleSpellNonMeleeDamageLog` at `:2520`): 8 header values, then
@@ -2008,10 +2018,16 @@ fn spell_damage_args(
     if missed && spell_damage_miss(hit).is_none() {
         return Vec::new();
     }
+    let source = spell_damage_source(hit);
+    let source_name = if source == hit.target {
+        target_name
+    } else {
+        source_name
+    };
     let mut args = combat_log_header(
         timestamp,
         spell_damage_subevent(hit, spells),
-        hit.attacker,
+        source,
         source_name,
         hit.target,
         target_name,
@@ -3844,6 +3860,77 @@ mod tests {
         let args = spell_damage_args(10.0, &hit, "Firna", "Kobold Vermin", None);
         assert_eq!(args[1], ScriptValue::Str("DAMAGE_SPLIT".to_owned()));
         assert_eq!(args.len(), 20);
+    }
+
+    #[test]
+    fn reflected_damage_uses_the_target_guid_name_and_flags_as_its_source() {
+        let mut hit = spell_damage_hit();
+        hit.hit_info = 0x10;
+        let args = spell_damage_args(10.0, &hit, "Original caster", "Reflecting target", None);
+        assert_eq!(spell_damage_source(&hit), hit.target);
+        assert_eq!(args[2], args[5]);
+        assert_eq!(args[3], ScriptValue::Str("Reflecting target".into()));
+        assert_eq!(args[3], args[6]);
+        assert_eq!(args[4], args[7]);
+    }
+
+    #[test]
+    fn split_damage_precedes_reflection_and_normal_damage_keeps_the_caster() {
+        let mut hit = spell_damage_hit();
+        for flags in [0, 0x8, 0x8 | 0x10] {
+            hit.hit_info = flags;
+            assert_eq!(spell_damage_source(&hit), hit.attacker);
+            let args = spell_damage_args(10.0, &hit, "Original caster", "Target", None);
+            assert_eq!(args[3], ScriptValue::Str("Original caster".into()));
+            assert_ne!(args[2], args[5]);
+        }
+    }
+
+    #[test]
+    fn reflected_feed_does_not_wait_for_the_original_caster_name_or_replay() {
+        use bevy::ecs::system::RunSystemOnce;
+        let script = script_with_units();
+        script
+            .run(
+                r#"
+            Seen = 0
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+            f:SetScript("OnEvent", function(_, event, ...)
+                Seen = Seen + 1
+                local args = {...}
+                SourceName, TargetName = args[4], args[7]
+                SameGuid = args[3] == args[6]
+            end)
+        "#,
+            )
+            .unwrap();
+        let mut view = WrathWorldView::default();
+        view.phase = Some(benilla_protocol_wrath::session::Phase::InWorld);
+        view.player_guid = 0x11;
+        view.session_epoch = 4;
+        view.world_generation = 5;
+        let mut hit = spell_damage_hit();
+        hit.attacker = 0x99; // Unnamed; reflection must not wait for this unit.
+        hit.target = 0x22;
+        hit.hit_info = 0x10;
+        view.apply_spell_damage(hit, 4, 5, 97.0);
+        let mut app = App::new();
+        app.insert_resource(view).insert_non_send_resource(script);
+        app.world_mut().run_system_once(feed).unwrap();
+        assert!(app
+            .world()
+            .resource::<WrathWorldView>()
+            .spell_damages
+            .is_empty());
+        app.world_mut().run_system_once(feed).unwrap();
+        let script = app.world().non_send_resource::<UiScript>();
+        assert_eq!(script.eval::<i64>("return Seen").unwrap(), 1);
+        assert!(script
+            .eval::<bool>(
+                "return SameGuid and SourceName == 'Teammate' and TargetName == SourceName"
+            )
+            .unwrap());
     }
 
     /// A nonzero 0x250 row whose spell carries `AttributesEx3 & 0x8000` posts `RANGE_DAMAGE`

@@ -591,3 +591,11 @@ This source-slice row refines F05 and the combat-log frame row; it adds no relea
 | Source slice | Status | Evidence / remaining acceptance |
 |---|---|---|
 | Full spell/ranged mitigation and empty outcomes | PARTIAL; source gap closed | `fix/25-combat-outcomes`, `ui_script/wrath_combat_log_feed.rs`: zero damage emits SPELL_MISSED/RANGE_MISSED with ABSORB→BLOCK→RESIST precedence and the integer amount; split damage retains its damage row; empty outcomes retire silently. Four focused cases added, unrun locally; standalone rustfmt check only. 12340 `UnitCombatLogSpellDamage` 0x00751C40 / `UnitCombatLogSplitDamage` 0x00752DE0 at preserved pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a. Owner must observe real mitigation and stock combat-log filtering/history; F05 and the fixed 32-row counts stay unchanged. |
+
+### F05 / ticket 25 — reflected outcome attribution (2026-12-10, Sol)
+
+This source-slice row refines F05 and the combat-log frame row; the fixed denominator is unchanged.
+
+| Source slice | Status | Evidence / remaining acceptance |
+|---|---|---|
+| Reflected spell source identity and name resolution | PARTIAL; source gap closed | `fix/25-reflected-spell-source`, `ui_script/wrath_combat_log_feed.rs`: hitInfo 0x10 attributes GUID/name/type flags to the target, skips original-caster name waits, and preserves split bit 0x8 precedence. Three focused cases added, unrun locally. Reference: preserved 12340 pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a, `HandleSpellNonMeleeDamageLog` 0x006D3840. Owner checks reflected/normal/split log rows, filters/history and one delivery per result. F05 remains PARTIAL. |

@@ -6,6 +6,12 @@ source tests are added; no local Cargo or gameplay run. F05 source-slice evidenc
 issue 18 and `.scratch/project-b/handoffs/2026-12-10-25-combat-outcomes.md`.
 Owner-run acceptance remains unchanged. The older table below is historical source evidence.
 
+**Queue 10 source continuation (2026-12-10, Sol, reflected source):**
+`fix/25-reflected-spell-source` corrects reflected spell GUID/name/flags and resolves only
+the effective source's name, preserving split-damage precedence. Three focused source
+cases added, unrun locally. Handoff: `2026-12-10-25-reflected-spell-source.md`.
+F05 and owner-run acceptance remain PARTIAL/open.
+
 **Status (2026-12-04 audit):** Partly done — the combat source path is covered (action/cast/cooldown/aura/outcome owners, combat-log feed and history: `f902a884c`…`8a78e95ef`) and the class combat ledger now exists in issue 18 (2026-11-24). Open: the pinned Firna/Young Wolf/Heroic Strike slice, accepted swing/cast outcomes and visible refusal text are owner-run.
 
 **Status:** ready-for-agent
