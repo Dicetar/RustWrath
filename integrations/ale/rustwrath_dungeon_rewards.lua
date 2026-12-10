@@ -17,8 +17,9 @@ script answers that event with a bonus cache on top of the normal reward:
 A heroic run multiplies the chances and the gold. Every number is in K: tune it live (the file
 reloads on save).
 
-Souls mode is read from the same addon messages rustwrath_souls.lua answers ("MODE\t1" whispered
-to oneself on prefix RWSOULS); after a reload the client's next MODE message restores it.
+Souls mode is read from rustwrath_souls.lua (RUSTWRATH_SOULS.is_on). Without it, the script falls
+back to the addon messages that file answers ("MODE\t1" whispered to oneself on prefix RWSOULS);
+after a reload the client's next MODE message restores that.
 
 Install: copy into the server's `run\lua_scripts`. Optional neighbours: rustwrath_charms.lua,
 rustwrath_souls_bosses.lua, rustwrath_random_enchants.lua.
@@ -221,10 +222,20 @@ local function enchant(item, count, level)
     return added
 end
 
+-- Souls mode: rustwrath_souls.lua's own state when it is loaded (it survives this script's
+-- reloads), else the MODE messages this script watched.
+local function in_souls(player)
+    local S = RUSTWRATH_SOULS
+    if S and type(S.is_on) == "function" then
+        return S.is_on(player) and true or false
+    end
+    return SOULS[tostring(player:GetGUID())] and true or false
+end
+
 local function pay(player, quest, info)
     local map = player:GetMap()
     local mode = (map and map:IsHeroic()) and "heroic" or "normal"
-    local souls = SOULS[tostring(player:GetGUID())] and true or false
+    local souls = in_souls(player)
     local mult = souls and K.SOULS_MULT or 1
     local lines = {}
 

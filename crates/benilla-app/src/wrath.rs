@@ -3612,6 +3612,15 @@ pub struct WrathWorldView {
     pub lfg_group_status: u8,
     /// The last decoded `SMSG_LFG_PROPOSAL_UPDATE` in this scope.
     pub lfg_proposal: Option<gameplay::wrath_systems::LfgProposalUpdate>,
+    /// The Dungeon Finder's queue and proposal signals in arrival order (`LFG_UPDATE`,
+    /// `LFG_QUEUE_STATUS_UPDATE`, `LFG_PROPOSAL_UPDATE`, `_SHOW`, `_SUCCEEDED`, `_FAILED`;
+    /// `LFGInfo.cpp`), the newest
+    /// `WRATH_LFG_EVENT_CAPACITY` kept. `lfg_signal_serial` counts every one pushed; the UI feed
+    /// posts the ones it has not.
+    pub lfg_signals: VecDeque<&'static str>,
+    pub lfg_signal_serial: u64,
+    /// The proposal id last signalled shown (`CGLookingForGroup::m_lastProposalID`).
+    pub lfg_last_proposal_id: u32,
     /// The last decoded `SMSG_LFG_PARTY_INFO` in this scope: each member's locked dungeons.
     pub lfg_party_lock: Option<Vec<gameplay::wrath_systems::LfgPartyLock>>,
     /// The last decoded `SMSG_LFG_PLAYER_INFO` in this scope: the player's rewards and locks.
@@ -3800,6 +3809,9 @@ impl Default for WrathWorldView {
             lfg_group_slot: 0,
             lfg_group_status: 0,
             lfg_proposal: None,
+            lfg_signals: VecDeque::new(),
+            lfg_signal_serial: 0,
+            lfg_last_proposal_id: 0,
             lfg_party_lock: None,
             lfg_player_info: None,
             lfg_player_reward: None,
@@ -4108,6 +4120,55 @@ impl WrathWorldView {
     fn apply_lfg_player_reward(&mut self, reward: gameplay::wrath_systems::LfgPlayerReward) {
         self.lfg_reward_serial = self.lfg_reward_serial.saturating_add(1);
         self.lfg_player_reward = Some(reward);
+    }
+
+    fn push_lfg_signal(&mut self, event: &'static str) {
+        self.lfg_signal_serial = self.lfg_signal_serial.saturating_add(1);
+        self.lfg_signals.push_back(event);
+        while self.lfg_signals.len() > WRATH_LFG_EVENT_CAPACITY {
+            self.lfg_signals.pop_front();
+        }
+    }
+
+    /// The signals of one `SMSG_LFG_UPDATE_PLAYER` or `SMSG_LFG_UPDATE_PARTY`
+    /// (`LFGInfo.cpp:1043-1090`): a pending proposal ends when the update leaves the queue or
+    /// requeues, `LFG_PROPOSAL_SUCCEEDED` for update type 10 (group found) and
+    /// `LFG_PROPOSAL_FAILED` otherwise; then `LFG_UPDATE`. Runs before the update's own state.
+    fn signal_lfg_update(&mut self, update_type: u8, joined: bool, queued: bool) {
+        if self.lfg_proposal.is_some() && (!joined || queued) {
+            self.lfg_proposal = None;
+            self.push_lfg_signal(if update_type == 10 {
+                "LFG_PROPOSAL_SUCCEEDED"
+            } else {
+                "LFG_PROPOSAL_FAILED"
+            });
+        }
+        self.push_lfg_signal("LFG_UPDATE");
+    }
+
+    /// Adopt one decoded `SMSG_LFG_PROPOSAL_UPDATE` (`LFGInfo.cpp:824-880`, `ShowProposal`
+    /// `0x552900`): `LFG_PROPOSAL_UPDATE` each time, `LFG_PROPOSAL_SHOW` for a new, unsilent
+    /// proposal id, and the proposal dropped with `LFG_PROPOSAL_FAILED` once the player or a
+    /// member of their own group declines.
+    fn apply_lfg_proposal(&mut self, proposal: gameplay::wrath_systems::LfgProposalUpdate) {
+        let declined = proposal
+            .players
+            .iter()
+            .take(5)
+            .any(|p| p.responded && !p.accepted && (p.is_local || p.in_same_group));
+        let (id, silent) = (proposal.proposal_id, proposal.silent);
+        self.lfg_proposal = Some(proposal);
+        self.push_lfg_signal("LFG_PROPOSAL_UPDATE");
+        if self.lfg_last_proposal_id != id {
+            self.lfg_last_proposal_id = id;
+            if !silent {
+                self.push_lfg_signal("LFG_PROPOSAL_SHOW");
+            }
+        }
+        if declined {
+            self.lfg_proposal = None;
+            self.push_lfg_signal("LFG_PROPOSAL_FAILED");
+        }
     }
 
     /// Adopt one decoded `SMSG_LFG_PLAYER_INFO`. The lock rows are a replaceable snapshot; the
@@ -4820,6 +4881,9 @@ impl WrathWorldView {
         self.lfg_group_slot = 0;
         self.lfg_group_status = 0;
         self.lfg_proposal = None;
+        self.lfg_signals.clear();
+        self.lfg_signal_serial = 0;
+        self.lfg_last_proposal_id = 0;
         self.lfg_party_lock = None;
         self.lfg_player_info = None;
         self.lfg_player_reward = None;
@@ -13014,6 +13078,8 @@ fn wrath_net_drain(
                     world_generation,
                 ) {
                     view.lfg_queue_status = Some(status);
+                    // `LFGInfo.cpp:1008`: each status refreshes the eye's search panel.
+                    view.push_lfg_signal("LFG_QUEUE_STATUS_UPDATE");
                 }
             }
             WrathFeedEvent::LfgUpdatePlayer {
@@ -13027,6 +13093,11 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
+                    view.signal_lfg_update(
+                        update.update_type,
+                        update.joined,
+                        update.queued.unwrap_or(false),
+                    );
                     if !update.joined {
                         view.lfg_queue_status = None;
                         view.lfg_proposal = None;
@@ -13063,6 +13134,11 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
+                    view.signal_lfg_update(
+                        update.update_type,
+                        update.joined,
+                        update.queued.unwrap_or(false),
+                    );
                     if !update.joined {
                         view.lfg_queue_status = None;
                         view.lfg_proposal = None;
@@ -13083,7 +13159,7 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
-                    view.lfg_proposal = Some(proposal);
+                    view.apply_lfg_proposal(proposal);
                 }
             }
             WrathFeedEvent::LfgPartyInfo {
@@ -21358,6 +21434,59 @@ mod tests {
         view.clear_rune_calendar();
         assert_eq!(view.lfg_reward_serial, 0);
         assert!(view.lfg_player_reward.is_none());
+    }
+
+    /// The Dungeon Finder's stock signals in packet order: a new proposal is shown once, a group
+    /// found ends it as succeeded, a decline ends it as failed, and a scope reset forgets them.
+    #[test]
+    fn lfg_queue_and_proposal_packets_signal_the_stock_events_in_order() {
+        use benilla_protocol_wrath::gameplay::wrath_systems::{
+            LfgProposalPlayer, LfgProposalUpdate,
+        };
+
+        let proposal = |id: u32, accepted: Option<bool>| LfgProposalUpdate {
+            proposal_id: id,
+            dungeon_id: 261 | (6 << 24),
+            state: 0,
+            completed_mask: 0,
+            silent: false,
+            players: vec![LfgProposalPlayer {
+                role: 0x02,
+                is_local: true,
+                responded: accepted.is_some(),
+                accepted: accepted.unwrap_or(false),
+                ..Default::default()
+            }],
+        };
+        let mut view = WrathWorldView::default();
+        view.signal_lfg_update(6, true, true);
+        view.apply_lfg_proposal(proposal(7, None));
+        view.apply_lfg_proposal(proposal(7, Some(true)));
+        // Group found (update type 10): the proposal ends as succeeded.
+        view.signal_lfg_update(10, false, false);
+        assert!(view.lfg_proposal.is_none());
+        // A second proposal the player declines fails at once.
+        view.apply_lfg_proposal(proposal(8, Some(false)));
+        assert!(view.lfg_proposal.is_none());
+        // Nine signals; the window keeps the newest eight (the first `LFG_UPDATE` fell out).
+        assert_eq!(view.lfg_signal_serial, 9);
+        assert_eq!(
+            view.lfg_signals.iter().copied().collect::<Vec<_>>(),
+            vec![
+                "LFG_PROPOSAL_UPDATE",
+                "LFG_PROPOSAL_SHOW",
+                "LFG_PROPOSAL_UPDATE",
+                "LFG_PROPOSAL_SUCCEEDED",
+                "LFG_UPDATE",
+                "LFG_PROPOSAL_UPDATE",
+                "LFG_PROPOSAL_SHOW",
+                "LFG_PROPOSAL_FAILED",
+            ]
+        );
+
+        view.clear_rune_calendar();
+        assert_eq!(view.lfg_signal_serial, 0);
+        assert!(view.lfg_signals.is_empty());
     }
 
     /// `SMSG_LFG_ROLE_CHECK_UPDATE` replaces the role-check row set and bumps its own serial;

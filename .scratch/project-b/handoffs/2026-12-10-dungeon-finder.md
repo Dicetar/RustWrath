@@ -55,7 +55,7 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   MinPlayers 1 -> 2, MinPlayers.Heroic 1 -> 3; normal Health 0.75 -> 1.0, Damage 0.50 -> 0.85,
   boss Health 0.75 -> 1.25, boss Damage 0.50 -> 0.9; heroic Health 0.75 -> 1.1, Damage 0.50 -> 0.9,
   heroic boss Health 0.75 -> 1.4, Damage 0.50 -> 1.0; RewardScaling.Money 1 -> 0 (solo keeps full
-  gold); reward.enable 0 -> 1 (emblem per boss in levelled old content).
+  gold); reward.enable 0 -> 1 (Emblems of Triumph per Wrath dungeon boss at 80: see below).
   To revert: copy the backup back and restart.
   Applied 2026-12-10: the owner OK'd a restart. All players were saved with a temporary ALE script,
   worldserver was stopped by PID, then started through WMI. It reported "ready...": port 8095 open,
@@ -80,9 +80,16 @@ Needs a client rebuild and restart (new model fields, new natives): not hot-patc
   It doesn't overlap the Lua, which pays once at the end of a Dungeon Finder run.
 - `reward_system.conf`: one roll per hour online (`RewardTime = 1`, `MaxRoll = 1000`, rewards in
   `acore_characters.reward_system`). It has nothing to do with dungeons.
-- AutoBalance `reward.enable = 1` (staged) adds an emblem per boss in levelled content. Together
-  with the loot ×2 and the end cache, a solo heroic now pays well. If it turns out too generous,
-  lower `GOLD_SHARE` and `GEAR_CHANCE` in the Lua's K table first; they reload live.
+- AutoBalance `reward.enable = 1` (live since the restart). Read from the module source
+  (`ABGlobalScript.cpp`), not the config comment: it pays only on maps whose Dungeon Finder minimum
+  level is above 70, so Wrath dungeons and raids, and only to level-80 players. A 5-man boss gives
+  `dungeonToken` (Emblem of Triumph) × (1 + difficulty): 1 in normal, 2 in heroic, on top of the
+  stock drops. With the free Cromi resets of heroic locks, heroics can be farmed for Triumph
+  without the daily lockout. Owner's call: to turn it off, set `AutoBalance.reward.enable = 0` (a
+  restart); to keep emblems but end the farming, set `instanceReset.NormalModeOnly = true` (also a
+  restart). Together with the loot ×2 and the end cache, a solo heroic pays well. If it turns
+  out too generous, lower `GOLD_SHARE` and `GEAR_CHANCE` in the Lua's K table first; they reload
+  live.
 
 ## Lock resets (owner picked: spawn Cromi, free)
 
@@ -125,6 +132,24 @@ Fixed:
 Checked, left as is: the Cromi reset is free. Its greeting is the module's stock text (C++,
 changing it needs a rebuild). It clears normal, heroic and raid locks for every instance except
 the one you stand in. The AutoBalance keys are all real (`RewardScaling.Money = 0` means full money).
+
+## Semi-final polish (2026-12-10)
+
+- The stock queue and proposal events were never fired: `LFG_UPDATE`, `LFG_QUEUE_STATUS_UPDATE`,
+  `LFG_PROPOSAL_UPDATE`, `LFG_PROPOSAL_SHOW`, `LFG_PROPOSAL_SUCCEEDED` and `LFG_PROPOSAL_FAILED`.
+  Without them the "Enter Dungeon" popup never opens and the minimap eye never shows the queue.
+  They are now raised as the reference raises them (`LFGInfo.cpp`): the world view queues them per
+  packet (`push_lfg_signal`), and `wrath_rune_calendar_feed` posts the new ones in order.
+  `LFG_PROPOSAL_SHOW` fires once per new, unsilent proposal id. A decline by the player or their
+  own group ends the proposal as failed. An update that leaves or requeues ends a pending proposal:
+  succeeded for update type 10 (group found), else failed.
+  Not fired yet (no packet path): `LFG_OFFER_CONTINUE`, `LFG_OPEN_FROM_GOSSIP`, `VOTE_KICK_REASON_NEEDED`.
+- Souls mode in the reward cache reads `RUSTWRATH_SOULS.is_on` (the Souls script's own state);
+  the MODE-message tracker stays as the fallback.
+- Checked alongside the other features: the charm and catalyst hooks still match their scripts;
+  Individual Progression gates raids and the Outland map, not 5-man instance maps, so a Dungeon
+  Finder teleport is not refused. The Souls strike/bolt increases stack on the harder AutoBalance in
+  dungeons: not tuned together yet, needs play.
 
 ## Owner checks
 

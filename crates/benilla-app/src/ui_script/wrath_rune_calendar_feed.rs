@@ -213,6 +213,7 @@ pub(crate) fn feed(
     )>,
     mut reward_delivered: Local<ScopedSerial>,
     mut lock_info_delivered: Local<ScopedSerial>,
+    mut lfg_signal_delivered: Local<ScopedSerial>,
     mut role_check_delivered: Local<ScopedSerial>,
     mut boot_delivered: Local<ScopedSerial>,
     mut teleport_delivered: Local<ScopedSerial>,
@@ -1029,6 +1030,19 @@ pub(crate) fn feed(
                 fires.post("LFG_UPDATE_RANDOM_INFO", Vec::new());
             }
             lock_info_delivered.serial = world.lfg_lock_info_serial;
+        }
+
+        // The queue and proposal signals (`LFG_UPDATE`, `LFG_PROPOSAL_*`) in the order their
+        // packets arrived; a burst past the kept window posts the newest.
+        let signal_pending =
+            scoped_pending(world.lfg_signal_serial, &mut lfg_signal_delivered, scope);
+        if signal_pending > 0 {
+            let kept = world.lfg_signals.len();
+            let count = usize::try_from(signal_pending).unwrap_or(kept).min(kept);
+            for event in world.lfg_signals.iter().skip(kept - count) {
+                fires.post(event, Vec::new());
+            }
+            lfg_signal_delivered.serial = world.lfg_signal_serial;
         }
 
         let lfr_pending = scoped_pending(world.lfr_revision, &mut lfr_scope, scope);
