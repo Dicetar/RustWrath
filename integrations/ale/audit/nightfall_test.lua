@@ -238,6 +238,10 @@ local far = make_player(3, { level = 20, x = 200 })
 local group = { GetMembers = function() return { opener, bot, far } end,
     GetLeaderGUID = function() return opener:GetGUID() end }
 opener.group, bot.group, far.group = group, group, group
+group.IsLFGGroup = function() return true end
+local _, why = N.open(opener, { tier = 1, curses = {}, blessings = {} })
+assert(why and why:find("Dungeon Finder"), "a Dungeon Finder group is refused: " .. tostring(why))
+group.IsLFGGroup = function() return false end
 opener.items[K.SIGIL] = 1
 run = assert(N.open(opener, offer))
 assert(opener.items[K.SIGIL] == 0, "the Sigil is spent")

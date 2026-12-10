@@ -673,6 +673,11 @@ function N.open(opener, offer, free)
     if not free and (tier < 1 or tier > N.best(low)) then
         return nil, string.format("tier %d is beyond you: your best is tier %d", tier, N.best(low))
     end
+    -- A Dungeon Finder group would be paid the Finder's reward again for a run's last boss.
+    local group = opener:GetGroup()
+    if group and type(group.IsLFGGroup) == "function" and group:IsLFGGroup() then
+        return nil, "leave your Dungeon Finder group first"
+    end
     local party = party_of(opener)
     for _, p in ipairs(party) do
         if IN_POOL[p:GetMapId()] then
