@@ -6,12 +6,13 @@ import os
 path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), '..', 'rustwrath_progression.lua')
 src = open(path, encoding='utf-8').read()
 PRE = r'''
-EVENTS = {}; OUT = {}; QSTATE = {}
+EVENTS = {}; OUT = {}; LOG = {}
+function PrintInfo(t) LOG[#LOG+1] = t end
 function RegisterPlayerEvent(e, f) EVENTS[e] = f end
 function GetPlayersInWorld() return {} end
 function mkplayer(rewarded, opts)
   opts = opts or {}
-  local p = {}
+  local p = {}; local qs = {}
   function p:GetQuestRewardStatus(id) return rewarded[id] == true end
   function p:SendBroadcastMessage(t) OUT[#OUT+1] = t end
   function p:SendAreaTriggerMessage(t) OUT[#OUT+1] = "AT:" .. t end
@@ -21,10 +22,11 @@ function mkplayer(rewarded, opts)
   function p:GetGroup() return opts.group end
   function p:GetMapId() return 1 end
   p.dist = opts.dist or 5; function p:GetDistance(o) return o.dist end
-  function p:AddQuest(q) if not opts.full then QSTATE[q] = 1 end end
-  function p:GetQuestStatus(q) return QSTATE[q] or 0 end
-  function p:CompleteQuest(q) QSTATE[q] = 2 end
-  function p:RewardQuest(q) rewarded[q] = true; EVENTS[54](54, p, {GetId=function() return q end}) end
+  function p:GetName() return opts.name or "Tester" end
+  function p:AddQuest(q) if not opts.full then qs[q] = 1 end end
+  function p:GetQuestStatus(q) return qs[q] or 0 end
+  function p:CompleteQuest(q) qs[q] = 2 end
+  function p:RewardQuest(q) if opts.broken then return end; qs[q] = 6; rewarded[q] = true; EVENTS[54](54, p, {GetId=function() return q end}) end
   return p
 end
 '''
@@ -61,25 +63,31 @@ run(r'''
 local bot = mkplayer({}, {account="RNDBOT123", guid=9})
 local low = mkplayer({}, {level=55, guid=10})
 local far = mkplayer({}, {dist=500, guid=11})
-local p = mkplayer({[66001]=true}, {group={GetMembers=function() return {p, bot, low, far} end}})
+local p
+p = mkplayer({[66001]=true}, {group={GetMembers=function() return {p, bot, low, far} end}})
 EVENTS[3](3, p)
 local realtime = os.time; os.time = function() return realtime() + 60 end
-local saw_at = false
 OUT = {}; EVENTS[42](42, p, "progress"); for _, l in ipairs(OUT) do print(l) end
 assert(OUT[4] and OUT[4]:find("Overlord Wyrmthalak"))
 OUT = {}; EVENTS[7](7, p, {GetEntry=function() return 10363 end})
 for _, l in ipairs(OUT) do print(l) end
 assert(p:GetQuestRewardStatus(66003), "tier 3 recorded")
+assert(not p:GetQuestRewardStatus(66002), "only the gate's own quest")
 assert(not bot:GetQuestRewardStatus(66003), "bot skipped")
 assert(not far:GetQuestRewardStatus(66003), "far skipped")
-local saw_low = false
-for _, l in ipairs(OUT) do if l:find("needs level 60") then saw_low = true end end
-assert(saw_low, "low level told")
+-- the module counts kills at any level; so does the gate
+assert(low:GetQuestRewardStatus(66003), "low-level member recorded")
 -- lower gate after higher: nothing
 OUT = {}; EVENTS[7](7, p, {GetEntry=function() return 9019 end}); assert(#OUT == 0)
--- full quest log
-QSTATE = {}
+-- full quest log: told, nothing recorded
 local full = mkplayer({}, {full=true, guid=12})
 OUT = {}; EVENTS[7](7, full, {GetEntry=function() return 9019 end}); assert(OUT[1]:find("quest log is full"))
+assert(not full:GetQuestRewardStatus(66001))
+-- a reward that does not record is told and logged
+local broken = mkplayer({}, {broken=true, guid=13})
+OUT = {}; LOG = {}; EVENTS[7](7, broken, {GetEntry=function() return 9019 end})
+assert(OUT[1]:find("did not record") and LOG[1]:find("did not record"))
+-- a kill that is not a gate does nothing
+OUT = {}; EVENTS[7](7, p, {GetEntry=function() return 448 end}); assert(#OUT == 0)
 print("on OK")
 ''', True)

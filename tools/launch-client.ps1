@@ -412,13 +412,18 @@ if (!(Test-Path -LiteralPath $DataPath)) { throw "Game data folder missing: $Dat
 if ($WithMulticlass -and $NoMulticlass) { throw 'Use either -WithMulticlass or -NoMulticlass' }
 # The live realm runs mod-multiclass, so a normal launch turns the WM_Multiclass host on whenever
 # its addon and Glue script are installed. -WithMulticlass makes a missing file an error.
-if (!$WithMulticlass -and !$NoMulticlass -and !$StockUi -and $WithAddons) {
-    $autoDir = Join-Path (Split-Path -Parent $DataPath) 'Interface\AddOns\WM_Multiclass'
-    $autoGlue = (Test-Path -LiteralPath $MulticlassGluePath -PathType Leaf) -or
-        (Test-Path -LiteralPath (Join-Path $autoDir 'multiclass_glue.lua') -PathType Leaf)
-    if ((Test-Path -LiteralPath (Join-Path $autoDir 'WM_Multiclass.toc') -PathType Leaf) -and $autoGlue) {
-        $WithMulticlass = [switch]::Present
-    }
+# Tested by tools/launch-client-multiclass.tests.ps1 (extracted from this file, not dot-sourced).
+function Test-MulticlassAutoEnable {
+    param([string]$DataPath, [string]$GluePath, [bool]$NoMulticlass, [bool]$StockUi, [bool]$WithAddons)
+    if ($NoMulticlass -or $StockUi -or !$WithAddons) { return $false }
+    $dir = Join-Path (Split-Path -Parent $DataPath) 'Interface\AddOns\WM_Multiclass'
+    if (!(Test-Path -LiteralPath (Join-Path $dir 'WM_Multiclass.toc') -PathType Leaf)) { return $false }
+    return ([bool]$GluePath -and (Test-Path -LiteralPath $GluePath -PathType Leaf)) -or
+        (Test-Path -LiteralPath (Join-Path $dir 'multiclass_glue.lua') -PathType Leaf)
+}
+if (!$WithMulticlass -and (Test-MulticlassAutoEnable -DataPath $DataPath -GluePath $MulticlassGluePath `
+        -NoMulticlass $NoMulticlass.IsPresent -StockUi $StockUi.IsPresent -WithAddons $WithAddons)) {
+    $WithMulticlass = [switch]::Present
 }
 if ($WithMulticlass) {
     if (!$WithAddons) { throw 'Multiclass requires -WithAddons $true' }

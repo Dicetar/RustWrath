@@ -120,3 +120,27 @@ frame.
   started PID 69292. Port 8095 came up and all 55 Lua scripts ran. "Multiclass schema v8 ready" is
   in the log. Errors.log has only the usual startup noise.
 - Not seen in game: a gate kill, and inviting bots at another tier.
+
+## Polish pass (2026-12-10)
+
+- Gates: removed a wrong level-50/60 requirement. ALE's AddQuest goes through
+  `Player::CanAddQuest`, which checks only quest-log space, so a level 58 who kills Drakkisath now
+  records tier 3 the way a raid kill would. A full quest log is still refused and told (`.ip set`
+  is no way around it from the console: it reads the caller's target). A reward that does not
+  record is told to the player and logged with `PrintInfo`.
+- Text: the Onyxia and Naxxramas (40) portals refuse silently, so `.progress` now names their entry
+  rules (level 50 and the Drakefire Amulet; a Naxxramas attunement quest). Tier 2 no longer claims
+  to open Blackwing Lair again. Tier 12 names the Isle of Quel'Danas and Magisters' Terrace (the
+  module gates both at 12; the Kael'thas gate needs it).
+- Known differences from the module's own path: ALE's RewardQuest announces, so a gate kill also
+  prints "Progression Quest completed."; ProgressionLimit (0) is not read.
+- Launcher: the auto-enable rule is the function `Test-MulticlassAutoEnable`, tested by
+  `tools/launch-client-multiclass.tests.ps1` (8 cases). The existing startup-marker test still
+  passes, and the real install resolves to "on".
+- Multiclass audit, no change needed:
+  - The Glue script uses stock frame calls, `GetCharacterInfo`, `CharacterSelect.selectedIndex`
+    and the two natives, which the lifecycle attaches before it loads the script.
+  - The spellbook casts through `SecureActionButtonTemplate` → `CastSpellByName("Name(Rank N)")`;
+    `by_name.rs` follows the reference parse and has tests.
+  - Action-bar cost checks read each spell's own power type (`spell/usable.rs`), so energy and
+    rage abilities work on a mana-display character.

@@ -55,9 +55,12 @@ local GATE_RANGE = 100 -- yards: group members this close to the kill share it
 
 -- [tier] = { name of the tier reached, what reaching it opens, gate to the next tier }
 local TIERS = {
+    -- The Onyxia's Lair and Naxxramas (40) portals refuse without a message (OnPlayerBeforeTeleport),
+    -- so their entry rules are spelled out here; other gated portals say what they need.
     [0] = { "Vanilla", "Molten Core and Onyxia's Lair.", "Kill Ragnaros in Molten Core." },
-    [1] = { "Molten Core cleared", "Blackwing Lair.", "Kill Onyxia in Onyxia's Lair." },
-    [2] = { "Onyxia slain", "Blackwing Lair.", "Kill Nefarian in Blackwing Lair." },
+    [1] = { "Molten Core cleared", "Blackwing Lair.",
+        "Kill Onyxia in Onyxia's Lair (level 50 and the Drakefire Amulet to enter)." },
+    [2] = { "Onyxia slain", "Nothing new; Blackwing Lair stays open.", "Kill Nefarian in Blackwing Lair." },
     [3] = { "Blackwing Lair cleared", "Zul'Gurub, the Ahn'Qiraj War Effort and the Scepter of the Shifting Sands quests.",
         "Ring the Scarab Gong: complete \"Bang a Gong!\"." },
     [4] = { "Ahn'Qiraj gates open", "The Ahn'Qiraj raids and the war in Silithus.",
@@ -65,7 +68,7 @@ local TIERS = {
     [5] = { "War of the Shifting Sands", "Field Duty quests and all Cenarion Hold vendors.",
         "Kill C'Thun in Temple of Ahn'Qiraj." },
     [6] = { "C'Thun slain", "Naxxramas (40) and the Scourge Invasion.",
-        "Kill Kel'Thuzad in Naxxramas (40)." },
+        "Kill Kel'Thuzad in Naxxramas (40) (complete a Naxxramas attunement quest to enter)." },
     [7] = { "Naxxramas (40) cleared", "The Dark Portal quest \"Into the Breach\".",
         "Complete \"Into the Breach\" at the Dark Portal." },
     [8] = { "The Burning Crusade", "Outland, level cap 70, Karazhan, Gruul's Lair and Magtheridon's Lair.",
@@ -73,7 +76,8 @@ local TIERS = {
     [9] = { "Tier 4 cleared", "Serpentshrine Cavern and Tempest Keep.", "Kill Kael'thas Sunstrider in Tempest Keep." },
     [10] = { "Tier 5 cleared", "Mount Hyjal and the Black Temple.", "Kill Illidan Stormrage in the Black Temple." },
     [11] = { "Tier 6 cleared", "Zul'Aman.", "Kill Zul'jin in Zul'Aman." },
-    [12] = { "Zul'Aman cleared", "Sunwell Plateau.", "Kill Kil'jaeden in Sunwell Plateau." },
+    [12] = { "Zul'Aman cleared", "The Isle of Quel'Danas, Magisters' Terrace and Sunwell Plateau.",
+        "Kill Kil'jaeden in Sunwell Plateau." },
     [13] = { "Wrath of the Lich King", "Northrend, level cap 80, Naxxramas, Eye of Eternity and Obsidian Sanctum.",
         "Kill Kel'Thuzad in Naxxramas." },
     [14] = { "Naxxramas cleared", "Ulduar.", "Kill Yogg-Saron in Ulduar." },
@@ -147,8 +151,11 @@ end
 
 -- Records a tier the way the module's UpdateProgressionState does (take, complete and reward
 -- the hidden quest); the module's own hooks and on_complete_quest then see it as any other.
--- ALE's AddQuest, unlike the module, checks the quest's level (50 for tier 1, 60 above) and a
--- free quest log slot, so both are checked and reported.
+-- ALE's AddQuest goes through Player::CanAddQuest, which (unlike the module's direct AddQuest)
+-- needs a free quest log slot; it checks no level. A full log is reported, not worked around:
+-- `.ip set` cannot be run for a player from the console (it reads the caller's target).
+-- Differences from the module's own path: ALE's RewardQuest announces, so the client also prints
+-- "Progression Quest completed."; and ProgressionLimit (0 here) is not read from the config.
 local function advance(player, tier, boss)
     if tier <= tier_of(player) then
         return
@@ -156,11 +163,6 @@ local function advance(player, tier, boss)
     local account = player:GetAccountName() or ""
     if account:upper():find("^RNDBOT") then
         return -- excluded accounts: the module syncs bots to their group leader
-    end
-    local need = tier == 1 and 50 or 60
-    if player:GetLevel() < need then
-        say(player, string.format("%s would open tier %d, but that needs level %d. Kill it again then.", boss, tier, need))
-        return
     end
     local quest = FIRST_QUEST + tier - 1
     player:AddQuest(quest)
@@ -170,6 +172,11 @@ local function advance(player, tier, boss)
     end
     player:CompleteQuest(quest)
     player:RewardQuest(quest)
+    if not player:GetQuestRewardStatus(quest) then
+        PrintInfo(string.format("[progression] tier %d for %s did not record (quest %d status %d)",
+            tier, player:GetName(), quest, player:GetQuestStatus(quest)))
+        say(player, string.format("%s should have opened tier %d, but it did not record. Tell the realm owner.", boss, tier))
+    end
 end
 
 local function on_kill_creature(_, killer, killed)
