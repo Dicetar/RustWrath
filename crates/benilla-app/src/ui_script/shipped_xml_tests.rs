@@ -93,6 +93,36 @@ fn the_wrath_layer_loads_without_errors() {
     assert!(after.is_empty(), "toggle errors: {after:#?}");
 }
 
+/// The second mana bar (`ManaBars.xml`) loads on the Wrath target without errors: it hooks the
+/// stock `PlayerFrameManaBar` and `TargetFrameManaBar`, so a renamed stock bar or a bad call
+/// would otherwise only show in a live client.
+#[test]
+fn the_mana_bars_load_without_errors() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 80,
+            ..Default::default()
+        }),
+    );
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures.iter().filter(|f| f.contains("ManaBars")).collect();
+    assert!(ours.is_empty(), "ManaBars load errors: {ours:#?}");
+    s.resolve();
+    let errors: Vec<String> = s
+        .errors()
+        .into_iter()
+        .filter(|e| e.contains("ManaBars"))
+        .collect();
+    assert!(errors.is_empty(), "ManaBars script errors: {errors:#?}");
+}
+
 /// The alchemy window, the Wrath layer's other server-feature window, loads without errors and
 /// opens on its toggle.
 #[test]

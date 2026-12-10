@@ -733,6 +733,20 @@ for _, r in ipairs(SENT) do if r.kind == "weapon_traits" and r.id == 9999 then m
 assert(mailed_row, "the mailed stone's row is sent")
 SendMail = function() return nil end
 assert(W.deliver_named_stone(dp, "attunement", 6) == nil, "no guid back: reported as not delivered")
+-- A boss's stone drop with full bags comes by mail, and the player is told where it went.
+SendMail = function() return 9998 end
+MAILS = {}
+RUSTWRATH_SOULS_BOSSES = { promoted = { ["5150"] = { tier = "boss" } } }
+local real_random = math.random
+math.random = function(n) if n then return 1 end return 0 end
+LMSGS = {}
+local boss = { GetGUID = function() return 5150 end, GetCreatureType = function() return 4 end }
+for _, fn in ipairs(HANDLERS[7]) do fn(7, dp, boss) end
+math.random = real_random
+RUSTWRATH_SOULS_BOSSES = nil
+W.recent_promoted_kill[dp:GetGUIDLow()] = nil
+assert(W.stone_row(9998), "the boss's stone was mailed with its row")
+assert(LMSGS[#LMSGS] and LMSGS[#LMSGS]:find("mailbox", 1, true), tostring(LMSGS[#LMSGS]))
 SendMail = nil
 
 -- a reload finds the saved spawns and places no second one; it reads the bounties' innkeepers

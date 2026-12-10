@@ -453,6 +453,13 @@ fn skill_follow(kit: &Kit, running: ActionId) -> Option<(u32, ActionId)> {
     if !super::skill::may_follow(skill.skill_id, running.0) {
         return None;
     }
+    // A pose (a buff, a missile) has no hit to follow: the server refuses its follow-up.
+    if benilla_app::weapon_skills::skill(skill.skill_id).is_none_or(|info| info.pose) {
+        return None;
+    }
+    // A press the server refused (no mana, the wrong weapon) cleared its cooldown: nothing runs
+    // on the server to follow.
+    super::skill::cooldown_end(skill.skill_id)?;
     Some((skill.skill_id, follow_action(kit, running)?))
 }
 

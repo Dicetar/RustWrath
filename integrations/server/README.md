@@ -61,3 +61,14 @@ time.
     dump in `D:\WOW\WM_BridgeLab\backups\2026-12-10-batch2`. Restart: SaveAllPlayers from a
     temporary Lua script, `Stop-Process`, the WMI Create recipe; port 8095 in ~20 s, 52 Lua
     scripts executed with no errors, rw_native verified the new PDB and its upserts work.
+
+## Planned for the next batch
+
+- **Mana for every class (`mod-rustwrath/src/mod_rustwrath_mana.cpp`), polish 2026-12-10.** Live in
+  batch 2 and correct as deployed; these do not ship until a batch is built.
+  - Guard `_ticks` with a `std::mutex` (or keep the regen state on the player). `OnPlayerUpdate`
+    runs on the map update threads, `OnPlayerLogout` on the world thread; the live
+    `MapUpdate.Threads = 1` makes this safe today, a second map thread would race the map.
+    `mod_rustwrath_souls.cpp`'s `_lastRows` has the same pattern.
+  - The martial regen tick ignores `Rate.Mana` (`RATE_POWER_MANA`) and the low-level regen boost
+    that `Player::Regenerate` applies to casters; multiply the tick's gain by the same rate.
