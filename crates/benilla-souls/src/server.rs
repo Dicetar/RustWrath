@@ -255,6 +255,17 @@ enum Inbound {
     Refused(String),
     /// The server's poise buffer broke (`POISEBREAK`): the poise reading drops to zero.
     PoiseBreak,
+    /// The answer to a `SKILL_START` (`SKILL <id> OK <cd ms>` or `SKILL <id> NO <reason>`).
+    Skill { id: u32, reply: SkillReply },
+}
+
+/// The server's answer to a weapon skill's start.
+#[derive(Clone, Debug, PartialEq)]
+enum SkillReply {
+    /// Started; its cooldown runs this many milliseconds.
+    Ok(u32),
+    /// Refused: `mana`, `cooldown`, `weapon` or `busy`.
+    No(String),
 }
 
 /// Alchemy's Souls modifiers as the server last sent them (`AURA <name> <percent> <ms>`): each a
@@ -416,6 +427,14 @@ fn parse(body: &str) -> Option<Inbound> {
         },
         "REFUSED" => Inbound::Refused(next().unwrap_or("").to_owned()),
         "POISEBREAK" => Inbound::PoiseBreak,
+        "SKILL" => Inbound::Skill {
+            id: next()?.parse().ok()?,
+            reply: match next()? {
+                "OK" => SkillReply::Ok(next()?.parse().ok()?),
+                "NO" => SkillReply::No(next().unwrap_or("").to_owned()),
+                _ => return None,
+            },
+        },
         "BOLTS" => Inbound::Bolts {
             steer: next()?.parse().ok()?,
             homing: next()
@@ -612,6 +631,31 @@ impl SoulsLink {
     /// the ammunition the player's shots spent back.
     pub(super) fn pickup(&mut self, count: u32) {
         self.outbox.push(format!("PICKUP\t{count}"));
+    }
+
+    /// Queue weapon skill `id`'s start (`SKILL_START`), swung with the `hand` weapon's skill: the
+    /// server spends its mana and starts its cooldown, and answers `SKILL`.
+    pub(crate) fn report_skill_start(&mut self, id: u32, hand: Hand) {
+        let hand = match hand {
+            Hand::Main => "main",
+            Hand::Off => "off",
+        };
+        self.outbox.push(format!("SKILL_START\t{id}\t{hand}"));
+    }
+
+    /// Queue weapon skill `id`'s hit on `guids` (nearest first, `SKILL_HIT`), in place of the
+    /// window's `HIT`, with the grip it was swung in. The server lands the skill and answers
+    /// nothing.
+    pub(crate) fn report_skill_hit(&mut self, id: u32, guids: &[u64], two_handing: bool) {
+        if guids.is_empty() {
+            return;
+        }
+        let list: Vec<String> = guids.iter().map(u64::to_string).collect();
+        self.outbox.push(format!(
+            "SKILL_HIT\t{id}\t{}\t{}",
+            list.join(","),
+            if two_handing { 2 } else { 1 }
+        ));
     }
 
     pub(super) fn critical(&mut self, guid: u64, back: bool) {
@@ -1027,6 +1071,24 @@ pub(super) fn drive_link(
                 souls.poise_reset_at = t + 2.0;
                 souls.refused_until = t + 0.6;
             }
+            // The weapon skill's start: its cooldown from the server's own; a refusal flashes the
+            // chip, and the clip plays on with no hit reported (the server lands nothing).
+            Inbound::Skill { id, reply } => match reply {
+                SkillReply::Ok(cd_ms) => {
+                    let total = cd_ms as f32 / 1000.0;
+                    super::skill::set_cooldown(id, t + total, total);
+                }
+                SkillReply::No(reason) => {
+                    info!("souls link: skill {id} refused ({reason})");
+                    super::skill::refuse(t);
+                    super::skill::spend(id);
+                    // The press's own cooldown guess stands only when the server says it is on
+                    // cooldown.
+                    if reason != "cooldown" {
+                        super::skill::clear_cooldown(id);
+                    }
+                }
+            },
             Inbound::Bolts { steer, homing } => {
                 info!(
                     "souls link: projectiles steer {steer} yd/s, {} homing spells",
@@ -1470,6 +1532,45 @@ mod tests {
                 "HIT\t80\t9\t1\toff".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn a_skill_reports_its_start_and_its_hit() {
+        let mut link = SoulsLink::default();
+        link.report_skill_start(6, Hand::Main);
+        link.report_skill_start(6, Hand::Off);
+        link.report_skill_hit(6, &[42, 7], true);
+        link.report_skill_hit(6, &[], false);
+        link.report_skill_hit(6, &[5], false);
+        assert_eq!(
+            link.outbox,
+            vec![
+                "SKILL_START\t6\tmain".to_owned(),
+                "SKILL_START\t6\toff".to_owned(),
+                "SKILL_HIT\t6\t42,7\t2".to_owned(),
+                "SKILL_HIT\t6\t5\t1".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_skill_reply_parses() {
+        assert_eq!(
+            parse("SKILL\t6\tOK\t12000"),
+            Some(Inbound::Skill {
+                id: 6,
+                reply: SkillReply::Ok(12_000)
+            })
+        );
+        assert_eq!(
+            parse("SKILL\t6\tNO\tmana"),
+            Some(Inbound::Skill {
+                id: 6,
+                reply: SkillReply::No("mana".to_owned())
+            })
+        );
+        assert_eq!(parse("SKILL\t6\tMAYBE\t1"), None);
+        assert_eq!(parse("SKILL\t6\tOK"), None, "an OK carries its cooldown");
     }
 
     #[test]

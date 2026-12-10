@@ -57,6 +57,7 @@
 //!
 //! [live]              # settings a live patch added, read by name; any name is accepted and
 //!                     # each has its default in code (true/false, a number, or a key name)
+//! skill = "Mouse4"    # the held weapon's skill (the left-hand weapon's while held in both)
 //!
 //! [binds]             # key names: A-Z, 0-9, F1-F12, Space, Tab, Backquote, Escape, Enter, Up,
 //!                     # Down, Left, Right,
@@ -280,6 +281,10 @@ pub enum SoulsKey {
     Key(KeyCode),
     Mouse(MouseButton),
 }
+
+/// The weapon skill's key when `[live]` `skill` names none: `Mouse4` (`BUTTON4`, winit's
+/// `Forward`; `Mouse5` is the left-hand chain's).
+pub const SKILL_KEY: SoulsKey = SoulsKey::Mouse(MouseButton::Forward);
 
 /// A combat bind: a key or button, with Shift held or not. A plain bind whose key also has a
 /// Shift bind waits for Shift up ([`super::input::KeyRead`]), so `MouseLeft` and

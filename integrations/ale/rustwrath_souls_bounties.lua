@@ -12,6 +12,11 @@ The board is the stock gameobject 254 ("Wanted: Chok'Sul", the wanted-board mode
 spawns in the stock world), spawned once with save, so it needs no restart and a reload adds no
 second one. Held bounties are kept in the character DB (`rw_souls_bounty`).
 
+Leads: `RUSTWRATH_SOULS_BOUNTIES.post_lead(player, { types = {...}, stone = "skill:9" })` (called by
+the stone-lore NPC in rustwrath_weapon_skills.lua) takes an elite posting of those creature types on
+the player's map as a held bounty with `stone` set. One lead at a time, outside the two-bounty cap;
+its kill pays the named stone instead of gold and catalysts.
+
 Needs rustwrath_souls.lua and rustwrath_souls_bosses.lua in the same folder.
 Install: copy into the server's `run\lua_scripts`.
 ]]
@@ -254,17 +259,26 @@ local function camp_sizes(map, list)
     until not q:NextRow()
 end
 
-local function make_postings(board, band)
+-- `types` (optional): only creatures of these creature types (a stone-lore lead).
+local function make_postings(board, band, types)
     local lo = band * K.BAND + 1 - K.LEVEL_BELOW
     local hi = band * K.BAND + K.BAND + K.LEVEL_ABOVE
+    local typed = ""
+    if types and #types > 0 then
+        local ids = {}
+        for i, t in ipairs(types) do
+            ids[i] = string.format("%d", t)
+        end
+        typed = " AND ct.`type` IN (" .. table.concat(ids, ", ") .. ")"
+    end
     local q = WorldDBQuery(string.format(
         "SELECT c.`guid`, c.`id1`, c.`position_x`, c.`position_y`, c.`position_z`, c.`zoneId`, c.`areaId`,"
             .. " ct.`name`, ct.`maxlevel` FROM `creature` c JOIN `creature_template` ct ON ct.`entry` = c.`id1`"
             .. " WHERE c.`map` = %d AND c.`phaseMask` = 1 AND c.`npcflag` = 0 AND ct.`npcflag` = 0"
             .. " AND ct.`rank` = 0 AND ct.`type` NOT IN (8, 11, 12) AND (ct.`unit_flags` & 33554690) = 0"
             .. " AND (c.`unit_flags` & 33554690) = 0 AND ct.`maxlevel` BETWEEN %d AND %d"
-            .. " AND ct.`faction` IN (%s) ORDER BY RAND() LIMIT %d",
-        board.map, math.max(1, lo), hi, table.concat(K.HOSTILE_FACTIONS, ", "), K.CANDIDATES))
+            .. " AND ct.`faction` IN (%s)%s ORDER BY RAND() LIMIT %d",
+        board.map, math.max(1, lo), hi, table.concat(K.HOSTILE_FACTIONS, ", "), typed, K.CANDIDATES))
     local list = {}
     if q then
         repeat
@@ -343,9 +357,9 @@ end
 local function save(low, b)
     CharDBExecute(string.format(
         "INSERT INTO `rw_souls_bounty` (`player`, `spawn`, `entry`, `name`, `place`, `map`, `x`, `y`, `z`, `tier`,"
-            .. " `affixes`, `level`, `taken_at`) VALUES (%d, %d, %d, %s, %s, %d, %f, %f, %f, %s, %s, %d, %d)",
+            .. " `affixes`, `level`, `taken_at`, `stone`) VALUES (%d, %d, %d, %s, %s, %d, %f, %f, %f, %s, %s, %d, %d, %s)",
         low, b.spawn, b.entry, sql_text(b.name), sql_text(b.place), b.map, b.x, b.y, b.z, sql_text(b.tier),
-        sql_text(table.concat(b.affixes, ",")), b.level, b.taken_at))
+        sql_text(table.concat(b.affixes, ",")), b.level, b.taken_at, sql_text(b.stone or "")))
 end
 
 local function load_held()
@@ -354,9 +368,15 @@ local function load_held()
         .. " `name` VARCHAR(100) NOT NULL, `place` VARCHAR(160) NOT NULL, `map` SMALLINT UNSIGNED NOT NULL,"
         .. " `x` FLOAT NOT NULL, `y` FLOAT NOT NULL, `z` FLOAT NOT NULL, `tier` VARCHAR(8) NOT NULL,"
         .. " `affixes` VARCHAR(64) NOT NULL, `level` TINYINT UNSIGNED NOT NULL, `taken_at` INT UNSIGNED NOT NULL,"
+        .. " `stone` VARCHAR(16) NOT NULL DEFAULT '',"
         .. " PRIMARY KEY (`player`, `spawn`))")
+    -- A table made before leads existed gets the stone column ("skill:<id>" / "attunement:<id>").
+    if not CharDBQuery("SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
+        .. " AND TABLE_NAME = 'rw_souls_bounty' AND COLUMN_NAME = 'stone'") then
+        CharDBQuery("ALTER TABLE `rw_souls_bounty` ADD COLUMN `stone` varchar(16) NOT NULL DEFAULT ''")
+    end
     local q = CharDBQuery("SELECT `player`, `spawn`, `entry`, `name`, `place`, `map`, `x`, `y`, `z`, `tier`,"
-        .. " `affixes`, `level`, `taken_at` FROM `rw_souls_bounty`")
+        .. " `affixes`, `level`, `taken_at`, `stone` FROM `rw_souls_bounty`")
     if not q then
         return
     end
@@ -367,7 +387,8 @@ local function load_held()
         end
         remember(q:GetUInt32(0), { spawn = q:GetUInt32(1), entry = q:GetUInt32(2), name = q:GetString(3),
             place = q:GetString(4), map = q:GetUInt32(5), x = q:GetFloat(6), y = q:GetFloat(7), z = q:GetFloat(8),
-            tier = q:GetString(9), affixes = affixes, level = q:GetUInt32(11), taken_at = q:GetUInt32(12) })
+            tier = q:GetString(9), affixes = affixes, level = q:GetUInt32(11), taken_at = q:GetUInt32(12),
+            stone = q:GetString(13) or "" })
     until not q:NextRow()
 end
 
@@ -446,18 +467,32 @@ local function show_held(player)
     player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
 end
 
+local function is_lead(b)
+    return (b.stone or "") ~= ""
+end
+
+-- Takes a posting. A lead (b.stone set) is held outside the HOLD_MAX count, one at a time.
+-- Returns true, or false and why.
 local function take(player, b)
     local low = player:GetGUIDLow()
-    local n = 0
-    for _ in pairs(held_of(low)) do
-        n = n + 1
+    local n, lead = 0, false
+    for _, h in pairs(held_of(low)) do
+        if is_lead(h) then
+            lead = true
+        else
+            n = n + 1
+        end
     end
     if held_of(low)[b.spawn] or done_recently(low, b.spawn) then
-        return
+        return false, "you already hunt that one"
     end
-    if n >= K.HOLD_MAX then
+    if is_lead(b) then
+        if lead then
+            return false, "you already follow a lead"
+        end
+    elseif n >= K.HOLD_MAX then
         player:SendBroadcastMessage("|cffff8040You already carry two bounties.|r")
-        return
+        return false, "you already carry two bounties"
     end
     local mine = {}
     for k, v in pairs(b) do
@@ -468,7 +503,40 @@ local function take(player, b)
     save(low, mine)
     player:SendBroadcastMessage(string.format("|cffffd000You take the bounty: %s, %s.|r", title(mine), mine.place))
     send_poi(player)
-    trace("%d takes the bounty on spawn %d (%s)", low, mine.spawn, mine.tier)
+    trace("%d takes the bounty on spawn %d (%s%s)", low, mine.spawn, mine.tier,
+        is_lead(mine) and (", lead for " .. mine.stone) or "")
+    return true
+end
+
+-- A stone-lore lead: an elite of one of `opts.types` (creature types) on the player's map, in the
+-- player's level band, held as a bounty that pays `opts.stone` ("skill:<id>" / "attunement:<id>").
+-- Returns true, or false and why (player-facing).
+local function post_lead(player, opts)
+    if not souls_on(player) then
+        return false, "leads are for those who walk the Souls path"
+    end
+    local stone = opts and opts.stone or ""
+    local kind, id = string.match(stone, "^(%a+):(%d+)$")
+    if (kind ~= "skill" and kind ~= "attunement") or #stone > 16 then
+        return false, "no such stone"
+    end
+    local low = player:GetGUIDLow()
+    for _, h in pairs(held_of(low)) do
+        if is_lead(h) then
+            return false, "you already follow a lead"
+        end
+    end
+    local band = math.floor((player:GetLevel() - 1) / K.BAND)
+    local B = bosses()
+    for _, c in ipairs(make_postings({ map = player:GetMapId() }, band, opts.types)) do
+        if not held_of(low)[c.spawn] and not done_recently(low, c.spawn) then
+            c.tier = "elite"
+            c.affixes = B and B.roll_affixes("elite") or {}
+            c.stone = stone
+            return take(player, c)
+        end
+    end
+    return false, "no such quarry walks these lands for one of your strength"
 end
 
 local function on_hello(_, player, object)
@@ -538,6 +606,31 @@ local function arrive(player, b, now)
 end
 
 local function pay(player, b)
+    if is_lead(b) then
+        -- A lead pays its stone only: no gold, no catalyst.
+        local kind, id = string.match(b.stone, "^(%a+):(%d+)$")
+        -- deliver_named_stone mails it when the bags are full.
+        local W = RUSTWRATH_WEAPON_SKILLS
+        local how
+        if kind and W and type(W.deliver_named_stone) == "function" then
+            how = W.deliver_named_stone(player, kind, tonumber(id), "Wanted board")
+        elseif kind and W and type(W.give_named_stone) == "function" then
+            how = W.give_named_stone(player, kind, tonumber(id)) and "bags" or nil
+        end
+        if how == "mail" then
+            player:SendBroadcastMessage(string.format(
+                "|cffffd000Lead fulfilled: the %s carried the stone you sought. Your bags were full: it comes by mail.|r",
+                b.name))
+        elseif how then
+            player:SendBroadcastMessage(string.format("|cffffd000Lead fulfilled: the %s carried the stone you sought.|r",
+                b.name))
+        else
+            player:SendBroadcastMessage(string.format(
+                "|cffff8040Lead fulfilled on the %s, but the stone could not be given.|r", b.name))
+            trace("lead %s for %d: the stone was not given", b.stone, player:GetGUIDLow())
+        end
+        return
+    end
     local copper = pay_of(b)
     player:ModifyMoney(copper)
     player:SendBroadcastMessage(string.format("|cffffd000Bounty collected on the %s: %s.|r", b.name, money_text(copper)))
@@ -654,7 +747,8 @@ end
 find_boards()
 load_held()
 
-RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards }
+RUSTWRATH_SOULS_BOUNTIES = { K = K, held = held, boards = boards, post_lead = post_lead,
+    BOARD_INNKEEPERS = K.BOARD_INNKEEPERS }
 
 RegisterGameObjectGossipEvent(K.BOARD_ENTRY, K.GOSSIP_EVENT_ON_HELLO, on_hello)
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)

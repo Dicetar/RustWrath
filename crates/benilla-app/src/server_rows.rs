@@ -161,6 +161,22 @@ pub(crate) fn apply(world: &mut World, row: &Row) -> bool {
             );
             true
         }
+        // The weapon-skill and attunement catalog (crate::weapon_skills), every row stored.
+        "weapon_skill" => {
+            crate::weapon_skills::set_skill(
+                row.id,
+                row.fields.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            );
+            true
+        }
+        "weapon_attunement" => {
+            crate::weapon_skills::set_attunement(
+                row.id,
+                row.text("name").unwrap_or(""),
+                row.text("desc").unwrap_or(""),
+            );
+            true
+        }
         // A unit's RustWrath custom stats (S02-03): `poise`, `souls_stamina` and
         // `craft_focus`, keyed by unit guid low. The stock unit fields cannot carry them, and
         // `GetRWStat` in the Lua reads them (benilla_ui::script::rw_stats).
@@ -472,5 +488,21 @@ mod tests {
             vec![("Light2".to_string(), "Light4".to_string())]
         );
         assert_eq!(traits.fields["skill"], "7");
+    }
+
+    /// The weapon-skill and attunement catalog rows are taken.
+    #[test]
+    fn weapon_skill_rows_are_taken() {
+        let row = parse("RWROW\tweapon_skill\t920031\tname=Gale Cut\tclip=a_gale\tcd=6000\tpose=0")
+            .expect("a row");
+        assert!(apply(&mut World::new(), &row));
+        let info = crate::weapon_skills::skill(920_031).expect("stored");
+        assert_eq!((info.name.as_str(), info.cd_ms), ("Gale Cut", 6000));
+        let att = parse("RWROW\tweapon_attunement\t920032\tname=Wind\tdesc=Gusts").expect("a row");
+        assert!(apply(&mut World::new(), &att));
+        assert_eq!(
+            crate::weapon_skills::attunement_name(920_032).as_deref(),
+            Some("Wind")
+        );
     }
 }

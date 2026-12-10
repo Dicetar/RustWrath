@@ -13,7 +13,13 @@ function rw_native_apply(t, id)
     return true
 end
 function rw_native_apply_range(t, a, b) APPLIED[#APPLIED + 1] = t .. " " .. a .. "-" .. b; return true end
-RW_ENCHANT_ROWS = { ensure_spells = function(list, first, last) SPELLS = { list = list, first = first, last = last }; return #list end }
+SPELL_CALLS = {}
+RW_ENCHANT_ROWS = { ensure_spells = function(list, first, last)
+    SPELL_CALLS[#SPELL_CALLS + 1] = { list = list, first = first, last = last }
+    SPELLS = SPELLS or { list = {} }
+    for _, sp in ipairs(list) do SPELLS.list[#SPELLS.list + 1] = sp end
+    return #list
+end }
 
 local function result(rows)
     if not rows or #rows == 0 then return nil end
@@ -54,12 +60,18 @@ end
 
 local POS, AURAS, MSG = {}, {}, {}
 local MONEY, FULL, GM = 0, false, true
+local HEALTH, MANA = 500, 100
 local BANK = {}
 local POUCH_ENTRIES = { [861040] = 6, [861041] = 9, [861042] = 12 }
 local player = {
     GetGUIDLow = function() return 7 end, GetGUID = function() return "P7" end,
     GetName = function() return "Firna" end, GetLevel = function() return 80 end,
     IsGM = function() return GM end,
+    IsAlive = function() return true end,
+    GetMaxHealth = function() return 1000 end, GetHealth = function() return HEALTH end,
+    SetHealth = function(_, h) HEALTH = h end,
+    GetMaxPower = function(_, t) return t == 0 and 2000 or 0 end,
+    ModifyPower = function(_, n, t) if t == 0 then MANA = MANA + n end end,
     GetItemByPos = function(_, bag, slot) return POS[bag .. ":" .. slot] end,
     SendBroadcastMessage = function(_, t) MSG[#MSG + 1] = t end,
     ModifyMoney = function(_, n) MONEY = MONEY + n end,
@@ -112,8 +124,9 @@ RUSTWRATH_SOULS_BOSSES.killed = function(ck) return RUSTWRATH_SOULS_BOSSES.SPOIL
 
 dofile(arg[1])
 local M = RustWrathCharms
+dofile((arg[1]:gsub("rustwrath_charms%.lua$", "rustwrath_charms_uniques.lua")))
 check(M ~= nil, "global RustWrathCharms")
-check(EVENTS[3] and EVENTS[4] and EVENTS[7] and EVENTS[42], "login, logout, kill and command hooked")
+check(EVENTS[3] and EVENTS[4] and EVENTS[7] and EVENTS[42] and EVENTS[12] and EVENTS[15], "login, logout, kill, command, xp and rep hooked")
 check(#TIMERS == 2 and TIMERS[2].ms == 1500 and TIMERS[2].times == 0, "deferred ensure + 1.5 s poll")
 
 -- Load: items, enchant rows, aura spells ------------------------------------------------------
@@ -128,7 +141,7 @@ for _, s in ipairs(WQ) do
     end
     if s:find("^INSERT IGNORE INTO `spellitemenchantment_dbc`") then enchant_sql = s end
 end
-check(inserts == 9, "nine item rows inserted, got " .. inserts)
+check(inserts == 9 + 110, "119 item rows inserted, got " .. inserts)
 check(pouch_sql and pouch_sql:find("VALUES %(861040, 1, 1, %-1, 'Charm Pouch', 4242, 1, 1, 400, 100, 18, %-1, %-1, 1, 0, 1, 6, 0, 0"),
     "pouch: soul bag, bag slot, 6 slots")
 check(charm_sql and charm_sql:find("VALUES %(861030, 15, 4, %-1, 'Small Charm', 4242, 2,") and charm_sql:find(", 0, 1, 0, 4, 0, 'Counts only"),
@@ -136,21 +149,26 @@ check(charm_sql and charm_sql:find("VALUES %(861030, 15, 4, %-1, 'Small Charm', 
 check(unique_sql and unique_sql:find("'Tyrant''s Heart'") and unique_sql:find(", 1, 1, 0, 4, 0, 'Unique%."), "unique: maxcount 1, quote escaped")
 local rows = 0
 for _ in (enchant_sql or ""):gmatch("%((%d+), '") do rows = rows + 1 end
-check(rows == M.ENCHANT_LAST - 101000 + 1 and rows == 318, "318 enchant rows, got " .. rows)
+check(rows == M.ENCHANT_LAST - 101000 + 1 and rows == 618, "618 enchant rows, got " .. rows)
 check(enchant_sql and enchant_sql:find("%(101000, '%+1 Strength', 16712190, 0%)"), "first row +1 Strength")
 check(enchant_sql and enchant_sql:find("'%+140 Armor'") and enchant_sql:find("'%+28 Attack Power'"), "unit-scaled names")
 check(enchant_sql and enchant_sql:find("'40%% more gold from wanderers'"), "special names")
 local live = table.concat(APPLIED, ";")
 check(live:find("item_template 861030") and live:find("item_template 861042"), "items made live")
-check(live:find("spellitemenchantment_dbc 101000%-101317"), "enchant range made live")
-check(SPELLS and #SPELLS.list == 14 and SPELLS.first == 861030 and SPELLS.last == 861043, "14 aura spells")
+check(live:find("spellitemenchantment_dbc 101000%-101617"), "enchant range made live")
+check(SPELLS and #SPELLS.list == 34, "34 aura spells")
+check(#SPELL_CALLS == 2 and SPELL_CALLS[1].first == 861030 and SPELL_CALLS[1].last == 861043 and #SPELL_CALLS[1].list == 14
+    and SPELL_CALLS[2].first == 861050 and SPELL_CALLS[2].last == 861069 and #SPELL_CALLS[2].list == 20, "two spell ranges, all ids inside")
+local dt = SPELL_CALLS[2].list[14]
+check(dt.id == 861063 and dt.set.EffectAura_1 == "87" and dt.set.EffectBasePoints_1 == "-2", "damage taken: -1 % a stack")
+check(M.text(M.BY_KEY.dmg_taken, 3) == "3% less damage taken", "damage taken text")
 local ap = SPELLS.list[9]
 check(ap.id == 861038 and ap.shell == 851500 and ap.set.EffectAura_1 == "99" and ap.set.EffectAura_2 == "124"
     and ap.set.EffectBasePoints_1 == "1" and ap.set.EffectDieSides_1 == "1" and ap.set.CumulativeAura == "255",
     "AP aura: two effects, 2 per stack, stacks to 255")
 check(SPELLS.list[1].set.Attributes:find("64") and SPELLS.list[1].set.DurationIndex == "21", "passive, until removed")
 check(SPELLS.list[6].set.EffectAura_1 == "189" and SPELLS.list[6].set.EffectMiscValue_1 == "1792", "crit rating mask")
-check(LOG[#LOG]:find("loaded: 9 items made"), "load line: " .. tostring(LOG[#LOG]))
+check(LOG[#LOG]:find("loaded: 119 items made"), "load line: " .. tostring(LOG[#LOG]))
 
 -- Enchant layout ------------------------------------------------------------------------------
 local seen, ok_layout = {}, true
@@ -195,6 +213,43 @@ check(heart[3].value >= 6 and heart[3].value <= 8, "unique special in top half")
 local sigil = M.roll(861035, 30)
 local a = tonumber(sigil[1].key:match("^attune_(%d)$"))
 check(a and a >= 4 and a <= 8 and #sigil == 5, "Stormbound: one attunement, five lines")
+
+-- The unique list ---------------------------------------------------------------------------
+check(#M.UNIQUES == 113, "113 uniques, got " .. #M.UNIQUES)
+local names, entries, list_ok = {}, {}, true
+for _, u in ipairs(M.UNIQUES) do
+    if names[u.name] or entries[u.entry] or #u.stats > 5 then list_ok = false; print("bad unique " .. u.name) end
+    names[u.name], entries[u.entry] = true, true
+    local seen_k = {}
+    for _, k in ipairs(u.stats) do
+        if k ~= "attune" and (seen_k[k] or not M.BY_KEY[k]) then list_ok = false; print("bad key " .. u.name .. " " .. k) end
+        seen_k[k] = true
+    end
+    for _, level in ipairs({ 1, 37, 80 }) do
+        local r, keys = M.roll(u.entry, level), {}
+        if #r ~= #u.stats then list_ok = false end
+        for _, x in ipairs(r) do
+            local st = M.BY_KEY[x.key]
+            if keys[x.key] or not st or x.value < 1 or x.value > st.max or not M.enchant_id(x.key, x.value) then
+                list_ok = false; print("bad roll " .. u.name .. " " .. tostring(x.key))
+            end
+            keys[x.key] = true
+        end
+    end
+end
+check(list_ok, "every unique: distinct name, entry and stats; rolls valid at levels 1, 37, 80")
+check(M.is_charm(861209) and M.is_charm(861100) and not M.is_charm(861210), "added uniques are charms")
+check(M.add_uniques({ { entry = 861300, name = "x", stats = { "str" } }, { entry = 861250, name = "y", stats = { "nope" } } }) == 0,
+    "bad uniques skipped")
+local unique_only_ok = true
+for i = 1, 300 do
+    for _, kind in ipairs({ "small", "large", "grand" }) do
+        for _, x in ipairs(M.roll(kind, 80)) do
+            if M.BY_KEY[x.key].unique then unique_only_ok = false end
+        end
+    end
+end
+check(unique_only_ok, "unique-only effects never roll on ordinary charms")
 
 -- Pouch sum and auras -------------------------------------------------------------------------
 local function charm(entry, rolls)
@@ -284,6 +339,24 @@ EVENTS[7](7, player, killed)
 TIMERS[#TIMERS].fn()
 check(called == 1, "ordinary kill gives nothing")
 M.on_wanderer_kill = real
+
+-- Unique kill effects, XP and reputation.
+POS = {}
+POS["255:19"] = new_item(861040, 6)
+POS["19:0"] = charm(861196, { { key = "kill_heal", value = 3 }, { key = "kill_mana", value = 4 } })
+POS["19:1"] = charm(861032, { { key = "str", value = 1 }, { key = "agi", value = 1 }, { key = "stance_damage", value = 3 } })
+M.refresh(player, true)
+HEALTH, MANA, MONEY = 500, 100, 0
+M.on_any_kill(player, killed)
+check(HEALTH == 530 and MANA == 180 and MONEY == 0, "kill: +3 % health, +4 % mana, no gold_find")
+check(M.on_xp(12, player, 100) == nil and M.on_rep(15, player, 1, 50, true) == nil, "no xp/rep charm: hooks pass through")
+POS["19:0"] = charm(861209, { { key = "gold_find", value = 10 }, { key = "xp_bonus", value = 8 }, { key = "rep_bonus", value = 5 } })
+M.refresh(player, true)
+M.on_any_kill(player, killed)
+check(MONEY == 20, "gold_find: 10 % of 200, got " .. MONEY)
+check(M.on_xp(12, player, 100) == 108, "xp +8 %")
+check(M.on_rep(15, player, 1, 100, true) == 105 and M.on_rep(15, player, 1, -50, true) == nil
+    and M.on_rep(15, player, 1, 3000, false) == nil, "rep +5 % on gains only")
 
 -- Full bags: waits for .charms claim.
 FULL = true

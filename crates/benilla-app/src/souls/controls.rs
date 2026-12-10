@@ -93,6 +93,8 @@ impl ErControls {
             binds.cam_down,
             binds.cam_left,
             binds.cam_right,
+            // The weapon skill, a `[live]` key.
+            config.live_key("skill", super::config::SKILL_KEY),
         ];
         for key in combat.into_iter().chain(others) {
             match key {
