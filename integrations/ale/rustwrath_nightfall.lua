@@ -73,13 +73,11 @@ local K = {
     PAGE_NOP = 1, PAGE_CLOSE = 2, PAGE_BACK = 3, PAGE_CONFIRM = 4, PAGE_ABANDON = 5, OPEN = 100,
     MENU_TIERS = 5, -- tier 1 and up to this many of your highest tiers
     -- Events.
-    PLAYER_EVENT_ON_LOGIN = 3,
     PLAYER_EVENT_ON_COMMAND = 42,
     ALE_EVENT_ON_LUA_STATE_CLOSE = 16,
     MAIL_STATIONERY_DEFAULT = 41,
     -- The run.
     TICK_MS = 2000,
-    ARRIVE_POLL_MS = 1000,
     ARRIVE_GIVE_UP_MS = 30000,
     PARTY_YARDS = 40,
     SCAN_YARDS = 80,
@@ -1061,7 +1059,9 @@ local function pay_cache(run, player, nightlord, beaten)
     player:ModifyMoney(copper)
     local B = RUSTWRATH_SOULS_BOSSES
     local cats = math.floor(mult * 2) * (has(run.blessings, "hunters_moon") and 2 or 1)
+    local parts = { money_text(copper) }
     if B and type(B.give_catalyst) == "function" then
+        parts[#parts + 1] = string.format("%d catalyst%s", cats, cats == 1 and "" or "s")
         for _ = 1, cats do
             B.give_catalyst(player, "rare")
         end
@@ -1074,16 +1074,21 @@ local function pay_cache(run, player, nightlord, beaten)
         local r = math.random()
         local kind = (run.tier >= 8 and r < 0.03 and "unique") or (run.tier >= 5 and r < 0.23 and "grand")
             or (math.random() < 0.1 * run.tier and "large") or "small"
-        if not C.give_charm(player, kind, level) and kind == "unique" then
-            C.give_charm(player, "grand", level)
+        local got = C.give_charm(player, kind, level)
+        if not got and kind == "unique" then
+            got = C.give_charm(player, "grand", level)
+        end
+        if got ~= false then
+            parts[#parts + 1] = "a charm"
         end
     end
     if B and type(B.give_gear) == "function" and nightlord then
         B.give_gear(player, nightlord, 3, N.gear_affixes(run.tier), "The Nightfall Cache")
     end
     give_sigil(player, 1, "Nightfall")
-    say(player, string.format("|cffffd000The Nightfall Cache: %s, %d catalyst%s, a charm and a Nightfall Sigil.|r",
-        money_text(copper), cats, cats == 1 and "" or "s"))
+    parts[#parts + 1] = "a Nightfall Sigil"
+    say(player, "|cffffd000The Nightfall Cache: " .. table.concat(parts, ", ", 1, #parts - 1) .. " and "
+        .. parts[#parts] .. ".|r")
 end
 
 -- The Nightlord fell: pay, climb, and leave in EXIT_MS.

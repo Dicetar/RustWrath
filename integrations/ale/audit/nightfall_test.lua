@@ -419,6 +419,10 @@ assert(opener.items[K.SIGIL] == 1, "a Sigil in the cache")
 assert(opener.gear == N.gear_affixes(2) and opener.charm and (opener.cats or 0) >= 2, "the cache")
 assert((bot.items[K.SIGIL] or 0) == 0 and not bot.gear, "the bot gets nothing")
 assert(cx("INSERT INTO `rw_nightfall` .*VALUES %(1, 4,"), "a fast clear: best tier 2 -> 4")
+local cache_line
+for _, m in ipairs(opener.msgs) do if m:find("The Nightfall Cache: ") then cache_line = m end end
+assert(cache_line and cache_line:find(" and a Nightfall Sigil%.") and not cache_line:find(", and"),
+    "the cache names what it gave: " .. tostring(cache_line))
 NOW = NOW + 10000
 TICKS[1]()
 assert(opener.alive, "raised after the clear")

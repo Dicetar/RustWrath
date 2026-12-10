@@ -272,3 +272,8 @@ shape in the bosses file, the modifier set within section 5's limits, and the me
   - A bot's death costs no time.
   - Someone lying dead in the dungeon when the Nightlord falls still gets the cache.
 - A Sigil from a bot's kill goes to its group's leader when that's a real player on the same map.
+- The crystal stands outside each inn, in a line with the wanted board and Cromi, at the spot the
+  bounties script names (`RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS[i].crystal`), at scale 0.3.
+- Expeditions open from level 11 (the first pool dungeon's band), and never in combat.
+- A Dungeon Finder group cannot open one.
+- When a run ends, a ghost of the run released outside is raised and taken back too.
