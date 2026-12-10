@@ -175,7 +175,9 @@ pub(super) fn spend(skill_id: u32) {
 /// Skill `id`'s cooldown, if it has one.
 pub(super) fn cooldown(id: u32) -> Option<SkillCooldown> {
     live::with_var(COOLDOWN, |list: &mut Vec<SkillCooldown>| {
-        list.iter().find(|cooldown| cooldown.skill_id == id).copied()
+        list.iter()
+            .find(|cooldown| cooldown.skill_id == id)
+            .copied()
     })
 }
 

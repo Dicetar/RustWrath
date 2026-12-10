@@ -158,7 +158,10 @@ mod tests {
         );
         assert_eq!(
             tooltip_lines(7010),
-            vec!["Skill: Flame Slash".to_string(), "Attunement: Fire".to_string()]
+            vec![
+                "Skill: Flame Slash".to_string(),
+                "Attunement: Fire".to_string()
+            ]
         );
     }
 

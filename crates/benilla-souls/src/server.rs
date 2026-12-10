@@ -256,7 +256,10 @@ enum Inbound {
     /// The server's poise buffer broke (`POISEBREAK`): the poise reading drops to zero.
     PoiseBreak,
     /// The answer to a `SKILL_START` (`SKILL <id> OK <cd ms>` or `SKILL <id> NO <reason>`).
-    Skill { id: u32, reply: SkillReply },
+    Skill {
+        id: u32,
+        reply: SkillReply,
+    },
 }
 
 /// The server's answer to a weapon skill's start.
