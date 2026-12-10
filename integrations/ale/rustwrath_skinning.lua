@@ -84,6 +84,9 @@ local K = {
 
     -- The Fine rows' quality: Uncommon (the design's graded stackables).
     FINE_QUALITY = 2,
+    -- The Fine rows' tooltip line: true of every one (a recipe that uses the base item takes the
+    -- Fine one as its Fine material; one that does not, does not care).
+    FINE_TEXT = "A finer cut of the usual: worth more, and a better start for any recipe that uses it.",
 }
 M.K = K
 
@@ -265,6 +268,7 @@ function M.fine_sql(l, columns)
         Quality = tostring(K.FINE_QUALITY),
         BuyPrice = "FLOOR(BuyPrice * 1.5)",
         SellPrice = "FLOOR(SellPrice * 1.5)",
+        description = sql_text(K.FINE_TEXT),
     }
     local list = {}
     for _, column in ipairs(columns) do
@@ -281,7 +285,9 @@ local function ensure_leather()
     end
     local made, loaded = 0, 0
     for _, l in ipairs(M.LEATHER) do
-        if not WorldDBQuery("SELECT 1 FROM item_template WHERE entry = " .. l.fine) then
+        local row = WorldDBQuery("SELECT description FROM item_template WHERE entry = " .. l.fine)
+        local reload = false
+        if not row then
             local sql = M.fine_sql(l)
             if sql then
                 WorldDBQuery(sql)
@@ -289,8 +295,13 @@ local function ensure_leather()
             else
                 log("item %d not made: the item_template columns are unknown", l.fine)
             end
+        elseif (row:GetString(0) or "") == "" then
+            -- A row made before the tooltip line (2026-12-10) gets it, and is loaded again.
+            WorldDBQuery(string.format("UPDATE item_template SET description = %s WHERE entry = %d",
+                sql_text(K.FINE_TEXT), l.fine))
+            reload = true
         end
-        if not GetItemTemplate(l.fine) then
+        if reload or not GetItemTemplate(l.fine) then
             local ok, why = rw_native_apply("item_template", l.fine)
             if ok then
                 loaded = loaded + 1
@@ -302,6 +313,18 @@ local function ensure_leather()
     log("fine leather: %d rows made, %d loaded live", made, loaded)
 end
 M.ensure_leather = ensure_leather
+
+-- A Fine result's flourish, for the finder alone: the quest chime (SoundEntries 878,
+-- igQuestListComplete) and, on a RustWrath client, a short green burst (rustwrath_sfx.lua).
+function M.flourish(player)
+    if type(player.PlayDirectSound) == "function" then
+        player:PlayDirectSound(878, player)
+    end
+    local sfx = RUSTWRATH_SFX
+    if sfx and type(sfx.burst) == "function" then
+        sfx.burst("rw_fine_" .. player:GetGUIDLow(), player, "1eff00", 0.8, 12, player)
+    end
+end
 
 -- "A fine cut: Fine Light Leather." The item's name from its live row; the bare line without one.
 function M.got_text(what, entry)
@@ -321,6 +344,7 @@ local function swap(player, item, count, plain, fine)
     local got = player:AddItem(fine, count)
     if got then
         player:SendBroadcastMessage(TAG .. M.got_text("A fine cut", fine))
+        M.flourish(player)
     else
         player:AddItem(plain, count)
         player:SendBroadcastMessage(TAG .. "No room for the fine leather: you keep the plain one.")

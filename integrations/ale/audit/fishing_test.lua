@@ -42,7 +42,7 @@ function WorldDBQuery(sql)
         if not skill then return nil end
         return query({ skill })
     end
-    local fine = sql:match("SELECT 1 FROM item_template WHERE entry = (%d+)")
+    local fine = sql:match("SELECT description FROM item_template WHERE entry = (%d+)")
     if fine then return nil end -- no Fine row yet: the load makes them
     if sql:find("INSERT INTO item_template", 1, true) then
         INSERTS[#INSERTS + 1] = sql
@@ -401,7 +401,7 @@ case("the Fine fish rows: the raw row copied whole, named, green and dearer", fu
     eq(#INSERTS, 7, "seven rows")
     local sql = "SELECT 862000, class, subclass, 'Fine Raw Brilliant Smallfish', displayid, 2,"
         .. " FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), stackable, spellid_1, spelltrigger_1,"
-        .. " Material, description FROM item_template WHERE entry = 6291"
+        .. " Material, '" .. F.K.FINE_TEXT .. "' FROM item_template WHERE entry = 6291"
     assert(INSERTS[1]:find(sql, 1, true), "every column copied, the grade's four changed: " .. INSERTS[1])
     assert(INSERTS[1]:find("spellid_1", 1, true), "the use spell comes along")
     assert(INSERTS[2]:find("'Fine Raw Longjaw Mud Snapper'", 1, true), "the second name")

@@ -85,6 +85,9 @@ local K = {
     },
     -- The Fine fish rows' quality: Uncommon (the design's graded stackables).
     FINE_QUALITY = 2,
+    -- The Fine rows' tooltip line: true of every one (a recipe that uses the raw fish takes the
+    -- Fine one as its Fine material; one that does not, does not care).
+    FINE_TEXT = "A finer catch of the usual: worth more, and a better start for any recipe that uses it.",
 }
 M.K = K
 
@@ -394,6 +397,7 @@ function M.fine_sql(f, columns)
         Quality = tostring(K.FINE_QUALITY),
         BuyPrice = "FLOOR(BuyPrice * 1.5)",
         SellPrice = "FLOOR(SellPrice * 1.5)",
+        description = sql_text(K.FINE_TEXT),
     }
     local list = {}
     for _, column in ipairs(columns) do
@@ -410,11 +414,18 @@ local function ensure_fish()
     end
     local made, loaded = 0, 0
     for _, f in ipairs(M.FISH) do
-        if not WorldDBQuery("SELECT 1 FROM item_template WHERE entry = " .. f.fine) then
+        local row = WorldDBQuery("SELECT description FROM item_template WHERE entry = " .. f.fine)
+        local reload = false
+        if not row then
             WorldDBQuery(M.fine_sql(f))
             made = made + 1
+        elseif (row:GetString(0) or "") == "" then
+            -- A row made before the tooltip line (2026-12-10) gets it, and is loaded again.
+            WorldDBQuery(string.format("UPDATE item_template SET description = %s WHERE entry = %d",
+                sql_text(K.FINE_TEXT), f.fine))
+            reload = true
         end
-        if not GetItemTemplate(f.fine) then
+        if reload or not GetItemTemplate(f.fine) then
             local ok, why = rw_native_apply("item_template", f.fine)
             if ok then
                 loaded = loaded + 1
@@ -426,6 +437,18 @@ local function ensure_fish()
     log("fine fish: %d rows made, %d loaded live", made, loaded)
 end
 M.ensure_fish = ensure_fish
+
+-- A Fine result's flourish, for the finder alone: the quest chime (SoundEntries 878,
+-- igQuestListComplete) and, on a RustWrath client, a short green burst (rustwrath_sfx.lua).
+function M.flourish(player)
+    if type(player.PlayDirectSound) == "function" then
+        player:PlayDirectSound(878, player)
+    end
+    local sfx = RUSTWRATH_SFX
+    if sfx and type(sfx.burst) == "function" then
+        sfx.burst("rw_fine_" .. player:GetGUIDLow(), player, "1eff00", 0.8, 12, player)
+    end
+end
 
 -- "A fine catch: Fine Raw Brilliant Smallfish." The item's name from its live row; the bare
 -- line without one.
@@ -445,6 +468,7 @@ local function swap(player, item, count, raw, fine)
     local got = player:AddItem(fine, count)
     if got then
         player:SendBroadcastMessage(TAG .. M.got_text("A fine catch", fine))
+        M.flourish(player)
     else
         player:AddItem(raw, count)
         player:SendBroadcastMessage(TAG .. "No room for the fine fish: you keep the plain one.")

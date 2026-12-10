@@ -69,6 +69,7 @@ local function make_player()
         SendAddonMessage = function(s, _, text) table.insert(s.addon, text) end,
         SendRW = function(s, _, text) table.insert(s.rw, text) end,
         SendBroadcastMessage = function(s, t) table.insert(s.msgs, t) end,
+        PlayDirectSound = function(s, id, to) s.sound = id; assert(to == s, "to the finder") end,
         GetItemCount = function(s, e) return s.bags[e] or 0 end,
         RemoveItem = function(s, what, n)
             local e = type(what) == "table" and what.entry or what
@@ -166,6 +167,7 @@ case("a fresh press makes the first leather Fine, once", function()
     eq(P.bags[2318], 1, "one plain leather removed")
     eq(P.bags[863000], 1, "one Fine leather given")
     assert(P.msgs[#P.msgs]:find("fine cut", 1, true), "told about it")
+    eq(P.sound, 878, "the quest chime for the finder")
     loot(900, 2319)
     eq(P.bags[2319], 1, "the next leather is not swapped: one roll per press")
     eq(P.bags[863002], nil, "no second Fine")
@@ -360,7 +362,7 @@ end)
 case("the Fine leather rows: the base row copied whole, named, green and dearer", function()
     eq(#INSERTS, 5, "five rows")
     local sql = "SELECT 863000, class, subclass, 'Fine Light Leather', displayid, 2,"
-        .. " FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), stackable, Material, description"
+        .. " FLOOR(BuyPrice * 1.5), FLOOR(SellPrice * 1.5), stackable, Material, '" .. F.K.FINE_TEXT .. "'"
         .. " FROM item_template WHERE entry = 2318"
     assert(INSERTS[1]:find(sql, 1, true), "every column copied, the grade's four changed: " .. INSERTS[1])
     assert(INSERTS[2]:find("'Fine Light Hide'", 1, true), "the hide's name")
@@ -375,6 +377,27 @@ case("the Fine leather rows: the base row copied whole, named, green and dearer"
     eq(F.fine_for(4234).fine, 863004, "heavy leather")
     eq(F.fine_for(2934), nil, "scraps are not a Fine material")
     eq(F.fine_for(2589), nil, "not a leather item")
+end)
+
+case("a Fine row made before the tooltip line gets it and is loaded again", function()
+    local real_query, real_template = WorldDBQuery, GetItemTemplate
+    local updates, applied_before = {}, #APPLIED
+    WorldDBQuery = function(sql)
+        if sql:find("SELECT description FROM item_template WHERE entry =", 1, true) then
+            local empty = sql:find("= 863000", 1, true) ~= nil -- only the first row is old
+            return { GetString = function() return empty and "" or F.K.FINE_TEXT end }
+        end
+        if sql:find("UPDATE item_template", 1, true) then updates[#updates + 1] = sql end
+        return nil
+    end
+    GetItemTemplate = function() return {} end -- every row already live
+    F.ensure_leather()
+    WorldDBQuery, GetItemTemplate = real_query, real_template
+    eq(#updates, 1, "only the old row is written")
+    assert(updates[1]:find("WHERE entry = 863000", 1, true), "Fine Light Leather")
+    assert(updates[1]:find(F.K.FINE_TEXT, 1, true), "the tooltip line")
+    eq(#APPLIED - applied_before, 1, "and only it is loaded again")
+    eq(APPLIED[#APPLIED], 863000, "Fine Light Leather")
 end)
 
 return table.concat(results, "\n") .. "\n"

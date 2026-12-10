@@ -140,6 +140,9 @@
             end
             F.pressed = true
             SendAddonMessage(PREFIX, "HOOK\t" .. key .. "\t" .. press_value(), "WHISPER", UnitName("player"))
+            if PlaySound then
+                PlaySound("Fishing Reel in") -- SoundEntries 3407 (12340)
+            end
             hint:SetText("Click the bobber to land it.")
             hookButton:Disable()
             strikeButton:Disable()

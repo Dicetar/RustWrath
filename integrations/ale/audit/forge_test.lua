@@ -224,6 +224,7 @@ local function make_player()
     return setmetatable(p, { __index = {
         GetGUIDLow = function() return 7 end, GetGUID = function() return 7 end,
         IsGM = function(s) return s.gm end,
+        IsDead = function(s) return s.dead == true end,
         HasSkill = function() return true end,
         GetSkillValue = function(s) return s.skill end, GetMaxSkillValue = function() return 75 end,
         AdvanceSkill = function(s, _, n) s.skill = s.skill + n end,
@@ -521,6 +522,20 @@ case("safe route: Fine without any chance taken", function()
     eq(d[4], "Fine", "grade")
     eq(P.bags[2851], 1, "Copper Chain Belt")
     eq(P.items[1].fields[43], 100700, "with the Fine enchant")
+end)
+
+case("a ghost cannot start a piece, not even practice", function()
+    fresh({ [2934] = 3 })
+    P.dead = true
+    P.addon = {}
+    send("START\tlight")
+    local r = fields(last("RESULT"))
+    eq(r[2], "0", "refused")
+    assert(r[3]:find("while dead", 1, true), "told why")
+    eq(P.bags[2934], 3, "nothing used")
+    send("PRACTICE\tlight")
+    eq(fields(last("RESULT"))[2], "0", "practice refused too")
+    P.dead = false
 end)
 
 case("practice: the same panel, nothing used, given, learned or written", function()

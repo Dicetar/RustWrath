@@ -1064,6 +1064,17 @@
             elseif verb == "DONE" then
                 F.done = { ok = f[3] == "1", grade = f[4] or "", text = f[5] or "" }
                 add_log(((f[3] == "1") and GOOD or BAD) .. (f[5] or "") .. "|r")
+                -- SoundEntries names (12340): the quest chime for a Fine or Masterwork piece, a
+                -- click for a Plain one, the quest-failed sting for a ruined one.
+                if PlaySound then
+                    if f[3] ~= "1" then
+                        PlaySound("igQuestFailed")
+                    elseif f[4] == "Fine" or f[4] == "Masterwork" then
+                        PlaySound("igQuestListComplete")
+                    else
+                        PlaySound("igMainMenuOptionCheckBoxOn")
+                    end
+                end
                 F.waiting = false
                 F.confirm_quit = false
                 frame:Show()

@@ -1371,6 +1371,9 @@ end
 -- skill and the station, but no ingredients.
 local function start_problem(player, recipe, practice)
     local c = craft_of(recipe)
+    if type(player.IsDead) == "function" and player:IsDead() then
+        return "You cannot craft while dead."
+    end
     if not gm(player) and skill_of(player, c) < recipe.skill then
         return "Needs " .. c.skill_name .. " " .. recipe.skill .. "."
     end

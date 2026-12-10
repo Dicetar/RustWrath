@@ -135,6 +135,9 @@
             end
             F.pressed = true
             SendAddonMessage(PREFIX, "CUT\t" .. press_value(), "WHISPER", UnitName("player"))
+            if PlaySound then
+                PlaySound("FoleySoundLeather") -- SoundEntries 1003 (12340)
+            end
             hint:SetText("The cut is made.")
             -- The press is given: the world takes the mouse and K back until the cast ends or
             -- is interrupted.
