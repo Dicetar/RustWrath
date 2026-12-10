@@ -21,7 +21,7 @@ use super::Model;
 const LFG_TYPES: [&str; 5] = ["Dungeon", "Raid", "Quest", "Zone", "Battleground"];
 
 /// One `LFGDungeons.dbc` row, in file order.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LfgDungeon {
     /// The DBC id; a completed reward's slot is matched by its low 24 bits.
     pub id: u32,
@@ -34,12 +34,60 @@ pub struct LfgDungeon {
     pub kind: u32,
     /// 0 Horde, 1 Alliance, negative either.
     pub side: i32,
+    /// The Wrath columns of `LfgDungeonsRec` the Dungeon Finder reads (`PushDungeonInfo`,
+    /// `0x5553F0`).
+    pub target_level: u32,
+    pub target_level_min: u32,
+    pub target_level_max: u32,
+    pub map_id: u32,
+    pub difficulty: u32,
+    /// `0x2` listed in the Dungeon Finder, `0x4` a seasonal (holiday) dungeon.
+    pub flags: u32,
+    pub expansion_level: u32,
+    pub order_index: i32,
+    pub group_id: u32,
+    pub description: String,
+    /// `MapDifficulty.dbc`'s `MaxPlayers` for the map and difficulty.
+    pub max_players: Option<u32>,
+}
+
+/// One `LFGDungeonGroup.dbc` row: a Dungeon Finder list header.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LfgDungeonGroup {
+    pub id: u32,
+    pub name: String,
+    pub order_index: i32,
+    pub parent_group_id: u32,
+    pub kind: u32,
+}
+
+/// One `LFGDungeonExpansion.dbc` row: a dungeon's level band for an account expansion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LfgDungeonExpansion {
+    pub lfg_id: u32,
+    pub expansion_level: u32,
+    pub hard_level_min: u32,
+    pub hard_level_max: u32,
+    pub target_level_min: u32,
+    pub target_level_max: u32,
 }
 
 impl super::UiScript {
     /// Push the dungeon table; without it every list is empty.
     pub fn set_lfg_dungeons(&mut self, rows: Vec<LfgDungeon>) {
         self.model_mut().lfg_dungeons = rows;
+    }
+
+    /// Push the Dungeon Finder's header and level-band tables (`LFGDungeonGroup.dbc`,
+    /// `LFGDungeonExpansion.dbc`).
+    pub fn set_lfg_dungeon_tables(
+        &mut self,
+        groups: Vec<LfgDungeonGroup>,
+        expansions: Vec<LfgDungeonExpansion>,
+    ) {
+        let mut model = self.model_mut();
+        model.lfg_dungeon_groups = groups;
+        model.lfg_dungeon_expansions = expansions;
     }
 }
 
@@ -289,6 +337,7 @@ mod tests {
             max_level: max,
             kind,
             side,
+            ..Default::default()
         }
     }
 

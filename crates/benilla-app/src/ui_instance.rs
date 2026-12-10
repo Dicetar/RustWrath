@@ -698,6 +698,7 @@ fn feed_instance(
                 // The group contract's cap; raid and battleground caps come from difficulty
                 // tables that have no producer here yet.
                 max_players: if instance_type == 1 { 5 } else { 0 },
+                map_id: m,
             })
         });
         script.set_instance_info(info);
