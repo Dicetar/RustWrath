@@ -647,7 +647,12 @@ function C.hit(player, arg)
     end
     for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}) do
         if tostring(unit:GetGUID()) == guid and unit:IsAlive() then
-            player:CastSpell(unit, bolt.spell, true)
+            -- S03-02 lands it at once; an older server's cast flies again from the caster.
+            if player.CastSpellLanded then
+                player:CastSpellLanded(unit, bolt.spell)
+            else
+                player:CastSpell(unit, bolt.spell, true)
+            end
             return true
         end
     end

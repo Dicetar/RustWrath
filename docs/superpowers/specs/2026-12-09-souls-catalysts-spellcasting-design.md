@@ -232,7 +232,7 @@ the client needs no `Spell.dbc` lookup. TAB-separated, an addon whisper to onese
 | server → client | `SLOTS <count> <selected> <catalyst 0\|1> <id:kind,...>` | always the full state; `count` entries, an empty slot `0:-`. Kinds: `h` harmful unit, `f` friendly unit or self, `g` ground, `s` no target. `catalyst` is 1 in Souls mode with a staff in the main hand or a wand in the ranged slot. A malformed line is dropped whole |
 | server → client | `WALKCAST <0\|1>` | the server holds a walking cast |
 | client → server | `FREE <spell> <token> <cost> <power> <cooldown ms>` | a harmful spell with nobody to take it was loosed as a bolt (below). The server checks it (Souls mode, a catalyst worn, the spell slotted, known, harmful, off cooldown, the power there) and charges the cost and the cooldown the client read off its spell data |
-| client → server | `HIT <token> <guid>` | that bolt struck the enemy `guid`; the server casts the spell on it, triggered (no second cost), once per bolt, within 50 yards and 8 seconds |
+| client → server | `HIT <token> <guid>` | that bolt struck the enemy `guid`; the server casts the spell on it, triggered (no second cost), once per bolt, within 50 yards and 8 seconds. With S03-02 (`Unit:CastSpellLanded`) it lands at once; an older server's cast flies again from the caster |
 
 A harmful spell with nobody to take it (no lock, no hostile WoW target, nothing in the hip's zone)
 is a projectile shot, as a wand's (owner, 2026-12-10). After the spell's cast time (feet planted, or
@@ -241,6 +241,9 @@ missile along the camera's line as an unguided arrow, at the spell's speed (30 y
 to its range (30 yards without one, 45 at most). The first enemy body in its way takes it; the
 server's cast that lands it flies no second missile. The client gates the cast on its own reading
 of the cost, the spell's cooldown and the global cooldown; the server checks again before charging.
+The cast time plays the spell's precast kit (its clip, sound loop and hand effects) as a stock
+`SMSG_SPELL_START` would; the release plays the cast kit. A bolt that strikes scenery plays the
+spell's impact kit there.
 
 `SLOTS` is resent on HELLO, SELECT, a slot change, a stone, an equip and a Souls `MODE` change
 (the script reads `RWSOULS MODE` itself, read-only).

@@ -1827,8 +1827,12 @@ pub(super) fn arrow_flight(
                     arrow.at = point;
                     arrow.landed = Some(t);
                     arrow.hit = true;
-                    // A spell bolt just ends there; a shot rings its weapon's hit.
-                    let spell_bolt = super::catalyst::spell_bolt(arrow.token).is_some();
+                    // A spell bolt plays its spell's impact there; a shot rings its weapon's hit.
+                    let spell_bolt = super::catalyst::spell_bolt(arrow.token);
+                    if let Some(spell) = spell_bolt {
+                        bolts::spell_impact_at(&mut commands, point, spell);
+                    }
+                    let spell_bolt = spell_bolt.is_some();
                     // The weapon's own hit sound, where it struck.
                     if let (false, Ok(shooter)) = (spell_bolt, me.single()) {
                         bolts::impact_sound_at(&mut commands, shooter, point);

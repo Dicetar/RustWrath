@@ -422,6 +422,10 @@ pub(super) fn cast_slots(
     };
     if !souls_on(&view) {
         set_var(CASTING, false);
+        let ended = var(BOLT_CAST, BoltCast::default()).spell;
+        if ended != 0 {
+            bolts::spell_bolt_edge(&mut commands, entity, ended, bolts::SpellBoltEdge::Cancel);
+        }
         set_var(BOLT_CAST, BoltCast::default());
         set_var(PENDING, false);
         set_var(IN_HAND, false);
@@ -505,6 +509,12 @@ pub(super) fn cast_slots(
     }
     if bolt_running && (rolled || !catalyst) {
         set_var(BOLT_CAST, BoltCast::default());
+        bolts::spell_bolt_edge(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::SpellBoltEdge::Cancel,
+        );
         info!(
             "souls cast: the bolt cast of spell {} ended",
             bolt_cast.spell
@@ -523,6 +533,12 @@ pub(super) fn cast_slots(
         };
         let far = from + dir * bolt_cast.reach;
         let toward = scenery.first_hit(from, far, 0.05, 0.0).unwrap_or(far);
+        bolts::spell_bolt_edge(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::SpellBoltEdge::Release,
+        );
         let token = super::ranged::claim_arrow(bolts::Arrow {
             born: now,
             toward,
@@ -669,6 +685,8 @@ pub(super) fn cast_slots(
                 return;
             }
             set_var(GCD_UNTIL, now + numbers.gcd_ms as f32 / 1000.0);
+            // The cast time shows as a stock cast's does: the precast clip, loop and effects.
+            bolts::spell_bolt_edge(&mut commands, entity, spell_id, bolts::SpellBoltEdge::Start);
             set_var(
                 BOLT_CAST,
                 BoltCast {

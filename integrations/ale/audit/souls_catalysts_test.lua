@@ -450,4 +450,13 @@ addon(30, unarmed, 7, "RWCAST", "FREE\t116\t4043309079\t0\t0\t0", unarmed)
 addon(30, unarmed, 7, "RWCAST", "HIT\t4043309079\tCreature-77", unarmed)
 check("bolt_only_a_slotted_harmful_spell_from_a_catalyst", #odd._casts == 0 and #unarmed._casts == 0)
 
+-- With S03-02 the landing cast lands at once (Unit:CastSpellLanded), not flown again.
+local quick = staff_caster(56, 100)
+quick._landed = {}
+function quick.CastSpellLanded(self, target, id) self._landed[#self._landed + 1] = { target = target, id = id } end
+addon(30, quick, 7, "RWCAST", "FREE\t116\t4043309080\t30\t0\t0", quick)
+addon(30, quick, 7, "RWCAST", "HIT\t4043309080\tCreature-77", quick)
+check("bolt_lands_at_once_with_s03_02", #quick._landed == 1 and quick._landed[1].target == foe
+    and quick._landed[1].id == 116 and #quick._casts == 0)
+
 return table.concat(out, "\n")
