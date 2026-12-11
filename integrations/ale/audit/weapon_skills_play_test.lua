@@ -99,8 +99,16 @@ player = object({
     GetEquippedItemBySlot = function(_, slot) return SLOTS[slot] end,
     GetFloatValue = function(_, f) return FIELDS[f] or 1.5 end,
     GetUInt32Value = function() return 2000 end,
-    -- A unit is hostile unless built with hostile = false (a neutral creature).
-    IsHostileTo = function(_, u) return u.hostile ~= false end,
+    -- A unit is hostile unless built with hostile = false (a neutral creature). ALE has no
+    -- IsHostileTo method: hostility is the range search's (GetCreaturesInRange(r, 0, 1, 1)).
+    GetCreaturesInRange = function(_, range, entry, hostile, dead)
+        assert(entry == 0 and hostile == 1 and dead == 1, "a hostile, living search")
+        local out = {}
+        for _, u in ipairs(UNITS) do
+            if u.hostile ~= false and dist(player, u) <= range then out[#out + 1] = u end
+        end
+        return out
+    end,
     GetUnfriendlyUnitsInRange = function(_, range)
         local out = {}
         for _, u in ipairs(UNITS) do

@@ -21,7 +21,7 @@ Globals:
     W.recent_promoted_kill[player guid low] = os.time() of a boss-tier kill; the first weapon
                                           looted within K.NAMED_WINDOW_S rolls a named skill
     W.traits_of(item)                     a weapon's traits row for every hit: group first, misses cached
-    W.area_target(player, unit)           whether an area skill may add the unit itself
+    W.area_target(player, unit, foes)     whether an area skill may add the unit itself
     W.status[target guid key] = { blood, poison, at }   blood and poison counters
     W.status_hit(player, unit, attunement_id, cap, add) after each landed hit: counts, bursts
                                                         blood, starts the poison DoT
@@ -1187,11 +1187,25 @@ W.start_slow = start_slow
 -- Whether an area skill may add `u` itself (Ruling K): alive, no critter or totem, and hostile to
 -- the player or already in combat (a neutral creature minding its own business is left alone).
 local CREATURE_CRITTER, CREATURE_TOTEM = 8, 11
-function W.area_target(player, u)
+
+-- The guids (as text) of the units hostile to `player` within `range`. ALE has no IsHostileTo
+-- method; its range searches take a hostility argument that uses Unit::IsHostileTo:
+-- GetCreaturesInRange(r, 0, 1, 1) (any entry, hostile, alive) and GetPlayersInRange(r, 1, 1).
+function W.hostile_keys(player, range)
+    local keys = {}
+    local ok, creatures = pcall(function() return player:GetCreaturesInRange(range, 0, 1, 1) end)
+    for _, u in ipairs(ok and creatures or {}) do keys[tostring(u:GetGUID())] = true end
+    local pok, players = pcall(function() return player:GetPlayersInRange(range, 1, 1) end)
+    for _, u in ipairs(pok and players or {}) do keys[tostring(u:GetGUID())] = true end
+    return keys
+end
+
+-- `hostile`: W.hostile_keys over a range that covers `u`.
+function W.area_target(player, u, hostile)
     if not u:IsAlive() then return false end
     local ctype = u.GetCreatureType and u:GetCreatureType() or nil
     if ctype == CREATURE_CRITTER or ctype == CREATURE_TOTEM then return false end
-    if not player:IsHostileTo(u) and not u:IsInCombat() then return false end
+    if not hostile[tostring(u:GetGUID())] and not u:IsInCombat() then return false end
     return true
 end
 
@@ -1275,7 +1289,9 @@ function W.on_hit(player, state, fields)
     local function in_arc(u)
         return half_arc >= math.pi or A.angle_diff(facing, player:GetAngle(u)) <= half_arc
     end
-    local around = player:GetUnfriendlyUnitsInRange(math.max(K.HIT_REACH_YARDS, radius + 2)) or {}
+    local around_r = math.max(K.HIT_REACH_YARDS, radius + 2)
+    local around = player:GetUnfriendlyUnitsInRange(around_r) or {}
+    local foes = area and W.hostile_keys(player, around_r) or nil
     local hostile = {}
     for _, u in ipairs(around) do hostile[tostring(u:GetGUID())] = u end
     local units, seen = {}, {}
@@ -1292,7 +1308,7 @@ function W.on_hit(player, state, fields)
     if area then
         for _, u in ipairs(around) do
             local k = tostring(u:GetGUID())
-            if not seen[k] and W.area_target(player, u) and A.centre_distance(player, u) <= radius
+            if not seen[k] and W.area_target(player, u, foes) and A.centre_distance(player, u) <= radius
                 and in_arc(u) then
                 seen[k] = true
                 units[#units + 1] = u
@@ -1494,8 +1510,9 @@ function W.missile_targets(player, A, skill, m)
     local half_arc = math.rad(m.arc or (area and area[2]) or W.MISSILE_ARC) / 2
     local facing = player:GetO()
     local list = {}
+    local foes = W.hostile_keys(player, range)
     for _, u in ipairs(player:GetUnfriendlyUnitsInRange(range) or {}) do
-        if W.area_target(player, u) and A.centre_distance(player, u) <= range
+        if W.area_target(player, u, foes) and A.centre_distance(player, u) <= range
             and A.angle_diff(facing, player:GetAngle(u)) <= half_arc then
             local ok, seen = pcall(function() return player:IsWithinLoS(u) end)
             if not ok or seen ~= false then list[#list + 1] = u end

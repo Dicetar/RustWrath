@@ -695,7 +695,16 @@ local function arrive(player, b, now)
     if (p and p.bounty == b.spawn) or target:IsInCombat() then
         return
     end
-    if player:IsFriendlyTo(target) then
+    -- ALE has no IsFriendlyTo: the quarry must still wear one of the hostile factions postings
+    -- are drawn from (a script or event may have made it friendly since).
+    local faction, hostile = target:GetFaction(), false
+    for _, f in ipairs(K.HOSTILE_FACTIONS) do
+        if f == faction then
+            hostile = true
+            break
+        end
+    end
+    if not hostile then
         return
     end
     p = B.promote(target, b.tier, { affixes = b.affixes })
