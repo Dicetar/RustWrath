@@ -36,6 +36,56 @@ pub struct Spline {
     pub(crate) deck: Option<u64>,
 }
 
+crate::live_state! {
+    /// A parabolic `SMSG_MONSTER_MOVE` (`MoveSplineFlag::Parabolic`, `0x800`): a creature's leap
+    /// (a jump back, a pounce). Its [`Spline`] walks the ground path; this lifts it on the
+    /// server's arc (`MoveSpline::computeParabolicElevation`: `(T - t) · a/2 · t` past the effect
+    /// start) and plays it as a jump. Kept in the live store by spline id and duration, so a
+    /// patch adds it without a new field on [`Spline`] (owner, 2026-12-11: the axe throwers'
+    /// jump back was "instant and have no animations": the client dropped parabolic moves).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct LeapArc {
+        pub guid: u64,
+        pub spline_id: u32,
+        pub duration_ms: u32,
+        /// The wire's vertical acceleration, yards a second squared.
+        pub accel: f32,
+        pub effect_start_ms: u32,
+    }
+}
+
+/// Live-store name of the [`LeapArc`]s seen lately (`Vec<LeapArc>`), newest last.
+const LEAP_ARCS: &str = "net.leap_arcs";
+/// No more than this many [`LeapArc`]s are kept; a unit keeps only its newest.
+const LEAP_ARCS_KEPT: usize = 64;
+
+impl LeapArc {
+    /// The height above the path and the vertical speed `t` seconds into the spline.
+    pub fn at(&self, t: f32) -> (f32, f32) {
+        let start = self.effect_start_ms as f32 / 1000.0;
+        let span = self.duration_ms as f32 / 1000.0 - start;
+        if span <= 0.0 || !self.accel.is_finite() {
+            return (0.0, 0.0);
+        }
+        let t = (t - start).clamp(0.0, span);
+        (
+            (span - t) * 0.5 * self.accel * t,
+            0.5 * self.accel * (span - 2.0 * t),
+        )
+    }
+}
+
+/// Note a leap the server sent, for [`Spline::leap_at`].
+pub(crate) fn note_leap(arc: LeapArc) {
+    crate::live::with_var(LEAP_ARCS, |arcs: &mut Vec<LeapArc>| {
+        arcs.retain(|old| old.guid != arc.guid);
+        arcs.push(arc);
+        if arcs.len() > LEAP_ARCS_KEPT {
+            arcs.remove(0);
+        }
+    });
+}
+
 /// The id of a spline the server ended with a stop, owed in `CMSG_MOVE_SPLINE_DONE`. vmangos arms
 /// the pending ack for a player or a player-possessed unit (`MoveSplineInit.cpp:131`,
 /// `Unit.cpp:9325`) and drops every movement packet from it until an ack carries this id, not the
@@ -122,6 +172,19 @@ impl Spline {
             want -= len;
         }
         (*pts.last().unwrap(), None, 0.0)
+    }
+
+    /// A leap's arc at `now` ([`LeapArc`]): the height above the path and the vertical speed,
+    /// yards and yards a second; `None` for a path that is no leap.
+    pub fn leap_at(&self, now: Instant) -> Option<(f32, f32)> {
+        let duration_ms = u32::try_from(self.duration.as_millis()).ok()?;
+        let arc = crate::live::with_var(LEAP_ARCS, |arcs: &mut Vec<LeapArc>| {
+            arcs.iter()
+                .rev()
+                .find(|arc| arc.spline_id == self.id && arc.duration_ms == duration_ms)
+                .copied()
+        })?;
+        Some(arc.at(now.saturating_duration_since(self.start).as_secs_f32()))
     }
 
     /// The flying `(pitch, bank)` in radians (`0x7c5490`'s flying branch): pitch is the tangent's
@@ -330,7 +393,13 @@ pub(in crate::net) fn sample_splines(
         *trace_next = time.elapsed_secs() + SPL_TRACE_SECS;
     }
     for (entity, spline, mut t, swimming, guid, rider) in &mut q {
-        let (wow_pos, facing, pitch) = spline.sample(now);
+        let (mut wow_pos, mut facing, pitch) = spline.sample(now);
+        // A leap rides its arc above the path, and keeps the facing it left with: a jump back
+        // does not turn its back on what it leaps from.
+        if let Some((height, _)) = spline.leap_at(now) {
+            wow_pos[2] += height;
+            facing = None;
+        }
         // A deck path's sample is the rider's transport-local pose, composed later this frame.
         if let Some(deck) = spline.deck {
             // Written as a world pose it would sit near the map origin, so a missing or mismatched
@@ -523,6 +592,10 @@ pub(in crate::net) fn ground_clamp_creatures(
         if spline.is_some_and(|s| s.deck.is_some()) {
             skipped += 1;
             continue; // a deck path: no terrain under a deck, and the wire Z is deck-local
+        }
+        if spline.is_some_and(|s| s.leap_at(Instant::now()).is_some()) {
+            skipped += 1;
+            continue; // a leap is in the air on its arc; it lands on the server's endpoint
         }
         if swimming {
             skipped += 1;

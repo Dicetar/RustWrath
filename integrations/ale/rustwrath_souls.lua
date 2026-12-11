@@ -151,9 +151,14 @@ K.RANGED_FREE_YARDS = 3.0
 -- caught in melee hops back out of it (owner, 2026-12-09: new features while away), then is let
 -- off the pacify and shoots again. ESTIMATE: the hop's length and speeds, the chance a creature
 -- takes it when the player closes in, and the wait before the next one.
-K.KITE_HOP_YARDS = 7
-K.KITE_SPEED_XY = 14
-K.KITE_SPEED_Z = 5
+-- The hop is the hunter's Disengage (owner, 2026-12-11: "give them hunter's disengage instead of
+-- teleport back"): the creature casts it (its cast and visual), and the leap is steered straight
+-- away from the player at Disengage's own speeds (781: 20 yd/s across, 7.5 up, about 15 yd). The
+-- client plays the leap on its arc as a jump.
+K.KITE_SPELL = 781
+K.KITE_HOP_YARDS = 15
+K.KITE_SPEED_XY = 20
+K.KITE_SPEED_Z = 7.5
 K.KITE_CHANCE = 0.6
 K.KITE_COOLDOWN_MIN_MS = 8000
 K.KITE_COOLDOWN_MAX_MS = 14000
@@ -3213,6 +3218,9 @@ local function kite(creature, ck, m, victim, now)
     if not x then
         return false
     end
+    -- Disengage's own leap goes back from wherever the creature faces; the jump after it
+    -- replaces that leap with one straight away from the victim.
+    pcall(function() creature:CastSpell(creature, K.KITE_SPELL, true) end)
     creature:MoveJump(x, y, z, K.KITE_SPEED_XY, K.KITE_SPEED_Z)
     m.kite_at = now + math.random(K.KITE_COOLDOWN_MIN_MS, K.KITE_COOLDOWN_MAX_MS)
     trace("%s hops back from %s", ck, key(victim:GetGUID()))

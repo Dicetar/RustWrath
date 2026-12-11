@@ -6365,7 +6365,8 @@ fn translate_gameplay(
             // 3.3.5a (`MoveSplineFlag.h`): `0x1000` is `Walkmode`, `0x2000` is `Flying`,
             // `0x4000` is `OrientationFixed`, `0x40000` is `Catmullrom` (already expanded into
             // uncompressed waypoints in `gameplay/movement.rs`), and `0x80000` is `Cyclic`.
-            // Only exclude `Falling` (`0x200`), `Parabolic` (`0x800`), and `Frozen` (`0x400000`).
+            // Only exclude `Falling` (`0x200`) and `Frozen` (`0x400000`); `Parabolic` (`0x800`)
+            // passes, lifted on its arc below.
             //
             // Our own guid always passes (bar `Frozen`): 12340 runs a spline on the active mover
             // through the same `OnMonsterMove` (`0x73C8E0`) as any unit, and the donor self-ride
@@ -6376,11 +6377,26 @@ fn translate_gameplay(
             // parabolic self-spline (a leap, a jump) has no arc evaluator yet, so it rides its
             // points as a grounded path to the right endpoint over the server's duration, which
             // is closer to the server than leaving the body behind.
+            //
+            // Another unit's parabolic spline (a creature's leap: a jump back, a pounce) rides its
+            // path lifted on the server's arc and plays as a jump (`net::motion::LeapArc`, owner
+            // 2026-12-11); dropped, the unit stood still and then snapped to where it landed.
             let unsupported = if m.guid == self_guid {
                 m.flags & 0x400000
             } else {
-                m.flags & (0x200 | 0x800 | 0x400000)
+                m.flags & (0x200 | 0x400000)
             };
+            if let (Some((accel, effect_start_ms)), true, 0) =
+                (m.parabolic, m.guid != self_guid, unsupported)
+            {
+                crate::net::motion::spline::note_leap(crate::net::motion::spline::LeapArc {
+                    guid: m.guid,
+                    spline_id: m.spline_id,
+                    duration_ms: m.duration_ms,
+                    accel,
+                    effect_start_ms,
+                });
+            }
             if unsupported != 0 {
                 debug!(
                     guid = m.guid,

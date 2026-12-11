@@ -882,6 +882,16 @@ pub(crate) fn unify(
     } else {
         0
     };
+    // A leap is a jump: airborne, rising off the ground, so the selector plays JumpStart and the
+    // Jump loop, and the landing's JumpEnd when its spline ends ([`Spline::leap_at`]).
+    if let Some((_, vertical_speed)) = spline.and_then(|s| s.leap_at(std::time::Instant::now())) {
+        return MovementState {
+            flags: granted | swim | move_flags::FALLING,
+            vertical_speed,
+            flying,
+            ..default()
+        };
+    }
     let s = spline.map(|s| s.speed()).filter(|s| *s > MOVING_EPSILON);
     MovementState {
         speed: s.unwrap_or(0.0),
