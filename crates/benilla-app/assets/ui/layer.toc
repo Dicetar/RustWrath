@@ -46,6 +46,9 @@ TestCrate.xml
 HiddenSlots.xml
 # RustWrath's Junk Bag view over the bag windows (the "Junk" button beside the backpack, `/junk`).
 JunkBag.xml
+# RustWrath's Charms tab view over the bag windows (the "Charms" button after "Junk", `/charms`);
+# after JunkBag.xml, as it wraps the cursor functions that file wraps.
+CharmTab.xml
 # RustWrath's Anvil window, the forging minigame (`/forge` and `.forge`).
 Forge.xml
 # RustWrath's Fishing Bite panel: the read-and-press moment at the splash (server `RWFISH`).

@@ -252,21 +252,98 @@ fn slots(bags: &std::collections::HashMap<i64, ContainerState>) -> Vec<BagSlot> 
 // holds what the server listed and does every action; this window draws its list in the same
 // grid, sorted the same way, and hands it the slot clicks. Kept in the live store, not in
 // `NativeBagWindow`, so a running client takes it as a patch.
+//
+// The Charms tab (owner request, 2026-12-11; `docs/superpowers/specs/2026-12-10-charms-design.md`)
+// is a second such view, of the charms that count (`integrations/ale/rustwrath_charms.lua`), with
+// its own button after the Junk button. The UI layer's `CharmTab.xml` offers the same functions
+// as `JunkBag.xml`, under `RustWrathCharmTab_`.
 const JUNK_VIEW: &str = "bags.junk_view";
-const JUNK_LIST: &str = "bags.junk_list";
+const CHARM_VIEW: &str = "bags.charm_view";
+/// What the open tab's UI layer last listed (the Junk Bag's or the Charms tab's).
+const TAB_LIST: &str = "bags.junk_list";
+/// The hovered tab button: `panel * TABS.len() + tab`, or -1.
 const JUNK_BUTTON_HOVER: &str = "bags.junk_button_hover";
 const JUNK_BUTTON_GAP: f32 = 8.0;
 const JUNK_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_09";
-/// The fewest columns that leave room for the Junk button between the sort and layout buttons.
+const CHARM_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Rune_07";
+/// The fewest columns that leave room for the tab buttons between the sort and layout buttons.
 const JUNK_MIN_COLS: usize = 5;
 
-fn junk_view() -> bool {
-    crate::live::var(JUNK_VIEW, false)
+/// A view the window can show in place of the bags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Junk,
+    Charms,
 }
 
-/// The Junk Bag as one bag (key 0) of `cap` slots, and the slot the UI layer has picked up, from
-/// `RustWrathJunkBag_View()`: a first line `cap;held`, then `slot;entry;count;quality;texture`.
+const TABS: [Tab; 2] = [Tab::Junk, Tab::Charms];
+
+impl Tab {
+    /// The prefix of the UI layer's functions for this view.
+    fn api(self) -> &'static str {
+        match self {
+            Tab::Junk => "RustWrathJunkBag",
+            Tab::Charms => "RustWrathCharmTab",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Tab::Junk => "Junk Bag",
+            Tab::Charms => "Charms",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Junk => JUNK_BUTTON_ICON,
+            Tab::Charms => CHARM_BUTTON_ICON,
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Tab::Junk => 0,
+            Tab::Charms => 1,
+        }
+    }
+
+    /// The title stripe and the lit button while this view shows: the Junk Bag grey, the Charms
+    /// tab the charms' green.
+    fn lit(self) -> [f32; 4] {
+        match self {
+            Tab::Junk => [0.62, 0.62, 0.62, 1.0],
+            Tab::Charms => [0.12, 0.78, 0.22, 1.0],
+        }
+    }
+}
+
+/// The view the window shows in place of the bags, if any.
+fn open_tab() -> Option<Tab> {
+    if crate::live::var(JUNK_VIEW, false) {
+        Some(Tab::Junk)
+    } else if crate::live::var(CHARM_VIEW, false) {
+        Some(Tab::Charms)
+    } else {
+        None
+    }
+}
+
+fn junk_view() -> bool {
+    open_tab().is_some()
+}
+
+#[cfg(test)]
 fn parse_junk_list(text: &str) -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
+    parse_tab_list(text, Tab::Junk)
+}
+
+/// A tab view's list as one bag (key 0) of `cap` slots, and the slot the UI layer has picked up,
+/// from `<api>_View()`: a first line `cap;held`, then `slot;entry;count;quality;texture`.
+fn parse_tab_list(
+    text: &str,
+    tab: Tab,
+) -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
     let mut lines = text.lines();
     let mut head = lines.next().unwrap_or("").split(';');
     let cap = head
@@ -278,7 +355,7 @@ fn parse_junk_list(text: &str) -> (std::collections::HashMap<i64, ContainerState
         .and_then(|v| v.trim().parse().ok())
         .filter(|v| *v > 0);
     let mut state = ContainerState {
-        name: Some("Junk Bag".to_string()),
+        name: Some(tab.name().to_string()),
         num_slots: cap,
         ..Default::default()
     };
@@ -314,48 +391,95 @@ fn parse_junk_list(text: &str) -> (std::collections::HashMap<i64, ContainerState
     (bags, held)
 }
 
-/// What the window shows: the regular bags, or the Junk Bag as last listed.
+/// The open tab's list as last listed, and the slot its UI layer has picked up.
+fn open_tab_list() -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
+    parse_tab_list(
+        &crate::live::var(TAB_LIST, String::new()),
+        open_tab().unwrap_or(Tab::Junk),
+    )
+}
+
+/// What the window shows: the regular bags, or the open tab as last listed.
 fn view_bags(
     bags: &std::collections::HashMap<i64, ContainerState>,
 ) -> std::borrow::Cow<'_, std::collections::HashMap<i64, ContainerState>> {
     if junk_view() {
-        std::borrow::Cow::Owned(parse_junk_list(&crate::live::var(JUNK_LIST, String::new())).0)
+        std::borrow::Cow::Owned(open_tab_list().0)
     } else {
         std::borrow::Cow::Borrowed(bags)
     }
 }
 
-/// Shows the Junk Bag (`to_junk`) or the bags, and has the UI layer ask the server for a fresh list.
+/// Shows `to` (a tab, or the bags with `None`), and has its UI layer ask the server for a fresh
+/// list. The list of the tab left is dropped, so the new one never draws the old one's slots.
 fn switch_view(
     state: &mut NativeBagWindow,
     hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>,
-    to_junk: bool,
+    to: Option<Tab>,
 ) {
-    crate::live::set_var(JUNK_VIEW, to_junk);
+    let from = open_tab();
+    crate::live::set_var(JUNK_VIEW, to == Some(Tab::Junk));
+    crate::live::set_var(CHARM_VIEW, to == Some(Tab::Charms));
+    if from != to {
+        crate::live::set_var(TAB_LIST, String::new());
+    }
     state.hovered = None;
-    junk_call(hosted_vm, "SetView", if to_junk { "true" } else { "false" });
+    if let Some(from) = from.filter(|from| Some(*from) != to) {
+        tab_call(hosted_vm, from, "SetView", "false");
+    }
+    if let Some(to) = to {
+        tab_call(hosted_vm, to, "SetView", "true");
+    }
 }
 
-/// The Junk button of a panel whose left edge and top are `left`, `top`: in the title bar's
-/// button row, after the five sort buttons and a gap.
-fn junk_button(left: f32, top: f32) -> Rect {
-    let x = sort_button_x(left, SORT_BUTTONS) - SORT_BUTTON_GAP + JUNK_BUTTON_GAP;
+/// The view a click on `tab`'s button shows: the tab, or the bags when it already shows.
+fn toggled(tab: Tab) -> Option<Tab> {
+    (open_tab() != Some(tab)).then_some(tab)
+}
+
+/// A tab's button in a panel whose left edge and top are `left`, `top`: in the title bar's button
+/// row, after the five sort buttons and a gap, one after another.
+fn tab_button(left: f32, top: f32, tab: Tab) -> Rect {
+    let x = sort_button_x(left, SORT_BUTTONS) - SORT_BUTTON_GAP
+        + JUNK_BUTTON_GAP
+        + tab.index() as f32 * (BAG_BUTTON + SORT_BUTTON_GAP);
     let y = top + 9.0;
     Rect::new(x, y, x + BAG_BUTTON, y + BAG_BUTTON)
 }
 
-/// Calls `RustWrathJunkBag_<name>(<args>)` from `JunkBag.xml`, if the UI layer has it.
-fn junk_call(hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>, name: &str, args: &str) {
+/// The Junk button of a panel whose left edge and top are `left`, `top`.
+#[cfg(test)]
+fn junk_button(left: f32, top: f32) -> Rect {
+    tab_button(left, top, Tab::Junk)
+}
+
+/// The tab whose button holds `cursor`, in a panel whose left edge and top are `left`, `top`.
+fn tab_at(left: f32, top: f32, cursor: Vec2) -> Option<Tab> {
+    TABS.into_iter()
+        .find(|tab| tab_button(left, top, *tab).contains(cursor))
+}
+
+/// Calls `<api>_<name>(<args>)` from the tab's UI layer file, if it has it.
+fn tab_call(
+    hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>,
+    tab: Tab,
+    name: &str,
+    args: &str,
+) {
+    let api = tab.api();
     hosted_vm.run(|script| {
         if let Some(script) = script {
-            let call =
-                format!("if RustWrathJunkBag_{name} then RustWrathJunkBag_{name}({args}) end");
+            let call = format!("if {api}_{name} then {api}_{name}({args}) end");
             if let Err(error) = script.run(&call) {
-                warn!("junk bag action failed: {error}");
+                warn!("{} action failed: {error}", tab.name());
             }
         }
     });
 }
+
+/// Lets go of what every tab's UI layer holds on its own cursor (the bags closing).
+const DROP_HELD: &str = "if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end; \
+     if RustWrathCharmTab_Drop then RustWrathCharmTab_Drop() end";
 
 fn grid_rows(count: usize, columns: usize, minimum_rows: usize) -> usize {
     minimum_rows.max(count.div_ceil(columns))
@@ -546,9 +670,9 @@ fn append_native_bag_window(
     if !state.open {
         return;
     }
-    let junk = junk_view();
-    let held = if junk {
-        parse_junk_list(&crate::live::var(JUNK_LIST, String::new())).1
+    let shown = open_tab();
+    let held = if shown.is_some() {
+        open_tab_list().1
     } else {
         None
     };
@@ -589,23 +713,21 @@ fn append_native_bag_window(
         ));
         quads.overlays.push(quad(
             Rect::new(left + 1.0, top + 1.0, left + size.x - 1.0, top + 3.0),
-            if junk {
-                [0.62, 0.62, 0.62, 1.0]
-            } else {
-                [0.75, 0.55, 0.22, 1.0]
-            },
+            shown.map_or([0.75, 0.55, 0.22, 1.0], Tab::lit),
             native_bag_z(2),
             None,
         ));
-        {
-            // The Junk button: lit grey while the Junk Bag shows, as the active sort button is
-            // lit gold; the Junk Bag icon inside, or a drawn bag if the icon is missing.
-            let button = junk_button(left, top);
-            let hovered = crate::live::var(JUNK_BUTTON_HOVER, -1_i64) == panel_index as i64;
+        for tab in TABS {
+            // A tab's button: lit in its colour while its view shows, as the active sort button
+            // is lit gold; its icon inside, or a drawn bag if the icon is missing.
+            let button = tab_button(left, top, tab);
+            let lit = shown == Some(tab);
+            let hovered = crate::live::var(JUNK_BUTTON_HOVER, -1_i64)
+                == (panel_index * TABS.len() + tab.index()) as i64;
             quads.overlays.push(quad(
                 button,
-                if junk {
-                    [0.78, 0.78, 0.76, 1.0]
+                if lit {
+                    tab.lit()
                 } else if hovered {
                     [0.42, 0.48, 0.49, 1.0]
                 } else {
@@ -622,9 +744,9 @@ fn append_native_bag_window(
             );
             if let Some(handle) = assets
                 .as_deref_mut()
-                .and_then(|a| a.sprite_texture(JUNK_BUTTON_ICON, &mut images))
+                .and_then(|a| a.sprite_texture(tab.icon(), &mut images))
             {
-                let shade = if junk || hovered { 1.0 } else { 0.7 };
+                let shade = if lit || hovered { 1.0 } else { 0.7 };
                 quads.overlays.push(quad(
                     inner,
                     [shade, shade, shade, 1.0],
@@ -1018,7 +1140,7 @@ fn native_bag_hover(
     let previous = state.hovered;
     let modifiers = modifier_mask(&keys);
     let mut hovered = None;
-    let junk = junk_view();
+    let shown = open_tab();
     let previous_tab = crate::live::var(JUNK_BUTTON_HOVER, -1_i64);
     let mut tab_hovered = -1_i64;
     if state.open {
@@ -1045,8 +1167,8 @@ fn native_bag_hover(
                         .collect();
                     let size = window_size(entries.len(), state.columns, state.rows);
                     let origin = panel_origin(viewport, size, panel, panel_index, state.split);
-                    if junk_button(origin.x.round(), origin.y.round()).contains(cursor) {
-                        tab_hovered = panel_index as i64;
+                    if let Some(tab) = tab_at(origin.x.round(), origin.y.round(), cursor) {
+                        tab_hovered = (panel_index * TABS.len() + tab.index()) as i64;
                         break 'panels;
                     }
                     let x = cursor.x - origin.x - PADDING;
@@ -1088,7 +1210,12 @@ fn native_bag_hover(
     if tab_hovered != previous_tab {
         crate::live::set_var(JUNK_BUTTON_HOVER, tab_hovered);
         match tab_hovered {
-            0.. => junk_call(&mut hosted_vm, "ButtonTooltip", ""),
+            0.. => tab_call(
+                &mut hosted_vm,
+                TABS[tab_hovered as usize % TABS.len()],
+                "ButtonTooltip",
+                "",
+            ),
             _ if hovered.is_none() => hosted_vm.run(|script| {
                 if let Some(script) = script {
                     let _ = script.run("GameTooltip:Hide()");
@@ -1102,9 +1229,9 @@ fn native_bag_hover(
     }
     state.hovered = hovered;
     state.hover_modifiers = modifiers;
-    if junk {
+    if let Some(tab) = shown {
         match hovered {
-            Some(cell) => junk_call(&mut hosted_vm, "Tooltip", &cell.slot.to_string()),
+            Some(cell) => tab_call(&mut hosted_vm, tab, "Tooltip", &cell.slot.to_string()),
             None if previous.is_some() && tab_hovered < 0 => hosted_vm.run(|script| {
                 if let Some(script) = script {
                     let _ = script.run("GameTooltip:Hide()");
@@ -1163,9 +1290,7 @@ fn native_bag_input(
         state.dirty = true;
         hosted_vm.run(|script| {
             if let Some(script) = script {
-                let _ = script.run(
-                    "CloseAllBags(); if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end",
-                );
+                let _ = script.run(&format!("CloseAllBags(); {DROP_HELD}"));
             }
         });
         return;
@@ -1187,23 +1312,24 @@ fn native_bag_input(
             if let Some(script) = script {
                 // Keep the compatibility API and its event behavior, but remove stock container
                 // frames before the native combined window becomes visible.
-                let _ = script.run(
-                    "CloseAllBags(); if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end",
-                );
+                let _ = script.run(&format!("CloseAllBags(); {DROP_HELD}"));
             }
         });
     }
-    let asked = hosted_vm.run(|script| {
-        script.is_some_and(|script| {
-            script
-                .eval::<bool>(
-                    "local r = RustWrathJunkBag_Request == true; RustWrathJunkBag_Request = nil; return r",
-                )
-                .unwrap_or(false)
+    // `/junk` or `/charms`: open the window on that tab, or back on the bags.
+    let asked = TABS.into_iter().find(|tab| {
+        let api = tab.api();
+        hosted_vm.run(|script| {
+            script.is_some_and(|script| {
+                script
+                    .eval::<bool>(&format!(
+                        "local r = {api}_Request == true; {api}_Request = nil; return r"
+                    ))
+                    .unwrap_or(false)
+            })
         })
     });
-    if asked {
-        // `/junk`: open the window on the other view.
+    if let Some(tab) = asked {
         if !state.open {
             state.open = true;
             let split = state.split;
@@ -1212,8 +1338,7 @@ fn native_bag_input(
             }
             state.dirty = true;
         }
-        let to_junk = !junk_view();
-        switch_view(&mut state, &mut hosted_vm, to_junk);
+        switch_view(&mut state, &mut hosted_vm, toggled(tab));
     }
     if !state.open {
         return;
@@ -1232,19 +1357,18 @@ fn native_bag_input(
             state.currency = script.wrath_currency_view();
         }
     });
-    let junk = junk_view();
-    if junk {
+    let shown = open_tab();
+    if let Some(tab) = shown {
         // What the UI layer last heard from the server, for this frame and the next draw.
+        let api = tab.api();
         let list = hosted_vm.run(|script| {
             script.and_then(|script| {
                 script
-                    .eval::<String>(
-                        "return RustWrathJunkBag_View and RustWrathJunkBag_View() or '0'",
-                    )
+                    .eval::<String>(&format!("return {api}_View and {api}_View() or '0'"))
                     .ok()
             })
         });
-        crate::live::set_var(JUNK_LIST, list.unwrap_or_default());
+        crate::live::set_var(TAB_LIST, list.unwrap_or_default());
     }
     let Ok(window) = window.single() else { return };
     let Some(cursor) = window.cursor_position() else {
@@ -1278,13 +1402,13 @@ fn native_bag_input(
         );
         let left = origin.x.round();
         let top = origin.y.round();
-        if junk_button(left, top).contains(cursor) {
+        if let Some(tab) = tab_at(left, top, cursor) {
             press.0 = true;
             if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
-                switch_view(&mut state, &mut hosted_vm, !junk);
+                switch_view(&mut state, &mut hosted_vm, toggled(tab));
             } else if buttons.just_released(MouseButton::Left) && payload_held.0 {
-                // A bag item dropped on the Junk button goes into the Junk Bag.
-                junk_call(&mut hosted_vm, "Click", "0, \"LeftButton\"");
+                // A bag item dropped on a tab's button goes into that tab.
+                tab_call(&mut hosted_vm, tab, "Click", "0, \"LeftButton\"");
             }
             return;
         }
@@ -1402,21 +1526,24 @@ fn native_bag_input(
         let Some(cell) = entries.get(index).copied() else {
             return;
         };
-        if junk {
-            // The Junk Bag's slots act as bag slots: `JunkBag.xml` picks up, drops, moves, takes
-            // out, sells at a vendor, links, and takes in a bag item off the cursor.
+        if let Some(tab) = shown {
+            // A tab's slots act as bag slots: `JunkBag.xml` and `CharmTab.xml` pick up, drop,
+            // move, take out, link, and take in a bag item off the cursor (the Junk Bag also
+            // sells at a vendor).
             // As in the bags: a press picks up, a release with a bag item on the cursor places it.
             if (buttons.just_pressed(MouseButton::Left) && !payload_held.0)
                 || (buttons.just_released(MouseButton::Left) && payload_held.0)
             {
-                junk_call(
+                tab_call(
                     &mut hosted_vm,
+                    tab,
                     "Click",
                     &format!("{}, \"LeftButton\"", cell.slot),
                 );
             } else if buttons.just_pressed(MouseButton::Right) {
-                junk_call(
+                tab_call(
                     &mut hosted_vm,
+                    tab,
                     "Click",
                     &format!("{}, \"RightButton\"", cell.slot),
                 );
@@ -1697,5 +1824,26 @@ mod tests {
             button.max.x < super::layout_button_x(100.0, narrowest, 0),
             "clear of the layout buttons at the fewest columns"
         );
+    }
+
+    #[test]
+    fn the_charms_button_follows_the_junk_button_and_fits_too() {
+        let junk = super::junk_button(100.0, 200.0);
+        let charms = super::tab_button(100.0, 200.0, super::Tab::Charms);
+        assert!(charms.min.x > junk.max.x, "after the Junk button");
+        assert_eq!(charms.min.y, junk.min.y, "in the same row");
+        let narrowest = window_size(0, super::JUNK_MIN_COLS, DEFAULT_ROWS).x;
+        assert!(
+            charms.max.x < super::layout_button_x(100.0, narrowest, 0),
+            "clear of the layout buttons at the fewest columns"
+        );
+        let middle = (charms.min + charms.max) / 2.0;
+        assert_eq!(
+            super::tab_at(100.0, 200.0, middle),
+            Some(super::Tab::Charms)
+        );
+        let (bags, _) = super::parse_tab_list("6;0\n2;861031;1;3;IconX", super::Tab::Charms);
+        assert_eq!(bags[&0].name.as_deref(), Some("Charms"));
+        assert_eq!(bags[&0].slots[&2].item_id, 861031);
     }
 }

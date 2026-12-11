@@ -5901,6 +5901,7 @@ fn rw_addon_line(text: &str) -> Option<(&str, &str)> {
             | "RWNATIVE"
             | "RWCRATE"
             | "RWJUNK"
+            | "RWCHARM"
             | "RWFORGE"
             | "RWFISH"
             | "RWSKIN"
@@ -20291,6 +20292,7 @@ mod tests {
             Some(("RWFORGE", "PANEL\tx"))
         );
         assert_eq!(rw_addon_line("RWJUNK\tHELLO"), Some(("RWJUNK", "HELLO")));
+        assert_eq!(rw_addon_line("RWCHARM\tEND"), Some(("RWCHARM", "END")));
         assert_eq!(
             rw_addon_line("RWFISH\tBITE\theavy\t2200"),
             Some(("RWFISH", "BITE\theavy\t2200"))
