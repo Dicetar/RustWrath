@@ -35,7 +35,17 @@ pub(crate) fn measure_request(
                 .flatten();
             super::measure_text(e, cut.as_deref().unwrap_or(&r.text), wrap, spec)
         }
-        None => (natural, super::unwrapped_height(e, &r.text, spec)),
+        // A string sized by its own text gets a box the draw fits in. The draw seeds its row with
+        // the shadow at the frame's scale ([`request_spec`]), the natural measure at the seam
+        // alone; on a frame scaled past 1 the drawn row is the wider by the difference, and a box
+        // of the natural width ellipsized its own text (Bartender's 1.5-scale "Stance B...").
+        None => {
+            let drawn = super::string_width(e, &r.text, spec, r.shadow_x * rs);
+            (
+                natural.max(drawn),
+                super::unwrapped_height(e, &r.text, spec),
+            )
+        }
     };
     (w / rs, h / rs, natural / rs)
 }
