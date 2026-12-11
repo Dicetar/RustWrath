@@ -38,6 +38,32 @@ files, systems or render pipeline); "rebuild" means a full build.
    - Fixes: wisps flying up, bullet trails' orientation guessed.
    - Research first: the meaning of the rotation fields and of each shape action's direction,
      checked against [EvenTorset's FXR docs](https://github.com/EvenTorset/fxr) and SoulsFormats.
+   - **Done 2026-12-11** (source only; not compiled here, not seen in game). What landed:
+     - Bake: each node's offset and rotation (StaticNodeTransform 35 and the base of
+       RandomNodeTransform 36: fields1 offset 0..2, rotation 3..5 in degrees, applied Z, X,
+       then Y, the offset after them), composed down the tree into `off=` and `q=`. Also each
+       shape's size and InitialDirection (`box=`, `r=`, `h=`, `yaxis=`, `dir=`), a billboard's
+       OrientationMode and tilt (`face=`, `tilt=`), a tracer's TracerOrientationMode (`axis=`),
+       ParticleSpeed 60 and ParticleAcceleration 55 (`speed=`, `gravity=`, `accel=`), the
+       appearance's own offset, and the dummies' FLVER forward/up vectors.
+     - Bake fixes found on Storm Blade: a MultiTextureBillboardEx (604) now draws its first
+       layer (the shape: the bullet's crescent s31241, the swirl's s60190) instead of its detail
+       noise (s34030), keeps its flipbook (the smoke's 8×8 was drawn as one whole sheet), and
+       uniform scale makes the height the width.
+     - Client: each effect has a frame: body dummy → its bind orientation × the model's facing;
+       weapon dummy (10000s) and blade → grip to tip, borrowed from the nearest hit window when
+       none is open (how the weapon is held while the Ash winds up); bullet and ridden bolt →
+       flight direction; impact → the bullet's last direction. Parts sit at their node frame;
+       shapes (disk, rectangle, box, sphere, cylinder) and launch directions are in it; quads
+       face the camera, the frame (`LocalSouth`), its side, or turn about world or frame up;
+       tracers whose width follows a frame axis leave edge pairs.
+   - **Left:** the hand dummies use the body's frame, not the arm's posed rotation (the Elden
+     Ring and WoW bones do not share axes; a mapping per bone would be needed); the world-fixed
+     orientations (South, East) are drawn in the anchor's frame; the random node transform's
+     variance and node motion actions (spin, acceleration of nodes) are not baked; the handedness
+     of the game's rotations against ours is assumed (a mirrored part would show it). The second
+     and third texture layers of a 604 (their scroll and their product with the shape) are not
+     drawn.
 
 2. **The missing effect ids** (hot, bake only).
    - Find how TAE effect ids below 1000 resolve: candidate sources are EquipParamWeapon's
@@ -53,6 +79,19 @@ files, systems or render pipeline); "rebuild" means a full build.
    - Fixes: faint white blades, smoke dominating.
    - Owner check: brightness against footage. A `[live]` exposure value tunes it without a
      rebuild.
+   - **Done 2026-12-11, in part** (source only; not compiled, not seen in game). The world's
+     frame is an `Rgba16Float` target holding gamma bytes, but every read of it clamps at 1
+     (`ffx_glow.wgsl`), so HDR values written into it would only clip. What landed instead,
+     all in `er_fx` (no render-graph change): colours stay HDR in the bake and the tables; each
+     part is tone mapped per vertex, `1 - e^(-colour × exposure)` then gamma 2.2, alpha clamped
+     to 1 (replacing the old clamp-to-peak that turned every texel white); a part whose
+     colour × exposure passes 1 gets an additive glow quad 2.2× its size, weighted by how far it
+     passes. `[live]` numbers in `souls.toml`: `er_fx_exposure` (default 0.35) and `er_fx_bloom`
+     (default 0.35, 0 off), read every frame.
+   - **Left:** the real thing: an HDR target of the effects' own, a bloom pass over it and a tone
+     map composite in `benilla-world`'s effect lane. Per-vertex tone mapping cannot compress what
+     overlapping additive quads sum to, and the glow is a sprite, not a blur. The default
+     exposure is a guess until the owner compares against footage.
 
 4. **Model parts** (restart).
    - Bake: the FLVER meshes that model appearances use (sfx model banks), as plain

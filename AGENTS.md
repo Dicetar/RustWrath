@@ -43,6 +43,12 @@ do not authorize broad test runs, builds or live sessions.
   run Cargo or start the client unless the owner asks for it in that session. Windows CI
   checks the workspace and runs focused tests on the task's final push. Report its result as in
   [reading CI](docs/agents/sync.md#reading-ci), or compilation and tests as not run.
+- **Write every client change hot-patchable (owner rule).** The owner plays through dx live
+  code, and a restart ends the session. Edit function bodies; add systems as `live::run` lines
+  in a pass or dispatcher, state in the live store, settings in `[live]`; never a new field on a
+  held type, a new `add_systems`/plugin line or a changed static. A change that truly needs a
+  restart (or a `/reload`) says so in its commit. The forms are in
+  [live code](docs/agents/live-code.md).
 - One coordinator owns Cargo and client slots. Never start a competing build/client or
   terminate another session to acquire a slot. Revalidate stale notes and PIDs.
 - All Cargo build/check/test runs use sccache. The checkout's `.cargo/config.toml` sets

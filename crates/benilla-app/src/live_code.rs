@@ -11,9 +11,16 @@
 //! - the Wrath session thread's reducer, decoder and translation (`crate::wrath`), each packet;
 //! - whatever those call, since a patched function calls the patched versions of its callees.
 //!
-//! What a patch cannot reach needs a restart, and the launcher says so: a changed struct or enum
-//! layout, a changed static or thread-local initializer, a new or reordered system, set or plugin
-//! (the schedule is built once), a new dependency, and a Bevy upgrade.
+//! What a patch cannot reach needs a restart, and the launcher says so: a changed layout of a
+//! type already held in memory (a resource, a component, a long-lived value), a changed static or
+//! thread-local initializer, a new or reordered `add_systems` line, set or plugin (the schedule is
+//! built once), a new dependency, and a Bevy upgrade. Each has a patch-proof form: a new system
+//! goes in a live pass (`crate::live_pass`, or the Souls dispatchers), new state in the live
+//! store, a new setting in `[live]` (`crate::live`).
+//!
+//! A function pointer kept from before the patch still points at the old code: a Lua native or
+//! library function the VM registered at its creation keeps running the old body until the VM
+//! is made again, so a patch to one takes effect at the next `/reload`.
 //!
 //! Data derived before the patch is still the old code's output. Systems in [`Rederive`] run once
 //! on the frame after a patch lands and rebuild it with the new code: the saved template stores
@@ -84,6 +91,8 @@ pub(crate) struct LiveCodePlugin;
 impl Plugin for LiveCodePlugin {
     fn build(&self, app: &mut App) {
         gate(app);
+        // The passes a patch adds new systems to (`crate::live_pass`), in every build.
+        crate::live_pass::add_passes(app);
         #[cfg(feature = "live_code")]
         app.add_systems(First, announce_patch.before(Rederive));
     }

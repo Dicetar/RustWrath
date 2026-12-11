@@ -455,6 +455,52 @@ pub(crate) fn creature_display_info_extra_schema() -> Schema {
     s
 }
 
+/// Wrath `CreatureDisplayInfoExtra.dbc`: 21 fields. The 1.12 prefix keeps its meaning through the
+/// tenth equipment column; Wrath adds an eleventh (the cloak) and `Flags`, so `BakeName` moves from
+/// 18 to 20. Read with the 1.12 schema, field 18 is the cloak's display id taken as a string
+/// offset: a stray slice of another row's name ("reaturedisplayextra-01386_hd.blp"), so every
+/// character-model NPC lost its baked body and drew as hair, shoulders and weapons.
+pub(crate) fn creature_display_info_extra_schema_wotlk() -> Schema {
+    let mut s = creature_display_info_extra_schema();
+    // The 1.12 schema ends in `BakeName`; it goes back on after the two Wrath columns.
+    s.fields.pop();
+    s.add_field(SchemaField::new("Equipment10", FieldType::UInt32));
+    s.add_field(SchemaField::new("Flags", FieldType::UInt32));
+    s.add_field(SchemaField::new("BakeName", FieldType::String));
+    s
+}
+
+/// The `CreatureDisplayInfoExtra` column of `BakeName` for a file of `fields` columns.
+fn bake_name_column(fields: Option<usize>) -> usize {
+    if fields == Some(21) {
+        20
+    } else {
+        18
+    }
+}
+
+/// The baked atlas name the chain can serve: `name` itself, else the same name with its `_hd`
+/// suffix toggled (an HD patch renames some atlases and not others), else `name` unchanged.
+fn shipped_bake_name(chain: &Chain, name: String) -> String {
+    let path = |n: &str| format!("Textures\\BakedNpcTextures\\{n}");
+    if chain.contains(&path(&name)) {
+        return name;
+    }
+    let lower = name.to_ascii_lowercase();
+    let other = match lower.strip_suffix("_hd.blp") {
+        Some(stem) => format!("{}.blp", &name[..stem.len()]),
+        None => match lower.strip_suffix(".blp") {
+            Some(stem) => format!("{}_HD.blp", &name[..stem.len()]),
+            None => return name,
+        },
+    };
+    if chain.contains(&path(&other)) {
+        other
+    } else {
+        name
+    }
+}
+
 /// Load the creature DBCs from the patch chain into a [`CreatureCatalog`].
 pub fn load_creature_catalog(chain: &mut Chain) -> Result<CreatureCatalog> {
     let mut model_sounds = HashMap::new();
@@ -558,11 +604,14 @@ fn load_creature_display_info_extra(chain: &mut Chain) -> Result<HashMap<u32, Np
     let bytes = chain
         .read_file(CREATURE_DISPLAY_INFO_EXTRA)
         .with_context(|| format!("reading {CREATURE_DISPLAY_INFO_EXTRA}"))?;
-    let rs = parse_with_trailing_fields(
-        &bytes,
-        creature_display_info_extra_schema(),
-        "CreatureDisplayInfoExtra",
-    )?;
+    let fields = field_count(&bytes);
+    let schema = if fields == Some(21) {
+        creature_display_info_extra_schema_wotlk()
+    } else {
+        creature_display_info_extra_schema()
+    };
+    let bake_column = bake_name_column(fields);
+    let rs = parse_with_trailing_fields(&bytes, schema, "CreatureDisplayInfoExtra")?;
     let mut e = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
         if let Some(id) = u32_at(r, 0) {
@@ -577,7 +626,7 @@ fn load_creature_display_info_extra(chain: &mut Chain) -> Result<HashMap<u32, Np
                     hair_color: u32_at(r, 6).unwrap_or(0) as u8,
                     facial_hair: u32_at(r, 7).unwrap_or(0) as u8,
                     equipment: std::array::from_fn(|i| u32_at(r, 8 + i).unwrap_or(0)),
-                    bake_name: str_at(&rs, r, 18),
+                    bake_name: str_at(&rs, r, bake_column).map(|n| shipped_bake_name(chain, n)),
                 },
             );
         }
@@ -588,6 +637,20 @@ fn load_creature_display_info_extra(chain: &mut Chain) -> Result<HashMap<u32, Np
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wrath's 21-column `CreatureDisplayInfoExtra` keeps `BakeName` at 20, after the cloak and
+    /// `Flags`; the 19-column 1.12 file keeps it at 18.
+    #[test]
+    fn the_wrath_extra_display_reads_bake_name_at_column_20() {
+        let s = creature_display_info_extra_schema_wotlk();
+        assert_eq!(s.fields.len(), 21);
+        assert_eq!(s.fields[18].name, "Equipment10");
+        assert_eq!(s.fields[19].name, "Flags");
+        assert_eq!(s.fields[20].name, "BakeName");
+        assert_eq!(creature_display_info_extra_schema().fields.len(), 19);
+        assert_eq!(bake_name_column(Some(21)), 20);
+        assert_eq!(bake_name_column(Some(19)), 18);
+    }
 
     /// `0x60ae10` over bare rows: no row changes nothing; then the extra id, the model row and the
     /// own sound row, against a held sound that fell back to its model's (`0x60b0a9`).

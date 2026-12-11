@@ -8,7 +8,8 @@ param(
 # patch that reaches a workspace binary outside the client build, so it can patch `benilla` and
 # `benilla-app` and nothing below them. ADR-0002, "Live code", has the details.
 #
-# Stop dx first: Windows cannot replace a running dx.exe.
+# Safe while dx runs: the running dx.exe is renamed aside and keeps serving its client; the new
+# one takes effect at the next launch.
 $ErrorActionPreference = 'Stop'
 
 # dx must match the subsecond the client links (Cargo.lock). The hash pins the crates.io archive
@@ -18,9 +19,6 @@ $crateSha256 = '1FCB6578719380A2094F115BBBDE340C59B65D2BF1987B8DDBBB9834DB6716E6
 $patch = Join-Path $PSScriptRoot "live-code\dx-${version}-workspace-crates.patch"
 if (!(Test-Path -LiteralPath $patch -PathType Leaf)) {
     throw "The dx patch is missing: $patch"
-}
-if (Get-Process -Name dx -ErrorAction SilentlyContinue) {
-    throw 'dx is running. Stop it (Ctrl+C in its window) and run this again.'
 }
 foreach ($tool in 'cargo', 'git') {
     if (!(Get-Command $tool -ErrorAction SilentlyContinue)) { throw "$tool is required and was not found in PATH." }
@@ -76,17 +74,38 @@ try {
 # The published lockfile keeps dx's own dependencies as released. sccache is bypassed, as for any
 # tool install (AGENTS.md).
 Write-Host "Building patched dx $version. The first build takes several minutes; later ones reuse $targetDir."
+$dx = Join-Path $cargoHome 'bin\dx.exe'
+# Windows cannot overwrite a running exe, but it can rename one. A dx that is serving the owner's
+# client keeps running from the renamed file, and the new dx.exe takes effect at the next launch.
+# Renamed copies no dx runs any more are removed on a later install.
+foreach ($old in Get-ChildItem -Path (Join-Path $cargoHome 'bin') -Filter 'dx.replaced-*.exe' -ErrorAction SilentlyContinue) {
+    Remove-Item -LiteralPath $old.FullName -Force -ErrorAction SilentlyContinue
+}
+$movedAside = $null
+if (Get-Process -Name dx -ErrorAction SilentlyContinue) {
+    $movedAside = Join-Path $cargoHome ("bin\dx.replaced-{0}.exe" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Move-Item -LiteralPath $dx -Destination $movedAside
+    Write-Host "dx is running: it keeps running from $movedAside; the new dx takes effect at the next launch."
+}
 $wrapper = $env:RUSTC_WRAPPER
 try {
     $env:RUSTC_WRAPPER = ''
-    & cargo install --path $source --locked --force --target-dir $targetDir
+    # The toolchain the build tree was made with: a different one fails on the cached
+    # dependencies ("only metadata stub found for `rlib` dependency `core`").
+    # rustup's cargo, which takes `+stable`; a package-manager cargo first on PATH does not.
+    $rustupCargo = Join-Path $cargoHome 'bin\cargo.exe'
+    if (!(Test-Path -LiteralPath $rustupCargo -PathType Leaf)) { $rustupCargo = 'cargo' }
+    & $rustupCargo +stable install --path $source --locked --force --target-dir $targetDir
     if ($LASTEXITCODE -ne 0) { throw "cargo install failed for the patched dx (exit $LASTEXITCODE)." }
+} catch {
+    # Put the running dx's file back, so the launcher still finds a dx.
+    if ($movedAside -and !(Test-Path -LiteralPath $dx)) { Copy-Item -LiteralPath $movedAside -Destination $dx }
+    throw
 } finally {
     $env:RUSTC_WRAPPER = $wrapper
 }
 
 # The launcher reads this marker to tell the patched dx from a stock one of the same version.
-$dx = Join-Path $cargoHome 'bin\dx.exe'
 if (!(Test-Path -LiteralPath $dx -PathType Leaf)) { throw "cargo install finished but $dx is missing." }
 $patchSha256 = (Get-FileHash -LiteralPath $patch -Algorithm SHA256).Hash
 Set-Content -LiteralPath (Join-Path $cargoHome 'bin\dx.rustwrath-patch') -Value $patchSha256

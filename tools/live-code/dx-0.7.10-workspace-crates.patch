@@ -351,10 +351,272 @@ index ce60a5a..9650085 100644
      path: &Path,
      undefined_symbols: &mut HashSet<String>,
 diff --git a/src/build/request.rs b/src/build/request.rs
-index 2a41545..3a867a2 100644
+index 2a41545..8f2f412 100644
 --- a/src/build/request.rs
 +++ b/src/build/request.rs
-@@ -2887,18 +2887,40 @@ impl BuildRequest {
+@@ -214,7 +214,7 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
+ use serde::Deserialize;
+ use std::{borrow::Cow, collections::VecDeque, ffi::OsString};
+ use std::{
+-    collections::HashSet,
++    collections::{BTreeSet, HashSet},
+     path::{Path, PathBuf},
+     process::Stdio,
+     sync::{
+@@ -1030,6 +1030,85 @@ impl BuildRequest {
+             _ => self.get_unit_count_estimate(&ctx.mode).await,
+         };
+ 
++        let mut output_location = self.cargo_compile_pass(ctx, crate_count).await?;
++
++        // If there's any warnings from the linker, we should print them out
++        self.print_linker_warnings(&output_location);
++
++        // Load the captured rustc args from the rustc_workspace_wrapper
++        let mut workspace_rustc_args = self.load_rustc_argset()?;
++
++        // RustWrath patch: every workspace crate the exe links must have rustc args captured from
++        // this very build, or an edit to it can never be patched ("not part of the fat build").
++        // A crate cargo found Fresh was not compiled, so the wrapper saw nothing; the args left
++        // from an earlier build may be missing or belong to another configuration. The link args
++        // name every rlib the exe links, with its hash: check each workspace rlib against the
++        // captured args, and recompile the ones that do not match once, in this same build.
++        if matches!(ctx.mode, BuildMode::Fat) {
++            let uncaptured = self.uncaptured_workspace_rlibs(&workspace_rustc_args);
++            if !uncaptured.is_empty() {
++                tracing::info!(
++                    "Recompiling workspace crates with no captured rustc args, so they can be patched: {:?}",
++                    uncaptured
++                );
++                self.bust_package_fingerprints(&uncaptured);
++                _ = self.bust_fingerprint(ctx);
++                output_location = self.cargo_compile_pass(ctx, crate_count).await?;
++                self.print_linker_warnings(&output_location);
++                workspace_rustc_args = self.load_rustc_argset()?;
++                let still = self.uncaptured_workspace_rlibs(&workspace_rustc_args);
++                if !still.is_empty() {
++                    tracing::warn!(
++                        "Workspace crates still have no captured rustc args; edits to them will not patch: {:?}",
++                        still
++                    );
++                }
++            }
++            tracing::debug!(
++                "Captured rustc args: {:?}",
++                workspace_rustc_args.rustc_args.keys().collect::<BTreeSet<_>>()
++            );
++        }
++
++        // Ensure the final exe exists - throw if it doesn't
++        let exe = output_location.context("Cargo build failed - no output location. Toggle tracing mode (press `t`) for more information.")?;
++
++        // Fat builds need to be linked with the fat linker. Would also like to link here for thin builds
++        if matches!(ctx.mode, BuildMode::Fat) {
++            self.run_fat_link(ctx, &exe, &workspace_rustc_args).await?;
++        }
++
++        // Asset extraction is starts bundle
++        ctx.status_start_bundle();
++
++        // Extract all linker metadata (assets, Android/iOS plugins, widget extensions) in a single pass.
++        let assets = self.collect_assets_and_metadata(&exe, ctx).await?;
++
++        let time_end = SystemTime::now();
++        let mode = ctx.mode.clone();
++        let depinfo = RustcDepInfo::from_file(&exe.with_extension("d")).unwrap_or_default();
++
++        Ok(BuildArtifacts {
++            time_end,
++            exe,
++            workspace_rustc: workspace_rustc_args,
++            time_start,
++            assets,
++            mode,
++            depinfo,
++            root_dir: self.root_dir(),
++            patch_cache: None,
++            build_id: ctx.build_id,
++        })
++    }
++
++    /// RustWrath patch: one run of the `cargo rustc` (or `rustc`) command, returning the output
++    /// location. Split out of `cargo_build` so a fat build can run it a second time.
++    async fn cargo_compile_pass(
++        &self,
++        ctx: &BuildContext,
++        crate_count: usize,
++    ) -> Result<Option<PathBuf>> {
+         // Spawn the `cargo rustc` or `rustc` command
+         let mut child = self
+             .cargo_build_command(&ctx.mode)?
+@@ -1145,42 +1224,7 @@ impl BuildRequest {
+             }
+         }
+ 
+-        // If there's any warnings from the linker, we should print them out
+-        self.print_linker_warnings(&output_location);
+-
+-        // Load the captured rustc args from the rustc_workspace_wrapper
+-        let workspace_rustc_args = self.load_rustc_argset()?;
+-
+-        // Ensure the final exe exists - throw if it doesn't
+-        let exe = output_location.context("Cargo build failed - no output location. Toggle tracing mode (press `t`) for more information.")?;
+-
+-        // Fat builds need to be linked with the fat linker. Would also like to link here for thin builds
+-        if matches!(ctx.mode, BuildMode::Fat) {
+-            self.run_fat_link(ctx, &exe, &workspace_rustc_args).await?;
+-        }
+-
+-        // Asset extraction is starts bundle
+-        ctx.status_start_bundle();
+-
+-        // Extract all linker metadata (assets, Android/iOS plugins, widget extensions) in a single pass.
+-        let assets = self.collect_assets_and_metadata(&exe, ctx).await?;
+-
+-        let time_end = SystemTime::now();
+-        let mode = ctx.mode.clone();
+-        let depinfo = RustcDepInfo::from_file(&exe.with_extension("d")).unwrap_or_default();
+-
+-        Ok(BuildArtifacts {
+-            time_end,
+-            exe,
+-            workspace_rustc: workspace_rustc_args,
+-            time_start,
+-            assets,
+-            mode,
+-            depinfo,
+-            root_dir: self.root_dir(),
+-            patch_cache: None,
+-            build_id: ctx.build_id,
+-        })
++        Ok(output_location)
+     }
+ 
+     /// with our hotpatching setup since it uses linker interception.
+@@ -1239,12 +1283,34 @@ impl BuildRequest {
+             .rustc_wrapper_args_dir()
+             .join(self.rustc_wrapper_scope_dir_name(&BuildMode::Fat)?);
+ 
++        // RustWrath patch: args are reused only when they belong to the unit cargo has now. Their
++        // `extra-filename` hash names the unit's fingerprint folder (`<package>-<hash>`); args
++        // whose folder is gone came from another configuration or an older build.
++        let fingerprint_dir = self.cargo_fingerprint_dir();
+         for dep_name in self.workspace_crate_dep_names() {
+-            if !scope_dir.join(format!("{dep_name}.lib.json")).exists() {
++            let current = Self::captured_extra_filename(&scope_dir.join(format!("{dep_name}.lib.json")))
++                .and_then(|hash| {
++                    let package = self.workspace_package_name(&dep_name)?;
++                    Some(fingerprint_dir.join(format!("{package}-{hash}")).is_dir())
++                })
++                .unwrap_or(false);
++            if !current {
+                 bust.insert(dep_name);
+             }
+         }
+ 
++        // RustWrath patch: cargo names fingerprint folders by package (`benilla-lua-<hash>`), but
++        // `bust` holds crate names (`benilla_lua`); the upstream comparison never matched a
++        // package with a hyphen, so a crate without captured args was never recompiled.
++        self.bust_package_fingerprints(&bust);
++
++        Ok(())
++    }
++
++    /// RustWrath patch: remove the cargo fingerprints of these workspace crates (crate or package
++    /// names), so the next cargo run compiles them through the rustc wrapper again.
++    fn bust_package_fingerprints(&self, crates: &HashSet<String>) {
++        let crates: HashSet<String> = crates.iter().map(|c| c.replace('-', "_")).collect();
+         let fingerprint_dir = self.cargo_fingerprint_dir();
+         for entry in std::fs::read_dir(&fingerprint_dir)
+             .into_iter()
+@@ -1252,15 +1318,83 @@ impl BuildRequest {
+             .flatten()
+         {
+             if let Some(fname) = entry.file_name().to_str() {
+-                if let Some((name, _)) = fname.rsplit_once('-') {
+-                    if bust.contains(name) {
++                if let Some((name, hash)) = fname.rsplit_once('-') {
++                    let is_unit_hash =
++                        hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit());
++                    if is_unit_hash && crates.contains(&name.replace('-', "_")) {
++                        tracing::debug!("busting fingerprint {fname}");
+                         _ = std::fs::remove_dir_all(entry.path());
+                     }
+                 }
+             }
+         }
++    }
+ 
+-        Ok(())
++    /// RustWrath patch: the `extra-filename` hash in a captured args file, without its dash.
++    fn captured_extra_filename(path: &Path) -> Option<String> {
++        let contents = std::fs::read_to_string(path).ok()?;
++        let args = serde_json::from_str::<RustcArgs>(&contents).ok()?;
++        Self::extra_filename_of(&args)
++    }
++
++    fn extra_filename_of(args: &RustcArgs) -> Option<String> {
++        args.args.iter().find_map(|arg| {
++            arg.strip_prefix("extra-filename=-")
++                .or_else(|| arg.strip_prefix("-Cextra-filename=-"))
++                .map(str::to_string)
++        })
++    }
++
++    /// RustWrath patch: the workspace package whose library is this crate name.
++    fn workspace_package_name(&self, crate_name: &str) -> Option<String> {
++        self.workspace.krates.workspace_members().find_map(|m| match m {
++            krates::Node::Krate { krate, .. } if krate.name.replace('-', "_") == crate_name => {
++                Some(krate.name.clone())
++            }
++            _ => None,
++        })
++    }
++
++    /// RustWrath patch: workspace crates the exe links whose captured args are missing or belong
++    /// to another unit. The link args list every rlib as `lib<crate>-<hash>.rlib`; the captured
++    /// args of the same unit carry `extra-filename=-<hash>`.
++    fn uncaptured_workspace_rlibs(&self, args: &WorkspaceRustcArgs) -> HashSet<String> {
++        let workspace_names: HashSet<String> = self
++            .workspace
++            .krates
++            .workspace_members()
++            .filter_map(|m| match m {
++                krates::Node::Krate { krate, .. } => Some(krate.name.replace('-', "_")),
++                _ => None,
++            })
++            .collect();
++
++        let mut uncaptured = HashSet::new();
++        for arg in &args.link_args {
++            let arg = arg.trim().trim_matches('"');
++            let Some(stem) = Path::new(arg)
++                .file_name()
++                .and_then(|f| f.to_str())
++                .and_then(|f| f.strip_suffix(".rlib"))
++                .and_then(|f| f.strip_prefix("lib"))
++            else {
++                continue;
++            };
++            let Some((crate_name, hash)) = stem.rsplit_once('-') else {
++                continue;
++            };
++            if !workspace_names.contains(crate_name) {
++                continue;
++            }
++            let captured = args
++                .rustc_args
++                .get(&format!("{crate_name}.lib"))
++                .and_then(Self::extra_filename_of);
++            if captured.as_deref() != Some(hash) {
++                uncaptured.insert(crate_name.to_string());
++            }
++        }
++        uncaptured
+     }
+ 
+     /// Take the output of rustc and make it into the main exe of the bundle
+@@ -2887,18 +3021,40 @@ impl BuildRequest {
              })
              .collect();
  
@@ -406,6 +668,43 @@ index 2a41545..3a867a2 100644
      }
  
      /// Get the folder where Apple Widget Extensions (.appex bundles) are installed.
+@@ -3120,12 +3276,32 @@ impl BuildRequest {
+         let mut queue = VecDeque::from([tip_nid]);
+         let mut deps = Vec::new();
+ 
++        // RustWrath patch: walk the graph's own edges. `direct_dependencies` skips a dependency
++        // reached through a feature (`hotpatch = ["dep:benilla-hotpatch-bevy"]`), the same gap
++        // `workspace_dependents` has. A feature node leads on to its crate.
++        use krates::petgraph::{visit::EdgeRef, Direction};
++        let graph = krates.graph();
++        let mut seen_nodes = HashSet::new();
+         while let Some(nid) = queue.pop_front() {
+-            for dep in krates.direct_dependencies(nid) {
+-                let name = dep.krate.name.replace('-', "_");
+-                if workspace_names.contains(&name) && visited.insert(dep.node_id) {
++            for edge in graph.edges_directed(nid, Direction::Outgoing) {
++                let target = edge.target();
++                if !seen_nodes.insert(target) {
++                    continue;
++                }
++                let krate_nid = match &graph[target] {
++                    krates::Node::Krate { .. } => target,
++                    krates::Node::Feature { krate_index, .. } => {
++                        queue.push_back(target);
++                        *krate_index
++                    }
++                };
++                let krates::Node::Krate { krate, .. } = &graph[krate_nid] else {
++                    continue;
++                };
++                let name = krate.name.replace('-', "_");
++                if workspace_names.contains(&name) && visited.insert(krate_nid) {
+                     deps.push(name);
+-                    queue.push_back(dep.node_id);
++                    queue.push_back(krate_nid);
+                 }
+             }
+         }
 diff --git a/src/serve/mod.rs b/src/serve/mod.rs
 index b1c5613..9ef0e22 100644
 --- a/src/serve/mod.rs

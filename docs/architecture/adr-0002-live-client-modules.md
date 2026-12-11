@@ -1133,7 +1133,8 @@ proposed above so `H03` is not blocked):
 | M2/SKIN/animation import | Reimport affected model family and rebind visuals | Next stage; current live caches do not implement this |
 | Terrain/WMO/ADT/collision | Staged affected-cell rebuild at a safe boundary | Planned; must coordinate render and collision revisions |
 | Any function body in a workspace crate the client links (systems, decoders, encoders, formats, rules) | Live code: patched `dx` patch on save | First build and launch ran. With stock dx, a patch below `benilla-app` failed to build, and the first patch that landed crashed the client (`__chkstk` stub). The next cross-crate patch landed and crashed on a thread-local (Windows TLS and exe-static reach). The latest dx patch is not compiled or run; acceptance pending |
-| A new system, new parameters on a system, new state, a new setting, written in the patch-proof forms (`benilla_app::live`) | Live code | Forms added and the Souls crate moved onto them; not compiled or run |
+| A new system, new parameters on a system, new state, a new setting, written in the patch-proof forms (`benilla_app::live`, the Souls dispatchers, the `benilla_app::live_pass` passes) | Live code | Forms in use by the Souls crate; app passes added 2026-12-11, first run pending |
+| A Lua native or library function body (`benilla-lua`, `benilla-mlua`, UI natives) | Live code, then `/reload` (the VM keeps the pointers it registered) | Capture fix 2026-12-11; first run pending |
 | Struct/enum layout of a type already held, static or thread-local initializer, new/reordered system or plugin outside a dispatcher, new dependency | Restart (live code reports the patch but cannot apply it safely) | By design |
 | New host interface, Bevy/wgpu upgrade, core component/schema changes | Declared maintenance rebuild/restart | Outside ABI 1 |
 
@@ -1202,8 +1203,23 @@ patch can always take, so work written in it needs no restart:
 The rule for a change made while the owner's client is running: add systems to a dispatcher,
 state to the store and settings to `[live]`; do not add a field to a type the ECS already holds,
 and do not register anything in a plugin. The first build that has these forms is itself a
-restart. Code outside a dispatcher (the player controller, the camera, the equipment resolve)
-still cannot take new system parameters live; it can read the store, which needs none.
+restart.
+
+*Live passes for the rest of the client (`benilla_app::live_pass`).* Five dispatchers in
+`benilla-app`, registered by `LiveCodePlugin` in every build, take new systems outside the Souls
+crate: `feed_pass` (in `UiFeed`, after the frame's packets and before the UI tick: a push the
+Lua must see), `before_control_pass` and `after_control_pass` (in the world input stage, either
+side of the player controller), `drain_pass` (in `UiDrain`, after the tick: a drain of what the
+Lua asked for) and `post_update_pass`. A new UI-script feed, Lua-host drain or controller step
+is one `live::run(world, system)` line in the pass's body. A system that must sit at another
+exact point of the frame still needs an `add_systems` line and a restart; say so before landing
+it.
+
+*Function pointers kept from before a patch.* A patch redirects calls that go through the jump
+table, and the calls the new code makes. A pointer stored earlier still names the old body. The
+Lua natives and library functions (`benilla-lua`, `benilla-mlua`, the UI natives in
+`benilla-ui`) are such pointers, registered when the VM is made: a patch to one takes effect at
+the next `/reload`, which builds a new VM with the patched registration. No restart.
 
 **Which crates patch: the dx patch.** Stock dx 0.7.10 covers only `benilla` and `benilla-app`.
 The owner's first live session (2026-11-17) showed why. dx watches the tip crate's direct
@@ -1214,12 +1230,31 @@ captured no rustc arguments for those, so the replay failed (`Missing rustc args
 An edit in `benilla-app` that used a new item from `benilla-formats` failed to build, because
 only `benilla-app` was replayed.
 
-`tools/live-code/dx-0.7.10-workspace-crates.patch` changes seven things:
+`tools/live-code/dx-0.7.10-workspace-crates.patch` changes eight things:
 
 - The watch list follows dependencies transitively (`local_dependencies` in `serve/runner.rs`),
   so every workspace crate the client links is watched.
-- The replay skips crates the fat build never compiled (`compile_workspace_hotpatch` in
-  `build/link.rs`).
+- Every workspace crate the client links has rustc arguments captured from the fat build that
+  made the running exe (`cargo_build` and `bust_fingerprint` in `build/request.rs`). dx captures
+  a crate's arguments only when cargo compiles it; a crate cargo finds Fresh leaves whatever an
+  earlier build wrote, or nothing. On 2026-12-11 `benilla-lua` and `benilla-mlua` had none, so a
+  `string.split` fix was skipped as "not part of the fat build" and the patch went out without
+  it. Stock dx means to recompile a crate with no captured arguments, but compares crate names
+  (`benilla_lua`) with cargo's fingerprint folders (`benilla-lua-<hash>`), so it never matched
+  a package with a hyphen, and its walk skipped dependencies reached through a feature. The
+  patch fixes both, treats arguments as current only when their `extra-filename` hash names the
+  crate's present fingerprint folder, and after the build checks every workspace rlib in the
+  exe's link arguments (`lib<crate>-<hash>.rlib`) against the captured arguments. Any crate that
+  does not match is recompiled once in the same fat build (`uncaptured_workspace_rlibs`; dx.log:
+  "Recompiling workspace crates with no captured rustc args"). One way captured arguments go stale: cargo hashes the wrapper's path into
+each unit, so a dx run from another path (a test build of dx) compiles the same crates under
+other hashes and overwrites their arguments in the shared capture folder; the next launch finds
+the artifacts Fresh under the old hashes. Recompiling is the ground truth:
+  rebuilding the arguments by hand would have to reproduce cargo's flags, cfgs and `--extern`
+  paths exactly. The cost is a longer first build when the capture was stale, once.
+- The replay skips crates the client does not link, such as `benilla-wm-driver`
+  (`compile_workspace_hotpatch` in `build/link.rs`). With the capture above, a crate the client
+  links is never skipped.
 - On Windows x64, the stubs a patch uses to reach the original binary's symbols jump with
   `jmp [rip+0]` instead of loading the address into RAX (`create_undefined_symbol_stub` in
   `build/patch.rs`; upstream DioxusLabs/dioxus#5966, fix #5967). `__chkstk` takes the stack
