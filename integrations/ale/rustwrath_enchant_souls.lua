@@ -11,20 +11,20 @@ stamina economy. Audit and sizing: `docs/architecture/t6-t7-enchant-redesign.md`
 |---|---|---|
 | Breaker's Due | WEAPON | +25% / +40% stance damage |
 | Executioner's Rite | WEAPON | ripostes deal +30% / +50% |
-| Shatterpoint | WEAPON | breaking a stance: 900 / 1600 physical to that foe |
+| Shatterpoint | WEAPON | breaking a stance: 100% / 160% of your last swing again, as physical |
 | Riposte Embers | WEAPON | a riposte also burns for 20% / 35% of it as fire |
 | Hunter's Patience | WEAPON | +35% / +60% damage to a foe whose stance is broken |
 | Bloodtithe | ANY | a kill: stamina regenerates 250% / 350% as fast for 3 s |
-| Perfect Read | ARMOR | a perfect parry (150 ms or less): 500 / 900 holy to the attacker, 3 s of 200% regen |
+| Perfect Read | ARMOR | a perfect parry (150 ms or less): 60% / 100% of your last swing as holy to the attacker, 3 s of 200% regen |
 | Iron Stance | ARMOR | guarding costs 35% / 55% less stamina |
 | Featherstep | ARMOR | stamina regenerates 25% / 40% faster |
 | Unshaken | ARMOR | +40% / +80% poise |
-| Counterweight | ARMOR | each guarded blow stores a charge (at most 3); your next Souls swing releases 400 / 700 physical per charge |
+| Counterweight | ARMOR | each guarded blow stores a charge (at most 3); your next Souls swing releases 40% / 70% of it per charge as physical |
 | Last Dance | ARMOR | a blow leaving you below 35%: 5 s of 300% regen and guard at a quarter of its cost (once per 30 s) |
 | Ghoststep | ARMOR | a dodged blow: your hits within 3 s deal +40% / +70% |
 
-Flat damage scales with the wearer's level (`RW_ENCHANT_ROWS.scale`), so every family is a
-"percent" family: handed out at full strength from level 10 (T6) and 20 (T7).
+Damage is a share of the wearer's own last Souls swing (it grows with gear and level), so every
+family is a "percent" family: handed out at full strength from level 10 (T6) and 20 (T7).
 
 The Souls hooks (`RUSTWRATH_SOULS.on`, `add_bonus`, `is_broken`, `mod_of`) are in
 `rustwrath_souls.lua`. Stamina regen, guard cost and poise are Souls' client-side modifiers
@@ -57,24 +57,24 @@ local FAMILIES = {
         names = t("Breaker's Due: +25% stance damage", "Breaker's Due: +40% stance damage") },
     { key = "rite", class = "WEAPON", ids = t(100802, 100803), riposte = t(30, 50),
         names = t("Executioner's Rite: ripostes +30%", "Executioner's Rite: ripostes +50%") },
-    { key = "shatter", class = "WEAPON", ids = t(100804, 100805), damage = t(900, 1600),
-        names = t("Shatterpoint: stance break 900 dmg", "Shatterpoint: stance break 1600 dmg") },
+    { key = "shatter", class = "WEAPON", ids = t(100804, 100805), share = t(1.00, 1.60),
+        names = t("Shatterpoint: break repeats 100% swing", "Shatterpoint: break repeats 160% swing") },
     { key = "embers", class = "WEAPON", ids = t(100806, 100807), share = t(0.20, 0.35),
         names = t("Riposte Embers: ripostes burn 20%", "Riposte Embers: ripostes burn 35%") },
     { key = "hunter", class = "WEAPON", ids = t(100808, 100809), dealt = t(0.35, 0.60),
         names = t("Hunter's Patience: +35% on broken foes", "Hunter's Patience: +60% on broken foes") },
     { key = "tithe", class = "ANY", ids = t(100810, 100811), regen = t(250, 350), duration = 3000,
         names = t("Bloodtithe: kills surge stamina 250%", "Bloodtithe: kills surge stamina 350%") },
-    { key = "read", class = "ARMOR", ids = t(100812, 100813), damage = t(500, 900), window = 150,
-        names = t("Perfect Read: perfect parry 500 Holy", "Perfect Read: perfect parry 900 Holy") },
+    { key = "read", class = "ARMOR", ids = t(100812, 100813), share = t(0.60, 1.00), window = 150,
+        names = t("Perfect Read: perfect parry 60% swing", "Perfect Read: perfect parry 100% swing") },
     { key = "iron", class = "ARMOR", ids = t(100814, 100815), guard = t(65, 45),
         names = t("Iron Stance: guard costs 35% less", "Iron Stance: guard costs 55% less") },
     { key = "feather", class = "ARMOR", ids = t(100816, 100817), regen = t(125, 140),
         names = t("Featherstep: +25% stamina regen", "Featherstep: +40% stamina regen") },
     { key = "unshaken", class = "ARMOR", ids = t(100818, 100819), poise = t(140, 180),
         names = t("Unshaken: +40% poise", "Unshaken: +80% poise") },
-    { key = "weight", class = "ARMOR", ids = t(100820, 100821), per_charge = t(400, 700), max_charges = 3,
-        names = t("Counterweight: guards store 400 dmg", "Counterweight: guards store 700 dmg") },
+    { key = "weight", class = "ARMOR", ids = t(100820, 100821), per_charge = t(0.40, 0.70), max_charges = 3,
+        names = t("Counterweight: guards store 40% swing", "Counterweight: guards store 70% swing") },
     { key = "dance", class = "ARMOR", ids = t(100822, 100823), below = 0.35, cooldown = 30000, active = 5000,
         names = t("Last Dance: low health surge, 30 s", "Last Dance: low health surge, 30 s") },
     { key = "ghost", class = "ARMOR", ids = t(100824, 100825), dealt = t(0.40, 0.70), active = 3000,
@@ -180,9 +180,9 @@ local function souls_on(player)
     return RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player)
 end
 
--- A flat amount at the wearer's level.
-local function scaled(player, amount)
-    return math.max(1, math.floor(amount * RW_ENCHANT_ROWS.scale(player:GetLevel()) + 0.5))
+-- A share of the player's last landed Souls swing (0 before the first one).
+local function of_swing(player, share)
+    return (state(player, "swing").last or 0) * share
 end
 
 -- Deals `amount` of effect spell `id` to `target` in the player's next update (never inside a
@@ -232,7 +232,7 @@ end
 local function on_break(player, creature)
     local tr = gate(player) and tier(player, "shatter")
     if tr then
-        strike_later(player, creature, SPELL.shatter, scaled(player, FAMILY.shatter.damage[tr]))
+        strike_later(player, creature, SPELL.shatter, of_swing(player, FAMILY.shatter.share[tr]))
     end
 end
 
@@ -251,7 +251,7 @@ local function on_defend(player, creature, outcome, parry_age)
     if outcome == "parry" then
         local tr = tier(player, "read")
         if tr and parry_age and tonumber(parry_age) <= FAMILY.read.window then
-            strike_later(player, creature, SPELL.read, scaled(player, FAMILY.read.damage[tr]))
+            strike_later(player, creature, SPELL.read, of_swing(player, FAMILY.read.share[tr]))
             boost(player, "regen", 200, 3000, "high")
         end
     elseif outcome == "guard" then
@@ -317,6 +317,7 @@ local function on_dealt(ctx)
         return
     end
     local player = ctx.attacker_player
+    state(player, "swing").last = ctx.final
     local tr = tier(player, "weight")
     if not tr then
         return
@@ -325,7 +326,7 @@ local function on_dealt(ctx)
     local charges = s.charges or 0
     if charges > 0 then
         s.charges = 0
-        strike_later(player, ctx.victim, SPELL.weight, scaled(player, FAMILY.weight.per_charge[tr] * charges))
+        strike_later(player, ctx.victim, SPELL.weight, of_swing(player, FAMILY.weight.per_charge[tr] * charges))
     end
 end
 
@@ -376,6 +377,14 @@ local function ensure()
     if not spells_made then
         log("not live: " .. tostring(why) .. "; pool unchanged")
         return
+    end
+    -- Keep the stored names in step with FAMILIES (ensure_enchants only inserts missing rows). A
+    -- row the server already holds keeps its loaded name until the next server start.
+    for _, f in ipairs(FAMILIES) do
+        for tr, id in pairs(f.ids) do
+            WorldDBQuery(string.format("UPDATE `spellitemenchantment_dbc` SET `Name_Lang_enUS` = '%s' WHERE `ID` = %d",
+                (f.names[tr]:gsub("'", "''")), id))
+        end
     end
     local made, pooled = RW_ENCHANT_ROWS.ensure_enchants(FAMILIES, ENCHANT_FIRST, ENCHANT_LAST)
     if not made then

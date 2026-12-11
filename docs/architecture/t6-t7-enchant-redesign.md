@@ -53,6 +53,10 @@ They work through hooks added to `rustwrath_souls.lua`:
 | `is_broken` | whether a creature's stance is broken now |
 | `mod_of` | a unit's live modifier of a name |
 
+Damage is never a flat number. Live Souls swings land for 40,000-80,000, so a flat 1,600 is noise
+again. Shatterpoint, Perfect Read and Counterweight each deal a share of the wearer's own last
+Souls swing instead.
+
 The always-on families refresh Souls' client modifiers (regen, guard, poise) every 2 s while worn.
 They never replace a stronger modifier, such as an alchemy brew.
 
