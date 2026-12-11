@@ -700,9 +700,9 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
     // By index: the loop body spawns particles through `rt` while it reads the effect.
     let mut ei = 0;
     while ei < rt.effects.len() {
-        let (id, fx, born, stop, pos) = {
+        let (id, fx, born, stop, pos, anchor) = {
             let e = &rt.effects[ei];
-            (e.id, e.fx, e.born, e.stop, e.pos)
+            (e.id, e.fx, e.born, e.stop, e.pos, e.anchor)
         };
         let Some(emitters) = tables.effects.get(&fx) else {
             ei += 1;
@@ -723,7 +723,13 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                 match em.kind {
                     EmitKind::Light => part.lit = active,
                     EmitKind::Trail => {
-                        if active {
+                        if anchor == Anchor::Blade {
+                            // A weapon trail sweeps the blade, grip end to tip: its points go in
+                            // pairs (grip, tip) of one moment, and only while the blade is known.
+                            if let (true, Some((grip, tip))) = (active, body.blade) {
+                                part.trail.extend([(grip, t), (tip, t)]);
+                            }
+                        } else if active {
                             part.trail.push((at, t));
                         }
                         let keep = em.segment.max(0.02);
@@ -1042,6 +1048,19 @@ fn vertex(pos: Vec3, uv: [f32; 2], color: [f32; 4]) -> EffectVertex {
     }
 }
 
+/// Part `em`'s texture: `Some(None)` for an untextured part (drawn white, as authored),
+/// `Some(Some(name))` for a loaded one, `None` for one that did not load, which draws nothing
+/// rather than a white quad.
+fn texture_of<'a>(
+    textures: &HashMap<String, Handle<Image>>,
+    em: &'a Emitter,
+) -> Option<Option<&'a str>> {
+    match em.tex.as_deref() {
+        None => Some(None),
+        Some(name) => textures.contains_key(name).then_some(Some(name)),
+    }
+}
+
 /// Whether part `em` draws additive: as authored, or because its texture's alpha is no mask.
 fn adds(textures: &HashMap<String, Handle<Image>>, em: &Emitter) -> bool {
     em.additive
@@ -1131,10 +1150,10 @@ pub(super) fn draw(
             }
         };
         let [u0, v0, u1, v1] = sheet_uv(em.columns, em.frames, age / p.life);
-        let key = (
-            em.tex.as_deref().filter(|n| rt.textures.contains_key(*n)),
-            adds(&rt.textures, em),
-        );
+        let Some(tex) = texture_of(&rt.textures, em) else {
+            continue;
+        };
+        let key = (tex, adds(&rt.textures, em));
         let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), p.pos));
         *at = p.pos;
         verts.extend([
@@ -1152,16 +1171,39 @@ pub(super) fn draw(
             if em.kind != EmitKind::Trail || part.trail.len() < 2 {
                 continue;
             }
+            let Some(tex) = texture_of(&rt.textures, em) else {
+                continue;
+            };
             let start = e.born + em.delay.max(0.0);
             let base = lane_color(data::sample(&em.color, t - start, [1.0; 4]));
-            let half = em.width.abs() * 0.5 * YARDS_PER_METRE;
             let seg = em.segment.max(0.02);
-            let key = (
-                em.tex.as_deref().filter(|n| rt.textures.contains_key(*n)),
-                adds(&rt.textures, em),
-            );
+            let fade = |left: f32| {
+                let mut c = base;
+                c[3] *= (1.0 - (t - left) / seg).clamp(0.0, 1.0);
+                c
+            };
+            let key = (tex, adds(&rt.textures, em));
             let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), e.pos));
             *at = e.pos;
+            if e.anchor == Anchor::Blade {
+                // The blade's sweep: one quad between each two moments' (grip, tip) pairs.
+                let pairs: Vec<_> = part.trail.chunks_exact(2).collect();
+                let n = pairs.len().max(2) as f32 - 1.0;
+                for (i, w) in pairs.windows(2).enumerate() {
+                    let ((ga, ta), (pa, _)) = (w[0][0], w[0][1]);
+                    let ((gb, tb), (pb, _)) = (w[1][0], w[1][1]);
+                    let (ua, ub) = (i as f32 / n, (i + 1) as f32 / n);
+                    verts.extend([
+                        vertex(ga, [ua, 1.0], fade(ta)),
+                        vertex(gb, [ub, 1.0], fade(tb)),
+                        vertex(pb, [ub, 0.0], fade(tb)),
+                        vertex(pa, [ua, 0.0], fade(ta)),
+                    ]);
+                }
+                continue;
+            }
+            // Any other trail: a ribbon of the authored width along the anchor's path.
+            let half = em.width.abs() * 0.5 * YARDS_PER_METRE;
             let n = part.trail.len() as f32;
             for (i, w) in part.trail.windows(2).enumerate() {
                 let ((a, ta), (b, tb)) = (w[0], w[1]);
@@ -1169,11 +1211,6 @@ pub(super) fn draw(
                     continue;
                 };
                 let side = side * half;
-                let fade = |left: f32| {
-                    let mut c = base;
-                    c[3] *= (1.0 - (t - left) / seg).clamp(0.0, 1.0);
-                    c
-                };
                 let (ua, ub) = (i as f32 / n, (i + 1) as f32 / n);
                 verts.extend([
                     vertex(a - side, [ua, 1.0], fade(ta)),
@@ -1267,6 +1304,23 @@ fn keep_lights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_texture_that_did_not_load_draws_nothing() {
+        let mut textures = HashMap::new();
+        textures.insert("s1".to_owned(), Handle::<Image>::default());
+        textures.insert(format!("s2{MASKLESS}"), Handle::<Image>::default());
+        textures.insert("s2".to_owned(), Handle::<Image>::default());
+        let part = |tex: Option<&str>| Emitter {
+            tex: tex.map(str::to_owned),
+            ..Emitter::default()
+        };
+        assert_eq!(texture_of(&textures, &part(None)), Some(None));
+        assert_eq!(texture_of(&textures, &part(Some("s1"))), Some(Some("s1")));
+        assert_eq!(texture_of(&textures, &part(Some("gone"))), None);
+        assert!(!adds(&textures, &part(Some("s1"))));
+        assert!(adds(&textures, &part(Some("s2"))));
+    }
 
     #[test]
     fn over_bright_colours_keep_their_hue() {
