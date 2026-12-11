@@ -42,8 +42,8 @@ Generated 2026-12-10 from data, not memory: the server rows of `integrations/ale
   - Flame Slash, Bloodletting and Venom Sweep play another Ash by design; their own Ashes hit too.
   - Raptor of the Mists (802): no clip has an attack event (the plunge is not a melee hit in ER's
     data), so it keeps Storm Assault's clip.
-  - Dryleaf Whirlwind (2000) and Wings (2001) are extracted from the DLC pack (1851f581c). They
-    keep their borrow until the kits are imported again, then the borrow comes out.
+  - Dryleaf Whirlwind (2000) and Wings (2001) come from the DLC pack (1851f581c) and play their
+    own Ash since the kit import on 555eade71.
 - **Effects session:** every "no ER effect" and "no ER sound" cell. The 39 skills with no visual
   at all are mostly physical Ashes; ER draws theirs with FXR trails.
 
@@ -57,7 +57,7 @@ Generated 2026-12-10 from data, not memory: the server rows of `integrations/ale
 
 ## Gaps (generated)
 
-- **borrowed animation** (3): 84 Raptor of the Mists, 86 Dryleaf Whirlwind, 87 Aspects of the Crucible: Wings
+- **borrowed animation** (1): 84 Raptor of the Mists
 - **fallback animation** (1): 3 Bulwark
 - **no visual effect at all** (39): 1 Leaping Strike, 2 Whirlwind, 5 Lunge, 12 Earthshaker, 13 Charging Rush, 14 Lion's Claw, 15 Impaling Thrust, 16 Piercing Fang, 17 Spinning Slash, 18 Charge Forth, 19 Stamp (Upward Cut), 20 Stamp (Sweep), 22 Repeating Thrust, 23 Wild Strikes, 24 Spinning Strikes, 25 Double Slash, 27 Unsheathe, 28 Square Off, 29 Giant Hunt, 32 Spinning Weapon, 33 Storm Assault, 34 Stormcaller, 35 Sword Dance, 40 Lifesteal Fist, 55 Phantom Slash, 62 Kick, 78 Beast's Roar, 79 Troll's Roar, 82 Quickstep, 83 Bloodhound's Step, 84 Raptor of the Mists, 86 Dryleaf Whirlwind, 87 Aspects of the Crucible: Wings, 89 Palm Blast, 92 Blind Spot, 93 Swift Slash, 94 Overhead Stance, 95 Wing Stance, 98 Savage Lion's Claw
 
@@ -150,8 +150,8 @@ Generated 2026-12-10 from data, not memory: the server rows of `integrations/ale
 | 83 | Bloodhound's Step | 801 | real ER clip `Skill801`: a756_040080 (94 kits) | no damage (buff) | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 8; no cooldown | buff guard_pct=-40, ms=6000, poise_pct=50 | mv 0, stance x1 |
 | 84 | Raptor of the Mists | 802 | borrowed `Skill122` (own Ash 802: hitless in the kits): a622_040000 (94 kits) | client hit windows: 1 per kit row | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 20; no cooldown | none | mv 1.4, stance x1.5, counter hit |
 | 85 | White Shadow's Lure | 850 | real ER clip `Skill850`: a760_040000 (94 kits) | no damage (buff) | none | aura 56572 Dark Aura (visual 12326); no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 0; no cooldown | buff guard_pct=-40, ms=8000, poise_pct=40 | mv 0, stance x1 |
-| 86 | Dryleaf Whirlwind | 2000 | borrowed `Skill111` (own Ash 2000: not in the kits): a611_040060 (94 kits) | client hit windows: 2 per kit row | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 9; no cooldown | none | mv 1.3, stance x1.4, area 4 yd 360 deg |
-| 87 | Aspects of the Crucible: Wings | 2001 | borrowed `Skill4150` (own Ash 2001: not in the kits): a882_040000 (94 kits) | client hit windows: 1 per kit row | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 37; no cooldown | none | mv 1.6, stance x1.6, area 3 yd 360 deg |
+| 86 | Dryleaf Whirlwind | 2000 | real ER clip `Skill2000`: a858_040000 (94 kits) | client hit windows: 4 per kit row | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 10; no cooldown | none | mv 1.3, stance x1.4, area 4 yd 360 deg |
+| 87 | Aspects of the Crucible: Wings | 2001 | real ER clip `Skill2001`: a856_040000 (90 kits); a856_042400: moveset-twinblade-one moveset-twinblade-two staff staff-onehand | client hit windows: 1/8 per kit row | none | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 10/50; no cooldown | none | mv 1.6, stance x1.6, area 3 yd 360 deg |
 | 88 | Spinning Gravity Thrust | 4000 | real ER clip `Skill4000`: a860_040000 (94 kits) | client hit windows: 5 per kit row | none | hit flash 70509 Blue Explosion on each unit struck; no ER effect (effects session) | stock: 17480 CannonImapctDust (Rocket Explosion); no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 3; no cooldown | arcane 70% | mv 1.3, stance x1.6, area 6 yd 30 deg |
 | 89 | Palm Blast | 4010 | real ER clip `Skill4010`: a861_040000 (94 kits) | server lands it (burst at 700 ms) | none (area burst) | none; no ER effect (effects session) | none; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 0; no cooldown | none | mv 1.5, stance x2, counter hit |
 | 90 | Raging Beast | 4060 | real ER clip `Skill4060`: a873_040080 (94 kits) | client hit windows: 1 per kit row | none | hit flash 36599 Bloody Explosion on each unit struck; no ER effect (effects session) | stock: 3134 RendTarget; no ER sound (effects session) | FP 8% max mana +1 +level/5 (charm-cut); kit stamina 15; no cooldown | blood +2 | mv 1.5, stance x1.3 |

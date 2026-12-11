@@ -791,7 +791,7 @@ end
 local POSE_ARTS = {}
 for _, a in ipairs({ 600, 601, 602, 603, 604, 605, 606, 650, 651, 652, 654, 700, 802, 850, 204, 216,
     218, 219, 226, 302, 501, 502, 503, 504, 505, 506, 507, 509, 4010, 4160, 4180, 4190, 5050,
-    800, 801, 4130, 2000, 2001 }) do POSE_ARTS[a] = true end
+    800, 801, 4130 }) do POSE_ARTS[a] = true end  -- 2000 and 2001 hit since the DLC pack (1851f581c)
 for id = 1, #W.SKILLS do
     local s = W.SKILLS[id]
     local first = tonumber((W.skill_clips(id) or ""):match("^Skill(%d+)"))

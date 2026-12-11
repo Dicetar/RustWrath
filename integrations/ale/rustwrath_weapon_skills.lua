@@ -579,8 +579,6 @@ W.SKILL_ARTS = {
     -- step, Ashes with no clip in the game's packs): the closest Ash that has one. The bullet Ashes
     -- play their own clip; W.MISSILES lands them.
     [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
-    [86] = 111, -- Dryleaf Whirlwind: Spinning Strikes
-    [87] = 4150, -- Aspects of the Crucible: Wings: Savage Lion's Claw, the leap
 }
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the

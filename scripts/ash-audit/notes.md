@@ -38,8 +38,8 @@
   - Flame Slash, Bloodletting and Venom Sweep play another Ash by design; their own Ashes hit too.
   - Raptor of the Mists (802): no clip has an attack event (the plunge is not a melee hit in ER's
     data), so it keeps Storm Assault's clip.
-  - Dryleaf Whirlwind (2000) and Wings (2001) are extracted from the DLC pack (1851f581c). They
-    keep their borrow until the kits are imported again, then the borrow comes out.
+  - Dryleaf Whirlwind (2000) and Wings (2001) come from the DLC pack (1851f581c) and play their
+    own Ash since the kit import on 555eade71.
 - **Effects session:** every "no ER effect" and "no ER sound" cell. The 39 skills with no visual
   at all are mostly physical Ashes; ER draws theirs with FXR trails.
 
