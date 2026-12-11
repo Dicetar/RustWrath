@@ -18,6 +18,8 @@
 //! sounds.txt   sound <event> <tree>                  (media <id> <dB> <cents lo> <cents hi>),
 //!                                                    (random ...), (all ...)
 //! dummies.txt  dmy <id> <bone|-> <x> <y> <z>         model space: +x left, +y up, -z forward
+//! spells.txt   spell <name> <bullet> magic=<id> charged=<bullet> fire=<fx> se=<a,b> hit_se=<a>
+//!                                                    a catalyst's or wand's bolt (`SpellRow`)
 //! ```
 
 use std::collections::HashMap;
@@ -505,6 +507,57 @@ pub(crate) fn parse_dummies(text: &str) -> HashMap<i32, Dummy> {
     out
 }
 
+benilla_app::live_state! {
+    /// A spell the catalyst or a wand casts as (MagicParam): the bullet its bolt flies, its
+    /// charged bolt's (-1 none), the effect at the hand as it leaves (-1 none), and the sound
+    /// events of its launch and its impact.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct SpellRow {
+        pub name: String,
+        pub bullet: i32,
+        pub charged: i32,
+        pub fire: i32,
+        pub launch_sounds: Vec<String>,
+        pub hit_sounds: Vec<String>,
+    }
+}
+
+/// `spells.txt`: `spell <name> <bullet> magic=<id> charged=<bullet> fire=<fx> se=<a,b> hit_se=<a>`
+/// (`-` for no sounds).
+pub(crate) fn parse_spells(text: &str) -> Vec<SpellRow> {
+    let list = |v: Option<&&str>| -> Vec<String> {
+        v.filter(|v| **v != "-")
+            .map(|v| {
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for line in lines(text) {
+        let mut f = line.split_whitespace();
+        if f.next() != Some("spell") {
+            continue;
+        }
+        let (Some(name), Some(bullet)) = (f.next(), num::<i32>(f.next())) else {
+            continue;
+        };
+        let p = pairs(f);
+        let int = |k: &str| p.get(k).and_then(|v| v.parse().ok()).unwrap_or(-1);
+        out.push(SpellRow {
+            name: name.to_owned(),
+            bullet,
+            charged: int("charged"),
+            fire: int("fire"),
+            launch_sounds: list(p.get("se")),
+            hit_sounds: list(p.get("hit_se")),
+        });
+    }
+    out
+}
+
 impl SoundTree {
     /// The recordings to play now, `(id, dB, cents)`: one child of a random node (`pick` in
     /// `0..1` chooses it), every child of an all node.
@@ -595,6 +648,23 @@ mod tests {
             }
         );
         assert_eq!(cues["a650_040000"].len(), 1);
+    }
+
+    #[test]
+    fn spells_read_their_bullet_effects_and_sounds() {
+        let spells = parse_spells(
+            "# header\nspell glintstone_pebble 10400000 magic=4000 charged=10400099 fire=523001 \
+             se=s000523004 hit_se=-\nspell heal 10642100 magic=6421 charged=-1 fire=525001 se=- \
+             hit_se=-\nspell broken\n",
+        );
+        assert_eq!(spells.len(), 2);
+        assert_eq!(spells[0].name, "glintstone_pebble");
+        assert_eq!(spells[0].bullet, 10400000);
+        assert_eq!(spells[0].charged, 10400099);
+        assert_eq!(spells[0].fire, 523001);
+        assert_eq!(spells[0].launch_sounds, vec!["s000523004".to_owned()]);
+        assert!(spells[0].hit_sounds.is_empty());
+        assert_eq!(spells[1].charged, -1);
     }
 
     #[test]

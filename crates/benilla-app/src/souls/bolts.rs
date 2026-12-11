@@ -422,6 +422,12 @@ const SPELL_AUTO_SHOT: u32 = 75;
 const SPELL_SHOOT: u32 = 3018;
 /// Wand Shoot, the stock wand spell.
 pub const SPELL_WAND_SHOOT: u32 = 5019;
+/// Live-store name of "the Elden Ring effects fly the Souls player's wand and catalyst bolts"
+/// (`bool`; owner, 2026-12-11: the stock wand bolt is "stupid"): `benilla-souls`' `er_fx` sets
+/// it while its bake has the spells' bullets, and flies each bolt as its Elden Ring spell along
+/// the flight here. [`fly_wand_bolt`] and [`fly_spell_bolt`] then fly their missile unseen: it
+/// still lands, hands off and sounds as before.
+pub const ER_FX_BOLTS: &str = "souls.er_fx.bolts";
 /// Live-store name of the clip the Souls mode's last wand bolt was cast with (`u16`, an
 /// `AnimationData.dbc` id; 0 for none): [`fly_wand_bolt`] writes it, and the clip is paced and
 /// watched as a draw's fire clip is ([`is_shot_clip`]).
@@ -966,7 +972,7 @@ pub fn fly_spell_bolt(
             caster: shooter,
             // The flight's token: the flight names the impact (the spell's own).
             spell_id: token,
-            path: look.path,
+            path: look.path.filter(|_| !crate::live::var(ER_FX_BOLTS, false)),
             ammo_display_id: None,
             dest_tag: look.dest_tag,
             speed,
@@ -1072,7 +1078,10 @@ pub fn fly_wand_bolt(
             // Shoot's id resolves the impact kit through the wand's visual; an unguided
             // flight's token rides here instead, and the flight names the impact.
             spell_id: if token == 0 { SPELL_WAND_SHOOT } else { token },
-            path: look.as_ref().and_then(|look| look.model.clone()),
+            path: look
+                .as_ref()
+                .and_then(|look| look.model.clone())
+                .filter(|_| !crate::live::var(ER_FX_BOLTS, false)),
             ammo_display_id: None,
             dest_tag: look.as_ref().and_then(|look| look.dest_tag),
             speed,
