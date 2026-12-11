@@ -69,8 +69,8 @@ use crate::combat_profiles::CombatProfiles;
 // `souls_seam` re-exports.
 use benilla_app::souls_seam::{
     aura_visual, bindings, camera_shake, combat_kit, combat_mode, combat_playback, combat_profiles,
-    creature_anim, entities, items, names, net, player, query_cache, rw_souls, target, ui_script,
-    vplates,
+    creature_anim, cvars, entities, items, names, net, player, query_cache, rw_souls, target,
+    ui_script, vplates,
 };
 use benilla_app::{client_state, live, local_state};
 
@@ -162,6 +162,9 @@ fn combat_pass(world: &mut World) {
     live::run(world, targets::hold_clip);
     live::run(world, hud::drive_hud);
     live::run(world, hud::drive_load_meter);
+    // The stamina bar's place and size: the interface's CVars, then the quads moved to them.
+    hud::read_stamina_place(world);
+    live::run(world, hud::place_stamina);
     // The server-described effects: in any combat mode, they are the world's.
     live::run(world, sfx::receive);
     live::run(world, sfx::draw);

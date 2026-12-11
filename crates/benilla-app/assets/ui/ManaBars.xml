@@ -102,4 +102,216 @@
         end)
         install()
     ]]></Script>
+    <!--
+        The Souls stamina bar's place and size (owner, 2026-12-11: "add an option to resize and
+        move ER stamina bar"). The bar is the host's (crates/benilla-souls/src/hud.rs), which reads
+        these CVars every frame, so a change shows at once and is saved in config.toml:
+          rwUi_stamina_x      the bar's centre, share of the screen's width (-1: the centre)
+          rwUi_stamina_y      its bottom edge, share of the screen's height (-1: 172 px up)
+          rwUi_stamina_scale  0.5 .. 3, every size and gap of the group (mana line, chips, meters)
+          rwUi_stamina_unlock 1 while the mover is up; back to 0 at every load
+        The mover: a gold box over the bar; drag it to move the bar, mouse wheel to resize
+        (Shift for fine steps), right-click to lock. /rwstamina unlock | lock | scale <n> | reset.
+        RustWrathStamina_Unlock(on), RustWrathStamina_SetScale(n) and RustWrathStamina_Reset()
+        are for the options window.
+    -->
+    <Script><![CDATA[
+        if not RegisterCVar or not SetCVar or not GetCVar then
+            return
+        end
+        local X, Y, SCALE, UNLOCK =
+            "rwUi_stamina_x", "rwUi_stamina_y", "rwUi_stamina_scale", "rwUi_stamina_unlock"
+        -- The host's bar at scale 1, in its pixels (hud.rs BAR_WIDTH, BAR_HEIGHT, BAR_BOTTOM).
+        local BAR_W, BAR_H, BAR_BOTTOM = 320, 10, 172
+        local SCALE_MIN, SCALE_MAX = 0.5, 3
+        RegisterCVar(X, "-1")
+        RegisterCVar(Y, "-1")
+        RegisterCVar(SCALE, "1")
+        RegisterCVar(UNLOCK, "0")
+        SetCVar(UNLOCK, "0")
+
+        local function number(name, default)
+            return tonumber(GetCVar(name)) or default
+        end
+
+        -- Interface units per host pixel: the screen's height in units over the window's in
+        -- pixels. Without a resolution to read, one.
+        local function units_per_px()
+            local height
+            if GetScreenResolutions and GetCurrentResolution then
+                local list = { GetScreenResolutions() }
+                local text = list[GetCurrentResolution()]
+                if text then
+                    height = tonumber(string.match(text, "%d+x(%d+)"))
+                end
+            end
+            if not height or height <= 0 then
+                return 1
+            end
+            return GetScreenHeight() / height
+        end
+
+        local function scale()
+            local s = number(SCALE, 1)
+            if s < SCALE_MIN then
+                return SCALE_MIN
+            elseif s > SCALE_MAX then
+                return SCALE_MAX
+            end
+            return s
+        end
+
+        -- The bar's centre and bottom edge, shares of the screen, the stock place resolved.
+        local function place()
+            local x, y = number(X, -1), number(Y, -1)
+            if x < 0 then
+                x = 0.5
+            end
+            if y < 0 then
+                y = BAR_BOTTOM * units_per_px() / GetScreenHeight()
+            end
+            return x, y
+        end
+
+        -- The bar's centre and bottom edge in interface units, and units per host pixel at the
+        -- bar's scale: for what sits beside the bar (the spell slot, SpellSlots.xml).
+        function RustWrathStamina_Place()
+            local x, y = place()
+            return x * GetScreenWidth(), y * GetScreenHeight(), units_per_px() * scale()
+        end
+
+        local mover = CreateFrame("Frame", "RustWrathStaminaMover", UIParent)
+        mover:SetFrameStrata("DIALOG")
+        mover:SetMovable(true)
+        mover:SetClampedToScreen(true)
+        mover:EnableMouse(true)
+        mover:EnableMouseWheel(true)
+        mover:RegisterForDrag("LeftButton")
+        local fill = mover:CreateTexture(nil, "BACKGROUND")
+        fill:SetAllPoints(mover)
+        fill:SetTexture(0.95, 0.75, 0.2, 0.35)
+        local label = mover:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        label:SetPoint("BOTTOM", mover, "TOP", 0, 4)
+        mover:Hide()
+
+        -- Put the mover over the bar as the CVars have it.
+        local function seat()
+            local x, y = place()
+            local k = units_per_px() * scale()
+            -- A thin bar is a hard target: the box is at least 16 units tall.
+            local h = math.max(BAR_H * k, 16)
+            mover:SetWidth(BAR_W * k)
+            mover:SetHeight(h)
+            mover:ClearAllPoints()
+            mover:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT",
+                x * GetScreenWidth(), y * GetScreenHeight() - (h - BAR_H * k) / 2)
+            label:SetText(string.format(
+                "Stamina bar: drag to move, wheel to resize (%d%%), right-click to lock",
+                math.floor(scale() * 100 + 0.5)))
+        end
+
+        -- Write the mover's place back as the bar's.
+        local function store()
+            local cx = mover:GetCenter()
+            local bottom = mover:GetBottom()
+            if not cx or not bottom then
+                return
+            end
+            local k = units_per_px() * scale()
+            local h = mover:GetHeight()
+            SetCVar(X, string.format("%.4f", cx / GetScreenWidth()))
+            SetCVar(Y, string.format("%.4f", (bottom + (h - BAR_H * k) / 2) / GetScreenHeight()))
+        end
+
+        local dragging = false
+        mover:SetScript("OnDragStart", function()
+            dragging = true
+            mover:StartMoving()
+        end)
+        mover:SetScript("OnDragStop", function()
+            mover:StopMovingOrSizing()
+            dragging = false
+            store()
+            seat()
+        end)
+        -- While dragging, the bar follows the box.
+        mover:SetScript("OnUpdate", function()
+            if dragging then
+                store()
+            end
+        end)
+
+        function RustWrathStamina_SetScale(n)
+            n = tonumber(n)
+            if not n then
+                return
+            end
+            n = math.max(SCALE_MIN, math.min(SCALE_MAX, n))
+            SetCVar(SCALE, string.format("%.2f", n))
+            if mover:IsShown() then
+                seat()
+            end
+        end
+
+        mover:SetScript("OnMouseWheel", function(_, delta)
+            delta = delta or arg1
+            local step = IsShiftKeyDown and IsShiftKeyDown() and 0.01 or 0.05
+            RustWrathStamina_SetScale(scale() + (delta or 0) * step)
+        end)
+
+        function RustWrathStamina_Unlock(on)
+            if on then
+                SetCVar(UNLOCK, "1")
+                seat()
+                mover:Show()
+            else
+                SetCVar(UNLOCK, "0")
+                dragging = false
+                mover:Hide()
+            end
+        end
+
+        mover:SetScript("OnMouseUp", function(_, button)
+            button = button or arg1
+            if button == "RightButton" then
+                RustWrathStamina_Unlock(false)
+            end
+        end)
+
+        function RustWrathStamina_Reset()
+            SetCVar(X, "-1")
+            SetCVar(Y, "-1")
+            SetCVar(SCALE, "1")
+            if mover:IsShown() then
+                seat()
+            end
+        end
+
+        local function say(text)
+            if DEFAULT_CHAT_FRAME then
+                DEFAULT_CHAT_FRAME:AddMessage("|cffff7f3fStamina bar:|r " .. text)
+            end
+        end
+
+        SLASH_RWSTAMINA1 = "/rwstamina"
+        SlashCmdList["RWSTAMINA"] = function(msg)
+            local verb, arg = string.match(string.lower(msg or ""), "^%s*(%S*)%s*(.-)%s*$")
+            if verb == "unlock" or verb == "move" then
+                RustWrathStamina_Unlock(true)
+                say("unlocked: drag the gold box, wheel to resize, right-click or /rwstamina lock.")
+            elseif verb == "lock" then
+                RustWrathStamina_Unlock(false)
+                say("locked.")
+            elseif verb == "scale" and tonumber(arg) then
+                RustWrathStamina_SetScale(arg)
+                say(string.format("scale %.2f.", scale()))
+            elseif verb == "reset" then
+                RustWrathStamina_Reset()
+                say("back to the stock place and size.")
+            else
+                say(string.format("/rwstamina unlock | lock | scale <%.1f-%d> | reset (now %.2f)",
+                    SCALE_MIN, SCALE_MAX, scale()))
+            end
+        end
+    ]]></Script>
 </Ui>

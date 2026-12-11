@@ -143,6 +143,13 @@ pub(crate) enum SetOutcome {
     Changed,
 }
 
+/// A CVar's applied value as text, for a crate that cannot name [`Cvars`]: the Souls HUD reads
+/// the stamina bar's place and size (`rwUi_stamina_*`, which `ManaBars.xml` registers) by name.
+/// `None` while no row has the name.
+pub fn value_of(world: &World, name: &str) -> Option<String> {
+    world.get_resource::<Cvars>()?.get(name).map(str::to_string)
+}
+
 /// The engine-side CVar table.
 #[derive(Resource)]
 pub(crate) struct Cvars {

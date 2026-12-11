@@ -539,6 +539,196 @@ pub(super) fn spawn_hud(mut commands: Commands) {
     ));
 }
 
+// The stamina bar's place and size --------------------------------------------------------------
+
+/// The CVars the interface registers for the bar (`ManaBars.xml`: its mover, `/rwstamina`, the
+/// options window). Position as shares of the screen, so the interface's units and ours agree
+/// whatever the UI scale; a negative share is the stock place.
+const CVAR_X: &str = "rwUi_stamina_x";
+const CVAR_Y: &str = "rwUi_stamina_y";
+const CVAR_SCALE: &str = "rwUi_stamina_scale";
+const CVAR_UNLOCK: &str = "rwUi_stamina_unlock";
+/// The scale's bounds, as the interface clamps it.
+const SCALE_MIN: f32 = 0.5;
+const SCALE_MAX: f32 = 3.0;
+/// The live store's key for the place [`read_stamina_place`] read this frame.
+const PLACE: &str = "souls.stamina_place";
+
+benilla_app::live_state! {
+    /// Where the stamina bar and the quads around it sit, and how large they are.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) struct StaminaPlace {
+        /// The bar's centre, share of the screen's width from the left; negative: the centre.
+        pub(super) x: f32,
+        /// The bar's bottom edge, share of the screen's height from the bottom; negative:
+        /// [`BAR_BOTTOM`] px.
+        pub(super) y: f32,
+        /// Every size and gap of the group, times this.
+        pub(super) scale: f32,
+        /// The interface's mover is up: the bar shows, full, whatever the mode.
+        pub(super) unlocked: bool,
+    }
+}
+
+impl StaminaPlace {
+    const STOCK: Self = Self {
+        x: -1.0,
+        y: -1.0,
+        scale: 1.0,
+        unlocked: false,
+    };
+
+    /// The anchor every quad of the group is offset from: the bar's bottom centre.
+    fn anchor(&self) -> (Val, Val) {
+        let left = if self.x >= 0.0 {
+            Val::Percent(self.x.min(1.0) * 100.0)
+        } else {
+            Val::Percent(50.0)
+        };
+        let bottom = if self.y >= 0.0 {
+            Val::Percent(self.y.min(1.0) * 100.0)
+        } else {
+            Val::Px(BAR_BOTTOM)
+        };
+        (left, bottom)
+    }
+}
+
+/// A number CVar, or `default` while the interface has not registered it or it does not parse.
+fn cvar_number(world: &World, name: &str, default: f32) -> f32 {
+    crate::cvars::value_of(world, name)
+        .and_then(|text| text.trim().parse::<f32>().ok())
+        .filter(|number| number.is_finite())
+        .unwrap_or(default)
+}
+
+/// Read the bar's place from the interface's CVars into the live store, for [`place_stamina`].
+pub(super) fn read_stamina_place(world: &World) {
+    let place = StaminaPlace {
+        x: cvar_number(world, CVAR_X, -1.0),
+        y: cvar_number(world, CVAR_Y, -1.0),
+        scale: cvar_number(world, CVAR_SCALE, 1.0).clamp(SCALE_MIN, SCALE_MAX),
+        unlocked: cvar_number(world, CVAR_UNLOCK, 0.0) != 0.0,
+    };
+    benilla_app::live::set_var(PLACE, place);
+}
+
+/// A quad of the group, offset `(dx, dy)` px from the bar's bottom centre with size `(w, h)` px,
+/// all at scale 1: written to `node` only where it differs.
+fn set_anchored(node: &mut Mut<Node>, place: &StaminaPlace, [dx, dy, w, h]: [f32; 4]) {
+    let (left, bottom) = place.anchor();
+    let s = place.scale;
+    let margin = UiRect {
+        left: Val::Px(dx * s),
+        bottom: Val::Px(dy * s),
+        ..default()
+    };
+    let (width, height) = (Val::Px(w * s), Val::Px(h * s));
+    if node.left != left
+        || node.bottom != bottom
+        || node.margin != margin
+        || node.width != width
+        || node.height != height
+    {
+        node.left = left;
+        node.bottom = bottom;
+        node.margin = margin;
+        node.width = width;
+        node.height = height;
+    }
+}
+
+/// The skill chip's and the mode chip's lift, so they sit centred on the bar.
+const CHIP_DY: f32 = -(CHIP - BAR_HEIGHT) / 2.0;
+const MANA_DY: f32 = -MANA_GAP - MANA_HEIGHT;
+
+/// Move and size the stamina bar and the quads around it (mana line, mode chip, skill chip, load
+/// meter, eye meter) to the interface's place, and show the bar, full, while its mover is up.
+/// After [`drive_hud`] and [`drive_load_meter`], whose visibility and fill this overrides.
+#[allow(clippy::type_complexity)]
+pub(super) fn place_stamina(
+    mut parts: Query<
+        (&HudPart, &mut Node, &mut Visibility),
+        (Without<SkillChip>, Without<LoadMeter>),
+    >,
+    mut chips: Query<(&SkillChip, &mut Node), (Without<HudPart>, Without<LoadMeter>)>,
+    mut meter: Query<(&LoadMeter, &mut Node), (Without<HudPart>, Without<SkillChip>)>,
+) {
+    let place = benilla_app::live::var(PLACE, StaminaPlace::STOCK);
+    for (part, mut node, mut visibility) in &mut parts {
+        match part {
+            HudPart::Bar => {
+                set_anchored(
+                    &mut node,
+                    &place,
+                    [-BAR_WIDTH / 2.0, 0.0, BAR_WIDTH, BAR_HEIGHT],
+                );
+                if place.unlocked && *visibility != Visibility::Visible {
+                    *visibility = Visibility::Visible;
+                }
+            }
+            HudPart::Fill if place.unlocked => {
+                if node.width != Val::Percent(100.0) {
+                    node.width = Val::Percent(100.0);
+                }
+            }
+            HudPart::Mana => set_anchored(
+                &mut node,
+                &place,
+                [-BAR_WIDTH / 2.0, MANA_DY, BAR_WIDTH, MANA_HEIGHT],
+            ),
+            HudPart::Chip => set_anchored(
+                &mut node,
+                &place,
+                [-BAR_WIDTH / 2.0 - CHIP - 6.0, CHIP_DY, CHIP, CHIP],
+            ),
+            HudPart::Eye => set_anchored(
+                &mut node,
+                &place,
+                [
+                    -EYE_WIDTH / 2.0,
+                    BAR_HEIGHT + EYE_GAP,
+                    EYE_WIDTH,
+                    EYE_HEIGHT,
+                ],
+            ),
+            _ => {}
+        }
+    }
+    for (chip, mut node) in &mut chips {
+        if *chip == SkillChip::Frame {
+            set_anchored(
+                &mut node,
+                &place,
+                [BAR_WIDTH / 2.0 + 6.0, CHIP_DY, CHIP, CHIP],
+            );
+        }
+    }
+    for (part, mut node) in &mut meter {
+        match part {
+            LoadMeter::Track => set_anchored(
+                &mut node,
+                &place,
+                [
+                    -BAR_WIDTH / 2.0,
+                    MANA_DY - LOAD_GAP - LOAD_HEIGHT,
+                    LOAD_WIDTH,
+                    LOAD_HEIGHT,
+                ],
+            ),
+            LoadMeter::Tick => {
+                let top = Val::Px(-LOAD_TICK * place.scale);
+                let height = Val::Px((LOAD_HEIGHT + 2.0 * LOAD_TICK) * place.scale);
+                if node.top != top || node.height != height {
+                    node.top = top;
+                    node.height = height;
+                }
+            }
+            LoadMeter::Fill => {}
+        }
+    }
+}
+
 /// The eye meter's colour for a suspicion: pale, yellow from a look, orange from an
 /// investigation, red when spotted.
 fn eye_fill(suspicion: u8) -> Color {

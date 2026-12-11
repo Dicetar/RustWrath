@@ -121,6 +121,36 @@ fn the_mana_bars_load_without_errors() {
         .filter(|e| e.contains("ManaBars"))
         .collect();
     assert!(errors.is_empty(), "ManaBars script errors: {errors:#?}");
+
+    // The stamina bar's mover: unlock seats it over the stock place, the scale clamps, a reset
+    // goes back to the stock CVars, lock hides it.
+    s.run(
+        "RustWrathStamina_Unlock(true) \
+         RustWrathStamina_SetScale(9) \
+         SCALE_AT = GetCVar('rwUi_stamina_scale') \
+         SHOWN = RustWrathStaminaMover:IsShown() \
+         UNLOCKED = GetCVar('rwUi_stamina_unlock') \
+         RustWrathStamina_Reset() \
+         RustWrathStamina_Unlock(false)",
+    )
+    .unwrap();
+    assert!(s.eval::<bool>("return SHOWN").unwrap(), "the mover shows");
+    assert_eq!(s.eval::<String>("return UNLOCKED").unwrap(), "1");
+    assert_eq!(s.eval::<String>("return SCALE_AT").unwrap(), "3.00");
+    assert_eq!(
+        s.eval::<String>("return GetCVar('rwUi_stamina_x')")
+            .unwrap(),
+        "-1"
+    );
+    assert!(!s
+        .eval::<bool>("return RustWrathStaminaMover:IsShown()")
+        .unwrap());
+    let errors: Vec<String> = s
+        .errors()
+        .into_iter()
+        .filter(|e| e.contains("ManaBars"))
+        .collect();
+    assert!(errors.is_empty(), "stamina mover errors: {errors:#?}");
 }
 
 /// The alchemy window, the Wrath layer's other server-feature window, loads without errors and

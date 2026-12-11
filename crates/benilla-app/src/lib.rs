@@ -264,6 +264,9 @@ pub mod souls_seam {
     pub mod combat_profiles {
         pub use crate::combat_profiles::CombatProfiles;
     }
+    pub mod cvars {
+        pub use crate::cvars::value_of;
+    }
     pub mod creature_anim {
         pub use crate::creature_anim::{
             apply_body_twist, move_flags, ActionAnim, AnimDriver, BodyTwist, CastEvent,
