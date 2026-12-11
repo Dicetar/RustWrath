@@ -13,7 +13,8 @@
 //! the taint came from a function that is still running. A function carries a context when it was
 //! [`tag`]ged at compile (a `RunScript` chunk, an XML handler or a binding body an insecure addon
 //! loaded), or when its chunk is a file or an inline `<Script>` block of a registered insecure
-//! addon (`Interface\AddOns\<Folder>\…`).
+//! addon (`Interface\AddOns\<Folder>\…`). A script slot the client runs resets the context to the
+//! slot's own (`0x7026ad`), so the scan stops at a running slot's function ([`enter_slot`]).
 //!
 //! Not modelled, each a refusal the stack scan can miss or make:
 //! - a tainted value that is data (a string, table or number read from an addon's global and used
@@ -24,8 +25,6 @@
 //!   is off the stack;
 //! - `SetScript` stamping the slot with the caller's context (`0x774a05`);
 //! - a value copied under an addon context being restamped with it (`0x6f3c73`);
-//! - the reset a script slot's own run does to the context (`0x7026ad`), so a stock handler an
-//!   addon's call fires in place still reads as tainted;
 //! - the rule that a binding body starts clean (`0x4b7aee`) is kept by `execute_binding` running
 //!   only from Rust at the top of the stack (`bindings.rs:632`, `:647`), which the scan relies on;
 //! - an event the app fires after the input event that caused it has returned runs with no input
@@ -113,15 +112,68 @@ fn addon_of_chunk(model: &Model, source: &str) -> Option<String> {
     (row.security != super::AddonSecurity::Secure).then(|| row.name.clone())
 }
 
+/// The registry table of the functions running as a script slot now, function → depth.
+const REG_RUNNING_SLOTS: &str = "__benilla_running_slots";
+
+/// A script slot's run, from [`enter_slot`] until it drops: while it lives, [`current`] stops its
+/// scan at the slot's function.
+pub(crate) struct SlotRun<'a> {
+    lua: &'a Lua,
+    func: Function,
+}
+
+/// Mark `func` as a script slot the client is running, the reference's reset of the context word
+/// to the slot's own as it runs one (`0x7026ad`): a stock handler that an addon's `SetAttribute`,
+/// `Show` or `Click` fires in place runs as the client's code, not as the addon's. Without it,
+/// Bartender's state drivers set `state-vis` under Bartender's context, the stock handle lookup
+/// (`RestrictedFrames.lua`, which makes a handle only while `issecure()`) refused the bar's
+/// handle, and `_onstate-vis` could never hide it.
+pub(crate) fn enter_slot<'a>(lua: &'a Lua, func: &Function) -> SlotRun<'a> {
+    if let Ok(slots) = running_slots(lua) {
+        let depth = slots.raw_get::<i64>(func.clone()).unwrap_or(0);
+        let _ = slots.raw_set(func.clone(), depth + 1);
+    }
+    SlotRun {
+        lua,
+        func: func.clone(),
+    }
+}
+
+impl Drop for SlotRun<'_> {
+    fn drop(&mut self) {
+        if let Ok(slots) = running_slots(self.lua) {
+            let depth = slots.raw_get::<i64>(self.func.clone()).unwrap_or(0);
+            let next = if depth > 1 {
+                Value::Integer(depth - 1)
+            } else {
+                Value::Nil
+            };
+            let _ = slots.raw_set(self.func.clone(), next);
+        }
+    }
+}
+
+fn running_slots(lua: &Lua) -> mlua::Result<Table> {
+    if let Ok(slots) = lua.named_registry_value::<Table>(REG_RUNNING_SLOTS) {
+        return Ok(slots);
+    }
+    let slots = lua.create_table()?;
+    lua.set_named_registry_value(REG_RUNNING_SLOTS, slots.clone())?;
+    Ok(slots)
+}
+
 /// The context word the running call carries: the innermost Lua frame's, [`Context::Client`] when
-/// none is tagged.
+/// none is tagged. A running script slot ([`enter_slot`]) ends the scan with its own context: what
+/// called the code that fired it does not reach past it.
 pub(crate) fn current(lua: &Lua) -> Context {
     let tags: Option<Table> = lua.named_registry_value(REG_FN_CONTEXT).ok();
+    let slots: Option<Table> = lua.named_registry_value(REG_RUNNING_SLOTS).ok();
     let mut level = 0;
     loop {
         let frame = lua.inspect_stack(level, |debug| {
+            let function = debug.function();
             if let Some(tags) = &tags {
-                match tags.raw_get::<Value>(debug.function()) {
+                match tags.raw_get::<Value>(function.clone()) {
                     Ok(Value::Integer(_)) => return Some(Context::Macro),
                     Ok(Value::String(name)) => {
                         return Some(Context::Addon(name.to_string_lossy()));
@@ -130,8 +182,16 @@ pub(crate) fn current(lua: &Lua) -> Context {
                 }
             }
             let source = debug.source().source;
-            let model = lua.app_data_ref::<Model>()?;
-            addon_of_chunk(&model, source.as_deref()?).map(Context::Addon)
+            let own = lua
+                .app_data_ref::<Model>()
+                .and_then(|model| addon_of_chunk(&model, source.as_deref()?));
+            if let Some(name) = own {
+                return Some(Context::Addon(name));
+            }
+            let slot = slots
+                .as_ref()
+                .is_some_and(|s| !matches!(s.raw_get::<Value>(function), Ok(Value::Nil) | Err(_)));
+            slot.then_some(Context::Client)
         });
         match frame {
             None => return Context::Client,

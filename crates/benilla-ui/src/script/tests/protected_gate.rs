@@ -677,3 +677,33 @@ fn spell_target_and_reload_verbs_pass_tainted_code_inside_each_input_event() {
         }
     });
 }
+
+/// A script slot runs under its own context, not its caller's (`0x7026ad`): the client's own
+/// handler that an addon's `SetAttribute` fires in place is the client's code, refused silently
+/// outside an input event, while an addon function that handler calls is still the addon's. This
+/// is what lets a stock secure handler build a frame handle for Bartender's state drivers.
+#[test]
+fn a_handler_an_addons_call_fires_runs_as_its_own_code() {
+    let mut s = walker(AddonSecurity::Insecure);
+    s.run(
+        r#"
+        local f = CreateFrame("Frame", "SlotFrame")
+        f:SetScript("OnAttributeChanged", function(self, name)
+            if name == "own" then MoveForwardStart() end
+            if name == "call" then Walker_Call(function() MoveForwardStart() end) end
+        end)
+        "#,
+    )
+    .unwrap();
+    s.run(r#"Walker_Call(function() SlotFrame:SetAttribute("own", 1) end)"#)
+        .unwrap();
+    assert!(
+        events(&s).is_empty(),
+        "the slot is the client's: {:?}",
+        events(&s)
+    );
+    s.run(r#"Walker_Call(function() SlotFrame:SetAttribute("call", 1) end)"#)
+        .unwrap();
+    assert_eq!(events(&s), ["ADDON_ACTION_FORBIDDEN:Walker"]);
+    assert!(s.take_binding_input().is_empty());
+}
