@@ -2111,13 +2111,13 @@ pub(super) fn stuck_arrows(
                 |(lo, hi), p| (lo.min(*p), hi.max(*p)),
             );
             let centre = (lo + hi) * 0.5;
-            let (back, front) = world.iter().fold(
-                (f32::INFINITY, f32::NEG_INFINITY),
-                |(back, front), p| {
-                    let along = (*p - centre).dot(dir);
-                    (back.min(along), front.max(along))
-                },
-            );
+            let (back, front) =
+                world
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(back, front), p| {
+                        let along = (*p - centre).dot(dir);
+                        (back.min(along), front.max(along))
+                    });
             (centre + dir * front, front - back)
         } else {
             (tf.translation + dir * tip, length)
@@ -2519,16 +2519,30 @@ mod tests {
         ];
         let flesh = 0.15;
         // Led a yard before the chest, flying down -Z: it enters the chest's front.
-        let (bone, entry) =
-            body_surface(Vec3::new(0.0, 0.8, 1.0), Vec3::NEG_Z, segments.into_iter(), flesh)
-                .expect("a bone");
+        let (bone, entry) = body_surface(
+            Vec3::new(0.0, 0.8, 1.0),
+            Vec3::NEG_Z,
+            segments.into_iter(),
+            flesh,
+        )
+        .expect("a bone");
         assert_eq!(bone, 1, "the spine is on its line");
-        assert!(entry.distance(Vec3::new(0.0, 0.8, flesh)) < 1e-4, "{entry:?}");
+        assert!(
+            entry.distance(Vec3::new(0.0, 0.8, flesh)) < 1e-4,
+            "{entry:?}"
+        );
         // Passing a yard to the side of the spine: drawn in onto its side.
-        let (_, entry) =
-            body_surface(Vec3::new(-1.0, 0.5, 0.0), Vec3::NEG_Z, segments.into_iter(), flesh)
-                .expect("a bone");
-        assert!(entry.distance(Vec3::new(-flesh, 0.5, 0.0)) < 1e-4, "{entry:?}");
+        let (_, entry) = body_surface(
+            Vec3::new(-1.0, 0.5, 0.0),
+            Vec3::NEG_Z,
+            segments.into_iter(),
+            flesh,
+        )
+        .expect("a bone");
+        assert!(
+            entry.distance(Vec3::new(-flesh, 0.5, 0.0)) < 1e-4,
+            "{entry:?}"
+        );
         assert_eq!(
             body_surface(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty(), flesh),
             None
