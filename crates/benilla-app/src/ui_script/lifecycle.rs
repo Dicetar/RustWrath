@@ -627,6 +627,10 @@ fn load_ingame_ui_seated_with(
     }
     match prepared {
         Some(script) => {
+            // A reload's candidate is a new in-game VM: bind the multiclass host to it, as the
+            // entry VM is in `mint_entry_vm`. Without it the reloaded UI has no
+            // `MulticlassPoll`, and the old VM's teardown already detached the bridge.
+            attach_multiclass(world, &script);
             world.insert_non_send_resource(script);
         }
         None => mint_entry_vm(world),

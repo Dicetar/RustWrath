@@ -12,7 +12,48 @@ use benilla_ui::script::{MulticlassHost, UiScript, VmKind};
 use bevy::prelude::*;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
-const PUSH_CAPACITY: usize = 16;
+const PUSH_CAPACITY: usize = 64;
+
+/// Unsolicited WMC1 operations that carry a complete state snapshot: only the newest one
+/// means anything, so a queued older copy is replaced in place. MassacreState (6) and the
+/// Hunt state (8, `MulticlassHunt.cpp::SendHunt`). BonusXpState (7) is not one of them: it
+/// carries a one-shot jackpot notification that a later snapshot would erase.
+const SNAPSHOT_PUSHES: [u16; 2] = [6, 8];
+
+#[derive(Debug, PartialEq, Eq)]
+enum PushAdmission {
+    Queued,
+    Replaced,
+    /// The queue was full; the oldest queued push (its operation here) was dropped for room.
+    DroppedOldest(u16),
+}
+
+fn push_operation(bytes: &[u8]) -> u16 {
+    bytes
+        .get(6..8)
+        .map_or(0, |op| u16::from_le_bytes([op[0], op[1]]))
+}
+
+/// Queue one validated push. Bounded, and never an error: a session must outlive its UI.
+fn admit_push(pushes: &mut VecDeque<Vec<u8>>, operation: u16, bytes: &[u8]) -> PushAdmission {
+    if SNAPSHOT_PUSHES.contains(&operation) {
+        if let Some(queued) = pushes
+            .iter_mut()
+            .find(|queued| push_operation(queued) == operation)
+        {
+            *queued = bytes.to_vec();
+            return PushAdmission::Replaced;
+        }
+    }
+    let admission = if pushes.len() >= PUSH_CAPACITY {
+        let dropped = pushes.pop_front().map_or(0, |old| push_operation(&old));
+        PushAdmission::DroppedOldest(dropped)
+    } else {
+        PushAdmission::Queued
+    };
+    pushes.push_back(bytes.to_vec());
+    admission
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
@@ -298,7 +339,17 @@ impl Connection {
         send(wire::CLIENT_OPCODE, &packet)
     }
 
+    /// One `0x51A` packet from the world socket. WMC1 is an optional addon extension: a reply it
+    /// cannot use (malformed envelope, a receipt it cannot read) is dropped and logged here, never
+    /// returned to the world session, whose `?` would end the character's game over it.
     pub(crate) fn receive(&self, bytes: &[u8]) -> anyhow::Result<()> {
+        if let Err(error) = self.admit(bytes) {
+            warn!("multiclass: dropped a {}-byte reply: {error:#}", bytes.len());
+        }
+        Ok(())
+    }
+
+    fn admit(&self, bytes: &[u8]) -> anyhow::Result<()> {
         let header = wire::ReplyHeader::decode(bytes)
             .ok_or_else(|| anyhow::anyhow!("invalid WMC1 v3 reply envelope"))?;
         let mut state = self
@@ -314,13 +365,18 @@ impl Connection {
             if !matches!(state.scope, Scope::World(_)) {
                 return Ok(());
             }
-            // BonusXpState includes a one-shot jackpot notification: it is not safe to
-            // coalesce blindly. Overload ends this session through its normal recovery path.
-            anyhow::ensure!(
-                state.pushes.len() < PUSH_CAPACITY,
-                "multiclass push queue overloaded"
-            );
-            state.pushes.push_back(bytes.to_vec());
+            // Pushes wait for the Lua consumer, which polls only while an in-game VM runs.
+            // A slow or missing consumer must never end the world session: that left a
+            // character with a running Hunt contract (one push a second) in a dead world
+            // after any 16-second polling gap (entry UI load, loading screen, /reload).
+            if let PushAdmission::DroppedOldest(dropped) =
+                admit_push(&mut state.pushes, header.operation, bytes)
+            {
+                warn!(
+                    "multiclass: push queue full ({PUSH_CAPACITY}); dropped the oldest op={dropped}; \
+                     is the in-game consumer polling?"
+                );
+            }
             return Ok(());
         }
         let matches = state.pending.as_ref().is_some_and(|pending| {
@@ -438,5 +494,66 @@ pub(crate) fn load_glue(script: &UiScript) {
             script.report_load_failure(&message);
             error!("{message}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push(operation: u16, tag: u8) -> Vec<u8> {
+        let mut bytes = b"WMC1".to_vec();
+        bytes.extend_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&operation.to_le_bytes());
+        bytes.extend_from_slice(&[0; 8]);
+        bytes.push(tag);
+        bytes
+    }
+
+    #[test]
+    fn hunt_snapshots_coalesce_to_the_newest() {
+        // A running Hunt contract pushes op 8 about once a second; a long UI gap queues one.
+        let mut pushes = VecDeque::new();
+        assert_eq!(admit_push(&mut pushes, 7, &push(7, 0)), PushAdmission::Queued);
+        assert_eq!(admit_push(&mut pushes, 8, &push(8, 1)), PushAdmission::Queued);
+        for tag in 2..200 {
+            assert_eq!(admit_push(&mut pushes, 8, &push(8, tag)), PushAdmission::Replaced);
+        }
+        assert_eq!(pushes.len(), 2);
+        assert_eq!(pushes[0], push(7, 0));
+        assert_eq!(pushes[1], push(8, 199));
+    }
+
+    #[test]
+    fn bonus_xp_is_never_coalesced_and_overflow_drops_oldest() {
+        let mut pushes = VecDeque::new();
+        for tag in 0..PUSH_CAPACITY as u8 {
+            assert_eq!(admit_push(&mut pushes, 7, &push(7, tag)), PushAdmission::Queued);
+        }
+        assert_eq!(
+            admit_push(&mut pushes, 7, &push(7, 200)),
+            PushAdmission::DroppedOldest(7)
+        );
+        assert_eq!(pushes.len(), PUSH_CAPACITY);
+        assert_eq!(pushes.front(), Some(&push(7, 1)));
+        assert_eq!(pushes.back(), Some(&push(7, 200)));
+    }
+
+    #[test]
+    fn a_full_push_queue_never_ends_the_session() {
+        let bridge = MulticlassBridge::default();
+        let connection = bridge.connect();
+        connection.world(Phase::InWorld, 1);
+        let mut hunt = push(8, 1);
+        hunt.truncate(14);
+        hunt.extend_from_slice(&1u16.to_le_bytes()); // count 1
+        hunt.push(1); // body
+        for _ in 0..1000 {
+            connection.receive(&hunt).expect("a push never fails the session");
+        }
+        assert_eq!(bridge.0.lock().unwrap().pushes.len(), 1);
+        connection
+            .receive(b"not a WMC1 reply")
+            .expect("a malformed extension reply never fails the session");
     }
 }

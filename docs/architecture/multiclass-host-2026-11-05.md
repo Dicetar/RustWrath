@@ -91,7 +91,7 @@ flowchart LR
 ```
 
 - One request may be outstanding, matching both installed callers. One reserved
-  receipt cannot be displaced by pushes. A separate FIFO holds at most 16 pushes;
+  receipt cannot be displaced by pushes. A separate FIFO holds at most 64 pushes;
   each is at most 4096 bytes. A full receipt slot refuses another request.
 - Admission 1 means queued, not sent or committed. Dispatch marks work in flight
   under the mutex, then releases it before IO. A concurrent VM retirement after
@@ -116,11 +116,18 @@ flowchart LR
   class presentation may retain its already confirmed mask within the same
   connection, but another connection starts empty.
 - First-login pushes can wait for the world VM. VM/world retirement clears old
-  queued work. Bonus-XP packets contain one-shot notification data, so overload
-  fails the session through the existing terminal path instead of coalescing them
-  or silently dropping packets. Queue adequacy during real UI load remains a gate.
-- Malformed envelopes, malformed authoritative preview/talent snapshots, socket
-  failure or push overflow terminate this opted-in session. Stale, valid replies
+  queued work. A `/reload` VM is attached like the entry VM, so it keeps
+  `MulticlassPoll`. Massacre (6) and Hunt (8) pushes are full-state snapshots: a
+  newer one replaces the queued copy. Bonus-XP (7) carries one-shot notification
+  data and is never coalesced. A full queue drops its oldest push with a
+  `multiclass:` warning; it never ends the session.
+- Until 2026-12-11 overflow ended the world session. A running Hunt contract pushes
+  op 8 about once a second, so any 16-second polling gap (entry UI load, loading
+  screen, or a `/reload`, which also left the new VM unattached) dropped the
+  character into a reconnecting, empty world: level 0, no model, Release Spirit.
+- WMC1 is an optional extension: malformed envelopes and malformed authoritative
+  preview/talent snapshots are dropped with a `multiclass:` warning, never returned
+  to the world session. Socket failure still ends it. Stale, valid replies
   are ignored with a diagnostic. No optimistic progression is written locally.
 - Logs use `multiclass:` with operation, wire ID, VM/scope, dispatch, receipt,
   timeout and retirement. Request/reply correlation is at debug level; mutation
