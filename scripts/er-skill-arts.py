@@ -57,6 +57,34 @@ def catalogue_arts(path=CATALOGUE):
     return sorted(arts)
 
 
+def missile_arts(path=CATALOGUE):
+    """The arts only projectile skills play (`W.MISSILES`; a skill plays its `W.SKILL_ARTS` pick,
+    else its `er_art`). The server lands their projectile, so their press is the cast that fires
+    it (40000), hit or not: Glintblade Phalanx's blades and Glintstone Pebble's bolt are cued
+    there, and 40010 is the follow-up strike. An art a melee skill also plays keeps the press that
+    hits (Flaming Strike's 214)."""
+    text = path.read_text(encoding="utf-8")
+    own = {
+        int(skill): int(art)
+        for skill, art in re.findall(
+            r"^\s*\[(\d+)\]\s*=\s*\{\s*key\s*=.*?\ber_art\s*=\s*(\d+)", text, re.M
+        )
+    }
+    picks = re.search(r"W\.SKILL_ARTS\s*=\s*\{(.*?)\n\}", text, re.S)
+    if picks:
+        own.update(
+            (int(skill), int(art))
+            for skill, art in re.findall(r"\[(\d+)\]\s*=\s*(\d+)", picks.group(1))
+            if int(skill) in own
+        )
+    block = re.search(r"W\.MISSILES\s*=\s*\{(.*?)\n\}", text, re.S)
+    missiles = set()
+    if block:
+        missiles = {int(skill) for skill in re.findall(r"\[(\d+)\]\s*=\s*\{", block.group(1))}
+    melee = {art for skill, art in own.items() if skill not in missiles}
+    return {art for skill, art in own.items() if skill in missiles} - melee
+
+
 # SwordArtsParam's swordArtsTypeNew (u16): an art's TAE file is a(600 + it), with 40xxx ids
 # (docs/superpowers/specs/2026-12-10-ash-of-war-tae-list.md). a(100 + it) is not an Ash: it holds a
 # weapon moveset's light and heavy attacks.
@@ -97,6 +125,11 @@ STEP = [
 ]
 STRIKE = [
     (PRESS, (40000, 40010), True),
+    (FOLLOW, (40010, 40001, 40020), True),
+]
+# A projectile Ash's (`missile_arts`): the press is the cast, 40000, with or without a hit.
+MISSILE = [
+    (PRESS, (40000, 40010), False),
     (FOLLOW, (40010, 40001, 40020), True),
 ]
 
@@ -142,6 +175,7 @@ def art_files(src, rows):
     """art -> (TAE file, layout) for every catalogue art whose a(600 + t) has any clip of its
     layout. The others are left out."""
     out = {}
+    missiles = missile_arts()
     for art in catalogue_arts():
         row = rows.get(art)
         if row is None:
@@ -152,6 +186,8 @@ def art_files(src, rows):
             layout = STANCE
         elif playable(src, file, 40080) and not playable(src, file, 40000):
             layout = STEP
+        elif art in missiles:
+            layout = MISSILE
         else:
             layout = STRIKE
         if any(playable(src, file, base) for _step, bases, _hit in layout for base in bases):

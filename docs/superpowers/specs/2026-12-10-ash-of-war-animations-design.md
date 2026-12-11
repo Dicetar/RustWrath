@@ -108,6 +108,11 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
      from the TAE. A kit file without the skill table keeps `authored_parry`, and the client
      plays the rig's `Parry1H`. Skill 59 (the Parry Ash) sends `clip = "Parry"`, so both keys
      play this row.
+   - An art that only projectile skills play (`W.MISSILES`, through `W.SKILL_ARTS` or
+     `er_art`) presses with its cast, 40000, hit or not, and keeps 40010 as its follow-up
+     (`missile_arts`, layout `MISSILE`). Glintblade Phalanx 200 and Glintstone Pebble 203 cue
+     their bullets in 40000; before this, their press was the 40010 strike, so no blades flew.
+     Flaming Strike 214 is shared with melee skills and keeps its hitting 40010.
    - Some projectile Ashes' strikes charge no stamina in their own rows: Sacred Blade 201, Storm
      Blade 210, Vacuum Slice 220, Sacred Ring of Light 222, Blood Blade 224, and the mists 227
      and 228. The importer gives the first hit of such a strike the weapon's `Heavy1` cost.
@@ -136,16 +141,16 @@ game's own timing, root motion and hit windows, posed on our rig by the existing
 The picks for the first 13 skills, which had borrowed clips. Skills 14 and up each play their own
 `er_art` ([the catalogue](2026-12-10-ash-of-war-catalogue.md)). Names come from WitchyBND's
 Paramdex, through that session's `er-ashes.json`. Measured on the owner's files:
-- all 95 arts are extracted, giving 7,436 steps (both grips). 2000 and 2001 (Dryleaf Whirlwind's
+- all 95 arts are extracted, giving 7,540 steps (both grips). 2000 and 2001 (Dryleaf Whirlwind's
   a858, Wings of the Crucible's a856) have their clips in c0000_dlc01. The donor does not read
-  that pack, so `SKILL_PACKS` adds it. Both presses hit; the bake has 1,701 clips;
+  that pack, so `SKILL_PACKS` adds it. Both presses hit; the bake has 1,703 clips;
 - 57 arts (59 with the two DLC01 Ashes) have a press with a hit, and 36 are poses (bullets, buffs, parries and steps without
   a hit). The 6 stances (110, 111, 114, 115, 4110, 4120) carry `Enter`, `Hold` and `Follow`,
   and 18 strikes carry a `Follow`;
 - `extracted.rs` grows from 3.2 MB to 24.3 MB, and the extract takes about 80 s;
 - every press hits within 2.17 s (the slowest is 653; `K.SKILL_HIT_WINDOW_MS` is 3 s);
 - every hitting step reaches all 26 weapons. Loretta's Slash (118) gets there through the Short
-  Spear's row (decision 3). There are 7,436 steps, and the extract prints no "no behaviour row".
+  Spear's row (decision 3). There are 7,540 steps, and the extract prints no "no behaviour row".
 
 Ground Slam (506) does its damage through bullets and has no attack event, so 12 Earthshaker
 plays Earthshaker (212) instead (a9e86befb).
