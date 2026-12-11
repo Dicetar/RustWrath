@@ -618,10 +618,11 @@
             { key = "repaint", default = 1, label = "Repaint the stock windows in the kit's colours" },
             { key = "stock_options", default = 0, label = "Use the stock options window" },
             { key = "stock_character", default = 0, label = "Use the stock character window" },
+            { key = "stock_petbar", default = 0, label = "Use the stock pet bar" },
             { key = "stock_option_pages", default = 0, label = "Show the stock pages in this window" },
         }
         local kitPage = new_view("RustWrath", "The interface kit's own switches. The first "
-            .. "three apply at /reload; the last one at once. With the stock options window "
+            .. "four apply at /reload; the last one at once. With the stock options window "
             .. "on, this page is gone: type /run SetCVar(\"rwUi_stock_options\", 0) and /reload.")
         kitPage.own = true
         for _, s in ipairs(KIT) do

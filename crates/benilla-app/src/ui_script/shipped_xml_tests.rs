@@ -2783,3 +2783,47 @@ fn the_layer_speaks_the_1_12_dialect() {
         }
     }
 }
+
+/// RustWrath's pet control bar (`RwPetBar.xml`) dresses the stock pet action bar without touching
+/// its secure buttons: it loads without error, the kit's plate is a child of the stock bar, the
+/// stock buttons keep their parent, and every quick-slot ring is transparent, also after a stock
+/// `PetActionBar_Update` set its file again.
+#[test]
+fn the_pet_bar_wears_the_kit() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("RwPetBar.xml"))
+        .collect();
+    assert!(ours.is_empty(), "RwPetBar.xml load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathPetBarPlate:GetParent() == PetActionBarFrame \
+             and PetActionButton1:GetParent() == PetActionBarFrame"
+        )
+        .unwrap(),
+        "the plate sits in the stock bar; the stock buttons stay where they were"
+    );
+    let view = s.eval::<String>("return RustWrathPetBar_View()").unwrap();
+    assert_eq!(view, "kit 0 0 0 0 0 0 0 0 0 0", "every ring transparent");
+    s.run("PetActionBar_Update(PetActionBarFrame)").unwrap();
+    s.resolve();
+    let view = s.eval::<String>("return RustWrathPetBar_View()").unwrap();
+    assert_eq!(
+        view, "kit 0 0 0 0 0 0 0 0 0 0",
+        "still after a stock update"
+    );
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:#?}",
+        s.errors()
+    );
+}

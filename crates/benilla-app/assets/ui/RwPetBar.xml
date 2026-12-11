@@ -1,0 +1,155 @@
+<Ui>
+    <!--
+        RustWrath's pet control bar: the stock pet action bar in the kit's look (design:
+        docs/superpowers/specs/2026-12-10-ui-rewrite-design.md, step 3, the action bars).
+
+        The ten stock PetActionButtons stay what they are: secure buttons with their stock
+        scripts (click, autocast, drag, cooldown, hotkey, the attack flash) inside the stock
+        PetActionBarFrame, which still shows, hides and slides as the stock code says. Nothing
+        here touches a protected frame: it only draws. A plate on the kit's floating panel behind
+        the whole bar, a sunken slot with a bronze edge behind each of the ten buttons (so an
+        empty slot reads as a slot), the stock bar art and the stock quick-slot ring made
+        transparent (each update sets the ring's file again, so a hook on PetActionBar_Update
+        clears it again), and the icons cropped to drop their baked-in border.
+
+        - rwUi_stock_petbar = 1 keeps the stock look (at /reload); the RustWrath options page has
+          the tick.
+        - An error while it dresses the bar puts the stock look back for the session and prints
+          one chat line.
+        - Moving and scaling the bar is Edit Mode's (step 3); the stock code places it.
+    -->
+    <Script><![CDATA[
+        if not RW or not RW.Panel or not PetActionBarFrame then
+            return
+        end
+        if RW.Load("stock_petbar", 0) == 1 then
+            return
+        end
+
+        local N = NUM_PET_ACTION_SLOTS or 10
+        local bar = PetActionBarFrame
+        local plate
+        local dressed, failed = false, false
+
+        local function button(i)
+            return _G["PetActionButton" .. i]
+        end
+
+        -- The stock art this file hides, as it found it.
+        local function stock_art()
+            local out = {}
+            for _, name in ipairs({ "SlidingActionBarTexture0", "SlidingActionBarTexture1" }) do
+                if _G[name] then
+                    table.insert(out, _G[name])
+                end
+            end
+            return out
+        end
+
+        local function rings(alpha)
+            for i = 1, N do
+                local b = button(i)
+                local ring = b and b.GetNormalTexture and b:GetNormalTexture()
+                if ring then
+                    ring:SetAlpha(alpha)
+                end
+            end
+        end
+
+        local function undress()
+            for _, t in ipairs(stock_art()) do
+                t:SetAlpha(1)
+            end
+            rings(1)
+            for i = 1, N do
+                local icon = _G["PetActionButton" .. i .. "Icon"]
+                if icon then
+                    icon:SetTexCoord(0, 1, 0, 1)
+                end
+            end
+            if plate then
+                plate:Hide()
+            end
+        end
+
+        local function dress()
+            if not button(1) or not button(N) then
+                error("the stock pet buttons are missing")
+            end
+            plate = CreateFrame("Frame", "RustWrathPetBarPlate", bar)
+            plate:SetFrameLevel(math.max(0, (bar:GetFrameLevel() or 1)))
+            plate:SetPoint("TOPLEFT", button(1), "TOPLEFT", -7, 7)
+            plate:SetPoint("BOTTOMRIGHT", button(N), "BOTTOMRIGHT", 7, -7)
+            RW.Panel(plate, "tip")
+            -- A slot behind each button: a sunken field in a bronze edge, under the icon.
+            for i = 1, N do
+                local b = button(i)
+                local field = plate:CreateTexture(nil, "ARTWORK")
+                field:SetTexture(RW.Color("field"))
+                field:SetPoint("TOPLEFT", b, "TOPLEFT", -1, 1)
+                field:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 1, -1)
+                local function line(p1, p2, w, h)
+                    local t = plate:CreateTexture(nil, "OVERLAY")
+                    t:SetTexture(RW.Color("bronzeDim"))
+                    t:SetPoint(p1, b, p1, p1 == "TOPLEFT" and -2 or 2, p1 == "TOPLEFT" and 2 or -2)
+                    t:SetPoint(p2, b, p2, p2 == "TOPRIGHT" and 2 or -2,
+                        p2 == "TOPRIGHT" and 2 or -2)
+                    if w then t:SetWidth(w) end
+                    if h then t:SetHeight(h) end
+                    return t
+                end
+                line("TOPLEFT", "TOPRIGHT", nil, 1)
+                line("BOTTOMRIGHT", "BOTTOMLEFT", nil, 1)
+                line("TOPLEFT", "BOTTOMLEFT", 1, nil)
+                line("BOTTOMRIGHT", "TOPRIGHT", 1, nil)
+                local icon = _G["PetActionButton" .. i .. "Icon"]
+                if icon then
+                    icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+                end
+            end
+            for _, t in ipairs(stock_art()) do
+                t:SetAlpha(0)
+            end
+            rings(0)
+            dressed = true
+        end
+
+        local function fail(err)
+            failed = true
+            pcall(undress)
+            RW.Say("Pet bar: the kit's look hit an error, so the stock pet bar is back until "
+                .. "/reload: " .. tostring(err))
+        end
+
+        -- For the tests and a live check: "kit" or "stock", then each slot's ring alpha.
+        function RustWrathPetBar_View()
+            local out = { (dressed and not failed) and "kit" or "stock" }
+            for i = 1, N do
+                local b = button(i)
+                local ring = b and b.GetNormalTexture and b:GetNormalTexture()
+                local a = ring and ring.GetAlpha and ring:GetAlpha()
+                table.insert(out, tostring(a and math.floor(a * 100 + 0.5) / 100 or "-"))
+            end
+            return table.concat(out, " ")
+        end
+
+        local ok, err = pcall(dress)
+        if not ok then
+            fail(err)
+            return
+        end
+
+        -- Each stock update sets the quick-slot ring's file again; clear it again after.
+        if hooksecurefunc and PetActionBar_Update then
+            hooksecurefunc("PetActionBar_Update", function()
+                if failed or not dressed then
+                    return
+                end
+                local fine, why = pcall(rings, 0)
+                if not fine then
+                    fail(why)
+                end
+            end)
+        end
+    ]]></Script>
+</Ui>
