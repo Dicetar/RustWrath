@@ -2718,6 +2718,9 @@ fn the_layer_does_not_grow() {
         // RustWrath's Charms tab view over the bag windows: the slots where charms count, which
         // the server keeps and the stock interface has no counterpart for.
         "CharmTab.xml",
+        // RustWrath's Catalyst Bag view over the bag windows: alchemy catalysts kept apart from the
+        // bags by the server, which the stock interface has no counterpart for.
+        "CatalystBag.xml",
         // RustWrath's Anvil window, the forging minigame (`/forge`): a server feature's own
         // window, which the stock interface has no counterpart for.
         "Forge.xml",

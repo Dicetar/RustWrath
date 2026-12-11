@@ -99,12 +99,16 @@
             SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
         end
 
-        -- What the pot can use: the bags plus the Junk Bag (the server counts and spends both,
-        -- rustwrath_alchemy.lua; JunkBag.xml loads later, so its count is looked up at call time).
+        -- What the pot can use: the bags plus the Junk Bag and the Catalyst Bag (the server counts
+        -- and spends all three, rustwrath_alchemy.lua; JunkBag.xml and CatalystBag.xml load later,
+        -- so their counts are looked up at call time).
         local function held(entry)
             local n = GetItemCount(entry) or 0
             if RustWrathJunkBag_Count then
                 n = n + (RustWrathJunkBag_Count(entry) or 0)
+            end
+            if RustWrathCatalystBag_Count then
+                n = n + (RustWrathCatalystBag_Count(entry) or 0)
             end
             return n
         end
