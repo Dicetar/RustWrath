@@ -344,7 +344,10 @@ impl Connection {
     /// returned to the world session, whose `?` would end the character's game over it.
     pub(crate) fn receive(&self, bytes: &[u8]) -> anyhow::Result<()> {
         if let Err(error) = self.admit(bytes) {
-            warn!("multiclass: dropped a {}-byte reply: {error:#}", bytes.len());
+            warn!(
+                "multiclass: dropped a {}-byte reply: {error:#}",
+                bytes.len()
+            );
         }
         Ok(())
     }
@@ -514,10 +517,19 @@ mod tests {
     fn hunt_snapshots_coalesce_to_the_newest() {
         // A running Hunt contract pushes op 8 about once a second; a long UI gap queues one.
         let mut pushes = VecDeque::new();
-        assert_eq!(admit_push(&mut pushes, 7, &push(7, 0)), PushAdmission::Queued);
-        assert_eq!(admit_push(&mut pushes, 8, &push(8, 1)), PushAdmission::Queued);
+        assert_eq!(
+            admit_push(&mut pushes, 7, &push(7, 0)),
+            PushAdmission::Queued
+        );
+        assert_eq!(
+            admit_push(&mut pushes, 8, &push(8, 1)),
+            PushAdmission::Queued
+        );
         for tag in 2..200 {
-            assert_eq!(admit_push(&mut pushes, 8, &push(8, tag)), PushAdmission::Replaced);
+            assert_eq!(
+                admit_push(&mut pushes, 8, &push(8, tag)),
+                PushAdmission::Replaced
+            );
         }
         assert_eq!(pushes.len(), 2);
         assert_eq!(pushes[0], push(7, 0));
@@ -528,7 +540,10 @@ mod tests {
     fn bonus_xp_is_never_coalesced_and_overflow_drops_oldest() {
         let mut pushes = VecDeque::new();
         for tag in 0..PUSH_CAPACITY as u8 {
-            assert_eq!(admit_push(&mut pushes, 7, &push(7, tag)), PushAdmission::Queued);
+            assert_eq!(
+                admit_push(&mut pushes, 7, &push(7, tag)),
+                PushAdmission::Queued
+            );
         }
         assert_eq!(
             admit_push(&mut pushes, 7, &push(7, 200)),
@@ -549,7 +564,9 @@ mod tests {
         hunt.extend_from_slice(&1u16.to_le_bytes()); // count 1
         hunt.push(1); // body
         for _ in 0..1000 {
-            connection.receive(&hunt).expect("a push never fails the session");
+            connection
+                .receive(&hunt)
+                .expect("a push never fails the session");
         }
         assert_eq!(bridge.0.lock().unwrap().pushes.len(), 1);
         connection
