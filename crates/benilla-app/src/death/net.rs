@@ -272,9 +272,13 @@ fn durability_damage_death(log: &crate::ui_chat::ChatLog) {
     });
 }
 
-/// The acked movement modes, root, water-walk, feather-fall and hover, addressed only to our own
-/// mover and applied by the controller ([`crate::player::wire_in`]); water-walk is also mirrored
-/// into [`DeathNet`] as a ghost cue.
+/// The acked movement modes, root, water-walk, feather-fall, hover and can-fly, addressed only to
+/// our own mover and applied by the controller ([`crate::player::wire_in`]); water-walk is also
+/// mirrored into [`DeathNet`] as a ghost cue.
+///
+/// An order that arrives before our guid is known is parked, not dropped: a login re-sends every
+/// mode right after the self create, and the Wrath session can dispatch it the frame before the
+/// world digest that names us lands.
 fn move_mode(
     guid: u64,
     counter: u32,
@@ -284,8 +288,16 @@ fn move_mode(
     death_net: &mut DeathNet,
     out: &mut MessageWriter<MoveModeMessage>,
 ) {
-    if self_guid.0 != Some(guid) {
-        return;
+    match self_guid.0 {
+        None => {
+            if mode == MoveMode::WaterWalk {
+                death_net.water_walk = apply;
+            }
+            crate::player::park_mode(guid, counter, mode, apply);
+            return;
+        }
+        Some(me) if me != guid => return,
+        Some(_) => {}
     }
     if mode == MoveMode::WaterWalk {
         death_net.water_walk = apply;
