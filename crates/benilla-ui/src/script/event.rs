@@ -642,6 +642,8 @@ pub(crate) fn invoke_with_globals(
     for (name, v) in names.iter().zip(payload) {
         globals.push((name.as_ref(), v));
     }
+    // The slot runs under its own context, not its caller's (`0x7026ad`).
+    let _slot = super::taint::enter_slot(lua, func);
     // A protected call; the globals are put back before its outcome returns.
     match arguments {
         Some(arguments) => lua.call_with_globals_args(func, &globals, arguments),

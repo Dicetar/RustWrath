@@ -1555,8 +1555,11 @@
             { kind = "button", label = "Move the stamina bar", text = "Move",
                 show = function() return RustWrathStamina_Unlock ~= nil end,
                 tip = "Shows a gold box over the bar: drag it to move the bar, wheel to resize, "
-                    .. "right-click it to lock.",
+                    .. "right-click it or press Escape to lock. It snaps to Bartender bars; Shift "
+                    .. "while dragging moves it freely.",
                 run = function()
+                    -- Not back to the game menu: it would sit over the bar.
+                    back = nil
                     frame:Hide()
                     RustWrathStamina_Unlock(true)
                 end },
