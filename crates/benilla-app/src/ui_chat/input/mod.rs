@@ -824,6 +824,12 @@ impl LineLua {
                 }
             }
             LineLua::Slash { slashed, cmd, args } => {
+                // `/erfx <clip | effect id | stop> [speed]`: the Souls Elden Ring effects'
+                // preview, read by `benilla-souls`' `er_fx` through the live store.
+                if slashed && cmd.eq_ignore_ascii_case("erfx") {
+                    crate::live::set_var("souls.er_fx.preview_ask", args);
+                    return;
+                }
                 if slashed && script.run_slash_command(&cmd, &args) {
                     return;
                 }
