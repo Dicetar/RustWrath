@@ -95,6 +95,7 @@ mod rw_souls;
 mod screen_fade;
 mod screenshot;
 mod script_calls;
+mod self_seat_probe;
 mod server_rows;
 mod shaders;
 pub mod weapon_skills;

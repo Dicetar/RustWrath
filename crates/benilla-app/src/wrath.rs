@@ -14961,6 +14961,8 @@ fn retire_wrath_generation(world: &mut World, guid: u64, entity: Entity) {
 }
 
 fn wrath_apply_world(world: &mut World) {
+    // Read-only: logs the self-seat chain to `Logs/self-seat.log` until our character is seated.
+    crate::self_seat_probe::observe(world);
     let (
         mut changes,
         entities,
