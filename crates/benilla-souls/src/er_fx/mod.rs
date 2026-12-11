@@ -85,6 +85,8 @@ const LOOSE_EFFECT_SECONDS: f32 = 1.5;
 const LIGHT_MAX_STRENGTH: f32 = 4.0;
 /// The mark on a texture name whose alpha is no mask ([`dds::has_mask`]).
 const MASKLESS: &str = "#maskless";
+/// The live-store name of "the textures were read again to mark the maskless ones" (`bool`).
+const REMARKED: &str = "souls.er_fx.remarked";
 /// Attach ids of the hands ([`BoneAttach`]).
 const HAND_ATTACH: [u16; 2] = [1, 2];
 
@@ -347,8 +349,15 @@ fn keep_loaded(
         rt.stamp = None;
         return;
     }
-    if stamp == rt.stamp {
+    // Textures loaded by a build that did not mark the maskless ones are read again, once.
+    let unmarked = !rt.textures.is_empty()
+        && !rt.textures.keys().any(|n| n.ends_with(MASKLESS))
+        && !benilla_app::live::var(REMARKED, false);
+    if stamp == rt.stamp && !unmarked {
         return;
+    }
+    if unmarked {
+        benilla_app::live::set_var(REMARKED, true);
     }
     // Remembered now, so a bake that fails to read is not read again until it changes.
     rt.stamp = stamp;
@@ -723,7 +732,7 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                 match em.kind {
                     EmitKind::Light => part.lit = active,
                     EmitKind::Trail => {
-                        if anchor == Anchor::Blade {
+                        if sweeps_blade(anchor) {
                             // A weapon trail sweeps the blade, grip end to tip: its points go in
                             // pairs (grip, tip) of one moment, and only while the blade is known.
                             if let (true, Some((grip, tip))) = (active, body.blade) {
@@ -1048,6 +1057,16 @@ fn vertex(pos: Vec3, uv: [f32; 2], color: [f32; 4]) -> EffectVertex {
     }
 }
 
+/// Whether a trail on `anchor` is a weapon trail, drawn as the blade's sweep: the blade itself, or
+/// a dummy on the weapon model (10000s).
+fn sweeps_blade(anchor: Anchor) -> bool {
+    match anchor {
+        Anchor::Blade => true,
+        Anchor::Dummy(d) => (10000..11000).contains(&d),
+        _ => false,
+    }
+}
+
 /// Part `em`'s texture: `Some(None)` for an untextured part (drawn white, as authored),
 /// `Some(Some(name))` for a loaded one, `None` for one that did not load, which draws nothing
 /// rather than a white quad.
@@ -1185,7 +1204,7 @@ pub(super) fn draw(
             let key = (tex, adds(&rt.textures, em));
             let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), e.pos));
             *at = e.pos;
-            if e.anchor == Anchor::Blade {
+            if sweeps_blade(e.anchor) {
                 // The blade's sweep: one quad between each two moments' (grip, tip) pairs.
                 let pairs: Vec<_> = part.trail.chunks_exact(2).collect();
                 let n = pairs.len().max(2) as f32 - 1.0;
@@ -1202,12 +1221,18 @@ pub(super) fn draw(
                 }
                 continue;
             }
-            // Any other trail: a ribbon of the authored width along the anchor's path.
+            // Any other trail: a band of the authored width along the anchor's path, spread
+            // across it level with the ground (a tracer spans its emitter's sideways axis, and a
+            // bullet flies upright), so a wind blade is a flat sheet, not a wall facing the eye.
             let half = em.width.abs() * 0.5 * YARDS_PER_METRE;
             let n = part.trail.len() as f32;
             for (i, w) in part.trail.windows(2).enumerate() {
                 let ((a, ta), (b, tb)) = (w[0], w[1]);
-                let Some(side) = (b - a).cross(ahead).try_normalize() else {
+                let Some(side) = (b - a)
+                    .cross(Vec3::Y)
+                    .try_normalize()
+                    .or_else(|| (b - a).cross(ahead).try_normalize())
+                else {
                     continue;
                 };
                 let side = side * half;
