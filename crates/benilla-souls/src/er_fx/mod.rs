@@ -30,7 +30,18 @@
 //! With the effects loaded the server link says `ERFX 1`, and the server script stops casting its
 //! stock stand-in spells for this player's Ashes ([`READY`]).
 //!
-//! Switches (`[live]` in `souls.toml`): `er_fx` (default on) and `er_fx_lights`.
+//! Frames (owner, 2026-12-11: "display ER effects as it is in ER"): every effect keeps its
+//! anchor's frame, not only its point: a body dummy's bind orientation turned with the model, the
+//! blade grip to tip (the nearest hit window's way outside one), a bullet's flight. Each part sits
+//! in its FXR node frame within it; its shape, the way it fires, the way its quads face
+//! (camera, frame, turned about an up) and a tracer's width axis follow that frame.
+//!
+//! Colour: Elden Ring's HDR colours are tone mapped per part ([`tone`]) and a part brighter than
+//! the frame can show gets a faint additive glow around it ([`glow`]): the world's frame clamps
+//! at 1 and has no HDR target of the effects' own.
+//!
+//! Switches (`[live]` in `souls.toml`): `er_fx` (default on), `er_fx_lights`, and the numbers
+//! `er_fx_exposure` (0.35) and `er_fx_bloom` (0.35, 0 off).
 
 mod data;
 mod dds;
@@ -50,7 +61,9 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 
-use self::data::{Bullet, CueKind, EmitKind, Emitter, Shape, SpellRow, Tables};
+use self::data::{
+    Bullet, CueKind, Direction, EmitKind, Emitter, Face, Shape, SpellRow, Tables, TrailAxis,
+};
 use super::ranged::yaw_dir;
 use super::{
     current_kit, running_action, souls_on, Instance, SoulsConfig, SoulsState, YARDS_PER_METRE,
@@ -95,6 +108,15 @@ const MASKLESS: &str = "#maskless";
 const REMARKED: &str = "souls.er_fx.remarked";
 /// Attach ids of the hands ([`BoneAttach`]).
 const HAND_ATTACH: [u16; 2] = [1, 2];
+/// `[live]` numbers: the exposure Elden Ring's HDR colours are tone mapped with
+/// (`1 - e^(-colour × exposure)`, then gamma) and the strength of the glow drawn around a part
+/// whose colour runs past what the frame can show (0: none).
+const EXPOSURE_KEY: &str = "er_fx_exposure";
+const EXPOSURE: f32 = 0.35;
+const BLOOM_KEY: &str = "er_fx_bloom";
+const BLOOM: f32 = 0.35;
+/// A glow quad's size against its part's.
+const BLOOM_SPREAD: f32 = 2.2;
 /// The live-store names of the bake's spells (`Vec<SpellRow>`, `spells.txt`), of "they were read
 /// for the tables loaded now" (`bool`), of the bolts flown as spells (`Vec<Ride>`) and of the
 /// cast clip whose cues are firing ([`CastRun`]).
@@ -251,6 +273,9 @@ struct Effect {
     /// When it stops emitting, app seconds.
     stop: f32,
     pos: Vec3,
+    /// Its anchor's frame: the world direction (unit) of each of the game's local axes (+x, +y
+    /// up, +z north), [`Mat3::ZERO`] until [`follow`] first sets it.
+    basis: Mat3,
     parts: Vec<Part>,
 }
 
@@ -266,6 +291,9 @@ struct Particle {
     born: f32,
     life: f32,
     roll: f32,
+    /// Its part's frame in the world when it was made (kept up with a following particle's
+    /// anchor): what a quad facing the frame lies in.
+    axes: Mat3,
 }
 
 /// One bullet in flight.
@@ -294,6 +322,9 @@ struct Body {
     hands: [Option<Vec3>; 2],
     /// The blade's grip end and tip, while a hit window is open.
     blade: Option<(Vec3, Vec3)>,
+    /// The way the blade points, grip to tip (unit): the open window's, else the nearest
+    /// window's of the running action, which is how the weapon is held before and after.
+    blade_dir: Option<Vec3>,
 }
 
 /// A load in flight: the worker fills the slot.
@@ -326,6 +357,10 @@ benilla_app::live_state! {
         lights: Vec<(u32, u16, Entity)>,
         next_id: u32,
         seed: u32,
+        /// Unused; its presence changes the stored layout, so a runtime kept by a build whose
+        /// effects and particles had no frames is left unread, not misread, by this one.
+        #[allow(dead_code)]
+        framed: bool,
     }
 }
 
@@ -513,6 +548,63 @@ impl Body {
         self.feet + Vec3::Y * CHEST_YARDS
     }
 
+    /// The model's frame: the world directions of its +x (left), +y (up) and +z (back).
+    fn model_basis(&self) -> Mat3 {
+        Mat3::from_cols(-self.right, Vec3::Y, -self.fwd)
+    }
+
+    /// The frame of the weapon: its +z along the blade, grip to tip, its +y as near world up as
+    /// that allows; the model's frame when the blade's way is not known.
+    fn blade_basis(&self) -> Mat3 {
+        self.blade_dir
+            .map_or_else(|| self.model_basis(), |d| frame_along(d, self.fwd))
+    }
+
+    /// The frame of dummy poly `dmy`: a weapon's is the blade's; a body dummy's is its bind
+    /// orientation (forward its +z, up its +y) turned with the model. A hand's ignores the arm's
+    /// pose: the Elden Ring bones and the WoW model's do not share their axes.
+    fn dummy_basis(&self, dmy: i32, dummies: &HashMap<i32, data::Dummy>) -> Mat3 {
+        if dmy >= 10000 {
+            return self.blade_basis();
+        }
+        let model = self.model_basis();
+        let Some(d) = dummies.get(&dmy) else {
+            return model;
+        };
+        let Some(z) = d.fwd.try_normalize() else {
+            return model;
+        };
+        let y = (d.up - z * d.up.dot(z))
+            .try_normalize()
+            .or_else(|| (Vec3::Y - z * z.y).try_normalize())
+            .unwrap_or(Vec3::X);
+        // In the game's (left-handed) axes x = y × z by components.
+        model * Mat3::from_cols(y.cross(z), y, z)
+    }
+}
+
+/// A frame whose +z is `dir` (world, unit) and whose +y is as near world up as that allows
+/// (`side` when `dir` is vertical), with +x made as the model's frame makes it (z × y), so every
+/// anchor's frame turns its x the same way.
+fn frame_along(dir: Vec3, side: Vec3) -> Mat3 {
+    let z = dir.try_normalize().unwrap_or(Vec3::NEG_Z);
+    let y = (Vec3::Y - z * z.y)
+        .try_normalize()
+        .or_else(|| (side - z * side.dot(z)).try_normalize())
+        .unwrap_or(Vec3::X);
+    Mat3::from_cols(z.cross(y), y, z)
+}
+
+/// A frame's columns as unit directions (a zero frame stays zero).
+fn unit_axes(m: Mat3) -> Mat3 {
+    Mat3::from_cols(
+        m.x_axis.normalize_or_zero(),
+        m.y_axis.normalize_or_zero(),
+        m.z_axis.normalize_or_zero(),
+    )
+}
+
+impl Body {
     /// Where dummy poly `dmy` is.
     fn dummy(&self, dmy: i32, dummies: &HashMap<i32, data::Dummy>) -> Vec3 {
         let hand = |i: usize| self.hands[i];
@@ -584,6 +676,37 @@ fn blade_at(action: &KitAction, frame: Milli) -> Option<(Vec3, Vec3)> {
     ))
 }
 
+/// The blade's two ends, character space, at the hit window nearest `frame` of `action`: the
+/// open one's sample, else the first sample of a window to come or the last of one gone. Only its
+/// way is used outside a window: how the weapon is held as the action winds up or recovers.
+fn blade_near(action: &KitAction, frame: Milli) -> Option<(Vec3, Vec3)> {
+    if let Some(open) = blade_at(action, frame) {
+        return Some(open);
+    }
+    let m = |v: Milli| v.0 as f32 / 1000.0;
+    let ends = |s: &[Milli; 6]| {
+        (
+            Vec3::new(m(s[0]), m(s[1]), m(s[2])),
+            Vec3::new(m(s[3]), m(s[4]), m(s[5])),
+        )
+    };
+    action
+        .hits
+        .iter()
+        .filter(|h| !h.blade.is_empty())
+        .filter_map(|h| {
+            if frame < h.from {
+                Some(((h.from.0 - frame.0).abs(), ends(&h.blade[0])))
+            } else if frame >= h.to {
+                Some(((frame.0 - h.to.0).abs(), ends(&h.blade[h.blade.len() - 1])))
+            } else {
+                None
+            }
+        })
+        .min_by_key(|(gap, _)| *gap)
+        .map(|(_, ends)| ends)
+}
+
 /// How long an effect runs when nothing stops it: its longest part.
 fn natural_length(emitters: &[Emitter]) -> f32 {
     let longest = emitters
@@ -614,10 +737,8 @@ fn start_effect(
     t: f32,
     stop: Option<f32>,
     run: Option<Instance>,
-) {
-    let Some(emitters) = tables.effects.get(&fx) else {
-        return;
-    };
+) -> Option<u32> {
+    let emitters = tables.effects.get(&fx)?;
     if rt.effects.len() >= MAX_EFFECTS {
         rt.effects.remove(0);
     }
@@ -630,8 +751,17 @@ fn start_effect(
         born: t,
         stop: stop.unwrap_or(t + natural_length(emitters)),
         pos,
+        basis: Mat3::ZERO,
         parts: vec![Part::default(); emitters.len()],
     });
+    Some(id)
+}
+
+/// Turn effect `id` (a fixed point's) to the frame `basis`.
+fn set_basis(rt: &mut Runtime, id: Option<u32>, basis: Mat3) {
+    if let Some(e) = id.and_then(|id| rt.effects.iter_mut().find(|e| e.id == id)) {
+        e.basis = basis;
+    }
 }
 
 /// Launch bullet row `row` from `pos` toward `dir`: its `count` bullets fanned out.
@@ -695,7 +825,8 @@ fn launch(
 /// A bullet's end: its impact effect and the bullet it leaves.
 fn land(rt: &mut Runtime, tables: &Tables, f: &Flight, bullet: &Bullet, t: f32) {
     if bullet.hit >= 0 {
-        start_effect(
+        // The impact faces the way the bullet flew.
+        let id = start_effect(
             rt,
             tables,
             bullet.hit as u32,
@@ -705,6 +836,7 @@ fn land(rt: &mut Runtime, tables: &Tables, f: &Flight, bullet: &Bullet, t: f32) 
             None,
             None,
         );
+        set_basis(rt, id, frame_along(f.dir, Vec3::X));
     }
     if bullet.next >= 0 && f.depth < MAX_DEPTH {
         launch(
@@ -802,30 +934,99 @@ fn fire_cues(
     }
 }
 
-/// A unit vector within `spread` degrees of up.
-fn cone(rt: &mut Runtime, spread: f32) -> Vec3 {
+/// A unit vector within `spread` degrees of `axis` (unit).
+fn cone(rt: &mut Runtime, axis: Vec3, spread: f32) -> Vec3 {
     let tilt = spread.clamp(0.0, 180.0).to_radians() * rt.rand();
     let spin = std::f32::consts::TAU * rt.rand();
-    Vec3::new(tilt.sin() * spin.cos(), tilt.cos(), tilt.sin() * spin.sin())
+    let (a, b) = axis.any_orthonormal_pair();
+    axis * tilt.cos() + (a * spin.cos() + b * spin.sin()) * tilt.sin()
 }
 
-/// A point of `shape` of radius `r` (yards) around the origin.
-fn in_shape(rt: &mut Runtime, shape: Shape, r: f32) -> Vec3 {
-    if r <= 0.0 {
-        return Vec3::ZERO;
-    }
-    match shape {
+/// A point of part `em`'s shape around its origin, in its frame (the game's axes, metres): a
+/// disk and a rectangle across z, a box and a rectangle by their full size, a cylinder along y
+/// (or z).
+fn in_shape(rt: &mut Runtime, em: &Emitter) -> Vec3 {
+    let r = em.radius.max(0.0);
+    let half = em.extent.abs() * 0.5;
+    match em.shape {
         Shape::Point => Vec3::ZERO,
         Shape::Disk => {
             let (a, d) = (std::f32::consts::TAU * rt.rand(), rt.rand().sqrt() * r);
-            Vec3::new(a.cos() * d, 0.0, a.sin() * d)
+            Vec3::new(a.cos() * d, a.sin() * d, 0.0)
         }
+        Shape::Rect => Vec3::new(rt.rand_s() * half.x, rt.rand_s() * half.y, 0.0),
         Shape::Sphere | Shape::Other => {
             let v = Vec3::new(rt.rand_s(), rt.rand_s(), rt.rand_s());
             v.try_normalize().unwrap_or(Vec3::Y) * r * rt.rand().cbrt()
         }
-        Shape::Box => Vec3::new(rt.rand_s(), rt.rand_s(), rt.rand_s()) * r,
+        Shape::Box => Vec3::new(rt.rand_s(), rt.rand_s(), rt.rand_s()) * half,
+        Shape::Cylinder => {
+            let (a, d) = (std::f32::consts::TAU * rt.rand(), rt.rand().sqrt() * r);
+            let along = rt.rand_s() * em.height.abs() * 0.5;
+            if em.y_axis {
+                Vec3::new(a.cos() * d, along, a.sin() * d)
+            } else {
+                Vec3::new(a.cos() * d, a.sin() * d, along)
+            }
+        }
     }
+}
+
+/// The way a particle of part `em` made at `local` (its shape's point, the part's frame) flies,
+/// in the world: `node` is the part's frame, `anchor` its anchor's.
+fn launch_way(em: &Emitter, local: Vec3, node: Mat3, anchor: Mat3) -> Vec3 {
+    let world = |v: Vec3| (node * v).try_normalize();
+    let way = match em.direction {
+        Direction::Up => Some(Vec3::Y),
+        Direction::Down => Some(Vec3::NEG_Y),
+        Direction::North => (anchor * Vec3::Z).try_normalize(),
+        Direction::LocalUp => world(Vec3::Y),
+        Direction::LocalDown => world(Vec3::NEG_Y),
+        Direction::LocalNorth => world(Vec3::Z),
+        Direction::Shape => match em.shape {
+            Shape::Point | Shape::Disk | Shape::Rect => world(Vec3::Z),
+            Shape::Cylinder => {
+                let radial = if em.y_axis {
+                    Vec3::new(local.x, 0.0, local.z)
+                } else {
+                    Vec3::new(local.x, local.y, 0.0)
+                };
+                world(radial).or_else(|| world(Vec3::Z))
+            }
+            Shape::Sphere | Shape::Box | Shape::Other => world(local).or_else(|| world(Vec3::Z)),
+        },
+    };
+    way.unwrap_or(Vec3::Y)
+}
+
+/// The way a tracer's width runs (unit, world), for a tracer whose width follows an axis of its
+/// frame (`node`); `None` for one spread across its path ([`TrailAxis::Travel`]). An axis along
+/// the path would leave no width, so then it runs across the path instead.
+fn trail_width_axis(em: &Emitter, node: Mat3, trail: &[(Vec3, f32)], at: Vec3) -> Option<Vec3> {
+    let axis = match em.axis {
+        TrailAxis::Travel => return None,
+        TrailAxis::FrameZ => node.z_axis,
+        TrailAxis::FrameX => node.x_axis,
+        TrailAxis::Vertical => Vec3::Y,
+    }
+    .try_normalize()
+    .unwrap_or(Vec3::Y);
+    let travel = match trail {
+        [.., (a, _), (b, _)] => at - (*a + *b) * 0.5,
+        _ => Vec3::ZERO,
+    };
+    if let Some(way) = travel.try_normalize() {
+        if axis.dot(way).abs() > 0.95 {
+            return Some(way.cross(Vec3::Y).try_normalize().unwrap_or(node.x_axis));
+        }
+    }
+    Some(axis)
+}
+
+/// Whether a trail's points go in pairs, its two edges at one moment: a weapon trail's (grip,
+/// tip) and a tracer's whose width follows its frame.
+fn paired_trail(anchor: Anchor, em: &Emitter) -> bool {
+    sweeps_blade(anchor) || em.axis != TrailAxis::Travel
 }
 
 /// Run the effects' emitters for this frame.
@@ -833,9 +1034,14 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
     // By index: the loop body spawns particles through `rt` while it reads the effect.
     let mut ei = 0;
     while ei < rt.effects.len() {
-        let (id, fx, born, stop, pos, anchor) = {
+        let (id, fx, born, stop, pos, anchor, basis) = {
             let e = &rt.effects[ei];
-            (e.id, e.fx, e.born, e.stop, e.pos, e.anchor)
+            let basis = if e.basis == Mat3::ZERO {
+                body.model_basis()
+            } else {
+                e.basis
+            };
+            (e.id, e.fx, e.born, e.stop, e.pos, e.anchor, basis)
         };
         let Some(emitters) = tables.effects.get(&fx) else {
             ei += 1;
@@ -849,7 +1055,9 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                 stop
             };
             let active = t >= start && t < end;
-            let at = pos + body.turn(em.offset);
+            // The part's place and frame: its node's, in its anchor's frame.
+            let at = pos + basis * em.offset * YARDS_PER_METRE;
+            let node = unit_axes(basis * Mat3::from_quat(em.frame));
             let mut burst = 0;
             {
                 let part = &mut rt.effects[ei].parts[pi];
@@ -863,7 +1071,15 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                                 part.trail.extend([(grip, t), (tip, t)]);
                             }
                         } else if active {
-                            part.trail.push((at, t));
+                            match trail_width_axis(em, node, &part.trail, at) {
+                                // A tracer whose width runs along an axis of its frame leaves
+                                // its two edges, as the blade's sweep does.
+                                Some(axis) => {
+                                    let half = axis * em.width.abs() * 0.5 * YARDS_PER_METRE;
+                                    part.trail.extend([(at - half, t), (at + half, t)]);
+                                }
+                                None => part.trail.push((at, t)),
+                            }
                         }
                         let keep = em.segment.max(0.02);
                         part.trail.retain(|&(_, left)| t - left <= keep);
@@ -908,8 +1124,10 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                     (end - start).max(0.1)
                 }
                 .clamp(0.03, 8.0);
-                let place = at + in_shape(rt, em.shape, em.radius * YARDS_PER_METRE);
-                let vel = cone(rt, em.spread) * em.speed * YARDS_PER_METRE;
+                let local = in_shape(rt, em);
+                let place = at + node * local * YARDS_PER_METRE;
+                let way = launch_way(em, local, node, basis);
+                let vel = cone(rt, way, em.spread) * em.speed * YARDS_PER_METRE;
                 rt.particles.push(Particle {
                     effect: id,
                     fx,
@@ -920,6 +1138,7 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
                     born: t,
                     life,
                     roll: em.roll.to_radians(),
+                    axes: node,
                 });
             }
         }
@@ -1000,20 +1219,37 @@ fn fly(rt: &mut Runtime, tables: &Tables, transforms: &Query<&Transform>, t: f32
 /// what has run out.
 fn follow(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32, dt: f32) {
     let mut moved: HashMap<u32, Vec3> = HashMap::new();
+    let mut turned: HashMap<u32, Mat3> = HashMap::new();
     for e in rt.effects.iter_mut() {
-        let now = match e.anchor {
-            Anchor::Dummy(d) => body.dummy(d, &tables.dummies),
-            Anchor::Blade => body.dummy(10000, &tables.dummies),
-            Anchor::Point(p) => p,
+        let (now, basis) = match e.anchor {
+            Anchor::Dummy(d) => (
+                body.dummy(d, &tables.dummies),
+                body.dummy_basis(d, &tables.dummies),
+            ),
+            Anchor::Blade => (body.dummy(10000, &tables.dummies), body.blade_basis()),
+            // A fixed point keeps the frame it was given (an impact's, a ridden bolt's), else
+            // takes the body's.
+            Anchor::Point(p) => (
+                p,
+                if e.basis == Mat3::ZERO {
+                    body.model_basis()
+                } else {
+                    e.basis
+                },
+            ),
             Anchor::Bullet(id) => rt
                 .flights
                 .iter()
                 .find(|f| f.id == id)
-                .map_or(e.pos, |f| f.pos),
+                .map_or((e.pos, e.basis), |f| (f.pos, frame_along(f.dir, Vec3::X))),
         };
         if now != e.pos {
             moved.insert(e.id, now - e.pos);
             e.pos = now;
+        }
+        if basis != e.basis {
+            turned.insert(e.id, basis);
+            e.basis = basis;
         }
     }
     for p in rt.particles.iter_mut() {
@@ -1021,12 +1257,21 @@ fn follow(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32, dt: f32) {
             if let Some(d) = moved.get(&p.effect) {
                 p.pos += *d;
             }
+            if let (Some(basis), Some(em)) = (
+                turned.get(&p.effect),
+                tables
+                    .effects
+                    .get(&p.fx)
+                    .and_then(|ems| ems.get(p.part as usize)),
+            ) {
+                p.axes = unit_axes(*basis * Mat3::from_quat(em.frame));
+            }
         }
     }
     for p in rt.particles.iter_mut() {
         p.pos += p.vel * dt;
     }
-    // Gravity per particle, from its emitter.
+    // Gravity (world down) and acceleration along its way, per particle, from its emitter.
     for p in rt.particles.iter_mut() {
         if let Some(em) = tables
             .effects
@@ -1034,6 +1279,11 @@ fn follow(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32, dt: f32) {
             .and_then(|ems| ems.get(p.part as usize))
         {
             p.vel.y -= em.gravity * YARDS_PER_METRE * dt;
+            if em.accel != 0.0 {
+                if let Some(way) = p.vel.try_normalize() {
+                    p.vel += way * em.accel * YARDS_PER_METRE * dt;
+                }
+            }
         }
     }
     rt.particles.retain(|p| t - p.born < p.life);
@@ -1123,11 +1373,7 @@ fn start_at(
         return 0;
     }
     let anchor = Anchor::Point(pos);
-    start_effect(rt, tables, fx as u32, anchor, pos, t, stop, None);
-    rt.effects
-        .last()
-        .filter(|e| e.fx == fx as u32 && e.born == t && e.anchor == anchor)
-        .map_or(0, |e| e.id)
+    start_effect(rt, tables, fx as u32, anchor, pos, t, stop, None).unwrap_or(0)
 }
 
 /// Where a ride's bolt is now, and whether its flight is over: its arrow slot's flight, else a
@@ -1210,7 +1456,10 @@ fn ride_bolts(
             ride.toward = aim;
             ride.dir = (aim - from).try_normalize().unwrap_or(body.fwd);
             ride.effect = start_at(rt, tables, bullet.fx, from, t, Some(f32::INFINITY));
-            start_at(rt, tables, row.fire, from, t, None);
+            let fire = start_at(rt, tables, row.fire, from, t, None);
+            let flying = frame_along(ride.dir, Vec3::X);
+            set_basis(rt, Some(ride.effect), flying);
+            set_basis(rt, Some(fire), flying);
             for event in &row.launch_sounds {
                 play_event(rt, tables, event, from, sounds);
             }
@@ -1222,8 +1471,11 @@ fn ride_bolts(
         ride.pos = pos;
         ride.toward = aim;
         ride.age += dt;
+        // The bolt's effect rides it, turned the way it flies (its frame's +z).
+        let flying = frame_along(ride.dir, Vec3::X);
         for e in rt.effects.iter_mut().filter(|e| e.id == ride.effect) {
             e.anchor = Anchor::Point(pos);
+            e.basis = flying;
         }
         if !over && ride.age < RIDE_MAX_SECONDS {
             kept.push(ride);
@@ -1325,6 +1577,9 @@ pub(super) fn step(
         Some((rate, (run, action, frame))) => {
             if let Some((grip, tip)) = blade_at(action, frame) {
                 body.blade = Some((body.feet + body.turn(grip), body.feet + body.turn(tip)));
+            }
+            if let Some((grip, tip)) = blade_near(action, frame) {
+                body.blade_dir = body.turn(tip - grip).try_normalize();
             }
             let secs = frame.0 as f32 / 1000.0 / f32::from(rate.max(1));
             let from = match rt.run {
@@ -1434,22 +1689,65 @@ fn adds(textures: &HashMap<String, Handle<Image>>, em: &Emitter) -> bool {
             .is_some_and(|n| textures.contains_key(&format!("{n}{MASKLESS}")))
 }
 
-/// A colour key's value as the lane takes it. Elden Ring's colours run past 1 for its bloom; the
-/// lane's are 0..1, so an over-bright colour keeps its hue and spends the excess on its weight.
-fn lane_color(c: [f32; 4]) -> [f32; 4] {
-    let rgb = [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)];
-    let peak = rgb[0].max(rgb[1]).max(rgb[2]);
-    let (scale, boost) = if peak > 1.0 {
-        (1.0 / peak, peak.sqrt())
-    } else {
-        (1.0, 1.0)
+/// A colour key's value as the lane takes it. Elden Ring's colours are linear HDR (a wind blade's
+/// 18.8, a smoke's 2.5) meant for a tone-mapped HDR frame; the lane's frame is the world's gamma
+/// bytes and clamps at 1 (`ffx_glow.wgsl`), so the part is tone mapped here, per channel:
+/// `1 - e^(-colour × exposure)`, then gamma 2.2. Hot colours roll off to white instead of
+/// clipping, and the texture's own falloff stays visible. Alpha above 1 means "opaque sooner"
+/// (the game saturates it), so it is clamped, never spent on brightness.
+fn tone(c: [f32; 4], exposure: f32) -> [f32; 4] {
+    let map = |v: f32| (1.0 - (-v.max(0.0) * exposure).exp()).powf(1.0 / 2.2);
+    [map(c[0]), map(c[1]), map(c[2]), c[3].clamp(0.0, 1.0)]
+}
+
+/// The glow drawn around a part whose colour runs past what the frame shows (its brightest
+/// channel × exposure over 1), additive, `bloom` its strength: the stand-in for Elden Ring's
+/// bloom, which the world's frame has no HDR target for. `None` when there is nothing to glow.
+fn glow(c: [f32; 4], exposure: f32, bloom: f32) -> Option<[f32; 4]> {
+    let peak = c[0].max(c[1]).max(c[2]) * exposure;
+    let over = peak - 1.0;
+    if bloom <= 0.0 || over <= 0.0 || c[3] <= 0.0 {
+        return None;
+    }
+    let weight = bloom * (1.0 - (-over * 0.5).exp()) * c[3].clamp(0.0, 1.0);
+    let hue = |v: f32| (v.max(0.0) * exposure / peak).clamp(0.0, 1.0) * weight;
+    Some([hue(c[0]), hue(c[1]), hue(c[2]), 1.0])
+}
+
+/// A quad's two half-axes, world: across (`x`) and up (`y`), for a part facing `face` at frame
+/// `axes`, tilted by `tilt` degrees about its own x and y, and rolled by `roll` radians in its
+/// plane. `right`, `up` and `ahead` are the camera's.
+#[allow(clippy::too_many_arguments)]
+fn quad_axes(
+    face: Face,
+    axes: Mat3,
+    tilt: [f32; 2],
+    roll: f32,
+    right: Vec3,
+    up: Vec3,
+    ahead: Vec3,
+) -> (Vec3, Vec3) {
+    let toward = |about: Vec3| {
+        let about = about.try_normalize().unwrap_or(Vec3::Y);
+        (ahead.cross(about).try_normalize().unwrap_or(right), about)
     };
-    [
-        rgb[0] * scale,
-        rgb[1] * scale,
-        rgb[2] * scale,
-        (c[3] * boost).clamp(0.0, 1.0),
-    ]
+    let (mut ax, mut ay) = match face {
+        Face::Camera => (right, up),
+        Face::Frame => (axes.x_axis, axes.y_axis),
+        Face::Side => (axes.z_axis, axes.y_axis),
+        Face::Yaw => toward(Vec3::Y),
+        Face::FrameYaw => toward(axes.y_axis),
+    };
+    if tilt[0] != 0.0 {
+        let q = Quat::from_axis_angle(ax.try_normalize().unwrap_or(Vec3::X), tilt[0].to_radians());
+        ay = q * ay;
+    }
+    if tilt[1] != 0.0 {
+        let q = Quat::from_axis_angle(ay.try_normalize().unwrap_or(Vec3::Y), tilt[1].to_radians());
+        ax = q * ax;
+    }
+    let (s, c) = roll.sin_cos();
+    (ax * c + ay * s, ay * c - ax * s)
 }
 
 /// Draw the particles and trails through the world's effect stream, and keep the lights.
@@ -1476,6 +1774,8 @@ pub(super) fn draw(
         return;
     };
     let owner = me.single().unwrap_or(Entity::PLACEHOLDER);
+    let exposure = config.live_number(EXPOSURE_KEY, EXPOSURE).max(0.0);
+    let bloom = config.live_number(BLOOM_KEY, BLOOM).max(0.0);
     let right = view.right().as_vec3();
     let up = view.up().as_vec3();
     let ahead = view.forward().as_vec3();
@@ -1492,7 +1792,8 @@ pub(super) fn draw(
             continue;
         };
         let age = t - p.born;
-        let color = lane_color(data::sample(&em.color, age, [1.0; 4]));
+        let hdr = data::sample(&em.color, age, [1.0; 4]);
+        let color = tone(hdr, exposure);
         if color[3] <= 0.003 {
             continue;
         }
@@ -1501,31 +1802,49 @@ pub(super) fn draw(
             size[0].abs() * 0.5 * YARDS_PER_METRE,
             size[1].abs() * 0.5 * YARDS_PER_METRE,
         );
-        let (x, y) = match em.kind {
+        let (ax, ay) = match em.kind {
             EmitKind::Streak => {
                 let along = p.vel.try_normalize().unwrap_or(up);
                 let across = along.cross(ahead).try_normalize().unwrap_or(right);
-                (across * hw, along * hh)
+                (across, along)
             }
-            _ => {
-                let roll = p.roll + em.spin.to_radians() * age;
-                let (s, c) = roll.sin_cos();
-                ((right * c + up * s) * hw, (up * c - right * s) * hh)
-            }
+            _ => quad_axes(
+                em.face,
+                p.axes,
+                em.tilt,
+                p.roll + em.spin.to_radians() * age,
+                right,
+                up,
+                ahead,
+            ),
         };
+        let (x, y) = (ax * hw, ay * hh);
         let [u0, v0, u1, v1] = sheet_uv(em.columns, em.frames, age / p.life);
         let Some(tex) = texture_of(&rt.textures, em) else {
             continue;
         };
+        let quad = |x: Vec3, y: Vec3, c: [f32; 4]| {
+            [
+                vertex(p.pos - x - y, [u0, v1], c),
+                vertex(p.pos + x - y, [u1, v1], c),
+                vertex(p.pos + x + y, [u1, v0], c),
+                vertex(p.pos - x + y, [u0, v0], c),
+            ]
+        };
         let key = (tex, adds(&rt.textures, em));
         let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), p.pos));
         *at = p.pos;
-        verts.extend([
-            vertex(p.pos - x - y, [u0, v1], color),
-            vertex(p.pos + x - y, [u1, v1], color),
-            vertex(p.pos + x + y, [u1, v0], color),
-            vertex(p.pos - x + y, [u0, v0], color),
-        ]);
+        verts.extend(quad(x, y, color));
+        // Past the frame's range: a larger, faint, additive copy around it.
+        if em.kind == EmitKind::Billboard {
+            if let Some(halo) = glow(hdr, exposure, bloom) {
+                let (verts, at) = batches
+                    .entry((tex, true))
+                    .or_insert_with(|| (Vec::new(), p.pos));
+                *at = p.pos;
+                verts.extend(quad(x * BLOOM_SPREAD, y * BLOOM_SPREAD, halo));
+            }
+        }
     }
     for e in &rt.effects {
         let Some(ems) = tables.effects.get(&e.fx) else {
@@ -1539,7 +1858,7 @@ pub(super) fn draw(
                 continue;
             };
             let start = e.born + em.delay.max(0.0);
-            let base = lane_color(data::sample(&em.color, t - start, [1.0; 4]));
+            let base = tone(data::sample(&em.color, t - start, [1.0; 4]), exposure);
             let seg = em.segment.max(0.02);
             let fade = |left: f32| {
                 let mut c = base;
@@ -1549,8 +1868,9 @@ pub(super) fn draw(
             let key = (tex, adds(&rt.textures, em));
             let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), e.pos));
             *at = e.pos;
-            if sweeps_blade(e.anchor) {
-                // The blade's sweep: one quad between each two moments' (grip, tip) pairs.
+            if paired_trail(e.anchor, em) {
+                // The blade's sweep, or a tracer's two edges: one quad between each two moments'
+                // pairs.
                 let pairs: Vec<_> = part.trail.chunks_exact(2).collect();
                 let n = pairs.len().max(2) as f32 - 1.0;
                 for (i, w) in pairs.windows(2).enumerate() {
@@ -1711,13 +2031,111 @@ mod tests {
     }
 
     #[test]
-    fn over_bright_colours_keep_their_hue() {
-        assert_eq!(lane_color([0.5, 0.25, 1.0, 0.5]), [0.5, 0.25, 1.0, 0.5]);
-        let c = lane_color([4.0, 2.0, 0.0, 0.25]);
-        assert_eq!(&c[..3], &[1.0, 0.5, 0.0]);
-        assert!((c[3] - 0.5).abs() < 1e-6, "{c:?}");
-        assert_eq!(lane_color([9.0, 9.0, 9.0, 1.0])[3], 1.0);
-        assert_eq!(lane_color([-1.0, 0.0, 0.0, -2.0]), [0.0, 0.0, 0.0, 0.0]);
+    fn hdr_colours_tone_map_and_roll_off() {
+        // Brighter stays brighter, never past 1; alpha is clamped, not spent on brightness.
+        let dim = tone([1.0, 1.0, 1.0, 0.5], EXPOSURE);
+        let hot = tone([18.8, 18.8, 18.8, 5.0], EXPOSURE);
+        assert!(dim[0] > 0.3 && dim[0] < 0.8, "{dim:?}");
+        assert!(hot[0] > dim[0] && hot[0] <= 1.0, "{hot:?}");
+        assert_eq!(dim[3], 0.5);
+        assert_eq!(hot[3], 1.0);
+        // A hue keeps its order.
+        let warm = tone([6.0, 4.0, 2.0, 1.0], EXPOSURE);
+        assert!(warm[0] > warm[1] && warm[1] > warm[2], "{warm:?}");
+        assert_eq!(tone([-1.0, 0.0, 0.0, -2.0], EXPOSURE), [0.0; 4]);
+        // The exposure tunes it.
+        assert!(tone([2.0, 2.0, 2.0, 1.0], 0.1)[0] < tone([2.0, 2.0, 2.0, 1.0], 1.0)[0]);
+        // Only what runs past the frame glows, and the glow can be switched off.
+        assert!(glow([1.0, 1.0, 1.0, 1.0], EXPOSURE, BLOOM).is_none());
+        let g = glow([18.8, 9.4, 0.0, 1.0], EXPOSURE, BLOOM).unwrap();
+        assert!(g[0] > g[1] && g[1] > 0.0 && g[2] == 0.0, "{g:?}");
+        assert!(glow([18.8, 18.8, 18.8, 1.0], EXPOSURE, 0.0).is_none());
+    }
+
+    #[test]
+    fn frames_point_their_north_where_the_anchor_points() {
+        let fwd = yaw_dir(0.0);
+        let body = Body {
+            fwd,
+            right: fwd.cross(Vec3::Y),
+            ..default()
+        };
+        // The model's north (+z) is its back; a dummy facing -z faces the model's front.
+        assert!((body.model_basis() * Vec3::Z + fwd).length() < 1e-5);
+        let mut dummies = HashMap::new();
+        dummies.insert(
+            80,
+            data::Dummy {
+                bone: String::new(),
+                pos: Vec3::ZERO,
+                fwd: Vec3::new(0.0, 0.0, -0.045),
+                up: Vec3::new(0.0, 0.0259, 0.0),
+            },
+        );
+        let d = body.dummy_basis(80, &dummies);
+        assert!((d * Vec3::Z - fwd).length() < 1e-4, "{d:?}");
+        assert!((d * Vec3::Y - Vec3::Y).length() < 1e-4, "{d:?}");
+        // A bullet's or blade's frame: +z along it, +y up, +x turned as the model's is.
+        let along = frame_along(Vec3::X, Vec3::Z);
+        assert!((along * Vec3::Z - Vec3::X).length() < 1e-5);
+        assert!((along * Vec3::Y - Vec3::Y).length() < 1e-5);
+        let m = body.model_basis();
+        assert!((m.z_axis.cross(m.y_axis) - m.x_axis).length() < 1e-5);
+        assert!((along.z_axis.cross(along.y_axis) - along.x_axis).length() < 1e-5);
+        // Straight up: +y falls back to the side given.
+        let up = frame_along(Vec3::Y, Vec3::Z);
+        assert!((up * Vec3::Y - Vec3::Z).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_frame_facing_quad_lies_in_its_frame_and_a_camera_one_faces_the_camera() {
+        let axes = frame_along(Vec3::X, Vec3::Z);
+        let (right, up, ahead) = (Vec3::X, Vec3::Y, Vec3::NEG_Z);
+        let (x, y) = quad_axes(Face::Frame, axes, [0.0; 2], 0.0, right, up, ahead);
+        // Across a flight along +X: the quad's plane holds Y and Z, not X.
+        assert!(x.dot(Vec3::X).abs() < 1e-5 && y.dot(Vec3::X).abs() < 1e-5);
+        let (x, y) = quad_axes(Face::Camera, axes, [0.0; 2], 0.0, right, up, ahead);
+        assert_eq!((x, y), (right, up));
+        // Turned about world up toward the camera.
+        let (x, y) = quad_axes(Face::Yaw, axes, [0.0; 2], 0.0, right, up, ahead);
+        assert!((x - Vec3::X).length() < 1e-5 && (y - Vec3::Y).length() < 1e-5);
+        // A 90° tilt about its x lays a camera quad flat along the view.
+        let (_, y) = quad_axes(Face::Camera, axes, [90.0, 0.0], 0.0, right, up, ahead);
+        assert!(y.dot(Vec3::Y).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_shape_fires_along_its_frame() {
+        let mut rt = Runtime::default();
+        let node = frame_along(Vec3::X, Vec3::Z);
+        let em = Emitter {
+            shape: Shape::Box,
+            extent: Vec3::new(0.0, 0.0, 1.0),
+            direction: Direction::LocalNorth,
+            ..Emitter::default()
+        };
+        for _ in 0..16 {
+            let local = in_shape(&mut rt, &em);
+            assert!(
+                local.x == 0.0 && local.y == 0.0 && local.z.abs() <= 0.5,
+                "{local:?}"
+            );
+            let way = launch_way(&em, local, node, Mat3::IDENTITY);
+            assert!((way - Vec3::X).length() < 1e-5);
+        }
+        // A point fires along its frame's z; a sphere outward.
+        let point = Emitter::default();
+        assert!((launch_way(&point, Vec3::ZERO, node, node) - Vec3::X).length() < 1e-5);
+        let sphere = Emitter {
+            shape: Shape::Sphere,
+            radius: 1.0,
+            ..Emitter::default()
+        };
+        let way = launch_way(&sphere, Vec3::Y, Mat3::IDENTITY, Mat3::IDENTITY);
+        assert!((way - Vec3::Y).length() < 1e-5);
+        // A cone of no spread is its axis.
+        let c = cone(&mut rt, Vec3::X, 0.0);
+        assert!((c - Vec3::X).length() < 1e-5);
     }
 
     #[test]
@@ -1784,6 +2202,8 @@ mod tests {
             data::Dummy {
                 bone: "R_Weapon".into(),
                 pos: Vec3::ZERO,
+                fwd: Vec3::NEG_Z,
+                up: Vec3::Y,
             },
         );
         dummies.insert(
@@ -1791,6 +2211,8 @@ mod tests {
             data::Dummy {
                 bone: String::new(),
                 pos: Vec3::new(0.0, 1.0, -1.0),
+                fwd: Vec3::NEG_Z,
+                up: Vec3::Y,
             },
         );
         assert_eq!(body.dummy(20, &dummies), Vec3::new(1.0, 1.0, 0.0));

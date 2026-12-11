@@ -95,11 +95,16 @@ SKIPPED_APPEARANCES = {601: "line", 605: "model", 606: "legacy tracer", 607: "di
                        10008: "gpu sparks", 10013: "dynamic tracer", 10014: "lens flare",
                        10015: "model", 10200: "water", 10300: "fog", 11000: "spot light"}
 NODE_ATTRIBUTES, PARTICLE_ATTRIBUTES, PARTICLE_MODIFIER = 128, 129, 131
-STATIC_TRANSFORM = 35
+# StaticNodeTransform and RandomNodeTransform: fields1 offset x,y,z then rotation x,y,z (degrees),
+# the rotations applied Z, then X, then Y, the offset after them (EvenTorset/fxr, actions 35/36).
+# The random one's variances are left out: its base frame is used.
+STATIC_TRANSFORM, RANDOM_TRANSFORM = 35, 36
 PERIODIC, EQUAL_DISTANCE, ONE_TIME = 300, 301, 399
 SHAPES = {400: "point", 401: "disk", 402: "rect", 403: "sphere", 404: "box", 405: "cylinder"}
 SPREAD_CIRCULAR, SPREAD_ELLIPTICAL, SPREAD_RECT = 501, 502, 503
-PARTICLE_ACCELERATION = 55
+# ParticleAcceleration: gravity (world down), acceleration along the particle's direction and
+# its multiplier; ParticleSpeed: gravity, speed and its multiplier.
+PARTICLE_ACCELERATION, PARTICLE_SPEED = 55, 60
 BLEND_ADD, BLEND_SUBTRACT = 4, 5
 # The keys a size or color curve is sampled at, at most.
 MAX_KEYS = 8
@@ -175,7 +180,9 @@ class Params:
 # --- dummy polys -----------------------------------------------------------------------------
 
 def dummies():
-    """dmy id -> (bone name or "", model-space position) of the player model c0000."""
+    """dmy id -> (bone name or "", model-space position, forward, upward) of the player model
+    c0000. A FLVER dummy: position (0x00), colour, forward (0x10), reference id (0x1C), parent
+    bone, upward (0x20), attach bone (0x2C), flag, use-upward (0x2F)."""
     path = game_file(PLAYER_MODEL)
     if path is None:
         return {}
@@ -193,9 +200,13 @@ def dummies():
     for k in range(count):
         o = 0x80 + k * 0x40
         pos = struct.unpack_from("<3f", flver, o)
+        fwd = struct.unpack_from("<3f", flver, o + 0x10)
         ref, = struct.unpack_from("<h", flver, o + 0x1C)
+        up = struct.unpack_from("<3f", flver, o + 0x20)
         attach, = struct.unpack_from("<h", flver, o + 0x2C)
-        out.setdefault(ref, (names[attach] if 0 <= attach < len(names) else "", pos))
+        use_up = flver[o + 0x2F] != 0
+        out.setdefault(ref, (names[attach] if 0 <= attach < len(names) else "", pos, fwd,
+                             up if use_up else (0.0, 1.0, 0.0)))
     return out
 
 
@@ -337,6 +348,65 @@ def fmt_keys(ks):
     return ";".join("%g:%s" % (round(t, 3), ",".join("%g" % round(x, 4) for x in v)) for t, v in ks)
 
 
+# --- frames ----------------------------------------------------------------------------------
+# A node's frame is an offset and a 3x3 rotation (rows), in the effect's own space: metres, the
+# game's axes (+y up; +z the frame's "north", the direction LocalNorth emitters fire along).
+
+IDENTITY = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+
+
+def mat_mul(a, b):
+    return tuple(tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)) for i in range(3))
+
+
+def mat_vec(m, v):
+    return tuple(sum(m[i][k] * v[k] for k in range(3)) for i in range(3))
+
+
+def euler_zxy(rx, ry, rz):
+    """The rotation of a node's (rx, ry, rz) degrees: Z first, then X, then Y (R = Ry·Rx·Rz)."""
+    import math
+    x, y, z = (math.radians(a) for a in (rx, ry, rz))
+    cx, sx, cy, sy, cz, sz = math.cos(x), math.sin(x), math.cos(y), math.sin(y), math.cos(z), math.sin(z)
+    mx = ((1, 0, 0), (0, cx, -sx), (0, sx, cx))
+    my = ((cy, 0, sy), (0, 1, 0), (-sy, 0, cy))
+    mz = ((cz, -sz, 0), (sz, cz, 0), (0, 0, 1))
+    return mat_mul(my, mat_mul(mx, mz))
+
+
+def quat_of(m):
+    """`m` as a quaternion (x, y, z, w)."""
+    import math
+    trace = m[0][0] + m[1][1] + m[2][2]
+    if trace > 0:
+        s = math.sqrt(trace + 1.0) * 2
+        return ((m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s, 0.25 * s)
+    if m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = math.sqrt(max(1.0 + m[0][0] - m[1][1] - m[2][2], 1e-12)) * 2
+        return (0.25 * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s)
+    if m[1][1] > m[2][2]:
+        s = math.sqrt(max(1.0 + m[1][1] - m[0][0] - m[2][2], 1e-12)) * 2
+        return ((m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s)
+    s = math.sqrt(max(1.0 + m[2][2] - m[0][0] - m[1][1], 1e-12)) * 2
+    return ((m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s, (m[1][0] - m[0][1]) / s)
+
+
+def node_frame(node, offset, rot):
+    """The frame of `node` under its parent's (`offset`, `rot`): its transform's offset is in the
+    parent's frame (it happens after the node's own rotations), its rotation turns what is under
+    it."""
+    for config in node.configs:
+        t = config.action(STATIC_TRANSFORM) or config.action(RANDOM_TRANSFORM)
+        if t is None or len(t.fields1) < 3:
+            continue
+        local = (t.f1(0), t.f1(1), t.f1(2))
+        moved = mat_vec(rot, local)
+        offset = tuple(offset[i] + moved[i] for i in range(3))
+        if len(t.fields1) >= 6:
+            rot = mat_mul(rot, euler_zxy(t.f1(3), t.f1(4), t.f1(5)))
+    return offset, rot
+
+
 def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
     try:
         tree = fxr.read(data)
@@ -346,20 +416,16 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
         return []
     out = []
 
-    def walk(node, offset):
-        here = list(offset)
+    def walk(node, offset, rot):
+        here, turn = node_frame(node, offset, rot)
         for config in node.configs:
-            t = config.action(STATIC_TRANSFORM)
-            if t is not None and len(t.fields1) >= 3:
-                here = [here[i] + t.f1(i) for i in range(3)]
-        for config in node.configs:
-            rec = config_record(config, here)
+            rec = config_record(config, here, turn)
             if rec:
                 out.append(rec)
         for child in node.children:
-            walk(child, here)
+            walk(child, here, turn)
 
-    def config_record(config, offset):
+    def config_record(config, offset, rot):
         app = None
         for a in config.actions:
             if a.type in (BILLBOARD, MULTI_BILLBOARD, POINT_SPRITE, QUAD_LINE, TRACER, POINT_LIGHT):
@@ -379,6 +445,9 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
         speed = const(modifier.p1(0), 0.0) if modifier else 0.0
         scale_x = const(modifier.p1(1), 1.0) if modifier else 1.0
         scale_y = const(modifier.p1(2), 1.0) if modifier else 1.0
+        # ParticleModifier's uniformScale (fields1[0]): scaleX for every axis.
+        if modifier is not None and modifier.i1(0) == 1:
+            scale_y = scale_x
         emit = "one"
         interval, per, total = 0.0, 1, 1
         periodic = config.action(PERIODIC)
@@ -389,24 +458,62 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
             total = int(round(const(periodic.p1(2), -1.0)))
         elif config.action(EQUAL_DISTANCE) is not None:
             emit, interval, per, total = "periodic", 1.0 / FPS, 1, -1
-        shape, radius = "point", 0.0
+        # The emitter shape: its size (a box's or rectangle's full extents, a disk's, sphere's or
+        # cylinder's radius and a cylinder's height and axis) and the direction it fires
+        # (InitialDirection: 0 the shape's own, 1 up, 2 down, 3 north, 4 local up, 5 local down,
+        # 6 local north). A disk and a rectangle lie across the frame's z.
+        shape, radius, extent, height, y_axis, direction = "point", 0.0, (0.0, 0.0, 0.0), 0.0, 1, 0
         for a in config.actions:
-            if a.type in SHAPES:
-                shape = SHAPES[a.type]
+            if a.type not in SHAPES:
+                continue
+            shape = SHAPES[a.type]
+            if a.type == 400:
+                direction = a.i1(0)
+            elif a.type == 401:
+                direction, radius = a.i1(0), const(a.p1(0), 0.0)
+            elif a.type == 402:
+                direction = a.i1(0)
+                extent = (const(a.p1(0), 0.0), const(a.p1(1), 0.0), 0.0)
+            elif a.type == 403:
                 radius = const(a.p1(0), 0.0)
+            elif a.type == 404:
+                direction = a.i1(0)
+                extent = (const(a.p1(0), 0.0), const(a.p1(1), 0.0), const(a.p1(2), 0.0))
+            elif a.type == 405:
+                direction, y_axis = a.i1(0), 1 if a.i1(2) else 0
+                radius, height = const(a.p1(0), 0.0), const(a.p1(1), 0.0)
         spread = 0.0
         for a in config.actions:
             if a.type in (SPREAD_CIRCULAR, SPREAD_ELLIPTICAL, SPREAD_RECT):
                 spread = max(abs(const(a.p1(0), 0.0)), abs(const(a.p1(1), 0.0)))
-        gravity = 0.0
+        gravity, accel_along = 0.0, 0.0
         accel = config.action(PARTICLE_ACCELERATION)
         if accel is not None:
             gravity = const(accel.p1(0), 0.0)
+            accel_along = const(accel.p1(1), 0.0) * const(accel.p1(2), 1.0)
+        moving = config.action(PARTICLE_SPEED)
+        if moving is not None:
+            gravity = const(moving.p1(0), 0.0)
+            speed = const(moving.p1(1), 0.0) * const(moving.p1(2), 1.0)
+        # The appearance's own offset, in the node's frame.
+        app_off = (0.0, 0.0, 0.0)
+        if app.type == BILLBOARD:
+            app_off = (const(app.p1(2)), const(app.p1(3)), const(app.p1(4)))
+        elif app.type == MULTI_BILLBOARD:
+            app_off = (const(app.p1(1)), const(app.p1(2)), const(app.p1(3)))
+        moved = mat_vec(rot, app_off)
+        place = tuple(offset[i] + moved[i] for i in range(3))
+        q = quat_of(rot)
+        frame = ""
+        if abs(q[3]) < 0.99999:
+            frame = " q=%s" % ",".join("%g" % round(x, 5) for x in q)
         base = ("delay=%g dur=%g life=%g emit=%s rate=%g per=%d total=%d shape=%s r=%g speed=%g "
-                "spread=%g gravity=%g follow=%d off=%g,%g,%g") % (
+                "spread=%g gravity=%g follow=%d off=%g,%g,%g dir=%d box=%g,%g,%g h=%g yaxis=%d "
+                "accel=%g%s") % (
             round(delay, 4), round(duration, 4), round(life, 4), emit, round(interval, 4), per, total,
             shape, round(radius, 4), round(speed, 4), round(spread, 3), round(gravity, 4), follow,
-            *(round(x, 4) for x in offset))
+            *(round(x, 4) for x in place), direction, *(round(x, 4) for x in extent),
+            round(height, 4), y_axis, round(accel_along, 4), frame)
         life_for_keys = life if life > 0 else 1.0
 
         def tex(tex_id):
@@ -417,31 +524,57 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
             used_textures.add(name)
             return name
 
+        def tex_used(name):
+            used_textures.add(name)
+            return name
+
         def blend(code):
             return "add" if int(round(code)) == BLEND_ADD else "alpha"
 
         a = app
         rgb = const(a.p2(0), 1.0)
         alpha = const(a.p2(1), 1.0)
+        # A billboard's facing (OrientationMode, fields1[0]): 0 south, 1 the camera's plane (the
+        # default), 2 the frame's -z, 3 south, 4 the camera turned about world up, 5 east, 6 the
+        # camera, 7 the camera turned about the frame's y. Its uniformScale (fields1[4]) makes
+        # the height the width.
         if a.type == BILLBOARD:
             name = tex(const(a.p1(0), 0))
             if name is None:
                 return None
-            size = size_keys(a.p1(5), a.p1(6), scale_x, scale_y)
+            uniform = a.i1(4) == 1
+            size = size_keys(a.p1(5), a.p1(5) if uniform else a.p1(6), scale_x, scale_y)
             color = keys([a.p1(7), a.p1(8), a.p1(9)], [rgb, rgb, rgb, alpha], life_for_keys)
-            return ("emit billboard tex=%s blend=%s %s cols=%d frames=%d rot=%g spin=%g size=%s color=%s" % (
-                name, blend(const(a.p1(1), 2)), base, max(a.i1(6, 1), 1), max(a.i1(7, 1), 1),
-                round(const(a.p1(13), 0.0), 3), round(const(a.p1(18), 0.0) * const(a.p1(19), 1.0), 3),
-                fmt_keys(size), fmt_keys(color)))
+            return ("emit billboard tex=%s blend=%s %s cols=%d frames=%d rot=%g spin=%g face=%d "
+                    "tilt=%g,%g size=%s color=%s" % (
+                        name, blend(const(a.p1(1), 2)), base, max(a.i1(6, 1), 1), max(a.i1(7, 1), 1),
+                        round(const(a.p1(13), 0.0), 3),
+                        round(const(a.p1(18), 0.0) * const(a.p1(19), 1.0), 3), a.i1(0, 1),
+                        round(const(a.p1(11), 0.0), 3), round(const(a.p1(12), 0.0), 3),
+                        fmt_keys(size), fmt_keys(color)))
         if a.type == MULTI_BILLBOARD:
-            name = tex(a.i1(2)) or tex(a.i1(1))
+            # Three layers (fields1[1..3]): the first is the shape (its mask), the others the
+            # scrolling detail multiplied into it. The client draws one: the shape when there is
+            # one, so a crescent stays a crescent rather than a cloud of detail noise.
+            layers = [a.i1(1), a.i1(2), a.i1(3)]
+            name = None
+            for layer in layers:
+                if layer > 1:
+                    name = texture_name(layer, reslist, textures)
+                    if name is not None:
+                        break
+            name = tex(layers[0]) if name is None else tex_used(name)
             if name is None:
                 return None
-            size = size_keys(a.p1(4), a.p1(5), scale_x, scale_y)
+            uniform = a.i1(4) == 1
+            size = size_keys(a.p1(4), a.p1(4) if uniform else a.p1(5), scale_x, scale_y)
             color = keys([a.p1(15), a.p1(16), a.p1(17)], [rgb, rgb, rgb, alpha], life_for_keys)
-            return ("emit billboard tex=%s blend=%s %s cols=1 frames=1 rot=%g spin=%g size=%s color=%s" % (
-                name, blend(const(a.p1(0), 2)), base, round(const(a.p1(8), 0.0), 3),
-                round(const(a.p1(13), 0.0) * const(a.p1(14), 1.0), 3), fmt_keys(size), fmt_keys(color)))
+            return ("emit billboard tex=%s blend=%s %s cols=%d frames=%d rot=%g spin=%g face=%d "
+                    "tilt=0,0 size=%s color=%s" % (
+                        name, blend(const(a.p1(0), 2)), base, max(a.i1(6, 1), 1), max(a.i1(7, 1), 1),
+                        round(const(a.p1(8), 0.0), 3),
+                        round(const(a.p1(13), 0.0) * const(a.p1(14), 1.0), 3), a.i1(0, 1),
+                        fmt_keys(size), fmt_keys(color)))
         if a.type == POINT_SPRITE:
             name = tex(const(a.p1(0), 0))
             if name is None:
@@ -462,9 +595,11 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
             width = const(a.p1(2), 1.0) * const(a.p1(3), 1.0)
             segment = a.f1(3, 1.0)
             color = keys([a.p1(6), a.p1(7), a.p1(8)], [rgb, rgb, rgb, alpha], life_for_keys)
-            return ("emit trail tex=%s blend=%s %s width=%g seg=%g color=%s" % (
+            # Its width's axis (TracerOrientationMode, fields1[0]): 0 across its travel, 1 the
+            # frame's z, 2 world up, 3 world x, 4 a cross, 5 a diagonal.
+            return ("emit trail tex=%s blend=%s %s width=%g seg=%g axis=%d color=%s" % (
                 name, blend(const(a.p1(1), 2)), base, round(width, 4), round(max(segment, 0.05), 4),
-                fmt_keys(color)))
+                a.i1(0, 1), fmt_keys(color)))
         if a.type == POINT_LIGHT:
             diffuse = keys([a.p1(0)], [1.0, 1.0, 1.0, 1.0], life_for_keys)
             mult = const(a.p2(3), 1.0)
@@ -472,7 +607,7 @@ def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
                 base, round(const(a.p1(2), 3.0), 3), round(mult, 3), fmt_keys(diffuse)))
         return None
 
-    walk(tree.root, [0.0, 0.0, 0.0])
+    walk(tree.root, (0.0, 0.0, 0.0), IDENTITY)
     return out
 
 
@@ -702,8 +837,9 @@ def main(argv):
         say("baking %d sounds" % len(wanted_sounds))
         sound_lines, missing_sounds = bake_sounds(wanted_sounds, out_dir)
 
-    dummy_lines = ["dmy %d %s %g %g %g" % (ref, bone or "-", *(round(x, 4) for x in pos))
-                   for ref, (bone, pos) in sorted(dmys.items())]
+    dummy_lines = ["dmy %d %s %g %g %g %g %g %g %g %g %g" % (
+        ref, bone or "-", *(round(x, 4) for x in (*pos, *fwd, *up)))
+        for ref, (bone, pos, fwd, up) in sorted(dmys.items())]
 
     header = "# GENERATED by scripts/er_vfx/bake.py from the owner's Elden Ring files. Do not commit.\n"
     (out_dir / "effects.txt").write_text(header + "\n".join(effect_lines) + "\n", encoding="utf-8")

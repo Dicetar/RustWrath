@@ -17,14 +17,15 @@
 //! bullets.txt  bullet <id> key=value ...
 //! sounds.txt   sound <event> <tree>                  (media <id> <dB> <cents lo> <cents hi>),
 //!                                                    (random ...), (all ...)
-//! dummies.txt  dmy <id> <bone|-> <x> <y> <z>         model space: +x left, +y up, -z forward
+//! dummies.txt  dmy <id> <bone|-> <x> <y> <z> [<forward xyz> <up xyz>]
+//!                                                    model space: +x left, +y up, -z forward
 //! spells.txt   spell <name> <bullet> magic=<id> charged=<bullet> fire=<fx> se=<a,b> hit_se=<a>
 //!                                                    a catalyst's or wand's bolt (`SpellRow`)
 //! ```
 
 use std::collections::HashMap;
 
-use bevy::math::Vec3;
+use bevy::math::{Quat, Vec3};
 
 /// One timed thing a clip does.
 #[derive(Clone, Debug, PartialEq)]
@@ -72,10 +73,99 @@ pub(crate) enum EmitKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shape {
     Point,
+    /// Across the frame's z.
     Disk,
+    /// Across the frame's z, `extent` x by y.
+    Rect,
     Sphere,
+    /// `extent` x by y by z.
     Box,
+    /// `radius` around the frame's y (or z), `height` long.
+    Cylinder,
     Other,
+}
+
+/// Where a part's particles fly (FXR InitialDirection): the shape's own way (a point, disk or
+/// rectangle along the frame's z, the rest outward), world up or down, the anchor's north, or the
+/// frame's up, down or z.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Direction {
+    #[default]
+    Shape,
+    Up,
+    Down,
+    North,
+    LocalUp,
+    LocalDown,
+    LocalNorth,
+}
+
+impl Direction {
+    fn from_code(code: f32) -> Self {
+        match code as i32 {
+            1 => Direction::Up,
+            2 => Direction::Down,
+            3 => Direction::North,
+            4 => Direction::LocalUp,
+            5 => Direction::LocalDown,
+            6 => Direction::LocalNorth,
+            _ => Direction::Shape,
+        }
+    }
+}
+
+/// Which way a billboard faces (FXR OrientationMode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Face {
+    /// The camera's plane (1, the default) or the camera (6).
+    #[default]
+    Camera,
+    /// The frame's -z: the quad lies in the frame's x-y plane (2, and the world-fixed 0 and 3,
+    /// drawn in the frame too: Elden Ring's world axes mean nothing here).
+    Frame,
+    /// Across the frame's x (5, east): the quad lies in the frame's z-y plane.
+    Side,
+    /// Turned about world up toward the camera (4).
+    Yaw,
+    /// Turned about the frame's y toward the camera (7).
+    FrameYaw,
+}
+
+impl Face {
+    fn from_code(code: f32) -> Self {
+        match code as i32 {
+            0 | 2 | 3 => Face::Frame,
+            4 => Face::Yaw,
+            5 => Face::Side,
+            7 => Face::FrameYaw,
+            _ => Face::Camera,
+        }
+    }
+}
+
+/// Which way a trail's width runs (FXR TracerOrientationMode).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TrailAxis {
+    /// Across its path (0), level with the ground.
+    #[default]
+    Travel,
+    /// The frame's z (1).
+    FrameZ,
+    /// World up (2).
+    Vertical,
+    /// The frame's x (3, its world x; 4 and 5, a cross and a diagonal, are drawn so too).
+    FrameX,
+}
+
+impl TrailAxis {
+    fn from_code(code: f32) -> Self {
+        match code as i32 {
+            1 => TrailAxis::FrameZ,
+            2 => TrailAxis::Vertical,
+            3..=5 => TrailAxis::FrameX,
+            _ => TrailAxis::Travel,
+        }
+    }
 }
 
 /// One drawn part of an effect, reduced from an FXR config.
@@ -98,15 +188,31 @@ pub(crate) struct Emitter {
     pub total: i32,
     pub shape: Shape,
     pub radius: f32,
-    /// Launch speed, m/s, up from the anchor within `spread` degrees.
+    /// A box's or rectangle's full size, m.
+    pub extent: Vec3,
+    /// A cylinder's length, m, and whether it stands along the frame's y (else its z).
+    pub height: f32,
+    pub y_axis: bool,
+    /// Launch speed, m/s, along `direction` within `spread` degrees.
     pub speed: f32,
+    pub direction: Direction,
     pub spread: f32,
     /// m/s² down.
     pub gravity: f32,
+    /// m/s² along the particle's way.
+    pub accel: f32,
     /// Particles move with their anchor.
     pub follow: bool,
-    /// Offset from the anchor, model space metres.
+    /// Offset from the anchor in the anchor's frame, metres.
     pub offset: Vec3,
+    /// The part's node frame in the anchor's frame (the FXR node transforms down to it), in the
+    /// game's axes: +y up, +z the frame's north.
+    pub frame: Quat,
+    /// Which way a billboard faces, and its tilt about its own x and y, degrees.
+    pub face: Face,
+    pub tilt: [f32; 2],
+    /// Which way a trail's width runs.
+    pub axis: TrailAxis,
     pub columns: u32,
     pub frames: u32,
     /// Roll, degrees, and its rate, degrees a second.
@@ -138,11 +244,20 @@ impl Default for Emitter {
             total: 1,
             shape: Shape::Point,
             radius: 0.0,
+            extent: Vec3::ZERO,
+            height: 0.0,
+            y_axis: true,
             speed: 0.0,
+            direction: Direction::Shape,
             spread: 0.0,
             gravity: 0.0,
+            accel: 0.0,
             follow: false,
             offset: Vec3::ZERO,
+            frame: Quat::IDENTITY,
+            face: Face::Camera,
+            tilt: [0.0; 2],
+            axis: TrailAxis::Travel,
             columns: 1,
             frames: 1,
             roll: 0.0,
@@ -200,12 +315,15 @@ pub(crate) enum SoundTree {
     All(Vec<SoundTree>),
 }
 
-/// A dummy poly of the player model: the bone it rides (empty for the model root) and its
-/// model-space position.
+/// A dummy poly of the player model: the bone it rides (empty for the model root), its
+/// model-space position and its bind orientation, forward and up (not unit length; an older
+/// bake has neither: -z forward, +y up).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Dummy {
     pub bone: String,
     pub pos: Vec3,
+    pub fwd: Vec3,
+    pub up: Vec3,
 }
 
 /// Everything the bake wrote.
@@ -318,6 +436,22 @@ fn keyed<const N: usize>(value: Option<&&str>) -> Vec<(f32, [f32; N])> {
 fn emitter(kind: EmitKind, p: &HashMap<&str, &str>) -> Emitter {
     let f = |k: &str, d: f32| p.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
     let offset = p.get("off").map(|v| floats(v)).unwrap_or_default();
+    let vec3 = |k: &str| {
+        let v = p.get(k).map(|v| floats(v)).unwrap_or_default();
+        Vec3::new(
+            v.first().copied().unwrap_or(0.0),
+            v.get(1).copied().unwrap_or(0.0),
+            v.get(2).copied().unwrap_or(0.0),
+        )
+    };
+    let frame = p
+        .get("q")
+        .map(|v| floats(v))
+        .filter(|q| q.len() == 4)
+        .map(|q| Quat::from_xyzw(q[0], q[1], q[2], q[3]))
+        .and_then(|q| q.try_normalize())
+        .unwrap_or(Quat::IDENTITY);
+    let tilt = p.get("tilt").map(|v| floats(v)).unwrap_or_default();
     Emitter {
         kind,
         tex: p.get("tex").filter(|t| **t != "-").map(|t| (*t).to_owned()),
@@ -332,20 +466,34 @@ fn emitter(kind: EmitKind, p: &HashMap<&str, &str>) -> Emitter {
         shape: match p.get("shape").copied() {
             Some("point") | None => Shape::Point,
             Some("disk") => Shape::Disk,
+            Some("rect") => Shape::Rect,
             Some("sphere") => Shape::Sphere,
             Some("box") => Shape::Box,
+            Some("cylinder") => Shape::Cylinder,
             Some(_) => Shape::Other,
         },
         radius: f("r", 0.0),
+        extent: vec3("box"),
+        height: f("h", 0.0),
+        y_axis: f("yaxis", 1.0) != 0.0,
         speed: f("speed", 0.0),
+        direction: Direction::from_code(f("dir", 0.0)),
         spread: f("spread", 0.0),
         gravity: f("gravity", 0.0),
+        accel: f("accel", 0.0),
         follow: f("follow", 0.0) != 0.0,
         offset: Vec3::new(
             offset.first().copied().unwrap_or(0.0),
             offset.get(1).copied().unwrap_or(0.0),
             offset.get(2).copied().unwrap_or(0.0),
         ),
+        frame,
+        face: Face::from_code(f("face", 1.0)),
+        tilt: [
+            tilt.first().copied().unwrap_or(0.0),
+            tilt.get(1).copied().unwrap_or(0.0),
+        ],
+        axis: TrailAxis::from_code(f("axis", 0.0)),
         columns: f("cols", 1.0).max(1.0) as u32,
         frames: f("frames", 1.0).max(1.0) as u32,
         roll: f("rot", 0.0),
@@ -492,6 +640,15 @@ pub(crate) fn parse_dummies(text: &str) -> HashMap<i32, Dummy> {
         let (Some(x), Some(y), Some(z)) = (num(f.next()), num(f.next()), num(f.next())) else {
             continue;
         };
+        let rest: Vec<f32> = f.filter_map(|v| v.parse().ok()).collect();
+        let (fwd, up) = if rest.len() >= 6 {
+            (
+                Vec3::new(rest[0], rest[1], rest[2]),
+                Vec3::new(rest[3], rest[4], rest[5]),
+            )
+        } else {
+            (Vec3::NEG_Z, Vec3::Y)
+        };
         out.insert(
             id,
             Dummy {
@@ -501,6 +658,8 @@ pub(crate) fn parse_dummies(text: &str) -> HashMap<i32, Dummy> {
                     bone.to_owned()
                 },
                 pos: Vec3::new(x, y, z),
+                fwd,
+                up,
             },
         );
     }
@@ -690,6 +849,23 @@ mod tests {
         assert_eq!(e[1].size.len(), 2);
         assert_eq!(e[1].offset, Vec3::new(0.0, 0.1, 0.0));
         assert_eq!(e[1].total, -1);
+        // An older bake: no frame, the camera's plane, the shape's own direction.
+        assert_eq!(e[1].frame, Quat::IDENTITY);
+        assert_eq!(e[1].face, Face::Camera);
+        assert_eq!(e[1].direction, Direction::Shape);
+        let fx = parse_effects(
+            "fx 1\nemit billboard tex=a blend=add shape=box box=0,0,1 dir=6 face=2 tilt=90,0 \
+             q=0,0.7071068,0,0.7071068 accel=2\nemit trail tex=b axis=1\n",
+        );
+        let e = &fx[&1];
+        assert_eq!(e[0].shape, Shape::Box);
+        assert_eq!(e[0].extent, Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(e[0].direction, Direction::LocalNorth);
+        assert_eq!(e[0].face, Face::Frame);
+        assert_eq!(e[0].tilt, [90.0, 0.0]);
+        assert_eq!(e[0].accel, 2.0);
+        assert!((e[0].frame * Vec3::Z - Vec3::X).length() < 1e-5);
+        assert_eq!(e[1].axis, TrailAxis::FrameZ);
     }
 
     #[test]
@@ -709,9 +885,14 @@ mod tests {
         let mut zero = || 0.0;
         s["s000440562"].pick(&mut zero, &mut out);
         assert_eq!(out, vec![(657220531, -6.0, -150.0), (1, -3.0, 0.0)]);
-        let d = parse_dummies("dmy 80 - 0 1.1712 -0.77\ndmy 20 R_Weapon -0.5883 0.9563 0.0228\n");
+        let d = parse_dummies(
+            "dmy 80 - 0 1.1712 -0.77\ndmy 20 R_Weapon -0.5883 0.9563 0.0228 0.1 -0.1 0 0 0 0.07\n",
+        );
         assert_eq!(d[&80].bone, "");
+        assert_eq!(d[&80].fwd, Vec3::NEG_Z);
         assert_eq!(d[&20].bone, "R_Weapon");
+        assert_eq!(d[&20].fwd, Vec3::new(0.1, -0.1, 0.0));
+        assert_eq!(d[&20].up, Vec3::new(0.0, 0.0, 0.07));
     }
 
     #[test]
