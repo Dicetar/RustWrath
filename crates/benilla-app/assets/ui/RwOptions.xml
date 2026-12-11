@@ -435,6 +435,8 @@
             r.label = RW.Text(r, "value", text)
             r.label:SetPoint("LEFT", r, "LEFT", 12 + (indent or 0), 0)
             r.label:SetJustifyH("LEFT")
+            -- The control takes up to 260 px at the right; a longer label wraps before it.
+            r.label:SetWidth(PAGE_W - 300 - (indent or 0))
             r:Hide()
             table.insert(v.rows, r)
             r.index = #v.rows
