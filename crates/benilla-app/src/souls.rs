@@ -10,6 +10,7 @@
 pub mod bolts;
 pub mod config;
 pub mod controls;
+pub mod er_sound;
 pub mod server;
 
 use benilla_combat_core::{ActionId, Milli};

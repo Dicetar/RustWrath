@@ -1037,6 +1037,10 @@ pub(super) fn drive_link(
             send("HELLO".to_owned());
         }
         send("MODE\t1".to_owned());
+        // Whether the client draws the Ashes' own Elden Ring effects: while it does, the server
+        // casts none of its stand-in spells for them ([`super::er_fx`]).
+        let er_fx = benilla_app::live::var(super::er_fx::READY, false);
+        send(format!("ERFX\t{}", u8::from(er_fx)));
         link.announced_at = Some(t);
     }
 

@@ -35,10 +35,13 @@
 //! - [`retarget`]: the Elden Ring clips on the player's own rig: each kit action plays the clip it
 //!   was read from, and (on its own switch) locomotion plays the ER idle, walk, run, sprint,
 //!   crouch and airborne loops.
+//! - [`er_fx`]: the Elden Ring effects, bullets and sounds each kit action's clip cues, from the
+//!   bake in `benilla-config/combat/er_fx/` (`scripts/er_vfx/bake.py`).
 
 mod catalyst;
 mod controls;
 mod drive;
+mod er_fx;
 mod haste;
 mod hud;
 mod input;
@@ -107,7 +110,11 @@ impl Plugin for SoulsPlugin {
                     .before(crate::player::PlayerControlSet)
                     .in_set(crate::client_state::InWorldGated),
             )
-            .add_systems(Update, combat_pass.after(PlaybackSet));
+            .add_systems(Update, combat_pass.after(PlaybackSet))
+            .add_systems(
+                PostUpdate,
+                effect_pass.after(benilla_world::particles::buffer::begin_effect_frame),
+            );
         retarget::plugin(app);
     }
 }
@@ -157,6 +164,13 @@ fn combat_pass(world: &mut World) {
     // The server-described effects: in any combat mode, they are the world's.
     live::run(world, sfx::receive);
     live::run(world, sfx::draw);
+    // The Elden Ring effects, bullets and sounds of the running action.
+    live::run(world, er_fx::step);
+}
+
+/// After the effect stream's clear: what the Souls effects draw in it.
+fn effect_pass(world: &mut World) {
+    live::run(world, er_fx::draw);
 }
 
 /// Whether Souls combat is on: the requested mode is Experimental.

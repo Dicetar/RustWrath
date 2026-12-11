@@ -1363,6 +1363,8 @@ W.BURST_REACH = { 4, 90 }   -- a burst's area when the skill has none: yards, ar
 -- Every one is a DUMMY effect (or a dummy aura) on the caster, with no animation in its kits (it
 -- would fight the Ash's clip) and no script, condition or spell fix in AzerothCore.
 -- Missiles show their own spell. Unchecked in game: tune here.
+-- These are stand-ins: a client that draws the Ashes' own Elden Ring effects says ERFX 1, and
+-- for it neither these nor the missile spells are cast (W.on_er_fx).
 W.VFX = {
     [49] = { cast = 35426 },  [50] = { cast = 35426 }, [101] = { cast = 35426 }, -- Arcane Explosion Visual
     [60] = { cast = 46925 },  [99] = { cast = 46925 },  -- Chilled Breath
@@ -1405,10 +1407,34 @@ function W.hit_flash(unit, skill, fresh)
     pcall(function() unit:CastSpell(unit, spell, true) end)
 end
 
+-- Players whose client draws the Ashes' own Elden Ring effects, bullets and sounds (the souls
+-- script's ERFX verb, from the client's crates/benilla-souls/src/er_fx). For them the stand-ins
+-- step aside: no W.VFX cast or glow, no missile spell. Damage, timing and targets are unchanged.
+-- W.HIT_VFX stays: the client has no per-element hit flash on the struck unit yet.
+W.er_fx = W.er_fx or {}
+
+function W.on_er_fx(player, on)
+    local low = player:GetGUIDLow()
+    local was = W.er_fx[low] == true
+    W.er_fx[low] = on or nil
+    if on and not was then
+        -- A glow a stand-in left running would sit on top of the client's own effect.
+        W.clear_vfx(player)
+        trace("player %d draws ER effects: stand-ins off", low)
+    elseif was and not on then
+        trace("player %d stopped drawing ER effects: stand-ins on", low)
+    end
+end
+
+-- Whether `player`'s client draws the Ashes' effects itself.
+function W.draws_er_fx(player)
+    return W.er_fx[player:GetGUIDLow()] == true
+end
+
 -- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
 function W.play_vfx(player, id, ms)
     local v = W.VFX[id]
-    if not v then return end
+    if not v or W.draws_er_fx(player) then return end
     if v.cast then
         local ok, err = pcall(function() player:CastSpell(player, v.cast, true) end)
         if not ok then trace("effect %d of skill %d failed: %s", v.cast, id, tostring(err)) end
@@ -1513,15 +1539,17 @@ function W.launch_missile(player, state, id, s)
     local units = W.missile_targets(player, A, skill, m)
     if #units == 0 then
         -- As in Elden Ring, the projectile flies anyway: at a marker at its full range.
-        if m.spell then W.fly_empty(player, skill, m) end
+        if m.spell and not W.draws_er_fx(player) then W.fly_empty(player, skill, m) end
         trace("%s (%d): the missile found nothing to fly at", skill.name, id)
         return
     end
     local c = A.cleave_of(player, s.hand == "off")
     local share = A.shares(units, c)
     local pguid = player:GetGUID()
+    -- The client flies the Ash's own Elden Ring bullet when it draws ER effects.
+    local stand_in = m.spell and not W.draws_er_fx(player)
     for i, u in ipairs(units) do
-        if m.spell then
+        if stand_in then
             local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
             if not ok then trace("missile %d at %s failed: %s", m.spell, tostring(u:GetGUID()), tostring(err)) end
         end

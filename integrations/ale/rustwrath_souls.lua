@@ -2588,6 +2588,17 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         else
             leave(sender, k)
             send(sender, "MODE\t0")
+            local W = weapon_skills()
+            if W and type(W.on_er_fx) == "function" then
+                pcall(W.on_er_fx, sender, false)
+            end
+        end
+    elseif verb == "ERFX" then
+        -- The client draws the Ashes' own Elden Ring effects (sent with every MODE 1): the
+        -- weapon-skill script then casts none of its stand-in spells for this player.
+        local W = weapon_skills()
+        if W and type(W.on_er_fx) == "function" then
+            pcall(W.on_er_fx, sender, fields[2] == "1")
         end
     elseif state and verb == "SPRINT" then
         state.sprint = fields[2] == "1" or nil

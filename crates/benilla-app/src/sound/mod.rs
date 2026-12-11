@@ -548,6 +548,50 @@ fn drain_restart_sound(
     }
 }
 
+/// Decoded Elden Ring sounds by file, `None` for one that does not decode.
+type ErSoundCache = std::collections::HashMap<String, Option<mixer::StaticSoundData>>;
+
+/// Play the Elden Ring sounds the Souls effects queued ([`crate::souls::er_sound`]): one-shot
+/// 3D sounds at the effects slider, each file decoded once and kept.
+fn play_er_sounds(out: &mut SoundOutput, config: Option<&SoundConfig>, cache: &mut ErSoundCache) {
+    let queued = crate::souls::er_sound::take();
+    if queued.is_empty() {
+        return;
+    }
+    let amp = config.map_or(1.0, |c| c.category_amp(kit::SoundCategory::Sfx));
+    let Some(mixer) = out.mixer.as_mut() else {
+        return;
+    };
+    if amp <= 0.0 {
+        return;
+    }
+    for sound in queued {
+        let decoded = cache.entry(sound.path.clone()).or_insert_with(|| {
+            match std::fs::read(&sound.path)
+                .map_err(anyhow::Error::from)
+                .and_then(mixer::sfx_from_bytes)
+            {
+                Ok(data) => Some(data),
+                Err(e) => {
+                    debug!("er sound {}: {e:#}", sound.path);
+                    None
+                }
+            }
+        });
+        let Some(data) = decoded.clone() else {
+            continue;
+        };
+        let gain = amp * 10f32.powf(sound.volume_db / 20.0);
+        let data = data
+            .volume(mixer::amp_to_db(gain))
+            .playback_rate(f64::from(sound.rate.clamp(0.25, 4.0)));
+        // The handles go: the track stays until its sound ends.
+        if let Err(e) = mixer.play_3d(data, sound.pos, false) {
+            debug!("er sound: {e:#}");
+        }
+    }
+}
+
 fn poll_mix_health(
     mut out: NonSendMut<SoundOutput>,
     time: Res<Time>,
@@ -557,7 +601,10 @@ fn poll_mix_health(
     mut peak_voices: Local<usize>,
     trace: Option<Res<crate::quest_trace::Source>>,
     view: Option<Res<crate::wrath::WrathWorldView>>,
+    config: Option<Res<SoundConfig>>,
+    mut er_cache: Local<ErSoundCache>,
 ) {
+    play_er_sounds(&mut out, config.as_deref(), &mut er_cache);
     // A recording probe owns the meters: [`meter::MixLevel::take`] resets on read.
     if out.probe.is_some() {
         return;

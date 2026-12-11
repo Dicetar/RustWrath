@@ -1,0 +1,667 @@
+"""Bakes the Elden Ring effects, bullets and sounds of every Ash of War for the client. Owner-run.
+
+Design: docs/superpowers/specs/2026-12-10-ash-of-war-effects-design.md.
+
+    python scripts/er_vfx/bake.py [--out <dir>] [--no-sound]
+
+Reads (nothing is written to the game folder or the repository):
+- the Ash TAEs, a600..a899 in `<ER_FILES>/chr/c0000.anibnd.dcx` (the donor's unpacked copy);
+- BehaviorParam_PC, Bullet, SpEffect, SpEffectVfx in `<ER_FILES>/regulation-bin`;
+- `chr/c0000.chrbnd.dcx` (the player model's dummy polys), `sfx/sfxbnd_commoneffects*.ffxbnd.dcx`
+  and the sound banks `enus/cs_main.bnk`, `cs_smain.bnk` (+ loose `.wem`), unpacked from the game
+  archives into `<ER_FILES>` by `unpack.py` when missing.
+
+Writes `<out>` (default `D:/Projects/wow/client/benilla-config/combat/er_fx`):
+`cues.txt`, `effects.txt`, `bullets.txt`, `sounds.txt`, `dummies.txt`, `tex/*.dds`,
+`sound/*.wav` (ffmpeg: `ER_FFMPEG`, default `ffmpeg` on PATH). The formats are described at the
+top of each file and in the client reader, `crates/benilla-souls/src/er_fx/data.rs`.
+
+Environment: ER_FILES, ER_GAME_DIR (Oodle), ER_DONOR, ER_UXM, ER_PARAMDEX (see unpack.py and
+paramdef.py for the defaults).
+"""
+import os
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path, PureWindowsPath
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault("ER_GAME_DIR", r"D:/SteamLibrary/steamapps/common/ELDEN RING/Game")
+os.environ.setdefault("ER_FILES", r"D:/Projects/wow/reference/elden-ring-combat-rewrite-reference/er-files")
+DONOR = Path(os.environ.get("ER_DONOR", r"D:/Projects/wow/reference/elden-ring-combat-rewrite-reference"))
+sys.path.insert(0, str(DONOR / "tools"))
+
+import erfmt  # noqa: E402  (the donor's)
+import tae  # noqa: E402  (the donor's)
+
+import fxr  # noqa: E402
+import paramdef  # noqa: E402
+import unpack  # noqa: E402
+
+ER_FILES = Path(os.environ["ER_FILES"])
+DEFAULT_OUT = Path(r"D:/Projects/wow/client/benilla-config/combat/er_fx")
+FFMPEG = os.environ.get("ER_FFMPEG", "ffmpeg")
+
+# The Ash TAE files: a(600 + swordArtsTypeNew), 600..899 (the TAE list spec).
+ASH_TAES = range(600, 900)
+FPS = 30.0
+
+# TAE events (survey in the design spec, 1.1).
+EV_ATTACK, EV_BULLET, EV_SPEFFECT, EV_SPEFFECT2 = 1, 2, 66, 67
+EV_FX, EV_BLADE_FX, EV_FX_DMY = 96, 118, 138
+EV_SOUND, EV_SOUND_DMY_A, EV_SOUND_DMY_B = 129, 133, 134
+EV_BULLET_DMY = 304
+# TAE sound type -> Wwise event letter. 5 effects, 1 character/weapon. 8 (floor) and 15
+# (armour) take the floor's and the armour's material, which the client has not got.
+SOUND_LETTERS = {5: "s", 1: "c"}
+
+EFFECT_BANKS = [
+    "/sfx/sfxbnd_commoneffects.ffxbnd.dcx",
+    "/sfx/sfxbnd_commoneffects_dlc01.ffxbnd.dcx",
+    "/sfx/sfxbnd_commoneffects_dlc02.ffxbnd.dcx",
+]
+SOUND_BANKS = ["/enus/cs_main.bnk", "/cs_smain.bnk"]
+PLAYER_MODEL = "/chr/c0000.chrbnd.dcx"
+
+# FXR action types (design spec 1.5).
+BILLBOARD, MULTI_BILLBOARD, POINT_SPRITE, QUAD_LINE, TRACER, POINT_LIGHT = 603, 604, 600, 602, 10012, 609
+SKIPPED_APPEARANCES = {601: "line", 605: "model", 606: "legacy tracer", 607: "distortion",
+                       608: "radial blur", 10000: "gpu particles", 10001: "gpu particles",
+                       10008: "gpu sparks", 10013: "dynamic tracer", 10014: "lens flare",
+                       10015: "model", 10200: "water", 10300: "fog", 11000: "spot light"}
+NODE_ATTRIBUTES, PARTICLE_ATTRIBUTES, PARTICLE_MODIFIER = 128, 129, 131
+STATIC_TRANSFORM = 35
+PERIODIC, EQUAL_DISTANCE, ONE_TIME = 300, 301, 399
+SHAPES = {400: "point", 401: "disk", 402: "rect", 403: "sphere", 404: "box", 405: "cylinder"}
+SPREAD_CIRCULAR, SPREAD_ELLIPTICAL, SPREAD_RECT = 501, 502, 503
+PARTICLE_ACCELERATION = 55
+BLEND_ADD, BLEND_SUBTRACT = 4, 5
+# The keys a size or color curve is sampled at, at most.
+MAX_KEYS = 8
+# Effects reached through bullets' child bullets, at most this deep.
+MAX_BULLET_DEPTH = 4
+
+
+def say(*args):
+    print(*args, flush=True)
+
+
+# --- game files ------------------------------------------------------------------------------
+
+def game_file(path):
+    """`path` unpacked under ER_FILES (sd files under sd/), unpacking it first when missing."""
+    rel = path.lstrip("/")
+    target = ER_FILES / rel
+    sd_target = ER_FILES / "sd" / rel
+    for t in (target, sd_target):
+        if t.exists():
+            return t
+    try:
+        return unpack.unpack(path, ER_FILES)
+    except KeyError:
+        return None
+
+
+def ash_taes():
+    bnd = erfmt.open_bnd(ER_FILES / "chr" / "c0000.anibnd.dcx")
+    out = {}
+    for _, name, data in bnd:
+        if not name.endswith(".tae"):
+            continue
+        stem = PureWindowsPath(name).stem
+        if stem[1:].isdigit() and int(stem[1:]) in ASH_TAES:
+            out[stem] = tae.parse(data)
+    return out
+
+
+def resolved(table, anim_id):
+    anim = table.get(anim_id)
+    for _ in range(4):
+        if anim is None or anim.import_from is None or anim.import_from not in table:
+            break
+        anim = table[anim.import_from]
+    return anim
+
+
+class Params:
+    def __init__(self):
+        self.behavior = paramdef.Table("BehaviorParam", "BehaviorParam_PC")
+        self.bullet = paramdef.Table("BulletParam", "Bullet")
+        self.speffect = paramdef.Table("SpEffect", "SpEffectParam")
+        self.vfx = paramdef.Table("SpEffectVfx", "SpEffectVfxParam")
+
+    def judge(self, judge_id):
+        """The BehaviorParam_PC row of an Ash judge: shared (variation 0) first, then the
+        lowest class variation that has one (`er-skill-arts.py`'s `skill_row` order without a
+        weapon)."""
+        base = judge_id // 1000 * 100000000 + judge_id % 1000
+        row = self.behavior.get(base)
+        if row is not None:
+            return row
+        for rid in sorted(self.behavior.rows):
+            if rid // 100000000 == judge_id // 1000 and rid % 1000 == judge_id % 1000:
+                return self.behavior.get(rid)
+        return None
+
+
+# --- dummy polys -----------------------------------------------------------------------------
+
+def dummies():
+    """dmy id -> (bone name or "", model-space position) of the player model c0000."""
+    path = game_file(PLAYER_MODEL)
+    if path is None:
+        return {}
+    flver = next(d for _, n, d in erfmt.open_bnd(path) if n.endswith(".flver"))
+    count, materials, bones = struct.unpack_from("<iii", flver, 0x14)
+    names = []
+    off = 0x80 + count * 0x40 + materials * 0x20
+    for b in range(bones):
+        name_off, = struct.unpack_from("<i", flver, off + b * 0x80 + 12)
+        end = name_off
+        while flver[end:end + 2] != b"\0\0":
+            end += 2
+        names.append(flver[name_off:end].decode("utf-16le"))
+    out = {}
+    for k in range(count):
+        o = 0x80 + k * 0x40
+        pos = struct.unpack_from("<3f", flver, o)
+        ref, = struct.unpack_from("<h", flver, o + 0x1C)
+        attach, = struct.unpack_from("<h", flver, o + 0x2C)
+        out.setdefault(ref, (names[attach] if 0 <= attach < len(names) else "", pos))
+    return out
+
+
+# --- cues ------------------------------------------------------------------------------------
+
+def cues_of(anim, params, wanted_fx, wanted_bullets, wanted_sounds, misses):
+    out = []
+    for e in sorted(anim.events, key=lambda e: (e.start, e.type)):
+        n = len(e.params) // 4
+        s = lambda i: e.s32(i) if i < n else 0  # noqa: E731
+        start, end = round(e.start, 4), round(e.end, 4)
+        if e.type in (EV_FX, EV_FX_DMY) and s(0) > 0:
+            out.append("fx %g %g %d %d" % (start, end, s(0), s(1)))
+            wanted_fx.add(s(0))
+        elif e.type == EV_BLADE_FX and s(0) > 0:
+            out.append("blade %g %g %d" % (start, end, s(0)))
+            wanted_fx.add(s(0))
+        elif e.type in (EV_SOUND, EV_SOUND_DMY_A, EV_SOUND_DMY_B):
+            letter = SOUND_LETTERS.get(s(0))
+            if letter and s(1) > 0:
+                name = "%s%09d" % (letter, s(1))
+                out.append("sound %g %s" % (start, name))
+                wanted_sounds.add(name)
+        elif e.type in (EV_BULLET, EV_BULLET_DMY):
+            dmy, judge = (s(0), s(2)) if e.type == EV_BULLET else (s(0), s(1))
+            row = params.judge(judge) if judge >= 3000 else None
+            if row is None or row["refType"] != 1 or row["refId"] not in params.bullet:
+                misses["bullet events that are not bullets (bow arrows, melee rows)"] = misses.get("bullet events that are not bullets (bow arrows, melee rows)", 0) + 1
+                continue
+            out.append("bullet %g %d %d" % (start, dmy, row["refId"]))
+            wanted_bullets.add(row["refId"])
+        elif e.type in (EV_SPEFFECT, EV_SPEFFECT2) and s(0) > 0:
+            sp = params.speffect.get(s(0))
+            if sp is None:
+                continue
+            for key in ("vfxId", "vfxId1", "vfxId2", "vfxId3", "vfxId4", "vfxId5", "vfxId6", "vfxId7"):
+                vfx = params.vfx.get(sp.get(key, -1)) if sp.get(key, -1) > 0 else None
+                if vfx is None:
+                    continue
+                # The effect lasts its SpEffect's time, else the event's span.
+                last = sp.get("effectEndurance", 0.0)
+                stop = start + last if last and last > 0 else end
+                for fx_key, dmy_key in (("initSfxId", "initDmyId"), ("midstSfxId", "midstDmyId")):
+                    fx_id = vfx.get(fx_key, -1)
+                    if fx_id and fx_id > 0:
+                        dmy = vfx.get(dmy_key, -1)
+                        out.append("fx %g %g %d %d" % (start, round(stop, 4), fx_id, dmy if dmy is not None else -1))
+                        wanted_fx.add(fx_id)
+    return out
+
+
+# --- effects ---------------------------------------------------------------------------------
+
+def load_effects():
+    """fx id -> (FXR bytes, [texture names]) and texture name -> DDS bytes, over the banks."""
+    fxrs, reslists, textures = {}, {}, {}
+    for bank in EFFECT_BANKS:
+        path = game_file(bank)
+        if path is None:
+            continue
+        for _, name, data in erfmt.open_bnd(path):
+            low = name.lower()
+            m = re.search(r"\\f(\d+)\.(fxr|ffxreslist)$", low)
+            if m:
+                fid = int(m.group(1))
+                if m.group(2) == "fxr":
+                    fxrs.setdefault(fid, data)
+                else:
+                    reslists.setdefault(fid, [l.strip() for l in data.decode("ascii", "ignore").splitlines() if l.strip()])
+            elif low.endswith(".tpf"):
+                for tex_name, dds in tpf_textures(data):
+                    textures.setdefault(tex_name.lower(), dds)
+    return fxrs, reslists, textures
+
+
+def tpf_textures(data):
+    if data[:4] != b"TPF\0":
+        return []
+    count, = struct.unpack_from("<i", data, 8)
+    out = []
+    for k in range(count):
+        off, size, _fmt, _typ, _mips, _flags = struct.unpack_from("<IiBBBB", data, 0x10 + k * 20)
+        name_off, = struct.unpack_from("<I", data, 0x10 + k * 20 + 12)
+        end = name_off
+        while data[end:end + 2] != b"\0\0":
+            end += 2
+        out.append((data[name_off:end].decode("utf-16le"), data[off:off + size]))
+    return out
+
+
+def texture_name(tex_id, reslist, textures):
+    """The texture a property's id names: `s<id:05>` with its suffix, from the effect's resource
+    list, else any bank texture with that stem."""
+    if tex_id is None or tex_id <= 0:
+        return None
+    stem = "s%05d" % int(tex_id)
+    for entry in reslist:
+        base = entry.lower().rsplit(".", 1)[0]
+        if base == stem or base.startswith(stem + "_"):
+            if base in textures:
+                return base
+    for suffix in ("_a", ""):
+        if stem + suffix in textures:
+            return stem + suffix
+    return None
+
+
+def const(prop, default=0.0, component=0):
+    if prop is None:
+        return default
+    v = prop.first()
+    return v[component] if component < len(v) else default
+
+
+def keys(props, mults, life):
+    """Samples the product of `props` (each a list of components) times `mults` at the union
+    of their key times (seconds of particle age), at most MAX_KEYS keys; `life` bounds a curve
+    with no keys. Returns [(t, [values])]."""
+    times = sorted({round(t, 4) for p in props if p is not None for t in p.times})
+    if not times:
+        times = [0.0]
+    if len(times) > MAX_KEYS:
+        step = (len(times) - 1) / (MAX_KEYS - 1)
+        times = [times[round(i * step)] for i in range(MAX_KEYS)]
+    out = []
+    for t in times:
+        value = list(mults)
+        for p in props:
+            if p is None:
+                continue
+            v = p.at(t)
+            for i in range(len(value)):
+                value[i] *= v[i] if i < len(v) else (v[-1] if len(v) == 1 else 1.0)
+        out.append((t, value))
+    return out
+
+
+def fmt_keys(ks):
+    return ";".join("%g:%s" % (round(t, 3), ",".join("%g" % round(x, 4) for x in v)) for t, v in ks)
+
+
+def emitter_records(fx_id, data, reslist, textures, used_textures, skipped):
+    try:
+        tree = fxr.read(data)
+    except Exception as error:  # noqa: BLE001 - an unreadable file is reported, not fatal
+        skipped["unreadable fxr"] = skipped.get("unreadable fxr", 0) + 1
+        say("  f%09d unreadable: %s" % (fx_id, error))
+        return []
+    out = []
+
+    def walk(node, offset):
+        here = list(offset)
+        for config in node.configs:
+            t = config.action(STATIC_TRANSFORM)
+            if t is not None and len(t.fields1) >= 3:
+                here = [here[i] + t.f1(i) for i in range(3)]
+        for config in node.configs:
+            rec = config_record(config, here)
+            if rec:
+                out.append(rec)
+        for child in node.children:
+            walk(child, here)
+
+    def config_record(config, offset):
+        app = None
+        for a in config.actions:
+            if a.type in (BILLBOARD, MULTI_BILLBOARD, POINT_SPRITE, QUAD_LINE, TRACER, POINT_LIGHT):
+                app = a
+            elif a.type in SKIPPED_APPEARANCES:
+                why = SKIPPED_APPEARANCES[a.type]
+                skipped[why] = skipped.get(why, 0) + 1
+        if app is None:
+            return None
+        node_attr = config.action(NODE_ATTRIBUTES)
+        part_attr = config.action(PARTICLE_ATTRIBUTES)
+        modifier = config.action(PARTICLE_MODIFIER)
+        delay = node_attr.f1(0) if node_attr else 0.0
+        duration = const(node_attr.p1(0), -1.0) if node_attr else -1.0
+        life = const(part_attr.p1(0), -1.0) if part_attr else -1.0
+        follow = 1 if (part_attr and part_attr.i1(0) == 1) else 0
+        speed = const(modifier.p1(0), 0.0) if modifier else 0.0
+        scale_x = const(modifier.p1(1), 1.0) if modifier else 1.0
+        scale_y = const(modifier.p1(2), 1.0) if modifier else 1.0
+        emit = "one"
+        interval, per, total = 0.0, 1, 1
+        periodic = config.action(PERIODIC)
+        if periodic is not None:
+            emit = "periodic"
+            interval = max(const(periodic.p1(0), 1.0), 1.0 / FPS)
+            per = max(int(round(const(periodic.p1(1), 1.0))), 1)
+            total = int(round(const(periodic.p1(2), -1.0)))
+        elif config.action(EQUAL_DISTANCE) is not None:
+            emit, interval, per, total = "periodic", 1.0 / FPS, 1, -1
+        shape, radius = "point", 0.0
+        for a in config.actions:
+            if a.type in SHAPES:
+                shape = SHAPES[a.type]
+                radius = const(a.p1(0), 0.0)
+        spread = 0.0
+        for a in config.actions:
+            if a.type in (SPREAD_CIRCULAR, SPREAD_ELLIPTICAL, SPREAD_RECT):
+                spread = max(abs(const(a.p1(0), 0.0)), abs(const(a.p1(1), 0.0)))
+        gravity = 0.0
+        accel = config.action(PARTICLE_ACCELERATION)
+        if accel is not None:
+            gravity = const(accel.p1(0), 0.0)
+        base = ("delay=%g dur=%g life=%g emit=%s rate=%g per=%d total=%d shape=%s r=%g speed=%g "
+                "spread=%g gravity=%g follow=%d off=%g,%g,%g") % (
+            round(delay, 4), round(duration, 4), round(life, 4), emit, round(interval, 4), per, total,
+            shape, round(radius, 4), round(speed, 4), round(spread, 3), round(gravity, 4), follow,
+            *(round(x, 4) for x in offset))
+        life_for_keys = life if life > 0 else 1.0
+
+        def tex(tex_id):
+            name = texture_name(tex_id, reslist, textures)
+            if name is None:
+                skipped["missing texture"] = skipped.get("missing texture", 0) + 1
+                return None
+            used_textures.add(name)
+            return name
+
+        def blend(code):
+            return "add" if int(round(code)) == BLEND_ADD else "alpha"
+
+        a = app
+        rgb = const(a.p2(0), 1.0)
+        alpha = const(a.p2(1), 1.0)
+        if a.type == BILLBOARD:
+            name = tex(const(a.p1(0), 0))
+            if name is None:
+                return None
+            size = size_keys(a.p1(5), a.p1(6), scale_x, scale_y)
+            color = keys([a.p1(7), a.p1(8), a.p1(9)], [rgb, rgb, rgb, alpha], life_for_keys)
+            return ("emit billboard tex=%s blend=%s %s cols=%d frames=%d rot=%g spin=%g size=%s color=%s" % (
+                name, blend(const(a.p1(1), 2)), base, max(a.i1(6, 1), 1), max(a.i1(7, 1), 1),
+                round(const(a.p1(13), 0.0), 3), round(const(a.p1(18), 0.0) * const(a.p1(19), 1.0), 3),
+                fmt_keys(size), fmt_keys(color)))
+        if a.type == MULTI_BILLBOARD:
+            name = tex(a.i1(2)) or tex(a.i1(1))
+            if name is None:
+                return None
+            size = size_keys(a.p1(4), a.p1(5), scale_x, scale_y)
+            color = keys([a.p1(15), a.p1(16), a.p1(17)], [rgb, rgb, rgb, alpha], life_for_keys)
+            return ("emit billboard tex=%s blend=%s %s cols=1 frames=1 rot=%g spin=%g size=%s color=%s" % (
+                name, blend(const(a.p1(0), 2)), base, round(const(a.p1(8), 0.0), 3),
+                round(const(a.p1(13), 0.0) * const(a.p1(14), 1.0), 3), fmt_keys(size), fmt_keys(color)))
+        if a.type == POINT_SPRITE:
+            name = tex(const(a.p1(0), 0))
+            if name is None:
+                return None
+            size = size_keys(a.p1(2), a.p1(2), scale_x, scale_x)
+            color = keys([a.p1(3), a.p1(4), a.p1(5)], [rgb, rgb, rgb, alpha], life_for_keys)
+            return ("emit billboard tex=%s blend=%s %s cols=1 frames=1 rot=0 spin=0 size=%s color=%s" % (
+                name, blend(const(a.p1(1), 2)), base, fmt_keys(size), fmt_keys(color)))
+        if a.type == QUAD_LINE:
+            size = size_keys(a.p1(1), a.p1(2), scale_x, scale_y)
+            color = keys([a.p1(3), a.p1(4), a.p1(9)], [rgb, rgb, rgb, alpha], life_for_keys)
+            return ("emit streak tex=- blend=%s %s size=%s color=%s" % (
+                blend(const(a.p1(0), 2)), base, fmt_keys(size), fmt_keys(color)))
+        if a.type == TRACER:
+            name = tex(const(a.p1(0), 0))
+            if name is None:
+                return None
+            width = const(a.p1(2), 1.0) * const(a.p1(3), 1.0)
+            segment = a.f1(3, 1.0)
+            color = keys([a.p1(6), a.p1(7), a.p1(8)], [rgb, rgb, rgb, alpha], life_for_keys)
+            return ("emit trail tex=%s blend=%s %s width=%g seg=%g color=%s" % (
+                name, blend(const(a.p1(1), 2)), base, round(width, 4), round(max(segment, 0.05), 4),
+                fmt_keys(color)))
+        if a.type == POINT_LIGHT:
+            diffuse = keys([a.p1(0)], [1.0, 1.0, 1.0, 1.0], life_for_keys)
+            mult = const(a.p2(3), 1.0)
+            return ("emit light %s radius=%g power=%g color=%s" % (
+                base, round(const(a.p1(2), 3.0), 3), round(mult, 3), fmt_keys(diffuse)))
+        return None
+
+    walk(tree.root, [0.0, 0.0, 0.0])
+    return out
+
+
+def size_keys(width, height, sx, sy):
+    w = keys([width], [sx], 1.0)
+    h = keys([height], [sy], 1.0)
+    times = sorted({t for t, _ in w} | {t for t, _ in h})[:MAX_KEYS]
+    out = []
+    for t in times:
+        wv = width.at(t)[0] * sx if width is not None else sx
+        hv = height.at(t)[0] * sy if height is not None else sy
+        out.append((t, [wv, hv]))
+    return out
+
+
+# --- bullets ---------------------------------------------------------------------------------
+
+def bullet_record(rid, row):
+    g = lambda k, d=0: row.get(k, d)  # noqa: E731
+    return ("bullet %d fx=%d hit=%d speed=%g max=%g accel=%g life=%g dist=%g count=%d angle=%g step=%g "
+            "stepx=%g homing=%g radius=%g pierce=%d child=%d every=%g next=%d gravity=%g") % (
+        rid, g("sfxId_Bullet", -1), g("sfxId_Hit", -1), round(g("initVellocity", 0.0), 3),
+        round(g("maxVellocity", 0.0), 3), round(g("accelInRange", 0.0), 3), round(g("life", -1.0), 3),
+        round(g("dist", 0.0), 3), max(g("numShoot", 1), 1), g("shootAngle", 0), g("shootAngleInterval", 0),
+        g("shootAngleXInterval", 0), g("homingAngle", 0), round(g("hitRadius", 0.0), 3),
+        1 if g("isPenetrateChr", 0) else 0, g("intervalCreateBulletId", -1),
+        round(max(g("intervalCreateTimeMin", 0.0), 0.0), 3), g("HitBulletID", -1),
+        round(g("gravityInRange", 0.0), 3))
+
+
+# --- sounds ----------------------------------------------------------------------------------
+
+def bake_sounds(names, out_dir):
+    try:
+        import wem  # noqa: E402  (the donor's)
+        import wwise  # noqa: E402  (the donor's)
+    except ImportError as error:
+        say("sounds skipped: %s" % error)
+        return [], set(names)
+    banks = []
+    for path in SOUND_BANKS:
+        p = game_file(path)
+        if p is not None:
+            banks.append(wwise.Bank(p.read_bytes()))
+    lines, missing = [], set()
+    media_needed = {}
+    for name in sorted(names):
+        tree = next((t for t in (b.event_tree("Play_" + name) for b in banks) if t), None)
+        if tree is None:
+            missing.add(name)
+            continue
+        lines.append((name, tree))
+        for mid in wwise.media_ids(tree):
+            media_needed[mid] = None
+    sound_dir = out_dir / "sound"
+    sound_dir.mkdir(parents=True, exist_ok=True)
+    have = set()
+    for mid in sorted(media_needed):
+        target = sound_dir / ("%d.wav" % mid)
+        if target.exists():
+            have.add(mid)
+            continue
+        data = next((b.media[mid] for b in banks if mid in b.media), None)
+        if data is None:
+            for prefix in ("/wem", "/enus/wem"):
+                try:
+                    data = unpack.read("%s/%s/%d.wem" % (prefix, str(mid)[:2], mid))
+                    break
+                except KeyError:
+                    continue
+        if data is None:
+            continue
+        try:
+            ogg = wem.to_ogg(data)
+        except ValueError:
+            continue
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "in.ogg"
+            src.write_bytes(ogg)
+            done = subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(src), "-acodec", "pcm_s16le",
+                                   str(target)], capture_output=True)
+        if done.returncode == 0 and target.exists():
+            have.add(mid)
+
+    def ser(tree):
+        if tree[0] == "media":
+            if tree[1] not in have:
+                return None
+            mix = tree[2]
+            return "(media %d %g %g %g)" % (tree[1], mix.volume, mix.pitch_range[0], mix.pitch_range[1])
+        kids = [s for s in (ser(t) for t in tree[1]) if s]
+        if not kids:
+            return None
+        return "(%s %s)" % (tree[0], " ".join(kids))
+
+    out = []
+    for name, tree in lines:
+        s = ser(tree)
+        if s is None:
+            missing.add(name)
+        else:
+            out.append("sound %s %s" % (name, s))
+    return out, missing
+
+
+# --- main ------------------------------------------------------------------------------------
+
+def main(argv):
+    out_dir = DEFAULT_OUT
+    with_sound = True
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--out":
+            out_dir = Path(argv[i + 1])
+            i += 1
+        elif argv[i] == "--no-sound":
+            with_sound = False
+        i += 1
+    out_dir.mkdir(parents=True, exist_ok=True)
+    say("reading params, TAEs and the player model")
+    params = Params()
+    taes = ash_taes()
+    dmys = dummies()
+
+    wanted_fx, wanted_bullets, wanted_sounds, misses = set(), set(), set(), {}
+    cue_lines = []
+    clips = 0
+    for file in sorted(taes, key=lambda f: int(f[1:])):
+        table = taes[file]
+        for anim_id in sorted(table):
+            anim = resolved(table, anim_id)
+            if anim is None:
+                continue
+            lines = cues_of(anim, params, wanted_fx, wanted_bullets, wanted_sounds, misses)
+            if lines:
+                cue_lines.append("clip a%03d_%06d" % (int(file[1:]), anim_id))
+                cue_lines.extend(lines)
+                clips += 1
+
+    # Bullets: their child and impact bullets too.
+    bullet_lines = []
+    seen = set()
+    frontier = sorted(wanted_bullets)
+    for _depth in range(MAX_BULLET_DEPTH):
+        nxt = []
+        for rid in frontier:
+            if rid in seen or rid not in params.bullet:
+                continue
+            seen.add(rid)
+            row = params.bullet.get(rid)
+            bullet_lines.append(bullet_record(rid, row))
+            for key in ("sfxId_Bullet", "sfxId_Hit"):
+                if row.get(key, -1) > 0:
+                    wanted_fx.add(row[key])
+            for key in ("intervalCreateBulletId", "HitBulletID"):
+                if row.get(key, -1) > 0:
+                    nxt.append(row[key])
+            for key in ("seId_Bullet1", "seId_Bullet2"):
+                if row.get(key, -1) > 0:
+                    wanted_sounds.add("s%09d" % row[key])
+        frontier = nxt
+
+    say("reading the effect banks")
+    fxrs, reslists, textures = load_effects()
+    effect_lines, used_textures, skipped = [], set(), {}
+    missing_fx = []
+    drawn_fx = set()
+    for fid in sorted(wanted_fx):
+        data = fxrs.get(fid)
+        if data is None:
+            missing_fx.append(fid)
+            continue
+        recs = emitter_records(fid, data, reslists.get(fid, []), textures, used_textures, skipped)
+        if recs:
+            drawn_fx.add(fid)
+            effect_lines.append("fx %d" % fid)
+            effect_lines.extend(recs)
+
+    tex_dir = out_dir / "tex"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+    for name in sorted(used_textures):
+        (tex_dir / (name + ".dds")).write_bytes(textures[name])
+
+    sound_lines, missing_sounds = ([], set(wanted_sounds))
+    if with_sound:
+        say("baking %d sounds" % len(wanted_sounds))
+        sound_lines, missing_sounds = bake_sounds(wanted_sounds, out_dir)
+
+    dummy_lines = ["dmy %d %s %g %g %g" % (ref, bone or "-", *(round(x, 4) for x in pos))
+                   for ref, (bone, pos) in sorted(dmys.items())]
+
+    header = "# GENERATED by scripts/er_vfx/bake.py from the owner's Elden Ring files. Do not commit.\n"
+    (out_dir / "effects.txt").write_text(header + "\n".join(effect_lines) + "\n", encoding="utf-8")
+    (out_dir / "bullets.txt").write_text(header + "\n".join(bullet_lines) + "\n", encoding="utf-8")
+    (out_dir / "sounds.txt").write_text(header + "\n".join(sound_lines) + "\n", encoding="utf-8")
+    (out_dir / "dummies.txt").write_text(header + "\n".join(dummy_lines) + "\n", encoding="utf-8")
+    # cues.txt last: the client reloads when it is newer.
+    (out_dir / "cues.txt").write_text(header + "\n".join(cue_lines) + "\n", encoding="utf-8")
+
+    say("wrote %s" % out_dir)
+    say("  %d clips with cues, %d effects (%d drawn), %d bullets, %d textures, %d sounds" % (
+        clips, len(wanted_fx), len(drawn_fx), len(bullet_lines), len(used_textures), len(sound_lines)))
+    if missing_fx:
+        say("  %d effects not in the banks: %s" % (len(missing_fx), " ".join(map(str, missing_fx[:20]))))
+    if wanted_fx - drawn_fx - set(missing_fx):
+        say("  %d effects with nothing the client draws" % len(wanted_fx - drawn_fx - set(missing_fx)))
+    for why, count in sorted(skipped.items(), key=lambda x: -x[1]):
+        say("  left out: %d %s" % (count, why))
+    for why, count in misses.items():
+        say("  left out: %d %s" % (count, why))
+    if missing_sounds:
+        say("  %d sounds play nothing or did not convert" % len(missing_sounds))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
