@@ -96,6 +96,81 @@ fn control_verdict(mover: u64, allow_move: bool, self_guid: Option<u64>) -> Cont
     }
 }
 
+crate::live_state! {
+    /// A mover order (`SMSG_MOVE_SET_CAN_FLY`, root, hover, water walk, feather fall) that
+    /// arrived before it could be applied: before our guid was known, or before we took control of
+    /// the body. A login re-sends every mode after the self create
+    /// (`Player::SendInitialPacketsAfterAddToMap`), but the IO worker publishes the world digest
+    /// that names us apart from the event queue, so a grant can be dispatched the frame before
+    /// [`crate::net::SelfGuid`] is set; dropping it left a flying mount that could not fly until it
+    /// was summoned again (owner, 2026-12-11). Parked here, in arrival order, and applied and acked
+    /// with the live pose once the body is ours.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct ParkedMode {
+        pub(crate) guid: u64,
+        pub(crate) counter: u32,
+        pub(crate) mode: MoveMode,
+        pub(crate) apply: bool,
+    }
+}
+
+/// The live-store key of the parked mover orders. The store is one for the process, so tests,
+/// which run in parallel, each park under their own thread's key.
+fn parked_key() -> String {
+    let key = "player.parked_modes";
+    if cfg!(test) {
+        format!("{key}.{:?}", std::thread::current().id())
+    } else {
+        key.to_string()
+    }
+}
+
+/// Hold a mover order for [`apply_server_moves`] to apply once the body is ours.
+pub(crate) fn park_mode(guid: u64, counter: u32, mode: MoveMode, apply: bool) {
+    crate::live::with_var(&parked_key(), |parked: &mut Vec<ParkedMode>| {
+        parked.push(ParkedMode {
+            guid,
+            counter,
+            mode,
+            apply,
+        });
+    });
+    info!(
+        "mover mode {mode:?} {} parked until we hold the body",
+        if apply { "grant" } else { "revoke" }
+    );
+}
+
+/// Forget every parked order: the session they belonged to is over.
+fn drop_parked_modes() {
+    crate::live::set_var(&parked_key(), Vec::<ParkedMode>::new());
+}
+
+/// This frame's mover orders, in arrival order: those parked earlier, then the new messages.
+/// With no body to apply them to yet, every one is parked instead and none is returned. A parked
+/// order for a mover we do not drive stays parked; the session's end drops it.
+fn due_modes(
+    player: &Player,
+    self_guid: Option<u64>,
+    fresh: impl Iterator<Item = ParkedMode>,
+) -> Vec<ParkedMode> {
+    let fresh: Vec<ParkedMode> = fresh.collect();
+    let ready = player.active && self_guid.is_some();
+    crate::live::with_var(&parked_key(), |parked: &mut Vec<ParkedMode>| {
+        if !ready {
+            parked.extend(fresh);
+            return Vec::new();
+        }
+        let driven = player.foreign_mover.or(self_guid);
+        let (mut due, kept): (Vec<ParkedMode>, Vec<ParkedMode>) = std::mem::take(parked)
+            .into_iter()
+            .partition(|m| Some(m.guid) == driven);
+        *parked = kept;
+        due.extend(fresh);
+        due
+    })
+}
+
 /// What [`apply_server_moves`] leaves the controller.
 pub(super) struct ServerMoves {
     /// The forced-speed changes for the movement stream to ack, except pre-control or detached,
@@ -274,15 +349,42 @@ pub(super) fn apply_server_moves(
         }
     }
 
+    // A knockback is only latched here; the mover launches it and acks. The reference enqueues it
+    // (`0x617a30`), and its frame update (`0x616620`) applies it (`0x6179c0`, called at `0x61624d`)
+    // and then acks (`0x616261`), so the wire carries the post-launch `MovementInfo`.
+    //
+    // Two in one frame collapse to the last, where the reference queues both: the motion is the
+    // same, as `0x6179c0` replaces the velocity, but the first ack is lost (`OnFailedToAckChange`).
+    for k in knock_msgs.read() {
+        player.knockback = Some(super::state::PendingKnockback {
+            guid: k.guid,
+            counter: k.counter,
+            launch: k.launch,
+        });
+    }
+
+    // Take control when the server first reports our position, and again on a mover change; only
+    // the login (`first`) settles, flags a stale world and seats the camera. Ahead of the modes:
+    // a mover change resets them, and the grants that follow it are the new mover's.
+    take_control(player, cam, time, self_pose, self_seat);
+
     // The acked modes: apply to our state first, then ack with the flags it rebuilds to, as the
     // reference does. vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
     // landing when the ack carries `JUMPING` or `FALLINGFAR` (`MovementHandler.cpp:715-729`).
+    // Until the body is ours an order is parked ([`ParkedMode`]), so the ack carries the live pose
+    // and no take-control reset can wipe the grant.
     //
     // Root also parks the walk stream and ends the arc, as the reference's `SetRoot` (`0x7c7340`)
     // clears the direction bits and stops the fall (`0x7c6290`); moving bits beside ROOT freeze
     // the reference and raise vmangos's `CHEAT_TYPE_ROOT_MOVE`. Turn bits are not moving bits.
     let mut precast_ended = false;
-    for m in mode_msgs.read() {
+    let fresh = mode_msgs.read().map(|m| ParkedMode {
+        guid: m.guid,
+        counter: m.counter,
+        mode: m.mode,
+        apply: m.apply,
+    });
+    for m in due_modes(player, self_guid, fresh) {
         player.modes.set(m.mode, m.apply);
         if m.mode == MoveMode::Root && m.apply {
             movement_net::park_mover(&net_cmds.0, player);
@@ -317,22 +419,59 @@ pub(super) fn apply_server_moves(
         );
     }
 
-    // A knockback is only latched here; the mover launches it and acks. The reference enqueues it
-    // (`0x617a30`), and its frame update (`0x616620`) applies it (`0x6179c0`, called at `0x61624d`)
-    // and then acks (`0x616261`), so the wire carries the post-launch `MovementInfo`.
-    //
-    // Two in one frame collapse to the last, where the reference queues both: the motion is the
-    // same, as `0x6179c0` replaces the velocity, but the first ack is lost (`OnFailedToAckChange`).
-    for k in knock_msgs.read() {
-        player.knockback = Some(super::state::PendingKnockback {
-            guid: k.guid,
-            counter: k.counter,
-            launch: k.launch,
-        });
+    // Forced speed changes: the bridge applied the speed; the ack carries our wire state, which the
+    // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
+    // parked pose, so ack here.
+    let speed_acks: Vec<SpeedChangeMessage> = speed_msgs.read().copied().collect();
+    // The flight pair has no shared slot ([`crate::net::UnitSpeeds`]): the mover keeps it.
+    for ack in &speed_acks {
+        use benilla_protocol::messages::SpeedKind;
+        let (fwd, back) = player.flight_speeds.unwrap_or((
+            super::flight::FLIGHT_SPEED,
+            super::flight::FLIGHT_BACK_SPEED,
+        ));
+        match ack.kind {
+            SpeedKind::Flight => player.flight_speeds = Some((ack.speed, back)),
+            SpeedKind::FlightBack => player.flight_speeds = Some((fwd, ack.speed)),
+            // 12340 stores the order's height as the mover's (`CMovement+0xb4`).
+            SpeedKind::CollisionHeight if ack.speed > 0.0 => {
+                player.server_collision_height = Some(ack.speed);
+            }
+            _ => {}
+        }
     }
+    if !player.active || player.detached {
+        for ack in &speed_acks {
+            let _ = net_cmds.0.send(ClientCommand::ForceSpeedAck {
+                kind: ack.kind,
+                guid: ack.guid,
+                counter: ack.counter,
+                speed: ack.speed,
+                flags: 0,
+                pos: bevy_to_wow(player.pos),
+                orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
+                pitch: 0.0,
+                fall_time: 0,
+                jump: None,
+                transport: None, // flags 0 → no transport tail
+            });
+        }
+    }
+    ServerMoves {
+        speed_acks,
+        precast_ended,
+    }
+}
 
-    // Take control when the server first reports our position, and again on a mover change; only
-    // the login (`first`) settles, flags a stale world and seats the camera.
+/// Take control when the server first reports our position (`first`, a login), and again on a
+/// mover change (`reseat`); only the login settles, flags a stale world and seats the camera.
+fn take_control(
+    player: &mut Player,
+    cam: &mut FlyCam,
+    time: &Time,
+    self_pose: Option<(Vec3, f32)>,
+    self_seat: Option<SelfSeat>,
+) {
     let seizing = !player.active || player.reseat;
     if seizing {
         if let Some((pos, yaw)) = self_pose {
@@ -405,49 +544,6 @@ pub(super) fn apply_server_moves(
                 crate::run_mode::free_fly_hint()
             );
         }
-    }
-
-    // Forced speed changes: the bridge applied the speed; the ack carries our wire state, which the
-    // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
-    // parked pose, so ack here.
-    let speed_acks: Vec<SpeedChangeMessage> = speed_msgs.read().copied().collect();
-    // The flight pair has no shared slot ([`crate::net::UnitSpeeds`]): the mover keeps it.
-    for ack in &speed_acks {
-        use benilla_protocol::messages::SpeedKind;
-        let (fwd, back) = player.flight_speeds.unwrap_or((
-            super::flight::FLIGHT_SPEED,
-            super::flight::FLIGHT_BACK_SPEED,
-        ));
-        match ack.kind {
-            SpeedKind::Flight => player.flight_speeds = Some((ack.speed, back)),
-            SpeedKind::FlightBack => player.flight_speeds = Some((fwd, ack.speed)),
-            // 12340 stores the order's height as the mover's (`CMovement+0xb4`).
-            SpeedKind::CollisionHeight if ack.speed > 0.0 => {
-                player.server_collision_height = Some(ack.speed);
-            }
-            _ => {}
-        }
-    }
-    if !player.active || player.detached {
-        for ack in &speed_acks {
-            let _ = net_cmds.0.send(ClientCommand::ForceSpeedAck {
-                kind: ack.kind,
-                guid: ack.guid,
-                counter: ack.counter,
-                speed: ack.speed,
-                flags: 0,
-                pos: bevy_to_wow(player.pos),
-                orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
-                pitch: 0.0,
-                fall_time: 0,
-                jump: None,
-                transport: None, // flags 0 → no transport tail
-            });
-        }
-    }
-    ServerMoves {
-        speed_acks,
-        precast_ended,
     }
 }
 
@@ -612,6 +708,8 @@ pub(super) fn release_on_session_end(
         *player = Player::default();
         *own_control = OwnControlLost::default();
         *stand = super::StandPending::default();
+        // An order the ended session parked belongs to its mover; the next login re-sends its own.
+        drop_parked_modes();
     }
 }
 
@@ -1195,5 +1293,145 @@ mod seat_tests {
             );
             assert_eq!(placed, armed, "a deck without its path holds the seat");
         }
+    }
+
+    const ME: u64 = 0x0000_0000_0000_0F17;
+
+    /// One controller pass over `modes`, with our body streamed at `self_pose` or not yet; returns
+    /// the mode acks it sent.
+    fn mode_frame(
+        world: &mut World,
+        modes: &[(u32, MoveMode)],
+        self_pose: Option<(Vec3, f32)>,
+    ) -> Vec<(u32, MoveMode, u32, [f32; 3])> {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        // Each pass's readers are new: only this frame's messages may be in the buffer.
+        world.resource_mut::<Messages<MoveModeMessage>>().clear();
+        for &(counter, mode) in modes {
+            world.write_message(MoveModeMessage {
+                guid: ME,
+                counter,
+                mode,
+                apply: true,
+            });
+        }
+        world
+            .run_system_once(
+                move |time: Res<Time>,
+                      mut commands: Commands,
+                      mut player: ResMut<Player>,
+                      mut own: ResMut<OwnControlLost>,
+                      net: Res<NetCommands>,
+                      mut readers: (
+                    MessageReader<TeleportMessage>,
+                    MessageReader<WorldportMessage>,
+                    MessageReader<SpeedChangeMessage>,
+                    MessageReader<MoveModeMessage>,
+                    MessageReader<KnockBackMessage>,
+                    MessageReader<SelfMoveMessage>,
+                    MessageReader<ClientControlMessage>,
+                ),
+                      transports: super::super::TransportQuery| {
+                    let mut cam = FlyCam {
+                        yaw: 0.0,
+                        pitch: 0.0,
+                        speed: 0.0,
+                    };
+                    apply_server_moves(
+                        &time,
+                        &mut commands,
+                        &mut player,
+                        &mut own,
+                        &mut cam,
+                        &net,
+                        &mut readers.0,
+                        &mut readers.1,
+                        &mut readers.2,
+                        &mut readers.3,
+                        &mut readers.4,
+                        &mut readers.5,
+                        &mut readers.6,
+                        Some(ME),
+                        &transports,
+                        self_pose,
+                        None,
+                    );
+                },
+            )
+            .expect("runs");
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck {
+                    counter,
+                    mode,
+                    flags,
+                    pos,
+                    ..
+                } => Some((counter, mode, flags, pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A login re-sends every mode right after the self create
+    /// (`Player::SendInitialPacketsAfterAddToMap`), and the Wrath session can hand a grant over
+    /// before our guid is known or our body is taken. Dropped or applied then, a flying mount
+    /// "forgets how to fly after relogin" until it is summoned again (owner, 2026-12-11): each
+    /// grant must wait, apply once the body is ours, ack with its pose, and survive the take.
+    #[test]
+    fn a_grant_that_beats_the_login_is_applied_once_the_body_is_ours() {
+        use crate::creature_anim::move_flags as f;
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<Player>();
+        world.init_resource::<OwnControlLost>();
+        world.init_resource::<Messages<TeleportMessage>>();
+        world.init_resource::<Messages<WorldportMessage>>();
+        world.init_resource::<Messages<SpeedChangeMessage>>();
+        world.init_resource::<Messages<MoveModeMessage>>();
+        world.init_resource::<Messages<KnockBackMessage>>();
+        world.init_resource::<Messages<SelfMoveMessage>>();
+        world.init_resource::<Messages<ClientControlMessage>>();
+        drop_parked_modes();
+
+        // Dispatched before `SelfGuid` named us: `death::net::move_mode` parks it.
+        park_mode(ME, 1, MoveMode::CanFly, true);
+        // Our create has not streamed: nothing to apply it to, and no pose to ack with.
+        let acks = mode_frame(&mut world, &[(2, MoveMode::Hover)], None);
+        assert!(acks.is_empty(), "no ack before the body is ours: {acks:?}");
+        assert_eq!(world.resource::<Player>().modes, Default::default());
+
+        let feet = Vec3::new(10.0, 20.0, 30.0);
+        let acks = mode_frame(&mut world, &[], Some((feet, 0.0)));
+        let player = world.resource::<Player>();
+        assert!(player.active, "the login took the body");
+        assert!(
+            player.modes.can_fly && player.modes.hover,
+            "both grants held"
+        );
+        assert_eq!(
+            acks.iter().map(|a| (a.0, a.1)).collect::<Vec<_>>(),
+            vec![(1, MoveMode::CanFly), (2, MoveMode::Hover)],
+            "acked in arrival order"
+        );
+        for (counter, _, flags, pos) in &acks {
+            assert_eq!(
+                *pos,
+                bevy_to_wow(feet),
+                "ack {counter} carries the live pose"
+            );
+            assert_ne!(flags & f::CAN_FLY, 0, "and the flight flag");
+        }
+
+        // A mover change resets the modes; a grant in its frame is the new mover's and stays.
+        world.resource_mut::<Player>().reseat = true;
+        mode_frame(&mut world, &[(3, MoveMode::CanFly)], Some((feet, 0.0)));
+        let player = world.resource::<Player>();
+        assert!(
+            player.modes.can_fly,
+            "the same-frame grant survives the reseat"
+        );
+        assert!(!player.modes.hover, "the old mover's hover does not");
     }
 }
