@@ -104,6 +104,47 @@ fn bc4_to_rgba(data: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Whether a DDS file's alpha is a real mask. Many of Elden Ring's effect textures carry their
+/// shape in the colour alone over black (its shaders read them so): BC1 with no transparent texel,
+/// or BC7 mostly in the modes without alpha (0–3). Blended by their alpha those draw as squares;
+/// they are drawn additive instead, where black adds nothing.
+pub(crate) fn has_mask(bytes: &[u8]) -> bool {
+    let (Some(height), Some(width)) = (u32_at(bytes, 12), u32_at(bytes, 16)) else {
+        return true;
+    };
+    let Some(fourcc) = bytes.get(84..88) else {
+        return true;
+    };
+    let (dxgi, start) = if fourcc == b"DX10" {
+        (u32_at(bytes, 128), 148)
+    } else {
+        (None, 128)
+    };
+    let blocks = (width.div_ceil(4).max(1) * height.div_ceil(4).max(1)) as usize;
+    let top = |size: usize| bytes.get(start..start + blocks * size);
+    match (fourcc, dxgi) {
+        (b"DXT1", _) | (b"DX10", Some(71 | 72)) => top(8).is_none_or(|data| {
+            data.chunks_exact(8).any(|b| {
+                let (c0, c1) = (
+                    u16::from_le_bytes([b[0], b[1]]),
+                    u16::from_le_bytes([b[2], b[3]]),
+                );
+                let idx = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+                // The three-colour mode: index 3 is transparent.
+                c0 <= c1 && (0..16).any(|i| (idx >> (2 * i)) & 3 == 3)
+            })
+        }),
+        (b"DX10", Some(98 | 99)) => top(16).is_none_or(|data| {
+            let opaque = data
+                .chunks_exact(16)
+                .filter(|b| b[0] != 0 && b[0].trailing_zeros() < 4)
+                .count();
+            opaque * 2 <= blocks
+        }),
+        _ => true,
+    }
+}
+
 /// A DDS file as an image, or why not.
 pub(crate) fn image(bytes: &[u8]) -> Result<Image, String> {
     if bytes.get(..4) != Some(b"DDS ".as_slice()) {
@@ -230,6 +271,37 @@ mod tests {
         let mut block = [70u8, 0, 0, 0, 0, 0, 0, 0];
         block[2] = 2; // the first texel takes index 2
         assert_eq!(bc4_block(&block)[0], 60);
+    }
+
+    #[test]
+    fn a_mask_is_told_from_colour_over_black() {
+        // BC1, 8×4: two four-colour blocks (c0 > c1) are opaque; a three-colour block using
+        // index 3 has transparent texels.
+        let mut opaque = header(8, 4, 1, b"DXT1", None);
+        for _ in 0..2 {
+            opaque.extend([0xff, 0xff, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+        }
+        assert!(!has_mask(&opaque));
+        let mut keyed = header(8, 4, 1, b"DXT1", None);
+        keyed.extend([0xff, 0xff, 0, 0, 0, 0, 0, 0]);
+        keyed.extend([0, 0, 0xff, 0xff, 0xff, 0, 0, 0]);
+        assert!(has_mask(&keyed));
+        // BC7, 8×4: the mode is the lowest set bit of the first byte; 1 (mode 0) and 2 (mode 1)
+        // carry no alpha, 0x40 (mode 6) does. Half and half counts as a mask.
+        let bc7 = |modes: [u8; 2]| {
+            let mut b = header(8, 4, 1, b"DX10", Some(98));
+            for m in modes {
+                let mut block = [0u8; 16];
+                block[0] = m;
+                b.extend(block);
+            }
+            b
+        };
+        assert!(!has_mask(&bc7([1, 2])));
+        assert!(has_mask(&bc7([1, 0x40])));
+        assert!(has_mask(&bc7([0x40, 0x40])));
+        // Anything else keeps its alpha.
+        assert!(has_mask(&header(4, 4, 1, b"DXT5", None)));
     }
 
     #[test]

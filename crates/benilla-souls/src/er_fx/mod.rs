@@ -83,6 +83,8 @@ const BULLET_REACH_YARDS: f32 = 0.9;
 const LOOSE_EFFECT_SECONDS: f32 = 1.5;
 /// The strongest an effect light gets, as a WoW light's diffuse intensity (a torch is 3).
 const LIGHT_MAX_STRENGTH: f32 = 4.0;
+/// The mark on a texture name whose alpha is no mask ([`dds::has_mask`]).
+const MASKLESS: &str = "#maskless";
 /// Attach ids of the hands ([`BoneAttach`]).
 const HAND_ATTACH: [u16; 2] = [1, 2];
 
@@ -269,9 +271,10 @@ fn load(dir: &Path) -> Result<Loaded, String> {
         let path = dir.join("tex").join(format!("{name}.dds"));
         match std::fs::read(&path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| dds::image(&bytes))
+            .and_then(|bytes| Ok((dds::image(&bytes)?, dds::has_mask(&bytes))))
         {
-            Ok(image) => images.push((name.clone(), image)),
+            Ok((image, true)) => images.push((name.clone(), image)),
+            Ok((image, false)) => images.push((format!("{name}{MASKLESS}"), image)),
             Err(e) => debug!("er fx: texture {}: {e}", path.display()),
         }
     }
@@ -302,7 +305,12 @@ fn keep_loaded(
                     if !block && dds::is_block(&image) {
                         continue;
                     }
-                    rt.textures.insert(name, images.add(image));
+                    let handle = images.add(image);
+                    // A maskless texture is found by its name and marked by a second entry.
+                    if let Some(base) = name.strip_suffix(MASKLESS) {
+                        rt.textures.insert(base.to_owned(), handle.clone());
+                    }
+                    rt.textures.insert(name, handle);
                 }
                 info!(
                     "er fx: {} clips, {} effects, {} bullets, {} sounds, {} textures",
@@ -310,7 +318,10 @@ fn keep_loaded(
                     loaded.tables.effects.len(),
                     loaded.tables.bullets.len(),
                     loaded.tables.sounds.len(),
-                    rt.textures.len()
+                    rt.textures
+                        .keys()
+                        .filter(|n| !n.ends_with(MASKLESS))
+                        .count()
                 );
                 rt.stamp = loaded.stamp;
                 rt.tables = Some(Arc::new(loaded.tables));
@@ -1031,6 +1042,15 @@ fn vertex(pos: Vec3, uv: [f32; 2], color: [f32; 4]) -> EffectVertex {
     }
 }
 
+/// Whether part `em` draws additive: as authored, or because its texture's alpha is no mask.
+fn adds(textures: &HashMap<String, Handle<Image>>, em: &Emitter) -> bool {
+    em.additive
+        || em
+            .tex
+            .as_deref()
+            .is_some_and(|n| textures.contains_key(&format!("{n}{MASKLESS}")))
+}
+
 /// A colour key's value as the lane takes it. Elden Ring's colours run past 1 for its bloom; the
 /// lane's are 0..1, so an over-bright colour keeps its hue and spends the excess on its weight.
 fn lane_color(c: [f32; 4]) -> [f32; 4] {
@@ -1113,7 +1133,7 @@ pub(super) fn draw(
         let [u0, v0, u1, v1] = sheet_uv(em.columns, em.frames, age / p.life);
         let key = (
             em.tex.as_deref().filter(|n| rt.textures.contains_key(*n)),
-            em.additive,
+            adds(&rt.textures, em),
         );
         let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), p.pos));
         *at = p.pos;
@@ -1138,7 +1158,7 @@ pub(super) fn draw(
             let seg = em.segment.max(0.02);
             let key = (
                 em.tex.as_deref().filter(|n| rt.textures.contains_key(*n)),
-                em.additive,
+                adds(&rt.textures, em),
             );
             let (verts, at) = batches.entry(key).or_insert_with(|| (Vec::new(), e.pos));
             *at = e.pos;
