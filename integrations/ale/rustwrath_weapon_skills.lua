@@ -1340,10 +1340,10 @@ W.MISSILES = {
     [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
     [37] = { spell = 43613, speed = 40, pierce = true },  -- Ice Spear: a frostbolt missile (Cold Stare)
     [38] = { spell = 2400, speed = 30 },                  -- Glintstone Pebble: a blue spirit (Transfer Power)
-    [44] = { spell = 45931, speed = 45, pierce = true },  -- Storm Blade: a sonic boom
+    [44] = { spell = 45931, speed = 45, pierce = true, always = true },  -- Storm Blade: a sonic boom
     [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
     [47] = { spell = 26639, speed = 30, range = 25 },     -- Thunderbolt: a lightning streak
-    [51] = { spell = 45931, speed = 45, pierce = true },  -- Vacuum Slice: a sonic boom
+    [51] = { spell = 45931, speed = 45, pierce = true, always = true },  -- Vacuum Slice: a sonic boom
     [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
     [54] = { spell = 66425, speed = 10, pierce = true },  -- Blood Blade: a red banish orb
     [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
@@ -1456,6 +1456,13 @@ function W.draws_er_fx(player)
     return er_fx_live(W.er_fx[player:GetGUIDLow()])
 end
 
+-- Whether the server casts missile `m`'s stand-in spell for `player`: when the client draws no ER
+-- effects, or always for a missile marked `always`. Owner 2026-12-11: Storm Blade and Vacuum
+-- Slice keep theirs, since ER's flying wind blade is in none of the client's effect banks.
+function W.casts_missile(player, m)
+    return m.spell ~= nil and (m.always or not W.draws_er_fx(player))
+end
+
 -- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
 function W.play_vfx(player, id, ms)
     local v = W.VFX[id]
@@ -1565,7 +1572,7 @@ function W.launch_missile(player, state, id, s)
     local units = W.missile_targets(player, A, skill, m)
     if #units == 0 then
         -- As in Elden Ring, the projectile flies anyway: at a marker at its full range.
-        if m.spell and not W.draws_er_fx(player) then W.fly_empty(player, skill, m) end
+        if W.casts_missile(player, m) then W.fly_empty(player, skill, m) end
         trace("%s (%d): the missile found nothing to fly at", skill.name, id)
         return
     end
@@ -1573,7 +1580,7 @@ function W.launch_missile(player, state, id, s)
     local share = A.shares(units, c)
     local pguid = player:GetGUID()
     -- The client flies the Ash's own Elden Ring bullet when it draws ER effects.
-    local stand_in = m.spell and not W.draws_er_fx(player)
+    local stand_in = W.casts_missile(player, m)
     for i, u in ipairs(units) do
         if stand_in then
             local ok, err = pcall(function() player:CastSpell(u, m.spell, true) end)
