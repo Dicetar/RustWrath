@@ -49,6 +49,10 @@ local K = {
     PLAYER_EVENT_ON_LOGIN = 3, PLAYER_EVENT_ON_LOGOUT = 4, PLAYER_EVENT_ON_KILL_CREATURE = 7,
     PLAYER_EVENT_ON_COMMAND = 42,
     TAG = "|cff1eff00[Charms]|r ",
+    -- The Charms tab (owner, 2026-12-11): its size before any pouch grows it, and its message prefix.
+    TAB_SIZE = 6,
+    PREFIX = "RWCHARM",
+    PLAYER_EVENT_ON_ADDON = 30, -- ALE server event ADDON_EVENT_ON_MESSAGE
 }
 M.K = K
 
@@ -336,7 +340,7 @@ M.is_charm = is_charm
 local POUCH_SLOTS = { [K.ITEM.pouch] = 6, [K.ITEM.pouch9] = 9, [K.ITEM.pouch12] = 12 }
 M.POUCH_SLOTS = POUCH_SLOTS
 
-local CHARM_NOTE = "Counts only while it sits in a Charm Pouch."
+local CHARM_NOTE = "Counts only while it sits in your Charms tab (the Charms button of your bags)."
 -- { entry, name, quality, display source item, sell price, kind }. Display ids are read from
 -- stock items at load (fallback: the Soul Shard's).
 local ITEMS = {
@@ -557,6 +561,11 @@ local function ensure()
         log("items not live: %s", tostring(loaded))
         return
     end
+    -- Charms made before the Charms tab (2026-12-11) still name the pouch. The DB row only: the
+    -- server shows it from its next start (reloading 113 live item rows would stall it ~2 min).
+    WorldDBQuery(string.format("UPDATE `item_template` SET `description` = REPLACE(`description`, "
+        .. "'Counts only while it sits in a Charm Pouch.', %s) WHERE `entry` BETWEEN 861030 AND 861299",
+        sql_text(CHARM_NOTE)))
     local rows, why = ensure_enchants()
     if not rows then
         log("enchant rows not live: %s", tostring(why))
@@ -611,46 +620,171 @@ function M.write(item, rolls)
     end
 end
 
--- The pouch --------------------------------------------------------------------------------------
+-- The Charms tab --------------------------------------------------------------------------------
+-- Owner, 2026-12-11: charms count in a tab of their own in the bag window, beside the Junk Bag,
+-- not in a bag that takes a bag slot. A charm in the tab is a characters DB row (entry and rolls),
+-- not an item; taking it out makes the item again with the same rolls. The tab has K.TAB_SIZE
+-- slots until a Large or Grand Charm Pouch grows it (it never shrinks). The client's
+-- CharmTab.xml draws it from the RWCHARM lines below.
 
--- The counting pouch: the biggest equipped one (the first of equal size). Returns bag slot, item.
-function M.pouch(player)
-    local best, best_slot, best_size = nil, nil, 0
-    for bag = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
-        local it = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag)
-        local size = it and POUCH_SLOTS[it:GetEntry()]
-        if size and size > best_size then
-            best, best_slot, best_size = it, bag, size
-        end
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab` (`guid` INT UNSIGNED NOT NULL, "
+    .. "`slot` TINYINT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, "
+    .. "`rolls` VARCHAR(255) NOT NULL DEFAULT '', PRIMARY KEY (`guid`, `slot`)) ENGINE=InnoDB")
+CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab_size` (`guid` INT UNSIGNED NOT NULL, "
+    .. "`size` TINYINT UNSIGNED NOT NULL, PRIMARY KEY (`guid`)) ENGINE=InnoDB")
+
+local TAB = {} -- player guid low -> { size, slots = { [slot] = { entry, rolls = { { key, value } } } } }
+
+-- The player's tab, read from the DB on first use.
+function M.tab(player)
+    local g = player:GetGUIDLow()
+    local t = TAB[g]
+    if t then
+        return t
     end
-    return best_slot, best
+    t = { size = K.TAB_SIZE, slots = {} }
+    local q = CharDBQuery("SELECT `size` FROM `rw_charm_tab_size` WHERE `guid` = " .. g)
+    if q then
+        t.size = math.max(t.size, q:GetUInt32(0))
+    end
+    q = CharDBQuery("SELECT `slot`, `entry`, `rolls` FROM `rw_charm_tab` WHERE `guid` = " .. g)
+    if q then
+        repeat
+            t.slots[q:GetUInt32(0)] = { entry = q:GetUInt32(1), rolls = M.rolls_parse(q:GetString(2)) }
+        until not q:NextRow()
+    end
+    TAB[g] = t
+    return t
 end
 
--- The charms in the counting pouch: a list of items, in slot order.
+local function tab_write(player, slot)
+    local g, s = player:GetGUIDLow(), M.tab(player).slots[slot]
+    if s then
+        CharDBQuery(string.format("REPLACE INTO `rw_charm_tab` (`guid`, `slot`, `entry`, `rolls`) "
+            .. "VALUES (%d, %d, %d, '%s')", g, slot, s.entry, M.rolls_text(s.rolls)))
+    else
+        CharDBQuery(string.format("DELETE FROM `rw_charm_tab` WHERE `guid` = %d AND `slot` = %d", g, slot))
+    end
+end
+
+-- The first free slot, or nil when the tab is full.
+function M.tab_free(player)
+    local t = M.tab(player)
+    for slot = 1, t.size do
+        if not t.slots[slot] then
+            return slot
+        end
+    end
+    return nil
+end
+
+-- Puts a charm in the first free slot. Returns the slot, or nil when the tab is full.
+function M.tab_put(player, entry, rolls)
+    local slot = M.tab_free(player)
+    if not slot then
+        return nil
+    end
+    M.tab(player).slots[slot] = { entry = entry, rolls = rolls or {} }
+    tab_write(player, slot)
+    return slot
+end
+
+-- Grows the tab to `size` slots. Returns true when it grew.
+function M.grow_tab(player, size)
+    local t = M.tab(player)
+    if size <= t.size then
+        return false
+    end
+    t.size = size
+    CharDBQuery(string.format("REPLACE INTO `rw_charm_tab_size` (`guid`, `size`) VALUES (%d, %d)",
+        player:GetGUIDLow(), size))
+    return true
+end
+
+-- An item's rolls as { key, value } (the tab's and the claim queue's form).
+function M.item_rolls(item)
+    local rolls = {}
+    for _, r in ipairs(M.rolls_of(item)) do
+        rolls[#rolls + 1] = { key = r.stat.key, value = r.value }
+    end
+    return rolls
+end
+
+-- The counting charms: the tab's, in slot order, as { entry, slot, text, rolls = { stat, value } }.
 function M.charms(player)
-    local bag, pouch = M.pouch(player)
+    local t = M.tab(player)
     local list = {}
-    if not bag then
-        return list, nil
-    end
-    local size = pouch.GetBagSize and pouch:GetBagSize() or POUCH_SLOTS[pouch:GetEntry()]
-    for slot = 0, size - 1 do
-        local it = player:GetItemByPos(bag, slot)
-        if it and is_charm(it:GetEntry()) then
-            list[#list + 1] = it
+    for slot = 1, t.size do
+        local s = t.slots[slot]
+        if s and is_charm(s.entry) then
+            local rolls = {}
+            for _, r in ipairs(s.rolls) do
+                if M.BY_KEY[r.key] then
+                    rolls[#rolls + 1] = { stat = M.BY_KEY[r.key], value = r.value }
+                end
+            end
+            list[#list + 1] = { entry = s.entry, slot = slot, text = M.rolls_text(s.rolls), rolls = rolls }
         end
     end
-    return list, pouch
+    return list
 end
 
--- Sums the pouch: { [stat key] = points } with "all" spread over the five primary stats, the
+-- The client link: the RustWrath channel when mod-ale has SendRW, else the addon whisper to
+-- oneself (CHAT_MSG_WHISPER 7), as the Junk Bag's.
+local function tab_line(player, line)
+    if player.SendRW then
+        player:SendRW(K.PREFIX, line)
+        return
+    end
+    player:SendAddonMessage(K.PREFIX, line, 7, player)
+end
+
+local function item_info(entry)
+    for _, it in ipairs(M.all_items()) do
+        if it.entry == entry then
+            return it
+        end
+    end
+    return nil
+end
+
+-- TAB <size>, then ITEM <slot> <entry> <icon item> <quality> <name> <line>... per charm, then END.
+-- A second unique gets a red line: only the first in slot order counts.
+function M.send_tab(player)
+    local t = M.tab(player)
+    tab_line(player, "TAB\t" .. t.size)
+    local unique_seen = false
+    for slot = 1, t.size do
+        local s = t.slots[slot]
+        if s then
+            local it = item_info(s.entry) or {}
+            local fields = { "ITEM", slot, s.entry, it.look or 0, it.quality or 1, it.name or tostring(s.entry) }
+            for _, r in ipairs(s.rolls) do
+                local stat = M.BY_KEY[r.key]
+                if stat then
+                    fields[#fields + 1] = M.text(stat, r.value)
+                end
+            end
+            if UNIQUE_BY_ENTRY[s.entry] then
+                if unique_seen then
+                    fields[#fields + 1] = "|cffff2020A second unique charm: does not count.|r"
+                end
+                unique_seen = true
+            end
+            tab_line(player, table.concat(fields, "\t"))
+        end
+    end
+    tab_line(player, "END")
+end
+
+-- Sums the Charms tab: { [stat key] = points } with "all" spread over the five primary stats, the
 -- unique counted (the first in slot order) and the ignored ones.
 function M.sum(player)
-    local charms, pouch = M.charms(player)
+    local charms = M.charms(player)
     local totals, unique, ignored = {}, nil, {}
-    local sig = { pouch and tostring(pouch:GetGUIDLow()) or "-" }
+    local sig = { "tab" }
     for _, it in ipairs(charms) do
-        local entry = it:GetEntry()
+        local entry = it.entry
         local counts = true
         if UNIQUE_BY_ENTRY[entry] then
             if unique then
@@ -660,9 +794,9 @@ function M.sum(player)
                 unique = it
             end
         end
-        sig[#sig + 1] = it:GetGUIDLow() .. (counts and "" or "x")
+        sig[#sig + 1] = it.slot .. ":" .. entry .. ":" .. it.text .. (counts and "" or "x")
         if counts then
-            for _, r in ipairs(M.rolls_of(it)) do
+            for _, r in ipairs(it.rolls) do
                 local keys = r.stat.adds or { r.stat.key }
                 for _, k in ipairs(keys) do
                     totals[k] = (totals[k] or 0) + r.value
@@ -812,7 +946,8 @@ local function pend(player, entry, rolls)
         player:GetGUIDLow(), entry, M.rolls_text(rolls)))
 end
 
--- The waiting items of `player` as { entry, rolls (nil for a pouch) }, taken off the list.
+-- The waiting items of `player` as { entry, rolls (nil for a pouch or a non-charm) }, taken off
+-- the list.
 local function take_pending(player)
     local g = player:GetGUIDLow()
     local list = {}
@@ -820,7 +955,7 @@ local function take_pending(player)
     if q then
         repeat
             local entry, text = q:GetUInt32(0), q:GetString(1)
-            list[#list + 1] = { entry = entry, rolls = not POUCH_SLOTS[entry] and M.rolls_parse(text) or nil }
+            list[#list + 1] = { entry = entry, rolls = is_charm(entry) and M.rolls_parse(text) or nil }
         until not q:NextRow()
         CharDBQuery("DELETE FROM `rw_charm_pending` WHERE `guid` = " .. g)
     end
@@ -830,42 +965,6 @@ end
 function M.pending_count(player)
     local q = CharDBQuery("SELECT COUNT(*) FROM `rw_charm_pending` WHERE `guid` = " .. player:GetGUIDLow())
     return q and q:GetUInt32(0) or 0
-end
-
-local function owns_pouch(player)
-    for entry in pairs(POUCH_SLOTS) do
-        if player:GetItemCount(entry, true) > 0 then
-            return true
-        end
-    end
-    return false
-end
-
--- How many of the four bag slots are empty.
-function M.free_bag_slots(player)
-    local free = 0
-    for bag = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
-        if not player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag) then
-            free = free + 1
-        end
-    end
-    return free
-end
-
--- How to put a pouch on. A bag equips only into an empty bag slot: with all four full, the
--- server answers a right-click with "This item cannot be equipped" (FindEquipSlot, no swap for
--- bags), and a bag can replace another only once that one is empty.
-function M.equip_text(player)
-    if M.free_bag_slots(player) == 0 then
-        return "All four bag slots hold bags, so the pouch cannot be equipped yet: empty one bag, "
-            .. "then drag the pouch onto that bag's slot."
-    end
-    return "Right-click the pouch (or drag it onto an empty bag slot) and put your charms in it: "
-        .. "only charms inside it count."
-end
-
-local function pouch_hint(player)
-    player:SendBroadcastMessage(K.TAG .. M.equip_text(player))
 end
 
 local function link(entry, name)
@@ -889,9 +988,19 @@ local function describe(rolls)
     return table.concat(parts, ", ")
 end
 
--- Gives one item (with rolls for a charm). Returns true when it went into the bags; otherwise
--- it waits in the character DB for `.charms claim`.
+-- Gives one item (with rolls for a charm). A charm goes into the Charms tab while it has a free
+-- slot, else into the bags. Returns true when it went in; otherwise it waits in the character DB
+-- for `.charms claim`.
 function M.give(player, entry, rolls, quiet)
+    if is_charm(entry) and M.tab_put(player, entry, rolls) then
+        M.send_tab(player)
+        if not quiet then
+            local text = rolls and #rolls > 0 and (": " .. describe(rolls)) or ""
+            player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text
+                .. ". It is in your Charms tab.")
+        end
+        return true
+    end
     local item = player:AddItem(entry, 1)
     if not item then
         pend(player, entry, rolls)
@@ -904,20 +1013,81 @@ function M.give(player, entry, rolls, quiet)
     end
     if not quiet then
         local text = rolls and #rolls > 0 and (": " .. describe(rolls)) or ""
-        player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text .. ".")
+        local where = is_charm(entry) and " Your Charms tab is full, so it is in your bags: it counts only in the tab." or ""
+        player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text .. "." .. where)
     end
     return true
 end
 
--- Rolls and gives a charm of `kind` (small, large, grand, unique) at `level`; the first charm comes
--- with a pouch.
+-- A pouch drop: grows the Charms tab to `size` slots.
+function M.give_pouch(player, size)
+    if M.grow_tab(player, size) then
+        player:SendBroadcastMessage(string.format("%sA Charm Pouch: your Charms tab grows to %d slots.", K.TAG, size))
+        M.send_tab(player)
+    else
+        player:SendBroadcastMessage(string.format("%sA Charm Pouch, but your Charms tab already has %d slots.",
+            K.TAG, M.tab(player).size))
+    end
+end
+
+-- Moves a Charm Pouch from before the tab over: the tab grows to the pouch's size, the charms in
+-- an equipped pouch go into the tab (or the claim queue when it is full; anything else in it goes
+-- to the queue too), and every pouch item is removed. The tab rows and the queue are written
+-- before the items go, and the character is saved right after. Returns true when it moved one.
+function M.migrate(player)
+    local moved = false
+    for bag = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        local pouch = player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag)
+        local size = pouch and POUCH_SLOTS[pouch:GetEntry()]
+        if size then
+            M.grow_tab(player, size)
+            for slot = 0, size - 1 do
+                local it = player:GetItemByPos(bag, slot)
+                if it then
+                    local entry = it:GetEntry()
+                    local rolls = is_charm(entry) and M.item_rolls(it) or nil
+                    if not (rolls and M.tab_put(player, entry, rolls)) then
+                        for _ = 1, math.max(1, it:GetCount()) do
+                            pend(player, entry, rolls)
+                        end
+                    end
+                    player:RemoveItem(it, it:GetCount())
+                end
+            end
+            player:RemoveItem(pouch, 1)
+            moved = true
+        end
+    end
+    for entry, size in pairs(POUCH_SLOTS) do
+        local n = player:GetItemCount(entry, false)
+        if n > 0 then
+            M.grow_tab(player, size)
+            player:RemoveItem(entry, n)
+            moved = true
+        end
+    end
+    if moved then
+        player:SaveToDB()
+        player:SendBroadcastMessage(string.format("%sCharms have their own tab now: open your bags and click "
+            .. "the Charms button. Your Charm Pouch became that tab (%d slots), with its charms in it. "
+            .. "A charm in your bags counts only once you drop it on the tab.", K.TAG, M.tab(player).size))
+        M.send_tab(player)
+    end
+    return moved
+end
+
+-- Rolls and gives a charm of `kind` (small, large, grand, unique) at `level`.
 function M.give_charm(player, kind, level, rnd)
     rnd = rnd or math.random
     local entry
     if kind == "unique" then
+        local in_tab = {}
+        for _, s in pairs(M.tab(player).slots) do
+            in_tab[s.entry] = true
+        end
         local free = {}
         for _, u in ipairs(M.UNIQUES) do
-            if player:GetItemCount(u.entry, true) == 0 then
+            if player:GetItemCount(u.entry, true) == 0 and not in_tab[u.entry] then
                 free[#free + 1] = u
             end
         end
@@ -930,12 +1100,6 @@ function M.give_charm(player, kind, level, rnd)
     end
     if not entry then
         return false
-    end
-    if not owns_pouch(player) then
-        -- (A pouch that found no room waits for the claim; the hint comes with it then.)
-        if M.give(player, K.ITEM.pouch, nil) then
-            pouch_hint(player)
-        end
     end
     return M.give(player, entry, M.roll(kind == "unique" and entry or kind, level, rnd))
 end
@@ -985,7 +1149,7 @@ function M.on_wanderer_kill(player, tier, level, entry, rnd)
     if not d then
         return
     end
-    -- The bonuses read the pouch as it is now, not as of the last poll.
+    -- The bonuses read the tab as it is now, not as of the last poll.
     M.refresh(player)
     if rnd() < d.chance then
         M.give_charm(player, d.charm, level, rnd)
@@ -994,10 +1158,10 @@ function M.on_wanderer_kill(player, tier, level, entry, rnd)
         M.give_charm(player, "unique", level, rnd)
     end
     if d.pouch9 > 0 and rnd() < d.pouch9 then
-        M.give(player, K.ITEM.pouch9, nil)
+        M.give_pouch(player, POUCH_SLOTS[K.ITEM.pouch9])
     end
     if d.pouch12 > 0 and rnd() < d.pouch12 then
-        M.give(player, K.ITEM.pouch12, nil)
+        M.give_pouch(player, POUCH_SLOTS[K.ITEM.pouch12])
     end
     local gold = M.special(player, "wanderer_gold")
     if gold > 0 then
@@ -1085,28 +1249,11 @@ end
 
 function M.report(player)
     local totals, _, _, ignored, charms, capped = M.sum(player)
-    local bag, pouch = M.pouch(player)
-    if not bag then
-        if owns_pouch(player) then
-            say(player, "Your Charm Pouch is not in a bag slot: no charm counts. " .. M.equip_text(player))
-            if M.free_bag_slots(player) > 0 then
-                -- A free slot and still unequipped: say what the server thinks the pouch is.
-                for entry in pairs(POUCH_SLOTS) do
-                    local t = GetItemTemplate(entry)
-                    log("pouch %d: template %s, inventory type %s", entry, t and "loaded" or "missing",
-                        type(t) == "userdata" and tostring(t:GetInventoryType()) or "?")
-                end
-            end
-        else
-            say(player, "You have no Charm Pouch: one comes with your first charm.")
-        end
-        return
-    end
-    say(player, string.format("%s: %d of %d slots hold charms.", pouch:GetName(), #charms,
-        POUCH_SLOTS[pouch:GetEntry()]))
+    say(player, string.format("Charms tab: %d of %d slots hold charms (open your bags, Charms button).",
+        #charms, M.tab(player).size))
     for _, it in ipairs(charms) do
         local parts = {}
-        for _, r in ipairs(M.rolls_of(it)) do
+        for _, r in ipairs(it.rolls) do
             parts[#parts + 1] = M.text(r.stat, r.value)
         end
         local off = ""
@@ -1115,12 +1262,12 @@ function M.report(player)
                 off = " |cffff2020(a second unique: does not count)|r"
             end
         end
-        say(player, string.format("  %s: %s%s", it:GetName(), table.concat(parts, ", "), off))
+        say(player, string.format("  %s (slot %d): %s%s", name_of(it.entry), it.slot, table.concat(parts, ", "), off))
     end
     local parts = {}
     for _, s in ipairs(M.STATS) do
         if totals[s.key] and not s.adds then
-            parts[#parts + 1] = M.text(s, totals[s.key]) .. (capped[s.key] and " (most a pouch counts)" or "")
+            parts[#parts + 1] = M.text(s, totals[s.key]) .. (capped[s.key] and " (most the tab counts)" or "")
         end
     end
     say(player, "Total: " .. (#parts > 0 and table.concat(parts, ", ") or "nothing"))
@@ -1133,7 +1280,7 @@ function M.report(player)
     end
     if points > 0 then
         say(player, string.format("Attunements together: +%d%% haste effect on spellcasting%s", M.haste_effect(totals),
-            points > cap and " (most a pouch counts)" or ""))
+            points > cap and " (most the tab counts)" or ""))
     end
     if not READY then
         say(player, "|cffff2020The charm auras are not live on this server yet.|r")
@@ -1147,8 +1294,10 @@ local function claim(player)
         return
     end
     for _, p in ipairs(list) do
-        if M.give(player, p.entry, p.rolls) and p.entry == K.ITEM.pouch then
-            pouch_hint(player)
+        if POUCH_SLOTS[p.entry] then
+            M.give_pouch(player, POUCH_SLOTS[p.entry])
+        else
+            M.give(player, p.entry, p.rolls)
         end
     end
 end
@@ -1173,13 +1322,135 @@ local function on_command(_, player, command)
         if GIVE_KINDS[what] then
             M.give_charm(player, what, level)
         elseif K.ITEM[what or ""] and POUCH_SLOTS[K.ITEM[what]] then
-            M.give(player, K.ITEM[what], nil)
+            M.give_pouch(player, POUCH_SLOTS[K.ITEM[what]])
         else
             say(player, ".charms give <small|large|grand|unique|pouch|pouch9|pouch12> [level]")
         end
     else
         M.refresh(player, true)
         M.report(player)
+    end
+    return false
+end
+
+-- The Charms tab's client protocol (RWCHARM) -------------------------------------------------------
+-- Client to server: HELLO, TAKE <slot>, PUT <bag> <slot> (client numbering: bag 0-4, slot from 1),
+-- MOVE <from> <to>. Server to client: the listing (M.send_tab) and ERR <text>.
+
+local function tab_err(player, text)
+    tab_line(player, "ERR\t" .. text)
+end
+
+-- Client bag numbering (0 the backpack, 1-4 the bags; slots from 1) to the server's.
+local function server_pos(bag, slot)
+    if bag == 0 and slot >= 1 and slot <= 16 then
+        return K.INVENTORY_SLOT_BAG_0, 22 + slot -- the backpack's slots are 23-38
+    elseif bag >= 1 and bag <= 4 and slot >= 1 then
+        return K.BAG_SLOT_FIRST + bag - 1, slot - 1
+    end
+    return nil
+end
+
+-- A tab slot's charm out into the bags, rolls and all. The character is saved before the row goes.
+function M.take_out(player, slot)
+    local t = M.tab(player)
+    local s = t.slots[slot]
+    if not s then
+        return false
+    end
+    local item = player:AddItem(s.entry, 1)
+    if not item then
+        tab_err(player, "Your bags are full.")
+        return false
+    end
+    M.write(item, s.rolls)
+    player:SaveToDB()
+    t.slots[slot] = nil
+    tab_write(player, slot)
+    return true
+end
+
+-- A bag charm into the tab. The row is written before the item goes.
+function M.put_in(player, bag, slot)
+    local b, s = server_pos(bag, slot)
+    local item = b and player:GetItemByPos(b, s)
+    if not item then
+        return false
+    end
+    local entry = item:GetEntry()
+    if not is_charm(entry) then
+        tab_err(player, "Only charms go in the Charms tab.")
+        return false
+    end
+    if not M.tab_put(player, entry, M.item_rolls(item)) then
+        tab_err(player, "Your Charms tab is full.")
+        return false
+    end
+    player:RemoveItem(item, 1)
+    player:SaveToDB()
+    return true
+end
+
+-- Tab slot to slot: a move, or a swap.
+function M.move(player, from, to)
+    local t = M.tab(player)
+    if from == to or from < 1 or to < 1 or from > t.size or to > t.size or not t.slots[from] then
+        return false
+    end
+    t.slots[from], t.slots[to] = t.slots[to], t.slots[from]
+    tab_write(player, from)
+    tab_write(player, to)
+    return true
+end
+
+local function later(player, fn)
+    local guid = player:GetGUID()
+    CreateLuaEvent(function()
+        local p = GetPlayerByGUID(guid)
+        if p then
+            fn(p)
+            M.refresh(p)
+            M.send_tab(p)
+        end
+    end, 1, 1)
+end
+
+local function split(text)
+    local fields = {}
+    for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+        fields[#fields + 1] = field
+    end
+    return fields
+end
+
+function M.on_addon(_, sender, msg_type, prefix, msg, target)
+    if prefix ~= K.PREFIX then
+        return
+    end
+    if msg_type ~= 7 or not target or not sender or target:GetGUIDLow() ~= sender:GetGUIDLow() then
+        return false
+    end
+    local f = split(msg or "")
+    local n = function(i)
+        return math.floor(tonumber(f[i]) or -1)
+    end
+    if f[1] == "HELLO" then
+        later(sender, function() end)
+    elseif f[1] == "TAKE" then
+        local slot = n(2)
+        later(sender, function(p)
+            M.take_out(p, slot)
+        end)
+    elseif f[1] == "PUT" then
+        local bag, slot = n(2), n(3)
+        later(sender, function(p)
+            M.put_in(p, bag, slot)
+        end)
+    elseif f[1] == "MOVE" then
+        local from, to = n(2), n(3)
+        later(sender, function(p)
+            M.move(p, from, to)
+        end)
     end
     return false
 end
@@ -1194,6 +1465,8 @@ end
 
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, function(_, player)
     STATE[player:GetGUIDLow()] = nil
+    TAB[player:GetGUIDLow()] = nil
+    M.migrate(player)
     M.refresh(player, true)
     local waiting = M.pending_count(player)
     if waiting > 0 then
@@ -1203,7 +1476,9 @@ RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGIN, function(_, player)
 end)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, function(_, player)
     STATE[player:GetGUIDLow()] = nil
+    TAB[player:GetGUIDLow()] = nil
 end)
+RegisterServerEvent(K.PLAYER_EVENT_ON_ADDON, M.on_addon)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
 -- A pet's or totem's killing blow comes as PLAYER_EVENT_ON_PET_KILL (owner, killed) instead.
 RegisterPlayerEvent(58, on_kill)
@@ -1219,6 +1494,9 @@ end
 CreateLuaEvent(function()
     ensure()
     STATE = {}
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        M.migrate(player)
+    end
     poll()
 end, 1, 1)
 CreateLuaEvent(poll, K.POLL_MS, 0)
