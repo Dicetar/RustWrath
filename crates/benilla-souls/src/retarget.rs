@@ -17,7 +17,9 @@
 //!
 //! - the spine, pelvis to Head, takes ER `Pelvis…Head` by arc length; each spine bone gets a
 //!   whole frame, up along the chain and its side blended from the hips' line to the shoulders',
-//!   so the torso twists with the swing;
+//!   so the torso twists with the swing. A bone turns at most [`SPINE_TURN_MAX`] from its
+//!   modelled direction toward ER's posture, so a Tauren keeps its hunch and the neck that runs
+//!   forward from it;
 //! - the Head takes the bake's head axes;
 //! - each distinct hand attachment aligns the held item's shaft and bit with the baked weapon
 //!   axes when available. After blending, the equipment attachment point is seated at its
@@ -27,8 +29,12 @@
 //!   as its pole. An ankle-to-toe frame transfers pitch relative to a planted foot. The bind
 //!   height of the sole accounts for different boots and the digitigrade Tauren and draenei
 //!   hooves on the ground: a hock (a shin that sweeps back and ends high off the floor) is part
-//!   of the lower leg, and the hoof below it is the foot. In the air the ankle follows the baked
-//!   offset from the hip.
+//!   of the lower leg and keeps its modelled shape, and the hoof below it is the foot. Of the
+//!   bones level at the bottom of a leg, the one furthest forward ends it. A planted foot
+//!   stands on the floor at heel and toe; a swinging one keeps ER's hip-to-ankle reach and
+//!   pitches only to hold ER's toe height, so a long gnome or tauren foot does not lock the
+//!   knee or hoist the leg. A toe bends from its stock pose only to keep its tip above the
+//!   floor. In the air the ankle follows the baked offset from the hip.
 //!
 //! Every other bone keeps the stock animation. The pass writes the bone locals in
 //! [`benilla_world::rig_anim::PosePost`], after the M2 evaluator and before the strafe twist and
@@ -461,7 +467,8 @@ enum Drive {
         bind_dir: Vec3,
     },
     /// A whole model frame: up from `from` to `to`, the side `side_mix` of the way from the
-    /// hips' line to the shoulders'.
+    /// hips' line to the shoulders'. `bind_up` is the direction that frame's up is mapped from:
+    /// the bone's own, or [`spine_reference`]'s for a hunch past [`SPINE_TURN_MAX`].
     Torso {
         from: ErPoint,
         to: ErPoint,
@@ -556,9 +563,73 @@ const HIP_LINK_DROP: f32 = 0.25;
 /// backward-sweeping shin is a hock rather than an ankle. Tauren and draenei hocks end at 0.36
 /// to 0.49; every plantigrade ankle at 0.25 or lower (the base gnome male's is highest).
 const HOCK_HEIGHT: f32 = 0.30;
+/// The least length, as a fraction of the thigh, of the link below a shin helper that makes the
+/// helper a hock: turning it swings a real stretch of the lower leg. An HD ankle helper sits on
+/// the foot's own pivot.
+const HOCK_LINK: f32 = 0.25;
+/// The most a spine bone above the pelvis turns from its modelled direction to take ER's
+/// posture. Past it the model keeps its own curve and still takes ER's lean and twist on top.
+/// Measured against the ER idle on every playable model of the base and wm-hd profiles: an
+/// upright spine bone departs from ER's by at most 26 degrees, so this leaves all but the
+/// hunched ones as they were. A Tauren's neck runs forward from the top of the hump, 65 to 107
+/// degrees off ER's upright neck; turned all the way up it stood the head on top of the hump
+/// and stretched the mane and shoulders four to eight times their length. The orc male's
+/// hunch departs by 31 to 40 degrees.
+const SPINE_TURN_MAX: f32 = 25.0 * std::f32::consts::PI / 180.0;
+
+/// The direction a spine bone's drive maps onto ER's: its bind direction `bind`, swung toward
+/// ER's rest direction `er_rest` by whatever of the angle between them exceeds
+/// [`SPINE_TURN_MAX`]. At ER's rest pose the bone then points at most that far from its bind
+/// direction.
+fn spine_reference(bind: Vec3, er_rest: Vec3) -> Vec3 {
+    let (Some(from), Some(to)) = (bind.try_normalize(), er_rest.try_normalize()) else {
+        return bind;
+    };
+    let keep = from.angle_between(to) - SPINE_TURN_MAX;
+    match from.cross(to).try_normalize() {
+        Some(axis) if keep > 0.0 => Quat::from_axis_angle(axis, keep) * bind,
+        _ => bind,
+    }
+}
+
+/// The height, in ER metres, of the lower of ER's toe and heel lift below which a grounded foot
+/// is planted, and the height above which it swings. ER's planted toe stays within a centimetre
+/// of the floor while its heel lifts up to six; a swinging foot clears both by four or more.
+const FOOT_PLANTED: f32 = 0.02;
+const FOOT_LIFTED: f32 = 0.08;
+/// How far a toe reaches past its pivot, as a share of the ankle-to-toe distance. The toe meshes
+/// of the base and wm-hd players reach 0.53 to 1.58 of it, 0.8 on most; this covers all but the
+/// longest two.
+const TOE_REACH: f32 = 1.2;
+/// The most a toe bends from the stock clip's pose to stay above the floor.
+const TOE_BEND_MAX: f32 = std::f32::consts::FRAC_PI_2;
+
+/// The smallest turn about the unit `axis` that raises `v` to the height `need`, or the turn
+/// that raises it furthest when none reaches; `None` when turning cannot move it up or down.
+fn lift_angle(v: Vec3, axis: Vec3, need: f32) -> Option<f32> {
+    use std::f32::consts::{PI, TAU};
+    let wrap = |angle: f32| (angle + PI).rem_euclid(TAU) - PI;
+    let along = axis * axis.dot(v);
+    let across = v - along;
+    // Turned by `angle`, v's height is along.y + reach * cos(angle - best).
+    let (cos, sin) = (across.y, axis.cross(across).y);
+    let reach = cos.hypot(sin);
+    if reach <= 1e-6 {
+        return None;
+    }
+    let best = sin.atan2(cos);
+    let ratio = (need - along.y) / reach;
+    if ratio >= 1.0 {
+        return Some(wrap(best));
+    }
+    let spread = ratio.max(-1.0).acos();
+    let [up, down] = [wrap(best + spread), wrap(best - spread)];
+    Some(if up.abs() <= down.abs() { up } else { down })
+}
 
 /// The three joints that position the leg. The stock clip still poses the deform helpers
-/// under them, including twists, hocks, and toe flexion.
+/// under them, including twists and toe flexion; a hock keeps its modelled shape, and a
+/// grounded leg bends a toe only to keep it above the floor.
 #[derive(Debug)]
 struct Leg {
     joints: [J; 4],
@@ -664,7 +735,7 @@ impl Leg {
         let lateral = tip.cross(Vec3::Y);
         let weight = (lateral.dot(side) * 3.).clamp(0., 1.);
         let foot_side = side.lerp(lateral.normalize_or(side), weight);
-        let Some(foot) = basis(tip, foot_side)
+        let Some(mut foot) = basis(tip, foot_side)
             .zip(basis(self.neutral_toe, Vec3::X))
             .map(|(now, rest)| now * rest.inverse())
         else {
@@ -674,13 +745,23 @@ impl Leg {
         let mut reach = (a - h) * self.scale;
         if grounded {
             let hip = model_parent(parents, work, hip_bone).transform_point(binds[hip_bone]);
-            reach.y = t.y * self.scale - (foot * self.contact).y - hip.y;
+            let (ankle, turned) = self.ground(foot, a, t, hip.y + reach.y);
+            reach.y = ankle - hip.y;
+            foot = turned;
         }
         let axis = reach.normalize_or(Vec3::NEG_Y);
         let u = self.upper.length();
+        // A hock keeps its modelled shape. The stock clip flexes it on WoW's own stride, out of
+        // step with ER's: folded into the shin it swung the lower leg's length by a third, so a
+        // planted hoof hung in the air with the knee locked and the stance knee straightened.
+        for (i, &b) in self.shin_helpers.iter().enumerate() {
+            let child = self.shin_helpers.get(i + 1).copied().unwrap_or(foot_bone);
+            if binds[child].length() > u * HOCK_LINK {
+                work[b].rotation = Quat::IDENTITY;
+            }
+        }
         // Fold the stock helper locals into the effective shin before solving. This is just
-        // the foot's bind translation on a classic human, but includes a moving Tauren or
-        // draenei hock.
+        // the foot's bind translation on a classic human, but includes a Tauren or draenei hock.
         let shin_offset = self
             .shin_helpers
             .iter()
@@ -716,6 +797,63 @@ impl Leg {
             let parent = model_parent(parents, work, b).rotation();
             work[b] = Transform::from_translation(binds[b])
                 .with_rotation((parent.inverse() * desired).normalize());
+        }
+        if grounded {
+            self.clear_toes(parents, binds, work, foot);
+        }
+    }
+
+    /// The grounded ankle height and foot rotation, given the ankle height `swing` that ER's
+    /// hip-to-ankle reach gives. A planted foot stands on the floor at both ends: the ankle at
+    /// the higher of its toe-pinned height and its own heel's, raised by ER's heel lift. A
+    /// swinging foot keeps ER's reach, so a long foot (a gnome's, a dwarf's, a tauren's) neither
+    /// hoists its ankle nor locks its knee to hold ER's toe height. It pitches instead, just
+    /// enough to keep its toe at that height.
+    fn ground(&self, foot: Quat, a: Vec3, t: Vec3, swing: f32) -> (f32, Quat) {
+        let contact = foot * self.contact;
+        let toe = t.y * self.scale;
+        let rise = a.y + self.neutral_toe.y;
+        let heel = -self.contact.y + rise * self.scale;
+        let planted = heel.max(toe - contact.y);
+        let lifted = ((t.y.min(rise) - FOOT_PLANTED) / (FOOT_LIFTED - FOOT_PLANTED)).clamp(0., 1.);
+        let ankle = swing + (planted - swing) * (1. - smoothstep(lifted));
+        if ankle + contact.y >= toe {
+            return (ankle, foot);
+        }
+        let turned = (foot * Vec3::X).try_normalize().and_then(|side| {
+            lift_angle(contact, side, toe - ankle)
+                .map(|angle| Quat::from_axis_angle(side, angle) * foot)
+        });
+        (ankle, turned.unwrap_or(foot))
+    }
+
+    /// Bends each toe past the foot's ball, at most [`TOE_BEND_MAX`], so its tip stays above the
+    /// floor. A long foot rolling off its toe or hanging in a swing would otherwise push the
+    /// toe through the ground. `foot` is the foot's model rotation.
+    fn clear_toes(&self, parents: &[i16], binds: &[Vec3], work: &mut [Transform], foot: Quat) {
+        let flat = Vec3::new(self.contact.x, 0., self.contact.z);
+        let Some(ahead) = flat.try_normalize() else {
+            return;
+        };
+        let length = flat.length();
+        let hinge = Vec3::new(-ahead.z, 0., ahead.x);
+        let foot_bone = self.bones[2];
+        for toe in 0..parents.len().min(binds.len()).min(work.len()) {
+            if parent_of(parents, toe) != Some(foot_bone) || binds[toe].dot(ahead) < length * 0.25 {
+                continue;
+            }
+            let pivot = model_parent(parents, work, toe).transform_point(binds[toe]);
+            let turned = foot * work[toe].rotation;
+            let tip =
+                turned * (ahead * length * TOE_REACH + Vec3::Y * (self.contact.y - binds[toe].y));
+            if pivot.y + tip.y >= 0. {
+                continue;
+            }
+            let axis = turned * hinge;
+            if let Some(angle) = lift_angle(tip, axis, -pivot.y) {
+                let bend = Quat::from_axis_angle(axis, angle.clamp(-TOE_BEND_MAX, TOE_BEND_MAX));
+                work[toe].rotation = (foot.inverse() * bend * turned).normalize();
+            }
         }
     }
 }
@@ -918,8 +1056,11 @@ impl RigMap {
                 .is_some_and(|k| k >= 3)
                 && !up.iter().any(|a| arm_bones.contains(a))
         };
+        // Of bones level at the bottom, the one furthest forward ends the leg: the wm-hd draenei
+        // female's hoof front hangs from one of two bones at the hoof's pivot, and taking the
+        // bare one left the other hoof, and the skin on it, in the stock walk.
         let lowest = |right: bool| {
-            (0..n)
+            let feet: Vec<usize> = (0..n)
                 .filter(|&b| !on_head_chain(b) && on_leg(b))
                 .filter(|&b| {
                     if right {
@@ -928,7 +1069,11 @@ impl RigMap {
                         piv[b].x < -side_width
                     }
                 })
-                .min_by(|&a, &b| piv[a].y.total_cmp(&piv[b].y))
+                .collect();
+            let floor = feet.iter().map(|&b| piv[b].y).reduce(f32::min)?;
+            feet.into_iter()
+                .filter(|&b| piv[b].y <= floor + eps)
+                .min_by(|&a, &b| piv[a].z.total_cmp(&piv[b].z))
         };
         let toes = [
             lowest(true).ok_or("no right foot")?,
@@ -1002,7 +1147,10 @@ impl RigMap {
                     bind_up: if bone == pelvis {
                         Vec3::Y
                     } else {
-                        points[j] - points[k]
+                        spine_reference(
+                            points[j] - points[k],
+                            mapped[j].at(rest) - mapped[k].at(rest),
+                        )
                     },
                     side_mix: (frac / shoulder_frac).clamp(0.0, 1.0),
                 },
@@ -2945,7 +3093,7 @@ mod tests {
                     [[5, 17, 30, 36], [6, 18, 31, 37]],
                     [[15, 21, 34, 44], [16, 22, 35, 45]],
                     [[5, 13, 31, 40], [6, 14, 34, 41]],
-                    [[5, 18, 38, 38], [6, 19, 39, 39]],
+                    [[5, 18, 38, 46], [6, 19, 40, 47]],
                     [[5, 15, 33, 41], [7, 16, 35, 42]],
                     [[12, 18, 33, 43], [13, 19, 34, 44]],
                 ],
@@ -3023,10 +3171,27 @@ mod tests {
                 let map = RigMap::build(&rig, &rest).unwrap();
                 // Use independently identified anatomical landmarks. A wrong Leg::build
                 // classification must not change the oracle for the skinned helper vertices.
+                // A grounded toe bends to clear the floor, so it is no stock helper either.
                 let helper: Vec<bool> = (0..parents.len())
                     .map(|b| {
+                        sides.iter().any(|&[hip, knee, foot, toe]| {
+                            ![hip, knee, foot, toe].contains(&b)
+                                && ancestors(&parents, b).contains(&hip)
+                        })
+                    })
+                    .collect();
+                // A hock between knee and foot, over a long link, holds its modelled shape.
+                let hock: Vec<bool> = (0..parents.len())
+                    .map(|b| {
                         sides.iter().any(|&[hip, knee, foot, _]| {
-                            ![hip, knee, foot].contains(&b) && ancestors(&parents, b).contains(&hip)
+                            let path = ancestors(&parents, foot);
+                            let Some(at) = path.iter().position(|&p| p == b) else {
+                                return false;
+                            };
+                            at > 0
+                                && path.iter().position(|&p| p == knee).is_some_and(|k| at < k)
+                                && binds[path[at - 1]].length()
+                                    > (piv[knee] - piv[hip]).length() * HOCK_LINK
                         })
                     })
                     .collect();
@@ -3112,8 +3277,12 @@ mod tests {
                     let mut expected = world.clone();
                     for (b, &is_helper) in helper.iter().enumerate() {
                         if is_helper {
-                            expected[b] = expected[parent_of(&parents, b).unwrap()]
-                                * stock[b].compute_affine();
+                            let mut local = stock[b];
+                            if hock[b] {
+                                local.rotation = Quat::IDENTITY;
+                            }
+                            expected[b] =
+                                expected[parent_of(&parents, b).unwrap()] * local.compute_affine();
                         }
                     }
                     let mut samples = 0;
@@ -3960,5 +4129,119 @@ mod tests {
             assert_eq!(leg.bones, bones, "{rig}: hip, knee and foot");
             assert_eq!(leg.shin_helpers, helpers, "{rig}: shin helpers");
         }
+    }
+
+    #[test]
+    fn a_hunched_spine_bone_turns_at_most_the_cap_toward_er() {
+        let up = Vec3::Y;
+        let near = Quat::from_rotation_x(0.3) * up;
+        assert_eq!(
+            spine_reference(near, up),
+            near,
+            "within the cap the bone maps as modelled"
+        );
+        // A Tauren neck, forward from the hump, 80 degrees off ER's upright neck.
+        let neck = Quat::from_rotation_x(80f32.to_radians()) * up * 0.4;
+        let reference = spine_reference(neck, up);
+        assert!((reference.angle_between(up) - SPINE_TURN_MAX).abs() < 1e-4);
+        assert!((reference.length() - neck.length()).abs() < 1e-5);
+        // At ER's rest the drive maps the reference onto ER's direction, turning the neck by
+        // the cap and no further.
+        let drive = Quat::from_rotation_arc(reference.normalize(), up);
+        assert!(((drive * neck).angle_between(neck) - SPINE_TURN_MAX).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_lift_is_the_smallest_turn_that_reaches_the_height() {
+        // A toe 0.2 long pitched 40 degrees down sits 0.129 under its pivot; 0.1 needs 10 up.
+        let toe = Quat::from_rotation_x(-40f32.to_radians()) * Vec3::NEG_Z * 0.2;
+        let angle = lift_angle(toe, Vec3::X, -0.1).unwrap();
+        assert!((angle - 10f32.to_radians()).abs() < 1e-4, "{angle}");
+        assert!(((Quat::from_axis_angle(Vec3::X, angle) * toe).y + 0.1).abs() < 1e-5);
+        // Out of reach: the turn that raises it furthest.
+        let best = lift_angle(toe, Vec3::X, 1.0).unwrap();
+        assert!(((Quat::from_axis_angle(Vec3::X, best) * toe).y - 0.2).abs() < 1e-5);
+        assert_eq!(
+            lift_angle(Vec3::Y, Vec3::Y, 2.0),
+            None,
+            "a turn about the vertical"
+        );
+    }
+
+    fn test_leg(contact: Vec3) -> Leg {
+        Leg {
+            joints: [J::RThigh, J::RCalf, J::RFoot, J::RToe0],
+            bones: [0, 1, 2],
+            upper: Vec3::new(0., -0.3, 0.),
+            shin_helpers: Vec::new(),
+            contact,
+            neutral_toe: Vec3::new(0., -0.1, -0.2),
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_planted_foot_stands_at_heel_and_toe_and_a_swinging_one_keeps_ers_reach() {
+        let leg = test_leg(Vec3::new(0., -0.1, -0.2));
+        let pitch = |a: Vec3, t: Vec3| {
+            Quat::from_rotation_arc(leg.neutral_toe.normalize(), (t - a).normalize())
+        };
+        // Flat on the floor: the ankle at its bind height, whatever ER's reach from the hip says.
+        let (a, t) = (Vec3::new(0., 0.1, 0.), Vec3::new(0., 0., -0.2));
+        let (ankle, foot) = leg.ground(pitch(a, t), a, t, 0.3);
+        assert!((ankle - 0.1).abs() < 1e-5, "{ankle}");
+        assert_eq!(foot, pitch(a, t), "the foot as ER has it");
+        // On the toe with the heel up 5 cm: the heel's rise lifts the ankle.
+        let a = Vec3::new(0., 0.15, 0.);
+        let (ankle, _) = leg.ground(pitch(a, t), a, t, 0.3);
+        assert!((ankle - 0.15).abs() < 1e-5, "{ankle}");
+        // In the swing the ankle keeps the reach from the hip.
+        let (a, t) = (Vec3::new(0., 0.4, 0.), Vec3::new(0., 0.3, -0.2));
+        let (ankle, foot) = leg.ground(pitch(a, t), a, t, 0.42);
+        assert!((ankle - 0.42).abs() < 1e-5, "{ankle}");
+        assert_eq!(foot, pitch(a, t), "the foot as ER has it");
+        // A long foot hanging as steeply as ER's would reach under ER's toe: it pitches up to
+        // that height instead of hoisting the ankle.
+        let long = test_leg(Vec3::new(0., -0.1, -0.5));
+        let (a, t) = (Vec3::new(0., 0.3, 0.), Vec3::new(0., 0.15, -0.05));
+        let (ankle, foot) = long.ground(pitch(a, t), a, t, 0.3);
+        assert!((ankle - 0.3).abs() < 1e-5, "{ankle}");
+        assert!(((foot * long.contact).y - (0.15 - 0.3)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_toe_bends_only_to_keep_its_tip_above_the_floor() {
+        let leg = test_leg(Vec3::new(0., -0.1, -0.15));
+        let parents = [-1i16, 0, 1, 2];
+        let binds = [
+            Vec3::new(0., 0.6, 0.),
+            Vec3::new(0., -0.3, 0.),
+            Vec3::new(0., -0.2, 0.),
+            Vec3::new(0., -0.08, -0.15),
+        ];
+        let tip = Vec3::new(0., -0.02, -0.15 * TOE_REACH);
+        let tip_height = |work: &[Transform]| {
+            (model_parent(&parents, work, 3) * GlobalTransform::from(work[3]))
+                .transform_point(tip)
+                .y
+        };
+        let mut work: Vec<Transform> = binds
+            .iter()
+            .map(|&b| Transform::from_translation(b))
+            .collect();
+        work[0].translation.y += 0.1;
+        // Level, 12 cm up, the toe keeps its stock pose.
+        let stock = Quat::from_rotation_x(0.1);
+        work[3].rotation = stock;
+        leg.clear_toes(&parents, &binds, &mut work, Quat::IDENTITY);
+        assert_eq!(work[3].rotation, stock);
+        // Pitched 30 degrees down, its tip would be 5 cm under the floor: it bends up to it.
+        let foot = Quat::from_rotation_x(-30f32.to_radians());
+        work[2].rotation = foot;
+        work[3].rotation = Quat::IDENTITY;
+        assert!(tip_height(&work) < -0.04);
+        leg.clear_toes(&parents, &binds, &mut work, foot);
+        assert!(tip_height(&work).abs() < 1e-4, "{}", tip_height(&work));
+        assert!((foot * work[3].rotation * Vec3::NEG_Z).y > (foot * Vec3::NEG_Z).y);
     }
 }
