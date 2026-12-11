@@ -200,12 +200,14 @@ particles are left out and counted.
 
 ### 2.4 The server steps aside
 
-When the client has loaded the bake it says `ERFX 1` to the Souls script (again on every link
-up); the script hands it to the weapon-skills script, which then skips `W.play_vfx` (casts and
-auras) and the `spell` of `W.MISSILES` for that player. The damage path (missile flight time,
-bursts, buffs) is unchanged. A client without the bake (or another player's stock client) still
-gets the stand-ins. `W.HIT_VFX` (per-element flashes on the struck unit) stays for everyone: the
-client draws no hit effect on the target yet.
+The client says `ERFX 1` or `ERFX 0` to the Souls script with every `MODE 1` announcement and
+at once when the value changes (the bake finishes loading just after the mode turns on); `MODE 0`
+clears it. The script hands it to the weapon-skills script (`W.on_er_fx`), which then skips
+`W.play_vfx` (casts and glows) and the `spell` of `W.MISSILES`, including the marker missile on
+an empty line, for that player. The damage path (missile flight time, bursts, buffs) is
+unchanged. A client without the bake, with `er_fx = false` in `[live]`, or another player's
+stock client still gets the stand-ins. `W.HIT_VFX` (per-element flashes on the struck unit)
+stays for everyone: the client draws no hit effect on the target yet.
 
 ## 3. What is left out
 
@@ -217,3 +219,11 @@ Counted and printed by the bake; the list for the owner's data is in
 - Model (605/10015) and GPU particles, distortion (607) and radial blur (608) appearances.
 - Dummies on weapon models (10000+) take the blade or the hand, not the exact point.
 - Sounds that need the floor or armour material (types 8, 15) are not baked.
+- Effect ids below 1000 (400, 410, 420, 430) and a few others (440130, 440510, 450643–450658,
+  525813) are in none of the three common banks (the only `sfxbnd_common*` the game has); the
+  low ones look weapon-relative (an offset the weapon or its element adds) and are not resolved.
+- Hit effects on the struck unit (AtkParam hit SFX by element) are not baked; the server's
+  `W.HIT_VFX` flashes stay.
+- Other players' Ashes: only our own running action fires cues.
+- Glintblade Phalanx's kit row plays `a650_040010`, a clip without its bullet event (the blades
+  are cued in `a650_040000`); a kit choice for the animation pipeline.

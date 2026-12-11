@@ -469,6 +469,10 @@ impl LoadTier {
 /// `combat_playback::advance_playback` while a dodge is the running action.
 pub(crate) const ROLL_SPEED: &str = "souls.roll_speed";
 
+/// The live-store name of the `ERFX` value last sent (`u8`, 2 before any): a change goes out at
+/// once, not at the next keepalive.
+const ER_FX_SENT: &str = "souls.er_fx.sent";
+
 /// Records a `LOAD` line's percent and tier (absent from an older server's: the tier is then the
 /// score's band).
 fn record_load(score: u8, percent: Option<u32>, tier: Option<LoadTier>) {
@@ -1037,11 +1041,15 @@ pub(super) fn drive_link(
             send("HELLO".to_owned());
         }
         send("MODE\t1".to_owned());
-        // Whether the client draws the Ashes' own Elden Ring effects: while it does, the server
-        // casts none of its stand-in spells for them ([`super::er_fx`]).
-        let er_fx = benilla_app::live::var(super::er_fx::READY, false);
-        send(format!("ERFX\t{}", u8::from(er_fx)));
         link.announced_at = Some(t);
+    }
+    // Whether the client draws the Ashes' own Elden Ring effects: while it does, the server casts
+    // none of its stand-in spells for them ([`super::er_fx`]). With every announcement, and at
+    // once when it changes (the effects finish loading just after the mode turns on).
+    let er_fx = u8::from(benilla_app::live::var(super::er_fx::READY, false));
+    if due || benilla_app::live::var(ER_FX_SENT, 2_u8) != er_fx {
+        send(format!("ERFX\t{er_fx}"));
+        benilla_app::live::set_var(ER_FX_SENT, er_fx);
     }
 
     let kit_now = current_kit(&kit, &profiles);
