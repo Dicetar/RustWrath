@@ -165,6 +165,12 @@ fn run_tail(world: &mut World, entity: Entity, tail: PrecastTail) {
     if !active_player {
         return;
     }
+    crate::ui_loot::note_close_owed(
+        if moving { "precast end, moving" } else { "precast end at rest" },
+        world
+            .get_resource::<crate::player::Player>()
+            .map_or(0, |p| p.move_flags()),
+    );
     if moving {
         if let Some(mut close) = world.get_resource_mut::<crate::ui_loot::LootMoveStart>() {
             close.0 = true;

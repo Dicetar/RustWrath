@@ -109,10 +109,14 @@ fn on_response(
     seam.loot.open(guid, loot_type, gold, rows);
     seam.loot.note_replaced_latch(latch_before);
     seam.loot.ask_rows(&items, &seam.net);
-    if player.is_some_and(|p| {
+    if player.as_ref().is_some_and(|p| {
         p.foreign_mover.is_none()
             && p.move_flags() & crate::creature_anim::move_flags::STEERING != 0
     }) {
+        crate::ui_loot::note_close_owed(
+            "response while steering",
+            player.map_or(0, |p| p.move_flags()),
+        );
         owed.move_start.0 = true;
     }
 }

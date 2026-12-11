@@ -398,6 +398,7 @@ fn apply_locally(
     }
     if apply.leave {
         // The same close as the movement start's (`0x60e9dd`), under the same `0x6126b0`.
+        crate::ui_loot::note_close_owed("stand state leave", u32::from(s));
         loot_close.0 = true;
         commands.run_system_cached(stop_attack_for_stand_state);
     }
