@@ -1,4 +1,5 @@
-"""Bakes the Elden Ring effects, bullets and sounds of every Ash of War for the client. Owner-run.
+"""Bakes the Elden Ring effects, bullets and sounds of every Ash of War, and of the spells the
+catalyst and the wand cast as, for the client. Owner-run.
 
 Design: docs/superpowers/specs/2026-12-10-ash-of-war-effects-design.md.
 
@@ -6,13 +7,14 @@ Design: docs/superpowers/specs/2026-12-10-ash-of-war-effects-design.md.
 
 Reads (nothing is written to the game folder or the repository):
 - the Ash TAEs, a600..a899 in `<ER_FILES>/chr/c0000.anibnd.dcx` (the donor's unpacked copy);
-- BehaviorParam_PC, Bullet, SpEffect, SpEffectVfx in `<ER_FILES>/regulation-bin`;
+- the spells' cast TAEs (`a4xx_045010`, `_045011`, listed in `SPELLS`) in the same file;
+- BehaviorParam_PC, Bullet, SpEffect, SpEffectVfx, Magic in `<ER_FILES>/regulation-bin`;
 - `chr/c0000.chrbnd.dcx` (the player model's dummy polys), `sfx/sfxbnd_commoneffects*.ffxbnd.dcx`
   and the sound banks `enus/cs_main.bnk`, `cs_smain.bnk` (+ loose `.wem`), unpacked from the game
   archives into `<ER_FILES>` by `unpack.py` when missing.
 
 Writes `<out>` (default `D:/Projects/wow/client/benilla-config/combat/er_fx`):
-`cues.txt`, `effects.txt`, `bullets.txt`, `sounds.txt`, `dummies.txt`, `tex/*.dds`,
+`cues.txt`, `effects.txt`, `bullets.txt`, `sounds.txt`, `dummies.txt`, `spells.txt`, `tex/*.dds`,
 `sound/*.wav` (ffmpeg: `ER_FFMPEG`, default `ffmpeg` on PATH). The formats are described at the
 top of each file and in the client reader, `crates/benilla-souls/src/er_fx/data.rs`.
 
@@ -48,6 +50,26 @@ FFMPEG = os.environ.get("ER_FFMPEG", "ffmpeg")
 # The Ash TAE files: a(600 + swordArtsTypeNew), 600..899 (the TAE list spec).
 ASH_TAES = range(600, 900)
 FPS = 30.0
+
+# The spells the catalyst casts as (`crates/benilla-souls/src/catalyst.rs`, `ER_*`) and a wand
+# shoots as, by their bake name: MagicParam row, cast TAE file (`a4xx`, in c0000.anibnd) and the
+# frame the spell leaves the hand. The client names them so (`er_fx::SPELLS`).
+SPELLS = [
+    ("glintstone_pebble", 4000, 401, 12),
+    ("flame_sling", 6010, 417, 46),
+    ("lightning_spear", 6900, 436, 44),
+    ("glintstone_cometshard", 4020, 402, 37),
+    ("wrath_of_gold", 6410, 429, 31),
+    ("comet_azur", 4200, 407, 20),
+    ("heal", 6421, 434, 20),
+    ("flame_grant_me_strength", 6050, 431, 15),
+]
+# The cast clips baked for them: the right hand's cast and its second form (Heal's own).
+SPELL_CAST_ANIMS = (45010, 45011)
+# MagicParam refCategory of a bullet.
+REF_BULLET = 1
+# The weapon's dummy poly: the catalyst's tip while it swings, the right hand otherwise.
+WEAPON_DMY = 10000
 
 # TAE events (survey in the design spec, 1.1).
 EV_ATTACK, EV_BULLET, EV_SPEFFECT, EV_SPEFFECT2 = 1, 2, 66, 67
@@ -106,13 +128,15 @@ def game_file(path):
 
 
 def ash_taes():
+    """The Ash TAEs and the spells' cast TAEs, by stem (`a401`)."""
     bnd = erfmt.open_bnd(ER_FILES / "chr" / "c0000.anibnd.dcx")
+    spell_files = {file for _, _, file, _ in SPELLS}
     out = {}
     for _, name, data in bnd:
         if not name.endswith(".tae"):
             continue
         stem = PureWindowsPath(name).stem
-        if stem[1:].isdigit() and int(stem[1:]) in ASH_TAES:
+        if stem[1:].isdigit() and (int(stem[1:]) in ASH_TAES or int(stem[1:]) in spell_files):
             out[stem] = tae.parse(data)
     return out
 
@@ -132,6 +156,7 @@ class Params:
         self.bullet = paramdef.Table("BulletParam", "Bullet")
         self.speffect = paramdef.Table("SpEffect", "SpEffectParam")
         self.vfx = paramdef.Table("SpEffectVfx", "SpEffectVfxParam")
+        self.magic = paramdef.Table("MagicParam", "Magic")
 
     def judge(self, judge_id):
         """The BehaviorParam_PC row of an Ash judge: shared (variation 0) first, then the
@@ -575,17 +600,58 @@ def main(argv):
     wanted_fx, wanted_bullets, wanted_sounds, misses = set(), set(), set(), {}
     cue_lines = []
     clips = 0
+    spell_casts = {file: (magic_id, release) for _, magic_id, file, release in SPELLS}
     for file in sorted(taes, key=lambda f: int(f[1:])):
         table = taes[file]
+        cast = spell_casts.get(int(file[1:]))
         for anim_id in sorted(table):
+            if cast is not None and anim_id not in SPELL_CAST_ANIMS:
+                continue
             anim = resolved(table, anim_id)
             if anim is None:
                 continue
             lines = cues_of(anim, params, wanted_fx, wanted_bullets, wanted_sounds, misses)
+            if cast is not None:
+                # A spell's bullet is flown by the bolt that carries it (`spell` lines), not by
+                # its cast clip; its cast effect glows on the catalyst until it leaves the hand.
+                lines = [line for line in lines if not line.startswith("bullet ")]
+                row = params.magic.get(cast[0]) or {}
+                if row.get("castSfxId", -1) > 0:
+                    lines.insert(0, "fx 0 %g %d %d" % (round(cast[1] / FPS, 4), row["castSfxId"], WEAPON_DMY))
+                    wanted_fx.add(row["castSfxId"])
             if lines:
                 cue_lines.append("clip a%03d_%06d" % (int(file[1:]), anim_id))
                 cue_lines.extend(lines)
                 clips += 1
+
+    # The spells: each one's bullets (MagicParam refId<n> of refCategory bullet), the first its
+    # bolt, the second its charged bolt; its fire effect; the sounds its bullets ring.
+    spell_lines = []
+    for name, magic_id, _file, _release in SPELLS:
+        row = params.magic.get(magic_id)
+        if row is None:
+            misses["spells not in MagicParam"] = misses.get("spells not in MagicParam", 0) + 1
+            continue
+        refs = [row.get("refId%d" % i, -1) for i in range(1, 11)
+                if row.get("refCategory%d" % i) == REF_BULLET and row.get("refId%d" % i, -1) > 0]
+        refs = [rid for rid in dict.fromkeys(refs) if rid in params.bullet]
+        if not refs:
+            misses["spells with no bullet"] = misses.get("spells with no bullet", 0) + 1
+            continue
+        wanted_bullets.update(refs)
+        launch_se, hit_se = [], []
+        for rid in refs:
+            b = params.bullet.get(rid)
+            launch_se += ["s%09d" % b[k] for k in ("seId_Bullet1", "seId_Bullet2") if b.get(k, -1) > 0]
+            if b.get("seId_Hit", -1) > 0:
+                hit_se.append("s%09d" % b["seId_Hit"])
+        wanted_sounds.update(launch_se + hit_se)
+        fire = row.get("fireSfxId", -1)
+        if fire > 0:
+            wanted_fx.add(fire)
+        spell_lines.append("spell %s %d magic=%d charged=%d fire=%d se=%s hit_se=%s" % (
+            name, refs[0], magic_id, refs[1] if len(refs) > 1 else -1, fire if fire > 0 else -1,
+            ",".join(dict.fromkeys(launch_se)) or "-", ",".join(dict.fromkeys(hit_se)) or "-"))
 
     # Bullets: their child and impact bullets too.
     bullet_lines = []
@@ -644,12 +710,14 @@ def main(argv):
     (out_dir / "bullets.txt").write_text(header + "\n".join(bullet_lines) + "\n", encoding="utf-8")
     (out_dir / "sounds.txt").write_text(header + "\n".join(sound_lines) + "\n", encoding="utf-8")
     (out_dir / "dummies.txt").write_text(header + "\n".join(dummy_lines) + "\n", encoding="utf-8")
+    (out_dir / "spells.txt").write_text(header + "\n".join(spell_lines) + "\n", encoding="utf-8")
     # cues.txt last: the client reloads when it is newer.
     (out_dir / "cues.txt").write_text(header + "\n".join(cue_lines) + "\n", encoding="utf-8")
 
     say("wrote %s" % out_dir)
     say("  %d clips with cues, %d effects (%d drawn), %d bullets, %d textures, %d sounds" % (
         clips, len(wanted_fx), len(drawn_fx), len(bullet_lines), len(used_textures), len(sound_lines)))
+    say("  %d spells: %s" % (len(spell_lines), " ".join(line.split()[1] for line in spell_lines)))
     if missing_fx:
         say("  %d effects not in the banks: %s" % (len(missing_fx), " ".join(map(str, missing_fx[:20]))))
     if wanted_fx - drawn_fx - set(missing_fx):

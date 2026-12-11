@@ -69,6 +69,12 @@
                 frame:Hide()
                 return
             end
+            -- Beside the stamina bar wherever it was moved and at its size (ManaBars.xml).
+            if RustWrathStamina_Place then
+                local cx, bottom, k = RustWrathStamina_Place()
+                frame:ClearAllPoints()
+                frame:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", cx - 200 * k, bottom - 6 * k)
+            end
             icon:SetTexture(texture)
             label:SetText(state.selected .. "/" .. state.count)
             local start, duration, enabled = GetSpellCooldown(id)

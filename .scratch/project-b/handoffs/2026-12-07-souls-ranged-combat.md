@@ -32,6 +32,11 @@ Ranged stance (`crates/benilla-souls/src/ranged.rs`, `crates/benilla-app/src/sou
   speed follows Intelligence against the level's expected, bounded at 15 %.
 - **Wands** (`11e791846`). A wand is the script's shot: no draw, its own cast clip and bolt
   (`bolts::fly_wand_bolt`), its own roll in its own school through `DealDamage`.
+  2026-12-11: with the ER bake's `spells.txt` loaded, a wand's and a catalyst's bolt fly as
+  their Elden Ring spell's bullet (`er_fx::fly_bolt`, called beside `fly_wand_bolt` and
+  `fly_spell_bolt`), riding the bolt's own flight; the WoW model then flies unseen
+  (`bolts::ER_FX_BOLTS`). Wand school: fire Flame Sling, nature/holy Lightning Spear, else
+  Glintstone Pebble.
 - **Stuck arrows** (`48cbc129d`, `6f98ba4bf`, `506f3d1e6`). An arrow or bolt that strikes is
   left there (`bolts::StuckArrow`): placed by its tip, at 0.75 size with 0.4 of its length in,
   fixed in scenery, a child of the struck bone's anchor in a unit. Five minutes, a cap of 40.

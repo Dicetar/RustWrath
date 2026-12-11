@@ -1,5 +1,43 @@
 # Addon API gaps (issue 12 slice)
 
+## Bartender4 pass (2026-12-11)
+
+Owner request: Bartender4 for the action bars. Installed copy: 4.4.2-2 (`## Interface: 30300`,
+the 3.3.5a build, not MoP code despite its changelog name), enabled in the WTF `AddOns.txt` but
+`disabled` in every `benilla-config/addon-state/*.txt` since 2026-11-16. Source only; no Cargo,
+client or addon load.
+
+How Bartender runs in this client: the stock `SecureHandlerTemplates.xml` chain
+(`RestrictedFrames.lua`, `RestrictedExecution.lua`, `SecureHandlers.lua`) and
+`SecureStateDriver.lua` load from the MPQs after the host's `secure.rs`/`wrath_security.rs`
+natives, so their Lua `GetFrameHandle`, `RegisterStateDriver`, `WrapScript` and `_onstate-*`
+dispatch are the live ones. The host supplies what they call natively: `SecureCmdOptionParse`,
+synchronous `OnAttributeChanged` on `SetAttribute`, explicit protection, `newproxy`, `issecure`,
+`scrub`.
+
+Static sweep: every global function and widget method Bartender4 and its bundled libraries call
+was checked against the host's registrations and the extracted 3.3.5a FrameXML. Three gaps:
+
+- `EditBox:SetCountInvisibleLetters`/`IsCountInvisibleLetters` were missing; AceGUI's
+  MultiLineEditBox constructor calls the setter, so `/bt`'s custom visibility and custom paging
+  fields raised. Now flags bit 0x20 per `CSimpleEditBox::SetCountInvisibleLetters`
+  (`0x00962BD0`): with it set the `maxLetters` trim counts escapes (`SStrLenUTF8`).
+- `SecureCmdOptionParse`'s `[mod:...]` read only shift/ctrl/alt. It is now
+  `EvaluateModifier` (`0x005EF040`): each `/` alternative through `IsModifiedClick`, so
+  Bartender's `[mod:SELFCAST]player`, `[mod:FOCUSCAST,...]` and modifier paging work.
+- The host state driver dropped a `"nil"` result; stock `SecureStateDriver.lua` writes it, and
+  Bartender's assist drivers use it to clear the unit. Fixed for the host fallback too.
+
+RustWrath's own bars: the pet-bar plate (`RwPetBar.xml`) is a child of the stock
+`PetActionBarFrame`, itself under `MainMenuBar`, which Bartender hides, so the two never draw
+together; Bartender's pet bar is its own buttons. `SpellSlots.xml` is anchored to UIParent and
+independent of every action bar (it may overlap a bar placed at the bottom centre).
+
+Owner check (enable `bartender4` in the AddOns list at character select, then restart, since
+the EditBox state gained a field): bars draw with icons and hotkeys; `/bt` opens; unlock, drag
+and scale a bar, snapping; stance/`[mod:alt]` paging; `/kb` keybinding mode binds a key and it
+survives `/reload`; pet and stance bars; vehicle swap.
+
 ## Local unit-watch continuation (2026-12-10)
 
 CI correction on this same branch: owner-reported run 48500413257 exposed userdata

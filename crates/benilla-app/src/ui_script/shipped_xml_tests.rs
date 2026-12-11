@@ -121,6 +121,36 @@ fn the_mana_bars_load_without_errors() {
         .filter(|e| e.contains("ManaBars"))
         .collect();
     assert!(errors.is_empty(), "ManaBars script errors: {errors:#?}");
+
+    // The stamina bar's mover: unlock seats it over the stock place, the scale clamps, a reset
+    // goes back to the stock CVars, lock hides it.
+    s.run(
+        "RustWrathStamina_Unlock(true) \
+         RustWrathStamina_SetScale(9) \
+         SCALE_AT = GetCVar('rwUi_stamina_scale') \
+         SHOWN = RustWrathStaminaMover:IsShown() \
+         UNLOCKED = GetCVar('rwUi_stamina_unlock') \
+         RustWrathStamina_Reset() \
+         RustWrathStamina_Unlock(false)",
+    )
+    .unwrap();
+    assert!(s.eval::<bool>("return SHOWN").unwrap(), "the mover shows");
+    assert_eq!(s.eval::<String>("return UNLOCKED").unwrap(), "1");
+    assert_eq!(s.eval::<String>("return SCALE_AT").unwrap(), "3.00");
+    assert_eq!(
+        s.eval::<String>("return GetCVar('rwUi_stamina_x')")
+            .unwrap(),
+        "-1"
+    );
+    assert!(!s
+        .eval::<bool>("return RustWrathStaminaMover:IsShown()")
+        .unwrap());
+    let errors: Vec<String> = s
+        .errors()
+        .into_iter()
+        .filter(|e| e.contains("ManaBars"))
+        .collect();
+    assert!(errors.is_empty(), "stamina mover errors: {errors:#?}");
 }
 
 /// The alchemy window, the Wrath layer's other server-feature window, loads without errors and
@@ -368,7 +398,10 @@ fn the_options_window_replaces_the_stock_one() {
     );
     let view = s.eval::<String>("return RustWrathOptions_View()").unwrap();
     assert!(view.starts_with("# Gameplay\n"), "the tree: {view}");
-    assert!(view.contains("# System\n> "), "the System rows: {view}");
+    assert!(
+        view.contains("# System\n  "),
+        "the System rows are our pages: {view}"
+    );
     assert!(!view.ends_with("page: none"), "a page is shown: {view}");
     assert!(
         view.ends_with(" (ours)"),
@@ -395,6 +428,18 @@ fn the_options_window_replaces_the_stock_one() {
         s.eval::<bool>("return InterfaceOptionsActionBarsPanel:IsShown() ~= 1")
             .unwrap(),
         "the stock page stays hidden behind ours"
+    );
+
+    // Our own Sound page: rows that read the sound CVars themselves.
+    assert!(
+        s.eval::<bool>("return RustWrathOptions_Show(SOUNDOPTIONS_MENU or 'Sound')")
+            .unwrap(),
+        "Sound opens"
+    );
+    let rows = s.eval::<String>("return RustWrathOptions_Rows()").unwrap();
+    assert!(
+        rows.lines().filter(|l| l.contains(" = ")).count() >= 5,
+        "the Sound rows show their values: {rows}"
     );
 
     // A search over the control labels narrows the list; clearing it is the tree again.

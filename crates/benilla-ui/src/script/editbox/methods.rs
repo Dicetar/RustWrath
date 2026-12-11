@@ -433,6 +433,27 @@ fn install_font_block(lua: &Lua, m: &Table) -> mlua::Result<()> {
         .target
         == crate::script::UiTarget::Wrath335
     {
+        // SetCountInvisibleLetters([flag]) / IsCountInvisibleLetters() (3.3.5a, `0x00975A80`,
+        // `0x00975AD0`; flags bit 0x20, `CSimpleEditBox::SetCountInvisibleLetters` `0x00962BD0`):
+        // `StringToBOOL(L, 2, 1)`, so a bare call enables. With the bit set the `maxLetters` trim
+        // counts every UTF-8 character, escapes included (`SStrLenUTF8`), instead of the visible
+        // letters. 1.12 has neither method. AceGUI's MultiLineEditBox calls the setter in its
+        // constructor (Bartender4's custom visibility and paging fields).
+        m.set(
+            "SetCountInvisibleLetters",
+            lua.create_function(|lua, (this, args): (Table, mlua::MultiValue)| {
+                let on = crate::script::binding_abi::bool_or_default(args.front(), true);
+                with_editbox(lua, &this, |eb| eb.count_invisible_letters = on)
+            })?,
+        )?;
+        m.set(
+            "IsCountInvisibleLetters",
+            lua.create_function(|lua, this: Table| {
+                with_editbox(lua, &this, |eb| {
+                    binding_abi::flag(eb.count_invisible_letters)
+                })
+            })?,
+        )?;
         m.set(
             "SetCursorPosition",
             lua.create_function(|lua, (this, position): (Table, Value)| {

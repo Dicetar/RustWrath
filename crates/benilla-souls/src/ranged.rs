@@ -1689,6 +1689,9 @@ pub(super) fn ranged_stance(
     // A wand casts its own bolt with its own clip; everything else flies its ammunition.
     let fly = |commands: &mut Commands, aim: bolts::ArrowAim, token: u32| {
         if wand {
+            // Its Elden Ring spell's bullet rides the bolt, whose own model then flies unseen.
+            let spell = super::er_fx::wand_spell(&store.0, &items);
+            super::er_fx::fly_bolt(spell, aim, token, speed, release_in.unwrap_or(0.0));
             bolts::fly_wand_bolt(
                 commands,
                 entity,

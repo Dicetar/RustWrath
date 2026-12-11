@@ -24,7 +24,9 @@ Install: copy into the server's `run\lua_scripts` beside rustwrath_souls.lua.
 local K = {
     TRACE = true,
     SCAN_MS = 1000,
-    SCAN_YARDS = 40,
+    -- Creatures this close to a Souls player are rolled; wide enough that a ranged class opening
+    -- from max range meets the creature already promoted (it does not roll mid-fight).
+    SCAN_YARDS = 200,
     -- Promotion chances for a normal creature, per life. A DB elite rolls only the boss step, at
     -- DB_ELITE_BOSS_FACTOR times the chance.
     CHANCE = { rare = 0.06, elite = 0.02, boss = 0.006 },
@@ -65,6 +67,13 @@ local K = {
     -- How the Tyrant's announcement reads each affix ("A hulking storm-wreathed Young Wolf ...").
     AFFIX_WORD = { burning = "burning", frozen = "frost-rimed", storm = "storm-wreathed",
         vampiric = "blood-drinking", warded = "rune-warded" },
+    -- The promotion announcement per tier: "A dread burning Young Wolf stalks to the north." In the
+    -- tier mark's colour; escorts have none.
+    ANNOUNCE = {
+        rare = { word = "hardened", verb = "lurks", colour = "C8C8C8" },
+        elite = { word = "dread", verb = "stalks", colour = "A335EE" },
+        boss = { word = "hulking", verb = "prowls", colour = "FF8000" },
+    },
     AFFIXES = {
         burning = { colour = "FF6020", every_min_ms = 4000, every_max_ms = 6000, radius = 3, ms = 8000,
             max = 3, pct = 0.03, school = 2 },
@@ -150,6 +159,9 @@ local K = {
         elite = { 1.0, 0 },
         boss = { 1.0, 0.2 },
     },
+    -- Enchanting Stones (910015, mod-wm-bridge's upgrade: +N costs N) given to the killer, per tier.
+    ENCHANTING_STONE = 910015,
+    STONES = { elite = 1, boss = 3 },
     -- Trade goods, consumables, reagents and the like looted from a promoted corpse may come twice.
     DOUBLE_CHANCE = { rare = 0, elite = 0.3, boss = 0.6 },
     DOUBLE_CLASSES = { [0] = true, [5] = true, [7] = true, [15] = true },
@@ -231,6 +243,26 @@ end
 local function tell_near(creature, text)
     for _, player in ipairs(souls_players_near(creature)) do
         player:SendBroadcastMessage(text)
+    end
+end
+
+-- Compass word for where the creature stands as seen from the player: "to the northeast", or
+-- "nearby" within a few yards. World +x is north and +y is west.
+local COMPASS = { "north", "northwest", "west", "southwest", "south", "southeast", "east", "northeast" }
+local atan2 = math.atan2 or math.atan
+local function direction_from(player, creature)
+    local dx, dy = creature:GetX() - player:GetX(), creature:GetY() - player:GetY()
+    if dx * dx + dy * dy < 25 then
+        return "nearby"
+    end
+    local sector = math.floor((atan2(dy, dx) + math.pi / 8) / (math.pi / 4)) % 8
+    return "to the " .. COMPASS[sector + 1]
+end
+
+-- tell_near with "%s" in the text filled per player with the creature's direction.
+local function tell_near_from(creature, text)
+    for _, player in ipairs(souls_players_near(creature)) do
+        player:SendBroadcastMessage(string.format(text, direction_from(player, creature)))
     end
 end
 
@@ -598,9 +630,15 @@ function promote(creature, tier_name, now, opts)
         p.roams = not opts.no_roam and (creature:GetInstanceId() or 0) == 0
         p.leg = 1
         p.leg_at = 0
+    end
+    -- Told to Souls players near, with the way to it. Escorts never; in a dungeon (a Nightfall run
+    -- promotes whole packs) only a Tyrant.
+    local say = K.ANNOUNCE[tier_name]
+    if say and (tier_name == "boss" or (creature:GetInstanceId() or 0) == 0) then
         local word = p.affixes[1] and (K.AFFIX_WORD[p.affixes[1]] or p.affixes[1])
         local adjective = word and (word .. " ") or ""
-        tell_near(creature, string.format("|cffff8040A hulking %s%s prowls nearby.|r", adjective, p.name))
+        local line = string.format("|cff%sA %s %s%s %s ", say.colour, say.word, adjective, p.name, say.verb)
+        tell_near_from(creature, line:gsub("%%", "%%%%") .. "%s.|r")
     end
     promoted[ck] = p
     trace("promoted %s (%s, entry %d) to %s: moves %s, %d combos, affixes %s", ck, p.name, creature:GetEntry(),
@@ -1061,6 +1099,14 @@ local function on_kill(_, killer, killed)
     if p.tier == "boss" then
         give_gear(killer, killed, tier.rank)
     end
+    local stones = K.STONES[p.tier] or 0
+    if stones > 0 then
+        later(killer, function(player)
+            give(player, K.ENCHANTING_STONE, stones)
+            player:SendBroadcastMessage(string.format("You found %d Enchanting Stone%s.", stones,
+                stones == 1 and "" or "s"))
+        end)
+    end
     -- A Dread or Tyrant may drop a Nightfall Sigil (rustwrath_nightfall.lua rolls it).
     local N = RUSTWRATH_NIGHTFALL
     if (p.tier == "elite" or p.tier == "boss") and N and type(N.on_promoted_kill) == "function" then
@@ -1288,15 +1334,19 @@ local function draw_marks(creature, ck, p, now)
     end
     p.marked_at = now + K.MARK_EVERY_MS
     local life = K.MARK_LIFE_S
-    draw(p, ck, "tier", "mark", creature, K.TIER_COLOUR[p.tier], life)
-    for i, name in ipairs(p.affixes or {}) do
-        draw(p, ck, "affix" .. i, "ring_on", creature,
-            (K.AFFIX_RING_YARDS + (i - 1) * K.AFFIX_RING_STEP) * (p.scale or 1), K.AFFIXES[name].colour, life, 0)
-    end
     local lp = p.leader and promoted[p.leader]
     local leader = lp and creature_of(lp)
-    if leader then
-        draw(p, ck, "pack", "strand", creature, leader, K.TIER_COLOUR[lp.tier], life, 1)
+    -- Sent to each Souls player out to the scan range by name: the looks script on its own reaches
+    -- 80 yd, so a creature seen from further off showed no mark until the player came close.
+    for _, viewer in ipairs(souls_players_near(creature)) do
+        draw(p, ck, "tier", "mark", creature, K.TIER_COLOUR[p.tier], life, viewer)
+        for i, name in ipairs(p.affixes or {}) do
+            draw(p, ck, "affix" .. i, "ring_on", creature, (K.AFFIX_RING_YARDS + (i - 1) * K.AFFIX_RING_STEP)
+                * (p.scale or 1), K.AFFIXES[name].colour, life, 0, viewer)
+        end
+        if leader then
+            draw(p, ck, "pack", "strand", creature, leader, K.TIER_COLOUR[lp.tier], life, 1, viewer)
+        end
     end
 end
 

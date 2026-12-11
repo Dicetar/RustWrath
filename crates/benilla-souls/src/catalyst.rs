@@ -936,6 +936,12 @@ pub(super) fn cast_slots(
                 },
             );
         }
+        // The Elden Ring spell it flies as: the one whose cast motion played.
+        let er_spell = super::er_fx::spell_of_clip(if er_cast.spell == bolt_cast.spell {
+            er_cast.clip
+        } else {
+            ER_PEBBLE.id
+        });
         // Aimed at a unit still there: the spell's own missile homes on it.
         let aimed = (charge.guid != 0)
             .then(|| {
@@ -954,6 +960,14 @@ pub(super) fn cast_slots(
                 entity,
                 bolt_cast.spell,
                 bolts::SpellBoltEdge::Release,
+            );
+            // Its Elden Ring spell's bullet rides the bolt, whose own model then flies unseen.
+            super::er_fx::fly_bolt(
+                er_spell,
+                bolts::ArrowAim::Unit(unit),
+                0,
+                bolt_cast.speed,
+                0.0,
             );
             bolts::fly_spell_bolt(
                 &mut commands,
@@ -1029,6 +1043,13 @@ pub(super) fn cast_slots(
                 sticks: false,
                 ..default()
             });
+            super::er_fx::fly_bolt(
+                er_spell,
+                bolts::ArrowAim::Point(toward),
+                token,
+                bolt_cast.speed,
+                0.0,
+            );
             bolts::fly_spell_bolt(
                 &mut commands,
                 entity,

@@ -14960,9 +14960,43 @@ fn retire_wrath_generation(world: &mut World, guid: u64, entity: Entity) {
     }
 }
 
+/// A unit or world object's store this pass writes, from `before` to `after` (`None` for no
+/// object), logged for the views a listener reads ([`crate::ui_unit::views::ViewLog`]), as the
+/// 1.12 update handler logs its writes: a frame's rewind undoes it back to the store the frame
+/// began with. An item's store no token names, and goes unlogged.
+fn log_store_write(
+    world: &mut World,
+    guid: u64,
+    before: Option<ObjectFields>,
+    after: Option<&ObjectFields>,
+) {
+    if benilla_protocol::guid::is_item(guid) {
+        return;
+    }
+    if let Some(mut log) = world.get_resource_mut::<crate::ui_unit::views::ViewLog>() {
+        log.rewritten(guid, before, after);
+    }
+}
+
+/// The store `entity` holds as it leaves, for [`log_store_write`].
+fn store_of(world: &World, entity: Entity) -> Option<ObjectFields> {
+    world.get::<ObjectStore>(entity).map(|s| s.0.clone())
+}
+
 fn wrath_apply_world(world: &mut World) {
     // Read-only: logs the self-seat chain to `Logs/self-seat.log` until our character is seated.
     crate::self_seat_probe::observe(world);
+    apply_world_pass(world);
+    // The pass's store writes are one entry, stamped at its first: a handler after it (a stats
+    // packet's records) opens its own.
+    if let Some(mut log) = world.get_resource_mut::<crate::ui_unit::views::ViewLog>() {
+        log.close();
+    }
+}
+
+/// [`wrath_apply_world`]'s projection of the drained digest, each store write logged
+/// ([`log_store_write`]).
+fn apply_world_pass(world: &mut World) {
     let (
         mut changes,
         entities,
@@ -15012,6 +15046,8 @@ fn wrath_apply_world(world: &mut World) {
             if let Some(guid) = world.get::<Guid>(entity).map(|g| g.0) {
                 if index.0.get(&guid) == Some(&entity) {
                     index.0.remove(&guid);
+                    let before = store_of(world, entity);
+                    log_store_write(world, guid, before, None);
                 }
             }
             world.despawn(entity);
@@ -15126,6 +15162,8 @@ fn wrath_apply_world(world: &mut World) {
 
     for guid in &changes.removed {
         if let Some(entity) = index.0.remove(guid) {
+            let before = store_of(world, entity);
+            log_store_write(world, *guid, before, None);
             world.despawn(entity);
         }
         // A corpse-to-bones swap destroys the object; the latch must not ride a later reclaim.
@@ -15559,6 +15597,8 @@ fn wrath_apply_world(world: &mut World) {
                 .is_some_and(|generation| generation.0 != remote.generation)
             {
                 index.0.remove(guid);
+                let before = store_of(world, entity);
+                log_store_write(world, *guid, before, None);
                 retire_wrath_generation(world, *guid, entity);
                 world.despawn(entity);
                 existing = None;
@@ -15679,6 +15719,7 @@ fn wrath_apply_world(world: &mut World) {
                         go_template_requests.push((*guid, fields.clone()));
                     }
                 }
+                log_store_write(world, *guid, old.clone(), Some(&fields));
                 world.entity_mut(entity).insert((
                     NetEntity {
                         kind,
@@ -15898,6 +15939,7 @@ fn wrath_apply_world(world: &mut World) {
                 } else if kind == EntityKind::GameObject {
                     go_template_requests.push((*guid, fields.clone()));
                 }
+                log_store_write(world, *guid, None, Some(&fields));
                 let mut entity = world.spawn((
                     WrathStreamed,
                     WrathGeneration(remote.generation),
@@ -24523,6 +24565,86 @@ mod field_audit_tests {
         let store = &world.get::<ObjectStore>(entity).expect("unit store").0;
         assert!(store.unit_aura(0).expect("Ghost Wolf").is_cancelable());
         assert!(!store.unit_aura(1).expect("protected buff").is_cancelable());
+    }
+
+    /// Every store the pass writes is logged for the unit views' rewind: a unit's health moving
+    /// and its destroy each undo back to the store the frame began with, and a re-apply that
+    /// moves nothing logs nothing (the crash: a self store written unlogged under a frame's
+    /// stats-packet record, "rewound to a store the frame did not start from").
+    #[test]
+    fn wrath_apply_logs_each_store_write_for_the_views_rewind() {
+        use crate::ui_unit::views::ViewLog;
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0077;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[
+                (fields::OBJECT_FIELD_ENTRY, 299),
+                (fields::UNIT_FIELD_HEALTH, 100),
+                (fields::UNIT_FIELD_MAXHEALTH, 100),
+            ],
+        );
+        session
+            .reduce(
+                benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT,
+                &create,
+                2,
+            )
+            .expect("reduce unit");
+        let mut world = audit_world();
+        world.init_resource::<ViewLog>();
+        audit_step(&session, &mut world);
+        assert!(
+            !world.resource::<ViewLog>().is_empty(),
+            "the create is logged"
+        );
+
+        let entity = world.resource::<GuidIndex>().0[&UNIT];
+        let start = world.get::<ObjectStore>(entity).cloned();
+        world.insert_resource(ViewLog::default());
+        // Nothing moved: no entry, so an unchanged frame starts no rewind.
+        world
+            .resource_mut::<WrathWorldView>()
+            .last_changes
+            .updated
+            .push(UNIT);
+        wrath_apply_world(&mut world);
+        assert!(
+            world.resource::<ViewLog>().is_empty(),
+            "an unmoved store logs nothing"
+        );
+
+        {
+            let mut view = world.resource_mut::<WrathWorldView>();
+            view.entities.get_mut(&UNIT).expect("unit in view").health = Some(40);
+            view.last_changes.updated.push(UNIT);
+        }
+        wrath_apply_world(&mut world);
+        let live = world.get::<ObjectStore>(entity).cloned();
+        assert_eq!(live.as_ref().and_then(|s| s.0.unit_health()), Some(40));
+        let mut log = world.remove_resource::<ViewLog>().expect("log");
+        assert!(
+            log.rewinds_to(UNIT, live, start.as_ref()),
+            "the write undoes"
+        );
+
+        world.insert_resource(ViewLog::default());
+        world
+            .resource_mut::<WrathWorldView>()
+            .last_changes
+            .removed
+            .push(UNIT);
+        let before = world.get::<ObjectStore>(entity).cloned();
+        wrath_apply_world(&mut world);
+        assert!(!world.resource::<GuidIndex>().0.contains_key(&UNIT));
+        let mut log = world.remove_resource::<ViewLog>().expect("log");
+        assert!(
+            log.rewinds_to(UNIT, None, before.as_ref()),
+            "the destroy undoes"
+        );
     }
 
     /// Synthetic Player update block projects skills, quests (20 donor + 25 WrathQuestSlots),

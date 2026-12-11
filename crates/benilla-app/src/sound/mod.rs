@@ -330,20 +330,22 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<Sound
         "soundvolume" | "sound_sfxvolume" => sound.sfx = v.clamp(0.0, 1.0),
         "musicvolume" | "sound_musicvolume" => sound.music = v.clamp(0.0, 1.0),
         "ambiencevolume" | "sound_ambiencevolume" => sound.ambience = v.clamp(0.0, 1.0),
-        "mastersoundeffects" => sound.enabled = v != 0.0,
+        // 3.3.5a's Enable Sound (`Sound_EnableAllSound`) is the same master switch. Each row
+        // fires only when it moves off its default, so the two spellings never fight at boot.
+        "mastersoundeffects" | "sound_enableallsound" => sound.enabled = v != 0.0,
         // 3.3.5a's name for the same switch (`SoundInterface2_CVar.cpp:251`, callback
         // `EnableMusicHandler` `:225`). The donor `EnableMusic` row stays the 1.12 spelling;
         // neither row writes the other, so a persisted donor setting is never overwritten.
         "enablemusic" | "sound_enablemusic" => sound.music_enabled = v != 0.0,
         "enableambience" | "sound_enableambience" => sound.ambience_enabled = v != 0.0,
-        "enableerrorspeech" => sound.error_speech = v != 0.0,
+        "enableerrorspeech" | "sound_enableerrorspeech" => sound.error_speech = v != 0.0,
         "sound_enablesoundwhengameisinbg" => sound.background_sound = v != 0.0,
         "soundreverb" | "sound_enablereverb" => sound.reverb = v != 0.0,
         "soundoutputlimiter" => sound.limiter = v != 0.0,
         "soundlisteneratcharacter" | "sound_listeneratcharacter" => {
             sound.listener_at_character = v != 0.0
         }
-        "emotesounds" => sound.emote_sounds = v != 0.0,
+        "emotesounds" | "sound_enableemotesounds" => sound.emote_sounds = v != 0.0,
         "soundzonemusicnodelay" | "sound_zonemusicnodelay" => sound.zone_music_no_delay = v != 0.0,
         _ => {}
     }

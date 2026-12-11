@@ -144,6 +144,39 @@ impl ViewLog {
         self.change(guid, Change::Swap(before));
     }
 
+    /// `guid`'s store went from `before` to `after` (`None` for no object), replaced whole as the
+    /// Wrath digest projects it ([`crate::wrath`]): logged as [`Self::replaced`] when a read moved.
+    /// One that reads the same logs nothing, so an unchanged unit starts no rewind.
+    pub(crate) fn rewritten(
+        &mut self,
+        guid: u64,
+        before: Option<ObjectFields>,
+        after: Option<&ObjectFields>,
+    ) {
+        if !same_field_reads(before.as_ref(), after) {
+            self.replaced(guid, before.map(ObjectStore));
+        }
+    }
+
+    /// Whether the log holds no entry.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// `guid`'s store `live` undone back to before the logged entries, as the lane's rewind does,
+    /// and whether it reads as `start`.
+    #[cfg(test)]
+    pub(crate) fn rewinds_to(
+        &mut self,
+        guid: u64,
+        live: Option<ObjectStore>,
+        start: Option<&ObjectStore>,
+    ) -> bool {
+        let (store, _) = undo_frame(guid, live, &mut self.entries, None);
+        same_reads(store.as_ref(), start)
+    }
+
     /// `guid`'s group record was written: `before` is the record it had, `None` for none.
     pub(crate) fn record(&mut self, guid: u64, before: Option<PartyMemberStatsInfo>) {
         self.change(guid, Change::Record(before));
@@ -384,9 +417,14 @@ impl UnitViews {
 /// Whether two stores read the same at every dword: a replayed write lands a cleared field as a
 /// sent 0, which a create's descriptor reads as 0 too.
 fn same_reads(a: Option<&ObjectStore>, b: Option<&ObjectStore>) -> bool {
+    same_field_reads(a.map(|s| &s.0), b.map(|s| &s.0))
+}
+
+/// [`same_reads`] over the fields a store holds.
+fn same_field_reads(a: Option<&ObjectFields>, b: Option<&ObjectFields>) -> bool {
     let (a, b) = match (a, b) {
         (None, None) => return true,
-        (Some(a), Some(b)) => (&a.0, &b.0),
+        (Some(a), Some(b)) => (a, b),
         _ => return false,
     };
     if a.created_as() != b.created_as() {

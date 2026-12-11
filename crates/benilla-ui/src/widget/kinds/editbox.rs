@@ -70,6 +70,9 @@ pub struct EditBoxState {
     /// four arrows through to their bindings unless Alt (`0x41f8f0(2)`) is held (`0x77b18e`), so
     /// you can turn while typing. It consumes every other key (`0x77b35e`).
     pub alt_arrow_key_mode: bool,
+    /// `countInvisibleLetters` (bit 0x20; 3.3.5a `SetCountInvisibleLetters`): the `maxLetters`
+    /// trim counts every UTF-8 character, escapes included, instead of the visible letters.
+    pub count_invisible_letters: bool,
     /// `maxLetters` (`E+0x340`), 0 for unlimited.
     pub max_letters: usize,
     /// The byte cap as the client stores it (`E+0x33c`): one under what `SetMaxBytes` and XML
@@ -197,6 +200,7 @@ impl Default for EditBoxState {
             numeric: false,
             password: false,
             alt_arrow_key_mode: false,
+            count_invisible_letters: false,
             max_letters: 0,
             max_bytes: None,
             text_region: None,
@@ -1089,7 +1093,12 @@ impl EditBoxState {
             // Letters, not chars: `0x77bc80` counts classes 2, 3 and 6, so an item link costs only
             // its visible name.
             let cap = self.max_letters;
-            self.trim_end_while(|text| crate::markup::ClassMap::new(text).num_letters() > cap);
+            if self.count_invisible_letters {
+                // 3.3.5a flag 0x20: `SStrLenUTF8` over the whole text (`CSimpleEditBox::SetText`).
+                self.trim_end_while(|text| text.chars().count() > cap);
+            } else {
+                self.trim_end_while(|text| crate::markup::ClassMap::new(text).num_letters() > cap);
+            }
         }
         let len = self.text.len();
         self.cursor = snap_down(&self.text, self.cursor.min(len));

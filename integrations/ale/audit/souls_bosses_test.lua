@@ -133,7 +133,7 @@ assert(creature.scale == 1, "rolled once per life")
 local p = H.promote(creature, "boss", { affixes = {} })
 assert(creature.scale == 1.5 and creature.max == 4000 and creature.health == 4000, "boss body")
 assert(p.roams and not p.route, "boss roams; its loop is laid out at home")
-assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls"), "announced")
+assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls to the north%."), "announced")
 assert(#p.moves == 3 and #p.combos == 2, "boss moveset: " .. #p.moves .. " moves, " .. #p.combos .. " combos")
 local categories = {}
 for _, move in ipairs(p.moves) do
@@ -217,6 +217,7 @@ assert(not H.promoted["777"], "forgotten")
 run_once()
 assert(BAG[5001] == 1 and BAG[5002] == 1 and not BAG[5003], "a rare and a legendary new catalyst")
 assert(BAG[4444] == 1, "gear from its loot table")
+assert(BAG[K.ENCHANTING_STONE] == K.STONES.boss and K.STONES.boss == 3, "a boss gives three Enchanting Stones")
 local gear = ITEMS["item4444"]
 assert(#gear.affixes == K.GEAR_AFFIXES and gear.affixes[1] == 3000 + 2 + 3, "gear affixes at quality + rank")
 -- Looted weapon: one extra enchant. Looted trade goods: doubled at 60 %.
@@ -329,9 +330,11 @@ local function drawn(fn, pred)
 end
 creature.GetCreaturesInRange = function() return {} end
 RUSTWRATH_SOULS.boss = H
+player.GetX, player.GetY = function() return 10 end, function() return -10 end -- the wolf: 10 yd west
 p = H.promote(creature, "boss", { affixes = { "storm" } })
+player.GetX, player.GetY = function() return 0 end, function() return 0 end
 assert(p.affixes[1] == "storm", "a bounty can fix the affixes")
-assert(BROADCAST[#BROADCAST]:find("hulking storm%-wreathed Young Wolf prowls"), "affix in the announcement")
+assert(BROADCAST[#BROADCAST]:find("hulking storm%-wreathed Young Wolf prowls to the west%."), "affix and direction in the announcement")
 TICKS[1]()
 local mark = drawn("mark")
 assert(mark and mark.id == "pc:777:tier" and mark.args[2] == "FF8000", "boss mark")
@@ -409,7 +412,7 @@ local w5, w6 = make_mob(805, 14), make_mob(806, 14)
 creature.GetCreaturesInRange = function() return { w5, w6 } end
 lead = H.promote(creature, "elite", { affixes = {} })
 local windup0, damage0 = lead.windup, lead.damage
-local bag0 = BAG[5001] or 0
+local bag0, stones0 = BAG[5001] or 0, BAG[K.ENCHANTING_STONE] or 0
 w5.alive = false
 EVENTS.p7(7, player, w5)
 assert(lead.windup == windup0, "one escort down: no enrage yet")
@@ -420,6 +423,7 @@ assert(math.abs(lead.windup - windup0 * K.PACK_ENRAGE.windup) < 1e-6
     and math.abs(lead.damage - damage0 * K.PACK_ENRAGE.damage) < 1e-6, "enraged by the loss of its pack")
 assert(BROADCAST[#BROADCAST]:find("enraged by the loss of its pack"), "told")
 assert((BAG[5001] or 0) == bag0, "escorts drop no catalyst")
+assert((BAG[K.ENCHANTING_STONE] or 0) == stones0, "escorts drop no stones")
 -- A bounty's mark survives the kill for the bounty script to read.
 creature.alive = true
 creature.GetCreaturesInRange = function() return {} end
@@ -653,6 +657,36 @@ nr = H.promote(creature, "rare", { affixes = {} })
 for _, g in ipairs({ "811", "812", "813" }) do
     assert(not (H.promoted[g] and H.promoted[g].leader), "a rare leads no escort: " .. g)
 end
+
+-- Every tier is announced in the open world, with its word and direction; escorts are not, and in
+-- a dungeon (a Nightfall run promotes many) only a Tyrant is.
+fresh_creature(786, 0)
+local told = #BROADCAST
+H.promote(creature, "elite", { affixes = { "burning" }, no_escort = true })
+assert(#BROADCAST == told + 1 and BROADCAST[#BROADCAST]:find("A dread burning Young Wolf stalks "), BROADCAST[#BROADCAST])
+fresh_creature(787, 0)
+H.promote(creature, "rare", { affixes = {} })
+assert(BROADCAST[#BROADCAST]:find("A hardened Young Wolf lurks "), BROADCAST[#BROADCAST])
+fresh_creature(788, 3)
+told = #BROADCAST
+H.promote(creature, "rare", { affixes = {} })
+assert(#BROADCAST == told, "a rare in a dungeon is not announced")
+fresh_creature(789, 0)
+told = #BROADCAST
+H.promote(creature, "minion", { affixes = {} })
+assert(#BROADCAST == told, "an escort is not announced")
+
+-- Marks reach every Souls player out to the scan range, each sent to the player by name (the
+-- looks script alone reaches 80 yd).
+SFX = {}
+fresh_creature(790, 0)
+p = H.promote(creature, "elite", { affixes = { "storm" }, no_escort = true })
+NOW = NOW + 10000
+TICKS[1]()
+local tier_mark = drawn("mark", function(c) return c.id == "pc:790:tier" end)
+assert(tier_mark and tier_mark.args[4] == player, "the tier mark is sent to the player by name")
+assert(drawn("ring_on", function(c) return c.id == "pc:790:affix1" and c.args[6] == player end),
+    "affix rings too")
 
 -- A pet or totem killing blow (PLAYER_EVENT_ON_PET_KILL 58, owner and killed) counts as the owner's.
 assert(EVENTS.p58 and EVENTS.p58 == EVENTS.p7, "pet and totem kills give the spoils")

@@ -17,6 +17,11 @@
 //!   where one ends, and their flight and impact effects. They are looks only: the damage is the
 //!   server's.
 //! - **Sounds** are queued to the core's mixer ([`benilla_app::souls::er_sound`]).
+//! - **Spell bolts** ([`fly_bolt`], owner, 2026-12-11): a wand's shot and a catalyst's loosed bolt
+//!   fly as their Elden Ring spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling,
+//!   Lightning Spear and the rest), riding the bolt's own flight so they land where and when it
+//!   does; the bolt's WoW model then flies unseen ([`bolts::ER_FX_BOLTS`]). The ER cast motion
+//!   (`catalyst::er_cast_pose`) fires its clip's cues as a kit action does.
 //!
 //! Anchors: a dummy poly on a hand or weapon bone is that hand's attach point; one on the root or
 //! the body is its model-space point turned with the facing; a weapon model's dummy (10000s) is
@@ -35,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
+use benilla_app::souls::bolts;
 use benilla_app::souls::er_sound::{self, ErSound};
 use benilla_combat_core::{KitAction, Milli};
 use benilla_world::particles::buffer::{EffectVertex, WorldEffectDraw};
@@ -44,7 +50,7 @@ use bevy::prelude::*;
 use bevy::render::renderer::RenderDevice;
 use bevy::render::settings::WgpuFeatures;
 
-use self::data::{Bullet, CueKind, EmitKind, Emitter, Shape, Tables};
+use self::data::{Bullet, CueKind, EmitKind, Emitter, Shape, SpellRow, Tables};
 use super::ranged::yaw_dir;
 use super::{
     current_kit, running_action, souls_on, Instance, SoulsConfig, SoulsState, YARDS_PER_METRE,
@@ -89,6 +95,127 @@ const MASKLESS: &str = "#maskless";
 const REMARKED: &str = "souls.er_fx.remarked";
 /// Attach ids of the hands ([`BoneAttach`]).
 const HAND_ATTACH: [u16; 2] = [1, 2];
+/// The live-store names of the bake's spells (`Vec<SpellRow>`, `spells.txt`), of "they were read
+/// for the tables loaded now" (`bool`), of the bolts flown as spells (`Vec<Ride>`) and of the
+/// cast clip whose cues are firing ([`CastRun`]).
+const SPELLS: &str = "souls.er_fx.spells";
+const SPELLS_READ: &str = "souls.er_fx.spells_read";
+const RIDES: &str = "souls.er_fx.rides";
+const CAST_RUN: &str = "souls.er_fx.cast_run";
+/// Bolts flown as spells at once, at most; the oldest goes first.
+const MAX_RIDES: usize = 16;
+/// A bolt whose flight never shows ends after this long, seconds; one flying, after this.
+const RIDE_WAIT_SECONDS: f32 = 3.0;
+const RIDE_MAX_SECONDS: f32 = 6.0;
+/// The ER cast clips' frame rate.
+const CAST_FPS: f32 = 30.0;
+/// The spells the bake names (`scripts/er_vfx/bake.py`, `SPELLS`), by their cast clip's TAE file
+/// (`catalyst::ER_*`), and the one a bolt of no known spell flies as.
+const SPELL_CASTS: [(u32, &str); 8] = [
+    (401, "glintstone_pebble"),
+    (417, "flame_sling"),
+    (436, "lightning_spear"),
+    (402, "glintstone_cometshard"),
+    (429, "wrath_of_gold"),
+    (407, "comet_azur"),
+    (434, "heal"),
+    (431, "flame_grant_me_strength"),
+];
+const DEFAULT_SPELL: &str = "glintstone_pebble";
+
+benilla_app::live_state! {
+    /// A wand's or catalyst's bolt flown as its Elden Ring spell's bullet ([`fly_bolt`]). It
+    /// rides the bolt's own flight, so it lands where and when the stock bolt does: an unguided
+    /// flight's arrow slot (`token`), else the unit it homes on at the bolt's speed, from the
+    /// hand, `delay` seconds after it was asked for.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(super) struct Ride {
+        spell: String,
+        token: u32,
+        target: Option<Entity>,
+        toward: Vec3,
+        speed: f32,
+        delay: f32,
+        /// When it leaves the hand, app seconds; negative until the runtime first sees it.
+        due: f32,
+        flying: bool,
+        pos: Vec3,
+        dir: Vec3,
+        age: f32,
+        /// Its flight effect's id (0 none).
+        effect: u32,
+    }
+}
+
+benilla_app::live_state! {
+    /// The ER cast clip whose cues are firing (`catalyst::er_cast_pose`) and the clip second
+    /// they have reached.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    struct CastRun {
+        clip: u32,
+        reached: f32,
+    }
+}
+
+/// The spell a cast clip (`catalyst::ErCastClip::id`, `file × 1_000_000 + anim`) is the cast of.
+pub(super) fn spell_of_clip(clip: u32) -> &'static str {
+    SPELL_CASTS
+        .iter()
+        .find(|(file, _)| *file == clip / 1_000_000)
+        .map_or(DEFAULT_SPELL, |(_, name)| name)
+}
+
+/// The spell a wand shoots as, by the school of the wand in `store`'s ranged slot (owner's
+/// list, 2026-12-11): fire Flame Sling, nature and holy Lightning Spear, arcane, frost, shadow
+/// and the rest Glintstone Pebble.
+pub(super) fn wand_spell(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) -> &'static str {
+    let school = store
+        .player_visible_item_entry(RANGED_SLOT)
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .map_or(0, |template| template.dmg_type);
+    match school {
+        2 => "flame_sling",
+        1 | 3 => "lightning_spear",
+        _ => DEFAULT_SPELL,
+    }
+}
+
+/// `EQUIPMENT_SLOT_RANGED`.
+const RANGED_SLOT: u8 = 17;
+
+/// Fly the Souls player's bolt as the Elden Ring spell `spell` (a bake name) while the bake has
+/// the spells ([`bolts::ER_FX_BOLTS`]; the bolt's own missile then flies unseen): at `aim`, at
+/// `speed` yards a second, leaving the hand `release_in` seconds from now. An unguided flight
+/// (`aim` a point, `token` its arrow slot's) is followed where it goes. A look only: the bolt's
+/// own flight lands the hit.
+pub(super) fn fly_bolt(spell: &str, aim: bolts::ArrowAim, token: u32, speed: f32, release_in: f32) {
+    if !benilla_app::live::var(bolts::ER_FX_BOLTS, false) {
+        return;
+    }
+    let (target, toward, token) = match aim {
+        bolts::ArrowAim::Unit(unit) => (Some(unit), Vec3::ZERO, 0),
+        bolts::ArrowAim::Point(at) => (None, at, token),
+    };
+    benilla_app::live::with_var(RIDES, |rides: &mut Vec<Ride>| {
+        if rides.len() >= MAX_RIDES {
+            rides.remove(0);
+        }
+        rides.push(Ride {
+            spell: spell.to_owned(),
+            token,
+            target,
+            toward,
+            speed: speed.max(1.0),
+            delay: release_in.max(0.0),
+            due: -1.0,
+            ..default()
+        });
+    });
+}
 
 /// What an effect rides.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -328,6 +455,8 @@ fn keep_loaded(
                 rt.stamp = loaded.stamp;
                 rt.tables = Some(Arc::new(loaded.tables));
                 rt.clear_motion();
+                // `spells.txt` is read again for these tables ([`keep_spells`]).
+                benilla_app::live::set_var(SPELLS_READ, false);
             }
             Some(Err(e)) => {
                 rt.loading = None;
@@ -599,14 +728,36 @@ fn chest_of(unit: Entity, transforms: &Query<&Transform>) -> Option<Vec3> {
         .map(|tf| tf.translation + Vec3::Y * CHEST_YARDS)
 }
 
-/// Fire the cues of `clip` in `(from, to]` clip seconds.
+/// Play sound event `event` at `pos`.
+fn play_event(rt: &mut Runtime, tables: &Tables, event: &str, pos: Vec3, sounds: &Path) {
+    let Some(tree) = tables.sounds.get(event) else {
+        return;
+    };
+    let mut picks = Vec::new();
+    let mut pick = || rt.rand();
+    tree.pick(&mut pick, &mut picks);
+    for (id, volume_db, cents) in picks {
+        er_sound::queue(ErSound {
+            path: sounds
+                .join(format!("{id}.wav"))
+                .to_string_lossy()
+                .into_owned(),
+            volume_db,
+            rate: 2f32.powf(cents / 1200.0),
+            pos,
+        });
+    }
+}
+
+/// Fire the cues of `clip` in `(from, to]` clip seconds. `run` is the kit action run that plays
+/// it (none for a cast clip).
 #[allow(clippy::too_many_arguments)]
 fn fire_cues(
     rt: &mut Runtime,
     tables: &Tables,
     clip: &str,
     (from, to): (f32, f32),
-    run: Instance,
+    run: Option<Instance>,
     body: &Body,
     lock: Option<(Entity, Vec3)>,
     sounds: &Path,
@@ -633,42 +784,15 @@ fn fire_cues(
                     pos,
                     t,
                     Some(stop),
-                    Some(run),
+                    run,
                 );
             }
             CueKind::Blade { fx, until } => {
                 let pos = body.dummy(10000, &tables.dummies);
                 let stop = t + (until - to).max(0.05);
-                start_effect(
-                    rt,
-                    tables,
-                    *fx,
-                    Anchor::Blade,
-                    pos,
-                    t,
-                    Some(stop),
-                    Some(run),
-                );
+                start_effect(rt, tables, *fx, Anchor::Blade, pos, t, Some(stop), run);
             }
-            CueKind::Sound { event } => {
-                let Some(tree) = tables.sounds.get(event) else {
-                    continue;
-                };
-                let mut picks = Vec::new();
-                let mut pick = || rt.rand();
-                tree.pick(&mut pick, &mut picks);
-                for (id, volume_db, cents) in picks {
-                    er_sound::queue(ErSound {
-                        path: sounds
-                            .join(format!("{id}.wav"))
-                            .to_string_lossy()
-                            .into_owned(),
-                        volume_db,
-                        rate: 2f32.powf(cents / 1200.0),
-                        pos: body.chest(),
-                    });
-                }
-            }
+            CueKind::Sound { event } => play_event(rt, tables, event, body.chest(), sounds),
             CueKind::Bullet { dmy, bullet } => {
                 let pos = body.dummy(*dmy, &tables.dummies);
                 let dir = lock.map_or(body.fwd, |(_, at)| at - pos);
@@ -917,6 +1041,221 @@ fn follow(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32, dt: f32) {
         .retain(|e| t < e.stop || e.parts.iter().any(|p| !p.trail.is_empty()));
 }
 
+/// Say whether the bolts fly as spells ([`bolts::ER_FX_BOLTS`]); with that off, none waits.
+fn set_flies_bolts(on: bool) {
+    if benilla_app::live::var(bolts::ER_FX_BOLTS, false) != on {
+        benilla_app::live::set_var(bolts::ER_FX_BOLTS, on);
+    }
+    if !on {
+        benilla_app::live::with_var(RIDES, |rides: &mut Vec<Ride>| rides.clear());
+    }
+}
+
+/// Read the bake's spells once for the tables loaded now, and fly the bolts as spells while the
+/// default spell's bullet is there to fly.
+fn keep_spells(tables: &Tables) {
+    if !benilla_app::live::var(SPELLS_READ, false) {
+        let spells = folder()
+            .and_then(|dir| std::fs::read_to_string(dir.join("spells.txt")).ok())
+            .map(|text| data::parse_spells(&text))
+            .unwrap_or_default();
+        info!("er fx: {} spells for the bolts", spells.len());
+        benilla_app::live::set_var(SPELLS, spells);
+        benilla_app::live::set_var(SPELLS_READ, true);
+    }
+    let ready = benilla_app::live::with_var(SPELLS, |spells: &mut Vec<SpellRow>| {
+        spell_row(spells, DEFAULT_SPELL).is_some_and(|row| tables.bullets.contains_key(&row.bullet))
+    });
+    set_flies_bolts(ready);
+}
+
+/// The row of spell `name`, else of the default spell.
+fn spell_row<'a>(spells: &'a [SpellRow], name: &str) -> Option<&'a SpellRow> {
+    spells
+        .iter()
+        .find(|row| row.name == name)
+        .or_else(|| spells.iter().find(|row| row.name == DEFAULT_SPELL))
+}
+
+/// The bake's name of cast clip `clip` (`a401_045010`).
+fn cast_clip_name(clip: u32) -> String {
+    format!("a{:03}_{:06}", clip / 1_000_000, clip % 1_000_000)
+}
+
+/// Fire the cues of the ER cast motion playing now (`catalyst::er_cast_pose`: a spell's cast or
+/// a wand's shot) as its frame passes them; a new cast starts them over.
+fn cast_cues(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
+    let before = benilla_app::live::var(CAST_RUN, CastRun::default());
+    let run = match super::catalyst::er_cast_pose(t) {
+        Some((clip, frame, _)) => {
+            let secs = frame / CAST_FPS;
+            let from = if before.clip == clip && secs >= before.reached {
+                before.reached
+            } else {
+                -1.0
+            };
+            if secs > from {
+                let name = cast_clip_name(clip);
+                fire_cues(rt, tables, &name, (from, secs), None, body, None, sounds, t);
+            }
+            CastRun {
+                clip,
+                reached: secs.max(from),
+            }
+        }
+        None => CastRun::default(),
+    };
+    if run != before {
+        benilla_app::live::set_var(CAST_RUN, run);
+    }
+}
+
+/// Start effect `fx` at `pos`, to `stop` (its own length when `None`), and say its id.
+fn start_at(
+    rt: &mut Runtime,
+    tables: &Tables,
+    fx: i32,
+    pos: Vec3,
+    t: f32,
+    stop: Option<f32>,
+) -> u32 {
+    if fx < 0 {
+        return 0;
+    }
+    let anchor = Anchor::Point(pos);
+    start_effect(rt, tables, fx as u32, anchor, pos, t, stop, None);
+    rt.effects
+        .last()
+        .filter(|e| e.fx == fx as u32 && e.born == t && e.anchor == anchor)
+        .map_or(0, |e| e.id)
+}
+
+/// Where a ride's bolt is now, and whether its flight is over: its arrow slot's flight, else a
+/// step of `speed` toward its unit's chest (or its point).
+fn ride_step(ride: &Ride, transforms: &Query<&Transform>, dt: f32) -> (Vec3, Vec3, bool) {
+    if ride.token != 0 {
+        let arrow = benilla_app::live::var(&bolts::arrow_key(ride.token), bolts::Arrow::default());
+        if arrow.token != ride.token {
+            return (ride.pos, ride.toward, true);
+        }
+        return (arrow.at, ride.toward, arrow.landed.is_some());
+    }
+    let aim = ride
+        .target
+        .and_then(|unit| chest_of(unit, transforms))
+        .unwrap_or(ride.toward);
+    let to = aim - ride.pos;
+    let step = ride.speed * dt;
+    if to.length() <= step.max(BULLET_REACH_YARDS) {
+        (aim, aim, true)
+    } else {
+        (ride.pos + to.normalize() * step, aim, false)
+    }
+}
+
+/// Fly the bolts asked for as their spells ([`fly_bolt`]): each leaves when its bolt does, its
+/// bullet's flight effect riding the bolt, the spell's fire effect and launch sounds at the
+/// hand; where the bolt lands, the bullet's impact, the bullet it leaves and its hit sounds.
+#[allow(clippy::too_many_arguments)]
+fn ride_bolts(
+    rt: &mut Runtime,
+    tables: &Tables,
+    transforms: &Query<&Transform>,
+    body: &Body,
+    sounds: &Path,
+    t: f32,
+    dt: f32,
+) {
+    let rides: Vec<Ride> = benilla_app::live::with_var(RIDES, std::mem::take);
+    if rides.is_empty() {
+        return;
+    }
+    let spells: Vec<SpellRow> = benilla_app::live::var(SPELLS, Vec::new());
+    let mut kept = Vec::with_capacity(rides.len());
+    for mut ride in rides {
+        let Some(row) = spell_row(&spells, &ride.spell) else {
+            continue;
+        };
+        let Some(bullet) = tables.bullets.get(&row.bullet) else {
+            continue;
+        };
+        if ride.due < 0.0 {
+            ride.due = t + ride.delay;
+        }
+        if !ride.flying {
+            // It leaves when its bolt does: an unguided flight once its arrow is let go, a
+            // homing one at its release, from the right hand.
+            let from = if ride.token != 0 {
+                let arrow =
+                    benilla_app::live::var(&bolts::arrow_key(ride.token), bolts::Arrow::default());
+                if arrow.token != ride.token {
+                    continue;
+                }
+                (arrow.flying || arrow.landed.is_some()).then(|| arrow.launched.unwrap_or(arrow.at))
+            } else {
+                (t >= ride.due).then(|| body.hands[0].unwrap_or(body.feet + Vec3::Y * CHEST_YARDS))
+            };
+            let Some(from) = from else {
+                if t - ride.due < RIDE_WAIT_SECONDS {
+                    kept.push(ride);
+                }
+                continue;
+            };
+            let aim = ride
+                .target
+                .and_then(|unit| chest_of(unit, transforms))
+                .unwrap_or(ride.toward);
+            ride.flying = true;
+            ride.pos = from;
+            ride.toward = aim;
+            ride.dir = (aim - from).try_normalize().unwrap_or(body.fwd);
+            ride.effect = start_at(rt, tables, bullet.fx, from, t, Some(f32::INFINITY));
+            start_at(rt, tables, row.fire, from, t, None);
+            for event in &row.launch_sounds {
+                play_event(rt, tables, event, from, sounds);
+            }
+        }
+        let (pos, aim, over) = ride_step(&ride, transforms, dt);
+        if let Some(dir) = (pos - ride.pos).try_normalize() {
+            ride.dir = dir;
+        }
+        ride.pos = pos;
+        ride.toward = aim;
+        ride.age += dt;
+        for e in rt.effects.iter_mut().filter(|e| e.id == ride.effect) {
+            e.anchor = Anchor::Point(pos);
+        }
+        if !over && ride.age < RIDE_MAX_SECONDS {
+            kept.push(ride);
+            continue;
+        }
+        for e in rt.effects.iter_mut().filter(|e| e.id == ride.effect) {
+            e.stop = e.stop.min(t);
+        }
+        let flight = Flight {
+            id: 0,
+            row: row.bullet,
+            pos,
+            dir: ride.dir,
+            speed: ride.speed,
+            age: ride.age,
+            flown: 0.0,
+            target: ride.target,
+            child_at: f32::INFINITY,
+            depth: 0,
+        };
+        land(rt, tables, &flight, bullet, t);
+        for event in &row.hit_sounds {
+            play_event(rt, tables, event, pos, sounds);
+        }
+    }
+    // Asked for while this frame ran: after the ones already flying.
+    benilla_app::live::with_var(RIDES, |late: &mut Vec<Ride>| {
+        kept.append(late);
+        *late = kept;
+    });
+}
+
 /// The frame of the cues, bullets and particles: fire what the running action has reached,
 /// then move everything on.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -947,6 +1286,7 @@ pub(super) fn step(
             rt.clear_motion();
         }
         benilla_app::live::set_var(READY, false);
+        set_flies_bolts(false);
         benilla_app::live::set_var(STATE, rt);
         return;
     }
@@ -957,9 +1297,11 @@ pub(super) fn step(
     benilla_app::live::set_var(READY, rt.tables.is_some());
     let Some(tables) = rt.tables.clone() else {
         rt.clear_motion();
+        set_flies_bolts(false);
         benilla_app::live::set_var(STATE, rt);
         return;
     };
+    keep_spells(&tables);
 
     let (transforms, anchors, poses, globals) = &rig;
     let fwd = yaw_dir(player.facing());
@@ -1009,7 +1351,7 @@ pub(super) fn step(
                     &tables,
                     &action.source,
                     (from, secs),
-                    run,
+                    Some(run),
                     &body,
                     lock,
                     &sounds,
@@ -1029,6 +1371,9 @@ pub(super) fn step(
         }
     }
 
+    let sounds = folder().unwrap_or_default().join("sound");
+    cast_cues(&mut rt, &tables, &body, &sounds, t);
+    ride_bolts(&mut rt, &tables, transforms, &body, &sounds, t, dt);
     fly(&mut rt, &tables, transforms, t, dt);
     follow(&mut rt, &tables, &body, t, dt);
     emit(&mut rt, &tables, &body, t);
@@ -1329,6 +1674,24 @@ fn keep_lights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cast_clip_names_its_spell_and_its_cues() {
+        assert_eq!(spell_of_clip(417_045_010), "flame_sling");
+        assert_eq!(spell_of_clip(434_045_011), "heal");
+        assert_eq!(spell_of_clip(999_045_010), DEFAULT_SPELL);
+        assert_eq!(cast_clip_name(401_045_010), "a401_045010");
+        let row = |name: &str| SpellRow {
+            name: name.to_owned(),
+            ..SpellRow::default()
+        };
+        let spells = [row("flame_sling"), row(DEFAULT_SPELL)];
+        assert_eq!(
+            spell_row(&spells, "flame_sling").unwrap().name,
+            "flame_sling"
+        );
+        assert_eq!(spell_row(&spells, "heal").unwrap().name, DEFAULT_SPELL);
+    }
 
     #[test]
     fn a_texture_that_did_not_load_draws_nothing() {

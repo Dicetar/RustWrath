@@ -420,6 +420,19 @@ pub(crate) fn spell_missile_look(world: &World, spell_id: u32) -> Option<SpellMi
     })
 }
 
+/// The sound of `spell_id`'s impact kit, as a GO resolves it with no ranged weapon to fill from:
+/// what a Souls spell bolt whose look the Elden Ring effects draw still rings where it lands
+/// (`crate::souls::bolts::quiet_impact`).
+pub(crate) fn spell_impact_sound(world: &World, spell_id: u32) -> Option<u32> {
+    let spells = world.get_resource::<crate::ui_action::Spells>()?;
+    let visuals = &world.get_resource::<SpellVisuals>()?.0;
+    let stages = resolve_stages(spells, visuals, spell_id, || None)?;
+    (stages.impact != 0)
+        .then(|| visuals.kit(stages.impact))
+        .flatten()
+        .and_then(|kit| kit.sound)
+}
+
 /// Whether `0x6ec220` starts its precast: the caster is a unit (`0x6ec245`, type mask bit 3)
 /// and the spell resolves a visual for it (`0x60d450` returns a row, else `0x6ec2a9`). A caster
 /// with no [`NetEntity`] counts as a unit.

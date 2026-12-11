@@ -225,7 +225,9 @@ assert(#PROMOTED == 1, "promoted once")
 -- 6. The kill with the holder near: paid level^2 x the tier's rate, a catalyst, the row deleted.
 local tier = held[5001].tier
 kob.alive = false
+px = 450 -- 50 yd: a holder who lands the blow from long range is paid all the same
 EVENTS.p7(7, player, kob)
+px = 470
 assert(MONEY == 20 * 20 * K.GOLD[tier], "paid " .. MONEY)
 assert(CATALYSTS[1] == "rare", "a rare catalyst")
 assert(charsql("DELETE FROM `rw_souls_bounty` WHERE `player` = 42 AND `spawn` = 5001"), "row deleted")

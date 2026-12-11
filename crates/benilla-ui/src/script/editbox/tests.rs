@@ -1904,3 +1904,37 @@ fn the_mode_read_backs_answer_one_or_nil() {
     assert_eq!(probe("Pw:IsAutoFocus()"), (1, "nil".into()));
     assert!(s.errors().is_empty(), "{:?}", s.errors());
 }
+
+/// 3.3.5a `SetCountInvisibleLetters` (flags bit 0x20, `CSimpleEditBox::SetCountInvisibleLetters`
+/// `0x00962BD0`): a bare call enables, `IsCountInvisibleLetters` answers 1 or nil, and with the
+/// bit set the `maxLetters` trim counts escapes as characters (`SStrLenUTF8`), where by default
+/// only the visible letters count. AceGUI's MultiLineEditBox calls it in its constructor.
+#[test]
+fn count_invisible_letters_counts_escapes_against_max_letters() {
+    let s = UiScript::with_target(crate::script::UiTarget::Wrath335).unwrap();
+    s.run(
+        r#"
+        E = CreateFrame("EditBox", "E")
+        F = CreateFrame("EditBox", "F")
+        assert(E:IsCountInvisibleLetters() == nil, "off by default")
+        E:SetCountInvisibleLetters()
+        assert(E:IsCountInvisibleLetters() == 1, "a bare call enables")
+        F:SetCountInvisibleLetters(false)
+        assert(F:IsCountInvisibleLetters() == nil, "false disables")
+        E:SetMaxLetters(3)
+        F:SetMaxLetters(3)
+        E:Insert("|cffff0000ab|r")
+        F:Insert("|cffff0000ab|r")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<String>("return F:GetText()").unwrap(),
+        "|cffff0000ab|r",
+        "two visible letters fit a cap of three"
+    );
+    assert!(
+        s.eval::<i64>("return string.len(E:GetText())").unwrap() <= 3,
+        "counting the escapes trims the text to three characters"
+    );
+}
