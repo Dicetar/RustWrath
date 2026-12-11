@@ -678,6 +678,38 @@ pub(crate) fn fall_step(v0: f32, dt: f32, terminal: f32) -> (f32, f32) {
     (-terminal, displacement / dt)
 }
 
+/// A frame's end this far under a floor reads as sunk, yards. A capsule resting on any surface,
+/// a slope or a cone included, has its feet at or above the surface straight under them.
+const SUNK_TOLERANCE: f32 = 0.1;
+
+/// The walkable top a frame's move from `from` to `to` (feet) passed down through, or `None`.
+///
+/// A body never crosses the top face of a floor downward: the one-sided faces let a capsule that
+/// ends a frame under one fall through the world (a Souls roll moving fast across terrain seams,
+/// or slid round a unit's body with no world check). A ray straight down at the end, from a body
+/// height over the higher of the two feet, finds the highest top face there; it counts when it is
+/// above the end's feet and the start was on it or near enough to have been climbing onto it.
+/// The answer is that surface's height, where the feet belong. A floor overhead that the frame
+/// started under (a bridge, an upper storey) is not crossed, so it never counts.
+pub(crate) fn sunk_through(
+    world: &benilla_world::collision::WorldCollision<'_, '_>,
+    from: Vec3,
+    to: Vec3,
+) -> Option<f32> {
+    let top = from.y.max(to.y) + CAPSULE_HEIGHT;
+    let reach = top - (to.y + SUNK_TOLERANCE);
+    if reach <= 0.0 {
+        return None;
+    }
+    let origin = Vec3::new(to.x, top, to.z);
+    let hit = world.ray_body(origin, Dir3::NEG_Y, reach)?;
+    if hit.normal.y <= 0.0 {
+        return None;
+    }
+    let surface = top - hit.distance;
+    (from.y + STEP_UP_HEIGHT >= surface).then_some(surface)
+}
+
 /// One airborne step against the world: the arc's slide alone, with steep faces sheared
 /// ([`steep_contact_shear`]); gravity owns the height and the next ground probe the landing.
 /// Shared with the remote dead-reckon's arcs ([`crate::net::motion::remote`]).
@@ -984,6 +1016,27 @@ mod tests {
                 .verdict
             })
             .unwrap()
+    }
+
+    /// A frame that ends under the floor it started on is lifted back onto it; one resting on
+    /// it, or one that started under a floor overhead, is left alone.
+    #[test]
+    fn a_frame_sunk_through_the_floor_is_caught() {
+        const FLAT: [(f32, f32); 2] = [(-2.0, 0.0), (3.0, 0.0)];
+        world_from_profile(&FLAT)
+            .world_mut()
+            .run_system_once(|world: benilla_world::collision::WorldCollision| {
+                let on = Vec3::new(0.0, 0.0, 0.0);
+                let sunk = Vec3::new(0.5, -0.6, 0.0);
+                let floor = sunk_through(&world, on, sunk).expect("the crossing is caught");
+                assert!(floor.abs() < 1e-3, "lifted to the floor: {floor}");
+                assert_eq!(sunk_through(&world, on, Vec3::new(0.5, 0.0, 0.0)), None);
+                assert_eq!(sunk_through(&world, on, Vec3::new(0.5, 0.05, 0.0)), None);
+                // Under the slab the whole frame (a floor overhead): not crossed.
+                let under = Vec3::new(0.0, -3.0, 0.0);
+                assert_eq!(sunk_through(&world, under, Vec3::new(0.5, -3.0, 0.0)), None);
+            })
+            .unwrap();
     }
 
     /// One frame's travel at a run (7.0 yd/s) and 60 fps.

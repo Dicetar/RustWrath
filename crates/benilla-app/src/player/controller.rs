@@ -855,6 +855,30 @@ pub(super) fn control(
             player.pos = super::bodies::block(pre_step, player.pos, &player.unit_bodies);
         }
 
+        // Souls mode: a frame never ends under the floor it started on ([`mover::sunk_through`]).
+        // A roll's fast root motion, or the unit slide above (which has no world check), could
+        // leave the capsule under a terrain seam, and the one-sided faces then let it fall
+        // through the world. The feet go back onto that floor, falling speed dropped.
+        if player.souls.active
+            && !held
+            && !gated
+            && !swimming
+            && !player.knock_arc
+            && player.ride.is_none()
+        {
+            if let Some(floor) = mover::sunk_through(&collide, pre_step, player.pos) {
+                benilla_assets::trace::line(
+                    "move",
+                    &format!(
+                        "sunk through floor at ({:8.2},{:7.2},{:8.2}) -> lifted to {floor:7.2}",
+                        player.pos.x, player.pos.y, player.pos.z
+                    ),
+                );
+                player.pos.y = floor;
+                player.vel_y = player.vel_y.max(0.0);
+            }
+        }
+
         // Traced here, the first point that knows both the latch and the mover's verdict.
         if let Some(k) = knockback {
             move_trace::knockback(knocked, k.launch);
