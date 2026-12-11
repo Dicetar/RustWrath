@@ -147,6 +147,6 @@ Set-Location 'D:\Projects\wow\client'
 The `dx` window stays open: it shows each patch build and its errors. The client log reports
 `live code: patch N landed` and then the template stores it re-decoded. Patches apply only on
 the `dev` profile, so `-LiveCode` refuses a release and skips `-BuildLatest` (dx builds).
-Layout changes, new
-systems or plugins, new dependencies and static initializers still need a restart. The first
+Layout changes of held types, new `add_systems` or plugin lines, new dependencies and static
+initializers still need a restart; [live code](live-code.md) has the forms that patch instead. The first
 `-LiveCode` build adds `subsecond` to `Cargo.lock`; commit that lock change on a task branch.

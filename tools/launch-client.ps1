@@ -566,13 +566,13 @@ if ($LiveCode) {
         if ((Test-Path -LiteralPath $marker -PathType Leaf) -and ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $expected)) {
             $dxPatched = $expected
         } else {
-            Write-Warning "This dx is stock or an older patch: edits outside benilla and benilla-app will not patch the running client. Stop here and run:`n  $install"
+            Write-Warning "This dx is stock or an older patch: some edits (crates cached at launch, crates below benilla-app) will not patch the running client. Stop here and run:`n  $install"
         }
     }
     @('mode=live_code', "dx=$($dx.Source)", "dx_version=$dxVersion", "dx_patch=$dxPatched", "subsecond=$wanted") |
         Set-Content -LiteralPath (Join-Path $run 'launch.txt')
     Write-Host 'Live code: dx builds the dev client and starts it here. Save a source file to patch the running client.'
-    Write-Host 'A changed struct layout, static, or system/plugin registration still needs a restart (ADR-0002, "Live code").'
+    Write-Host 'Patches reach every linked crate. Still a restart: a new field on a held type, a changed static, a new add_systems or plugin line (docs/agents/live-code.md).'
     # dx.log keeps dx's own trace (which files and crates each patch saw), unlike the TUI.
     & $dx.Source serve --hot-patch --package benilla --bin benilla --features 'hotpatch,live_code' `
         --log-to-file (Join-Path $run 'dx.log')

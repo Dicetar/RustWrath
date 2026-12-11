@@ -53,6 +53,7 @@ pub mod hotpatch;
 pub mod live;
 /// Whole-client native patches into the running process; inert without `live_code`.
 mod live_code;
+mod live_pass;
 
 mod alchemy_fx;
 mod doodad_events;
