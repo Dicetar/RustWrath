@@ -646,8 +646,8 @@ impl ViewNode for ErFxNode {
                 });
             pass.set_pipeline(particle);
             pass.set_bind_group(0, &view_bind, &[]);
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
+            pass.set_vertex_buffer(0, *vertices.slice(..));
+            pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
             for (draw, bind) in &binds {
                 pass.set_bind_group(1, bind, &[]);
                 pass.draw_indexed(draw.first..draw.first + draw.count, 0, 0..1);
