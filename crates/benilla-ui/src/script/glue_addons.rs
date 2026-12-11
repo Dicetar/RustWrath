@@ -1177,7 +1177,7 @@ mod tests {
         std::fs::create_dir_all(&addon_dir).unwrap();
         std::fs::write(
             addon_dir.join("Core.lua"),
-            b"local name, ns = ...\nns.tag = ('  hello:wrath  '):trim()\nlocal a, b = ns.tag:split(':')\nMY_WRATH_RESULT = string.join('-', tostringall(name, a, b, 30300))\n",
+            b"local name, ns = ...\nns.tag = ('  hello:wrath  '):trim()\nlocal a, b = (':'):split(ns.tag)\nMY_WRATH_RESULT = string.join('-', tostringall(name, a, b, 30300))\n",
         )
         .unwrap();
 
@@ -1197,6 +1197,17 @@ mod tests {
         ingame.set_addon_extra_roots(vec![fallback]);
 
         assert_eq!(ingame.eval::<i64>("return GetNumAddOns()").unwrap(), 2);
+        // string.split is strsplit: the delimiter set is the receiver, as AceConfigDialog's
+        // `("\001"):split(path)` selects a tree page.
+        assert_eq!(
+            ingame
+                .eval::<String>(
+                    "assert(string.split == strsplit) \
+                     return strjoin('|', ('\\001'):split('bars\\001bar1\\001general'))"
+                )
+                .unwrap(),
+            "bars|bar1|general"
+        );
         assert!(ingame.addon_is_secure("Blizzard_TalentUI"));
         assert_eq!(
             ingame
