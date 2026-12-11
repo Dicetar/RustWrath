@@ -403,6 +403,71 @@ fn the_options_window_replaces_the_stock_one() {
     );
 }
 
+/// RustWrath's character window (`RwCharacter.xml`) takes the stock Pet tab's place: the Pet tab
+/// opens ours with the stock character window hidden, another tab goes back to the stock window at
+/// that tab and closes ours, and the Pet tab again toggles ours.
+#[test]
+fn the_character_window_takes_the_pet_tab() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("RwCharacter.xml"))
+        .collect();
+    assert!(ours.is_empty(), "RwCharacter.xml load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+
+    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.resolve();
+    s.tick(0.016);
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return RustWrathCharacterFrame:IsShown() == 1 and not CharacterFrame:IsShown()"
+        )
+        .unwrap(),
+        "the Pet tab opens ours, the stock window stays hidden"
+    );
+    let view = s
+        .eval::<String>("return RustWrathCharacter_View()")
+        .unwrap();
+    assert!(view.starts_with("page:"), "the page: {view}");
+
+    s.run("ToggleCharacter('PaperDollFrame')").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>(
+            "return not RustWrathCharacterFrame:IsShown() and CharacterFrame:IsShown() == 1"
+        )
+        .unwrap(),
+        "the Character tab is the stock window, and ours closes"
+    );
+    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathCharacterFrame:IsShown() == 1")
+            .unwrap(),
+        "the Pet tab again"
+    );
+    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return not RustWrathCharacterFrame:IsShown()")
+            .unwrap(),
+        "and again closes it"
+    );
+    assert_eq!(
+        s.errors().len(),
+        before,
+        "no script error: {:#?}",
+        s.errors()
+    );
+}
+
 /// RustWrath's gossip window takes the stock one's place: a menu with a quest, two `-- Header --`
 /// rows and options opens it (the stock frame stays hidden), headers are listed but not counted,
 /// a click and a number key select the server's own index, a fold hides its rows, a search shows

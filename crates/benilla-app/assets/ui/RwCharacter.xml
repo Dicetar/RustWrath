@@ -1,0 +1,688 @@
+<Ui>
+    <!--
+        RustWrath's character window on the kit (RwKit.xml): design step 5, built page by page.
+        This first pass is the Pet page; the Character, Reputation, Skills and Currency tabs open
+        the stock window at that tab until their own pages are built.
+
+        The Pet page takes the stock PetPaperDollFrame's place and reads the same game calls, so
+        every pet and companion works as stock:
+        - Pet: the pet's model (drag or the arrows turn it), name, level and family, experience,
+          happiness with its damage share and diet (hunter pets), the five attributes, damage,
+          attack power, armor, spell bonus and the five resistances, each with a tooltip; Rename
+          and Abandon where the server allows them.
+        - Companions and Mounts: one searchable list of every one learned (not pages of twelve),
+          a preview, Summon or Dismiss, a random summon, drag to an action bar, right-click to
+          summon or dismiss at once.
+
+        ToggleCharacter("PetPaperDollFrame") (the C key's Pet tab, the stock tab, key bindings)
+        opens this window; the other tabs go to the stock window. It is a left UI panel, where
+        the stock character window sits. rwUi_stock_character = 1 keeps the stock window (at
+        /reload); an error while this one opens gives the stock window back for the session.
+    -->
+    <Script><![CDATA[
+        if not RW or not RW.Window or not ToggleCharacter or not CharacterFrame then
+            return
+        end
+        if RW.Load("stock_character", 0) == 1 then
+            return
+        end
+
+        local NAME = "RustWrathCharacterFrame"
+        local W, H = 384, 512
+        local CW = W - 28
+
+        local frame = RW.Window({ name = NAME, title = UnitName("player") or "", width = W, height = H })
+        if UIPanelWindows then
+            UIPanelWindows[NAME] = { area = "left", pushable = 3, whileDead = 1 }
+        end
+        local content = frame.content
+
+        local function gtext(name, default)
+            local v = _G[name]
+            if type(v) == "string" and v ~= "" then
+                return v
+            end
+            return default
+        end
+
+        local function tip(owner, lines)
+            owner:EnableMouse(true)
+            owner:SetScript("OnEnter", function()
+                local l = type(lines) == "function" and lines() or lines
+                if not l or not l[1] then
+                    return
+                end
+                GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+                GameTooltip:SetText(l[1], 1, 1, 1)
+                for n = 2, #l do
+                    GameTooltip:AddLine(l[n], 1, 0.82, 0, 1)
+                end
+                GameTooltip:Show()
+            end)
+            owner:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+
+        local function signed(n, positive, negative)
+            n = n or 0
+            if n > 0 then
+                return RW.Hex(positive or "good") .. "+" .. n .. "|r"
+            elseif n < 0 then
+                return RW.Hex(negative or "bad") .. n .. "|r"
+            end
+            return ""
+        end
+
+        local function coloured(value, pos, neg)
+            if (neg or 0) < 0 then
+                return RW.Hex("bad") .. value .. "|r"
+            elseif (pos or 0) > 0 then
+                return RW.Hex("good") .. value .. "|r"
+            end
+            return tostring(value)
+        end
+
+        -- A turning model in a sunken box; arrows turn it, and so does a drag.
+        local function model_box(parent, height)
+            local box = CreateFrame("Frame", nil, parent)
+            box:SetHeight(height)
+            RW.Panel(box, "inset")
+            local m = CreateFrame("PlayerModel", nil, box)
+            m:SetPoint("TOPLEFT", box, "TOPLEFT", 2, -2)
+            m:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -2, 2)
+            local facing = 0
+            local function face(by)
+                facing = (facing + by) % (2 * math.pi)
+                if m.SetFacing then
+                    m:SetFacing(facing)
+                end
+            end
+            local left = RW.Button(box, "<", "plain", 22)
+            left:SetPoint("BOTTOMLEFT", box, "BOTTOMLEFT", 4, 4)
+            left:SetScript("OnClick", function() face(-0.4) end)
+            local right = RW.Button(box, ">", "plain", 22)
+            right:SetPoint("LEFT", left, "RIGHT", 2, 0)
+            right:SetScript("OnClick", function() face(0.4) end)
+            m:EnableMouse(true)
+            local lastX = nil
+            m:SetScript("OnMouseDown", function()
+                lastX = GetCursorPosition and GetCursorPosition() or nil
+            end)
+            m:SetScript("OnMouseUp", function() lastX = nil end)
+            m:SetScript("OnUpdate", function()
+                if not lastX or not GetCursorPosition then
+                    return
+                end
+                local x = GetCursorPosition()
+                if x and x ~= lastX then
+                    face((x - lastX) * 0.012)
+                    lastX = x
+                end
+            end)
+            box.model = m
+            function box:Reset()
+                facing = 0
+                face(0)
+            end
+            return box
+        end
+
+        -- A label, a value and a tooltip on one line.
+        local function stat_row(parent, x, y, width)
+            local row = CreateFrame("Frame", nil, parent)
+            row:SetWidth(width)
+            row:SetHeight(16)
+            row:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
+            row.label = RW.Text(row, "label")
+            row.label:SetPoint("LEFT", row, "LEFT", 4, 0)
+            row.value = RW.Text(row, "value")
+            row.value:SetPoint("RIGHT", row, "RIGHT", -4, 0)
+            row.lines = {}
+            tip(row, function() return row.lines end)
+            function row:Set(label, value, lines)
+                row.label:SetText(label)
+                row.value:SetText(value)
+                row.lines = lines or { label .. " " .. tostring(value) }
+            end
+            return row
+        end
+
+        -- The main tabs -------------------------------------------------------------------------
+
+        local stockToggle = ToggleCharacter
+        local failed = false
+        local STOCK = { [1] = "PaperDollFrame", [3] = "ReputationFrame", [4] = "SkillFrame",
+            [5] = "TokenFrame" }
+
+        local main = RW.Tabs(frame, {
+            gtext("CHARACTER", "Character"), gtext("PET", "Pet"), gtext("REPUTATION", "Reputation"),
+            gtext("SKILLS", "Skills"), gtext("CURRENCY", "Currency"),
+        }, function(i)
+            if STOCK[i] then
+                ToggleCharacter(STOCK[i])
+            end
+        end)
+        main:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 14, 1)
+        main:Select(2, true)
+
+        -- The Pet page's own tabs: the pet, companions, mounts.
+        local MODES = { [2] = "CRITTER", [3] = "MOUNT" }
+        local sub = RW.Tabs(content, {
+            gtext("PET", "Pet"), gtext("COMPANIONS", "Companions"), gtext("MOUNTS", "Mounts"),
+        }, function(i) RustWrathCharacter_Show(i) end)
+        sub:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+
+        local empty = RW.Text(content, "dim", "No pet, companions or mounts yet.")
+        empty:SetPoint("CENTER", content, "CENTER", 0, 0)
+
+        -- The pet ---------------------------------------------------------------------------------
+
+        local petPage = CreateFrame("Frame", nil, content)
+        petPage:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -30)
+        petPage:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+        petPage:Hide()
+
+        local petName = RW.Text(petPage, "heading", "")
+        petPage.name = petName
+        petName:SetPoint("TOPLEFT", petPage, "TOPLEFT", 2, 0)
+        local petLevel = RW.Text(petPage, "dim", "")
+        petLevel:SetPoint("TOPLEFT", petName, "BOTTOMLEFT", 0, -3)
+
+        local happy = CreateFrame("Frame", nil, petPage)
+        happy:SetWidth(24)
+        happy:SetHeight(23)
+        happy:SetPoint("TOPRIGHT", petPage, "TOPRIGHT", -2, 0)
+        local happyIcon = happy:CreateTexture(nil, "ARTWORK")
+        happyIcon:SetAllPoints(happy)
+        happyIcon:SetTexture("Interface\\PetPaperDollFrame\\UI-PetHappiness")
+        local HAPPY = { [1] = { 0.375, 0.5625 }, [2] = { 0.1875, 0.375 }, [3] = { 0, 0.1875 } }
+        tip(happy, function()
+            local h, share = GetPetHappiness and GetPetHappiness()
+            if not h then
+                return nil
+            end
+            local lines = { gtext("PET_HAPPINESS" .. h, "Happiness " .. h) }
+            if share and PET_DAMAGE_PERCENTAGE then
+                table.insert(lines, string.format(PET_DAMAGE_PERCENTAGE, share))
+            end
+            if GetPetFoodTypes and PET_DIET_TEMPLATE and BuildListString then
+                local ok, diet = pcall(BuildListString, GetPetFoodTypes())
+                if ok and diet then
+                    table.insert(lines, string.format(PET_DIET_TEMPLATE, diet))
+                end
+            end
+            return lines
+        end)
+
+        local xp = RW.Bar(petPage, CW - 4, 12, "xp")
+        xp:SetPoint("TOPLEFT", petPage, "TOPLEFT", 2, -42)
+
+        local petModel = model_box(petPage, 150)
+        petModel:SetPoint("TOPLEFT", petPage, "TOPLEFT", 0, -60)
+        petModel:SetPoint("TOPRIGHT", petPage, "TOPRIGHT", 0, -60)
+
+        local half = math.floor(CW / 2) - 3
+        local attrHead = RW.Section(petPage, gtext("PLAYERSTAT_BASE_STATS", "Attributes"))
+        attrHead:SetWidth(half)
+        attrHead:SetPoint("TOPLEFT", petPage, "TOPLEFT", 0, -216)
+        local combatHead = RW.Section(petPage, gtext("PLAYERSTAT_MELEE_COMBAT", "Combat"))
+        combatHead:SetWidth(half)
+        combatHead:SetPoint("TOPRIGHT", petPage, "TOPRIGHT", 0, -216)
+
+        local attrRows, combatRows = {}, {}
+        for i = 1, 5 do
+            attrRows[i] = stat_row(petPage, 0, -240 - (i - 1) * 17, half)
+        end
+        for i = 1, 4 do
+            combatRows[i] = stat_row(petPage, CW - half, -240 - (i - 1) * 17, half)
+        end
+
+        -- Arcane, fire, nature, frost, shadow: the stock order, its ids and its icon strip.
+        local RESIST = {
+            { 6, 0.2265625, 0.33984375 }, { 2, 0, 0.11328125 }, { 3, 0.11328125, 0.2265625 },
+            { 4, 0.33984375, 0.453125 }, { 5, 0.453125, 0.56640625 },
+        }
+        local resists = {}
+        local rw = math.floor(CW / 5)
+        for n, r in ipairs(RESIST) do
+            local cell = CreateFrame("Frame", nil, petPage)
+            cell:SetWidth(rw - 4)
+            cell:SetHeight(22)
+            cell:SetPoint("TOPLEFT", petPage, "TOPLEFT", (n - 1) * rw, -332)
+            RW.Panel(cell, "inset")
+            cell.icon = cell:CreateTexture(nil, "ARTWORK")
+            cell.icon:SetWidth(18)
+            cell.icon:SetHeight(18)
+            cell.icon:SetPoint("LEFT", cell, "LEFT", 3, 0)
+            cell.icon:SetTexture("Interface\\PaperDollInfoFrame\\UI-Character-ResistanceIcons")
+            cell.icon:SetTexCoord(0, 1, r[2], r[3])
+            cell.value = RW.Text(cell, "value", "0")
+            cell.value:SetPoint("RIGHT", cell, "RIGHT", -5, 0)
+            cell.id = r[1]
+            cell.lines = {}
+            tip(cell, function() return cell.lines end)
+            resists[n] = cell
+        end
+
+        local rename = RW.Button(petPage, gtext("PET_RENAME", "Rename"), "plain", 100)
+        rename:SetPoint("BOTTOMLEFT", petPage, "BOTTOMLEFT", 0, 2)
+        rename:SetScript("OnClick", function()
+            if StaticPopup_Show then StaticPopup_Show("RENAME_PET") end
+        end)
+        local abandon = RW.Button(petPage, gtext("PET_ABANDON", "Abandon"), "plain", 100)
+        abandon:SetPoint("LEFT", rename, "RIGHT", 6, 0)
+        abandon:SetScript("OnClick", function()
+            if StaticPopup_Show then StaticPopup_Show("ABANDON_PET") end
+        end)
+
+        local function fill_stats()
+            for i = 1, 5 do
+                local name = gtext("SPELL_STAT" .. i .. "_NAME", "Stat " .. i)
+                local stat, eff, pos, neg = UnitStat("pet", i)
+                eff, pos, neg = eff or 0, pos or 0, neg or 0
+                local lines = { name .. " " .. eff }
+                if pos ~= 0 or neg ~= 0 then
+                    lines[1] = name .. " " .. eff .. "  (" .. ((stat or eff) - pos - neg)
+                        .. signed(pos) .. signed(neg) .. ")"
+                end
+                attrRows[i]:Set(name, coloured(eff, pos, neg), lines)
+            end
+
+            -- Damage, as the stock PaperDollFrame_SetDamage works it out.
+            local speed = UnitAttackSpeed and UnitAttackSpeed("pet") or 0
+            local lo, hi, _, _, bonusPos, bonusNeg, percent = UnitDamage("pet")
+            lo, hi = lo or 0, hi or 0
+            bonusPos, bonusNeg, percent = bonusPos or 0, bonusNeg or 0, percent or 1
+            if percent == 0 then percent = 1 end
+            local shownLo, shownHi = math.max(math.floor(lo), 1), math.max(math.ceil(hi), 1)
+            local baseLo = lo / percent - bonusPos - bonusNeg
+            local baseHi = hi / percent - bonusPos - bonusNeg
+            local base = (baseLo + baseHi) * 0.5
+            local full = (base + bonusPos + bonusNeg) * percent
+            local bonus = full - base
+            if bonus < 0.1 and bonus > -0.1 then bonus = 0 end
+            local dmg = shownLo .. " - " .. shownHi
+            if bonus > 0 then dmg = RW.Hex("good") .. dmg .. "|r"
+            elseif bonus < 0 then dmg = RW.Hex("bad") .. dmg .. "|r" end
+            local dmgLines = { gtext("DAMAGE", "Damage") .. " " .. dmg }
+            if speed and speed > 0 then
+                table.insert(dmgLines, string.format("%s %.2f", gtext("ATTACK_SPEED_COLON", "Speed:"), speed))
+                table.insert(dmgLines, string.format("%s %.1f", gtext("DAMAGE_PER_SECOND", "DPS"),
+                    math.max(full, 1) / speed))
+            end
+            combatRows[1]:Set(gtext("DAMAGE", "Damage"), dmg, dmgLines)
+
+            local apBase, apPos, apNeg = UnitAttackPower("pet")
+            apBase, apPos, apNeg = apBase or 0, apPos or 0, apNeg or 0
+            local ap = math.max(apBase + apPos + apNeg, 0)
+            combatRows[2]:Set(gtext("ATTACK_POWER", "Attack Power"), coloured(ap, apPos, apNeg),
+                { gtext("ATTACK_POWER", "Attack Power") .. " " .. ap .. "  (" .. apBase
+                    .. signed(apPos) .. signed(apNeg) .. ")" })
+
+            local _, armor, _, arPos, arNeg = UnitArmor("pet")
+            armor = armor or 0
+            combatRows[3]:Set(gtext("ARMOR", "Armor"), coloured(armor, arPos, arNeg))
+
+            if GetPetSpellBonusDamage then
+                local sp = GetPetSpellBonusDamage() or 0
+                combatRows[4]:Set(gtext("SPELL_BONUS", "Spell Bonus"), coloured(sp, sp, 0))
+                combatRows[4]:Show()
+            else
+                combatRows[4]:Hide()
+            end
+
+            for _, cell in ipairs(resists) do
+                local _, total, pos, neg = UnitResistance("pet", cell.id)
+                total = total or 0
+                cell.value:SetText(coloured(total, (total > 0) and 1 or 0, (total < 0) and -1 or 0))
+                cell.lines = { gtext("RESISTANCE" .. cell.id .. "_NAME", "Resistance") .. " " .. total }
+            end
+        end
+
+        local function fill_pet()
+            local hasUI, canGainXP = HasPetUI()
+            if not hasUI then
+                return false
+            end
+            petName:SetText(UnitName("pet") or "")
+            local family = UnitCreatureFamily and UnitCreatureFamily("pet")
+            local level = UnitLevel("pet") or 0
+            if family and UNIT_TYPE_LEVEL_TEMPLATE then
+                petLevel:SetText(string.format(UNIT_TYPE_LEVEL_TEMPLATE, level, family))
+            else
+                petLevel:SetText(gtext("LEVEL", "Level") .. " " .. level)
+            end
+            if canGainXP and GetPetExperience then
+                local cur, nxt = GetPetExperience()
+                cur, nxt = cur or 0, nxt or 0
+                xp:SetValue(nxt > 0 and cur / nxt or 0, cur .. " / " .. nxt)
+                xp:Show()
+            else
+                xp:Hide()
+            end
+            local h = GetPetHappiness and GetPetHappiness()
+            if h and HAPPY[h] then
+                happyIcon:SetTexCoord(HAPPY[h][1], HAPPY[h][2], 0, 0.359375)
+                happy:Show()
+            else
+                happy:Hide()
+            end
+            fill_stats()
+            if PetCanBeRenamed and PetCanBeRenamed() then rename:Show() else rename:Hide() end
+            if PetCanBeAbandoned and PetCanBeAbandoned() then abandon:Show() else abandon:Hide() end
+            return true
+        end
+
+        -- Companions and mounts -------------------------------------------------------------------
+
+        local listPage = CreateFrame("Frame", nil, content)
+        listPage:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -30)
+        listPage:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+        listPage:Hide()
+
+        local mode = "CRITTER"
+        local chosen = {}   -- creature id picked per mode
+        local items = {}
+        local list
+        local count = RW.Text(listPage, "dim", "")
+
+        local preview = model_box(listPage, 132)
+        preview:SetPoint("TOPLEFT", listPage, "TOPLEFT", 0, -26)
+        preview:SetPoint("TOPRIGHT", listPage, "TOPRIGHT", 0, -26)
+        local previewName = RW.Text(preview, "label", "")
+        previewName:SetPoint("TOP", preview, "TOP", 0, -6)
+
+        local summon = RW.Button(listPage, gtext("SUMMON", "Summon"), "action", 120)
+        summon:SetPoint("TOPRIGHT", preview, "BOTTOMRIGHT", 0, -6)
+        local random = RW.Button(listPage, "Random", "plain", 90)
+        random:SetPoint("RIGHT", summon, "LEFT", -6, 0)
+
+        local function find(id)
+            for _, it in ipairs(items) do
+                if it.id == id then
+                    return it
+                end
+            end
+            return nil
+        end
+
+        local function call_or_dismiss(it)
+            if not it then
+                return
+            end
+            if it.active then
+                DismissCompanion(mode)
+            else
+                CallCompanion(mode, it.index)
+            end
+        end
+
+        local function fill_list()
+            items = {}
+            for i = 1, (GetNumCompanions(mode) or 0) do
+                local id, name, spell, icon, active = GetCompanionInfo(mode, i)
+                if id then
+                    table.insert(items, { index = i, id = id, name = name or "?", spell = spell,
+                        icon = icon, active = active and true or false })
+                end
+            end
+            if not find(chosen[mode]) then
+                chosen[mode] = items[1] and items[1].id or nil
+            end
+            local it = find(chosen[mode])
+            list.selected = it
+            list:SetItems(items)
+            if it then
+                previewName:SetText(it.name)
+                if preview.model.SetCreature then
+                    preview.model:SetCreature(it.id)
+                end
+                if mode == "MOUNT" then
+                    summon:SetLabel(it.active and gtext("BINDING_NAME_DISMOUNT", "Dismount") or gtext("MOUNT", "Mount"))
+                else
+                    summon:SetLabel(it.active and gtext("PET_DISMISS", "Dismiss") or gtext("SUMMON", "Summon"))
+                end
+                summon:SetOn(true)
+            else
+                previewName:SetText("")
+                summon:SetOn(false)
+            end
+            random:SetOn(#items > 1)
+            count:SetText(#list.shown .. " / " .. #items)
+        end
+
+        local search = RW.Search(listPage, 220, function(text)
+            if list then
+                list:SetQuery(text)
+                count:SetText(#list.shown .. " / " .. #items)
+            end
+        end)
+        search:SetPoint("TOPLEFT", listPage, "TOPLEFT", 0, -2)
+        count:SetPoint("LEFT", search, "RIGHT", 10, 0)
+
+        local box = CreateFrame("Frame", nil, listPage)
+        box:SetPoint("TOPLEFT", preview, "BOTTOMLEFT", 0, -34)
+        box:SetPoint("BOTTOMRIGHT", listPage, "BOTTOMRIGHT", 0, 0)
+        RW.Panel(box, "inset")
+
+        list = RW.List(box, {
+            rowHeight = 24,
+            render = function(r, it)
+                if not r.rwIcon then
+                    r.rwIcon = r:CreateTexture(nil, "ARTWORK")
+                    r.rwIcon:SetWidth(20)
+                    r.rwIcon:SetHeight(20)
+                    r.rwIcon:SetPoint("LEFT", r, "LEFT", 4, 0)
+                    r.rwIcon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+                    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+                    r:RegisterForDrag("LeftButton")
+                    r:SetScript("OnClick", function(_, button)
+                        button = button or arg1
+                        if not r.item then
+                            return
+                        end
+                        chosen[mode] = r.item.id
+                        if button == "RightButton" then
+                            call_or_dismiss(r.item)
+                        end
+                        fill_list()
+                    end)
+                    r:SetScript("OnDragStart", function()
+                        if r.item and PickupCompanion then
+                            PickupCompanion(mode, r.item.index)
+                        end
+                    end)
+                end
+                r.rwIcon:SetTexture(it.icon)
+                r.text:SetPoint("LEFT", r, "LEFT", 30, 0)
+                r.text:SetText(it.name)
+                r.right:SetText(it.active and (RW.Hex("gold") .. gtext("ACTIVE_PETS", "Active") .. "|r") or "")
+            end,
+            match = function(it, q)
+                return string.find(string.lower(it.name), q, 1, true) ~= nil
+            end,
+        })
+        list:SetPoint("TOPLEFT", box, "TOPLEFT", 3, -3)
+        list:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", -3, 3)
+
+        summon:SetScript("OnClick", function() call_or_dismiss(find(chosen[mode])) end)
+        random:SetScript("OnClick", function()
+            local pool = {}
+            for _, it in ipairs(items) do
+                if not it.active then
+                    table.insert(pool, it)
+                end
+            end
+            if #pool > 0 then
+                local it = pool[math.random(#pool)]
+                chosen[mode] = it.id
+                CallCompanion(mode, it.index)
+                fill_list()
+            end
+        end)
+
+        -- Showing a page --------------------------------------------------------------------------
+
+        local current = 0
+
+        local function available()
+            return {
+                [1] = HasPetUI() and true or false,
+                [2] = (GetNumCompanions("CRITTER") or 0) > 0,
+                [3] = (GetNumCompanions("MOUNT") or 0) > 0,
+            }
+        end
+
+        -- Page 1 the pet, 2 companions, 3 mounts; nil the first there is.
+        function RustWrathCharacter_Show(page)
+            local can = available()
+            for i = 1, 3 do
+                sub:SetTabShown(i, can[i])
+            end
+            if not page or not can[page] then
+                page = can[current] and current or (can[1] and 1 or (can[2] and 2 or (can[3] and 3 or 0)))
+            end
+            current = page
+            petPage:Hide()
+            listPage:Hide()
+            if page == 0 then
+                empty:Show()
+                frame:SetMedallion("player")
+                return 0
+            end
+            empty:Hide()
+            sub:Select(page, true)
+            if page == 1 then
+                petPage:Show()
+                petModel.model:SetUnit("pet")
+                petModel:Reset()
+                fill_pet()
+                frame:SetMedallion("pet")
+            else
+                mode = MODES[page]
+                listPage:Show()
+                search:SetText("")
+                fill_list()
+                preview:Reset()
+                frame:SetMedallion(mode == "MOUNT" and "Interface\\Icons\\Ability_Mount_RidingHorse"
+                    or "Interface\\Icons\\INV_Box_PetCarrier_01")
+            end
+            return page
+        end
+
+        -- Refresh on the game's word, once a frame.
+        local dirty, modelDirty = false, false
+        local watch = CreateFrame("Frame", nil, UIParent)
+        for _, ev in ipairs({
+            "PET_UI_UPDATE", "PET_BAR_UPDATE", "PET_UI_CLOSE", "UNIT_PET", "UNIT_NAME_UPDATE",
+            "UNIT_PET_EXPERIENCE", "UNIT_HAPPINESS", "UNIT_LEVEL", "UNIT_STATS", "UNIT_RESISTANCES",
+            "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE", "UNIT_ATTACK_SPEED", "UNIT_ATTACK_POWER",
+            "UNIT_DEFENSE", "UNIT_MODEL_CHANGED", "PET_SPELL_POWER_UPDATE", "COMPANION_LEARNED",
+            "COMPANION_UNLEARNED", "COMPANION_UPDATE",
+        }) do
+            watch:RegisterEvent(ev)
+        end
+        watch:SetScript("OnEvent", function(_, ev, unit)
+            ev = ev or event
+            unit = unit or arg1
+            if not frame:IsShown() then
+                return
+            end
+            if string.sub(ev, 1, 5) == "UNIT_" and unit ~= "pet" and not (ev == "UNIT_PET" and unit == "player") then
+                return
+            end
+            dirty = true
+            if ev == "UNIT_PET" or ev == "UNIT_MODEL_CHANGED" or ev == "PET_UI_UPDATE" then
+                modelDirty = true
+            end
+        end)
+        watch:SetScript("OnUpdate", function()
+            if not dirty then
+                return
+            end
+            dirty = false
+            if modelDirty and current == 1 then
+                petModel.model:SetUnit("pet")
+            end
+            modelDirty = false
+            RW.Guard("Character", nil, RustWrathCharacter_Show, current)
+        end)
+
+        -- Opening ---------------------------------------------------------------------------------
+
+        local function show_ours()
+            if CharacterFrame:IsShown() then
+                HideUIPanel(CharacterFrame)
+            end
+            frame:SetTitle(UnitPVPName and UnitPVPName("player") or UnitName("player") or "")
+            if not frame:IsShown() then
+                if UIPanelWindows and ShowUIPanel then
+                    ShowUIPanel(frame)
+                end
+                if not frame:IsShown() then
+                    frame:Show()
+                end
+            end
+            main:Select(2, true)
+            RustWrathCharacter_Show(nil)
+        end
+
+        local function give_back(err)
+            failed = true
+            pcall(HideUIPanel, frame)
+            pcall(frame.Hide, frame)
+            RW.Say("Character hit an error, so the stock window is back until /reload: " .. tostring(err))
+        end
+
+        function ToggleCharacter(tab, ...)
+            if tab == "PetPaperDollFrame" and not failed then
+                if frame:IsShown() then
+                    HideUIPanel(frame)
+                    return
+                end
+                local ok, err = pcall(show_ours)
+                if ok then
+                    return
+                end
+                give_back(err)
+            elseif frame:IsShown() then
+                HideUIPanel(frame)
+            end
+            return stockToggle(tab, ...)
+        end
+
+        -- Anything else that shows the stock pet page shows ours instead.
+        if PetPaperDollFrame and PetPaperDollFrame.HookScript then
+            PetPaperDollFrame:HookScript("OnShow", function()
+                if failed or frame:IsShown() then
+                    return
+                end
+                local ok, err = pcall(show_ours)
+                if not ok then
+                    give_back(err)
+                end
+            end)
+        end
+
+        -- For the tests and a live check: the page, its heading, and its rows.
+        function RustWrathCharacter_View()
+            local out = { "page:" .. ({ [0] = "none", "pet", "companions", "mounts" })[current] }
+            if current == 1 then
+                table.insert(out, "name:" .. (petName:GetText() or ""))
+                for i = 1, 5 do
+                    table.insert(out, (attrRows[i].label:GetText() or "") .. "=" .. (attrRows[i].value:GetText() or ""))
+                end
+            elseif current > 1 then
+                table.insert(out, "count:" .. (count:GetText() or ""))
+                for _, it in ipairs(list.shown) do
+                    table.insert(out, it.name .. (it.active and " (active)" or ""))
+                end
+            end
+            return table.concat(out, "\n")
+        end
+
+        function RustWrathCharacter_Search(text)
+            search:SetText(text or "")
+            return #list.shown
+        end
+    ]]></Script>
+</Ui>

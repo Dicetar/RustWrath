@@ -89,6 +89,9 @@
                 q3 = { 0, 0.44, 0.87, 1 },
                 q4 = { 0.64, 0.21, 0.93, 1 },
                 q5 = { 1, 0.5, 0, 1 },
+                xp = { 0.58, 0.20, 0.72, 1 },
+                good = { 0.13, 1, 0.13, 1 },
+                bad = { 1, 0.13, 0.13, 1 },
             },
             font = { body = BODY, title = BODY },
             -- Install art, by name. A missing file falls back to a solid colour (RW.Paint).
@@ -803,6 +806,26 @@
             end
             bar:SetWidth(math.max(x, 1))
             bar.selected = 0
+            bar.tabs = tabs
+            -- Show or hide tab i; the shown ones close up from the left.
+            function bar:SetTabShown(i, on)
+                if not tabs[i] then
+                    return
+                end
+                tabs[i].gone = not on
+                local at = 0
+                for _, t in ipairs(tabs) do
+                    if t.gone then
+                        t:Hide()
+                    else
+                        t:ClearAllPoints()
+                        t:SetPoint("TOPLEFT", bar, "TOPLEFT", at, 0)
+                        t:Show()
+                        at = at + (t:GetWidth() or 88) + 4
+                    end
+                end
+                bar:SetWidth(math.max(at, 1))
+            end
             function bar:Select(i, quiet)
                 bar.selected = i
                 for n, t in ipairs(tabs) do
