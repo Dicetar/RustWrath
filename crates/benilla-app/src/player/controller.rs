@@ -1074,6 +1074,10 @@ pub(super) fn control(
                 != 0
                 || jumped)
         {
+            crate::ui_loot::note_close_owed(
+                if jumped { "move start (jump)" } else { "move start (flags)" },
+                move_flags_now,
+            );
             net.14 .0 = true;
         }
 

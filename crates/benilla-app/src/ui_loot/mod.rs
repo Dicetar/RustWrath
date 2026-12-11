@@ -1768,6 +1768,49 @@ fn bind_confirm_required(items: &Items, item_id: u32, slot_type: u8, wrath: bool
     })
 }
 
+/// Why the loot window's next owed close was owed: the last writer of [`LootMoveStart`] or
+/// [`LootCloseAtRest`] and the frame time it wrote, for [`log_close`]. A diagnostic for the Souls
+/// chest that closes itself right after it opens (2026-12-11): which writer owes that close.
+static CLOSE_WHY: std::sync::Mutex<Option<(&'static str, u32, f64)>> = std::sync::Mutex::new(None);
+
+/// Note a close owed by `why`, with the player's move flags as the writer read them.
+pub(crate) fn note_close_owed(why: &'static str, move_flags: u32) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    if let Ok(mut slot) = CLOSE_WHY.lock() {
+        *slot = Some((why, move_flags, now));
+    }
+}
+
+/// Append the close of `source` and its last owed reason to `benilla-config/Logs/loot-close.log`
+/// (client stdout is not kept under dx). One line per real close, so it stays small.
+fn log_close(source: u64) {
+    use std::io::Write as _;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let why = CLOSE_WHY.lock().ok().and_then(|mut slot| slot.take());
+    let line = match why {
+        Some((why, flags, at)) => format!(
+            "{now:.3} close {source:#x}: owed by {why}, move flags {flags:#x}, {:.0} ms before\n",
+            (now - at) * 1000.0
+        ),
+        None => format!("{now:.3} close {source:#x}: no owed close noted (UI, interact or packet)\n"),
+    };
+    let Some(dir) = crate::local_state::logs_dir() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("loot-close.log"))
+    {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
+
 /// `CloseInteraction 0x48f200` past its early returns, the one close every loot close shares: the
 /// latch drops (`0x48f2c9`), the release goes out when `release` is given (the `cl` argument,
 /// `0x48f2da`) and the frame closes (`0x48f33d`). Returns the closed source for
@@ -1781,6 +1824,7 @@ pub(crate) fn close_interaction(
 ) -> Option<u64> {
     let source = loot.source()?;
     latch.clear_for(source);
+    log_close(source);
     if let Some(commands) = release {
         let interaction = trace.map(|trace| {
             trace.begin_with_details(
