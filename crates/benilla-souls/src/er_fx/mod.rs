@@ -81,8 +81,8 @@ const CHEST_YARDS: f32 = 1.3;
 const BULLET_REACH_YARDS: f32 = 0.9;
 /// An effect whose parts all run "as long as the effect" and that nothing stops lasts this long.
 const LOOSE_EFFECT_SECONDS: f32 = 1.5;
-/// Lumens of a light whose brightest channel is 1 and power 1.
-const LIGHT_LUMENS: f32 = 60_000.0;
+/// The strongest an effect light gets, as a WoW light's diffuse intensity (a torch is 3).
+const LIGHT_MAX_STRENGTH: f32 = 4.0;
 /// Attach ids of the hands ([`BoneAttach`]).
 const HAND_ATTACH: [u16; 2] = [1, 2];
 
@@ -599,7 +599,12 @@ fn fire_cues(
         match &cue.kind {
             CueKind::Fx { fx, dmy, until } => {
                 let pos = body.dummy(*dmy, &tables.dummies);
-                let stop = t + (until - to).max(0.05);
+                // A one-shot effect plays out: the event's end does not cut it short.
+                let own = tables
+                    .effects
+                    .get(fx)
+                    .map_or(0.0, |e| natural_length(e.as_slice()));
+                let stop = t + (until - to).max(own).max(0.05);
                 start_effect(
                     rt,
                     tables,
@@ -1026,13 +1031,21 @@ fn vertex(pos: Vec3, uv: [f32; 2], color: [f32; 4]) -> EffectVertex {
     }
 }
 
-/// A colour key's value as the lane takes it: channels kept from running away, alpha a weight.
+/// A colour key's value as the lane takes it. Elden Ring's colours run past 1 for its bloom; the
+/// lane's are 0..1, so an over-bright colour keeps its hue and spends the excess on its weight.
 fn lane_color(c: [f32; 4]) -> [f32; 4] {
+    let rgb = [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)];
+    let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+    let (scale, boost) = if peak > 1.0 {
+        (1.0 / peak, peak.sqrt())
+    } else {
+        (1.0, 1.0)
+    };
     [
-        c[0].clamp(0.0, 4.0),
-        c[1].clamp(0.0, 4.0),
-        c[2].clamp(0.0, 4.0),
-        c[3].clamp(0.0, 1.0),
+        rgb[0] * scale,
+        rgb[1] * scale,
+        rgb[2] * scale,
+        (c[3] * boost).clamp(0.0, 1.0),
     ]
 }
 
@@ -1045,7 +1058,7 @@ pub(super) fn draw(
     cam: Query<(Entity, &GlobalTransform), With<WorldCamera>>,
     me: Query<Entity, With<SelfPlayer>>,
     mut lane: WorldEffectDraw,
-    mut lamps: Query<(&mut Transform, &mut PointLight)>,
+    mut lamps: Query<&mut Transform>,
 ) {
     let t = time.elapsed_secs();
     let mut rt: Runtime = benilla_app::live::with_var(STATE, std::mem::take);
@@ -1170,33 +1183,35 @@ pub(super) fn draw(
     benilla_app::live::set_var(STATE, rt);
 }
 
-/// Light the lit light parts (the first few) and put out the rest.
+/// A light part's colour (linear RGB, hue kept) and its strength as an authored WoW light's
+/// diffuse intensity: Elden Ring writes the brightness into the colour (5, 5, 5).
+fn light_of(em: &Emitter) -> ([f32; 3], f32) {
+    let c = data::sample(&em.color, 0.0, [1.0; 4]);
+    let bright = c[0].max(c[1]).max(c[2]).max(0.01);
+    let strength = (bright * em.power.max(0.0) * c[3].clamp(0.0, 1.0)).min(LIGHT_MAX_STRENGTH);
+    ([c[0] / bright, c[1] / bright, c[2] / bright], strength)
+}
+
+/// Light the lit light parts (the first few) as the world's own point lights, the ones the
+/// terrain, models and buildings take, and put out the rest.
 fn keep_lights(
     rt: &mut Runtime,
     commands: &mut Commands,
-    lamps: &mut Query<(&mut Transform, &mut PointLight)>,
+    lamps: &mut Query<&mut Transform>,
     allowed: bool,
 ) {
-    let t_effects = &rt.effects;
-    let mut wanted: Vec<(u32, u16, Vec3, Color, f32, f32)> = Vec::new();
-    if allowed {
-        if let Some(tables) = rt.tables.as_ref() {
-            for e in t_effects {
-                let Some(ems) = tables.effects.get(&e.fx) else {
+    let mut wanted: Vec<(u32, u16, Vec3, [f32; 3], f32)> = Vec::new();
+    if let (true, Some(tables)) = (allowed, rt.tables.as_ref()) {
+        for e in &rt.effects {
+            let Some(ems) = tables.effects.get(&e.fx) else {
+                continue;
+            };
+            for (i, (part, em)) in e.parts.iter().zip(ems).enumerate() {
+                if em.kind != EmitKind::Light || !part.lit || wanted.len() >= MAX_LIGHTS {
                     continue;
-                };
-                for (i, (part, em)) in e.parts.iter().zip(ems).enumerate() {
-                    if em.kind != EmitKind::Light || !part.lit || wanted.len() >= MAX_LIGHTS {
-                        continue;
-                    }
-                    let c = data::sample(&em.color, 0.0, [1.0; 4]);
-                    let bright = c[0].max(c[1]).max(c[2]).max(0.01);
-                    let color = Color::linear_rgb(c[0] / bright, c[1] / bright, c[2] / bright);
-                    let lumens =
-                        LIGHT_LUMENS * em.power.max(0.0) * bright.min(10.0) * c[3].clamp(0.0, 1.0);
-                    let range = (em.radius_light * YARDS_PER_METRE).max(0.5);
-                    wanted.push((e.id, i as u16, e.pos, color, lumens, range));
                 }
+                let (color, strength) = light_of(em);
+                wanted.push((e.id, i as u16, e.pos, color, strength));
             }
         }
     }
@@ -1204,12 +1219,9 @@ fn keep_lights(
     for (effect, part, entity) in std::mem::take(&mut rt.lights) {
         match wanted.iter().position(|w| w.0 == effect && w.1 == part) {
             Some(i) if lamps.contains(entity) => {
-                let (_, _, pos, color, lumens, range) = wanted.remove(i);
-                if let Ok((mut tf, mut light)) = lamps.get_mut(entity) {
+                let (_, _, pos, _, _) = wanted.remove(i);
+                if let Ok(mut tf) = lamps.get_mut(entity) {
                     tf.translation = pos;
-                    light.color = color;
-                    light.intensity = lumens;
-                    light.range = range;
                 }
                 kept.push((effect, part, entity));
             }
@@ -1220,16 +1232,10 @@ fn keep_lights(
             }
         }
     }
-    for (effect, part, pos, color, lumens, range) in wanted {
+    for (effect, part, pos, color, strength) in wanted {
         let entity = commands
             .spawn((
-                PointLight {
-                    color,
-                    intensity: lumens,
-                    range,
-                    shadows_enabled: false,
-                    ..default()
-                },
+                benilla_world::terrain_stream::point_light(color, strength),
                 Transform::from_translation(pos),
             ))
             .id();
@@ -1241,6 +1247,31 @@ fn keep_lights(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn over_bright_colours_keep_their_hue() {
+        assert_eq!(lane_color([0.5, 0.25, 1.0, 0.5]), [0.5, 0.25, 1.0, 0.5]);
+        let c = lane_color([4.0, 2.0, 0.0, 0.25]);
+        assert_eq!(&c[..3], &[1.0, 0.5, 0.0]);
+        assert!((c[3] - 0.5).abs() < 1e-6, "{c:?}");
+        assert_eq!(lane_color([9.0, 9.0, 9.0, 1.0])[3], 1.0);
+        assert_eq!(lane_color([-1.0, 0.0, 0.0, -2.0]), [0.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_light_takes_its_hue_and_a_bounded_strength() {
+        let em = Emitter {
+            kind: EmitKind::Light,
+            color: vec![(0.0, [5.0, 2.5, 0.0, 1.0])],
+            power: 0.5,
+            ..Emitter::default()
+        };
+        let (color, strength) = light_of(&em);
+        assert_eq!(color, [1.0, 0.5, 0.0]);
+        assert!((strength - 2.5).abs() < 1e-6);
+        let hot = Emitter { power: 9.0, ..em };
+        assert_eq!(light_of(&hot).1, LIGHT_MAX_STRENGTH);
+    }
 
     #[test]
     fn flipbook_frames_walk_the_sheet() {

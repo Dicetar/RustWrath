@@ -117,8 +117,7 @@ pub(crate) struct Emitter {
     /// A trail's width, m, and how long each point of it stays, s.
     pub width: f32,
     pub segment: f32,
-    /// A light's reach, m, and its brightness multiplier.
-    pub radius_light: f32,
+    /// A light's brightness multiplier (its reach is the world lights' own falloff).
     pub power: f32,
 }
 
@@ -150,7 +149,6 @@ impl Default for Emitter {
             color: Vec::new(),
             width: 1.0,
             segment: 0.4,
-            radius_light: 3.0,
             power: 1.0,
         }
     }
@@ -354,7 +352,6 @@ fn emitter(kind: EmitKind, p: &HashMap<&str, &str>) -> Emitter {
         color: keyed(p.get("color")),
         width: f("width", 1.0),
         segment: f("seg", 0.4).max(0.02),
-        radius_light: f("radius", 3.0),
         power: f("power", 1.0),
     }
 }

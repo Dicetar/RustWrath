@@ -164,26 +164,30 @@ emitter <kind> tex=<name> blend=<add|alpha> delay=<s> life=<s> dur=<s>
 ```
 
 Kinds: `billboard` (600, 603, 604), `quad` (602), `trail` (10012, a ribbon between two points of
-the anchor over time), `light` (609, a Bevy point light). Distortion, radial blur, models and GPU
+the anchor over time), `light` (609, a world point light). Distortion, radial blur, models and GPU
 particles are left out and counted.
 
-### 2.3 Client (`crates/benilla-souls/src/er_fx.rs`, hot-patchable)
+### 2.3 Client (`crates/benilla-souls/src/er_fx/`)
 
 - Loaded on a worker thread the first time Souls combat turns on, and again when `cues.txt` is
-  newer (as the retarget loads `player_anims.bin`). State in the live store; no new fields,
-  resources or plugins; systems run from `combat_pass`.
+  newer (looked at every 3 s). State in the live store, no new fields or resources: `step` runs
+  from `combat_pass`, `draw` from `effect_pass`, a new `PostUpdate` dispatcher after the effect
+  stream's clear. That dispatcher and the new files need one client restart; changes after that
+  are hot-patchable.
 - **Cues**: each frame, the running kit action's `source` and frame give the clip seconds; the
-  cues crossed since the last frame fire. Cues also fire for relayed Souls players whose pose
-  relay names a clip.
-- **Anchors**: dmy → ER bone (bake) → the WoW rig: R_Weapon/R_Hand → right hand attachment, L_* →
-  left hand, Head → head, Spine* → chest, Pelvis → waist, root dummies → the feet plus the dummy's
-  model offset turned with the body. 10000+ → the kit's blade tip when the clip has blade samples,
-  else the right hand.
-- **Particles**: billboards are Bevy meshes (one shared quad) with an unlit `StandardMaterial`
-  per texture and blend (additive or alpha), turned to the camera each frame, sized and coloured
-  from the emitter's keys over each particle's life; sprite sheets step the UV. Trails are a
-  ribbon mesh rebuilt each frame from the anchor's last positions. Lights are `PointLight`s.
-  Budget: at most 600 live particles; the oldest go first.
+  cues crossed since the last frame fire. Only our own actions: other Souls players' Ashes show
+  no ER effects yet.
+- **Anchors**: a dummy on a hand, finger, forearm or weapon bone → that side's hand attachment;
+  any other dummy → its model-space point (feet, turned with the facing); a weapon-model dummy
+  (10000s) → the kit's blade tip while a hit window is open, else the right hand; 11000+ → the
+  left hand.
+- **Particles**: billboards, streaks and trails are pushed each frame into the world's effect
+  stream (`benilla_world::particles::buffer`, the lane the M2 particles and the weapon trail use),
+  one batch per texture and blend, turned to the camera, sized and coloured from the emitter's
+  keys over each particle's life; sprite sheets step the UV. Over-bright colours (ER's bloom)
+  keep their hue and spend the excess on their weight. Lights are the world's own point lights
+  (`terrain_stream::point_light`, the ones terrain and models take), at most 4. Budget: at most
+  1200 live particles.
 - **Bullets**: a bullet cue spawns `numShoot` bullets from the dummy, along the body's facing
   (the locked target's direction when locked), spread by `shootAngleInterval`; each carries its
   flight effect, flies `initVellocity` (to `maxVellocity`) for `life` s or `dist` m, turns toward
