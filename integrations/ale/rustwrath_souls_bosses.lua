@@ -236,6 +236,26 @@ local function tell_near(creature, text)
     end
 end
 
+-- Compass word for where the creature stands as seen from the player: "to the northeast", or
+-- "nearby" within a few yards. World +x is north and +y is west.
+local COMPASS = { "north", "northwest", "west", "southwest", "south", "southeast", "east", "northeast" }
+local atan2 = math.atan2 or math.atan
+local function direction_from(player, creature)
+    local dx, dy = creature:GetX() - player:GetX(), creature:GetY() - player:GetY()
+    if dx * dx + dy * dy < 25 then
+        return "nearby"
+    end
+    local sector = math.floor((atan2(dy, dx) + math.pi / 8) / (math.pi / 4)) % 8
+    return "to the " .. COMPASS[sector + 1]
+end
+
+-- tell_near with "%s" in the text filled per player with the creature's direction.
+local function tell_near_from(creature, text)
+    for _, player in ipairs(souls_players_near(creature)) do
+        player:SendBroadcastMessage(string.format(text, direction_from(player, creature)))
+    end
+end
+
 -- The players in Souls mode. The souls script keeps that list; GetPlayersInWorld would hand over
 -- every playerbot (about 1500) each second only to drop them.
 local function souls_players()
@@ -602,7 +622,8 @@ function promote(creature, tier_name, now, opts)
         p.leg_at = 0
         local word = p.affixes[1] and (K.AFFIX_WORD[p.affixes[1]] or p.affixes[1])
         local adjective = word and (word .. " ") or ""
-        tell_near(creature, string.format("|cffff8040A hulking %s%s prowls nearby.|r", adjective, p.name))
+        local line = string.format("|cffff8040A hulking %s%s prowls ", adjective, p.name):gsub("%%", "%%%%")
+        tell_near_from(creature, line .. "%s.|r")
     end
     promoted[ck] = p
     trace("promoted %s (%s, entry %d) to %s: moves %s, %d combos, affixes %s", ck, p.name, creature:GetEntry(),

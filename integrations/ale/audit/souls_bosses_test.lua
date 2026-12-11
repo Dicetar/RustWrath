@@ -133,7 +133,7 @@ assert(creature.scale == 1, "rolled once per life")
 local p = H.promote(creature, "boss", { affixes = {} })
 assert(creature.scale == 1.5 and creature.max == 4000 and creature.health == 4000, "boss body")
 assert(p.roams and not p.route, "boss roams; its loop is laid out at home")
-assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls"), "announced")
+assert(BROADCAST[#BROADCAST]:find("Young Wolf prowls to the north%."), "announced")
 assert(#p.moves == 3 and #p.combos == 2, "boss moveset: " .. #p.moves .. " moves, " .. #p.combos .. " combos")
 local categories = {}
 for _, move in ipairs(p.moves) do
@@ -329,9 +329,11 @@ local function drawn(fn, pred)
 end
 creature.GetCreaturesInRange = function() return {} end
 RUSTWRATH_SOULS.boss = H
+player.GetX, player.GetY = function() return 10 end, function() return -10 end -- the wolf: 10 yd west
 p = H.promote(creature, "boss", { affixes = { "storm" } })
+player.GetX, player.GetY = function() return 0 end, function() return 0 end
 assert(p.affixes[1] == "storm", "a bounty can fix the affixes")
-assert(BROADCAST[#BROADCAST]:find("hulking storm%-wreathed Young Wolf prowls"), "affix in the announcement")
+assert(BROADCAST[#BROADCAST]:find("hulking storm%-wreathed Young Wolf prowls to the west%."), "affix and direction in the announcement")
 TICKS[1]()
 local mark = drawn("mark")
 assert(mark and mark.id == "pc:777:tier" and mark.args[2] == "FF8000", "boss mark")

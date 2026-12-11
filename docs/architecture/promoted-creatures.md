@@ -22,7 +22,7 @@ into alchemy. The owner handed every other call to the builder (AFK); those call
   with more moves, not one with mountains of health. When AutoBalance gives a promoted creature a
   new health pool (the party size changed), the tier is put back on top of it.
 - **Announcement.** A boss tells nearby Souls players it is there ("A hulking storm-wreathed X
-  prowls nearby.", its first affix as a word).
+  prowls to the northeast.", its first affix as a word and its compass direction from each player).
 - **Roaming.** A boss walks a loop of four points around its spawn (25 yd), out of combat, in the
   open world only: inside a dungeon instance it holds its post. The loop is laid out the first
   time it stands near its spawn. It returns home on evade as any creature does, untouched by the
