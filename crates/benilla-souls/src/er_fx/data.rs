@@ -449,7 +449,8 @@ fn emitter(kind: EmitKind, p: &HashMap<&str, &str>) -> Emitter {
         .map(|v| floats(v))
         .filter(|q| q.len() == 4)
         .map(|q| Quat::from_xyzw(q[0], q[1], q[2], q[3]))
-        .and_then(|q| q.try_normalize())
+        .filter(|q| q.length_squared().is_finite() && q.length_squared() > 1e-12)
+        .map(Quat::normalize)
         .unwrap_or(Quat::IDENTITY);
     let tilt = p.get("tilt").map(|v| floats(v)).unwrap_or_default();
     Emitter {
