@@ -811,21 +811,28 @@ local function give(player, entry, count)
     return got
 end
 
--- Reagents, catalysts and vessels count from the bags and the Junk Bag (rustwrath_junk_bag.lua),
--- and are used up from the Junk Bag first. Without that script, the bags alone.
+-- Reagents, catalysts and vessels count from the bags, the Junk Bag (rustwrath_junk_bag.lua) and
+-- the Catalyst Bag (rustwrath_catalyst_bag.lua), and are used up from those two first. Without
+-- those scripts, the bags alone.
+local function side_bags()
+    return { RustWrathCatalystBag or false, RustWrathJunkBag or false }
+end
+
 local function have(player, entry)
     local n = player:GetItemCount(entry)
-    local J = RustWrathJunkBag
-    if type(J) == "table" and type(J.count) == "function" then
-        n = n + J.count(player, entry)
+    for _, J in ipairs(side_bags()) do
+        if type(J) == "table" and type(J.count) == "function" then
+            n = n + J.count(player, entry)
+        end
     end
     return n
 end
 
 local function use_up(player, entry, n)
-    local J = RustWrathJunkBag
-    if type(J) == "table" and type(J.take) == "function" then
-        n = n - J.take(player, entry, n)
+    for _, J in ipairs(side_bags()) do
+        if n > 0 and type(J) == "table" and type(J.take) == "function" then
+            n = n - J.take(player, entry, n)
+        end
     end
     if n > 0 then
         player:RemoveItem(entry, n)

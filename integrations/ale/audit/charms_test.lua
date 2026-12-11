@@ -420,19 +420,22 @@ end
 -- boss: charm roll hits (0.1), unique misses (0.9), pouch9 misses, pouch12 misses; integer draws
 -- fall back to their lower bound.
 M.on_wanderer_kill(player, "boss", 80, 1234, seq({ 0.1, 0.9, 0.9, 0.9 }))
-local s1 = M.tab(player).slots[1]
-check(s1 and s1.entry == 861032 and #s1.rolls == 3, "a grand charm goes straight into the tab, three rolls")
+local s1 = M.tab(player).slots[13]
+check(s1 and s1.entry == 861032 and #s1.rolls == 3 and not M.tab(player).slots[1],
+    "a grand charm drops into the tab's storage, not an active slot, three rolls")
+check(next((M.sum(player))) == nil, "a stored charm counts for nothing")
 check(next(POS) == nil, "no pouch item, nothing in the bags")
-check(MSG[1] and MSG[1]:find("It is in your Charms tab"), "told where it went")
-check(RW_LINES[1] == "TAB\t6" and RW_LINES[2]:find("^ITEM\t1\t861032\t7910\t4\tGrand Charm\t") and RW_LINES[3] == "END",
+check(MSG[1] and MSG[1]:find("It is in your Charms tab's storage"), "told where it went")
+check(RW_LINES[1] == "TAB\t6\t13\t36" and RW_LINES[2]:find("^ITEM\t13\t861032\t7910\t4\tGrand Charm\t")
+    and RW_LINES[2]:find("In storage: counts once you move it to an active slot") and RW_LINES[3] == "END",
     "the tab is sent to the client: " .. table.concat(RW_LINES, " | "))
 check(#CATALYSTS == 0 and MONEY == 0, "no specials yet: no bonus")
 -- A pouch drop grows the tab, once.
 MSG = {}
 M.on_wanderer_kill(player, "boss", 80, 1234, seq({ 0.9, 0.9, 0.01, 0.9 }))
-check(M.tab(player).size == 9 and MSG[1]:find("grows to 9 slots"), "a Large Charm Pouch grows the tab to 9")
+check(M.tab(player).size == 9 and MSG[1]:find("grows to 9 active slots"), "a Large Charm Pouch grows the active slots to 9")
 M.on_wanderer_kill(player, "boss", 80, 1234, seq({ 0.9, 0.9, 0.01, 0.9 }))
-check(M.tab(player).size == 9 and MSG[2]:find("already has 9 slots"), "a second one does nothing")
+check(M.tab(player).size == 9 and MSG[2]:find("already has 9 active slots"), "a second one does nothing")
 
 -- Gold and catalyst bonus from the tab.
 set_tab({
@@ -530,21 +533,23 @@ check(tc.skill_cost == 40 and tc.str == 12, "skill cost capped at 40, plain stat
 MSG = {}
 M.report(player)
 check(table.concat(MSG, " | "):find("Abilities cost 40%% less %(most the tab counts%)"), "report marks the cap")
-check(MSG[1]:find("Charms tab: 12 of 12 slots hold charms"), "report heads with the tab")
+check(MSG[1]:find("Charms tab: 12 of 12 active slots hold charms"), "report heads with the tab")
 local caps_ok = true
 for _, st in ipairs(M.STATS) do
     if st.special and not st.cap then caps_ok = false end
 end
 check(caps_ok, "every stackable special has a cap")
 
--- Tab full: the charm goes into the bags (and counts only in the tab); bags full too: the claim queue.
+-- Storage full: the charm goes into the bags (and counts only in an active slot); bags full too:
+-- the claim queue. Free active slots do not take drops.
 local full6 = {}
-for i = 1, 6 do full6[i] = { 861030, { { key = "str", value = 1 } } } end
+for i = 13, 48 do full6[i] = { 861030, { { key = "str", value = 1 } } } end
 set_tab(full6)
 POS = {}
 MSG = {}
-check(M.give_charm(player, "small", 20) == true and POS["255:23"] and POS["255:23"].entry == 861030, "tab full: into the bags")
-check(MSG[1]:find("Charms tab is full"), "told the tab is full")
+check(M.give_charm(player, "small", 20) == true and POS["255:23"] and POS["255:23"].entry == 861030
+    and not M.tab(player).slots[1], "storage full: into the bags, not an active slot")
+check(MSG[1]:find("storage is full"), "told the storage is full")
 FULL = true
 MSG = {}
 check(M.give_charm(player, "small", 20) == false, "tab and bags full: not given")
@@ -557,10 +562,10 @@ check(table.concat(MSG, " | "):find("1 charm item waiting for you"), "reminded a
 local back = M.rolls_parse("str=3;skill_cost=7;nope=2")
 check(#back == 2 and back[2].key == "skill_cost" and back[2].value == 7, "rolls round-trip, unknown keys dropped")
 FULL = false
-M.tab(player).slots[6] = nil
+M.tab(player).slots[48] = nil
 check(EVENTS[42](42, player, "charms claim") == false, "claim consumes the command")
-check(tab_count() == 6 and M.tab(player).slots[6] and M.tab(player).slots[6].entry == 861030,
-    "claimed into the free tab slot (the tab re-read after the relog)")
+check(tab_count() == 36 and M.tab(player).slots[48] and M.tab(player).slots[48].entry == 861030,
+    "claimed into the free storage slot (the tab re-read after the relog)")
 check(#CHAR_PENDING == 0, "claim empties the queue")
 MSG = {}
 EVENTS[42](42, player, "charms claim")
@@ -573,8 +578,10 @@ M.grow_tab(player, 9)
 M.tab_put(player, 861031, { { key = "agi", value = 4 }, { key = "hit", value = 2 } })
 EVENTS[4](4, player)
 local rt = M.tab(player)
-check(rt.size == 9 and rt.slots[1] and rt.slots[1].entry == 861031 and #rt.slots[1].rolls == 2
-    and rt.slots[1].rolls[2].key == "hit", "the tab survives a relog")
+check(rt.size == 9 and rt.slots[13] and rt.slots[13].entry == 861031 and #rt.slots[13].rolls == 2
+    and rt.slots[13].rolls[2].key == "hit", "the tab survives a relog")
+M.grow_tab(player, 20)
+check(M.tab(player).size == 12, "the active slots stop at 12")
 
 -- Moving a pouch from before the tab over: an equipped Grand Charm Pouch with two charms and a
 -- soul shard, and a Large Charm Pouch in the backpack.
@@ -612,7 +619,7 @@ end
 set_tab({ [1] = { 861031, { { key = "agi", value = 4 }, { key = "hit", value = 2 } } } })
 RW_LINES = {}
 check(client("HELLO") == false, "the prefix is ours")
-check(RW_LINES[1] == "TAB\t6" and RW_LINES[2] == "ITEM\t1\t861031\t1529\t3\tLarge Charm\t+4 Agility\t+2 Hit Rating"
+check(RW_LINES[1] == "TAB\t6\t13\t36" and RW_LINES[2] == "ITEM\t1\t861031\t1529\t3\tLarge Charm\t+4 Agility\t+2 Hit Rating"
     and RW_LINES[3] == "END", "HELLO lists the tab: " .. table.concat(RW_LINES, " | "))
 check(SERVER_EVENTS[30](30, player, 7, "RWJUNK", "HELLO", player) == nil, "other prefixes pass")
 -- TAKE: out into the bags with its rolls.
@@ -622,17 +629,30 @@ client("TAKE\t1")
 local out = POS["255:23"]
 check(out and out.entry == 861031 and #M.rolls_of(out) == 2 and M.rolls_of(out)[1].value == 4, "TAKE: the charm, rolls and all")
 check(not M.tab(player).slots[1] and SAVED == 1, "TAKE: slot freed, character saved")
--- PUT: a bag charm back in (backpack slot 1 is client bag 0 slot 1).
+-- PUT: a bag charm back in (backpack slot 1 is client bag 0 slot 1): to storage, or a named slot.
 client("PUT\t0\t1")
-check(M.tab(player).slots[1] and M.tab(player).slots[1].rolls[2].key == "hit" and not POS["255:23"], "PUT: back in the tab")
--- MOVE: slot 1 to 4, then a swap.
+check(M.tab(player).slots[13] and M.tab(player).slots[13].rolls[2].key == "hit" and not POS["255:23"],
+    "PUT: back in the tab's storage")
+client("TAKE\t13")
+client("PUT\t0\t1\t1")
+check(M.tab(player).slots[1] and M.tab(player).slots[1].entry == 861031 and not M.tab(player).slots[13],
+    "PUT onto a free active slot")
+check(M.sum(player).agi == 4, "an active charm counts")
+-- MOVE: slot 1 to 4, then a swap, then between storage and the active slots.
 client("MOVE\t1\t4")
 check(M.tab(player).slots[4].entry == 861031 and not M.tab(player).slots[1], "MOVE into an empty slot")
-M.tab_put(player, 861030, { { key = "str", value = 2 } })
+M.tab_put(player, 861030, { { key = "str", value = 2 } }, true)
 client("MOVE\t1\t4")
 check(M.tab(player).slots[4].entry == 861030 and M.tab(player).slots[1].entry == 861031, "MOVE onto a charm swaps")
 client("MOVE\t1\t9")
-check(M.tab(player).slots[1].entry == 861031, "MOVE past the tab's size refused")
+check(M.tab(player).slots[1].entry == 861031, "MOVE past the active slots refused")
+client("MOVE\t1\t20")
+check(M.tab(player).slots[20].entry == 861031 and not M.tab(player).slots[1] and not M.sum(player).agi,
+    "MOVE to storage: it stops counting")
+client("MOVE\t20\t2")
+check(M.tab(player).slots[2].entry == 861031 and M.sum(player).agi == 4, "MOVE from storage to an active slot: it counts")
+client("MOVE\t2\t49")
+check(M.tab(player).slots[2].entry == 861031, "MOVE past the storage refused")
 -- Refusals.
 POS["255:24"] = new_item(2589)
 RW_LINES = {}
@@ -640,11 +660,11 @@ client("PUT\t0\t2")
 check(RW_LINES[1] == "ERR\tOnly charms go in the Charms tab." and POS["255:24"], "PUT refuses a non-charm")
 POS["255:24"] = charm(861030, { { key = "sta", value = 1 } })
 local f6 = {}
-for i = 1, 6 do f6[i] = { 861030, { { key = "str", value = 1 } } } end
+for i = 1, 48 do f6[i] = { 861030, { { key = "str", value = 1 } } } end
 set_tab(f6)
 RW_LINES = {}
 client("PUT\t0\t2")
-check(RW_LINES[1] == "ERR\tYour Charms tab is full." and POS["255:24"], "PUT refuses when the tab is full")
+check(RW_LINES[1] == "ERR\tYour Charms tab's storage is full." and POS["255:24"], "PUT refuses when the storage is full")
 FULL = true
 RW_LINES = {}
 client("TAKE\t1")
@@ -653,14 +673,23 @@ FULL = false
 -- A unique in the tab is owned: give "unique" skips it.
 local owned_all = {}
 for i, u in ipairs(M.UNIQUES) do owned_all[i] = { u.entry, {} } end
-set_tab(owned_all, #owned_all)
+set_tab(owned_all, 12)
 check(M.give_charm(player, "unique", 80) == false, "no unique left to give when the tab holds them all")
+-- Only the first unique in the active slots counts; one in storage is no second.
+set_tab({
+    [1] = { M.UNIQUES[1].entry, {} },
+    [13] = { M.UNIQUES[2].entry, {} },
+})
+RW_LINES = {}
+client("HELLO")
+local listing = table.concat(RW_LINES, " | ")
+check(not listing:find("A second unique") and listing:find("In storage"), "a stored unique is no second unique")
 
 -- Commands.
 set_tab({})
 POS = {}
 MSG = {}
-check(EVENTS[42](42, player, "charms") == false and MSG[1]:find("Charms tab: 0 of 6"), "report")
+check(EVENTS[42](42, player, "charms") == false and MSG[1]:find("Charms tab: 0 of 6 active"), "report")
 check(table.concat(MSG, "\n"):find("Total: "), "report total")
 check(EVENTS[42](42, player, "help") == nil, "other commands pass through")
 GM = false
@@ -668,9 +697,9 @@ EVENTS[42](42, player, "charms give grand")
 check(tab_count() == 0, "give needs a GM")
 GM = true
 EVENTS[42](42, player, "charms give grand")
-check(tab_count() == 1, "GM gives a charm into the tab")
+check(tab_count() == 1 and M.tab(player).slots[13], "GM gives a charm into the tab's storage")
 EVENTS[42](42, player, "charms give pouch12")
-check(M.tab(player).size == 12, "GM pouch grows the tab")
+check(M.tab(player).size == 12, "GM pouch grows the active slots")
 
 if fails == 0 then
     print("charms_test: all checks passed")

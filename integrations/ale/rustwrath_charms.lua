@@ -49,8 +49,11 @@ local K = {
     PLAYER_EVENT_ON_LOGIN = 3, PLAYER_EVENT_ON_LOGOUT = 4, PLAYER_EVENT_ON_KILL_CREATURE = 7,
     PLAYER_EVENT_ON_COMMAND = 42,
     TAG = "|cff1eff00[Charms]|r ",
-    -- The Charms tab (owner, 2026-12-11): its size before any pouch grows it, and its message prefix.
-    TAB_SIZE = 6,
+    -- The Charms tab (owner, 2026-12-11): its active slots before any pouch grows them, and its
+    -- message prefix. Owner, 2026-12-11 later: only charms in the active slots (1 to ACTIVE_MAX)
+    -- count; drops go into the storage slots (STORE_FIRST on, STORE_SIZE of them), which count
+    -- for nothing until a charm is moved into an active slot.
+    TAB_SIZE = 6, ACTIVE_MAX = 12, STORE_FIRST = 13, STORE_SIZE = 36,
     PREFIX = "RWCHARM",
     PLAYER_EVENT_ON_ADDON = 30, -- ALE server event ADDON_EVENT_ON_MESSAGE
 }
@@ -623,9 +626,11 @@ end
 -- The Charms tab --------------------------------------------------------------------------------
 -- Owner, 2026-12-11: charms count in a tab of their own in the bag window, beside the Junk Bag,
 -- not in a bag that takes a bag slot. A charm in the tab is a characters DB row (entry and rolls),
--- not an item; taking it out makes the item again with the same rolls. The tab has K.TAB_SIZE
--- slots until a Large or Grand Charm Pouch grows it (it never shrinks). The client's
--- CharmTab.xml draws it from the RWCHARM lines below.
+-- not an item; taking it out makes the item again with the same rolls. The tab has two parts:
+-- active slots 1 to size, where charms count (K.TAB_SIZE until a Large or Grand Charm Pouch grows
+-- them, never past K.ACTIVE_MAX; they never shrink), and K.STORE_SIZE storage slots from
+-- K.STORE_FIRST, where drops land and charms count for nothing. The client's CharmTab.xml draws
+-- it from the RWCHARM lines below.
 
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab` (`guid` INT UNSIGNED NOT NULL, "
     .. "`slot` TINYINT UNSIGNED NOT NULL, `entry` INT UNSIGNED NOT NULL, "
@@ -667,10 +672,30 @@ local function tab_write(player, slot)
     end
 end
 
--- The first free slot, or nil when the tab is full.
-function M.tab_free(player)
+-- Whether `slot` is an active slot of tab `t`, or a storage slot.
+function M.is_active(t, slot)
+    return slot >= 1 and slot <= t.size
+end
+
+function M.is_store(slot)
+    return slot >= K.STORE_FIRST and slot < K.STORE_FIRST + K.STORE_SIZE
+end
+
+local function valid_slot(t, slot)
+    return M.is_active(t, slot) or M.is_store(slot)
+end
+
+-- The first free slot: in storage, or with `active` in the active slots first. Nil when full.
+function M.tab_free(player, active)
     local t = M.tab(player)
-    for slot = 1, t.size do
+    if active then
+        for slot = 1, t.size do
+            if not t.slots[slot] then
+                return slot
+            end
+        end
+    end
+    for slot = K.STORE_FIRST, K.STORE_FIRST + K.STORE_SIZE - 1 do
         if not t.slots[slot] then
             return slot
         end
@@ -678,9 +703,10 @@ function M.tab_free(player)
     return nil
 end
 
--- Puts a charm in the first free slot. Returns the slot, or nil when the tab is full.
-function M.tab_put(player, entry, rolls)
-    local slot = M.tab_free(player)
+-- Puts a charm in the first free storage slot (with `active`, the first free active slot before
+-- that). Returns the slot, or nil when the tab is full.
+function M.tab_put(player, entry, rolls, active)
+    local slot = M.tab_free(player, active)
     if not slot then
         return nil
     end
@@ -692,6 +718,7 @@ end
 -- Grows the tab to `size` slots. Returns true when it grew.
 function M.grow_tab(player, size)
     local t = M.tab(player)
+    size = math.min(size, K.ACTIVE_MAX)
     if size <= t.size then
         return false
     end
@@ -748,13 +775,21 @@ local function item_info(entry)
     return nil
 end
 
--- TAB <size>, then ITEM <slot> <entry> <icon item> <quality> <name> <line>... per charm, then END.
--- A second unique gets a red line: only the first in slot order counts.
+-- TAB <active slots> <first storage slot> <storage slots>, then ITEM <slot> <entry> <icon item>
+-- <quality> <name> <line>... per charm, then END. A second active unique gets a red line (only the
+-- first in slot order counts), a stored charm a grey one.
 function M.send_tab(player)
     local t = M.tab(player)
-    tab_line(player, "TAB\t" .. t.size)
+    tab_line(player, "TAB\t" .. t.size .. "\t" .. K.STORE_FIRST .. "\t" .. K.STORE_SIZE)
     local unique_seen = false
-    for slot = 1, t.size do
+    local slots = {}
+    for slot in pairs(t.slots) do
+        if valid_slot(t, slot) then
+            slots[#slots + 1] = slot
+        end
+    end
+    table.sort(slots)
+    for _, slot in ipairs(slots) do
         local s = t.slots[slot]
         if s then
             local it = item_info(s.entry) or {}
@@ -765,7 +800,9 @@ function M.send_tab(player)
                     fields[#fields + 1] = M.text(stat, r.value)
                 end
             end
-            if UNIQUE_BY_ENTRY[s.entry] then
+            if not M.is_active(t, slot) then
+                fields[#fields + 1] = "|cff9d9d9dIn storage: counts once you move it to an active slot.|r"
+            elseif UNIQUE_BY_ENTRY[s.entry] then
                 if unique_seen then
                     fields[#fields + 1] = "|cffff2020A second unique charm: does not count.|r"
                 end
@@ -988,8 +1025,8 @@ local function describe(rolls)
     return table.concat(parts, ", ")
 end
 
--- Gives one item (with rolls for a charm). A charm goes into the Charms tab while it has a free
--- slot, else into the bags. Returns true when it went in; otherwise it waits in the character DB
+-- Gives one item (with rolls for a charm). A charm goes into the Charms tab's storage while it has
+-- a free slot, else into the bags. Returns true when it went in; otherwise it waits in the character DB
 -- for `.charms claim`.
 function M.give(player, entry, rolls, quiet)
     if is_charm(entry) and M.tab_put(player, entry, rolls) then
@@ -997,7 +1034,7 @@ function M.give(player, entry, rolls, quiet)
         if not quiet then
             local text = rolls and #rolls > 0 and (": " .. describe(rolls)) or ""
             player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text
-                .. ". It is in your Charms tab.")
+                .. ". It is in your Charms tab's storage: move it to an active slot to make it count.")
         end
         return true
     end
@@ -1013,19 +1050,20 @@ function M.give(player, entry, rolls, quiet)
     end
     if not quiet then
         local text = rolls and #rolls > 0 and (": " .. describe(rolls)) or ""
-        local where = is_charm(entry) and " Your Charms tab is full, so it is in your bags: it counts only in the tab." or ""
+        local where = is_charm(entry) and " Your Charms tab's storage is full, so it is in your bags: it counts only in an active slot of the tab." or ""
         player:SendBroadcastMessage(K.TAG .. "You found " .. link(entry, name_of(entry)) .. text .. "." .. where)
     end
     return true
 end
 
--- A pouch drop: grows the Charms tab to `size` slots.
+-- A pouch drop: grows the Charms tab's active slots to `size`.
 function M.give_pouch(player, size)
     if M.grow_tab(player, size) then
-        player:SendBroadcastMessage(string.format("%sA Charm Pouch: your Charms tab grows to %d slots.", K.TAG, size))
+        player:SendBroadcastMessage(string.format("%sA Charm Pouch: your Charms tab grows to %d active slots.", K.TAG,
+            M.tab(player).size))
         M.send_tab(player)
     else
-        player:SendBroadcastMessage(string.format("%sA Charm Pouch, but your Charms tab already has %d slots.",
+        player:SendBroadcastMessage(string.format("%sA Charm Pouch, but your Charms tab already has %d active slots.",
             K.TAG, M.tab(player).size))
     end
 end
@@ -1046,7 +1084,7 @@ function M.migrate(player)
                 if it then
                     local entry = it:GetEntry()
                     local rolls = is_charm(entry) and M.item_rolls(it) or nil
-                    if not (rolls and M.tab_put(player, entry, rolls)) then
+                    if not (rolls and M.tab_put(player, entry, rolls, true)) then
                         for _ = 1, math.max(1, it:GetCount()) do
                             pend(player, entry, rolls)
                         end
@@ -1069,8 +1107,8 @@ function M.migrate(player)
     if moved then
         player:SaveToDB()
         player:SendBroadcastMessage(string.format("%sCharms have their own tab now: open your bags and click "
-            .. "the Charms button. Your Charm Pouch became that tab (%d slots), with its charms in it. "
-            .. "A charm in your bags counts only once you drop it on the tab.", K.TAG, M.tab(player).size))
+            .. "the Charms button. Your Charm Pouch became that tab (%d active slots), with its charms in them. "
+            .. "A charm in your bags counts only once you drop it on an active slot.", K.TAG, M.tab(player).size))
         M.send_tab(player)
     end
     return moved
@@ -1249,7 +1287,7 @@ end
 
 function M.report(player)
     local totals, _, _, ignored, charms, capped = M.sum(player)
-    say(player, string.format("Charms tab: %d of %d slots hold charms (open your bags, Charms button).",
+    say(player, string.format("Charms tab: %d of %d active slots hold charms (open your bags, Charms button).",
         #charms, M.tab(player).size))
     for _, it in ipairs(charms) do
         local parts = {}
@@ -1334,8 +1372,8 @@ local function on_command(_, player, command)
 end
 
 -- The Charms tab's client protocol (RWCHARM) -------------------------------------------------------
--- Client to server: HELLO, TAKE <slot>, PUT <bag> <slot> (client numbering: bag 0-4, slot from 1),
--- MOVE <from> <to>. Server to client: the listing (M.send_tab) and ERR <text>.
+-- Client to server: HELLO, TAKE <slot>, PUT <bag> <slot> [<tab slot>] (client numbering: bag 0-4,
+-- slot from 1; without a free tab slot named, the first free storage slot), MOVE <from> <to>. Server to client: the listing (M.send_tab) and ERR <text>.
 
 local function tab_err(player, text)
     tab_line(player, "ERR\t" .. text)
@@ -1370,8 +1408,9 @@ function M.take_out(player, slot)
     return true
 end
 
--- A bag charm into the tab. The row is written before the item goes.
-function M.put_in(player, bag, slot)
+-- A bag charm into the tab: into `to` when that is a free tab slot, else the first free storage
+-- slot. The row is written before the item goes.
+function M.put_in(player, bag, slot, to)
     local b, s = server_pos(bag, slot)
     local item = b and player:GetItemByPos(b, s)
     if not item then
@@ -1382,8 +1421,12 @@ function M.put_in(player, bag, slot)
         tab_err(player, "Only charms go in the Charms tab.")
         return false
     end
-    if not M.tab_put(player, entry, M.item_rolls(item)) then
-        tab_err(player, "Your Charms tab is full.")
+    local t = M.tab(player)
+    if to and valid_slot(t, to) and not t.slots[to] then
+        t.slots[to] = { entry = entry, rolls = M.item_rolls(item) }
+        tab_write(player, to)
+    elseif not M.tab_put(player, entry, M.item_rolls(item)) then
+        tab_err(player, "Your Charms tab's storage is full.")
         return false
     end
     player:RemoveItem(item, 1)
@@ -1391,10 +1434,10 @@ function M.put_in(player, bag, slot)
     return true
 end
 
--- Tab slot to slot: a move, or a swap.
+-- Tab slot to slot (active or storage): a move, or a swap.
 function M.move(player, from, to)
     local t = M.tab(player)
-    if from == to or from < 1 or to < 1 or from > t.size or to > t.size or not t.slots[from] then
+    if from == to or not valid_slot(t, from) or not valid_slot(t, to) or not t.slots[from] then
         return false
     end
     t.slots[from], t.slots[to] = t.slots[to], t.slots[from]
@@ -1442,9 +1485,9 @@ function M.on_addon(_, sender, msg_type, prefix, msg, target)
             M.take_out(p, slot)
         end)
     elseif f[1] == "PUT" then
-        local bag, slot = n(2), n(3)
+        local bag, slot, to = n(2), n(3), n(4)
         later(sender, function(p)
-            M.put_in(p, bag, slot)
+            M.put_in(p, bag, slot, to > 0 and to or nil)
         end)
     elseif f[1] == "MOVE" then
         local from, to = n(2), n(3)
