@@ -88,9 +88,10 @@ fn load_area_triggers(mut commands: Commands, assets: Option<Res<WorldAssets>>) 
 fn check_area_triggers(
     triggers: Option<Res<AreaTriggers>>,
     map: Option<Res<CurrentMap>>,
-    player: Res<Player>,
+    mut player: ResMut<Player>,
     mut inside: ResMut<InsideTrigger>,
     net: Res<NetCommands>,
+    time: Res<Time>,
 ) {
     let (Some(triggers), Some(map)) = (triggers, map) else {
         return;
@@ -103,6 +104,9 @@ fn check_area_triggers(
     let Some(trigger_id) = inside.step(&triggers.0, map.0, here) else {
         return;
     };
+    // The reference reports the position first (`0x5e221e`): the server tests the claim against
+    // its copy of our position, with no slop for a box, so a stale heartbeat drops it.
+    crate::player::area_trigger_heartbeat(&net.0, &mut player, time.elapsed_secs());
     let _ = net.0.send(ClientCommand::AreaTrigger { trigger_id });
     // At `info`: entries are rare, and this line tells whether the client saw the volume at all.
     info!(

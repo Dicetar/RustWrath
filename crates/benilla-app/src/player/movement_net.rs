@@ -144,24 +144,7 @@ pub(super) fn stream_self_movement(
     // `|o| > 4π` unrelayed (`VerifyMovementInfo`, `GridDefines.h:203`), a stop included.
     let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
     let wire_flags = move_flags_now & OUTBOUND_FLAG_MASK;
-    // The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
-    // velocity frozen at take-off, in world XY.
-    let wire_jump = (wire_flags & move_flags::FALLING != 0).then(|| {
-        let v = bevy_to_wow(player.horiz_vel); // WoW velocity [vx, vy, 0] (the transform is linear)
-        let xy = v[0].hypot(v[1]);
-        let (cos_angle, sin_angle) = if xy > 1.0e-4 {
-            (v[0] / xy, v[1] / xy)
-        } else {
-            (facing.cos(), facing.sin()) // a standing jump has no direction: use the facing
-        };
-        JumpInfo {
-            // Down-positive on the wire: the 1.12 client sends -7.955547 (`0xc0fe93d8`) rising.
-            zspeed: -player.jump_zspeed,
-            cos_angle,
-            sin_angle,
-            xy_speed: xy,
-        }
-    });
+    let wire_jump = jump_tail(player, wire_flags, facing);
     // A forced speed change is acked within the server's 4 s window with this frame's live
     // payload, which vmangos relocates us to and runs its anticheat position tests on.
     for ack in speed_acks {
@@ -424,6 +407,70 @@ fn facing_set_passes(player: &Player, facing: f32, swimming: bool) -> bool {
     let passes = |d: f32| d.abs() >= STEP || d.is_nan();
     passes(facing - player.sent_facing)
         || (swimming && passes(player.mover_pitch - player.sent_pitch))
+}
+
+/// The jump tail, on every airborne packet: the take-off vertical speed and the horizontal
+/// velocity frozen at take-off, in world XY. `None` unless `wire_flags` carries `FALLING`.
+fn jump_tail(player: &Player, wire_flags: u32, facing: f32) -> Option<JumpInfo> {
+    (wire_flags & move_flags::FALLING != 0).then(|| {
+        let v = bevy_to_wow(player.horiz_vel); // WoW velocity [vx, vy, 0] (the transform is linear)
+        let xy = v[0].hypot(v[1]);
+        let (cos_angle, sin_angle) = if xy > 1.0e-4 {
+            (v[0] / xy, v[1] / xy)
+        } else {
+            (facing.cos(), facing.sin()) // a standing jump has no direction: use the facing
+        };
+        JumpInfo {
+            // Down-positive on the wire: the 1.12 client sends -7.955547 (`0xc0fe93d8`) rising.
+            zspeed: -player.jump_zspeed,
+            cos_angle,
+            sin_angle,
+            xy_speed: xy,
+        }
+    })
+}
+
+/// The heartbeat the area-trigger check sends ahead of `CMSG_AREATRIGGER` (`0x5e221e`, inside
+/// `0x5e2110`), so the server tests the claim against the position that entered the volume.
+/// AzerothCore re-tests a box trigger with no slop (`MiscHandler.cpp`, `IsInAreaTriggerRadius`
+/// delta 0 outside taverns), and the Dark Portal's box is 3.8 yd deep: against the position of
+/// the last 500 ms heartbeat a run crosses it unseen and the trigger is ignored. Carries the
+/// flags last streamed, as the reference's send reads the live mover state. Skipped when the
+/// server already holds this exact position, and while the movement stream is silent: a server
+/// spline (a taxi, a charge) or a foreign mover drives, or the body is being reseated.
+pub(crate) fn area_trigger_heartbeat(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    now: f32,
+) {
+    if player.server_riding || player.foreign_mover.is_some() || player.reseat {
+        return;
+    }
+    let pos = bevy_to_wow(player.pos);
+    if pos == player.last_pos {
+        return;
+    }
+    let facing = player.face_yaw.rem_euclid(std::f32::consts::TAU);
+    let flags = player.move_flags;
+    let fall_time = player
+        .airborne_since
+        .map_or(0, |t0| ((now - t0) * 1000.0).max(0.0) as u32);
+    super::move_trace::sent(MoveKind::Heartbeat, flags, facing, pos);
+    let _ = sender.send(ClientCommand::Move {
+        kind: MoveKind::Heartbeat,
+        flags,
+        pos,
+        orientation: facing,
+        // Written only while SWIMMING (or FLYING) is set: the pitch last streamed.
+        pitch: player.sent_pitch,
+        fall_time,
+        jump: jump_tail(player, flags, facing),
+        transport: wire_transport(player),
+    });
+    // The build's facing copy (`0x600a5d`), and the re-armed heartbeat deadline.
+    player.sent_facing = facing;
+    player.last_pos = pos;
+    player.last_heartbeat = now;
 }
 
 /// Sends one flag-less `MSG_MOVE_STOP` when the controller stops driving the avatar (free-fly),
