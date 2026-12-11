@@ -290,13 +290,7 @@ fn load_layer(script: &UiScript) -> Vec<String> {
         if let Err(e) = install_hidden_slots(script) {
             error!("ui_script: the hidden-slot functions did not install: {e}");
         }
-        let files: Vec<String> = layer
-            .toc
-            .files
-            .iter()
-            .filter(|f| WRATH_LAYER.contains(&f.as_str()))
-            .cloned()
-            .collect();
+        let files = wrath_rows(&layer.toc);
         return layer.load_files(script, &files);
     }
     layer.load_files(script, &layer.toc.files)
@@ -323,7 +317,31 @@ fn install_hidden_slots(script: &UiScript) -> benilla_ui::mlua::Result<()> {
     Ok(())
 }
 
-/// The [`LAYER_MANIFEST`] entries the Wrath target loads: windows for RustWrath's own server
+/// The `layer.toc` directive naming the first row the 3.3.5a target loads: that row and every row
+/// after it load on Wrath. The manifest is read off the disk in a dev build ([`super::content`]),
+/// so a window added to the layer loads at the next login, with no rebuild of the binary.
+const WRATH_FROM: &str = "X-Wrath-From";
+
+/// The layer rows the Wrath target loads, in manifest order: from the [`WRATH_FROM`] row to the
+/// end, or, when the manifest names no such row, the rows [`WRATH_LAYER`] lists.
+pub(super) fn wrath_rows(toc: &benilla_ui::toc::Toc) -> Vec<String> {
+    let from = toc
+        .metadata_value("benilla", WRATH_FROM, 0)
+        .map(|v| v.trim().to_string())
+        .and_then(|first| toc.files.iter().position(|f| *f == first));
+    match from {
+        Some(start) => toc.files[start..].to_vec(),
+        None => toc
+            .files
+            .iter()
+            .filter(|f| WRATH_LAYER.contains(&f.as_str()))
+            .cloned()
+            .collect(),
+    }
+}
+
+/// The [`LAYER_MANIFEST`] entries the Wrath target loads when the manifest has no [`WRATH_FROM`]
+/// row (and every one of them must still load): windows for RustWrath's own server
 /// features, which the stock 3.3.5a interface has no counterpart for, after the kit they are built
 /// from (`RwKit.xml`, the table `RW`) and its style sheet. Each is written in closures that read
 /// neither `this` nor `self`, so it runs in either dialect.
@@ -433,6 +451,32 @@ mod tests {
                 "{name} is not in layer.toc"
             );
         }
+        // The manifest's own row decides the Wrath load: every compiled name is in it, in order,
+        // and a row added after them loads too.
+        let rows = wrath_rows(&Addon::layer().toc);
+        assert_eq!(rows.first().map(String::as_str), Some("BackdropCompat.xml"));
+        let mut at = 0;
+        for name in WRATH_LAYER {
+            let found = rows[at..].iter().position(|f| f == name);
+            assert!(
+                found.is_some(),
+                "{name} is not in the Wrath rows, in order: {rows:?}"
+            );
+            at += found.unwrap() + 1;
+        }
+    }
+
+    /// `X-Wrath-From` takes that row and every one after it; without it, or naming a row the
+    /// manifest lacks, the compiled list decides.
+    #[test]
+    fn the_wrath_rows_run_from_the_manifests_own_row() {
+        use benilla_ui::toc::Toc;
+        let toc = Toc::parse("## X-Wrath-From: B.xml\nA.xml\nB.xml\nC.xml\nNew.xml\n");
+        assert_eq!(wrath_rows(&toc), ["B.xml", "C.xml", "New.xml"]);
+        let toc = Toc::parse("A.xml\nGossip.xml\nNew.xml\n");
+        assert_eq!(wrath_rows(&toc), ["Gossip.xml"]);
+        let toc = Toc::parse("## X-Wrath-From: Gone.xml\nGossip.xml\nNew.xml\n");
+        assert_eq!(wrath_rows(&toc), ["Gossip.xml"]);
     }
 
     /// A chain whose `FrameXML.toc` lists `rows`, each a `.lua` that appends its own letter to

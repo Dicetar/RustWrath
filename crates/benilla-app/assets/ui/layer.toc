@@ -4,6 +4,9 @@
 # build boots without it under `WOW_STOCK_UI=1`. A test names its files, so it does not grow.
 
 ## Interface: 30300
+# The 3.3.5a target loads this row and every row after it, read from this file at each login, so a
+# window added below loads with no rebuild.
+## X-Wrath-From: BackdropCompat.xml
 
 # The scroll parts of our options window and script log.
 ScrollTemplates.xml
