@@ -278,6 +278,11 @@ pub(crate) fn register_dev_commands(script: &benilla_ui::script::UiScript, dev: 
             warn!("chat: registering /{}: {e}", cmd.aliases()[0]);
         }
     }
+    // The Elden Ring effect preview, which no `DevCmd` owns: the drain hands it to the live store
+    // (`LineLua::Slash` in `input`), where `benilla-souls` reads it.
+    if let Err(e) = script.register_host_slash_command("BENILLA_ERFX", &["/erfx"]) {
+        warn!("chat: registering /erfx: {e}");
+    }
 }
 
 /// Build the table in `PostStartup`, after `Startup` has inserted the VM and the emote catalog,
