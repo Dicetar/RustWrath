@@ -217,6 +217,7 @@ assert(not H.promoted["777"], "forgotten")
 run_once()
 assert(BAG[5001] == 1 and BAG[5002] == 1 and not BAG[5003], "a rare and a legendary new catalyst")
 assert(BAG[4444] == 1, "gear from its loot table")
+assert(BAG[K.ENCHANTING_STONE] == K.STONES.boss and K.STONES.boss == 3, "a boss gives three Enchanting Stones")
 local gear = ITEMS["item4444"]
 assert(#gear.affixes == K.GEAR_AFFIXES and gear.affixes[1] == 3000 + 2 + 3, "gear affixes at quality + rank")
 -- Looted weapon: one extra enchant. Looted trade goods: doubled at 60 %.
@@ -411,7 +412,7 @@ local w5, w6 = make_mob(805, 14), make_mob(806, 14)
 creature.GetCreaturesInRange = function() return { w5, w6 } end
 lead = H.promote(creature, "elite", { affixes = {} })
 local windup0, damage0 = lead.windup, lead.damage
-local bag0 = BAG[5001] or 0
+local bag0, stones0 = BAG[5001] or 0, BAG[K.ENCHANTING_STONE] or 0
 w5.alive = false
 EVENTS.p7(7, player, w5)
 assert(lead.windup == windup0, "one escort down: no enrage yet")
@@ -422,6 +423,7 @@ assert(math.abs(lead.windup - windup0 * K.PACK_ENRAGE.windup) < 1e-6
     and math.abs(lead.damage - damage0 * K.PACK_ENRAGE.damage) < 1e-6, "enraged by the loss of its pack")
 assert(BROADCAST[#BROADCAST]:find("enraged by the loss of its pack"), "told")
 assert((BAG[5001] or 0) == bag0, "escorts drop no catalyst")
+assert((BAG[K.ENCHANTING_STONE] or 0) == stones0, "escorts drop no stones")
 -- A bounty's mark survives the kill for the bounty script to read.
 creature.alive = true
 creature.GetCreaturesInRange = function() return {} end

@@ -159,6 +159,9 @@ local K = {
         elite = { 1.0, 0 },
         boss = { 1.0, 0.2 },
     },
+    -- Enchanting Stones (910015, mod-wm-bridge's upgrade: +N costs N) given to the killer, per tier.
+    ENCHANTING_STONE = 910015,
+    STONES = { elite = 1, boss = 3 },
     -- Trade goods, consumables, reagents and the like looted from a promoted corpse may come twice.
     DOUBLE_CHANCE = { rare = 0, elite = 0.3, boss = 0.6 },
     DOUBLE_CLASSES = { [0] = true, [5] = true, [7] = true, [15] = true },
@@ -1095,6 +1098,14 @@ local function on_kill(_, killer, killed)
     end
     if p.tier == "boss" then
         give_gear(killer, killed, tier.rank)
+    end
+    local stones = K.STONES[p.tier] or 0
+    if stones > 0 then
+        later(killer, function(player)
+            give(player, K.ENCHANTING_STONE, stones)
+            player:SendBroadcastMessage(string.format("You found %d Enchanting Stone%s.", stones,
+                stones == 1 and "" or "s"))
+        end)
     end
     -- A Dread or Tyrant may drop a Nightfall Sigil (rustwrath_nightfall.lua rolls it).
     local N = RUSTWRATH_NIGHTFALL
