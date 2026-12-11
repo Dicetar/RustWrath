@@ -1,7 +1,7 @@
-//! The Souls presses: dodge, the sprint toggle (Mouse5; `[live]` `sprint_hold` makes it a dodge
-//! hold again), light, heavy (charged on hold, the uncharged swing when released inside the
-//! charge window), the running attacks, the guard and the guard counter, poise and hyperarmor, the crouch and crouch attack, the jump
-//! attacks, the left-hand chain and the parry. Every request goes through the engine
+//! The Souls presses: dodge (on release; a hold while moving sprints, mounted a Mouse5 toggle),
+//! light, heavy (charged on hold, the uncharged swing when released inside the charge window),
+//! the running attacks, the guard and the guard counter, poise and hyperarmor, the crouch and
+//! crouch attack, the jump attacks, the left-hand chain and the parry. Every request goes through the engine
 //! ([`submit_and_play`]), so buffering, cancel windows, stamina and refusals are its rules.
 //! An accepted jump attack keeps its playback clock through touchdown. If the kit has only
 //! a landing row or the air request was refused, touchdown submits the landing row once.
@@ -46,7 +46,7 @@ const STEALTH_SPRINT_DRAIN_FACTOR: f32 = 1.5;
 const STEALTH_ROLL_EXTRA_POINTS: u32 = 10;
 /// The movement keys may all be up this long without ending a sprint (a direction change).
 const SPRINT_NEUTRAL_GRACE_SECONDS: f32 = 0.2;
-/// Live-store name of the sprint toggle being on (`bool`). It sprints while a movement key is
+/// Live-store name of the mounted sprint toggle being on (`bool`). It sprints while a movement key is
 /// held, so stopping only pauses it; a second press, a cast, running out of stamina or leaving
 /// the mode puts it down.
 const SPRINT_ARMED: &str = "souls.sprint_armed";
@@ -724,9 +724,17 @@ pub(super) fn souls_input(
     let kit_now = current_kit(&kit, &profiles);
     // Dual wielding, the guard bind swings the left hand instead (Elden Ring's left-hand button).
     let dual = kit.dual_wielding();
-    // The sprint toggle (`[live]` `sprint_key`, Mouse5), unless `sprint_hold` keeps the dodge
-    // key's hold. Its key is taken from a plain `left` bind on the same button.
-    let sprint_hold = config.live_flag("sprint_hold", false);
+    // Mounted, the body rides: no swing, roll, guard, sprint or crouch. A kit action would pose
+    // the rider standing in the saddle, and the server refuses a mounted swing
+    // (`Unit::Attack`).
+    let mounted = critical
+        .1
+        .me_store()
+        .is_some_and(|store| store.0.unit_mount_display_id() != 0);
+    // Mounted, the sprint is a toggle (`[live]` `sprint_key`, Mouse5; owner, 2026-12-11: "Mouse5
+    // must toggle sprint ONLY THEN MOUNTED"); on foot it is the dodge key's hold, and Mouse5 is the
+    // left hand's. `[live]` `sprint_hold` keeps the hold mounted too.
+    let sprint_hold = !mounted || config.live_flag("sprint_hold", false);
     let sprint_key = config.live_key("sprint_key", super::config::SPRINT_KEY);
     let sprint_toggled = !sprint_hold && input.key_just_pressed(sprint_key);
     let left_on_sprint = !sprint_hold && !binds.left.shift && binds.left.key == sprint_key;
@@ -750,13 +758,6 @@ pub(super) fn souls_input(
     let flags = held_flags(&bindings, locked, er.free_camera && !locked);
     let moving = flags != 0;
     let now = playback.ticks_at();
-    // Mounted, the body rides: no swing, roll, guard, sprint or crouch. A kit action would pose
-    // the rider standing in the saddle, and the server refuses a mounted swing
-    // (`Unit::Attack`).
-    let mounted = critical
-        .1
-        .me_store()
-        .is_some_and(|store| store.0.unit_mount_display_id() != 0);
     // A mount that cannot fly sprints (without stamina) and double-jumps (`mount_moves`).
     let mount_moves = mounted && features.mount_moves && !benilla_app::souls::can_fly();
     if souls.mount_moves != mount_moves {
@@ -910,6 +911,10 @@ pub(super) fn souls_input(
     let cast_now = super::catalyst::casting();
     let mut toggled_off = false;
     let sprint_wanted = if sprint_hold {
+        // Off the mount the toggle goes down with it.
+        if benilla_app::live::var(SPRINT_ARMED, false) {
+            benilla_app::live::set_var(SPRINT_ARMED, false);
+        }
         dodge_held && held_for >= SPRINT_AFTER_SECONDS
     } else {
         // The toggle: a press turns it on (sprinting with the next movement key when standing),
