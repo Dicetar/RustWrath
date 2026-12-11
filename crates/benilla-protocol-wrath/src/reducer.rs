@@ -362,15 +362,25 @@ impl WorldState {
                         self.tombstones.get(&guid).copied().unwrap_or(0)
                     };
                     let entry = self.entry(guid, type_id);
+                    // An aura or movement packet that outran this create made a placeholder
+                    // with no type (`entry(guid, 0)`; a real create never carries type 0). The
+                    // create names the type: kept at 0, the digest reads no unit or player
+                    // field, and a login's own character arrives level 0, health 0, with no
+                    // body (the 2026-12-11 "empty character").
+                    let placeholder = entry.type_id == 0;
+                    entry.type_id = type_id;
                     entry.generation = generation;
                     // A recreate starts from a clean field slate: the stock client
                     // zero-initializes at creation, and stale values from a previous
                     // generation must not leak into the new one.
                     entry.fields.clear();
                     entry.delivered.clear();
-                    entry.auras.clear();
-                    entry.auras_observed = false;
-                    entry.aura_receipts.clear();
+                    // A placeholder's auras were sent for this object, ahead of it: kept.
+                    if !placeholder {
+                        entry.auras.clear();
+                        entry.auras_observed = false;
+                        entry.aura_receipts.clear();
+                    }
                     entry.transport = None;
                     entry.vehicle_id = None;
                     entry.apply_movement(snapshot);
@@ -756,6 +766,40 @@ mod tests {
         let pos = entry.movement.as_ref().unwrap().position.as_ref().unwrap();
         assert_eq!(pos.x, -8913.0);
         assert_eq!(pos.o, 0.5);
+    }
+
+    /// An aura update that outruns its object's create leaves a typeless placeholder; the create
+    /// must type it, or the self player loads with no level, health or body.
+    #[test]
+    fn a_create_after_an_early_aura_update_takes_its_type_and_keeps_the_auras() {
+        let guid = 0x1520u64;
+        let mut state = WorldState::new();
+        state
+            .reduce(
+                opcode::SMSG_AURA_UPDATE,
+                &aura_packet(guid, &[aura_block(0, 465, AFLAG_CASTER, 70, 1)]),
+            )
+            .unwrap();
+        assert_eq!(state.get(guid).unwrap().type_id, 0);
+        state
+            .reduce(
+                opcode::SMSG_UPDATE_OBJECT,
+                &stationary_create(
+                    guid,
+                    crate::updates::type_id::PLAYER,
+                    1.0,
+                    &[(fields::UNIT_FIELD_LEVEL, 70)],
+                ),
+            )
+            .unwrap();
+        let entry = state.get(guid).unwrap();
+        assert_eq!(entry.type_id, crate::updates::type_id::PLAYER);
+        assert_eq!(entry.field(fields::UNIT_FIELD_LEVEL), Some(70));
+        assert_eq!(
+            entry.auras.len(),
+            1,
+            "the early aura belongs to this object"
+        );
     }
 
     #[test]
