@@ -25,8 +25,10 @@
 //! - arm segments aim along the ER arm; the wrist takes the knuckle/thumb frame;
 //! - the pelvis uses anatomical up. Each leg reaches for the scaled ER ankle with the ER knee
 //!   as its pole. An ankle-to-toe frame transfers pitch relative to a planted foot. The bind
-//!   height of the sole accounts for different boots and the digitigrade Tauren hoof on the
-//!   ground. In the air the ankle follows the baked offset from the hip.
+//!   height of the sole accounts for different boots and the digitigrade Tauren and draenei
+//!   hooves on the ground: a hock (a shin that sweeps back and ends high off the floor) is part
+//!   of the lower leg, and the hoof below it is the foot. In the air the ankle follows the baked
+//!   offset from the hip.
 //!
 //! Every other bone keeps the stock animation. The pass writes the bone locals in
 //! [`benilla_world::rig_anim::PosePost`], after the M2 evaluator and before the strafe twist and
@@ -545,6 +547,16 @@ struct RigMap {
     stand_offset: f32,
 }
 
+/// The least drop, as a fraction of the leg chain's top height, of the link that starts at the
+/// hip. Measured on every playable model of the base and wm-hd profiles: an HD hip spacer above
+/// the hip drops at most 0.21 of it (the HD gnome male's), a thigh at least 0.30 (the same
+/// gnome's, under that spacer) and 0.38 everywhere else.
+const HIP_LINK_DROP: f32 = 0.25;
+/// The least height, as a fraction of the leg chain's top height, at which the end of a
+/// backward-sweeping shin is a hock rather than an ankle. Tauren and draenei hocks end at 0.36
+/// to 0.49; every plantigrade ankle at 0.25 or lower (the base gnome male's is highest).
+const HOCK_HEIGHT: f32 = 0.30;
+
 /// The three joints that position the leg. The stock clip still poses the deform helpers
 /// under them, including twists, hocks, and toe flexion.
 #[derive(Debug)]
@@ -576,7 +588,7 @@ impl Leg {
         // A short HD hip spacer precedes the first long descending link. The next distinct
         // pivot is the knee. Coincident ankle/foot bones are one landmark.
         let hi = (0..chain.len().checked_sub(1)?)
-            .find(|&i| piv[chain[i]].y - piv[chain[i + 1]].y > height * 0.20)?;
+            .find(|&i| piv[chain[i]].y - piv[chain[i + 1]].y > height * HIP_LINK_DROP)?;
         let hip = chain[hi];
         let knee = chain[hi + 1];
         let after = |start: usize| {
@@ -584,9 +596,13 @@ impl Leg {
         };
         let shin_end = after(hi + 1)?;
         let shin = piv[chain[shin_end]] - piv[knee];
-        // A backward-sloping hock ends above the hoof. Preserve its geometry as part of the
-        // lower leg. The classic hoof has no toe pivot at all.
-        let ankle_i = if shin.z > -shin.y && shin.z > height * 0.10 {
+        // A hock sweeps back from the knee and ends high above the hoof. Preserve its geometry
+        // as part of the lower leg. Its height tells it from an ankle, not its slope: a draenei
+        // female's drops further than it sweeps back, and taken for her ankle it swung the
+        // whole hoof and cannon behind her with the ER foot's pitch. The classic hoof has no toe
+        // pivot at all.
+        let hock = shin.z > height * 0.10 && piv[chain[shin_end]].y > height * HOCK_HEIGHT;
+        let ankle_i = if hock {
             after(shin_end).unwrap_or(shin_end)
         } else {
             shin_end
@@ -594,8 +610,10 @@ impl Leg {
         // HD rigs put a shin helper at the ankle, followed by the actual rotating foot at
         // the same pivot. The last bone at this pivot carries the toe. A knee sibling at
         // the same position as the hinge is outside this path and keeps its thigh twist.
+        // With no toe past it (a hoof), the foot is the first bone at the pivot: the skin
+        // hangs on it, and a draenei's bones after it there are bare helpers.
         let toe_i = after(ankle_i);
-        let foot_i = toe_i.unwrap_or(chain.len()) - 1;
+        let foot_i = toe_i.map_or(ankle_i, |t| t - 1);
         let ankle = piv[chain[foot_i]];
         let toe = toe_i.map_or(ankle + Vec3::NEG_Z * ankle.y, |t| piv[chain[t]]);
         let upper = piv[knee] - piv[hip];
@@ -661,7 +679,8 @@ impl Leg {
         let axis = reach.normalize_or(Vec3::NEG_Y);
         let u = self.upper.length();
         // Fold the stock helper locals into the effective shin before solving. This is just
-        // the foot's bind translation on a classic human, but includes a moving Tauren hock.
+        // the foot's bind translation on a classic human, but includes a moving Tauren or
+        // draenei hock.
         let shin_offset = self
             .shin_helpers
             .iter()
@@ -2914,6 +2933,9 @@ mod tests {
                     [[8, 15, 22, 33], [7, 14, 20, 32]],
                     [[8, 17, 24, 39], [7, 16, 22, 38]],
                     [[5, 13, 45, 45], [6, 14, 46, 46]],
+                    [[8, 16, 30, 30], [7, 15, 29, 29]],
+                    [[4, 11, 26, 26], [5, 12, 27, 27]],
+                    [[6, 15, 23, 37], [5, 14, 21, 36]],
                 ],
             ),
             (
@@ -2923,6 +2945,9 @@ mod tests {
                     [[5, 17, 30, 36], [6, 18, 31, 37]],
                     [[15, 21, 34, 44], [16, 22, 35, 45]],
                     [[5, 13, 31, 40], [6, 14, 34, 41]],
+                    [[5, 18, 38, 38], [6, 19, 39, 39]],
+                    [[5, 15, 33, 41], [7, 16, 35, 42]],
+                    [[12, 18, 33, 43], [13, 19, 34, 44]],
                 ],
             ),
         ] {
@@ -2937,6 +2962,9 @@ mod tests {
                 ("Human", "Male"),
                 ("Orc", "Male"),
                 ("Tauren", "Male"),
+                ("Draenei", "Female"),
+                ("Draenei", "Male"),
+                ("Gnome", "Male"),
             ]
             .into_iter()
             .zip(landmarks)
@@ -3800,5 +3828,137 @@ mod tests {
             }
         }
         assert_eq!(hands, 4, "both wrists and both forearms take an ER frame");
+    }
+
+    /// Leg landmarks from installed rigs' right-leg bind pivots (Bevy axes, the chain from the
+    /// first bone under the shared hip root): a draenei female's hock, which drops further than
+    /// it sweeps back, is part of the shin and her hoof the foot; an HD gnome male's hip spacer
+    /// is no thigh; the Tauren, the draenei male, the human and the plantigrade ankles nearest
+    /// either line keep their landmarks.
+    #[test]
+    fn a_high_hock_is_shin_and_a_hip_spacer_is_no_thigh() {
+        let mut p = [Vec3::ZERO; JOINTS];
+        p[J::RThigh as usize] = Vec3::new(0.1, 1.0, 0.0);
+        p[J::RCalf as usize] = Vec3::new(0.1, 0.5, 0.0);
+        p[J::RFoot as usize] = Vec3::new(0.1, 0.1, 0.0);
+        p[J::RToe0 as usize] = Vec3::new(0.1, 0.0, -0.2);
+        let rest = Pose {
+            p,
+            head_up: Vec3::Y,
+            head_fwd: Vec3::NEG_Z,
+            weapon_axes: [None; 2],
+            shield_guard: None,
+            both_hands: false,
+        };
+        // (rig, Head pivot height, chain pivots, [hip, knee, foot] and the shin helpers, as
+        // indices into the chain)
+        type Rig = (
+            &'static str,
+            f32,
+            &'static [[f32; 3]],
+            [usize; 3],
+            &'static [usize],
+        );
+        let rigs: [Rig; 7] = [
+            (
+                "wm-hd DraeneiFemale",
+                2.143,
+                &[
+                    [0.1, 1.336, -0.05],
+                    [0.153, 0.757, -0.12],
+                    [0.182, 0.482, 0.065],  // hock
+                    [0.218, 0.063, -0.057], // hoof, skinned
+                    [0.218, 0.063, -0.057], // bare helper
+                ],
+                [0, 1, 3],
+                &[2],
+            ),
+            (
+                "wm-hd GnomeMale",
+                0.752,
+                &[
+                    [0.042, 0.409, 0.029], // hip spacer
+                    [0.114, 0.324, 0.036],
+                    [0.126, 0.201, 0.025],
+                    [0.14, 0.082, 0.063],
+                    [0.139, 0.082, 0.063],
+                    [0.136, 0.023, -0.044],
+                ],
+                [1, 2, 4],
+                &[3],
+            ),
+            (
+                "wm-hd DraeneiMale",
+                2.286,
+                &[
+                    [0.167, 1.287, -0.021],
+                    [0.244, 0.718, -0.154],
+                    [0.26, 0.599, 0.115],
+                    [0.311, 0.23, -0.023],
+                    [0.304, 0.086, -0.153],
+                ],
+                [0, 1, 3],
+                &[2],
+            ),
+            (
+                "wm-hd TaurenFemale",
+                1.971,
+                &[
+                    [0.194, 1.161, 0.0],
+                    [0.223, 0.715, -0.166],
+                    [0.236, 0.514, 0.132],
+                    [0.25, 0.306, 0.054],
+                    [0.268, 0.093, -0.123],
+                ],
+                [0, 1, 3],
+                &[2],
+            ),
+            (
+                "wm-hd HumanFemale",
+                1.712,
+                &[
+                    [0.087, 1.091, -0.03],
+                    [0.087, 0.589, 0.002],
+                    [0.087, 0.089, 0.057],
+                    [0.087, 0.089, 0.057],
+                    [0.092, 0.027, -0.056],
+                ],
+                [0, 1, 3],
+                &[2],
+            ),
+            (
+                // the highest plantigrade ankle
+                "base GnomeMale",
+                0.752,
+                &[
+                    [0.112, 0.324, 0.036],
+                    [0.125, 0.2, 0.025],
+                    [0.137, 0.082, 0.063],
+                    [0.136, 0.022, -0.044],
+                ],
+                [0, 1, 2],
+                &[],
+            ),
+            (
+                // the plantigrade ankle that sweeps back furthest
+                "base DwarfFemale",
+                1.316,
+                &[
+                    [0.132, 0.721, 0.102],
+                    [0.161, 0.374, 0.033],
+                    [0.179, 0.113, 0.13],
+                    [0.176, 0.025, -0.04],
+                ],
+                [0, 1, 2],
+                &[],
+            ),
+        ];
+        for (rig, head, pivots, bones, helpers) in rigs {
+            let piv: Vec<Vec3> = pivots.iter().map(|&p| Vec3::from(p)).collect();
+            let chain: Vec<usize> = (0..piv.len()).collect();
+            let leg = Leg::build(&chain, &piv, LEGS[0], &rest, head * 0.003).expect(rig);
+            assert_eq!(leg.bones, bones, "{rig}: hip, knee and foot");
+            assert_eq!(leg.shin_helpers, helpers, "{rig}: shin helpers");
+        }
     }
 }
