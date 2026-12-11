@@ -111,7 +111,8 @@
           rwUi_stamina_scale  0.5 .. 3, every size and gap of the group (mana line, chips, meters)
           rwUi_stamina_unlock 1 while the mover is up; back to 0 at every load
         The mover: a gold box over the bar; drag it to move the bar, mouse wheel to resize
-        (Shift for fine steps), right-click to lock. /rwstamina unlock | lock | scale <n> | reset.
+        (Shift for fine steps), right-click or Escape to lock; it snaps to the screen centre and to
+        Bartender bars (Shift while dragging: free). /rwstamina unlock | lock | scale <n> | reset.
         RustWrathStamina_Unlock(on), RustWrathStamina_SetScale(n) and RustWrathStamina_Reset()
         are for the options window.
     -->
@@ -187,40 +188,100 @@
         mover:EnableMouse(true)
         mover:EnableMouseWheel(true)
         mover:RegisterForDrag("LeftButton")
+        -- The box is the bar's own size (a thin gold frame over it); the grab area reaches
+        -- GRAB units further up and down, unseen, as a thin bar is a hard target.
+        local GRAB = 8
         local fill = mover:CreateTexture(nil, "BACKGROUND")
         fill:SetAllPoints(mover)
-        fill:SetTexture(0.95, 0.75, 0.2, 0.35)
+        fill:SetTexture(0.95, 0.75, 0.2, 0.2)
+        local function edge(a, b, horizontal)
+            local t = mover:CreateTexture(nil, "BORDER")
+            t:SetTexture(0.95, 0.75, 0.2, 0.9)
+            t:SetPoint(a, mover, a, 0, 0)
+            t:SetPoint(b, mover, b, 0, 0)
+            if horizontal then t:SetHeight(1) else t:SetWidth(1) end
+        end
+        edge("TOPLEFT", "TOPRIGHT", true)
+        edge("BOTTOMLEFT", "BOTTOMRIGHT", true)
+        edge("TOPLEFT", "BOTTOMLEFT", false)
+        edge("TOPRIGHT", "BOTTOMRIGHT", false)
+        if mover.SetHitRectInsets then
+            mover:SetHitRectInsets(0, 0, -GRAB, -GRAB)
+        end
         local label = mover:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         label:SetPoint("BOTTOM", mover, "TOP", 0, 4)
         mover:Hide()
+        -- Escape locks it, as it closes a window.
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathStaminaMover")
+        end
 
         -- Put the mover over the bar as the CVars have it.
         local function seat()
             local x, y = place()
             local k = units_per_px() * scale()
-            -- A thin bar is a hard target: the box is at least 16 units tall.
-            local h = math.max(BAR_H * k, 16)
             mover:SetWidth(BAR_W * k)
-            mover:SetHeight(h)
+            mover:SetHeight(BAR_H * k)
             mover:ClearAllPoints()
-            mover:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT",
-                x * GetScreenWidth(), y * GetScreenHeight() - (h - BAR_H * k) / 2)
+            mover:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x * GetScreenWidth(),
+                y * GetScreenHeight())
             label:SetText(string.format(
-                "Stamina bar: drag to move, wheel to resize (%d%%), right-click to lock",
+                "Stamina bar: drag to move, wheel to resize (%d%%), right-click or Esc to lock",
                 math.floor(scale() * 100 + 0.5)))
         end
 
-        -- Write the mover's place back as the bar's.
+        -- Snapping, as Bartender's bars snap to one another: within SNAP units the bar's centre
+        -- or an edge lines up with the screen's centre or a shown Bartender bar's centre or
+        -- edges, and its bottom sits on, under, or level with one. Shift while dragging: free.
+        local SNAP, GAP = 10, 2
+        local BT4 = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "BagBar",
+            "MicroMenu", "PetBar", "StanceBar", "XP", "Rep", "MultiCast", "Vehicle",
+            "BlizzardArt" }
+        local function snap(cx, bottom, w, h)
+            if IsShiftKeyDown and IsShiftKeyDown() then
+                return cx, bottom
+            end
+            local bestX, dx = nil, SNAP
+            local bestY, dy = nil, SNAP
+            local function tryX(want)
+                local d = math.abs(want - cx)
+                if d < dx then bestX, dx = want, d end
+            end
+            local function tryY(want)
+                local d = math.abs(want - bottom)
+                if d < dy then bestY, dy = want, d end
+            end
+            tryX(GetScreenWidth() / 2)
+            for _, id in ipairs(BT4) do
+                local f = _G["BT4Bar" .. id]
+                if f and f.IsVisible and f:IsVisible() then
+                    local l, r, b, t = f:GetLeft(), f:GetRight(), f:GetBottom(), f:GetTop()
+                    if l and r and b and t and r > l then
+                        tryX((l + r) / 2)
+                        tryX(l + w / 2)
+                        tryX(r - w / 2)
+                        tryY(t + GAP)
+                        tryY(b - h - GAP)
+                        tryY(b)
+                        tryY(t - h)
+                        tryY((b + t) / 2 - h / 2)
+                    end
+                end
+            end
+            return bestX or cx, bestY or bottom
+        end
+
+        -- Write the mover's place back as the bar's, snapped: while dragging the bar jumps to
+        -- the line and the box follows the mouse; on letting go the box sits on the bar again.
         local function store()
             local cx = mover:GetCenter()
             local bottom = mover:GetBottom()
             if not cx or not bottom then
                 return
             end
-            local k = units_per_px() * scale()
-            local h = mover:GetHeight()
+            cx, bottom = snap(cx, bottom, mover:GetWidth(), mover:GetHeight())
             SetCVar(X, string.format("%.4f", cx / GetScreenWidth()))
-            SetCVar(Y, string.format("%.4f", (bottom + (h - BAR_H * k) / 2) / GetScreenHeight()))
+            SetCVar(Y, string.format("%.4f", bottom / GetScreenHeight()))
         end
 
         local dragging = false
@@ -270,6 +331,18 @@
                 mover:Hide()
             end
         end
+
+        -- However it goes (right-click, Escape, /rwstamina lock), hiding is locking.
+        mover:SetScript("OnHide", function()
+            if dragging then
+                mover:StopMovingOrSizing()
+                dragging = false
+                store()
+            end
+            if GetCVar(UNLOCK) ~= "0" then
+                SetCVar(UNLOCK, "0")
+            end
+        end)
 
         mover:SetScript("OnMouseUp", function(_, button)
             button = button or arg1
