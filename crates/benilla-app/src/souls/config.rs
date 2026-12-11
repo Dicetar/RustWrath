@@ -107,7 +107,7 @@ use serde::Deserialize;
 
 /// The feature switches. Each one only acts while Souls combat is on (`F10`); off, the feature
 /// leaves the stock path untouched.
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Deserialize, serde::Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct SoulsFeatures {
     pub root_motion: bool,
@@ -189,7 +189,7 @@ impl Default for SoulsFeatures {
 }
 
 /// The binds as written in the file.
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 struct BindNames {
     light: String,
@@ -513,6 +513,206 @@ pub fn load_souls_config(mut config: ResMut<SoulsConfig>) {
     config.reload();
 }
 
+/// The options window's Souls page (`assets/ui/RwOptions.xml`) asks through this CVar, which the
+/// page registers: `<n>;<section>.<key>=<value>;…`, `n` counting up so a repeat is a new ask. An
+/// empty value takes the key out of the file, back to its default.
+pub const OPTIONS_SET_CVAR: &str = "rwSoulsSet";
+/// And reads the answer here: `ok` or `error=<why>`, then `<section>.<key>=<value>` for every
+/// feature switch and bind as they stand (defaults filled in) and every `[live]` entry the file
+/// sets.
+pub const OPTIONS_NOW_CVAR: &str = "rwSoulsNow";
+
+/// The live store's names for the bridge's memory ([`crate::live`]): the last ask handled, the
+/// last answer published, and whether the answer must be built again.
+const OPTIONS_SEEN: &str = "souls.options.seen";
+const OPTIONS_SAID: &str = "souls.options.said";
+const OPTIONS_STATUS: &str = "souls.options.status";
+
+/// The options window's bridge to `souls.toml`, run each frame from a Souls dispatcher: an ask
+/// in [`OPTIONS_SET_CVAR`] is written into the file (its comments and order kept, one line per
+/// key), checked by parsing it as the startup read would, and applied at once; the file's state
+/// is published in [`OPTIONS_NOW_CVAR`]. A file that would not parse is not written, and the
+/// answer says why. Neither CVar exists until the interface registers them, so with no options
+/// window this does nothing.
+pub fn options_bridge(world: &mut World) {
+    let (ask, said) = {
+        let Some(cvars) = world.get_resource::<crate::cvars::Cvars>() else {
+            return;
+        };
+        (
+            cvars.get(OPTIONS_SET_CVAR).map(str::to_string),
+            cvars.get(OPTIONS_NOW_CVAR).map(str::to_string),
+        )
+    };
+    let mut status: Option<String> = crate::live::var(OPTIONS_STATUS, None);
+    if let Some(ask) = ask {
+        // The first sight of the row is its saved value, an ask already handled: remember it.
+        match crate::live::var::<Option<String>>(OPTIONS_SEEN, None) {
+            None => crate::live::set_var(OPTIONS_SEEN, Some(ask)),
+            Some(seen) if seen == ask => {}
+            Some(_) => {
+                crate::live::set_var(OPTIONS_SEEN, Some(ask.clone()));
+                let answer = match apply_options_ask(&ask) {
+                    Ok(config) => {
+                        if let Some(mut live) = world.get_resource_mut::<SoulsConfig>() {
+                            *live = config;
+                        }
+                        "ok".to_string()
+                    }
+                    Err(error) => {
+                        warn!("souls config: the options window's change was not saved: {error}");
+                        format!("error={}", error.replace([';', '\n', '\r'], ","))
+                    }
+                };
+                status = Some(answer);
+                crate::live::set_var(OPTIONS_STATUS, status.clone());
+            }
+        }
+    }
+    let Some(said) = said else {
+        return;
+    };
+    let changed = world.is_resource_changed::<SoulsConfig>();
+    let mut text: Option<String> = crate::live::var(OPTIONS_SAID, None);
+    if text.is_none() || changed || status.is_some() {
+        let built = options_state(status.as_deref().unwrap_or("ok"));
+        crate::live::set_var(OPTIONS_STATUS, None::<String>);
+        crate::live::set_var(OPTIONS_SAID, Some(built.clone()));
+        text = Some(built);
+    }
+    if let Some(text) = text.filter(|text| *text != said) {
+        if let Some(mut cvars) = world.get_resource_mut::<crate::cvars::Cvars>() {
+            cvars.set(OPTIONS_NOW_CVAR, &text);
+        }
+    }
+}
+
+/// Write one options-window ask into `souls.toml` and answer the configuration it makes.
+fn apply_options_ask(ask: &str) -> Result<SoulsConfig, String> {
+    let path = crate::local_state::souls_config_path().ok_or("no benilla-config folder")?;
+    let mut text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            "# Local Souls settings. Everything not set here keeps its default.\n".to_string()
+        }
+        Err(error) => return Err(format!("{} could not be read: {error}", path.display())),
+    };
+    for pair in ask.split(';').skip(1) {
+        let pair = pair.trim();
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("`{pair}` is no name=value"))?;
+        let (section, key) = name
+            .trim()
+            .split_once('.')
+            .ok_or_else(|| format!("`{name}` is no section.key"))?;
+        if !matches!(section, "features" | "binds" | "live")
+            || key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(format!("`{name}` is not a setting the page may write"));
+        }
+        let value = value.trim();
+        let literal = (!value.is_empty()).then(|| toml_literal(value));
+        text = set_toml_line(&text, section, key, literal.as_deref());
+    }
+    let config = SoulsConfig::from_text(&text)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    crate::local_state::write_atomic(&path, &text)
+        .map_err(|error| format!("{} could not be written: {error}", path.display()))?;
+    info!("souls config: the options window wrote {}", path.display());
+    Ok(config)
+}
+
+/// A value as TOML: `true`, `false` and finite numbers as they are, anything else a string.
+fn toml_literal(value: &str) -> String {
+    if value == "true" || value == "false" {
+        return value.to_string();
+    }
+    if value.parse::<f64>().is_ok_and(f64::is_finite) {
+        return value.to_string();
+    }
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `text` with `key = literal` in `[section]`: the key's line replaced where it is, else added
+/// after the section's last setting, else the section added at the end. `None` drops the line.
+/// Everything else (comments, order, other sections) stays as written.
+fn set_toml_line(text: &str, section: &str, key: &str, literal: Option<&str>) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let header = format!("[{section}]");
+    let is_key = |line: &str| {
+        let line = line.trim_start();
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let start = lines.iter().position(|line| line.trim() == header);
+    let Some(start) = start else {
+        if let Some(literal) = literal {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(header);
+            lines.push(format!("{key} = {literal}"));
+        }
+        return lines.join("\n") + "\n";
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| start + 1 + i);
+    match ((start + 1..end).find(|&i| is_key(&lines[i])), literal) {
+        (Some(i), Some(literal)) => lines[i] = format!("{key} = {literal}"),
+        (Some(i), None) => {
+            lines.remove(i);
+        }
+        (None, Some(literal)) => {
+            let last = (start + 1..end)
+                .rev()
+                .find(|&i| !lines[i].trim().is_empty())
+                .unwrap_or(start);
+            lines.insert(last + 1, format!("{key} = {literal}"));
+        }
+        (None, None) => {}
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The page's answer: `status`, then every feature switch and bind as the file makes them
+/// (defaults filled in), then the file's `[live]` entries.
+fn options_state(status: &str) -> String {
+    let text = crate::local_state::souls_config_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let file: SoulsFile = toml::from_str(&text).unwrap_or_default();
+    let mut out = vec![status.to_string()];
+    let mut put = |section: &str, table: Option<toml::Value>| {
+        if let Some(toml::Value::Table(table)) = table {
+            for (key, value) in table {
+                let value = match value {
+                    toml::Value::String(text) => text,
+                    other => other.to_string(),
+                };
+                out.push(format!("{section}.{key}={}", value.replace(';', ",")));
+            }
+        }
+    };
+    put("features", toml::Value::try_from(file.features).ok());
+    put("binds", toml::Value::try_from(file.binds).ok());
+    put(
+        "live",
+        Some(toml::Value::Table(file.live.into_iter().collect())),
+    );
+    out.join(";")
+}
+
 fn resolve(file: SoulsFile) -> Result<SoulsConfig, String> {
     let key = |what: &str, name: &str| {
         parse_key(name).ok_or_else(|| format!("binds.{what}: unknown key `{name}`"))
@@ -745,5 +945,38 @@ mod tests {
             live.live_key("absent", SoulsKey::Key(KeyCode::KeyA)),
             SoulsKey::Key(KeyCode::KeyA)
         );
+    }
+
+    /// The options window's writes keep the owner's comments and order: a key is replaced where
+    /// it stands, added after its section's last setting or in a new section, and dropped for its
+    /// default; values become TOML literals.
+    #[test]
+    fn the_options_window_edits_souls_toml_in_place() {
+        let text =
+            "# mine\n[live]\n# jiggle\nsoft_jiggle = 0.2\n\n[binds]\nlight = \"MouseLeft\"\n";
+        let out = set_toml_line(text, "live", "soft_jiggle", Some("0.5"));
+        assert_eq!(
+            out,
+            "# mine\n[live]\n# jiggle\nsoft_jiggle = 0.5\n\n[binds]\nlight = \"MouseLeft\"\n"
+        );
+        let out = set_toml_line(&out, "live", "crosshair", Some("false"));
+        assert!(
+            out.contains("soft_jiggle = 0.5\ncrosshair = false\n\n[binds]"),
+            "{out}"
+        );
+        let out = set_toml_line(&out, "features", "hud", Some("false"));
+        assert!(
+            out.ends_with("light = \"MouseLeft\"\n\n[features]\nhud = false\n"),
+            "{out}"
+        );
+        let out = set_toml_line(&out, "live", "soft_jiggle", None);
+        assert!(
+            !out.contains("soft_jiggle") && out.contains("# jiggle"),
+            "{out}"
+        );
+        assert_eq!(toml_literal("Shift+MouseLeft"), "\"Shift+MouseLeft\"");
+        assert_eq!(toml_literal("1.5"), "1.5");
+        assert_eq!(toml_literal("true"), "true");
+        assert!(SoulsConfig::from_text(&out).is_ok());
     }
 }

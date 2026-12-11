@@ -142,7 +142,8 @@ pub(crate) fn player_kit_path() -> Option<PathBuf> {
 }
 
 /// `benilla-config/combat/souls.toml`: the Souls combat feature switches and binds, hand-edited by
-/// the owner and re-read each time `F10` turns Souls combat on. Read only ([`crate::souls`]).
+/// the owner and re-read each time `F10` turns Souls combat on; the options window writes it too
+/// ([`crate::souls::config::options_bridge`]).
 pub fn souls_config_path() -> Option<PathBuf> {
     home().map(|h| h.join("combat/souls.toml"))
 }

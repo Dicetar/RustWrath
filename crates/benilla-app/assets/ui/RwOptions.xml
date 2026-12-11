@@ -22,8 +22,15 @@
           page here.
         - A change applies at once, as the stock control applies it. Closing runs every page's
           `okay`, as the stock Okay button does. There is no Cancel.
-        - Video, Sound and Key Bindings are rows that open their stock windows.
-        - A RustWrath page holds the kit's own switches.
+        - Our own pages (no stock page behind them) read and write the setting itself:
+          System: Display (resolution, window, vsync, multisampling, UI scale, gamma; the
+          latched gx* rows apply with Apply or on closing), Graphics, Sound, Key Bindings (every
+          binding, two keys each, as the stock window binds). RustWrath: the kit's switches and
+          the Gossip window's look; Souls combat (souls.toml's switches, binds and [live]
+          settings through the client's bridge, rwSoulsSet / rwSoulsNow, and the stamina bar).
+          Settings the client has no reader for are left out. The stock Video, Sound and Key
+          Bindings windows open these pages instead; each page has a "Stock window" button.
+          RustWrathOptions_AddRow(page, spec) adds another file's row.
         - Fallbacks: rwUi_stock_options = 1 keeps the stock window (at /reload).
           rwUi_stock_option_pages = 1 shows the stock pages inside this window (at once). The
           "Stock page" button swaps the shown page for its stock page for the session. An error
@@ -67,6 +74,7 @@
         local list
         local display          -- display(page), below
         local stockButton      -- the bottom row's "Stock page" button, below
+        local resetDefaults    -- puts the Defaults button back from "Sure?", below
 
         local function pages()
             local out = {}
@@ -115,7 +123,19 @@
             return (string.gsub(text, "|r", ""))
         end
 
-        local function open_stock(which)
+        -- A stock System window. Opened from a tree row (the stock pages switch on) or a page's
+        -- "Stock window" button (allow): that opening is not sent back to our page.
+        local letStock = false
+        local open_stock_now
+        local function open_stock(which, allow)
+            letStock = allow and true or false
+            local ok, err = pcall(open_stock_now, which)
+            letStock = false
+            if not ok then
+                RW.Say("Options: the stock window hit an error: " .. tostring(err))
+            end
+        end
+        open_stock_now = function(which)
             frame:Hide()
             if which == "video" and VideoOptionsFrame then
                 ShowUIPanel(VideoOptionsFrame)
@@ -613,44 +633,1145 @@
             return views[page]
         end
 
-        -- The RustWrath page: the kit's own switches.
-        local KIT = {
-            { key = "repaint", default = 1, label = "Repaint the stock windows in the kit's colours" },
-            { key = "stock_options", default = 0, label = "Use the stock options window" },
-            { key = "stock_character", default = 0, label = "Use the stock character window" },
-            { key = "stock_petbar", default = 0, label = "Use the stock pet bar" },
-            { key = "stock_option_pages", default = 0, label = "Show the stock pages in this window" },
-        }
-        local kitPage = new_view("RustWrath", "The interface kit's own switches. The first "
-            .. "four apply at /reload; the last one at once. With the stock options window "
-            .. "on, this page is gone: type /run SetCVar(\"rwUi_stock_options\", 0) and /reload.")
-        kitPage.own = true
-        for _, s in ipairs(KIT) do
-            local r = add_row(kitPage, s.label)
-            local ctl = RW.Check(r, "", function() return RW.Load(s.key, s.default) == 1 end,
-                function(want) RW.Save(s.key, want and 1 or 0) end)
-            ctl:SetPoint("RIGHT", r, "RIGHT", -14, 0)
-            function r:Refresh() ctl:Refresh() end
-            r.control = s
-            kitPage.byControl[s] = r
+        -- Our own pages -----------------------------------------------------------------------
+        --
+        -- A page that is no stock page: rows from specs, each reading and writing the real
+        -- setting itself (a CVar, a client verb, souls.toml through the Souls bridge). A spec:
+        --   kind     "check", "slider", "dropdown", "button", "header" or "note"
+        --   label    the row's text; tip: its tooltip
+        --   get()    the value; set(v) writes it
+        --   default  a value, or a function answering one, for Defaults (nil: Defaults skips it)
+        --   min, max, step, format, scale (a slider shows value * scale)
+        --   items    { value, label } list, or a function answering one (dropdown)
+        --   text, run(), action (button: its text, its click, red when true)
+        --   on()     false: the row is dim and does nothing; show(): false: no row at all
+        --   indent   pixels; tag: "apply", "restart" or "reload", shown after the label
+        -- A page may instead have build(view, page) to draw itself.
+        local ownPages = {}
+
+        local function own_act(P, fn, ...)
+            local ok, err = pcall(fn, ...)
+            if not ok then
+                RW.Say("Options: the " .. tostring(P.name) .. " page hit an error: " .. tostring(err))
+            end
+            return ok
         end
-        do
-            local r = add_row(kitPage, "Reload the interface now")
-            local btn = RW.Button(r, "Reload", "action", 120)
-            btn:SetPoint("RIGHT", r, "RIGHT", -14, 0)
-            btn:SetScript("OnClick", function()
-                if ReloadUI then
-                    ReloadUI()
+
+        local function yes(fn, fallback)
+            if not fn then
+                return fallback
+            end
+            local ok, v = pcall(fn)
+            if not ok then
+                return false
+            end
+            return v and true or false
+        end
+
+        local TAGS = { apply = "Apply", restart = "next launch", reload = "/reload" }
+
+        local function spec_label(s)
+            local text = s.label or ""
+            if s.tag then
+                text = text .. "  " .. RW.Hex("dim") .. "(" .. (TAGS[s.tag] or s.tag) .. ")|r"
+            end
+            return text
+        end
+
+        local function spec_row(v, P, s)
+            if s.kind == "header" then
+                local h = add_header(v, s.label)
+                h.spec = s
+                v.byControl[s] = h
+                return h
+            end
+            local r = add_row(v, spec_label(s), s.indent)
+            r.spec = s
+            r.control = s
+            v.byControl[s] = r
+            local function on()
+                return yes(s.on, true)
+            end
+            local function read(fallback)
+                if not s.get then
+                    return fallback
+                end
+                local ok, x = pcall(s.get)
+                if ok and x ~= nil then
+                    return x
+                end
+                return fallback
+            end
+            local function put(x)
+                if not on() then
+                    return
+                end
+                own_act(P, s.set, x)
+                v:Refresh()
+            end
+            local ctl
+            if s.kind == "check" then
+                ctl = RW.Check(r, "", function() return read(false) and true or false end, put)
+            elseif s.kind == "slider" then
+                local k = s.scale or 1
+                local step = (s.step or 1) * k
+                ctl = RW.Slider(r, {
+                    min = s.min * k, max = s.max * k, step = step, width = 150,
+                    format = s.format or slider_format(step),
+                    get = function() return (tonumber(read(s.min)) or s.min) * k end,
+                    set = function(x) put(x / k) end,
+                })
+            elseif s.kind == "dropdown" then
+                local items = s.items
+                if type(items) == "function" then
+                    items = items()
+                end
+                ctl = RW.Dropdown(r, { items = items or {}, width = 200,
+                    get = function() return read(nil) end, set = put })
+            elseif s.kind == "button" then
+                ctl = RW.Button(r, s.text or s.label, s.action and "action" or "plain", 160)
+                ctl:RegisterForClicks("AnyUp")
+                ctl:SetScript("OnClick", function(_, button)
+                    if on() then
+                        own_act(P, s.run, button or arg1)
+                        v:Refresh()
+                    end
+                end)
+                function ctl:Refresh()
+                    if s.textFn then
+                        local ok, t = pcall(s.textFn)
+                        if ok and t then
+                            ctl:SetLabel(t)
+                        end
+                    end
+                end
+            elseif s.kind == "note" then
+                r.label:SetWidth(PAGE_W - 40)
+                r.label:SetTextColor(RW.Color("dim"))
+            end
+            if ctl then
+                ctl:SetPoint("RIGHT", r, "RIGHT", -14, 0)
+                r.ctl = ctl
+            end
+            function r:Refresh()
+                if s.kind == "note" then
+                    if s.get then
+                        r.label:SetText(tostring(read("")))
+                    end
+                    return
+                end
+                local active = on()
+                r.label:SetTextColor(RW.Color(active and "text" or "dim"))
+                if ctl then
+                    ctl:SetAlpha(active and 1 or 0.45)
+                    ctl:Refresh()
+                end
+            end
+            if s.tip then
+                tooltip(r, { tooltipText = s.tip })
+            end
+            return r
+        end
+
+        local function visible(s)
+            return yes(s.show, true)
+        end
+
+        local function own_view(P)
+            if P.v then
+                return P.v
+            end
+            local ok, v = pcall(function()
+                local v = new_view(P.name, P.note)
+                v.page = P
+                if P.build then
+                    P.build(v, P)
+                else
+                    for _, s in ipairs(P.specs) do
+                        if visible(s) then
+                            spec_row(v, P, s)
+                        end
+                    end
+                end
+                return v
+            end)
+            if not ok then
+                RW.Say("Options: the " .. tostring(P.name) .. " page hit an error: " .. tostring(v))
+                v = new_view(P.name, "This page hit an error and could not be drawn: "
+                    .. tostring(v))
+            end
+            P.v = v
+            return v
+        end
+
+        local function own_page(name, note, specs)
+            local P = { own = true, name = name, note = note, specs = specs or {} }
+            function P.default()
+                for _, s in ipairs(P.specs) do
+                    if s.default ~= nil and s.set and visible(s) and yes(s.on, true) then
+                        local d = s.default
+                        if type(d) == "function" then
+                            local ok, x = pcall(d)
+                            d = ok and x or nil
+                        end
+                        if d ~= nil then
+                            own_act(P, s.set, d)
+                        end
+                    end
+                end
+            end
+            function P.refresh()
+                if P.v then
+                    P.v:Refresh()
+                end
+            end
+            table.insert(ownPages, P)
+            return P
+        end
+
+        -- CVars, read and written as they are: a row shows only when this client has the CVar.
+        local function cvar(name)
+            if not GetCVar then
+                return nil
+            end
+            local ok, v = pcall(GetCVar, name)
+            if ok then
+                return v
+            end
+            return nil
+        end
+        local function cvar_default(name)
+            if not GetCVarDefault then
+                return nil
+            end
+            local ok, v = pcall(GetCVarDefault, name)
+            if ok then
+                return v
+            end
+            return nil
+        end
+        local function setcv(name, v)
+            SetCVar(name, tostring(v))
+        end
+        -- A numeric text as one spelling ("2.000" and "2" alike), for the dropdowns.
+        local function norm(v)
+            local n = tonumber(v)
+            if n then
+                return tostring(n)
+            end
+            return v
+        end
+        local function more(s, extra)
+            for k, x in pairs(extra or {}) do
+                s[k] = x
+            end
+            return s
+        end
+        local function cv_check(name, label, tip, extra)
+            return more({ kind = "check", label = label, tip = tip, cvar = name,
+                get = function() return cvar(name) == "1" end,
+                set = function(on) setcv(name, on and "1" or "0") end,
+                default = function()
+                    local d = cvar_default(name)
+                    if d == nil then return nil end
+                    return d == "1"
+                end,
+                show = function() return cvar(name) ~= nil end }, extra)
+        end
+        local function cv_slider(name, label, min, max, step, tip, extra)
+            return more({ kind = "slider", label = label, tip = tip, cvar = name,
+                min = min, max = max, step = step,
+                get = function() return tonumber(cvar(name)) end,
+                set = function(x) setcv(name, x) end,
+                default = function() return tonumber(cvar_default(name)) end,
+                show = function() return cvar(name) ~= nil end }, extra)
+        end
+        local function cv_choice(name, label, list, tip, extra)
+            local items = {}
+            for _, pair in ipairs(list) do
+                table.insert(items, { value = norm(pair[1]), label = pair[2] })
+            end
+            return more({ kind = "dropdown", label = label, tip = tip, cvar = name, items = items,
+                get = function() return norm(cvar(name)) end,
+                set = function(x) setcv(name, x) end,
+                default = function() return norm(cvar_default(name)) end,
+                show = function() return cvar(name) ~= nil end }, extra)
+        end
+        local function stock_button(which, label)
+            return { kind = "button", label = "Open the stock " .. label .. " window",
+                text = "Stock window", run = function() open_stock(which, true) end,
+                tip = "The stock window, as a way back if a row here is wrong. Use the stock "
+                    .. "pages and windows (on the RustWrath page) keeps it." }
+        end
+
+        -- Display: the window and the screen. The gx* CVars are latched until RestartGx, as
+        -- the stock Video window's Okay does it; ours stages them and Apply (or closing this
+        -- window) restarts the display.
+        local pend = {}
+        local function staged(name)
+            if pend[name] ~= nil then
+                return pend[name]
+            end
+            return cvar(name)
+        end
+        local function stage(name, v)
+            setcv(name, v)
+            pend[name] = tostring(v)
+        end
+        local function apply_display()
+            if next(pend) == nil then
+                return
+            end
+            pend = {}
+            if RestartGx then
+                RestartGx()
+            end
+        end
+        local function gx_check(name, label, tip, extra)
+            return cv_check(name, label, tip, more({ tag = "apply",
+                get = function() return staged(name) == "1" end,
+                set = function(on) stage(name, on and "1" or "0") end }, extra))
+        end
+        local function resolutions()
+            local out = {}
+            if GetScreenResolutions then
+                for i, text in ipairs({ GetScreenResolutions() }) do
+                    table.insert(out, { value = i, label = text })
+                end
+            end
+            return out
+        end
+        local function multisample_formats()
+            local out = {}
+            if not GetMultisampleFormats then
+                return out
+            end
+            local all = { GetMultisampleFormats() }
+            for i = 1, #all, 3 do
+                local text = string.format("%d-bit colour, %d-bit depth, %dx",
+                    all[i] or 0, all[i + 1] or 0, all[i + 2] or 0)
+                if MULTISAMPLING_FORMAT_STRING then
+                    local ok, t = pcall(string.format, MULTISAMPLING_FORMAT_STRING,
+                        all[i], all[i + 1], all[i + 2])
+                    if ok then text = t end
+                end
+                table.insert(out, { value = (i + 2) / 3, label = text })
+            end
+            return out
+        end
+
+        local displayPage = own_page(DISPLAY or "Display",
+            "The window and the screen. Rows marked (Apply) take effect with the Apply button or "
+            .. "when this window closes; (next launch) at the next start of the client.", {
+            { kind = "dropdown", label = RESOLUTION or "Resolution", tag = "apply",
+                tip = "Windowed: the window's size. Full screen (borderless): the size the "
+                    .. "client draws at.",
+                items = resolutions,
+                show = function() return #resolutions() > 0 and GetCurrentResolution ~= nil end,
+                get = function()
+                    if pend.resolution then return pend.resolution end
+                    return GetCurrentResolution()
+                end,
+                set = function(i)
+                    SetScreenResolution(i)
+                    pend.resolution = i
+                end },
+            gx_check("gxWindow", WINDOWED_MODE or "Windowed mode",
+                "Off: borderless full screen on the window's monitor."),
+            gx_check("gxMaximize", WINDOWED_MAXIMIZED or "Maximized", nil, { indent = 18,
+                on = function() return staged("gxWindow") == "1" end }),
+            gx_check("gxVSync", VERTICAL_SYNC or "Vertical sync",
+                "Paces frames to the monitor's refresh rate."),
+            { kind = "button", label = "Apply the display changes", text = "Apply", action = true,
+                on = function() return next(pend) ~= nil end, run = apply_display },
+            { kind = "dropdown", label = MULTISAMPLING or "Multisampling", tag = "restart",
+                tip = "Smooths the edges of the world. The camera reads it once, at the start.",
+                items = multisample_formats,
+                show = function() return #multisample_formats() > 0 end,
+                get = function()
+                    if pend.multisample then return pend.multisample end
+                    return GetCurrentMultisampleFormat and GetCurrentMultisampleFormat()
+                end,
+                set = function(id)
+                    SetMultisampleFormat(id)
+                    pend.multisample = id
+                end },
+            { kind = "header", label = "Interface" },
+            cv_slider("uiScale", UI_SCALE or "UI scale", 0.5, 1.5, 0.01,
+                "The size of the whole interface.", { format = "%.2f" }),
+            cv_slider("gamma", GAMMA or "Gamma", 0.3, 2.5, 0.05, "Brightness of the picture.",
+                { format = "%.2f" }),
+            stock_button("video", VIDEOOPTIONS_MENU or "Video"),
+        })
+        displayPage.okay = apply_display
+
+        local function world_detail(v)
+            if SetWorldDetail then
+                SetWorldDetail(v)
+            else
+                setcv("WorldDetail", v)
+            end
+        end
+        local graphicsPage = own_page(GRAPHICS_LABEL or "Graphics",
+            "What the world draws. Each row applies at once, except texture filtering.", {
+            cv_slider("farclip", FARCLIP or "View distance", 177, 777, 10,
+                "How far the world is drawn, in yards.", { format = "%d" }),
+            { kind = "dropdown", label = "Ground clutter",
+                tip = "Grass and small plants on the ground.",
+                items = { { value = 0, label = LOW or "Low" }, { value = 1, label = "Medium" },
+                    { value = 2, label = HIGH or "High" } },
+                show = function() return GetWorldDetail ~= nil or cvar("WorldDetail") ~= nil end,
+                get = function()
+                    if GetWorldDetail then return GetWorldDetail() end
+                    return tonumber(cvar("WorldDetail"))
+                end,
+                set = world_detail, default = 1 },
+            cv_choice("weatherDensity", WEATHER_DETAIL or "Weather intensity",
+                { { 0, LOW or "Low" }, { 1, "Fair" }, { 2, "Good" }, { 3, HIGH or "High" } },
+                "Rain, snow and dust."),
+            cv_choice("spellEffectLevel", "Spell detail",
+                { { 0, LOW or "Low" }, { 1, "Medium" }, { 2, HIGH or "High" } },
+                "How many particles spells and effects emit."),
+            cv_choice("textureFilteringMode", ANISOTROPIC or "Texture filtering",
+                { { 0, "Bilinear" }, { 1, "Trilinear" }, { 2, "2x Anisotropic" },
+                    { 3, "4x Anisotropic" }, { 4, "8x Anisotropic" }, { 5, "16x Anisotropic" } },
+                "Sharpness of textures seen at an angle.", { tag = "restart" }),
+            { kind = "header", label = "Full-screen effects" },
+            cv_check("ffx", "Full-screen effects", "The switch for the two below."),
+            cv_check("ffxGlow", FULL_SCREEN_GLOW or "Full-screen glow", nil, { indent = 18,
+                on = function() return cvar("ffx") == "1" end }),
+            cv_check("ffxDeath", DEATH_EFFECT or "Death effect", nil, { indent = 18,
+                on = function() return cvar("ffx") == "1" end }),
+            stock_button("video", VIDEOOPTIONS_MENU or "Video"),
+        })
+
+        local function sound_on()
+            return cvar("Sound_EnableAllSound") ~= "0"
+        end
+        local function volume(name, label)
+            return cv_slider(name, label, 0, 1, 0.05, nil,
+                { scale = 100, format = "%d%%", on = sound_on })
+        end
+        local soundPage = own_page(SOUNDOPTIONS_MENU or "Sound",
+            "Every row applies at once.", {
+            cv_check("Sound_EnableAllSound", ENABLE_SOUND or "Enable sound"),
+            { kind = "header", label = VOLUME or "Volume" },
+            volume("Sound_MasterVolume", MASTER_VOLUME or "Master"),
+            volume("Sound_SFXVolume", SOUND_VOLUME or "Sound effects"),
+            volume("Sound_MusicVolume", MUSIC_VOLUME or "Music"),
+            volume("Sound_AmbienceVolume", AMBIENCE_VOLUME or "Ambience"),
+            { kind = "header", label = "Playback" },
+            cv_check("Sound_EnableMusic", ENABLE_MUSIC or "Music", nil, { on = sound_on }),
+            cv_check("Sound_ZoneMusicNoDelay", ENABLE_MUSIC_LOOPING or "Loop music",
+                "No silence between plays of a zone's music.", { indent = 18,
+                on = function() return sound_on() and cvar("Sound_EnableMusic") == "1" end }),
+            cv_check("Sound_EnableAmbience", ENABLE_AMBIENCE or "Ambient sounds", nil,
+                { on = sound_on }),
+            cv_check("Sound_EnableErrorSpeech", ENABLE_ERROR_SPEECH or "Error speech",
+                "Your character says why an action failed.", { on = sound_on }),
+            cv_check("Sound_EnableEmoteSounds", ENABLE_EMOTE_SOUNDS or "Emote sounds",
+                "The voice of a text emote aimed at you.", { on = sound_on }),
+            cv_check("Sound_EnableSoundWhenGameIsInBG", ENABLE_BGSOUND or "Sound in background",
+                "Keep playing while the window is not in front.", { on = sound_on }),
+            cv_check("Sound_EnableReverb", ENABLE_REVERB or "Reverb", nil, { on = sound_on }),
+            cv_check("Sound_ListenerAtCharacter", "Hear from the character",
+                "Off: sound is heard from the camera.", { on = sound_on }),
+            cv_check("SoundOutputLimiter", "Soften loud overlaps",
+                "Many sounds at once are limited instead of clipping.", { on = sound_on }),
+            stock_button("audio", SOUNDOPTIONS_MENU or "Sound"),
+        })
+
+        -- The capture of one key or mouse button, for the Key Bindings and Souls pages: while a
+        -- box is armed this frame is keyboard-enabled, so the next key reaches its OnKeyDown.
+        local capture = CreateFrame("Frame", nil, frame)
+        capture:SetAllPoints(frame)
+        capture:Hide()
+        capture:SetScript("OnKeyDown", function(_, key)
+            key = key or arg1
+            local fn = capture.fn
+            if fn then
+                local ok, err = pcall(fn, key)
+                if not ok then
+                    RW.Say("Options: the key capture hit an error: " .. tostring(err))
+                    capture:Off()
+                end
+            end
+        end)
+        function capture:On(fn, owner)
+            local before = capture.owner
+            if before and before ~= owner and before.Disarmed then
+                capture.owner = nil
+                pcall(before.Disarmed, before)
+            end
+            capture.fn, capture.owner = fn, owner
+            capture:EnableKeyboard(true)
+            capture:Show()
+        end
+        function capture:Off()
+            local owner = capture.owner
+            capture.fn, capture.owner = nil, nil
+            capture:EnableKeyboard(false)
+            capture:Hide()
+            if owner and owner.Disarmed then
+                pcall(owner.Disarmed, owner)
+            end
+        end
+
+        local MODIFIER = { LSHIFT = true, RSHIFT = true, LCTRL = true, RCTRL = true, LALT = true,
+            RALT = true, SHIFT = true, CTRL = true, ALT = true, UNKNOWN = true }
+        local MOUSE = { LeftButton = "BUTTON1", RightButton = "BUTTON2",
+            MiddleButton = "BUTTON3" }
+
+        -- Key Bindings: every binding the game lists, two boxes each, as the stock window has.
+        local keysPage = own_page(KEY_BINDINGS or "Key Bindings",
+            "Click a box, then press a key or a mouse button (middle, 4, 5, ...). Escape "
+            .. "cancels; right-click a box to clear it. Each change is saved at once.", {})
+        keysPage.confirmDefault = true
+        local function text_of(name, prefix)
+            if GetBindingText then
+                local ok, t = pcall(GetBindingText, name, prefix)
+                if ok and t and t ~= "" then
+                    return t
+                end
+            end
+            if prefix == "KEY_" then
+                local parts = {}
+                for part in string.gmatch(name, "[^%-]+") do
+                    table.insert(parts, _G["KEY_" .. part] or part)
+                end
+                if string.sub(name, -1) == "-" then
+                    table.insert(parts, "-")
+                end
+                return table.concat(parts, "-")
+            end
+            return _G[prefix .. name] or name
+        end
+        local function save_bindings()
+            if SaveBindings and GetCurrentBindingSet then
+                SaveBindings(GetCurrentBindingSet())
+            end
+        end
+        function keysPage.default()
+            local set = GetCurrentBindingSet and GetCurrentBindingSet() or 1
+            LoadBindings(0)
+            SaveBindings(set == 2 and 2 or 1)
+        end
+        keysPage.build = function(v)
+            v.area:ClearAllPoints()
+            v.area:SetPoint("TOPLEFT", v, "TOPLEFT", 8, -100)
+            v.area:SetPoint("BOTTOMRIGHT", v, "BOTTOMRIGHT", -8, 8)
+            local status = RW.Text(v, "label", "")
+            status:SetPoint("TOPLEFT", v, "TOPLEFT", 16, -78)
+            status:SetWidth(PAGE_W - 260)
+            status:SetJustifyH("LEFT")
+            local armed = nil
+            local offConfirm = nil
+            local list
+
+            local charTick = RW.Check(v, CHARACTER_SPECIFIC_KEYBINDINGS or "Character specific",
+                function() return GetCurrentBindingSet and GetCurrentBindingSet() == 2 end,
+                function(on)
+                    local now = GetTime and GetTime() or 0
+                    if on then
+                        SaveBindings(2)
+                        status:SetText("These bindings are now this character's own.")
+                    elseif offConfirm and now <= offConfirm then
+                        offConfirm = nil
+                        LoadBindings(1)
+                        SaveBindings(1)
+                        status:SetText("This character uses the account's bindings again.")
+                    else
+                        offConfirm = now + 5
+                        status:SetText("Click again within 5 seconds: this character's own "
+                            .. "bindings are deleted and the account's are used.")
+                    end
+                    v:Refresh()
+                end)
+            charTick:SetPoint("TOPRIGHT", v, "TOPRIGHT", -16 - (charTick:GetWidth() or 0), -74)
+
+            local function load()
+                local items = {}
+                local n = GetNumBindings and GetNumBindings() or 0
+                for i = 1, n do
+                    local cmd, k1, k2 = GetBinding(i)
+                    if cmd then
+                        if string.sub(cmd, 1, 6) == "HEADER" then
+                            table.insert(items, { header = true, cmd = cmd,
+                                label = _G["BINDING_" .. cmd] or cmd })
+                        else
+                            table.insert(items, { cmd = cmd, k1 = k1, k2 = k2,
+                                label = text_of(cmd, "BINDING_NAME_") })
+                        end
+                    end
+                end
+                return items
+            end
+
+            local function chord(key)
+                if IsShiftKeyDown and IsShiftKeyDown() then key = "SHIFT-" .. key end
+                if IsControlKeyDown and IsControlKeyDown() then key = "CTRL-" .. key end
+                if IsAltKeyDown and IsAltKeyDown() then key = "ALT-" .. key end
+                return key
+            end
+
+            -- As the stock window binds (Blizzard_BindingUI.lua): the command's keys come off,
+            -- the key comes off whatever held it, then the command takes it in the armed box
+            -- and keeps its other key.
+            local function bind(key)
+                local cmd, slot = armed.cmd, armed.slot
+                local k1, k2 = GetBindingKey(cmd)
+                if k1 then SetBinding(k1, nil) end
+                if k2 then SetBinding(k2, nil) end
+                local msg = KEY_BOUND or "Key bound."
+                local old = GetBindingAction(key)
+                if old and old ~= "" and old ~= cmd then
+                    local o1, o2 = GetBindingKey(old)
+                    if (not o1 or o1 == key) and (not o2 or o2 == key) then
+                        msg = string.format(KEY_UNBOUND_ERROR or "%s is now unbound!",
+                            text_of(old, "BINDING_NAME_"))
+                    end
+                end
+                SetBinding(key, nil)
+                local ok
+                if slot == 1 then
+                    ok = SetBinding(key, cmd)
+                    if k2 and k2 ~= key then SetBinding(k2, cmd) end
+                else
+                    if k1 and k1 ~= key then SetBinding(k1, cmd) end
+                    ok = SetBinding(key, cmd)
+                end
+                if not ok then
+                    local back = slot == 1 and k1 or k2
+                    if back then SetBinding(back, cmd) end
+                    msg = KEYBINDINGFRAME_MOUSEWHEEL_ERROR or "That key cannot be bound."
+                end
+                save_bindings()
+                status:SetText(msg)
+            end
+
+            local owner = {}
+            function owner:Disarmed()
+                armed = nil
+                if list then list:Refresh() end
+            end
+            local function arm(item, slot)
+                armed = { cmd = item.cmd, slot = slot }
+                status:SetText(string.format(BIND_KEY_TO_COMMAND or "Press a key for %s",
+                    item.label))
+                capture:On(function(key)
+                    if key == "ESCAPE" then
+                        status:SetText("")
+                        capture:Off()
+                        return
+                    end
+                    if MODIFIER[key] then
+                        return
+                    end
+                    bind(chord(key))
+                    capture:Off()
+                    v:Refresh()
+                end, owner)
+                list:Refresh()
+            end
+
+            local function click(b, button)
+                button = button or arg1 or "LeftButton"
+                local item = b.item
+                if not item then return end
+                if armed then
+                    if button == "LeftButton" or button == "RightButton" then
+                        if armed.cmd == item.cmd and armed.slot == b.slot then
+                            status:SetText("")
+                            capture:Off()
+                        else
+                            arm(item, b.slot)
+                        end
+                        return
+                    end
+                    bind(chord(MOUSE[button] or string.upper(button)))
+                    capture:Off()
+                    v:Refresh()
+                    return
+                end
+                if button == "RightButton" then
+                    local k = b.slot == 1 and item.k1 or item.k2
+                    if k then
+                        SetBinding(k, nil)
+                        save_bindings()
+                        status:SetText(text_of(k, "KEY_") .. " cleared.")
+                    end
+                    v:Refresh()
+                    return
+                end
+                arm(item, b.slot)
+            end
+
+            local function key_box(r, slot)
+                local b = RW.Button(r, "", "plain", 130)
+                b.slot = slot
+                b:RegisterForClicks("AnyUp")
+                b:SetScript("OnClick", function(self, button) click(self, button) end)
+                return b
+            end
+
+            list = RW.List(v.area, {
+                rowHeight = 24,
+                height = PAGE_H - 108,
+                render = function(r, item)
+                    if not r.k1 then
+                        r.k1, r.k2 = key_box(r, 1), key_box(r, 2)
+                        r.k2:SetPoint("RIGHT", r, "RIGHT", -4, 0)
+                        r.k1:SetPoint("RIGHT", r.k2, "LEFT", -6, 0)
+                        r.text:ClearAllPoints()
+                        r.text:SetPoint("LEFT", r, "LEFT", 6, 0)
+                        r.text:SetPoint("RIGHT", r.k1, "LEFT", -6, 0)
+                    end
+                    r.k1.item, r.k2.item = item, item
+                    if item.header then
+                        r.text:SetText(RW.Hex("cream") .. item.label .. "|r")
+                        r.k1:Hide()
+                        r.k2:Hide()
+                        return
+                    end
+                    r.text:SetText("   " .. item.label)
+                    for slot, b in ipairs({ r.k1, r.k2 }) do
+                        local k = slot == 1 and item.k1 or item.k2
+                        local text
+                        if armed and armed.cmd == item.cmd and armed.slot == slot then
+                            text = RW.Hex("gold") .. "> press a key <|r"
+                        elseif k then
+                            text = text_of(k, "KEY_")
+                        else
+                            text = RW.Hex("dim") .. (NOT_BOUND or "Not bound") .. "|r"
+                        end
+                        b:SetLabel(text)
+                        b:Show()
+                    end
+                end,
+            })
+            list:SetPoint("TOPLEFT", v.area, "TOPLEFT", 0, 0)
+            list:SetPoint("BOTTOMRIGHT", v.area, "BOTTOMRIGHT", 0, 0)
+
+            function v:Refresh()
+                list:SetItems(load())
+                charTick:Refresh()
+            end
+            function v:flashItem(cmd)
+                for i, item in ipairs(list.shown) do
+                    if item.cmd == cmd then
+                        list.selected = item
+                        list:ScrollTo(math.max(1, i - 3))
+                        return true
+                    end
+                end
+                return false
+            end
+            v:SetScript("OnHide", function()
+                if capture.owner == owner then
+                    capture:Off()
                 end
             end)
         end
-        function kitPage.default()
-            for _, s in ipairs(KIT) do
-                RW.Save(s.key, s.default)
+
+        -- Souls combat: souls.toml, through the client's bridge (souls/config.rs
+        -- options_bridge): this page writes rwSoulsSet ("<n>;section.key=value;..."), the
+        -- client writes the file, applies it at once and answers in rwSoulsNow ("ok" or
+        -- "error=...", then every feature, bind and [live] entry). Without the bridge (an
+        -- older client build) the rows are dim and the page says so.
+        local SOULS_SET, SOULS_NOW = "rwSoulsSet", "rwSoulsNow"
+        if RegisterCVar then
+            pcall(RegisterCVar, SOULS_SET, "")
+            pcall(RegisterCVar, SOULS_NOW, "")
+        end
+        local souls = { raw = false, now = nil, status = nil, local_ = {}, queue = {} }
+        local function souls_now()
+            local raw = cvar(SOULS_NOW)
+            if raw ~= souls.raw then
+                souls.raw = raw
+                local now, status = {}, nil
+                for part in string.gmatch(raw or "", "[^;]+") do
+                    local k, x = string.match(part, "^(%l+%.[%w_]+)=(.*)$")
+                    if k then
+                        now[k] = x
+                    elseif not status then
+                        status = part
+                    end
+                end
+                souls.now = (raw and raw ~= "") and now or nil
+                souls.status = status
+                souls.local_ = {}
+            end
+            return souls.now
+        end
+        local function souls_get(key)
+            local now = souls_now()
+            if souls.local_[key] ~= nil then
+                return souls.local_[key]
+            end
+            return now and now[key]
+        end
+        -- Asks made in one frame go out together, once a frame, so the client sees every one.
+        local soulsFlush = CreateFrame("Frame", nil, UIParent)
+        soulsFlush:Hide()
+        soulsFlush:SetScript("OnUpdate", function()
+            soulsFlush:Hide()
+            if #souls.queue == 0 then
+                return
+            end
+            local n = (tonumber(string.match(cvar(SOULS_SET) or "", "^(%d+)")) or 0) + 1
+            SetCVar(SOULS_SET, n .. ";" .. table.concat(souls.queue, ";"))
+            souls.queue = {}
+        end)
+        local function souls_put(key, value)
+            souls.local_[key] = value
+            table.insert(souls.queue, key .. "=" .. (value or ""))
+            soulsFlush:Show()
+        end
+        local function bridged()
+            return souls_now() ~= nil
+        end
+        local function souls_flag(section, name, label, default, tip, extra)
+            local key = section .. "." .. name
+            return more({ kind = "check", label = label, tip = tip, on = bridged,
+                get = function()
+                    local x = souls_get(key)
+                    if x == nil or x == "" then return default end
+                    return x == "true"
+                end,
+                set = function(on) souls_put(key, on and "true" or "false") end,
+                soulsKey = key, soulsDefault = section == "features" and tostring(default) or "",
+            }, extra)
+        end
+        local function souls_number(name, label, default, min, max, step, tip, extra)
+            local key = "live." .. name
+            return more({ kind = "slider", label = label, tip = tip, on = bridged,
+                min = min, max = max, step = step,
+                get = function() return tonumber(souls_get(key)) or default end,
+                set = function(x) souls_put(key, string.format("%.3g", x)) end,
+                soulsKey = key, soulsDefault = "",
+            }, extra)
+        end
+
+        -- Souls key names (souls/config.rs parse_key) from the game's key names.
+        local SOULS_KEYS = { SPACE = "Space", TAB = "Tab", ["`"] = "Backquote",
+            ESCAPE = "Escape", ENTER = "Enter", UP = "Up", DOWN = "Down", LEFT = "Left",
+            RIGHT = "Right", LSHIFT = "LeftShift", RSHIFT = "RightShift", LCTRL = "LeftCtrl",
+            RCTRL = "RightCtrl", LALT = "LeftAlt", RALT = "RightAlt", CAPSLOCK = "CapsLock",
+            LeftButton = "MouseLeft", RightButton = "MouseRight", MiddleButton = "MouseMiddle",
+            Button4 = "Mouse4", Button5 = "Mouse5" }
+        local function souls_key_name(key)
+            if SOULS_KEYS[key] then
+                return SOULS_KEYS[key]
+            end
+            if string.match(key, "^[A-Z0-9]$") or (string.match(key, "^F%d%d?$") and key ~= "F10") then
+                return key
+            end
+            return nil
+        end
+        -- kind: "bind" (any key, Shift+ allowed), "key" (any key) or "keyboard" (no mouse).
+        local soulsStatus = nil
+        local soulsPage
+        local function souls_bind(section, name, label, default, kind, tip)
+            local key = section .. "." .. name
+            local s = { kind = "button", label = label, tip = tip, on = bridged,
+                soulsKey = key, soulsDefault = "" }
+            local armedHere = false
+            local owner = {}
+            function owner:Disarmed()
+                armedHere = false
+                if soulsPage and soulsPage.v then soulsPage.v:Refresh() end
+            end
+            local function take(raw)
+                local nameOf = souls_key_name(raw)
+                local isMouse = string.sub(nameOf or "", 1, 5) == "Mouse"
+                if not nameOf or (kind == "keyboard" and isMouse) then
+                    soulsStatus = "That key cannot be this bind."
+                    return
+                end
+                if kind == "bind" and IsShiftKeyDown and IsShiftKeyDown()
+                    and raw ~= "LSHIFT" and raw ~= "RSHIFT" then
+                    nameOf = "Shift+" .. nameOf
+                end
+                souls_put(key, nameOf)
+                soulsStatus = nil
+            end
+            s.textFn = function()
+                if armedHere then
+                    return RW.Hex("gold") .. "> press <|r"
+                end
+                local x = souls_get(key)
+                if x == nil or x == "" then x = default end
+                return x
+            end
+            s.run = function(button)
+                button = button or "LeftButton"
+                if armedHere then
+                    take(button)
+                    capture:Off()
+                    return
+                end
+                if button == "RightButton" then
+                    souls_put(key, "")
+                    return
+                end
+                armedHere = true
+                soulsStatus = "Press the key for " .. label .. " (or click the box with a mouse "
+                    .. "button). Escape cancels; right-click a box for its default."
+                capture:On(function(raw)
+                    if raw == "ESCAPE" then
+                        soulsStatus = nil
+                        capture:Off()
+                        return
+                    end
+                    if (raw == "LSHIFT" or raw == "RSHIFT") and kind == "bind" then
+                        return -- held for a Shift+ chord; a Shift bind of its own is "key" kind
+                    end
+                    take(raw)
+                    capture:Off()
+                end, owner)
+            end
+            return s
+        end
+
+        soulsPage = own_page("Souls combat",
+            "Elden Ring-style combat (F10). Saved in benilla-config/combat/souls.toml and applied "
+            .. "at once; each switch acts only while Souls combat is on.", {
+            { kind = "note", get = function()
+                if not bridged() then
+                    return RW.Hex("red") .. "No answer from the client: this client build has no "
+                        .. "Souls bridge yet. Restart the client after the next build.|r"
+                end
+                if soulsStatus then
+                    return RW.Hex("gold") .. soulsStatus .. "|r"
+                end
+                local st = souls.status or "ok"
+                if string.sub(st, 1, 6) == "error=" then
+                    return RW.Hex("red") .. "Not saved: " .. string.sub(st, 7) .. "|r"
+                end
+                return "Right-click a key box for its default."
+            end },
+            { kind = "header", label = "Stamina bar",
+                show = function() return RustWrathStamina_SetScale ~= nil end },
+            { kind = "button", label = "Move the stamina bar", text = "Move",
+                show = function() return RustWrathStamina_Unlock ~= nil end,
+                tip = "Shows a gold box over the bar: drag it to move the bar, wheel to resize, "
+                    .. "right-click it to lock.",
+                run = function()
+                    frame:Hide()
+                    RustWrathStamina_Unlock(true)
+                end },
+            { kind = "slider", label = "Stamina bar size", min = 0.5, max = 3, step = 0.05,
+                format = "%.2f", show = function() return RustWrathStamina_SetScale ~= nil end,
+                get = function() return tonumber(cvar("rwUi_stamina_scale")) or 1 end,
+                set = function(x) RustWrathStamina_SetScale(x) end, default = 1 },
+            { kind = "button", label = "Put the stamina bar back", text = "Reset",
+                show = function() return RustWrathStamina_Reset ~= nil end,
+                run = function() RustWrathStamina_Reset() end },
+            { kind = "header", label = "Attacks" },
+            souls_flag("features", "heavy", "Heavy attacks", true),
+            souls_flag("features", "charge", "Charged heavy attacks", true,
+                "Holding heavy charges it; letting go early swings uncharged."),
+            souls_flag("features", "running_attacks", "Running attacks", true),
+            souls_flag("features", "jump_attacks", "Jump attacks", true),
+            souls_flag("features", "left_hand", "Left-hand chain", true),
+            souls_flag("features", "two_hand", "Two-handing (grip key)", true),
+            souls_flag("features", "hits", "Blade hits", true,
+                "The kit's hit windows test the blade's reach against enemies."),
+            souls_flag("features", "hit_stop", "Hit stop", true,
+                "A landed hit freezes the action briefly."),
+            souls_number("hit_stop_scale", "Hit stop length", 1, 0, 3, 0.1, nil, { indent = 18 }),
+            souls_flag("features", "hit_shake", "Camera jolt on hits", false, nil,
+                { indent = 18 }),
+            souls_flag("features", "engage_on_hit", "A hit starts stock melee", true,
+                "Without the server script, a landed hit starts the server's own swing."),
+            souls_flag("live", "target_on_hit", "Struck enemies become the target", true,
+                "With no lock-on, the nearest unit a strike of yours hit becomes the target."),
+            { kind = "header", label = "Defence" },
+            souls_flag("features", "guard", "Guard", true),
+            souls_flag("features", "guard_counter", "Guard counter", true),
+            souls_number("guard_counter_seconds", "Guard counter window (seconds)", 1, 0.2, 3,
+                0.1, nil, { indent = 18 }),
+            souls_flag("features", "parry", "Parry", true),
+            souls_flag("features", "iframes", "Dodge invincibility", true),
+            souls_flag("features", "poise", "Poise and hyperarmor", true),
+            souls_flag("features", "enemy_strikes", "Judge enemy strikes", true,
+                "The server's telegraphed strikes can be dodged, guarded or parried."),
+            souls_flag("features", "enemy_projectiles", "Judge enemy projectiles", true),
+            { kind = "header", label = "Movement" },
+            souls_flag("features", "root_motion", "Actions move the body", true),
+            souls_flag("features", "turn_lock", "Hold the facing during attacks", true),
+            souls_flag("features", "turn_rate", "Attack turn-rate limits", true),
+            souls_flag("features", "sprint", "Sprint (hold dodge while moving)", true),
+            souls_flag("features", "crouch", "Crouch", true),
+            souls_flag("live", "crouch_swings", "Swings keep the crouch", true, nil,
+                { indent = 18 }),
+            souls_flag("features", "stealth_moves", "Sprint and roll keep the crouch", true),
+            souls_flag("features", "mount_moves", "Mount sprint and double jump", true),
+            souls_flag("live", "sprint_hold", "Mounted: hold to sprint (off: toggle)", false),
+            souls_flag("features", "unit_collision", "Enemies are solid", true),
+            { kind = "header", label = "Lock-on and camera" },
+            souls_flag("features", "lock_on", "Lock-on", true),
+            souls_flag("features", "lock_targets", "Lock-on is the WoW target", true),
+            souls_flag("features", "er_controls", "Elden Ring controls", true,
+                "The mouse orbits with the cursor hidden; the cursor key brings it up."),
+            souls_flag("features", "free_camera", "Free camera", true,
+                "Movement is camera-relative and the body faces where it runs."),
+            { kind = "header", label = "Ranged" },
+            souls_flag("features", "ranged", "Ranged stance", true),
+            souls_flag("live", "crosshair", "Crosshair", true),
+            souls_flag("live", "aim_hold", "Aim only while guard is held", true),
+            souls_flag("live", "ranged_lock_steers", "Lock-on turns you in the ranged stance",
+                false),
+            souls_number("shot_range", "Shot range (yards)", 70, 20, 120, 5),
+            souls_number("aim_assist", "Aim assist (degrees)", 0, 0, 20, 1),
+            souls_number("full_draw_seconds", "Full draw (seconds)", 1, 0.3, 3, 0.1),
+            souls_flag("live", "arrows_stick", "Arrows stick in what they hit", true),
+            souls_number("arrows_stuck", "Stuck arrows kept", 40, 0, 100, 5, nil,
+                { indent = 18 }),
+            souls_number("arrow_stuck_seconds", "Stuck arrows last (seconds)", 300, 0, 600, 30,
+                nil, { indent = 18 }),
+            { kind = "header", label = "Look and server" },
+            souls_flag("features", "hud", "Stamina bar, mode chip and lock-on marker", true),
+            souls_flag("features", "retarget", "Elden Ring animations on your character", true),
+            souls_flag("features", "retarget_locomotion", "Elden Ring idle, walk and run", true,
+                nil, { indent = 18 }),
+            souls_flag("live", "er_fx", "Elden Ring effects", true),
+            souls_flag("live", "er_fx_lights", "Their lights", true, nil, { indent = 18 }),
+            souls_flag("live", "soft_body", "Soft body motion", true),
+            souls_number("soft_jiggle", "Soft body swing", 1, 0, 4, 0.1, nil, { indent = 18 }),
+            souls_flag("features", "server", "Talk to the server script", true),
+            souls_flag("live", "stamina_follows_server", "Stamina follows the server", true),
+            { kind = "header", label = "Keys" },
+            souls_bind("binds", "light", "Light attack", "MouseLeft", "bind"),
+            souls_bind("binds", "heavy", "Heavy attack", "Shift+MouseLeft", "bind"),
+            souls_bind("binds", "dodge", "Dodge (hold: sprint)", "Space", "bind"),
+            souls_bind("binds", "guard", "Guard", "MouseRight", "bind"),
+            souls_bind("binds", "parry", "Parry", "Shift+MouseRight", "bind"),
+            souls_bind("binds", "left", "Left-hand chain", "Mouse5", "bind"),
+            souls_bind("binds", "lock_on", "Lock-on", "Q", "bind"),
+            souls_bind("binds", "lock_on_alt", "Lock-on (second key)", "MouseMiddle", "bind"),
+            souls_bind("binds", "crouch", "Crouch", "X", "bind"),
+            souls_bind("binds", "grip", "Grip (one hand / both)", "G", "bind"),
+            souls_bind("binds", "ranged", "Ranged stance", "V", "bind"),
+            souls_bind("live", "skill", "Weapon skill", "Mouse4", "key"),
+            souls_bind("live", "spell_cycle_key", "Next spell", "T", "key"),
+            souls_bind("live", "sprint_key", "Mounted sprint toggle", "Mouse5", "key"),
+            souls_bind("binds", "jump", "Jump", "F", "keyboard"),
+            souls_bind("binds", "interact", "Interact", "E", "key"),
+            souls_bind("binds", "use_item", "Use the quick item", "R", "keyboard"),
+            souls_bind("binds", "walk", "Walk (hold)", "LeftAlt", "keyboard"),
+            souls_bind("binds", "cursor", "Cursor", "LeftCtrl", "keyboard"),
+            souls_bind("binds", "grip_right", "Grip chord, right hand", "MouseRight", "key"),
+            souls_bind("binds", "grip_left", "Grip chord, left hand", "MouseLeft", "key"),
+            souls_bind("binds", "cam_up", "Camera framing up", "Up", "key"),
+            souls_bind("binds", "cam_down", "Camera framing down", "Down", "key"),
+            souls_bind("binds", "cam_left", "Camera framing left", "Left", "key"),
+            souls_bind("binds", "cam_right", "Camera framing right", "Right", "key"),
+            souls_bind("binds", "pose_dump", "Pose dump (debug)", "F9", "key"),
+        })
+        -- Defaults: every switch, bind and [live] setting the page shows, back to its default
+        -- in one ask (binds and [live] settings leave the file; switches are written).
+        function soulsPage.default()
+            for _, s in ipairs(soulsPage.specs) do
+                if s.soulsKey then
+                    souls_put(s.soulsKey, s.soulsDefault)
+                end
+            end
+            if RustWrathStamina_Reset then
+                RustWrathStamina_Reset()
             end
         end
-        function kitPage.refresh()
-            kitPage:Refresh()
+        -- While the page shows, follow the client's answer.
+        local soulsBuild = function(v, P)
+            for _, s in ipairs(P.specs) do
+                if visible(s) then
+                    spec_row(v, P, s)
+                end
+            end
+            local poll = CreateFrame("Frame", nil, v)
+            local wait = 0
+            poll:SetScript("OnUpdate", function(_, elapsed)
+                wait = wait - (elapsed or arg1 or 0)
+                if wait > 0 then
+                    return
+                end
+                wait = 0.25
+                local before = souls.raw
+                souls_now()
+                if souls.raw ~= before then
+                    v:Refresh()
+                end
+            end)
+            v:SetScript("OnHide", function()
+                if capture.owner and capture.fn then
+                    capture:Off()
+                end
+            end)
+        end
+        soulsPage.build = soulsBuild
+
+        -- RustWrath: the interface kit's switches and RustWrath's own windows' looks.
+        local function kit_switch(key, default, label, tag, tip)
+            return { kind = "check", label = label, tag = tag, tip = tip, default = default == 1,
+                get = function() return RW.Load(key, default) == 1 end,
+                set = function(on) RW.Save(key, on and 1 or 0) end }
+        end
+        local function gossip(i)
+            if not RustWrathGossip_Look then
+                return nil
+            end
+            return (select(i, RustWrathGossip_Look()))
+        end
+        local kitPage = own_page("RustWrath",
+            "The interface kit's switches and RustWrath's own windows. With the stock options "
+            .. "window on, this page is gone: type /run SetCVar(\"rwUi_stock_options\", 0) and "
+            .. "/reload.", {
+            kit_switch("repaint", 1, "Repaint the stock windows in the kit's colours", "reload"),
+            kit_switch("stock_options", 0, "Use the stock options window", "reload"),
+            kit_switch("stock_character", 0, "Use the stock character window", "reload"),
+            kit_switch("stock_petbar", 0, "Use the stock pet bar", "reload"),
+            kit_switch("stock_option_pages", 0, "Use the stock pages and windows here",
+                nil, "The stock Gameplay pages in this window, and the stock Video, Sound and "
+                    .. "Key Bindings windows instead of this window's pages."),
+            { kind = "header", label = "Gossip window",
+                show = function() return RustWrathGossip_Look ~= nil end },
+            { kind = "slider", label = "Text size", min = 11, max = 20, step = 1,
+                show = function() return RustWrathGossip_Look ~= nil end,
+                get = function() return gossip(1) end,
+                set = function(x) RustWrathGossip_SetFont(x) end, default = 14 },
+            { kind = "check", label = "Roomy rows",
+                show = function() return RustWrathGossip_Look ~= nil end,
+                get = function() return gossip(2) end,
+                set = function(on) RustWrathGossip_SetRoomy(on) end, default = true },
+            { kind = "slider", label = "Height", min = 320, max = 1000, step = 10,
+                show = function() return RustWrathGossip_Look ~= nil end,
+                get = function() return gossip(3) end,
+                set = function(x) RustWrathGossip_SetHeight(x) end, default = 512 },
+            { kind = "header", label = "Interface" },
+            { kind = "button", label = "Reload the interface now", text = "Reload",
+                action = true, run = function() if ReloadUI then ReloadUI() end end },
+        })
+
+        -- Another file's row on one of our pages (the stamina bar session's seam, and any
+        -- later one): page is a page's name; spec as above. A page that does not exist yet is
+        -- made under RustWrath.
+        function RustWrathOptions_AddRow(pageName, spec)
+            local P
+            for _, p in ipairs(ownPages) do
+                if p.name == pageName then
+                    P = p
+                end
+            end
+            if not P then
+                P = own_page(pageName, "")
+                P.extra = true
+            end
+            table.insert(P.specs, spec)
+            if P.v then
+                P.v:Hide()
+                P.v = nil
+            end
+            return true
         end
 
         -- The tree and the search index -----------------------------------------------------
@@ -674,11 +1795,23 @@
             group("Gameplay", INTERFACEOPTIONS_FRAMECATEGORIES)
             group("AddOns", INTERFACEOPTIONS_ADDONCATEGORIES)
             table.insert(tree, { header = "RustWrath" })
-            table.insert(tree, { page = kitPage, label = "RustWrath" })
+            table.insert(tree, { page = kitPage, label = kitPage.name })
+            table.insert(tree, { page = soulsPage, label = soulsPage.name })
+            for _, P in ipairs(ownPages) do
+                if P.extra then
+                    table.insert(tree, { page = P, label = P.name })
+                end
+            end
             table.insert(tree, { header = "System" })
-            table.insert(tree, { action = "video", label = VIDEOOPTIONS_MENU or "Video" })
-            table.insert(tree, { action = "audio", label = SOUNDOPTIONS_MENU or "Sound" })
-            table.insert(tree, { action = "keys", label = KEY_BINDINGS or "Key Bindings" })
+            if RW.Load("stock_option_pages", 0) == 1 then
+                table.insert(tree, { action = "video", label = VIDEOOPTIONS_MENU or "Video" })
+                table.insert(tree, { action = "audio", label = SOUNDOPTIONS_MENU or "Sound" })
+                table.insert(tree, { action = "keys", label = KEY_BINDINGS or "Key Bindings" })
+            else
+                for _, P in ipairs({ displayPage, graphicsPage, soundPage, keysPage }) do
+                    table.insert(tree, { page = P, label = P.name })
+                end
+            end
             for _, p in ipairs(pages()) do
                 table.insert(index, { page = p, label = page_name(p), found = true })
                 if type(p.controls) == "table" then
@@ -698,9 +1831,23 @@
                     end
                 end
             end
-            table.insert(index, { page = kitPage, label = "RustWrath", found = true })
-            for _, s in ipairs(KIT) do
-                table.insert(index, { page = kitPage, control = s, label = s.label, found = true })
+            for _, P in ipairs(ownPages) do
+                table.insert(index, { page = P, label = P.name, found = true })
+                for _, s in ipairs(P.specs) do
+                    if s.label and s.kind ~= "note" and visible(s) then
+                        table.insert(index, { page = P, control = s, label = strip(s.label),
+                            found = true })
+                    end
+                end
+            end
+            -- Every binding, found on the Key Bindings page.
+            local n = GetNumBindings and GetNumBindings() or 0
+            for i = 1, n do
+                local cmd = GetBinding(i)
+                if cmd and string.sub(cmd, 1, 7) ~= "HEADER_" then
+                    table.insert(index, { page = keysPage, control = cmd,
+                        label = strip(text_of(cmd, "BINDING_NAME_")), found = true })
+                end
             end
         end
 
@@ -738,6 +1885,10 @@
 
         -- Mark a found control: its row on our page (scrolled into view), else the control.
         local function flash(control)
+            if view and view.flashItem then
+                view:flashItem(control)
+                return
+            end
             local target = control
             local row = view and view.byControl[control]
             if row then
@@ -757,7 +1908,11 @@
         end
 
         display = function(page)
-            if view and view ~= page then
+            capture:Off()
+            if resetDefaults then
+                resetDefaults()
+            end
+            if view then
                 view:Hide()
             end
             view = nil
@@ -766,7 +1921,13 @@
             end
             mark:Hide()
             shown = page
-            local v = page.own and page or view_for(page)
+            local v
+            if page.own then
+                v = own_view(page)
+                pcall(v.Refresh, v)
+            else
+                v = view_for(page)
+            end
             if v then
                 if not page.own then
                     page:Hide()
@@ -840,7 +2001,7 @@
                     list.selected = nil
                     list:Refresh()
                 elseif item.action then
-                    open_stock(item.action)
+                    open_stock(item.action, true)
                 elseif item.page then
                     RW.Guard("Options", nil, display, item.page)
                     if item.control then
@@ -871,9 +2032,25 @@
 
         local defaults = RW.Button(content, DEFAULTS or "Defaults", "plain", 110)
         defaults:SetPoint("RIGHT", close, "LEFT", -8, 0)
+        -- A page that resets much at once (every binding) asks first: a second click within
+        -- four seconds.
+        local armedAt = nil
+        resetDefaults = function()
+            armedAt = nil
+            defaults:SetLabel(DEFAULTS or "Defaults")
+        end
         defaults:SetScript("OnClick", function()
             if not shown then
                 return
+            end
+            if shown.confirmDefault then
+                local now = GetTime and GetTime() or 0
+                if not armedAt or now - armedAt > 4 then
+                    armedAt = now
+                    defaults:SetLabel("Sure?")
+                    return
+                end
+                resetDefaults()
             end
             -- The stock page's own default and refresh: the stock defaults, applied as the
             -- stock Defaults button applies them; then our rows read the controls again.
@@ -883,7 +2060,7 @@
             if type(shown.refresh) == "function" then
                 RW.Guard("Options", nil, shown.refresh, shown)
             end
-            if view and view ~= shown then
+            if view and not shown.own then
                 act(shown, function() view:Refresh() end)
             end
         end)
@@ -940,13 +2117,20 @@
 
         frame:SetScript("OnHide", function()
             mark:Hide()
+            capture:Off()
             if failed then
                 return
             end
-            -- As the stock Okay button does: each page keeps what it holds.
+            -- As the stock Okay button does: each page keeps what it holds (Display applies
+            -- what it staged).
             for _, p in ipairs(pages()) do
                 if type(p.okay) == "function" then
                     pcall(p.okay, p)
+                end
+            end
+            for _, P in ipairs(ownPages) do
+                if type(P.okay) == "function" then
+                    own_act(P, P.okay, P)
                 end
             end
             local to = back
@@ -990,6 +2174,73 @@
             end)
         end
 
+        -- The stock Video, Sound and Key Bindings windows open our page instead (the game menu's
+        -- buttons, a binding addon's "open key bindings"), unless the stock pages are switched
+        -- on or a "Stock window" button asked for the stock one. The window the stock one would
+        -- return to (lastFrame; the game menu for Key Bindings) is where ours returns.
+        local adopt = CreateFrame("Frame")
+        adopt:Hide()
+        adopt:SetScript("OnUpdate", function(self)
+            self:Hide()
+            local from = self.from
+            self.from = nil
+            -- The game menu sets lastFrame after ShowUIPanel: take it a frame later.
+            if from and from.lastFrame then
+                if frame:IsShown() and not back then
+                    back = from.lastFrame
+                end
+                from.lastFrame = nil
+            end
+        end)
+        local function redirect(stockFrame, page)
+            if not stockFrame or not stockFrame.HookScript or stockFrame.rwRedirected then
+                return
+            end
+            stockFrame.rwRedirected = true
+            stockFrame:HookScript("OnShow", function()
+                if failed or letStock or RW.Load("stock_option_pages", 0) == 1 then
+                    return
+                end
+                local ok, err = pcall(function()
+                    if not frame:IsShown() then
+                        open()
+                    end
+                    display(page)
+                end)
+                if not ok then
+                    RW.Say("Options: the " .. tostring(page.name) .. " page hit an error, so the "
+                        .. "stock window stays: " .. tostring(err))
+                    return
+                end
+                local to = stockFrame.lastFrame
+                stockFrame.lastFrame = nil
+                HideUIPanel(stockFrame)
+                if stockFrame:IsShown() then
+                    stockFrame:Hide()
+                end
+                if stockFrame == KeyBindingFrame and GameMenuFrame then
+                    -- Its OnHide shows the game menu; ours goes back there on closing instead.
+                    to = to or GameMenuFrame
+                    if GameMenuFrame:IsShown() then
+                        HideUIPanel(GameMenuFrame)
+                    end
+                end
+                if to and not back then
+                    back = to
+                end
+                adopt.from = stockFrame
+                adopt:Show()
+            end)
+        end
+        redirect(VideoOptionsFrame, displayPage)
+        redirect(AudioOptionsFrame, soundPage)
+        redirect(KeyBindingFrame, keysPage)
+        if hooksecurefunc and KeyBindingFrame_LoadUI then
+            hooksecurefunc("KeyBindingFrame_LoadUI", function()
+                redirect(KeyBindingFrame, keysPage)
+            end)
+        end
+
         SLASH_RUSTWRATHOPTIONS1 = "/rwoptions"
         SlashCmdList["RUSTWRATHOPTIONS"] = function()
             if frame:IsShown() then
@@ -1027,7 +2278,18 @@
                     local c = r.control
                     local kind = type(c) == "table" and c.type and kind_of(c)
                     local value = ""
-                    if kind == "check" then
+                    local s = r.spec
+                    if s and s.get and s.kind ~= "note" then
+                        local ok, x = pcall(s.get)
+                        if ok and type(x) == "boolean" then
+                            value = x and " = on" or " = off"
+                        elseif ok and x ~= nil then
+                            value = " = " .. tostring(x)
+                        end
+                        if not yes(s.on, true) then
+                            value = value .. " (off)"
+                        end
+                    elseif kind == "check" then
                         value = checked(c) and " = on" or " = off"
                     elseif kind == "slider" then
                         value = " = " .. tostring(c:GetValue())
@@ -1054,8 +2316,10 @@
                 open()
             end
             local page = find(what) or find(_G[what or ""])
-            if what == "RustWrath" then
-                page = kitPage
+            for _, P in ipairs(ownPages) do
+                if P == what or P.name == what then
+                    page = P
+                end
             end
             if not page then
                 return false

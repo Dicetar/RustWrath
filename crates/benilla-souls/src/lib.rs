@@ -170,6 +170,8 @@ fn combat_pass(world: &mut World) {
     live::run(world, sfx::draw);
     // The Elden Ring effects, bullets and sounds of the running action.
     live::run(world, er_fx::step);
+    // The options window's Souls page: its asks written into souls.toml, the file's state back.
+    config::options_bridge(world);
 }
 
 /// After the effect stream's clear: what the Souls effects draw in it.

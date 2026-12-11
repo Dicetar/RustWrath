@@ -544,6 +544,30 @@
             RustWrathGossip_Render()
         end)
 
+        -- For the options window (RwOptions.xml): the look as it stands, and its setters, which
+        -- save and apply at once as the window's own buttons do.
+        function RustWrathGossip_Look()
+            return S.font, S.roomy, S.height, MIN_FONT, MAX_FONT, MIN_H, MAX_H
+        end
+        function RustWrathGossip_SetFont(size)
+            set_font(math.floor(tonumber(size) or S.font))
+        end
+        function RustWrathGossip_SetRoomy(on)
+            S.roomy = on and true or false
+            save("rwGossipRoomy", S.roomy and 1 or 0)
+            apply_look()
+            RustWrathGossip_Render()
+        end
+        function RustWrathGossip_SetHeight(h)
+            h = math.floor(tonumber(h) or S.height)
+            if h < MIN_H then h = MIN_H end
+            if h > MAX_H then h = MAX_H end
+            S.height = h
+            save("rwGossipHeight", h)
+            frame:SetHeight(h)
+            RustWrathGossip_Render()
+        end
+
         search:SetScript("OnTextChanged", function()
             local text = search:GetText() or ""
             if text == M.filter then

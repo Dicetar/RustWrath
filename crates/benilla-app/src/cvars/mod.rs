@@ -3653,10 +3653,6 @@ mod tests {
                 "AudioOptionsPanels.lua:105's sound-effects checkbox",
             ),
             (
-                "Sound_EnableAllSound",
-                "AudioOptionsPanels.lua:106's master-sound checkbox",
-            ),
-            (
                 "windowResizeLock",
                 "VideoOptionsPanels.lua:85's resize-lock checkbox",
             ),
@@ -3679,14 +3675,6 @@ mod tests {
             (
                 "groundEffectDist",
                 "VideoOptionsPanels.lua:386's ground-effect-distance slider",
-            ),
-            (
-                "Sound_EnableErrorSpeech",
-                "AudioOptionsPanels.lua:102's error-speech checkbox",
-            ),
-            (
-                "Sound_EnableEmoteSounds",
-                "AudioOptionsPanels.lua:108's emote-sound checkbox",
             ),
             (
                 "Sound_EnablePetSounds",

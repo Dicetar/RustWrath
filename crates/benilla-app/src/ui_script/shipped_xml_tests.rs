@@ -398,7 +398,10 @@ fn the_options_window_replaces_the_stock_one() {
     );
     let view = s.eval::<String>("return RustWrathOptions_View()").unwrap();
     assert!(view.starts_with("# Gameplay\n"), "the tree: {view}");
-    assert!(view.contains("# System\n> "), "the System rows: {view}");
+    assert!(
+        view.contains("# System\n  "),
+        "the System rows are our pages: {view}"
+    );
     assert!(!view.ends_with("page: none"), "a page is shown: {view}");
     assert!(
         view.ends_with(" (ours)"),
@@ -425,6 +428,18 @@ fn the_options_window_replaces_the_stock_one() {
         s.eval::<bool>("return InterfaceOptionsActionBarsPanel:IsShown() ~= 1")
             .unwrap(),
         "the stock page stays hidden behind ours"
+    );
+
+    // Our own Sound page: rows that read the sound CVars themselves.
+    assert!(
+        s.eval::<bool>("return RustWrathOptions_Show(SOUNDOPTIONS_MENU or 'Sound')")
+            .unwrap(),
+        "Sound opens"
+    );
+    let rows = s.eval::<String>("return RustWrathOptions_Rows()").unwrap();
+    assert!(
+        rows.lines().filter(|l| l.contains(" = ")).count() >= 5,
+        "the Sound rows show their values: {rows}"
     );
 
     // A search over the control labels narrows the list; clearing it is the tree again.
