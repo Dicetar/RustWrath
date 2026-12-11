@@ -446,10 +446,10 @@ fn apply_state_driver_value(
     condition: &str,
 ) -> mlua::Result<()> {
     let (resolved, _) = eval_secure_cmd_options(lua, condition);
-    let value = match resolved.as_deref() {
-        None | Some("nil") => None,
-        Some(val) => Some(val),
-    };
+    // Only a clause miss is no value: `SecureStateDriverManager_OnUpdate` writes the string "nil"
+    // like any other result (`if newValue and newValue ~= oldValue`), and handlers such as
+    // Bartender4's `_onstate-assist-help` read it back as "no unit".
+    let value = resolved.as_deref();
     // 3.3.5's `SecureStateDriverManager` treats `state-visibility` as a Show/Hide command and
     // never writes the attribute (it would otherwise run `_onstate-visibility`).
     if state.eq_ignore_ascii_case("visibility") {
@@ -635,11 +635,18 @@ fn eval_single_condition(lua: &Lua, raw: &str, unit: &str) -> bool {
                     || lua_i64_call(lua, "GetNumRaidMembers", ()) > 0
             }
         },
-        "mod" | "modifier" => match arg_part.map(|s| s.to_ascii_lowercase()).as_deref() {
-            Some("shift") => lua_bool_call(lua, "IsShiftKeyDown", ()),
-            Some("ctrl") | Some("control") => lua_bool_call(lua, "IsControlKeyDown", ()),
-            Some("alt") => lua_bool_call(lua, "IsAltKeyDown", ()),
-            _ => lua_bool_call(lua, "IsModifierKeyDown", ()),
+        // `EvaluateModifier` (`0x005EF040`): no argument is `IsModifiedClick(nil)`, any modifier
+        // or active modified click; otherwise each `/` alternative is `IsModifiedClick(action)`,
+        // which reads a modifier spelling (`shift`, `ctrl`, `alt`, `lshift`, ...) as keys and any
+        // other word as a modified-click action (`SELFCAST`, `FOCUSCAST`; Bartender4's paging
+        // and self-cast drivers).
+        "mod" | "modifier" => match arg_part.filter(|s| !s.is_empty()) {
+            None => lua_bool_call(lua, "IsModifiedClick", ()),
+            Some(list) => list
+                .split('/')
+                .map(str::trim)
+                .filter(|action| !action.is_empty())
+                .any(|action| lua_bool_call(lua, "IsModifiedClick", action)),
         },
         _ => false,
     };
@@ -1257,5 +1264,43 @@ mod tests {
                 "#,
             )
             .unwrap();
+    }
+
+    /// `[mod]` and `[mod:...]` are `EvaluateModifier` (`0x005EF040`): each `/` alternative is
+    /// `IsModifiedClick(action)`, so a modified-click action (`SELFCAST`) and a modifier spelling
+    /// both work, as Bartender4's paging (`[mod:alt]2`) and self-cast (`[mod:SELFCAST]player`)
+    /// drivers need.
+    #[test]
+    fn modifier_condition_reads_modified_click_actions_and_alternatives() {
+        let mut script = UiScript::with_target(UiTarget::Wrath335).expect("VM");
+        script.register_modified_clicks(&[crate::bindings_xml::ModifiedClick {
+            action: "SELFCAST".into(),
+            default: Some("ALT".into()),
+        }]);
+        let parse = |script: &UiScript, line: &str| {
+            script
+                .eval::<Option<String>>(&format!("return (SecureCmdOptionParse(\"{line}\"))"))
+                .unwrap()
+        };
+        let line = "[mod:SELFCAST]player;[mod:shift/ctrl]two;[mod]any;none";
+        assert_eq!(
+            parse(&script, line).as_deref(),
+            Some("none"),
+            "nothing held"
+        );
+        script.set_modifiers(false, true, false);
+        assert_eq!(
+            parse(&script, line).as_deref(),
+            Some("two"),
+            "ctrl is an alternative"
+        );
+        script.set_modifiers(false, false, true);
+        assert_eq!(
+            parse(&script, line).as_deref(),
+            Some("player"),
+            "alt is self-cast"
+        );
+        assert_eq!(parse(&script, "[mod:shift]a;b").as_deref(), Some("b"));
+        assert_eq!(parse(&script, "[nomod:alt]a;b").as_deref(), Some("b"));
     }
 }
