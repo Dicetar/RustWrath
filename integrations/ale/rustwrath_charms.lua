@@ -841,9 +841,31 @@ local function owns_pouch(player)
     return false
 end
 
+-- How many of the four bag slots are empty.
+function M.free_bag_slots(player)
+    local free = 0
+    for bag = K.BAG_SLOT_FIRST, K.BAG_SLOT_LAST do
+        if not player:GetItemByPos(K.INVENTORY_SLOT_BAG_0, bag) then
+            free = free + 1
+        end
+    end
+    return free
+end
+
+-- How to put a pouch on. A bag equips only into an empty bag slot: with all four full, the
+-- server answers a right-click with "This item cannot be equipped" (FindEquipSlot, no swap for
+-- bags), and a bag can replace another only once that one is empty.
+function M.equip_text(player)
+    if M.free_bag_slots(player) == 0 then
+        return "All four bag slots hold bags, so the pouch cannot be equipped yet: empty one bag, "
+            .. "then drag the pouch onto that bag's slot."
+    end
+    return "Right-click the pouch (or drag it onto an empty bag slot) and put your charms in it: "
+        .. "only charms inside it count."
+end
+
 local function pouch_hint(player)
-    player:SendBroadcastMessage(K.TAG .. "Put the pouch in a bag slot and your charms in the pouch: "
-        .. "only charms inside it count.")
+    player:SendBroadcastMessage(K.TAG .. M.equip_text(player))
 end
 
 local function link(entry, name)
@@ -1065,7 +1087,19 @@ function M.report(player)
     local totals, _, _, ignored, charms, capped = M.sum(player)
     local bag, pouch = M.pouch(player)
     if not bag then
-        say(player, "No Charm Pouch in a bag slot: no charm counts.")
+        if owns_pouch(player) then
+            say(player, "Your Charm Pouch is not in a bag slot: no charm counts. " .. M.equip_text(player))
+            if M.free_bag_slots(player) > 0 then
+                -- A free slot and still unequipped: say what the server thinks the pouch is.
+                for entry in pairs(POUCH_SLOTS) do
+                    local t = GetItemTemplate(entry)
+                    log("pouch %d: template %s, inventory type %s", entry, t and "loaded" or "missing",
+                        type(t) == "userdata" and tostring(t:GetInventoryType()) or "?")
+                end
+            end
+        else
+            say(player, "You have no Charm Pouch: one comes with your first charm.")
+        end
         return
     end
     say(player, string.format("%s: %d of %d slots hold charms.", pouch:GetName(), #charms,

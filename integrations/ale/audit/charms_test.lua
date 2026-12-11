@@ -499,11 +499,30 @@ POS = {}
 FULL = true
 MSG = {}
 M.give_charm(player, "small", 20)
-check(not table.concat(MSG, " | "):find("Put the pouch") and #CHAR_PENDING == 2, "no pouch hint while it waits")
+check(not table.concat(MSG, " | "):find("only charms inside it count") and #CHAR_PENDING == 2, "no pouch hint while it waits")
 FULL = false
 MSG = {}
 EVENTS[42](42, player, "charms claim")
-check(table.concat(MSG, " | "):find("Put the pouch") and #CHAR_PENDING == 0, "pouch hint on claim")
+check(table.concat(MSG, " | "):find("only charms inside it count") and #CHAR_PENDING == 0, "pouch hint on claim")
+-- A pouch in the backpack while all four bag slots hold bags: the server refuses the right-click
+-- ("This item cannot be equipped"), so the report says why and what to do.
+POS = {}
+POS["255:23"] = new_item(861040, 6)
+for slot = 19, 22 do POS["255:" .. slot] = new_item(4500, 16) end
+MSG = {}
+EVENTS[42](42, player, "charms")
+check(table.concat(MSG, " | "):find("not in a bag slot") and table.concat(MSG, " | "):find("All four bag slots hold bags"),
+    "full bag slots explained: " .. table.concat(MSG, " | "))
+POS["255:22"] = nil
+MSG = {}
+local logs = #LOG
+EVENTS[42](42, player, "charms")
+check(table.concat(MSG, " | "):find("Right%-click the pouch") and #LOG > logs and LOG[#LOG]:find("inventory type"),
+    "free slot: how to equip, template logged")
+POS = {}
+MSG = {}
+EVENTS[42](42, player, "charms")
+check(MSG[1]:find("no Charm Pouch: one comes with your first charm"), "no pouch at all")
 POS = saved
 MSG = {}
 EVENTS[42](42, player, "charms claim")
