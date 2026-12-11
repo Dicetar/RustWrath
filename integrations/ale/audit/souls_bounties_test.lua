@@ -82,7 +82,6 @@ local player = object({
     GossipSendPOI = function(_, x, y, icon, flags, data, name) POI[#POI + 1] = { x = x, y = y, name = name } end,
     GossipSendMenu = function(_, text) MENU_TEXT = text end,
     ModifyMoney = function(_, c) MONEY = MONEY + c end,
-    IsFriendlyTo = function() return false end,
 })
 player.GetDistance = function(_, u) return math.abs(px - u:GetX()) end
 function GetPlayerGUID(low) return low end
@@ -105,7 +104,7 @@ RUSTWRATH_SOULS_BOSSES = {
 }
 
 local function mob(guid, spawn, entry, x, name)
-    local c = object({ alive = true })
+    local c = object({ alive = true, faction = 14 })
     c.GetGUID = function() return guid end
     c.GetDBTableGUIDLow = function() return spawn end
     c.GetEntry = function() return entry end
@@ -116,6 +115,7 @@ local function mob(guid, spawn, entry, x, name)
     c.GetZ = function() return 0 end
     c.IsAlive = function(self) return self.alive end
     c.IsInCombat = function() return false end
+    c.GetFaction = function(self) return self.faction end
     return c
 end
 local NEAR = {}
@@ -210,6 +210,11 @@ SOULS = false
 TICKS[1]()
 assert(#PROMOTED == 0, "no promotion outside Souls")
 SOULS = true
+-- A quarry whose faction turned friendly (not one of the hostile factions postings use) stays plain.
+kob.faction = 35
+TICKS[1]()
+assert(#PROMOTED == 0, "a friendly quarry is not promoted")
+kob.faction = 14
 TICKS[1]()
 assert(#PROMOTED == 1 and PROMOTED[1].tier == held[5001].tier and PROMOTED[1].affixes[1] == "burning",
     "promoted as posted")
