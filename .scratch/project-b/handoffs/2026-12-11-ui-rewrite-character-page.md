@@ -45,9 +45,19 @@ Follows `2026-12-11-ui-rewrite-character-pet.md`. The owner picked the Character
 over a slot for the flyout; hover stats for the stock tooltips; fold a group, reopen the window;
 Equipment Sets; switch to Pet and back; Reputation goes to the stock window.
 
-Most likely to be off, since none of it was seen: the slot buttons' stock square border over the
-well (it is hidden only where `GetNormalTexture` exists, and the host has no `GetNormalTexture`),
-the 27 px ammo slot's well, and the equipment manager's place beside a 600-wide window.
+Most likely to be off, since none of it was seen: the 27 px ammo slot's well, and the equipment
+manager's place beside a 600-wide window. (The slot buttons' stock square border is hidden: the
+host builds `Get<Slot>Texture` getters from the slot names in `script/button.rs`, so
+`GetNormalTexture` exists.)
+
+## Found in passing (2026-12-11)
+
+The owner's screenshot showed a smudge over a spell row in the multiclass spellbook. That book is
+the WM addon `WM_Multiclass` (`WM_MulticlassSpellbook.lua`), not this repo: its row highlight was
+sized and given a point without `ClearAllPoints`, so it stayed stretched over the whole 138 x 44
+row. Fixed in `server/wm-project/client_extensions/multiclass/addon/WM_MulticlassSpellbook.lua`
+(untracked in the wm-project git) and copied to the install's `Interface/AddOns/WM_Multiclass/`;
+the glow now covers the icon only.
 
 ## Not done
 
