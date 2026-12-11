@@ -393,12 +393,11 @@ local function despawn_cromi(creature)
     pcall(creature.DespawnOrUnsummon, creature, 0)
 end
 
--- The module's display, 24877 (Chromie's gnome form, a character-model display with baked skin), draws
--- in RustWrath as hair and shoulder pads with no body. She wears 19315 instead, Nozari's young
--- mortal form in the Caverns of Time: a plain creature model, no baking. The template row is fixed
--- for spawns after a restart; live ones are dressed here.
-local CROMI_BROKEN_DISPLAY = 24877
-local CROMI_DISPLAY = 19315
+-- Cromi wears the module's own display, 24877 (Chromie's gnome form). While RustWrath drew baked
+-- character displays without a body she wore 19315 (Nozari's young form); the client reads them
+-- right since 799c67f55, so the template row is put back and live ones are dressed again here.
+local CROMI_STANDIN_DISPLAY = 19315
+local CROMI_DISPLAY = 24877
 
 local function dress_cromi(creature)
     if creature:GetDisplayId() ~= CROMI_DISPLAY then
@@ -409,7 +408,7 @@ local function dress_cromi(creature)
 end
 
 WorldDBExecute(string.format("UPDATE `creature_template_model` SET `CreatureDisplayID` = %d"
-    .. " WHERE `CreatureID` = %d AND `CreatureDisplayID` = %d", CROMI_DISPLAY, CROMI, CROMI_BROKEN_DISPLAY))
+    .. " WHERE `CreatureID` = %d AND `CreatureDisplayID` = %d", CROMI_DISPLAY, CROMI, CROMI_STANDIN_DISPLAY))
 
 local function remove_stray_cromi()
     local q = WorldDBQuery(string.format(
