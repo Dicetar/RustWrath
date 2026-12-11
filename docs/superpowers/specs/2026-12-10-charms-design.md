@@ -11,6 +11,37 @@ Wanderer (promoted creature) kills give a new kind of loot that is neither gear 
 The pouch has few slots, so the game is choosing which charms to keep. Charm stats are small:
 the owner finds gear enchants already too strong in Souls mode.
 
+## Charms tab (owner, 2026-12-11): replaces the pouch bag
+
+The owner meant an **extra** space for charms, like the Junk tab, not a bag that takes one of the
+four bag slots (a full set of bag slots also made the pouch refuse to equip). So:
+
+- The bag window gets a **Charms** button beside the Junk button (and `/charms`). It shows the
+  Charms tab in the same grid: 6 slots to start, 9 or 12 once a Large or Grand Charm Pouch drops.
+  A pouch is no longer an item: its drop grows the tab at once (it never shrinks).
+- **Only charms in the Charms tab count.** A charm in the bags, bank or mail does nothing, as a
+  charm outside the pouch did. One unique still counts at a time.
+- New charms go straight into the tab while it has a free slot, else into the bags (else they wait
+  for `.charms claim`). Right-click a tab slot to take the charm out (to trade, sell or mail it);
+  drop a bag charm on a tab slot or on the Charms button to put it in; left-click picks up, moves
+  and swaps, as in the Junk tab.
+- Server: characters DB `rw_charm_tab` (guid, slot, entry, rolls as `key=value;...`) and
+  `rw_charm_tab_size` (guid, size). A charm in the tab is a row, not an item; taking it out makes
+  the item again with the same rolls (enchant slots 7-11). Every move writes the row first and
+  saves the character right after, so a crash can at worst leave a charm in both places, never lose
+  one *(my call: simpler than the Junk Bag's journal; a duplicate charm is harmless next to a lost
+  one)*.
+- Moving over (login, and for players online at a reload): a Charm Pouch in a bag slot or the bags
+  grows the tab to its size, the charms inside it go into the tab (or the bags when the tab is
+  full), and the pouch item is removed.
+- Protocol: prefix `RWCHARM`, TAB-separated, as the Junk Bag's. Client to server: `HELLO`,
+  `TAKE <slot>`, `PUT <bag> <slot>` (client numbering), `MOVE <from> <to>`. Server to client:
+  `TAB <size>`, then `ITEM <slot> <entry> <icon item> <quality> <name> <line>...` per charm,
+  then `END`; `ERR <text>` for a refusal. The client's `CharmTab.xml` holds the list and does
+  the clicks; `ui_items/native.rs` draws it in the bag grid (needs a client restart to load).
+
+The pouch-as-bag text below is kept as history.
+
 ## Goals
 
 - A Charm Pouch: a real bag that goes in a bag slot, as a quiver or soul bag does. 6 slots to
