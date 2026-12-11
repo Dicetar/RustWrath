@@ -315,11 +315,11 @@ pub(super) fn lock_follows_target(
 }
 
 /// Whether the struck-unit selection may change the target: on (`[live]` `target_on_hit`), no
-/// lock-on (the lock is the hard rule, owner 2026-12-11: "if there is no target lock present"),
-/// and, with `[live]` `target_on_hit_keeps_target` (default on), no living attackable target
-/// already selected.
-fn may_target_struck(on: bool, locked: bool, keeps_target: bool, target_attackable: bool) -> bool {
-    on && !locked && !(keeps_target && target_attackable)
+/// lock-on (the lock is the hard rule, owner 2026-12-11: "if there is no target lock present").
+/// A living attackable target already selected does not keep: the hit switches it (owner,
+/// 2026-12-11: "Yes, always switch").
+fn may_target_struck(on: bool, locked: bool) -> bool {
+    on && !locked
 }
 
 /// The nearest of `struck` (guid, horizontal distance), the closer guid first on a tie.
@@ -350,16 +350,9 @@ pub(super) fn target_struck(
     if struck.is_empty() || !souls_on(&view) {
         return;
     }
-    let target_attackable = select
-        .selection()
-        .target
-        .and_then(|entity| units.get(entity).ok())
-        .is_some_and(|(guid, store, _)| attackable(&relations, guid.0, store));
     if !may_target_struck(
         config.live_flag("target_on_hit", true),
         souls.lock.is_some(),
-        config.live_flag("target_on_hit_keeps_target", true),
-        target_attackable,
     ) {
         return;
     }
@@ -745,15 +738,12 @@ mod tests {
         ));
     }
 
-    /// The lock always wins; a living attackable target keeps unless the setting says otherwise.
+    /// The lock always wins; without one, a hit switches the target.
     #[test]
     fn struck_unit_targets_only_without_a_lock() {
-        assert!(may_target_struck(true, false, true, false));
-        assert!(!may_target_struck(true, true, true, false));
-        assert!(!may_target_struck(true, true, false, false));
-        assert!(!may_target_struck(true, false, true, true));
-        assert!(may_target_struck(true, false, false, true));
-        assert!(!may_target_struck(false, false, false, false));
+        assert!(may_target_struck(true, false));
+        assert!(!may_target_struck(true, true));
+        assert!(!may_target_struck(false, false));
         assert_eq!(nearest_struck([(7, 9.0), (3, 4.0), (5, 4.0)]), Some(3));
         assert_eq!(nearest_struck(Vec::new()), None);
     }
