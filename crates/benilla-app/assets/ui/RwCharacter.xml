@@ -1,8 +1,17 @@
 <Ui>
     <!--
         RustWrath's character window on the kit (RwKit.xml): design step 5, built page by page.
-        This first pass is the Pet page; the Character, Reputation, Skills and Currency tabs open
+        Built: the Character page and the Pet page. The Reputation, Skills and Currency tabs open
         the stock window at that tab until their own pages are built.
+
+        The Character page: the stock equipment slot buttons, moved into this window so every
+        stock behaviour stays (equip, drag, sockets, the Alt flyout, durability tints), each on a
+        sunken slot; the player's model (drag or the arrows turn it; drop an item on it to equip
+        it); level, race, class, guild and the average item level of what is worn; and every
+        stock stat in one list of foldable groups (Attributes, Melee, Ranged, Spell, Defense,
+        Resistances), worked out by the stock PaperDollFrame_Set* functions so the numbers and
+        their tooltips are the stock ones. A group's fold is kept. Equipment Sets opens the stock
+        equipment manager beside the window.
 
         The Pet page takes the stock PetPaperDollFrame's place and reads the same game calls, so
         every pet and companion works as stock:
@@ -14,8 +23,9 @@
           a preview, Summon or Dismiss, a random summon, drag to an action bar, right-click to
           summon or dismiss at once.
 
-        ToggleCharacter("PetPaperDollFrame") (the C key's Pet tab, the stock tab, key bindings)
-        opens this window; the other tabs go to the stock window. It is a left UI panel, where
+        ToggleCharacter("PaperDollFrame") and ToggleCharacter("PetPaperDollFrame") (the C key, the
+        stock tabs, key bindings) open this window at that page; the other tabs go to the stock
+        window. It is a left UI panel, where
         the stock character window sits. rwUi_stock_character = 1 keeps the stock window (at
         /reload); an error while this one opens gives the stock window back for the session.
     -->
@@ -28,7 +38,7 @@
         end
 
         local NAME = "RustWrathCharacterFrame"
-        local W, H = 384, 512
+        local W, H = 600, 512
         local CW = W - 28
 
         local frame = RW.Window({ name = NAME, title = UnitName("player") or "", width = W, height = H })
@@ -82,7 +92,7 @@
         end
 
         -- A turning model in a sunken box; arrows turn it, and so does a drag.
-        local function model_box(parent, height)
+        local function model_box(parent, height, equip)
             local box = CreateFrame("Frame", nil, parent)
             box:SetHeight(height)
             RW.Panel(box, "inset")
@@ -107,7 +117,12 @@
             m:SetScript("OnMouseDown", function()
                 lastX = GetCursorPosition and GetCursorPosition() or nil
             end)
-            m:SetScript("OnMouseUp", function() lastX = nil end)
+            m:SetScript("OnMouseUp", function()
+                lastX = nil
+                if equip and CursorHasItem and CursorHasItem() and AutoEquipCursorItem then
+                    AutoEquipCursorItem()
+                end
+            end)
             m:SetScript("OnUpdate", function()
                 if not lastX or not GetCursorPosition then
                     return
@@ -150,8 +165,8 @@
 
         local stockToggle = ToggleCharacter
         local failed = false
-        local STOCK = { [1] = "PaperDollFrame", [3] = "ReputationFrame", [4] = "SkillFrame",
-            [5] = "TokenFrame" }
+        local STOCK = { [3] = "ReputationFrame", [4] = "SkillFrame", [5] = "TokenFrame" }
+        local OURS = { [1] = "PaperDollFrame", [2] = "PetPaperDollFrame" }
 
         local main = RW.Tabs(frame, {
             gtext("CHARACTER", "Character"), gtext("PET", "Pet"), gtext("REPUTATION", "Reputation"),
@@ -159,6 +174,8 @@
         }, function(i)
             if STOCK[i] then
                 ToggleCharacter(STOCK[i])
+            elseif OURS[i] then
+                RustWrathCharacter_Main(i)
             end
         end)
         main:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 14, 1)
@@ -520,9 +537,331 @@
             end
         end)
 
+        -- The character ---------------------------------------------------------------------------
+
+        local DOLL = 356
+        local charPage = CreateFrame("Frame", nil, content)
+        charPage:SetPoint("TOPLEFT", content, "TOPLEFT", 0, 0)
+        charPage:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 0)
+        charPage:Hide()
+
+        local levelText = RW.Text(charPage, "value", "")
+        levelText:SetPoint("TOPLEFT", charPage, "TOPLEFT", 2, -2)
+        local guildText = RW.Text(charPage, "dim", "")
+        guildText:SetPoint("TOPLEFT", levelText, "BOTTOMLEFT", 0, -3)
+        local ilvlText = RW.Text(charPage, "label", "")
+        ilvlText:SetPoint("TOPRIGHT", charPage, "TOPLEFT", DOLL - 2, -2)
+
+        local doll = model_box(charPage, 328, true)
+        doll:SetPoint("TOPLEFT", charPage, "TOPLEFT", 46, -40)
+        doll:SetWidth(DOLL - 92)
+
+        -- The stock slot buttons, where they go: left column, right column, the weapons row.
+        local LEFT = { "Head", "Neck", "Shoulder", "Back", "Chest", "Shirt", "Tabard", "Wrist" }
+        local RIGHT = { "Hands", "Waist", "Legs", "Feet", "Finger0", "Finger1", "Trinket0", "Trinket1" }
+        local BOTTOM = { "MainHand", "SecondaryHand", "Ranged", "Ammo" }
+        local moved = {}   -- frame -> { parent, points }, to hand back to the stock window
+
+        local function remember_place(f)
+            if moved[f] then
+                return
+            end
+            local place = { parent = f:GetParent(), points = {} }
+            local ok, n = pcall(f.GetNumPoints, f)
+            for i = 1, (ok and n or 0) do
+                table.insert(place.points, { f:GetPoint(i) })
+            end
+            moved[f] = place
+        end
+
+        local function put(name, x, y)
+            local b = _G["Character" .. name .. "Slot"]
+            if not b then
+                return
+            end
+            remember_place(b)
+            local size = (b:GetWidth() or 37)
+            local well = CreateFrame("Frame", nil, charPage)
+            well:SetWidth(41)
+            well:SetHeight(41)
+            well:SetPoint("TOPLEFT", charPage, "TOPLEFT", x, y)
+            RW.Panel(well, "inset")
+            b:SetParent(charPage)
+            b:ClearAllPoints()
+            b:SetPoint("CENTER", well, "CENTER", 0, 0)
+            b:SetFrameLevel((well:GetFrameLevel() or 1) + 2)
+            if b.GetNormalTexture and b:GetNormalTexture() then
+                b:GetNormalTexture():SetAlpha(0)
+            end
+            if size < 30 then
+                well:SetWidth(size + 4)
+                well:SetHeight(size + 4)
+            end
+        end
+
+        local slotsPlaced = false
+        local function place_slots()
+            if slotsPlaced then
+                return
+            end
+            slotsPlaced = true
+            for i, n in ipairs(LEFT) do
+                put(n, 2, -40 - (i - 1) * 41)
+            end
+            for i, n in ipairs(RIGHT) do
+                put(n, DOLL - 43, -40 - (i - 1) * 41)
+            end
+            local x0 = math.floor((DOLL - #BOTTOM * 45) / 2)
+            for i, n in ipairs(BOTTOM) do
+                put(n, x0 + (i - 1) * 45, -376)
+            end
+            -- The Alt flyout and the equipment manager hang off the stock page; they come along.
+            for _, f in ipairs({ PaperDollFrameItemFlyout, GearManagerDialog }) do
+                if f then
+                    remember_place(f)
+                    f:SetParent(charPage)
+                end
+            end
+            if GearManagerDialog then
+                GearManagerDialog:ClearAllPoints()
+                GearManagerDialog:SetPoint("TOPLEFT", frame, "TOPRIGHT", 0, -10)
+            end
+        end
+
+        -- Hand every moved frame back to where the stock window keeps it.
+        local function return_slots()
+            for f, place in pairs(moved) do
+                pcall(function()
+                    f:SetParent(place.parent)
+                    f:ClearAllPoints()
+                    for _, pt in ipairs(place.points) do
+                        f:SetPoint(unpack(pt))
+                    end
+                end)
+            end
+            moved = {}
+            slotsPlaced = false
+        end
+
+        local sets = RW.Button(charPage, gtext("EQUIPMENT_MANAGER", "Equipment Sets"), "plain", 140)
+        sets:SetPoint("BOTTOMLEFT", charPage, "BOTTOMLEFT", 2, 2)
+        sets:SetScript("OnClick", function()
+            if not GearManagerDialog then
+                return
+            end
+            if GearManagerDialog:IsShown() then
+                GearManagerDialog:Hide()
+            else
+                GearManagerDialog:Show()
+            end
+        end)
+
+        -- Average item level of what is worn; a two-hander with the off hand empty counts twice.
+        local ILVL_SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 }
+        local function item_level()
+            if not GetInventoryItemLink or not GetItemInfo then
+                return nil
+            end
+            local total, count = 0, 0
+            for _, slot in ipairs(ILVL_SLOTS) do
+                local link = GetInventoryItemLink("player", slot)
+                local level = link and select(4, GetItemInfo(link))
+                if level then
+                    total, count = total + level, count + 1
+                    if slot == 16 and not GetInventoryItemLink("player", 17) then
+                        local equip = select(9, GetItemInfo(link))
+                        if equip == "INVTYPE_2HWEAPON" then
+                            total, count = total + level, count + 1
+                        end
+                    end
+                end
+            end
+            if count == 0 then
+                return nil
+            end
+            return math.floor(total / count + 0.5)
+        end
+
+        -- The stats: each row is worked out by a stock PaperDollFrame_Set* function on a probe
+        -- frame shaped like the stock stat frame (<name>Label, <name>StatText), and its tooltip
+        -- is the probe's, shown over the row.
+        local _, class = nil, nil
+        if UnitClass then
+            _, class = UnitClass("player")
+        end
+        class = string.upper(class or "")
+        local mainGroup = (class == "MAGE" or class == "PRIEST" or class == "WARLOCK" or class == "DRUID")
+            and "spell" or (class == "HUNTER" and "ranged" or "melee")
+        local GROUPS = {
+            { key = "base", label = gtext("PLAYERSTAT_BASE_STATS", "Attributes"), rows = {
+                { "PaperDollFrame_SetStat", 1 }, { "PaperDollFrame_SetStat", 2 },
+                { "PaperDollFrame_SetStat", 3 }, { "PaperDollFrame_SetStat", 4 },
+                { "PaperDollFrame_SetStat", 5 } } },
+            { key = "melee", label = gtext("PLAYERSTAT_MELEE_COMBAT", "Melee"), rows = {
+                { "PaperDollFrame_SetDamage", nil, "CharacterDamageFrame_OnEnter" },
+                { "PaperDollFrame_SetAttackSpeed" }, { "PaperDollFrame_SetAttackPower" },
+                { "PaperDollFrame_SetRating", "CR_HIT_MELEE" }, { "PaperDollFrame_SetMeleeCritChance" },
+                { "PaperDollFrame_SetExpertise" } } },
+            { key = "ranged", label = gtext("PLAYERSTAT_RANGED_COMBAT", "Ranged"), rows = {
+                { "PaperDollFrame_SetRangedDamage", nil, "CharacterRangedDamageFrame_OnEnter" },
+                { "PaperDollFrame_SetRangedAttackSpeed" }, { "PaperDollFrame_SetRangedAttackPower" },
+                { "PaperDollFrame_SetRating", "CR_HIT_RANGED" }, { "PaperDollFrame_SetRangedCritChance" } } },
+            { key = "spell", label = gtext("PLAYERSTAT_SPELL_COMBAT", "Spell"), rows = {
+                { "PaperDollFrame_SetSpellBonusDamage", nil, "CharacterSpellBonusDamage_OnEnter" },
+                { "PaperDollFrame_SetSpellBonusHealing" }, { "PaperDollFrame_SetRating", "CR_HIT_SPELL" },
+                { "PaperDollFrame_SetSpellCritChance", nil, "CharacterSpellCritChance_OnEnter" },
+                { "PaperDollFrame_SetSpellHaste" }, { "PaperDollFrame_SetManaRegen" } } },
+            { key = "defense", label = gtext("PLAYERSTAT_DEFENSES", "Defense"), rows = {
+                { "PaperDollFrame_SetArmor" }, { "PaperDollFrame_SetDefense" },
+                { "PaperDollFrame_SetDodge" }, { "PaperDollFrame_SetParry" },
+                { "PaperDollFrame_SetBlock" }, { "PaperDollFrame_SetResilience" } } },
+            { key = "resist", label = gtext("RESISTANCE_LABEL", "Resistances"), rows = {
+                { "resist", 6 }, { "resist", 2 }, { "resist", 3 }, { "resist", 4 }, { "resist", 5 } } },
+        }
+        local OPEN = { base = 1, defense = 1, resist = 0, melee = 0, ranged = 0, spell = 0 }
+        OPEN[mainGroup] = 1
+
+        local probes, nprobe = {}, 0
+        local function probe()
+            nprobe = nprobe + 1
+            local f = probes[nprobe]
+            if not f then
+                local name = "RustWrathCharStat" .. nprobe
+                f = CreateFrame("Frame", name, charPage)
+                f:SetWidth(10)
+                f:SetHeight(10)
+                f:SetAlpha(0)
+                f:CreateFontString(name .. "Label", "OVERLAY", "GameFontNormalSmall")
+                f:CreateFontString(name .. "StatText", "OVERLAY", "GameFontHighlightSmall")
+                probes[nprobe] = f
+            end
+            f:ClearAllPoints()
+            f:SetPoint("TOPLEFT", charPage, "TOPLEFT", 0, 0)
+            f.tooltip, f.tooltip2 = nil, nil
+            f:SetScript("OnEnter", nil)
+            f:Show()
+            return f
+        end
+
+        local function set_resist(f, id)
+            local name = gtext("RESISTANCE" .. id .. "_NAME", "Resistance")
+            local _, total, pos, neg = UnitResistance("player", id)
+            total = total or 0
+            _G[f:GetName() .. "Label"]:SetText(name .. ":")
+            _G[f:GetName() .. "StatText"]:SetText(coloured(total, pos, neg))
+            f.tooltip = name .. " " .. total
+        end
+
+        local function strip_colon(text)
+            text = text or ""
+            return (string.gsub(text, "%s*:%s*$", ""))
+        end
+
+        local statList
+        local function stat_items()
+            nprobe = 0
+            local items = {}
+            for _, g in ipairs(GROUPS) do
+                local open = RW.Load("charOpen_" .. g.key, OPEN[g.key] or 0) == 1
+                table.insert(items, { head = true, key = g.key, label = g.label, open = open })
+                if open then
+                    for _, r in ipairs(g.rows) do
+                        local f = probe()
+                        local arg = type(r[2]) == "string" and _G[r[2]] or r[2]
+                        local ok
+                        if r[1] == "resist" then
+                            ok = pcall(set_resist, f, arg)
+                        else
+                            local fn = _G[r[1]]
+                            ok = fn and pcall(fn, f, arg)
+                        end
+                        if ok and f:IsShown() then
+                            local enter = (r[3] and _G[r[3]]) or f:GetScript("OnEnter") or PaperDollStatTooltip
+                            table.insert(items, {
+                                probe = f, enter = enter,
+                                label = strip_colon(_G[f:GetName() .. "Label"]:GetText()),
+                                value = _G[f:GetName() .. "StatText"]:GetText() or "",
+                            })
+                        end
+                    end
+                end
+            end
+            return items
+        end
+
+        local statBox = CreateFrame("Frame", nil, charPage)
+        statBox:SetPoint("TOPLEFT", charPage, "TOPLEFT", DOLL + 10, 0)
+        statBox:SetPoint("BOTTOMRIGHT", charPage, "BOTTOMRIGHT", 0, 0)
+        RW.Panel(statBox, "inset")
+        statList = RW.List(statBox, {
+            rowHeight = 18,
+            render = function(r, it)
+                if not r.rwStat then
+                    r.rwStat = true
+                    r:SetScript("OnEnter", function()
+                        local i = r.item
+                        if i and i.probe and i.enter then
+                            i.probe:ClearAllPoints()
+                            i.probe:SetAllPoints(r)
+                            pcall(i.enter, i.probe)
+                        end
+                    end)
+                    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+                end
+                r.text:SetPoint("LEFT", r, "LEFT", it.head and 6 or 14, 0)
+                if it.head then
+                    r.text:SetText(RW.Hex("cream") .. (it.open and "- " or "+ ") .. it.label .. "|r")
+                    r.right:SetText("")
+                else
+                    r.text:SetText(RW.Hex("gold") .. it.label .. "|r")
+                    r.right:SetText(it.value)
+                end
+            end,
+            onClick = function(it)
+                statList.selected = nil
+                if it.head then
+                    RW.Save("charOpen_" .. it.key, it.open and 0 or 1)
+                    statList:SetItems(stat_items())
+                end
+            end,
+        })
+        statList:SetPoint("TOPLEFT", statBox, "TOPLEFT", 3, -3)
+        statList:SetPoint("BOTTOMRIGHT", statBox, "BOTTOMRIGHT", -3, 3)
+
+        local function fill_character()
+            local level = UnitLevel("player") or 0
+            local race = UnitRace and UnitRace("player")
+            local cls = UnitClass and UnitClass("player")
+            if PLAYER_LEVEL then
+                levelText:SetText(string.format(PLAYER_LEVEL, level, race or "", cls or ""))
+            else
+                levelText:SetText(gtext("LEVEL", "Level") .. " " .. level .. " " .. (race or "") .. " " .. (cls or ""))
+            end
+            local guild, title = GetGuildInfo and GetGuildInfo("player")
+            if guild and GUILD_TITLE_TEMPLATE then
+                guildText:SetText(string.format(GUILD_TITLE_TEMPLATE, title or "", guild))
+            else
+                guildText:SetText(guild or "")
+            end
+            local ilvl = item_level()
+            ilvlText:SetText(ilvl and (gtext("ITEM_LEVEL_ABBR", "Item level") .. " " .. ilvl) or "")
+            if CharacterAmmoSlot then
+                if UnitHasRelicSlot and UnitHasRelicSlot("player") then
+                    CharacterAmmoSlot:Hide()
+                else
+                    CharacterAmmoSlot:Show()
+                end
+            end
+            if GearManagerDialog and CanUseEquipmentSets then
+                if CanUseEquipmentSets() then sets:Show() else sets:Hide() end
+            end
+            statList:SetItems(stat_items())
+        end
+
         -- Showing a page --------------------------------------------------------------------------
 
         local current = 0
+        local mainPage = 2
 
         local function available()
             return {
@@ -569,6 +908,32 @@
             return page
         end
 
+        -- Main page 1 the character, 2 the pet page (its own tabs).
+        function RustWrathCharacter_Main(page)
+            mainPage = page
+            main:Select(page, true)
+            if page == 1 then
+                sub:Hide()
+                empty:Hide()
+                petPage:Hide()
+                listPage:Hide()
+                place_slots()
+                charPage:Show()
+                doll.model:SetUnit("player")
+                doll:Reset()
+                fill_character()
+                frame:SetMedallion("player")
+            else
+                charPage:Hide()
+                if GearManagerDialog then
+                    GearManagerDialog:Hide()
+                end
+                sub:Show()
+                RustWrathCharacter_Show(nil)
+            end
+            return page
+        end
+
         -- Refresh on the game's word, once a frame.
         local dirty, modelDirty = false, false
         local watch = CreateFrame("Frame", nil, UIParent)
@@ -577,7 +942,9 @@
             "UNIT_PET_EXPERIENCE", "UNIT_HAPPINESS", "UNIT_LEVEL", "UNIT_STATS", "UNIT_RESISTANCES",
             "UNIT_DAMAGE", "UNIT_RANGEDDAMAGE", "UNIT_ATTACK_SPEED", "UNIT_ATTACK_POWER",
             "UNIT_DEFENSE", "UNIT_MODEL_CHANGED", "PET_SPELL_POWER_UPDATE", "COMPANION_LEARNED",
-            "COMPANION_UNLEARNED", "COMPANION_UPDATE",
+            "COMPANION_UNLEARNED", "COMPANION_UPDATE", "UNIT_INVENTORY_CHANGED",
+            "PLAYER_DAMAGE_DONE_MODS", "UNIT_RANGED_ATTACK_POWER", "UNIT_ATTACK",
+            "COMBAT_RATING_UPDATE", "PLAYER_GUILD_UPDATE", "SKILL_LINES_CHANGED",
         }) do
             watch:RegisterEvent(ev)
         end
@@ -587,11 +954,13 @@
             if not frame:IsShown() then
                 return
             end
-            if string.sub(ev, 1, 5) == "UNIT_" and unit ~= "pet" and not (ev == "UNIT_PET" and unit == "player") then
+            local who = mainPage == 1 and "player" or "pet"
+            if string.sub(ev, 1, 5) == "UNIT_" and unit ~= who and not (ev == "UNIT_PET" and unit == "player") then
                 return
             end
             dirty = true
-            if ev == "UNIT_PET" or ev == "UNIT_MODEL_CHANGED" or ev == "PET_UI_UPDATE" then
+            if ev == "UNIT_PET" or ev == "UNIT_MODEL_CHANGED" or ev == "PET_UI_UPDATE"
+                or ev == "UNIT_INVENTORY_CHANGED" then
                 modelDirty = true
             end
         end)
@@ -600,6 +969,14 @@
                 return
             end
             dirty = false
+            if mainPage == 1 then
+                if modelDirty then
+                    doll.model:SetUnit("player")
+                end
+                modelDirty = false
+                RW.Guard("Character", nil, fill_character)
+                return
+            end
             if modelDirty and current == 1 then
                 petModel.model:SetUnit("pet")
             end
@@ -609,7 +986,7 @@
 
         -- Opening ---------------------------------------------------------------------------------
 
-        local function show_ours()
+        local function show_ours(page)
             if CharacterFrame:IsShown() then
                 HideUIPanel(CharacterFrame)
             end
@@ -622,24 +999,25 @@
                     frame:Show()
                 end
             end
-            main:Select(2, true)
-            RustWrathCharacter_Show(nil)
+            RustWrathCharacter_Main(page or 2)
         end
 
         local function give_back(err)
             failed = true
             pcall(HideUIPanel, frame)
             pcall(frame.Hide, frame)
+            pcall(return_slots)
             RW.Say("Character hit an error, so the stock window is back until /reload: " .. tostring(err))
         end
 
         function ToggleCharacter(tab, ...)
-            if tab == "PetPaperDollFrame" and not failed then
-                if frame:IsShown() then
+            local page = (tab == "PaperDollFrame" and 1) or (tab == "PetPaperDollFrame" and 2) or nil
+            if page and not failed then
+                if frame:IsShown() and mainPage == page then
                     HideUIPanel(frame)
                     return
                 end
-                local ok, err = pcall(show_ours)
+                local ok, err = pcall(show_ours, page)
                 if ok then
                     return
                 end
@@ -650,21 +1028,31 @@
             return stockToggle(tab, ...)
         end
 
-        -- Anything else that shows the stock pet page shows ours instead.
-        if PetPaperDollFrame and PetPaperDollFrame.HookScript then
-            PetPaperDollFrame:HookScript("OnShow", function()
-                if failed or frame:IsShown() then
-                    return
-                end
-                local ok, err = pcall(show_ours)
-                if not ok then
-                    give_back(err)
-                end
-            end)
+        -- Anything else that shows a stock page we have shows ours instead.
+        for page, stock in pairs({ [1] = PaperDollFrame, [2] = PetPaperDollFrame }) do
+            if stock and stock.HookScript then
+                stock:HookScript("OnShow", function()
+                    if failed or (frame:IsShown() and mainPage == page) then
+                        return
+                    end
+                    local ok, err = pcall(show_ours, page)
+                    if not ok then
+                        give_back(err)
+                    end
+                end)
+            end
         end
 
         -- For the tests and a live check: the page, its heading, and its rows.
         function RustWrathCharacter_View()
+            if mainPage == 1 then
+                local out = { "page:character", "level:" .. (levelText:GetText() or "") }
+                for _, it in ipairs(statList.shown) do
+                    table.insert(out, it.head and ((it.open and "- " or "+ ") .. it.label)
+                        or ("  " .. it.label .. "=" .. it.value))
+                end
+                return table.concat(out, "\n")
+            end
             local out = { "page:" .. ({ [0] = "none", "pet", "companions", "mounts" })[current] }
             if current == 1 then
                 table.insert(out, "name:" .. (petName:GetText() or ""))
