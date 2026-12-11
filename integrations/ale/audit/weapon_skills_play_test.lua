@@ -769,12 +769,14 @@ send("SKILL_START\t76\tmain\t1")
 assert(last_reply() == "SKILL\t76\tNO\tcooldown", "manaless again at once: " .. tostring(last_reply()))
 MAXPOWER0 = had_max
 W.COOLDOWNS = true
--- A client drawing ER effects gets no stand-in missile, except Storm Blade's and Vacuum Slice's.
+-- A client drawing ER effects gets no stand-in missile (owner: none, Storm Blade included), unless
+-- a row is marked always.
 W.on_er_fx(player, true)
 assert(W.draws_er_fx(player), "ERFX 1 taken")
-assert(W.casts_missile(player, W.MISSILES[44]) and W.casts_missile(player, W.MISSILES[51]),
-    "Storm Blade and Vacuum Slice keep their stand-in")
-assert(not W.casts_missile(player, W.MISSILES[37]), "Ice Spear's flies as the client's bullet only")
+for id, m in pairs(W.MISSILES) do
+    assert(not W.casts_missile(player, m), "no stand-in for an ER client: skill " .. id)
+end
+assert(W.casts_missile(player, { spell = 1, always = true }), "a row marked always keeps it")
 W.on_er_fx(player, false)
 assert(W.casts_missile(player, W.MISSILES[37]), "without ERFX every stand-in flies")
 -- Every missile names a skill.

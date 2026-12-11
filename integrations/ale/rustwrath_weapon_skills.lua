@@ -1340,10 +1340,10 @@ W.MISSILES = {
     [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
     [37] = { spell = 43613, speed = 40, pierce = true },  -- Ice Spear: a frostbolt missile (Cold Stare)
     [38] = { spell = 2400, speed = 30 },                  -- Glintstone Pebble: a blue spirit (Transfer Power)
-    [44] = { spell = 45931, speed = 45, pierce = true, always = true },  -- Storm Blade: a sonic boom
+    [44] = { spell = 45931, speed = 45, pierce = true },  -- Storm Blade: a sonic boom
     [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
     [47] = { spell = 26639, speed = 30, range = 25 },     -- Thunderbolt: a lightning streak
-    [51] = { spell = 45931, speed = 45, pierce = true, always = true },  -- Vacuum Slice: a sonic boom
+    [51] = { spell = 45931, speed = 45, pierce = true },  -- Vacuum Slice: a sonic boom
     [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
     [54] = { spell = 66425, speed = 10, pierce = true },  -- Blood Blade: a red banish orb
     [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
@@ -1457,8 +1457,8 @@ function W.draws_er_fx(player)
 end
 
 -- Whether the server casts missile `m`'s stand-in spell for `player`: when the client draws no ER
--- effects, or always for a missile marked `always`. Owner 2026-12-11: Storm Blade and Vacuum
--- Slice keep theirs, since ER's flying wind blade is in none of the client's effect banks.
+-- effects, or always for a missile marked `always`. No row is: the owner tried the Sonic Boom
+-- stand-in on Storm Blade and Vacuum Slice for ER clients and had it removed (2026-12-11).
 function W.casts_missile(player, m)
     return m.spell ~= nil and (m.always or not W.draws_er_fx(player))
 end
