@@ -75,7 +75,9 @@
 //!   (`bolts::StuckArrow`, the missile's own model with its flight taken off), a little
 //!   shorter ([`STUCK_SCALE`]) and with [`STUCK_EMBED`] of its length in: it is placed by its
 //!   tip, since the model's origin is its tail ([`model_extent`] measures it). In scenery it
-//!   is fixed. In a unit [`stuck_arrows`] picks the bone nearest its line and makes the
+//!   is fixed. Its model's own clips stop (a thrown axe's spin freezes). In a unit
+//!   [`stuck_arrows`] draws its leading edge onto the body's surface about the bone nearest
+//!   its line ([`body_surface`], [`STUCK_FLESH_YARDS`] out from the bones) and makes the
 //!   arrow a child of that bone's anchor, at its place and angle in the bone's frame, so
 //!   it moves with the model through its clips and its death. It goes with its host, after
 //!   [`STUCK_SECONDS`], far from the player, or as the oldest past [`STUCK_CAP`]. A bullet, a
@@ -243,6 +245,9 @@ const STUCK_BODY_SLACK_SHARE: f32 = 0.5;
 const STUCK_BODY_SLACK_YARDS: f32 = 0.25;
 /// A bone is looked for no further than this along the arrow's line, yards.
 const STUCK_DEPTH_YARDS: f32 = 1.5;
+/// ESTIMATE: a body's surface lies this far out from its bones, yards, at model scale 1: a
+/// stuck projectile is drawn onto it (owner, 2026-12-11). `[live]` `stuck_flesh_yards`.
+const STUCK_FLESH_YARDS: f32 = 0.15;
 /// A missile model's forward in its own frame: -Z lies along the flight
 /// (`entities::missile`'s facing).
 const ARROW_FORWARD: Vec3 = Vec3::NEG_Z;
@@ -487,22 +492,67 @@ fn tip_depth(embed: f32, pad: f32, bone: Option<f32>) -> f32 {
         .max(0.0)
 }
 
-/// The bone an arrow at `at` heading `dir` (unit length) is stuck in: of `pivots` (bone, where
-/// its pivot is now), the one nearest the arrow's line from a little behind `at` to
-/// [`STUCK_DEPTH_YARDS`] past it. Returns the bone and how far along the line it is.
-fn nearest_bone(
-    at: Vec3,
+/// The nearest points of the segments `p1..q1` and `p2..q2`, one on each.
+fn closest_on_segments(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3) {
+    let (d1, d2, r) = (q1 - p1, q2 - p2, p1 - p2);
+    let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
+    let (s, t) = if a <= 1e-9 && e <= 1e-9 {
+        (0.0, 0.0)
+    } else if a <= 1e-9 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-9 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let s = if denom > 1e-9 {
+                ((b * f - c * e) / denom).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else if t > 1.0 {
+                (((b - c) / a).clamp(0.0, 1.0), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    (p1 + d1 * s, p2 + d2 * t)
+}
+
+/// Where a projectile whose model leads at `lead`, flying `dir` (unit length), meets the body:
+/// of `segments` (bone, its pivot, its parent's pivot), the one nearest the flight's line from a
+/// little behind `lead` to [`STUCK_DEPTH_YARDS`] past it, wrapped in `flesh` yards of body.
+/// A line through that flesh meets it where it enters; one that passes beside it is drawn in
+/// to the nearest point of its surface. Returns the bone and that point.
+fn body_surface(
+    lead: Vec3,
     dir: Vec3,
-    pivots: impl Iterator<Item = (usize, Vec3)>,
-) -> Option<(usize, f32)> {
-    pivots
-        .filter(|(_, pivot)| pivot.is_finite())
-        .map(|(bone, pivot)| {
-            let along = (pivot - at).dot(dir).clamp(-0.3, STUCK_DEPTH_YARDS);
-            ((at + dir * along).distance(pivot), along, bone)
+    segments: impl Iterator<Item = (usize, Vec3, Vec3)>,
+    flesh: f32,
+) -> Option<(usize, Vec3)> {
+    let (from, to) = (lead - dir * 0.5, lead + dir * STUCK_DEPTH_YARDS);
+    let (_, bone, on_bone, on_line) = segments
+        .filter(|(_, at, parent)| at.is_finite() && parent.is_finite())
+        .map(|(bone, at, parent)| {
+            let (on_line, on_bone) = closest_on_segments(from, to, at, parent);
+            (on_line.distance(on_bone), bone, on_bone, on_line)
         })
-        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.2.cmp(&b.2)))
-        .map(|(_, along, bone)| (bone, along))
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))?;
+    let gap = on_line - on_bone;
+    let off = gap.length();
+    let entry = if off < flesh {
+        // Through the flesh: where the line enters the sphere of `flesh` about the bone point.
+        on_line - dir * (flesh * flesh - off * off).sqrt()
+    } else {
+        on_bone + gap / off * flesh
+    };
+    entry.is_finite().then_some((bone, entry))
 }
 
 /// Whether the line from `origin` along `dir` (unit length) passes through the head of a body
@@ -1917,8 +1967,9 @@ pub(super) fn arrow_flight(
 
 /// The arrows left where they struck ([`bolts::StuckArrow`]). On its first pass here an arrow is
 /// made a little shorter and placed by its tip, a share of its length in: its model is measured
-/// off its parts' bounds (the origin of the stock arrows is the tail). One in scenery then stays.
-/// One in a unit is made a child of the anchor of the bone nearest its line, at its place and
+/// off its parts' bounds (the origin of the stock arrows is the tail), and its model's clips are
+/// paused. One in scenery then stays. One in a unit is drawn onto the body's surface about the
+/// bone nearest its line and made a child of that bone's anchor, at its place and
 /// angle in that bone's frame, so the rig carries it from then on as it carries a held weapon,
 /// through every clip and the fall of its death, and it goes when the unit does. An arrow also
 /// goes after its time, far from the player, or as the oldest past the cap.
@@ -1938,6 +1989,7 @@ pub(super) fn stuck_arrows(
     parts: Query<&Children>,
     bounds: Query<&Aabb>,
     mut link: ResMut<SoulsLink>,
+    mut animators: Query<&mut AnimationPlayer>,
 ) {
     let now = time.elapsed_secs();
     let life = config.live_number("arrow_stuck_seconds", STUCK_SECONDS);
@@ -1986,26 +2038,39 @@ pub(super) fn stuck_arrows(
             .clamp(0.2, 2.0);
         // Measured in the arrow's own frame, off last frame's transforms: the arrow and its
         // parts moved together, so their offsets hold.
-        let measured = frames.get(entity).ok().and_then(|own| {
-            let to_own = own.affine().inverse();
-            let mut corners: Vec<Vec3> = Vec::new();
-            for part in parts.iter_descendants(entity) {
-                let (Ok(aabb), Ok(global)) = (bounds.get(part), frames.get(part)) else {
-                    continue;
-                };
-                let to_own = to_own * global.affine();
-                for corner in 0..8 {
-                    let sign = Vec3A::new(
-                        if corner & 1 == 0 { -1.0 } else { 1.0 },
-                        if corner & 2 == 0 { -1.0 } else { 1.0 },
-                        if corner & 4 == 0 { -1.0 } else { 1.0 },
-                    );
-                    let corner = to_own.transform_point3a(aabb.center + aabb.half_extents * sign);
-                    corners.push(Vec3::from(corner));
+        let corners: Vec<Vec3> = frames
+            .get(entity)
+            .ok()
+            .map(|own| {
+                let to_own = own.affine().inverse();
+                let mut corners: Vec<Vec3> = Vec::new();
+                for part in parts.iter_descendants(entity) {
+                    let (Ok(aabb), Ok(global)) = (bounds.get(part), frames.get(part)) else {
+                        continue;
+                    };
+                    let to_own = to_own * global.affine();
+                    for corner in 0..8 {
+                        let sign = Vec3A::new(
+                            if corner & 1 == 0 { -1.0 } else { 1.0 },
+                            if corner & 2 == 0 { -1.0 } else { 1.0 },
+                            if corner & 4 == 0 { -1.0 } else { 1.0 },
+                        );
+                        let corner =
+                            to_own.transform_point3a(aabb.center + aabb.half_extents * sign);
+                        corners.push(Vec3::from(corner));
+                    }
                 }
+                corners
+            })
+            .unwrap_or_default();
+        let measured = model_extent(corners.iter().copied());
+        // It stops: a thrown weapon's in-flight spin (and any other clip of the missile's model)
+        // is frozen where it is (owner, 2026-12-11: "axes stuck in character keep spinning").
+        for part in std::iter::once(entity).chain(parts.iter_descendants(entity)) {
+            if let Ok(mut player) = animators.get_mut(part) {
+                player.pause_all();
             }
-            model_extent(corners.into_iter())
-        });
+        }
         let fallback = config.live_number("arrow_length", ARROW_LENGTH_YARDS);
         let (length, tip) = measured.unwrap_or((fallback, fallback));
         let (length, tip) = (length * scale, tip * scale);
@@ -2033,32 +2098,81 @@ pub(super) fn stuck_arrows(
             commands.entity(entity).despawn();
             continue;
         };
-        // The bone nearest its line. The rig's per-bone transform has its origin at the bone, in
-        // the model's frame.
+        // Where its model leads along the flight now (shortened), and its run along the flight:
+        // off its parts' bounds, else the arrow fallback (`tip` ahead of its origin).
+        let mut placed = tf.compute_affine();
+        let (lead, run) = if measured.is_some() && !corners.is_empty() {
+            let world: Vec<Vec3> = corners
+                .iter()
+                .map(|corner| placed.transform_point3(*corner))
+                .collect();
+            let (lo, hi) = world.iter().fold(
+                (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
+                |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+            );
+            let centre = (lo + hi) * 0.5;
+            let (back, front) = world.iter().fold(
+                (f32::INFINITY, f32::NEG_INFINITY),
+                |(back, front), p| {
+                    let along = (*p - centre).dot(dir);
+                    (back.min(along), front.max(along))
+                },
+            );
+            (centre + dir * front, front - back)
+        } else {
+            (tf.translation + dir * tip, length)
+        };
+        // The nearest surface of the model (owner, 2026-12-11: "stick stuck projectiles to the
+        // nearest model surface"): the rig's bones as segments (each pivot to its parent's), a
+        // body `stuck_flesh_yards` thick around them (scaled with the model). The rig's per-bone
+        // transform has its origin at the bone, in the model's frame.
         let mut rig =
             pose.and_then(|pose| Some((frames.get(pose.joints_root).ok()?.affine(), pose)));
-        let pick = rig.as_ref().and_then(|(root, pose)| {
-            nearest_bone(
-                tf.translation,
-                dir,
-                pose.model.iter().enumerate().map(|(bone, model)| {
-                    (bone, root.transform_point3(Vec3::from(model.translation)))
-                }),
-            )
+        let surface = rig.as_ref().and_then(|(root, pose)| {
+            let flesh = config
+                .live_number("stuck_flesh_yards", STUCK_FLESH_YARDS)
+                .clamp(0.0, 1.0)
+                * Vec3::from(root.matrix3.x_axis).length();
+            let pivots: Vec<Vec3> = pose
+                .model
+                .iter()
+                .map(|model| root.transform_point3(Vec3::from(model.translation)))
+                .collect();
+            let segments = pose.parents.iter().enumerate().map(|(bone, &parent)| {
+                let at = pivots[bone];
+                let to = usize::try_from(parent)
+                    .ok()
+                    .and_then(|parent| pivots.get(parent).copied())
+                    .unwrap_or(at);
+                (bone, at, to)
+            });
+            body_surface(lead, dir, segments, flesh).map(|(bone, entry)| (bone, entry, flesh))
         });
-        // The flight struck the body's capsule, no thinner than `shot_body`; the body's own
-        // surface is taken to lie a little inside it.
-        let radius = store
-            .map_or(0.0, |store| store.0.unit_bounding_radius())
-            .max(config.live_number("shot_body", SHOT_BODY_YARDS));
-        let slack = (radius * STUCK_BODY_SLACK_SHARE)
-            .min(config.live_number("arrow_body_slack", STUCK_BODY_SLACK_YARDS));
-        let depth = tip_depth(embed, slack, pick.map(|(_, along)| along));
-        let mut placed = tf.compute_affine();
-        placed.translation += Vec3A::from(dir * (depth - tip));
+        let (pick, depth) = match surface {
+            Some((bone, entry, flesh)) => {
+                // Its leading edge a share of its run in, never more than a hair past the bone.
+                let sink = (run * embed / length.max(0.01))
+                    .min(flesh + STUCK_PAST_BONE_YARDS)
+                    .max(0.0);
+                placed.translation += Vec3A::from(entry + dir * sink - lead);
+                (Some(bone), sink)
+            }
+            None => {
+                // No rig: the flight struck the body's capsule, no thinner than `shot_body`; the
+                // body's own surface is taken to lie a little inside it.
+                let radius = store
+                    .map_or(0.0, |store| store.0.unit_bounding_radius())
+                    .max(config.live_number("shot_body", SHOT_BODY_YARDS));
+                let slack = (radius * STUCK_BODY_SLACK_SHARE)
+                    .min(config.live_number("arrow_body_slack", STUCK_BODY_SLACK_YARDS));
+                let depth = tip_depth(embed, slack, None);
+                placed.translation += Vec3A::from(dir * (depth - tip));
+                (None, depth)
+            }
+        };
         // Onto the bone's anchor, which the rig seats on the bone every frame; a host with no
         // rig carries it whole.
-        let bone = pick.and_then(|(bone, _)| u16::try_from(bone).ok());
+        let bone = pick.and_then(|bone| u16::try_from(bone).ok());
         let seat = bone.zip(rig.as_mut()).and_then(|(bone, (root, pose))| {
             let frame = *root * *pose.model.get(usize::from(bone))?;
             Some((pose.anchor_for(&mut commands, host, bone)?, frame))
@@ -2393,32 +2507,30 @@ mod tests {
         );
     }
 
-    /// A stuck arrow rides the bone nearest its line.
+    /// A stuck projectile is drawn onto the body's surface about the bone nearest its line: where
+    /// its line enters the flesh, or the nearest point of it for a line that passes beside.
     #[test]
-    fn a_stuck_arrow_takes_the_bone_nearest_its_line() {
-        // A root, a spine a yard up it, and an arm half a yard out from the spine.
-        let pivots = [Vec3::ZERO, Vec3::Y, Vec3::new(0.5, 1.0, 0.0)];
-        // An arrow flying down -Z at chest height, half a yard before the body.
-        let at = Vec3::new(0.0, 1.0, 0.5);
-        let bones = || pivots.iter().copied().enumerate();
-        let (bone, along) = nearest_bone(at, Vec3::NEG_Z, bones()).expect("a bone");
-        assert_eq!(bone, 1, "the spine is on its line");
-        assert!((along - 0.5).abs() < 1e-6, "half a yard in");
-        // One aimed at the arm takes the arm.
-        let at = Vec3::new(0.45, 1.0, 0.5);
-        assert_eq!(
-            nearest_bone(at, Vec3::NEG_Z, bones()).map(|pick| pick.0),
-            Some(2)
-        );
-        // A bone far past the depth is measured from the depth's end, not ridden through.
-        let far = [
-            (0_usize, Vec3::new(0.0, 0.0, -9.0)),
-            (1, Vec3::new(0.4, 0.0, -1.0)),
+    fn a_stuck_projectile_meets_the_surface_about_the_nearest_bone() {
+        // A spine from the root to a yard up, and an arm half a yard out from its top.
+        let segments = [
+            (0_usize, Vec3::ZERO, Vec3::ZERO),
+            (1, Vec3::Y, Vec3::ZERO),
+            (2, Vec3::new(0.5, 1.0, 0.0), Vec3::Y),
         ];
-        let pick = nearest_bone(Vec3::ZERO, Vec3::NEG_Z, far.into_iter());
-        assert_eq!(pick.map(|pick| pick.0), Some(1));
+        let flesh = 0.15;
+        // Led a yard before the chest, flying down -Z: it enters the chest's front.
+        let (bone, entry) =
+            body_surface(Vec3::new(0.0, 0.8, 1.0), Vec3::NEG_Z, segments.into_iter(), flesh)
+                .expect("a bone");
+        assert_eq!(bone, 1, "the spine is on its line");
+        assert!(entry.distance(Vec3::new(0.0, 0.8, flesh)) < 1e-4, "{entry:?}");
+        // Passing a yard to the side of the spine: drawn in onto its side.
+        let (_, entry) =
+            body_surface(Vec3::new(-1.0, 0.5, 0.0), Vec3::NEG_Z, segments.into_iter(), flesh)
+                .expect("a bone");
+        assert!(entry.distance(Vec3::new(-flesh, 0.5, 0.0)) < 1e-4, "{entry:?}");
         assert_eq!(
-            nearest_bone(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty()),
+            body_surface(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty(), flesh),
             None
         );
     }
