@@ -45,6 +45,9 @@
 
 mod data;
 mod dds;
+mod engine;
+mod fxr;
+mod layouts;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -55,6 +58,7 @@ use benilla_app::souls::bolts;
 use benilla_app::souls::er_sound::{self, ErSound};
 use benilla_combat_core::{KitAction, Milli};
 use benilla_world::particles::buffer::{EffectVertex, WorldEffectDraw};
+use benilla_world::particles::er_lane::ErFxFrame;
 use benilla_world::rig_anim::RigPose;
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
@@ -117,6 +121,27 @@ const BLOOM_KEY: &str = "er_fx_bloom";
 const BLOOM: f32 = 0.35;
 /// A glow quad's size against its part's.
 const BLOOM_SPREAD: f32 = 2.2;
+/// The FXR engine ([`engine`]) and its lane's numbers (`[live]`): on/off, exposure before the
+/// tone map, bloom strength and threshold, the tone map's white point, the soft-particle
+/// distance (metres) for parts that set none.
+const FXR_KEY: &str = "er_fxr";
+const FXR_EXPOSURE_KEY: &str = "er_fxr_exposure";
+const FXR_EXPOSURE: f32 = 0.6;
+const FXR_BLOOM_KEY: &str = "er_fxr_bloom";
+const FXR_BLOOM: f32 = 0.5;
+const FXR_THRESHOLD_KEY: &str = "er_fxr_bloom_threshold";
+const FXR_THRESHOLD: f32 = 0.8;
+const FXR_WHITE_KEY: &str = "er_fxr_white";
+const FXR_WHITE: f32 = 4.0;
+const FXR_SOFT_KEY: &str = "er_fxr_soft";
+const FXR_SOFT: f32 = 0.3;
+/// `/erfx <clip | effect id | stop> [speed]` from the chat box (`benilla-app`'s chat input
+/// sets it), and the clip it plays ([`PreviewRun`]).
+const PREVIEW_ASK: &str = "souls.er_fx.preview_ask";
+const PREVIEW_RUN: &str = "souls.er_fx.preview_run";
+/// How long a previewed clip's cues are read, and an effect emits, seconds.
+const PREVIEW_CLIP_SECONDS: f32 = 10.0;
+const PREVIEW_FX_SECONDS: f32 = 3.0;
 /// The live-store names of the bake's spells (`Vec<SpellRow>`, `spells.txt`), of "they were read
 /// for the tables loaded now" (`bool`), of the bolts flown as spells (`Vec<Ride>`) and of the
 /// cast clip whose cues are firing ([`CastRun`]).
@@ -738,7 +763,18 @@ fn start_effect(
     stop: Option<f32>,
     run: Option<Instance>,
 ) -> Option<u32> {
-    let emitters = tables.effects.get(&fx)?;
+    // An effect only the FXR engine draws has no baked emitters: it runs for its own length.
+    let none = Vec::new();
+    let emitters = match tables.effects.get(&fx) {
+        Some(emitters) => emitters,
+        None if engine::takes(fx) => &none,
+        None => return None,
+    };
+    let length = if emitters.is_empty() {
+        engine::natural_length(fx).unwrap_or(LOOSE_EFFECT_SECONDS)
+    } else {
+        natural_length(emitters)
+    };
     if rt.effects.len() >= MAX_EFFECTS {
         rt.effects.remove(0);
     }
@@ -749,7 +785,7 @@ fn start_effect(
         anchor,
         run,
         born: t,
-        stop: stop.unwrap_or(t + natural_length(emitters)),
+        stop: stop.unwrap_or(t + length),
         pos,
         basis: Mat3::ZERO,
         parts: vec![Part::default(); emitters.len()],
@@ -903,10 +939,10 @@ fn fire_cues(
             CueKind::Fx { fx, dmy, until } => {
                 let pos = body.dummy(*dmy, &tables.dummies);
                 // A one-shot effect plays out: the event's end does not cut it short.
-                let own = tables
-                    .effects
-                    .get(fx)
-                    .map_or(0.0, |e| natural_length(e.as_slice()));
+                let own = tables.effects.get(fx).map_or_else(
+                    || engine::natural_length(*fx).unwrap_or(0.0),
+                    |e| natural_length(e.as_slice()),
+                );
                 let stop = t + (until - to).max(own).max(0.05);
                 start_effect(
                     rt,
@@ -1047,6 +1083,11 @@ fn emit(rt: &mut Runtime, tables: &Tables, body: &Body, t: f32) {
             ei += 1;
             continue;
         };
+        // The FXR engine draws this effect from its file, lights included.
+        if engine::takes(fx) {
+            ei += 1;
+            continue;
+        }
         for (pi, em) in emitters.iter().enumerate() {
             let start = born + em.delay.max(0.0);
             let end = if em.duration > 0.0 {
@@ -1534,6 +1575,7 @@ pub(super) fn step(
     let mut rt: Runtime = benilla_app::live::with_var(STATE, std::mem::take);
     let on = souls_on(&view) && config.live_flag("er_fx", true);
     if !on {
+        engine::step(&[], false, t, dt, &mut images, true);
         if !rt.quiet() {
             rt.clear_motion();
         }
@@ -1630,9 +1672,124 @@ pub(super) fn step(
     cast_cues(&mut rt, &tables, &body, &sounds, t);
     ride_bolts(&mut rt, &tables, transforms, &body, &sounds, t, dt);
     fly(&mut rt, &tables, transforms, t, dt);
+    preview(&mut rt, &tables, &body, &sounds, t);
     follow(&mut rt, &tables, &body, t, dt);
     emit(&mut rt, &tables, &body, t);
+
+    // The FXR engine runs every effect it has a file for, on the same anchors.
+    let sources: Vec<engine::Source> = rt
+        .effects
+        .iter()
+        .filter(|e| t < e.stop)
+        .map(|e| engine::Source {
+            key: e.id,
+            fx: e.fx,
+            pos: e.pos,
+            basis: if e.basis == Mat3::ZERO {
+                body.model_basis()
+            } else {
+                e.basis
+            },
+        })
+        .collect();
+    let block_ok = device
+        .as_deref()
+        .is_none_or(|d| d.features().contains(WgpuFeatures::TEXTURE_COMPRESSION_BC));
+    engine::step(
+        &sources,
+        config.live_flag(FXR_KEY, true),
+        t,
+        dt,
+        &mut images,
+        block_ok,
+    );
     benilla_app::live::set_var(STATE, rt);
+}
+
+benilla_app::live_state! {
+    /// A clip `/erfx` plays: its cues fire on the player as if the action ran, `speed` times as
+    /// fast, from app second `started`.
+    #[derive(Clone, Debug, Default, PartialEq)]
+    struct PreviewRun {
+        clip: String,
+        started: f32,
+        reached: f32,
+        speed: f32,
+    }
+}
+
+/// `/erfx`: play a clip's cues or one effect in place, for a side-by-side look against Elden
+/// Ring footage. `/erfx a659_040000` (a clip), `/erfx 440080` (an effect, two yards ahead),
+/// `/erfx 440080 0.25` (a speed for a clip), `/erfx stop`.
+fn preview(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
+    let ask: String = benilla_app::live::var(PREVIEW_ASK, String::new());
+    if !ask.is_empty() {
+        benilla_app::live::set_var(PREVIEW_ASK, String::new());
+        let mut words = ask.split_whitespace();
+        let what = words.next().unwrap_or_default().to_ascii_lowercase();
+        let speed = words
+            .next()
+            .and_then(|w| w.parse::<f32>().ok())
+            .filter(|s| *s > 0.0)
+            .unwrap_or(1.0);
+        if what == "stop" {
+            engine::stop_previews(t);
+            benilla_app::live::set_var(PREVIEW_RUN, PreviewRun::default());
+        } else if let Ok(fx) = what.parse::<u32>() {
+            let at = body.chest() + body.fwd * 2.0;
+            let basis = body.model_basis();
+            if !engine::play(fx, at, basis, t, PREVIEW_FX_SECONDS) {
+                let id = start_effect(
+                    rt,
+                    tables,
+                    fx,
+                    Anchor::Point(at),
+                    at,
+                    t,
+                    Some(t + PREVIEW_FX_SECONDS),
+                    None,
+                );
+                set_basis(rt, id, basis);
+                if id.is_none() {
+                    warn!("er fx: /erfx {fx}: no such effect in the bake");
+                }
+            }
+        } else if tables.cues.contains_key(&what) {
+            benilla_app::live::set_var(
+                PREVIEW_RUN,
+                PreviewRun {
+                    clip: what,
+                    started: t,
+                    reached: -1.0,
+                    speed,
+                },
+            );
+        } else {
+            warn!("er fx: /erfx {what}: not a clip with cues or an effect id");
+        }
+    }
+    let mut run: PreviewRun = benilla_app::live::var(PREVIEW_RUN, PreviewRun::default());
+    if run.clip.is_empty() {
+        return;
+    }
+    let secs = (t - run.started) * run.speed;
+    if secs > PREVIEW_CLIP_SECONDS {
+        benilla_app::live::set_var(PREVIEW_RUN, PreviewRun::default());
+        return;
+    }
+    fire_cues(
+        rt,
+        tables,
+        &run.clip,
+        (run.reached, secs),
+        None,
+        body,
+        None,
+        sounds,
+        t,
+    );
+    run.reached = secs;
+    benilla_app::live::set_var(PREVIEW_RUN, run);
 }
 
 /// A flipbook frame's UV rectangle `(u0, v0, u1, v1)`.
@@ -1760,6 +1917,7 @@ pub(super) fn draw(
     me: Query<Entity, With<SelfPlayer>>,
     mut lane: WorldEffectDraw,
     mut lamps: Query<&mut Transform>,
+    mut er_frame: ResMut<ErFxFrame>,
 ) {
     let t = time.elapsed_secs();
     let mut rt: Runtime = benilla_app::live::with_var(STATE, std::mem::take);
@@ -1769,6 +1927,17 @@ pub(super) fn draw(
         &mut lamps,
         config.live_flag("er_fx_lights", true),
     );
+    // The FXR engine draws into the Elden Ring lane (HDR, soft, bloom, tone mapped).
+    if let Ok((cam, view)) = cam.single() {
+        let n = |key: &str, default: f32| config.live_number(key, default).max(0.0);
+        let mut globals = ErFxFrame::DEFAULT_GLOBALS;
+        globals[0] = n(FXR_EXPOSURE_KEY, FXR_EXPOSURE);
+        globals[1] = n(FXR_BLOOM_KEY, FXR_BLOOM);
+        globals[2] = n(FXR_THRESHOLD_KEY, FXR_THRESHOLD);
+        globals[3] = n(FXR_WHITE_KEY, FXR_WHITE);
+        globals[4] = n(FXR_SOFT_KEY, FXR_SOFT) * YARDS_PER_METRE;
+        engine::draw(&mut er_frame, cam, view, globals, t);
+    }
     let (Some(tables), Ok((cam, view))) = (rt.tables.clone(), cam.single()) else {
         benilla_app::live::set_var(STATE, rt);
         return;
@@ -1960,6 +2129,13 @@ fn keep_lights(
                 let (color, strength) = light_of(em);
                 wanted.push((e.id, i as u16, e.pos, color, strength));
             }
+        }
+        // The FXR engine's point lights, by their order this frame.
+        for (i, (pos, color, strength, _radius)) in engine::lights().into_iter().enumerate() {
+            if wanted.len() >= MAX_LIGHTS {
+                break;
+            }
+            wanted.push((u32::MAX - i as u32, 0, pos, color, strength.min(LIGHT_MAX_STRENGTH)));
         }
     }
     let mut kept = Vec::new();
