@@ -793,7 +793,8 @@ local function on_kill(_, killer, killed)
     for low in pairs(holders) do
         local player = GetPlayerByGUID(GetPlayerGUID(low))
         if player and player:IsInWorld() and player:GetMapId() == killed:GetMapId()
-            and (player:GetDistance(killed) <= K.PAY_YARDS or (killer and in_group(killer, player))) then
+            and ((killer and killer:GetGUIDLow() == low) or player:GetDistance(killed) <= K.PAY_YARDS
+                or (killer and in_group(killer, player))) then
             near[#near + 1] = { low = low, player = player }
         else
             far[#far + 1] = { low = low, player = player }

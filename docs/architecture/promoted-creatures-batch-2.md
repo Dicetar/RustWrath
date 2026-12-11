@@ -32,7 +32,7 @@ board that hides stock quests.
   look may be resent to reach a player who came near later. Playerbots are skipped.
 - The client already shows `SMSG_GOSSIP_POI` on the minimap and world map
   (`crates/benilla-app/src/poi_marker.rs`); scripts send it with `Player:GossipSendPOI`.
-- Promotion only happens within 40 yd of a Souls player, so a bounty cannot point at a promoted
+- Promotion only happens within 200 yd of a Souls player, so a bounty cannot point at a promoted
   creature that already exists elsewhere: a bounty creates its target.
 - `rustwrath_souls.lua` stays the owner of the fight; promoted behaviour goes through its
   `RUSTWRATH_SOULS.boss` hooks, called in `pcall`. Without the boss script the souls script
@@ -188,7 +188,7 @@ escort), so promotion stays in one place.
   posting's tier, affixes and escort (an earlier random promotion is replaced), and the player is
   told "Your quarry is here: the burning Dread Kobold Tunneler." Dead: "Your quarry has not
   returned yet." and the check repeats.
-- **Kill:** every player holding that bounty who is within 40 yd of the corpse (or in the killer's
+- **Kill:** every player holding that bounty who landed the blow, or is within 40 yd of the corpse (or in the killer's
   group) is paid and the bounty is cleared for them. Payment: gold = level^2 x 4 copper for an
   elite, x 10 for a boss (level 60: 1g 44s / 3g 60s), plus one rare catalyst; a boss bounty adds
   a 50 % legendary catalyst. On top of the normal promoted loot. Numbers in K.

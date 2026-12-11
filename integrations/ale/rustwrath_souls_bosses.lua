@@ -24,7 +24,9 @@ Install: copy into the server's `run\lua_scripts` beside rustwrath_souls.lua.
 local K = {
     TRACE = true,
     SCAN_MS = 1000,
-    SCAN_YARDS = 40,
+    -- Creatures this close to a Souls player are rolled; wide enough that a ranged class opening
+    -- from max range meets the creature already promoted (it does not roll mid-fight).
+    SCAN_YARDS = 200,
     -- Promotion chances for a normal creature, per life. A DB elite rolls only the boss step, at
     -- DB_ELITE_BOSS_FACTOR times the chance.
     CHANCE = { rare = 0.06, elite = 0.02, boss = 0.006 },

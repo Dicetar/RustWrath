@@ -10,7 +10,7 @@ into alchemy. The owner handed every other call to the builder (AFK); those call
 
 ## What it does
 
-- **Promotion.** A living, attackable, non-friendly creature within 40 yd of a Souls player rolls
+- **Promotion.** A living, attackable, non-friendly creature within 200 yd of a Souls player (40 until 2026-12-11; widened so ranged classes meet it promoted) rolls
   once per life: common -> rare (6 %), elite (2 %), boss (0.6 %). A creature that is already
   elite in the DB can only roll boss (3x the chance). Dungeon and world bosses, critters,
   vendors, pets and summons never roll. *Builder's call:* rolled on approach, not on the first
