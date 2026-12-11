@@ -656,6 +656,36 @@ for _, g in ipairs({ "811", "812", "813" }) do
     assert(not (H.promoted[g] and H.promoted[g].leader), "a rare leads no escort: " .. g)
 end
 
+-- Every tier is announced in the open world, with its word and direction; escorts are not, and in
+-- a dungeon (a Nightfall run promotes many) only a Tyrant is.
+fresh_creature(786, 0)
+local told = #BROADCAST
+H.promote(creature, "elite", { affixes = { "burning" }, no_escort = true })
+assert(#BROADCAST == told + 1 and BROADCAST[#BROADCAST]:find("A dread burning Young Wolf stalks "), BROADCAST[#BROADCAST])
+fresh_creature(787, 0)
+H.promote(creature, "rare", { affixes = {} })
+assert(BROADCAST[#BROADCAST]:find("A hardened Young Wolf lurks "), BROADCAST[#BROADCAST])
+fresh_creature(788, 3)
+told = #BROADCAST
+H.promote(creature, "rare", { affixes = {} })
+assert(#BROADCAST == told, "a rare in a dungeon is not announced")
+fresh_creature(789, 0)
+told = #BROADCAST
+H.promote(creature, "minion", { affixes = {} })
+assert(#BROADCAST == told, "an escort is not announced")
+
+-- Marks reach every Souls player out to the scan range, each sent to the player by name (the
+-- looks script alone reaches 80 yd).
+SFX = {}
+fresh_creature(790, 0)
+p = H.promote(creature, "elite", { affixes = { "storm" }, no_escort = true })
+NOW = NOW + 10000
+TICKS[1]()
+local tier_mark = drawn("mark", function(c) return c.id == "pc:790:tier" end)
+assert(tier_mark and tier_mark.args[4] == player, "the tier mark is sent to the player by name")
+assert(drawn("ring_on", function(c) return c.id == "pc:790:affix1" and c.args[6] == player end),
+    "affix rings too")
+
 -- A pet or totem killing blow (PLAYER_EVENT_ON_PET_KILL 58, owner and killed) counts as the owner's.
 assert(EVENTS.p58 and EVENTS.p58 == EVENTS.p7, "pet and totem kills give the spoils")
 

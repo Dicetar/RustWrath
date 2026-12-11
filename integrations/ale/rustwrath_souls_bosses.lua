@@ -67,6 +67,13 @@ local K = {
     -- How the Tyrant's announcement reads each affix ("A hulking storm-wreathed Young Wolf ...").
     AFFIX_WORD = { burning = "burning", frozen = "frost-rimed", storm = "storm-wreathed",
         vampiric = "blood-drinking", warded = "rune-warded" },
+    -- The promotion announcement per tier: "A dread burning Young Wolf stalks to the north." In the
+    -- tier mark's colour; escorts have none.
+    ANNOUNCE = {
+        rare = { word = "hardened", verb = "lurks", colour = "C8C8C8" },
+        elite = { word = "dread", verb = "stalks", colour = "A335EE" },
+        boss = { word = "hulking", verb = "prowls", colour = "FF8000" },
+    },
     AFFIXES = {
         burning = { colour = "FF6020", every_min_ms = 4000, every_max_ms = 6000, radius = 3, ms = 8000,
             max = 3, pct = 0.03, school = 2 },
@@ -620,10 +627,15 @@ function promote(creature, tier_name, now, opts)
         p.roams = not opts.no_roam and (creature:GetInstanceId() or 0) == 0
         p.leg = 1
         p.leg_at = 0
+    end
+    -- Told to Souls players near, with the way to it. Escorts never; in a dungeon (a Nightfall run
+    -- promotes whole packs) only a Tyrant.
+    local say = K.ANNOUNCE[tier_name]
+    if say and (tier_name == "boss" or (creature:GetInstanceId() or 0) == 0) then
         local word = p.affixes[1] and (K.AFFIX_WORD[p.affixes[1]] or p.affixes[1])
         local adjective = word and (word .. " ") or ""
-        local line = string.format("|cffff8040A hulking %s%s prowls ", adjective, p.name):gsub("%%", "%%%%")
-        tell_near_from(creature, line .. "%s.|r")
+        local line = string.format("|cff%sA %s %s%s %s ", say.colour, say.word, adjective, p.name, say.verb)
+        tell_near_from(creature, line:gsub("%%", "%%%%") .. "%s.|r")
     end
     promoted[ck] = p
     trace("promoted %s (%s, entry %d) to %s: moves %s, %d combos, affixes %s", ck, p.name, creature:GetEntry(),
@@ -1311,15 +1323,19 @@ local function draw_marks(creature, ck, p, now)
     end
     p.marked_at = now + K.MARK_EVERY_MS
     local life = K.MARK_LIFE_S
-    draw(p, ck, "tier", "mark", creature, K.TIER_COLOUR[p.tier], life)
-    for i, name in ipairs(p.affixes or {}) do
-        draw(p, ck, "affix" .. i, "ring_on", creature,
-            (K.AFFIX_RING_YARDS + (i - 1) * K.AFFIX_RING_STEP) * (p.scale or 1), K.AFFIXES[name].colour, life, 0)
-    end
     local lp = p.leader and promoted[p.leader]
     local leader = lp and creature_of(lp)
-    if leader then
-        draw(p, ck, "pack", "strand", creature, leader, K.TIER_COLOUR[lp.tier], life, 1)
+    -- Sent to each Souls player out to the scan range by name: the looks script on its own reaches
+    -- 80 yd, so a creature seen from further off showed no mark until the player came close.
+    for _, viewer in ipairs(souls_players_near(creature)) do
+        draw(p, ck, "tier", "mark", creature, K.TIER_COLOUR[p.tier], life, viewer)
+        for i, name in ipairs(p.affixes or {}) do
+            draw(p, ck, "affix" .. i, "ring_on", creature, (K.AFFIX_RING_YARDS + (i - 1) * K.AFFIX_RING_STEP)
+                * (p.scale or 1), K.AFFIXES[name].colour, life, 0, viewer)
+        end
+        if leader then
+            draw(p, ck, "pack", "strand", creature, leader, K.TIER_COLOUR[lp.tier], life, 1, viewer)
+        end
     end
 end
 
