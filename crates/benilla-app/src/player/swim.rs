@@ -183,6 +183,23 @@ pub(super) fn hand_off_pitch(player: &mut Player, aim: f32) {
     player.set_pitch_due = true;
 }
 
+/// ESTIMATE: under the Souls free camera an aim this shallow, radians, swims and flies level, so
+/// the orbit's resting tilt down onto the body does not sink a body that runs ahead.
+const FREE_CAMERA_LEVEL: f32 = 0.2;
+
+/// The swim or flight pitch under the Souls free camera. The keys name a bearing off the camera
+/// and the body turns and runs along it, so the stroke follows the camera's aim carried along that
+/// bearing: running away from the camera climbs where it looks up and dives where it looks down,
+/// running back toward it does the opposite, a strafe stays level. The mouse-look hand-off gave
+/// the camera's raw aim instead, which sank every stroke under the orbit's downward tilt.
+pub(super) fn free_camera_pitch(aim: f32, cam_yaw: f32, face_yaw: f32) -> f32 {
+    use super::state::MOUSELOOK_PITCH_CLAMP;
+    let along = (face_yaw - cam_yaw).cos();
+    let pitch = (aim.sin() * along).clamp(-1.0, 1.0).asin();
+    let past = (pitch.abs() - FREE_CAMERA_LEVEL).max(0.0);
+    (past.copysign(pitch)).clamp(-MOUSELOOK_PITCH_CLAMP, MOUSELOOK_PITCH_CLAMP)
+}
+
 /// Tag 0xd (`0x61a2e0`): `0x7c6e30` clears both bits, and the drain sends 0xc1.
 fn stop_pitch_keys(player: &mut Player) {
     player.pitch_keys = None;
@@ -511,6 +528,23 @@ pub(super) fn translate_amounts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The free camera's stroke: the orbit's resting tilt swims level, a raised camera climbs
+    /// running away from it and dives running back toward it, a strafe stays level.
+    #[test]
+    fn the_free_camera_pitch_follows_the_aim_along_the_run() {
+        let up = 0.6_f32;
+        assert_eq!(
+            free_camera_pitch(-0.15, 0.0, 0.0),
+            0.0,
+            "resting tilt is level"
+        );
+        let away = free_camera_pitch(up, 0.3, 0.3);
+        assert!((away - (up - FREE_CAMERA_LEVEL)).abs() < 1e-5, "{away}");
+        let back = free_camera_pitch(up, 0.0, std::f32::consts::PI);
+        assert!((back + away).abs() < 1e-5, "{back}");
+        assert_eq!(free_camera_pitch(up, 0.0, std::f32::consts::FRAC_PI_2), 0.0);
+    }
 
     /// `0x515010`: a net press starts its pitch once, a zero net stops it, a switch of direction
     /// with the latch set does nothing until the net passes zero, and TurnOrAction holds it.

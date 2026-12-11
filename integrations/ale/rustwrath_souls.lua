@@ -116,6 +116,8 @@ K.MOVE_RUN = 1
 K.MOVE_RUN_BACK = 2
 K.BASE_RUN_SPEED = 7.0
 K.BASE_RUN_BACK_SPEED = 4.5
+K.MOVE_FLIGHT = 6
+K.BASE_FLIGHT_SPEED = 7.0
 K.SLOT_MAINHAND = 15
 K.SLOT_OFFHAND = 16
 K.ITEM_CLASS_WEAPON = 2
@@ -876,12 +878,38 @@ local function restore_back(player, state)
     end
 end
 
+-- The flight rate a sprint raised, put back only while the speed is still the one the sprint set:
+-- a mount or form that came or went since has had the core set its own, which is kept.
+local function restore_flight(player, state)
+    if state.flight_rate then
+        local raised = state.flight_rate * K.SPRINT_RATE * K.BASE_FLIGHT_SPEED
+        if math.abs(player:GetSpeed(K.MOVE_FLIGHT) - raised) <= 0.05 then
+            player:SetSpeed(K.MOVE_FLIGHT, state.flight_rate, true)
+        end
+        state.flight_rate = nil
+    end
+end
+
+-- A sprint raises the flight speed by the run's sprint rate (owner, 2026-12-11: "ER sprint while
+-- flying"); a crouched sprint, a roll or no sprint leaves it as the core set it.
+local function apply_flight(player, state)
+    if state.sprint and not state.crouch then
+        if not state.flight_rate then
+            state.flight_rate = player:GetSpeed(K.MOVE_FLIGHT) / K.BASE_FLIGHT_SPEED
+        end
+        player:SetSpeed(K.MOVE_FLIGHT, state.flight_rate * K.SPRINT_RATE, true)
+    else
+        restore_flight(player, state)
+    end
+end
+
 local function restore_speed(player, state)
     if state.sprint_rate then
         player:SetSpeed(K.MOVE_RUN, state.sprint_rate, true)
         state.sprint_rate = nil
     end
     restore_back(player, state)
+    restore_flight(player, state)
 end
 
 -- The stance's run-rate factor: overloaded on foot a slow walk whatever the stance (no roll, no
@@ -908,6 +936,7 @@ local function apply_speed(player, state)
         restore_speed(player, state)
         return
     end
+    apply_flight(player, state)
     if not state.sprint_rate then
         state.sprint_rate = natural_rate(player, state)
     end

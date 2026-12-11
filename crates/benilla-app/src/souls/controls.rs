@@ -96,6 +96,8 @@ impl ErControls {
             // The weapon skill and the spell slot cycle, `[live]` keys.
             config.live_key("skill", super::config::SKILL_KEY),
             config.live_key("spell_cycle_key", super::config::SPELL_CYCLE_KEY),
+            // The sprint toggle, `[live]` too.
+            config.live_key("sprint_key", super::config::SPRINT_KEY),
         ];
         for key in combat.into_iter().chain(others) {
             match key {

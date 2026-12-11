@@ -12,7 +12,8 @@
 //!                     # another attackable unit moves the lock to it
 //! heavy = true        # the heavy key runs the heavy chain
 //! charge = true       # holding heavy charges; releasing in the window swings uncharged
-//! sprint = true       # holding dodge while moving sprints (and drains stamina)
+//! sprint = true       # the sprint toggle ([live] sprint_key, Mouse5) sprints while moving (and
+//!                     # drains stamina); [live] sprint_hold = true makes it a dodge hold again
 //! running_attacks = true # light/heavy while sprinting are RunLight/RunHeavy
 //! guard = true        # holding guard absorbs hits for stamina instead of being staggered
 //! guard_counter = true # heavy right after a guarded hit is the guard counter
@@ -73,8 +74,8 @@
 //! cam_down = "Down"   # controls on: hold to move the camera off the body, so the character
 //! cam_left = "Left"   # sits lower, higher or to a side of the screen; an opposite pair held
 //! cam_right = "Right" # together puts that axis back. Kept in combat/camera-offset.txt
-//! left = "Mouse5"
-//! dodge = "Space"     # tap rolls, hold sprints
+//! left = "Mouse5"     # yields Mouse5 to the sprint toggle ([live] sprint_key)
+//! dodge = "Space"     # rolls on the press (on the release, a hold sprinting, with sprint_hold)
 //! lock_on = "Q"
 //! lock_on_alt = "MouseMiddle"
 //! crouch = "X"
@@ -289,6 +290,12 @@ pub const SKILL_KEY: SoulsKey = SoulsKey::Mouse(MouseButton::Forward);
 /// The spell slot cycle's key when `[live]` `spell_cycle_key` names none: `T`. Not Mouse4, which
 /// is the weapon skill's ([`SKILL_KEY`]): one press would fire a staff's skill and cycle too.
 pub const SPELL_CYCLE_KEY: SoulsKey = SoulsKey::Key(KeyCode::KeyT);
+
+/// The sprint toggle's key when `[live]` `sprint_key` names none: `Mouse5` (owner, 2026-12-11:
+/// "bind toggle to m5 instead of space hold"). It takes Mouse5 from the default `left` bind: a
+/// dual wielder's left hand still swings on the guard bind. `[live]` `sprint_hold = true` brings
+/// back the dodge key's hold-to-sprint.
+pub const SPRINT_KEY: SoulsKey = SoulsKey::Mouse(MouseButton::Back);
 
 /// A combat bind: a key or button, with Shift held or not. A plain bind whose key also has a
 /// Shift bind waits for Shift up ([`super::input::KeyRead`]), so `MouseLeft` and

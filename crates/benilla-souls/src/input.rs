@@ -1,6 +1,6 @@
-//! The Souls presses: dodge (on release; a hold while moving sprints), light, heavy (charged on
-//! hold, the uncharged swing when released inside the charge window), the running attacks, the
-//! guard and the guard counter, poise and hyperarmor, the crouch and crouch attack, the jump
+//! The Souls presses: dodge, the sprint toggle (Mouse5; `[live]` `sprint_hold` makes it a dodge
+//! hold again), light, heavy (charged on hold, the uncharged swing when released inside the
+//! charge window), the running attacks, the guard and the guard counter, poise and hyperarmor, the crouch and crouch attack, the jump
 //! attacks, the left-hand chain and the parry. Every request goes through the engine
 //! ([`submit_and_play`]), so buffering, cancel windows, stamina and refusals are its rules.
 //! An accepted jump attack keeps its playback clock through touchdown. If the kit has only
@@ -46,6 +46,10 @@ const STEALTH_SPRINT_DRAIN_FACTOR: f32 = 1.5;
 const STEALTH_ROLL_EXTRA_POINTS: u32 = 10;
 /// The movement keys may all be up this long without ending a sprint (a direction change).
 const SPRINT_NEUTRAL_GRACE_SECONDS: f32 = 0.2;
+/// Live-store name of the sprint toggle being on (`bool`). It sprints while a movement key is
+/// held, so stopping only pauses it; a second press, a cast, running out of stamina or leaving
+/// the mode puts it down.
+const SPRINT_ARMED: &str = "souls.sprint_armed";
 /// A light or heavy press this long after the sprint ends (Space let go to click) is still the
 /// running attack, so it does not need both held at once.
 const RUN_ATTACK_GRACE_SECONDS: f32 = 0.3;
@@ -703,6 +707,9 @@ pub(super) fn souls_input(
             playback.guarded_hits = 0;
             playback.poised_hits = 0;
         }
+        if benilla_app::live::var(SPRINT_ARMED, false) {
+            benilla_app::live::set_var(SPRINT_ARMED, false);
+        }
         return;
     }
     let (keys, mouse, capture, bindings, er) = raw;
@@ -717,10 +724,17 @@ pub(super) fn souls_input(
     let kit_now = current_kit(&kit, &profiles);
     // Dual wielding, the guard bind swings the left hand instead (Elden Ring's left-hand button).
     let dual = kit.dual_wielding();
+    // The sprint toggle (`[live]` `sprint_key`, Mouse5), unless `sprint_hold` keeps the dodge
+    // key's hold. Its key is taken from a plain `left` bind on the same button.
+    let sprint_hold = config.live_flag("sprint_hold", false);
+    let sprint_key = config.live_key("sprint_key", super::config::SPRINT_KEY);
+    let sprint_toggled = !sprint_hold && input.key_just_pressed(sprint_key);
+    let left_on_sprint = !sprint_hold && !binds.left.shift && binds.left.key == sprint_key;
     // A shield or an empty left hand beside a weapon has no left-hand attacks.
     let left_press = features.left_hand
         && kit.left_hand_attacks()
-        && (input.just_pressed(binds.left) || (dual && input.just_pressed(binds.guard)));
+        && ((input.just_pressed(binds.left) && !left_on_sprint)
+            || (dual && input.just_pressed(binds.guard)));
     // Costs authored in kit points are scaled like the kit's own; the stock bar is unscaled.
     let scale = if kit_now.is_some() {
         STAMINA_SCALE.unsigned_abs()
@@ -748,8 +762,11 @@ pub(super) fn souls_input(
     if souls.mount_moves != mount_moves {
         souls.mount_moves = mount_moves;
     }
-    // Sprinting is the body's, unless overloaded, or a ground mount's.
-    let may_sprint = (!mounted && !super::server::overloaded(&critical.2)) || mount_moves;
+    // Sprinting is the body's, unless overloaded, or a ground mount's, or a flyer's (owner,
+    // 2026-12-11: "ER sprint while flying"; the server raises the flight speed with the run's).
+    let may_sprint = (!mounted && !super::server::overloaded(&critical.2))
+        || mount_moves
+        || (mounted && benilla_app::souls::can_fly());
 
     // The regen's share of normal: Alchemy's Vigor (the server's `AURA regen`) times the equip
     // load tier's (light 1.5, heavy and overloaded 0.8, as the server tunes its own pool). What
@@ -889,26 +906,53 @@ pub(super) fn souls_input(
     }
     // A direction change through neutral (or a frame of no keys) keeps the sprint.
     let moving_now = moving || t - souls.last_moving_at < SPRINT_NEUTRAL_GRACE_SECONDS;
+    // The player's own cast ends a sprint too ([`super::catalyst`]).
+    let cast_now = super::catalyst::casting();
+    let mut toggled_off = false;
+    let sprint_wanted = if sprint_hold {
+        dodge_held && held_for >= SPRINT_AFTER_SECONDS
+    } else {
+        // The toggle: a press turns it on (sprinting with the next movement key when standing),
+        // a second press off.
+        let mut armed = benilla_app::live::var(SPRINT_ARMED, false);
+        if sprint_toggled {
+            if souls.sprinting || armed {
+                toggled_off = true;
+                armed = false;
+            } else {
+                armed = true;
+            }
+        }
+        if cast_now || !features.sprint || !may_sprint {
+            armed = false;
+        }
+        if benilla_app::live::var(SPRINT_ARMED, false) != armed {
+            benilla_app::live::set_var(SPRINT_ARMED, armed);
+        }
+        armed
+    };
     if !souls.sprinting
         && features.sprint
         && may_sprint
-        && dodge_held
+        && sprint_wanted
         && moving
-        && held_for >= SPRINT_AFTER_SECONDS
         && has_stamina
-        && !super::catalyst::casting()
+        && !cast_now
     {
         info!("souls: sprint");
         souls.sprinting = true;
-        souls.dodge_sprinted = true;
+        souls.dodge_sprinted = sprint_hold;
     }
-    // The player's own cast ends a sprint too ([`super::catalyst`]).
-    let cast_now = super::catalyst::casting();
+    let still_wanted = if sprint_hold {
+        dodge_held
+    } else {
+        !toggled_off
+    };
     if souls.sprinting
-        && (!dodge_held || !moving_now || !features.sprint || !may_sprint || cast_now)
+        && (!still_wanted || !moving_now || !features.sprint || !may_sprint || cast_now)
     {
         info!(
-            "souls: sprint ends (dodge held {dodge_held}, moving {moving_now}, on {})",
+            "souls: sprint ends (wanted {still_wanted}, moving {moving_now}, on {})",
             features.sprint
         );
         souls.sprinting = false;
@@ -932,11 +976,14 @@ pub(super) fn souls_input(
                 if left == 0 {
                     info!("souls: sprint ends, out of stamina");
                     souls.sprinting = false;
+                    benilla_app::live::set_var(SPRINT_ARMED, false);
                 }
             }
         }
     }
-    let dodge_press = if features.sprint {
+    // With the sprint on its own toggle the dodge key has no hold to wait for: it rolls on the
+    // press.
+    let dodge_press = if features.sprint && sprint_hold {
         dodge_released && souls.dodge_down_at.is_some() && !souls.dodge_sprinted
     } else {
         input.just_pressed(binds.dodge)

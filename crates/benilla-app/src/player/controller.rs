@@ -764,7 +764,22 @@ pub(super) fn control(
         // SWIMMING test (`0x7c6f91`). A left-drag orbit steers nothing. It is written per mouse
         // motion (event `0x400500cb`), not per frame, so other writers survive a still mouse. The
         // aim includes the pivot bias, as `0x5103e0` passes `[cam+0x104] + [cam+0xf4]`.
-        if hands_off {
+        //
+        // The Souls free camera orbits without steering: there the stroke's pitch is the
+        // camera's aim along the run's bearing ([`swim::free_camera_pitch`]), written each moving
+        // frame since the bearing turns with the keys, and never over a held pitch key.
+        if free_camera && swimming {
+            if moving && player.pitch_keys.is_none() {
+                let pitch = swim::free_camera_pitch(
+                    cam.pitch + rig.smart_pivot.bias(),
+                    cam.yaw,
+                    player.face_yaw,
+                );
+                if (pitch - player.mover_pitch).abs() > 1e-3 {
+                    swim::hand_off_pitch(&mut player, pitch);
+                }
+            }
+        } else if hands_off {
             swim::hand_off_pitch(&mut player, cam.pitch + rig.smart_pivot.bias());
         }
         let mut swim_pitch = 0.0_f32;
