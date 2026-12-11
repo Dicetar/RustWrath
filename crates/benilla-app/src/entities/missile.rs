@@ -926,11 +926,19 @@ pub(super) fn move_missiles(
                 sounds.write(MissileSound::Stop { entity });
                 // On a unit: its flinch, and the impact of the spell the flight names.
                 if let Some((unit, spell_id)) = struck {
+                    // A bolt the Elden Ring effects draw: the flinch, and its impact's sound.
+                    let quiet = crate::souls::bolts::quiet_impact(
+                        &mut commands,
+                        missile.caster,
+                        missile.spell_id,
+                        at,
+                        time.elapsed_secs(),
+                    );
                     out.impacts.write(CastEvent {
                         entity: unit,
-                        spell_id,
+                        spell_id: if quiet { 0 } else { spell_id },
                         kind: CastEventKind::Impact {
-                            weapon_visual: missile.weapon_visual,
+                            weapon_visual: missile.weapon_visual.filter(|_| !quiet),
                             wound: true,
                         },
                         cast_flags: 0,
@@ -1093,6 +1101,20 @@ pub(super) fn move_missiles(
                     }
                     BoltLook::Hit => {}
                 }
+            }
+            // A bolt the Elden Ring effects draw strikes its unit with the flinch alone, its
+            // impact's sound rung there: their bullet's hit is the look.
+            if matches!(missile.aim, Aim::Unit { miss: None, .. })
+                && crate::souls::bolts::quiet_impact(
+                    &mut commands,
+                    missile.caster,
+                    missile.spell_id,
+                    aim,
+                    time.elapsed_secs(),
+                )
+            {
+                missile.spell_id = 0;
+                missile.weapon_visual = None;
             }
             if arrival_handoff(&mut missile, aim, &units, &joints, &mut out, &mut play_seq) {
                 if let Some(kit_sound) = missile.missile_sound {

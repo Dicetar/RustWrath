@@ -428,6 +428,70 @@ pub const SPELL_WAND_SHOOT: u32 = 5019;
 /// the flight here. [`fly_wand_bolt`] and [`fly_spell_bolt`] then fly their missile unseen: it
 /// still lands, hands off and sounds as before.
 pub const ER_FX_BOLTS: &str = "souls.er_fx.bolts";
+/// Live-store name of the bolts flown unseen for the Elden Ring effects (`Vec<QuietImpact>`):
+/// their arrival plays the flinch and rings the impact's sound, and the Elden Ring bullet's own
+/// hit is the look (owner, 2026-12-11: the stock "bullet impact" star is "stupid").
+const QUIET_IMPACTS: &str = "souls.er_fx.quiet_impacts";
+/// At most this many wait; a bolt noted this long ago, seconds, no longer quiets anything.
+const QUIET_IMPACT_KEEP: usize = 16;
+const QUIET_IMPACT_SECONDS: f32 = 10.0;
+
+crate::live_state! {
+    /// A bolt flown unseen: its caster's bits, its missile's spell id (a flight's token), when
+    /// it was flown and the sound its stock impact kit rings (0 none).
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    struct QuietImpact {
+        caster: u64,
+        id: u32,
+        at: f32,
+        sound: u32,
+    }
+}
+
+/// Note `caster`'s missile `id`, flown unseen at `now`, whose impact kit rings `sound`.
+fn note_quiet_impact(caster: Entity, id: u32, now: f32, sound: Option<u32>) {
+    crate::live::with_var(QUIET_IMPACTS, |list: &mut Vec<QuietImpact>| {
+        list.retain(|q| now - q.at < QUIET_IMPACT_SECONDS);
+        if list.len() >= QUIET_IMPACT_KEEP {
+            list.remove(0);
+        }
+        list.push(QuietImpact {
+            caster: caster.to_bits(),
+            id,
+            at: now,
+            sound: sound.unwrap_or(0),
+        });
+    });
+}
+
+/// Whether `caster`'s missile `id`, arriving at `at` at `now`, is a bolt the Elden Ring effects
+/// draw: its stock impact look is then not played (the caller plays the flinch alone), and its
+/// impact kit's sound rings there instead.
+pub(crate) fn quiet_impact(
+    commands: &mut Commands,
+    caster: Entity,
+    id: u32,
+    at: Vec3,
+    now: f32,
+) -> bool {
+    let bits = caster.to_bits();
+    let taken = crate::live::with_var(QUIET_IMPACTS, |list: &mut Vec<QuietImpact>| {
+        let i = list
+            .iter()
+            .position(|q| q.caster == bits && q.id == id && now - q.at < QUIET_IMPACT_SECONDS)?;
+        Some(list.remove(i))
+    });
+    let Some(quiet) = taken else {
+        return false;
+    };
+    if quiet.sound != 0 && at.is_finite() {
+        let kit_sound = quiet.sound;
+        commands.queue(move |world: &mut World| {
+            world.write_message(crate::creature_anim::SpellKitSound::PlayAt { pos: at, kit_sound });
+        });
+    }
+    true
+}
 /// Live-store name of the clip the Souls mode's last wand bolt was cast with (`u16`, an
 /// `AnimationData.dbc` id; 0 for none): [`fly_wand_bolt`] writes it, and the clip is paced and
 /// watched as a draw's fire clip is ([`is_shot_clip`]).
@@ -884,6 +948,19 @@ pub fn spell_impact_at(commands: &mut Commands, at: Vec3, spell_id: u32) {
         return;
     }
     commands.queue(move |world: &mut World| {
+        // The Elden Ring effects draw the bolt and its hit (owner, 2026-12-11: the stock star
+        // and puffs are "stupid"): only the impact's sound rings.
+        if crate::live::var(ER_FX_BOLTS, false) {
+            if let Some(kit_sound) =
+                crate::creature_anim::spell_visual::spell_impact_sound(world, spell_id)
+            {
+                world.write_message(crate::creature_anim::SpellKitSound::PlayAt {
+                    pos: at,
+                    kit_sound,
+                });
+            }
+            return;
+        }
         let carrier = world
             .spawn((
                 Transform::from_translation(at),
@@ -968,11 +1045,21 @@ pub fn fly_spell_bolt(
             });
         }
         let (targets, grounds) = aim_lists(aim);
+        // The Elden Ring effects draw it: its model flies unseen, and its arrival rings the
+        // impact's sound alone (their bullet's hit is the look).
+        let unseen = crate::live::var(ER_FX_BOLTS, false);
+        if unseen {
+            let now = world
+                .get_resource::<Time>()
+                .map_or(0.0, |time| time.elapsed_secs());
+            let sound = crate::creature_anim::spell_visual::spell_impact_sound(world, spell_id);
+            note_quiet_impact(shooter, token, now, sound);
+        }
         world.write_message(MissileSpawn {
             caster: shooter,
             // The flight's token: the flight names the impact (the spell's own).
             spell_id: token,
-            path: look.path.filter(|_| !crate::live::var(ER_FX_BOLTS, false)),
+            path: look.path.filter(|_| !unseen),
             ammo_display_id: None,
             dest_tag: look.dest_tag,
             speed,
@@ -1073,15 +1160,26 @@ pub fn fly_wand_bolt(
         }
         let (targets, grounds) = aim_lists(aim);
         let held = release_in > 0.0 && cast.is_some();
+        // Shoot's id resolves the impact kit through the wand's visual; an unguided flight's
+        // token rides here instead, and the flight names the impact.
+        let spell_id = if token == 0 { SPELL_WAND_SHOOT } else { token };
+        // The Elden Ring effects draw it: its model flies unseen, and its arrival rings the
+        // impact's sound alone (their bullet's hit is the look).
+        let unseen = crate::live::var(ER_FX_BOLTS, false);
+        if unseen {
+            let now = world
+                .get_resource::<Time>()
+                .map_or(0.0, |time| time.elapsed_secs());
+            let sound = look.as_ref().and_then(|look| look.impact_sound);
+            note_quiet_impact(shooter, spell_id, now, sound);
+        }
         let spawn = MissileSpawn {
             caster: shooter,
-            // Shoot's id resolves the impact kit through the wand's visual; an unguided
-            // flight's token rides here instead, and the flight names the impact.
-            spell_id: if token == 0 { SPELL_WAND_SHOOT } else { token },
+            spell_id,
             path: look
                 .as_ref()
                 .and_then(|look| look.model.clone())
-                .filter(|_| !crate::live::var(ER_FX_BOLTS, false)),
+                .filter(|_| !unseen),
             ammo_display_id: None,
             dest_tag: look.as_ref().and_then(|look| look.dest_tag),
             speed,
