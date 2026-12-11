@@ -12,9 +12,9 @@
   Each one is a DUMMY-effect spell with no body animation in its kits (one would cut off the Ash
   clip) and no script, condition or spell fix in AzerothCore.
 - **No cooldowns** (owner 2026-12-10, as in ER). Mana (FP) is the only gate, besides the open
-  hit window ("busy"). A class with no mana (warrior, rogue, death knight) pays nothing, so it
-  keeps the old cooldowns: **owner to decide** whether those classes should pay rage, energy or
-  runic power instead.
+  hit window ("busy"). Every class pays mana: mod-rustwrath gives warriors, rogues and death
+  knights a real mana pool (power 0, `RustWrath.Mana.Enable = 1` on the live server). Only with
+  that module off would a class have no mana; it then keeps the old cooldowns.
 - **Projectiles always fly.** With nothing in the line, the missile flies at an invisible marker
   at full range.
 
@@ -28,8 +28,8 @@
 - Every elemental, blood or poison skill hit flashes on the unit struck.
 - A buff pressed again keeps its glow to the second press's end.
 - Round 2: Flame Spear's missile was a ranged shot (needs a bow); now a scriptless fire trail.
-- Round 3: the hit flash goes off before the blow, so a killing blow flashes too; manaless
-  classes keep cooldowns (above).
+- Round 3: the hit flash goes off before the blow, so a killing blow flashes too; a class
+  with no mana pool keeps cooldowns (above).
 
 ### Handed off
 

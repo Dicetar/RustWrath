@@ -1052,7 +1052,9 @@ function W.on_start(player, state, fields)
     if cds and (cds[id] or 0) > now then return refuse(player, A, id, "cooldown") end
     local cost, paid = spend_mana(player, skill.cost_scale)
     if not paid then return refuse(player, A, id, "mana") end
-    -- A class with no mana pays nothing, so it keeps the cooldowns (else nothing gates its Ashes).
+    -- Every class has a mana pool (mod-rustwrath's RustWrath.Mana, power 0), so every class pays.
+    -- Only with that module off is a warrior's or rogue's max 0: then it pays nothing, so it
+    -- keeps the cooldowns (else nothing gates its Ashes).
     local manaless = (player:GetMaxPower(W.POWER_MANA) or 0) <= 0
     local cd = (W.COOLDOWNS or manaless)
         and math.floor(skill.cd_ms * math.max(0, 1 - charm(player, "skill_cooldown") / 100)) or 0
