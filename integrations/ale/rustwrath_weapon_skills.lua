@@ -1409,14 +1409,23 @@ end
 
 -- Players whose client draws the Ashes' own Elden Ring effects, bullets and sounds (the souls
 -- script's ERFX verb, from the client's crates/benilla-souls/src/er_fx). For them the stand-ins
--- step aside: no W.VFX cast or glow, no missile spell. Damage, timing and targets are unchanged.
+-- step aside: no W.VFX cast or glow, no missile spell. Damage, timing and targets are unchanged
+-- (the missile spells are dummies; land_units deals the hit on a timer either way).
 -- W.HIT_VFX stays: the client has no per-element hit flash on the struck unit yet.
+-- Only a client that says ERFX 1 is trusted, and only while it keeps saying so (every 10 s with
+-- its MODE announcement): a client built before er_fx never says it, and a relog with one after a
+-- disconnect gets the stand-ins back once the last ERFX 1 is W.ER_FX_TTL_S old.
 W.er_fx = W.er_fx or {}
+W.ER_FX_TTL_S = 25
+
+local function er_fx_live(at)
+    return type(at) == "number" and os.time() - at <= W.ER_FX_TTL_S
+end
 
 function W.on_er_fx(player, on)
     local low = player:GetGUIDLow()
-    local was = W.er_fx[low] == true
-    W.er_fx[low] = on or nil
+    local was = er_fx_live(W.er_fx[low])
+    W.er_fx[low] = on and os.time() or nil
     if on and not was then
         -- A glow a stand-in left running would sit on top of the client's own effect.
         W.clear_vfx(player)
@@ -1426,9 +1435,9 @@ function W.on_er_fx(player, on)
     end
 end
 
--- Whether `player`'s client draws the Ashes' effects itself.
+-- Whether `player`'s client draws the Ashes' effects itself (and said so lately).
 function W.draws_er_fx(player)
-    return W.er_fx[player:GetGUIDLow()] == true
+    return er_fx_live(W.er_fx[player:GetGUIDLow()])
 end
 
 -- Show skill `id`'s effect on `player`; a buff's glow lasts `ms`.
