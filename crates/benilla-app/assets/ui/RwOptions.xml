@@ -5,21 +5,31 @@
         the kit (RwKit.xml): a category tree at the left, a search box over it, the chosen page
         at the right, Defaults for the page, and a window scale.
 
-        The pages are the stock ones. Every stock or addon options page is a frame the stock
-        window parents into its own container (InterfaceOptionsList_DisplayPanel); this window
-        parents the same frame into its container instead, so each control keeps its own stock
-        script: its CVar, its dependents, its dropdown. What this window adds is the frame, the
-        tree, and a search over every page's control labels that opens the page and marks the
-        control.
+        The pages. Every stock or addon options page is a frame the stock window parents into its
+        own container (InterfaceOptionsList_DisplayPanel). For the stock Gameplay pages this
+        window draws its own page instead: one scrolling column, the label at the left and the
+        kit's control at the right. Each row stands for one stock control and drives it, never
+        the setting behind it: a tick clicks the stock tick box (its OnClick sets the CVar or the
+        uvar, runs its setFunc, enables its dependents), a slider sets the stock slider's value
+        (its OnValueChanged or SetValue applies it), a dropdown calls the stock dropdown's
+        SetValue (what the stock menu item calls). So every page applies, saves, reads back and
+        resets exactly as the stock page does, and the stock page's own refresh, okay and default
+        keep working. Addon pages, and a stock page this window has no rows for, are the frames
+        themselves, parented into this window's container.
 
         - Opening: the stock window's OnShow is hooked; it is hidden again at once and this one
           shows. InterfaceOptionsFrame_OpenToCategory (addons' "open my options") selects the
           page here.
-        - A change applies as the stock control applies it. Closing runs every page's `okay`,
-          as the stock Okay button does. There is no Cancel.
+        - A change applies at once, as the stock control applies it. Closing runs every page's
+          `okay`, as the stock Okay button does. There is no Cancel.
         - Video, Sound and Key Bindings are rows that open their stock windows.
-        - rwUi_stock_options = 1 keeps the stock window (at /reload). An error while this one
-          opens leaves the stock window up for the session and says so in chat.
+        - A RustWrath page holds the kit's own switches.
+        - Fallbacks: rwUi_stock_options = 1 keeps the stock window (at /reload).
+          rwUi_stock_option_pages = 1 shows the stock pages inside this window (at once). The
+          "Stock page" button swaps the shown page for its stock page for the session. An error
+          while one of our pages is built or applies a change shows its stock page for the
+          session and says so in chat; an error while this window opens leaves the stock window
+          up for the session and says so in chat.
     -->
     <Script><![CDATA[
         if not RW or not RW.Window or not InterfaceOptionsFrame then
@@ -31,6 +41,7 @@
 
         local NAME = "RustWrathOptionsFrame"
         local TREE_W, PAGE_W, PAGE_H = 200, 623, 568
+        local ROW_H = 28
 
         local frame = RW.Window({
             name = NAME, title = "Options",
@@ -48,11 +59,14 @@
 
         -- State ------------------------------------------------------------------------------
 
-        local shown = nil      -- the page in the container
+        local shown = nil      -- the page chosen in the tree: a stock or addon page, or one of ours
+        local view = nil       -- the view drawn in the container for it, when it is one of ours
         local back = nil       -- the frame the stock window would return to (the game menu)
         local failed = false
         local tree, index = {}, {}
         local list
+        local display          -- display(page), below
+        local stockButton      -- the bottom row's "Stock page" button, below
 
         local function pages()
             local out = {}
@@ -72,13 +86,23 @@
             return tostring(p.name or (p.GetName and p:GetName()) or "?")
         end
 
-        -- The label a stock control shows: its `<name>Text` or `<name>Label` font string.
+        local CHECKBOX = CONTROLTYPE_CHECKBOX or 1
+        local DROPDOWN = CONTROLTYPE_DROPDOWN or 2
+        local SLIDER = CONTROLTYPE_SLIDER or 3
+
+        -- The label a stock control shows: its `<name>Text` (tick boxes, sliders) or
+        -- `<name>Label` font string. A dropdown's `<name>Text` is its value, so only its Label.
         local function control_label(c)
             local name = c.GetName and c:GetName()
             if not name then
                 return nil
             end
-            local fs = _G[name .. "Text"] or _G[name .. "Label"]
+            local fs
+            if c.type == DROPDOWN then
+                fs = _G[name .. "Label"]
+            else
+                fs = _G[name .. "Text"] or _G[name .. "Label"]
+            end
             local text = fs and fs.GetText and fs:GetText()
             if text and text ~= "" then
                 return text
@@ -107,8 +131,530 @@
             end
         end
 
+        -- Our pages ---------------------------------------------------------------------------
+
+        -- The stock pages drawn as our own, most used first (the order is only for reading;
+        -- the tree keeps the stock order). sections: a header before the control named
+        -- <page><key>. labels: a row label for a control that has none of its own. buttons: stock
+        -- buttons on the page that are not registered controls, { <name after the page's>,
+        -- row label }.
+        local OURS = {
+            InterfaceOptionsActionBarsPanel = {
+                sections = { BottomLeft = "Extra action bars", LockActionBars = "Behaviour" },
+            },
+            InterfaceOptionsControlsPanel = {},
+            InterfaceOptionsCombatPanel = { labels = { TOTDropDown = "Target of target shows" } },
+            InterfaceOptionsDisplayPanel = {},
+            InterfaceOptionsCameraPanel = {},
+            InterfaceOptionsMousePanel = {},
+            InterfaceOptionsObjectivesPanel = {},
+            InterfaceOptionsSocialPanel = {},
+            InterfaceOptionsNamesPanel = {},
+            InterfaceOptionsCombatTextPanel = {},
+            InterfaceOptionsStatusTextPanel = {},
+            InterfaceOptionsUnitFramePanel = {},
+            InterfaceOptionsBuffsPanel = {},
+            InterfaceOptionsFeaturesPanel = {},
+            InterfaceOptionsBattlenetPanel = {},
+            InterfaceOptionsHelpPanel = { buttons = { { "ResetTutorials", "Tutorials" } } },
+        }
+
+        -- What each stock dropdown lists, as its _Initialize function adds it
+        -- (InterfaceOptionsPanels.lua, 3.3.5a): { value, label }.
+        local function keys()
+            return { { "ALT", ALT_KEY }, { "CTRL", CTRL_KEY }, { "SHIFT", SHIFT_KEY },
+                { "NONE", NONE_KEY } }
+        end
+        local function camera()
+            return { { "1", CAMERA_SMART }, { "4", CAMERA_SMARTER }, { "2", CAMERA_ALWAYS },
+                { "0", CAMERA_NEVER } }
+        end
+        local function stamps()
+            local out = { { "none", TIMESTAMP_FORMAT_NONE } }
+            local when = time and time({ year = 2010, month = 12, day = 15, hour = 15, min = 27,
+                sec = 32 })
+            for _, f in ipairs({ TIMESTAMP_FORMAT_HHMM, TIMESTAMP_FORMAT_HHMMSS,
+                TIMESTAMP_FORMAT_HHMM_AMPM, TIMESTAMP_FORMAT_HHMMSS_AMPM, TIMESTAMP_FORMAT_HHMM_24HR,
+                TIMESTAMP_FORMAT_HHMMSS_24HR }) do
+                local shown_as = f
+                if BetterDate and when then
+                    local ok, text = pcall(BetterDate, f, when)
+                    if ok and text then
+                        shown_as = text
+                    end
+                end
+                table.insert(out, { f, shown_as })
+            end
+            return out
+        end
+        local CHOICES = {
+            InterfaceOptionsControlsPanelAutoLootKeyDropDown = keys,
+            InterfaceOptionsCombatPanelSelfCastKeyDropDown = keys,
+            InterfaceOptionsCombatPanelFocusCastKeyDropDown = keys,
+            InterfaceOptionsCombatPanelTOTDropDown = function()
+                return { { "1", RAID }, { "2", PARTY }, { "3", SOLO }, { "4", RAID_AND_PARTY },
+                    { "5", ALWAYS } }
+            end,
+            InterfaceOptionsDisplayPanelWorldPVPObjectiveDisplay = function()
+                return { { "1", ALWAYS }, { "2", DYNAMIC }, { "3", NEVER } }
+            end,
+            InterfaceOptionsDisplayPanelAggroWarningDisplay = function()
+                return { { "3", ALWAYS }, { "1", AGGRO_WARNING_IN_INSTANCE },
+                    { "2", AGGRO_WARNING_IN_PARTY }, { "0", NEVER } }
+            end,
+            InterfaceOptionsSocialPanelChatStyle = function()
+                return { { "im", IM_STYLE }, { "classic", CLASSIC_STYLE } }
+            end,
+            InterfaceOptionsSocialPanelConversationMode = function()
+                return { { "popout", CONVERSATION_MODE_POPOUT }, { "inline", CONVERSATION_MODE_INLINE } }
+            end,
+            InterfaceOptionsSocialPanelTimestamps = stamps,
+            InterfaceOptionsCombatTextPanelFCTDropDown = function()
+                return { { "1", COMBAT_TEXT_SCROLL_UP }, { "2", COMBAT_TEXT_SCROLL_DOWN },
+                    { "3", COMBAT_TEXT_SCROLL_ARC } }
+            end,
+            InterfaceOptionsCameraPanelStyleDropDown = camera,
+            InterfaceOptionsMousePanelClickMoveStyleDropDown = camera,
+        }
+
+        local function choices(c)
+            local f = CHOICES[(c.GetName and c:GetName()) or ""]
+            if not f then
+                error("no list for the dropdown " .. tostring(c.GetName and c:GetName()))
+            end
+            local out = {}
+            for _, pair in ipairs(f()) do
+                table.insert(out, { value = pair[1], label = tostring(pair[2] or pair[1]) })
+            end
+            return out
+        end
+
+        local function kind_of(c)
+            if c.type == CHECKBOX then
+                return "check"
+            elseif c.type == SLIDER then
+                return "slider"
+            elseif c.type == DROPDOWN then
+                return "dropdown"
+            end
+            return nil
+        end
+
+        local function truthy(v)
+            return v ~= nil and v ~= false and v ~= 0
+        end
+
+        local function enabled(c, kind)
+            if kind == "dropdown" then
+                return not c.isDisabled
+            end
+            if c.IsEnabled then
+                return truthy(c:IsEnabled())
+            end
+            return true
+        end
+
+        local function checked(c)
+            return truthy(c:GetChecked())
+        end
+
+        -- A click as the player's own: the stock OnClick runs, with its sound and its checks.
+        local function click(b)
+            if b.Click then
+                b:Click()
+                return
+            end
+            if b.SetChecked then
+                b:SetChecked(not checked(b))
+            end
+            local on = b.GetScript and b:GetScript("OnClick")
+            if on then
+                on(b, "LeftButton")
+            end
+        end
+
+        local function slider_format(step)
+            if step >= 1 then
+                return "%d"
+            elseif step >= 0.1 then
+                return "%.1f"
+            end
+            return "%.2f"
+        end
+
+        local views = {}       -- stock page -> our view of it; false once it failed
+        local stockFor = {}    -- stock pages swapped back to stock for the session
+
+        -- A page of ours gave up: its stock page from now on, and one chat line.
+        local function give_up(page, err, redraw)
+            views[page] = false
+            RW.Say("Options: our " .. page_name(page) .. " page hit an error, so it shows the "
+                .. "stock page until /reload: " .. tostring(err))
+            if redraw and shown == page then
+                pcall(display, page)
+            end
+        end
+
+        -- A change made on one of our pages: any error hands the page back to the stock one.
+        local function act(page, fn)
+            local ok, err = pcall(fn)
+            if not ok then
+                give_up(page, err, true)
+            end
+        end
+
+        local function tooltip(r, c)
+            r:EnableMouse(true)
+            r:SetScript("OnEnter", function()
+                local text = c and (c.tooltipText or c.tooltip)
+                if not text or not GameTooltip then
+                    return
+                end
+                GameTooltip:SetOwner(r, "ANCHOR_TOPRIGHT")
+                GameTooltip:SetText(r.label:GetText() or "", 1, 0.82, 0)
+                GameTooltip:AddLine(text, 1, 1, 1, 1)
+                GameTooltip:Show()
+            end)
+            r:SetScript("OnLeave", function()
+                if GameTooltip then
+                    GameTooltip:Hide()
+                end
+            end)
+        end
+
+        -- An empty page of ours: a heading, a note under it, and a scrolling column of rows of
+        -- one height. Rows outside the scrolled window are hidden, so no clipping is needed.
+        local function new_view(title, note)
+            local v = CreateFrame("Frame", nil, container)
+            v:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
+            v:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+            v:Hide()
+            v.name = title
+            local head = RW.Text(v, "heading", title)
+            head:SetPoint("TOPLEFT", v, "TOPLEFT", 16, -14)
+            local sub = RW.Text(v, "dim", note or "")
+            sub:SetPoint("TOPLEFT", head, "BOTTOMLEFT", 0, -6)
+            sub:SetWidth(PAGE_W - 40)
+            sub:SetJustifyH("LEFT")
+            local area = CreateFrame("Frame", nil, v)
+            area:SetPoint("TOPLEFT", v, "TOPLEFT", 8, -70)
+            area:SetPoint("BOTTOMRIGHT", v, "BOTTOMRIGHT", -8, 8)
+            v.area = area
+            v.rows, v.offset, v.byControl = {}, 0, {}
+
+            local bar = CreateFrame("Slider", nil, v)
+            bar:SetOrientation("VERTICAL")
+            bar:SetWidth(8)
+            bar:SetPoint("TOPRIGHT", area, "TOPRIGHT", 0, 0)
+            bar:SetPoint("BOTTOMRIGHT", area, "BOTTOMRIGHT", 0, 0)
+            local track = bar:CreateTexture(nil, "BACKGROUND")
+            track:SetPoint("TOPLEFT", bar, "TOPLEFT", 0, 0)
+            track:SetPoint("BOTTOMRIGHT", bar, "BOTTOMRIGHT", 0, 0)
+            track:SetTexture(RW.Color("field"))
+            local thumb = bar:CreateTexture(nil, "OVERLAY")
+            thumb:SetTexture(RW.Color("bronze"))
+            thumb:SetWidth(8)
+            thumb:SetHeight(28)
+            bar:SetThumbTexture(thumb)
+            bar:SetMinMaxValues(0, 0)
+            bar:SetValueStep(1)
+            bar:Hide()
+
+            local busy = false
+            function v:Layout()
+                local room = area:GetHeight() or 0
+                if room <= 0 then
+                    room = PAGE_H - 78
+                end
+                local n = math.max(1, math.floor(room / ROW_H))
+                local top = math.max(0, #v.rows - n)
+                if v.offset > top then v.offset = top end
+                if v.offset < 0 then v.offset = 0 end
+                busy = true
+                bar:SetMinMaxValues(0, top)
+                bar:SetValue(v.offset)
+                busy = false
+                if top > 0 then bar:Show() else bar:Hide() end
+                v.visible = 0
+                for i, r in ipairs(v.rows) do
+                    local at = i - v.offset
+                    if at >= 1 and at <= n then
+                        r:ClearAllPoints()
+                        r:SetPoint("TOPLEFT", area, "TOPLEFT", 0, -(at - 1) * ROW_H)
+                        r:SetPoint("TOPRIGHT", area, "TOPRIGHT", top > 0 and -12 or 0,
+                            -(at - 1) * ROW_H)
+                        r:Show()
+                        v.visible = v.visible + 1
+                    else
+                        r:Hide()
+                    end
+                end
+            end
+            function v:ScrollTo(i)
+                v.offset = (i or 1) - 1
+                v:Layout()
+            end
+            function v:Refresh()
+                for _, r in ipairs(v.rows) do
+                    if r.Refresh then
+                        r:Refresh()
+                    end
+                end
+            end
+            bar:SetScript("OnValueChanged", function()
+                if busy then
+                    return
+                end
+                v.offset = math.floor((bar:GetValue() or 0) + 0.5)
+                v:Layout()
+            end)
+            v:EnableMouseWheel(true)
+            v:SetScript("OnMouseWheel", function(_, delta)
+                v.offset = v.offset - (delta or arg1 or 0) * 2
+                v:Layout()
+            end)
+            -- The room is known only once the container is laid out; follow it.
+            local drawn = nil
+            v:SetScript("OnUpdate", function()
+                local room = area:GetHeight() or 0
+                if room > 0 and room ~= drawn then
+                    drawn = room
+                    v:Layout()
+                end
+            end)
+            return v
+        end
+
+        local function add_row(v, text, indent)
+            local r = CreateFrame("Frame", nil, v.area)
+            r:SetHeight(ROW_H)
+            local stripe = r:CreateTexture(nil, "BACKGROUND")
+            stripe:SetPoint("TOPLEFT", r, "TOPLEFT", 0, -1)
+            stripe:SetPoint("BOTTOMRIGHT", r, "BOTTOMRIGHT", 0, 1)
+            stripe:SetTexture(1, 1, 1, (#v.rows % 2 == 0) and 0.035 or 0)
+            r.label = RW.Text(r, "value", text)
+            r.label:SetPoint("LEFT", r, "LEFT", 12 + (indent or 0), 0)
+            r.label:SetJustifyH("LEFT")
+            r:Hide()
+            table.insert(v.rows, r)
+            r.index = #v.rows
+            return r
+        end
+
+        local function add_header(v, text)
+            local s = RW.Section(v.area, text)
+            s.title = text
+            s:Hide()
+            table.insert(v.rows, s)
+            s.index = #v.rows
+            return s
+        end
+
+        -- One row for one stock control: its label, and the kit's control driving it.
+        local function control_row(v, page, c, kind, indent, fallback)
+            local r = add_row(v, strip(control_label(c) or fallback or ""), indent)
+            r.control = c
+            v.byControl[c] = r
+            local ctl
+            if kind == "check" then
+                ctl = RW.Check(r, "", function() return checked(c) end, function(want)
+                    act(page, function()
+                        if enabled(c, kind) and checked(c) ~= (want and true or false) then
+                            click(c)
+                        end
+                        v:Refresh()
+                    end)
+                end)
+            elseif kind == "slider" then
+                local lo, hi = c:GetMinMaxValues()
+                lo, hi = tonumber(lo) or 0, tonumber(hi) or 1
+                local step = tonumber(c.GetValueStep and c:GetValueStep()) or 0
+                if step <= 0 then
+                    step = (hi - lo) / 100
+                end
+                ctl = RW.Slider(r, {
+                    min = lo, max = hi, step = step, width = 150, format = slider_format(step),
+                    get = function() return tonumber(c:GetValue()) or lo end,
+                    set = function(x)
+                        act(page, function()
+                            if enabled(c, kind) then
+                                c:SetValue(x)
+                            end
+                            v:Refresh()
+                        end)
+                    end,
+                })
+            else
+                local items = choices(c)
+                ctl = RW.Dropdown(r, {
+                    items = items, width = 180,
+                    get = function() return tostring(c.selectedValue or c.value or "") end,
+                    set = function(x)
+                        act(page, function()
+                            if enabled(c, kind) then
+                                c:SetValue(x)
+                            end
+                            v:Refresh()
+                        end)
+                    end,
+                })
+            end
+            ctl:SetPoint("RIGHT", r, "RIGHT", -14, 0)
+            r.ctl = ctl
+            function r:Refresh()
+                local on = enabled(c, kind)
+                local text = control_label(c)
+                if text then
+                    r.label:SetText(strip(text))
+                end
+                r.label:SetTextColor(RW.Color(on and "text" or "dim"))
+                ctl:SetAlpha(on and 1 or 0.45)
+                ctl:Refresh()
+            end
+            tooltip(r, c)
+            return r
+        end
+
+        -- Our page for the stock page `page`, from its registered controls in their stock
+        -- order. Controls in a box of their own (Names, Combat) come under the box's label;
+        -- a control another one enables, or one in such a box, is indented.
+        local function build_view(page)
+            local pname = page:GetName()
+            local spec = OURS[pname]
+            local subfs = _G[pname .. "SubText"]
+            local v = new_view(page_name(page), subfs and subfs.GetText and subfs:GetText() or nil)
+            v.page = page
+            local dependent = {}
+            for _, c in ipairs(page.controls or {}) do
+                if type(c.dependentControls) == "table" then
+                    for _, d in ipairs(c.dependentControls) do
+                        dependent[d] = true
+                    end
+                end
+            end
+            local sections = spec.sections or {}
+            local group = nil
+            for _, c in ipairs(page.controls or {}) do
+                local cname = c:GetName() or ""
+                local kind = kind_of(c)
+                if not kind then
+                    error("no row for the control " .. cname)
+                end
+                if truthy(c:IsShown()) then
+                    local parent = c:GetParent()
+                    if parent ~= page and parent ~= group then
+                        group = parent
+                        local gname = parent and parent.GetName and parent:GetName()
+                        local gl = gname and (_G[gname .. "Label"] or _G[gname .. "Title"])
+                        local text = gl and gl.GetText and gl:GetText()
+                        if text and text ~= "" then
+                            add_header(v, strip(text))
+                        end
+                    elseif parent == page then
+                        group = nil
+                    end
+                    local short = string.sub(cname, string.len(pname) + 1)
+                    if sections[short] then
+                        add_header(v, sections[short])
+                    end
+                    local indent = (dependent[c] or parent ~= page) and 18 or 0
+                    control_row(v, page, c, kind, indent, (spec.labels or {})[short])
+                end
+            end
+            for _, b in ipairs(spec.buttons or {}) do
+                local sb = _G[pname .. b[1]]
+                if sb then
+                    local r = add_row(v, b[2])
+                    local btn = RW.Button(r, strip(sb.GetText and sb:GetText() or b[2]), "plain", 160)
+                    btn:SetPoint("RIGHT", r, "RIGHT", -14, 0)
+                    btn:SetScript("OnClick", function()
+                        act(page, function()
+                            click(sb)
+                            v:Refresh()
+                        end)
+                    end)
+                    r.control = sb
+                    v.byControl[sb] = r
+                    tooltip(r, sb)
+                end
+            end
+            if #v.rows == 0 then
+                error("the page has no controls")
+            end
+            return v
+        end
+
+        local function ours_for(page)
+            local name = page.GetName and page:GetName()
+            return name ~= nil and OURS[name] ~= nil
+        end
+
+        -- Our view of a stock page, built at its first showing; nil for the stock page.
+        local function view_for(page)
+            if not ours_for(page) or stockFor[page] or views[page] == false
+                or RW.Load("stock_option_pages", 0) == 1 then
+                return nil
+            end
+            if not views[page] then
+                local ok, v = pcall(build_view, page)
+                if not ok then
+                    give_up(page, v)
+                    return nil
+                end
+                views[page] = v
+            end
+            local ok, err = pcall(views[page].Refresh, views[page])
+            if not ok then
+                give_up(page, err)
+                return nil
+            end
+            return views[page]
+        end
+
+        -- The RustWrath page: the kit's own switches.
+        local KIT = {
+            { key = "repaint", default = 1, label = "Repaint the stock windows in the kit's colours" },
+            { key = "stock_options", default = 0, label = "Use the stock options window" },
+            { key = "stock_character", default = 0, label = "Use the stock character window" },
+            { key = "stock_option_pages", default = 0, label = "Show the stock pages in this window" },
+        }
+        local kitPage = new_view("RustWrath", "The interface kit's own switches. The first "
+            .. "three apply at /reload; the last one at once. With the stock options window "
+            .. "on, this page is gone: type /run SetCVar(\"rwUi_stock_options\", 0) and /reload.")
+        kitPage.own = true
+        for _, s in ipairs(KIT) do
+            local r = add_row(kitPage, s.label)
+            local ctl = RW.Check(r, "", function() return RW.Load(s.key, s.default) == 1 end,
+                function(want) RW.Save(s.key, want and 1 or 0) end)
+            ctl:SetPoint("RIGHT", r, "RIGHT", -14, 0)
+            function r:Refresh() ctl:Refresh() end
+            r.control = s
+            kitPage.byControl[s] = r
+        end
+        do
+            local r = add_row(kitPage, "Reload the interface now")
+            local btn = RW.Button(r, "Reload", "action", 120)
+            btn:SetPoint("RIGHT", r, "RIGHT", -14, 0)
+            btn:SetScript("OnClick", function()
+                if ReloadUI then
+                    ReloadUI()
+                end
+            end)
+        end
+        function kitPage.default()
+            for _, s in ipairs(KIT) do
+                RW.Save(s.key, s.default)
+            end
+        end
+        function kitPage.refresh()
+            kitPage:Refresh()
+        end
+
+        -- The tree and the search index -----------------------------------------------------
+
         -- The tree (headers, pages, the System rows) and the search index (every page and every
-        -- labelled control on it), rebuilt at each open: an addon may have added a page.
+        -- labelled control on it, and our own rows), rebuilt at each open: an addon may have
+        -- added a page.
         local function build()
             tree, index = {}, {}
             local function group(title, set)
@@ -124,6 +670,8 @@
             end
             group("Gameplay", INTERFACEOPTIONS_FRAMECATEGORIES)
             group("AddOns", INTERFACEOPTIONS_ADDONCATEGORIES)
+            table.insert(tree, { header = "RustWrath" })
+            table.insert(tree, { page = kitPage, label = "RustWrath" })
             table.insert(tree, { header = "System" })
             table.insert(tree, { action = "video", label = VIDEOOPTIONS_MENU or "Video" })
             table.insert(tree, { action = "audio", label = SOUNDOPTIONS_MENU or "Sound" })
@@ -139,6 +687,17 @@
                         end
                     end
                 end
+                local spec = p.GetName and OURS[p:GetName() or ""]
+                for _, b in ipairs(spec and spec.buttons or {}) do
+                    local sb = _G[p:GetName() .. b[1]]
+                    if sb then
+                        table.insert(index, { page = p, control = sb, label = b[2], found = true })
+                    end
+                end
+            end
+            table.insert(index, { page = kitPage, label = "RustWrath", found = true })
+            for _, s in ipairs(KIT) do
+                table.insert(index, { page = kitPage, control = s, label = s.label, found = true })
             end
         end
 
@@ -174,25 +733,60 @@
             end
         end)
 
+        -- Mark a found control: its row on our page (scrolled into view), else the control.
         local function flash(control)
+            local target = control
+            local row = view and view.byControl[control]
+            if row then
+                if row.index <= view.offset or row.index > view.offset + (view.visible or 0) then
+                    view:ScrollTo(row.index)
+                end
+                target = row
+            end
+            if not target or not target.GetLeft then
+                return
+            end
             mark:ClearAllPoints()
-            mark:SetPoint("TOPLEFT", control, "TOPLEFT", -4, 4)
-            mark:SetPoint("BOTTOMRIGHT", control, "BOTTOMRIGHT", 4, -4)
+            mark:SetPoint("TOPLEFT", target, "TOPLEFT", -4, 4)
+            mark:SetPoint("BOTTOMRIGHT", target, "BOTTOMRIGHT", 4, -4)
             mark_left = 2.5
             mark:Show()
         end
 
-        local function display(page)
-            if shown and shown ~= page then
+        display = function(page)
+            if view and view ~= page then
+                view:Hide()
+            end
+            view = nil
+            if shown and shown ~= page and not shown.own then
                 shown:Hide()
             end
             mark:Hide()
             shown = page
-            page:SetParent(container)
-            page:ClearAllPoints()
-            page:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
-            page:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
-            page:Show()
+            local v = page.own and page or view_for(page)
+            if v then
+                if not page.own then
+                    page:Hide()
+                end
+                view = v
+                v:Show()
+                v:Layout()
+            else
+                page:SetParent(container)
+                page:ClearAllPoints()
+                page:SetPoint("TOPLEFT", container, "TOPLEFT", 0, 0)
+                page:SetPoint("BOTTOMRIGHT", container, "BOTTOMRIGHT", 0, 0)
+                page:Show()
+            end
+            if stockButton then
+                if not page.own and ours_for(page) and views[page] ~= false
+                    and RW.Load("stock_option_pages", 0) ~= 1 then
+                    stockButton:SetLabel(v and "Stock page" or "Our page")
+                    stockButton:Show()
+                else
+                    stockButton:Hide()
+                end
+            end
             for _, item in ipairs(tree) do
                 if item.page == page then
                     list.selected = item
@@ -278,12 +872,28 @@
             if not shown then
                 return
             end
+            -- The stock page's own default and refresh: the stock defaults, applied as the
+            -- stock Defaults button applies them; then our rows read the controls again.
             if type(shown.default) == "function" then
                 RW.Guard("Options", nil, shown.default, shown)
             end
             if type(shown.refresh) == "function" then
                 RW.Guard("Options", nil, shown.refresh, shown)
             end
+            if view and view ~= shown then
+                act(shown, function() view:Refresh() end)
+            end
+        end)
+
+        stockButton = RW.Button(content, "Stock page", "plain", 110)
+        stockButton:SetPoint("RIGHT", defaults, "LEFT", -8, 0)
+        stockButton:Hide()
+        stockButton:SetScript("OnClick", function()
+            if not shown or shown.own then
+                return
+            end
+            stockFor[shown] = not stockFor[shown] or nil
+            RW.Guard("Options", nil, display, shown)
         end)
 
         local scale = RW.Stepper(content, {
@@ -310,8 +920,11 @@
                     pcall(p.refresh, p)
                 end
             end
-            local first = InterfaceOptionsFramePanelContainer
-                and InterfaceOptionsFramePanelContainer.displayedPanel
+            local first = shown
+            if not first then
+                first = InterfaceOptionsFramePanelContainer
+                    and InterfaceOptionsFramePanelContainer.displayedPanel
+            end
             if not first or not first.SetParent then
                 first = pages()[1]
             end
@@ -355,7 +968,7 @@
             end
             failed = true
             frame:Hide()
-            if shown and InterfaceOptionsList_DisplayPanel then
+            if shown and not shown.own and InterfaceOptionsList_DisplayPanel then
                 pcall(InterfaceOptionsList_DisplayPanel, shown)
             end
             RW.Say("Options hit an error, so the stock window is back until /reload: "
@@ -385,15 +998,66 @@
             end
         end
 
-        -- For the tests and a live check: the tree's rows, one a line; then the shown page.
+        -- For the tests and a live check: the tree's rows, one a line; then the shown page, and
+        -- "(ours)" with its rows when it is drawn by this window.
         function RustWrathOptions_View()
             local out = {}
             for _, item in ipairs(list.shown) do
                 table.insert(out, item.header and ("# " .. item.header)
                     or ((item.action and "> " or "  ") .. tostring(item.label)))
             end
-            table.insert(out, "page: " .. (shown and page_name(shown) or "none"))
+            table.insert(out, "page: " .. (shown and page_name(shown) or "none")
+                .. (view and " (ours)" or ""))
             return table.concat(out, "\n")
+        end
+
+        -- Our shown page's rows, one a line: "label = value", "[label]" for a header,
+        -- "label (off)" for a row whose stock control is disabled.
+        function RustWrathOptions_Rows()
+            if not view then
+                return ""
+            end
+            local out = {}
+            for _, r in ipairs(view.rows) do
+                if r.label then
+                    local text = r.label:GetText() or ""
+                    local c = r.control
+                    local kind = type(c) == "table" and c.type and kind_of(c)
+                    local value = ""
+                    if kind == "check" then
+                        value = checked(c) and " = on" or " = off"
+                    elseif kind == "slider" then
+                        value = " = " .. tostring(c:GetValue())
+                    elseif kind == "dropdown" then
+                        value = " = " .. tostring(c.selectedValue or c.value)
+                    end
+                    if kind and not enabled(c, kind) then
+                        value = value .. " (off)"
+                    end
+                    table.insert(out, text .. value)
+                else
+                    table.insert(out, "[" .. tostring(r.title or "") .. "]")
+                end
+            end
+            return table.concat(out, "\n")
+        end
+
+        -- Open the window on a page, by its frame, its global name or its tree name.
+        function RustWrathOptions_Show(what)
+            if failed then
+                return false
+            end
+            if not frame:IsShown() then
+                open()
+            end
+            local page = find(what) or find(_G[what or ""])
+            if what == "RustWrath" then
+                page = kitPage
+            end
+            if not page then
+                return false
+            end
+            return RW.Guard("Options", nil, display, page)
         end
 
         function RustWrathOptions_Search(text)

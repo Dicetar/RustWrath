@@ -337,8 +337,9 @@ fn the_kit_and_style_sheet_load_on_wrath() {
 
 /// RustWrath's options window (`RwOptions.xml`) takes the stock Interface Options window's place:
 /// showing the stock window opens ours and hides the stock one, the tree lists the stock pages
-/// under Gameplay and the System rows, a page is parented into our container, and a search over the
-/// control labels narrows the list and comes back to the tree when cleared.
+/// under Gameplay, the RustWrath page and the System rows, the stock Gameplay pages are drawn as our
+/// own rows (Action Bars: one row per stock tick box, the stock page hidden behind them), and a
+/// search over the control labels narrows the list and comes back to the tree when cleared.
 #[test]
 fn the_options_window_replaces_the_stock_one() {
     benilla_formats::wow_data_or_skip!();
@@ -370,12 +371,30 @@ fn the_options_window_replaces_the_stock_one() {
     assert!(view.contains("# System\n> "), "the System rows: {view}");
     assert!(!view.ends_with("page: none"), "a page is shown: {view}");
     assert!(
-        s.eval::<bool>(
-            "local p = INTERFACEOPTIONS_FRAMECATEGORIES[1] \
-             return p:GetParent() == RustWrathOptionsPage and p:IsShown() == 1"
-        )
-        .unwrap(),
-        "the first stock page sits in our container"
+        view.ends_with(" (ours)"),
+        "the first Gameplay page is drawn as our own rows: {view}"
+    );
+
+    // The Action Bars page is ours: its rows stand for the stock page's seven tick boxes.
+    assert!(
+        s.eval::<bool>("return RustWrathOptions_Show('InterfaceOptionsActionBarsPanel')")
+            .unwrap(),
+        "Action Bars opens"
+    );
+    let rows = s.eval::<String>("return RustWrathOptions_Rows()").unwrap();
+    assert!(
+        rows.starts_with("[Extra action bars]\n") && rows.contains("\n[Behaviour]\n"),
+        "the Action Bars rows: {rows}"
+    );
+    assert_eq!(
+        rows.lines().filter(|l| l.contains(" = ")).count(),
+        7,
+        "one row per stock control: {rows}"
+    );
+    assert!(
+        s.eval::<bool>("return InterfaceOptionsActionBarsPanel:IsShown() ~= 1")
+            .unwrap(),
+        "the stock page stays hidden behind ours"
     );
 
     // A search over the control labels narrows the list; clearing it is the tree again.
