@@ -183,6 +183,50 @@ pub(crate) fn note_strike_landing(landing: StrikeLanding) {
     });
 }
 
+/// Live-store name of the units the player struck since the last
+/// `benilla-souls` `targets::target_struck` (`Vec<u64>`): the guids of the player's own damage
+/// logs (strikes, Ashes, catalyst spells, arrows and wand bolts the server landed) and of the
+/// Souls melee hit test's struck units. With no lock-on, the nearest becomes the WoW target
+/// (owner, 2026-12-11).
+pub const SELF_STRUCK: &str = "souls.self_struck";
+/// No more struck guids than this wait; the oldest go first.
+const SELF_STRUCK_CAP: usize = 16;
+
+/// Note that the player struck `target`, for the struck-unit selection ([`SELF_STRUCK`]).
+pub fn note_self_struck(target: u64) {
+    crate::live::with_var::<Vec<u64>, _>(SELF_STRUCK, |list| {
+        if list.contains(&target) {
+            return;
+        }
+        if list.len() >= SELF_STRUCK_CAP {
+            list.remove(0);
+        }
+        list.push(target);
+    });
+}
+
+/// Take the units noted since the last call ([`note_self_struck`]).
+pub fn take_self_struck() -> Vec<u64> {
+    if crate::live::var(SELF_STRUCK, Vec::<u64>::new()).is_empty() {
+        return Vec::new();
+    }
+    crate::live::with_var::<Vec<u64>, _>(SELF_STRUCK, std::mem::take)
+}
+
+/// Note a damage log's target when the player dealt it and it landed: a direct (not periodic)
+/// blow onto another unit that did some damage, or had it absorbed, blocked or resisted.
+pub(crate) fn note_damage_log(
+    self_guid: Option<u64>,
+    attacker: u64,
+    target: u64,
+    landed: bool,
+    periodic: bool,
+) {
+    if landed && !periodic && target != 0 && self_guid == Some(attacker) && attacker != target {
+        note_self_struck(target);
+    }
+}
+
 /// Live-store name of the bodies whose swings are Souls kit clips (`Vec<Entity>`): a
 /// copy of [`SwingMute`] the combat sounds read, so a Souls swing whooshes though no melee swing
 /// packet announced it ([`souls_swinger`]).

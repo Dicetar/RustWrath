@@ -59,6 +59,9 @@
 //! [live]              # settings a live patch added, read by name; any name is accepted and
 //!                     # each has its default in code (true/false, a number, or a key name)
 //! skill = "Mouse4"    # the held weapon's skill (the left-hand weapon's while held in both)
+//! target_on_hit = true # with no lock-on, the nearest unit a strike, Ash, spell or shot of
+//!                     # ours struck becomes the target
+//! target_on_hit_keeps_target = true # ...unless a living attackable target is already selected
 //!
 //! [binds]             # key names: A-Z, 0-9, F1-F12, Space, Tab, Backquote, Escape, Enter, Up,
 //!                     # Down, Left, Right,

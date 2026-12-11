@@ -314,6 +314,71 @@ pub(super) fn lock_follows_target(
     memo.selected = select.selection().guid;
 }
 
+/// Whether the struck-unit selection may change the target: on (`[live]` `target_on_hit`), no
+/// lock-on (the lock is the hard rule, owner 2026-12-11: "if there is no target lock present"),
+/// and, with `[live]` `target_on_hit_keeps_target` (default on), no living attackable target
+/// already selected.
+fn may_target_struck(on: bool, locked: bool, keeps_target: bool, target_attackable: bool) -> bool {
+    on && !locked && !(keeps_target && target_attackable)
+}
+
+/// The nearest of `struck` (guid, horizontal distance), the closer guid first on a tie.
+fn nearest_struck(struck: impl IntoIterator<Item = (u64, f32)>) -> Option<u64> {
+    struck
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)))
+        .map(|(guid, _)| guid)
+}
+
+/// The unit the player's Souls attack struck becomes the WoW target when there is no lock-on:
+/// a melee swing's struck units (noted by [`resolve_hits`]) and the units of the player's own
+/// damage logs (strikes, Ashes, catalyst spells, arrows and wand bolts the server landed,
+/// noted by the combat log, [`benilla_app::souls::server::SELF_STRUCK`]). The nearest living
+/// attackable one is selected through the one `SetSelection` path; friendly and dead units
+/// never are. The notes are drained every frame, so a hit while locked never selects later.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn target_struck(
+    view: Res<CombatModeView>,
+    config: Res<SoulsConfig>,
+    player: Res<Player>,
+    relations: RelationWorld,
+    units: Query<(&Guid, &ObjectStore, &GlobalTransform), Without<SelfPlayer>>,
+    souls: Res<SoulsState>,
+    mut select: SelectCommit,
+) {
+    let struck = benilla_app::souls::server::take_self_struck();
+    if struck.is_empty() || !souls_on(&view) {
+        return;
+    }
+    let target_attackable = select
+        .selection()
+        .target
+        .and_then(|entity| units.get(entity).ok())
+        .is_some_and(|(guid, store, _)| attackable(&relations, guid.0, store));
+    if !may_target_struck(
+        config.live_flag("target_on_hit", true),
+        souls.lock.is_some(),
+        config.live_flag("target_on_hit_keeps_target", true),
+        target_attackable,
+    ) {
+        return;
+    }
+    let candidates = units.iter().filter_map(|(guid, store, at)| {
+        if !struck.contains(&guid.0) || !attackable(&relations, guid.0, store) {
+            return None;
+        }
+        let to = at.translation() - player.pos;
+        Some((guid.0, Vec2::new(to.x, to.z).length()))
+    });
+    let Some(guid) = nearest_struck(candidates) else {
+        return;
+    };
+    if select.selection().guid != Some(guid) {
+        select.select_unit(guid);
+        info!("souls: struck {guid:#x} becomes the target");
+    }
+}
+
 /// A hit's reach (yards, from the body) and half-arc (radians) from its blade samples.
 fn hit_shape(hit: &KitHit) -> (f32, f32) {
     let mut reach: f32 = 0.0;
@@ -423,6 +488,8 @@ pub(super) fn resolve_hits(
             }
             track.struck.push((index, entity));
             struck.push((distance, guid.0));
+            // The hit selects at once, ahead of the server's damage log ([`target_struck`]).
+            benilla_app::souls::server::note_self_struck(guid.0);
             info!(
                 "souls: {} hit {} lands on {:#x} (motion value {}, {:.1} yd)",
                 action.name,
@@ -676,6 +743,19 @@ mod tests {
             Some(m(11_000)),
             m(11_000)
         ));
+    }
+
+    /// The lock always wins; a living attackable target keeps unless the setting says otherwise.
+    #[test]
+    fn struck_unit_targets_only_without_a_lock() {
+        assert!(may_target_struck(true, false, true, false));
+        assert!(!may_target_struck(true, true, true, false));
+        assert!(!may_target_struck(true, true, false, false));
+        assert!(!may_target_struck(true, false, true, true));
+        assert!(may_target_struck(true, false, false, true));
+        assert!(!may_target_struck(false, false, false, false));
+        assert_eq!(nearest_struck([(7, 9.0), (3, 4.0), (5, 4.0)]), Some(3));
+        assert_eq!(nearest_struck(Vec::new()), None);
     }
 
     #[test]

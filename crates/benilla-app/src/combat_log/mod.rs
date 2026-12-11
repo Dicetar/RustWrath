@@ -155,6 +155,14 @@ impl Plugin for CombatLogPlugin {
 
 fn on_attacker_state(In(ev): In<SessionEvent>, c: Ctx, l: Sinks) {
     if let SessionEvent::AttackerState(s) = ev {
+        // A swing, arrow or flat Souls blow of ours that landed: the struck-unit selection.
+        crate::souls::server::note_damage_log(
+            c.self_guid.0,
+            s.attacker,
+            s.victim,
+            s.damage > 0 || s.absorb > 0 || s.blocked > 0 || s.resist > 0,
+            false,
+        );
         let ctx = c.ctx();
         chat::attacker_state(s, &ctx, &l.stores, &l.poses, &l.log);
     }
@@ -169,6 +177,14 @@ fn on_spell_damage_log(In(ev): In<SessionEvent>, c: Ctx, mut l: Sinks) {
         ) {
             crate::souls::server::note_strike_landing(landing);
         }
+        // A strike, Ash, catalyst spell or bolt of ours that landed: the struck-unit selection.
+        crate::souls::server::note_damage_log(
+            c.self_guid.0,
+            s.attacker,
+            s.target,
+            s.damage > 0 || s.absorb > 0 || s.blocked > 0 || s.resist > 0,
+            s.periodic,
+        );
         let ctx = c.ctx();
         chat::spell_damage_log(s, &ctx, &l.stores, &l.poses, &l.log);
         text::spell_damage_log(
