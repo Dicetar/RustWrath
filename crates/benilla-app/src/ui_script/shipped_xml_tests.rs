@@ -422,11 +422,12 @@ fn the_options_window_replaces_the_stock_one() {
     );
 }
 
-/// RustWrath's character window (`RwCharacter.xml`) takes the stock Pet tab's place: the Pet tab
-/// opens ours with the stock character window hidden, another tab goes back to the stock window at
-/// that tab and closes ours, and the Pet tab again toggles ours.
+/// RustWrath's character window (`RwCharacter.xml`) takes the stock Character and Pet tabs: the
+/// Character tab opens ours on its own page with the stock slot buttons moved into it and the stock
+/// window hidden, the Pet tab switches page, a stock-only tab goes back to the stock window and
+/// closes ours, and the Character tab again toggles ours.
 #[test]
-fn the_character_window_takes_the_pet_tab() {
+fn the_character_window_takes_the_character_and_pet_tabs() {
     benilla_formats::wow_data_or_skip!();
     let mut s =
         benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
@@ -440,44 +441,48 @@ fn the_character_window_takes_the_pet_tab() {
     s.resolve();
     let before = s.errors().len();
 
-    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.run("ToggleCharacter('PaperDollFrame')").unwrap();
     s.resolve();
     s.tick(0.016);
     s.resolve();
     assert!(
         s.eval::<bool>(
-            "return RustWrathCharacterFrame:IsShown() == 1 and not CharacterFrame:IsShown()"
+            "return RustWrathCharacterFrame:IsShown() == 1 and not CharacterFrame:IsShown() \
+             and CharacterHeadSlot:GetParent() ~= PaperDollFrame and CharacterHeadSlot:IsVisible() == 1"
         )
         .unwrap(),
-        "the Pet tab opens ours, the stock window stays hidden"
+        "the Character tab opens ours with the stock slots in it"
     );
     let view = s
         .eval::<String>("return RustWrathCharacter_View()")
         .unwrap();
-    assert!(view.starts_with("page:"), "the page: {view}");
+    assert!(view.starts_with("page:character\n"), "the page: {view}");
+    assert!(view.contains("\n- "), "an open stat group: {view}");
 
-    s.run("ToggleCharacter('PaperDollFrame')").unwrap();
+    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathCharacterFrame:IsShown() == 1")
+            .unwrap(),
+        "the Pet tab switches page"
+    );
+    s.run("ToggleCharacter('ReputationFrame')").unwrap();
     s.resolve();
     assert!(
         s.eval::<bool>(
             "return not RustWrathCharacterFrame:IsShown() and CharacterFrame:IsShown() == 1"
         )
         .unwrap(),
-        "the Character tab is the stock window, and ours closes"
+        "Reputation is the stock window, and ours closes"
     );
-    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.run("ToggleCharacter('PaperDollFrame')").unwrap();
     s.resolve();
-    assert!(
-        s.eval::<bool>("return RustWrathCharacterFrame:IsShown() == 1")
-            .unwrap(),
-        "the Pet tab again"
-    );
-    s.run("ToggleCharacter('PetPaperDollFrame')").unwrap();
+    s.run("ToggleCharacter('PaperDollFrame')").unwrap();
     s.resolve();
     assert!(
         s.eval::<bool>("return not RustWrathCharacterFrame:IsShown()")
             .unwrap(),
-        "and again closes it"
+        "the Character tab twice opens and closes it"
     );
     assert_eq!(
         s.errors().len(),

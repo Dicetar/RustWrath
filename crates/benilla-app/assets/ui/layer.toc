@@ -31,8 +31,8 @@ RwStyle.xml
 # RustWrath's options window over the stock Interface Options: a category tree, a search and the
 # stock pages in the kit's frame.
 RwOptions.xml
-# RustWrath's character window: the Pet page (pet, companions, mounts) over the stock one; the
-# other tabs open the stock window until their pages are built.
+# RustWrath's character window: the Character and Pet pages over the stock ones; the other tabs
+# open the stock window until their pages are built.
 RwCharacter.xml
 # RustWrath's Enchant Bottle panel, opened by the bottle item and `/bottle`.
 EnchantBottle.xml
