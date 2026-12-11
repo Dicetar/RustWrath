@@ -200,12 +200,13 @@ When the client has loaded the bake it says `ERFX 1` to the Souls script (again 
 up); the script hands it to the weapon-skills script, which then skips `W.play_vfx` (casts and
 auras) and the `spell` of `W.MISSILES` for that player. The damage path (missile flight time,
 bursts, buffs) is unchanged. A client without the bake (or another player's stock client) still
-gets the stand-ins.
+gets the stand-ins. `W.HIT_VFX` (per-element flashes on the struck unit) stays for everyone: the
+client draws no hit effect on the target yet.
 
 ## 3. What is left out
 
 Counted and printed by the bake; the list for the owner's data is in
-`docs/superpowers/specs/2026-12-10-ash-of-war-effects-coverage.md` once the bake has run.
+`docs/souls/ash-effects-coverage.md` (`scripts/er_vfx/coverage.py`, from the Ash audit and the bake).
 
 - Ashes with no TAE clip (catalogue: Repeating Thrust's own clips, Chilling/Poisonous Mist, ...)
   borrow another Ash's clip and so its cues.
