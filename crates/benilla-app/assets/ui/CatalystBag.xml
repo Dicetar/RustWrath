@@ -1,0 +1,325 @@
+<Ui>
+    <!--
+        RustWrath's Catalyst Bag (owner request, 2026-12-11: catalysts drop from wandering elites
+        and clog the regular bags): bag slots of their own (48) where the server puts every alchemy
+        catalyst that reaches the bags, one tick later, silently. The client's own bag window
+        (`ui_items/native.rs`) has a Catalysts button after the Charms button (or `/catalysts`): it
+        switches the window to the Catalyst Bag, drawn in the same grid, and hands its slot clicks
+        to `RustWrathCatalystBag_Click` below. A copy of the Junk Bag's file (`JunkBag.xml`), less
+        selling.
+
+        The alchemy pot uses catalysts from here directly (the server counts and spends this bag
+        too), so they never need to come out to be brewed with. In the Catalyst Bag view, as in
+        the bags:
+          - left-click a slot: pick it up; left-click another slot to move, swap or merge it, a
+            bag slot to take it out, or an alchemy pot slot to use it. It stays on the cursor
+            across a switch; right-click, closing the bags or 15 seconds put it back;
+          - drop a bag catalyst on a slot or on the Catalysts button: it goes in;
+          - right-click a slot: the stack goes into your bags (and stays there);
+          - shift-click a slot: link it in chat.
+
+        The server script (`integrations/ale/rustwrath_catalyst_bag.lua`) is authoritative and
+        talks to this file over addon whispers to oneself under the prefix RWCATBAG; the protocol
+        is written out there.
+
+        The pick-up is a cursor of our own, as the Junk Bag's: `CursorHasItem`, `GetCursorInfo`,
+        `ClearCursor`, `PickupContainerItem` and `UseContainerItem` are wrapped once more, over the
+        Junk Bag's and the Charms tab's wraps (this file loads after them).
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX = "RWCATBAG"
+        local HOLD_SECONDS = 15
+
+        -- What the server listed: capacity and slots { [slot] = { entry, count } } (slots from 1).
+        local J = { cap = 0, slots = {}, listing = nil }
+        local held = nil -- { slot, entry, left }: the Catalyst Bag pick-up
+
+        local function split(text)
+            local fields = {}
+            for field in (text .. "\t"):gmatch("([^\t]*)\t") do
+                table.insert(fields, field)
+            end
+            return fields
+        end
+
+        local function send(text)
+            SendAddonMessage(PREFIX, text, "WHISPER", UnitName("player"))
+        end
+
+        local function item_icon(entry)
+            local _, _, _, _, _, _, _, _, _, texture = GetItemInfo(entry)
+            if not texture and GetItemIcon then
+                texture = GetItemIcon(entry)
+            end
+            return texture or "Interface\\Icons\\INV_Misc_QuestionMark"
+        end
+
+        -- The pick-up ------------------------------------------------------------------------
+
+        local float = CreateFrame("Frame", nil, UIParent)
+        float:SetWidth(28)
+        float:SetHeight(28)
+        float:SetFrameStrata("TOOLTIP")
+        float.icon = float:CreateTexture(nil, "OVERLAY")
+        float.icon:SetAllPoints(float)
+        float:Hide()
+
+        -- The game's own generic grab and drop sounds: this cursor is not the game's, so the item
+        -- gesture sounds the bags make do not play for it.
+        local function sound(name)
+            if PlaySound then
+                PlaySound(name)
+            end
+        end
+
+        local function drop()
+            if held then
+                sound("INTERFACESOUND_CURSORDROPOBJECT")
+            end
+            held = nil
+            float:Hide()
+        end
+
+        local function pick(slot, entry)
+            sound("INTERFACESOUND_CURSORGRABOBJECT")
+            held = { slot = slot, entry = entry, left = HOLD_SECONDS }
+            float.icon:SetTexture(item_icon(entry))
+            float:Show()
+        end
+
+        float:SetScript("OnUpdate", function(_, elapsed)
+            if not held then
+                float:Hide()
+                return
+            end
+            held.left = held.left - (elapsed or arg1 or 0)
+            if held.left <= 0 then
+                drop()
+                return
+            end
+            local x, y = GetCursorPosition()
+            local scale = UIParent:GetEffectiveScale()
+            float:ClearAllPoints()
+            float:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale + 14, y / scale - 14)
+        end)
+
+        local game_has_item, game_cursor_info, game_clear = CursorHasItem, GetCursorInfo, ClearCursor
+        function CursorHasItem()
+            if game_has_item() then
+                return true
+            end
+            return held ~= nil
+        end
+        function GetCursorInfo()
+            if held and not game_has_item() then
+                return "item", held.entry, "item:" .. held.entry
+            end
+            return game_cursor_info()
+        end
+        function ClearCursor()
+            drop()
+            return game_clear()
+        end
+
+        -- The server link --------------------------------------------------------------------
+
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:RegisterEvent("PLAYER_ENTERING_WORLD")
+        listener:SetScript("OnEvent", function(_, ev, prefix, msg)
+            ev = ev or event
+            if ev == "PLAYER_ENTERING_WORLD" then
+                send("HELLO")
+                return
+            end
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" then
+                return
+            end
+            local f = split(msg)
+            local verb = f[1]
+            if verb == "BAG" then
+                J.listing = { cap = tonumber(f[2]) or 0, slots = {} }
+            elseif verb == "ITEMS" and J.listing then
+                for slot, entry, count in (f[2] or ""):gmatch("(%d+):(%d+):(%d+)") do
+                    J.listing.slots[tonumber(slot)] = { entry = tonumber(entry), count = tonumber(count) }
+                end
+            elseif verb == "END" and J.listing then
+                J.cap, J.slots, J.listing = J.listing.cap, J.listing.slots, nil
+                if held and not (J.slots[held.slot] and J.slots[held.slot].entry == held.entry) then
+                    drop()
+                end
+            elseif verb == "ERR" then
+                if UIErrorsFrame then
+                    UIErrorsFrame:AddMessage(f[2] or "", 1.0, 0.1, 0.1, 1.0)
+                end
+            elseif verb == "MSG" then
+                DEFAULT_CHAT_FRAME:AddMessage("|cffa335ee[Catalysts]|r " .. (f[2] or ""))
+            end
+        end)
+
+        -- The native bag window (`ui_items/native.rs`) ------------------------------------------
+        -- Its Catalysts button shows the Catalyst Bag in the same grid as the bags and hands the
+        -- slot clicks here, so it acts as a bag: left-click picks a stack up and a second
+        -- left-click puts it down (another slot moves, swaps or merges it; a bag slot takes it
+        -- out), a bag catalyst dropped on it goes in, right-click takes it out, shift-click links it.
+
+        -- The slot of the bag item on the game's cursor: the locked one holding that item.
+        local function cursor_bag_slot()
+            local kind, id = game_cursor_info()
+            if kind ~= "item" then
+                return nil
+            end
+            for b = 0, (NUM_BAG_FRAMES or 4) do
+                for s = 1, (GetContainerNumSlots(b) or 0) do
+                    local _, _, locked = GetContainerItemInfo(b, s)
+                    local link = locked and GetContainerItemLink(b, s)
+                    if link and link:find("item:" .. id .. ":", 1, true) then
+                        return b, s
+                    end
+                end
+            end
+            return nil
+        end
+
+        local function insert_link(entry)
+            local _, link = GetItemInfo(entry)
+            if not link then
+                return
+            end
+            if ChatEdit_InsertLink then
+                ChatEdit_InsertLink(link)
+            else
+                local e = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow() or ChatFrameEditBox
+                if e then
+                    e:Insert(link)
+                end
+            end
+        end
+
+        -- `cap;held`, then `slot;entry;count;quality;texture` per used slot.
+        function RustWrathCatalystBag_View()
+            local out = { J.cap .. ";" .. (held and held.slot or 0) }
+            for slot, s in pairs(J.slots) do
+                local _, _, quality = GetItemInfo(s.entry)
+                out[#out + 1] = slot .. ";" .. s.entry .. ";" .. s.count .. ";" .. (quality or 0) .. ";"
+                    .. item_icon(s.entry)
+            end
+            return table.concat(out, "\n")
+        end
+
+        -- A picked-up stack stays on the cursor across the switch, so it can be put on a bag slot.
+        function RustWrathCatalystBag_SetView(shown)
+            if shown then
+                send("HELLO")
+            end
+        end
+
+        function RustWrathCatalystBag_Drop()
+            drop()
+        end
+
+        -- `slot` 0 is the Catalysts button itself: only a bag item can be dropped there.
+        function RustWrathCatalystBag_Click(slot, which)
+            slot = tonumber(slot) or 0
+            local s = J.slots[slot]
+            if game_has_item() then
+                local b, bs = cursor_bag_slot()
+                game_clear()
+                if b then
+                    send("PUT\t" .. b .. "\t" .. bs)
+                end
+                return
+            end
+            if slot == 0 then
+                return
+            end
+            if which == "RightButton" then
+                if held then
+                    drop()
+                elseif s then
+                    send("TAKE\t" .. slot)
+                end
+            elseif s and IsShiftKeyDown() then
+                insert_link(s.entry)
+            elseif held then
+                if held.slot ~= slot then
+                    send("MOVE\t" .. held.slot .. "\t" .. slot)
+                end
+                drop()
+            elseif s then
+                pick(slot, s.entry)
+            end
+        end
+
+        function RustWrathCatalystBag_Tooltip(slot)
+            local s = J.slots[tonumber(slot) or 0]
+            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+            if s then
+                GameTooltip:SetHyperlink("item:" .. s.entry)
+            else
+                GameTooltip:SetText("Catalyst Bag", 0.64, 0.21, 0.93)
+            end
+            GameTooltip:Show()
+        end
+
+        function RustWrathCatalystBag_ButtonTooltip()
+            local n = 0
+            for _ in pairs(J.slots) do
+                n = n + 1
+            end
+            GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
+            GameTooltip:SetText("Catalyst Bag")
+            GameTooltip:AddLine(string.format("%d/%d slots. Click to switch between your bags and the Catalyst Bag.",
+                n, J.cap), 1, 1, 1, 1)
+            GameTooltip:AddLine("Catalysts land here and the alchemy pot uses them from here. Right-click one to"
+                .. " take it out.", 0.62, 0.62, 0.62, 1)
+            GameTooltip:Show()
+        end
+
+        -- A picked-up Catalyst Bag stack put down on a bag slot comes out into the bags; a right-click
+        -- on a bag slot puts it back, as with a bag item on the cursor.
+        local game_pickup, game_use = PickupContainerItem, UseContainerItem
+        function PickupContainerItem(...)
+            if held and not game_has_item() then
+                send("TAKE\t" .. held.slot)
+                drop()
+                return
+            end
+            return game_pickup(...)
+        end
+        function UseContainerItem(...)
+            if held and not game_has_item() then
+                drop()
+                return
+            end
+            return game_use(...)
+        end
+
+        -- `/catalysts`: open the bag window on the other view (the window polls the request);
+        -- `/catalysts collect`: sweep the regular bags.
+        SLASH_RUSTWRATHCATALYSTS1 = "/catalysts"
+        SLASH_RUSTWRATHCATALYSTS2 = "/catbag"
+        SlashCmdList["RUSTWRATHCATALYSTS"] = function(text)
+            if text and string.lower(text) == "collect" then
+                send("COLLECT")
+                return
+            end
+            RustWrathCatalystBag_Request = true
+        end
+
+        -- For other windows (the alchemy pot): how many of `entry` the bag holds, as last listed.
+        function RustWrathCatalystBag_Count(entry)
+            local n = 0
+            for _, s in pairs(J.slots) do
+                if s.entry == tonumber(entry) then
+                    n = n + s.count
+                end
+            end
+            return n
+        end
+    ]]></Script>
+</Ui>

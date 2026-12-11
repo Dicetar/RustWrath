@@ -52,6 +52,9 @@ JunkBag.xml
 # RustWrath's Charms tab view over the bag windows (the "Charms" button after "Junk", `/charms`);
 # after JunkBag.xml, as it wraps the cursor functions that file wraps.
 CharmTab.xml
+# RustWrath's Catalyst Bag view over the bag windows (the "Catalysts" button after
+# "Charms", `/catalysts`); after CharmTab.xml, as it wraps the cursor functions that file wraps.
+CatalystBag.xml
 # RustWrath's Anvil window, the forging minigame (`/forge` and `.forge`).
 Forge.xml
 # RustWrath's Fishing Bite panel: the read-and-press moment at the splash (server `RWFISH`).

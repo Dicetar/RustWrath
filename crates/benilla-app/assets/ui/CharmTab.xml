@@ -1,25 +1,32 @@
 <Ui>
     <!--
-        RustWrath's Charms tab (owner request, 2026-12-11): charms count only while they sit here,
-        a set of slots of their own that takes no bag slot (6 at first; a Large or Grand Charm
-        Pouch drop grows it to 9 or 12). Built like the Junk Bag (`JunkBag.xml`): the client's own
-        bag window (`ui_items/native.rs`) has a Charms button after the Junk button (or `/charms`)
-        that shows the tab in the same grid and hands its slot clicks to `RustWrathCharmTab_Click`.
+        RustWrath's Charms tab (owner request, 2026-12-11): slots of their own that take no bag
+        slot, in two parts. The active slots come first (6 at first; a Large or Grand Charm Pouch
+        drop grows them to 9 or 12): only a charm there counts. The storage slots follow (36): a
+        dropped charm lands there and counts for nothing until it is moved to an active slot.
+        Built like the Junk Bag (`JunkBag.xml`): the client's own bag window (`ui_items/native.rs`)
+        has a Charms button after the Junk button (or `/charms`) that shows the tab in the same
+        grid, the active slots tinted green, and hands its slot clicks to `RustWrathCharmTab_Click`.
+
+        The grid numbers its cells 1, 2, ... with the active slots first; the server numbers the
+        active slots 1 to size and the storage slots from its first storage slot (13). `slot_of`
+        and `cell_of` turn one into the other.
 
         In the Charms tab, as in the bags:
           - left-click a slot: pick the charm up; left-click another Charms slot to move or swap
             it, or a bag slot to take it out. Right-click, closing the bags or 15 seconds put it
             back;
-          - drop a bag charm on a Charms slot or on the Charms button: it goes in (charms only);
+          - drop a bag charm on a Charms slot: it goes in there; on the Charms button: into
+            storage (charms only);
           - right-click a slot: the charm goes into your bags, its rolls kept;
           - shift-click a slot: link it in chat.
 
         The server script (`integrations/ale/rustwrath_charms.lua`) is authoritative: it stores the
         charms and their rolls in the characters DB and talks to this file over addon whispers to
-        oneself under the prefix RWCHARM. Client to server: HELLO, TAKE slot, PUT bag slot,
-        MOVE from to. Server to client: TAB size, then ITEM slot entry look quality name lines...
-        per charm (the lines are its tooltip: rolls, and a warning on a second unique), END; ERR
-        text. The tooltip comes from those lines, as the rolls live in the server's enchant slots,
+        oneself under the prefix RWCHARM. Client to server: HELLO, TAKE slot, PUT bag slot [slot],
+        MOVE from to. Server to client: TAB active-slots first-storage-slot storage-slots, then
+        ITEM slot entry look quality name lines... per charm (the lines are its tooltip: rolls, a
+        warning on a second unique, a note on a stored charm), END; ERR text. The tooltip comes from those lines, as the rolls live in the server's enchant slots,
         which an item link cannot carry.
 
         The pick-up is a cursor of our own, as the Junk Bag's: `CursorHasItem`, `GetCursorInfo`,
@@ -33,8 +40,9 @@
         local HOLD_SECONDS = 15
         local QUESTION = "Interface\\Icons\\INV_Misc_QuestionMark"
 
-        -- What the server listed: size and slots { [slot] = { entry, look, quality, name, lines } }.
-        local C = { size = 0, slots = {}, listing = nil }
+        -- What the server listed: the active slots, the storage slots and where they start, and
+        -- slots { [server slot] = { entry, look, quality, name, lines } }.
+        local C = { size = 0, store_first = 13, store_size = 0, slots = {}, listing = nil }
         local held = nil -- { slot, entry, left }: the Charms tab pick-up
 
         local function split(text)
@@ -63,6 +71,26 @@
         -- A charm's own icon, or the stock item it borrows its look from.
         local function charm_icon(s)
             return icon_of(s.entry) or icon_of(s.look) or QUESTION
+        end
+
+        -- Grid cell to server slot and back: cells 1 to size are the active slots, the cells after
+        -- them the storage slots.
+        local function slot_of(cell)
+            if cell >= 1 and cell <= C.size then
+                return cell
+            elseif cell > C.size and cell <= C.size + C.store_size then
+                return C.store_first + cell - C.size - 1
+            end
+            return nil
+        end
+
+        local function cell_of(slot)
+            if slot >= 1 and slot <= C.size then
+                return slot
+            elseif slot >= C.store_first and slot < C.store_first + C.store_size then
+                return C.size + slot - C.store_first + 1
+            end
+            return nil
         end
 
         local function quality_color(quality)
@@ -157,7 +185,8 @@
             local f = split(msg)
             local verb = f[1]
             if verb == "TAB" then
-                C.listing = { size = tonumber(f[2]) or 0, slots = {} }
+                C.listing = { size = tonumber(f[2]) or 0, store_first = tonumber(f[3]) or 13,
+                    store_size = tonumber(f[4]) or 0, slots = {} }
             elseif verb == "ITEM" and C.listing then
                 local slot = tonumber(f[2])
                 if slot then
@@ -176,7 +205,8 @@
                     }
                 end
             elseif verb == "END" and C.listing then
-                C.size, C.slots, C.listing = C.listing.size, C.listing.slots, nil
+                C.size, C.store_first, C.store_size = C.listing.size, C.listing.store_first, C.listing.store_size
+                C.slots, C.listing = C.listing.slots, nil
                 if held and not (C.slots[held.slot] and C.slots[held.slot].entry == held.entry) then
                     drop()
                 end
@@ -224,11 +254,14 @@
             end
         end
 
-        -- `size;held`, then `slot;entry;1;quality;texture` per charm.
+        -- `cells;held cell;active cells`, then `cell;entry;1;quality;texture` per charm.
         function RustWrathCharmTab_View()
-            local out = { C.size .. ";" .. (held and held.slot or 0) }
+            local out = { (C.size + C.store_size) .. ";" .. (held and cell_of(held.slot) or 0) .. ";" .. C.size }
             for slot, s in pairs(C.slots) do
-                out[#out + 1] = slot .. ";" .. s.entry .. ";1;" .. s.quality .. ";" .. charm_icon(s)
+                local cell = cell_of(slot)
+                if cell then
+                    out[#out + 1] = cell .. ";" .. s.entry .. ";1;" .. s.quality .. ";" .. charm_icon(s)
+                end
             end
             return table.concat(out, "\n")
         end
@@ -244,19 +277,19 @@
             drop()
         end
 
-        -- `slot` 0 is the Charms button itself: only a bag item can be dropped there.
-        function RustWrathCharmTab_Click(slot, which)
-            slot = tonumber(slot) or 0
-            local s = C.slots[slot]
+        -- `cell` 0 is the Charms button itself: only a bag item can be dropped there (into storage).
+        function RustWrathCharmTab_Click(cell, which)
+            local slot = slot_of(tonumber(cell) or 0)
+            local s = slot and C.slots[slot]
             if game_has_item() then
                 local b, bs = cursor_bag_slot()
                 game_clear()
                 if b then
-                    send("PUT\t" .. b .. "\t" .. bs)
+                    send("PUT\t" .. b .. "\t" .. bs .. (slot and ("\t" .. slot) or ""))
                 end
                 return
             end
-            if slot == 0 then
+            if not slot then
                 return
             end
             if which == "RightButton" then
@@ -277,34 +310,40 @@
             end
         end
 
-        function RustWrathCharmTab_Tooltip(slot)
-            local s = C.slots[tonumber(slot) or 0]
+        function RustWrathCharmTab_Tooltip(cell)
+            local slot = slot_of(tonumber(cell) or 0)
+            local s = slot and C.slots[slot]
+            local active = slot and slot <= C.size
             GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
             if s then
                 local r, g, b = quality_color(s.quality)
                 GameTooltip:SetText(s.name, r, g, b)
                 for _, line in ipairs(s.lines) do
-                    -- Lines the server colours (a second unique's warning) keep their colour.
+                    -- Lines the server colours (a second unique's warning, storage) keep their colour.
                     GameTooltip:AddLine(line, 0.12, 1.0, 0.12, 1)
                 end
-                GameTooltip:AddLine("Counts while it sits in this tab.", 0.62, 0.62, 0.62, 1)
+                if active then
+                    GameTooltip:AddLine("Active: counts while it sits in this slot.", 0.62, 0.62, 0.62, 1)
+                end
+            elseif active then
+                GameTooltip:SetText("Active charm slot", 0.12, 1.0, 0.12)
+                GameTooltip:AddLine("A charm here counts. Move one in from storage or your bags.", 0.62, 0.62, 0.62, 1)
             else
-                GameTooltip:SetText("Charms", 0.12, 1.0, 0.12)
+                GameTooltip:SetText("Charm storage", 0.62, 0.62, 0.62)
+                GameTooltip:AddLine("Dropped charms land here. They count once moved to an active (green) slot.",
+                    0.62, 0.62, 0.62, 1)
             end
             GameTooltip:Show()
         end
 
         function RustWrathCharmTab_ButtonTooltip()
-            local n = 0
-            for _ in pairs(C.slots) do
-                n = n + 1
-            end
+            local active, stored = RustWrathCharmTab_Count()
             GameTooltip:SetOwner(UIParent, "ANCHOR_CURSOR")
             GameTooltip:SetText("Charms")
-            GameTooltip:AddLine(string.format("%d/%d slots. Charms count only while they sit here.", n, C.size),
-                1, 1, 1, 1)
-            GameTooltip:AddLine("Click to switch between your bags and your charms. Drop a charm here to put it in;"
-                .. " right-click one to take it out.", 0.62, 0.62, 0.62, 1)
+            GameTooltip:AddLine(string.format("%d/%d active slots: only these count. %d/%d in storage.", active, C.size,
+                stored, C.store_size), 1, 1, 1, 1)
+            GameTooltip:AddLine("Click to switch between your bags and your charms. Move a charm to a green slot"
+                .. " to make it count; right-click one to take it out.", 0.62, 0.62, 0.62, 1)
             GameTooltip:Show()
         end
 
@@ -335,13 +374,18 @@
             RustWrathCharmTab_Request = true
         end
 
-        -- For other windows: how many charms the tab holds and its size, as last listed.
+        -- For other windows: how many charms sit in the active slots and in storage, and how many
+        -- active slots there are, as last listed.
         function RustWrathCharmTab_Count()
-            local n = 0
-            for _ in pairs(C.slots) do
-                n = n + 1
+            local active, stored = 0, 0
+            for slot in pairs(C.slots) do
+                if slot <= C.size then
+                    active = active + 1
+                else
+                    stored = stored + 1
+                end
             end
-            return n, C.size
+            return active, stored, C.size
         end
     ]]></Script>
 </Ui>

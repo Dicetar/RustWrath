@@ -11,6 +11,31 @@ Wanderer (promoted creature) kills give a new kind of loot that is neither gear 
 The pouch has few slots, so the game is choosing which charms to keep. Charm stats are small:
 the owner finds gear enchants already too strong in Souls mode.
 
+## Active slots and storage; the Catalyst Bag (owner, 2026-12-11, later)
+
+The owner asked for slotted charms, with the pouch holding just the dropped ones. He chose: an
+active charm-slot panel, pouches growing the active slots, and the same style of bag for
+catalysts, which drop from wandering elites and clog the main bags.
+
+- **Charms tab, two parts.** Its first cells are the **active slots**, on a green ground: only a
+  charm there counts. There are 6 at first, and a Large or Grand Charm Pouch drop grows them to 9
+  or 12. **Storage** follows (36 slots): every drop lands there and counts for nothing until the
+  player moves it to an active slot. A charm dropped from the bags onto a cell goes into that
+  cell; one dropped on the Charms button goes to storage.
+  - The server numbers the active slots 1 to 12 and storage 13 to 48, so the charms already in the
+    tab stay active.
+  - When storage is full, a drop goes to the bags, then to the claim queue.
+  - The Charms view keeps slot order whatever the sort mode.
+- **Catalyst Bag.** The bag window gets a third button, Catalysts (also `/catalysts`), with 48
+  slots (`rustwrath_catalyst_bag.lua`, `CatalystBag.xml`).
+  - Every catalyst in alchemy's list that reaches the bags moves in one tick later, by loot or any
+    other way. Grey items are left to the Junk Bag.
+  - The alchemy pot counts and spends catalysts straight from this bag, as it does from the Junk
+    Bag. A stack the player takes out stays in the bags. `/catalysts collect` sweeps the bags.
+  - Crash safety uses the Junk Bag's journal.
+  - Every catalyst goes in, including trade goods like Wool Cloth: the owner's pick. A crafter
+    takes those out by right-click.
+
 ## Charms tab (owner, 2026-12-11): replaces the pouch bag
 
 The owner meant an **extra** space for charms, like the Junk tab, not a bag that takes one of the

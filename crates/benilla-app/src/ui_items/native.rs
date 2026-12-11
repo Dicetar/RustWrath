@@ -182,6 +182,10 @@ where
     F: Fn(&ContainerSlot) -> Option<SortData>,
 {
     let mut result = slots(bags);
+    // The Charms tab keeps its own order whatever the sort: the active slots first, then storage.
+    if open_tab() == Some(Tab::Charms) {
+        return result;
+    }
     result.sort_by(|a, b| {
         let slot = |cell: &BagSlot| {
             bags.get(&cell.bag)
@@ -256,9 +260,15 @@ fn slots(bags: &std::collections::HashMap<i64, ContainerState>) -> Vec<BagSlot> 
 // The Charms tab (owner request, 2026-12-11; `docs/superpowers/specs/2026-12-10-charms-design.md`)
 // is a second such view, of the charms that count (`integrations/ale/rustwrath_charms.lua`), with
 // its own button after the Junk button. The UI layer's `CharmTab.xml` offers the same functions
-// as `JunkBag.xml`, under `RustWrathCharmTab_`.
+// as `JunkBag.xml`, under `RustWrathCharmTab_`. Its first cells are the active slots, where charms
+// count, drawn on a green ground and never sorted; storage follows.
+//
+// The Catalyst Bag (owner request, 2026-12-11) is a third, of the alchemy catalysts the server
+// keeps out of the bags (`integrations/ale/rustwrath_catalyst_bag.lua`), with its button after the
+// Charms button; its UI layer is `CatalystBag.xml`, under `RustWrathCatalystBag_`.
 const JUNK_VIEW: &str = "bags.junk_view";
 const CHARM_VIEW: &str = "bags.charm_view";
+const CATALYST_VIEW: &str = "bags.catalyst_view";
 /// What the open tab's UI layer last listed (the Junk Bag's or the Charms tab's).
 const TAB_LIST: &str = "bags.junk_list";
 /// The hovered tab button: `panel * TABS.len() + tab`, or -1.
@@ -266,17 +276,19 @@ const JUNK_BUTTON_HOVER: &str = "bags.junk_button_hover";
 const JUNK_BUTTON_GAP: f32 = 8.0;
 const JUNK_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Bag_09";
 const CHARM_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Rune_07";
+const CATALYST_BUTTON_ICON: &str = "Interface\\Icons\\INV_Misc_Dust_02";
 /// The fewest columns that leave room for the tab buttons between the sort and layout buttons.
-const JUNK_MIN_COLS: usize = 5;
+const JUNK_MIN_COLS: usize = 6;
 
 /// A view the window can show in place of the bags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Junk,
     Charms,
+    Catalysts,
 }
 
-const TABS: [Tab; 2] = [Tab::Junk, Tab::Charms];
+const TABS: [Tab; 3] = [Tab::Junk, Tab::Charms, Tab::Catalysts];
 
 impl Tab {
     /// The prefix of the UI layer's functions for this view.
@@ -284,6 +296,7 @@ impl Tab {
         match self {
             Tab::Junk => "RustWrathJunkBag",
             Tab::Charms => "RustWrathCharmTab",
+            Tab::Catalysts => "RustWrathCatalystBag",
         }
     }
 
@@ -291,6 +304,7 @@ impl Tab {
         match self {
             Tab::Junk => "Junk Bag",
             Tab::Charms => "Charms",
+            Tab::Catalysts => "Catalysts",
         }
     }
 
@@ -298,6 +312,7 @@ impl Tab {
         match self {
             Tab::Junk => JUNK_BUTTON_ICON,
             Tab::Charms => CHARM_BUTTON_ICON,
+            Tab::Catalysts => CATALYST_BUTTON_ICON,
         }
     }
 
@@ -305,15 +320,17 @@ impl Tab {
         match self {
             Tab::Junk => 0,
             Tab::Charms => 1,
+            Tab::Catalysts => 2,
         }
     }
 
     /// The title stripe and the lit button while this view shows: the Junk Bag grey, the Charms
-    /// tab the charms' green.
+    /// tab the charms' green, the Catalyst Bag the catalysts' purple.
     fn lit(self) -> [f32; 4] {
         match self {
             Tab::Junk => [0.62, 0.62, 0.62, 1.0],
             Tab::Charms => [0.12, 0.78, 0.22, 1.0],
+            Tab::Catalysts => [0.64, 0.21, 0.93, 1.0],
         }
     }
 }
@@ -324,6 +341,8 @@ fn open_tab() -> Option<Tab> {
         Some(Tab::Junk)
     } else if crate::live::var(CHARM_VIEW, false) {
         Some(Tab::Charms)
+    } else if crate::live::var(CATALYST_VIEW, false) {
+        Some(Tab::Catalysts)
     } else {
         None
     }
@@ -339,7 +358,8 @@ fn parse_junk_list(text: &str) -> (std::collections::HashMap<i64, ContainerState
 }
 
 /// A tab view's list as one bag (key 0) of `cap` slots, and the slot the UI layer has picked up,
-/// from `<api>_View()`: a first line `cap;held`, then `slot;entry;count;quality;texture`.
+/// from `<api>_View()`: a first line `cap;held` (the Charms tab adds `;active`, see
+/// [`active_cells`]), then `slot;entry;count;quality;texture`.
 fn parse_tab_list(
     text: &str,
     tab: Tab,
@@ -391,6 +411,16 @@ fn parse_tab_list(
     (bags, held)
 }
 
+/// How many of the first cells of a tab list are the Charms tab's active slots: the third field
+/// of its first line, 0 when there is none.
+fn active_cells(text: &str) -> u32 {
+    text.lines()
+        .next()
+        .and_then(|head| head.split(';').nth(2))
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(0)
+}
+
 /// The open tab's list as last listed, and the slot its UI layer has picked up.
 fn open_tab_list() -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
     parse_tab_list(
@@ -420,6 +450,7 @@ fn switch_view(
     let from = open_tab();
     crate::live::set_var(JUNK_VIEW, to == Some(Tab::Junk));
     crate::live::set_var(CHARM_VIEW, to == Some(Tab::Charms));
+    crate::live::set_var(CATALYST_VIEW, to == Some(Tab::Catalysts));
     if from != to {
         crate::live::set_var(TAB_LIST, String::new());
     }
@@ -479,7 +510,8 @@ fn tab_call(
 
 /// Lets go of what every tab's UI layer holds on its own cursor (the bags closing).
 const DROP_HELD: &str = "if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() end; \
-     if RustWrathCharmTab_Drop then RustWrathCharmTab_Drop() end";
+     if RustWrathCharmTab_Drop then RustWrathCharmTab_Drop() end; \
+     if RustWrathCatalystBag_Drop then RustWrathCatalystBag_Drop() end";
 
 fn grid_rows(count: usize, columns: usize, minimum_rows: usize) -> usize {
     minimum_rows.max(count.div_ceil(columns))
@@ -675,6 +707,11 @@ fn append_native_bag_window(
         open_tab_list().1
     } else {
         None
+    };
+    let active = if shown == Some(Tab::Charms) {
+        active_cells(&crate::live::var(TAB_LIST, String::new()))
+    } else {
+        0
     };
     let view = view_bags(bags.snapshot());
     let all_entries = sorted_slots(&view, state.sort, |slot| template_data(&items, slot));
@@ -969,9 +1006,15 @@ fn append_native_bag_window(
                 [0.90, 0.76, 0.20, 1.0],
             ];
             let border = colors[quality];
+            // The Charms tab's active slots, where charms count, sit on a green ground.
+            let ground = if cell.bag == 0 && cell.slot <= active {
+                [0.03, 0.13, 0.05, 1.0]
+            } else {
+                [0.015, 0.02, 0.025, 1.0]
+            };
             quads
                 .overlays
-                .push(quad(rect, [0.015, 0.02, 0.025, 1.0], native_bag_z(8), None));
+                .push(quad(rect, ground, native_bag_z(8), None));
             for edge in [
                 Rect::new(x, y, x + SLOT, y + 2.0),
                 Rect::new(x, y + SLOT - 2.0, x + SLOT, y + SLOT),
@@ -1842,8 +1885,35 @@ mod tests {
             super::tab_at(100.0, 200.0, middle),
             Some(super::Tab::Charms)
         );
-        let (bags, _) = super::parse_tab_list("6;0\n2;861031;1;3;IconX", super::Tab::Charms);
+        let (bags, _) = super::parse_tab_list("42;0;6\n2;861031;1;3;IconX", super::Tab::Charms);
         assert_eq!(bags[&0].name.as_deref(), Some("Charms"));
+        assert_eq!(bags[&0].num_slots, 42);
         assert_eq!(bags[&0].slots[&2].item_id, 861031);
+        assert_eq!(super::active_cells("42;0;6\n2;861031;1;3;IconX"), 6);
+        assert_eq!(
+            super::active_cells("24;3"),
+            0,
+            "the Junk Bag's list has no active cells"
+        );
+    }
+
+    #[test]
+    fn the_catalysts_button_follows_the_charms_button_and_fits_too() {
+        let charms = super::tab_button(100.0, 200.0, super::Tab::Charms);
+        let catalysts = super::tab_button(100.0, 200.0, super::Tab::Catalysts);
+        assert!(catalysts.min.x > charms.max.x, "after the Charms button");
+        assert_eq!(catalysts.min.y, charms.min.y, "in the same row");
+        let narrowest = window_size(0, super::JUNK_MIN_COLS, DEFAULT_ROWS).x;
+        assert!(
+            catalysts.max.x < super::layout_button_x(100.0, narrowest, 0),
+            "clear of the layout buttons at the fewest columns"
+        );
+        let middle = (catalysts.min + catalysts.max) / 2.0;
+        assert_eq!(
+            super::tab_at(100.0, 200.0, middle),
+            Some(super::Tab::Catalysts)
+        );
+        assert_eq!(super::Tab::Catalysts.api(), "RustWrathCatalystBag");
+        assert!(super::DROP_HELD.contains("RustWrathCatalystBag_Drop()"));
     }
 }
