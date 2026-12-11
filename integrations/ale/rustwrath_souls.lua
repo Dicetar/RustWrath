@@ -1915,6 +1915,8 @@ local function land_attack(player, state, unit, attack, opts)
         if RustWrathCharms then
             cost = cost * (1 + RustWrathCharms.special(player, "stance_damage") / 100)
         end
+        -- T6/T7 enchants (rustwrath_enchant_souls.lua): "+N% stance damage".
+        cost = cost * (1 + RUSTWRATH_SOULS.bonus(player, "stance_damage") / 100)
         if m.stance_refill_at and now >= m.stance_refill_at then
             m.stance = m.stance_max
             send(player, poise_text(unit, m))
@@ -1930,9 +1932,13 @@ local function land_attack(player, state, unit, attack, opts)
         send(player, poise_text(unit, m))
         if m.stance <= 0 then
             break_stance(unit, k, m, now)
+            RUSTWRATH_SOULS.emit("break", player, unit)
         elseif cost > 0 then
             react_to_hit(unit, m, cost, now)
         end
+    end
+    if opts.riposte and dealt > 0 then
+        RUSTWRATH_SOULS.emit("riposte", player, unit, dealt)
     end
     -- Blood and poison count each landed hit (a bash is no weapon's).
     local add = skill and (skill.blood or skill.poison) and { blood = skill.blood, poison = skill.poison } or nil
@@ -2073,6 +2079,9 @@ local function on_hit(player, state, fields)
         end
         local attack = base * mv * grip * counter * (riposte and K.RIPOSTE_MULTIPLIER or 1)
             * (sneak and K.SNEAK_MULTIPLIER or 1)
+        if riposte then
+            attack = attack * (1 + RUSTWRATH_SOULS.bonus(player, "riposte_damage") / 100)
+        end
         if m and m.broken_until and now < m.broken_until then
             attack = attack * K.BROKEN_MULTIPLIER
         end
@@ -3014,6 +3023,11 @@ local function resolve_strike(creature, ck, m, now)
     for _, watcher in ipairs(strike_watchers(creature, strike)) do
         send(watcher, "RESOLVE\t" .. strike.id .. "\t" .. outcome)
     end
+    if victim and victim:IsAlive() and souls[strike.victim_key] then
+        -- How a Souls player met the blow: hit, guard, parry (parry_age: ms into the window,
+        -- 120 or less is a perfect read), dodge or miss.
+        RUSTWRATH_SOULS.emit("defend", victim, creature, outcome, strike.parry_age)
+    end
     trace("strike %d from %s resolved %s; next in %d ms", strike.id, ck, outcome, m.next_at - now)
     creature:SetRooted(false)
 end
@@ -3416,6 +3430,59 @@ end
 -- Whether the player plays in Souls mode.
 function RUSTWRATH_SOULS.is_on(player)
     return player ~= nil and souls[key(player:GetGUID())] ~= nil
+end
+
+-- Hooks for other scripts (the T6/T7 enchants, rustwrath_enchant_souls.lua). Kept in the global
+-- table so a reload of either file keeps the other's registrations by owner.
+--   RUSTWRATH_SOULS.on(event, owner, fn)   one listener per event and owner (a reload replaces it)
+--     "defend"  fn(player, creature, outcome, parry_age)  a creature's blow on a Souls player
+--               resolved: "hit", "guard", "parry", "dodge" or "miss"
+--     "break"   fn(player, creature)          the player's hit broke the creature's stance
+--     "riposte" fn(player, creature, dealt)   the player landed a riposte
+--   RUSTWRATH_SOULS.add_bonus(owner, fn)  fn(player, name) -> percent; summed by bonus(player, name)
+--     for "stance_damage" and "riposte_damage"
+-- Listeners run inside Souls' own handlers: a listener that deals damage must defer it.
+RUSTWRATH_SOULS.listeners = RUSTWRATH_SOULS.listeners or {}
+RUSTWRATH_SOULS.bonuses = RUSTWRATH_SOULS.bonuses or {}
+
+function RUSTWRATH_SOULS.on(event, owner, fn)
+    RUSTWRATH_SOULS.listeners[event] = RUSTWRATH_SOULS.listeners[event] or {}
+    RUSTWRATH_SOULS.listeners[event][owner] = fn
+end
+
+function RUSTWRATH_SOULS.emit(event, ...)
+    for owner, fn in pairs(RUSTWRATH_SOULS.listeners[event] or {}) do
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            trace("%s listener %s failed: %s", event, owner, tostring(err))
+        end
+    end
+end
+
+function RUSTWRATH_SOULS.add_bonus(owner, fn)
+    RUSTWRATH_SOULS.bonuses[owner] = fn
+end
+
+function RUSTWRATH_SOULS.bonus(player, name)
+    local total = 0
+    for _, fn in pairs(RUSTWRATH_SOULS.bonuses) do
+        local ok, pct = pcall(fn, player, name)
+        if ok and type(pct) == "number" then
+            total = total + pct
+        end
+    end
+    return total
+end
+
+-- A unit's live modifier of `name` (see modify), or nil.
+function RUSTWRATH_SOULS.mod_of(unit, name)
+    return unit and RUSTWRATH_SOULS.mod(key(unit:GetGUID()), name) or nil
+end
+
+-- Whether a creature's stance is broken now (it stands stunned, open to a riposte).
+function RUSTWRATH_SOULS.is_broken(unit)
+    local m = unit and managed[key(unit:GetGUID())]
+    return m ~= nil and m.broken_until ~= nil and now_ms() < m.broken_until
 end
 
 -- The players in Souls mode who are in the world, for scripts that scan around them (the

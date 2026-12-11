@@ -135,10 +135,21 @@ local function load_live()
     return loaded
 end
 
+-- Retired from the pool (owner, 2026-12-11: T6/T7 must change how you play, not add a few points of
+-- one stat): Titan's Measure and Quickening, full and early rows. The enchants stay loaded, so items
+-- that already carry one keep it; loot and the bottle no longer hand them out.
+local RETIRED = { [100610] = true, [100611] = true, [100612] = true, [100613] = true,
+    [100674] = true, [100675] = true, [100676] = true, [100677] = true }
+
 local function add_pool_rows()
     local added = 0
+    for id in pairs(RETIRED) do
+        WorldDBQuery("DELETE FROM `item_enchantment_random_tiers` WHERE `enchantID` = " .. id)
+    end
     for _, row in ipairs(ROWS) do
-        if not WorldDBQuery("SELECT 1 FROM `item_enchantment_random_tiers` WHERE `enchantID` = " .. row.id) then
+        if RETIRED[row.id] then
+            -- not pooled
+        elseif not WorldDBQuery("SELECT 1 FROM `item_enchantment_random_tiers` WHERE `enchantID` = " .. row.id) then
             WorldDBQuery(string.format(
                 "INSERT INTO `item_enchantment_random_tiers` (`enchantID`, `tier`, `class`, `exclusiveSubClass`)"
                     .. " VALUES (%d, %d, '%s', NULL)", row.id, row.tier, row.class))
