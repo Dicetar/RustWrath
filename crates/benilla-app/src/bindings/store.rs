@@ -11,6 +11,12 @@
 //! `bind <COMMAND> [key...]` replaces the command's key list; no tokens means unbound, an absent
 //! command keeps its defaults. Tokens are canonical chord strings and never contain spaces.
 //!
+//! A command with whitespace in it (an addon's `CLICK BT4Button1:LeftButton` from
+//! `SetBindingClick`, a `SPELL Holy Light`) is written quoted and read back with its case kept,
+//! since the button name after `CLICK` is a case-sensitive frame name:
+//! `bind "CLICK BT4Button1:LeftButton" 1`. The command ends at the line's last quote, as no key
+//! token contains one.
+//!
 //! The 3.3.5a modified clicks ride in the same file, one line per action whose chord differs from
 //! its `<ModifiedClick>` default, spelled as the reference's `SaveBindings` writes them
 //! (`modifiedclick <CHORD> <ACTION>`, 12340 `0x005640C0`): `modifiedclick CTRL-BUTTON1 CHATLINK`.
@@ -55,7 +61,13 @@ pub(crate) fn to_diff(snapshot: &[(String, Vec<String>)], defaults: &[KeyBinding
             continue;
         }
         out.push_str("bind ");
-        out.push_str(&name);
+        if name.contains(char::is_whitespace) {
+            out.push('"');
+            out.push_str(&name);
+            out.push('"');
+        } else {
+            out.push_str(&name);
+        }
         for k in keys {
             out.push(' ');
             out.push_str(&k);
@@ -74,14 +86,29 @@ pub(crate) fn from_diff(text: &str) -> Vec<(String, Vec<String>)> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut it = line.split_whitespace();
-        if it.next() != Some("bind") {
+        let Some(rest) = line.strip_prefix("bind") else {
+            continue;
+        };
+        if !rest.starts_with(char::is_whitespace) {
             continue;
         }
-        let Some(name) = it.next() else { continue };
+        let rest = rest.trim_start();
+        let (name, keys) = match rest.strip_prefix('"') {
+            // Quoted: everything up to the last quote, case kept.
+            Some(quoted) => match quoted.rfind('"') {
+                Some(end) if end > 0 => (quoted[..end].to_string(), &quoted[end + 1..]),
+                _ => continue,
+            },
+            None => {
+                let (name, keys) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                (name.to_ascii_uppercase(), keys)
+            }
+        };
         out.push((
-            name.to_ascii_uppercase(),
-            it.map(|t| t.to_ascii_uppercase()).collect(),
+            name,
+            keys.split_whitespace()
+                .map(|t| t.to_ascii_uppercase())
+                .collect(),
         ));
     }
     out
@@ -223,6 +250,23 @@ modifiedclick A B C
             )
             .is_empty(),
             "a line without exactly a chord and an action is skipped"
+        );
+    }
+
+    /// An addon's click binding (`SetBindingClick`) names a frame after a space: it is quoted, keeps
+    /// its case, and comes back as the same command with its keys.
+    #[test]
+    fn a_command_with_a_space_round_trips_quoted() {
+        let click = "CLICK BT4Button1:LeftButton".to_string();
+        let snapshot = vec![(click.clone(), vec!["1".to_string(), "SHIFT-Z".to_string()])];
+        let text = to_diff(&snapshot, &defaults());
+        assert!(text.contains("bind \"CLICK BT4Button1:LeftButton\" 1 SHIFT-Z\n"));
+        let parsed = from_diff(&text);
+        assert!(parsed.contains(&(click.clone(), vec!["1".into(), "SHIFT-Z".into()])));
+        assert_eq!(
+            from_diff("bind \"MACRO say \"hi\"\" F\nbind \"broken\n"),
+            vec![("MACRO say \"hi\"".to_string(), vec!["F".to_string()])],
+            "the command ends at the last quote; an unclosed one is skipped"
         );
     }
 

@@ -1,0 +1,20 @@
+# rust-analyzer settings for every RustWrath checkout and worktree (owner rule, 2026-12-11).
+#
+# Each agent session starts its own rust-analyzer, and on this workspace one instance grew to
+# 12-18 GB. Two of them plus the owner's game ran the PC out of memory and crashed the live
+# client twice on 2026-12-11. These settings trade editor speed for memory: nothing is indexed
+# ahead of use, fewer query results are kept, and the on-save check is a 2-job `cargo check`
+# in its own target dir, so it never competes with the owner's dx build.
+
+# Do not index the whole dependency graph (Bevy and friends) at startup.
+cachePriming.enable = false
+
+# Keep fewer parsed and expanded files in memory (default 128).
+lru.capacity = 32
+
+# Fewer analysis worker threads.
+numThreads = 2
+
+# The on-save check: 2 compiler jobs, own target dir (target/rust-analyzer).
+check.extraArgs = ["--jobs", "2"]
+cargo.targetDir = true
