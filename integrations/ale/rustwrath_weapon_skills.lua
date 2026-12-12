@@ -686,7 +686,7 @@ W.STONE_POOLS = {
 --   TRAITS_MISS_MS         a weapon with no traits row is not asked for one again for this long
 local K = {
     DROP_ELITE = 0.04,
-    DROP_BOSS = 0.25,
+    DROP_BOSS = 0.10,
     NAMED_WINDOW_S = 120,
     TRAITS_MISS_MS = 10000,
     TRAITS_MISS_MAX = 2000,

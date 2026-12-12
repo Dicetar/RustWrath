@@ -246,8 +246,21 @@ player.AddItem = function() return nil end
 player.SendBroadcastMessage = function(_, text) said = text end
 math.random = function() return 0 end
 EVENTS[7](7, player, { IsElite = function() return true end, GetGUID = function() return 1 end })
-math.random = real_random
 check(said and said:find("bags are full", 1, true), "full bags: the drop is announced")
+
+-- A promoted creature drops one 10 % of the time, its escorts none (unless elite of their own).
+local function drops(tier, roll)
+    said = nil
+    math.random = function() return roll end
+    RUSTWRATH_SOULS_BOSSES = { promoted = {}, killed = function() return { tier = "rare", promoted = tier } end }
+    EVENTS[7](7, player, { IsElite = function() return false end, GetGUID = function() return 1 end })
+    RUSTWRATH_SOULS_BOSSES = nil
+    return said ~= nil
+end
+check(drops("boss", 0.09) and drops("rare", 0.09), "a promoted creature's stone")
+check(not drops("boss", 0.11), "never above 10 %")
+check(not drops("minion", 0), "an escort drops no stone")
+math.random = real_random
 
 -- No weapon in either hand: the stone says what to do instead of an empty menu.
 BAG["255:15"], BAG["255:16"], said = nil, nil, nil

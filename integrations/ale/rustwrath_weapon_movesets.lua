@@ -47,7 +47,7 @@ local MENU_ID = 920710
 local NPC_TEXT = 1
 
 local DROP_ELITE = 0.03
-local DROP_PROMOTED = 0.25
+local DROP_PROMOTED = 0.10 -- a promoted creature's; its escorts count as ordinary creatures
 
 local EV = {
     LOGIN = 3, LOGOUT = 4, KILL_CREATURE = 7, EQUIP = 29, LOOT_ITEM = 32, COMMAND = 42,
@@ -721,7 +721,10 @@ local function on_kill(_, player, killed)
     local B = RUSTWRATH_SOULS_BOSSES
     if B then
         local ck = tostring(killed:GetGUID())
-        if (B.promoted and B.promoted[ck]) or (type(B.killed) == "function" and B.killed(ck)) then
+        local p = B.promoted and B.promoted[ck]
+        local s = not p and type(B.killed) == "function" and B.killed(ck)
+        local tier = p and p.tier or s and s.promoted
+        if tier and tier ~= "minion" then
             chance = DROP_PROMOTED
         end
     end

@@ -123,8 +123,8 @@ W.recent_promoted_kill[p:GetGUIDLow()] = nil
 assert(W.SKILLS[12].knockdown == nil and not W.SKILLS[12].desc:lower():find("knock"), W.SKILLS[12].desc)
 assert(W.SKILLS[7].desc:find("60%", 1, true) and W.SKILLS[7].element.slow_pct == 60, W.SKILLS[7].desc)
 -- drop chances live in K
-assert(W.K.DROP_ELITE == 0.04 and W.K.DROP_BOSS == 0.25)
-assert(W.drop_chance("boss") == 0.25 and W.drop_chance("elite") == 0.04 and W.drop_chance("rare") == 0.04)
+assert(W.K.DROP_ELITE == 0.04 and W.K.DROP_BOSS == 0.10)
+assert(W.drop_chance("boss") == 0.10 and W.drop_chance("elite") == 0.04 and W.drop_chance("rare") == 0.04)
 assert(W.drop_chance("minion") == 0 and W.drop_chance(nil) == 0)
 -- no group: row untouched
 row = { skill = 0, attunement = 0 }
@@ -222,7 +222,7 @@ assert(#GIVEN == 3, "an escort drops nothing")
 kill(creature("guid-x", 6, true))
 kill(creature("guid-y", 6, false))
 assert(#GIVEN == 3, "a stock elite drops nothing")
--- the rates: 0.05 is past the elite's 4 % but inside the boss's 25 %; 0.3 is past both
+-- the rates: 0.05 is past the elite's 4 % but inside the boss's 10 %; 0.3 is past both
 R = 0.05
 kill(creature("guid-elite", 6, true))
 assert(#GIVEN == 3)

@@ -130,7 +130,7 @@ equip, and after a stone change.
 A new item, 861000, made live through `rw_native` *(builder's call: its use spell is the stock
 Dummy Spell, and `ITEM_EVENT_ON_USE` opens the menu)*, plus `.moveset`, which opens the same menu
 (confirming still takes a stone). Sources *(builder's call)*:
-- 3% from an elite, 25% from a promoted creature or wandering boss, for the killer;
+- 3% from an elite, 10% (25% until 2026-12-12) from a promoted creature or wandering boss, for the killer;
 - 50 gold at every weapon merchant (the spawn table has no zone ids to pick cities by).
 
 It cannot be sold: all dungeon trash is elite, so a sell price would mint gold (the weapon-skill
