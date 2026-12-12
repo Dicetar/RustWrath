@@ -27,7 +27,11 @@ Next: the owner opens the create screen and checks the class bar and the centre 
 
 ## Verification
 
-- rustfmt clean. Compilation and tests: CI of the landing push. Not seen in the client.
+- rustfmt clean on the three Rust files. The library code compiled in the live-code patch build
+  of 2026-12-12; the new test has not been compiled or run.
+- CI run 48907938141 (`8db966f18`) failed at `fmt`, on files outside this change (`er_fx`,
+  `er_lane.rs`, `live_pass.rs` and others), so its check, test and clippy steps were skipped.
+- Not seen in the client: it had closed before the patch was ready.
 - `IsRaceClassValid` is a Lua native, so it needs the glue UI rebuilt after the patch.
 
 ## Known gaps
