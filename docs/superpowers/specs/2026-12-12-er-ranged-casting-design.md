@@ -1,6 +1,6 @@
 # Elden Ring casting and archery (design)
 
-Status: draft, awaiting the owner's approval (2026-12-12).
+Status: approved by the owner (2026-12-12), with the rule under "No stopped motion" added by them.
 Builds on `2026-12-09-souls-catalysts-spellcasting-design.md` and
 `.scratch/project-b/handoffs/2026-12-07-souls-ranged-combat.md`. Changes both where it says so.
 
@@ -51,7 +51,7 @@ Read from the code and the unpacked Elden Ring files. Nothing here was checked i
 
 ## Anti-goals
 
-- A body frozen in a pose while it waits for a timer.
+- A body frozen in a pose, or slowed down, while it waits for a timer ("No stopped motion").
 - A press that is silently dropped.
 - Quick crowd control: a tap must never make Polymorph or Fear near-instant.
 
@@ -85,7 +85,7 @@ Measured from the clips by comparing joint positions where one clip ends and the
 - `045020`/`045021` and `045030`/`045031` are the repeats. Pebble's quick cast, at its next-cast frame, is
   0.20 m from where `045020` begins, so a repeat needs no start.
 
-Today we skip the start and play only the charged cast. (Comet Azur is a channel and differs; it is unchanged.)
+Today we skip the start and play only the charged cast. (Comet Azur is a channel and differs: see its loop below.)
 
 ### Tap or hold (owner, 2026-12-12)
 
@@ -96,22 +96,22 @@ A cast goes through these steps. `C` is the spell's cast time now, with haste an
 
 1. **Press.** The start plays. A repeat in a chain has no start and goes straight to step 2.
 2. **The start ends.** If the button is up, it is a **tap**: the quick cast plays and the spell leaves at its
-   release frame. If it is down, it is a **hold**: the charged cast's wind-up plays, stretched to reach its
-   release pose at `C`.
-3. **Let go before `C`.** The body blends into the quick cast, and the spell leaves at that cast's release
-   frame, 0.1 to 0.7 s later. Something always comes out.
-4. **Let go at `C` or later.** The spell leaves at once.
-5. **Held 1 s past `C`.** The spell leaves by itself, at 150 %: today's full charge, kept. The last frames of
-   the wind-up are kept back to play through this second, so the body never stops.
+   release frame. If it is down, it is a **hold**: the motion's loop plays, for as long as it is held.
+3. **Let go.** The body goes from the loop into the quick cast, and the spell leaves at that cast's release frame,
+   0.1 to 0.7 s later. Something always comes out.
+4. **Held on past `C`.** The charged cast plays out of the loop, timed so that the spell leaves 1 s past `C`, at
+   150 %: today's full charge, kept. From the moment it begins, letting go changes nothing.
 
-Where there is no charged cast (Pebble, Grant Me Strength, Heal), a hold stretches the quick cast's own wind-up.
+Where there is no charged cast (Pebble, Grant Me Strength, Heal), step 4 plays the quick one.
+
+The share counts from when the spell **leaves**, so letting go a little before `C` is not punished:
 
 | The spell | Share of its damage or healing |
 |---|---|
 | tapped | the tap share |
-| let go between the end of the start and `C` | rises in a straight line from the tap share to 100 % |
-| let go at `C`, or within the second after it | 100 % |
-| held the full second past `C` | 150 % |
+| leaves between a tap's time and `C` | rises in a straight line from the tap share to 100 % |
+| leaves at `C` or later | 100 % |
+| held to the full charge | 150 % |
 
 - **Tap share:** `cycle / C`, held between 35 % and 80 %, where `cycle` is the time between two spells leaving
   in a chain of taps. If a first tap would take longer than `C`, the start is sped up to fit and the spell is
@@ -135,8 +135,33 @@ spell data, as it already supplies the cost and cooldown. The rest:
 - **Control spells** (Polymorph, Fear, Entangling Roots), summons, resurrection and cast-time spells with no
   target have no tap. They take their full cast time.
 - **Instants** stay instant and whole. They play the quick cast without the start.
-- **Channels** keep their length and today's stock cast.
-- **Casts from the action bar** keep WoW's rules. They only gain the better motions.
+- **Channels** keep their length and today's stock cast, with the channel loop below.
+- **Casts from the action bar** keep WoW's rules. They only gain the better motions and the loop.
+
+### No stopped motion (owner, 2026-12-12)
+
+The owner: "never just stop animation in the middle of an action". A cast is never paused, and never slowed down to fill
+its cast time: "we must loop this animation and play release at the end". The only still pose allowed is a true
+hold state, such as a bow at the end of its draw.
+
+Every cast that must wait plays a loop, then its release at the clip's own speed. This covers holds, spells with
+no tap, casts from the action bar, channels and a wand held at the ready.
+
+| Motion | Loop | Moves |
+|---|---|---|
+| Heal | `045012`, Elden Ring's own, 75 frames | 0.02 m |
+| Comet Azur (channel) | `045010` once, then `045012`, 70 frames; `045011` ends it | 0.06 m |
+| Cometshard, Flame Sling, Wrath of Gold | frames 0 to 16 of the charged cast, there and back | 0.11 to 0.18 m |
+| Lightning Spear | frames 0 to 10 of the charged cast, there and back | up to 0.15 m |
+| Pebble | the last 12 frames of the start, there and back | about 0.1 m |
+| Grant Me Strength | the last 20 frames of the start, there and back | 0.07 m |
+
+- Those stretches are where Elden Ring itself lets the raised catalyst hover. Played there and back with an eased
+  turn they have no jump, and any point of them is within 0.17 m of the release's first frame, so the body can leave
+  the loop at any moment.
+- **A cast that ends by itself** (no tap, or from the bar) leaves the loop early enough for the release frame to land on
+  the end of the cast. If the server pushes the cast back after that, the body blends back into the loop.
+- **A cast that is cut short** (a roll, a stagger, a step the server refuses) blends into what comes next.
 
 ### The action
 
@@ -167,7 +192,7 @@ Times of today's eight motions, in frames at 30 a second. Quick and charged coun
 | Wrath of Gold `a429` | around the caster | 25 | 3 / 33 | 31 | 0.9 s |
 | Grant Me Strength `a431` | blessings | 55 | 15 / 32 | the same clip | 2.3 s |
 | Heal `a434` | heals | 35 | 20 / 62 | the same clip | 1.8 s |
-| Comet Azur `a407` | channels | unchanged | unchanged | unchanged | unchanged |
+| Comet Azur `a407` | channels | 81 | loop, see above | none | at the server's time |
 
 The start's speed is a `[live]` setting, at the clip's own speed to begin with. It is the first thing to turn if
 the opening cast feels slow. A heal's cycle is long (2.07 s), so its tap share is usually the 80 % cap, and the
@@ -249,13 +274,14 @@ Steps 2 and 3 share one import and bake, so the owner runs those once.
 ## Without the new data
 
 Until the owner re-runs the import and the bake, a missing clip or row falls back to today's behaviour: WoW's
-bow clips, and the stock cast clip. Tap or hold still works on the timings above.
+bow clips, and the cast clips already baked. Tap or hold still works on the timings above, and the loops that lie
+inside clips already baked are used.
 
 ## What success looks like
 
 - Tapping Frostbolt three times gives three flowing casts with varied motion: the first after about 1.2 s, then
   one every 0.9 s.
-- Holding Fireball never shows a frozen body, and letting go early always looses something.
+- Holding Fireball, or channelling, never shows a still or slowed body, and letting go early always looses something.
 - Walking in the middle of a cast neither stops it nor snaps the legs.
 - Rolling right after a cast comes out at the clip's dodge frame, never lost.
 - The character stands and runs like an archer with a bow out, and shots chain without dead time.
@@ -264,7 +290,7 @@ bow clips, and the stock cast clip. Tap or hold still works on the timings above
 ## Left to the builder
 
 - How a hold of variable length is represented in the kit and engine.
-- Previewing the clips and their blends before wiring them, above all letting go early in a hold.
+- Previewing the clips and their blends before wiring them, above all the loops and letting go early in a hold.
 - How the WoW bowstring follows the hand under an Elden Ring draw.
 - Further spell motions beyond these eight; the mapping by school stays until then.
 - Trace lines, setting names and tests: Lua audit tests for the share and stance, Rust unit tests for the tap
