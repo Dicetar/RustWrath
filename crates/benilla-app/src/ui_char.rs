@@ -541,6 +541,15 @@ fn slot_view(
     }
     // Only read, as the inventory getters read it (`0x4c8a0a`, `0x4c8d34`): the item's create asked.
     let t = items.template(entry, guid, Ask::Read);
+    if let Some(line) = t.and_then(|t| {
+        crate::weapon_skills::catalyst_line(guid, (t.class, t.subclass), t.quality, &t.stats)
+    }) {
+        enchants.push(benilla_ui::script::EnchantView {
+            slot: crate::items::AFFIX_FIRST_SLOT,
+            name: line,
+            ..Default::default()
+        });
+    }
     // `GetInventoryItemLink` links the player's own item object (`0x4c8ce2` → `0x52ae00`), its
     // record cached or not.
     let object_link = crate::ui_items::object_link_item(read, t, rolls);

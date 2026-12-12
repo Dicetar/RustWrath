@@ -769,6 +769,40 @@ send("SKILL_START\t76\tmain\t1")
 assert(last_reply() == "SKILL\t76\tNO\tcooldown", "manaless again at once: " .. tostring(last_reply()))
 MAXPOWER0 = had_max
 W.COOLDOWNS = true
+-- Vacuum Slice strikes a neutral creature minding its own business (a Young Thistle Boar), one at
+-- its full 11 yards and one 1.3 yd off the line up close; not a neutral vendor, a critter or a unit
+-- past its reach. An all-round burst (Beast's Roar, 78, or any 360) still leaves neutrals alone.
+do
+    local calm = function() return false end
+    local function neutral(guid, x, y, flags, ctype)
+        return unit(guid, x, y, { hostile = false, IsInCombat = calm,
+            GetNPCFlags = function() return flags or 0 end,
+            GetCreatureType = function() return ctype or 1 end })
+    end
+    local kept = UNITS
+    UNITS = { neutral(901, 5, 0), neutral(902, 10.9, 0), neutral(903, 2, 1.3), neutral(904, 6, 0, 128),
+        neutral(905, 6, 0, 0, 8), neutral(906, 11.5, 0), neutral(907, -3, 0) }
+    LUA_EVENTS = {}
+    fresh()
+    ROWS[501] = { skill = 51 }
+    for _, u in ipairs(UNITS) do BY_GUID[u:GetGUID()] = u end
+    CASTS, DEALT = {}, {}
+    send("SKILL_START\t51\tmain")
+    local i = 1
+    while LUA_EVENTS[i] do
+        local e = LUA_EVENTS[i]
+        ;(type(e) == "table" and (e.fn or e[1]) or e)()
+        i = i + 1
+    end
+    local hit = {}
+    for _, c in ipairs(CASTS) do hit[#hit + 1] = c.guid end
+    table.sort(hit)
+    assert(table.concat(hit, ",") == "901,902,903", "Vacuum Slice on neutrals: " .. table.concat(hit, ","))
+    assert(not W.aimed_target(player, UNITS[1], {}, math.pi, nil), "an all-round burst spares a neutral")
+    assert(W.aimed_target(player, UNITS[1], {}, math.pi, "901"), "unless it is the target")
+    UNITS = kept
+end
+
 -- A client drawing ER effects gets no stand-in missile (owner: none, Storm Blade included), unless
 -- a row is marked always.
 W.on_er_fx(player, true)

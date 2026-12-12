@@ -1029,6 +1029,14 @@ fn resolve_slot(
             ..Default::default()
         });
     };
+    let kind = (t.class, t.subclass);
+    if let Some(line) = crate::weapon_skills::catalyst_line(guid, kind, t.quality, &t.stats) {
+        enchant_lines.push(benilla_ui::script::EnchantView {
+            slot: crate::items::AFFIX_FIRST_SLOT,
+            name: line,
+            ..Default::default()
+        });
+    }
     Some(ContainerSlot {
         uncached_link: None,
         use_fork: super::drain::use_fork(&t, flags, read.item_text_id().unwrap_or(0)),
