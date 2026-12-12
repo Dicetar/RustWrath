@@ -2276,6 +2276,66 @@ function RWSouls.on_action(player, state, name)
     end
 end
 
+-- A bow's, crossbow's or gun's Arts (owner, 2026-12-12: "bring new features"): the skill key with
+-- the ranged weapon drawn. The client picks the Art by the weapon (a slow one Mighty Shot, a fast
+-- bow Barrage), sends `ART <name>` as the draw begins, and the next `shots` shots are the Art's:
+-- `damage` and `stance` multiply each, `pace_ms` replaces the weapon's pace. Paid in mana as a
+-- weapon skill is, and answered as one (`SKILL <id> OK|NO`). `ART end` gives up what is left.
+RUSTWRATH_SOULS.ARTS = {
+    mighty = { id = 9001, name = "Mighty Shot", shots = 1, damage = 1.6, stance = 4 },
+    barrage = { id = 9002, name = "Barrage", shots = 5, damage = 0.6, stance = 0.8, pace_ms = 200 },
+}
+RUSTWRATH_SOULS.ART_LIFE_MS = 12000  -- an Art's shots are its own this long after its press
+RUSTWRATH_SOULS.PERFECT = 1.15       -- a shot loosed right as the draw is full (the client's word)
+
+function RUSTWRATH_SOULS.on_art(player, state, fields)
+    local art = RUSTWRATH_SOULS.ARTS[fields[2] or ""]
+    if not art then
+        state.art = nil
+        return
+    end
+    local W = weapon_skills()
+    local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
+    local why
+    if not player:IsAlive() then
+        why = "dead"
+    elseif player:IsMounted() then
+        why = "mounted"
+    elseif not weapon or weapon:GetClass() ~= K.ITEM_CLASS_WEAPON
+        or not K.AMMO_SUBCLASS[weapon:GetSubClass()] then
+        why = "weapon"
+    elseif W and type(W.spend_mana) == "function" then
+        local _, paid = W.spend_mana(player)
+        why = not paid and "mana" or nil
+    end
+    if why then
+        send(player, string.format("SKILL\t%d\tNO\t%s", art.id, why))
+        return
+    end
+    state.art = { art = art, left = art.shots, until_ = now_ms() + RUSTWRATH_SOULS.ART_LIFE_MS }
+    send(player, string.format("SKILL\t%d\tOK\t0", art.id))
+    trace("%s begins", art.name)
+end
+
+-- The Art whose shot `state`'s next one is, or nil.
+function RUSTWRATH_SOULS.art_now(state)
+    local running = state.art
+    if running and running.left > 0 and now_ms() <= running.until_ then
+        return running.art
+    end
+    state.art = nil
+    return nil
+end
+
+-- A shot of the running Art was loosed: that Art, or nil for an ordinary shot.
+function RUSTWRATH_SOULS.take_art(state)
+    local art = RUSTWRATH_SOULS.art_now(state)
+    if art then
+        state.art.left = state.art.left - 1
+    end
+    return art
+end
+
 -- What a draw of `draw` (0 to 1) makes of the ranged roll: K.SHOT_QUICK at none, exactly 1 at
 -- K.SHOT_BASE_DRAW, K.SHOT_FULL at a full draw, each stretch along its own curve.
 function RUSTWRATH_SOULS.draw_multiplier(draw)
@@ -2367,7 +2427,8 @@ local function land_shot(player, state, shot)
         return
     end
     local strength = RUSTWRATH_SOULS.draw_multiplier(shot.draw) * (shot.head and K.SHOT_HEAD or 1)
-    roll = roll * strength * RUSTWRATH_SOULS.broken_bonus(unit)
+        * (shot.perfect and shot.draw >= 1 and RUSTWRATH_SOULS.PERFECT or 1)
+    roll = roll * strength * (shot.art and shot.art.damage or 1) * RUSTWRATH_SOULS.broken_bonus(unit)
     -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
     -- Judged as the arrow lands: a second arrow behind the one that gave the player away is none.
     local sneak = state.hidden and unaware(state, unit)
@@ -2405,7 +2466,7 @@ local function land_shot(player, state, shot)
     if not landing.landed then
         player:DealDamage(unit, damage, true)
     end
-    RUSTWRATH_SOULS.spend_stance(player, unit, K.SHOT_STANCE * strength)
+    RUSTWRATH_SOULS.spend_stance(player, unit, K.SHOT_STANCE * strength * (shot.art and shot.art.stance or 1))
     -- The hit landed: out of hiding, as after a swing that landed.
     unhide(player, state, true)
 end
@@ -2435,7 +2496,8 @@ local function may_shoot(player, state)
     if attack_ms <= 0 then
         attack_ms = 2000
     end
-    local pace = math.max(K.SHOT_MIN_MS, attack_ms * K.SHOT_PACE)
+    local art = RUSTWRATH_SOULS.art_now(state)
+    local pace = art and art.pace_ms or math.max(K.SHOT_MIN_MS, attack_ms * K.SHOT_PACE)
     if state.shot_at and now - state.shot_at < pace - K.SHOT_SLACK_MS then
         trace("shot refused: %d ms after the last, pace %d", now - state.shot_at, pace)
         return nil
@@ -2508,7 +2570,8 @@ local function shot_target(player, guid_key, reach)
     return nil
 end
 
--- SHOT <target guid> <draw, thousandths> <head 0|1> [aimed 0|1] [speed yd/s] [release ms]: one
+-- SHOT <target guid> <draw, thousandths> <head 0|1> [aimed 0|1] [speed yd/s] [release ms]
+-- [perfect 0|1]: one
 -- shot of the ranged-slot weapon at a unit the client chose (a locked enemy, or the hip's pick),
 -- drawn that far. The client's fire clip lets the arrow go the release time after this
 -- (K.SHOT_RELEASE_MS when it names none) and flies it at the speed it names (K.SHOT_SPEED); this
@@ -2534,13 +2597,14 @@ local function on_shot(player, state, fields)
     end
     local last = state.shot_at
     state.shot_at = now
+    local art = RUSTWRATH_SOULS.take_art(state)
     -- Scenery in the way takes the arrow: no hit, and the hiding stays.
     if player:IsWithinLoS(unit) == false then
         trace("shot at %s struck scenery: no line of sight", fields[2])
         return
     end
     local shot = { guid = unit:GetGUID(), key = fields[2], draw = drawn(fields[3], now, last),
-        head = fields[4] == "1" }
+        head = fields[4] == "1", perfect = fields[8] == "1", art = art }
     local speed = math.max(K.SHOT_SPEED_MIN, math.min(K.SHOT_SPEED_MAX, tonumber(fields[6]) or K.SHOT_SPEED))
     local release = math.max(0, math.min(K.SHOT_RELEASE_MAX_MS, tonumber(fields[7]) or K.SHOT_RELEASE_MS))
     local flight = math.max(1, math.floor(math.min(K.SHOT_FLIGHT_MAX_MS,
@@ -2560,7 +2624,7 @@ local function on_shot(player, state, fields)
     end, flight, 1)
 end
 
--- LOOSE <draw, thousandths> [id]: an unguided shot was loosed (the client's manual aim). The
+-- LOOSE <draw, thousandths> [id] [perfect 0|1]: an unguided shot was loosed (the client's manual aim). The
 -- client flies the arrow itself, under its own speed and gravity, and resolves what it strikes;
 -- when that is a unit it says so with ARROW. This counts the shot against the weapon's pace and
 -- keeps it, drawn that far, for the one hit it may land. The id is the client's name for this
@@ -2583,7 +2647,8 @@ local function on_loose(player, state, fields)
     while loosed[1] and (now - loosed[1].at > K.LOOSE_LIFE_MS or #loosed >= K.LOOSE_MAX) do
         table.remove(loosed, 1)
     end
-    loosed[#loosed + 1] = { at = now, draw = drawn(fields[2], now, last), id = tonumber(fields[3]) }
+    loosed[#loosed + 1] = { at = now, draw = drawn(fields[2], now, last), id = tonumber(fields[3]),
+        perfect = fields[4] == "1", art = RUSTWRATH_SOULS.take_art(state) }
     trace("shot loosed along the aim: drawn %.2f", loosed[#loosed].draw)
 end
 
@@ -2624,7 +2689,7 @@ local function on_arrow(player, state, fields)
         return
     end
     land_shot(player, state, { guid = unit:GetGUID(), key = fields[2], draw = arrow.draw,
-        head = fields[3] == "1" })
+        head = fields[3] == "1", perfect = arrow.perfect, art = arrow.art })
 end
 
 local function on_addon(event, sender, msg_type, prefix, msg, target)
@@ -2707,6 +2772,10 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         on_loose(sender, state, fields)
     elseif state and verb == "ARROW" then
         on_arrow(sender, state, fields)
+    elseif state and verb == "ART" then
+        if within_hit_budget(state) then
+            RUSTWRATH_SOULS.on_art(sender, state, fields)
+        end
     elseif state and verb == "PICKUP" then
         on_pickup(sender, state, fields)
     elseif state and verb == "SWING" then

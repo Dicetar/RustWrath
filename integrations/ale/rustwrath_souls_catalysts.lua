@@ -39,6 +39,8 @@ Channel RWCAST (addon whispers to oneself, TAB-separated):
                     REACH <spell>         the next stock cast is this slotted spell: it is lent
                                           the catalyst's reach until it is over
                     LAND <token> <x> <y> <z>  a ground spell: it is cast on that spot
+                    SIGIL                 Terra Magica under the caster (answered on RWSOULS:
+                                          SKILL 9003 OK|NO)
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
                     WALKCAST <0|1>
@@ -86,6 +88,13 @@ C.K = {
     STANCE_HELD = 15,          -- ESTIMATE: of a spell held for its whole cast
     STANCE_CHARGED = 25,       -- ESTIMATE: of a fully charged one
     STANCE_GAP_MS = 1000,      -- one spell wears down one target's stance at most this often
+    STANCE_PERFECT = 20,       -- ESTIMATE: of one let go right as it was whole
+    CHARGED_FROM = 1.4,        -- a share past 1 and below this is a perfect release's, not a charge's
+    SIGIL_ID = 9003,           -- Terra Magica, named to the client as a weapon skill is
+    SIGIL_OBJECT = 182590,     -- "G_RuneGroundBlue01", a stock rune on the ground
+    SIGIL_MS = 20000,
+    SIGIL_YARDS = 5,
+    SIGIL_BONUS = 1.25,        -- ESTIMATE: spell damage of a caster standing on it
     INNKEEPER_FLAG = 0x10000,
 }
 local K = C.K
@@ -382,7 +391,8 @@ local function wear_down(player, info, target, cast)
     seen[k] = now
     local points = K.STANCE_TAP
     if cast then
-        points = cast.share > 1 and K.STANCE_CHARGED
+        points = cast.share >= K.CHARGED_FROM and K.STANCE_CHARGED
+            or cast.share > 1 and K.STANCE_PERFECT
             or K.STANCE_TAP + (K.STANCE_HELD - K.STANCE_TAP) * cast.hold
     end
     -- Its failure must not cost the spell its damage.
@@ -390,6 +400,72 @@ local function wear_down(player, info, target, cast)
     if not ok then
         log("stance failed: " .. tostring(err))
     end
+end
+
+-- Terra Magica (owner, 2026-12-12: "bring new features"): the skill key of a catalyst with no skill
+-- of its own lays a sigil under the caster. Their spells hit harder while they stand on it. One a
+-- caster: laid again, it moves. Paid in mana as a weapon skill is.
+C.sigils = C.sigils or {}
+
+function C.lay_sigil(player)
+    local S, W = RUSTWRATH_SOULS, RUSTWRATH_WEAPON_SKILLS
+    local api = S and S.skill_api
+    if not api then
+        return
+    end
+    local why
+    if not (S.is_on and S.is_on(player)) or not C.catalyst(player) then
+        why = "weapon"
+    elseif not player:IsAlive() then
+        why = "dead"
+    elseif W and type(W.spend_mana) == "function" then
+        local _, paid = W.spend_mana(player)
+        why = not paid and "mana" or nil
+    end
+    if why then
+        api.send(player, string.format("SKILL\t%d\tNO\t%s", K.SIGIL_ID, why))
+        return
+    end
+    C.lift_sigil(player)
+    local x, y, z = player:GetX(), player:GetY(), player:GetZ()
+    local object = player:SummonGameObject(K.SIGIL_OBJECT, x, y, z, 0, math.ceil(K.SIGIL_MS / 1000))
+    C.sigils[player:GetGUIDLow()] = { x = x, y = y, z = z, map = player:GetMapId(),
+        until_ = GetCurrTime() + K.SIGIL_MS, object = object and object.GetGUID and object:GetGUID() or object }
+    api.send(player, string.format("SKILL\t%d\tOK\t0", K.SIGIL_ID))
+end
+
+-- Takes up the sigil `player` laid before; one out of sight fades by itself.
+function C.lift_sigil(player)
+    local low = player:GetGUIDLow()
+    local old = C.sigils[low]
+    C.sigils[low] = nil
+    if not old or GetCurrTime() > old.until_ or not old.object then
+        return
+    end
+    pcall(function()
+        local object = old.object
+        if type(object) ~= "table" then
+            object = player:GetMap():GetWorldObject(object)
+        end
+        if object then
+            object:RemoveFromWorld(false)
+        end
+    end)
+end
+
+-- What the sigil makes of `player`'s spell damage where they stand.
+function C.sigil_bonus(player)
+    local sigil = C.sigils[player:GetGUIDLow()]
+    if not sigil then
+        return 1
+    end
+    if GetCurrTime() > sigil.until_ then
+        C.sigils[player:GetGUIDLow()] = nil
+        return 1
+    end
+    local dx, dy, dz = player:GetX() - sigil.x, player:GetY() - sigil.y, player:GetZ() - sigil.z
+    local on = player:GetMapId() == sigil.map and dx * dx + dy * dy <= K.SIGIL_YARDS ^ 2 and math.abs(dz) < 4
+    return on and K.SIGIL_BONUS or 1
 end
 
 -- Event 70: (player = the caster, target, damage, spellInfo).
@@ -406,6 +482,7 @@ RegisterPlayerEvent(EV.PLAYER_SPELL_DAMAGE, guarded("spell damage", function(_, 
         if RUSTWRATH_SOULS.broken_bonus then
             share = share * RUSTWRATH_SOULS.broken_bonus(target)
         end
+        share = share * C.sigil_bonus(player)
         wear_down(player, info, target, cast)
     end
     return scaled(player, info, damage, "damage", share)
@@ -1050,6 +1127,8 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         C.lend_reach(sender, arg)
     elseif verb == "LAND" then
         C.land_on_ground(sender, arg)
+    elseif verb == "SIGIL" then
+        C.lay_sigil(sender)
     end
     return false
 end

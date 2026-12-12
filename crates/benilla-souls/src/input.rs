@@ -176,7 +176,7 @@ impl<'a> KeyRead<'a> {
         }
     }
 
-    fn raw_down(&self, key: SoulsKey) -> bool {
+    pub(super) fn raw_down(&self, key: SoulsKey) -> bool {
         !self.eaten(key)
             && match key {
                 SoulsKey::Key(code) => self.keys.pressed(code),
@@ -1174,26 +1174,24 @@ pub(super) fn souls_input(
         super::catalyst::HEAVY_HELD,
         features.heavy && input.held(binds.heavy),
     );
+    if running.is_some_and(|(_, action, _)| action.kind == ActionKind::Dodge) {
+        super::bow_art::dodging(t);
+    }
     // A catalyst in hand and a spell in the selected slot: the heavy casts it
     // ([`super::catalyst`]), and no kit heavy starts in its place. In a swing, a roll or the last
-    // cast's recovery the press is kept until the body may begin it.
+    // cast, wherever that is, the press is kept until the body may begin it.
     let casts =
         features.heavy && !mounted && !jumping && !dodge_press && super::catalyst::wants_cast();
     let cast_press = casts && input.just_pressed(binds.heavy);
     let cast_begins = {
         let cast = super::cast_action::current();
-        // A press while the cast still waits is that cast's own button, not another.
-        let waits = matches!(
-            cast.stage,
-            super::cast_action::Stage::Start | super::cast_action::Stage::Loop
-        ) && cast.winding();
         let body_free = running.is_none_or(|(_, action, frame)| {
             super::cast_action::is_cast_row(&action.name)
                 || action.cancel.heavy.is_some_and(|from| frame >= from)
         });
         let free = body_free && cast.free(t) && !super::catalyst::casting();
         let wished = benilla_app::live::var(CAST_WISH, None::<f32>).filter(|_| casts);
-        let (begins, wish) = kept_cast(cast_press && !waits, free, wished, t);
+        let (begins, wish) = kept_cast(cast_press, free, wished, t);
         if benilla_app::live::var(CAST_WISH, None::<f32>) != wish {
             benilla_app::live::set_var(CAST_WISH, wish);
         }
@@ -1349,6 +1347,24 @@ pub(super) fn souls_input(
         // chain like a light press (the engine keeps the kit's own input window).
         follow_pressed = Some(skill_id);
         Some(follow)
+    } else if let Some(instead) = input
+        .key_just_pressed(config.live_key("skill", super::config::SKILL_KEY))
+        .then(|| {
+            let own = benilla_app::weapon_skills::held_skill(kit.off_in_both_hands());
+            super::bow_art::stand_in(souls.ranged, own.is_some())
+        })
+        .flatten()
+    {
+        // A drawn bow's Art is [`super::ranged`]'s; a catalyst without a skill lays the sigil.
+        let cast = super::cast_action::current();
+        let body_free = running
+            .is_none_or(|(_, action, _)| super::cast_action::is_cast_row(&action.name))
+            && cast.free(t)
+            && !super::catalyst::casting();
+        if instead == super::bow_art::SIGIL && link.reporting() && body_free {
+            super::catalyst::ask_sigil();
+        }
+        None
     } else if idle
         && link.reporting()
         && input.key_just_pressed(config.live_key("skill", super::config::SKILL_KEY))

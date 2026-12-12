@@ -719,13 +719,16 @@ impl SoulsLink {
         aimed: bool,
         speed: f32,
         release: Option<f32>,
+        perfect: bool,
     ) {
         let release = release
             .filter(|seconds| seconds.is_finite())
             .map(|seconds| format!("\t{}", (seconds.clamp(0.0, 5.0) * 1000.0).round() as u32))
-            .unwrap_or_default();
+            // Its place is kept for the field after it: the server skips an empty one.
+            .unwrap_or_else(|| if perfect { "\t-" } else { "" }.to_owned());
+        let perfect = if perfect { "\t1" } else { "" };
         self.outbox.push(format!(
-            "SHOT\t{guid}\t{}\t{}\t{}\t{}{release}",
+            "SHOT\t{guid}\t{}\t{}\t{}\t{}{release}{perfect}",
             (draw.clamp(0.0, 1.0) * 1000.0).round() as u32,
             u8::from(head),
             u8::from(aimed),
@@ -735,12 +738,18 @@ impl SoulsLink {
 
     /// An unguided shot was loosed (`LOOSE`), drawn `draw` (0 to 1, sent in thousandths): the
     /// server counts the shot against the weapon's pace and expects at most one [`Self::arrow`]
-    /// for it, naming the same `id` (the flight's token).
-    pub(super) fn loose(&mut self, draw: f32, id: u32) {
+    /// for it, naming the same `id` (the flight's token). `perfect`: right at the full draw.
+    pub(super) fn loose(&mut self, draw: f32, id: u32, perfect: bool) {
         self.outbox.push(format!(
-            "LOOSE\t{}\t{id}",
-            (draw.clamp(0.0, 1.0) * 1000.0).round() as u32
+            "LOOSE\t{}\t{id}{}",
+            (draw.clamp(0.0, 1.0) * 1000.0).round() as u32,
+            if perfect { "\t1" } else { "" }
         ));
+    }
+
+    /// The next shots are the Art `name`'s (`ART`, [`super::bow_art`]), or no longer ("end").
+    pub(super) fn art(&mut self, name: &str) {
+        self.outbox.push(format!("ART\t{name}"));
     }
 
     /// The unguided arrow `id` struck `guid` (`ARROW`), in the head or not: the server lands
@@ -1255,6 +1264,7 @@ pub(super) fn drive_link(
                     info!("souls link: skill {id} refused ({reason})");
                     super::skill::refuse(t);
                     super::skill::spend(id);
+                    super::bow_art::refuse(id);
                     // The press's own cooldown guess stands only when the server says it is on
                     // cooldown.
                     if reason != "cooldown" {

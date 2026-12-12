@@ -71,12 +71,25 @@ pub(super) enum Step {
 pub(super) const CHARGE_SECONDS: f32 = 1.0;
 /// The charged spell's share.
 const CHARGED_SHARE: f32 = 1.5;
+/// The share of one let go so that it leaves right as it is whole ([`super::bow_art::perfect`]).
+pub(super) const PERFECT_SHARE: f32 = 1.25;
+/// A tap must leave at least this long before the cast time for the timing to be the player's.
+const PERFECT_FROM_TAP: f32 = 0.1;
 /// An instant shows its quick cast from this many frames before the release.
 const INSTANT_LEAD: f32 = 6.0;
 /// The crossfade from one clip of a cast to the next, seconds.
 pub(super) const CROSS_SECONDS: f32 = 0.15;
 /// The fade of the whole motion in and out, seconds.
 pub(super) const FADE_SECONDS: f32 = 0.18;
+
+/// What a held cast is worth if it is let go now, for the reticle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Fill {
+    Building,
+    Perfect,
+    Whole,
+    Charged,
+}
 
 /// A clip on the body: which, since when, how fast, and its last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -377,11 +390,58 @@ impl Cast {
         }
     }
 
+    /// Whether a spell that leaves `leaves` seconds after the press is let go right as it is whole.
+    fn perfect(&self, leaves: f32) -> bool {
+        let tap_at = self.start_secs + self.release_secs();
+        self.mode == Mode::Tap
+            && self.stage != Stage::Charged
+            && tap_at < self.cast - PERFECT_FROM_TAP
+            && super::bow_art::perfect(leaves, self.cast)
+    }
+
+    /// How much of its cast time the spell would have, let go at `now` (0 to 1), and what that is
+    /// worth. `None` with nothing building: no cast, an instant, a channel, a wand's shot.
+    pub(super) fn charge(&self, now: f32) -> Option<(f32, Fill)> {
+        if !self.winding() || self.bar || self.cast <= 0.0 {
+            return None;
+        }
+        let part = |secs: f32| (secs / self.cast).clamp(0.0, 1.0);
+        if self.mode == Mode::Whole {
+            return Some((part(now - self.pressed), Fill::Building));
+        }
+        if self.mode != Mode::Tap {
+            return None;
+        }
+        let release = self.release_secs();
+        let leaves = match self.stage {
+            Stage::Start => (self.since + self.start_secs).max(now) + release,
+            Stage::Loop => now + release,
+            _ => self.since + release,
+        } - self.pressed;
+        let fill = if self.stage == Stage::Charged {
+            Fill::Charged
+        } else if self.perfect(leaves) {
+            Fill::Perfect
+        } else if leaves >= self.cast - SLACK {
+            Fill::Whole
+        } else {
+            Fill::Building
+        };
+        // In the start the spell comes no sooner: the ticks close toward what a tap gives.
+        let begun = if self.stage == Stage::Start && self.start_secs > 0.0 {
+            ((now - self.since) / self.start_secs).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        Some((part(leaves) * begun, fill))
+    }
+
     /// The share of the spell that leaves `leaves` seconds after the press, and how far it was
     /// held, 0 to 1.
     fn share(&self, leaves: f32) -> (f32, f32) {
         match self.mode {
             Mode::Tap if self.stage == Stage::Charged => (CHARGED_SHARE, 1.0),
+            Mode::Tap if self.perfect(leaves) => (PERFECT_SHARE, 1.0),
             Mode::Tap => {
                 let tap_at = self.start_secs + self.release_secs();
                 let tap = tap_share(self.motion(), self.cast);
@@ -750,7 +810,12 @@ mod tests {
     #[test]
     fn a_hold_loops_then_releases() {
         let frostbolt = || begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
-        for (let_go, left, share) in [(2.0, 2.4, None), (2.6, 3.0, Some(1000))] {
+        for (let_go, left, share) in [
+            (2.0, 2.4, None),
+            // Right as it is whole, and a little late.
+            (2.62, 3.02, Some(1250)),
+            (3.0, 3.4, Some(1000)),
+        ] {
             let mut cast = frostbolt();
             let mut steps = Vec::new();
             let mut shown: Vec<Layer> = Vec::new();
@@ -784,6 +849,27 @@ mod tests {
                 assert!(turned || far > 0.1, "still at {:?}", window[0]);
             }
         }
+        // What the reticle shows on the way.
+        let mut cast = frostbolt();
+        let mut fills = Vec::new();
+        let mut last = 0.0;
+        for i in 0..1200 {
+            let now = i as f32 / HZ;
+            if advance(&mut cast, true, now, &mut Vec::new()) {
+                break;
+            }
+            if let Some((part, fill)) = cast.charge(now) {
+                assert!(part >= last, "{part} after {last}");
+                last = part;
+                if fills.last() != Some(&fill) {
+                    fills.push(fill);
+                }
+            }
+        }
+        assert_eq!(
+            fills,
+            [Fill::Building, Fill::Perfect, Fill::Whole, Fill::Charged]
+        );
         // Held on to the full charge: letting go once it plays changes nothing.
         let mut cast = begin(&FLAME_SLING, Mode::Tap, 133, 3.5, 1.0, None, 0.0);
         let steps = play(&mut cast, |secs| secs < 4.0);
