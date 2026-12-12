@@ -79,6 +79,10 @@ const UPPER_BLEND_SECS: f32 = 0.15;
 /// the torso over the locomotion, 0 to 1 (`f32`). Not a [`Retarget`] field, which would be a new
 /// layout for a value the live store can hold.
 const DRAW_UPPER: &str = "souls.draw_upper";
+/// Live-store name of how far a cast or a draw moves the legs (`f32`, 0 to 1; [`cast_legs`]).
+const CAST_LEGS: &str = "souls.cast.legs";
+/// How long the legs take from the cast's own step to the walk under it and back, seconds.
+const LEGS_SECONDS: f32 = 0.18;
 /// `Item.dbc`: armour class, its shield subclass.
 const ITEM_CLASS_ARMOR: u8 = 4;
 const ARMOR_SUBCLASS_SHIELD: u8 = 6;
@@ -2027,6 +2031,40 @@ fn blend_upper(
     }
 }
 
+/// `other` laid over the whole body: the upper body by `upper`, facing as it stands
+/// ([`blend_upper`]), and the lower body by `legs`.
+fn blend_body(
+    work: &mut [Transform],
+    other: &[Transform],
+    map: &RigMap,
+    parents: &[i16],
+    upper: f32,
+    legs: f32,
+) {
+    let lower = map.lower_bones(parents);
+    if legs > 0.0 {
+        for b in map.bones(parents).filter(|b| lower.contains(b)) {
+            work[b] = Transform {
+                translation: work[b].translation.lerp(other[b].translation, legs),
+                rotation: work[b].rotation.slerp(other[b].rotation, legs).normalize(),
+                scale: work[b].scale,
+            };
+        }
+    }
+    blend_upper(work, other, map, &lower, parents, upper, true);
+}
+
+/// How far a cast moves the legs after `dt` more seconds, from `weight`: not at all once the body
+/// walks (`moving`), all the way while it stands.
+fn cast_legs(moving: bool, weight: f32, dt: f32) -> f32 {
+    let step = dt / LEGS_SECONDS;
+    if moving {
+        (weight - step).max(0.0)
+    } else {
+        (weight + step).min(1.0)
+    }
+}
+
 /// The locomotion clip for the body's state, and its rate.
 fn loco_clip(souls: &SoulsState, airborne: bool, forward: f32, right: f32) -> (u32, f32) {
     let speed = forward.hypot(right);
@@ -2273,19 +2311,38 @@ pub(super) fn drive_retarget(
         r.ceremony = [0.0; 2];
     }
 
-    // A catalyst's ER cast motion: its upper body over the locomotion (laid on below).
-    let er_cast = super::cast_action::current().layers(now)[1]
-        .map(|layer| (layer.clip, layer.frame, layer.weight))
-        .filter(|_| features.retarget);
+    // The ER cast motion, laid over the locomotion below: the clips the bake has for it, each with
+    // its frame and weight.
+    let airborne = player.airborne();
+    let cast_layers = super::cast_action::current().layers(now).map(|layer| {
+        let layer = layer.filter(|_| features.retarget)?;
+        let clips = r.clips.as_ref()?;
+        let has = |id: u32| clips.named(id).is_some();
+        let (clip, frame) = super::cast_motion::baked(layer.clip, layer.frame, layer.looping, has)?;
+        Some((clip, frame, layer.weight))
+    });
+    let er_casting = cast_layers.iter().any(Option::is_some);
+    // The keys walk the legs out from under it; its own step, with no key held, does not.
+    let keys = benilla_app::live::var(super::cast_action::KEYS_MOVE, false);
+    let legs_walk = airborne || (moving && keys);
+    let legs = benilla_app::live::var(CAST_LEGS, 1.0_f32);
+    let legs = if er_casting {
+        cast_legs(legs_walk, legs, dt)
+    } else {
+        // Nothing to blend from: the next cast begins with the legs where they belong.
+        f32::from(u8::from(!legs_walk))
+    };
+    benilla_app::live::set_var(CAST_LEGS, legs);
     // What plays.
     let mut target: Option<(ClipKey, f32, bool, &ErClip)> = None;
     let mut has_action = false;
-    let airborne = player.airborne();
     r.grounded |= !airborne;
     if on {
         if let Some(clips) = r.clips.as_ref() {
+            // A cast's row is no clip of its own here: the cast is laid over the locomotion.
             let running = current_kit(&kit, &profiles)
-                .and_then(|kit| running_action(kit, &playback).map(|run| (kit, run)));
+                .and_then(|kit| running_action(kit, &playback).map(|run| (kit, run)))
+                .filter(|(_, (_, action, _))| !super::cast_action::is_cast_row(&action.name));
             has_action = features.retarget && running.is_some();
             // A running action plays its own clip, or the stock one when it has none here (or the
             // switch is off); locomotion never covers it.
@@ -2339,7 +2396,6 @@ pub(super) fn drive_retarget(
                 // plays, and the stock upper body is laid over it below.
                 let draw = |id: u16| souls.ranged && super::ranged::draw_clip(id);
                 // The ER cast motion stands in for the stock cast clip.
-                let er_casting = er_cast.is_some_and(|(id, ..)| clips.named(id).is_some());
                 let stock_loco = er_casting
                     || driver.is_none_or(|d| {
                         let (base, overlay) = d.playing();
@@ -2540,20 +2596,21 @@ pub(super) fn drive_retarget(
                 true,
             );
         }
-        // The ER cast motion: its upper body, facing as it stands, over the gait's legs.
-        let cast_layer = er_cast
-            .filter(|_| in_loco)
-            .and_then(|(id, frame, weight)| Some((clips.named(id)?, frame, weight)));
-        if let Some((clip, frame, weight)) = cast_layer {
-            let mut upper: Vec<Transform> = rig.locals.clone();
+        // The ER cast motion, the clip it leaves under the one it plays: the upper body facing as
+        // it stands, and the legs too while no key walks them.
+        for (id, frame, weight) in cast_layers.into_iter().flatten().filter(|_| in_loco) {
+            let Some(clip) = clips.named(id) else {
+                continue;
+            };
+            let mut over: Vec<Transform> = rig.locals.clone();
             for b in map.bones(&rig.parents) {
-                upper[b] = r.stock[b];
+                over[b] = r.stock[b];
             }
             let mut pose = clips.sample(clip, frame, false);
             pose.both_hands = join_hands;
-            map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
-            let lower = map.lower_bones(&rig.parents);
-            blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, true);
+            map.pose(&pose, &rig.parents, rig.binds(), &mut over, !airborne);
+            let legs = weight * smoothstep(legs);
+            blend_body(&mut work, &over, map, &rig.parents, weight, legs);
         }
     }
 
@@ -3653,6 +3710,55 @@ mod tests {
             head.angle_between(Quat::IDENTITY) < 1e-4,
             "and the head still looks ahead"
         );
+    }
+
+    /// A cast over the gait: with the keys held the legs keep walking and only the upper body
+    /// casts; standing, the whole body is the cast's.
+    #[test]
+    fn legs_follow_the_keys() {
+        let map = RigMap {
+            driven: vec![(1, Drive::Grip { side: 0 }), (2, Drive::Head)],
+            grips: [None, None],
+            arms: [None, None],
+            pelvis: 0,
+            scale: 1.0,
+            rest_pelvis: Vec3::ZERO,
+            legs: Vec::new(),
+            stand_offset: 0.0,
+        };
+        let parents = [-1, 0, 1];
+        let cast = [
+            Transform::from_xyz(0.0, 0.2, 0.0).with_rotation(Quat::from_rotation_y(-0.8)),
+            Transform::from_rotation(Quat::from_rotation_x(0.3)),
+            Transform::from_rotation(Quat::from_rotation_y(0.5)),
+        ];
+        let gait = [Transform::from_rotation(Quat::from_rotation_y(0.4)); 3];
+        let same = |a: &[Transform], b: &[Transform]| {
+            a.iter().zip(b).all(|(a, b)| {
+                a.rotation.angle_between(b.rotation) < 1e-3
+                    && a.translation.distance(b.translation) < 1e-4
+            })
+        };
+        // Walking: as the guard's upper body over a run.
+        let (mut walking, mut upper) = (gait, gait);
+        blend_body(&mut walking, &cast, &map, &parents, 0.7, 0.0);
+        let lower = map.lower_bones(&parents);
+        blend_upper(&mut upper, &cast, &map, &lower, &parents, 0.7, true);
+        assert!(same(&walking, &upper));
+        assert!(same(&walking[..1], &gait[..1]), "the pelvis keeps the gait");
+        // Standing: the cast.
+        let mut standing = gait;
+        blend_body(&mut standing, &cast, &map, &parents, 1.0, 1.0);
+        assert!(same(&standing, &cast));
+
+        // The keys: from one to the other in 0.18 s, and back.
+        let run = |moving, from: f32, frames| {
+            (0..frames).fold(from, |weight, _| cast_legs(moving, weight, 0.02))
+        };
+        assert!((run(true, 1.0, 4) - 5.0 / 9.0).abs() < 1e-4);
+        assert!(run(true, 1.0, 9) < 1e-4);
+        assert!(run(false, 0.0, 9) > 1.0 - 1e-4);
+        assert_eq!(run(false, 1.0, 1), 1.0);
     }
 
     /// A weapon in both hands: the left wrist is put where ER's is from the right wrist, the

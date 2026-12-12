@@ -279,6 +279,7 @@ pub(super) fn drive_controller(
     .into_iter()
     .any(|input| bindings.pressed(input))
         || free_bearing.is_some();
+    benilla_app::live::set_var(super::cast_action::KEYS_MOVE, movement_held);
     let released = movement_held
         && running.is_some_and(|(_, action, frame)| {
             action.cancel.movement.is_some_and(|from| frame >= from)

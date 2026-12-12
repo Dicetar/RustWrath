@@ -149,6 +149,9 @@ benilla_app::live_state! {
     }
 }
 
+/// The live-store name of whether the movement keys are held (`bool`, [`super::drive`] writes it):
+/// the legs walk under a cast then, and only then do they leave its own step.
+pub(super) const KEYS_MOVE: &str = "souls.cast.keys_move";
 /// The store's name for the running cast.
 pub(super) const CAST: &str = "souls.cast.motion";
 
