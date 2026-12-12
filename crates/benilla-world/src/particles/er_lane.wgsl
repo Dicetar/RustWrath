@@ -12,8 +12,8 @@
 //   p0.y  soft-particle distance, metres (0: hard)
 //   p0.z  second layer's weight: 0 off, 1 multiplied into the first
 //   p0.w  alpha clip threshold (alphaFadeThreshold), 0..1
-//   p1.x  third layer's weight (multiplied), p1.yz third layer's uv, p1.w colour from texture
-//         alpha only (1: the texture's rgb is ignored, a mask)
+//   p1.x  third layer's weight (multiplied), p1.yz third layer's uv, p1.w which layers have no
+//         alpha of their own (1, 2, 4 summed): their brightness is their mask
 //
 // Globals (`ErFxFrame::globals`): g0 = (exposure, bloom strength, bloom threshold, white point),
 // g1 = (soft default, alpha scale, unused, unused), g2, g3 free for interpreter use.
@@ -89,15 +89,23 @@ fn scene_view_depth(frag: vec4<f32>) -> f32 {
     return globals.view.w / d;
 }
 
+// A layer's texel. One without an alpha channel keeps its shape in its brightness over black: the
+// brightness becomes the alpha, so black is clear in either blend.
+fn layer(texel: vec4<f32>, flags: i32, bit: i32) -> vec4<f32> {
+    if (flags & bit) == 0 {
+        return texel;
+    }
+    let mask = max(texel.r, max(texel.g, texel.b));
+    return vec4<f32>(texel.rgb / max(mask, 1.0e-4), mask);
+}
+
 @fragment
 fn fs_particle(in: VertexOut) -> @location(0) vec4<f32> {
-    var texel = textureSample(tex0, samp, in.uv0);
-    if in.p1.w > 0.5 {
-        texel = vec4<f32>(1.0, 1.0, 1.0, texel.a);
-    }
-    let layer1 = textureSample(tex1, samp, in.uv1);
+    let maskless = i32(round(in.p1.w));
+    var texel = layer(textureSample(tex0, samp, in.uv0), maskless, 1);
+    let layer1 = layer(textureSample(tex1, samp, in.uv1), maskless, 2);
     texel = mix(texel, texel * layer1, in.p0.z);
-    let layer2 = textureSample(tex2, samp, in.p1.yz);
+    let layer2 = layer(textureSample(tex2, samp, in.p1.yz), maskless, 4);
     texel = mix(texel, texel * layer2, in.p1.x);
 
     var c = in.color * texel;
@@ -105,6 +113,8 @@ fn fs_particle(in: VertexOut) -> @location(0) vec4<f32> {
     if c.a <= in.p0.w {
         discard;
     }
+    // What is left above the threshold is stretched over the whole range.
+    c.a = (c.a - in.p0.w) / (1.0 - in.p0.w);
     // Soft particles, and the depth test (a fragment behind the scene fades to nothing).
     let scene = scene_view_depth(in.clip);
     let gap = scene - in.view_depth;

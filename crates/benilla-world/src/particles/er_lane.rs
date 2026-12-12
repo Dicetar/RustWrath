@@ -89,7 +89,8 @@ impl ErFxFrame {
 pub const BLOOM_LEVELS: usize = 5;
 
 /// The lane's shader text. Its body is patchable: a patch with new text re-inserts the shader
-/// ([`sync_shader`]).
+/// ([`sync_shader`]). A change to the text alone needs an edit here for `dx` to rebuild this crate:
+/// text revision 2.
 pub fn shader_source() -> &'static str {
     include_str!("er_lane.wgsl")
 }
