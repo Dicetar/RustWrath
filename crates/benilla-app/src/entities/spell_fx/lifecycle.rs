@@ -177,6 +177,16 @@ pub(crate) fn decay_span(anims: Option<&ModelAnimations>) -> Option<f32> {
     anims?.find(ANIM_DECAY).map(|c| c.duration)
 }
 
+/// When an effect spawned in `Update` at `now` has played one pass of `span`. `PostUpdate` already
+/// advances its clip and emitters by the spawn frame's `dt`, so they run `dt` ahead of `now`.
+/// Timed from `now` alone, a wrapping sequence restarts for one frame before the despawn, and an
+/// effect that bursts at its start blinks a second time. The slack keeps a long uptime's `f32`
+/// rounding from handing that frame back.
+pub(crate) fn one_pass_expiry(now: f32, dt: f32, span: f32) -> f32 {
+    const ROUNDING_SLACK: f32 = 0.002;
+    now + (span - dt - ROUNDING_SLACK).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +323,28 @@ mod tests {
         let without = test_anims(&[clip(0, 0, false), clip(ANIM_HOLD, 1, true)]);
         assert_eq!(decay_span(Some(&without)), None);
         assert_eq!(decay_span(None), None);
+    }
+
+    /// The Multi-Shot flash's 667 ms: no frame may draw the clip past its span, or it wraps onto
+    /// its opening burst. The pass still runs to within two frames of its end.
+    #[test]
+    fn a_one_pass_effect_expires_before_its_clip_wraps() {
+        const SPAN: f32 = 0.667;
+        for uptime in [0.0_f32, 3600.0] {
+            for dt in [1.0 / 30.0, 1.0 / 60.0, 1.0 / 144.0_f32] {
+                let expires = one_pass_expiry(uptime, dt, SPAN);
+                let (mut frame, mut clip) = (0, dt);
+                loop {
+                    frame += 1;
+                    if uptime + frame as f32 * dt >= expires {
+                        break;
+                    }
+                    clip += dt;
+                    assert!(clip < SPAN, "wrapped at dt {dt}, uptime {uptime}");
+                }
+                assert!(clip > SPAN - 2.0 * dt, "cut short at dt {dt}");
+            }
+        }
     }
 
     fn test_anims(clips: &[AnimClip]) -> ModelAnimations {
