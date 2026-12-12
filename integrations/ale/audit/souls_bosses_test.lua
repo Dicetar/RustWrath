@@ -93,7 +93,7 @@ creature.IsRooted = function(self) return self.rooted end
 local homed = 0
 creature.MoveHome = function() homed = homed + 1 end
 creature.PerformEmote = function(_, e) emotes[#emotes + 1] = e end
-creature.AddAura = function(_, id, target) AURAS[id] = target; return {} end
+creature.AddAura = function(_, id, target) AURAS[id] = target; return { SetDuration = function(_, ms) AURAS.ms = ms end } end
 creature.GetAngle = function() return math.pi end
 player.GetCreaturesInRange = function() return { creature } end
 function GetMapById() return object({ GetWorldObject = function() return creature end }) end
@@ -207,7 +207,7 @@ assert(K.GRAB_STUN_SPELL == 56, "the grab holds with a real stun aura")
 H.landed(creature, m, player, { special = "grab" })
 assert(AURAS[K.GRAB_STUN_SPELL] == player, "grab stuns")
 run_once()
-assert(AURAS[K.GRAB_STUN_SPELL] == nil, "grab lets go")
+assert(AURAS.ms == K.GRAB_HOLD_MS, "the grab lets go by its own duration")
 
 -- 8. The kill: body restored, catalysts and gear given, the corpse's spoils run rich.
 RANDOM = { 0.0, 0.0, 0.0, 0.0 } -- rare and legendary catalyst, each its roll and its pick
@@ -443,8 +443,16 @@ player.GetMaxHealth = function() return 1000 end
 player.GetMapId = function() return 0 end
 player.GetInstanceId = function() return 0 end
 player.GetX = function() return 10 end
-local rooted
-player.SetRooted = function(_, on) rooted = on end
+-- Every hold is an aura with a duration of its own: nothing is left for a Lua timer to undo.
+local until_at = {}
+local function on_for(spell) return (until_at[spell] or 0) - NOW end
+local function add_aura(_, spell, target)
+    AURAS[spell], until_at[spell] = target, NOW + 5000
+    return { SetDuration = function(_, ms) until_at[spell] = NOW + ms end }
+end
+player.AddAura, creature.AddAura = add_aura, add_aura
+player.SetRooted = function() error("a root no aura ends") end
+local ROOT = K.ROOT_SPELL
 local function fresh(affix)
     EVENTS.s16(16)
     RUSTWRATH_SOULS.boss = H
@@ -492,38 +500,17 @@ assert(creature.health == 1050, "drinks 25 % of the blow")
 -- Frozen: blows chill; death leaves a frost ring that roots after its fuse, then lets go.
 p = fresh("frozen")
 H.landed(creature, m, player, {}, 100)
-assert(AURAS[K.AFFIXES.frozen.slow_spell] == player, "chilled")
+assert(AURAS[K.AFFIXES.frozen.slow_spell] == player
+    and on_for(K.AFFIXES.frozen.slow_spell) == K.AFFIXES.frozen.slow_ms, "chilled")
+H.landed(creature, m, player, { special = "grab" }, 100)
+assert(on_for(K.GRAB_STUN_SPELL) == K.GRAB_HOLD_MS, "held by the grab")
 creature.alive = false
 EVENTS.p7(7, player, creature)
 assert(drawn("ring", function(c) return c.args[5] == K.AFFIXES.frozen.radius end), "frost ring at death")
 run_once()
-assert(rooted == true, "rooted after the fuse")
-NOW = NOW + K.AFFIXES.frozen.root_ms
+assert(AURAS[ROOT] == player and on_for(ROOT) == K.AFFIXES.frozen.root_ms, "rooted after the fuse")
 run_once()
-assert(rooted == false, "root lifted")
--- Two frost rings a second apart: the first one's end does not lift the second one's root.
-creature.alive = true
-H.promote(creature, "elite", { affixes = { "frozen" } })
-creature.alive = false
-EVENTS.p7(7, player, creature)
-run_once()
-assert(rooted == true, "first ring roots")
-NOW = NOW + 1000
-creature.alive = true
-H.promote(creature, "elite", { affixes = { "frozen" } })
-creature.alive = false
-EVENTS.p7(7, player, creature)
-local queued = ONCE
-ONCE = {}
--- queued[1] is the first root's end (queued before this death); the rest is this death's fuse and loot.
-for i = 2, #queued do queued[i]() end
-assert(rooted == true, "the second ring roots")
-NOW = NOW + 1000
-queued[1]()
-assert(rooted == true, "the second root holds past the first one's end")
-NOW = NOW + 1000
-run_once()
-assert(rooted == false, "lifted at the second root's end")
+AURAS[ROOT] = nil
 -- A frost ring in another instance of the map roots nobody here.
 creature.GetInstanceId = function() return 5 end
 creature.alive = true
@@ -531,7 +518,7 @@ H.promote(creature, "elite", { affixes = { "frozen" } })
 creature.alive = false
 EVENTS.p7(7, player, creature)
 run_once()
-assert(rooted == false, "another instance's ring")
+assert(not AURAS[ROOT], "another instance's ring")
 creature.GetInstanceId = function() return 0 end
 run_once()
 -- Warded: at half health a ward absorbs, then ends with a burst.
@@ -546,20 +533,12 @@ NOW = NOW + K.AFFIXES.warded.ms
 SFX = {}
 TICKS[1]()
 assert(not p.ward_until and drawn("burst"), "the ward ends with a burst")
--- A reload defuses a storm in flight and lifts a frost root.
+-- A reload defuses a storm in flight.
 p = fresh("storm")
 TICKS[1]()
 EVENTS.s16(16)
 run_once()
 assert(#DEALT == 0, "a reload defuses the storm")
-p = fresh("frozen")
-creature.alive = false
-EVENTS.p7(7, player, creature)
-run_once()
-assert(rooted == true, "rooted again")
-EVENTS.s16(16)
-assert(rooted == false, "a reload lifts the root")
-run_once()
 
 -- Nightfall expeditions: an instance's rules, health_mult, no_roam, base health and the Sigil hook.
 local function count_keys(t)
