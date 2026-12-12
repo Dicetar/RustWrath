@@ -59,8 +59,11 @@ WoW's clips.
   `lanes::guard_tests::every_handler_queue_a_feed_takes_is_on_a_lane_or_listed` (`live_pass::feed_pass`),
   `er_fx::data::tests::bullets_sounds_and_dummies_read` (a sound id loses digits; it failed on
   2026-12-11 too) and `protected_gate::a_handler_an_addons_call_fires_runs_as_its_own_code`
-  (`OnAttributeChanged`).
-- Those failures skipped the clippy, player-test and `live_code` steps: not run for this change.
+  (`OnAttributeChanged`). All three are fixed in the commit after it. The sound one was a fault in
+  play: 352 of the 387 baked sound ids, and the bullet ids past 16,777,216, lost digits, so those
+  sounds never played and those bullets' children were not found.
+- Clippy, the player tests and the `live_code` check run only in a hand-started full run, never on a
+  push: not run for this change.
 - The Lua audits pass. The server loaded both scripts on 2026-12-12 without an error.
 - One review of the whole branch; its two faults (a target that died during the cast, leaving Souls mode
   during one) are fixed.

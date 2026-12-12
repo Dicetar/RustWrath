@@ -544,11 +544,13 @@ pub(crate) fn parse_bullets(text: &str) -> HashMap<i32, Bullet> {
         };
         let p = pairs(f);
         let g = |k: &str, d: f32| p.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+        // An id has more digits than an `f32` holds.
+        let row = |k: &str| num::<i32>(p.get(k).copied()).unwrap_or(-1);
         out.insert(
             id,
             Bullet {
-                fx: g("fx", -1.0) as i32,
-                hit: g("hit", -1.0) as i32,
+                fx: row("fx"),
+                hit: row("hit"),
                 speed: g("speed", 10.0),
                 max_speed: g("max", 0.0),
                 accel: g("accel", 0.0),
@@ -560,9 +562,9 @@ pub(crate) fn parse_bullets(text: &str) -> HashMap<i32, Bullet> {
                 step_up: g("stepx", 0.0),
                 homing: g("homing", 0.0),
                 pierce: g("pierce", 0.0) != 0.0,
-                child: g("child", -1.0) as i32,
+                child: row("child"),
                 every: g("every", 0.0),
-                next: g("next", -1.0) as i32,
+                next: row("next"),
                 gravity: g("gravity", 0.0),
             },
         );
@@ -578,8 +580,9 @@ fn sound_tree(tokens: &mut std::iter::Peekable<impl Iterator<Item = String>>) ->
     let head = tokens.next()?;
     let tree = match head.as_str() {
         "media" => {
+            // Whole, not through `f32`: an id has more digits than one holds.
+            let id = tokens.next()?.parse().ok()?;
             let mut n = || tokens.next().and_then(|t| t.parse::<f32>().ok());
-            let id = n()? as u32;
             let volume_db = n()?;
             let lo = n()?;
             let hi = n()?;
@@ -873,12 +876,12 @@ mod tests {
     fn bullets_sounds_and_dummies_read() {
         let b = parse_bullets(
             "bullet 2061 fx=440563 hit=-1 speed=40.5 max=40.5 accel=0 life=0.44 dist=10 count=1 \
-             angle=0 step=0 stepx=0 homing=0 radius=0.15 pierce=1 child=2062 every=0.05 next=-1 \
+             angle=0 step=0 stepx=0 homing=0 radius=0.15 pierce=1 child=200002074 every=0.05 next=-1 \
              gravity=0\n",
         );
         assert_eq!(b[&2061].fx, 440563);
         assert!(b[&2061].pierce);
-        assert_eq!(b[&2061].child, 2062);
+        assert_eq!(b[&2061].child, 200002074);
         let s = parse_sounds(
             "sound s000440562 (all (media 657220531 -6 -150 150) (random (media 1 -3 0 0) (media 2 -3 0 0)))\n",
         );
