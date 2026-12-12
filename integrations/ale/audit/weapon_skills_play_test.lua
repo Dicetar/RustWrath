@@ -582,7 +582,7 @@ send("SKILL_START\t37\tmain")
 assert(last_reply():match("^SKILL\t37\tOK"), tostring(last_reply()))
 send("SKILL_HIT\t37\t777\t1")
 assert(#DEALT == 0 and #CASTS == 0, "a missile skill takes no SKILL_HIT")
-local launch = find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end)
+local launch = find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[37].delay_ms or W.MISSILE_DELAY_MS) end)
 assert(launch, "the missile is scheduled after the press")
 LUA_EVENTS = {}
 launch.fn()
@@ -603,21 +603,21 @@ LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 38 }
 player.GetSelection = function() return MID end
 send("SKILL_START\t38\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[38].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 780 and MISSILES_CAST[1].spell == W.MISSILES[38].spell,
     "the pebble flies at the target")
 player.GetSelection = function() return nil end
 fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 send("SKILL_START\t38\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[38].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].guid == 777, "no target: the nearest")
 -- A weapon swapped before the missile leaves drops it.
 fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 send("SKILL_START\t38\tmain")
 ROWS[501] = { skill = 1 }
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[38].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#MISSILES_CAST == 0, "the weapon changed: no missile")
 -- A burst (Ground Slam, 65, a 5 yard ring): no spell, every unit in the ring struck at the delay.
 fresh()
@@ -626,7 +626,7 @@ ROWS[501] = { skill = 65 }
 send("SKILL_START\t65\tmain")
 send("SKILL_HIT\t65\t777\t1")
 assert(#DEALT == 0 and #CASTS == 0, "a burst takes no SKILL_HIT")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[65].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#MISSILES_CAST == 1 and MISSILES_CAST[1].spell == W.VFX[65].cast and MISSILES_CAST[1].guid == 42,
     "a burst flies nothing; it shows its effect on the player")
 for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
@@ -642,7 +642,7 @@ fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 62 }
 send("SKILL_START\t62\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[62].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 local kicked = {}
 for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
 for _, c in ipairs(CASTS) do kicked[c.guid] = true end
@@ -657,7 +657,7 @@ fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 96 }
 send("SKILL_START\t96\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[96].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == W.MISSILES[96].spell, "Blinkbolt's bolt through the line")
 -- Cragblade (76): its glow lasts the buff and is removed on time; login clears leftovers.
 player.RemoveAura = function(_, id) REMOVED[#REMOVED + 1] = { guid = 42, id = id } end
@@ -721,7 +721,7 @@ fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 51 }
 send("SKILL_START\t51\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[51].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 assert(#SPAWNED == 1 and SPAWNED[1].entry == W.MARKER_ENTRY and SPAWNED[1].kind == 3,
     "a marker for the empty line")
 assert(math.abs(SPAWNED[1].x - W.SKILLS[51].area[1]) < 0.01, "at the line's full range")
@@ -738,7 +738,7 @@ fresh()
 LUA_EVENTS, MISSILES_CAST = {}, {}
 ROWS[501] = { skill = 60 }
 send("SKILL_START\t60\tmain")
-find(LUA_EVENTS, function(e) return e.ms == W.MISSILE_DELAY_MS end).fn()
+find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[60].delay_ms or W.MISSILE_DELAY_MS) end).fn()
 for _, e in ipairs(LUA_EVENTS) do if e.ms == 1 then e.fn() end end
 assert(#FLASHES == 1 and FLASHES[1].by == 777 and FLASHES[1].on == 777
     and FLASHES[1].spell == W.HIT_VFX[4] and FLASHES[1].triggered, "a frost flash on the unit struck")
@@ -802,6 +802,9 @@ do
     assert(W.aimed_target(player, UNITS[1], {}, math.pi, "901"), "unless it is the target")
     UNITS = kept
 end
+
+-- Carian Grandeur lands when its clip brings the sword down (3.43 s), not at the default.
+assert(W.MISSILES[49].delay_ms == 3433, "Carian Grandeur's blow waits for its swing")
 
 -- A client drawing ER effects gets no stand-in missile (owner: none, Storm Blade included), unless
 -- a row is marked always.
