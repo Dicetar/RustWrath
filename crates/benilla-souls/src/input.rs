@@ -365,7 +365,12 @@ fn late_dodge(
 /// roll waits up to [`CAST_WISH_SECONDS`]. `pressed` is this frame's press, `wished` when an
 /// earlier one was held back, `free` whether the body may begin a cast. Returns whether one begins
 /// now, and the press still waiting.
-fn kept_cast(pressed: bool, free: bool, wished: Option<f32>, t: f32) -> (bool, Option<f32>) {
+pub(super) fn kept_cast(
+    pressed: bool,
+    free: bool,
+    wished: Option<f32>,
+    t: f32,
+) -> (bool, Option<f32>) {
     let wished = if pressed {
         Some(t)
     } else {

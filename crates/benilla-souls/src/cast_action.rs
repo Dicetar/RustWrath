@@ -120,6 +120,11 @@ benilla_app::live_state! {
         pub(super) stage: Stage,
         /// From the action bar or a macro: it has no row and costs no stamina.
         pub(super) bar: bool,
+        /// The server runs it: a stock cast or channel, not one this client looses itself.
+        pub(super) stock: bool,
+        /// A stock cast: the server was seen holding it; and its GO has come.
+        pub(super) seen: bool,
+        pub(super) landed: bool,
         /// When the cast began, and its cast time from then, seconds.
         pub(super) pressed: f32,
         pub(super) cast: f32,
@@ -187,6 +192,9 @@ pub(super) fn begin(
         mode,
         stage: Stage::Start,
         bar: false,
+        stock: false,
+        seen: false,
+        landed: false,
         pressed: now,
         cast,
         start_secs,
@@ -255,6 +263,11 @@ impl Cast {
     /// How long after its release clip begins the spell leaves, seconds.
     pub(super) fn release_secs(&self) -> f32 {
         self.beat().release / (FPS * self.rate())
+    }
+
+    /// How long after its release clip begins the next cast may begin, seconds.
+    pub(super) fn next_secs(&self) -> f32 {
+        self.beat().next / (FPS * self.rate())
     }
 
     /// When a cast that takes its whole time must leave its loop.
@@ -418,8 +431,7 @@ impl Cast {
 
     /// The spell left and the next cast may begin.
     pub(super) fn open(&self, now: f32) -> bool {
-        let next = self.beat().next / (FPS * self.rate());
-        self.cut || (self.left && now >= self.since + next - SLACK)
+        self.cut || (self.left && now >= self.since + self.next_secs() - SLACK)
     }
 
     /// Nothing holds the next cast back: there is none, or it is [`Self::open`].

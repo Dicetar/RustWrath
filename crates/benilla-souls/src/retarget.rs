@@ -2274,7 +2274,9 @@ pub(super) fn drive_retarget(
     }
 
     // A catalyst's ER cast motion: its upper body over the locomotion (laid on below).
-    let er_cast = super::catalyst::er_cast_pose(now).filter(|_| features.retarget);
+    let er_cast = super::cast_action::current().layers(now)[1]
+        .map(|layer| (layer.clip, layer.frame, layer.weight))
+        .filter(|_| features.retarget);
     // What plays.
     let mut target: Option<(ClipKey, f32, bool, &ErClip)> = None;
     let mut has_action = false;

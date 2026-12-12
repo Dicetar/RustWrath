@@ -14,19 +14,20 @@
 //! ([`super::drive`]) until the server holds a walking cast (`WALKCAST 1`, the S03-01 build); then
 //! the gait is walk for as long as the cast runs (`player::walk`, [`FORCE_WALK`]).
 //!
-//! A harmful spell with nobody to take it (no lock, no hostile target, nothing in the hip's
-//! zone) is a projectile shot, as a wand's (owner, 2026-12-10): after the spell's cast time, its
-//! own missile is loosed along the aim and flown as an unguided arrow (`ranged::arrow_flight`).
-//! The cast's cost and cooldowns come off the client's spell data and go to the server with the
-//! bolt (`FREE <spell> <token> <cost> <power> <cooldown ms>`), which charges them; the first
-//! enemy body the bolt strikes is named back (`HIT <token> <guid>`), and the server casts the
-//! spell on it, its GO flying no second missile here (`bolts::take_spell_bolt_go`).
+//! A spell that does damage or healing over a cast time is tapped or held (owner, 2026-12-12; design
+//! `docs/superpowers/specs/2026-12-12-er-ranged-casting-design.md`): a tap leaves at Elden Ring's
+//! pace with a share of the spell, a hold builds to all of it over the cast time, and held a second
+//! longer it leaves charged. The body's cast ([`super::cast_action`]) says when the spell leaves and
+//! with what share. It is then this client's to loose ([`route`]): its cost and cooldown come off the
+//! client's spell data and go to the server (`FREE <spell> <token> <cost> <power> <cooldown ms>
+//! <share> <hold>`), which charges them, and what it reached is named after (`HIT <token> <guid>`,
+//! `LAND <token> <x> <y> <z>`), where the server casts it, its GO flying no second missile here
+//! (`bolts::take_spell_bolt_go`).
 //!
-//! A harmful spell with a cast time aimed at a unit (the lock, a hostile target, the hip's pick)
-//! is cast the same way, the bolt homing on that unit, so it can be charged: as in Elden Ring
-//! (owner, 2026-12-10), the heavy held through the cast time holds the motion at its release and
-//! charges for [`CHARGE_SECONDS`]; the full charge looses it charged (`FREE ... 1`), and the
-//! server makes its hits harder. Let go before that, it looses uncharged.
+//! A harmful one homes on its unit (the lock, a hostile target, the hip's pick). With nobody to take
+//! it, or the unit gone by the time it leaves, it flies along the aim as an unguided arrow, as a
+//! wand's bolt does (owner, 2026-12-10; `ranged::arrow_flight`), and the first enemy body it strikes
+//! takes it. A helpful one reaches its friend or the caster at once, a ground one its spot.
 //!
 //! Every spell the player casts by hand in Souls mode, from the bar too, plays an Elden Ring cast
 //! motion (owner, 2026-12-10: "use ER animations for casting by default"), and its missiles leave
@@ -38,6 +39,8 @@
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
+use super::cast_action::{self, Cast, Mode, Stage, Step};
+use super::cast_motion::{clip_id, motion_for, PEBBLE};
 use super::input::KeyRead;
 use super::server::SoulsLink;
 use super::targets::{attackable, Units};
@@ -67,16 +70,16 @@ const WALKCAST: &str = "souls.cast.walkcast";
 const IN_HAND: &str = "souls.cast.in_hand";
 /// The self guid the `HELLO` went out for, so a relog says it again.
 const HELLO_FOR: &str = "souls.cast.hello_for";
-/// The bolt cast running ([`BoltCast`]; spell 0 for none).
+/// The cast this client looses itself ([`BoltCast`]; spell 0 for none).
 const BOLT_CAST: &str = "souls.cast.bolt_cast";
 /// The spell bolts in the air (`Vec<SpellBolt>`).
 const BOLTS: &str = "souls.cast.bolts";
 /// The bolts that struck an enemy, to be named to the server (`Vec<BoltHit>`).
 const HITS: &str = "souls.cast.hits";
-/// When each bolt-cast spell is off its cooldown again (`Vec<Ready>`), and the global cooldown
-/// (`f32`, seconds).
+/// When each spell loosed here is off its cooldown again (`Vec<Ready>`).
 const READY: &str = "souls.cast.ready";
-const GCD_UNTIL: &str = "souls.cast.gcd_until";
+/// Whether the wand's shot is held at the ready (`bool`).
+const WAND_HELD: &str = "souls.cast.wand_held";
 
 /// The most slots a character can have (Memory Stones).
 const MAX_SLOTS: u8 = 10;
@@ -85,17 +88,14 @@ const MAX_SLOTS: u8 = 10;
 const GROUND_REACH_YARDS: f32 = 45.0;
 /// Whether the heavy is held this frame ([`super::input`] writes it).
 pub(super) const HEAVY_HELD: &str = "souls.cast.heavy_held";
-/// The running bolt cast's charge and the unit it is aimed at ([`Charge`]).
-const CHARGE: &str = "souls.cast.charge";
 /// Struck spell bolts aimed at a unit, named to the server when their missile arrives.
 const DUE_HITS: &str = "souls.cast.due_hits";
 /// The counter of the tokens of bolts aimed at a unit (no arrow flight of their own).
 const AIMED_COUNT: &str = "souls.cast.aimed_count";
 /// The tokens of bolts aimed at a unit, clear of the arrow tokens (`bolts::ARROW_TOKEN_BASE`).
 const AIMED_TOKEN_BASE: u32 = 0xF200_0000;
-/// How long the heavy, held past the cast time, charges the spell before it looses charged,
-/// seconds.
-pub(super) const CHARGE_SECONDS: f32 = 1.0;
+/// A stock cast the server has not begun this long after the press is refused, seconds.
+const STOCK_START_SECONDS: f32 = 1.0;
 /// A cast with nobody or nowhere to take it flashes the stamina bar this long, as a refused press.
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// A spell bolt with no missile speed of its own flies this fast, yards a second.
@@ -156,11 +156,14 @@ benilla_app::live_state! {
 impl benilla_app::live::LiveValue for Kind {}
 
 benilla_app::live_state! {
-    /// A spell cast as a bolt with no unit to take it: it looses at `release_at` (seconds).
+    /// A spell this client looses as it leaves the hand: at the unit `guid` (0 for none), or at
+    /// `spot` on the ground.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(super) struct BoltCast {
         pub(super) spell: u32,
-        pub(super) release_at: f32,
+        pub(super) kind: Kind,
+        pub(super) guid: u64,
+        pub(super) spot: Vec3,
         pub(super) cost: u32,
         pub(super) power_type: u8,
         pub(super) cooldown_ms: u32,
@@ -169,224 +172,157 @@ benilla_app::live_state! {
     }
 }
 
-/// An Elden Ring cast motion: the spell's own TAE file (`a4xx`, one per spell, in pack
-/// `c0000_a9x`), its right-hand cast (`045010`; `145xxx` are the left hand's), and its frames
-/// (30 a second): where the spell leaves the hand (the first event 64) and where the
-/// follow-through may be cancelled (the first cancel window after it). `id` is the baked clip
-/// `a{file}_{anim}` as one number, `file × 1_000_000 + anim` (`retarget` names it back).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ErCastClip {
-    pub(super) id: u32,
-    pub(super) release: f32,
-    pub(super) end: f32,
-}
-
-const fn er_clip(file: u32, anim: u32, release: f32, end: f32) -> ErCastClip {
-    ErCastClip {
-        id: file * 1_000_000 + anim,
-        release,
-        end,
+/// How the body casts a spell of `cast_ms` milliseconds: a `tappable` one may leave early.
+pub(super) fn mode_of(tappable: bool, cast_ms: u32, channel: bool) -> Mode {
+    if channel {
+        Mode::Channel
+    } else if cast_ms == 0 {
+        Mode::Instant
+    } else if tappable {
+        Mode::Tap
+    } else {
+        Mode::Whole
     }
 }
 
-/// Glintstone Pebble: frost, arcane, shadow and physical at one foe.
-pub(super) const ER_PEBBLE: ErCastClip = er_clip(401, 45010, 12.0, 22.0);
-/// Flame Sling: fire at one foe.
-pub(super) const ER_FLAME_SLING: ErCastClip = er_clip(417, 45010, 46.0, 63.0);
-/// Lightning Spear: nature and holy at one foe.
-pub(super) const ER_LIGHTNING_SPEAR: ErCastClip = er_clip(436, 45010, 44.0, 68.0);
-/// Glintstone Cometshard: a spell put on the ground.
-pub(super) const ER_COMETSHARD: ErCastClip = er_clip(402, 45010, 37.0, 52.0);
-/// Wrath of Gold: an area around the caster.
-pub(super) const ER_WRATH_OF_GOLD: ErCastClip = er_clip(429, 45010, 31.0, 65.0);
-/// Comet Azur: a channel, held at its release while the channel lasts.
-pub(super) const ER_COMET_AZUR: ErCastClip = er_clip(407, 45010, 20.0, 35.0);
-/// Heal: a heal.
-pub(super) const ER_HEAL: ErCastClip = er_clip(434, 45011, 20.0, 62.0);
-/// Flame, Grant Me Strength: any other helpful or untargeted spell.
-pub(super) const ER_BLESSING: ErCastClip = er_clip(431, 45010, 15.0, 32.0);
-
-/// Every cast clip: the bake (`scripts/er-skill-arts.py` `CAST_CLIPS`) must hold them all.
-#[cfg(test)]
-const ER_CAST_CLIPS: [ErCastClip; 8] = [
-    ER_PEBBLE,
-    ER_FLAME_SLING,
-    ER_LIGHTNING_SPEAR,
-    ER_COMETSHARD,
-    ER_WRATH_OF_GOLD,
-    ER_COMET_AZUR,
-    ER_HEAL,
-    ER_BLESSING,
-];
-
-/// The ER cast motion for a `kind` spell of `shape`.
-pub(super) fn er_cast_clip(kind: Kind, shape: bolts::SpellCastShape) -> ErCastClip {
+/// How the heavy casts a `kind` spell when this client looses it, `nobody` there to take a harmful
+/// one; `None` for a stock cast, sent at the press: what the server refuses as a `FREE` (no
+/// target), a helpful or ground spell with no tap, and an instant or a channel at a unit.
+pub(super) fn route(
+    kind: Kind,
+    tappable: bool,
+    channel: bool,
+    cast_ms: u32,
+    nobody: bool,
+) -> Option<Mode> {
+    let mode = mode_of(tappable, cast_ms, channel);
     match kind {
-        Kind::Ground => ER_COMETSHARD,
-        Kind::Help if shape.heals => ER_HEAL,
-        Kind::Help => ER_BLESSING,
-        _ if shape.channel => ER_COMET_AZUR,
-        _ if shape.around_caster => ER_WRATH_OF_GOLD,
-        Kind::NoTarget if shape.heals => ER_HEAL,
-        Kind::NoTarget => ER_BLESSING,
-        Kind::Harm => match shape.school {
-            2 => ER_FLAME_SLING,
-            1 | 3 => ER_LIGHTNING_SPEAR,
-            _ => ER_PEBBLE,
-        },
+        Kind::NoTarget => None,
+        Kind::Harm if nobody && mode == Mode::Channel => Some(Mode::Instant),
+        Kind::Harm if nobody => Some(mode),
+        Kind::Harm => Some(mode).filter(|mode| matches!(mode, Mode::Tap | Mode::Whole)),
+        Kind::Help | Kind::Ground => Some(mode).filter(|&mode| mode == Mode::Tap),
     }
 }
 
-/// The shortest wind-up an ER cast motion is squeezed into (an instant spell's), seconds.
-const ER_MIN_WINDUP_SECONDS: f32 = 0.45;
-/// The fade into and out of an ER cast motion, seconds.
-const ER_FADE_SECONDS: f32 = 0.18;
-/// A stock cast the server never started within this long (seconds) plays no motion.
-const ER_STOCK_START_SECONDS: f32 = 1.0;
+/// Where a spell goes as it leaves the hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Goes {
+    /// A bolt homing on its unit.
+    Unit,
+    /// A bolt along the aim.
+    Aim,
+    /// Its friend, or the caster, at once.
+    Friend,
+    /// Its spot on the ground.
+    Spot,
+}
 
-benilla_app::live_state! {
-    /// The ER cast motion the body plays (spell 0: none). The wind-up runs up to the clip's
-    /// release over the spell's cast time and holds there until `released` (seconds; negative
-    /// while held); then the follow-through plays and fades.
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(super) struct ErCast {
-        pub(super) spell: u32,
-        pub(super) clip: u32,
-        pub(super) release_frame: f32,
-        pub(super) end_frame: f32,
-        pub(super) started: f32,
-        /// The spell's cast time, seconds (0 for an instant or a channel).
-        pub(super) windup: f32,
-        pub(super) released: f32,
-        /// The wind-up's end releases it: an instant stock cast.
-        pub(super) auto: bool,
-        /// A stock cast: the server's cast or channel was seen holding the body.
-        pub(super) stock: bool,
-        pub(super) seen: bool,
+/// Where a `kind` spell goes, its unit still `there` or not.
+pub(super) fn goes(kind: Kind, there: bool) -> Goes {
+    match kind {
+        Kind::Harm if there => Goes::Unit,
+        Kind::Harm => Goes::Aim,
+        Kind::Ground => Goes::Spot,
+        Kind::Help | Kind::NoTarget => Goes::Friend,
     }
 }
 
-const ER_CAST: &str = "souls.cast.er_cast";
+/// Whether a cast ends now: the `catalyst` out of the hand, a mount, death, its engine row taken
+/// from it (`broken`), or a roll.
+pub(super) fn cast_ends(
+    catalyst: bool,
+    mounted: bool,
+    alive: bool,
+    broken: bool,
+    rolled: bool,
+) -> bool {
+    !catalyst || mounted || !alive || broken || rolled
+}
 
-impl ErCast {
-    fn new(spell: u32, clip: ErCastClip, now: f32, cast_ms: u32) -> Self {
-        Self {
-            spell,
-            clip: clip.id,
-            release_frame: clip.release,
-            end_frame: clip.end,
-            started: now,
-            windup: cast_ms as f32 / 1000.0,
-            released: -1.0,
-            auto: false,
-            stock: false,
-            seen: false,
-        }
-    }
-
-    fn windup_secs(&self) -> f32 {
-        self.windup.max(ER_MIN_WINDUP_SECONDS)
-    }
-
-    /// When the spell left the hand, if it has.
-    fn released_at(&self) -> Option<f32> {
-        if self.released >= 0.0 {
-            Some(self.released)
-        } else if self.auto {
-            Some(self.started + self.windup_secs())
-        } else {
-            None
-        }
-    }
-
-    /// The clip frame and the layer's weight at `now`; `None` once it has faded out.
-    pub(super) fn pose_at(&self, now: f32) -> Option<(f32, f32)> {
-        if self.spell == 0 || self.clip == 0 {
-            return None;
-        }
-        let fps = 30.0;
-        let elapsed = (now - self.started).max(0.0);
-        // Never slower than ER plays it; faster when the cast time is shorter than the wind-up.
-        let rate = (self.release_frame / (self.windup_secs() * fps)).max(1.0);
-        let frame = match self.released_at().filter(|&at| now >= at) {
-            None => (elapsed * fps * rate).min(self.release_frame),
-            Some(at) => self.release_frame + (now - at) * fps,
-        };
-        let fade = ER_FADE_SECONDS * fps;
-        if frame >= self.end_frame + fade {
-            return None;
-        }
-        let ease = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        let weight = ease(elapsed / ER_FADE_SECONDS) * ease((self.end_frame + fade - frame) / fade);
-        Some((frame.min(self.end_frame), weight))
-    }
+/// The line that names a loosed spell to the server: what it costs, and the `share` of it and how
+/// far it was held past a tap (`hold`), both in thousandths.
+pub(super) fn free_line(cast: &BoltCast, token: u32, share: u16, hold: u16) -> String {
+    format!(
+        "FREE\t{}\t{token}\t{}\t{}\t{}\t{share}\t{hold}",
+        cast.spell, cast.cost, cast.power_type, cast.cooldown_ms
+    )
 }
 
 /// The wand shot's wind-up, as a bow's draw (owner, 2026-12-10: "wind up and shoot on release"):
-/// Glintstone Pebble's motion winds up over `windup` seconds and holds at its release while the
-/// light is held; [`wand_loose`] plays the follow-through.
+/// Pebble's motion raises the wand over `windup` seconds and holds it there, moving, while the light
+/// is held; [`wand_loose`] plays the release.
 pub(super) fn wand_windup(now: f32, windup: f32) {
-    benilla_app::live::set_var(
-        ER_CAST,
-        ErCast::new(
-            bolts::SPELL_WAND_SHOOT,
-            ER_PEBBLE,
-            now,
-            (windup.max(0.0) * 1000.0) as u32,
-        ),
+    let before = cast_action::current();
+    let cast = cast_action::begin(
+        &PEBBLE,
+        Mode::Wand,
+        bolts::SPELL_WAND_SHOOT,
+        windup,
+        1.0,
+        Some(&before),
+        now,
     );
+    benilla_app::live::set_var(WAND_HELD, true);
+    benilla_app::live::set_var(cast_action::CAST, cast);
 }
 
-/// Whether the wand's wind-up is held (begun, not yet loosed, not dropped by a roll).
+/// Whether the wand's shot is begun and not yet loosed, nor dropped by a roll.
 pub(super) fn wand_winding() -> bool {
-    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
-    cast.spell == bolts::SPELL_WAND_SHOOT && cast.released < 0.0
+    let cast = cast_action::current();
+    cast.mode == Mode::Wand && cast.winding()
 }
 
-/// The wand's bolt leaves at `now`: the motion follows through.
-pub(super) fn wand_loose(now: f32) {
-    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
-    if cast.spell == bolts::SPELL_WAND_SHOOT && cast.released < 0.0 {
-        benilla_app::live::set_var(
-            ER_CAST,
-            ErCast {
-                released: now,
-                ..cast
-            },
-        );
+/// The wand is let go at `now`: how long from here its bolt leaves the hand, and the next shot may
+/// begin, seconds. `None` with no shot wound up.
+pub(super) fn wand_loose(now: f32) -> Option<(f32, f32)> {
+    let mut cast = cast_action::current();
+    if cast.mode != Mode::Wand || !cast.winding() {
+        return None;
     }
+    benilla_app::live::set_var(WAND_HELD, false);
+    cast.step(false, now);
+    benilla_app::live::set_var(cast_action::CAST, cast);
+    Some((cast.release_secs(), cast.next_secs()))
 }
 
-/// The wand's wind-up given up: no motion.
-pub(super) fn wand_drop() {
+/// The wand's wind-up given up: it fades out.
+pub(super) fn wand_drop(now: f32) {
     if wand_winding() {
-        benilla_app::live::set_var(ER_CAST, ErCast::default());
+        let mut cast = cast_action::current();
+        cast.finish(now);
+        benilla_app::live::set_var(cast_action::CAST, cast);
     }
 }
 
-/// The ER cast motion playing now: its clip id, frame and weight.
-pub(super) fn er_cast_pose(now: f32) -> Option<(u32, f32, f32)> {
-    let cast = benilla_app::live::var(ER_CAST, ErCast::default());
-    let (frame, weight) = cast.pose_at(now)?;
-    Some((cast.clip, frame, weight))
+/// The server's START (else its GO) of `cast`'s spell, a stock cast of `cast_ms`: the motion runs
+/// to the server's time from here. `false` when the edge is another cast's.
+fn follow_edge(cast: &mut Cast, start: bool, cast_ms: u32, now: f32) -> bool {
+    if start {
+        if cast.mode == Mode::Whole && cast.winding() {
+            cast.seen = true;
+            cast.cast = now - cast.pressed + cast_ms as f32 / 1000.0;
+        }
+        return cast.winding();
+    }
+    if cast.landed {
+        return false;
+    }
+    cast.landed = true;
+    if cast.mode == Mode::Whole && cast.winding() {
+        cast.cast = cast.cast.min(now - cast.pressed + cast.release_secs());
+    }
+    true
 }
 
-/// Follows a stock cast's ER motion: released when the server's cast or channel ends (after it
-/// was seen), dropped when the server never started it.
-fn follow_stock_cast(cast: &mut ErCast, holding_it: bool, now: f32) {
-    if !cast.stock || cast.auto || cast.released >= 0.0 {
-        return;
-    }
-    if holding_it {
-        cast.seen = true;
-    } else if cast.seen {
-        cast.released = now;
-    } else if now - cast.started > ER_STOCK_START_SECONDS {
-        *cast = ErCast::default();
-    }
+/// Whether the server never began `cast`, a stock one; `holds`: it holds it now.
+fn unanswered(cast: &mut Cast, holds: bool, now: f32) -> bool {
+    cast.seen |= holds;
+    cast.stock
+        && cast.winding()
+        && !cast.seen
+        && (cast.mode == Mode::Channel || !cast.landed)
+        && now - cast.pressed > STOCK_START_SECONDS
 }
 
 benilla_app::live_state! {
@@ -408,41 +344,6 @@ benilla_app::live_state! {
 }
 
 benilla_app::live_state! {
-    /// The running bolt cast's charge: whether it may charge (a cast time, no channel), whether
-    /// the heavy was let go since the press, and the unit it is aimed at (`guid` 0: the aim).
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(super) struct Charge {
-        pub(super) spell: u32,
-        pub(super) chargeable: bool,
-        pub(super) let_go: bool,
-        pub(super) guid: u64,
-    }
-}
-
-/// The bolt cast's step at `now` with the heavy `held`: `None` while it winds up or charges,
-/// `Some(charged)` when it looses. The cast time ends at `release_at`; a heavy held through it
-/// charges for [`CHARGE_SECONDS`] and looses charged, a heavy let go looses it uncharged.
-pub(super) fn charge_step(
-    charge: &mut Charge,
-    held: bool,
-    now: f32,
-    release_at: f32,
-) -> Option<bool> {
-    if !held {
-        charge.let_go = true;
-    }
-    if now < release_at {
-        None
-    } else if !charge.chargeable || charge.let_go {
-        Some(false)
-    } else if now >= release_at + CHARGE_SECONDS {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-benilla_app::live_state! {
     /// A bolt aimed at a unit: its HIT goes to the server at `due` (seconds), as its missile lands.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(super) struct DueHit {
@@ -451,28 +352,6 @@ benilla_app::live_state! {
         pub(super) guid: u64,
         pub(super) due: f32,
     }
-}
-
-/// The ER motion for `spell`, a cast the player started outside the catalyst's heavy (the bar, a
-/// macro): `start` is its `SMSG_SPELL_START` (a cast time of `cast_ms`), else its GO (an instant
-/// or a channel's start).
-pub(super) fn default_er_cast(
-    spell: u32,
-    shape: bolts::SpellCastShape,
-    start: bool,
-    cast_ms: u32,
-    now: f32,
-) -> ErCast {
-    let kind = if shape.heals { Kind::Help } else { Kind::Harm };
-    let mut cast = ErCast::new(
-        spell,
-        er_cast_clip(kind, shape),
-        now,
-        if start { cast_ms } else { 0 },
-    );
-    cast.stock = true;
-    cast.auto = !start && !shape.channel;
-    cast
 }
 
 benilla_app::live_state! {
@@ -591,19 +470,17 @@ pub(super) fn hold(cast: Option<u32>, channel: u32) -> bool {
     cast.is_some_and(|spell| spell != 0) || channel != 0
 }
 
-/// Why a bolt cast of `numbers` may not start at `now` (seconds) with `power` of its power, its
-/// spell off cooldown at `ready_at` and the global cooldown at `gcd_until`; `None` when it may.
+/// Why a cast of `numbers` this client looses may not start at `now` (seconds) with `power` of its
+/// power and its spell off cooldown at `ready_at`; `None` when it may. The global cooldown has no
+/// say: the motion is the pace.
 pub(super) fn bolt_refusal(
     numbers: &bolts::SpellBoltNumbers,
     power: u32,
     now: f32,
     ready_at: f32,
-    gcd_until: f32,
 ) -> Option<&'static str> {
     if now < ready_at {
         Some("on cooldown")
-    } else if now < gcd_until {
-        Some("on the global cooldown")
     } else if power < numbers.cost {
         Some("not enough power")
     } else {
@@ -653,12 +530,18 @@ pub(super) fn wants_cast() -> bool {
     wants(&slots, benilla_app::live::var(IN_HAND, false))
 }
 
+/// Whether the heavy's cast has begun and not left the hand. A wand's shot and a cast from the bar
+/// are not it.
+fn winds(cast: &Cast) -> bool {
+    cast.winding() && !cast.bar && cast.mode != Mode::Wand
+}
+
 /// Whether the player's own cast or channel runs (last frame's reading), a cast press waits to
-/// be sent ([`PENDING`]), or a bolt cast runs ([`BOLT_CAST`]).
+/// be sent ([`PENDING`]), or the spell has not left the hand yet.
 pub(super) fn casting() -> bool {
     benilla_app::live::var(CASTING, false)
         || benilla_app::live::var(PENDING, false)
-        || benilla_app::live::var(BOLT_CAST, BoltCast::default()).spell != 0
+        || winds(&cast_action::current())
 }
 
 /// Whether the server holds a walking cast.
@@ -716,11 +599,6 @@ pub(super) fn cast_slots(
         })
         .map(|event| (event.entity, event.spell_id, event.kind, event.triggered()))
         .collect();
-    let failed: Vec<(Entity, u32)> = edges
-        .iter()
-        .filter(|edge| matches!(edge.2, CastEventKind::Fail))
-        .map(|edge| (edge.0, edge.1))
-        .collect();
     let (self_guid, names, net) = ids;
     // Read the server's lines in any mode: the slots are kept for when the mode comes on.
     let lines = with_var::<Vec<String>, _>(CAST_INBOX, std::mem::take);
@@ -739,12 +617,13 @@ pub(super) fn cast_slots(
     set_var(PRESS, false);
     set_var(ROLLED, false);
     set_var(PENDING, pressed);
-    let Ok((entity, wielded, store, cast)) = me.single() else {
+    let broken = with_var::<bool, _>(cast_action::BROKEN, std::mem::take);
+    let delayed = with_var::<u32, _>(bolts::PUSHBACK_MS, std::mem::take);
+    let Ok((entity, wielded, store, server_cast)) = me.single() else {
         // Out of the world (a relog, a loading screen): the next entry says HELLO again.
         set_var(CASTING, false);
         set_var(BOLT_CAST, BoltCast::default());
-        set_var(ER_CAST, ErCast::default());
-        set_var(CHARGE, Charge::default());
+        set_var(cast_action::CAST, Cast::default());
         set_var(PENDING, false);
         set_var(FORCE_WALK, false);
         set_var(HELLO_FOR, 0u64);
@@ -759,8 +638,7 @@ pub(super) fn cast_slots(
             bolts::spell_bolt_edge(&mut commands, entity, ended, bolts::SpellBoltEdge::Cancel);
         }
         set_var(BOLT_CAST, BoltCast::default());
-        set_var(ER_CAST, ErCast::default());
-        set_var(CHARGE, Charge::default());
+        set_var(cast_action::CAST, Cast::default());
         set_var(PENDING, false);
         set_var(IN_HAND, false);
         bolts::cast_from_right_hand(None);
@@ -772,55 +650,71 @@ pub(super) fn cast_slots(
     }
     bolts::cast_from_right_hand(Some(entity));
     let channel = store.0.unit_channel_spell();
-    let cast_spell = cast.map(|cast| cast.spell_id);
+    let cast_spell = server_cast.map(|cast| cast.spell_id);
     let holding = hold(cast_spell, channel);
     set_var(CASTING, holding);
     let catalyst = in_hand(wielded, souls.ranged);
     set_var(IN_HAND, catalyst);
-    let bolt_cast = var(BOLT_CAST, BoltCast::default());
-    let bolt_running = bolt_cast.spell != 0;
-    set_var(
-        FORCE_WALK,
-        (holding || pressed || bolt_running) && walkcast(),
-    );
     let now = time.elapsed_secs();
 
-    // The ER cast motion follows the server's cast; a roll ends it, and a faded one is dropped.
-    let mut er_cast = var(ER_CAST, ErCast::default());
-    // A cast the player started by hand elsewhere (the bar, a macro) plays one too; the heavy's
-    // own casts set theirs as they are sent, and triggered casts (a bolt's landing) play none.
+    let mut cast = cast_action::current();
+    let mut bolt_cast = var(BOLT_CAST, BoltCast::default());
+    // The server's edges of the casts it runs: the heavy's own ones run to its time, and one the
+    // player started elsewhere by hand (the bar, a macro) gets a motion too. Triggered casts (a
+    // loosed spell's landing) and the casts this client looses itself are not its to say.
     for &(unit, spell, kind, triggered) in &edges {
-        let start = matches!(kind, CastEventKind::Start);
-        if unit != entity
-            || triggered
-            || bolt_running
-            || er_cast.spell == spell
-            || !(start || matches!(kind, CastEventKind::Go))
-            || !bolt_data.casts_by_hand(spell)
-        {
+        let own = cast.stage != Stage::Idle && cast.spell == spell;
+        if unit != entity || triggered || bolt_cast.spell != 0 || (own && !cast.stock) {
             continue;
         }
-        let Some(shape) = bolt_data.shape(spell) else {
+        if matches!(kind, CastEventKind::Fail) {
+            // Refused or broken off: nothing follows through.
+            if own && (cast.winding() || (cast.mode == Mode::Instant && !cast.landed)) {
+                cast.finish(now);
+            }
             continue;
-        };
+        }
+        let start = matches!(kind, CastEventKind::Start);
         let cast_ms = bolt_data
             .numbers(store, spell)
             .map_or(0, |numbers| numbers.cast_ms);
-        er_cast = default_er_cast(spell, shape, start, cast_ms, now);
-        set_var(ER_CAST, er_cast);
+        if own && follow_edge(&mut cast, start, cast_ms, now) {
+            continue;
+        }
+        let Some(shape) = bolt_data
+            .shape(spell)
+            .filter(|_| bolt_data.casts_by_hand(spell))
+        else {
+            continue;
+        };
+        // A cast time begins at its START, an instant and a channel at their GO.
+        let mode = match (start, shape.channel) {
+            (true, false) if cast_ms > 0 => Mode::Whole,
+            (true, _) => continue,
+            (false, true) => Mode::Channel,
+            (false, false) => Mode::Instant,
+        };
+        let kind = if shape.heals { Kind::Help } else { Kind::Harm };
+        cast = cast_action::begin(
+            motion_for(kind, shape),
+            mode,
+            spell,
+            cast_ms as f32 / 1000.0,
+            1.0,
+            Some(&cast),
+            now,
+        );
+        cast.bar = true;
+        cast.stock = true;
+        cast.seen = start;
+        cast.landed = !start;
     }
-    if er_cast.spell != 0 {
-        let holding_it = cast_spell == Some(er_cast.spell) || channel == er_cast.spell;
-        // A stock cast the server refused or broke off plays no follow-through.
-        let broke = failed.contains(&(entity, er_cast.spell));
-        if broke && er_cast.stock && er_cast.released < 0.0 {
-            er_cast = ErCast::default();
-        }
-        follow_stock_cast(&mut er_cast, holding_it, now);
-        if rolled || er_cast.pose_at(now).is_none() {
-            er_cast = ErCast::default();
-        }
-        set_var(ER_CAST, er_cast);
+    if delayed > 0 && cast.stock && cast.winding() && cast.mode == Mode::Whole {
+        cast.push_back(delayed as f32 / 1000.0);
+    }
+    let holds_it = cast_spell == Some(cast.spell) || channel == cast.spell;
+    if unanswered(&mut cast, holds_it, now) {
+        cast.finish(now);
     }
 
     // The line to ourselves, by name, as the Souls link sends.
@@ -859,24 +753,49 @@ pub(super) fn cast_slots(
         }
     }
 
-    // A roll ends the cast.
-    if rolled && holding {
+    // What ends the cast: it fades out, and a spell that had not left never does. A cast from the
+    // bar needs no catalyst.
+    let health = store.0.unit_health().unwrap_or(1);
+    let ends = cast_ends(
+        catalyst || cast.bar,
+        store.0.unit_mount_display_id() != 0 && !cast.bar,
+        health != 0 && !store.0.player_is_ghost(),
+        broken,
+        rolled,
+    );
+    let heavy_stock = cast.stock && !cast.bar && cast.winding();
+    if (rolled && holding) || (ends && heavy_stock) {
         if channel != 0 {
             send(ClientCommand::CancelChannelling {
                 spell_id: channel,
                 trace: None,
             });
-        } else if let Some(spell_id) = cast_spell {
+        } else {
             send(ClientCommand::CancelCast {
-                spell_id,
+                spell_id: cast_spell.unwrap_or(cast.spell),
                 trace: None,
             });
         }
-        info!("souls cast: rolled out of the cast");
+        info!("souls cast: the server's cast was called off");
+    }
+    if ends && cast.stage != Stage::Idle {
+        cast.finish(now);
+    }
+    if bolt_cast.spell != 0 && !cast.winding() {
+        bolts::spell_bolt_edge(
+            &mut commands,
+            entity,
+            bolt_cast.spell,
+            bolts::SpellBoltEdge::Cancel,
+        );
+        info!(
+            "souls cast: the cast of spell {} ended before it left",
+            bolt_cast.spell
+        );
+        bolt_cast = BoltCast::default();
     }
 
-    // The spell bolts: the struck ones are named to the server, and a running bolt cast looses
-    // when its time is up (a roll, or the catalyst put away, ends it first).
+    // The spell bolts in the air: the struck ones are named to the server.
     bolts::forget_spell_bolt_gos(now - BOLT_GO_WAIT_SECONDS);
     for hit in with_var::<Vec<BoltHit>, _>(HITS, std::mem::take) {
         say(format!("HIT\t{}\t{}", hit.token, hit.guid));
@@ -892,207 +811,7 @@ pub(super) fn cast_slots(
         bolts::await_spell_bolt_go(entity, hit.spell, now);
         say(format!("HIT\t{}\t{}", hit.token, hit.guid));
     }
-    // A running bolt cast's charge: it looses when the cast time is up, or past it at the full
-    // charge while the heavy is held.
-    let mut charge = var(CHARGE, Charge::default());
-    let loose = if !bolt_running || rolled || !catalyst {
-        None
-    } else if charge.spell == bolt_cast.spell {
-        let step = charge_step(
-            &mut charge,
-            var(HEAVY_HELD, false),
-            now,
-            bolt_cast.release_at,
-        );
-        set_var(CHARGE, charge);
-        step
-    } else {
-        (now >= bolt_cast.release_at).then_some(false)
-    };
     let (units, relations, selection) = aim;
-    if bolt_running && (rolled || !catalyst) {
-        set_var(BOLT_CAST, BoltCast::default());
-        set_var(CHARGE, Charge::default());
-        set_var(ER_CAST, ErCast::default());
-        bolts::spell_bolt_edge(
-            &mut commands,
-            entity,
-            bolt_cast.spell,
-            bolts::SpellBoltEdge::Cancel,
-        );
-        info!(
-            "souls cast: the bolt cast of spell {} ended",
-            bolt_cast.spell
-        );
-    } else if let Some(charged) = loose {
-        set_var(BOLT_CAST, BoltCast::default());
-        set_var(CHARGE, Charge::default());
-        if er_cast.spell == bolt_cast.spell && er_cast.released < 0.0 {
-            set_var(
-                ER_CAST,
-                ErCast {
-                    released: now,
-                    ..er_cast
-                },
-            );
-        }
-        // The Elden Ring spell it flies as: the one whose cast motion played.
-        let er_spell = super::er_fx::spell_of_clip(if er_cast.spell == bolt_cast.spell {
-            er_cast.clip
-        } else {
-            ER_PEBBLE.id
-        });
-        // Aimed at a unit still there: the spell's own missile homes on it.
-        let aimed = (charge.guid != 0)
-            .then(|| {
-                units
-                    .iter()
-                    .find(|(_, guid, ..)| guid.0 == charge.guid)
-                    .map(|(unit, .., at)| (unit, at.translation()))
-            })
-            .flatten();
-        if let Some((unit, feet)) = aimed {
-            let count = var(AIMED_COUNT, 0_u32).wrapping_add(1);
-            set_var(AIMED_COUNT, count);
-            let token = AIMED_TOKEN_BASE | (count & 0x00FF_FFFF);
-            bolts::spell_bolt_edge(
-                &mut commands,
-                entity,
-                bolt_cast.spell,
-                bolts::SpellBoltEdge::Release,
-            );
-            // Its Elden Ring spell's bullet rides the bolt, whose own model then flies unseen.
-            super::er_fx::fly_bolt(
-                er_spell,
-                bolts::ArrowAim::Unit(unit),
-                0,
-                bolt_cast.speed,
-                0.0,
-            );
-            bolts::fly_spell_bolt(
-                &mut commands,
-                entity,
-                bolt_cast.spell,
-                bolts::ArrowAim::Unit(unit),
-                bolt_cast.speed,
-                bolt_cast.spell,
-            );
-            let flight = (feet + Vec3::Y * CHEST_YARDS)
-                .distance(player.pos + Vec3::Y * CHEST_YARDS)
-                / bolt_cast.speed.max(1.0);
-            with_var::<Vec<DueHit>, _>(DUE_HITS, |list| {
-                list.push(DueHit {
-                    token,
-                    spell: bolt_cast.spell,
-                    guid: charge.guid,
-                    due: now + flight,
-                });
-                while list.len() > bolts::ARROW_SLOTS as usize {
-                    list.remove(0);
-                }
-            });
-            with_var::<Vec<Ready>, _>(READY, |list| {
-                list.retain(|ready| ready.spell != bolt_cast.spell && ready.at > now);
-                if bolt_cast.cooldown_ms > 0 {
-                    list.push(Ready {
-                        spell: bolt_cast.spell,
-                        at: now + bolt_cast.cooldown_ms as f32 / 1000.0,
-                    });
-                }
-            });
-            say(format!(
-                "FREE\t{}\t{token}\t{}\t{}\t{}\t{}",
-                bolt_cast.spell,
-                bolt_cast.cost,
-                bolt_cast.power_type,
-                bolt_cast.cooldown_ms,
-                u8::from(charged)
-            ));
-            info!(
-                "souls cast: spell {} loosed at {:#x}{}",
-                bolt_cast.spell,
-                charge.guid,
-                if charged { ", charged" } else { "" }
-            );
-        } else {
-            // Along the camera's line, from where it passes the chest, to the first scenery on it
-            // or the end of the reach.
-            let chest = player.pos + Vec3::Y * CHEST_YARDS;
-            let (from, dir) = match camera.single() {
-                Ok(cam) => {
-                    let (origin, dir) = (cam.translation(), *cam.forward());
-                    (origin + dir * (chest - origin).dot(dir).max(0.0), dir)
-                }
-                Err(_) => (chest, super::ranged::yaw_dir(player.facing())),
-            };
-            let far = from + dir * bolt_cast.reach;
-            let toward = scenery.first_hit(from, far, 0.05, 0.0).unwrap_or(far);
-            bolts::spell_bolt_edge(
-                &mut commands,
-                entity,
-                bolt_cast.spell,
-                bolts::SpellBoltEdge::Release,
-            );
-            let token = super::ranged::claim_arrow(bolts::Arrow {
-                born: now,
-                toward,
-                speed: bolt_cast.speed,
-                gravity: 0.0,
-                reach: bolt_cast.reach,
-                impact: bolt_cast.spell,
-                sticks: false,
-                ..default()
-            });
-            super::er_fx::fly_bolt(
-                er_spell,
-                bolts::ArrowAim::Point(toward),
-                token,
-                bolt_cast.speed,
-                0.0,
-            );
-            bolts::fly_spell_bolt(
-                &mut commands,
-                entity,
-                bolt_cast.spell,
-                bolts::ArrowAim::Point(toward),
-                bolt_cast.speed,
-                token,
-            );
-            with_var::<Vec<SpellBolt>, _>(BOLTS, |list| {
-                list.push(SpellBolt {
-                    token,
-                    spell: bolt_cast.spell,
-                });
-                while list.len() > bolts::ARROW_SLOTS as usize {
-                    list.remove(0);
-                }
-            });
-            with_var::<Vec<Ready>, _>(READY, |list| {
-                list.retain(|ready| ready.spell != bolt_cast.spell && ready.at > now);
-                if bolt_cast.cooldown_ms > 0 {
-                    list.push(Ready {
-                        spell: bolt_cast.spell,
-                        at: now + bolt_cast.cooldown_ms as f32 / 1000.0,
-                    });
-                }
-            });
-            say(format!(
-                "FREE\t{}\t{token}\t{}\t{}\t{}\t{}",
-                bolt_cast.spell,
-                bolt_cast.cost,
-                bolt_cast.power_type,
-                bolt_cast.cooldown_ms,
-                u8::from(charged)
-            ));
-            info!(
-                "souls cast: spell {} loosed along the aim, {:.0} yd/s{}",
-                bolt_cast.spell,
-                bolt_cast.speed,
-                if charged { ", charged" } else { "" }
-            );
-        }
-    }
-
     let (keys, mouse, capture, er) = raw;
     let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
     let cycle = config.live_key("spell_cycle_key", super::config::SPELL_CYCLE_KEY);
@@ -1105,69 +824,55 @@ pub(super) fn cast_slots(
         }
     }
 
-    if !press {
-        return;
-    }
-    let slots = var(SLOTS, Slots::default());
-    let Some((spell_id, kind)) = slots.selected_spell() else {
-        return;
-    };
-    let guid_of = |entity: Entity| units.get(entity).ok().map(|(_, guid, _, _)| guid.0);
-    let feet_of = |entity: Entity| units.get(entity).ok().map(|(.., at)| at.translation());
-    let lock = souls.lock.and_then(guid_of);
-    let target = selection.target.and_then(|entity| {
-        let (_, guid, store, _) = units.get(entity).ok()?;
-        Some((guid.0, attackable(&relations, guid.0, store)))
-    });
     let cam = camera.single().ok();
-    // From the hip: the assist zone at the screen's centre, as a bow's shot from the hip.
-    let hip = (kind == Kind::Harm && lock.is_none() && target.is_none_or(|(_, hostile)| !hostile))
-        .then(|| {
-            let cam = cam?;
-            let bodies = super::ranged::aim_bodies(
-                &units,
-                &relations,
-                player.pos,
-                config.live_number("shot_range", super::ranged::RANGE_YARDS),
-            );
-            super::ranged::hip_pick(
-                cam.translation(),
-                cam.rotation(),
-                super::ranged::hip_zone(&config),
-                bodies.into_iter(),
-            )
-        })
-        .flatten();
-    let choice = cast_target(kind, lock, target, hip);
-    // A harmful spell with a cast time at a unit is a bolt homing on it, so it can be charged.
-    let aimed_at = match choice {
-        Target::Unit(guid) if kind == Kind::Harm => {
-            let charges = bolt_data
-                .numbers(store, spell_id)
-                .is_some_and(|numbers| numbers.cast_ms > 0)
-                && bolt_data
-                    .shape(spell_id)
-                    .is_some_and(|shape| !shape.channel);
-            charges.then_some(guid)
-        }
-        _ => None,
-    };
-    let command = match choice {
-        Target::Unit(guid) if aimed_at.is_none() => ClientCommand::CastSpell {
-            spell_id,
-            target: Some(guid),
-            trace: None,
-        },
-        // A helpful spell names the caster outright; a spell with no target names nobody.
-        Target::SelfCast => ClientCommand::CastSpell {
-            spell_id,
-            target: (kind == Kind::Help).then_some(self_guid.0).flatten(),
-            trace: None,
-        },
-        Target::Ground => {
-            // The lock's feet, else the WoW target's, else where the camera's line meets the
-            // scenery.
-            let at = souls
+    'press: {
+        let slots = var(SLOTS, Slots::default());
+        let Some((spell_id, kind)) = slots.selected_spell().filter(|_| press) else {
+            break 'press;
+        };
+        let unit_of = |entity: Entity| units.get(entity).ok();
+        let guid_of = |entity: Entity| unit_of(entity).map(|(_, guid, ..)| guid.0);
+        let feet_of = |entity: Entity| unit_of(entity).map(|(.., at)| at.translation());
+        let lock = souls.lock.and_then(guid_of);
+        let target = selection.target.and_then(|entity| {
+            let (_, guid, store, _) = units.get(entity).ok()?;
+            Some((guid.0, attackable(&relations, guid.0, store)))
+        });
+        // From the hip: the assist zone at the screen's centre, as a bow's shot from the hip.
+        let hip =
+            (kind == Kind::Harm && lock.is_none() && target.is_none_or(|(_, hostile)| !hostile))
+                .then(|| {
+                    let cam = cam?;
+                    let bodies = super::ranged::aim_bodies(
+                        &units,
+                        &relations,
+                        player.pos,
+                        config.live_number("shot_range", super::ranged::RANGE_YARDS),
+                    );
+                    super::ranged::hip_pick(
+                        cam.translation(),
+                        cam.rotation(),
+                        super::ranged::hip_zone(&config),
+                        bodies.into_iter(),
+                    )
+                })
+                .flatten();
+        let choice = cast_target(kind, lock, target, hip);
+        let numbers = bolt_data.numbers(store, spell_id);
+        let shape = bolt_data.shape(spell_id);
+        let cast_ms = numbers.map_or(0, |numbers| numbers.cast_ms);
+        let channel_spell = shape.is_some_and(|shape| shape.channel);
+        let loosed = route(
+            kind,
+            bolt_data.tappable(spell_id),
+            channel_spell,
+            cast_ms,
+            choice == Target::None,
+        );
+        // A ground spell's spot: the lock's feet, else the WoW target's, else where the camera's
+        // line meets the scenery.
+        let spot = if choice == Target::Ground {
+            souls
                 .lock
                 .and_then(feet_of)
                 .or_else(|| selection.target.and_then(feet_of))
@@ -1175,115 +880,238 @@ pub(super) fn cast_slots(
                     let cam = cam?;
                     let from = cam.translation();
                     scenery.struck(from, from + *cam.forward() * GROUND_REACH_YARDS)
-                });
-            let Some(at) = at else {
-                info!("souls cast: spell {spell_id} needs a place on the ground in sight");
-                bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::NoGround);
-                souls.refused_until = time.elapsed_secs() + REFUSAL_FLASH_SECONDS;
-                return;
-            };
-            ClientCommand::CastSpellAtDest {
-                spell_id,
-                dest: benilla_assets::coords::bevy_to_wow(at),
-                trace: None,
-            }
-        }
-        Target::None | Target::Unit(_) => {
-            // Nobody to take it: a bolt along the aim, after the spell's cast time. Aimed at a
-            // unit: a bolt homing on it, after the cast time and any charge.
-            let Some(numbers) = bolt_data.numbers(store, spell_id) else {
-                info!("souls cast: spell {spell_id} has no spell data for a bolt");
-                souls.refused_until = now + REFUSAL_FLASH_SECONDS;
-                return;
+                })
+        } else {
+            Some(Vec3::ZERO)
+        };
+        let Some(spot) = spot else {
+            info!("souls cast: spell {spell_id} needs a place on the ground in sight");
+            bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::NoGround);
+            souls.refused_until = now + REFUSAL_FLASH_SECONDS;
+            break 'press;
+        };
+        if loosed.is_some() {
+            let Some(numbers) = numbers else {
+                break 'press;
             };
             let power = store.0.unit_power(numbers.power_type).unwrap_or(0);
             let ready_at = var(READY, Vec::<Ready>::new())
                 .iter()
                 .find(|ready| ready.spell == spell_id)
                 .map_or(0.0, |ready| ready.at);
-            let gcd_until = var(GCD_UNTIL, 0.0_f32);
-            if let Some(why) = bolt_refusal(&numbers, power, now, ready_at, gcd_until) {
-                info!("souls cast: spell {spell_id} refused as a bolt: {why}");
-                let shown = if why == "not enough power" {
-                    bolts::CastRefusal::NoPower(u32::from(numbers.power_type))
-                } else {
-                    bolts::CastRefusal::NotReady
-                };
-                bolts::show_cast_refusal(&mut commands, shown);
-                souls.refused_until = now + REFUSAL_FLASH_SECONDS;
-                return;
-            }
-            // An aimed bolt reaches as far as the spell does.
-            let out_of_reach = aimed_at.is_some_and(|guid| {
-                units
+            // It reaches as far as the spell does; a bolt at nobody flies that far.
+            let at = match choice {
+                Target::Unit(guid) => units
                     .iter()
                     .find(|(_, unit_guid, ..)| unit_guid.0 == guid)
-                    .is_none_or(|(.., at)| {
-                        at.translation().distance(player.pos) > bolt_reach(numbers.range)
-                    })
-            });
-            if out_of_reach {
-                info!("souls cast: spell {spell_id} is out of reach");
-                bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::OutOfRange);
+                    .map(|(.., at)| at.translation()),
+                Target::Ground => Some(spot),
+                Target::SelfCast | Target::None => Some(player.pos),
+            };
+            let far = at.is_none_or(|at| at.distance(player.pos) > bolt_reach(numbers.range));
+            let why = match bolt_refusal(&numbers, power, now, ready_at) {
+                Some("not enough power") => {
+                    Some(bolts::CastRefusal::NoPower(u32::from(numbers.power_type)))
+                }
+                Some(_) => Some(bolts::CastRefusal::NotReady),
+                None => far.then_some(bolts::CastRefusal::OutOfRange),
+            };
+            if let Some(why) = why {
+                info!("souls cast: spell {spell_id} refused: {why:?}");
+                bolts::show_cast_refusal(&mut commands, why);
                 souls.refused_until = now + REFUSAL_FLASH_SECONDS;
-                return;
+                break 'press;
             }
-            set_var(GCD_UNTIL, now + numbers.gcd_ms as f32 / 1000.0);
+            bolt_cast = BoltCast {
+                spell: spell_id,
+                kind,
+                guid: match choice {
+                    Target::Unit(guid) => guid,
+                    _ => 0,
+                },
+                spot,
+                cost: numbers.cost,
+                power_type: numbers.power_type,
+                cooldown_ms: numbers.cooldown_ms,
+                speed: bolt_speed(numbers.speed),
+                reach: bolt_reach(numbers.range),
+            };
             // The cast time shows as a stock cast's does: the precast clip, loop and effects.
-            bolts::spell_bolt_edge(&mut commands, entity, spell_id, bolts::SpellBoltEdge::Start);
-            let shape = bolt_data.shape(spell_id).unwrap_or_default();
-            set_var(
-                ER_CAST,
-                ErCast::new(
+            if cast_ms > 0 {
+                let edge = bolts::SpellBoltEdge::Start;
+                bolts::spell_bolt_edge(&mut commands, entity, spell_id, edge);
+            }
+        } else {
+            send(match choice {
+                Target::Ground => ClientCommand::CastSpellAtDest {
                     spell_id,
-                    er_cast_clip(Kind::Harm, shape),
-                    now,
-                    numbers.cast_ms,
-                ),
-            );
-            set_var(
-                CHARGE,
-                Charge {
-                    spell: spell_id,
-                    chargeable: numbers.cast_ms > 0 && !shape.channel,
-                    let_go: false,
-                    guid: aimed_at.unwrap_or(0),
+                    dest: benilla_assets::coords::bevy_to_wow(spot),
+                    trace: None,
                 },
-            );
-            set_var(
-                BOLT_CAST,
-                BoltCast {
-                    spell: spell_id,
-                    release_at: now + numbers.cast_ms as f32 / 1000.0,
-                    cost: numbers.cost,
-                    power_type: numbers.power_type,
-                    cooldown_ms: numbers.cooldown_ms,
-                    speed: bolt_speed(numbers.speed),
-                    reach: bolt_reach(numbers.range),
+                // A helpful spell names the caster outright; a spell with no target names nobody.
+                _ => ClientCommand::CastSpell {
+                    spell_id,
+                    target: match choice {
+                        Target::Unit(guid) => Some(guid),
+                        _ => self_guid.0.filter(|_| kind == Kind::Help),
+                    },
+                    trace: None,
                 },
-            );
-            info!(
-                "souls cast: slot {} spell {spell_id} as a bolt, {} ms",
-                slots.selected, numbers.cast_ms
-            );
-            return;
+            });
         }
-    };
-    info!(
-        "souls cast: slot {} spell {spell_id} ({kind:?})",
-        slots.selected
-    );
-    send(command);
-    // The body plays the ER cast motion the spell's kind and shape call for.
-    if let Some(shape) = bolt_data.shape(spell_id) {
-        let cast_ms = bolt_data
-            .numbers(store, spell_id)
-            .map_or(0, |numbers| numbers.cast_ms);
-        let mut er_cast = ErCast::new(spell_id, er_cast_clip(kind, shape), now, cast_ms);
-        er_cast.stock = true;
-        er_cast.auto = cast_ms == 0 && !shape.channel;
-        set_var(ER_CAST, er_cast);
+        info!(
+            "souls cast: slot {} spell {spell_id} ({kind:?}), {cast_ms} ms, {}",
+            slots.selected,
+            if loosed.is_some() {
+                "loosed here"
+            } else {
+                "stock"
+            }
+        );
+        cast = cast_action::begin(
+            motion_for(kind, shape.unwrap_or_default()),
+            loosed.unwrap_or_else(|| mode_of(false, cast_ms, channel_spell)),
+            spell_id,
+            cast_ms as f32 / 1000.0,
+            config.live_number("cast_start_speed", 1.0),
+            Some(&cast),
+            now,
+        );
+        cast.stock = loosed.is_none();
     }
+
+    // The body's cast goes on, and says when the spell leaves.
+    let held = match cast.mode {
+        Mode::Tap => var(HEAVY_HELD, false),
+        Mode::Wand => var(WAND_HELD, false),
+        Mode::Channel => channel == cast.spell || !cast.seen,
+        Mode::Whole | Mode::Instant => false,
+    };
+    let mut leaves = None;
+    loop {
+        match cast.step(held, now) {
+            Step::Enter(_) => {}
+            Step::Leave { share, hold } => leaves = Some((share, hold)),
+            Step::Wait | Step::Done => break,
+        }
+    }
+    if let Some((share, hold)) = leaves.filter(|_| bolt_cast.spell != 0 && !cast.stock) {
+        let spell = bolt_cast.spell;
+        let power = store.0.unit_power(bolt_cast.power_type).unwrap_or(0);
+        if power < bolt_cast.cost {
+            // Drained meanwhile: nothing leaves.
+            let edge = bolts::SpellBoltEdge::Cancel;
+            bolts::spell_bolt_edge(&mut commands, entity, spell, edge);
+            let why = bolts::CastRefusal::NoPower(u32::from(bolt_cast.power_type));
+            bolts::show_cast_refusal(&mut commands, why);
+            souls.refused_until = now + REFUSAL_FLASH_SECONDS;
+            info!("souls cast: spell {spell} came to nothing: not enough power");
+        } else {
+            let edge = bolts::SpellBoltEdge::Release;
+            bolts::spell_bolt_edge(&mut commands, entity, spell, edge);
+            let unit = units
+                .iter()
+                .find(|(_, guid, ..)| bolt_cast.guid != 0 && guid.0 == bolt_cast.guid)
+                .map(|(unit, .., at)| (unit, at.translation()));
+            // The Elden Ring spell it flies as: the one whose motion plays.
+            let er_spell = super::er_fx::spell_of_clip(clip_id(cast.file, 0));
+            let to = goes(bolt_cast.kind, unit.is_some());
+            let token = if to == Goes::Aim {
+                // Along the camera's line, from where it passes the chest, to the first scenery on
+                // it or the end of the reach.
+                let chest = player.pos + Vec3::Y * CHEST_YARDS;
+                let (from, dir) = match cam {
+                    Some(cam) => {
+                        let (origin, dir) = (cam.translation(), *cam.forward());
+                        (origin + dir * (chest - origin).dot(dir).max(0.0), dir)
+                    }
+                    None => (chest, super::ranged::yaw_dir(player.facing())),
+                };
+                let far = from + dir * bolt_cast.reach;
+                let toward = scenery.first_hit(from, far, 0.05, 0.0).unwrap_or(far);
+                let token = super::ranged::claim_arrow(bolts::Arrow {
+                    born: now,
+                    toward,
+                    speed: bolt_cast.speed,
+                    gravity: 0.0,
+                    reach: bolt_cast.reach,
+                    impact: spell,
+                    sticks: false,
+                    ..default()
+                });
+                let aim = bolts::ArrowAim::Point(toward);
+                super::er_fx::fly_bolt(er_spell, aim, token, bolt_cast.speed, 0.0);
+                bolts::fly_spell_bolt(&mut commands, entity, spell, aim, bolt_cast.speed, token);
+                with_var::<Vec<SpellBolt>, _>(BOLTS, |list| {
+                    list.push(SpellBolt { token, spell });
+                    while list.len() > bolts::ARROW_SLOTS as usize {
+                        list.remove(0);
+                    }
+                });
+                token
+            } else {
+                let count = var(AIMED_COUNT, 0_u32).wrapping_add(1);
+                set_var(AIMED_COUNT, count);
+                AIMED_TOKEN_BASE | (count & 0x00FF_FFFF)
+            };
+            with_var::<Vec<Ready>, _>(READY, |list| {
+                list.retain(|ready| ready.spell != spell && ready.at > now);
+                if bolt_cast.cooldown_ms > 0 {
+                    list.push(Ready {
+                        spell,
+                        at: now + bolt_cast.cooldown_ms as f32 / 1000.0,
+                    });
+                }
+            });
+            say(free_line(&bolt_cast, token, share, hold));
+            match (to, unit) {
+                (Goes::Unit, Some((unit, feet))) => {
+                    // Its Elden Ring spell's bullet rides the bolt, whose own model then flies
+                    // unseen; the hit is named as it arrives.
+                    let aim = bolts::ArrowAim::Unit(unit);
+                    super::er_fx::fly_bolt(er_spell, aim, 0, bolt_cast.speed, 0.0);
+                    bolts::fly_spell_bolt(
+                        &mut commands,
+                        entity,
+                        spell,
+                        aim,
+                        bolt_cast.speed,
+                        spell,
+                    );
+                    let flight = feet.distance(player.pos) / bolt_cast.speed.max(1.0);
+                    with_var::<Vec<DueHit>, _>(DUE_HITS, |list| {
+                        list.push(DueHit {
+                            token,
+                            spell,
+                            guid: bolt_cast.guid,
+                            due: now + flight,
+                        });
+                        while list.len() > bolts::ARROW_SLOTS as usize {
+                            list.remove(0);
+                        }
+                    });
+                }
+                (Goes::Friend, _) => {
+                    // A friend gone meanwhile leaves it to the caster.
+                    let guid = unit.map(|_| bolt_cast.guid).or(self_guid.0).unwrap_or(0);
+                    say(format!("HIT\t{token}\t{guid}"));
+                }
+                (Goes::Spot, _) => {
+                    let [x, y, z] = benilla_assets::coords::bevy_to_wow(bolt_cast.spot);
+                    say(format!("LAND\t{token}\t{x:.2}\t{y:.2}\t{z:.2}"));
+                }
+                _ => {}
+            }
+            info!("souls cast: spell {spell} left: {to:?}, share {share}, held {hold}");
+        }
+        bolt_cast = BoltCast::default();
+    }
+    set_var(BOLT_CAST, bolt_cast);
+    set_var(cast_action::CAST, cast);
+    set_var(
+        FORCE_WALK,
+        (holding || pressed || winds(&cast)) && walkcast(),
+    );
 }
 
 #[cfg(test)]
@@ -1388,177 +1216,115 @@ mod tests {
             cost: 30,
             ..Default::default()
         };
-        assert_eq!(bolt_refusal(&numbers, 30, 5.0, 0.0, 0.0), None);
+        assert_eq!(bolt_refusal(&numbers, 30, 5.0, 0.0), None);
         assert_eq!(
-            bolt_refusal(&numbers, 29, 5.0, 0.0, 0.0),
+            bolt_refusal(&numbers, 29, 5.0, 0.0),
             Some("not enough power")
         );
-        assert_eq!(
-            bolt_refusal(&numbers, 30, 5.0, 6.0, 0.0),
-            Some("on cooldown")
-        );
-        assert_eq!(
-            bolt_refusal(&numbers, 30, 5.0, 0.0, 5.5),
-            Some("on the global cooldown")
-        );
+        assert_eq!(bolt_refusal(&numbers, 30, 5.0, 6.0), Some("on cooldown"));
     }
 
     #[test]
-    fn er_cast_clips_follow_the_spells_kind_and_shape() {
+    fn cast_motions_follow_the_spells_kind_and_shape() {
+        use super::super::cast_motion::{
+            BLESSING, COMETSHARD, COMET_AZUR, FLAME_SLING, HEAL, LIGHTNING_SPEAR, WRATH_OF_GOLD,
+        };
         use bolts::SpellCastShape as Shape;
         let school = |school| Shape {
             school,
             ..Shape::default()
         };
-        assert_eq!(er_cast_clip(Kind::Harm, school(4)), ER_PEBBLE);
-        assert_eq!(er_cast_clip(Kind::Harm, school(6)), ER_PEBBLE);
-        assert_eq!(er_cast_clip(Kind::Harm, school(2)), ER_FLAME_SLING);
-        assert_eq!(er_cast_clip(Kind::Harm, school(3)), ER_LIGHTNING_SPEAR);
-        assert_eq!(er_cast_clip(Kind::Harm, school(1)), ER_LIGHTNING_SPEAR);
         let channel = Shape {
             channel: true,
             ..school(6)
         };
-        assert_eq!(er_cast_clip(Kind::Harm, channel), ER_COMET_AZUR);
         let around = Shape {
             around_caster: true,
             ..school(4)
         };
-        assert_eq!(er_cast_clip(Kind::NoTarget, around), ER_WRATH_OF_GOLD);
-        assert_eq!(er_cast_clip(Kind::Ground, school(4)), ER_COMETSHARD);
         let heal = Shape {
             heals: true,
             ..school(1)
         };
-        assert_eq!(er_cast_clip(Kind::Help, heal), ER_HEAL);
-        assert_eq!(er_cast_clip(Kind::Help, school(1)), ER_BLESSING);
-        assert_eq!(er_cast_clip(Kind::NoTarget, school(6)), ER_BLESSING);
+        for (kind, shape, motion) in [
+            (Kind::Harm, school(4), PEBBLE),
+            (Kind::Harm, school(6), PEBBLE),
+            (Kind::Harm, school(2), FLAME_SLING),
+            (Kind::Harm, school(3), LIGHTNING_SPEAR),
+            (Kind::Harm, school(1), LIGHTNING_SPEAR),
+            (Kind::Harm, channel, COMET_AZUR),
+            (Kind::NoTarget, around, WRATH_OF_GOLD),
+            (Kind::Ground, school(4), COMETSHARD),
+            (Kind::Help, heal, HEAL),
+            (Kind::Help, school(1), BLESSING),
+            (Kind::NoTarget, school(6), BLESSING),
+        ] {
+            assert_eq!(*motion_for(kind, shape), motion, "{kind:?} {shape:?}");
+        }
     }
 
     #[test]
-    fn an_er_cast_winds_up_over_the_cast_time_holds_then_follows_through() {
-        // Pebble: release 12, end 22. A 2.5 s cast plays the wind-up at ER's pace and holds.
-        let cast = ErCast::new(116, ER_PEBBLE, 10.0, 2500);
-        let (frame, weight) = cast.pose_at(10.2).unwrap();
-        assert!((frame - 6.0).abs() < 0.01 && weight > 0.99);
-        assert_eq!(cast.pose_at(12.4).unwrap().0, 12.0);
-        // Released at 12.5: the follow-through at ER's pace, then a fade, then nothing.
-        let released = ErCast {
-            released: 12.5,
-            ..cast
-        };
-        assert!((released.pose_at(12.6).unwrap().0 - 15.0).abs() < 0.01);
-        let (end, fading) = released.pose_at(12.5 + 12.0 / 30.0).unwrap();
-        assert_eq!(end, 22.0);
-        assert!(fading < 1.0);
-        assert!(released.pose_at(15.0).is_none());
-        // A 1 s cast reaches the release within it.
-        let quick = ErCast::new(116, ER_PEBBLE, 0.0, 1000);
-        assert_eq!(quick.pose_at(1.0).unwrap().0, 12.0);
-        // An instant releases itself after the shortest wind-up.
-        let instant = ErCast {
-            auto: true,
-            ..ErCast::new(2136, ER_FLAME_SLING, 0.0, 0)
-        };
-        assert_eq!(instant.pose_at(ER_MIN_WINDUP_SECONDS).unwrap().0, 46.0);
-        assert!((instant.pose_at(ER_MIN_WINDUP_SECONDS + 0.5).unwrap().0 - 61.0).abs() < 0.01);
-        assert!(ErCast::default().pose_at(1.0).is_none());
-    }
-
-    #[test]
-    fn a_stock_er_cast_releases_when_the_servers_cast_ends() {
-        let mut cast = ErCast {
-            stock: true,
-            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
-        };
-        follow_stock_cast(&mut cast, false, 0.5);
-        assert!(cast.released < 0.0 && !cast.seen);
-        follow_stock_cast(&mut cast, true, 0.6);
-        assert!(cast.seen);
-        follow_stock_cast(&mut cast, false, 2.6);
-        assert_eq!(cast.released, 2.6);
-        // Never started by the server: no motion.
-        let mut refused = ErCast {
-            stock: true,
-            ..ErCast::new(116, ER_PEBBLE, 0.0, 2500)
-        };
-        follow_stock_cast(&mut refused, false, ER_STOCK_START_SECONDS + 0.1);
-        assert_eq!(refused, ErCast::default());
-    }
-
-    #[test]
-    fn a_held_heavy_charges_past_the_cast_time_as_in_elden_ring() {
-        let fresh = Charge {
+    fn a_cast_ends_or_looses() {
+        // The catalyst in hand, not mounted, alive, not broken, no roll: it goes on.
+        assert!(!cast_ends(true, false, true, false, false));
+        assert!(cast_ends(false, false, true, false, false), "put away");
+        assert!(cast_ends(true, true, true, false, false), "mounted");
+        assert!(cast_ends(true, false, false, false, false), "dead");
+        assert!(cast_ends(true, false, true, true, false), "staggered");
+        assert!(cast_ends(true, false, true, false, true), "rolled");
+        // Its target gone when it leaves, a bolt flies along the aim; a heal is the caster's.
+        assert_eq!(goes(Kind::Harm, true), Goes::Unit);
+        assert_eq!(goes(Kind::Harm, false), Goes::Aim);
+        assert_eq!(goes(Kind::Help, false), Goes::Friend);
+        assert_eq!(goes(Kind::Ground, false), Goes::Spot);
+        let frostbolt = BoltCast {
             spell: 116,
-            chargeable: true,
-            ..Charge::default()
-        };
-        // Held through: winds up, charges, then looses charged at the full charge.
-        let mut held = fresh;
-        assert_eq!(charge_step(&mut held, true, 1.0, 2.5), None);
-        assert_eq!(charge_step(&mut held, true, 2.6, 2.5), None);
-        assert_eq!(
-            charge_step(&mut held, true, 2.5 + CHARGE_SECONDS, 2.5),
-            Some(true)
-        );
-        // Let go during the charge: looses uncharged at once.
-        let mut short = fresh;
-        assert_eq!(charge_step(&mut short, true, 2.6, 2.5), None);
-        assert_eq!(charge_step(&mut short, false, 2.8, 2.5), Some(false));
-        // Let go during the cast time and pressed again: no charge, it looses at the cast's end.
-        let mut tapped = fresh;
-        assert_eq!(charge_step(&mut tapped, false, 0.5, 2.5), None);
-        assert_eq!(charge_step(&mut tapped, true, 2.5, 2.5), Some(false));
-        // An instant or a channel never charges.
-        let mut instant = Charge {
-            chargeable: false,
-            ..fresh
-        };
-        assert_eq!(charge_step(&mut instant, true, 0.0, 0.0), Some(false));
-    }
-
-    #[test]
-    fn a_cast_from_the_bar_plays_an_er_motion() {
-        let bolt = bolts::SpellCastShape {
-            school: 4,
-            ..Default::default()
-        };
-        let cast = default_er_cast(116, bolt, true, 2500, 3.0);
-        assert_eq!(cast.clip, ER_PEBBLE.id);
-        assert!(cast.stock && !cast.auto && cast.windup == 2.5 && cast.released < 0.0);
-        // An instant's GO: it plays out on its own.
-        let fire = bolts::SpellCastShape {
-            school: 2,
-            ..Default::default()
-        };
-        let instant = default_er_cast(2136, fire, false, 0, 3.0);
-        assert_eq!(instant.clip, ER_FLAME_SLING.id);
-        assert!(instant.stock && instant.auto && instant.windup == 0.0);
-        // A heal takes the heal motion; a channel's GO waits for the channel to end.
-        let heal = bolts::SpellCastShape {
-            heals: true,
-            ..Default::default()
+            cost: 30,
+            ..BoltCast::default()
         };
         assert_eq!(
-            default_er_cast(2061, heal, true, 1500, 0.0).clip,
-            ER_HEAL.id
+            free_line(&frostbolt, 7, 350, 0),
+            "FREE\t116\t7\t30\t0\t0\t350\t0"
         );
-        let channel = bolts::SpellCastShape {
-            channel: true,
-            ..bolt
-        };
-        assert!(!default_er_cast(5143, channel, false, 0, 0.0).auto);
+        // What this client looses: taps, harmful cast times, and a harmful spell at nobody.
+        let at_unit = |kind, tappable, ms| route(kind, tappable, false, ms, false);
+        assert_eq!(at_unit(Kind::Harm, true, 3000), Some(Mode::Tap));
+        assert_eq!(at_unit(Kind::Help, true, 1500), Some(Mode::Tap));
+        assert_eq!(at_unit(Kind::Ground, true, 2000), Some(Mode::Tap));
+        assert_eq!(at_unit(Kind::Harm, false, 1500), Some(Mode::Whole));
+        assert_eq!(route(Kind::Harm, true, false, 0, true), Some(Mode::Instant));
+        assert_eq!(route(Kind::Harm, false, true, 0, true), Some(Mode::Instant));
+        // The stock casts.
+        assert_eq!(at_unit(Kind::Harm, true, 0), None, "an instant at a unit");
+        assert_eq!(route(Kind::Harm, false, true, 0, false), None, "a channel");
+        assert_eq!(at_unit(Kind::Help, false, 10_000), None, "a resurrection");
+        assert_eq!(at_unit(Kind::NoTarget, true, 3000), None);
     }
 
     #[test]
     fn the_bake_holds_every_er_cast_clip() {
+        use super::super::cast_motion::{Loop, MOTIONS};
         let script = include_str!("../../../scripts/er-skill-arts.py");
-        for clip in ER_CAST_CLIPS {
-            let entry = format!("(\"a{}\", {})", clip.id / 1_000_000, clip.id % 1_000_000);
-            assert!(
-                script.contains(&entry),
-                "scripts/er-skill-arts.py does not bake {entry}"
-            );
+        for motion in MOTIONS {
+            let hold = match motion.hold {
+                Loop::Clip { anim, .. } | Loop::Sway { anim, .. } => anim,
+            };
+            let releases = motion.quick.iter().chain(&motion.charged);
+            for anim in [motion.start.0, hold]
+                .into_iter()
+                .chain(releases.map(|beat| beat.anim))
+            {
+                // A hold's entry, else a step's.
+                let file = motion.file;
+                let held = script.contains(&format!("({file}, {anim})"));
+                let step = [1, 2, 3, 10]
+                    .iter()
+                    .any(|step| script.contains(&format!("({file}, {step}): {anim}")));
+                assert!(
+                    held || step,
+                    "scripts/er-skill-arts.py bakes no a{file}_{anim:06}"
+                );
+            }
         }
     }
 

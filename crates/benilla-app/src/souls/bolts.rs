@@ -745,8 +745,6 @@ pub struct SpellBoltNumbers {
     pub cast_ms: u32,
     /// The spell's own (or its category's) cooldown, ms.
     pub cooldown_ms: u32,
-    /// The global cooldown it starts, ms.
-    pub gcd_ms: u32,
     /// Yards a second; 0 for a spell with no missile.
     pub speed: f32,
     /// The spell's longest range, yards.
@@ -787,7 +785,42 @@ impl SpellCastShape {
     }
 }
 
+/// Whether a spell may leave the hand early with a share of itself (a tap, owner 2026-12-12): it
+/// does damage or healing, at once or over time, takes no control of its target (a slow is no
+/// control) and is no channel.
+pub fn tappable(def: &benilla_formats::SpellDisplay) -> bool {
+    let mut does = false;
+    for (effect, aura) in def.effects.into_iter().zip(def.effect_apply_aura) {
+        match effect {
+            // SCHOOL_DAMAGE, HEALTH_LEECH, HEAL, HEAL_MAX_HEALTH, HEAL_PCT.
+            2 | 9 | 10 | 67 | 136 => does = true,
+            // APPLY_AURA, PERSISTENT_AREA_AURA, APPLY_AREA_AURA_PARTY.
+            6 | 27 | 35 => match aura {
+                // PERIODIC_DAMAGE, PERIODIC_HEAL, PERIODIC_LEECH, PERIODIC_DAMAGE_PERCENT.
+                3 | 8 | 53 | 89 => does = true,
+                // MOD_POSSESS, CONFUSE, CHARM, FEAR, STUN, PACIFY, ROOT, SILENCE, PACIFY_SILENCE.
+                2 | 5 | 6 | 7 | 12 | 25 | 26 | 27 | 60 => return false,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    does && !SpellCastShape::of(def).channel
+}
+
+/// Live-store name of how far the server pushed our cast back since the last frame, ms (`u32`):
+/// `spell::net` adds to it, the Souls cast takes it.
+pub const PUSHBACK_MS: &str = "spell.pushback_ms";
+
 impl SpellBoltData<'_> {
+    /// [`tappable`], of `spell_id`; `false` with no spell data.
+    pub fn tappable(&self, spell_id: u32) -> bool {
+        self.spells
+            .as_deref()
+            .and_then(|spells| spells.catalog.get(spell_id))
+            .is_some_and(tappable)
+    }
+
     /// Whether `spell_id` is cast by hand, so the body plays an Elden Ring cast motion for it
     /// (owner, 2026-12-10: "use ER animations for casting by default"): a magic school spell, not
     /// passive, not an ability (`Attributes` `0x10`), a trade spell (`0x20`), a next-swing
@@ -838,7 +871,6 @@ impl SpellBoltData<'_> {
             power_type: def.power_type as u8,
             cast_ms,
             cooldown_ms: def.recovery_ms.max(def.category_recovery_ms),
-            gcd_ms: def.start_recovery_ms,
             speed: def.speed.max(0.0),
             range: spells
                 .ranges
@@ -1120,7 +1152,7 @@ fn default_missile_spells(school: u32) -> &'static [u32] {
 
 /// Cast `shooter`'s wand for the Souls shot (owner, 2026-12-06: a wand's manual aim is
 /// unguided too, which the stock Shoot, a spell at a unit, cannot be): the wand's own cast
-/// clip plays and its own bolt flies at `aim`, `speed` yards a second, as [`fly_arrow`] flies
+/// clip plays (with `clip`; the Souls cast motion stands in for it) and its own bolt flies at `aim`, `speed` yards a second, as [`fly_arrow`] flies
 /// an arrow, with the same `token`. The look is the wand's `SpellVisual` row, the one the
 /// stock Shoot borrows; a bolt at a unit lands with Shoot's impact. The clip's id goes to
 /// [`WAND_CAST_ANIM`] for the cycle to watch. A wand with no visual row casts nothing seen.
@@ -1133,11 +1165,15 @@ pub fn fly_wand_bolt(
     speed: f32,
     token: u32,
     release_in: f32,
+    clip: bool,
 ) {
     use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
     commands.queue(move |world: &mut World| {
         let look = crate::creature_anim::spell_visual::ranged_look(world, shooter);
-        let cast = look.as_ref().and_then(|look| look.cast_anim);
+        let cast = look
+            .as_ref()
+            .and_then(|look| look.cast_anim)
+            .filter(|_| clip);
         crate::live::set_var(WAND_CAST_ANIM, cast.unwrap_or(0));
         // The launch, as the stock Shoot's cast kit rings it (ShootWandLaunchFire and its kin).
         if let Some(kit_sound) = look.as_ref().and_then(|look| look.cast_sound) {
@@ -1159,7 +1195,7 @@ pub fn fly_wand_bolt(
             });
         }
         let (targets, grounds) = aim_lists(aim);
-        let held = release_in > 0.0 && cast.is_some();
+        let held = release_in > 0.0;
         // Shoot's id resolves the impact kit through the wand's visual; an unguided flight's
         // token rides here instead, and the flight names the impact.
         let spell_id = if token == 0 { SPELL_WAND_SHOOT } else { token };
@@ -1609,6 +1645,38 @@ pub fn fly_loose_bolts(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spell.dbc's own effects and auras: what may be tapped, and what takes its whole cast.
+    #[test]
+    fn spells_that_tap() {
+        let spell = |effects: [u32; 3], auras: [u32; 3]| benilla_formats::SpellDisplay {
+            effects,
+            effect_apply_aura: auras,
+            ..Default::default()
+        };
+        for (name, effects, auras) in [
+            ("Frostbolt", [2, 6, 0], [0, 33, 0]),
+            ("Immolate", [2, 6, 0], [0, 3, 0]),
+            ("Vampiric Touch", [6, 0, 0], [3, 0, 0]),
+            ("Flash Heal", [10, 0, 0], [0, 0, 0]),
+            ("Flamestrike", [2, 27, 0], [0, 3, 0]),
+        ] {
+            assert!(tappable(&spell(effects, auras)), "{name}");
+        }
+        for (name, effects, auras) in [
+            ("Entangling Roots", [6, 6, 0], [26, 3, 0]),
+            ("Polymorph", [6, 0, 0], [5, 0, 0]),
+            ("Fear", [6, 0, 0], [7, 0, 0]),
+            ("Resurrection", [18, 0, 0], [0, 0, 0]),
+        ] {
+            assert!(!tappable(&spell(effects, auras)), "{name}");
+        }
+        let missiles = benilla_formats::SpellDisplay {
+            attributes_ex: 0x4,
+            ..spell([2, 0, 0], [0, 0, 0])
+        };
+        assert!(!tappable(&missiles), "a channel");
+    }
 
     #[test]
     fn arcane_listed_and_instant_spells_home_the_rest_fly_straight() {
