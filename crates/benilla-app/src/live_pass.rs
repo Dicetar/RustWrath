@@ -27,8 +27,8 @@
 //! The passes run in every build, `play` and release included: a system added here is game code,
 //! not a development aid. An empty pass costs one exclusive step a frame.
 
-use bevy::prelude::*;
 use benilla_world::schedule::WorldStage;
+use bevy::prelude::*;
 
 #[allow(unused_imports)]
 use crate::live;
@@ -105,7 +105,11 @@ mod tests {
                 .iter()
                 .count()
         }
-        assert_eq!(count_in(&app, Update), 4, "feed, before/after control, drain");
+        assert_eq!(
+            count_in(&app, Update),
+            4,
+            "feed, before/after control, drain"
+        );
         assert_eq!(count_in(&app, PostUpdate), 1, "post-update");
 
         app.init_resource::<Runs>();

@@ -332,7 +332,11 @@ pub(super) fn natural_length(fx: u32) -> Option<f32> {
     benilla_app::live::with_var(ENGINE, |en: &mut Engine| {
         let tree = en.lib.as_ref()?.fxrs.get(&fx)?.clone();
         let len = tree_length(&tree.root, 0.0);
-        Some(if len > 0.0 { len.min(10.0) } else { LOOSE_SECONDS })
+        Some(if len > 0.0 {
+            len.min(10.0)
+        } else {
+            LOOSE_SECONDS
+        })
     })
 }
 
@@ -421,8 +425,16 @@ fn node_frame(config: Option<&Config>, parent: (Vec3, Mat3), age: f32, seed: u32
         let mut turn = Vec3::new(t.f1(3, 0.0), t.f1(4, 0.0), t.f1(5, 0.0));
         if t.ty == RANDOM_TRANSFORM {
             let r = |i: u32| fxr::hash01(seed, i) * 2.0 - 1.0;
-            offset += Vec3::new(t.f1(6, 0.0) * r(1), t.f1(7, 0.0) * r(2), t.f1(8, 0.0) * r(3));
-            turn += Vec3::new(t.f1(9, 0.0) * r(4), t.f1(10, 0.0) * r(5), t.f1(11, 0.0) * r(6));
+            offset += Vec3::new(
+                t.f1(6, 0.0) * r(1),
+                t.f1(7, 0.0) * r(2),
+                t.f1(8, 0.0) * r(3),
+            );
+            turn += Vec3::new(
+                t.f1(9, 0.0) * r(4),
+                t.f1(10, 0.0) * r(5),
+                t.f1(11, 0.0) * r(6),
+            );
         }
         pos += rot * offset * YARDS_PER_METRE;
         rot *= euler_zxy(turn);
@@ -433,10 +445,12 @@ fn node_frame(config: Option<&Config>, parent: (Vec3, Mat3), age: f32, seed: u32
     }
     if let Some(a) = config.action(NODE_ACCELERATION) {
         let speed = a.value("speedZ", 0.0, c, 0.0);
-        let acc = a.value("accelerationZ", age, c, 0.0) * a.value("accelerationMultiplierZ", age, c, 1.0);
+        let acc =
+            a.value("accelerationZ", age, c, 0.0) * a.value("accelerationMultiplierZ", age, c, 1.0);
         let acc_y = a.value("accelerationY", age, c, 0.0);
         let along = speed * age + 0.5 * acc * age * age;
-        pos += rot * Vec3::Z * along * YARDS_PER_METRE + Vec3::Y * 0.5 * acc_y * age * age * YARDS_PER_METRE;
+        pos += rot * Vec3::Z * along * YARDS_PER_METRE
+            + Vec3::Y * 0.5 * acc_y * age * age * YARDS_PER_METRE;
     }
     if let Some(a) = config.action(NODE_SPIN) {
         let s = |n: &str, m: &str| a.value(n, age, c, 0.0) * a.value(m, age, c, 1.0) * age;
@@ -460,7 +474,11 @@ fn shape_point(shape: Option<&Action>, emitter_age: f32, seed: u32, rot: Mat3) -
     let Some(shape) = shape else {
         return (Vec3::ZERO, Vec3::Z);
     };
-    let direction = if shape.ty == 403 { 0 } else { shape.int("direction", 0) };
+    let direction = if shape.ty == 403 {
+        0
+    } else {
+        shape.int("direction", 0)
+    };
     let (local, own) = match shape.ty {
         401 => {
             let radius = shape.value("radius", emitter_age, c, 0.0);
@@ -475,7 +493,9 @@ fn shape_point(shape: Option<&Action>, emitter_age: f32, seed: u32, rot: Mat3) -
         }
         403 => {
             let radius = shape.value("radius", emitter_age, c, 0.0);
-            let v = Vec3::new(rs(1), rs(2), rs(3)).try_normalize().unwrap_or(Vec3::Y);
+            let v = Vec3::new(rs(1), rs(2), rs(3))
+                .try_normalize()
+                .unwrap_or(Vec3::Y);
             let inside = shape.int("emitInside", 1) != 0;
             let d = if inside { r(4).cbrt() } else { 1.0 };
             (v * radius * d, v)
@@ -496,10 +516,16 @@ fn shape_point(shape: Option<&Action>, emitter_age: f32, seed: u32, rot: Mat3) -
             let along = rs(3) * height * 0.5;
             if shape.int("yAxis", 1) != 0 {
                 let p = Vec3::new(a.cos() * d, along, a.sin() * d);
-                (p, Vec3::new(p.x, 0.0, p.z).try_normalize().unwrap_or(Vec3::Z))
+                (
+                    p,
+                    Vec3::new(p.x, 0.0, p.z).try_normalize().unwrap_or(Vec3::Z),
+                )
             } else {
                 let p = Vec3::new(a.cos() * d, a.sin() * d, along);
-                (p, Vec3::new(p.x, p.y, 0.0).try_normalize().unwrap_or(Vec3::Z))
+                (
+                    p,
+                    Vec3::new(p.x, p.y, 0.0).try_normalize().unwrap_or(Vec3::Z),
+                )
             }
         }
         _ => (Vec3::ZERO, Vec3::Z),
@@ -552,7 +578,10 @@ fn spread(spread: Option<&Action>, dir: Vec3, emitter_age: f32, seed: u32) -> Ve
 /// Make one particle of `config` in slot `si`.
 fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32, n: u32) {
     let slot = &inst.slots[si];
-    let seed = mix(inst.seed, ((si as u32) << 16) | ((slot.emitted as u32) & 0xffff) | (n << 24));
+    let seed = mix(
+        inst.seed,
+        ((si as u32) << 16) | ((slot.emitted as u32) & 0xffff) | (n << 24),
+    );
     let c = ctx(seed);
     let shape = config.any(&SHAPES);
     let (local, way) = shape_point(shape, emitter_age, seed, slot.rot);
@@ -567,8 +596,16 @@ fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32, 
         Some(m) => {
             let x = m.value("scaleX", emitter_age, c, 1.0);
             let uniform = m.int("uniformScale", 0) != 0;
-            let y = if uniform { x } else { m.value("scaleY", emitter_age, c, 1.0) };
-            let z = if uniform { x } else { m.value("scaleZ", emitter_age, c, 1.0) };
+            let y = if uniform {
+                x
+            } else {
+                m.value("scaleY", emitter_age, c, 1.0)
+            };
+            let z = if uniform {
+                x
+            } else {
+                m.value("scaleZ", emitter_age, c, 1.0)
+            };
             (
                 Vec3::new(x, y, z),
                 m.vector("color", emitter_age, c, [1.0; 4]),
@@ -674,16 +711,23 @@ fn walk(
 }
 
 fn emit(inst: &mut Inst, config: &Config, si: usize, t: f32, age: f32) {
-    if config.any(&APPEARANCES).is_none() || config.action(POINT_LIGHT).is_some_and(|_| {
-        config.any(&APPEARANCES[..5]).is_none()
-    }) {
+    if config.any(&APPEARANCES).is_none()
+        || config
+            .action(POINT_LIGHT)
+            .is_some_and(|_| config.any(&APPEARANCES[..5]).is_none())
+    {
         return;
     }
     if inst.particles.len() >= MAX_PARTICLES_PER_INSTANCE {
         return;
     }
     let c = ctx(mix(inst.seed, si as u32));
-    let live = |inst: &Inst| inst.particles.iter().filter(|p| p.slot as usize == si).count() as i32;
+    let live = |inst: &Inst| {
+        inst.particles
+            .iter()
+            .filter(|p| p.slot as usize == si)
+            .count() as i32
+    };
     if let Some(e) = config.action(PERIODIC) {
         let interval = e.value("interval", age, c, 1.0).max(1.0 / 120.0);
         let per = e.value("perEmission", age, c, 1.0).round().max(0.0) as i32;
@@ -782,7 +826,8 @@ fn move_particles(inst: &mut Inst, configs: &[Option<&Config>], t: f32, dt: f32)
         }
     }
     let now = t;
-    inst.particles.retain(|p| now - p.born < p.life + tracer_tail(configs, p));
+    inst.particles
+        .retain(|p| now - p.born < p.life + tracer_tail(configs, p));
 }
 
 /// A tracer's particle stays while its trail fades.
@@ -863,7 +908,10 @@ pub(super) fn step(
     };
     // New sources start instances; known ones move; gone ones end.
     for inst in en.instances.iter_mut() {
-        match sources.iter().find(|s| s.key == inst.key && s.fx == inst.fx) {
+        match sources
+            .iter()
+            .find(|s| s.key == inst.key && s.fx == inst.fx)
+        {
             Some(s) => {
                 inst.pos = s.pos;
                 if s.basis != Mat3::ZERO {
@@ -915,7 +963,15 @@ pub(super) fn step(
         }
         let mut index = 0;
         let end = f32::INFINITY;
-        walk(inst, &tree.root, (inst.pos, inst.basis), inst.born, end, &mut index, t);
+        walk(
+            inst,
+            &tree.root,
+            (inst.pos, inst.basis),
+            inst.born,
+            end,
+            &mut index,
+            t,
+        );
         let mut configs = Vec::new();
         configs_in_order(&tree.root, &mut configs);
         move_particles(inst, &configs, t, dt);
@@ -930,8 +986,8 @@ pub(super) fn step(
         i += 1;
     }
     en.instances.retain(|inst| {
-        let done_emitting = inst.ended.is_some_and(|e| t > e)
-            || (inst.length > 0.0 && t - inst.born > inst.length);
+        let done_emitting =
+            inst.ended.is_some_and(|e| t > e) || (inst.length > 0.0 && t - inst.born > inst.length);
         !(done_emitting && inst.particles.is_empty())
     });
     benilla_app::live::set_var(ENGINE, en);
@@ -1028,7 +1084,14 @@ struct Material {
     mask_only: f32,
 }
 
-fn vertex(pos: Vec3, uv0: [f32; 2], uv1: [f32; 2], uv2: [f32; 2], color: [f32; 4], m: Material) -> ErFxVertex {
+fn vertex(
+    pos: Vec3,
+    uv0: [f32; 2],
+    uv1: [f32; 2],
+    uv2: [f32; 2],
+    color: [f32; 4],
+    m: Material,
+) -> ErFxVertex {
     ErFxVertex {
         pos: pos.to_array(),
         uv0,
@@ -1060,7 +1123,12 @@ fn sheet(columns: i32, frames: i32, index: f32) -> [f32; 4] {
     let i = (index.floor() as i32).rem_euclid(frames);
     let (cx, cy) = (i % columns, i / columns);
     let (w, h) = (1.0 / columns as f32, 1.0 / rows as f32);
-    [cx as f32 * w, cy as f32 * h, (cx + 1) as f32 * w, (cy + 1) as f32 * h]
+    [
+        cx as f32 * w,
+        cy as f32 * h,
+        (cx + 1) as f32 * w,
+        (cy + 1) as f32 * h,
+    ]
 }
 
 /// The quad's axes for OrientationMode `mode`: (right, up), each unit.
@@ -1202,7 +1270,11 @@ pub(super) fn draw(
                         }
                         let frame_index = app.value("frameIndex", age, c, 0.0)
                             + app.value("frameIndexOffset", age, c, 0.0);
-                        let uv = sheet(app.int("columns", 1), app.int("totalFrames", 1), frame_index);
+                        let uv = sheet(
+                            app.int("columns", 1),
+                            app.int("totalFrames", 1),
+                            frame_index,
+                        );
                         let (t0, t1, t2, layer_w) = if multi {
                             (
                                 tex(app.int("layer1", 0)),
@@ -1234,9 +1306,19 @@ pub(super) fn draw(
                         let m = Material {
                             add: blend_of(app, c),
                             soft: 0.0,
-                            layer1: if layer_w && t1 != AssetId::default() { 1.0 } else { 0.0 },
-                            layer2: if layer_w && t2 != AssetId::default() { 1.0 } else { 0.0 },
-                            clip: app.value("alphaFadeThreshold", age, c, 0.0).clamp(0.0, 0.99),
+                            layer1: if layer_w && t1 != AssetId::default() {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            layer2: if layer_w && t2 != AssetId::default() {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                            clip: app
+                                .value("alphaFadeThreshold", age, c, 0.0)
+                                .clamp(0.0, 0.99),
                             mask_only: 0.0,
                         };
                         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
@@ -1244,7 +1326,8 @@ pub(super) fn draw(
                         for (k, (sx, sy)) in corners.into_iter().enumerate() {
                             let u01 = (sx + 1.0) * 0.5;
                             let v01 = 1.0 - (sy + 1.0) * 0.5;
-                            let uv0 = [uv[0] + (uv[2] - uv[0]) * u01, uv[1] + (uv[3] - uv[1]) * v01];
+                            let uv0 =
+                                [uv[0] + (uv[2] - uv[0]) * u01, uv[1] + (uv[3] - uv[1]) * v01];
                             verts[k] = vertex(
                                 center + right * sx * w + up * sy * h,
                                 uv0,
@@ -1305,7 +1388,9 @@ pub(super) fn draw(
                         let color = base_color(app);
                         let m = Material {
                             add: blend_of(app, c),
-                            clip: app.value("alphaFadeThreshold", age, c, 0.0).clamp(0.0, 0.99),
+                            clip: app
+                                .value("alphaFadeThreshold", age, c, 0.0)
+                                .clamp(0.0, 0.99),
                             ..default()
                         };
                         let n = p.trail.len();

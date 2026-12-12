@@ -9,11 +9,11 @@ use benilla_formats::ParticleEmitterDef;
 use bevy::prelude::*;
 
 pub mod buffer;
-pub mod er_lane;
 mod depthdump;
 mod dumps;
 pub(crate) mod emit;
 mod emitdump;
+pub mod er_lane;
 mod model;
 mod quads;
 pub mod render;

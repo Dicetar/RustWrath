@@ -22,6 +22,7 @@ use std::collections::HashMap;
 use anyhow::{bail, Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
+use crate::characters::class_donor;
 use crate::dbc::{field_count, loc_str, parse, u32_at};
 use crate::Chain;
 
@@ -413,14 +414,19 @@ impl SkillLineCatalog {
     /// race and a class: of the spell's rows whose masks admit them ([`masks_admit`]) on a line
     /// with a `SkillRaceClassInfo` row admitting them (`0x6ddbf4`), the later in file order, as
     /// each new node goes to its slot's head (`0x6ddbe0`). Every caller passes a unit's own race and
-    /// class (`UNIT_FIELD_BYTES_0` `+0x78`, `+0x79`).
+    /// class (`UNIT_FIELD_BYTES_0` `+0x78`, `+0x79`). A pair stock lacks reads its donor's row when
+    /// it has none of its own ([`class_donor`]).
     pub fn ability(&self, spell_id: u32, race: u8, class: u8) -> Option<&SlaInfo> {
-        self.sla_rows.get(&spell_id)?.iter().rev().find_map(|r| {
-            let admitted = r.any
-                || (masks_admit(race, class, r)
-                    && self.srci_row(r.info.skill_id, race, class).is_some());
-            admitted.then_some(&r.info)
-        })
+        let rows = self.sla_rows.get(&spell_id)?;
+        let admitted = |race: u8| {
+            rows.iter().rev().find_map(|r| {
+                let admitted = r.any
+                    || (masks_admit(race, class, r)
+                        && self.srci_row(r.info.skill_id, race, class).is_some());
+                admitted.then_some(&r.info)
+            })
+        };
+        admitted(race).or_else(|| admitted(class_donor(race, class)?))
     }
 
     /// The skill line of [`Self::ability`].
@@ -592,19 +598,23 @@ impl SkillLineCatalog {
         }
     }
 
-    /// The first row of `line_id` admitting `race`/`class`; a zero mask admits all.
+    /// The first row of `line_id` admitting `race`/`class`; a zero mask admits all. A pair stock
+    /// lacks falls back to its donor's row ([`class_donor`]), for the weapons its class learns on
+    /// some races only.
     fn srci_row(&self, line_id: u32, race: u8, class: u8) -> Option<&SrciRow> {
         if !(1..=32).contains(&race) || !(1..=32).contains(&class) {
             return None;
         }
-        let race_bit = 1u32 << (race - 1);
+        let rows = self.race_class.get(&line_id)?;
         let class_bit = 1u32 << (class - 1);
-        self.race_class.get(&line_id).and_then(|rows| {
+        let admitting = |race: u8| {
+            let race_bit = 1u32 << (race - 1);
             rows.iter().find(|r| {
                 (r.race_mask == 0 || r.race_mask & race_bit != 0)
                     && (r.class_mask == 0 || r.class_mask & class_bit != 0)
             })
-        })
+        };
+        admitting(race).or_else(|| admitting(class_donor(race, class)?))
     }
 
     /// Whether `race`/`class` can unlearn `line_id`, the server's own gate (`SkillHandler.cpp`);

@@ -166,7 +166,11 @@ fn run_tail(world: &mut World, entity: Entity, tail: PrecastTail) {
         return;
     }
     crate::ui_loot::note_close_owed(
-        if moving { "precast end, moving" } else { "precast end at rest" },
+        if moving {
+            "precast end, moving"
+        } else {
+            "precast end at rest"
+        },
         world
             .get_resource::<crate::player::Player>()
             .map_or(0, |p| p.move_flags()),

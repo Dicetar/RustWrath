@@ -2135,7 +2135,13 @@ fn keep_lights(
             if wanted.len() >= MAX_LIGHTS {
                 break;
             }
-            wanted.push((u32::MAX - i as u32, 0, pos, color, strength.min(LIGHT_MAX_STRENGTH)));
+            wanted.push((
+                u32::MAX - i as u32,
+                0,
+                pos,
+                color,
+                strength.min(LIGHT_MAX_STRENGTH),
+            ));
         }
     }
     let mut kept = Vec::new();

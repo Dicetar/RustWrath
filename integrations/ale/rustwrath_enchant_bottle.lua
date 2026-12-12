@@ -440,7 +440,9 @@ local function act_on(player, item, action, si)
             s.charges = s.charges + cost
             return false, "The enchant did not take; charges refunded."
         end
-        item:SaveToDB()
+        -- The whole character, never item:SaveToDB(): that leaves the item's old entry in the save
+        -- queue, and removing the item before the next save then crashed the server (2026-12-12).
+        player:SaveToDB()
         save(player, s)
         return true, string.format("%s %s: %s (T%d). %s left.", verb, item:GetItemLink(),
             enchant_name(id), tier_of(id), charges_text(s.charges))

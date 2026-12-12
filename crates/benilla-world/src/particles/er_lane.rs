@@ -569,9 +569,9 @@ impl ViewNode for ErFxNode {
         let device = render_context.render_device().clone();
 
         // The globals: clip_from_world, camera and near, screen, then the engine's sixteen.
-        let clip_from_world = view.clip_from_world.unwrap_or_else(|| {
-            view.clip_from_view * view.world_from_view.to_matrix().inverse()
-        });
+        let clip_from_world = view
+            .clip_from_world
+            .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
         let cam = view.world_from_view.translation();
         let size = target.main_texture().size();
         let (w, h) = (size.width as f32, size.height as f32);
@@ -594,10 +594,7 @@ impl ViewNode for ErFxNode {
         let view_bind = device.create_bind_group(
             "er_fx_view",
             &cache.get_bind_group_layout(particle_layout),
-            &BindGroupEntries::sequential((
-                pipelines.globals.as_entire_binding(),
-                depth.view(),
-            )),
+            &BindGroupEntries::sequential((pipelines.globals.as_entire_binding(), depth.view())),
         );
         let texture_layout = cache.get_bind_group_layout(&pipelines.texture_layout);
         let view_of = |id: AssetId<Image>| -> Option<&TextureView> {
@@ -627,23 +624,24 @@ impl ViewNode for ErFxNode {
 
         // 1. The particles into the HDR buffer.
         {
-            let mut pass = render_context
-                .command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
-                    label: Some("er_fx_particles"),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view: &textures.acc.default_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: LoadOp::Clear(Default::default()),
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
+            let mut pass =
+                render_context
+                    .command_encoder()
+                    .begin_render_pass(&RenderPassDescriptor {
+                        label: Some("er_fx_particles"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &textures.acc.default_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Default::default()),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
             pass.set_pipeline(particle);
             pass.set_bind_group(0, &view_bind, &[]);
             pass.set_vertex_buffer(0, *vertices.slice(..));
@@ -673,23 +671,24 @@ impl ViewNode for ErFxNode {
                         bind: &BindGroup,
                         dst: &TextureView,
                         load: LoadOp<_>| {
-            let mut pass = render_context
-                .command_encoder()
-                .begin_render_pass(&RenderPassDescriptor {
-                    label: Some(label),
-                    color_attachments: &[Some(RenderPassColorAttachment {
-                        view: dst,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load,
-                            store: StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
+            let mut pass =
+                render_context
+                    .command_encoder()
+                    .begin_render_pass(&RenderPassDescriptor {
+                        label: Some(label),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: dst,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load,
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bind, &[]);
             pass.draw(0..3, 0..1);

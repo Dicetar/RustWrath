@@ -12,6 +12,7 @@ mod customization;
 mod geosets;
 mod sections;
 
+pub(crate) use customization::class_donor;
 pub use customization::{CharCreateCatalog, ChrRaceRow, DialRanges, NameGenRow, StartOutfitItem};
 pub use geosets::{CharacterGeosets, EquipGeosets, GeosetVersion, VisibleGeosets};
 pub use sections::{
