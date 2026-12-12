@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 /// The launcher's project folder, handed in by its entry point ([`set_project_folder`]).
+#[cfg_attr(windows, link_section = ".data$live")]
 static LAUNCHER_FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// Record the launcher's project folder, as its build stamp names it (`BuildId::project_dir`); an

@@ -590,6 +590,7 @@ pub(crate) struct Identity(pub(crate) u64);
 
 impl Default for Identity {
     fn default() -> Self {
+        #[cfg_attr(windows, link_section = ".data$live")]
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Identity(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
@@ -1466,6 +1467,7 @@ fn is_collectable(v: Value) -> bool {
 }
 
 /// Hands out collection numbers for `Proto::gc_mark`.
+#[cfg_attr(windows, link_section = ".data$live")]
 static GC_EPOCH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// Constants of `p` and its nested prototypes, once per collection.

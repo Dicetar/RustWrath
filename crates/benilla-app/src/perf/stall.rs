@@ -24,14 +24,18 @@ use bevy::prelude::*;
 use bevy::time::Real;
 
 /// The monotonic epoch of every heartbeat, so a wall-clock step cannot fake a stall.
+#[cfg_attr(windows, link_section = ".data$live")]
 static START: OnceLock<Instant> = OnceLock::new();
 /// Last main-thread heartbeat, ms since [`START`]; 0 until the first full frame, and the
 /// watchdog stays quiet until then.
+#[cfg_attr(windows, link_section = ".data$live")]
 static HEARTBEAT_MS: AtomicU64 = AtomicU64::new(0);
 /// Latched the frame `AppExit` is written: switches the watchdog to the teardown threshold
 /// and arms the post-sample `_exit` backstop.
+#[cfg_attr(windows, link_section = ".data$live")]
 static EXITING: AtomicBool = AtomicBool::new(false);
 /// The status `AppExit` asked for, so the backstop never turns a failed run into a passing one.
+#[cfg_attr(windows, link_section = ".data$live")]
 static EXIT_CODE: AtomicU8 = AtomicU8::new(0);
 
 /// In-frame staleness that means a real stall (ms), above the ~250 ms loading-screen hitches.

@@ -1135,7 +1135,7 @@ proposed above so `H03` is not blocked):
 | Any function body in a workspace crate the client links (systems, decoders, encoders, formats, rules) | Live code: patched `dx` patch on save | First build and launch ran. With stock dx, a patch below `benilla-app` failed to build, and the first patch that landed crashed the client (`__chkstk` stub). The next cross-crate patch landed and crashed on a thread-local (Windows TLS and exe-static reach). The latest dx patch is not compiled or run; acceptance pending |
 | A new system, new parameters on a system, new state, a new setting, written in the patch-proof forms (`benilla_app::live`, the Souls dispatchers, the `benilla_app::live_pass` passes) | Live code | Forms in use by the Souls crate; app passes added 2026-12-11, first run pending |
 | A Lua native or library function body (`benilla-lua`, `benilla-mlua`, UI natives) | Live code, then `/reload` (the VM keeps the pointers it registered) | Capture fix 2026-12-11; first run pending |
-| Struct/enum layout of a type already held, static or thread-local initializer, new/reordered system or plugin outside a dispatcher, new dependency | Restart (live code reports the patch but cannot apply it safely) | By design |
+| Struct/enum layout of a type already held, type or initializer of a static marked `.data$live`, new/reordered system or plugin outside a dispatcher, new dependency | Restart (live code reports the patch but cannot apply it safely) | By design |
 | New host interface, Bevy/wgpu upgrade, core component/schema changes | Declared maintenance rebuild/restart | Outside ABI 1 |
 
 An unchanged old executable cannot acquire this interface through `/reload`; the approved
@@ -1176,8 +1176,8 @@ close and reopen it), and server state, which the server owns. Logging out to ch
 select and back re-runs each world-entry deriver without a restart.
 
 **Restart.** Changes that cannot be patched safely still need a restart: a changed struct or
-enum layout (the old values in memory keep the old layout), a changed static or thread-local
-initializer, a new or reordered system, set, observer or plugin (the schedule is built once), a
+enum layout (the old values in memory keep the old layout), a changed type or initializer of a
+static marked `.data$live`, a new or reordered system, set, observer or plugin (the schedule is built once), a
 changed parameter list on a scheduled system (its parameter state was built for the old one), a
 new dependency, and a Bevy upgrade. dx reports a failed patch build in its window; the running
 client keeps the last code that loaded.
@@ -1288,14 +1288,22 @@ the artifacts Fresh under the old hashes. Recompiling is the ground truth:
   fails to build and asks for a restart. Three limits follow:
   - A `thread_local!` in replayed code starts from its initial value in each patch and is not
     shared with the exe's copy. dx does the same on Linux and macOS.
-  - A `static` of a replayed crate does too: the patch links its own definition, and the stub only
-    covers symbols the patch leaves undefined. The table's old contents stay in the old image. On
-    2026-12-12 this lost the materials parked by `model_render::lazy`, and characters lost their
-    hair indoors. `benilla_world::live_shared::LiveShared` finds the first build's copy through
-    the world; the live store and the parked materials use it. The other stateful statics (the
-    server's Souls stats, weapon traits, item data, id counters) still start over.
+  - A `static` of a replayed crate does too, unless it is marked: the patch links its own
+    definition, and the stub only covers symbols the patch leaves undefined. The old contents stay
+    in the old image. On 2026-12-12 this lost the materials parked by `model_render::lazy`, and
+    characters lost their hair indoors. `benilla_world::live_shared::LiveShared` finds the first
+    build's copy through the world; the live store and the parked materials use it.
   - If something else already occupies the chosen base, the loader relocates the DLL and those
     reads fault again.
+
+- A static marked `#[link_section = ".data$live"]` is the exe's in every patch
+  (`export_live_statics` and `bind_live_statics` in `build/patch.rs`). The fat link makes the marked
+  statics external, so the PDB names those rustc kept private to one object. A patch links each
+  replayed rlib that has some from a copy in which they are undefined, and the stub resolves them to
+  the exe. The mark is explicit because the object file does not say which statics hold state:
+  sharing all of them would pin every `LazyLock` cache to its old contents, and a log callsite to
+  its old field list. It is the static's author who knows, and who then holds its type
+  ([live code](../agents/live-code.md#statics)).
 
 The launcher passes `--log-to-file`, so the run folder's `dx.log` records which files and crates
 each patch saw.

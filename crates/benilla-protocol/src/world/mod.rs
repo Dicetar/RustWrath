@@ -123,6 +123,7 @@ impl std::error::Error for Unparsed {}
 /// the header and as plain as the caller built them (encryption covers the header alone).
 pub type SendObserver = fn(opcode: u16, body: &[u8]);
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static SEND_OBSERVER: OnceLock<SendObserver> = OnceLock::new();
 
 /// Report every client packet that reaches a world socket, from the `CMSG_AUTH_SESSION` of the

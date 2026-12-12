@@ -125,10 +125,12 @@ type Panic = (
     benilla_lua::value::UserRef,
 );
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static NEXT_FAMILY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The userdata tags of panic values, in a range no host object uses.
 const PANIC_TAG: u64 = 0xBE11_0000_0000_0000;
+#[cfg_attr(windows, link_section = ".data$live")]
 static NEXT_PANIC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// 5.1's `LUAI_MAXCSTACK`: a callback's arguments and results share this many stack slots, as
@@ -308,6 +310,7 @@ thread_local! {
     static RAISED: RefCell<HashMap<u64, (u64, Value)>> = RefCell::new(HashMap::new());
 }
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static NEXT_RAISED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The Lua value an [`Error::LuaValue`] carries, held out of the error on its state's thread so

@@ -344,6 +344,7 @@ pub(crate) struct ChatEvent {
 /// The next speaker line's arg11, counting from 1 for the session as the 3.3.5 client does.
 pub(crate) fn next_line_id() -> u32 {
     use std::sync::atomic::{AtomicU32, Ordering};
+    #[cfg_attr(windows, link_section = ".data$live")]
     static NEXT: AtomicU32 = AtomicU32::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

@@ -717,6 +717,7 @@ pub struct UiScript {
 }
 
 /// Hands out [`UiScript::session`] ids: process-global and monotone, so an id is never reused.
+#[cfg_attr(windows, link_section = ".data$live")]
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// How often the instruction hook fires: an instruction budget's resolution (low values cost).

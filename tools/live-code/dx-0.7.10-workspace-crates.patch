@@ -23,7 +23,7 @@ index b0a1007..1d8b3a4 100644
  
              let entropy_app_exe = Self::make_entropy_path(&main_exe);
 diff --git a/src/build/link.rs b/src/build/link.rs
-index e3edd5c..fea6427 100644
+index e3edd5c..36e2130 100644
 --- a/src/build/link.rs
 +++ b/src/build/link.rs
 @@ -146,7 +146,22 @@ impl BuildRequest {
@@ -50,7 +50,32 @@ index e3edd5c..fea6427 100644
          tracing::debug!("replaying crates: {replayed_crates:?}");
          for crate_name in &replayed_crates {
              let rustc_args = self
-@@ -259,6 +274,23 @@ impl BuildRequest {
+@@ -196,9 +211,23 @@ impl BuildRequest {
+             .map(PathBuf::from)
+             .collect();
+ 
+-        let workspace_rlibs =
++        let mut workspace_rlibs =
+             self.workspace_hotpatch_link_rlibs(&artifacts.workspace_rustc, &replayed_crates)?;
+ 
++        // RustWrath patch: a static marked `.data$live` is the running exe's in every patch. An
++        // rlib that defines one is linked from a copy that leaves it undefined, so the stub
++        // below resolves it to the exe.
++        let live_rlibs = match self.linker_flavor() {
++            LinkerFlavor::Msvc => crate::build::bind_live_statics(
++                &mut workspace_rlibs,
++                &self.main_exe(),
++                cache,
++                &self.triple,
++                *aslr_reference,
++            )?,
++            _ => vec![],
++        };
++
+         // Merge both sets for the linker. Merge order
+         let mut object_files: Vec<PathBuf> = temp_objects.clone();
+         object_files.extend(workspace_rlibs.iter().cloned());
+@@ -259,6 +288,23 @@ impl BuildRequest {
                  .iter()
                  .map(Into::into),
          );
@@ -74,7 +99,7 @@ index e3edd5c..fea6427 100644
          out_args.extend(out_arg.iter().map(Into::into));
  
          if cfg!(windows) {
-@@ -304,6 +336,14 @@ impl BuildRequest {
+@@ -304,6 +350,14 @@ impl BuildRequest {
              }
          }
  
@@ -89,7 +114,16 @@ index e3edd5c..fea6427 100644
          // For some really weird reason that I think is because of dlopen caching, future loads of the
          // jump library will fail if we don't remove the original fat file. I think this could be
          // because of library versioning and namespaces, but really unsure.
-@@ -602,6 +642,73 @@ impl BuildRequest {
+@@ -318,7 +372,7 @@ impl BuildRequest {
+ 
+         // Clean up temp object files (tip incremental objects + stub.o).
+         // Cached dep objects in object_cache/ are NOT deleted — they persist across patches.
+-        for file in &temp_objects {
++        for file in temp_objects.iter().chain(&live_rlibs) {
+             _ = std::fs::remove_file(file);
+         }
+ 
+@@ -602,6 +656,73 @@ impl BuildRequest {
          })
      }
  
@@ -163,8 +197,43 @@ index e3edd5c..fea6427 100644
      /// Topological sort of modified workspace crates for rustc replay.
      ///
      /// The caller (builder) already guarantees that every crate in `modified_crates`
+@@ -823,8 +944,10 @@ impl BuildRequest {
+             rlibs
+                 .iter()
+                 .map(|p| {
++                    // RustWrath patch: `live` sets this archive, with its exported `.data$live`
++                    // statics, apart from one an earlier dx left in the target dir.
+                     format!(
+-                        "{}-{}-{}-{}",
++                        "{}-{}-{}-{}-live",
+                         p.file_name().unwrap().to_string_lossy(),
+                         p.metadata().map(|m| m.len()).unwrap_or_default(),
+                         p.metadata()
+@@ -884,7 +1007,7 @@ impl BuildRequest {
+                 let rlib_contents = std::fs::read(rlib)?;
+                 let mut reader = ar::Archive::new(std::io::Cursor::new(rlib_contents));
+                 let mut keep_linker_rlib = false;
+-                while let Some(Ok(object_file)) = reader.next_entry() {
++                while let Some(Ok(mut object_file)) = reader.next_entry() {
+                     let name = std::str::from_utf8(object_file.header().identifier()).unwrap();
+                     if name.ends_with(".rmeta") {
+                         continue;
+@@ -909,8 +1032,12 @@ impl BuildRequest {
+                     }
+ 
+                     archive_has_contents = true;
++                    let header = object_file.header().clone();
++                    let mut object = Vec::with_capacity(header.size() as usize);
++                    std::io::Read::read_to_end(&mut object_file, &mut object)?;
++                    crate::build::export_live_statics(&mut object);
+                     out_ar
+-                        .append(&object_file.header().clone(), object_file)
++                        .append(&header, object.as_slice())
+                         .context("Failed to add object file to archive")?;
+                 }
+ 
 diff --git a/src/build/patch.rs b/src/build/patch.rs
-index ce60a5a..9650085 100644
+index ce60a5a..1826f54 100644
 --- a/src/build/patch.rs
 +++ b/src/build/patch.rs
 @@ -942,6 +942,18 @@ pub fn create_undefined_symbol_stub(
@@ -207,7 +276,7 @@ index ce60a5a..9650085 100644
                              code
                          }
                          Architecture::X86_32(_) => {
-@@ -1259,6 +1270,142 @@ pub fn create_undefined_symbol_stub(
+@@ -1259,6 +1270,358 @@ pub fn create_undefined_symbol_stub(
      Ok(obj.write()?)
  }
  
@@ -317,6 +386,222 @@ index ce60a5a..9650085 100644
 +        .next_base
 +        .max(align_up(end, WINDOWS_PATCH_ALIGN));
 +    Ok(())
++}
++
++/// RustWrath patch: the section that marks a `static` as one every live patch shares with the
++/// exe: `#[link_section = ".data$live"]`. The linker merges it into `.data`.
++///
++/// A patch links the replayed crates' own definitions, so a static starts over at its initial
++/// value in each patch. That is right for a cache, and for a log callsite, whose field list
++/// changes with the code. It loses a table or a counter the app filled, so those are marked.
++const LIVE_STATIC_SECTION: &str = ".data$live";
++
++/// RustWrath patch: where a COFF object keeps the fields of its symbols this patch edits.
++struct CoffSymbols {
++    table: usize,
++    record_size: usize,
++    class_at: usize,
++}
++
++impl CoffSymbols {
++    /// `None` for a file that is not a COFF object. A bigobj has a longer header, and a 32-bit
++    /// section number in each record.
++    fn of(object: &[u8]) -> Option<Self> {
++        let (pointer_at, record_size, class_at) = match object::FileKind::parse(object).ok()? {
++            object::FileKind::Coff => (8, 18, 16),
++            object::FileKind::CoffBig => (48, 20, 18),
++            _ => return None,
++        };
++        let table = object.get(pointer_at..pointer_at + 4)?.try_into().ok()?;
++        Some(Self {
++            table: u32::from_le_bytes(table) as usize,
++            record_size,
++            class_at,
++        })
++    }
++
++    /// Make a symbol external. rustc makes a static that one object uses local to it, and the
++    /// linker leaves a local symbol out of the PDB, where a later patch looks for it.
++    fn export(&self, object: &mut [u8], symbol: object::SymbolIndex) {
++        let record = self.table + symbol.0 * self.record_size;
++        object[record + self.class_at] = object::pe::IMAGE_SYM_CLASS_EXTERNAL;
++    }
++
++    /// Make a symbol an external one that some other object defines. The value and the section
++    /// number lie between the record's 8-byte name and its 2-byte type.
++    fn undefine(&self, object: &mut [u8], symbol: object::SymbolIndex) {
++        let record = self.table + symbol.0 * self.record_size;
++        object[record + 8..record + self.class_at - 2].fill(0);
++        self.export(object, symbol);
++    }
++}
++
++/// RustWrath patch: the marked statics a COFF object defines.
++fn live_statics(object: &[u8]) -> Vec<(object::SymbolIndex, String)> {
++    let Ok(file) = File::parse(object) else {
++        return vec![];
++    };
++    let marked: HashSet<_> = file
++        .sections()
++        .filter(|section| section.name() == Ok(LIVE_STATIC_SECTION))
++        .map(|section| section.index())
++        .collect();
++    if marked.is_empty() {
++        return vec![];
++    }
++    file.symbols()
++        .filter(|symbol| symbol.kind() != SymbolKind::Section)
++        .filter(|symbol| symbol.section_index().is_some_and(|at| marked.contains(&at)))
++        .filter_map(|symbol| Some((symbol.index(), symbol.name().ok()?.to_string())))
++        .collect()
++}
++
++/// RustWrath patch: export the marked statics of an object that goes into the fat exe, so its
++/// PDB names all of them.
++pub fn export_live_statics(object: &mut [u8]) {
++    let Some(symbols) = CoffSymbols::of(object) else {
++        return;
++    };
++    for (symbol, _) in live_statics(object) {
++        symbols.export(object, symbol);
++    }
++}
++
++/// RustWrath patch: make the replayed `rlibs` use the exe's copy of every marked static it has.
++///
++/// Each rlib this changes is written beside `exe`, with those statics undefined, and takes the
++/// original's place in `rlibs`; the stub then resolves them to the exe. Answers the files
++/// written. A marked static the exe does not have is new since it was built, and stays the
++/// patch's own.
++pub fn bind_live_statics(
++    rlibs: &mut [PathBuf],
++    exe: &Path,
++    cache: &HotpatchModuleCache,
++    triple: &Triple,
++    aslr_reference: u64,
++) -> Result<Vec<PathBuf>> {
++    if triple.architecture != Architecture::X86_64 {
++        return Ok(vec![]);
++    }
++    let main_rva = cache
++        .symbol_table
++        .get(main_sentinel(triple))
++        .context("failed to find 'main' symbol in the exe")?
++        .address;
++
++    // The exe's address of each one.
++    let mut bound = HashMap::new();
++    for rlib in rlibs.iter() {
++        let bytes = std::fs::read(rlib)?;
++        let (mut found, mut own) = (0, vec![]);
++        for member in archive_members(&bytes)? {
++            for (_, name) in live_statics(&bytes[member]) {
++                match cache.symbol_table.get(&name) {
++                    Some(symbol) if !symbol.is_undefined => {
++                        bound.insert(name, symbol.address + aslr_reference - main_rva);
++                        found += 1;
++                    }
++                    _ => own.push(name),
++                }
++            }
++        }
++        if found > 0 || !own.is_empty() {
++            tracing::debug!(
++                "{}: {found} live statics bound to the exe; not in the exe, so the patch's own: {own:?}",
++                rlib.file_name().unwrap_or_default().to_string_lossy(),
++            );
++        }
++    }
++    if bound.is_empty() {
++        return Ok(vec![]);
++    }
++
++    // The edits keep every size, so the archive's headers and symbol index stay right. The index
++    // still lists a name its member no longer defines: the linker then loads the member and goes
++    // on looking, and the stub defines the name.
++    let mut copies = vec![];
++    for rlib in rlibs.iter_mut() {
++        let mut bytes = std::fs::read(&*rlib)?;
++        let mut changed = false;
++        for member in archive_members(&bytes)? {
++            changed |= bind_live_statics_in(&mut bytes[member], &bound)?;
++        }
++        if changed {
++            let name = rlib.file_name().unwrap_or_default().to_string_lossy();
++            let copy = exe.with_file_name(format!("live-{name}"));
++            std::fs::write(&copy, bytes)?;
++            *rlib = copy.clone();
++            copies.push(copy);
++        }
++    }
++    Ok(copies)
++}
++
++/// RustWrath patch: where each member of an archive lies in it.
++fn archive_members(archive: &[u8]) -> Result<Vec<Range<usize>>> {
++    object::read::archive::ArchiveFile::parse(archive)?
++        .members()
++        .map(|member| {
++            let (start, size) = member?.file_range();
++            Ok(start as usize..(start + size) as usize)
++        })
++        .collect()
++}
++
++/// RustWrath patch: point one object at the exe's statics in `bound`, by their addresses there.
++/// Answers whether that changed the object.
++///
++/// A COFF symbol's value has 32 bits, so the stub defines a static by the low half of its address.
++/// That is all a RIP-relative displacement needs. A 64-bit pointer to the static (`__imp_` and the
++/// name, which rustc makes for each public one, or a table that refers to it) gets the high half
++/// here, in the pointer's addend.
++fn bind_live_statics_in(object: &mut [u8], bound: &HashMap<String, u64>) -> Result<bool> {
++    let Some(symbols) = CoffSymbols::of(object) else {
++        return Ok(false);
++    };
++    let file = File::parse(&*object)?;
++    let (mut addresses, mut defined) = (HashMap::new(), vec![]);
++    for symbol in file.symbols() {
++        if let Some(address) = symbol.name().ok().and_then(|name| bound.get(name)) {
++            addresses.insert(symbol.index(), *address);
++            if !symbol.is_undefined() {
++                defined.push(symbol.index());
++            }
++        }
++    }
++    if addresses.is_empty() {
++        return Ok(false);
++    }
++
++    let mut pointers = vec![];
++    for section in file.sections() {
++        let Some((start, _)) = section.file_range() else {
++            continue;
++        };
++        for (offset, relocation) in section.relocations() {
++            let object::RelocationTarget::Symbol(target) = relocation.target() else {
++                continue;
++            };
++            let pointer = object::RelocationFlags::Coff {
++                typ: object::pe::IMAGE_REL_AMD64_ADDR64,
++            };
++            if let Some(address) = addresses.get(&target) {
++                if relocation.flags() == pointer {
++                    pointers.push(((start + offset) as usize, address & !0xFFFF_FFFF));
++                }
++            }
++        }
++    }
++
++    let changed = !defined.is_empty() || !pointers.is_empty();
++    for symbol in defined {
++        symbols.undefine(object, symbol);
++    }
++    for (at, high) in pointers {
++        let addend = u64::from_le_bytes(object[at..at + 8].try_into().unwrap());
++        object[at..at + 8].copy_from_slice(&addend.wrapping_add(high).to_le_bytes());
++    }
++    Ok(changed)
 +}
 +
 +/// RustWrath patch: `SizeOfImage` from a PE32+ file's optional header.

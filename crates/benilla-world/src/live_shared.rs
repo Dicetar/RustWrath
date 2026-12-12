@@ -6,7 +6,8 @@
 //! a reference to the first build's copy, and [`LiveShared`] in a later build goes to that one.
 //!
 //! Use it for a process-wide table a patch must not empty. In a client that takes no patches it is
-//! a plain mutex.
+//! a plain mutex. A static with no world at hand is marked for the patched dx instead
+//! (`docs/agents/live-code.md`, "Statics").
 
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 

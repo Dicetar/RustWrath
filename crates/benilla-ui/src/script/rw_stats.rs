@@ -2,12 +2,13 @@
 //! ([crate::server_rows]): Poise, Souls Stamina and Craft Focus, keyed by unit guid low. The
 //! stock unit fields cannot carry them, so the server keeps its own table and pushes the totals;
 //! the character sheet and anything else in Lua reads them through the `GetRWStat` global
-//! ([super::char_stats]). A static, not a resource, so a row changes it without a rebuild.
+//! ([super::char_stats]). A static every live patch shares, so a patch keeps the rows.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// One unit's three RustWrath stats.
+/// One unit's three RustWrath stats. [`RW_STATS`] holds these across live patches, so a new field
+/// needs a client restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RwStats {
     pub poise: i32,
@@ -17,6 +18,7 @@ pub struct RwStats {
 
 /// The rows received this session, by unit guid low. The server sends the whole set on every
 /// change, so a row replaces the unit's entry.
+#[cfg_attr(windows, link_section = ".data$live")]
 static RW_STATS: Mutex<BTreeMap<u32, RwStats>> = Mutex::new(BTreeMap::new());
 
 /// Records a unit's stats from an `rwstat` row.

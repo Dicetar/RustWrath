@@ -26,7 +26,8 @@
 //! a patch.
 
 use std::any::{Any, TypeId};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use benilla_world::live_shared::LiveShared;
 use bevy::ecs::system::{SystemParamFunction, SystemState};
@@ -156,6 +157,42 @@ impl Slot {
     }
 }
 
+/// Rows by id, for a `static` every live patch shares: one marked
+/// `#[cfg_attr(windows, link_section = ".data$live")]`, which the patched dx links to the running
+/// client's own copy.
+///
+/// Its rows outlive the code that stored them, so a patch that changed the row type's shape starts
+/// the table over, as the store does for a value ([`LiveValue::LAYOUT`]).
+pub(crate) struct LiveTable<V> {
+    rows: Mutex<BTreeMap<u32, V>>,
+    /// [`Self::SHAPE`] of the code that stored the rows.
+    shape: Mutex<(&'static str, usize)>,
+}
+
+impl<V: LiveValue> LiveTable<V> {
+    const SHAPE: (&'static str, usize) = (V::LAYOUT, size_of::<V>());
+
+    pub(crate) const fn new() -> Self {
+        Self {
+            rows: Mutex::new(BTreeMap::new()),
+            shape: Mutex::new(Self::SHAPE),
+        }
+    }
+
+    /// The rows, locked. Rows in a shape this code does not know are forgotten: neither read nor
+    /// dropped.
+    pub(crate) fn lock(&self) -> MutexGuard<'_, BTreeMap<u32, V>> {
+        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut shape = self.shape.lock().unwrap_or_else(PoisonError::into_inner);
+        if *shape != Self::SHAPE {
+            std::mem::forget(std::mem::take(&mut *rows));
+            *shape = Self::SHAPE;
+            warn!("a live table's rows changed shape under a patch; it starts over");
+        }
+        rows
+    }
+}
+
 /// The store: the first build's, which every patch reads ([`share_tables`]).
 static VARS: LiveShared<Option<HashMap<String, Slot>>> = LiveShared::new(None);
 
@@ -266,6 +303,55 @@ mod tests {
         let spawned = world.query::<&Spawned>().iter(&world).count();
         assert_eq!(spawned, 1, "the spawn was applied");
         assert_eq!(world.resource::<LiveSystems>().0.len(), 2);
+    }
+
+    /// A table keeps its rows, and starts over when they were stored in another shape.
+    #[test]
+    fn a_live_table_starts_over_on_a_changed_shape() {
+        let table = LiveTable::<Before>::new();
+        table.lock().insert(7, Before::default());
+        assert_eq!(table.lock().len(), 1);
+        *table.shape.lock().unwrap() = (After::LAYOUT, size_of::<After>());
+        assert!(table.lock().is_empty(), "stored by other code");
+        table.lock().insert(7, Before::default());
+        assert_eq!(table.lock().len(), 1, "it goes on in the new shape");
+    }
+
+    /// The patched dx knows a shared static by its section's name alone: another spelling links,
+    /// runs, and starts over at every patch.
+    #[test]
+    fn every_shared_static_names_the_section_dx_knows() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(crates).unwrap().flatten() {
+            sources(&entry.path().join("src"), &mut files);
+        }
+        let mut marked = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).unwrap();
+            for line in text.lines().map(str::trim) {
+                if line.starts_with("#[") && line.contains("link_section =") {
+                    assert_eq!(
+                        line,
+                        r#"#[cfg_attr(windows, link_section = ".data$live")]"#,
+                        "{}",
+                        file.display()
+                    );
+                    marked += 1;
+                }
+            }
+        }
+        assert!(marked > 0, "the statics are marked");
     }
 
     /// What a patch stored before it found the store joins it, and never replaces a standing value

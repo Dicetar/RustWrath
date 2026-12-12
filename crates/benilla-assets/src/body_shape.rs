@@ -225,10 +225,12 @@ impl Shape {
 }
 
 /// The folder the bakes are read from, set once by the client.
+#[cfg_attr(windows, link_section = ".data$live")]
 static SHAPE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// The bakes read so far, by race; `None` for a race with no readable bake.
 static SHAPES: Mutex<Option<HashMap<&'static str, Option<Arc<Shape>>>>> = Mutex::new(None);
 /// The strength of each race's parts, `[rear, chest]`; a race not here is at 1.
+#[cfg_attr(windows, link_section = ".data$live")]
 static STRENGTHS: Mutex<Option<HashMap<String, [f32; 2]>>> = Mutex::new(None);
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -679,6 +681,7 @@ fn attach(skel: &mut Skeleton, subs: &mut [RenderSubmesh], moves: &[Vec<[Vec3; 2
 }
 
 /// The soft rigs of the loaded models, by [`skeleton_key`].
+#[cfg_attr(windows, link_section = ".data$live")]
 static RIGS: Mutex<Option<HashMap<u64, Arc<SoftRig>>>> = Mutex::new(None);
 
 /// What names a skeleton to a consumer that holds only its parents and bind translations.

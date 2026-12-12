@@ -16,7 +16,9 @@ use bevy::log::tracing_subscriber::Layer;
 /// How many lines the ring keeps: about a minute of an ordinary session's `info` stream.
 pub const CAPACITY: usize = 200;
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static RING: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+#[cfg_attr(windows, link_section = ".data$live")]
 static START: OnceLock<Instant> = OnceLock::new();
 
 /// The layer; its state is a static so the panic hook, which has no handle to the subscriber, can

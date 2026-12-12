@@ -579,6 +579,7 @@ pub struct ProfileAssetReader {
 /// Registered readers by Bevy source name. An M2 loader needs a sibling `.skin` while it already
 /// holds the `.m2` bytes; Bevy's `LoadContext` exposes no second read, so the profile registered on
 /// the app is also reachable synchronously here. One process, one route profile.
+#[cfg_attr(windows, link_section = ".data$live")]
 static PROFILE_READERS: OnceLock<Mutex<HashMap<String, ProfileAssetReader>>> = OnceLock::new();
 
 impl ProfileAssetReader {
