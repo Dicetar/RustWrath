@@ -32,7 +32,7 @@ needs server patch S03-02 (a C++ build and a restart).
 | Barrage: skill key, bow of 2.4 s or less | the same | 5 arrows, x0.6 damage each, half stamina each |
 | Terra Magica: skill key, catalyst with no weapon skill | `bow_art.rs`, `C.lay_sigil` | +25 % spell damage within 5 yd, 20 s |
 | Perfect release, within 0.25 s of whole | `bow_art::perfect`, `Cast::perfect` | shot x1.15, spell x1.25 |
-| A caster's reticle: charge, perfect moment, unit, hits | `ranged::crosshair`, `Cast::charge` | `[live]` `crosshair` |
+| A caster's reticle: charge, perfect moment, unit, hits | `ranged::crosshair` (late pass, from this frame's camera `Transform`: in `Update` the camera's `GlobalTransform` is a frame old and the reticle jumped while running), `Cast::charge` | `[live]` `crosshair` |
 | Out of a roll: draw from the roll's cancel frame, draws and cast starts faster | `bow_art` | x1.5 |
 | Cast start | `[live]` `cast_start_speed` | 1.35 (was 1) |
 | A press during a cast is kept for the next one | `input.rs`, `catalyst::holds` | 1 s |
