@@ -44,8 +44,7 @@ WoW's clips.
 
 ## Nobody has seen in game
 
-- Any of it. The Rust code was not compiled here: rustfmt, two Python ports of the step machines and
-  CI stand in. The Lua was run in its audits.
+- Any of it. See Verification for what was checked.
 - Where the bowstring ends: it should follow the right palm. Elden Ring's draw hand pinches the
   string, so it may sit a few centimetres off the fingers.
 - The bow's angle. It was measured in Elden Ring's clips (upright at full draw, its front ahead, in
@@ -53,8 +52,27 @@ WoW's clips.
 - The feet while a cast or a draw starts and stops walking (0.18 s blend).
 - Every number: the tap's share, the stance damage, 10 points of stamina a cast.
 
+## Verification
+
+- CI run 48916065814 (`48dc7bfa2`): fmt, `cargo check` and the test build passed, and so did every test
+  of this change. The run failed on three library tests of code this change does not touch:
+  `lanes::guard_tests::every_handler_queue_a_feed_takes_is_on_a_lane_or_listed` (`live_pass::feed_pass`),
+  `er_fx::data::tests::bullets_sounds_and_dummies_read` (a sound id loses digits; it failed on
+  2026-12-11 too) and `protected_gate::a_handler_an_addons_call_fires_runs_as_its_own_code`
+  (`OnAttributeChanged`).
+- Those failures skipped the clippy, player-test and `live_code` steps: not run for this change.
+- The Lua audits pass. The server loaded both scripts on 2026-12-12 without an error.
+- One review of the whole branch; its two faults (a target that died during the cast, leaving Souls mode
+  during one) are fixed.
+
 ## Left for later
 
+- A second heavy press during the start or the hold is dropped, not kept. A tap pressed after the
+  next-cast frame leaves about 0.1 s late.
+- A cast's rows reach nearby Souls players as `SWING`; what their clients show is unchecked.
+- A cast the server refuses still costs its 10 stamina.
+- The bow's draw takes as long as WoW's Load clip, so a long one plays it a little slow.
+- A modified client could cast heals and ground spells from its slots at once, at up to 150 %.
 - Crossbows and guns: the stance is in; their own shot clips (`a046`) are in the bake and wait for
   the owner to accept the bow.
 - A damage-over-time spell tapped and then cast whole from the action bar keeps the tap's share on
