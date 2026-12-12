@@ -276,4 +276,11 @@ shape in the bosses file, the modifier set within section 5's limits, and the me
   server's collision files (`K.OBELISK_SPOTS`), at scale 0.6. `.nightfall` marks the nearest on the map.
 - Expeditions open from level 11 (the first pool dungeon's band), and never in combat.
 - A Dungeon Finder group cannot open one.
+- No dungeon requirement stops an expedition (key, quest, achievement, level, item level, progression).
+  The server asks only inside the teleport call and never a game master, so `enter` sets that flag for
+  the call alone. Walking in normally keeps every requirement.
+- Dungeon difficulty is the exception: the copy takes the party's setting and ALE cannot change it.
+  On Heroic only the dungeons without a Heroic mode are drawn. When none fits the level (64 and up)
+  the crystal says how to switch and takes no price.
+- A refused teleport refunds at once and is logged. A slow loading screen no longer counts as leaving.
 - When a run ends, a ghost of the run released outside is raised and taken back too.

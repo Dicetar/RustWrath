@@ -135,10 +135,16 @@ local function make_player(low, opts)
             return {}
         end,
         UnbindInstance = function(s, map) s.unbinds[#s.unbinds + 1] = map end,
+        SetGameMaster = function(s, on) s.gm = on; s.gm_flips = (s.gm_flips or 0) + 1 end,
+        GetDifficulty = function(s, raid) assert(raid == false, "dungeon difficulty"); return s.heroic and 1 or 0 end,
         Teleport = function(s, map, x, y, z)
+            if s.tele_error then error("teleport broke") end
+            -- the server's access check: only a game master passes a shut dungeon
+            if map ~= 0 and (s.shut or (s.needs_key and not s.gm)) then return false end
             s.tele[#s.tele + 1] = { map, x, y, z }
             s.map, s.x, s.y, s.z = map, x, y, z
             s.inst = map == 0 and 0 or s.instance_for
+            return true
         end,
         ResurrectPlayer = function(s, pct) s.alive = true; s.rezzed = pct end,
         GetMaxHealth = function(s) return s.maxh end, GetHealth = function(s) return s.health end,
@@ -560,5 +566,86 @@ PL_GOSSIP[K.MENU .. ":2"](2, shopper, nil, nil, K.OPEN + 3)
 local confirm = false
 for _, it in ipairs(shopper.menu) do if it.intid == K.PAGE_CONFIRM then confirm = true end end
 assert(confirm, "a confirm page")
+
+-- 15. The way in. Requirements never stop a run, and the game-master flag never stays on.
+local T1 = { tier = 1, curses = {}, blessings = {} }
+local LOG2 = {}
+local quiet2 = PrintInfo
+PrintInfo = function(t) LOG2[#LOG2 + 1] = t end
+local function said(list, text)
+    for _, t in ipairs(list) do if t:find(text, 1, true) then return true end end
+    return false
+end
+local k1, k2, k3 = make_player(40, { level = 70, instance = 40 }), make_player(41, { level = 70, instance = 40, bot = true }),
+    make_player(42, { level = 70, instance = 40, bot = true })
+k1.needs_key, k2.needs_key, k3.shut = true, true, true
+local kg = { GetMembers = function() return { k1, k2, k3 } end, GetLeaderGUID = function() return k1:GetGUID() end }
+k1.group, k2.group, k3.group = kg, kg, kg
+local rk1 = assert(N.open(k1, T1))
+assert(k1.map == rk1.map and k1.gm == false and k1.gm_flips == 2, "in without the key, the flag off again")
+assert(said(k1.msgs, "The rift takes you to " .. rk1.dungeon), "told at once")
+TICKS[1]()
+assert(k2.map == rk1.map and k2.gm == false, "a bot without the key follows, the flag off again")
+assert(k3.map == 0 and k3.gm == false and not rk1.members[42], "one the server refuses stays out of the run")
+assert(said(k1.msgs, "P42 could not follow") and said(LOG2, "TELEPORT REFUSED: P42"), "told and logged")
+-- Raised at the door from outside: the same bypass.
+k2.map, k2.alive = 0, true
+EVENTS.p42(42, k1, "nightfall leave")
+assert(k1.map == 0 and N.runs[rk1.map .. ":40"] == nil, "abandoned")
+
+-- Refused for any other reason: the price back at once, nobody moved, no row left behind.
+for _, how in ipairs({ "shut", "tele_error" }) do
+    local s = make_player(how == "shut" and 43 or 44, { level = 70 })
+    s[how] = true
+    local money, rows = s.money, #CX
+    local got, reason = N.open(s, T1)
+    assert(got == nil and reason == nil and s.money == money, how .. ": the gold is back at once")
+    assert(#s.tele == 0 and s.gm == false, how .. ": not moved, the flag off")
+    assert(said(s.msgs, "Its price comes back"), how .. ": told")
+    for i = rows + 1, #CX do assert(not CX[i]:find("REPLACE"), "no row to refund twice") end
+    s[how] = nil
+    assert(N.open(s, T1), how .. ": free to try again")
+    s.map = 0
+    EVENTS.p42(42, s, "nightfall leave")
+    assert(s.money == money, "turned back: refunded")
+end
+assert(said(LOG2, "run of 43 refunded") and said(LOG2, "teleport broke"), "each refund and refusal is logged")
+local sg = make_player(45, { level = 70 })
+sg.shut, sg.items[K.SIGIL] = true, 1
+BEST[45] = 2
+N.open(sg, { tier = 2, curses = {}, blessings = {} })
+assert(sg.items[K.SIGIL] == 1, "the Sigil is back at once")
+
+-- A game master keeps the flag.
+local boss = make_player(46, { level = 70, gm = true, instance = 46 })
+assert(N.open(boss, T1))
+assert(boss.gm == true and not boss.gm_flips, "a game master's own flag is left alone")
+EVENTS.p42(42, boss, "nightfall leave")
+
+-- The loading screen: out of the world is not "left".
+local slow = make_player(47, { level = 70, instance = 47 })
+local rs = assert(N.open(slow, T1))
+local find_player = GetPlayerByGUID
+GetPlayerByGUID = function(g) if g == slow.guid then return nil end return find_player(g) end
+NOW = NOW + K.ARRIVE_GIVE_UP_MS + 5000
+TICKS[1]()
+assert(rs.state == "pending", "still loading")
+GetPlayerByGUID = find_player
+TICKS[1]()
+assert(rs.state == "running", "in")
+EVENTS.p42(42, slow, "nightfall leave")
+
+-- Heroic: a Normal copy only comes from a dungeon without a Heroic mode; with none, nothing is paid.
+local h70 = make_player(48, { level = 70 })
+h70.heroic = true
+local coin = h70.money
+local none, advice = N.open(h70, T1)
+assert(not none and advice:find("Dungeon Difficulty") and h70.money == coin, "told how to switch, nothing paid")
+GO_GOSSIP[K.OBELISK .. ":1"](1, h70, {})
+for _, it in ipairs(h70.menu) do assert(it.intid < K.OPEN, "no tier is offered on Heroic at 70") end
+for _ = 1, 50 do assert(N.pick_dungeon(60, nil, true).map < K.FIRST_HEROIC_MAP, "a classic dungeon on Heroic at 60") end
+h70.heroic = nil
+assert(N.open(h70, T1), "Normal: in")
+PrintInfo = quiet2
 
 print("nightfall_test: ok")

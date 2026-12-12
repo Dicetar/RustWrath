@@ -78,6 +78,8 @@ local K = {
     -- The run.
     TICK_MS = 2000,
     ARRIVE_GIVE_UP_MS = 30000,
+    LOADING_GIVE_UP_MS = 120000, -- the opener is not in the world while its client loads the dungeon
+    FIRST_HEROIC_MAP = 540, -- every pool map from here up has a Heroic mode, none below does
     PARTY_YARDS = 40,
     SCAN_YARDS = 80,
     METER_NEED = 100,
@@ -326,13 +328,19 @@ function N.min_level()
     return math.max(1, (low or 1) - K.BAND_BELOW)
 end
 
-function N.pick_dungeon(level, rnd)
+-- `heroic`: the party is set to Heroic, so only dungeons without a Heroic mode give a Normal copy
+-- (nil when none fits the level).
+function N.pick_dungeon(level, rnd, heroic)
     rnd = rnd or math.random
     local fits = {}
     for _, d in ipairs(K.DUNGEONS) do
-        if level >= d.min - K.BAND_BELOW and level <= d.max + K.BAND_ABOVE then
+        if level >= d.min - K.BAND_BELOW and level <= d.max + K.BAND_ABOVE
+            and not (heroic and d.map >= K.FIRST_HEROIC_MAP) then
             fits[#fits + 1] = d
         end
+    end
+    if #fits == 0 and heroic then
+        return nil
     end
     if #fits == 0 then
         local best, gap
@@ -665,12 +673,47 @@ local function despawn_nightlord(run)
     end
 end
 
+-- Into the dungeon whatever it asks for (level, item level, key, quest, achievement, progression):
+-- the server asks only inside this call, and never a game master. The flag is off again before this
+-- returns, so it cannot outlive the call. Returns false (and logs) when the server still refuses.
+local function enter(p, door, dungeon)
+    local was_gm = p:IsGM()
+    local ok, went = pcall(function()
+        if not was_gm then
+            p:SetGameMaster(true)
+        end
+        return p:Teleport(door.map, door.x, door.y, door.z, door.o)
+    end)
+    if not was_gm then
+        local off, err = pcall(function() p:SetGameMaster(false) end)
+        if not off or p:IsGM() then
+            trace("GM FLAG NOT CLEARED on %d: %s", p:GetGUIDLow(), tostring(err))
+        end
+    end
+    if not ok or went == false then
+        trace("TELEPORT REFUSED: %s (%d, level %d) to %s (map %d): %s", p:GetName(), p:GetGUIDLow(), p:GetLevel(),
+            tostring(dungeon), door.map, ok and "the server said no" or tostring(went))
+        return false
+    end
+    return true
+end
+
+-- A copy takes the party's difficulty and no script can set it: the advice for a party on Heroic whose
+-- level has only dungeons with a Heroic mode, or nil when the way is free.
+local function heroic_bar(player)
+    if player:GetDifficulty(false) == 0 or N.pick_dungeon(player:GetLevel(), nil, true) then
+        return nil
+    end
+    return "your dungeon difficulty is Heroic. Right-click your portrait, Dungeon Difficulty, 5 Player"
+        .. (player:GetGroup() and " (the group's leader sets it)" or "")
+end
+
 -- Everyone in the dungeon, and a ghost of the run released outside (its corpse lies in a copy about
 -- to be let go), is raised and taken back to where the run was opened.
 local function send_back(run)
     for _, o in ipairs(online(run)) do
         local b = o.m.back
-        if b and (in_run(run, o.player) or run.instance == nil or (run.dead[o.low] and not o.player:IsAlive())) then
+        if b and (in_run(run, o.player) or (run.instance == nil and o.player:GetMapId() == run.map) or (run.dead[o.low] and not o.player:IsAlive())) then
             if not o.player:IsAlive() then
                 o.player:ResurrectPlayer(K.RESURRECT_SHARE)
             end
@@ -729,6 +772,8 @@ local function refund(run, why)
                 K.MAIL_STATIONERY_DEFAULT, 0, run.gold, 0)
         end
     end
+    trace("run of %d refunded: %s, %s (%s)", run.opener, run.paid == "gold" and money_text(run.gold) or run.paid,
+        opener and "in hand" or "by mail", why)
     end_run(run)
 end
 
@@ -759,7 +804,7 @@ local function entrance(map)
 end
 
 -- Opens a run of `offer.tier` for `opener` and its party near. Returns the run, or nil and why.
--- `free` (the GM command) skips the price and the unlock.
+-- `free` (the GM command) skips the price and the unlock. Nil without a why: refunded and told.
 function N.open(opener, offer, free)
     local low = opener:GetGUIDLow()
     local tier = offer.tier
@@ -792,7 +837,11 @@ function N.open(opener, offer, free)
             return nil, p:GetName() .. " is already on an expedition"
         end
     end
-    local dungeon = N.pick_dungeon(opener:GetLevel())
+    local bar = heroic_bar(opener)
+    if bar then
+        return nil, bar
+    end
+    local dungeon = N.pick_dungeon(opener:GetLevel(), nil, opener:GetDifficulty(false) ~= 0)
     local door = dungeon and entrance(dungeon.map)
     if not door then
         return nil, "no road leads to a dungeon for your level"
@@ -832,13 +881,19 @@ function N.open(opener, offer, free)
         lp:UnbindInstance(dungeon.map, 0)
     end
     pending[low] = run
+    trace("run of %d opened: tier %d, %s (map %d), %d members, %s", low, tier, dungeon.name, dungeon.map,
+        #party, mod_text(offer))
+    local taken = string.format("The rift takes you to %s.", dungeon.name)
+    say(opener, "|cff9482c9" .. taken .. "|r")
+    if not enter(opener, door, dungeon.name) then
+        refund(run, "the way into " .. dungeon.name .. " is shut")
+        return nil
+    end
+    -- Written after the teleport, so a refusal never races its own refund row.
     if paid ~= "free" then
         CharDBExecute(string.format("REPLACE INTO `rw_nightfall_run` (`opener`, `tier`, `paid`, `gold`, `started`)"
             .. " VALUES (%d, %d, '%s', %d, %d)", low, tier, paid, gold, os.time()))
     end
-    opener:Teleport(door.map, door.x, door.y, door.z, door.o)
-    trace("run of %d opened: tier %d, %s (map %d), %d members, %s", low, tier, dungeon.name, dungeon.map,
-        #party, mod_text(offer))
     return run
 end
 
@@ -853,8 +908,10 @@ local function arrive(run, opener, now)
     for low, m in pairs(run.members) do
         if low ~= run.opener then
             local p = player_of(m.guid)
-            if p then
-                p:Teleport(run.door.map, run.door.x, run.door.y, run.door.z, run.door.o)
+            if p and not enter(p, run.door, run.dungeon) then
+                tell(run, m.name .. " could not follow.")
+                run.members[low] = nil
+                member_of[low] = nil
             end
         end
     end
@@ -868,7 +925,7 @@ local function poll_pending(now)
         local opener = player_of(run.members[run.opener].guid)
         if opener and opener:GetMapId() == run.map then
             arrive(run, opener, now)
-        elseif now - run.asked_at > K.ARRIVE_GIVE_UP_MS or not opener then
+        elseif now - run.asked_at > (opener and K.ARRIVE_GIVE_UP_MS or K.LOADING_GIVE_UP_MS) then
             refund(run, opener and "the way stayed shut" or "you left")
         end
     end
@@ -1142,7 +1199,7 @@ local function tend_deaths(run, o, now)
     elseif now - at >= K.RESURRECT_MS then
         run.dead[o.low] = nil
         p:ResurrectPlayer(K.RESURRECT_SHARE)
-        p:Teleport(run.door.map, run.door.x, run.door.y, run.door.z, run.door.o)
+        enter(p, run.door, run.dungeon)
     end
 end
 
@@ -1275,6 +1332,8 @@ local function show_menu(player)
         elseif run then
             player:GossipMenuAddItem(0, string.format("Abandon your expedition (tier %d, %s).", run.tier, run.dungeon),
                 0, K.PAGE_ABANDON)
+        elseif heroic_bar(player) then
+            player:GossipMenuAddItem(0, "The rift is shut: " .. heroic_bar(player) .. ".", 0, K.PAGE_NOP)
         else
             player:GossipMenuAddItem(0, string.format("Open tier 1 (%s).", money_text(N.gold_cost(player:GetLevel()))),
                 0, K.OPEN + 1)
@@ -1339,7 +1398,7 @@ local function on_select(_, player, _, _, intid)
         offers[low] = nil
         if offer then
             local run, why = N.open(player, offer)
-            if not run then
+            if not run and why then
                 say(player, "The rift will not open: " .. why .. ".")
             end
         end
@@ -1400,7 +1459,7 @@ local function on_command(_, player, command)
         local tier = math.max(1, tonumber(words[3]) or 1)
         local mods = N.roll_modifiers(tier)
         local ok, why = N.open(player, { tier = tier, curses = mods.curses, blessings = mods.blessings }, true)
-        if not ok then
+        if not ok and why then
             say(player, "Not opened: " .. why .. ".")
         end
     elseif words[2] == "end" and player:IsGM() then
