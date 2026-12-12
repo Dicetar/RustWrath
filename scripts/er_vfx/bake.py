@@ -9,7 +9,7 @@ Design: docs/superpowers/specs/2026-12-10-ash-of-war-effects-design.md.
 
 Reads (nothing is written to the game folder or the repository):
 - the Ash TAEs, a600..a899 in `<ER_FILES>/chr/c0000.anibnd.dcx` (the donor's unpacked copy);
-- the spells' cast TAEs (`a4xx_045010`, `_045011`, listed in `SPELLS`) in the same file;
+- the spells' cast TAEs (`a4xx_0450xx`, `SPELLS` and `SPELL_CAST_ANIMS`) in the same file;
 - BehaviorParam_PC, Bullet, SpEffect, SpEffectVfx, Magic in `<ER_FILES>/regulation-bin`;
 - `chr/c0000.chrbnd.dcx` (the player model's dummy polys), `sfx/sfxbnd_commoneffects*.ffxbnd.dcx`
   and the sound banks `enus/cs_main.bnk`, `cs_smain.bnk` (+ loose `.wem`), unpacked from the game
@@ -66,8 +66,20 @@ SPELLS = [
     ("heal", 6421, 434, 20),
     ("flame_grant_me_strength", 6050, 431, 15),
 ]
-# The cast clips baked for them: the right hand's cast and its second form (Heal's own).
-SPELL_CAST_ANIMS = (45010, 45011)
+# The cast clips baked for them: the start, the charged cast, the quick one and a chain's repeats
+# (`er-skill-arts.py`'s CAST_HOLDS and CAST_STEPS). A clip a file lacks is skipped.
+SPELL_CAST_ANIMS = (45000, 45010, 45011, 45020, 45021, 45030, 45031)
+# The frame each clip's spell leaves the hand, for how long its cast effect glows: a start glows
+# for its whole length. A clip not here has its file's, above (`cast_motion.rs` has the same).
+SPELL_RELEASES = {
+    (401, 45000): 25, (401, 45020): 17, (401, 45030): 17,
+    (402, 45000): 35, (402, 45011): 15, (402, 45021): 12, (402, 45031): 12,
+    (417, 45000): 33, (417, 45011): 18,
+    (429, 45000): 25, (429, 45011): 3,
+    (431, 45000): 55,
+    (434, 45000): 35,
+    (436, 45000): 25, (436, 45011): 15,
+}
 # MagicParam refCategory of a bullet.
 REF_BULLET = 1
 # The weapon's dummy poly: the catalyst's tip while it swings, the right hand otherwise.
@@ -788,7 +800,8 @@ def main(argv):
                 lines = [line for line in lines if not line.startswith("bullet ")]
                 row = params.magic.get(cast[0]) or {}
                 if row.get("castSfxId", -1) > 0:
-                    lines.insert(0, "fx 0 %g %d %d" % (round(cast[1] / FPS, 4), row["castSfxId"], WEAPON_DMY))
+                    release = SPELL_RELEASES.get((int(file[1:]), anim_id), cast[1])
+                    lines.insert(0, "fx 0 %g %d %d" % (round(release / FPS, 4), row["castSfxId"], WEAPON_DMY))
                     wanted_fx.add(row["castSfxId"])
             if lines:
                 cue_lines.append("clip a%03d_%06d" % (int(file[1:]), anim_id))

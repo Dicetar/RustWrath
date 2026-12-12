@@ -328,6 +328,37 @@ pub fn import_kit(
             });
         }
     }
+    // `fn cast`: the catalyst's cast motions, the same for every weapon and grip, after the skills
+    // so nothing before them changes its id. They are poses: the spell does the hitting, and the
+    // cast code takes the stamina.
+    let mut casts = Vec::new();
+    if parser.has_fn("cast") {
+        for (arm, line) in parser.arms("cast", |pattern| cast_step(pattern).is_some())? {
+            let Arm::Taken(pattern, def) = arm else {
+                continue;
+            };
+            let Some((file, step)) = cast_step(&pattern) else {
+                continue;
+            };
+            let Some(name) = cast_name(file, step) else {
+                report.skipped.push((
+                    format!("Cast{file} step {step}"),
+                    "a cast step the client has no name for",
+                ));
+                continue;
+            };
+            casts.push(Draft {
+                name,
+                kind: ActionKind::Guard,
+                cost: None,
+                def: parser.action_def(&def, line)?,
+            });
+        }
+    }
+    if !casts.is_empty() {
+        drafts.push(cast_hold());
+        drafts.append(&mut casts);
+    }
     // The parry plays the Parry Ash's own clip (art 302's press, this weapon type's version where
     // the TAE has one), keeping its authored timing, window and cost.
     if let Some(clip) = drafts
@@ -509,6 +540,32 @@ fn parry(cost: Milli) -> Draft {
     }
 }
 
+/// The row a cast runs on while it has not released: its start and its hold loop, whose length the
+/// button or the cast time decides. Nothing cancels it on its own, so a press waits; the client
+/// ends it. A minute is longer than any cast. It has no clip of its own.
+fn cast_hold() -> Draft {
+    Draft {
+        name: "CastHold".to_string(),
+        kind: ActionKind::Guard,
+        cost: None,
+        def: ActionDef {
+            source: "authored_cast_hold".to_string(),
+            total: Milli::whole(1800),
+            input_from: None,
+            input_dodge_from: None,
+            cancel: KitCancels::default(),
+            iframes: None,
+            jump_frames: false,
+            stamina: Milli::ZERO,
+            hits: Vec::new(),
+            charge: None,
+            no_turn: Vec::new(),
+            turn: Vec::new(),
+            motion: Vec::new(),
+        },
+    }
+}
+
 /// The air swing's row for a landing row: `JumpLightLand` → `JumpLight`.
 fn air_name(landing: &str) -> String {
     landing.strip_suffix("Land").unwrap_or(landing).to_string()
@@ -627,12 +684,37 @@ fn attack_kind<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, &'v str)> 
     }
 }
 
-/// The `(weapon, two_hand, art, step)` of a `fn skill` pattern; `art` and `step` are whole numbers.
-fn skill_step<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, u32, u32)> {
-    let whole = |value: &Value<'_>| match value {
+/// A whole number in a pattern.
+fn whole(value: &Value<'_>) -> Option<u32> {
+    match value {
         Value::Num(n) if n.0 >= 0 && n.0 % 1000 == 0 => u32::try_from(n.0 / 1000).ok(),
         _ => None,
-    };
+    }
+}
+
+/// The `(file, step)` of a `fn cast` pattern.
+fn cast_step(pattern: &Value<'_>) -> Option<(u32, u32)> {
+    match pattern {
+        Value::Tuple(parts) => match parts.as_slice() {
+            [file, step] => Some((whole(file)?, whole(step)?)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The kit action name of a cast motion: `Cast<file>Quick1` to `Quick3` (steps 1 to 3, a chain's
+/// quick casts in order) and `Cast<file>Charged` (step 10). `None` for any other step.
+pub fn cast_name(file: u32, step: u32) -> Option<String> {
+    match step {
+        1..=3 => Some(format!("Cast{file}Quick{step}")),
+        10 => Some(format!("Cast{file}Charged")),
+        _ => None,
+    }
+}
+
+/// The `(weapon, two_hand, art, step)` of a `fn skill` pattern; `art` and `step` are whole numbers.
+fn skill_step<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, u32, u32)> {
     match pattern {
         Value::Tuple(parts) => match parts.as_slice() {
             [Value::Num(index), Value::Path(grip), art, step] => {
@@ -1598,6 +1680,67 @@ mod tests {
         )
         .expect("two-handed import");
         assert!(two.action_named("Skill103").is_some());
+    }
+
+    #[test]
+    fn spell_casts_become_pose_rows() {
+        let without = sample_with_skills();
+        let mut text = without.clone();
+        let def = |source: &str, next: &str| {
+            format!(
+                "ActionDef {{ name: \"Cast\", source: \"{source}\", total: 45.0, input_from: 9.0, \
+                 input_dodge_from: 9.0, cancel_light: {next}, cancel_heavy: {next}, cancel_dodge: {next}, \
+                 cancel_jump: 28.0, cancel_guard: 28.0, cancel_move: 29.0, cancel_left: 28.0, \
+                 iframes: (0.0, 0.0), jump_frames: false, stamina: 0.0, hits: &[], charge: None, \
+                 no_turn: &[], turn: &[], motion: &[[0.000, 0.000, 0.000], [0.000, 0.000, 0.500]] }}"
+            )
+        };
+        text.push_str(
+            "\n// BEGIN casts: GENERATED.\n#[rustfmt::skip]\n#[allow(dead_code)]\n\
+             pub fn cast(file: u32, step: u32) -> Option<ActionDef> {\n    Some(match (file, step) {\n",
+        );
+        for (pattern, def) in [
+            ("401, 1", def("a401_045010", "22.0")),
+            ("401, 2", def("a401_045020", "27.0")),
+            ("417, 10", def("a417_045010", "63.0")),
+            ("417, 7", def("a417_045070", "63.0")),
+        ] {
+            text.push_str(&format!("        ({pattern}) => {def},\n"));
+        }
+        text.push_str("        _ => return None,\n    })\n}\n// END casts\n");
+
+        for two_handed in [false, true] {
+            let options = ImportOptions {
+                two_handed,
+                ..options()
+            };
+            let (kit, report) = import_kit(&text, Some(CONSTANTS), &options).expect("import");
+            let quick = kit.action_named("Cast401Quick1").expect("the quick cast");
+            assert_eq!(quick.kind, ActionKind::Guard);
+            assert_eq!(quick.source, "a401_045010");
+            assert!(quick.hits.is_empty());
+            assert_eq!(quick.stamina, Milli::ZERO);
+            assert_eq!(quick.cancel.light, Some(Milli::whole(22)));
+            assert!(kit.action_named("Cast401Quick2").is_some());
+            assert!(kit.action_named("Cast417Charged").is_some());
+            assert!(report
+                .skipped
+                .iter()
+                .any(|(name, _)| name == "Cast417 step 7"));
+            let hold = kit.action_named("CastHold").expect("the hold");
+            assert_eq!(hold.total, Milli::whole(1800));
+            assert_eq!(hold.cancel, KitCancels::default());
+            assert_eq!((hold.input_from, hold.dodge_input_from), (None, None));
+            assert!(hold.motion.is_empty());
+            // Every other action keeps its id, and without the table there is no cast at all.
+            let (plain, _) = import_kit(&without, Some(CONSTANTS), &options).expect("import");
+            assert!(!plain.actions.iter().any(|a| a.name.starts_with("Cast")));
+            assert_eq!(kit.actions.len(), plain.actions.len() + 4);
+            for action in &plain.actions {
+                let same = kit.action_named(&action.name).map(|same| same.id);
+                assert_eq!(same, Some(action.id), "{} keeps its id", action.name);
+            }
+        }
     }
 
     #[test]
