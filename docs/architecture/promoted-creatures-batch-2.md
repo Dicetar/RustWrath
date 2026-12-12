@@ -124,7 +124,8 @@ in the boss announcement ("A hulking **burning** X prowls nearby.") and as the a
 - **Warded** needs damage taken: the builder may use a stock absorb aura sized to the shield, or,
   if none fits, raise the stance to double and make the creature immune for up to 12 s (the
   stance break ends it). *Builder's call.*
-- Loot: each affix adds a 50 % chance of one extra rare catalyst on the kill. (Catalysts have no
+- Loot: affixes added a 50 % chance each of one extra rare catalyst until 2026-12-12; they no longer
+  do (the loot rules are in promoted-creatures.md). (Catalysts have no
   element, so "a matching catalyst" would be arbitrary; owner was told this.)
 
 ## 4. Bounties (wanted board in towns)

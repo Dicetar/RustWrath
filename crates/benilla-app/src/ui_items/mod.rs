@@ -934,6 +934,34 @@ fn open_enchant_bottle(script: &benilla_ui::script::UiScript) -> bool {
     true
 }
 
+/// The Enchanting Stone's item entry (mod-wm-bridge, `wm_bridge_enchanting_stone.cpp`).
+pub(crate) fn is_enchanting_stone(entry: u32) -> bool {
+    entry == 910_015
+}
+
+/// Open, or when used again close, the Enchanting Stone window (`assets/ui/EnchantingStone.xml`),
+/// which sends the upgrade to the server itself. Answers whether the window ran; without the
+/// layer the use falls through to the stock path, where the server asks the WMBridge addon.
+fn open_enchanting_stone(script: &benilla_ui::script::UiScript) -> bool {
+    match script.eval::<bool>("return type(RustWrathStone_Toggle) == 'function'") {
+        Ok(true) => {}
+        Ok(false) => {
+            warn!("ui_items: the Enchanting Stone window is not loaded (is the layer off?)");
+            return false;
+        }
+        Err(e) => {
+            warn!("ui_items: the Enchanting Stone window cannot be asked for: {e}");
+            return false;
+        }
+    }
+    if let Err(e) = script.eval::<()>("RustWrathStone_Toggle()") {
+        warn!("ui_items: the Enchanting Stone window did not open: {e}");
+        return false;
+    }
+    debug!("ui_items: the Enchanting Stone toggled its window instead of its stock spell");
+    true
+}
+
 /// The test crate's item entry (`integrations/ale/rustwrath_test_crate.lua`), loaded live by the
 /// server through the rw_native bridge.
 pub(crate) fn is_test_crate(entry: u32) -> bool {
@@ -994,6 +1022,12 @@ pub(crate) fn send_item_use(
     // server's gossip fallback. Every use (bags, bag addons, the doll, action bars, keybinds,
     // macros) comes through here, so the bottle opens its own window here instead.
     if is_enchant_bottle(it.entry) && open_enchant_bottle(script) {
+        return false;
+    }
+    // Deviation: RustWrath's Enchanting Stone borrows a scroll's spell (8096), whose friendly
+    // target puts up the targeting cursor, or which is refused while mounted, so the server never
+    // heard of the click. It opens its own window here instead.
+    if is_enchanting_stone(it.entry) && open_enchanting_stone(script) {
         return false;
     }
     // Deviation: RustWrath's test crate opens its own bag-like window; its store lives on the

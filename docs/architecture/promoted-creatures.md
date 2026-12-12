@@ -44,11 +44,19 @@ into alchemy. The owner handed every other call to the builder (AFK); those call
   each blow is a normal telegraphed strike, so the client needs nothing new.
 - **Phases (boss).** At 60 % health: stance refills, windups x0.85, it learns one more combo and
   an emote marks the change. At 30 %: windups x0.75 and blows x1.2.
-- **Loot.** On the kill the killer gets an alchemy catalyst: rare 25 % rare-catalyst, elite one
-  rare catalyst, boss one rare catalyst plus 20 % legendary. A boss also gives one weapon or
-  armour piece from its own loot table (green or better; a level-fitting blue if it has none),
-  with extra enchants. Items looted from a promoted corpse may come twice (elite 30 %, boss 60 %,
-  never quest items) and gain one extra enchant tier per promotion tier.
+- **Loot** (rebalanced 2026-12-12 on the owner's word: fewer stones, more money, better gear). Numbers
+  are in `K` (`RICH`, `CATALYST`, `STONE_CHANCE`, `GEAR_CHANCE`). Escorts get none of this.
+  - Corpse money: the creature's own gold plus x5 / x10 / x20 of it for rare / elite / boss, its gold
+    counted as at least level^2 / 2 + 5 x level copper and at most 2 x level^2.
+  - Corpse items: the creature's own chance of a green, a blue and an epic (bags, weapons, armour,
+    recipes; never quest items) is x5 / x10 / x20, at most one extra of each. Its loot tables are
+    read once per creature; one with less good loot than 2 % green and 0.2 % blue counts as those.
+  - 20 %: one more random green (3 in 4) or blue (1 in 4) bind-on-equip item of the creature's level.
+  - Stones and catalysts, never above 10 % each, charms included: a catalyst 3 / 4 / 5 % (doubled at
+    most by `catalyst_find`), a Memory Stone 5 % (same), a Moveset Stone 10 %, a Skill or Attunement
+    Stone 4 / 4 / 10 %, Enchanting Stones 0 / 10 / 10 % (one from an elite, three from a boss).
+  - A boss also gives one weapon or armour piece with extra enchants, every time. Weapons and armour
+    looted from a promoted corpse gain an extra enchant; trade goods may come twice, stones never.
 
 ## How it is built
 

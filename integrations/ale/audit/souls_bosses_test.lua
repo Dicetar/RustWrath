@@ -22,7 +22,14 @@ local QUERIES = {}
 function WorldDBQuery(sql)
     QUERIES[#QUERIES + 1] = sql
     local value
-    if sql:find("`lootid`") then value = 900
+    if LOOT_ROWS and sql:find("FROM `(%a+)_loot_template` t") then
+        local rows, i = LOOT_ROWS[sql:match("FROM `(%a+)_loot_template` t")], 1
+        local function col(_, n) return rows[i][n + 1] end
+        return { GetUInt32 = col, GetInt32 = col, GetFloat = col,
+            NextRow = function() i = i + 1; return rows[i] ~= nil end }
+    end
+    if LOOT_ROWS and sql:find("`bonding` = 2") then value = sql:find("`Quality` = 3") and 6003 or 6002
+    elseif sql:find("`lootid`") then value = 900
     elseif sql:find("creature_loot_template") then value = 4444 end
     if not value then return nil end
     return { GetUInt32 = function() return value end }
@@ -210,7 +217,7 @@ run_once()
 assert(AURAS.ms == K.GRAB_HOLD_MS, "the grab lets go by its own duration")
 
 -- 8. The kill: body restored, catalysts and gear given, the corpse's spoils run rich.
-RANDOM = { 0.0, 0.0, 0.0, 0.0 } -- rare and legendary catalyst, each its roll and its pick
+RANDOM = { 0.0, 0.0, 0.0, 0.0, 0.0 } -- stones; rare and legendary catalyst, each its roll and its pick
 EVENTS.p7(7, player, creature)
 assert(creature.scale == 1 and creature.max == 1000, "restored on death")
 assert(not H.promoted["777"], "forgotten")
@@ -243,6 +250,68 @@ run_once()
 assert(BROADCAST[#BROADCAST]:find("The tyrant's spoils", 1, true) and not BROADCAST[#BROADCAST]:find("0 extra", 1, true),
     BROADCAST[#BROADCAST])
 RUSTWRATH_RANDOM_ENCHANTS = enchants
+
+-- 8b. What a corpse holds. `rolls` are used in order: green, blue, epic (each only with a chance;
+-- a hit is followed by its pick), the random gear, its blue or green.
+assert(K.CATALYST.boss[1] + K.CATALYST.boss[2] <= 0.05 and K.CATALYST.elite[1] <= 0.05 and K.STONE_CHANCE <= 0.1,
+    "with the charms' second roll nothing is above 10 %")
+local function corpse(tier, gold, rolls)
+    local c = { money = gold, items = {}, flag = nil }
+    creature.GetLoot = function()
+        return { IsLooted = function() return c.money == 0 end, GetMoney = function() return c.money end,
+            SetMoney = function(_, m) c.money = m end, SetLootOwner = function() c.owner = true end,
+            AddItem = function(_, id) c.items[#c.items + 1] = id end }
+    end
+    creature.SetFlag = function(_, at, flag) c.flag = at == 0x4F and flag end
+    creature.alive = true
+    H.promote(creature, tier, { affixes = {}, no_escort = true })
+    creature.alive = false
+    RANDOM = rolls
+    EVENTS.p7(7, player, creature)
+    c.left = #RANDOM
+    RANDOM = {}
+    run_once()
+    return c
+end
+-- { item, reference, chance, group, max count, quality, counts }: a green at 3 %, a quest-only
+-- green, a blue shared in a group of two at 1 % through a reference.
+LOOT_ROWS = {
+    creature = { { 7002, 0, 3, 0, 1, 2, 1 }, { 7009, 0, 50, 0, 1, 2, 0 }, { 1, 500, 1, 0, 1, 0, 0 } },
+    reference = { { 7003, 0, 0, 1, 1, 3, 1 }, { 7004, 0, 0, 1, 1, 3, 1 } },
+}
+local NO = 0.999
+local c = corpse("rare", 0, { NO, NO, NO })
+assert(c.money == (18 * 18 * 0.5 + 18 * 5) * 5 and c.flag == 1 and #c.items == 0, "rare: five times the floor, lootable")
+c = corpse("boss", 1000000, { NO, NO, NO })
+assert(c.money == 1000000 + 18 * 18 * 2 * 20 and c.flag == nil, "boss: twenty times, capped: " .. c.money)
+-- Green 3 %: x5 = 15 %, less the 3 % the core rolled = 12 %; x10 = 27 %; x20 = 57 %.
+for tier, extra in pairs({ rare = 0.12, elite = 0.27, boss = 0.57 }) do
+    c = corpse(tier, 5, { extra - 0.001, 0.5, NO, NO })
+    assert(#c.items == 1 and c.items[1] == 7002, tier .. ": its own green, never the quest item")
+    assert(#corpse(tier, 5, { extra + 0.001, NO, NO }).items == 0, tier .. ": the green's chance")
+end
+-- Blue 1 %: x20 = 20 %, less 1 %.
+c = corpse("boss", 5, { NO, 0.189, 0.9, NO })
+assert(#c.items == 1 and c.items[1] == 7004, "the group's second blue")
+assert(#corpse("boss", 5, { NO, 0.191, NO }).items == 0, "the blue's chance")
+-- The random green or blue: 20 %.
+assert(corpse("rare", 5, { NO, NO, 0.19, 0.5 }).items[1] == 6002, "a random green")
+assert(corpse("rare", 5, { NO, NO, 0.19, 0.2 }).items[1] == 6003, "a random blue")
+assert(#corpse("rare", 5, { NO, NO, 0.21 }).items == 0, "four in five times none")
+-- An escort's corpse stays as it is.
+c = corpse("minion", 5, {})
+assert(c.money == 5 and #c.items == 0, "an escort's corpse is not enriched")
+LOOT_ROWS, creature.GetLoot = nil, nil
+-- A stone found in the corpse is never doubled.
+local stone = make_item(K.ENCHANTING_STONE, 0, 2)
+corpse("boss", 0, {})
+local stones_before = BAG[K.ENCHANTING_STONE] -- after the kill's own roll
+creature.GetLoot = nil
+RANDOM = { 0.0 }
+EVENTS.p32(32, player, stone, 1, 777)
+run_once()
+assert(BAG[K.ENCHANTING_STONE] == stones_before, "no second stone")
+RANDOM = {}
 
 -- 9. A reload hands everything back.
 creature.alive = true

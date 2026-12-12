@@ -6,8 +6,9 @@ Design: docs/architecture/promoted-creatures.md.
 A hostile creature near a Souls player rolls once per life to step up: common -> rare -> elite ->
 boss, each step rarer. A promoted creature is bigger and tougher, and fights with a moveset drawn
 at random: special moves (leap, charge, shockwave, grab), combos of the three strike shapes, and,
-for a boss, phases by health. A boss walks a loop around its spawn. Killing one gives alchemy
-catalysts, a boss also a piece of gear with extra enchants, and its corpse's loot runs richer.
+for a boss, phases by health. A boss walks a loop around its spawn. Its corpse holds more money and
+better items than its kind's (K.RICH), a boss also gives a piece of gear with extra enchants, and
+catalysts and Enchanting Stones are a small chance.
 
 The fighting itself is rustwrath_souls.lua's: this file only answers its hooks
 (`RUSTWRATH_SOULS.boss`: adopt, plan, landed, close), so every blow is a normal telegraphed
@@ -63,7 +64,6 @@ local K = {
     -- health; schools: 2 fire, 3 nature.
     AFFIX_ORDER = { "burning", "frozen", "storm", "vampiric", "warded" },
     AFFIX_COUNT = { elite = { 1, 1 }, boss = { 1, 2 } },
-    AFFIX_CATALYST = 0.5,
     -- How the Tyrant's announcement reads each affix ("A hulking storm-wreathed Young Wolf ...").
     AFFIX_WORD = { burning = "burning", frozen = "frost-rimed", storm = "storm-wreathed",
         vampiric = "blood-drinking", warded = "rune-warded" },
@@ -156,17 +156,45 @@ local K = {
     PRUNE_MS = 30000,
     -- Loot.
     LOOT_KEEP_MS = 10 * 60 * 1000,
+    -- Owner's rule (2026-12-12): no stone or catalyst drops from a kill more than 10 % of the time,
+    -- charms included. The charms' catalyst_find (up to +100 %) rolls these odds a second time, so
+    -- a tier's sum stays at 0.05 or below.
     CATALYST = { -- per tier: { chance of a rare catalyst, chance of a legendary one }
-        rare = { 0.25, 0 },
-        elite = { 1.0, 0 },
-        boss = { 1.0, 0.2 },
+        rare = { 0.03, 0 },
+        elite = { 0.04, 0 },
+        boss = { 0.04, 0.01 },
     },
-    -- Enchanting Stones (910015, mod-wm-bridge's upgrade: +N costs N) given to the killer, per tier.
+    -- Enchanting Stones (910015, mod-wm-bridge's upgrade: +N costs N) given to the killer: how many
+    -- per tier, and the chance of getting them.
     ENCHANTING_STONE = 910015,
     STONES = { elite = 1, boss = 3 },
+    STONE_CHANCE = 0.10,
+    -- What the corpse holds on top of the creature's own loot, per tier.
+    --   money    this many times the creature's own gold, taken as at least MONEY_FLOOR x level^2 +
+    --            MONEY_PER_LEVEL x level copper (beasts carry none) and at most MONEY_CAP x level^2
+    --   quality  the chance of a green, a blue and an epic item is this many times the creature's
+    --            own (at most one extra of each, at most 100 %)
+    RICH = {
+        rare = { money = 5, quality = 5 },
+        elite = { money = 10, quality = 10 },
+        boss = { money = 20, quality = 20 },
+    },
+    MONEY_FLOOR = 0.5,
+    MONEY_PER_LEVEL = 5,
+    MONEY_CAP = 2,
+    -- A creature whose own loot has less green or blue gear than this counts as having this chance
+    -- of it, about what an ordinary creature has; what its loot lacks is drawn by its level.
+    QUALITY_FLOOR = { [2] = 0.02, [3] = 0.002, [4] = 0 },
+    -- Only bags, weapons, armour and recipes: never stones, catalysts, reagents or quest items.
+    QUALITY_CLASSES = "1, 2, 4, 9",
+    -- And this chance of one random green or blue item of the creature's level, blue this often.
+    GEAR_CHANCE = 0.20,
+    GEAR_BLUE = 0.25,
     -- Trade goods, consumables, reagents and the like looted from a promoted corpse may come twice.
     DOUBLE_CHANCE = { rare = 0, elite = 0.3, boss = 0.6 },
     DOUBLE_CLASSES = { [0] = true, [5] = true, [7] = true, [15] = true },
+    -- RustWrath's own items (stones, catalysts, potions, charms) start here; they never double.
+    CUSTOM_ITEMS_FROM = 800000,
     -- Weapons and armour looted from a promoted corpse gain one extra enchant at the item's quality
     -- plus the tier's rank; a boss's own gear gets GEAR_AFFIXES of them.
     GEAR_AFFIXES = 2,
@@ -179,6 +207,8 @@ local K = {
     MAIL_STATIONERY_DEFAULT = 41,
     -- Never promoted.
     SKIP_TYPES = { [8] = true, [11] = true, [12] = true }, -- critter, totem, non-combat pet
+    UNIT_DYNAMIC_FLAGS = 0x4F,
+    UNIT_DYNFLAG_LOOTABLE = 0x1,
     UNIT_FLAG_NOT_ATTACKABLE = 0x00000002 + 0x00000100 + 0x02000000, -- non-attackable, immune to PC, not selectable
 }
 
@@ -1043,6 +1073,146 @@ local function give_gear(player, killed, tier_rank, count, label)
     end)
 end
 
+-- The creature's own odds of good items, from its loot table and the tables that refers to:
+-- { { item, quality, chance }, ... }, chance 0..1. A grouped row without a chance shares what its
+-- group has left, as the core rolls it. Quest rows and rows with conditions are left out.
+local loot_tables = {}
+local function loot_table(name, id, depth)
+    local tk = name .. id
+    if loot_tables[tk] then
+        return loot_tables[tk]
+    end
+    local out = {}
+    loot_tables[tk] = out
+    local q = WorldDBQuery(string.format(
+        "SELECT t.`Item`, t.`Reference`, t.`Chance`, t.`GroupId`, t.`MaxCount`, IFNULL(it.`Quality`, 0),"
+            .. " IF(t.`Reference` = 0 AND t.`QuestRequired` = 0 AND it.`startquest` = 0 AND it.`bonding` < 4"
+            .. " AND it.`class` IN (%s) AND NOT EXISTS (SELECT 1 FROM `conditions` c"
+            .. " WHERE c.`SourceTypeOrReferenceId` = %d AND c.`SourceGroup` = t.`Entry`"
+            .. " AND c.`SourceEntry` = t.`Item`), 1, 0)"
+            .. " FROM `%s` t LEFT JOIN `item_template` it ON it.`entry` = t.`Item`"
+            .. " WHERE t.`Entry` = %d AND (t.`LootMode` & 1) = 1",
+        K.QUALITY_CLASSES, name == "creature_loot_template" and 1 or 10, name, id))
+    if not q then
+        return out
+    end
+    local rows, used, unset = {}, {}, {}
+    repeat
+        local r = { item = q:GetUInt32(0), ref = math.abs(q:GetInt32(1)), chance = q:GetFloat(2),
+            group = q:GetUInt32(3), times = q:GetUInt32(4), quality = q:GetUInt32(5), good = q:GetUInt32(6) == 1 }
+        rows[#rows + 1] = r
+        if r.group > 0 then
+            used[r.group] = (used[r.group] or 0) + r.chance
+            unset[r.group] = (unset[r.group] or 0) + (r.chance == 0 and 1 or 0)
+        end
+    until not q:NextRow()
+    for _, r in ipairs(rows) do
+        local chance = r.chance
+        if chance == 0 and r.group > 0 then
+            chance = math.max(0, 100 - used[r.group]) / unset[r.group]
+        end
+        chance = math.min(1, chance / 100)
+        if r.ref > 0 then
+            if depth < 4 and chance > 0 then
+                for _, e in ipairs(loot_table("reference_loot_template", r.ref, depth + 1)) do
+                    out[#out + 1] = { item = e.item, quality = e.quality,
+                        chance = e.chance * chance * math.max(1, r.times) }
+                end
+            end
+        elseif r.good and chance > 0 and r.quality >= 2 and r.quality <= 4 then
+            out[#out + 1] = { item = r.item, quality = r.quality, chance = chance }
+        end
+    end
+    return out
+end
+
+-- A random green (2) or blue (3) weapon or armour of about `level`: only stock bind-on-equip ones,
+-- so no quest reward. Blues start at level 15 or so; below, a green.
+local function random_gear(level, quality)
+    local q = WorldDBQuery(string.format(
+        "SELECT `entry` FROM `item_template` WHERE `class` IN (2, 4) AND `Quality` = %d AND `bonding` = 2"
+            .. " AND `InventoryType` > 0 AND `SellPrice` > 0 AND `entry` < 56807"
+            .. " AND `RequiredLevel` BETWEEN %d AND %d"
+            .. " AND `name` NOT LIKE '%%Test%%' AND `name` NOT LIKE '%%Deprecated%%'"
+            .. " AND `name` NOT LIKE 'Monster%%' ORDER BY RAND() LIMIT 1",
+        quality, math.max(1, math.min(level, 80) - 5), math.max(6, level)))
+    if q then
+        return q:GetUInt32(0)
+    end
+    return quality > 2 and random_gear(level, 2) or nil
+end
+
+-- One item of `quality` the creature can drop, by its own odds; else one of its level.
+local function pick_item(list, quality, total, level)
+    if total > 0 then
+        local at, last = math.random() * total, nil
+        for _, e in ipairs(list) do
+            if e.quality == quality then
+                at, last = at - e.chance, e.item
+                if at <= 0 then
+                    break
+                end
+            end
+        end
+        return last
+    end
+    return random_gear(level, quality)
+end
+
+-- Money and items added to the corpse. The core has filled its loot by now (Unit::Kill does so
+-- before either kill event); a corpse it found empty is marked lootable here.
+local function enrich(killer, killed, tier)
+    local rich = K.RICH[tier]
+    local loot = rich and killed:GetLoot()
+    if not loot then
+        return
+    end
+    local level = killed:GetLevel()
+    local was_empty = loot:IsLooted()
+    local gold = loot:GetMoney()
+    local own = math.max(K.MONEY_FLOOR * level * level + K.MONEY_PER_LEVEL * level,
+        math.min(K.MONEY_CAP * level * level, gold))
+    local money = gold + math.floor(own * rich.money)
+    loot:SetMoney(money)
+
+    local entry = killed:GetEntry()
+    local q = WorldDBQuery(string.format("SELECT `lootid` FROM `creature_template` WHERE `entry` = %d", entry))
+    local lootid = q and q:GetUInt32(0) or 0
+    if lootid == 0 then
+        loot:SetLootOwner(killer:GetGUID()) -- the core sets none without a loot table
+    end
+    local list = lootid > 0 and loot_table("creature_loot_template", lootid, 0) or {}
+    local added = {}
+    local function add(item)
+        if item then
+            loot:AddItem(item, 1, 1, 100, 1, false, false)
+            added[#added + 1] = item
+        end
+    end
+    for quality = 2, 4 do
+        local total = 0
+        for _, e in ipairs(list) do
+            if e.quality == quality then
+                total = total + e.chance
+            end
+        end
+        -- The creature's own roll is already in the corpse: this is the rest of the raised chance.
+        local base = math.max(total, K.QUALITY_FLOOR[quality])
+        local extra = math.min(1, base * rich.quality) - math.min(1, total)
+        if extra > 0 and math.random() < extra then
+            add(pick_item(list, quality, total, level))
+        end
+    end
+    if math.random() < K.GEAR_CHANCE then
+        add(random_gear(level, math.random() < K.GEAR_BLUE and 3 or 2))
+    end
+    if was_empty then
+        killed:SetFlag(K.UNIT_DYNAMIC_FLAGS, K.UNIT_DYNFLAG_LOOTABLE)
+    end
+    trace("%s corpse of %d (level %d): money %d -> %d, items added: %s", tier, entry, level, gold, money,
+        #added > 0 and table.concat(added, ", ") or "none")
+end
+
 local function on_kill(_, killer, killed)
     if not killer or not killed then
         return
@@ -1059,20 +1229,18 @@ local function on_kill(_, killer, killed)
         promoted = p.tier, bounty = p.bounty }
     forget(ck, killed, true)
     trace("%s (%s) killed by %s", ck, p.tier, key(killer:GetGUID()))
+    local rich_ok, rich_err = pcall(enrich, killer, killed, p.tier)
+    if not rich_ok then
+        trace("corpse loot failed: %s", tostring(rich_err))
+    end
     local odds = K.CATALYST[p.tier]
-    local affixes = #(p.affixes or {})
-    if odds or affixes > 0 then
+    if odds then
         later(killer, function(player)
-            if odds and math.random() < odds[1] then
+            if math.random() < odds[1] then
                 give_catalyst(player, "rare")
             end
-            if odds and math.random() < odds[2] then
+            if math.random() < odds[2] then
                 give_catalyst(player, "legendary")
-            end
-            for _ = 1, affixes do
-                if math.random() < K.AFFIX_CATALYST then
-                    give_catalyst(player, "rare")
-                end
             end
         end)
     end
@@ -1080,7 +1248,7 @@ local function on_kill(_, killer, killed)
         give_gear(killer, killed, tier.rank)
     end
     local stones = K.STONES[p.tier] or 0
-    if stones > 0 then
+    if stones > 0 and math.random() < K.STONE_CHANCE then
         later(killer, function(player)
             give(player, K.ENCHANTING_STONE, stones)
             player:SendBroadcastMessage(string.format("You found %d Enchanting Stone%s.", stones,
@@ -1116,7 +1284,8 @@ local function on_loot(_, player, item, count, guid)
                     held:GetName(), K.TIERS[s.tier].label))
             end
         end)
-    elseif K.DOUBLE_CLASSES[class] and math.random() < (K.DOUBLE_CHANCE[s.tier] or 0) then
+    elseif K.DOUBLE_CLASSES[class] and item:GetEntry() < K.CUSTOM_ITEMS_FROM
+        and math.random() < (K.DOUBLE_CHANCE[s.tier] or 0) then
         local entry, n = item:GetEntry(), math.max(1, count or 1)
         later(player, function(p)
             give(p, entry, n)

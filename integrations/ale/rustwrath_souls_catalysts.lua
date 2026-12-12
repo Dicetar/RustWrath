@@ -63,7 +63,8 @@ C.K = {
     STONE_SPELL = 18282,       -- stock "Dummy Spell": gives the item a use; the script stops it
     START_SLOTS = 2,
     MAX_SLOTS = 10,
-    STONE_DROP_PROMOTED = 0.25,
+    STONE_DROP_PROMOTED = 0.05,
+    STONE_DROP_MAX = 0.10, -- with the charms' catalyst_find
     PLAIN_SHARE = 0.05,        -- a white catalyst's SHARE, with no attunement (owner, 2026-12-12)
     PLAIN_QUALITY = 1,         -- the best quality that is plain: common
     INN_RANGE = 10,
@@ -1234,7 +1235,10 @@ local function promoted(killed)
         return false
     end
     local ck = tostring(killed:GetGUID())
-    return (B.promoted and B.promoted[ck]) or (type(B.killed) == "function" and B.killed(ck)) or false
+    local p = B.promoted and B.promoted[ck]
+    local s = not p and type(B.killed) == "function" and B.killed(ck)
+    local tier = p and p.tier or s and s.promoted
+    return tier and tier ~= "minion" or false -- an escort counts as an ordinary creature
 end
 
 local function on_kill(_, player, killed)
@@ -1246,7 +1250,7 @@ local function on_kill(_, player, killed)
     if type(charms) == "table" and type(charms.special) == "function" then
         chance = chance * (1 + (tonumber(charms.special(player, "catalyst_find")) or 0) / 100)
     end
-    if math.random() < chance then
+    if math.random() < math.min(chance, K.STONE_DROP_MAX) then
         C.give_stone(player)
     end
 end

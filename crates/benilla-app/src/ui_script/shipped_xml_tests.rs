@@ -643,6 +643,61 @@ fn the_gossip_window_replaces_the_stock_one() {
     );
 }
 
+/// The Enchanting Stone window loads without errors, opens, shows the server's answer and closes
+/// when the stone is used again.
+#[test]
+fn the_enchanting_stone_window_loads_and_opens() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s =
+        benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+    s.keep_calls();
+    s.set_screen_size(1024.0, 768.0);
+    s.set_unit(
+        "player",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Probefour".into()),
+            level: 80,
+            ..Default::default()
+        }),
+    );
+    let failures = super::load_default_ui(&s);
+    let ours: Vec<&String> = failures
+        .iter()
+        .filter(|f| f.contains("EnchantingStone"))
+        .collect();
+    assert!(ours.is_empty(), "EnchantingStone load errors: {ours:#?}");
+    s.resolve();
+    let before = s.errors().len();
+    s.run("RustWrathStone_Toggle()").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathStoneFrame ~= nil and RustWrathStoneFrame:IsShown() == 1")
+            .unwrap(),
+        "the stone window opens"
+    );
+    use benilla_ui::script::ScriptValue::Str;
+    s.fire_event(
+        "CHAT_MSG_ADDON",
+        vec![
+            Str("WMBRIDGE".into()),
+            Str("WMB1|type=STONE_RESULT|ok=0|message=That item cannot be upgraded.".into()),
+            Str("WHISPER".into()),
+            Str("Probefour".into()),
+        ],
+    );
+    s.resolve();
+    s.run("RustWrathStone_Toggle()").unwrap();
+    s.resolve();
+    assert!(
+        s.eval::<bool>("return RustWrathStoneFrame:IsShown() ~= 1")
+            .unwrap(),
+        "using the stone again closes it"
+    );
+    let after: Vec<String> = s.errors().into_iter().skip(before).collect();
+    assert!(after.is_empty(), "stone window errors: {after:#?}");
+}
+
 /// The test crate window loads without errors, opens on a crate, shows a server listing and
 /// closes when the same crate is used again.
 #[test]
@@ -2704,6 +2759,8 @@ fn the_layer_does_not_grow() {
         // RustWrath's Enchant Bottle panel: a server feature's own window, which the stock
         // interface has no counterpart for.
         "EnchantBottle.xml",
+        // RustWrath's Enchanting Stone window: a server item's own window, likewise.
+        "EnchantingStone.xml",
         // RustWrath's experimental alchemy window, another server feature's own window.
         "Alchemy.xml",
         // RustWrath's test crate window: test items without bag space, a server feature's own
