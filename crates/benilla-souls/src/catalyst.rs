@@ -218,6 +218,12 @@ pub(super) enum Goes {
     Spot,
 }
 
+/// Whether a unit of `health` (unknown: yes) still takes the spell: a corpse takes none, and the
+/// server would drop it after the mana was paid.
+fn takes_it(health: Option<u32>) -> bool {
+    health != Some(0)
+}
+
 /// Where a `kind` spell goes, its unit still `there` or not.
 pub(super) fn goes(kind: Kind, there: bool) -> Goes {
     match kind {
@@ -1012,6 +1018,7 @@ pub(super) fn cast_slots(
             let unit = units
                 .iter()
                 .find(|(_, guid, ..)| bolt_cast.guid != 0 && guid.0 == bolt_cast.guid)
+                .filter(|(_, _, store, _)| takes_it(store.0.unit_health()))
                 .map(|(unit, .., at)| (unit, at.translation()));
             // The Elden Ring spell it flies as: the one whose motion plays.
             let er_spell = super::er_fx::spell_of_clip(clip_id(cast.file, 0));
@@ -1272,7 +1279,9 @@ mod tests {
         assert!(cast_ends(true, false, false, false, false), "dead");
         assert!(cast_ends(true, false, true, true, false), "staggered");
         assert!(cast_ends(true, false, true, false, true), "rolled");
-        // Its target gone when it leaves, a bolt flies along the aim; a heal is the caster's.
+        // Its target gone or dead when it leaves, a bolt flies along the aim; a heal is the
+        // caster's.
+        assert!(takes_it(Some(1)) && takes_it(None) && !takes_it(Some(0)));
         assert_eq!(goes(Kind::Harm, true), Goes::Unit);
         assert_eq!(goes(Kind::Harm, false), Goes::Aim);
         assert_eq!(goes(Kind::Help, false), Goes::Friend);

@@ -549,6 +549,15 @@ pub(super) fn row_name(cast: &Cast) -> Option<String> {
     }
 }
 
+/// Whether the engine's row for `cast`, which calls for none now, is to be ended. A cast that ran
+/// its course leaves the row to run out beside it, with what the engine holds for after it; one
+/// that was ended takes it down, and so does leaving the mode (`on` false): the engine outlives
+/// that, and the held row would refuse every swing and roll of the next minute.
+fn takes_down(on: bool, cast: &Cast) -> bool {
+    let ran_out = cast.stage == Stage::Idle && cast.left && !cast.cut;
+    !on || !ran_out
+}
+
 /// Whether `name` is a cast's row.
 pub(super) fn is_cast_row(name: &str) -> bool {
     name.starts_with("Cast")
@@ -584,8 +593,8 @@ pub(super) fn cast_rows(
     let mut cast = current();
     let now = playback.ticks_at();
     let kit = current_kit(&kit, &profiles);
-    let engine = playback.engine.as_mut().filter(|_| souls_on(&view));
-    let Some(engine) = engine else {
+    let on = souls_on(&view);
+    let Some(engine) = playback.engine.as_mut() else {
         if before != Row::default() {
             set_var(ROW, Row::default());
         }
@@ -604,11 +613,8 @@ pub(super) fn cast_rows(
         set_var(ROW, Row::default());
         return;
     }
-    let Some(name) = row_name(&cast) else {
-        // A cast that ran its course leaves the row to run out beside it, with what the engine
-        // holds for after it; one that was ended takes it down.
-        let ran_out = cast.stage == Stage::Idle && cast.left && !cast.cut;
-        if ours && !ran_out {
+    let Some(name) = row_name(&cast).filter(|_| on) else {
+        if ours && takes_down(on, &cast) {
             if let Err(error) = engine.release(now) {
                 warn!("souls cast: the cast's row could not be ended: {error}");
             }
@@ -836,6 +842,10 @@ mod tests {
         let mut over = cast;
         assert!(advance(&mut over, false, 5.0, &mut steps));
         assert!(!broken(over, 5.0));
+        // Its row runs out beside it; one ended early, or a mode left, takes the row down.
+        assert!(!takes_down(true, &over));
+        assert!(takes_down(true, &taken) && takes_down(true, &Cast::default()));
+        assert!(takes_down(false, &over));
         // A chain's second beat and the charged one have rows of their own.
         let mut second = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, Some(&cast), 1.6);
         advance(&mut second, false, 1.6, &mut steps);
