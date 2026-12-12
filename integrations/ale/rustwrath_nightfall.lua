@@ -38,31 +38,30 @@ local K = {
     SIGIL_LOOK = 20725, -- Nexus Crystal's display
     SIGIL_FALLBACK_LOOK = 6265,
     OBELISK = 180601, -- Unstable Rift Crystal: questgiver type, unspawned, no quests or scripts
-    -- The crystal stands outside each inn in a line with the wanted board and Cromi (owner
-    -- 2026-12-10: not in the taverns): RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS[i].crystal, or this copy
-    -- of that table (the bounties script's spots, z = the anchor's ground, o = the board's facing).
-    -- With neither, OBELISK_SIDE yards beside each board in RUSTWRATH_SOULS_BOUNTIES.boards.
-    -- A saved crystal near no spot is an old spawn and is removed.
+    -- The crystal stands outside each inn, within 10 yards of the wanted board (owner 2026-12-10: not
+    -- in the taverns). Each spot was measured on the server's own terrain and collision files: z is
+    -- the real floor, 2 yards are clear all round, nothing hangs above, and no other spawn is there.
+    -- Do not ground these at runtime: Map:GetHeight finds the terrain under a city's floor.
     OBELISK_SPOTS = {
-        { map = 0, x = -8887.28, y = 648.16, z = 95.99, o = 5.070 }, -- Stormwind (6740)
-        { map = 0, x = -9445.14, y = 44.00, z = 56.44, o = 1.405 }, -- Goldshire (295)
-        { map = 0, x = -5603.59, y = -502.78, z = 401.57, o = 3.142 }, -- Kharanos (1247)
-        { map = 0, x = -4834.81, y = -878.44, z = 501.61, o = 1.649 }, -- Ironforge (5111)
-        { map = 1, x = 10111.48, y = 2227.77, z = 1328.00, o = 5.604 }, -- Dolanaar (6735)
-        { map = 1, x = 9805.00, y = 954.16, z = 1308.87, o = 5.690 }, -- Darnassus (6736)
-        { map = 1, x = 1650.80, y = -4441.46, z = 17.48, o = 5.585 }, -- Orgrimmar (6929)
-        { map = 1, x = 331.89, y = -4712.49, z = 14.68, o = 1.038 }, -- Razor Hill (6928)
-        { map = 1, x = -2333.21, y = -357.34, z = -8.53, o = 2.670 }, -- Bloodhoof (6747)
-        { map = 1, x = -1274.31, y = 44.36, z = 127.54, o = 4.730 }, -- Thunder Bluff (6746)
-        { map = 0, x = 2240.47, y = 265.33, z = 34.01, o = 2.967 }, -- Brill (5688)
-        { map = 0, x = 1614.20, y = 202.22, z = -43.02, o = 3.630 }, -- Undercity (6741)
+        { name = "Stormwind", map = 0, x = -8872.00, y = 647.00, z = 96.08, o = 5.070 },
+        { name = "Goldshire", map = 0, x = -9452.03, y = 49.32, z = 56.85, o = 1.405 },
+        { name = "Kharanos", map = 0, x = -5603.59, y = -503.78, z = 400.60, o = 3.142 },
+        { name = "Ironforge", map = 0, x = -4845.79, y = -885.07, z = 501.66, o = 1.649 },
+        { name = "Dolanaar", map = 1, x = 10120.50, y = 2234.00, z = 1327.68, o = 5.604 },
+        { name = "Darnassus", map = 1, x = 9811.47, y = 955.79, z = 1308.79, o = 5.690 },
+        { name = "Orgrimmar", map = 1, x = 1655.94, y = -4425.33, z = 17.12, o = 5.585 },
+        { name = "Razor Hill", map = 1, x = 323.99, y = -4712.42, z = 13.63, o = 1.038 },
+        { name = "Bloodhoof Village", map = 1, x = -2332.85, y = -364.47, z = -8.60, o = 2.670 },
+        { name = "Thunder Bluff", map = 1, x = -1260.31, y = 49.50, z = 127.15, o = 4.730 },
+        { name = "Brill", map = 0, x = 2234.08, y = 258.45, z = 34.11, o = 2.967 },
+        { name = "the Undercity", map = 0, x = 1612.95, y = 201.16, z = -43.10, o = 3.630 },
     },
-    OBELISK_SIDE = 4,
-    OBELISK_SAME_YARDS = 6,
-    -- The stock model is a floor-to-ceiling crystal: this scale makes it about head high.
-    OBELISK_SCALE = 0.3,
-    -- The ground there is used when it lies this close to the board's own height.
-    OBELISK_GROUND_YARDS = 3,
+    -- A saved crystal further than this from its spot, on any axis, is an old one and is removed.
+    OBELISK_SAME_YARDS = 0.5,
+    -- The stock model stands 5.8 yards above its base: this makes it 3.5, over a player's head.
+    OBELISK_SCALE = 0.6,
+    OBELISK_NEAR_YARDS = 50, -- a player this near a spot and no crystal in the world: logged
+    POI_ICON = 6, POI_FLAGS = 99, -- the red flag a guard's directions use
     OBELISK_SCAN_YARDS = 80,
     SPAWN_TYPE_GAMEOBJECT = 2,
     MENU = 858952,
@@ -461,165 +460,112 @@ end
 
 -- The crystals ----------------------------------------------------------------------------------
 
--- A crystal's place beside a board: OBELISK_SIDE yards to the board's left, on the ground there.
-function N.obelisk_spot(board)
-    local side = board.o + math.pi / 2
-    local x, y = board.x + math.cos(side) * K.OBELISK_SIDE, board.y + math.sin(side) * K.OBELISK_SIDE
-    local z = board.z
-    local map = GetMapById(board.map)
-    local ground = map and map.GetHeight and map:GetHeight(x, y)
-    if ground and math.abs(ground - board.z) <= K.OBELISK_GROUND_YARDS then
-        z = ground
-    end
-    return { map = board.map, x = x, y = y, z = z, o = board.o }
-end
-
--- The spots beside the wanted boards; empty until the bounties script has placed its boards.
--- A fixed spot on the ground there (the ground is used when it lies near the spot's own height).
-local function grounded(spot)
-    local z = spot.z
-    local map = GetMapById(spot.map)
-    local ground = map and map.GetHeight and map:GetHeight(spot.x, spot.y)
-    if ground and math.abs(ground - spot.z) <= K.OBELISK_GROUND_YARDS then
-        z = ground
-    end
-    return { map = spot.map, x = spot.x, y = spot.y, z = z, o = spot.o }
-end
-
-function N.obelisk_spots()
-    local B = RUSTWRATH_SOULS_BOUNTIES
-    local out = {}
-    if B and type(B.BOARD_SPOTS) == "table" and #B.BOARD_SPOTS > 0 then
-        for _, b in ipairs(B.BOARD_SPOTS) do
-            if b.crystal then
-                out[#out + 1] = grounded({ map = b.map, x = b.crystal.x or b.crystal[1],
-                    y = b.crystal.y or b.crystal[2], z = b.z, o = b.o })
-            end
-        end
-    end
-    if #out == 0 then
-        for _, spot in ipairs(K.OBELISK_SPOTS) do
-            out[#out + 1] = grounded(spot)
-        end
-    end
-    if #out == 0 and B and type(B.boards) == "table" then
-        for _, board in ipairs(B.boards) do
-            out[#out + 1] = N.obelisk_spot(board)
-        end
-    end
-    return out
-end
-
-local function find_obelisks()
-    if #obelisks == 0 then
-        for _, spot in ipairs(N.obelisk_spots()) do
-            obelisks[#obelisks + 1] = spot
-        end
-    end
-    return #obelisks > 0
-end
-
-local function near_spot(map, x, y)
+-- The spot a crystal stands on, or nil for an old one.
+local function spot_at(map, x, y, z)
     for _, ob in ipairs(obelisks) do
-        if ob.map == map and math.abs(ob.x - x) < K.OBELISK_SAME_YARDS and math.abs(ob.y - y) < K.OBELISK_SAME_YARDS then
-            return true
+        if ob.map == map and math.abs(ob.x - x) < K.OBELISK_SAME_YARDS and math.abs(ob.y - y) < K.OBELISK_SAME_YARDS
+            and math.abs(ob.z - z) < K.OBELISK_SAME_YARDS then
+            return ob
         end
     end
-    return false
+    return nil
 end
 
-local function shrink(object)
-    if object and object.SetScale then
+-- One crystal in the world: a placed one is put at its size, an old one deleted (world and DB). An
+-- object's guid is made new at every load, so old ones are found by looking, not by spawn id.
+local function tend_obelisk(object)
+    local map, x, y, z = object:GetMapId(), object:GetX(), object:GetY(), object:GetZ()
+    local ob = spot_at(map, x, y, z)
+    if ob then
         object:SetScale(K.OBELISK_SCALE)
+        if not ob.seen then
+            ob.seen = true
+            trace("rift crystal stands in the world at %s", ob.name)
+        end
+    else
+        object:RemoveFromWorld(true)
+        trace("old rift crystal removed on map %d at %.1f %.1f %.1f", map, x, y, z)
     end
 end
 
--- Saved crystals near no board: the old spawns inside the inns, by guid -> map. Each is deleted
--- (world and DB) once its grid is loaded; until then it is tried again every pass.
-local stale = {}
-local stale_found = false
+local function saved(ob)
+    return WorldDBQuery(string.format("SELECT `guid` FROM `gameobject` WHERE `id` = %d AND `map` = %d"
+        .. " AND ABS(`position_x` - %f) < %f AND ABS(`position_y` - %f) < %f AND ABS(`position_z` - %f) < %f LIMIT 1",
+        K.OBELISK, ob.map, ob.x, K.OBELISK_SAME_YARDS, ob.y, K.OBELISK_SAME_YARDS, ob.z,
+        K.OBELISK_SAME_YARDS)) ~= nil
+end
 
-local function find_stale()
-    stale_found = true
-    local q = WorldDBQuery(string.format(
-        "SELECT `guid`, `map`, `position_x`, `position_y` FROM `gameobject` WHERE `id` = %d", K.OBELISK))
-    if not q then
+local function place_obelisk(ob)
+    local ok, object = pcall(PerformIngameSpawn, K.SPAWN_TYPE_GAMEOBJECT, K.OBELISK, ob.map, 0,
+        ob.x, ob.y, ob.z, ob.o, true)
+    if not ok or not object then
+        if not ob.failed then
+            ob.failed = true
+            trace("RIFT CRYSTAL NOT PLACED at %s (map %d, %.1f %.1f %.1f): %s; tried again every %d s", ob.name,
+                ob.map, ob.x, ob.y, ob.z, ok and "the spawn returned nothing" or tostring(object),
+                K.OBELISK_RETRY_MS / 1000)
+        end
         return
     end
-    repeat
-        local guid, map, x, y = q:GetUInt32(0), q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3)
-        if not near_spot(map, x, y) then
-            stale[guid] = map
-        end
-    until not q:NextRow()
-end
-
-local function remove_stale()
-    for guid, mapid in pairs(stale) do
-        local map = GetMapById(mapid)
-        local object = map and map:GetWorldObject(GetObjectGUID(guid, K.OBELISK))
-        if object then
-            object:RemoveFromWorld(true)
-            stale[guid] = nil
-            trace("old rift crystal %d removed on map %d", guid, mapid)
-        end
-    end
-end
-
--- The live crystals at the spots, shrunk (a saved spawn loads at the template's full size).
-local function shrink_placed()
-    for _, ob in ipairs(obelisks) do
-        local map = ob.guid and GetMapById(ob.map)
-        shrink(map and map:GetWorldObject(GetObjectGUID(ob.guid, K.OBELISK)))
+    ob.spawned = true
+    trace("rift crystal placed at %s (map %d, %.1f %.1f %.1f)", ob.name, ob.map, ob.x, ob.y, ob.z)
+    local around = object:GetGameObjectsInRange(K.OBELISK_SCAN_YARDS, K.OBELISK) or {}
+    tend_obelisk(object)
+    for _, other in ipairs(around) do
+        tend_obelisk(other)
     end
 end
 
 local function spawn_obelisks()
-    if not find_obelisks() then
-        return
-    end
-    if not stale_found then
-        find_stale()
-        local n = 0
-        for _ in pairs(stale) do n = n + 1 end
-        PrintInfo(string.format("[nightfall] %d crystals beside the wanted boards, %d old spawns to remove",
-            #obelisks, n))
+    if #obelisks == 0 then
+        local rows = 0
+        for _, spot in ipairs(K.OBELISK_SPOTS) do
+            local ob = { name = spot.name, map = spot.map, x = spot.x, y = spot.y, z = spot.z, o = spot.o }
+            ob.spawned = saved(ob)
+            rows = rows + (ob.spawned and 1 or 0)
+            obelisks[#obelisks + 1] = ob
+        end
+        PrintInfo(string.format("[nightfall] rift crystals: %d spots, %d already saved", #obelisks, rows))
     end
     for _, ob in ipairs(obelisks) do
         if not ob.spawned then
-            local q = WorldDBQuery(string.format(
-                "SELECT `guid` FROM `gameobject` WHERE `id` = %d AND `map` = %d AND ABS(`position_x` - %f) < %d"
-                    .. " AND ABS(`position_y` - %f) < %d LIMIT 1",
-                K.OBELISK, ob.map, ob.x, K.OBELISK_SAME_YARDS, ob.y, K.OBELISK_SAME_YARDS))
-            if q then
-                ob.spawned, ob.guid = true, q:GetUInt32(0)
-            else
-                local ok, object = pcall(PerformIngameSpawn, K.SPAWN_TYPE_GAMEOBJECT, K.OBELISK, ob.map, 0,
-                    ob.x, ob.y, ob.z, ob.o, true)
-                if ok and object then
-                    ob.spawned = true
-                    ob.guid = object:GetGUIDLow() -- on a continent the low guid is the spawn id
-                    shrink(object)
-                    trace("rift crystal placed on map %d at %.1f %.1f %.1f", ob.map, ob.x, ob.y, ob.z)
-                end
-            end
+            place_obelisk(ob)
         end
     end
-    remove_stale()
-    shrink_placed()
-    -- Crystals in sight of a player: an old one is removed, a placed one shrunk (in case its guid
-    -- lookup missed).
     for _, player in ipairs(GetPlayersInWorld() or {}) do
         for _, object in ipairs(player:GetGameObjectsInRange(K.OBELISK_SCAN_YARDS, K.OBELISK) or {}) do
-            if near_spot(object:GetMapId(), object:GetX(), object:GetY()) then
-                shrink(object)
-            else
-                stale[object:GetGUIDLow()] = nil
-                object:RemoveFromWorld(true)
-                trace("old rift crystal removed near %s", player:GetName())
+            tend_obelisk(object)
+        end
+        for _, ob in ipairs(obelisks) do
+            if not ob.seen and not ob.missed and ob.map == player:GetMapId()
+                and math.abs(ob.x - player:GetX()) < K.OBELISK_NEAR_YARDS
+                and math.abs(ob.y - player:GetY()) < K.OBELISK_NEAR_YARDS then
+                ob.missed = true
+                trace("RIFT CRYSTAL MISSING at %s: %s stands near and the world has none", ob.name, player:GetName())
             end
         end
     end
+end
+
+-- Says where the nearest crystal on this continent is and marks it on the minimap and world map, as a
+-- guard's directions do.
+local function point_the_way(player)
+    local best, gap
+    for _, ob in ipairs(K.OBELISK_SPOTS) do
+        if ob.map == player:GetMapId() then
+            local d = math.sqrt((ob.x - player:GetX()) ^ 2 + (ob.y - player:GetY()) ^ 2)
+            if not gap or d < gap then
+                best, gap = ob, d
+            end
+        end
+    end
+    if not best then
+        say(player, "Rift crystals stand outside the inns of the old capitals and the first towns.")
+        return
+    end
+    player:GossipSendPOI(best.x, best.y, K.POI_ICON, K.POI_FLAGS, 0, "Rift crystal")
+    say(player, string.format("The nearest rift crystal is outside the inn in %s, %d yards away. It is marked on your map.",
+        best.name, math.floor(gap + 0.5)))
 end
 
 -- Runs ------------------------------------------------------------------------------------------
@@ -1292,7 +1238,7 @@ function N.on_promoted_kill(killer, tier)
     local keeper = chance and sigil_keeper(killer)
     if keeper and math.random() < chance then
         give_sigil(keeper, 1, "Nightfall")
-        say(keeper, "|cff9482c9A Nightfall Sigil falls from the corpse.|r")
+        say(keeper, "|cff9482c9A Nightfall Sigil falls from the corpse.|r Type .nightfall for the way to a rift crystal.")
     end
 end
 
@@ -1307,7 +1253,7 @@ end
 function N.on_bounty_paid(player)
     if player and not is_bot(player) then
         give_sigil(player, 1, "Wanted board")
-        say(player, "|cff9482c9The board's keeper adds a Nightfall Sigil.|r")
+        say(player, "|cff9482c9The board's keeper adds a Nightfall Sigil.|r Type .nightfall for the way to a rift crystal.")
     end
 end
 
@@ -1359,8 +1305,7 @@ local function show_offer(player, offer)
     player:GossipSendMenu(K.NPC_TEXT, player, K.MENU)
 end
 
-local function on_hello(_, player, object)
-    shrink(object)
+local function on_hello(_, player)
     show_menu(player)
     return true
 end
@@ -1418,6 +1363,8 @@ local function status(player)
         local left = math.max(0, limit_of(run) - spent(run, now_ms()))
         say(player, string.format("Tier %d in %s: night %d %%, %d:%02d left. %s.", run.tier, run.dungeon, run.meter,
             math.floor(left / 60000), math.floor(left / 1000) % 60, mod_text(run)))
+    elseif not run then
+        point_the_way(player)
     end
 end
 
@@ -1488,7 +1435,7 @@ N.end_run = end_run
 N.tick = tick
 N.on_close = on_close
 ensure_tables()
--- Saved crystals load at the template's size after a restart: keep it at the shrunk scale.
+-- Saved crystals load at the template's size after a restart: keep it at the crystal's scale.
 WorldDBExecute(string.format("UPDATE `gameobject_template` SET `size` = %s WHERE `entry` = %d",
     tostring(K.OBELISK_SCALE), K.OBELISK))
 local refunded = refund_rows()

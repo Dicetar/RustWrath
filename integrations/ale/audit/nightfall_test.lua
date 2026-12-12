@@ -45,11 +45,9 @@ local function cx(pattern)
     for _, s in ipairs(CX) do if s:find(pattern) then return s end end
 end
 function WorldDBQuery(sql)
-    if sql:find("SELECT `guid`, `map`, `position_x`, `position_y` FROM `gameobject`") then
-        -- the old crystal in an inn, and one already beside the board
-        return result({ { 77, 0, 900, 900 }, { 78, 0, 0, 4 } })
-    elseif sql:find("FROM `gameobject` WHERE `id`") then
-        return nil
+    if sql:find("FROM `gameobject` WHERE `id`") then
+        -- Goldshire's crystal is saved at its spot; every other spot is empty
+        return sql:find("%-9452") and result({ { 78 } }) or nil
     elseif sql:find("areatrigger_teleport") then
         return result({ { 500, 600, 10, 1 } })
     end
@@ -62,22 +60,22 @@ local SPAWNED_GO = {}
 local WDX = {}
 function WorldDBExecute(sql) WDX[#WDX + 1] = sql end
 local REMOVED = {}
-local function make_go(guid, x, y)
-    return { guid = guid, x = x, y = y,
-        GetGUIDLow = function(s) return s.guid end, GetMapId = function() return 0 end,
-        GetX = function(s) return s.x end, GetY = function(s) return s.y end,
+local function make_go(guid, map, x, y, z)
+    return { guid = guid, map = map, x = x, y = y, z = z,
+        GetGUIDLow = function(s) return s.guid end, GetMapId = function(s) return s.map end,
+        GetX = function(s) return s.x end, GetY = function(s) return s.y end, GetZ = function(s) return s.z end,
         SetScale = function(s, v) s.scale = v end,
+        GetGameObjectsInRange = function(s) return s.around or {} end,
         RemoveFromWorld = function(s, db) REMOVED[#REMOVED + 1] = { s.guid, db } end }
 end
-function GetObjectGUID(low, entry) return "go:" .. low end
-function PerformIngameSpawn(...)
-    local o = make_go(500 + #SPAWNED_GO, select(5, ...), select(6, ...))
-    SPAWNED_GO[#SPAWNED_GO + 1] = { ... }
-    return o
+local SPAWN_FAILS, NEIGHBOUR = {}, nil
+function PerformIngameSpawn(kind, entry, map, instance, x, y, z, o, save)
+    if SPAWN_FAILS[x] then return nil end
+    SPAWNED_GO[#SPAWNED_GO + 1] = { kind, entry, map, instance, x, y, z, o, save }
+    local go = make_go(500 + #SPAWNED_GO, map, x, y, z)
+    if #SPAWNED_GO == 1 and NEIGHBOUR then go.around = { go, NEIGHBOUR } end
+    return go
 end
-RUSTWRATH_SOULS_BOUNTIES = { boards = { { map = 0, x = 50, y = 50, z = 0, o = 0 } },
-    BOARD_SPOTS = { { innkeeper = 6740, map = 0, x = 3, y = 0, z = 0, o = 0, cromi = { x = 6.5, y = 0 },
-        crystal = { x = 0, y = 4 } } } }
 
 -- Creatures: the world's alive and dead lists, as GetCreaturesInRange sees them.
 local ALIVE, DEAD, WORLD = {}, {}, {}
@@ -240,31 +238,63 @@ assert(N.gear_affixes(20) == 5 and N.nightlord_affixes(1) == 1, "caps")
 local f = N.mod_factors({ curses = { "heavy_night" }, blessings = { "ember_heart", "steady_feet" } })
 assert(math.abs(f.regen - 0.875) < 1e-9 and math.abs(f.poise - 1.3) < 1e-9, "modifier factors")
 
--- 2. The crystals: beside each wanted board (outdoors, wherever the bounties script put it), not
--- the inns; the old inn spawns removed; the model shrunk.
-assert(WDX[1]:find("UPDATE `gameobject_template` SET `size` = 0.3 WHERE `entry` = 180601"), "template size")
-WORLD["go:77"] = make_go(77, 900, 900)
+-- 2. The crystals: at the twelve measured spots exactly (their z is the real floor, not grounded
+-- again), every other crystal removed, and a spawn that fails or is missing says so in the log.
+local LOG = {}
+local quiet = PrintInfo
+PrintInfo = function(t) LOG[#LOG + 1] = t end
+local function logged(text)
+    local n = 0
+    for _, t in ipairs(LOG) do if t:find(text, 1, true) then n = n + 1 end end
+    return n
+end
+assert(WDX[1]:find("UPDATE `gameobject_template` SET `size` = 0.6 WHERE `entry` = 180601"), "template size")
+assert(#K.OBELISK_SPOTS == 12, "twelve spots")
+local undercity = K.OBELISK_SPOTS[12]
+SPAWN_FAILS[undercity.x] = true
+NEIGHBOUR = make_go(77, 0, -8887.28, 648.16, 95.99) -- the one buried in Stormwind's planter
 run_once()
 TICKS[1]()
-assert(#SPAWNED_GO == 1 and SPAWNED_GO[1][2] == K.OBELISK, "the crystal is placed")
-assert(math.abs(SPAWNED_GO[1][5]) < 1e-9 and math.abs(SPAWNED_GO[1][6] - 4) < 1e-9, "at the spot BOARD_SPOTS names")
--- Without BOARD_SPOTS, the script's own copy of the outdoor spots: Stormwind first.
-local spots_ = RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS
-RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS = nil
-local own = N.obelisk_spots()
-assert(#own == 12 and own[1].map == 0 and math.abs(own[1].x + 8887.28) < 1e-6, "the copied outdoor spots")
-RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS = spots_
-assert(REMOVED[1][1] == 77 and REMOVED[1][2] == true, "the old inn crystal is deleted with its row")
-local placed = make_go(500, 0, 4.2)
-WORLD["go:500"] = placed
-local looker = make_player(90)
-local inn_go = make_go(79, 950, 950)
-looker.near_go = { inn_go, placed }
+assert(#SPAWNED_GO == 10, "one is saved and one fails: " .. #SPAWNED_GO)
+local first, spot = SPAWNED_GO[1], K.OBELISK_SPOTS[1]
+assert(first[2] == K.OBELISK and first[5] == spot.x and first[6] == spot.y and first[7] == spot.z and first[9],
+    "Stormwind's at its exact spot, saved")
+assert(#REMOVED == 1 and REMOVED[1][1] == 77 and REMOVED[1][2] == true, "the buried one goes with its row")
+assert(logged("RIFT CRYSTAL NOT PLACED at the Undercity") == 1, "a failed spawn is logged")
 NOW = NOW + K.OBELISK_RETRY_MS
 TICKS[1]()
-assert(placed.scale == 0.3, "the placed crystal is shrunk")
-assert(REMOVED[#REMOVED][1] == 79, "an old crystal in sight is removed")
+assert(logged("RIFT CRYSTAL NOT PLACED") == 1, "logged once")
+SPAWN_FAILS = {}
+NOW = NOW + K.OBELISK_RETRY_MS
+TICKS[1]()
+assert(#SPAWNED_GO == 11, "tried again and placed")
+
+local looker = make_player(90)
+local gold = K.OBELISK_SPOTS[2]
+looker.map, looker.x, looker.y = 0, gold.x + 10, gold.y
+NOW = NOW + K.OBELISK_RETRY_MS
+TICKS[1]()
+assert(logged("RIFT CRYSTAL MISSING at Goldshire") == 1, "a saved crystal the world lacks is logged")
+local placed = make_go(600, 0, gold.x, gold.y, gold.z)
+local sunk = make_go(79, 0, gold.x, gold.y, gold.z - 2)
+looker.near_go = { sunk, placed }
+NOW = NOW + K.OBELISK_RETRY_MS
+TICKS[1]()
+assert(placed.scale == 0.6, "the placed crystal is at its size")
+assert(#REMOVED == 2 and REMOVED[2][1] == 79, "one at the right place but sunk is removed")
 looker.near_go = nil
+
+-- .nightfall marks the nearest crystal on the map; on a continent with none it only says where.
+local POI
+looker.GossipSendPOI = function(_, ...) POI = { ... } end
+EVENTS.p42(42, looker, "nightfall")
+assert(POI and POI[1] == gold.x and POI[2] == gold.y and POI[3] == 6 and POI[4] == 99, "the way is marked")
+assert(looker.msgs[#looker.msgs]:find("Goldshire, 10 yards away", 1, true), looker.msgs[#looker.msgs])
+POI = nil
+looker.map = 571
+EVENTS.p42(42, looker, "nightfall")
+assert(POI == nil and looker.msgs[#looker.msgs]:find("outside the inns", 1, true), "no crystal on this map")
+PrintInfo = quiet
 
 -- 3. Refusals.
 local opener = make_player(1, { level = 20 })
