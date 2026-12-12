@@ -56,7 +56,7 @@ use std::time::SystemTime;
 
 use benilla_app::souls::bolts;
 use benilla_app::souls::er_sound::{self, ErSound};
-use benilla_combat_core::{KitAction, Milli};
+use benilla_combat_core::{Kit, KitAction, Milli};
 use benilla_world::particles::buffer::{EffectVertex, WorldEffectDraw};
 use benilla_world::particles::er_lane::ErFxFrame;
 use benilla_world::rig_anim::RigPose;
@@ -629,11 +629,55 @@ fn unit_axes(m: Mat3) -> Mat3 {
     )
 }
 
+/// A one-handed blade's length, for a weapon held outside its hit windows.
+const BLADE_YARDS: f32 = 0.9 * YARDS_PER_METRE;
+
 impl Body {
+    /// Hold the weapon as clip `clip` does `secs` in: its blade from the hit window nearest then
+    /// (when the kit in hand has the clip), else held out in front of the chest. For a preview,
+    /// whose character stands idle with the hand at the hip.
+    fn pose_for(&mut self, kit: Option<&Kit>, clip: &str, secs: f32) {
+        let ends = kit.and_then(|kit| {
+            let action = kit
+                .actions
+                .iter()
+                .find(|a| a.source.eq_ignore_ascii_case(clip))?;
+            let frame = Milli((secs * f32::from(kit.frame_rate_hz) * 1000.0) as i32);
+            blade_near(action, frame)
+        });
+        let (grip, tip) = match ends {
+            Some((g, t)) => (self.feet + self.turn(g), self.feet + self.turn(t)),
+            None => {
+                let grip = self.chest() + self.fwd * 0.6;
+                let way = (self.fwd + Vec3::Y * 0.5).try_normalize();
+                (grip, grip + way.unwrap_or(Vec3::Y) * BLADE_YARDS)
+            }
+        };
+        self.blade = Some((grip, tip));
+        self.blade_dir = (tip - grip).try_normalize();
+    }
+
     /// Where dummy poly `dmy` is.
     fn dummy(&self, dmy: i32, dummies: &HashMap<i32, data::Dummy>) -> Vec3 {
         let hand = |i: usize| self.hands[i];
         if (10000..11000).contains(&dmy) {
+            // The weapon models share their dummies: 120 the grip, 300 the blade's base at the
+            // guard, 130 its middle, 301 and 100 its tip.
+            let held = match (self.blade, hand(0), self.blade_dir) {
+                (Some(ends), _, _) => Some(ends),
+                (None, Some(h), Some(d)) => Some((h, h + d * BLADE_YARDS)),
+                _ => None,
+            };
+            let along = match dmy - 10000 {
+                120 => Some(0.0),
+                300 => Some(0.1),
+                130 => Some(0.6),
+                301 | 100 => Some(1.0),
+                _ => None,
+            };
+            if let (Some((grip, tip)), Some(k)) = (held, along) {
+                return grip.lerp(tip, k);
+            }
             return self
                 .blade
                 .map(|(_, tip)| tip)
@@ -1689,6 +1733,14 @@ pub(super) fn step(
         }
     }
 
+    let shown: PreviewRun = benilla_app::live::var(PREVIEW_RUN, PreviewRun::default());
+    if rt.run.is_none() && !shown.clip.is_empty() {
+        body.pose_for(
+            current_kit(&kit, &profiles),
+            &shown.clip,
+            (t - shown.started) * shown.speed,
+        );
+    }
     let sounds = folder().unwrap_or_default().join("sound");
     cast_cues(&mut rt, &tables, &body, &sounds, t);
     ride_bolts(&mut rt, &tables, transforms, &body, &sounds, t, dt);
@@ -2399,6 +2451,8 @@ mod tests {
         assert_eq!(body.dummy(11000, &none), Vec3::new(-1.0, 1.0, 0.0));
         body.blade = Some((Vec3::ZERO, Vec3::splat(2.0)));
         assert_eq!(body.dummy(10100, &none), Vec3::splat(2.0));
+        assert_eq!(body.dummy(10120, &none), Vec3::ZERO);
+        assert!((body.dummy(10300, &none) - Vec3::splat(0.2)).length() < 1e-5);
         let mut dummies = HashMap::new();
         dummies.insert(
             20,

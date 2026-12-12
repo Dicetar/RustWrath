@@ -22,8 +22,10 @@
 //!   point lights (609). Every property is evaluated at its own time argument (the particle's
 //!   age, the emitter's, or none), curves and modifiers included.
 //!
-//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): model
-//! appearances (605, 10015), distortion (607), radial blur (608), GPU particles (10000s),
+//! - **Models** (605, 10015): the bake writes the meshes of each wanted `.flver`
+//!   (`fxr/m<id>.mesh`); they are drawn through the same lane, without skeleton or animation.
+//!
+//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): distortion (607), radial blur (608), GPU particles (10000s),
 //! proxies to other effects (2001).
 //!
 //! Hot-patching: everything here is live state ([`ENGINE`], declared with `live_state!`) and
@@ -45,9 +47,10 @@ use super::fxr::{self, Action, Config, Ctx, Fxr, Node};
 use super::YARDS_PER_METRE;
 
 /// The engine's state in the live store.
-const ENGINE: &str = "souls.er_fx.engine";
+const ENGINE: &str = "souls.er_fx.engine.2";
 /// Part of the state's layout: bump it when a type the state holds changes shape.
-const SCHEMA: usize = 1;
+// A size change can hide in padding: the number in [`ENGINE`] moves with this one.
+const SCHEMA: usize = 2;
 const RECHECK_SECONDS: f32 = 3.0;
 const MAX_INSTANCES: usize = 96;
 const MAX_PARTICLES_PER_INSTANCE: usize = 600;
@@ -77,7 +80,13 @@ const BILLBOARD: u16 = 603;
 const MULTI_BILLBOARD: u16 = 604;
 const TRACER: u16 = 10012;
 const POINT_LIGHT: u16 = 609;
-const APPEARANCES: [u16; 6] = [
+const MODEL: u16 = 605;
+const RICH_MODEL: u16 = 10015;
+/// The kinds that make particles: all but the light, which is last.
+const DRAWN: usize = 7;
+const APPEARANCES: [u16; DRAWN + 1] = [
+    MODEL,
+    RICH_MODEL,
     POINT_SPRITE,
     QUAD_LINE,
     BILLBOARD,
@@ -87,6 +96,10 @@ const APPEARANCES: [u16; 6] = [
 ];
 const NODE_LOD: u16 = 2002;
 const BLEND_ADD: i32 = 4;
+/// The share of a lit model's colour the effect lane shows: it has no scene light of its own.
+const LIT: f32 = 0.35;
+/// The motions with a follow factor.
+const FOLLOWS: [u16; 2] = [65, 105];
 
 // ---- the library ------------------------------------------------------------------------------
 
@@ -95,6 +108,81 @@ const BLEND_ADD: i32 = 4;
 pub(super) struct Library {
     fxrs: HashMap<u32, Arc<Fxr>>,
     res: HashMap<u32, Vec<String>>,
+    /// The effect models (`fxr/m<id>.mesh`), each its parts.
+    models: HashMap<u32, Vec<ModelPart>>,
+}
+
+/// One mesh of an effect model: model space, metres.
+struct ModelPart {
+    texture: String,
+    /// Its material adds to the scene and takes no light.
+    add: bool,
+    verts: Vec<ModelVertex>,
+    indices: Vec<u32>,
+}
+
+struct ModelVertex {
+    pos: Vec3,
+    uv: [f32; 2],
+    color: [f32; 4],
+}
+
+fn word(data: &[u8], at: &mut usize) -> Result<u32, String> {
+    let b = data
+        .get(*at..*at + 4)
+        .ok_or_else(|| "cut short".to_string())?;
+    *at += 4;
+    Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// Read a `.mesh` the bake wrote: "ERM1", the part count, then for each part its texture name
+/// (length, bytes padded to 4), flags (1 adds), vertex and index counts, the vertices (position,
+/// uv, colour: 9 floats) and the indices; every number 4 bytes, little-endian.
+fn read_model(data: &[u8]) -> Result<Vec<ModelPart>, String> {
+    if data.get(..4) != Some(b"ERM1".as_slice()) {
+        return Err("not a mesh".into());
+    }
+    let mut at = 4;
+    let count = word(data, &mut at)?;
+    let mut parts = Vec::new();
+    for _ in 0..count {
+        let len = word(data, &mut at)? as usize;
+        let name = data
+            .get(at..at.saturating_add(len))
+            .ok_or_else(|| "cut short".to_string())?;
+        let texture = String::from_utf8_lossy(name).into_owned();
+        at += len.next_multiple_of(4);
+        let flags = word(data, &mut at)?;
+        let nv = word(data, &mut at)?;
+        let ni = word(data, &mut at)?;
+        let mut verts = Vec::new();
+        for _ in 0..nv {
+            let mut f = [0.0f32; 9];
+            for v in &mut f {
+                *v = f32::from_bits(word(data, &mut at)?);
+            }
+            verts.push(ModelVertex {
+                pos: Vec3::new(f[0], f[1], f[2]),
+                uv: [f[3], f[4]],
+                color: [f[5], f[6], f[7], f[8]],
+            });
+        }
+        let mut indices = Vec::new();
+        for _ in 0..ni {
+            let i = word(data, &mut at)?;
+            if i >= nv {
+                return Err(format!("index {i} of {nv} vertices"));
+            }
+            indices.push(i);
+        }
+        parts.push(ModelPart {
+            texture,
+            add: flags & 1 != 0,
+            verts,
+            indices,
+        });
+    }
+    Ok(parts)
 }
 
 struct LoadedLib {
@@ -136,6 +224,8 @@ struct Slot {
     /// Its world frame this frame.
     pos: Vec3,
     rot: Mat3,
+    /// And last frame's, for the particles that follow it.
+    was: (Vec3, Mat3),
     /// Its node's start and end, app seconds.
     start: f32,
     end: f32,
@@ -210,6 +300,18 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        if let Some(id) = stem.strip_prefix('m').and_then(|n| n.parse::<u32>().ok()) {
+            match std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| read_model(&b))
+            {
+                Ok(parts) => {
+                    lib.models.insert(id, parts);
+                }
+                Err(e) => warn!("er fxr: {}: {e}", path.display()),
+            }
+            continue;
+        }
         let Some(id) = stem.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) else {
             continue;
         };
@@ -251,6 +353,11 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
             }
         }
     }
+    for part in lib.models.values().flatten() {
+        if !names.contains(&part.texture) {
+            names.push(part.texture.clone());
+        }
+    }
     let mut images = Vec::new();
     for name in names {
         let path = root.join("tex").join(format!("{name}.dds"));
@@ -280,8 +387,9 @@ fn keep_loaded(en: &mut Engine, t: f32, images: &mut Assets<Image>, block_ok: bo
                     en.textures.insert(name, images.add(image));
                 }
                 info!(
-                    "er fxr: {} effects, {} textures",
+                    "er fxr: {} effects, {} models, {} textures",
                     loaded.lib.fxrs.len(),
+                    loaded.lib.models.len(),
                     en.textures.len()
                 );
                 en.stamp = loaded.stamp;
@@ -680,6 +788,7 @@ fn walk(
     let frame = node_frame(config, parent, age, node_seed);
     {
         let slot = &mut inst.slots[si];
+        slot.was = (slot.pos, slot.rot);
         slot.pos = frame.0;
         slot.rot = frame.1;
         slot.start = start;
@@ -714,7 +823,7 @@ fn emit(inst: &mut Inst, config: &Config, si: usize, t: f32, age: f32) {
     if config.any(&APPEARANCES).is_none()
         || config
             .action(POINT_LIGHT)
-            .is_some_and(|_| config.any(&APPEARANCES[..5]).is_none())
+            .is_some_and(|_| config.any(&APPEARANCES[..DRAWN]).is_none())
     {
         return;
     }
@@ -819,9 +928,25 @@ fn move_particles(inst: &mut Inst, configs: &[Option<&Config>], t: f32, dt: f32)
         p.vel.y -= gravity * dt;
         let step = (p.dir * speed + p.vel) * dt * YARDS_PER_METRE;
         p.pos += step;
+        let Some(slot) = slots.get(p.slot as usize) else {
+            continue;
+        };
         if p.attached {
-            if let Some(slot) = slots.get(p.slot as usize) {
-                p.axes = slot.rot;
+            p.axes = slot.rot;
+        } else if let Some(m) = config.any(&FOLLOWS) {
+            // A particle made this frame is where its node is now; an older one goes along with
+            // its node by the follow factor.
+            let k = m.value("followFactor", age, c, 0.0).clamp(0.0, 1.0);
+            if k > 0.0 && p.born < t && slot.was.1 != Mat3::ZERO {
+                let (pos, rot) = slot.was;
+                if m.int("followRotation", 0) != 0 {
+                    let turn = Quat::from_mat3(&(slot.rot * rot.transpose()));
+                    let turn = Quat::IDENTITY.slerp(turn, k);
+                    p.pos = pos + turn * (p.pos - pos);
+                    p.dir = turn * p.dir;
+                    p.axes = Mat3::from_quat(turn) * p.axes;
+                }
+                p.pos += (slot.pos - pos) * k;
             }
         }
     }
@@ -1073,6 +1198,51 @@ struct Quad {
     verts: [ErFxVertex; 4],
 }
 
+/// A model's frame for ModelOrientationMode `mode`: 1 turns its north along the particle's way,
+/// 2 is the node's, the rest the effect's own.
+fn model_axes(mode: i32, axes: Mat3, basis: Mat3, way: Vec3) -> Mat3 {
+    match mode {
+        1 => way.try_normalize().map_or(axes, |z| {
+            let up = axes.y_axis;
+            let y = (up - z * up.dot(z))
+                .try_normalize()
+                .unwrap_or_else(|| z.any_orthonormal_vector());
+            // The handedness the anchor's frame has.
+            let x = if axes.determinant() < 0.0 {
+                z.cross(y)
+            } else {
+                y.cross(z)
+            };
+            Mat3::from_cols(x, y, z)
+        }),
+        2 => axes,
+        _ => basis,
+    }
+}
+
+/// What a frame's models may add to its vertices before the rest are left out.
+const MAX_MODEL_VERTS: usize = 300_000;
+
+/// What is drawn back to front: a quad, or a model part's vertices and triangles.
+enum Piece {
+    Quad(Quad),
+    Mesh {
+        depth: f32,
+        texture: AssetId<Image>,
+        verts: Vec<ErFxVertex>,
+        indices: Vec<u32>,
+    },
+}
+
+impl Piece {
+    fn depth(&self) -> f32 {
+        match self {
+            Piece::Quad(q) => q.depth,
+            Piece::Mesh { depth, .. } => *depth,
+        }
+    }
+}
+
 /// Material slots: blend (0 alpha, 1 add), soft distance, layer 2 and 3 weights, alpha clip.
 #[derive(Clone, Copy, Default)]
 struct Material {
@@ -1172,6 +1342,8 @@ pub(super) fn draw(
         let cam_up = view.up().as_vec3();
         let ahead = view.forward().as_vec3();
         let mut quads: Vec<Quad> = Vec::new();
+        let mut meshes: Vec<Piece> = Vec::new();
+        let mut model_verts = 0;
         for inst in &en.instances {
             let Some(tree) = inst.fxr.as_ref() else {
                 continue;
@@ -1183,7 +1355,7 @@ pub(super) fn draw(
                 let Some(Some(config)) = configs.get(p.slot as usize) else {
                     continue;
                 };
-                let Some(app) = config.any(&APPEARANCES[..5]) else {
+                let Some(app) = config.any(&APPEARANCES[..DRAWN]) else {
                     continue;
                 };
                 let slot = inst.slots.get(p.slot as usize);
@@ -1213,6 +1385,82 @@ pub(super) fn draw(
                 };
                 let depth = (at - cam_pos).dot(ahead);
                 match app.ty {
+                    MODEL | RICH_MODEL if alive => {
+                        let id = app.value("model", 0.0, c, 0.0).round() as u32;
+                        let Some(parts) = lib.models.get(&id) else {
+                            continue;
+                        };
+                        let color = base_color(app);
+                        let x = app.value("sizeX", age, c, 1.0);
+                        let size = if app.int("uniformScale", 0) != 0 {
+                            Vec3::splat(x)
+                        } else {
+                            let y = app.value("sizeY", age, c, 1.0);
+                            Vec3::new(x, y, app.value("sizeZ", age, c, 1.0))
+                        };
+                        let size = size * p.scale * YARDS_PER_METRE;
+                        if color[3] <= 0.002 || size.length_squared() < 1e-8 {
+                            continue;
+                        }
+                        let over = |base: &str, at: f32, speed: &str, mult: &str| {
+                            app.value(base, at, c, 0.0)
+                                + app.value(speed, age, c, 0.0) * app.value(mult, age, c, 1.0) * age
+                        };
+                        let turn = euler_zxy(Vec3::new(
+                            over("rotationX", 0.0, "angularSpeedX", "angularSpeedMultiplierX"),
+                            over("rotationY", 0.0, "angularSpeedY", "angularSpeedMultiplierY"),
+                            over("rotationZ", 0.0, "angularSpeedZ", "angularSpeedMultiplierZ"),
+                        ));
+                        let way = if p.attached { axes * p.dir } else { p.dir };
+                        let mode = app.int("orientation", 1);
+                        let turned = model_axes(mode, axes, inst.basis, way) * turn;
+                        let uv = sheet(
+                            app.int("columns", 1),
+                            app.int("totalFrames", 1),
+                            app.value("frameIndex", age, c, 0.0)
+                                + app.value("frameIndexOffset", age, c, 0.0),
+                        );
+                        let su = over("offsetU", age, "speedU", "speedMultiplierU");
+                        let sv = over("offsetV", age, "speedV", "speedMultiplierV");
+                        for part in parts {
+                            model_verts += part.verts.len();
+                            if model_verts > MAX_MODEL_VERTS {
+                                break;
+                            }
+                            let m = Material {
+                                add: if part.add { 1.0 } else { blend_of(app, c) },
+                                ..default()
+                            };
+                            let light = if part.add { 1.0 } else { LIT };
+                            let shade = mul4(color, [light, light, light, 1.0]);
+                            let verts = part
+                                .verts
+                                .iter()
+                                .map(|v| {
+                                    vertex(
+                                        at + turned * (v.pos * size),
+                                        [
+                                            uv[0] + (uv[2] - uv[0]) * v.uv[0] + su,
+                                            uv[1] + (uv[3] - uv[1]) * v.uv[1] + sv,
+                                        ],
+                                        [0.0; 2],
+                                        [0.0; 2],
+                                        mul4(shade, v.color),
+                                        m,
+                                    )
+                                })
+                                .collect();
+                            meshes.push(Piece::Mesh {
+                                depth,
+                                texture: en
+                                    .textures
+                                    .get(&part.texture)
+                                    .map_or(AssetId::default(), |h| h.id()),
+                                verts,
+                                indices: part.indices.clone(),
+                            });
+                        }
+                    }
                     BILLBOARD | MULTI_BILLBOARD | POINT_SPRITE if alive => {
                         let multi = app.ty == MULTI_BILLBOARD;
                         let mut color = base_color(app);
@@ -1428,28 +1676,47 @@ pub(super) fn draw(
                 }
             }
         }
-        if quads.is_empty() {
+        let mut pieces = meshes;
+        pieces.extend(quads.into_iter().map(Piece::Quad));
+        if pieces.is_empty() {
             return;
         }
         // Back to front, then runs of one texture set become one draw.
-        quads.sort_by(|a, b| b.depth.total_cmp(&a.depth));
+        pieces.sort_by(|a, b| b.depth().total_cmp(&a.depth()));
         frame.cam = Some(cam);
         frame.globals = globals;
-        for q in quads {
+        for piece in pieces {
             // A first texture not loaded draws white only for untextured kinds; a missing
             // texture on a textured part is skipped by the lane until it is on the GPU.
             let base = frame.verts.len() as u32;
-            frame.verts.extend_from_slice(&q.verts);
             let first = frame.indices.len() as u32;
-            frame
-                .indices
-                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            let textures = match piece {
+                Piece::Quad(q) => {
+                    frame.verts.extend_from_slice(&q.verts);
+                    let two = [0, 1, 2, 0, 2, 3].map(|i| base + i);
+                    frame.indices.extend_from_slice(&two);
+                    q.textures
+                }
+                Piece::Mesh {
+                    texture,
+                    verts,
+                    indices,
+                    ..
+                } => {
+                    frame.verts.extend(verts);
+                    frame.indices.extend(indices.into_iter().map(|i| base + i));
+                    [texture, AssetId::default(), AssetId::default()]
+                }
+            };
+            let count = frame.indices.len() as u32 - first;
             match frame.draws.last_mut() {
-                Some(d) if d.textures == q.textures && d.first + d.count == first => d.count += 6,
+                Some(d) if d.textures == textures && d.first + d.count == first => {
+                    d.count += count;
+                }
                 _ => frame.draws.push(ErFxDraw {
                     first,
-                    count: 6,
-                    textures: q.textures,
+                    count,
+                    textures,
                 }),
             }
         }
