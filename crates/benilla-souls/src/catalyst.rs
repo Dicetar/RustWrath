@@ -27,8 +27,11 @@
 //! From a catalyst every spell reaches [`REACH_FACTOR`] times its range (owner, 2026-12-12), and a
 //! lock-on with it. A stock cast says `REACH <spell>` first, as the server range-checks it.
 //!
-//! A harmful one homes on its unit (the lock, a hostile target, the hip's pick). With nobody to take
-//! it, or the unit gone by the time it leaves, it flies along the aim as an unguided arrow, as a
+//! Where it goes is read as it leaves, not at the press (owner, 2026-12-12): the aim may move while it
+//! is held ([`follow_aim`]).
+//!
+//! A harmful one homes on its unit (the lock, whom the reticle is on, a hostile target). With nobody
+//! to take it as it leaves, it flies along the aim as an unguided arrow, as a
 //! wand's bolt does (owner, 2026-12-10; `ranged::arrow_flight`), and the first enemy body it strikes
 //! takes it. A helpful one reaches its friend or the caster at once, a ground one its spot.
 //!
@@ -452,9 +455,11 @@ pub(super) enum Target {
     None,
 }
 
-/// The target of a `kind` spell: a harmful one takes the lock, else a hostile WoW target, else the
-/// hip assist's pick; a helpful one a friendly WoW target, else the caster. `target` is the WoW
-/// target and whether we may attack it.
+/// The target of a `kind` spell: a harmful one takes the lock, else the hip assist's pick (whom the
+/// reticle is on), else a hostile WoW target; a helpful one a friendly WoW target, else the caster.
+/// `target` is the WoW target and whether we may attack it. The reticle comes before it: the last
+/// enemy struck is selected by itself ([`super::targets::target_struck`]), and with that first every
+/// spell went on to the same one wherever the reticle was (owner, 2026-12-12).
 pub(super) fn cast_target(
     kind: Kind,
     lock: Option<u64>,
@@ -463,14 +468,28 @@ pub(super) fn cast_target(
 ) -> Target {
     match kind {
         Kind::Harm => lock
-            .or_else(|| target.filter(|&(_, hostile)| hostile).map(|(guid, _)| guid))
             .or(hip)
+            .or_else(|| target.filter(|&(_, hostile)| hostile).map(|(guid, _)| guid))
             .map_or(Target::None, Target::Unit),
         Kind::Help => target
             .filter(|&(_, hostile)| !hostile)
             .map_or(Target::SelfCast, |(guid, _)| Target::Unit(guid)),
         Kind::Ground => Target::Ground,
         Kind::NoTarget => Target::SelfCast,
+    }
+}
+
+/// Takes a spell not yet loosed to what the aim is on now: `choice`, at `place`, the caster at `from`.
+/// A unit out of its reach takes none: it goes along the aim, or to the caster. A ground spell with
+/// no spot in reach keeps the last one that was, and a helpful one its friend until another is
+/// targeted: an enemy a damage tick selects meanwhile does not turn it on the caster.
+fn follow_aim(cast: &mut BoltCast, choice: Target, place: Option<Vec3>, from: Vec3) {
+    let near = place.filter(|place| place.distance(from) <= cast.reach);
+    match choice {
+        Target::Unit(guid) => cast.guid = near.map_or(0, |_| guid),
+        Target::Ground => cast.spot = near.unwrap_or(cast.spot),
+        Target::None => cast.guid = 0,
+        Target::SelfCast => {}
     }
 }
 
@@ -874,41 +893,67 @@ pub(super) fn cast_slots(
     }
 
     let cam = camera.single().ok();
+    // Where a `kind` spell that reaches `reach` yards goes as the aim is now, and the place of that
+    // (`None`: a ground spell with no ground in sight). Read at the press, and on every frame after
+    // it until the spell leaves.
+    let locked = souls.lock;
+    let aimed = |kind: Kind, reach: f32| -> (Target, Option<Vec3>) {
+        let feet_of = |entity: Entity| units.get(entity).ok().map(|(.., at)| at.translation());
+        let lock = locked.and_then(|entity| units.get(entity).ok().map(|(_, guid, ..)| guid.0));
+        let target = selection.target.and_then(|entity| {
+            let (_, guid, store, _) = units.get(entity).ok()?;
+            Some((guid.0, attackable(&relations, guid.0, store)))
+        });
+        // With no lock, the reticle: a harmful spell takes whom the assist zone at the screen's
+        // centre gives, as a bow's shot from the hip; a ground one the body right under it.
+        let bodies = if lock.is_none() && matches!(kind, Kind::Harm | Kind::Ground) {
+            super::ranged::aim_bodies(&units, &relations, player.pos, reach)
+        } else {
+            Vec::new()
+        };
+        let under = cam.and_then(|cam| {
+            let (origin, bodies) = (cam.translation(), bodies.iter().copied());
+            if kind == Kind::Ground {
+                super::ranged::crosshair_pick(origin, *cam.forward(), 0.0, bodies)
+            } else {
+                let zone = super::ranged::hip_zone(&config);
+                super::ranged::hip_pick(origin, cam.rotation(), zone, bodies)
+            }
+        });
+        let choice = cast_target(kind, lock, target, under);
+        let place = match choice {
+            Target::Unit(guid) => units
+                .iter()
+                .find(|(_, unit_guid, ..)| unit_guid.0 == guid)
+                .map(|(.., at)| at.translation()),
+            // The lock's feet, else those of the body under the reticle, else where the camera's
+            // line meets the scenery, else the WoW target's feet.
+            Target::Ground => locked
+                .and_then(feet_of)
+                .or_else(|| {
+                    let on = bodies.iter().find(|body| Some(body.0) == under);
+                    on.map(|body| body.1)
+                })
+                .or_else(|| {
+                    let cam = cam?;
+                    let from = cam.translation();
+                    scenery.struck(from, from + *cam.forward() * GROUND_REACH_YARDS)
+                })
+                .or_else(|| selection.target.and_then(feet_of)),
+            Target::SelfCast | Target::None => Some(player.pos),
+        };
+        (choice, place)
+    };
     'press: {
         let slots = var(SLOTS, Slots::default());
         let Some((spell_id, kind)) = slots.selected_spell().filter(|_| press) else {
             break 'press;
         };
-        let unit_of = |entity: Entity| units.get(entity).ok();
-        let guid_of = |entity: Entity| unit_of(entity).map(|(_, guid, ..)| guid.0);
-        let feet_of = |entity: Entity| unit_of(entity).map(|(.., at)| at.translation());
-        let lock = souls.lock.and_then(guid_of);
-        let target = selection.target.and_then(|entity| {
-            let (_, guid, store, _) = units.get(entity).ok()?;
-            Some((guid.0, attackable(&relations, guid.0, store)))
-        });
         let numbers = bolt_data.numbers(store, spell_id);
-        // From the hip: the assist zone at the screen's centre, as a bow's shot from the hip, as
-        // far as the spell reaches.
-        let hip =
-            (kind == Kind::Harm && lock.is_none() && target.is_none_or(|(_, hostile)| !hostile))
-                .then(|| {
-                    let cam = cam?;
-                    let bodies = super::ranged::aim_bodies(
-                        &units,
-                        &relations,
-                        player.pos,
-                        bolt_reach(numbers.map_or(0.0, |numbers| numbers.range)),
-                    );
-                    super::ranged::hip_pick(
-                        cam.translation(),
-                        cam.rotation(),
-                        super::ranged::hip_zone(&config),
-                        bodies.into_iter(),
-                    )
-                })
-                .flatten();
-        let choice = cast_target(kind, lock, target, hip);
+        let (choice, place) = aimed(
+            kind,
+            bolt_reach(numbers.map_or(0.0, |numbers| numbers.range)),
+        );
         let shape = bolt_data.shape(spell_id);
         let cast_ms = numbers.map_or(0, |numbers| numbers.cast_ms);
         let channel_spell = shape.is_some_and(|shape| shape.channel);
@@ -919,18 +964,8 @@ pub(super) fn cast_slots(
             cast_ms,
             choice == Target::None,
         );
-        // A ground spell's spot: the lock's feet, else the WoW target's, else where the camera's
-        // line meets the scenery.
         let spot = if choice == Target::Ground {
-            souls
-                .lock
-                .and_then(feet_of)
-                .or_else(|| selection.target.and_then(feet_of))
-                .or_else(|| {
-                    let cam = cam?;
-                    let from = cam.translation();
-                    scenery.struck(from, from + *cam.forward() * GROUND_REACH_YARDS)
-                })
+            place
         } else {
             Some(Vec3::ZERO)
         };
@@ -950,15 +985,7 @@ pub(super) fn cast_slots(
                 .find(|ready| ready.spell == spell_id)
                 .map_or(0.0, |ready| ready.at);
             // It reaches as far as the spell does; a bolt at nobody flies that far.
-            let at = match choice {
-                Target::Unit(guid) => units
-                    .iter()
-                    .find(|(_, unit_guid, ..)| unit_guid.0 == guid)
-                    .map(|(.., at)| at.translation()),
-                Target::Ground => Some(spot),
-                Target::SelfCast | Target::None => Some(player.pos),
-            };
-            let far = at.is_none_or(|at| at.distance(player.pos) > bolt_reach(numbers.range));
+            let far = place.is_none_or(|at| at.distance(player.pos) > bolt_reach(numbers.range));
             let why = match bolt_refusal(&numbers, power, now, ready_at) {
                 Some("not enough power") => {
                     Some(bolts::CastRefusal::NoPower(u32::from(numbers.power_type)))
@@ -1033,6 +1060,14 @@ pub(super) fn cast_slots(
         );
         cast.stock = loosed.is_none();
         set_var(HOMES, matches!(choice, Target::Unit(_)));
+    }
+
+    // A spell held back goes where the aim is as it leaves, not where it was at the press (owner,
+    // 2026-12-12: "pick a target to cast at the release of the spell"); the reticle's dot says so.
+    if bolt_cast.spell != 0 && cast.winding() {
+        let (choice, place) = aimed(bolt_cast.kind, bolt_cast.reach);
+        follow_aim(&mut bolt_cast, choice, place, player.pos);
+        set_var(HOMES, bolt_cast.guid != 0);
     }
 
     // The body's cast goes on, and says when the spell leaves.
@@ -1147,7 +1182,10 @@ pub(super) fn cast_slots(
             if f32::from(share) == cast_action::PERFECT_SHARE * 1000.0 {
                 super::bow_art::mark_perfect(now);
             }
-            info!("souls cast: spell {spell} left: {to:?}, share {share}, held {hold}");
+            info!(
+                "souls cast: spell {spell} left: {to:?} {:#x}, share {share}, held {hold}",
+                bolt_cast.guid
+            );
         }
         bolt_cast = BoltCast::default();
     }
@@ -1230,6 +1268,11 @@ mod tests {
         );
         assert_eq!(
             cast_target(Kind::Harm, None, Some((2, true)), Some(3)),
+            Target::Unit(3),
+            "whom the reticle is on comes before the last one struck"
+        );
+        assert_eq!(
+            cast_target(Kind::Harm, None, Some((2, true)), None),
             Target::Unit(2)
         );
         assert_eq!(
@@ -1253,6 +1296,34 @@ mod tests {
             cast_target(Kind::NoTarget, None, None, None),
             Target::SelfCast
         );
+    }
+
+    /// A held spell goes where the aim is as it leaves: to another unit, to nobody (along the aim),
+    /// to another spot; never to a unit or a spot out of its reach.
+    #[test]
+    fn a_held_spell_follows_the_aim() {
+        let at = |x: f32| Some(Vec3::new(x, 0.0, 0.0));
+        let mut cast = BoltCast {
+            guid: 1,
+            reach: 90.0,
+            ..BoltCast::default()
+        };
+        follow_aim(&mut cast, Target::Unit(2), at(30.0), Vec3::ZERO);
+        assert_eq!(cast.guid, 2);
+        follow_aim(&mut cast, Target::Unit(3), at(91.0), Vec3::ZERO);
+        assert_eq!(cast.guid, 0, "out of reach");
+        follow_aim(&mut cast, Target::Unit(2), at(30.0), Vec3::ZERO);
+        follow_aim(&mut cast, Target::None, at(0.0), Vec3::ZERO);
+        assert_eq!(cast.guid, 0, "nobody there");
+        follow_aim(&mut cast, Target::Ground, at(20.0), Vec3::ZERO);
+        assert_eq!(cast.spot.x, 20.0);
+        for nowhere in [None, at(120.0)] {
+            follow_aim(&mut cast, Target::Ground, nowhere, Vec3::ZERO);
+            assert_eq!(cast.spot.x, 20.0, "the last spot in reach stays");
+        }
+        follow_aim(&mut cast, Target::Unit(7), at(10.0), Vec3::ZERO);
+        follow_aim(&mut cast, Target::SelfCast, at(0.0), Vec3::ZERO);
+        assert_eq!(cast.guid, 7, "a heal keeps its friend");
     }
 
     #[test]

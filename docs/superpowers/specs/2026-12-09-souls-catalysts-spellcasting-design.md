@@ -175,11 +175,15 @@ The open question was how moving and casting coexist.
 - **Heavy press with a catalyst and a filled selected slot:** the client sends the stock
   `CMSG_CAST_SPELL` for that spell (the `ClientCommand::CastSpell` family the ranged stance
   already uses).
-  - **Harmful spell:** to the lock-on, else the WoW target, else the hip-assist pick at the
-    crosshair (the bow's assist zone).
+  - **Harmful spell:** to the lock-on, else the hip-assist pick at the crosshair (the bow's assist
+    zone), else the WoW target.
   - **Helpful spell:** to a friendly WoW target, else the player.
-  - **Ground spell** (dest-targeted): the lock's feet, else the point under the crosshair on the
-    ground within the spell's range (`TARGET_FLAG_DEST_LOCATION`).
+  - **Ground spell** (dest-targeted): the lock's feet, else those of the enemy under the crosshair,
+    else the point under it on the ground within the spell's range (`TARGET_FLAG_DEST_LOCATION`),
+    else the WoW target's feet.
+  - **When it is chosen** (owner, 2026-12-12): as the spell leaves the hand, not at the press. A held
+    spell follows the aim, and the crosshair's dot is red while it has a unit. A spell the server
+    times itself (no tap: a summon, a buff with a cast time) keeps the target of its press.
   - With an empty slot, or no catalyst, the heavy is the kit's melee heavy as today.
   - The kit's charged-heavy and guard-counter rules do not apply to a cast.
 - **Light press** still swings the staff's pole moveset (or shoots the wand). The Souls rules for
