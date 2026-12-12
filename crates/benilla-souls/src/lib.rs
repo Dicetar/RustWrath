@@ -156,7 +156,6 @@ fn combat_pass(world: &mut World) {
     live::run(world, ranged::arrow_flight);
     live::run(world, benilla_app::souls::bolts::fly_loose_bolts);
     live::run(world, ranged::stuck_arrows);
-    live::run(world, ranged::crosshair);
     live::run(world, targets::toggle_lock);
     live::run(world, targets::lock_follows_target);
     live::run(world, targets::resolve_hits);
@@ -179,9 +178,11 @@ fn combat_pass(world: &mut World) {
     config::options_bridge(world);
 }
 
-/// After the effect stream's clear: what the Souls effects draw in it.
+/// After the effect stream's clear: what the Souls effects draw in it, and the reticle, which
+/// needs the camera where this frame put it.
 fn effect_pass(world: &mut World) {
     live::run(world, er_fx::draw);
+    live::run(world, ranged::crosshair);
 }
 
 /// Whether Souls combat is on: the requested mode is Experimental.

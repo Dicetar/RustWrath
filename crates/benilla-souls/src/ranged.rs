@@ -986,6 +986,17 @@ fn hit_shows(marks: &mut Vec<f32>, t: f32) -> bool {
     marks.iter().any(|&at| at <= t)
 }
 
+/// The world camera as the reticle reads it: its own `Transform` (it has no parent), which is this
+/// frame's once `Update` is over. Its `GlobalTransform` is last frame's until it is propagated, and
+/// [`RETICLE_YARDS`] from the eye a frame of running is some seven degrees of view: the reticle
+/// jumped about the screen of a moving caster (owner, 2026-12-12).
+type ReticleCamera<'w, 's> = Query<'w, 's, &'static Transform, With<WorldCamera>>;
+
+/// Where the camera is this frame, for the reticle.
+fn reticle_pose(camera: &ReticleCamera) -> Option<Transform> {
+    camera.single().ok().copied()
+}
+
 /// The reticle's four ticks, `spread` times their gap at a full draw from the centre, and its dot.
 fn draw_reticle(
     gizmos: &mut Gizmos,
@@ -1069,6 +1080,8 @@ pub(super) fn aim_bodies(
 /// A catalyst's spell has it too (owner, 2026-12-12), while it is cast: the ticks close in over the
 /// cast time, green while letting go is a perfect release, gold past it, orange once it goes
 /// charged, and the dot is red with a unit for it to home on.
+///
+/// Runs in the late pass, once the camera has its place for the frame ([`ReticleCamera`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn crosshair(
     time: Res<Time>,
@@ -1077,7 +1090,7 @@ pub(super) fn crosshair(
     er: Res<ErControls>,
     souls: Res<SoulsState>,
     player: Res<Player>,
-    camera: Query<&GlobalTransform, With<WorldCamera>>,
+    camera: ReticleCamera,
     aim: (Units, RelationWorld),
     me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
     items: Res<Items>,
@@ -1099,11 +1112,11 @@ pub(super) fn crosshair(
     {
         return;
     }
-    let Ok(cam) = camera.single() else {
+    let Some(cam) = reticle_pose(&camera) else {
         return;
     };
     let t = time.elapsed_secs();
-    let (origin, dir) = (cam.translation(), *cam.forward());
+    let (origin, dir) = (cam.translation, *cam.forward());
     let centre = origin + dir * RETICLE_YARDS;
     let (right, up) = (*cam.right(), *cam.up());
     // A hit: a cross through the centre, whatever else is drawn.
@@ -2758,6 +2771,24 @@ mod tests {
             body_surface(Vec3::ZERO, Vec3::NEG_Z, std::iter::empty(), flesh),
             None
         );
+    }
+
+    /// The reticle goes by where the camera is this frame, not by the pose Bevy propagated for the
+    /// last one: a yard from the eye, the difference while running is degrees of view.
+    #[test]
+    fn the_reticle_follows_the_camera_of_this_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        let (last, now) = (Vec3::new(10.0, 2.0, 5.0), Vec3::new(10.0, 2.0, 5.12));
+        world.spawn((
+            WorldCamera,
+            Transform::from_translation(now),
+            GlobalTransform::from_translation(last),
+        ));
+        let seen = world
+            .run_system_once(|camera: ReticleCamera| reticle_pose(&camera))
+            .expect("the system runs");
+        assert_eq!(seen.map(|pose| pose.translation), Some(now));
     }
 
     /// The reticle's ticks stand wide for an undrawn bow and close in evenly to their place at
