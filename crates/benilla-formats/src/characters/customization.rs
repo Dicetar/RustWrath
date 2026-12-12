@@ -24,6 +24,9 @@ const SECTION_SKIN: u8 = 0;
 const SECTION_FACE: u8 = 1;
 const SECTION_HAIR: u8 = 3;
 
+/// The Death Knight's class id, in no 1.12 table.
+const DEATH_KNIGHT: u8 = 6;
+
 /// A CharSections availability key: `(race, sex, sectionType, variation, color)`.
 type SectionKey = (u8, u8, u8, u8, u8);
 
@@ -59,6 +62,40 @@ const KNOWN_COMBOS: [(u8, &[u8]); 8] = [
 /// `CharBaseInfo` pairs the client never offers: its class-list builder `0x4706b0` skips the
 /// literal `race == 3 && class == 8` (Dwarf-Mage), though the row and its outfit are populated.
 const UNUSED_COMBOS: [(u8, u8); 1] = [(3, 8)];
+
+/// The 12340 `CharBaseInfo` rows by race: what stock lets each race be.
+const WRATH_COMBOS: [(u8, &[u8]); 10] = [
+    (1, &[1, 2, 4, 5, 6, 8, 9]),  // Human
+    (2, &[1, 3, 4, 6, 7, 9]),     // Orc
+    (3, &[1, 2, 3, 4, 5, 6]),     // Dwarf
+    (4, &[1, 3, 4, 5, 6, 11]),    // Night Elf
+    (5, &[1, 4, 5, 6, 8, 9]),     // Undead
+    (6, &[1, 3, 6, 7, 11]),       // Tauren
+    (7, &[1, 4, 6, 8, 9]),        // Gnome
+    (8, &[1, 3, 4, 5, 6, 7, 8]),  // Troll
+    (10, &[2, 3, 4, 5, 6, 8, 9]), // Blood Elf
+    (11, &[1, 2, 3, 5, 6, 7, 8]), // Draenei
+];
+
+/// The playable 12340 races by side, Alliance then Horde, each ascending.
+const WRATH_SIDES: [[u8; 5]; 2] = [[1, 3, 4, 7, 11], [2, 5, 6, 8, 10]];
+
+/// Every race can be every class in RustWrath. A pair stock lacks takes what the client's tables
+/// tie to a race from its donor: the lowest race of its own side that stock lets be the class.
+/// `None` for a stock pair, and for a race or class off the 12340 tables. The server's rows follow
+/// the same rule (`integrations/sql/rustwrath_all_races_all_classes.sql`).
+pub(crate) fn class_donor(race: u8, class: u8) -> Option<u8> {
+    let stock = |race: u8| {
+        WRATH_COMBOS
+            .iter()
+            .any(|&(r, classes)| r == race && classes.contains(&class))
+    };
+    if stock(race) {
+        return None;
+    }
+    let side = WRATH_SIDES.iter().find(|side| side.contains(&race))?;
+    side.iter().copied().find(|&r| stock(r))
+}
 
 /// The `CharBaseInfo` misparse guard: every shipped pair is present; a patch's extra pairs pass.
 fn shipped_combos_present(combos: &HashSet<(u8, u8)>) -> Result<()> {
@@ -205,12 +242,21 @@ impl CharCreateCatalog {
 
     /// The create screen's class list for `race`, the builder `0x4706b0`: every CharBaseInfo row of
     /// the race in file order, less the literal `race == 3 && class == 8` (`0x4706e3`, `0x47075b`).
+    /// On 12340, whose table alone holds Death Knights, RustWrath lists every class for every race
+    /// that has any (owner, 2026-12-12).
     pub fn class_list(&self, race: u8) -> Vec<u8> {
-        self.base_info
+        let mut list: Vec<u8> = self
+            .base_info
             .iter()
             .filter(|&&(r, c)| r == race && !(r == 3 && c == 8))
             .map(|&(_, c)| c)
-            .collect()
+            .collect();
+        if !list.is_empty() && self.base_info.iter().any(|&(_, c)| c == DEATH_KNIGHT) {
+            list = self.base_info.iter().map(|&(_, c)| c).collect();
+            list.sort_unstable();
+            list.dedup();
+        }
+        list
     }
 
     /// NameGen's rows in file order; empty when the table did not load.
@@ -238,10 +284,15 @@ impl CharCreateCatalog {
         self.ranges.get(&(race, sex)).copied()
     }
 
-    /// The worn level-1 gear the create preview dresses a (race, class, sex) in.
+    /// The worn level-1 gear the create preview dresses a (race, class, sex) in; a pair the table
+    /// lacks wears its donor's ([`class_donor`]).
     pub fn start_outfit(&self, race: u8, class: u8, sex: u8) -> &[StartOutfitItem] {
         self.start_outfits
             .get(&(race, class, sex))
+            .or_else(|| {
+                let donor = class_donor(race, class)?;
+                self.start_outfits.get(&(donor, class, sex))
+            })
             .map_or(&[], Vec::as_slice)
     }
 
@@ -724,6 +775,28 @@ fn all_u32_schema(name: &str, n: usize) -> Schema {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Stock's 62 pairs need no donor; the other 38 each find one on their own side.
+    #[test]
+    fn every_missing_pair_has_a_donor_on_its_own_side() {
+        let mut missing = 0;
+        for side in WRATH_SIDES {
+            for race in side {
+                for class in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
+                    let stock = WRATH_COMBOS
+                        .iter()
+                        .any(|&(r, cs)| r == race && cs.contains(&class));
+                    let donor = class_donor(race, class);
+                    assert_eq!(donor.is_none(), stock, "race {race} class {class}");
+                    assert!(donor.is_none_or(|d| side.contains(&d)));
+                    missing += usize::from(!stock);
+                }
+            }
+        }
+        assert_eq!(missing, 38);
+        assert_eq!(class_donor(7, 11), Some(4), "a gnome druid follows elves");
+        assert_eq!(class_donor(9, 1), None, "goblins are not playable");
+    }
 
     /// CharSections `SECTION_TYPE_FACIAL_HAIR`, needed only by the transcribed check.
     const SECTION_FACIAL_HAIR: u8 = 2;

@@ -38,3 +38,24 @@ Next: the owner opens the create screen and checks the class bar and the centre 
 
 The paid-service verbs (`CustomizeExistingCharacter`, `PaidChange_*`) are still missing on the
 create screen; only a paid race, faction or appearance change reaches them.
+
+## Every race, every class (owner, 2026-12-12)
+
+The owner asked for Death Knights now and for every race to be able to pick every class.
+
+- Death Knights: `IndividualProgression.DeathKnightUnlockProgression = 0` in the live
+  `run/configs/modules/individualProgression.conf` (was 13). Read at server start or `.reload config`.
+- The 38 pairs stock lacks each follow a donor, the lowest-numbered race of their own side that has
+  the class: a gnome druid follows the night elf. Client `class_donor`
+  (`crates/benilla-formats/src/characters/customization.rs`) and the server SQL use the same rule.
+- Server: `integrations/sql/rustwrath_all_races_all_classes.sql`, applied to the live world database
+  on 2026-12-12 at 02:34. Start position, action bars, starting gear, weapon skills, racials stock
+  splits by class, Bloodlust/Heroism, faction seals and mounts, totem and druid form models, and 146
+  class quests. worldserver reads these only at start. The `_undo.sql` next to it was checked in a
+  rolled-back transaction: every table returns to its earlier checksum. Dump of the nine tables:
+  `WM_BridgeLab/backups/2026-12-12-all-races-all-classes`.
+- Client: the create screen lists every class on 12340, the preview wears the donor's gear, and the
+  spellbook and skill lines fall back to the donor's row. It needs the glue UI rebuilt.
+
+Not done: no class trainers were added, so a starter zone lacks one for the new classes (a human
+druid trains in a city). Random bots made from now on may use the new pairs.
