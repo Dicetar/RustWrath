@@ -29,7 +29,7 @@ use benilla_world::particles;
 use benilla_world::vis_chain::VisChainOnly;
 
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
-pub(super) use lifecycle::advance_fx_anim;
+pub(super) use lifecycle::{advance_fx_anim, one_pass_expiry};
 use lifecycle::{decay_span, FxAnimLife, FxDecay};
 
 /// `CMissile`'s attach cascade (`0x61ceb0`) for a model lacking the requested point: `0xf`, then
@@ -876,7 +876,7 @@ pub(super) fn attach_spell_fx(
                 // keys builds no clip (the eat/drink tankard). A looping one counts as one pass;
                 // the reference's loop boundary is untraced, but its tankard ends with the drink.
                 let span = dm.first_seq_span.unwrap_or(FALLBACK_SPAN);
-                inst.expires = Some(now + span);
+                inst.expires = Some(one_pass_expiry(now, time.delta_secs(), span));
             }
             if benilla_assets::trace::enabled() {
                 benilla_assets::trace::line(

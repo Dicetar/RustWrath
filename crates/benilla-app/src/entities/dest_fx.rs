@@ -277,7 +277,11 @@ pub(super) fn attach_ground_fx_models(
             if !inst.looping {
                 // One pass of the first sequence, as `spell_fx`'s span clock times a kit.
                 let span = dm.first_seq_span.unwrap_or(super::spell_fx::FALLBACK_SPAN);
-                inst.expires = Some(now + span);
+                inst.expires = Some(super::spell_fx::one_pass_expiry(
+                    now,
+                    time.delta_secs(),
+                    span,
+                ));
             }
             continue; // the AnimationPlayer lands next frame
         }

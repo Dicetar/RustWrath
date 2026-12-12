@@ -180,10 +180,6 @@ const ARROW_FLIGHT: (f32, f32) = (85.0, 0.6);
 const BOLT_FLIGHT: (f32, f32) = (110.0, 0.4);
 const BULLET_FLIGHT: (f32, f32) = (220.0, 0.0);
 const THROWN_FLIGHT: (f32, f32) = (55.0, 1.0);
-/// The flash a bullet or a thrown weapon bursts in where it strikes scenery: the
-/// `SpellVisualEffectName` record of Multi-Shot's impact (527, `MultiShot_Impact.mdx`), a small
-/// quick spark. `[live]` `shot_puff_effect` names another record; 0 shows none.
-const SHOT_PUFF_EFFECT: f32 = 527.0;
 /// A wand's bolt: no gravity. `[live]` `wand_speed` (and `wand_gravity`, 0).
 const WAND_FLIGHT: (f32, f32) = (45.0, 0.0);
 /// ESTIMATE: Strength adds up to this share to a bow's launch speed, all of it at
@@ -1936,8 +1932,6 @@ pub(super) fn ranged_stance(
     let sticks = matches!(wielded.ranged, Some((ITEM_CLASS_WEAPON, BOW | CROSSBOW)))
         && config.live_flag("arrows_stick", true);
     benilla_app::live::set_var(bolts::ARROW_STICKS, sticks);
-    // A bullet or a thrown weapon bursts where it strikes scenery: it leaves nothing there.
-    benilla_app::live::set_var(bolts::SHOT_PUFF, !wand && !sticks);
     // An unguided flight toward a point, for at most the reach ([`arrow_flight`] flies it).
     let loose_toward = |commands: &mut Commands, toward: Vec3| {
         // It lands with the stock shot's impact: the weapon's own hit sound.
@@ -2163,14 +2157,6 @@ pub(super) fn arrow_flight(
                     // The weapon's own hit sound, where it struck.
                     if let (false, Ok(shooter)) = (spell_bolt, me.single()) {
                         bolts::impact_sound_at(&mut commands, shooter, point);
-                    }
-                    // What leaves nothing in the wall bursts there instead.
-                    if !spell_bolt
-                        && !arrow.sticks
-                        && benilla_app::live::var(bolts::SHOT_PUFF, false)
-                    {
-                        let effect = config.live_number("shot_puff_effect", SHOT_PUFF_EFFECT);
-                        bolts::shot_puff_at(&mut commands, point, effect.max(0.0) as u32);
                     }
                 }
                 _ => {
