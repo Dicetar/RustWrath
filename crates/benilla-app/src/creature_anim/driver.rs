@@ -40,7 +40,7 @@ mod tests;
 mod wound;
 
 pub(super) use grip::drive_hand_grip;
-use play::{holds_own_clip, oneshot_finished, play_clip, roll_loop, roll_oneshot};
+use play::{cross_fade, holds_own_clip, oneshot_finished, play_clip, roll_loop, roll_oneshot};
 use wound::{wound_evict, wound_trigger, wound_upkeep, WoundEdge};
 
 /// The masked overlay's weight over the base clip on the SpineLow subtree, where the unmasked base
@@ -656,8 +656,8 @@ pub(super) fn drive_animations(
                     } else {
                         anims.pick_variation(c.anim_id, rng.draw()).unwrap_or(c)
                     };
-                    let active =
-                        tr.play(&mut player, c.node, Duration::from_secs_f32(c.blend_time));
+                    let blend = Duration::from_secs_f32(c.blend_time);
+                    let active = cross_fade(&mut tr, &mut player, c.node, blend);
                     if c.looping {
                         active.repeat();
                     } else if first {

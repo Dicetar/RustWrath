@@ -1378,6 +1378,52 @@ fn jumper(app: &mut App) -> Entity {
         .id()
 }
 
+/// A landing while the clips are paused (the Souls hit-stop, the proc-11 freeze) still retires the
+/// jump: left in the player, its clip keeps its full weight in every later pose. The run with no
+/// pause is the control.
+#[test]
+fn a_landing_inside_a_pause_leaves_no_jump_clip_behind() {
+    for held in [false, true] {
+        let mut app = app();
+        let unit = jumper(&mut app);
+        app.update(); // settle: Stand
+        app.world_mut().entity_mut(unit).insert(MovementState {
+            flags: move_flags::FALLING,
+            vertical_speed: 7.96,
+            ..Default::default()
+        });
+        advance(&mut app, 200); // Stand's own fade runs out
+        let jump = AnimationNodeIndex::new(3);
+        let nodes = |app: &App| {
+            let player = app.world().entity(unit).get::<AnimationPlayer>().unwrap();
+            player
+                .playing_animations()
+                .map(|(&node, _)| node)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(nodes(&app), [jump], "held={held}: JumpStart alone plays");
+
+        let mut rig = app.world_mut().entity_mut(unit);
+        if held {
+            rig.get_mut::<AnimationPlayer>().unwrap().pause_all();
+        }
+        rig.insert(MovementState::default());
+        advance(&mut app, 16); // touchdown, inside the pause
+        app.world_mut()
+            .entity_mut(unit)
+            .get_mut::<AnimationPlayer>()
+            .unwrap()
+            .resume_all();
+        advance(&mut app, 200); // past the landing clip's blend
+
+        assert_eq!(
+            nodes(&app),
+            [AnimationNodeIndex::new(5)],
+            "held={held}: the landing clip alone poses the body"
+        );
+    }
+}
+
 /// A jump that relaunches inside a one-frame detachment, FALLING never dropping, is a jump.
 #[test]
 fn a_jump_out_of_a_micro_detachment_still_enters_the_jump_bracket() {

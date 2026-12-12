@@ -5,7 +5,7 @@ use std::time::Duration;
 use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::AnimDataCatalog;
 use bevy::animation::transition::AnimationTransitions;
-use bevy::animation::RepeatAnimation;
+use bevy::animation::{ActiveAnimation, RepeatAnimation};
 use bevy::prelude::*;
 
 use super::super::{find_resolved, AnimDriver};
@@ -119,9 +119,29 @@ fn arm(
     rate: f32,
     blend: Duration,
 ) {
-    let active = tr.play(player, c.node, blend);
+    let active = cross_fade(tr, player, c.node, blend);
     active.set_repeat(repeat);
     active.set_speed(rate);
+}
+
+/// [`AnimationTransitions::play`], retiring a paused outgoing clip too. Bevy fades the old clip
+/// only if it is not paused; a paused one leaves the transitions but stays in the player at full
+/// weight, blended into every later pose until its own node plays again. The Souls hit-stop and
+/// the proc-11 freeze pause a rig's clips in place, so a landing inside either kept the jump on
+/// the body. The fade runs on weight: a freeze that pauses the clip again does not stop it.
+pub(super) fn cross_fade<'p>(
+    tr: &mut AnimationTransitions,
+    player: &'p mut AnimationPlayer,
+    node: bevy::animation::graph::AnimationNodeIndex,
+    blend: Duration,
+) -> &'p mut ActiveAnimation {
+    if let Some(outgoing) = tr
+        .get_main_animation()
+        .and_then(|n| player.animation_mut(n))
+    {
+        outgoing.resume();
+    }
+    tr.play(player, node, blend)
 }
 
 /// A one-shot arm's rolls in op4's order: the variation (`0x71249a`), then the picked clip's replay
