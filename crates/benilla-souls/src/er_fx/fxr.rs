@@ -411,7 +411,14 @@ fn segment(keys: &[Key], t: f32, looped: bool) -> Option<(usize, f32)> {
     }
     let i = keys.partition_point(|k| k.t <= t).max(1) - 1;
     let span = keys[i + 1].t - keys[i].t;
-    Some((i, if span > 0.0 { (t - keys[i].t) / span } else { 0.0 }))
+    Some((
+        i,
+        if span > 0.0 {
+            (t - keys[i].t) / span
+        } else {
+            0.0
+        },
+    ))
 }
 
 fn cubic_bezier(p0: f32, p1: f32, p2: f32, p3: f32, x: f32) -> f32 {
@@ -426,9 +433,7 @@ fn hermite_ease(t1: f32, t2: f32, x: f32) -> f32 {
     let b = (t2 / std::f32::consts::FRAC_PI_2).clamp(-4.0, 4.0);
     let x2 = x * x;
     let x3 = x2 * x;
-    (x3 - 2.0 * x2 + x) * a
-        + (-2.0 * x3 + 3.0 * x2)
-        + (x3 - x2) * b
+    (x3 - 2.0 * x2 + x) * a + (-2.0 * x3 + 3.0 * x2) + (x3 - x2) * b
 }
 
 fn curve(function: u8, keys: &[Key], looped: bool, t: f32, k: usize) -> f32 {
@@ -442,7 +447,13 @@ fn curve(function: u8, keys: &[Key], looped: bool, t: f32, k: usize) -> f32 {
     let b = &keys[i + 1];
     match function {
         STEPPED => a.v[k],
-        BEZIER => cubic_bezier(a.v[k], a.v[k] + a.t1[k] / 3.0, b.v[k] - b.t2[k] / 3.0, b.v[k], x),
+        BEZIER => cubic_bezier(
+            a.v[k],
+            a.v[k] + a.t1[k] / 3.0,
+            b.v[k] - b.t2[k] / 3.0,
+            b.v[k],
+            x,
+        ),
         HERMITE => a.v[k] + (b.v[k] - a.v[k]) * hermite_ease(a.t1[k], a.t2[k], x),
         _ => a.v[k] + (b.v[k] - a.v[k]) * x,
     }
@@ -574,11 +585,7 @@ impl Action {
     /// A property by its layout name (without the `@` argument suffix), in either list.
     pub fn prop(&self, name: &str) -> Option<&Property> {
         let layout = self.layout()?;
-        let find = |names: &[&str]| {
-            names
-                .iter()
-                .position(|n| n.split('@').next() == Some(name))
-        };
+        let find = |names: &[&str]| names.iter().position(|n| n.split('@').next() == Some(name));
         if let Some(i) = find(layout.props1) {
             return self.props1.get(i);
         }

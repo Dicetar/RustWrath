@@ -1796,7 +1796,9 @@ fn log_close(source: u64) {
             "{now:.3} close {source:#x}: owed by {why}, move flags {flags:#x}, {:.0} ms before\n",
             (now - at) * 1000.0
         ),
-        None => format!("{now:.3} close {source:#x}: no owed close noted (UI, interact or packet)\n"),
+        None => {
+            format!("{now:.3} close {source:#x}: no owed close noted (UI, interact or packet)\n")
+        }
     };
     let Some(dir) = crate::local_state::logs_dir() else {
         return;
