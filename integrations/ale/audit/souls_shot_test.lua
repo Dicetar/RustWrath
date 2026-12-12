@@ -268,6 +268,67 @@ WorldDBQuery = stock_query
 SLOTS[17] = weapon(2)
 NOW = NOW + 5000
 
+-- shots_wear_down_stance: an arrow takes 3 stance times its draw's multiplier, a headshot half as
+-- much again, a wand's bolt 3. Enough of them break the creature, and the next shot hits harder.
+do
+    RustWrathCharms = false -- not loaded (the mock makes any other name a function)
+    local managed = RUSTWRATH_SOULS.skill_api.managed()
+    local function near(a, b) return math.abs(a - b) < 1e-6 end
+    local function stand(stance)
+        managed["777"] = { guid = 777, stance = stance, stance_max = stance, next_at = NOW + 1e9 }
+        return managed["777"]
+    end
+    local function shoot(text)
+        NOW = NOW + 2500
+        msg(text)
+        land()
+    end
+    local m = stand(1000)
+    shoot("SHOT\t777\t1000\t0\t1")
+    assert(near(m.stance, 1000 - 5.1), "a full draw takes 5.1 stance: " .. 1000 - m.stance)
+    m = stand(1000)
+    shoot("SHOT\t777\t1000\t1\t1")
+    assert(near(m.stance, 1000 - 7.65), "a headshot takes 7.65: " .. 1000 - m.stance)
+    SLOTS[17] = weapon(19)
+    m = stand(1000)
+    shoot("SHOT\t777\t0\t0\t1")
+    assert(near(m.stance, 997), "a wand's bolt takes 3: " .. 1000 - m.stance)
+    m = stand(1000)
+    shoot("SHOT\t777\t0\t1\t1")
+    assert(near(m.stance, 995.5), "a wand's headshot takes 4.5: " .. 1000 - m.stance)
+    SLOTS[17] = weapon(2)
+    -- The swing is what it was: 10 at 100 % motion value.
+    m = stand(1000)
+    NOW = NOW + 5000
+    msg("HIT\t100\t777\t1")
+    assert(near(m.stance, 990), "a swing still takes 10: " .. 1000 - m.stance)
+    m = stand(32)
+    SENT = {}
+    local function broken()
+        local count = 0
+        for _, text in ipairs(SENT) do
+            if text:find("^BROKEN\t777") then count = count + 1 end
+        end
+        return count
+    end
+    creature.GetPlayersInRange = function() return { player } end
+    for shot = 1, 5 do
+        NOW = NOW - 1500 -- a second apart
+        assert(m.broken_until == nil, "not broken before shot " .. shot)
+        shoot("SHOT\t777\t1000\t1\t1")
+    end
+    assert(m.broken_until, "five headshots break a stance of 32")
+    local fifth = CASTS[#CASTS].damage
+    NOW = NOW - 1500
+    shoot("SHOT\t777\t1000\t1\t1")
+    assert(near(CASTS[#CASTS].damage, math.floor(fifth * 1.35 + 0.5)),
+        "a broken creature takes 35 % more: " .. CASTS[#CASTS].damage .. " after " .. fifth)
+    assert(broken() == 1, "the break is told once: " .. broken())
+    creature.GetPlayersInRange = nil
+    managed["777"] = nil
+    NOW = NOW + 5000
+end
+
 -- Hiding. Crouched and out of combat the player hides on the next tick; a draw, a release and an
 -- arrow in the air keep the hiding, and the arrow that lands ends it with a sneak attack.
 local HIDE = 16122

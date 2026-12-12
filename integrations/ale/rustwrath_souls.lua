@@ -208,6 +208,8 @@ K.ARMOR_CAP = 0.75              -- WoW's armour reduction cap
 K.STANCE_BASE = 30              -- ESTIMATE: a creature's stance is this...
 K.STANCE_PER_LEVEL = 2          -- ...plus this a level...
 K.STANCE_ELITE_MULTIPLIER = 2   -- ...times this for an elite
+K.SHOT_STANCE = 3               -- ESTIMATE: an arrow's stance damage, times its draw's multiplier
+K.WAND_STANCE = 3               -- ESTIMATE: a wand bolt's stance damage
 K.STANCE_PER_MOTION = 10        -- ESTIMATE: stance damage of a hit at 100 % motion value
 K.STANCE_REFILL_MS = 8000       -- ESTIMATE: stance refills this long after the last hit
 K.STANCE_BREAK_MS = 3000        -- ESTIMATE: a broken stance staggers and opens a riposte this long
@@ -1507,11 +1509,55 @@ end
 -- Defined below, beside the strike code; the hit report calls it.
 local break_stance, react_to_hit
 
--- The player's own hit report.
 -- One creature's stance (ER poise) as the window's bar reads it.
 local function poise_text(creature, m)
     return string.format("POISE\t%s\t%d\t%d", key(creature:GetGUID()),
         math.max(0, math.floor(m.stance)), math.floor(m.stance_max))
+end
+
+-- `player`'s hit takes `points` of stance from `unit` (a light swing is 10, K.STANCE_PER_MOTION):
+-- a swing's (land_attack), a shot's (land_shot) and a spell's (rustwrath_souls_catalysts.lua). The
+-- charms, the enchants, a stance guard and Alchemy's Weight count alike for all of them. It breaks
+-- the stance or makes the creature flinch. False for a creature this script does not drive, a
+-- dead one, or one already broken.
+function RUSTWRATH_SOULS.spend_stance(player, unit, points)
+    local k = unit and key(unit:GetGUID())
+    local m = k and managed[k]
+    if not m or m.broken_until or not unit:IsAlive() then
+        return false
+    end
+    local now = now_ms()
+    local cost = points
+    -- Charms (rustwrath_charms.lua): the pouch's "+N% stance damage".
+    if RustWrathCharms then
+        cost = cost * (1 + RustWrathCharms.special(player, "stance_damage") / 100)
+    end
+    -- T6/T7 enchants (rustwrath_enchant_souls.lua): "+N% stance damage".
+    cost = cost * (1 + RUSTWRATH_SOULS.bonus(player, "stance_damage") / 100)
+    if m.stance_refill_at and now >= m.stance_refill_at then
+        m.stance = m.stance_max
+        send(player, poise_text(unit, m))
+    end
+    if m.stance_guard_until and now < m.stance_guard_until then
+        cost = cost * 0.5
+    end
+    -- Alchemy's Weight: a weighted creature's stance holds longer.
+    cost = cost * 100 / math.max(1, RUSTWRATH_SOULS.mod(k, "poise") or 100)
+    m.stance = m.stance - cost
+    m.stance_refill_at = now + K.STANCE_REFILL_MS
+    send(player, poise_text(unit, m))
+    if m.stance <= 0 then
+        break_stance(unit, k, m, now)
+        RUSTWRATH_SOULS.emit("break", player, unit)
+    elseif cost > 0 then
+        react_to_hit(unit, m, cost, now)
+    end
+    return true
+end
+
+-- What a hit on `unit` is multiplied by for its broken stance: K.BROKEN_MULTIPLIER, else 1.
+function RUSTWRATH_SOULS.broken_bonus(unit)
+    return RUSTWRATH_SOULS.is_broken(unit) and K.BROKEN_MULTIPLIER or 1
 end
 
 -- Strike delivery (owner P0, 2026-12-05). `DealDamage(unit, n, true)` subtracts health and shows a
@@ -1905,37 +1951,13 @@ local function land_attack(player, state, unit, attack, opts)
             end
         end
     end
-    if m and not m.broken_until and unit:IsAlive() then
+    if m then
         local cost = K.STANCE_PER_MOTION * stance_mv * cleave
             * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1) * ash_parry
         if buff and (stance_mv > 1 or skill) then
             cost = cost * (1 + (tonumber(buff.stance_pct) or 0) / 100)
         end
-        -- Charms (rustwrath_charms.lua): the pouch's "+N% stance damage".
-        if RustWrathCharms then
-            cost = cost * (1 + RustWrathCharms.special(player, "stance_damage") / 100)
-        end
-        -- T6/T7 enchants (rustwrath_enchant_souls.lua): "+N% stance damage".
-        cost = cost * (1 + RUSTWRATH_SOULS.bonus(player, "stance_damage") / 100)
-        if m.stance_refill_at and now >= m.stance_refill_at then
-            m.stance = m.stance_max
-            send(player, poise_text(unit, m))
-        end
-        if m.stance_guard_until and now < m.stance_guard_until then
-            cost = cost * 0.5
-        end
-        -- Alchemy's Weight: a weighted creature's stance holds longer.
-        cost = cost * 100
-            / math.max(1, RUSTWRATH_SOULS.mod(k, "poise") or 100)
-        m.stance = m.stance - cost
-        m.stance_refill_at = now + K.STANCE_REFILL_MS
-        send(player, poise_text(unit, m))
-        if m.stance <= 0 then
-            break_stance(unit, k, m, now)
-            RUSTWRATH_SOULS.emit("break", player, unit)
-        elseif cost > 0 then
-            react_to_hit(unit, m, cost, now)
-        end
+        RUSTWRATH_SOULS.spend_stance(player, unit, cost)
     end
     if opts.riposte and dealt > 0 then
         RUSTWRATH_SOULS.emit("riposte", player, unit, dealt)
@@ -2311,7 +2333,7 @@ local function land_shot(player, state, shot)
     -- target's resistance and absorbs take from (no armour, no shot spell).
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
     if weapon and weapon:GetClass() == K.ITEM_CLASS_WEAPON and weapon:GetSubClass() == K.SUBCLASS_WAND then
-        roll = roll * K.WAND_DAMAGE * (shot.head and K.SHOT_HEAD or 1)
+        roll = roll * K.WAND_DAMAGE * (shot.head and K.SHOT_HEAD or 1) * RUSTWRATH_SOULS.broken_bonus(unit)
         local sneak = state.hidden and unaware(state, unit)
         if sneak then
             roll = roll * K.SNEAK_MULTIPLIER
@@ -2340,10 +2362,12 @@ local function land_shot(player, state, shot)
         else
             player:DealDamage(unit, damage, false, school)
         end
+        RUSTWRATH_SOULS.spend_stance(player, unit, K.WAND_STANCE * (shot.head and K.SHOT_HEAD or 1))
         unhide(player, state, true)
         return
     end
-    roll = roll * RUSTWRATH_SOULS.draw_multiplier(shot.draw) * (shot.head and K.SHOT_HEAD or 1)
+    local strength = RUSTWRATH_SOULS.draw_multiplier(shot.draw) * (shot.head and K.SHOT_HEAD or 1)
+    roll = roll * strength * RUSTWRATH_SOULS.broken_bonus(unit)
     -- A shot from hiding on a creature that has not caught on is a sneak attack, as a swing is.
     -- Judged as the arrow lands: a second arrow behind the one that gave the player away is none.
     local sneak = state.hidden and unaware(state, unit)
@@ -2381,6 +2405,7 @@ local function land_shot(player, state, shot)
     if not landing.landed then
         player:DealDamage(unit, damage, true)
     end
+    RUSTWRATH_SOULS.spend_stance(player, unit, K.SHOT_STANCE * strength)
     -- The hit landed: out of hiding, as after a swing that landed.
     unhide(player, state, true)
 end
