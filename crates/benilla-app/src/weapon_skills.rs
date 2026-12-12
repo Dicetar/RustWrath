@@ -114,6 +114,47 @@ pub(crate) fn tooltip_lines(guid: u64) -> Vec<String> {
     lines
 }
 
+/// The line that names a staff or a wand a catalyst and what its spells scale with; `None` for any
+/// other item. The rule is the server's (`rustwrath_souls_catalysts.lua`, `C.catalyst_stats` and
+/// `C.catalyst_share`): the attunement's stats, else the item's own top stat, else Intellect; a
+/// common or worse one with no attunement scales a little.
+pub(crate) fn catalyst_line(
+    guid: u64,
+    (class, subclass): (u32, u32),
+    quality: u32,
+    stats: &[(u32, i32)],
+) -> Option<String> {
+    const WEAPON: u32 = 2;
+    const STAFF: u32 = 10;
+    const WAND: u32 = 19;
+    const COMMON: u32 = 1;
+    /// `ITEM_MOD_*` and its name, Intellect first: it wins a tie.
+    const STATS: [(u32, &str); 4] = [
+        (5, "Intellect"),
+        (6, "Spirit"),
+        (3, "Agility"),
+        (4, "Strength"),
+    ];
+    if class != WEAPON || !matches!(subclass, STAFF | WAND) {
+        return None;
+    }
+    if field_id(guid, "attunement").is_some() {
+        return Some("Catalyst: scales with its attunement".to_string());
+    }
+    let total = |kind: u32| -> i32 {
+        let of_kind = stats.iter().filter(|(k, v)| *k == kind && *v > 0);
+        of_kind.map(|(_, v)| v).sum()
+    };
+    let top = STATS.map(|(kind, _)| total(kind)).into_iter().max()?;
+    let mut tops = STATS.iter().filter(|(kind, _)| total(*kind) == top);
+    let name = match (tops.next(), tops.next()) {
+        (Some((_, name)), None) => name,
+        _ => "Intellect",
+    };
+    let little = if quality <= COMMON { " (minor)" } else { "" };
+    Some(format!("Catalyst: scales with {name}{little}"))
+}
+
 /// The mana a skill costs: 8% of the pool (floored), 1, and 1 per 5 levels. The server's Lua
 /// uses the same formula.
 pub fn skill_cost(max_mana: u32, level: u32) -> u32 {
@@ -175,6 +216,20 @@ mod tests {
         set_traits(7012, WeaponTraits::from_fields([("skill", "0")]));
         assert!(tooltip_lines(7012).is_empty(), "0 is none");
         assert!(tooltip_lines(7013).is_empty(), "no traits row");
+    }
+
+    #[test]
+    fn a_staff_or_wand_names_what_it_scales_with() {
+        let line = |guid, subclass, quality, stats: &[(u32, i32)]| {
+            catalyst_line(guid, (2, subclass), quality, stats)
+        };
+        let says = |text: &str| Some(format!("Catalyst: scales with {text}"));
+        assert_eq!(line(7020, 10, 1, &[]), says("Intellect (minor)"));
+        assert_eq!(line(7020, 19, 2, &[(7, 9), (6, 4)]), says("Spirit"));
+        assert_eq!(line(7020, 10, 3, &[(4, 5), (3, 5)]), says("Intellect"));
+        assert_eq!(line(7020, 7, 1, &[]), None, "a sword is none");
+        set_traits(7021, WeaponTraits::from_fields([("attunement", "6")]));
+        assert_eq!(line(7021, 10, 1, &[]), says("its attunement"));
     }
 
     #[test]

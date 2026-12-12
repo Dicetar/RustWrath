@@ -103,8 +103,9 @@ SPELLS[2061].positive = true
 SPELLS[2061].school = 2
 SPELLS[857602].school = 1
 
-local function item(entry, class, subclass, guid)
+local function item(entry, class, subclass, guid, quality)
     return {
+        GetQuality = function() return quality or 2 end,
         GetEntry = function() return entry end,
         GetClass = function() return class end,
         GetSubClass = function() return subclass end,
@@ -622,5 +623,48 @@ for i = #SENT, 1, -1 do SENT[i] = nil end
 EVENTS["player:44"](44, climber, 837)
 local resent = SENT[#SENT] and SENT[#SENT]:match("^RWCAST\tSLOTS") ~= nil
 check("a_slot_takes_the_top_rank_known", at_hello == 205 and C.slots(climber).spells[1] == 837 and resent)
+
+-- Plain catalysts (2026-12-12) ------------------------------------------------------------------
+
+-- A white staff casts like any other and scales, a little; an attunement or a better grade gives
+-- the whole scaling.
+local function caster(guid, quality)
+    return player(guid, { gear = { [MAIN] = item(102, 2, 10, guid, quality) }, spells = { [133] = true } })
+end
+local gray, white, green = caster(5201, 0), caster(5202, 1), caster(5203, 2)
+TRAITS[5204] = { attunement = 4 }
+RUSTWRATH_ATTUNEMENTS = { [4] = { stats = { 3 } } }
+local tuned = caster(5204, 1)
+check("a_white_staff_scales_a_little", near(C.multiplier(gray, GetSpellInfo(133)), 1.05)
+    and near(C.multiplier(white, GetSpellInfo(133)), 1.05)
+    and near(C.multiplier(green, GetSpellInfo(133)), 1.15)
+    and near(C.multiplier(tuned, GetSpellInfo(133)), 1.15))
+RUSTWRATH_ATTUNEMENTS = nil
+
+-- With nothing memorized yet a catalyst takes the caster's own attack spells, so a first staff
+-- casts far from any innkeeper: the school spells at an enemy, not a weapon's.
+SPELLS[348] = { mask = 0x82, name = "Immolate", school = 4 }
+SPELLS[686] = { mask = 0x82, name = "Shadow Bolt", school = 32 }
+SPELLS[687] = { mask = 0, positive = true, name = "Demon Skin", school = 32 }
+SPELLS[6603] = { mask = 0x82, name = "Attack", school = 1 }
+local known = { [348] = true, [686] = true, [687] = true, [6603] = true }
+local warlock = player(5210, { gear = { [MAIN] = item(102, 2, 10, 5210, 1) }, spells = known })
+addon(30, warlock, 7, "RWCAST", "HELLO", warlock)
+check("a_first_catalyst_memorizes_the_attack_spells",
+    last_sent() == "RWCAST\tSLOTS\t2\t1\t1\t348:h,686:h" and SLOT_ROWS[5210].spells == "348,686")
+
+local chosen = player(5211, { gear = { [MAIN] = item(102, 2, 10, 5211, 1) }, spells = known })
+SLOT_ROWS[5211] = { slots = 2, selected = 1, spells = "0,686" }
+addon(30, chosen, 7, "RWCAST", "HELLO", chosen)
+local swordsman = player(5212, { spells = known })
+addon(30, swordsman, 7, "RWCAST", "HELLO", swordsman)
+check("a_chosen_list_and_a_sword_are_left_alone", C.slots(chosen).spells[1] == 0
+    and C.slots(chosen).spells[2] == 686 and C.slots(swordsman).spells[1] == 0)
+
+local warrior = player(5213, { gear = { [MAIN] = item(102, 2, 10, 5213, 1) }, spells = { [6603] = true } })
+local lines = #BROADCASTS
+addon(30, warrior, 7, "RWCAST", "HELLO", warrior)
+addon(30, warrior, 7, "RWCAST", "HELLO", warrior)
+check("a_catalyst_with_no_spell_says_so_once", #BROADCASTS == lines + 1)
 
 return table.concat(out, "\n")

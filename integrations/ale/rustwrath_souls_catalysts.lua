@@ -59,6 +59,8 @@ C.K = {
     START_SLOTS = 2,
     MAX_SLOTS = 10,
     STONE_DROP_PROMOTED = 0.25,
+    PLAIN_SHARE = 0.05,        -- a white catalyst's SHARE, with no attunement (owner, 2026-12-12)
+    PLAIN_QUALITY = 1,         -- the best quality that is plain: common
     INN_RANGE = 10,
     BOLT_LIFE_MS = 8000,       -- a loosed bolt's HIT is taken this long after its FREE
     BOLT_MAX = 8,              -- the most bolts in the air a caster has
@@ -111,9 +113,9 @@ function C.expected(level)
     return 20 + level + level * level / 10
 end
 
-function C.bonus(stat, level)
+function C.bonus(stat, level, share)
     local ratio = (stat or 0) / C.expected(math.max(1, level or 1))
-    return math.max(0, math.min(K.CAP, K.SHARE * ratio))
+    return math.max(0, math.min(K.CAP, (share or K.SHARE) * ratio))
 end
 
 -- The primary stats of an item template, by ALE stat index. Cached per entry.
@@ -155,13 +157,26 @@ function C.catalyst(player)
     return nil
 end
 
--- The stats a catalyst scales with: its attunement's, else its own top primary stat.
-function C.catalyst_stats(item)
+-- The stats of `item`'s attunement, or nil.
+local function tuned_stats(item)
     local row = type(rw_weapon_traits) == "function" and rw_weapon_traits(item:GetGUIDLow()) or nil
     local id = row and tonumber(row.attunement) or 0
     local tuned = id ~= 0 and type(RUSTWRATH_ATTUNEMENTS) == "table" and RUSTWRATH_ATTUNEMENTS[id]
-    if tuned and type(tuned.stats) == "table" and #tuned.stats > 0 then
-        return tuned.stats
+    return tuned and type(tuned.stats) == "table" and #tuned.stats > 0 and tuned.stats or nil
+end
+
+-- How strongly a catalyst scales. Every staff and wand is one; a plain white one scales a little.
+-- The client's tooltip says the same (`weapon_traits::catalyst_line`).
+function C.catalyst_share(item)
+    local plain = (item:GetQuality() or 0) <= K.PLAIN_QUALITY and not tuned_stats(item)
+    return plain and K.PLAIN_SHARE or K.SHARE
+end
+
+-- The stats a catalyst scales with: its attunement's, else its own top primary stat.
+function C.catalyst_stats(item)
+    local tuned = tuned_stats(item)
+    if tuned then
+        return tuned
     end
     local best, best_value, tie = STAT_INT, 0, false
     -- Not Stamina: a body stat, and so plentiful (~2000 at 80 against an expected 740) that a
@@ -224,7 +239,7 @@ local function state_of(player)
         for _, index in ipairs(stats) do
             sum = sum + (player:GetStat(index) or 0)
         end
-        st.bonus = C.bonus(sum / #stats, player:GetLevel())
+        st.bonus = C.bonus(sum / #stats, player:GetLevel(), C.catalyst_share(item))
     end
     C.players[low] = st
     return st
@@ -609,6 +624,41 @@ function C.upgrade_ranks(player)
     return changed
 end
 
+-- A caster's first catalyst: with every slot empty, the slots take the attack spells the player knows
+-- (a school spell at an enemy), so a staff casts before the first innkeeper. A list with anything in
+-- it is the player's own. With no such spell the player is told, once a session.
+C.told_empty = C.told_empty or {}
+function C.fill_empty(player)
+    local s = C.slots(player)
+    for i = 1, s.count do
+        if (s.spells[i] or 0) ~= 0 then
+            return false
+        end
+    end
+    if not C.catalyst(player) then
+        return false
+    end
+    local n = 0
+    for _, id in ipairs(C.learnable(player)) do
+        if n < s.count and C.kind(id) == "h" and magic(GetSpellInfo(id)) then
+            n = n + 1
+            s.spells[n] = id
+        end
+    end
+    local low = player:GetGUIDLow()
+    if n > 0 then
+        s.selected = 1
+        save(low, s)
+        player:SendBroadcastMessage("|cffd0a060Catalyst:|r your heavy attack now casts the spell in your"
+            .. " slot. Choose others with .memorize at an innkeeper.")
+    elseif not C.told_empty[low] then
+        C.told_empty[low] = true
+        player:SendBroadcastMessage("|cffd0a060Catalyst:|r you have no attack spell to cast with it yet."
+            .. " Put a spell in a slot with .memorize at an innkeeper.")
+    end
+    return n > 0
+end
+
 -- .memorize: the slots window, at an innkeeper (Elden Ring's site of grace) and out of combat. The
 -- client draws the slots as sockets (`SpellSlots.xml`); a spell dragged from the spellbook onto one
 -- comes back as SET.
@@ -866,6 +916,9 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
     local verb, arg = tostring(msg):match("^(%u+)\t?(.*)$")
     if verb == "HELLO" then
         C.upgrade_ranks(sender)
+        if souls_on(sender) then
+            C.fill_empty(sender)
+        end
         C.send_slots(sender)
         -- A server with S03-01 holds a walking cast: the client walks instead of standing still.
         if sender.SetWalkCast then
@@ -892,6 +945,9 @@ end
 function C.on_mode(player, on)
     if player.SetWalkCast then
         player:SetWalkCast(on)
+    end
+    if on then
+        C.fill_empty(player)
     end
     C.send_slots(player)
 end
@@ -976,20 +1032,25 @@ RegisterPlayerEvent(EV.PLAYER_LOGOUT, guarded("logout", function(_, player)
     C.forget(player)
     C.invalidate(player)
     local low = player:GetGUIDLow()
+    C.told_empty[low] = nil
     C.bolts[low], C.casts[low], C.dots[low], C.stanced[low] = nil, nil, nil, nil
 end))
 RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
     C.invalidate(player)
     -- Only to a Souls player: a playerbot's gear change queries and sends nothing.
-    if RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player) then
+    if souls_on(player) then
+        C.fill_empty(player)
         C.send_slots(player)
     end
 end))
 RegisterPlayerEvent(EV.PLAYER_LEARN_SPELL, guarded("learn", function(_, player)
     C.invalidate(player)
     -- A new rank of a slotted spell takes its slot (a Souls player only: bots learn in bulk).
-    if souls_on(player) and C.upgrade_ranks(player) then
-        C.send_slots(player)
+    if souls_on(player) then
+        local ranked, filled = C.upgrade_ranks(player), C.fill_empty(player)
+        if ranked or filled then
+            C.send_slots(player)
+        end
     end
 end))
 RegisterPlayerEvent(EV.PLAYER_KILL_CREATURE, guarded("kill", on_kill))
@@ -1001,6 +1062,14 @@ RegisterPlayerEvent(EV.PLAYER_COMMAND, function(_, player, command)
 end)
 -- A second after load, so the rw_native bridge (loaded after this file) can load the item row.
 CreateLuaEvent(guarded("stone", start_stone), 1000, 1)
+-- A reload sends no HELLO: a caster already in gets their first spells now.
+CreateLuaEvent(guarded("fill", function()
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if souls_on(player) and C.fill_empty(player) then
+            C.send_slots(player)
+        end
+    end
+end), 1500, 1)
 log("loaded")
 
 return C
