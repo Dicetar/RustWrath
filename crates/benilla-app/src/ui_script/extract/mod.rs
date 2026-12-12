@@ -1172,6 +1172,14 @@ fn convert_entry(
     minimap_slot: &mut Option<crate::minimap::MinimapSlot>,
 ) {
     let Some(r) = eq.rect else { return };
+    // A texture sized negative on one axis (the HD create screen's `CustomizationBG2:SetSize(-5,
+    // h)`) winds backwards, and 12340 draws its texture batches with culling on
+    // (`CSimpleRender::DrawBatch` leaves `GxRs_Culling` at 1), so it shows nothing. `Rect::new`
+    // below would swap the edges back and paint it.
+    if matches!(eq.content, QuadContent::Texture { .. }) && (r.right < r.left) != (r.top < r.bottom)
+    {
+        return;
+    }
     // WoW UI space is y-up from the bottom-left: scale ×s, then flip through the window height.
     let rect = Rect::new(r.left * s, h - r.top * s, r.right * s, h - r.bottom * s);
     if let Some((at, r)) = ui_pick_point() {
