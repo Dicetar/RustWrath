@@ -20,9 +20,12 @@
 //! longer it leaves charged. The body's cast ([`super::cast_action`]) says when the spell leaves and
 //! with what share. It is then this client's to loose ([`route`]): its cost and cooldown come off the
 //! client's spell data and go to the server (`FREE <spell> <token> <cost> <power> <cooldown ms>
-//! <share> <hold>`), which charges them, and what it reached is named after (`HIT <token> <guid>`,
-//! `LAND <token> <x> <y> <z>`), where the server casts it, its GO flying no second missile here
-//! (`bolts::take_spell_bolt_go`).
+//! <share> <hold>`), which charges them, and what it reaches is named (`HIT <token> <guid> <flight ms>`,
+//! `LAND <token> <x> <y> <z>`), where the server casts it so that it lands as the missile does, its
+//! GO flying no second missile here (`bolts::take_spell_bolt_go`).
+//!
+//! From a catalyst every spell reaches [`REACH_FACTOR`] times its range (owner, 2026-12-12), and a
+//! lock-on with it. A stock cast says `REACH <spell>` first, as the server range-checks it.
 //!
 //! A harmful one homes on its unit (the lock, a hostile target, the hip's pick). With nobody to take
 //! it, or the unit gone by the time it leaves, it flies along the aim as an unguided arrow, as a
@@ -40,7 +43,7 @@ use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
 use super::cast_action::{self, Cast, Mode, Stage, Step};
-use super::cast_motion::{clip_id, motion_for, PEBBLE};
+use super::cast_motion::{motion_for, PEBBLE};
 use super::input::KeyRead;
 use super::server::SoulsLink;
 use super::targets::{attackable, Units};
@@ -85,11 +88,9 @@ const WAND_HELD: &str = "souls.cast.wand_held";
 const MAX_SLOTS: u8 = 10;
 /// A ground spell with no unit chosen lands where the camera's line meets the scenery, within
 /// this many yards of the camera.
-const GROUND_REACH_YARDS: f32 = 45.0;
+const GROUND_REACH_YARDS: f32 = 135.0;
 /// Whether the heavy is held this frame ([`super::input`] writes it).
 pub(super) const HEAVY_HELD: &str = "souls.cast.heavy_held";
-/// Struck spell bolts aimed at a unit, named to the server when their missile arrives.
-const DUE_HITS: &str = "souls.cast.due_hits";
 /// The counter of the tokens of bolts aimed at a unit (no arrow flight of their own).
 const AIMED_COUNT: &str = "souls.cast.aimed_count";
 /// The tokens of bolts aimed at a unit, clear of the arrow tokens (`bolts::ARROW_TOKEN_BASE`).
@@ -100,10 +101,13 @@ const STOCK_START_SECONDS: f32 = 1.0;
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// A spell bolt with no missile speed of its own flies this fast, yards a second.
 const BOLT_SPEED_YARDS: f32 = 30.0;
-/// A spell bolt with no range of its own reaches this far, yards; none reaches further than the
+/// Every spell cast from a catalyst reaches this many times its own range (owner, 2026-12-12); the
+/// server lends the same (`rustwrath_souls_catalysts.lua`, `REACH_PERCENT`).
+pub(super) const REACH_FACTOR: f32 = 3.0;
+/// A spell with no range of its own counts as this long, yards; none reaches further than the
 /// longest.
 const BOLT_REACH_YARDS: f32 = 30.0;
-const BOLT_REACH_MAX_YARDS: f32 = 45.0;
+const BOLT_REACH_MAX_YARDS: f32 = 135.0;
 /// A struck bolt's landing cast is waited for this long, seconds, before its note is dropped.
 const BOLT_GO_WAIT_SECONDS: f32 = 3.0;
 /// The bolt goes from the chest, this high above the feet, yards, when the hand has not let it go.
@@ -350,17 +354,6 @@ benilla_app::live_state! {
 }
 
 benilla_app::live_state! {
-    /// A bolt aimed at a unit: its HIT goes to the server at `due` (seconds), as its missile lands.
-    #[derive(Clone, Copy, Debug, Default, PartialEq)]
-    pub(super) struct DueHit {
-        pub(super) token: u32,
-        pub(super) spell: u32,
-        pub(super) guid: u64,
-        pub(super) due: f32,
-    }
-}
-
-benilla_app::live_state! {
     /// When `spell` is off its cooldown again, seconds.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub(super) struct Ready {
@@ -494,12 +487,25 @@ pub(super) fn bolt_refusal(
     }
 }
 
-/// How far a bolt of a spell whose range is `range` yards reaches.
+/// How far a spell whose own range is `range` yards reaches from a catalyst.
 pub(super) fn bolt_reach(range: f32) -> f32 {
-    if range > 0.0 {
-        range.min(BOLT_REACH_MAX_YARDS)
+    let own = if range > 0.0 { range } else { BOLT_REACH_YARDS };
+    (own * REACH_FACTOR).min(BOLT_REACH_MAX_YARDS)
+}
+
+/// The line that names `guid` to the server as the spell `token` leaves for it: it lands `flight`
+/// seconds from now, as the missile arrives.
+pub(super) fn hit_line(token: u32, guid: u64, flight: f32) -> String {
+    format!("HIT\t{token}\t{guid}\t{:.0}", flight.max(0.0) * 1000.0)
+}
+
+/// How many times further than a swordsman's a lock-on reaches: the catalyst's, and the same for
+/// a bow, gun or wand in the `ranged` stance.
+pub(super) fn lock_factor(ranged: bool) -> f32 {
+    if ranged || benilla_app::live::var(IN_HAND, false) {
+        REACH_FACTOR
     } else {
-        BOLT_REACH_YARDS
+        1.0
     }
 }
 
@@ -806,17 +812,6 @@ pub(super) fn cast_slots(
     for hit in with_var::<Vec<BoltHit>, _>(HITS, std::mem::take) {
         say(format!("HIT\t{}\t{}", hit.token, hit.guid));
     }
-    // An aimed bolt lands when its missile arrives; its landing cast flies nothing more here.
-    let due: Vec<DueHit> = with_var::<Vec<DueHit>, _>(DUE_HITS, |list| {
-        let (due, later): (Vec<DueHit>, Vec<DueHit>) =
-            list.drain(..).partition(|hit| now >= hit.due);
-        *list = later;
-        due
-    });
-    for hit in due {
-        bolts::await_spell_bolt_go(entity, hit.spell, now);
-        say(format!("HIT\t{}\t{}", hit.token, hit.guid));
-    }
     let (units, relations, selection) = aim;
     let (keys, mouse, capture, er) = raw;
     let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
@@ -844,7 +839,9 @@ pub(super) fn cast_slots(
             let (_, guid, store, _) = units.get(entity).ok()?;
             Some((guid.0, attackable(&relations, guid.0, store)))
         });
-        // From the hip: the assist zone at the screen's centre, as a bow's shot from the hip.
+        let numbers = bolt_data.numbers(store, spell_id);
+        // From the hip: the assist zone at the screen's centre, as a bow's shot from the hip, as
+        // far as the spell reaches.
         let hip =
             (kind == Kind::Harm && lock.is_none() && target.is_none_or(|(_, hostile)| !hostile))
                 .then(|| {
@@ -853,7 +850,7 @@ pub(super) fn cast_slots(
                         &units,
                         &relations,
                         player.pos,
-                        config.live_number("shot_range", super::ranged::RANGE_YARDS),
+                        bolt_reach(numbers.map_or(0.0, |numbers| numbers.range)),
                     );
                     super::ranged::hip_pick(
                         cam.translation(),
@@ -864,7 +861,6 @@ pub(super) fn cast_slots(
                 })
                 .flatten();
         let choice = cast_target(kind, lock, target, hip);
-        let numbers = bolt_data.numbers(store, spell_id);
         let shape = bolt_data.shape(spell_id);
         let cast_ms = numbers.map_or(0, |numbers| numbers.cast_ms);
         let channel_spell = shape.is_some_and(|shape| shape.channel);
@@ -948,6 +944,10 @@ pub(super) fn cast_slots(
                 bolts::spell_bolt_edge(&mut commands, entity, spell_id, edge);
             }
         } else {
+            // The server range-checks this one itself: it lends it the catalyst's reach first.
+            if kind != Kind::NoTarget {
+                say(format!("REACH\t{spell_id}"));
+            }
             send(match choice {
                 Target::Ground => ClientCommand::CastSpellAtDest {
                     spell_id,
@@ -1020,8 +1020,6 @@ pub(super) fn cast_slots(
                 .find(|(_, guid, ..)| bolt_cast.guid != 0 && guid.0 == bolt_cast.guid)
                 .filter(|(_, _, store, _)| takes_it(store.0.unit_health()))
                 .map(|(unit, .., at)| (unit, at.translation()));
-            // The Elden Ring spell it flies as: the one whose motion plays.
-            let er_spell = super::er_fx::spell_of_clip(clip_id(cast.file, 0));
             let to = goes(bolt_cast.kind, unit.is_some());
             let token = if to == Goes::Aim {
                 // Along the camera's line, from where it passes the chest, to the first scenery on
@@ -1047,7 +1045,6 @@ pub(super) fn cast_slots(
                     ..default()
                 });
                 let aim = bolts::ArrowAim::Point(toward);
-                super::er_fx::fly_bolt(er_spell, aim, token, bolt_cast.speed, 0.0);
                 bolts::fly_spell_bolt(&mut commands, entity, spell, aim, bolt_cast.speed, token);
                 with_var::<Vec<SpellBolt>, _>(BOLTS, |list| {
                     list.push(SpellBolt { token, spell });
@@ -1073,30 +1070,14 @@ pub(super) fn cast_slots(
             say(free_line(&bolt_cast, token, share, hold));
             match (to, unit) {
                 (Goes::Unit, Some((unit, feet))) => {
-                    // Its Elden Ring spell's bullet rides the bolt, whose own model then flies
-                    // unseen; the hit is named as it arrives.
+                    // Named to the server now, with its flight: the damage lands as the missile
+                    // does, and the landing cast flies nothing more here.
                     let aim = bolts::ArrowAim::Unit(unit);
-                    super::er_fx::fly_bolt(er_spell, aim, 0, bolt_cast.speed, 0.0);
-                    bolts::fly_spell_bolt(
-                        &mut commands,
-                        entity,
-                        spell,
-                        aim,
-                        bolt_cast.speed,
-                        spell,
-                    );
-                    let flight = feet.distance(player.pos) / bolt_cast.speed.max(1.0);
-                    with_var::<Vec<DueHit>, _>(DUE_HITS, |list| {
-                        list.push(DueHit {
-                            token,
-                            spell,
-                            guid: bolt_cast.guid,
-                            due: now + flight,
-                        });
-                        while list.len() > bolts::ARROW_SLOTS as usize {
-                            list.remove(0);
-                        }
-                    });
+                    let speed = bolt_cast.speed;
+                    bolts::fly_spell_bolt(&mut commands, entity, spell, aim, speed, spell);
+                    let flight = feet.distance(player.pos) / speed.max(1.0);
+                    bolts::await_spell_bolt_go(entity, spell, now + flight);
+                    say(hit_line(token, bolt_cast.guid, flight));
                 }
                 (Goes::Friend, _) => {
                     // A friend gone meanwhile leaves it to the caster.
@@ -1295,6 +1276,7 @@ mod tests {
             free_line(&frostbolt, 7, 350, 0),
             "FREE\t116\t7\t30\t0\t0\t350\t0"
         );
+        assert_eq!(hit_line(7, 99, 1.25), "HIT\t7\t99\t1250");
         // What this client looses: taps, harmful cast times, and a harmful spell at nobody.
         let at_unit = |kind, tappable, ms| route(kind, tappable, false, ms, false);
         assert_eq!(at_unit(Kind::Harm, true, 3000), Some(Mode::Tap));
@@ -1339,8 +1321,9 @@ mod tests {
 
     #[test]
     fn bolt_reach_and_speed_have_floors() {
-        assert_eq!(bolt_reach(0.0), BOLT_REACH_YARDS);
-        assert_eq!(bolt_reach(36.0), 36.0);
+        assert_eq!(bolt_reach(0.0), 90.0);
+        assert_eq!(bolt_reach(30.0), 90.0, "Shadow Bolt, three times its range");
+        assert_eq!(bolt_reach(41.0), 123.0);
         assert_eq!(bolt_reach(100.0), BOLT_REACH_MAX_YARDS);
         assert_eq!(bolt_speed(0.0), BOLT_SPEED_YARDS);
         assert_eq!(bolt_speed(28.0), 28.0);

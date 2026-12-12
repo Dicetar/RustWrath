@@ -33,8 +33,11 @@ Channel RWCAST (addon whispers to oneself, TAB-separated):
                                           the cast earned (a tap less, a full charge 1500), held
                                           to 350-1500. Hold: 0 (a tap) to 1000 (the whole cast).
                                           An older client's share is 0 (whole) or 1 (charged).
-                    HIT <token> <guid>    that spell reached an enemy (a harmful one), or a friend
-                                          or the caster (a helpful one): it is cast on them
+                    HIT <token> <guid> [ms]  that spell reaches an enemy (a harmful one), or a
+                                          friend or the caster (a helpful one), that long from now
+                                          (its flight; none: now): it lands on them then
+                    REACH <spell>         the next stock cast is this slotted spell: it is lent
+                                          the catalyst's reach until it is over
                     LAND <token> <x> <y> <z>  a ground spell: it is cast on that spot
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
@@ -62,10 +65,18 @@ C.K = {
     PLAIN_SHARE = 0.05,        -- a white catalyst's SHARE, with no attunement (owner, 2026-12-12)
     PLAIN_QUALITY = 1,         -- the best quality that is plain: common
     INN_RANGE = 10,
-    BOLT_LIFE_MS = 8000,       -- a loosed bolt's HIT is taken this long after its FREE
+    BOLT_LIFE_MS = 12000,      -- a loosed bolt's HIT is taken this long after its FREE
     BOLT_MAX = 8,              -- the most bolts in the air a caster has
-    BOLT_REACH = 60,           -- a spell lands only this near the caster, yards (the client aims
-                               -- to 45, and a target can run while the bolt flies)
+    BOLT_REACH = 150,          -- a spell lands only this near the caster, yards: past three times
+                               -- the longest range (41); the client holds each spell to its own
+    REACH_SPELL = 857610,      -- hidden aura: +200 % spell range (owner, 2026-12-12: "x3")
+    REACH_TEMPLATE = 851500,   -- the row it is cloned from: a plain self aura, until removed
+    REACH_PERCENT = 200,
+    REACH_POLL_MS = 500,       -- a stock cast's reach is taken back: looked at this often,
+    REACH_MIN_MS = 1000,       -- no sooner than this
+    REACH_MAX_MS = 60000,      -- and at the latest
+    FLIGHT_MAX_MS = 10000,     -- the longest flight a HIT may name
+    FLIGHT_SLACK_MS = 400,     -- a hit this much before its bolt is due is still that bolt's
     SHARE_MIN = 350,           -- the least a cast's share can be, per mille
     CHARGE_SHARE = 1500,       -- the most: a fully charged spell's
     CHARGE_WINDOW_MS = 4000,   -- a cast's hits count this long after it lands...
@@ -300,21 +311,25 @@ local function guid_of(unit)
     return unit and unit.GetGUID and tostring(unit:GetGUID()) or ""
 end
 
--- The slotted spell that last landed (`landing`): guid low -> { address = its spell info, share
--- (1 is the whole spell), hold (0 to 1), until_ = ms, hits = { [target] = ms of its first hit } }.
-C.casts = C.casts or {}
+-- The slotted spells that lately landed or are about to (`landing`), oldest first: guid low ->
+-- { { address = its spell info, share (1 is the whole spell), hold (0 to 1), from, until_ = ms,
+-- hits = { [target] = ms of its first hit } } }.
+C.casts = {}
 
 -- The cast `player`'s hit of `info` on `target` belongs to, or nil: an action bar's cast of the
--- same spell a moment later is not it.
+-- same spell a moment later is not it. Of several in the air, the last one due by now.
 function C.cast_of(player, info, target)
-    local c = info and C.casts[player:GetGUIDLow()]
-    local now = GetCurrTime()
-    if not c or c.address ~= tostring(info) or now > c.until_ then
-        return nil
+    local now, address = GetCurrTime(), tostring(info)
+    local list = info and C.casts[player:GetGUIDLow()] or {}
+    for i = #list, 1, -1 do
+        local c = list[i]
+        if c.address == address and now >= c.from and now <= c.until_ then
+            local guid = guid_of(target)
+            c.hits[guid] = c.hits[guid] or now
+            return now - c.hits[guid] <= K.HIT_WINDOW_MS and c or nil
+        end
     end
-    local guid = guid_of(target)
-    c.hits[guid] = c.hits[guid] or now
-    return now - c.hits[guid] <= K.HIT_WINDOW_MS and c or nil
+    return nil
 end
 
 -- What a partial or charged cast left ticking: guid low -> { [target .. address] = { share,
@@ -822,12 +837,73 @@ local function take_bolt(player, token)
     return nil
 end
 
--- `bolt` lands now: what it deals, heals and leaves ticking on `guid` ("*": anyone) is its share.
-local function landing(player, bolt, guid)
-    local address = tostring(GetSpellInfo(bolt.spell))
-    C.casts[player:GetGUIDLow()] = { address = address, share = bolt.share, hold = bolt.hold,
-        until_ = GetCurrTime() + K.CHARGE_WINDOW_MS, hits = {} }
+-- `bolt` lands `flight` ms from now: what it deals, heals and leaves ticking on `guid` ("*":
+-- anyone) is its share.
+local function landing(player, bolt, guid, flight)
+    local address, now = tostring(GetSpellInfo(bolt.spell)), GetCurrTime()
+    local low, due = player:GetGUIDLow(), now + (flight or 0)
+    local list = C.casts[low] or {}
+    C.casts[low] = list
+    for i = #list, 1, -1 do
+        if now > list[i].until_ then
+            table.remove(list, i)
+        end
+    end
+    list[#list + 1] = { address = address, share = bolt.share, hold = bolt.hold,
+        from = due - K.FLIGHT_SLACK_MS, until_ = due + K.CHARGE_WINDOW_MS, hits = {} }
+    while #list > K.BOLT_MAX do
+        table.remove(list, 1)
+    end
     remember_ticks(player, address, guid, bolt.share)
+end
+
+-- Reach (owner, 2026-12-12: every spell cast from a catalyst reaches three times as far). The
+-- client lets the spell fly that far, but the core range-checks every cast, a landing one too. So
+-- the caster wears a hidden +200 % range aura round the cast, and at no other time: it would
+-- lengthen melee strikes and the action bar's spells as well.
+C.lent = C.lent or {} -- guid low -> when a stock cast was lent the reach, ms
+
+local function with_reach(player, fn)
+    local ready = player.AddAura and GetSpellInfo(K.REACH_SPELL)
+    if ready then
+        player:AddAura(K.REACH_SPELL, player)
+    end
+    local ok, err = pcall(fn)
+    if ready and not C.lent[player:GetGUIDLow()] then
+        player:RemoveAura(K.REACH_SPELL)
+    end
+    if not ok then
+        error(err, 0)
+    end
+end
+
+-- REACH: the client casts the slotted `arg` as a stock cast next (an instant at a unit, a
+-- channel, which the core range-checks as it runs): the reach is lent until the cast is over.
+function C.lend_reach(player, arg)
+    local spell = tonumber(arg)
+    if not spell or not player.AddAura or not GetSpellInfo(K.REACH_SPELL) or not souls_on(player)
+        or not player:IsAlive() or not C.catalyst(player) or not slotted(player, spell) then
+        return false
+    end
+    local low, guid, from = player:GetGUIDLow(), player:GetGUID(), GetCurrTime()
+    player:AddAura(K.REACH_SPELL, player)
+    C.lent[low] = from
+    local function look()
+        if C.lent[low] ~= from then
+            return -- a later cast's now, or gone with its caster
+        end
+        local now, p = GetCurrTime(), GetPlayerByGUID(guid)
+        if p and now - from < K.REACH_MAX_MS and (now - from < K.REACH_MIN_MS or p:IsCasting()) then
+            CreateLuaEvent(look, K.REACH_POLL_MS, 1)
+            return
+        end
+        C.lent[low] = nil
+        if p then
+            p:RemoveAura(K.REACH_SPELL)
+        end
+    end
+    CreateLuaEvent(look, K.REACH_POLL_MS, 1)
+    return true
 end
 
 -- Why a spell found nobody at `guid`: nil for a target that died on the way, which is no fault.
@@ -840,14 +916,17 @@ local function lost_why(player, guid)
     return "not there"
 end
 
--- HIT: the spell `token` reached `guid`; it is cast on them, once. A harmful spell lands on those
--- the player may attack, a helpful one on friends and the player.
-function C.hit(player, arg)
-    local token, guid = tostring(arg):match("^(%d+)\t([^\t]+)$")
-    local bolt = take_bolt(player, tonumber(token))
-    if not bolt or not player:IsAlive() then
-        return false
-    end
+-- Whether the core flies `spell` from the caster itself: it has a missile speed.
+local function flies(spell)
+    local ok, speed = pcall(function()
+        return LookupEntry("Spell", spell):GetSpeed()
+    end)
+    return ok and (speed or 0) > 0
+end
+
+-- `bolt` is cast on `guid` now; true when they were there to take it. A harmful spell lands on
+-- those the player may attack, a helpful one on friends and the player.
+local function land_on_unit(player, bolt, guid, flight)
     local units
     if C.kind(bolt.spell) == "f" then
         units = player:GetFriendlyUnitsInRange(K.BOLT_REACH) or {}
@@ -857,13 +936,15 @@ function C.hit(player, arg)
     end
     for _, unit in ipairs(units) do
         if guid_of(unit) == guid and unit:IsAlive() then
-            landing(player, bolt, guid)
-            -- S03-02 lands it at once; an older server's cast flies again from the caster.
-            if player.CastSpellLanded then
-                player:CastSpellLanded(unit, bolt.spell)
-            else
-                player:CastSpell(unit, bolt.spell, true)
-            end
+            landing(player, bolt, guid, flight)
+            with_reach(player, function()
+                -- S03-02 lands it at once; an older server's cast flies from the caster.
+                if player.CastSpellLanded then
+                    player:CastSpellLanded(unit, bolt.spell)
+                else
+                    player:CastSpell(unit, bolt.spell, true)
+                end
+            end)
             return true
         end
     end
@@ -872,6 +953,30 @@ function C.hit(player, arg)
         log(string.format("bolt of %d found nobody at %s: %s", bolt.spell, tostring(guid), why))
     end
     return false
+end
+
+-- HIT: the spell `token` reaches `guid`, `flight` ms from now (an unguided bolt's HIT names none:
+-- it has struck already). The damage lands as the client's missile arrives (owner, 2026-12-12:
+-- "damage lags"): where the core flies the spell itself the cast goes out at once and the core's
+-- flight is the bolt's; else it waits the flight out here.
+function C.hit(player, arg)
+    local token, guid, flight = tostring(arg):match("^(%d+)\t([^\t]+)\t?(%d*)$")
+    local bolt = take_bolt(player, tonumber(token))
+    if not bolt or not player:IsAlive() then
+        return false
+    end
+    flight = math.min(K.FLIGHT_MAX_MS, tonumber(flight) or 0)
+    if flight == 0 or (flies(bolt.spell) and not player.CastSpellLanded) then
+        return land_on_unit(player, bolt, guid, flight)
+    end
+    local caster = player:GetGUID()
+    CreateLuaEvent(guarded("landing", function()
+        local p = GetPlayerByGUID(caster)
+        if p and p:IsAlive() then
+            land_on_unit(p, bolt, guid, 0)
+        end
+    end), flight, 1)
+    return true
 end
 
 -- LAND: the ground spell `token` is cast on a spot, once, no further than a bolt reaches.
@@ -888,7 +993,9 @@ function C.land_on_ground(player, arg)
         return false
     end
     landing(player, bolt, "*")
-    player:CastSpellAoF(x, y, z, bolt.spell, true)
+    with_reach(player, function()
+        player:CastSpellAoF(x, y, z, bolt.spell, true)
+    end)
     return true
 end
 
@@ -935,6 +1042,8 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         C.free(sender, arg)
     elseif verb == "HIT" then
         C.hit(sender, arg)
+    elseif verb == "REACH" then
+        C.lend_reach(sender, arg)
     elseif verb == "LAND" then
         C.land_on_ground(sender, arg)
     end
@@ -1014,6 +1123,45 @@ local function start_stone()
     log("Memory Stone ready")
 end
 
+-- The reach aura's row, made once and loaded into the running server (rw_native); a restart
+-- reads it from spell_dbc. Spell family 0 with no class mask: it counts for every spell.
+local REACH_ROW = {
+    ID = tostring(K.REACH_SPELL), Name_Lang_enUS = "'Catalyst Reach'", Description_Lang_enUS = "''",
+    Attributes = tostring(0x40 + 0x80 + 0x100), -- PASSIVE, DO_NOT_DISPLAY, DO_NOT_LOG
+    Effect_1 = "6", EffectAura_1 = "108", -- APPLY_AURA, ADD_PCT_MODIFIER
+    EffectMiscValue_1 = "5", -- SPELLMOD_RANGE
+    EffectBasePoints_1 = tostring(K.REACH_PERCENT), EffectDieSides_1 = "0",
+    ImplicitTargetA_1 = "1", DurationIndex = "21", RangeIndex = "1", SpellClassSet = "0",
+}
+
+local function ensure_reach()
+    if GetSpellInfo(K.REACH_SPELL) then
+        return true
+    end
+    if type(rw_native_apply) ~= "function" then
+        return false, "the rw_native bridge is not loaded"
+    end
+    if not WorldDBQuery("SELECT 1 FROM spell_dbc WHERE ID = " .. K.REACH_SPELL) then
+        local q = WorldDBQuery("SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() "
+            .. "AND TABLE_NAME = 'spell_dbc' ORDER BY ORDINAL_POSITION")
+        local list = {}
+        while q do
+            local name = q:GetString(0)
+            list[#list + 1] = REACH_ROW[name] or ("`" .. name .. "`")
+            if not q:NextRow() then
+                break
+            end
+        end
+        if #list == 0 then
+            return false, "spell_dbc columns could not be read"
+        end
+        WorldDBQuery(string.format("INSERT INTO spell_dbc SELECT %s FROM spell_dbc WHERE ID = %d",
+            table.concat(list, ", "), K.REACH_TEMPLATE))
+    end
+    local ok, info = rw_native_apply("spell_dbc", K.REACH_SPELL)
+    return ok and GetSpellInfo(K.REACH_SPELL) ~= nil, info
+end
+
 -- Start -----------------------------------------------------------------------------------------
 
 CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_spell_slots` (`guid` INT UNSIGNED NOT NULL PRIMARY KEY,"
@@ -1033,7 +1181,7 @@ RegisterPlayerEvent(EV.PLAYER_LOGOUT, guarded("logout", function(_, player)
     C.invalidate(player)
     local low = player:GetGUIDLow()
     C.told_empty[low] = nil
-    C.bolts[low], C.casts[low], C.dots[low], C.stanced[low] = nil, nil, nil, nil
+    C.bolts[low], C.casts[low], C.dots[low], C.stanced[low], C.lent[low] = nil, nil, nil, nil, nil
 end))
 RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
     C.invalidate(player)
@@ -1062,6 +1210,17 @@ RegisterPlayerEvent(EV.PLAYER_COMMAND, function(_, player, command)
 end)
 -- A second after load, so the rw_native bridge (loaded after this file) can load the item row.
 CreateLuaEvent(guarded("stone", start_stone), 1000, 1)
+CreateLuaEvent(guarded("reach", function()
+    local ok, why = ensure_reach()
+    -- A reload forgets who was lent the reach: nobody keeps it.
+    for _, player in ipairs(GetPlayersInWorld() or {}) do
+        if player:HasAura(K.REACH_SPELL) then
+            player:RemoveAura(K.REACH_SPELL)
+        end
+    end
+    log(ok and "catalyst reach ready: spells reach x3"
+        or "catalyst reach unavailable, spells keep their range: " .. tostring(why))
+end), 1000, 1)
 -- A reload sends no HELLO: a caster already in gets their first spells now.
 CreateLuaEvent(guarded("fill", function()
     for _, player in ipairs(GetPlayersInWorld() or {}) do

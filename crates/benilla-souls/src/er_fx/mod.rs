@@ -17,11 +17,11 @@
 //!   where one ends, and their flight and impact effects. They are looks only: the damage is the
 //!   server's.
 //! - **Sounds** are queued to the core's mixer ([`benilla_app::souls::er_sound`]).
-//! - **Spell bolts** ([`fly_bolt`], owner, 2026-12-11): a wand's shot and a catalyst's loosed bolt
-//!   fly as their Elden Ring spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling,
-//!   Lightning Spear and the rest), riding the bolt's own flight so they land where and when it
-//!   does; the bolt's WoW model then flies unseen ([`bolts::ER_FX_BOLTS`]). The ER cast motion
-//!   (`cast_action::Cast::cue`) fires its clip's cues as a kit action does.
+//! - **Spell bolts** ([`fly_bolt`], owner, 2026-12-11): a wand's shot flies as its Elden Ring
+//!   spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling, Lightning Spear), riding the
+//!   bolt's own flight so it lands where and when it does; the bolt's WoW model then flies unseen
+//!   ([`bolts::ER_FX_BOLTS`]). Its cast motion (`cast_action::Cast::er_cue`) fires its clip's cues
+//!   as a kit action does. A catalyst's spell shows and sounds as itself (owner, 2026-12-12).
 //!
 //! Anchors: a dummy poly on a hand or weapon bone is that hand's attach point; one on the root or
 //! the body is its model-space point turned with the facing; a weapon model's dummy (10000s) is
@@ -156,18 +156,7 @@ const RIDE_WAIT_SECONDS: f32 = 3.0;
 const RIDE_MAX_SECONDS: f32 = 6.0;
 /// The ER cast clips' frame rate.
 const CAST_FPS: f32 = 30.0;
-/// The spells the bake names (`scripts/er_vfx/bake.py`, `SPELLS`), by their cast clip's TAE file
-/// (`cast_motion::MOTIONS`), and the one a bolt of no known spell flies as.
-const SPELL_CASTS: [(u32, &str); 8] = [
-    (401, "glintstone_pebble"),
-    (417, "flame_sling"),
-    (436, "lightning_spear"),
-    (402, "glintstone_cometshard"),
-    (429, "wrath_of_gold"),
-    (407, "comet_azur"),
-    (434, "heal"),
-    (431, "flame_grant_me_strength"),
-];
+/// The spell a bolt of no known spell flies as (`scripts/er_vfx/bake.py`, `SPELLS`).
 const DEFAULT_SPELL: &str = "glintstone_pebble";
 
 benilla_app::live_state! {
@@ -202,14 +191,6 @@ benilla_app::live_state! {
         clip: u32,
         reached: f32,
     }
-}
-
-/// The spell a cast clip (`cast_motion::clip_id`) is the cast of.
-pub(super) fn spell_of_clip(clip: u32) -> &'static str {
-    SPELL_CASTS
-        .iter()
-        .find(|(file, _)| *file == clip / 1_000_000)
-        .map_or(DEFAULT_SPELL, |(_, name)| name)
 }
 
 /// The spell a wand shoots as, by the school of the wand in `store`'s ranged slot (owner's
@@ -1439,7 +1420,7 @@ fn cued(tables: &Tables, clip: u32, frame: f32) -> (u32, f32) {
 /// a wand's shot) as its frame passes them; a new cast starts them over.
 fn cast_cues(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
     let before = benilla_app::live::var(CAST_RUN, CastRun::default());
-    let run = match super::cast_action::current().cue(t) {
+    let run = match super::cast_action::current().er_cue(t) {
         Some((clip, frame)) => {
             let (clip, frame) = cued(tables, clip, frame);
             let secs = frame / CAST_FPS;
@@ -2251,10 +2232,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cast_clip_names_its_spell_and_its_cues() {
-        assert_eq!(spell_of_clip(417_045_010), "flame_sling");
-        assert_eq!(spell_of_clip(434_045_011), "heal");
-        assert_eq!(spell_of_clip(999_045_010), DEFAULT_SPELL);
+    fn a_cast_clip_names_its_cues() {
         assert_eq!(cast_clip_name(401_045_010), "a401_045010");
         let row = |name: &str| SpellRow {
             name: name.to_owned(),
