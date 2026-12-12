@@ -27,13 +27,15 @@ Channel RWCAST (addon whispers to oneself, TAB-separated):
                     SELECT <slot 1-10>    -> stores it, SLOTS
                     SET <slot> <spell|0>  a spell dropped on a socket (0 clears it), at an
                                           innkeeper out of combat -> SLOTS
-                    FREE <spell> <token> <cost> <power> <cooldown ms> [charged 0|1]
-                                          a harmful slotted spell loosed as a bolt (along the aim,
-                                          or at the locked enemy): its cost and cooldown are
-                                          charged. Charged: the heavy was held through the cast
-                                          time and the full charge, as in Elden Ring; its hits
-                                          deal CHARGE_DAMAGE times as much.
-                    HIT <token> <guid>    that bolt struck an enemy: the spell is cast on it
+                    FREE <spell> <token> <cost> <power> <cooldown ms> [share] [hold]
+                                          a slotted spell left the hand: its cost and cooldown are
+                                          charged. Share: per mille of its damage or healing that
+                                          the cast earned (a tap less, a full charge 1500), held
+                                          to 350-1500. Hold: 0 (a tap) to 1000 (the whole cast).
+                                          An older client's share is 0 (whole) or 1 (charged).
+                    HIT <token> <guid>    that spell reached an enemy (a harmful one), or a friend
+                                          or the caster (a helpful one): it is cast on them
+                    LAND <token> <x> <y> <z>  a ground spell: it is cast on that spot
   server -> client  SLOTS <count> <selected> <catalyst 0|1> <id:kind,...>   kind h harmful unit,
                     f friendly unit or self, g ground, s no target, - empty (id 0)
                     WALKCAST <0|1>
@@ -60,9 +62,17 @@ C.K = {
     INN_RANGE = 10,
     BOLT_LIFE_MS = 8000,       -- a loosed bolt's HIT is taken this long after its FREE
     BOLT_MAX = 8,              -- the most bolts in the air a caster has
-    BOLT_REACH = 50,           -- a bolt lands only on an enemy this near the caster, yards
-    CHARGE_DAMAGE = 1.5,       -- a fully charged spell's damage, times its own
-    CHARGE_WINDOW_MS = 4000,   -- a charged spell's hits count this long after it lands
+    BOLT_REACH = 60,           -- a spell lands only this near the caster, yards (the client aims
+                               -- to 45, and a target can run while the bolt flies)
+    SHARE_MIN = 350,           -- the least a cast's share can be, per mille
+    CHARGE_SHARE = 1500,       -- the most: a fully charged spell's
+    CHARGE_WINDOW_MS = 4000,   -- a cast's hits count this long after it lands...
+    HIT_WINDOW_MS = 1000,      -- ...and on one target this long after the first
+    DOT_LIFE_MS = 60000,       -- a partial cast's ticks are remembered this long
+    STANCE_TAP = 5,            -- ESTIMATE: stance damage of a tap, an instant, a channel's tick
+    STANCE_HELD = 15,          -- ESTIMATE: of a spell held for its whole cast
+    STANCE_CHARGED = 25,       -- ESTIMATE: of a fully charged one
+    STANCE_GAP_MS = 1000,      -- one spell wears down one target's stance at most this often
     INNKEEPER_FLAG = 0x10000,
 }
 local K = C.K
@@ -229,66 +239,146 @@ end
 -- The factor on a spell of `player` (its SpellInfo): 1 unless it is a known, non-excluded spell
 -- cast in Souls mode with a catalyst in hand.
 function C.multiplier(player, info)
+    return C.owns(player, info) and 1 + state_of(player).bonus or 1
+end
+
+-- Whether `info` is such a spell.
+function C.owns(player, info)
     if not player or not info or type(player.GetSpells) ~= "function" then
-        return 1
+        return false
     end
     if not (RUSTWRATH_SOULS and RUSTWRATH_SOULS.is_on and RUSTWRATH_SOULS.is_on(player)) then
-        return 1
+        return false
     end
     local address = tostring(info)
     if excluded_addresses()[address] then
-        return 1
+        return false
     end
     local st = state_of(player)
-    if not st.bonus or not (st.known[address] or st.names[info:GetName() or ""]) then
-        return 1
-    end
-    return 1 + st.bonus
+    return st.bonus ~= nil and (st.known[address] or st.names[info:GetName() or ""]) == true
 end
 
 C.traced = C.traced or {}
-local function scaled(player, info, amount, what)
+-- `amount` by the catalyst's factor and `share` (the cast's, a broken stance's); nil when that
+-- changes nothing.
+local function scaled(player, info, amount, what, share)
     if not amount or amount <= 0 then
         return nil
     end
     local m = C.multiplier(player, info)
     if m == 1 then
-        return nil
+        return (share or 1) ~= 1 and math.max(1, math.floor(amount * share)) or nil
     end
     local key = player:GetGUIDLow() .. ":" .. tostring(info)
     if not C.traced[key] then
         C.traced[key] = true
         log(string.format("catalyst %d %s x%.3f", player:GetGUIDLow(), what, m))
     end
-    return math.floor(amount * m)
+    return math.max(1, math.floor(amount * m * (share or 1)))
 end
 
 local function magic(info)
     return info and info:GetSchoolMask() ~= SCHOOL_MASK_NORMAL
 end
 
--- A charged spell landed (C.hit): guid low -> { address = its spell info, until_ = ms }.
-C.charges = C.charges or {}
+local function guid_of(unit)
+    return unit and unit.GetGUID and tostring(unit:GetGUID()) or ""
+end
 
--- The charge's share on `player`'s hit of `info`: CHARGE_DAMAGE within its window, else 1.
-function C.charge_of(player, info)
-    local c = info and C.charges[player:GetGUIDLow()]
-    if c and c.address == tostring(info) and GetCurrTime() <= c.until_ then
-        return K.CHARGE_DAMAGE
+-- The slotted spell that last landed (`landing`): guid low -> { address = its spell info, share
+-- (1 is the whole spell), hold (0 to 1), until_ = ms, hits = { [target] = ms of its first hit } }.
+C.casts = C.casts or {}
+
+-- The cast `player`'s hit of `info` on `target` belongs to, or nil: an action bar's cast of the
+-- same spell a moment later is not it.
+function C.cast_of(player, info, target)
+    local c = info and C.casts[player:GetGUIDLow()]
+    local now = GetCurrTime()
+    if not c or c.address ~= tostring(info) or now > c.until_ then
+        return nil
     end
-    return 1
+    local guid = guid_of(target)
+    c.hits[guid] = c.hits[guid] or now
+    return now - c.hits[guid] <= K.HIT_WINDOW_MS and c or nil
+end
+
+-- What a partial or charged cast left ticking: guid low -> { [target .. address] = { share,
+-- until_ } }; a ground spell's under every target ("*"). A whole cast takes its entry away. A
+-- spell with no direct hit, cast whole from the action bar over a tapped one, is not seen here
+-- and ticks at the tap's share until the entry runs out.
+C.dots = C.dots or {}
+
+local function remember_ticks(player, address, guid, share)
+    local low = player:GetGUIDLow()
+    local dots = C.dots[low] or {}
+    C.dots[low] = dots
+    local now = GetCurrTime()
+    for k, d in pairs(dots) do
+        if now > d.until_ then
+            dots[k] = nil
+        end
+    end
+    dots[guid .. address] = share ~= 1 and { share = share, until_ = now + K.DOT_LIFE_MS } or nil
+end
+
+local function tick_share(player, info, target)
+    local dots = info and C.dots[player:GetGUIDLow()]
+    if not dots then
+        return 1
+    end
+    local d = dots[guid_of(target) .. tostring(info)] or dots["*" .. tostring(info)]
+    return d and GetCurrTime() <= d.until_ and d.share or 1
+end
+
+-- Stance damage of `player`'s spell on `target`, at most once a second for one spell. `cast` is
+-- the slotted cast it belongs to, nil for an instant, a channel's tick or an action bar's.
+C.stanced = C.stanced or {}
+local function wear_down(player, info, target, cast)
+    if not RUSTWRATH_SOULS.spend_stance then
+        return
+    end
+    local low, now = player:GetGUIDLow(), GetCurrTime()
+    local seen = C.stanced[low] or {}
+    C.stanced[low] = seen
+    for k, at in pairs(seen) do
+        if now - at >= K.STANCE_GAP_MS then
+            seen[k] = nil
+        end
+    end
+    local k = guid_of(target) .. tostring(info)
+    if seen[k] then
+        return
+    end
+    seen[k] = now
+    local points = K.STANCE_TAP
+    if cast then
+        points = cast.share > 1 and K.STANCE_CHARGED
+            or K.STANCE_TAP + (K.STANCE_HELD - K.STANCE_TAP) * cast.hold
+    end
+    -- Its failure must not cost the spell its damage.
+    local ok, err = pcall(RUSTWRATH_SOULS.spend_stance, player, target, points)
+    if not ok then
+        log("stance failed: " .. tostring(err))
+    end
 end
 
 -- Event 70: (player = the caster, target, damage, spellInfo).
-RegisterPlayerEvent(EV.PLAYER_SPELL_DAMAGE, guarded("spell damage", function(_, player, _, damage, info)
-    if magic(info) then
-        local out = scaled(player, info, damage, "damage")
-        local charge = C.charge_of(player, info)
-        if charge ~= 1 and damage and damage > 0 then
-            return math.floor((out or damage) * charge)
-        end
-        return out
+RegisterPlayerEvent(EV.PLAYER_SPELL_DAMAGE, guarded("spell damage", function(_, player, target, damage, info)
+    if not magic(info) or not damage or damage <= 0 then
+        return nil
     end
+    local cast = C.cast_of(player, info, target)
+    local share = cast and cast.share or 1
+    if not cast and C.dots[player:GetGUIDLow()] then
+        remember_ticks(player, tostring(info), guid_of(target), 1) -- cast whole, some other way
+    end
+    if C.owns(player, info) then
+        if RUSTWRATH_SOULS.broken_bonus then
+            share = share * RUSTWRATH_SOULS.broken_bonus(target)
+        end
+        wear_down(player, info, target, cast)
+    end
+    return scaled(player, info, damage, "damage", share)
 end))
 
 -- The last periodic tick event 68 saw (spell address and time): a periodic heal runs event 68,
@@ -296,21 +386,22 @@ end))
 local last_tick = nil
 
 -- Event 68: (player = the caster, target, damage, spellInfo); damage and heal ticks.
-RegisterPlayerEvent(EV.PLAYER_PERIODIC_TICK, guarded("periodic", function(_, player, _, damage, info)
+RegisterPlayerEvent(EV.PLAYER_PERIODIC_TICK, guarded("periodic", function(_, player, target, damage, info)
     if magic(info) then
         last_tick = info and (tostring(info) .. "@" .. tostring(GetCurrTime())) or nil
-        return scaled(player, info, damage, "tick")
+        return scaled(player, info, damage, "tick", tick_share(player, info, target))
     end
 end))
 
 -- Event 71: (receiver, healer, heal, spellInfo) for a direct heal; the healer may be a creature.
-RegisterPlayerEvent(EV.PLAYER_HEAL_RECEIVED, guarded("heal", function(_, _, healer, heal, info)
+RegisterPlayerEvent(EV.PLAYER_HEAL_RECEIVED, guarded("heal", function(_, receiver, healer, heal, info)
     if info and last_tick == tostring(info) .. "@" .. tostring(GetCurrTime()) then
         return nil -- a periodic heal's tick: scaled at event 68
     end
     local player = healer and type(healer.ToPlayer) == "function" and healer:ToPlayer() or nil
     if player then
-        return scaled(player, info, heal, "heal")
+        local cast = C.cast_of(player, info, receiver)
+        return scaled(player, info, heal, "heal", cast and cast.share)
     end
 end))
 
@@ -591,8 +682,9 @@ local function souls_on(player)
         or false
 end
 
--- Bolts: a harmful spell with nobody to take it is a projectile shot (owner, 2026-12-10). The
--- client flies the spell's missile along the aim and says what it costs (the server's Lua cannot
+-- Bolts: a spell cast with the catalyst's heavy leaves the hand when its motion says (owner,
+-- 2026-12-12: tap or hold), not when a cast bar ends. The client flies a harmful one's missile at
+-- the target or along the aim, names who a helpful one or where a ground one goes, and says what it costs (the server's Lua cannot
 -- read a spell's cost or cooldown); a bolt the checks refuse is loosed for show and lands nothing.
 C.bolts = C.bolts or {}
 
@@ -616,10 +708,22 @@ local function slotted(player, spell)
     return false
 end
 
+-- FREE's share field as a factor: per mille, held to what a cast can earn. An older client says
+-- nothing or 0 for a whole spell and 1 for a charged one.
+function C.read_share(text)
+    local n = tonumber(text) or 0
+    if n == 0 then
+        return 1
+    elseif n == 1 then
+        return K.CHARGE_SHARE / 1000
+    end
+    return math.max(K.SHARE_MIN, math.min(K.CHARGE_SHARE, n)) / 1000
+end
+
 -- FREE: checks the bolt and charges it; true when it may land.
 function C.free(player, arg)
-    local spell, token, cost, power, cooldown, charged =
-        tostring(arg):match("^(%d+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)\t?([01]?)$")
+    local spell, token, cost, power, cooldown, share, hold =
+        tostring(arg):match("^(%d+)\t(%d+)\t(%d+)\t(%d+)\t(%d+)\t?(%d*)\t?(%d*)$")
     spell, token, cost, power, cooldown = tonumber(spell), tonumber(token), tonumber(cost),
         tonumber(power), tonumber(cooldown)
     local why
@@ -631,8 +735,8 @@ function C.free(player, arg)
         why = "no catalyst worn"
     elseif not slotted(player, spell) or not player:HasSpell(spell) then
         why = "not a slotted spell"
-    elseif C.kind(spell) ~= "h" then
-        why = "not a harmful unit spell"
+    elseif C.kind(spell) == "s" or C.kind(spell) == "-" then
+        why = "a spell with no target"
     elseif player:HasSpellCooldown(spell) then
         why = "on cooldown"
     elseif player:GetPower(power) < cost then
@@ -649,36 +753,61 @@ function C.free(player, arg)
         player:AddSpellCooldown(spell, cooldown)
     end
     local list = bolt_list(player, GetCurrTime())
-    list[#list + 1] = { token = token, spell = spell, at = GetCurrTime(), charged = charged == "1" }
+    list[#list + 1] = { token = token, spell = spell, at = GetCurrTime(),
+        share = C.read_share(share), hold = math.min(1000, tonumber(hold) or 1000) / 1000 }
     while #list > K.BOLT_MAX do
         table.remove(list, 1)
     end
     return true
 end
 
--- HIT: the bolt `token` struck `guid`; the spell is cast on it, once.
-function C.hit(player, arg)
-    local token, guid = tostring(arg):match("^(%d+)\t([^\t]+)$")
-    token = tonumber(token)
+-- Takes the loosed spell `token` off `player`'s list, or nil.
+local function take_bolt(player, token)
     local list = bolt_list(player, GetCurrTime())
-    local bolt
     for i = 1, token and #list or 0 do
         if list[i].token == token then
-            bolt = table.remove(list, i)
-            break
+            return table.remove(list, i)
         end
     end
+    return nil
+end
+
+-- `bolt` lands now: what it deals, heals and leaves ticking on `guid` ("*": anyone) is its share.
+local function landing(player, bolt, guid)
+    local address = tostring(GetSpellInfo(bolt.spell))
+    C.casts[player:GetGUIDLow()] = { address = address, share = bolt.share, hold = bolt.hold,
+        until_ = GetCurrTime() + K.CHARGE_WINDOW_MS, hits = {} }
+    remember_ticks(player, address, guid, bolt.share)
+end
+
+-- Why a spell found nobody at `guid`: nil for a target that died on the way, which is no fault.
+local function lost_why(player, guid)
+    for _, unit in ipairs(player.GetCreaturesInRange and player:GetCreaturesInRange(200, 0, 0, 0) or {}) do
+        if guid_of(unit) == guid then
+            return unit:IsAlive() and string.format("out of range %d", math.floor(player:GetDistance(unit) or 0)) or nil
+        end
+    end
+    return "not there"
+end
+
+-- HIT: the spell `token` reached `guid`; it is cast on them, once. A harmful spell lands on those
+-- the player may attack, a helpful one on friends and the player.
+function C.hit(player, arg)
+    local token, guid = tostring(arg):match("^(%d+)\t([^\t]+)$")
+    local bolt = take_bolt(player, tonumber(token))
     if not bolt or not player:IsAlive() then
         return false
     end
-    for _, unit in ipairs(player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}) do
-        if tostring(unit:GetGUID()) == guid and unit:IsAlive() then
-            if bolt.charged then
-                C.charges[player:GetGUIDLow()] = {
-                    address = tostring(GetSpellInfo(bolt.spell)),
-                    until_ = GetCurrTime() + K.CHARGE_WINDOW_MS,
-                }
-            end
+    local units
+    if C.kind(bolt.spell) == "f" then
+        units = player:GetFriendlyUnitsInRange(K.BOLT_REACH) or {}
+        units[#units + 1] = player
+    else
+        units = player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}
+    end
+    for _, unit in ipairs(units) do
+        if guid_of(unit) == guid and unit:IsAlive() then
+            landing(player, bolt, guid)
             -- S03-02 lands it at once; an older server's cast flies again from the caster.
             if player.CastSpellLanded then
                 player:CastSpellLanded(unit, bolt.spell)
@@ -688,8 +817,29 @@ function C.hit(player, arg)
             return true
         end
     end
-    log(string.format("bolt of %d found nobody at %s", bolt.spell, tostring(guid)))
+    local why = lost_why(player, guid)
+    if why then
+        log(string.format("bolt of %d found nobody at %s: %s", bolt.spell, tostring(guid), why))
+    end
     return false
+end
+
+-- LAND: the ground spell `token` is cast on a spot, once, no further than a bolt reaches.
+function C.land_on_ground(player, arg)
+    local token, x, y, z = tostring(arg):match("^(%d+)\t(%-?[%d.]+)\t(%-?[%d.]+)\t(%-?[%d.]+)$")
+    x, y, z = tonumber(x), tonumber(y), tonumber(z)
+    local bolt = take_bolt(player, tonumber(token))
+    if not bolt or not (x and y and z) or not player:IsAlive() or C.kind(bolt.spell) ~= "g" then
+        return false
+    end
+    local dx, dy, dz = x - player:GetX(), y - player:GetY(), z - player:GetZ()
+    if dx * dx + dy * dy + dz * dz > K.BOLT_REACH * K.BOLT_REACH then
+        log(string.format("ground spell %d refused: too far", bolt.spell))
+        return false
+    end
+    landing(player, bolt, "*")
+    player:CastSpellAoF(x, y, z, bolt.spell, true)
+    return true
 end
 
 local function same_player(a, b)
@@ -732,6 +882,8 @@ local function on_addon(_, sender, msg_type, prefix, msg, target)
         C.free(sender, arg)
     elseif verb == "HIT" then
         C.hit(sender, arg)
+    elseif verb == "LAND" then
+        C.land_on_ground(sender, arg)
     end
     return false
 end
@@ -823,6 +975,8 @@ RegisterPlayerEvent(EV.PLAYER_LOGOUT, guarded("logout", function(_, player)
     end
     C.forget(player)
     C.invalidate(player)
+    local low = player:GetGUIDLow()
+    C.bolts[low], C.casts[low], C.dots[low], C.stanced[low] = nil, nil, nil, nil
 end))
 RegisterPlayerEvent(EV.PLAYER_EQUIP, guarded("equip", function(_, player)
     C.invalidate(player)
