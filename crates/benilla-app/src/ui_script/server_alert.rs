@@ -499,6 +499,7 @@ pub(super) fn allowed() -> bool {
 
 /// Whether the first glue VM of the process has been seen: the reference initialises its glue
 /// manager once (`0x46a400`), so the fetch happens once however many glue VMs follow.
+#[cfg_attr(windows, link_section = ".data$live")]
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The fetch for the glue manager's init (`0x46a564`): started once per process, and only for a

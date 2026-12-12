@@ -25,6 +25,7 @@ pub use server::{tap_addon, SwingMute};
 /// The server let our mover fly (`SMSG_MOVE_SET_CAN_FLY`, unset by `_UNSET_CAN_FLY`). The mount
 /// moves (sprint, double jump) are for a mount that cannot fly. Recorded where the Wrath session
 /// decodes the order, which the client does not otherwise apply.
+#[cfg_attr(windows, link_section = ".data$live")]
 static CAN_FLY: AtomicBool = AtomicBool::new(false);
 
 /// Record the server's fly order for our mover.

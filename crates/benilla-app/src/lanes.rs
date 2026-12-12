@@ -99,6 +99,7 @@ impl PartialOrd for Stamp {
 }
 
 /// The one clock every lane stamps from.
+#[cfg_attr(windows, link_section = ".data$live")]
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {

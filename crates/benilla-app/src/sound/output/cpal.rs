@@ -37,6 +37,7 @@ const MAX_CYCLE_FRAMES: usize = 8192;
 /// Nanoseconds on a monotonic clock. cpal's `StreamInstant` is host-defined, so the meters ride
 /// [`Instant`] and the lead comes from a difference of stream instants.
 pub(super) fn now_ns() -> u64 {
+    #[cfg_attr(windows, link_section = ".data$live")]
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     EPOCH.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
@@ -175,6 +176,7 @@ struct Choice {
     announced: Option<cpal::DeviceId>,
 }
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static CHOICE: std::sync::Mutex<Choice> = std::sync::Mutex::new(Choice {
     refused: Vec::new(),
     announced: None,

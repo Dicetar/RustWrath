@@ -8,6 +8,7 @@ pub(super) const MOVEMENT_FLAG_FORWARD: u32 = 0x1;
 pub(super) fn client_uptime_ms() -> u32 {
     use std::sync::OnceLock;
     use std::time::Instant;
+    #[cfg_attr(windows, link_section = ".data$live")]
     static START: OnceLock<Instant> = OnceLock::new();
     (START.get_or_init(Instant::now).elapsed().as_millis() as u32).max(1)
 }

@@ -103,6 +103,7 @@ impl TexFilterSetting {
     }
 }
 
+#[cfg_attr(windows, link_section = ".data$live")]
 static POLICY: OnceLock<TexFilterSetting> = OnceLock::new();
 
 /// Publish the resolved policy once, from the CVar load (`benilla_app::cvars::load_config`, the

@@ -276,37 +276,32 @@ pub(crate) fn craft_quality_bump(enchant_id: i32) -> u32 {
     }
 }
 
-/// The per-item data the server keeps beside an item's affixes (S02-02), as an
-/// `RWROW item_data` row carries it ([\`crate::server_rows\`]): a crafted piece's grade raise, its
-/// maker, and an item level bonus. Keyed by item guid low, like the affixes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ItemData {
-    pub(crate) grade: u32,
-    /// The maker's name, resolved by the server; `None` when it is unknown.
-    pub(crate) maker: Option<String>,
-    pub(crate) item_level_bonus: u32,
+crate::live_state! {
+    /// The per-item data the server keeps beside an item's affixes (S02-02), as an
+    /// `RWROW item_data` row carries it ([\`crate::server_rows\`]): a crafted piece's grade raise, its
+    /// maker, and an item level bonus. Keyed by item guid low, like the affixes.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct ItemData {
+        pub(crate) grade: u32,
+        /// The maker's name, resolved by the server; `None` when it is unknown.
+        pub(crate) maker: Option<String>,
+        pub(crate) item_level_bonus: u32,
+    }
 }
 
 /// The server-sent item data for the session. A static, not a resource, like [\`CRAFT_GRADES\`].
-static ITEM_DATA: std::sync::Mutex<std::collections::BTreeMap<u32, ItemData>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
+#[cfg_attr(windows, link_section = ".data$live")]
+static ITEM_DATA: crate::live::LiveTable<ItemData> = crate::live::LiveTable::new();
 
 /// Records an item's server-sent data; an all-empty row still counts as "the server knows this
 /// item", which stops the slot-7 grade fallback in [\`crafted_quality\`].
 pub(crate) fn set_item_data(guid: u32, data: ItemData) {
-    ITEM_DATA
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(guid, data);
+    ITEM_DATA.lock().insert(guid, data);
 }
 
 /// The server-sent data of the item `guid` (its low part is the row's key).
 pub(crate) fn item_data(guid: u64) -> Option<ItemData> {
-    ITEM_DATA
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(guid as u32))
-        .cloned()
+    ITEM_DATA.lock().get(&(guid as u32)).cloned()
 }
 
 /// The grade an item object shows: the template's quality raised by its crafted-quality enchant,
@@ -341,6 +336,7 @@ pub(crate) enum GradeKey {
 
 /// The server-sent grade raises for the session. A static, not a resource, so the live-code
 /// client takes it without a restart; ids are unique, so stale entries change nothing.
+#[cfg_attr(windows, link_section = ".data$live")]
 static CRAFT_GRADES: std::sync::Mutex<std::collections::BTreeMap<GradeKey, u32>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
@@ -373,6 +369,7 @@ pub(crate) fn crafted_quality_by(key: GradeKey, base: u32) -> u32 {
 /// keyed by the item guid low the `RWROW item_affix` row names ([`crate::server_rows`]). A static,
 /// not a resource, so the live-code client takes it without a restart; rows are keyed by guid, so
 /// their order against the item's own create does not matter.
+#[cfg_attr(windows, link_section = ".data$live")]
 static ITEM_AFFIXES: std::sync::Mutex<std::collections::BTreeMap<u32, Vec<u32>>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 

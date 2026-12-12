@@ -12,22 +12,28 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-/// One weapon skill from its catalog row.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SkillInfo {
-    pub id: u32,
-    pub name: String,
-    /// The animation clip the skill plays.
-    pub clip: String,
-    /// The cooldown in milliseconds.
-    pub cd_ms: u32,
-    pub desc: String,
-    /// Whether the skill holds a pose (a missing `pose` field is false).
-    pub pose: bool,
+use crate::live::LiveTable;
+
+crate::live_state! {
+    /// One weapon skill from its catalog row.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct SkillInfo {
+        pub id: u32,
+        pub name: String,
+        /// The animation clip the skill plays.
+        pub clip: String,
+        /// The cooldown in milliseconds.
+        pub cd_ms: u32,
+        pub desc: String,
+        /// Whether the skill holds a pose (a missing `pose` field is false).
+        pub pose: bool,
+    }
 }
 
-static SKILLS: Mutex<BTreeMap<u32, SkillInfo>> = Mutex::new(BTreeMap::new());
+#[cfg_attr(windows, link_section = ".data$live")]
+static SKILLS: LiveTable<SkillInfo> = LiveTable::new();
 /// Attunement id to `(name, desc)`.
+#[cfg_attr(windows, link_section = ".data$live")]
 static ATTUNEMENTS: Mutex<BTreeMap<u32, (String, String)>> = Mutex::new(BTreeMap::new());
 
 /// Store a skill row's fields; the id is the row id.
@@ -46,10 +52,7 @@ pub(crate) fn set_skill<'a>(id: u32, fields: impl IntoIterator<Item = (&'a str, 
             _ => {}
         }
     }
-    SKILLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id, info);
+    SKILLS.lock().insert(id, info);
 }
 
 /// Store an attunement row; the id is the row id.
@@ -62,11 +65,7 @@ pub(crate) fn set_attunement(id: u32, name: &str, desc: &str) {
 
 /// The skill with this id, when its row has arrived.
 pub fn skill(id: u32) -> Option<SkillInfo> {
-    SKILLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&id)
-        .cloned()
+    SKILLS.lock().get(&id).cloned()
 }
 
 /// The attunement's name, when its row has arrived.

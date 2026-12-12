@@ -5884,6 +5884,7 @@ fn wrath_wm_action_intake(
 /// encoder reads it; it is cleared at each connect, so a stock server or the window before the
 /// answer keeps every addon line on the whisper lane. A process-wide static rather than a new
 /// resource, so a live patch can change the routing body without a restart.
+#[cfg_attr(windows, link_section = ".data$live")]
 static RW_CHANNEL_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// The channel's opening line, an addon whisper to ourselves: prefix `RWCHAN`, `HELLO`, client
@@ -16943,6 +16944,7 @@ fn wrath_shared_move_flags(flags: u32) -> u32 {
 /// event's own time (`CMovement_C::SendTimeSyncResp`, `0x006E9BB0`), and the server adds the delta
 /// it derives from that answer to each move's time, so the two readings must share a clock.
 fn wrath_client_ms() -> u32 {
+    #[cfg_attr(windows, link_section = ".data$live")]
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     // Truncation is the wrap of a 32-bit millisecond clock, after 49.7 days.
     START.get_or_init(Instant::now).elapsed().as_millis() as u32

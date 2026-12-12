@@ -343,6 +343,7 @@ pub struct RootTable {
 
 /// Serials for roots, unique across every VM: a fork's copy of a root keeps its serial, and a
 /// root made after the fork, in either, has one the other never had.
+#[cfg_attr(windows, link_section = ".data$live")]
 static ROOT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl RootTable {

@@ -16,17 +16,21 @@ use std::sync::Mutex;
 
 use benilla_combat_core::{Kit, KitAction};
 
-/// One item's server-sent traits.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct WeaponTraits {
-    /// The type key (`rapier`, `short-spear`, …); empty is "no moveset".
-    pub(crate) moveset: String,
-    /// `(slot, move)` picks: the slot's row swings the move's animation.
-    pub(crate) moves: Vec<(String, String)>,
-    /// Every field of the row, for scripts that add their own (`skill`, `attunement`); their
-    /// readers come with those scripts.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fields: BTreeMap<String, String>,
+use crate::live::LiveTable;
+
+crate::live_state! {
+    /// One item's server-sent traits.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct WeaponTraits {
+        /// The type key (`rapier`, `short-spear`, …); empty is "no moveset".
+        pub(crate) moveset: String,
+        /// `(slot, move)` picks: the slot's row swings the move's animation.
+        pub(crate) moves: Vec<(String, String)>,
+        /// Every field of the row, for scripts that add their own (`skill`, `attunement`); their
+        /// readers come with those scripts.
+        #[cfg_attr(not(test), allow(dead_code))]
+        pub(crate) fields: BTreeMap<String, String>,
+    }
 }
 
 impl WeaponTraits {
@@ -55,8 +59,10 @@ pub(crate) fn parse_moves(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-static TRAITS: Mutex<BTreeMap<u32, WeaponTraits>> = Mutex::new(BTreeMap::new());
+#[cfg_attr(windows, link_section = ".data$live")]
+static TRAITS: LiveTable<WeaponTraits> = LiveTable::new();
 /// Set when a wielded item's row changes; the kit selection reloads on it ([`take_changed`]).
+#[cfg_attr(windows, link_section = ".data$live")]
 static CHANGED: AtomicBool = AtomicBool::new(false);
 
 /// Store an item's traits (`guid` is the item guid low).
@@ -64,10 +70,7 @@ static CHANGED: AtomicBool = AtomicBool::new(false);
 /// row for every weapon in the bags and bank, and those need no reload. A row that comes before
 /// the hands are known is picked up by [`set_wielded`]'s own change.
 pub(crate) fn set_traits(guid: u32, traits: WeaponTraits) {
-    let old = TRAITS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(guid, traits.clone());
+    let old = TRAITS.lock().insert(guid, traits.clone());
     if needs_reload(guid, wielded(), old.as_ref(), &traits) {
         CHANGED.store(true, Ordering::Release);
     }
@@ -90,14 +93,11 @@ pub(crate) fn traits(guid: u64) -> Option<WeaponTraits> {
     if guid == 0 {
         return None;
     }
-    TRAITS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(guid as u32))
-        .cloned()
+    TRAITS.lock().get(&(guid as u32)).cloned()
 }
 
 /// The item guids in the main and off hand, as the kit selection last saw them.
+#[cfg_attr(windows, link_section = ".data$live")]
 static WIELDED: Mutex<(u64, u64)> = Mutex::new((0, 0));
 
 /// Record the wielded item guids; answers whether they changed.

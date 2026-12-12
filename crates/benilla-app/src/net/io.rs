@@ -39,7 +39,9 @@ use super::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
 
 /// The inbound census: every packet off the world socket, and the unix ms of the latest, which
 /// tell a silent server from a dead socket for the runaway watch ([`crate::net::motion`]).
+#[cfg_attr(windows, link_section = ".data$live")]
 pub(crate) static INBOUND_PACKETS: AtomicU64 = AtomicU64::new(0);
+#[cfg_attr(windows, link_section = ".data$live")]
 static LAST_INBOUND_UNIX_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Counts one packet, parsed or skipped: either proves the socket is alive.
@@ -88,6 +90,7 @@ pub(super) struct Parks {
 
 /// World sessions begun this process, each numbered from 1; the events a session sends carry its
 /// number, so a reply is told from an older link's.
+#[cfg_attr(windows, link_section = ".data$live")]
 static WORLD_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 /// How long a realm-list query waits for realmd; the park serving it is deaf that long.

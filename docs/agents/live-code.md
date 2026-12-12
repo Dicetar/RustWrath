@@ -24,8 +24,28 @@ from before.
 | Fix a Lua native or library function (`benilla-lua`, `benilla-mlua`, UI natives) | Edit the body; it takes effect at the next `/reload` (the VM keeps the pointers it registered). Say "needs /reload" in the commit. |
 | Change Lua, XML or an addon | `/reload`, as always. |
 | Add a new source file (module) | Patches: dx adds the file to its watch list. |
-| Keep state in a `static`, `LazyLock` or `thread_local!`, new or old | Use the live store, or a `LiveShared` (`benilla_world::live_shared`) connected in `live::share_tables`. A patch rebuilds the changed crates and every crate above them, and each static of a rebuilt crate starts over at its initial value in the patch's own image. That empties a plain table at every patch; a cache that refills itself is fine. |
+| Keep state in a `static` (a table, a counter, a clock's epoch, a value set once) | Mark it `#[cfg_attr(windows, link_section = ".data$live")]`, spelled exactly so; rows of a struct of ours go in a `live::LiveTable`. See [statics](#statics). For new state prefer the live store: it keeps the value from its first patch on. |
 | Fix data derived before the patch (templates, spell catalog) | Put the deriver in `live_code::Rederive`; it re-runs on the frame after a patch. |
+
+## Statics
+
+A patch rebuilds the changed crates and every crate above them, and links their statics into its
+own image. What happens to one depends on its mark:
+
+- **Unmarked**, it starts over at its initial value in every patch. That is right for a cache that
+  refills itself: its changed code takes effect at once. It empties a table the server filled, makes
+  a counter hand out old numbers again, and restarts a clock.
+- **Marked** `.data$live`, every patch uses the running client's copy. Its type is held, like a
+  resource's: changing it, or its initializer, needs a restart. `live::LiveTable` is the exception
+  for rows of a struct declared with `live_state!`: a patch that changes the struct starts the
+  table over instead of misreading the old rows.
+- A marked static that a patch **adds** is not in the running client, so it still starts over at each
+  patch until the next launch. Put state added live in the live store.
+- A `thread_local!` always starts over.
+
+The mark works for a library crate's static, private or `pub`, at module level or in a function.
+dx.log says `N live statics bound to the exe` for each rebuilt crate that has some, and names any the
+client does not have.
 
 ## Still a restart
 
@@ -33,7 +53,7 @@ Only these, and say so in the commit message ("needs a client restart: …") bef
 
 - a changed layout of a type the ECS or a long-lived value already holds (a new field on a
   resource or component, a changed enum held in one);
-- a changed initializer of an existing `static` or `thread_local!`;
+- a changed type or initializer of a `static` marked `.data$live`;
 - an `add_systems`, `add_plugins`, `init_resource`, `add_message` or `configure_sets` line, or a
   system that must sit at a point of the frame no pass covers;
 - a new dependency, a Bevy upgrade, a `Cargo.toml` feature change;

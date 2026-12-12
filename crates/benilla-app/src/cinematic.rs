@@ -385,6 +385,7 @@ fn start_pending(
         );
         ack(net.as_deref());
     }
+    #[cfg_attr(windows, link_section = ".data$live")]
     static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     cine.playing = Some(Playing {
         run: RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),

@@ -12,6 +12,7 @@ pub const PREFIX: &str = "RWSOULS";
 const INBOX_CAP: usize = 256;
 
 /// Inbound message bodies (the text after `RWSOULS\t`), filled by the chat handler.
+#[cfg_attr(windows, link_section = ".data$live")]
 static INBOX: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 
 /// The addon prefix of the server-described effects (`benilla-souls`'s `sfx`).
