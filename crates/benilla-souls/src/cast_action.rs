@@ -1,0 +1,646 @@
+//! A cast as an action: start, loop, release, recovery (design
+//! `docs/superpowers/specs/2026-12-12-er-ranged-casting-design.md`; the clips and their times are
+//! [`super::cast_motion`]'s).
+//!
+//! A tap goes from the start into the quick cast; a held button loops, and the quick cast plays
+//! when it is let go, or the charged one a second past the cast time. A cast that ends by itself
+//! leaves its loop early enough for the release to land on the cast's end. Every stage begins at
+//! its own time, not at the frame that noticed it, so a hitch loses nothing and the spell leaves
+//! once.
+
+use super::cast_motion::{
+    clip_id, held_part, loop_frame, motion_of, share_at, tap_share, Beat, Loop, Motion, FPS,
+    PEBBLE, SLACK,
+};
+
+/// How a cast waits and ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// The catalyst's heavy: tapped, held or charged.
+    #[default]
+    Tap,
+    /// It takes its whole cast time, whatever the button does.
+    Whole,
+    /// It leaves at once.
+    Instant,
+    /// It loops for as long as it is held (`held`: the channel runs).
+    Channel,
+    /// A wand's shot: the start in its wind-up, ready while held, the release at double speed.
+    Wand,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Stage {
+    #[default]
+    Idle,
+    Start,
+    Loop,
+    Quick,
+    Charged,
+}
+
+/// What one [`Cast::step`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Wait,
+    Enter(Stage),
+    /// The spell leaves the hand: its share of the whole spell, and how far past a tap it was
+    /// held, both in thousandths.
+    Leave {
+        share: u16,
+        hold: u16,
+    },
+    Done,
+}
+
+/// How long past the cast time a held spell leaves charged, seconds.
+pub(super) const CHARGE_SECONDS: f32 = 1.0;
+/// The charged spell's share.
+const CHARGED_SHARE: f32 = 1.5;
+/// An instant shows its quick cast from this many frames before the release.
+const INSTANT_LEAD: f32 = 6.0;
+/// The crossfade from one clip of a cast to the next, seconds.
+const CROSS_SECONDS: f32 = 0.15;
+/// The fade of the whole motion in and out, seconds.
+const FADE_SECONDS: f32 = 0.18;
+
+/// A clip on the body: which, since when, how fast, and its last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shown {
+    clip: u32,
+    stage: Stage,
+    since: f32,
+    /// Frames a second.
+    pace: f32,
+    last: f32,
+}
+
+impl Shown {
+    fn frame(&self, now: f32) -> f32 {
+        let secs = (now - self.since).max(0.0);
+        if self.stage == Stage::Loop {
+            motion_of(self.clip / 1_000_000).map_or(0.0, |motion| loop_frame(&motion.hold, secs))
+        } else {
+            (secs * self.pace).min(self.last)
+        }
+    }
+}
+
+/// One clip to lay over the body, in order: each over what is under it, with its weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Layer {
+    pub(super) clip: u32,
+    pub(super) frame: f32,
+    pub(super) weight: f32,
+    /// It is the cast's loop ([`super::cast_motion::baked`] asks).
+    pub(super) looping: bool,
+}
+
+benilla_app::live_state! {
+    /// A cast running: `spell` 0 and [`Stage::Idle`] for none.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(super) struct Cast {
+        pub(super) spell: u32,
+        pub(super) file: u32,
+        pub(super) mode: Mode,
+        pub(super) stage: Stage,
+        /// When the cast began, and its cast time from then, seconds.
+        pub(super) pressed: f32,
+        pub(super) cast: f32,
+        /// How long its start takes, seconds; 0 for none.
+        start_secs: f32,
+        /// The quick cast it plays, an index.
+        beat: u32,
+        /// When this stage began, and when the body began to turn to it.
+        since: f32,
+        turned: f32,
+        /// The spell left.
+        left: bool,
+        /// Ended early ([`Cast::finish`]): it only fades.
+        cut: bool,
+        /// When the motion has faded out.
+        ends: f32,
+        /// When the motion began to fade in, and from what weight.
+        born: f32,
+        born_weight: f32,
+        shown: Shown,
+        old: Option<Shown>,
+    }
+}
+
+/// The store's name for the running cast.
+pub(super) const CAST: &str = "souls.cast.motion";
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn per_mille(part: f32) -> u16 {
+    (part * 1000.0).round().clamp(0.0, 65_535.0) as u16
+}
+
+/// Begins a cast of `cast` seconds at `now`, its start played at `start_rate` times its speed.
+/// `after` is the cast before it: one of the same motion, its next-cast frame reached, chains into
+/// the next quick cast without a start. For a wand, `cast` is the wind-up.
+pub(super) fn begin(
+    motion: &'static Motion,
+    mode: Mode,
+    spell: u32,
+    cast: f32,
+    start_rate: f32,
+    after: Option<&Cast>,
+    now: f32,
+) -> Cast {
+    let after = after.filter(|after| after.stage != Stage::Idle && now < after.ends);
+    let chained = after.filter(|after| after.file == motion.file && after.left && after.open(now));
+    let beat = chained.map_or(0, Cast::next_beat);
+    let release = motion.quick[beat as usize].release / FPS;
+    let start = motion.start.1 / (start_rate.max(0.1) * FPS);
+    let start_secs = match mode {
+        _ if chained.is_some() => 0.0,
+        Mode::Instant => 0.0,
+        Mode::Wand => cast.max(0.0),
+        Mode::Channel => start,
+        // A cast shorter than a tap speeds the start up, so the release lands on its end.
+        Mode::Tap | Mode::Whole => start.min((cast - release).max(0.0)),
+    };
+    Cast {
+        spell,
+        file: motion.file,
+        mode,
+        stage: Stage::Start,
+        pressed: now,
+        cast,
+        start_secs,
+        beat,
+        since: now,
+        turned: now,
+        left: false,
+        cut: false,
+        ends: f32::MAX,
+        born: now,
+        born_weight: after.map_or(0.0, |after| after.weight(now)),
+        shown: Shown {
+            clip: clip_id(motion.file, motion.start.0),
+            stage: Stage::Start,
+            since: now,
+            pace: motion.start.1 / start_secs.max(0.001),
+            last: motion.start.1,
+        },
+        old: after.map(|after| after.shown),
+    }
+}
+
+impl Cast {
+    /// Its motion (a cast that never began has Pebble's, and shows nothing).
+    pub(super) fn motion(&self) -> &'static Motion {
+        motion_of(self.file).unwrap_or(&PEBBLE)
+    }
+
+    /// How much faster than the clip its release plays.
+    fn rate(&self) -> f32 {
+        if self.mode == Mode::Wand {
+            2.0
+        } else {
+            1.0
+        }
+    }
+
+    /// The quick or charged cast it ends with, as far as is known now.
+    fn beat(&self) -> Beat {
+        let motion = self.motion();
+        match motion.charged {
+            Some(charged) if self.stage == Stage::Charged => charged,
+            _ => motion.quick[self.beat as usize % motion.quick.len()],
+        }
+    }
+
+    /// The clip step of the release that plays, as `kit_import::cast_name` counts them: 1 to 3 the
+    /// quick casts, 10 the charged one. `None` before it.
+    pub(super) fn release_step(&self) -> Option<u32> {
+        match self.stage {
+            Stage::Charged if self.motion().charged.is_some() => Some(10),
+            Stage::Quick | Stage::Charged => Some(self.beat + 1),
+            Stage::Idle | Stage::Start | Stage::Loop => None,
+        }
+    }
+
+    /// The quick cast after this one, round the chain. A charged cast of its own took no place.
+    fn next_beat(&self) -> u32 {
+        if self.stage == Stage::Charged && self.motion().charged.is_some() {
+            self.beat
+        } else {
+            (self.beat + 1) % self.motion().quick.len() as u32
+        }
+    }
+
+    /// How long after its release clip begins the spell leaves, seconds.
+    pub(super) fn release_secs(&self) -> f32 {
+        self.beat().release / (FPS * self.rate())
+    }
+
+    /// When a cast that takes its whole time must leave its loop.
+    fn whole_at(&self) -> f32 {
+        self.pressed + self.cast - self.release_secs()
+    }
+
+    /// Takes the cast one stage on: at most one change a call, so call it until it waits or is
+    /// done. `held` is the button (or that the channel runs).
+    pub(super) fn step(&mut self, held: bool, now: f32) -> Step {
+        if self.cut {
+            return self.fade(now);
+        }
+        match self.stage {
+            Stage::Idle => Step::Done,
+            Stage::Start => {
+                let end = self.since + self.start_secs;
+                if now < end - SLACK {
+                    return Step::Wait;
+                }
+                let released = match self.mode {
+                    Mode::Instant => true,
+                    Mode::Whole => end >= self.whole_at() - SLACK,
+                    Mode::Tap | Mode::Channel | Mode::Wand => !held,
+                };
+                if self.mode == Mode::Instant {
+                    let lead = (self.beat().release - INSTANT_LEAD).max(0.0);
+                    self.enter(Stage::Quick, end - lead / FPS, end)
+                } else if released {
+                    self.enter(Stage::Quick, end, end)
+                } else {
+                    self.enter(Stage::Loop, end, end)
+                }
+            }
+            Stage::Loop => {
+                if self.mode == Mode::Whole {
+                    let at = self.whole_at();
+                    if now < at - SLACK {
+                        return Step::Wait;
+                    }
+                    let at = at.max(self.since);
+                    return self.enter(Stage::Quick, at, at);
+                }
+                if !held {
+                    return self.enter(Stage::Quick, now, now);
+                }
+                if self.mode == Mode::Tap {
+                    let motion = self.motion();
+                    let release = motion.charged.unwrap_or(motion.quick[0]).release / FPS;
+                    let at = self.pressed + self.cast + CHARGE_SECONDS - release;
+                    if now >= at - SLACK {
+                        let at = at.max(self.since);
+                        return self.enter(Stage::Charged, at, at);
+                    }
+                }
+                Step::Wait
+            }
+            Stage::Quick | Stage::Charged if !self.left => {
+                // Pushed back after its release began: it waits on.
+                if self.mode == Mode::Whole && now < self.whole_at() - SLACK {
+                    return self.enter(Stage::Loop, now, now);
+                }
+                let out = if self.mode == Mode::Instant {
+                    self.turned
+                } else {
+                    self.since + self.release_secs()
+                };
+                if now < out - SLACK {
+                    return Step::Wait;
+                }
+                self.left = true;
+                let (share, hold) = self.share(out - self.pressed);
+                Step::Leave {
+                    share: per_mille(share),
+                    hold: per_mille(hold),
+                }
+            }
+            Stage::Quick | Stage::Charged => self.fade(now),
+        }
+    }
+
+    /// The share of the spell that leaves `leaves` seconds after the press, and how far it was
+    /// held, 0 to 1.
+    fn share(&self, leaves: f32) -> (f32, f32) {
+        match self.mode {
+            Mode::Tap if self.stage == Stage::Charged => (CHARGED_SHARE, 1.0),
+            Mode::Tap => {
+                let tap_at = self.start_secs + self.release_secs();
+                let tap = tap_share(self.motion(), self.cast);
+                (
+                    share_at(leaves, tap_at, self.cast, tap),
+                    held_part(leaves, tap_at, self.cast),
+                )
+            }
+            Mode::Whole => (1.0, 1.0),
+            Mode::Instant | Mode::Channel | Mode::Wand => (1.0, 0.0),
+        }
+    }
+
+    /// The motion's end: idle once it has faded out.
+    fn fade(&mut self, now: f32) -> Step {
+        if now < self.ends {
+            return Step::Wait;
+        }
+        self.stage = Stage::Idle;
+        Step::Done
+    }
+
+    /// Enters `stage`, its clip running since `since` and the body turning to it at `turned`.
+    fn enter(&mut self, stage: Stage, since: f32, turned: f32) -> Step {
+        // The body leaves the clip it mostly shows. A cast with no start shows none: what it
+        // fades from stays what came before it.
+        let no_start = self.stage == Stage::Start && self.start_secs <= 0.0;
+        if !no_start && (self.old.is_none() || self.cross(turned) >= 0.5) {
+            self.old = Some(self.shown);
+        }
+        let motion = self.motion();
+        if stage == Stage::Charged && motion.charged.is_none() {
+            self.beat = 0;
+        }
+        self.stage = stage;
+        self.since = since;
+        self.turned = turned;
+        let beat = self.beat();
+        let pace = FPS * self.rate();
+        let (anim, last) = if stage == Stage::Loop {
+            self.ends = f32::MAX;
+            match motion.hold {
+                Loop::Clip { anim, frames } => (anim, frames),
+                Loop::Sway { anim, from, to } => (anim, from.max(to)),
+            }
+        } else {
+            self.ends = since + beat.total / pace;
+            (beat.anim, beat.total)
+        };
+        self.shown = Shown {
+            clip: clip_id(self.file, anim),
+            stage,
+            since,
+            pace,
+            last,
+        };
+        Step::Enter(stage)
+    }
+
+    /// The server pushed the cast back by `secs`.
+    pub(super) fn push_back(&mut self, secs: f32) {
+        self.cast += secs;
+    }
+
+    /// Ends the cast now: it fades out and nothing leaves any more.
+    pub(super) fn finish(&mut self, now: f32) {
+        self.cut = true;
+        self.ends = self.ends.min(now + FADE_SECONDS);
+    }
+
+    /// Begun, and the spell has not left.
+    pub(super) fn winding(&self) -> bool {
+        self.stage != Stage::Idle && !self.left && !self.cut
+    }
+
+    /// The spell left and the next cast may begin.
+    pub(super) fn open(&self, now: f32) -> bool {
+        let next = self.beat().next / (FPS * self.rate());
+        self.cut || (self.left && now >= self.since + next - SLACK)
+    }
+
+    /// The motion's weight over the body, its fades in and out.
+    fn weight(&self, now: f32) -> f32 {
+        if self.stage == Stage::Idle {
+            return 0.0;
+        }
+        let fade_in = ease((now - self.born) / FADE_SECONDS);
+        let weight = self.born_weight + (1.0 - self.born_weight) * fade_in;
+        weight * ease((self.ends - now) / FADE_SECONDS)
+    }
+
+    /// How far the body has turned from the clip before to this one.
+    fn cross(&self, now: f32) -> f32 {
+        ease((now - self.turned) / CROSS_SECONDS)
+    }
+
+    /// The clips the body shows: the one fading out, then the current one. Laid in that order,
+    /// the two blend into each other and the pair fades as one over what is under them.
+    pub(super) fn layers(&self, now: f32) -> [Option<Layer>; 2] {
+        let weight = self.weight(now);
+        if weight <= 0.0 {
+            return [None, None];
+        }
+        let cross = if self.old.is_some() {
+            self.cross(now)
+        } else {
+            1.0
+        };
+        let layer = |shown: &Shown, weight: f32| Layer {
+            clip: shown.clip,
+            frame: shown.frame(now),
+            weight,
+            looping: shown.stage == Stage::Loop,
+        };
+        // The pair weighs `weight`, the current one `cross` of it.
+        let top = weight * cross;
+        let old = self
+            .old
+            .filter(|_| cross < 1.0)
+            .map(|old| layer(&old, weight * (1.0 - cross) / (1.0 - top)));
+        [old, Some(layer(&self.shown, top))]
+    }
+
+    /// The clip and frame the effects and sounds follow; none while it loops or fades out early.
+    pub(super) fn cue(&self, now: f32) -> Option<(u32, f32)> {
+        let plays = !self.cut && !matches!(self.stage, Stage::Idle | Stage::Loop);
+        plays.then(|| (self.shown.clip, self.shown.frame(now)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::cast_motion::{COMET_AZUR, FLAME_SLING, HEAL};
+    use super::*;
+
+    const HZ: f32 = 120.0;
+
+    /// Plays `cast` to its end at 120 Hz from its press: each change and when it was seen.
+    fn play(cast: &mut Cast, held: impl Fn(f32) -> bool) -> Vec<(f32, Step)> {
+        let mut steps = Vec::new();
+        for i in 0..2400 {
+            let secs = i as f32 / HZ;
+            if advance(cast, held(secs), secs, &mut steps) {
+                break;
+            }
+        }
+        steps
+    }
+
+    /// One frame: every change there is. `true` when the cast is done.
+    fn advance(cast: &mut Cast, held: bool, secs: f32, steps: &mut Vec<(f32, Step)>) -> bool {
+        loop {
+            match cast.step(held, secs) {
+                Step::Wait => return false,
+                Step::Done => return true,
+                step => steps.push((secs, step)),
+            }
+        }
+    }
+
+    fn leaves(steps: &[(f32, Step)]) -> Vec<(f32, u16, u16)> {
+        steps
+            .iter()
+            .filter_map(|&(at, step)| match step {
+                Step::Leave { share, hold } => Some((at, share, hold)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 0.02, "{a} is not {b}");
+    }
+
+    #[test]
+    fn taps_chain() {
+        let mut steps = Vec::new();
+        let mut clips = Vec::new();
+        let mut cast = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
+        for i in 0..1200 {
+            let now = i as f32 / HZ;
+            let before = steps.len();
+            advance(&mut cast, false, now, &mut steps);
+            if leaves(&steps[before..]).len() == 1 {
+                clips.push(cast.shown.clip);
+            }
+            if cast.open(now) && clips.len() < 4 {
+                cast = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, Some(&cast), now);
+                advance(&mut cast, false, now, &mut steps);
+                // The last cast is what the body turns from, at full weight.
+                let [old, _] = cast.layers(now);
+                assert!(old.is_some_and(|old| old.weight > 0.99));
+            }
+        }
+        let left = leaves(&steps);
+        near(left[0].0, 37.0 / 30.0);
+        near(left[1].0 - left[0].0, 27.0 / 30.0);
+        near(left[2].0 - left[1].0, 27.0 / 30.0);
+        assert!(left
+            .iter()
+            .all(|&(_, share, hold)| (share, hold) == (350, 0)));
+        assert_eq!(clips, [401_045_010, 401_045_020, 401_045_030, 401_045_010]);
+    }
+
+    #[test]
+    fn a_hold_loops_then_releases() {
+        let frostbolt = || begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
+        for (let_go, left, share) in [(2.0, 2.4, None), (2.6, 3.0, Some(1000))] {
+            let mut cast = frostbolt();
+            let mut steps = Vec::new();
+            let mut shown: Vec<Layer> = Vec::new();
+            for i in 0..1200 {
+                let now = i as f32 / HZ;
+                if advance(&mut cast, now < let_go, now, &mut steps) {
+                    break;
+                }
+                let [_, current] = cast.layers(now);
+                shown.extend(current);
+                if cast.stage == Stage::Quick {
+                    let frame = cast.layers(now)[1].map(|layer| layer.frame);
+                    assert!(frame.is_none_or(|f| (f - (now - let_go) * FPS).abs() < 0.3));
+                }
+            }
+            let out = leaves(&steps);
+            assert_eq!(out.len(), 1);
+            near(out[0].0, left);
+            match share {
+                Some(share) => assert_eq!(out[0].1, share),
+                None => assert!((350..1000).contains(&out[0].1), "{}", out[0].1),
+            }
+            assert!(steps.iter().any(|step| step.1 == Step::Enter(Stage::Loop)));
+            // Never a tenth of a second without motion.
+            for window in shown.windows(13) {
+                let turned = window.iter().any(|layer| layer.clip != window[0].clip);
+                let far = window
+                    .iter()
+                    .map(|layer| (layer.frame - window[0].frame).abs())
+                    .fold(0.0, f32::max);
+                assert!(turned || far > 0.1, "still at {:?}", window[0]);
+            }
+        }
+        // Held on to the full charge: letting go once it plays changes nothing.
+        let mut cast = begin(&FLAME_SLING, Mode::Tap, 133, 3.5, 1.0, None, 0.0);
+        let steps = play(&mut cast, |secs| secs < 4.0);
+        let out = leaves(&steps);
+        assert_eq!(out.len(), 1);
+        near(out[0].0, 4.5);
+        assert_eq!(out[0].1, 1500);
+        assert!(steps
+            .iter()
+            .any(|step| step.1 == Step::Enter(Stage::Charged)));
+    }
+
+    #[test]
+    fn a_tap_survives_one_frame_and_a_hitch() {
+        // Pressed and let go within one frame: never seen held.
+        let mut cast = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
+        let mut steps = Vec::new();
+        advance(&mut cast, false, 0.0, &mut steps);
+        assert!(steps.is_empty() && cast.winding());
+        // Five seconds in one frame: it goes through every stage, and the spell leaves once.
+        assert!(advance(&mut cast, false, 5.0, &mut steps));
+        assert_eq!(
+            steps,
+            [
+                (5.0, Step::Enter(Stage::Quick)),
+                (
+                    5.0,
+                    Step::Leave {
+                        share: 350,
+                        hold: 0
+                    }
+                ),
+            ]
+        );
+        // A heal shorter than its motion's tap speeds its start up, and is whole.
+        let mut heal = begin(&HEAL, Mode::Tap, 2061, 1.5, 1.0, None, 0.0);
+        let out = leaves(&play(&mut heal, |_| false));
+        assert_eq!(out.len(), 1);
+        near(out[0].0, 1.5);
+        assert_eq!(out[0].1, 1000);
+    }
+
+    #[test]
+    fn a_server_cast_loops_until_its_end() {
+        let mut cast = begin(&PEBBLE, Mode::Whole, 116, 2.5, 1.0, None, 0.0);
+        let mut steps = Vec::new();
+        let mut pushed = false;
+        for i in 0..1200 {
+            let now = i as f32 / HZ;
+            if now >= 2.2 && !pushed {
+                assert_eq!(cast.stage, Stage::Quick);
+                cast.push_back(0.5);
+                pushed = true;
+            }
+            if advance(&mut cast, false, now, &mut steps) {
+                break;
+            }
+            assert_eq!(cast.cue(now).is_none(), cast.stage == Stage::Loop);
+            if pushed && now < 2.5 {
+                assert_eq!(cast.stage, Stage::Loop);
+            }
+        }
+        let out = leaves(&steps);
+        assert_eq!(out.len(), 1);
+        near(out[0].0, 3.0);
+        assert_eq!(out[0].1, 1000);
+        // A channel loops for as long as the server holds it.
+        let mut channel = begin(&COMET_AZUR, Mode::Channel, 5143, 0.0, 1.0, None, 0.0);
+        let steps = play(&mut channel, |secs| secs < 5.0);
+        assert_eq!(steps[0].1, Step::Enter(Stage::Loop));
+        near(steps[1].0, 5.0);
+        assert_eq!(steps[1].1, Step::Enter(Stage::Quick));
+        // One ended early only fades: nothing leaves.
+        let mut cut = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
+        cut.finish(0.5);
+        assert!(!cut.winding());
+        assert!(leaves(&play(&mut cut, |_| false)).is_empty());
+    }
+}
