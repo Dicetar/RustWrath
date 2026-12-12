@@ -22,6 +22,7 @@ Globals:
                                           looted within K.NAMED_WINDOW_S rolls a named skill
     W.traits_of(item)                     a weapon's traits row for every hit: group first, misses cached
     W.area_target(player, unit, foes)     whether an area skill may add the unit itself
+    W.aimed_target(player, unit, foes, half_arc, selected)  whether an aimed Ash strikes the unit
     W.status[target guid key] = { blood, poison, at }   blood and poison counters
     W.status_hit(player, unit, attunement_id, cap, add) after each landed hit: counts, bursts
                                                         blood, starts the poison DoT
@@ -272,8 +273,8 @@ W.SKILLS = {
         desc = "Plunge the weapon into the ground: +80% arcane gravity in a 6 yard ring." },
     [44] = { key = "storm-blade", name = "Storm Blade", kind = "common", er_art = 210,
         groups = set(BLADES, { "dagger" }), clip = "BackstepAttack", cd_ms = 9000, mv = 1.3,
-        stance = 1.3, area = { 8, 30 },
-        desc = "Send a blade of wind down an 8 yard line." },
+        stance = 1.3, area = { 17, 30 },
+        desc = "Send a blade of wind down a 17 yard line." },
     [45] = { key = "golden-land", name = "Golden Land", kind = "named", er_art = 213,
         groups = set({ "blades-2h", "poles", "blunt-2h", "axe-2h" }), clip = "Heavy1Charge",
         cd_ms = 16000, mv = 1, stance = 1.6, area = { 8, 45 },
@@ -304,8 +305,8 @@ W.SKILLS = {
         desc = "Sweep a glintstone greatblade: +90% arcane to a 5 yard half-circle." },
     [51] = { key = "vacuum-slice", name = "Vacuum Slice", kind = "common", er_art = 220,
         groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 10000,
-        mv = 1.4, stance = 1.3, area = { 9, 30 },
-        desc = "Cut the air itself: a slash that reaches down a 9 yard line." },
+        mv = 1.4, stance = 1.3, area = { 11, 30 },
+        desc = "Cut the air itself: a slash that reaches down an 11 yard line." },
     [52] = { key = "black-flame-tornado", name = "Black Flame Tornado", kind = "named", er_art = 221,
         groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 18000, mv = 0.9, stance = 1.3,
         area = { 5, 360 }, element = { school = SCHOOL_FIRE, dot_ms = 8000, share = 0.9 },
@@ -1209,6 +1210,20 @@ function W.area_target(player, u, hostile)
     return true
 end
 
+-- Whether an aimed Ash (a missile, or a burst in front of the player) strikes `u`: whatever
+-- W.area_target takes, the player's target, and, like a normal swing, a neutral creature that is
+-- minding its own business (most starting-zone beasts are neutral). One that offers a service (a
+-- vendor, a guard with gossip) is struck only as the target. An all-round burst keeps Ruling K.
+function W.aimed_target(player, u, hostile, half_arc, selected)
+    if W.area_target(player, u, hostile) then return true end
+    if not u:IsAlive() then return false end
+    local ctype = u.GetCreatureType and u:GetCreatureType() or nil
+    if ctype == CREATURE_CRITTER or ctype == CREATURE_TOTEM then return false end
+    if selected == tostring(u:GetGUID()) then return true end
+    if half_arc > math.pi / 2 + 0.01 or not ctype then return false end
+    return u.GetNPCFlags ~= nil and (u:GetNPCFlags() or 0) == 0
+end
+
 -- Land the skill on `units` (nearest first), each with its cleave share: one hit's worth (`mv`)
 -- at `grip`. SKILL_HIT and the missiles (W.launch_missile) both land here.
 local function land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
@@ -1508,9 +1523,10 @@ if type(GetPlayersInWorld) == "function" then
 end
 W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
 W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
+W.MISSILE_HALF_WIDTH = 1.5   -- a piercing missile also strikes this far (yards) off its line
 
 -- The units a missile skill flies at, nearest first: unfriendly ones the skill may strike
--- (W.area_target), inside its area (or `range` and W.MISSILE_ARC), in line of sight.
+-- (W.aimed_target), inside its area (or `range` and W.MISSILE_ARC), in line of sight.
 function W.missile_targets(player, A, skill, m)
     local area = skill.area or (m.burst and W.BURST_REACH) or nil
     local range = m.range or (area and area[1]) or 20
@@ -1518,9 +1534,17 @@ function W.missile_targets(player, A, skill, m)
     local facing = player:GetO()
     local list = {}
     local foes = W.hostile_keys(player, range)
+    local ok, sel = pcall(function() return player:GetSelection() end)
+    local want = ok and sel and tostring(sel:GetGUID()) or nil
+    -- A line is as wide as the blade from the start, where its cone is still a sliver.
+    local function in_line(u, far)
+        local off = A.angle_diff(facing, player:GetAngle(u))
+        return off <= half_arc
+            or (m.pierce and off < math.pi / 2 and far * math.sin(off) <= W.MISSILE_HALF_WIDTH)
+    end
     for _, u in ipairs(player:GetUnfriendlyUnitsInRange(range) or {}) do
-        if W.area_target(player, u, foes) and A.centre_distance(player, u) <= range
-            and A.angle_diff(facing, player:GetAngle(u)) <= half_arc then
+        local far = A.centre_distance(player, u)
+        if far <= range and in_line(u, far) and W.aimed_target(player, u, foes, half_arc, want) then
             local ok, seen = pcall(function() return player:IsWithinLoS(u) end)
             if not ok or seen ~= false then list[#list + 1] = u end
         end
@@ -1528,8 +1552,6 @@ function W.missile_targets(player, A, skill, m)
     table.sort(list, function(a, b) return player:GetDistance(a) < player:GetDistance(b) end)
     -- A burst with an area strikes all of it; one with none (Kick, Palm Blast) is a single blow.
     if m.pierce or (m.burst and skill.area) or #list <= 1 then return list end
-    local ok, sel = pcall(function() return player:GetSelection() end)
-    local want = ok and sel and tostring(sel:GetGUID()) or nil
     for _, u in ipairs(list) do
         if tostring(u:GetGUID()) == want then return { u } end
     end

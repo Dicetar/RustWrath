@@ -296,6 +296,102 @@ def load_effects():
     return fxrs, reslists, textures
 
 
+def load_models(wanted):
+    """Model id -> FLVER bytes, for the ids `wanted`."""
+    out = {}
+    for bank in EFFECT_BANKS:
+        path = game_file(bank)
+        if path is None:
+            continue
+        for _, name, data in erfmt.open_bnd(path):
+            m = re.search(r"\\s(\d+)\.flver$", name.lower())
+            if m and int(m.group(1)) in wanted:
+                out.setdefault(int(m.group(1)), data)
+    return out
+
+
+def flver_parts(d):
+    """The meshes of an effect model (FLVER2): (diffuse texture stem, adds, vertices as
+    (x, y, z, u, v, r, g, b, a), triangle list). Skeletons are ignored: the bind pose."""
+    def ints(off, n):
+        return struct.unpack_from("<%di" % n, d, off)
+
+    def text(off):
+        end = off
+        while d[end:end + 2] != b"\0\0":
+            end += 2
+        return d[off:end].decode("utf-16le")
+
+    data_off, = ints(0x0C, 1)
+    dummy_n, mat_n, bone_n, mesh_n, vb_n = ints(0x14, 5)
+    face_n, layout_n, _ = ints(0x50, 3)
+    mats = 0x80 + dummy_n * 0x40
+    meshes = mats + mat_n * 0x20 + bone_n * 0x80
+    facesets = meshes + mesh_n * 0x30
+    vbs = facesets + face_n * 0x20
+    layouts = vbs + vb_n * 0x20
+    texs = layouts + layout_n * 0x10
+    out = []
+    for i in range(mesh_n):
+        base = meshes + i * 0x30
+        _, mtd, tex_count, tex_first = ints(mats + ints(base + 4, 1)[0] * 0x20, 4)
+        texture = ""
+        for k in range(tex_first, tex_first + tex_count):
+            stem = PureWindowsPath(text(ints(texs + k * 0x20, 1)[0])).name.lower().rsplit(".", 1)[0]
+            if not texture and stem.endswith("_a"):
+                texture = stem
+        adds = "_add" in text(mtd).lower()
+        face_count, face_off, buf_count, buf_off = ints(base + 0x20, 4)
+        _, layout, stride, count, _, _, _, start = ints(vbs + ints(buf_off, buf_count)[0] * 0x20, 8)
+        members, _, _, member_off = ints(layouts + layout * 0x10, 4)
+        at = {}
+        for k in range(members):
+            _, off, kind, semantic, _ = ints(member_off + k * 20, 5)
+            at.setdefault(semantic, (off, kind))
+        verts = []
+        for v in range(count):
+            o = data_off + start + v * stride
+            pos = struct.unpack_from("<3f", d, o + at[0][0])
+            uv, color = (0.0, 0.0), (1.0, 1.0, 1.0, 1.0)
+            if 5 in at:
+                uv = tuple(x / 2048.0 for x in struct.unpack_from("<2h", d, o + at[5][0]))
+            if 10 in at:
+                color = tuple(x / 255.0 for x in struct.unpack_from("<4B", d, o + at[10][0]))
+            verts.append(pos + uv + color)
+        tris = []
+        for f in ints(face_off, face_count):
+            fs = facesets + f * 0x20
+            flags, = struct.unpack_from("<I", d, fs)
+            if flags & 0xFF000000:  # a lower level of detail, or motion blur
+                continue
+            n, first = ints(fs + 8, 2)
+            wide = ints(fs + 0x18, 1)[0] == 32
+            idx = struct.unpack_from("<%d%s" % (n, "I" if wide else "H"), d, data_off + first)
+            if d[fs + 4]:  # a strip
+                for k in range(n - 2):
+                    tri = idx[k:k + 3]
+                    if max(tri) < count and len(set(tri)) == 3:
+                        tris += tri
+            else:
+                tris += idx
+            break
+        out.append((texture, adds, verts, tris))
+    return out
+
+
+def write_model(path, parts):
+    """`fxr/m<id>.mesh`, as `engine.rs` `read_model` reads it."""
+    out = bytearray(b"ERM1" + struct.pack("<I", len(parts)))
+    for texture, adds, verts, tris in parts:
+        name = texture.encode("ascii")
+        out += struct.pack("<I", len(name)) + name + b"\0" * (-len(name) % 4)
+        out += struct.pack("<3I", int(adds), len(verts), len(tris))
+        for v in verts:
+            out += struct.pack("<9f", *v)
+        out += struct.pack("<%dI" % len(tris), *tris)
+    path.write_bytes(out)
+
+
 def tpf_textures(data):
     if data[:4] != b"TPF\0":
         return []
@@ -738,7 +834,7 @@ def dump_fxrs(wanted, fxrs, reslists, textures, out_dir):
     fxr_dir.mkdir(parents=True, exist_ok=True)
     tex_dir = out_dir / "tex"
     tex_dir.mkdir(parents=True, exist_ok=True)
-    written, names = [], set()
+    written, names, model_ids = [], set(), set()
     for fid in sorted(wanted):
         data = fxrs.get(fid)
         if data is None:
@@ -750,7 +846,16 @@ def dump_fxrs(wanted, fxrs, reslists, textures, out_dir):
             base = PureWindowsPath(entry).name.lower().rsplit(".", 1)[0]
             if base in textures:
                 names.add(base)
+            m = re.match(r"s(\d+)$", base)
+            if m and entry.lower().endswith((".sib", ".flver")):
+                model_ids.add(int(m.group(1)))
         written.append(fid)
+    models = load_models(model_ids)
+    for mid, data in sorted(models.items()):
+        parts = flver_parts(data)
+        write_model(fxr_dir / ("m%d.mesh" % mid), parts)
+        names.update(p[0] for p in parts if p[0] in textures)
+    say("  fxr: %d of %d models" % (len(models), len(model_ids)))
     for name in sorted(names):
         (tex_dir / (name + ".dds")).write_bytes(textures[name])
     header = "# GENERATED by scripts/er_vfx/bake.py from the owner's Elden Ring files. Do not commit.\n"

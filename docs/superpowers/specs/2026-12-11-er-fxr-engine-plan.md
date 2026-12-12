@@ -24,8 +24,9 @@ Hot afterwards: all of engine.rs/fxr.rs, the WGSL (re-synced by hash), `[live]` 
 - Nothing seen in game.
 
 ## Remaining
-1. **Model action 605 / 10015** — Storm Blade (440080) is mostly 605 Model (model 83063, spinning
-   blades). Needs FLVER loading or a baked mesh per model id. Biggest visual gap for Storm Blade.
+1. Models 605/10015 are drawn (`fxr/m<id>.mesh`, the bind pose, 44 models) since 2026-12-12; left:
+   animations (`anibnd`), textures not named `_a` (those parts draw white), the specular and
+   emissive maps, real scene light (a flat `LIT` share stands in).
 2. Distortion 607/608 (needs scene-colour copy).
 3. GPU particle actions (10000-series) — skipped today.
 4. Proxy nodes 2001, NodeEmitter 2202, multi-config state switching (only config 0 runs).
