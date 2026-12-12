@@ -126,7 +126,7 @@ const BLOOM_SPREAD: f32 = 2.2;
 /// distance (metres) for parts that set none.
 const FXR_KEY: &str = "er_fxr";
 const FXR_EXPOSURE_KEY: &str = "er_fxr_exposure";
-const FXR_EXPOSURE: f32 = 0.6;
+const FXR_EXPOSURE: f32 = 0.3;
 const FXR_BLOOM_KEY: &str = "er_fxr_bloom";
 const FXR_BLOOM: f32 = 0.5;
 const FXR_THRESHOLD_KEY: &str = "er_fxr_bloom_threshold";
@@ -718,12 +718,34 @@ fn blade_at(action: &KitAction, frame: Milli) -> Option<(Vec3, Vec3)> {
         .iter()
         .find(|h| h.from <= frame && frame < h.to && !h.blade.is_empty())?;
     let i = (frame.0.div_euclid(1000) - hit.from.0.div_euclid(1000)).max(0) as usize;
-    let s = hit.blade[i.min(hit.blade.len() - 1)];
-    let m = |v: Milli| v.0 as f32 / 1000.0;
-    Some((
-        Vec3::new(m(s[0]), m(s[1]), m(s[2])),
-        Vec3::new(m(s[3]), m(s[4]), m(s[5])),
+    let ends = |i: usize| {
+        let s = hit.blade[i.min(hit.blade.len() - 1)];
+        let m = |v: Milli| v.0 as f32 / 1000.0;
+        (
+            Vec3::new(m(s[0]), m(s[1]), m(s[2])),
+            Vec3::new(m(s[3]), m(s[4]), m(s[5])),
+        )
+    };
+    Some(blade_between(
+        ends(i),
+        ends(i + 1),
+        frame.0.rem_euclid(1000) as f32 / 1000.0,
     ))
+}
+
+/// The blade `k` (0..1) of the way from `a` to `b` (grip, tip): it turns about the grip, so a
+/// fast swing is an arc between two samples instead of a chord.
+fn blade_between(a: (Vec3, Vec3), b: (Vec3, Vec3), k: f32) -> (Vec3, Vec3) {
+    let grip = a.0.lerp(b.0, k);
+    let (va, vb) = (a.1 - a.0, b.1 - b.0);
+    let (Some(da), Some(db)) = (va.try_normalize(), vb.try_normalize()) else {
+        return (grip, a.1.lerp(b.1, k));
+    };
+    let way = Quat::IDENTITY.slerp(Quat::from_rotation_arc(da, db), k) * da;
+    (
+        grip,
+        grip + way * (va.length() + (vb.length() - va.length()) * k),
+    )
 }
 
 /// The blade's two ends, character space, at the hit window nearest `frame` of `action`: the
@@ -1735,15 +1757,30 @@ pub(super) fn step(
         .effects
         .iter()
         .filter(|e| t < e.stop)
-        .map(|e| engine::Source {
-            key: e.id,
-            fx: e.fx,
-            pos: e.pos,
-            basis: if e.basis == Mat3::ZERO {
+        .map(|e| {
+            let mut basis = if e.basis == Mat3::ZERO {
                 body.model_basis()
             } else {
                 e.basis
-            },
+            };
+            let mut pos = e.pos;
+            if e.anchor == Anchor::Blade {
+                // A weapon trail (one metre wide about its node) spans the blade, guard to tip:
+                // its node is the middle, its +z as long as the blade in metres.
+                let root = body.dummy(10300, &tables.dummies);
+                let tip = body.dummy(10100, &tables.dummies);
+                let long = root.distance(tip) / YARDS_PER_METRE;
+                if long > 0.05 {
+                    pos = (root + tip) * 0.5;
+                    basis.z_axis = basis.z_axis.normalize_or_zero() * long;
+                }
+            }
+            engine::Source {
+                key: e.id,
+                fx: e.fx,
+                pos,
+                basis,
+            }
         })
         .collect();
     let block_ok = device
@@ -2411,6 +2448,16 @@ mod tests {
             (p - Vec3::new(-1.0 * y, 2.0 * y, -3.0 * y)).length() < 1e-4,
             "{p:?}"
         );
+    }
+
+    #[test]
+    fn a_blade_between_two_samples_turns_about_its_grip() {
+        let a = (Vec3::ZERO, Vec3::Y);
+        let b = (Vec3::ZERO, Vec3::Z);
+        let (grip, tip) = blade_between(a, b, 0.5);
+        assert_eq!(grip, Vec3::ZERO);
+        assert!((tip - Vec3::new(0.0, 1.0, 1.0).normalize()).length() < 1e-4);
+        assert!((blade_between(a, b, 1.0).1 - Vec3::Z).length() < 1e-4);
     }
 
     #[test]

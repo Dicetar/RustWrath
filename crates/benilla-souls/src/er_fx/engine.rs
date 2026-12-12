@@ -47,7 +47,9 @@ use super::fxr::{self, Action, Config, Ctx, Fxr, Node};
 use super::YARDS_PER_METRE;
 
 /// The engine's state in the live store.
-const ENGINE: &str = "souls.er_fx.engine.2";
+const ENGINE: &str = "souls.er_fx.engine.3";
+/// The mark on a second entry of a texture whose alpha is no mask ([`super::dds::has_mask`]).
+const MASKLESS: &str = "#maskless";
 /// Part of the state's layout: bump it when a type the state holds changes shape.
 // A size change can hide in padding: the number in [`ENGINE`] moves with this one.
 const SCHEMA: usize = 2;
@@ -365,7 +367,14 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
             continue;
         };
         match super::dds::image(&bytes) {
-            Ok(image) => images.push((name, image)),
+            Ok(image) => {
+                let name = if super::dds::has_mask(&bytes) {
+                    name
+                } else {
+                    format!("{name}{MASKLESS}")
+                };
+                images.push((name, image));
+            }
             Err(e) => debug!("er fxr: texture {}: {e}", path.display()),
         }
     }
@@ -384,7 +393,11 @@ fn keep_loaded(en: &mut Engine, t: f32, images: &mut Assets<Image>, block_ok: bo
                     if !block_ok && super::dds::is_block(&image) {
                         continue;
                     }
-                    en.textures.insert(name, images.add(image));
+                    let handle = images.add(image);
+                    if let Some(base) = name.strip_suffix(MASKLESS) {
+                        en.textures.insert(base.to_string(), handle.clone());
+                    }
+                    en.textures.insert(name, handle);
                 }
                 info!(
                     "er fxr: {} effects, {} models, {} textures",
@@ -1161,12 +1174,12 @@ pub(super) fn stop_previews(t: f32) {
 // ---- drawing ----------------------------------------------------------------------------------
 
 /// The texture a texture id names: `s<id:05>` with its suffix, from the effect's resource
-/// list, else any loaded texture with that stem.
-fn texture_name<'a>(
+/// list, else any loaded texture with that stem; and whether it has no alpha of its own.
+fn texture_name(
     id: i32,
-    res: Option<&'a Vec<String>>,
-    textures: &'a HashMap<String, Handle<Image>>,
-) -> Option<&'a Handle<Image>> {
+    res: Option<&Vec<String>>,
+    textures: &HashMap<String, Handle<Image>>,
+) -> Option<(AssetId<Image>, bool)> {
     if id <= 1 {
         return None;
     }
@@ -1180,15 +1193,75 @@ fn texture_name<'a>(
                 .rsplit_once('.')
                 .map_or(entry.as_str(), |(b, _)| b);
             if base == stem || base.starts_with(&format!("{stem}_")) {
-                if let Some(h) = textures.get(base) {
-                    return Some(h);
+                if let Some(found) = texture_named(base, textures) {
+                    return Some(found);
                 }
             }
         }
     }
-    textures
-        .get(&format!("{stem}_a"))
-        .or_else(|| textures.get(&stem))
+    texture_named(&format!("{stem}_a"), textures).or_else(|| texture_named(&stem, textures))
+}
+
+/// A loaded texture by its file stem, and whether it has no alpha of its own.
+fn texture_named(
+    name: &str,
+    textures: &HashMap<String, Handle<Image>>,
+) -> Option<(AssetId<Image>, bool)> {
+    let handle = textures.get(name)?;
+    let maskless = textures.contains_key(&format!("{name}{MASKLESS}"));
+    Some((handle.id(), maskless))
+}
+
+/// The opacity `f` along a trail (0 its start, the oldest end; 1 at its source) with the two
+/// fade endpoints in percent: it rises from 0 at the start to full `start` % along, and falls to
+/// 0 at the source over the last `end` %.
+fn trail_fade(f: f32, start: f32, end: f32) -> f32 {
+    let ramp = |x: f32, percent: f32| {
+        if percent > 0.0 {
+            (x * 100.0 / percent).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    };
+    let (start, end) = (start.max(0.0), end.max(0.0));
+    if start + end > 100.0 {
+        // Split at the start's endpoint, each part fading on its own.
+        return if f * 100.0 < start {
+            ramp(f, start)
+        } else {
+            ramp(1.0 - f, end)
+        };
+    }
+    ramp(f, start).min(ramp(1.0 - f, end))
+}
+
+/// Pieces each stretch between two of a trail's points is cut into.
+const TRAIL_STEPS: usize = 4;
+
+/// A trail's points on a smooth curve through them (Catmull-Rom).
+fn smooth_trail(points: &[(Vec3, Vec3, f32)]) -> Vec<(Vec3, Vec3, f32)> {
+    let last = points.len().saturating_sub(1);
+    let mut out = Vec::with_capacity(last * TRAIL_STEPS + 1);
+    for i in 0..last {
+        let p = |k: usize| points[k.min(last)];
+        let (a, b, c, d) = (p(i.saturating_sub(1)), p(i), p(i + 1), p(i + 2));
+        for s in 0..TRAIL_STEPS {
+            let x = s as f32 / TRAIL_STEPS as f32;
+            let at = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
+                0.5 * (b * 2.0
+                    + (c - a) * x
+                    + (a * 2.0 - b * 5.0 + c * 4.0 - d) * x * x
+                    + (b * 3.0 - a - c * 3.0 + d) * x * x * x)
+            };
+            out.push((
+                at(a.0, b.0, c.0, d.0),
+                at(a.1, b.1, c.1, d.1),
+                b.2 + (c.2 - b.2) * x,
+            ));
+        }
+    }
+    out.extend(points.last().copied());
+    out
 }
 
 /// One quad (or ribbon piece) to draw, before sorting.
@@ -1251,7 +1324,22 @@ struct Material {
     layer1: f32,
     layer2: f32,
     clip: f32,
-    mask_only: f32,
+    /// The layers without an alpha of their own: 1, 2 and 4, summed.
+    maskless: f32,
+}
+
+/// [`Material::maskless`] of three layers.
+fn maskless(layers: [bool; 3]) -> f32 {
+    layers
+        .into_iter()
+        .zip([1.0, 2.0, 4.0])
+        .map(|(on, bit)| if on { bit } else { 0.0 })
+        .sum()
+}
+
+/// A fade threshold (0..255 in the files) as an alpha.
+fn threshold(app: &Action, age: f32, c: Ctx) -> f32 {
+    (app.value("alphaFadeThreshold", age, c, 0.0) / 255.0).clamp(0.0, 0.99)
 }
 
 fn vertex(
@@ -1268,7 +1356,7 @@ fn vertex(
         uv1,
         color,
         p0: [m.add, m.soft, m.layer1, m.clip],
-        p1: [m.layer2, uv2[0], uv2[1], m.mask_only],
+        p1: [m.layer2, uv2[0], uv2[1], m.maskless],
     }
 }
 
@@ -1372,7 +1460,7 @@ pub(super) fn draw(
                 };
                 let to_cam = (cam_pos - at).try_normalize().unwrap_or(-ahead);
                 let tex = |id: i32| {
-                    texture_name(id, res, &en.textures).map_or(AssetId::default(), |h| h.id())
+                    texture_name(id, res, &en.textures).unwrap_or((AssetId::default(), false))
                 };
                 let base_color = |a: &Action| {
                     let c1 = a.vector("color1", age, c, [1.0; 4]);
@@ -1427,8 +1515,11 @@ pub(super) fn draw(
                             if model_verts > MAX_MODEL_VERTS {
                                 break;
                             }
+                            let (texture, no_mask) = texture_named(&part.texture, &en.textures)
+                                .unwrap_or((AssetId::default(), false));
                             let m = Material {
                                 add: if part.add { 1.0 } else { blend_of(app, c) },
+                                maskless: maskless([no_mask, false, false]),
                                 ..default()
                             };
                             let light = if part.add { 1.0 } else { LIT };
@@ -1445,17 +1536,16 @@ pub(super) fn draw(
                                         ],
                                         [0.0; 2],
                                         [0.0; 2],
-                                        mul4(shade, v.color),
+                                        // A vertex's rgb are the game's shader weights
+                                        // (1, 0, 1 or 1, 0, 0 in every model), not a tint.
+                                        mul4(shade, [1.0, 1.0, 1.0, v.color[3]]),
                                         m,
                                     )
                                 })
                                 .collect();
                             meshes.push(Piece::Mesh {
                                 depth,
-                                texture: en
-                                    .textures
-                                    .get(&part.texture)
-                                    .map_or(AssetId::default(), |h| h.id()),
+                                texture,
                                 verts,
                                 indices: part.indices.clone(),
                             });
@@ -1481,7 +1571,15 @@ pub(super) fn draw(
                             h * p.scale.y * 0.5 * YARDS_PER_METRE,
                         );
                         if multi {
-                            color = mul4(color, app.vector("layer1Color", age, c, [1.0; 4]));
+                            for (layer, tint) in [
+                                ("layer1", "layer1Color"),
+                                ("layer2", "layer2Color"),
+                                ("layer3", "layer3Color"),
+                            ] {
+                                if app.int(layer, 0) > 0 {
+                                    color = mul4(color, app.vector(tint, age, c, [1.0; 4]));
+                                }
+                            }
                         }
                         if color[3] <= 0.002 || w.abs() < 1e-5 || h.abs() < 1e-5 {
                             continue;
@@ -1533,11 +1631,13 @@ pub(super) fn draw(
                         } else {
                             (
                                 tex(app.value("texture", 0.0, c, 0.0).round() as i32),
-                                AssetId::default(),
-                                AssetId::default(),
+                                (AssetId::default(), false),
+                                (AssetId::default(), false),
                                 false,
                             )
                         };
+                        let no_mask = maskless([t0.1, t1.1, t2.1]);
+                        let (t0, t1, t2) = (t0.0, t1.0, t2.0);
                         let layer_uv = |n: u8, u: f32, v: f32| -> [f32; 2] {
                             if !layer_w {
                                 return [u, v];
@@ -1564,10 +1664,8 @@ pub(super) fn draw(
                             } else {
                                 0.0
                             },
-                            clip: app
-                                .value("alphaFadeThreshold", age, c, 0.0)
-                                .clamp(0.0, 0.99),
-                            mask_only: 0.0,
+                            clip: threshold(app, age, c),
+                            maskless: no_mask,
                         };
                         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
                         let mut verts = [ErFxVertex::default(); 4];
@@ -1626,44 +1724,79 @@ pub(super) fn draw(
                         if p.trail.len() < 2 {
                             continue;
                         }
-                        let texture = tex(app.value("texture", 0.0, c, 0.0).round() as i32);
-                        let width = app.value("width", age.min(p.life), c, 0.1)
+                        let (texture, no_mask) =
+                            tex(app.value("texture", 0.0, c, 0.0).round() as i32);
+                        let age = age.min(p.life);
+                        let width = app.value("width", age, c, 1.0)
                             * app.value("widthMultiplier", node_age, c, 1.0)
                             * p.scale.x
                             * 0.5
                             * YARDS_PER_METRE;
-                        let duration = app.float("segmentDuration", 0.5).max(0.02);
-                        let color = base_color(app);
+                        let mut color = base_color(app);
+                        // Ended: what is left of it goes out over its fade time.
+                        let over = (t - p.born - p.life).max(0.0);
+                        let linger = app.float("fadeOutTime", 0.0);
+                        if over > 0.0 && linger > 0.0 {
+                            color[3] *= (1.0 - over / linger).clamp(0.0, 1.0);
+                        }
+                        if color[3] <= 0.002 {
+                            continue;
+                        }
                         let m = Material {
                             add: blend_of(app, c),
-                            clip: app
-                                .value("alphaFadeThreshold", age, c, 0.0)
-                                .clamp(0.0, 0.99),
+                            clip: threshold(app, age, c),
+                            maskless: maskless([no_mask, false, false]),
                             ..default()
                         };
-                        let n = p.trail.len();
-                        for i in 0..n - 1 {
-                            let (a, aw, ta) = p.trail[i];
-                            let (b, bw, tb) = p.trail[i + 1];
-                            let travel = (b - a).try_normalize().unwrap_or(Vec3::Y);
-                            let across = |axis: Vec3| {
-                                if axis == Vec3::ZERO || axis.dot(travel).abs() > 0.95 {
-                                    travel.cross(to_cam).try_normalize().unwrap_or(cam_right)
+                        let start_fade = app.value("startFadeEndpoint", age, c, 0.0);
+                        let end_fade = app.value("endFadeEndpoint", age, c, 0.0);
+                        // The texture's width goes along the trail: a share of it over the whole
+                        // trail when it is attached, else a share for each segment.
+                        let share = app.value("textureFraction", age, c, 0.1);
+                        let attached = app.int("attachedUV", 1) != 0;
+                        let segment = (app.float("segmentDuration", 1.0)
+                            / app.int("concurrentSegments", 100).max(1) as f32)
+                            .max(app.float("segmentInterval", 0.0))
+                            .max(1.0 / 60.0);
+                        let shift = fxr::hash01(p.seed, 71) * app.float("varianceU", 0.0)
+                            + app.value("speedU", age, c, 0.0) * age;
+                        let points = smooth_trail(&p.trail);
+                        let n = points.len();
+                        // The trail's edge at point `i`: its middle, half its width across, the
+                        // u and the colour there.
+                        let edge = |i: usize| {
+                            let (at, axis, made) = points[i];
+                            let travel = (points[(i + 1).min(n - 1)].0
+                                - points[i.saturating_sub(1)].0)
+                                .try_normalize()
+                                .unwrap_or(Vec3::Y);
+                            // The axis is as long as the frame's: a blade's is the blade's length.
+                            let long = axis.length();
+                            let side = if long < 1e-4 || axis.dot(travel).abs() > 0.95 * long {
+                                travel.cross(to_cam).try_normalize().unwrap_or(cam_right)
+                                    * if long < 1e-4 { 1.0 } else { long }
+                            } else {
+                                axis
+                            };
+                            let f = i as f32 / (n - 1) as f32;
+                            let u = shift
+                                + if attached {
+                                    (1.0 - f) * share
                                 } else {
-                                    axis.normalize()
-                                }
-                            };
-                            let (sa, sb) = (across(aw) * width, across(bw) * width);
-                            let fade = |at_t: f32| {
-                                let k = (1.0 - (t - at_t) / duration).clamp(0.0, 1.0);
-                                [color[0], color[1], color[2], color[3] * k]
-                            };
-                            let (ua, ub) = ((t - ta) / duration, (t - tb) / duration);
+                                    (made - p.born) / segment * share
+                                };
+                            let mut col = color;
+                            col[3] *= trail_fade(f, start_fade, end_fade);
+                            (at, side * width, u, col)
+                        };
+                        for i in 0..n - 1 {
+                            let (a, sa, ua, ca) = edge(i);
+                            let (b, sb, ub, cb) = edge(i + 1);
                             let verts = [
-                                vertex(a - sa, [ua, 1.0], [0.0; 2], [0.0; 2], fade(ta), m),
-                                vertex(b - sb, [ub, 1.0], [0.0; 2], [0.0; 2], fade(tb), m),
-                                vertex(b + sb, [ub, 0.0], [0.0; 2], [0.0; 2], fade(tb), m),
-                                vertex(a + sa, [ua, 0.0], [0.0; 2], [0.0; 2], fade(ta), m),
+                                vertex(a - sa, [ua, 1.0], [0.0; 2], [0.0; 2], ca, m),
+                                vertex(b - sb, [ub, 1.0], [0.0; 2], [0.0; 2], cb, m),
+                                vertex(b + sb, [ub, 0.0], [0.0; 2], [0.0; 2], cb, m),
+                                vertex(a + sa, [ua, 0.0], [0.0; 2], [0.0; 2], ca, m),
                             ];
                             quads.push(Quad {
                                 depth: ((a + b) * 0.5 - cam_pos).dot(ahead),
@@ -1721,4 +1854,28 @@ pub(super) fn draw(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_trail_fades_to_nothing_at_both_ends() {
+        assert_eq!(trail_fade(0.0, 90.0, 10.0), 0.0);
+        assert!((trail_fade(0.45, 90.0, 10.0) - 0.5).abs() < 1e-4);
+        assert!((trail_fade(0.9, 90.0, 10.0) - 1.0).abs() < 1e-3);
+        assert_eq!(trail_fade(1.0, 90.0, 10.0), 0.0);
+        assert_eq!(trail_fade(0.5, 0.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_smoothed_trail_keeps_its_points() {
+        let at = |x: f32, y: f32| (Vec3::new(x, y, 0.0), Vec3::Z, x);
+        let points = [at(0.0, 0.0), at(1.0, 1.0), at(2.0, 0.0)];
+        let out = smooth_trail(&points);
+        assert_eq!(out.len(), 2 * TRAIL_STEPS + 1);
+        assert!((out[TRAIL_STEPS].0 - points[1].0).length() < 1e-5);
+        assert_eq!(out.last(), points.last());
+    }
 }
