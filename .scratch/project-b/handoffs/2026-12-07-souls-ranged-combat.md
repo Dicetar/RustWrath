@@ -72,6 +72,8 @@ Added 2026-12-08 and 12-09 (later sessions), none seen in game yet:
   drop (`bolts::bullet_display`).
 - A bullet or thrown weapon striking scenery shows nothing, only the weapon's own hit sound if
   it has one: the Multi-Shot flash it burst in was removed (owner, 2026-12-12, "blop").
+  It blinked twice because a one-pass effect outlived its clip by a frame and replayed its
+  opening burst; `one_pass_expiry` (`entities/spell_fx/lifecycle.rs`) ends every such effect in time.
 - A bow, crossbow or gun shot spends one selected arrow or bullet (script `spend_ammo`,
   `K.SHOT_SPENDS_AMMO`); with none left it still flies unless `K.SHOT_NEEDS_AMMO`.
 - Walking over a stuck arrow in scenery or a dead body picks it up (`[live]`
