@@ -546,6 +546,7 @@ function C.kind(id)
 end
 
 C.slot_cache = C.slot_cache or {}
+C.out_cache = C.out_cache or {}
 
 local function save(low, s)
     local ids = {}
@@ -586,6 +587,7 @@ end
 
 function C.forget(player)
     C.slot_cache[player:GetGUIDLow()] = nil
+    C.out_cache[player:GetGUIDLow()] = nil
 end
 
 -- Puts `id` (0 clears) in `slot`; a spell already slotted elsewhere moves.
@@ -716,39 +718,87 @@ function C.upgrade_ranks(player)
     return changed
 end
 
--- A caster's first catalyst: with every slot empty, the slots take the attack spells the player knows
--- (a school spell at an enemy), so a staff casts before the first innkeeper. A list with anything in
--- it is the player's own. With no such spell the player is told, once a session.
+-- The attack spells `player` took out of their slots (the first rank's id of each): none of them
+-- comes back by itself.
+local function chain_of(id)
+    local r = rank_of(id)
+    return r and r[1] or id
+end
+
+local function taken_out(player)
+    local low = player:GetGUIDLow()
+    local out = C.out_cache[low]
+    if not out then
+        out = {}
+        local q = CharDBQuery("SELECT `spell` FROM `rw_spell_slots_out` WHERE `guid` = " .. low)
+        while q do
+            out[q:GetUInt32(0)] = true
+            if not q:NextRow() then
+                break
+            end
+        end
+        C.out_cache[low] = out
+    end
+    return out
+end
+
+-- Notes that the player took `id` out of their slots (`out`), or put it in one.
+local function note_out(player, id, out)
+    local list, chain = taken_out(player), chain_of(id)
+    if (list[chain] or false) == out then
+        return
+    end
+    list[chain] = out or nil
+    CharDBExecute(string.format(out and "REPLACE INTO `rw_spell_slots_out` (`guid`, `spell`) VALUES (%d, %d)"
+        or "DELETE FROM `rw_spell_slots_out` WHERE `guid` = %d AND `spell` = %d", player:GetGUIDLow(), chain))
+end
+
+-- With a catalyst in hand an empty slot takes an attack spell the player knows (a school spell at
+-- an enemy), so a staff casts before the first innkeeper and a spell just learnt can be cast at
+-- once (owner's warlock, 2026-12-12: nine slots, one spell in them). What the player slotted keeps
+-- its place, and what they took out stays out. With no such spell at all they are told, once a
+-- session.
 C.told_empty = C.told_empty or {}
 function C.fill_empty(player)
-    local s = C.slots(player)
-    for i = 1, s.count do
-        if (s.spells[i] or 0) ~= 0 then
-            return false
-        end
-    end
     if not C.catalyst(player) then
         return false
     end
-    local n = 0
+    local s, has_it, any = C.slots(player), {}, false
+    for i = 1, s.count do
+        local id = s.spells[i] or 0
+        if id ~= 0 then
+            has_it[chain_of(id)], any = true, true
+        end
+    end
+    local new, names, slot = {}, {}, 1
     for _, id in ipairs(C.learnable(player)) do
-        if n < s.count and C.kind(id) == "h" and magic(GetSpellInfo(id)) then
-            n = n + 1
-            s.spells[n] = id
+        while slot <= s.count and (s.spells[slot] or 0) ~= 0 do
+            slot = slot + 1
+        end
+        if slot > s.count then
+            break
+        end
+        local info = GetSpellInfo(id)
+        if C.kind(id) == "h" and magic(info) and not has_it[chain_of(id)]
+            and not taken_out(player)[chain_of(id)] then
+            s.spells[slot] = id
+            new[#new + 1], names[#names + 1] = slot, info:GetName() or tostring(id)
         end
     end
     local low = player:GetGUIDLow()
-    if n > 0 then
-        s.selected = 1
+    if #new > 0 then
+        if not any then
+            s.selected = 1
+        end
         save(low, s)
-        player:SendBroadcastMessage("|cffd0a060Catalyst:|r your heavy attack now casts the spell in your"
-            .. " slot. Choose others with .memorize at an innkeeper.")
-    elseif not C.told_empty[low] then
+        player:SendBroadcastMessage("|cffd0a060Catalyst:|r now in your spell slots: " .. table.concat(names, ", ")
+            .. ". Your heavy attack casts the selected one; change them with .memorize at an innkeeper.")
+    elseif not any and not C.told_empty[low] then
         C.told_empty[low] = true
         player:SendBroadcastMessage("|cffd0a060Catalyst:|r you have no attack spell to cast with it yet."
             .. " Put a spell in a slot with .memorize at an innkeeper.")
     end
-    return n > 0
+    return #new > 0
 end
 
 -- .memorize: the slots window, at an innkeeper (Elden Ring's site of grace) and out of combat. The
@@ -801,7 +851,15 @@ function C.set_from_client(player, arg)
             player:SendBroadcastMessage(refusal)
         end
     else
-        C.set_slot(player, slot, id)
+        local before = C.slots(player).spells[slot] or 0
+        if C.set_slot(player, slot, id) then
+            if before ~= 0 and before ~= id then
+                note_out(player, before, true)
+            end
+            if id ~= 0 then
+                note_out(player, id, false)
+            end
+        end
     end
     C.send_slots(player)
 end
@@ -1250,6 +1308,8 @@ end
 CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_spell_slots` (`guid` INT UNSIGNED NOT NULL PRIMARY KEY,"
     .. " `slots` TINYINT UNSIGNED NOT NULL DEFAULT 2, `selected` TINYINT UNSIGNED NOT NULL DEFAULT 1,"
     .. " `spells` VARCHAR(128) NOT NULL DEFAULT '')")
+CharDBExecute("CREATE TABLE IF NOT EXISTS `rw_spell_slots_out` (`guid` INT UNSIGNED NOT NULL,"
+    .. " `spell` INT UNSIGNED NOT NULL, PRIMARY KEY (`guid`, `spell`))")
 
 RegisterServerEvent(EV.SERVER_ADDON, guarded("addon", on_addon))
 RegisterPlayerEvent(EV.PLAYER_LOGIN, guarded("login", function(_, player)

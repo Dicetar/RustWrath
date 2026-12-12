@@ -2316,13 +2316,15 @@ end
 
 -- A bow's, crossbow's or gun's Arts (owner, 2026-12-12: "bring new features"): the skill key with
 -- the ranged weapon drawn. The client picks the Art by the weapon (a slow one Mighty Shot, a fast
--- bow Barrage), sends `ART <name>` as the draw begins, and the next `shots` shots are the Art's:
+-- bow Barrage, a thrown weapon Flurry), sends `ART <name>` as the draw begins, and the next `shots` shots are the Art's:
 -- `damage` and `stance` multiply each, `pace_ms` replaces the weapon's pace. Paid in mana as a
 -- weapon skill is, and answered as one (`SKILL <id> OK|NO`). `ART end` gives up what is left.
 RUSTWRATH_SOULS.ARTS = {
     mighty = { id = 9001, name = "Mighty Shot", shots = 1, damage = 1.6, stance = 4 },
     barrage = { id = 9002, name = "Barrage", shots = 5, damage = 0.6, stance = 0.8, pace_ms = 200 },
+    flurry = { id = 9004, name = "Flurry", shots = 3, damage = 0.9, stance = 1.2, pace_ms = 280, thrown = true },
 }
+K.THROWN_SUBCLASS = { [16] = true }
 RUSTWRATH_SOULS.ART_LIFE_MS = 12000  -- an Art's shots are its own this long after its press
 RUSTWRATH_SOULS.PERFECT = 1.15       -- a shot loosed right as the draw is full (the client's word)
 
@@ -2340,7 +2342,7 @@ function RUSTWRATH_SOULS.on_art(player, state, fields)
     elseif player:IsMounted() then
         why = "mounted"
     elseif not weapon or weapon:GetClass() ~= K.ITEM_CLASS_WEAPON
-        or not K.AMMO_SUBCLASS[weapon:GetSubClass()] then
+        or not (art.thrown and K.THROWN_SUBCLASS or K.AMMO_SUBCLASS)[weapon:GetSubClass()] then
         why = "weapon"
     elseif W and type(W.spend_mana) == "function" then
         local _, paid = W.spend_mana(player)

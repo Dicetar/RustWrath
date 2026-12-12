@@ -162,6 +162,10 @@ The open question was how moving and casting coexist.
     spells with a cast time or a channel. A spell already slotted moves. Each SET is checked like
     the opening (innkeeper, out of combat), and slots are moved to the top known rank of their
     chain (`spell_ranks`) at `HELLO`, at `.memorize` and when a spell is learnt.
+  - With a catalyst in hand an empty slot takes an attack spell the player knows by itself, at
+    `HELLO`, when one is learnt and when the catalyst is put on (2026-12-12: the owner's caster had
+    nine slots and one spell in them). What is slotted keeps its place. A spell the player took out
+    stays out (`rw_spell_slots_out`) until they put it back.
   - A live flag lets the window open anywhere, for testing.
 - **Slot list to the client.** The server sends
   `SLOTS <count> <spell1,spell2,...>` on `RWSOULS` at `HELLO`, after any change, and after a

@@ -101,6 +101,11 @@ const LET_GO: &str = "souls.cast.let_go";
 const SIGIL_PRESS: &str = "souls.cast.sigil_press";
 /// Live-store name of whether the running cast has a unit to home on (`bool`), for the reticle.
 const HOMES: &str = "souls.cast.homes";
+/// Live-store name of when the cycle key went down (`Option<f32>`, seconds), until it is let go or
+/// held long enough.
+const CYCLE_HELD: &str = "souls.cast.cycle_held";
+/// The cycle key held this long selects the first filled slot, as Elden Ring's does, seconds.
+const CYCLE_HOLD_SECONDS: f32 = 0.45;
 /// A cast's start plays this many times its clip's speed (`[live]` `cast_start_speed`): at the
 /// clip's own a first tap left 1.2 to 2.3 s after the press.
 const START_SPEED: f32 = 1.35;
@@ -438,6 +443,12 @@ pub(super) fn next_filled(slots: &Slots) -> Option<u8> {
         .map(|step| (from + step) % count)
         .find(|&index| slots.spells[index].0 != 0)
         .map(|index| index as u8 + 1)
+}
+
+/// The first filled slot.
+fn first_filled(slots: &Slots) -> Option<u8> {
+    let index = slots.spells.iter().position(|&(id, _)| id != 0)?;
+    Some(index as u8 + 1)
 }
 
 /// Whether a heavy press casts: a catalyst in hand and a spell in the selected slot.
@@ -868,11 +879,28 @@ pub(super) fn cast_slots(
     let (keys, mouse, capture, er) = raw;
     let input = KeyRead::new(&keys, &mouse, &capture, &er).without_chords(&config);
     let cycle = config.live_key("spell_cycle_key", super::config::SPELL_CYCLE_KEY);
-    if input.key_just_pressed(cycle) {
+    // Pressed, the next spell; held on, the first.
+    let cycled = input.key_just_pressed(cycle);
+    let held_from = var(CYCLE_HELD, None::<f32>).filter(|_| input.raw_down(cycle));
+    let first = !cycled && held_from.is_some_and(|at| now - at >= CYCLE_HOLD_SECONDS);
+    let hold = if cycled {
+        Some(now)
+    } else {
+        held_from.filter(|_| !first)
+    };
+    if hold != var(CYCLE_HELD, None::<f32>) {
+        set_var(CYCLE_HELD, hold);
+    }
+    if cycled || first {
         let mut slots = var(SLOTS, Slots::default());
-        if let Some(next) = next_filled(&slots) {
-            slots.selected = next;
-            say(format!("SELECT\t{next}"));
+        let to = if first {
+            first_filled(&slots)
+        } else {
+            next_filled(&slots)
+        };
+        if let Some(to) = to.filter(|&to| to != slots.selected) {
+            slots.selected = to;
+            say(format!("SELECT\t{to}"));
             set_var(SLOTS, slots);
         }
     }
@@ -1250,6 +1278,9 @@ mod tests {
         assert_eq!(next_filled(&slots(1, &[133, 0, 2061])), Some(3));
         assert_eq!(next_filled(&slots(1, &[0, 0])), None);
         assert_eq!(next_filled(&slots(1, &[133, 0])), Some(1), "the only one");
+        // The key held on goes back to the first that holds a spell.
+        assert_eq!(first_filled(&slots(3, &[0, 133, 2061])), Some(2));
+        assert_eq!(first_filled(&slots(1, &[0, 0])), None);
     }
 
     #[test]

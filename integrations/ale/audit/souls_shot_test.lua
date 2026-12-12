@@ -295,6 +295,22 @@ do
     SENT = {}
     msg("ART\tmighty")
     assert(SENT[#SENT] == "SKILL\t9001\tNO\tweapon", "a wand has no bow's Art")
+    -- A thrown weapon has its own: a Flurry, and neither has the other's.
+    MANA = 100
+    msg("ART\tflurry")
+    assert(SENT[#SENT] == "SKILL\t9004\tNO\tweapon" and MANA == 100, "no Flurry of a wand: " .. SENT[#SENT])
+    SLOTS[17] = weapon(16)
+    msg("ART\tmighty")
+    assert(SENT[#SENT] == "SKILL\t9001\tNO\tweapon", "a thrown weapon has no bow's Art")
+    msg("ART\tflurry")
+    assert(SENT[#SENT] == "SKILL\t9004\tOK\t0" and MANA == 60, "a Flurry is paid: " .. SENT[#SENT])
+    local flurry, thrown = RUSTWRATH_SOULS.ARTS.flurry, #CASTS
+    for _ = 1, flurry.shots + 1 do
+        NOW = NOW + flurry.pace_ms + 20
+        msg("LOOSE\t800\t" .. NOW)
+        msg("ARROW\t777\t0\t" .. NOW)
+    end
+    assert(#CASTS == thrown + flurry.shots, "a Flurry is its own throws alone: " .. #CASTS - thrown)
     SLOTS[17] = weapon(2)
     RUSTWRATH_SOULS.spend_stance = spend
     RUSTWRATH_WEAPON_SKILLS = nil
