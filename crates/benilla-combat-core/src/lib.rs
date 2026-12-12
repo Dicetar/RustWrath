@@ -60,7 +60,7 @@ pub use input::{
     InputOutcome,
 };
 pub use kit::{Kit, KitAction, KitCancels, KitError, KitHit, Milli, KIT_FORMAT_VERSION};
-pub use kit_import::{import_kit, ImportOptions, ImportReport};
+pub use kit_import::{cast_name, import_kit, ImportOptions, ImportReport};
 pub use player::{DodgeView, HitOutcome, PlayerPhase, PlayerView};
 pub use policy::ProfilePolicy;
 pub use profile::{

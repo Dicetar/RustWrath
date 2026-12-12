@@ -21,7 +21,7 @@
 //!   fly as their Elden Ring spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling,
 //!   Lightning Spear and the rest), riding the bolt's own flight so they land where and when it
 //!   does; the bolt's WoW model then flies unseen ([`bolts::ER_FX_BOLTS`]). The ER cast motion
-//!   (`catalyst::er_cast_pose`) fires its clip's cues as a kit action does.
+//!   (`cast_action::Cast::cue`) fires its clip's cues as a kit action does.
 //!
 //! Anchors: a dummy poly on a hand or weapon bone is that hand's attach point; one on the root or
 //! the body is its model-space point turned with the facing; a weapon model's dummy (10000s) is
@@ -157,7 +157,7 @@ const RIDE_MAX_SECONDS: f32 = 6.0;
 /// The ER cast clips' frame rate.
 const CAST_FPS: f32 = 30.0;
 /// The spells the bake names (`scripts/er_vfx/bake.py`, `SPELLS`), by their cast clip's TAE file
-/// (`catalyst::ER_*`), and the one a bolt of no known spell flies as.
+/// (`cast_motion::MOTIONS`), and the one a bolt of no known spell flies as.
 const SPELL_CASTS: [(u32, &str); 8] = [
     (401, "glintstone_pebble"),
     (417, "flame_sling"),
@@ -195,7 +195,7 @@ benilla_app::live_state! {
 }
 
 benilla_app::live_state! {
-    /// The ER cast clip whose cues are firing (`catalyst::er_cast_pose`) and the clip second
+    /// The ER cast clip whose cues are firing (`cast_action::Cast::cue`) and the clip second
     /// they have reached.
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     struct CastRun {
@@ -204,7 +204,7 @@ benilla_app::live_state! {
     }
 }
 
-/// The spell a cast clip (`catalyst::ErCastClip::id`, `file × 1_000_000 + anim`) is the cast of.
+/// The spell a cast clip (`cast_motion::clip_id`) is the cast of.
 pub(super) fn spell_of_clip(clip: u32) -> &'static str {
     SPELL_CASTS
         .iter()
@@ -1373,17 +1373,36 @@ fn cast_clip_name(clip: u32) -> String {
     format!("a{:03}_{:06}", clip / 1_000_000, clip % 1_000_000)
 }
 
-/// Fire the cues of the ER cast motion playing now (`catalyst::er_cast_pose`: a spell's cast or
+/// A cast clip shown from partway in (an instant's) still fires what it would have this long
+/// before, seconds: the glow in the hand, not the whole wind-up at once.
+const CUE_CATCH_UP: f32 = 0.3;
+
+/// The clip and frame whose cues stand for `frame` of `clip`: itself, or, for a release an older
+/// bake knows no cues of, the one that shows for it.
+fn cued(tables: &Tables, clip: u32, frame: f32) -> (u32, f32) {
+    use super::cast_motion::{baked, motion_of};
+    let start =
+        motion_of(clip / 1_000_000).is_some_and(|motion| motion.start.0 == clip % 1_000_000);
+    let has = |clip: u32| tables.cues.contains_key(&cast_clip_name(clip));
+    if start {
+        (clip, frame)
+    } else {
+        baked(clip, frame, false, has).unwrap_or((clip, frame))
+    }
+}
+
+/// Fire the cues of the ER cast motion playing now (`cast_action::Cast::cue`: a spell's cast or
 /// a wand's shot) as its frame passes them; a new cast starts them over.
 fn cast_cues(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
     let before = benilla_app::live::var(CAST_RUN, CastRun::default());
-    let run = match super::catalyst::er_cast_pose(t) {
-        Some((clip, frame, _)) => {
+    let run = match super::cast_action::current().cue(t) {
+        Some((clip, frame)) => {
+            let (clip, frame) = cued(tables, clip, frame);
             let secs = frame / CAST_FPS;
             let from = if before.clip == clip && secs >= before.reached {
                 before.reached
             } else {
-                -1.0
+                secs - CUE_CATCH_UP
             };
             if secs > from {
                 let name = cast_clip_name(clip);
@@ -1613,8 +1632,10 @@ pub(super) fn step(
         }
     }
 
+    // A cast's row plays the clip [`cast_cues`] fires for.
     let running = current_kit(&kit, &profiles)
-        .and_then(|kit| running_action(kit, &playback).map(|r| (kit.frame_rate_hz, r)));
+        .and_then(|kit| running_action(kit, &playback).map(|r| (kit.frame_rate_hz, r)))
+        .filter(|(_, (_, action, _))| !super::cast_action::is_cast_row(&action.name));
     match running {
         Some((rate, (run, action, frame))) => {
             if let Some((grip, tip)) = blade_at(action, frame) {

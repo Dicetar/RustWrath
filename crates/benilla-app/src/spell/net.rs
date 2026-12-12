@@ -1582,6 +1582,10 @@ fn spell_delayed(caster: u64, delay_ms: u32, self_guid: &SelfGuid, reports: &mut
             info!("cast-trace: RECV SPELL_DELAYED — +{delay_ms}ms pushback (bar extends, does NOT vanish)");
         }
         reports.bar(CastBarEdge::Delayed { delay_ms });
+        // The Souls cast motion waits as long.
+        crate::live::with_var::<u32, _>(crate::souls::bolts::PUSHBACK_MS, |total| {
+            *total = total.saturating_add(delay_ms);
+        });
     }
 }
 

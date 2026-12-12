@@ -34,6 +34,11 @@
 //!   so haste shortens the whole cycle. Nothing can leave the bow locked: a roll, the stance
 //!   put away or dropped and a lost link clear the cycle, a clip the driver never showed is
 //!   not waited for, and each phase has a deadline off its clip's own length.
+//! - **Elden Ring's bow** (owner, 2026-12-12; [`super::bow_motion`]): with its clips in the bake a
+//!   bow's draw, hold and release are Elden Ring's, and so is the recovery: the next draw may begin
+//!   a share into the release ([`super::bow_motion::BowSet::recovery`]), and a press before that is
+//!   kept for it. The stock clips still run the string, the arrow and its release key. `[live]`
+//!   `er_bow` off, or a bake without the clips, leaves the cycle above.
 //! - **The dodge cancel** (owner, 2026-12-06): after the arrow has left, a share of the rest
 //!   of the fire clip in ([`DODGE_CANCEL_SHOT`]), a dodge ends the recovery
 //!   ([`dodge_gate`], read by [`super::input`]); pressed sooner it waits for that moment.
@@ -129,12 +134,12 @@ use crate::ui_script::UiKeyboardCapture;
 use benilla_app::souls::bolts;
 
 /// `ITEM_CLASS_WEAPON`.
-const ITEM_CLASS_WEAPON: u8 = 2;
+pub(super) const ITEM_CLASS_WEAPON: u8 = 2;
 /// Weapon subclasses (`ItemSubClassWeapon`): bow, gun, thrown, crossbow, wand.
-const BOW: u8 = 2;
-const GUN: u8 = 3;
+pub(super) const BOW: u8 = 2;
+pub(super) const GUN: u8 = 3;
 const THROWN: u8 = 16;
-const CROSSBOW: u8 = 18;
+pub(super) const CROSSBOW: u8 = 18;
 const WAND: u8 = 19;
 /// `CLASS_HUNTER`.
 const CLASS_HUNTER: u8 = 3;
@@ -317,17 +322,13 @@ const PHASE_SLACK_SECONDS: f32 = 0.4;
 /// ESTIMATE: a dodge may end a shot's recovery once this share of the fire clip's remainder
 /// after the arrow's release has played. `[live]` `dodge_cancel_shot`.
 const DODGE_CANCEL_SHOT: f32 = 0.35;
-/// ESTIMATE: a wand's bolt leaves this share of the way into its cast clip (owner, 2026-12-10:
-/// it left "at the beginning of the animation"). The clip is AttackThrown (107) for every wand
-/// visual, and its own release keys sit in the wind-up (Human Male 0.167 s, Human Female
-/// 0.17-0.2 s of 1 s), before the forward flick shows through the blend in. `[live]`
-/// `wand_release`, held inside 0.05 and 0.95.
-const WAND_RELEASE_SHARE: f32 = 0.4;
 /// A wand shot's wind-up before a release may loose it, seconds at the wand's own speed
 /// (`[live]` `wand_windup`): the press winds up, the held light holds it, the release shoots.
 const WAND_WINDUP_SECONDS: f32 = 0.45;
-/// How soon after the release the wand's bolt leaves, seconds: at once.
-const WAND_LOOSE_SECONDS: f32 = 0.02;
+/// Live-store name of when light was last pressed against a wand's or a bow's shot still in its
+/// recovery (`Option<f32>`, seconds): the next one begins when it may
+/// ([`super::input::kept_cast`]).
+const SHOT_WISH: &str = "souls.shot_wish";
 /// Attack speed plays the cycle no slower and no faster than this.
 const SHOT_RATE_MIN: f32 = 0.5;
 const SHOT_RATE_MAX: f32 = 2.5;
@@ -430,24 +431,6 @@ fn dodge_cancel_from(length: f32, release: Option<f32>, share: f32) -> f32 {
         .unwrap_or(length * RELEASE_FALLBACK_SHARE)
         .clamp(0.0, length);
     release + (length - release) * share.clamp(0.0, 1.0)
-}
-
-/// A wand cast's dodge-cancel point and recovery deadline after its release, seconds: off its
-/// cast clip's own length and release once those are known, else the one-second fallback
-/// ([`CLIP_FALLBACK_SECONDS`]), both at the shot's `rate`.
-fn wand_windows(clip: Option<(f32, Option<f32>)>, rate: f32, share: f32) -> (f32, f32) {
-    let (length, release) = clip.unwrap_or((CLIP_FALLBACK_SECONDS, None));
-    (
-        dodge_cancel_from(length, release, share) / rate,
-        length / rate + PHASE_SLACK_SECONDS,
-    )
-}
-
-/// A wand cast clip of `length` seconds as the Souls shot times it: its bolt leaves `release`
-/// of the way in ([`WAND_RELEASE_SHARE`]), not at the clip's own release keys. Fed to
-/// [`wand_windows`], so the dodge cancel never opens before the bolt is away.
-fn wand_clip(length: f32, release: f32) -> (f32, Option<f32>) {
-    (length, Some(length * release.clamp(0.05, 0.95)))
 }
 
 /// A dodge against the shot's cycle at time `t`: `None` outside a shot's recovery (the roll is
@@ -568,9 +551,10 @@ fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
 
 /// Give up a shot's cycle wherever it is: the state cleared (so the next press draws), the
 /// pose let go and the arrow off the string.
-fn end_draw(commands: &mut Commands, entity: Entity) {
+fn end_draw(commands: &mut Commands, entity: Entity, now: f32) {
     benilla_app::live::set_var(DRAW, BowDraw::default());
-    super::catalyst::wand_drop();
+    super::catalyst::wand_drop(now);
+    super::bow_motion::with(|bow| bow.give_up(now));
     bolts::release_draw(commands, entity);
     bolts::unnock(commands, entity);
 }
@@ -1258,7 +1242,7 @@ pub(super) fn ranged_stance(
         bolts::pace_draw(None, 1.0);
         bolts::pace_wand(None, 1.0);
         if souls.ranged {
-            end_draw(&mut commands, entity);
+            end_draw(&mut commands, entity, time.elapsed_secs());
             souls.ranged = false;
             info!("souls ranged: stance dropped");
             if souls_on(&view) {
@@ -1282,7 +1266,7 @@ pub(super) fn ranged_stance(
             if souls.ranged { "drawn" } else { "put away" }
         );
         send(ClientCommand::SetSheathed { state });
-        end_draw(&mut commands, entity);
+        end_draw(&mut commands, entity, time.elapsed_secs());
         return;
     }
     // The aim: the guard bind held (the guard itself is off in the stance), or always with the
@@ -1301,7 +1285,7 @@ pub(super) fn ranged_stance(
         bolts::pace_draw(None, 1.0);
         bolts::pace_wand(None, 1.0);
         if drawing() {
-            end_draw(&mut commands, entity);
+            end_draw(&mut commands, entity, time.elapsed_secs());
         }
         return;
     }
@@ -1350,7 +1334,7 @@ pub(super) fn ranged_stance(
         bolts::pace_draw(None, 1.0);
         if cycle.since.is_some() || cycle.loosed.is_some() {
             // The link dropped mid-cycle: a draw left standing would loose itself later.
-            end_draw(&mut commands, entity);
+            end_draw(&mut commands, entity, time.elapsed_secs());
         }
     }
     if scripted {
@@ -1367,18 +1351,29 @@ pub(super) fn ranged_stance(
             store.0.unit_ranged_attack_time(),
             config.live_number("shot_haste_share", 1.0),
         );
-        let wand_release = config.live_number("wand_release", WAND_RELEASE_SHARE);
         bolts::pace_draw(Some(entity), rate);
+        // A bow with Elden Ring's clips in the bake shows those.
+        let er_bow = (wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW))
+            && config.features.retarget
+            && config.features.retarget_locomotion
+            && config.live_flag("er_bow", true))
+        .then(|| super::bow_motion::bow_set(delay_ms.unwrap_or(u32::MAX)))
+        .filter(|set| super::bow_motion::baked(set));
+        super::bow_motion::with(|bow| bow.arm(er_bow));
         let shows = |anim: u16| {
             driver.is_some_and(|driver| {
                 let (base, overlay) = driver.playing();
                 base == Some(anim) || overlay == Some(anim)
             })
         };
-        // A kit action (the roll) took the body.
+        // A kit action (the roll) took the body. A cast's recovery gives it back from its next-cast
+        // frame.
         let acting = current_kit(&kit, &profiles)
             .and_then(|kit| super::running_action(kit, &playback))
-            .is_some();
+            .is_some_and(|(_, action, _)| {
+                !super::cast_action::is_cast_row(&action.name)
+                    || !super::cast_action::current().open(t)
+            });
         let mut play = |anim_id: u16| {
             actions.write(ActionAnim {
                 entity,
@@ -1388,49 +1383,58 @@ pub(super) fn ranged_stance(
             });
         };
         let mut draw = cycle;
+        // A press in a wand's recovery or an Elden Ring bow's is kept, so a chain of shots runs at
+        // its own pace. Any other's is dropped, as the stock clips have to play out.
+        let begins = if wand || er_bow.is_some() {
+            let idle = draw.since.is_none();
+            let recovering = draw.loosed.is_some() && t < draw.over_at;
+            let free = idle
+                && !recovering
+                && !acting
+                && t - *last_shot >= pace
+                && !super::catalyst::casting();
+            let wished = benilla_app::live::var(SHOT_WISH, None::<f32>);
+            let pressed = idle && input.just_pressed(light);
+            let (begins, wish) = super::input::kept_cast(pressed, free, wished, t);
+            if wish != wished {
+                benilla_app::live::set_var(SHOT_WISH, wish);
+            }
+            begins
+        } else {
+            input.just_pressed(light) && t - *last_shot >= pace && !super::catalyst::casting()
+        };
         // The recovery: over when the driver stops showing the fire clip (it ran out, or a roll
         // or another clip took its place), when it never showed it, or at the deadline.
         if let Some(loosed) = draw.loosed {
-            // A draw's fire clip, or the clip the wand was cast with (known a frame after).
-            let fire = clips.map(|(.., fire)| fire).or_else(|| {
-                Some(benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
-                    .filter(|&anim| wand && anim != 0)
-            });
-            // A wand's cast clip is known only after its bolt is sent: once it is, its own
-            // length (and the release share of it) replace the fallback's windows.
-            if wand {
-                if let Some((length, _)) = fire.and_then(|anim| clip_times(anims, anim)) {
-                    let (cancel_in, over_in) = wand_windows(
-                        Some(wand_clip(length, wand_release)),
-                        rate,
-                        config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
-                    );
-                    draw.cancel_at = loosed + cancel_in;
-                    draw.over_at = loosed + over_in;
-                }
-            }
-            let showing = fire.is_some_and(&shows);
-            draw.shown |= showing;
-            let over = acting
-                || (draw.shown && !showing)
-                || (!draw.shown && t - loosed > CLIP_START_GRACE_SECONDS)
-                || t >= draw.over_at;
+            let over = if wand {
+                acting || t >= draw.over_at
+            } else if er_bow.is_some() {
+                // The next draw may begin before a dodge may.
+                acting || begins || t >= draw.cancel_at.max(draw.over_at)
+            } else {
+                let showing = clips.is_some_and(|(.., fire)| shows(fire));
+                draw.shown |= showing;
+                acting
+                    || (draw.shown && !showing)
+                    || (!draw.shown && t - loosed > CLIP_START_GRACE_SECONDS)
+                    || t >= draw.over_at
+            };
             if !over {
                 benilla_app::live::set_var(DRAW, draw);
                 return;
             }
             draw = BowDraw::default();
             benilla_app::live::set_var(DRAW, draw.clone());
+            if acting {
+                super::bow_motion::with(|bow| bow.give_up(t));
+            }
         }
         if wand {
-            // A wand winds up as a bow draws (owner, 2026-12-10): the press begins Glintstone
-            // Pebble's motion, a held light holds it at its release, and letting go once it is
-            // wound up looses the bolt at once. The wand's cast clip is the recovery; it is
-            // resolved as the bolt is sent, so its length is the last cast's clip (the same
-            // wand's, as a rule), else the fallback length.
+            // A wand winds up as a bow draws (owner, 2026-12-10): the press raises it, a held light
+            // keeps it at the ready, and letting go once it is wound up casts. The motion
+            // ([`super::cast_action`]) says when the bolt leaves and when the next shot may begin.
             let Some(_) = draw.since else {
-                if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting()
-                {
+                if !begins {
                     return;
                 }
                 if playback
@@ -1455,7 +1459,7 @@ pub(super) fn ranged_stance(
             };
             // A bow's draw held when the wand took its place, or a wind-up a roll ended: given up.
             if acting || !super::catalyst::wand_winding() {
-                end_draw(&mut commands, entity);
+                end_draw(&mut commands, entity, time.elapsed_secs());
                 return;
             }
             draw.let_go |= !input.down(light);
@@ -1463,31 +1467,28 @@ pub(super) fn ranged_stance(
                 benilla_app::live::set_var(DRAW, draw);
                 return;
             }
-            super::catalyst::wand_loose(t);
-            let length = clip_times(anims, benilla_app::live::var(bolts::WAND_CAST_ANIM, 0_u16))
-                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length);
-            let clip = wand_clip(length, wand_release);
-            let (cancel_in, over_in) = wand_windows(
-                Some(clip),
-                rate,
-                config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
-            );
-            // The bolt leaves as the button is let go (`bolts::fly_wand_bolt` holds it a moment).
-            release_in = Some(WAND_LOOSE_SECONDS);
+            let Some((release, next)) = super::catalyst::wand_loose(t) else {
+                end_draw(&mut commands, entity, t);
+                return;
+            };
+            release_in = Some(release);
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {
                     loosed: Some(t),
-                    cancel_at: t + cancel_in,
-                    over_at: t + over_in,
+                    cancel_at: t + next,
+                    over_at: t + next,
                     ..default()
                 },
             );
             drawn = Some(1.0);
         } else {
+            let load_secs = clips
+                .and_then(|(load, ..)| clip_times(anims, load))
+                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
+                / rate;
             let Some(since) = draw.since else {
-                if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting()
-                {
+                if !begins {
                     return;
                 }
                 if playback
@@ -1508,6 +1509,7 @@ pub(super) fn ranged_stance(
                         ..default()
                     },
                 );
+                super::bow_motion::with(|bow| bow.draw(t, t + load_secs, rate));
                 // The Load plays over the hold, which takes the pose when it ends.
                 if let Some((load, hold, _)) = clips {
                     play(load);
@@ -1522,7 +1524,7 @@ pub(super) fn ranged_stance(
             };
             // A roll during the draw gives it up: no arrow.
             if acting {
-                end_draw(&mut commands, entity);
+                end_draw(&mut commands, entity, time.elapsed_secs());
                 return;
             }
             // The draw is complete when the Load clip has run out: the driver showed it and shows it
@@ -1530,12 +1532,13 @@ pub(super) fn ranged_stance(
             if draw.ready.is_none() {
                 let showing = clips.is_some_and(|(load, ..)| shows(load));
                 draw.shown |= showing;
-                let length = clips
-                    .and_then(|(load, ..)| clip_times(anims, load))
-                    .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
-                    / rate;
-                let slack = if draw.shown { PHASE_SLACK_SECONDS } else { 0.0 };
-                if (draw.shown && !showing) || t - since >= length + slack {
+                // Elden Ring's draw is timed to the clip's length, so it needs no such wait.
+                let slack = if draw.shown && er_bow.is_none() {
+                    PHASE_SLACK_SECONDS
+                } else {
+                    0.0
+                };
+                if (draw.shown && !showing) || t - since >= load_secs + slack {
                     draw.ready = Some(t);
                 }
             }
@@ -1563,12 +1566,24 @@ pub(super) fn ranged_stance(
                 release,
                 config.live_number("dodge_cancel_shot", DODGE_CANCEL_SHOT),
             );
+            let (over_at, cancel_at) = match er_bow {
+                // Elden Ring's release begins as the arrow leaves.
+                Some(set) => {
+                    let leaves = t + release_in.unwrap_or(0.0);
+                    super::bow_motion::with(|bow| bow.loose(leaves));
+                    set.recovery(leaves, rate)
+                }
+                None => (
+                    t + length / rate + PHASE_SLACK_SECONDS,
+                    t + cancel_from / rate,
+                ),
+            };
             benilla_app::live::set_var(
                 DRAW,
                 BowDraw {
                     loosed: Some(t),
-                    cancel_at: t + cancel_from / rate,
-                    over_at: t + length / rate + PHASE_SLACK_SECONDS,
+                    cancel_at,
+                    over_at,
                     ..default()
                 },
             );
@@ -1699,6 +1714,8 @@ pub(super) fn ranged_stance(
                 speed,
                 token,
                 release_in.unwrap_or(0.0),
+                // The cast motion is the look; the stock clip only where there is none.
+                !config.features.retarget,
             );
         } else {
             bolts::fly_arrow(commands, entity, display, aim, speed, token, spell);
@@ -2733,39 +2750,5 @@ mod tests {
             assert_eq!(ranged_hand(Some((ITEM_CLASS_WEAPON, ranged))), HAND_RIGHT);
         }
         assert_eq!(ranged_hand(None), HAND_RIGHT);
-    }
-
-    /// A wand's windows come from its cast clip once its length is known: the dodge-cancel
-    /// point a share of the way from the release to the end, the recovery at the clip's end;
-    /// the one-second fallback until then, both at the shot's rate.
-    #[test]
-    fn the_wand_windows_follow_its_cast_clip_once_known() {
-        let share = 0.5;
-        let (cancel, over) = wand_windows(None, 1.0, share);
-        assert!((cancel - dodge_cancel_from(CLIP_FALLBACK_SECONDS, None, share)).abs() < 1e-6);
-        assert!((over - (CLIP_FALLBACK_SECONDS + PHASE_SLACK_SECONDS)).abs() < 1e-6);
-        // A half-second clip released at 0.2: halfway through what is left, and its own end.
-        let (cancel, over) = wand_windows(Some((0.5, Some(0.2))), 1.0, share);
-        assert!((cancel - 0.35).abs() < 1e-6);
-        assert!((over - (0.5 + PHASE_SLACK_SECONDS)).abs() < 1e-6);
-        // At twice the rate both play in half the time.
-        let (hasted_cancel, hasted_over) = wand_windows(Some((0.5, Some(0.2))), 2.0, share);
-        assert!((hasted_cancel - cancel / 2.0).abs() < 1e-6);
-        assert!((hasted_over - 0.25 - PHASE_SLACK_SECONDS).abs() < 1e-6);
-    }
-
-    /// A wand's bolt leaves its share of the way into the cast clip, held inside the clip, and
-    /// the dodge cancel opens only after it.
-    #[test]
-    fn a_wand_bolt_leaves_at_its_share_of_the_clip() {
-        assert_eq!(
-            wand_clip(1.0, WAND_RELEASE_SHARE),
-            (1.0, Some(WAND_RELEASE_SHARE))
-        );
-        assert_eq!(wand_clip(1.0, 2.0).1, Some(0.95));
-        assert_eq!(wand_clip(1.0, -1.0).1, Some(0.05));
-        let clip = wand_clip(1.0, WAND_RELEASE_SHARE);
-        let (cancel, _) = wand_windows(Some(clip), 1.0, DODGE_CANCEL_SHOT);
-        assert!(cancel >= WAND_RELEASE_SHARE);
     }
 }

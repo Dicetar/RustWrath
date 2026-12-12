@@ -8,13 +8,18 @@
 use crate::bindings_xml;
 use crate::script::{
     AddOnInfo, AddonSecurity, BindingInput, FiredInput, HeldInput, PetActionView, SpellBookState,
-    SpellSlotView, SpellTabView, UiScript,
+    SpellSlotView, SpellTabView, UiScript, UiTarget,
 };
 
 /// A one-addon install: `Walker.lua` defines the functions that call the gated verbs, `Walker.xml`
 /// a button whose `OnClick` does, and `Bindings.xml` a binding. The core owns `JUMP`.
 fn walker(security: AddonSecurity) -> UiScript {
-    let mut s = UiScript::new().unwrap();
+    walker_on(UiTarget::Vanilla112, security)
+}
+
+/// [`walker`] on `target`'s client.
+fn walker_on(target: UiTarget, security: AddonSecurity) -> UiScript {
+    let mut s = UiScript::with_target(target).unwrap();
     let files = [
         (
             "Interface/AddOns/Walker/Walker.lua",
@@ -49,7 +54,7 @@ fn walker(security: AddonSecurity) -> UiScript {
     s.register_addons(
         vec![AddOnInfo {
             name: "Walker".into(),
-            interface: 11200,
+            interface: target.interface(),
             load_on_demand: true,
             chain: true,
             security,
@@ -681,10 +686,11 @@ fn spell_target_and_reload_verbs_pass_tainted_code_inside_each_input_event() {
 /// A script slot runs under its own context, not its caller's (`0x7026ad`): the client's own
 /// handler that an addon's `SetAttribute` fires in place is the client's code, refused silently
 /// outside an input event, while an addon function that handler calls is still the addon's. This
-/// is what lets a stock secure handler build a frame handle for Bartender's state drivers.
+/// is what lets a stock secure handler build a frame handle for Bartender's state drivers. On the
+/// 3.3.5a VM: `OnAttributeChanged` has no 1.12 slot.
 #[test]
 fn a_handler_an_addons_call_fires_runs_as_its_own_code() {
-    let mut s = walker(AddonSecurity::Insecure);
+    let mut s = walker_on(UiTarget::Wrath335, AddonSecurity::Insecure);
     s.run(
         r#"
         local f = CreateFrame("Frame", "SlotFrame")

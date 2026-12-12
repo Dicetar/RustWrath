@@ -370,6 +370,12 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
          inside that packet's handler and which reaches here through the cooldowns' flush, a \
          queue the call host holds and so no row of its own shows",
     ),
+    (
+        Row::Exclusive,
+        "::live_pass::feed_pass",
+        "the pass a live patch adds a feed to, empty as landed: a feed added to its body that \
+         takes a handler's queue fires in system order until it moves to a lane",
+    ),
 ];
 
 /// The host-held queues a handler fills that are yet to be read for what their feeds fire, so

@@ -490,7 +490,122 @@ addon(30, plain, 7, "RWCAST", "FREE\t116\t4043309082\t0\t0\t0\t0", plain)
 addon(30, plain, 7, "RWCAST", "HIT\t4043309082\tCreature-77", plain)
 check("a_charged_bolt_hits_harder", #charger._casts == 1 and boosted ~= nil and boosted > 100
     and (other == nil or other < boosted) and (late == nil or late < boosted)
-    and #plain._casts == 1 and C.charges[59] == nil)
+    and #plain._casts == 1 and C.casts[59].share == 1)
+
+-- Tap or hold (2026-12-12): FREE carries the share of the spell its cast earned and how long it
+-- was held; the share scales what it lands, and the hit wears down the creature's stance.
+SPELLS[42208] = { name = "Flamestrike", mask = 0x40 }
+local friend_unit = { GetGUID = function() return "Creature-88" end, IsAlive = function() return true end }
+local other_foe = { GetGUID = function() return "Creature-78" end, IsAlive = function() return true end }
+local token = 4043310000
+-- A caster whose catalyst adds nothing, so a number here is the share alone.
+local function plain_caster(guid)
+    local p = staff_caster(guid, 1000000)
+    p._stats = {}
+    p._spells[42208] = true
+    C.set_slot(p, 1, 116)
+    C.set_slot(p, 2, 2062)
+    p._aof = {}
+    function p.GetFriendlyUnitsInRange() return { friend_unit } end
+    function p.GetX() return 100 end
+    function p.GetY() return 200 end
+    function p.GetZ() return 10 end
+    function p.CastSpellAoF(self, x, y, z, id, triggered)
+        self._aof[#self._aof + 1] = { x = x, y = y, z = z, id = id, triggered = triggered }
+    end
+    return p
+end
+-- FREE with `tail` (the share, and the hold), then HIT on `guid`, long after the last one.
+local function loose(p, spell, tail, guid)
+    token = token + 1
+    NOW = NOW + 10000
+    addon(30, p, 7, "RWCAST", "FREE\t" .. spell .. "\t" .. token .. "\t0\t0\t0" .. tail, p)
+    if guid then
+        addon(30, p, 7, "RWCAST", "HIT\t" .. token .. "\t" .. guid, p)
+    end
+end
+local FROST = GetSpellInfo(116)
+local function dealt(p, tail)
+    loose(p, 116, tail, "Creature-77")
+    return spell_hit(0, p, foe, 100, FROST) or 100
+end
+local tapper = plain_caster(60)
+check("a_cast_lands_its_share", dealt(tapper, "\t350\t0") == 35 and dealt(tapper, "\t1500\t1000") == 150
+    and dealt(tapper, "\t5000\t0") == 150 and dealt(tapper, "\t10\t0") == 35
+    and dealt(tapper, "\t0") == 100 and dealt(tapper, "\t1") == 150 and dealt(tapper, "") == 100)
+
+local dotter = plain_caster(61)
+loose(dotter, 116, "\t350\t0", "Creature-77")
+NOW = NOW + 6000
+local ticks = tick(0, dotter, foe, 100, FROST) == 35 and tick(0, dotter, other_foe, 100, FROST) == nil
+loose(dotter, 116, "\t1000\t1000", "Creature-77")
+check("a_tap_scales_its_ticks", ticks and tick(0, dotter, foe, 100, FROST) == nil)
+
+local healer = plain_caster(62)
+loose(healer, 2062, "\t500\t300", "Creature-88")
+local on_friend = #healer._casts == 1 and healer._casts[1].target == friend_unit
+local healed = heal(0, friend, healer, 1000, GetSpellInfo(2062))
+loose(healer, 2062, "\t500\t300", healer:GetGUID())
+local on_self = #healer._casts == 2 and healer._casts[2].target == healer
+loose(healer, 2062, "\t500\t300", "Creature-77")
+local not_on_foe = #healer._casts == 2
+C.set_slot(healer, 2, 42208)
+loose(healer, 42208, "\t350\t0")
+local flame = token
+addon(30, healer, 7, "RWCAST", "LAND\t" .. flame .. "\t130.5\t200\t-9.5", healer)
+addon(30, healer, 7, "RWCAST", "LAND\t" .. flame .. "\t130.5\t200\t-9.5", healer)
+local put = healer._aof[1]
+local burnt = spell_hit(0, healer, foe, 100, GetSpellInfo(42208))
+loose(healer, 42208, "\t350\t0")
+addon(30, healer, 7, "RWCAST", "LAND\t" .. token .. "\t161\t200\t10", healer)
+check("friends_and_ground_take_their_spells", on_friend and healed == 500 and on_self and not_on_foe
+    and #healer._aof == 1 and put.x == 130.5 and put.y == 200 and put.z == -9.5 and put.id == 42208
+    and put.triggered == true and burnt == 35)
+
+local SPENT = {}
+local is_broken = false
+function RUSTWRATH_SOULS.spend_stance(p, unit, points) SPENT[#SPENT + 1] = points; return true end
+function RUSTWRATH_SOULS.broken_bonus() return is_broken and 1.35 or 1 end
+local breaker = plain_caster(63)
+local function spent(fn)
+    SPENT = {}
+    fn()
+    return #SPENT == 1 and SPENT[1] or #SPENT == 0 and "none" or "many"
+end
+local costs = {}
+for i, tail in ipairs({ "\t350\t0", "\t800\t500", "\t1000\t1000", "\t1500\t1000" }) do
+    costs[i] = spent(function() dealt(breaker, tail) end)
+end
+local bar = spent(function() NOW = NOW + 10000; spell_hit(0, breaker, foe, 100, FROST) end)
+local again = spent(function() NOW = NOW + 999; spell_hit(0, breaker, foe, 100, FROST) end)
+local later = spent(function() NOW = NOW + 1; spell_hit(0, breaker, foe, 100, FROST) end)
+local unscaled = spent(function()
+    NOW = NOW + 10000
+    tick(0, breaker, foe, 100, FROST)
+    heal(0, friend, breaker, 100, GetSpellInfo(2062))
+    spell_hit(0, breaker, foe, 100, GetSpellInfo(999))
+end)
+is_broken = true
+local on_broken = dealt(breaker, "\t1000\t1000")
+is_broken = false
+check("spells_wear_down_stance", costs[1] == 5 and costs[2] == 10 and costs[3] == 15 and costs[4] == 25
+    and bar == 5 and again == "none" and later == 5 and unscaled == "none" and on_broken == 135)
+
+local runaway = plain_caster(64)
+local alive = true
+local far = { GetGUID = function() return "Creature-90" end, IsAlive = function() return alive end }
+function runaway.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and { far } or {} end
+function runaway.GetDistance(self, unit) return 72.4 end
+local function lost(guid)
+    local told = #LOG
+    loose(runaway, 116, "\t1000\t1000", guid)
+    return table.concat(LOG, "\n", told + 1)
+end
+local ran = lost("Creature-90"):find("out of range 72", 1, true)
+alive = false
+local died = lost("Creature-90")
+check("a_lost_bolt_says_why", ran and died == "" and lost("Creature-91"):find("not there", 1, true))
+RUSTWRATH_SOULS.spend_stance, RUSTWRATH_SOULS.broken_bonus = nil, nil
 
 -- A slot follows its spell chain to the top rank known: at HELLO and when a rank is learnt.
 SPELLS[837] = { mask = 0x82, name = "Frostbolt" }

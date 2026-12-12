@@ -38,6 +38,9 @@
 //! - [`er_fx`]: the Elden Ring effects, bullets and sounds each kit action's clip cues, from the
 //!   bake in `benilla-config/combat/er_fx/` (`scripts/er_vfx/bake.py`).
 
+mod bow_motion;
+mod cast_action;
+mod cast_motion;
 mod catalyst;
 mod controls;
 mod drive;
@@ -147,6 +150,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, input::souls_input);
     live::run(world, server::follow_server_stamina);
     live::run(world, catalyst::cast_slots);
+    live::run(world, cast_action::cast_rows);
     live::run(world, ranged::ranged_stance);
     live::run(world, ranged::arrow_flight);
     live::run(world, benilla_app::souls::bolts::fly_loose_bolts);
