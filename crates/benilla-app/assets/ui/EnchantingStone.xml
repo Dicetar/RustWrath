@@ -1,0 +1,468 @@
+<Ui>
+    <!--
+        RustWrath's Enchanting Stone window: an item slot, Upgrade, and the player's bags (or worn
+        gear) to drag or click a weapon or armor piece from.
+
+        The stone (item 910015) borrows a scroll's spell, so a stock use asks for a friendly target
+        (or refuses while mounted) before anything reaches the server. The client's item use
+        (`ui_items::send_item_use`) calls `RustWrathStone_Toggle` instead; `/stone` opens it too.
+
+        The server's mod-wm-bridge (`wm_bridge_enchanting_stone.cpp`) is authoritative. It takes
+        `WMB1|type=STONE_UPGRADE|loc=BAG or EQUIP|bag=|slot=` as an addon whisper to oneself under
+        the prefix WMBRIDGE, with the client's bag and slot numbers (worn slots counted from 0), and
+        answers `WMB1|type=STONE_RESULT|ok=|message=`. The WMBridge addon speaks the same lines and
+        has a window of its own; with both here, this one is kept and that one hidden.
+
+        Written in closures that read neither `this` nor `self`, so it runs in either dialect.
+    -->
+    <Script><![CDATA[
+        local PREFIX, MARKER = "WMBRIDGE", "WMB1|"
+        local STONE = 910015
+        local COLS, SHOWN_ROWS, CELL = 8, 8, 31
+        local WIDTH = COLS * CELL + 54
+
+        -- Where the item in the slot lies: { kind = "bag", bag, slot } or { kind = "worn", id }, the
+        -- client's numbering, with the item's entry as it was when chosen.
+        local sel, picked = nil, nil
+        local pending, waited, hideTheirs = false, 0, false
+        local tab, scroll = "bags", 0
+        local render
+
+        local function link_at(pos)
+            if pos.kind == "worn" then
+                return GetInventoryItemLink("player", pos.id)
+            end
+            return GetContainerItemLink(pos.bag, pos.slot)
+        end
+
+        local function texture_at(pos)
+            if pos.kind == "worn" then
+                return GetInventoryItemTexture("player", pos.id), 1
+            end
+            local texture, count = GetContainerItemInfo(pos.bag, pos.slot)
+            return texture, count
+        end
+
+        local function entry_at(pos)
+            local link = link_at(pos)
+            return link and tonumber(link:match("item:(%d+)"))
+        end
+
+        local function same_pos(a, b)
+            return a and b and a.kind == b.kind and a.bag == b.bag and a.slot == b.slot and a.id == b.id
+        end
+
+        local function equippable(link)
+            if not link then
+                return false
+            end
+            local _, _, _, _, _, _, _, _, equipLoc = GetItemInfo(link)
+            return equipLoc ~= nil and equipLoc ~= "" and equipLoc ~= "INVTYPE_BAG"
+                and equipLoc ~= "INVTYPE_AMMO" and equipLoc ~= "INVTYPE_QUIVER"
+        end
+
+        local function set_tooltip(owner, pos)
+            GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+            if pos.kind == "worn" then
+                GameTooltip:SetInventoryItem("player", pos.id)
+            else
+                GameTooltip:SetBagItem(pos.bag, pos.slot)
+            end
+            GameTooltip:Show()
+        end
+
+        -- The frame -------------------------------------------------------------------------
+
+        local frame = CreateFrame("Frame", "RustWrathStoneFrame", UIParent)
+        frame:Hide()
+        frame:SetWidth(WIDTH)
+        frame:SetHeight(236 + SHOWN_ROWS * CELL)
+        frame:SetPoint("CENTER", UIParent, "CENTER", 0, 40)
+        frame:SetFrameStrata("DIALOG")
+        frame:SetToplevel(true)
+        frame:EnableMouse(true)
+        frame:SetMovable(true)
+        frame:SetClampedToScreen(true)
+        frame:RegisterForDrag("LeftButton")
+        frame:SetScript("OnDragStart", function() frame:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+        if RW and RW.Dress then
+            RW.Dress(frame, { name = "EnchantingStone" })
+        else
+            frame:SetBackdrop({
+                bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+                edgeFile = "Interface\\DialogFrame\\UI-DialogBox-Border",
+                tile = true, tileSize = 32, edgeSize = 32,
+                insets = { left = 11, right = 12, top = 12, bottom = 11 },
+            })
+        end
+        if UISpecialFrames then
+            table.insert(UISpecialFrames, "RustWrathStoneFrame")
+        end
+
+        local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        title:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -18)
+        title:SetText("Enchanting Stone")
+        local close = CreateFrame("Button", "RustWrathStoneFrameClose", frame, "UIPanelCloseButton")
+        close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -6, -6)
+        if RW and RW.Chrome then
+            RW.Chrome(frame, { title = title, close = close })
+        end
+        close:SetScript("OnClick", function() frame:Hide() end)
+
+        local drop = CreateFrame("Button", "RustWrathStoneDropSlot", frame)
+        drop:SetWidth(46)
+        drop:SetHeight(46)
+        drop:SetPoint("TOPLEFT", frame, "TOPLEFT", 26, -48)
+        drop:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        local dropBack = drop:CreateTexture(nil, "BACKGROUND")
+        dropBack:SetTexture("Interface\\Buttons\\UI-EmptySlot")
+        dropBack:SetWidth(80)
+        dropBack:SetHeight(80)
+        dropBack:SetPoint("CENTER", drop, "CENTER", 0, 0)
+        drop.icon = drop:CreateTexture(nil, "ARTWORK")
+        drop.icon:SetAllPoints(drop)
+        drop:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+
+        local itemName = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        itemName:SetPoint("TOPLEFT", drop, "TOPRIGHT", 14, 0)
+        itemName:SetWidth(WIDTH - 110)
+        itemName:SetHeight(30)
+        itemName:SetJustifyH("LEFT")
+        itemName:SetJustifyV("TOP")
+        local stones = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        stones:SetPoint("TOPLEFT", itemName, "BOTTOMLEFT", 0, -4)
+        stones:SetJustifyH("LEFT")
+
+        local upgrade = CreateFrame("Button", "RustWrathStoneUpgrade", frame, "UIPanelButtonTemplate")
+        upgrade:SetWidth(110)
+        upgrade:SetHeight(22)
+        upgrade:SetPoint("TOP", frame, "TOP", 0, -106)
+        upgrade:SetText("Upgrade")
+
+        local result = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        result:SetPoint("TOP", upgrade, "BOTTOM", 0, -6)
+        result:SetWidth(WIDTH - 50)
+        result:SetHeight(38)
+        result:SetJustifyH("CENTER")
+        result:SetJustifyV("TOP")
+
+        -- The bags, or the worn gear -----------------------------------------------------------
+
+        local grid = CreateFrame("Frame", nil, frame)
+        grid:SetWidth(COLS * CELL + 14)
+        grid:SetHeight(SHOWN_ROWS * CELL + 14)
+        grid:SetPoint("TOPLEFT", frame, "TOPLEFT", 20, -202)
+        if RW and RW.Dress then
+            RW.Dress(grid, { kind = "inset" })
+        end
+        local tabs = {}
+        local function make_tab(name, text, x)
+            local b = CreateFrame("Button", "RustWrathStoneTab" .. name, frame, "UIPanelButtonTemplate")
+            b:SetWidth(64)
+            b:SetHeight(20)
+            b:SetPoint("BOTTOMLEFT", grid, "TOPLEFT", x, 1)
+            b:SetText(text)
+            b:SetScript("OnClick", function()
+                tab, scroll = name, 0
+                render()
+            end)
+            tabs[name] = b
+        end
+        make_tab("bags", "Bags", 0)
+        make_tab("worn", "Worn", 66)
+        local more = frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        more:SetPoint("BOTTOMRIGHT", grid, "TOPRIGHT", -4, 5)
+
+        local function choose(pos)
+            if pending then
+                return
+            end
+            if not equippable(link_at(pos)) then
+                result:SetText("|cffff6060The stone works on weapons and armor only.|r")
+                return
+            end
+            sel = { kind = pos.kind, bag = pos.bag, slot = pos.slot, id = pos.id, entry = entry_at(pos) }
+            result:SetText("")
+            render()
+        end
+
+        local cells = {}
+        for i = 1, COLS * SHOWN_ROWS do
+            local cell = CreateFrame("Button", nil, grid)
+            local row = math.floor((i - 1) / COLS)
+            cell:SetWidth(CELL - 2)
+            cell:SetHeight(CELL - 2)
+            cell:SetPoint("TOPLEFT", grid, "TOPLEFT", 8 + (i - 1 - row * COLS) * CELL, -8 - row * CELL)
+            cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+            cell:RegisterForDrag("LeftButton")
+            local back = cell:CreateTexture(nil, "BACKGROUND")
+            back:SetTexture("Interface\\Paperdoll\\UI-Backpack-EmptySlot")
+            back:SetAllPoints(cell)
+            cell.icon = cell:CreateTexture(nil, "ARTWORK")
+            cell.icon:SetAllPoints(cell)
+            cell.count = cell:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
+            cell.count:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -2, 2)
+            cell.mark = cell:CreateTexture(nil, "OVERLAY")
+            cell.mark:SetTexture("Interface\\Buttons\\CheckButtonHilight")
+            cell.mark:SetBlendMode("ADD")
+            cell.mark:SetAllPoints(cell)
+            cell.mark:Hide()
+            cell:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+            cell:SetScript("OnClick", function()
+                if cell.pos and cell.filled then
+                    choose(cell.pos)
+                end
+            end)
+            cell:SetScript("OnDragStart", function()
+                local pos = cell.pos
+                if pos and cell.filled then
+                    if pos.kind == "worn" then
+                        PickupInventoryItem(pos.id)
+                    else
+                        PickupContainerItem(pos.bag, pos.slot)
+                    end
+                end
+            end)
+            cell:SetScript("OnEnter", function()
+                if cell.pos and cell.filled then
+                    set_tooltip(cell, cell.pos)
+                end
+            end)
+            cell:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            cells[i] = cell
+        end
+
+        local function grid_positions()
+            local list = {}
+            if tab == "worn" then
+                for id = 1, 19 do
+                    table.insert(list, { kind = "worn", id = id })
+                end
+            else
+                for bag = 0, 4 do
+                    for slot = 1, (GetContainerNumSlots(bag) or 0) do
+                        table.insert(list, { kind = "bag", bag = bag, slot = slot })
+                    end
+                end
+            end
+            return list
+        end
+
+        local function max_scroll(n)
+            return math.max(0, math.ceil(n / COLS) - SHOWN_ROWS)
+        end
+
+        grid:EnableMouseWheel(true)
+        grid:SetScript("OnMouseWheel", function(_, delta)
+            scroll = math.min(math.max(scroll - (delta or arg1), 0), max_scroll(table.getn(grid_positions())))
+            render()
+        end)
+
+        -- Stones in the bags, counted slot by slot so the window needs no item cache.
+        local function stone_count()
+            local total = 0
+            for bag = 0, 4 do
+                for slot = 1, (GetContainerNumSlots(bag) or 0) do
+                    if entry_at({ kind = "bag", bag = bag, slot = slot }) == STONE then
+                        local _, count = GetContainerItemInfo(bag, slot)
+                        total = total + (count or 1)
+                    end
+                end
+            end
+            return total
+        end
+
+        render = function()
+            local have = stone_count()
+            stones:SetText("Stones in your bags: |cffffffff" .. have .. "|r")
+            if sel then
+                drop.icon:SetTexture((texture_at(sel)))
+                local link = link_at(sel)
+                itemName:SetText(link and link:gsub("|H.-|h(.-)|h", "%1") or "")
+            else
+                drop.icon:SetTexture(nil)
+                itemName:SetText("|cff9d9d9dDrag a weapon or armor piece here, or click it below.|r")
+            end
+            if sel and have > 0 and not pending then
+                upgrade:Enable()
+            else
+                upgrade:Disable()
+            end
+
+            local list = grid_positions()
+            local n = table.getn(list)
+            scroll = math.min(scroll, max_scroll(n))
+            for i = 1, COLS * SHOWN_ROWS do
+                local cell, pos = cells[i], list[scroll * COLS + i]
+                cell.pos = pos
+                if pos then
+                    local texture, count = texture_at(pos)
+                    cell.filled = texture ~= nil
+                    cell.icon:SetTexture(texture)
+                    local usable = texture and equippable(link_at(pos))
+                    cell.icon:SetDesaturated(texture and not usable or false)
+                    cell.icon:SetAlpha(usable and 1 or 0.45)
+                    cell.count:SetText((count and count > 1) and count or "")
+                    if same_pos(pos, sel) then
+                        cell.mark:Show()
+                    else
+                        cell.mark:Hide()
+                    end
+                    cell:Show()
+                else
+                    cell.filled = false
+                    cell:Hide()
+                end
+            end
+            more:SetText(max_scroll(n) > 0 and "Scroll for more" or "")
+            if tab == "bags" then
+                tabs.bags:LockHighlight()
+                tabs.worn:UnlockHighlight()
+            else
+                tabs.worn:LockHighlight()
+                tabs.bags:UnlockHighlight()
+            end
+        end
+
+        -- Choosing by drag: the position the last pickup took the cursor's item from. The pickup
+        -- goes back where it was.
+        local function take_cursor()
+            if not CursorHasItem() then
+                return false
+            end
+            local kind, id = GetCursorInfo()
+            local pos = picked
+            ClearCursor()
+            if kind ~= "item" or not pos or entry_at(pos) ~= id then
+                result:SetText("|cffff6060Drag an item from your bags or your character.|r")
+                return true
+            end
+            choose(pos)
+            return true
+        end
+
+        if hooksecurefunc then
+            hooksecurefunc("PickupContainerItem", function(bag, slot)
+                picked = { kind = "bag", bag = bag, slot = slot }
+            end)
+            hooksecurefunc("PickupInventoryItem", function(id)
+                picked = { kind = "worn", id = id }
+            end)
+        end
+
+        drop:SetScript("OnReceiveDrag", function() take_cursor() end)
+        drop:SetScript("OnClick", function(_, button)
+            if take_cursor() then
+                return
+            end
+            if (button or arg1) == "RightButton" and not pending then
+                sel = nil
+                result:SetText("")
+                render()
+            end
+        end)
+        drop:SetScript("OnEnter", function()
+            if sel then
+                set_tooltip(drop, sel)
+            end
+        end)
+        drop:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+        -- The server link ---------------------------------------------------------------------
+
+        upgrade:SetScript("OnClick", function()
+            if not sel or pending then
+                return
+            end
+            local where
+            if sel.kind == "worn" then
+                where = "loc=EQUIP|bag=0|slot=" .. (sel.id - 1)
+            else
+                where = "loc=BAG|bag=" .. sel.bag .. "|slot=" .. sel.slot
+            end
+            pending, waited = true, 0
+            result:SetText("|cff9d9d9dUpgrading...|r")
+            render()
+            SendAddonMessage(PREFIX, MARKER .. "type=STONE_UPGRADE|" .. where .. "|entry=" .. STONE,
+                "WHISPER", UnitName("player"))
+        end)
+
+        local listener = CreateFrame("Frame")
+        listener:RegisterEvent("CHAT_MSG_ADDON")
+        listener:RegisterEvent("BAG_UPDATE")
+        listener:RegisterEvent("UNIT_INVENTORY_CHANGED")
+        listener:SetScript("OnEvent", function(_, ev, prefix, msg)
+            ev = ev or event
+            if ev ~= "CHAT_MSG_ADDON" then
+                if frame:IsShown() then
+                    -- A moved item leaves the slot rather than stand for what replaced it.
+                    if sel and not pending and entry_at(sel) ~= sel.entry then
+                        sel = nil
+                    end
+                    render()
+                end
+                return
+            end
+            prefix = prefix or arg1
+            msg = msg or arg2
+            if prefix ~= PREFIX or type(msg) ~= "string" or msg:sub(1, 5) ~= MARKER then
+                return
+            end
+            local verb = msg:match("|type=([^|]*)")
+            if verb == "STONE_OPEN" then
+                hideTheirs = true
+                frame:Show()
+            elseif verb == "STONE_RESULT" then
+                hideTheirs = true
+                pending = false
+                local color = msg:match("|ok=([^|]*)") == "1" and "|cff66ff66" or "|cffff6060"
+                result:SetText(color .. (msg:match("|message=([^|]*)") or "Done.") .. "|r")
+                if frame:IsShown() then
+                    render()
+                end
+            end
+        end)
+        -- The WMBridge addon opens its own window from the same line, before or after this listener.
+        listener:SetScript("OnUpdate", function()
+            if hideTheirs then
+                hideTheirs = false
+                if WMEnchantingStoneFrame then
+                    WMEnchantingStoneFrame:Hide()
+                end
+            end
+        end)
+
+        -- A server that never answers does not lock the window.
+        frame:SetScript("OnUpdate", function(_, elapsed)
+            if pending then
+                waited = waited + (elapsed or arg1 or 0)
+                if waited > 5 then
+                    pending = false
+                    result:SetText("|cffff6060The server did not answer.|r")
+                    render()
+                end
+            end
+        end)
+        frame:SetScript("OnShow", function()
+            result:SetText("")
+            render()
+        end)
+        frame:SetScript("OnHide", function()
+            sel, pending = nil, false
+        end)
+
+        function RustWrathStone_Toggle()
+            if frame:IsShown() then
+                frame:Hide()
+            else
+                frame:Show()
+            end
+        end
+
+        SLASH_RUSTWRATHSTONE1 = "/stone"
+        SlashCmdList["RUSTWRATHSTONE"] = function()
+            RustWrathStone_Toggle()
+        end
+    ]]></Script>
+</Ui>

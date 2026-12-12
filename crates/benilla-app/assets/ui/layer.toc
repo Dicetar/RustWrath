@@ -41,6 +41,8 @@ RwCharacter.xml
 RwPetBar.xml
 # RustWrath's Enchant Bottle panel, opened by the bottle item and `/bottle`.
 EnchantBottle.xml
+# RustWrath's Enchanting Stone window, opened by the stone (item 910015) and `/stone`.
+EnchantingStone.xml
 # RustWrath's experimental alchemy window, opened by `/alch` and `.alch`.
 Alchemy.xml
 # RustWrath's test crate window, opened by a test crate item and `.testkit`.
