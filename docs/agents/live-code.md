@@ -24,7 +24,7 @@ from before.
 | Fix a Lua native or library function (`benilla-lua`, `benilla-mlua`, UI natives) | Edit the body; it takes effect at the next `/reload` (the VM keeps the pointers it registered). Say "needs /reload" in the commit. |
 | Change Lua, XML or an addon | `/reload`, as always. |
 | Add a new source file (module) | Patches: dx adds the file to its watch list. |
-| Add a `static`, `LazyLock` or `thread_local!` | Use the live store instead. A static the running exe does not have lives in each patch's own image, so it starts over at every later patch of its crate. |
+| Keep state in a `static`, `LazyLock` or `thread_local!`, new or old | Use the live store, or a `LiveShared` (`benilla_world::live_shared`) connected in `live::share_tables`. A patch rebuilds the changed crates and every crate above them, and each static of a rebuilt crate starts over at its initial value in the patch's own image. That empties a plain table at every patch; a cache that refills itself is fine. |
 | Fix data derived before the patch (templates, spell catalog) | Put the deriver in `live_code::Rederive`; it re-runs on the frame after a patch. |
 
 ## Still a restart

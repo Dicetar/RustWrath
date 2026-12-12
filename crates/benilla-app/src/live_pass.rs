@@ -11,7 +11,8 @@
 //! Pick the pass by what the system must see and who must see it:
 //!
 //! - [`feed_pass`]: in [`UiFeed`], after this frame's packets are applied and before the UI tick.
-//!   A push the Lua must see this frame (a new event, a new store a native reads).
+//!   A push the Lua must see this frame (a new event, a new store a native reads). It also runs
+//!   [`live::share_tables`], which keeps the process-wide tables through a patch.
 //! - [`before_control_pass`]: in the world's input stage, before the player controller reads the
 //!   aim, the camera rig and the movement queue. In world only.
 //! - [`after_control_pass`]: right after the controller moved the player. In world only.
@@ -30,7 +31,6 @@
 use benilla_world::schedule::WorldStage;
 use bevy::prelude::*;
 
-#[allow(unused_imports)]
 use crate::live;
 use crate::player::PlayerControlSet;
 use crate::ui_script::{UiDrain, UiFeed};
@@ -57,7 +57,8 @@ pub(crate) fn add_passes(app: &mut App) {
 
 /// Pushes the UI tick must see this frame. One `live::run(world, system);` line per system.
 pub(crate) fn feed_pass(world: &mut World) {
-    let _ = world;
+    // First, so the frame after a patch has the tables again.
+    live::share_tables(world);
 }
 
 /// Before the player controller, in world.
