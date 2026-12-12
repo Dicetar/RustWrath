@@ -239,6 +239,67 @@ msg("SHOT\t777\t1000\t0\t1")
 land()
 assert(CASTS[n + 6].damage == 680, "the script's crit: " .. tostring(CASTS[n + 6].damage))
 FIELDS[6 + 0x8E + 0x372] = 0
+-- A bow's Arts (ART): paid in mana, their shots hit by the Art's own numbers. Mighty Shot is one
+-- shot; Barrage is several, faster than the weapon's pace; "end" gives up what is left.
+do
+    local MANA = 100
+    RUSTWRATH_WEAPON_SKILLS = { skill_cost = function() return 40 end,
+        spend_mana = function()
+            if MANA < 40 then return 40, false end
+            MANA = MANA - 40
+            return 40, true
+        end }
+    local stance = {}
+    local spend = RUSTWRATH_SOULS.spend_stance
+    RUSTWRATH_SOULS.spend_stance = function(_, _, points) stance[#stance + 1] = points end
+    local at = #CASTS
+    NOW = NOW + 5000
+    SENT = {}
+    msg("ART\tmighty")
+    assert(SENT[#SENT] == "SKILL\t9001\tOK\t0" and MANA == 60, "Mighty Shot is paid: " .. tostring(SENT[#SENT]))
+    msg("SHOT\t777\t1000\t0\t1")
+    land()
+    local mighty = CASTS[at + 1].damage
+    assert(mighty == math.floor(200 * 1.7 * RUSTWRATH_SOULS.ARTS.mighty.damage + 0.5), "its damage: " .. mighty)
+    NOW = NOW + 5000
+    msg("SHOT\t777\t1000\t0\t1")
+    land()
+    assert(CASTS[at + 2].damage == 340, "the next shot is an ordinary one")
+    assert(stance[1] > 3 * stance[2], "it wears the stance down: " .. stance[1])
+    NOW = NOW + 5000
+    msg("ART\tbarrage")
+    local volley = RUSTWRATH_SOULS.ARTS.barrage
+    for _ = 1, volley.shots + 1 do
+        NOW = NOW + 330
+        msg("LOOSE\t800\t" .. NOW)
+        msg("ARROW\t777\t0\t" .. NOW)
+    end
+    assert(#CASTS == at + 2 + volley.shots, "Barrage outruns the pace for its own shots alone: " .. #CASTS - at - 2)
+    assert(CASTS[#CASTS].damage == math.floor(200 * volley.damage + 0.5), "each a share of the roll")
+    SENT = {}
+    msg("ART\tmighty")
+    assert(SENT[#SENT] == "SKILL\t9001\tNO\tmana", "no mana, no Art: " .. tostring(SENT[#SENT]))
+    MANA = 100
+    msg("ART\tmighty")
+    msg("ART\tend")
+    NOW = NOW + 5000
+    -- Loosed right at the full draw: a perfect release.
+    msg("SHOT\t777\t1000\t0\t1\t90\t120\t1")
+    land()
+    assert(CASTS[#CASTS].damage == math.floor(340 * 1.15 + 0.5), "perfect, and the Art given up: " .. CASTS[#CASTS].damage)
+    NOW = NOW + 5000
+    msg("LOOSE\t900\t5\t1")
+    msg("ARROW\t777\t0\t5")
+    assert(CASTS[#CASTS].damage == 270, "no perfect release short of a full draw: " .. CASTS[#CASTS].damage)
+    SLOTS[17] = weapon(19)
+    SENT = {}
+    msg("ART\tmighty")
+    assert(SENT[#SENT] == "SKILL\t9001\tNO\tweapon", "a wand has no bow's Art")
+    SLOTS[17] = weapon(2)
+    RUSTWRATH_SOULS.spend_stance = spend
+    RUSTWRATH_WEAPON_SKILLS = nil
+    while #CASTS > at do table.remove(CASTS) end -- keeps the indices below
+end
 -- A wand's bolt lands as the wand's own roll in the wand's own school: no shot spell, no draw.
 local SCHOOLS = {}
 player.DealDamage = function(_, _, damage, _, school)

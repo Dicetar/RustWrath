@@ -600,14 +600,14 @@ check("spells_wear_down_stance", costs[1] == 5 and costs[2] == 10 and costs[3] =
 local runaway = plain_caster(64)
 local alive = true
 local far = { GetGUID = function() return "Creature-90" end, IsAlive = function() return alive end }
-function runaway.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and { far } or {} end
-function runaway.GetDistance(self, unit) return 72.4 end
+function runaway.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and range >= 172 and { far } or {} end
+function runaway.GetDistance(self, unit) return 172.4 end
 local function lost(guid)
     local told = #LOG
     loose(runaway, 116, "\t1000\t1000", guid)
     return table.concat(LOG, "\n", told + 1)
 end
-local ran = lost("Creature-90"):find("out of range 72", 1, true)
+local ran = lost("Creature-90"):find("out of range 172", 1, true)
 alive = false
 local died = lost("Creature-90")
 check("a_lost_bolt_says_why", ran and died == "" and lost("Creature-91"):find("not there", 1, true))
@@ -662,6 +662,54 @@ local first_hit = spell_hit(0, rapid, foe, 100, FROST)
 NOW = NOW + 900
 local second_hit = spell_hit(0, rapid, foe, 100, FROST)
 check("bolts_in_the_air_keep_their_own_share", first_hit == 50 and second_hit == 150)
+
+-- A critter is in nobody's list of enemies, yet a bolt takes it (seen live, 2026-12-12: paid for at
+-- 16 yards, nothing landed).
+local hunter = plain_caster(68)
+local rabbit = { GetGUID = function() return "Creature-91" end, IsAlive = function() return true end }
+function hunter.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and { rabbit } or {} end
+loose(hunter, 116, "\t1000\t1000", "Creature-91")
+check("a_bolt_takes_a_critter", #hunter._casts == 1 and hunter._casts[1].target == rabbit)
+
+-- Terra Magica: a sigil under the caster, paid in mana; spells cast from on it hit harder.
+do
+    local mana, objects, replies = 100, {}, {}
+    RUSTWRATH_WEAPON_SKILLS = { spend_mana = function()
+        if mana < 40 then return 40, false end
+        mana = mana - 40
+        return 40, true
+    end }
+    RUSTWRATH_SOULS.skill_api = { send = function(_, text) replies[#replies + 1] = text end }
+    local sage = player(70, { gear = { [MAIN] = item(100, 2, 10, 5070) }, spells = { [133] = true } })
+    local x, map = 10, 1
+    function sage.GetX() return x end
+    function sage.GetY() return 0 end
+    function sage.GetZ() return 0 end
+    function sage.GetMapId() return map end
+    function sage.SummonGameObject(_, entry)
+        local object = { entry = entry, RemoveFromWorld = function(self) self.gone = true end }
+        objects[#objects + 1] = object
+        return object
+    end
+    local plain = hit(0, sage, {}, 1000, info(133))
+    addon(30, sage, 7, "RWCAST", "SIGIL", sage)
+    local inside = hit(0, sage, {}, 1000, info(133))
+    x = 10 + C.K.SIGIL_YARDS + 1
+    local outside = hit(0, sage, {}, 1000, info(133))
+    x = 10
+    check("a_sigil_strengthens_spells_cast_on_it", #objects == 1 and replies[1] == "SKILL\t9003\tOK\t0"
+        and math.abs(inside / plain - 1.25) < 0.01 and outside == plain)
+    addon(30, sage, 7, "RWCAST", "SIGIL", sage)
+    local moved = #objects == 2 and objects[1].gone == true
+    addon(30, sage, 7, "RWCAST", "SIGIL", sage)
+    check("a_sigil_moves_and_is_paid_for", moved and #objects == 2 and replies[3] == "SKILL\t9003\tNO\tmana")
+    NOW = NOW + C.K.SIGIL_MS + 1
+    check("a_sigil_fades", hit(0, sage, {}, 1000, info(133)) == plain)
+    local swordsman = player(71, { gear = { [MAIN] = item(300, 2, 7, 5071) } })
+    addon(30, swordsman, 7, "RWCAST", "SIGIL", swordsman)
+    check("no_sigil_without_a_catalyst", replies[4] == "SKILL\t9003\tNO\tweapon" and #objects == 2)
+    RUSTWRATH_WEAPON_SKILLS, RUSTWRATH_SOULS.skill_api = nil, nil
+end
 
 -- Reach: the core range-checks even a landing cast, so a hidden aura triples the range round it.
 SPELLS[C.K.REACH_SPELL] = { name = "Catalyst Reach" }

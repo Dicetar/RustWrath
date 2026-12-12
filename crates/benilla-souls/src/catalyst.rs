@@ -43,7 +43,7 @@ use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
 use super::cast_action::{self, Cast, Mode, Stage, Step};
-use super::cast_motion::{motion_for, PEBBLE};
+use super::cast_motion::{motion_for, BLESSING, PEBBLE};
 use super::input::KeyRead;
 use super::server::SoulsLink;
 use super::targets::{attackable, Units};
@@ -91,6 +91,16 @@ const MAX_SLOTS: u8 = 10;
 const GROUND_REACH_YARDS: f32 = 135.0;
 /// Whether the heavy is held this frame ([`super::input`] writes it).
 pub(super) const HEAVY_HELD: &str = "souls.cast.heavy_held";
+/// Live-store name of the press of the cast whose button came up (`f32`): pressed again before it
+/// leaves, the button is the next cast's.
+const LET_GO: &str = "souls.cast.let_go";
+/// Live-store name of a press of the skill key for the sigil ([`super::bow_art::SIGIL`], `bool`).
+const SIGIL_PRESS: &str = "souls.cast.sigil_press";
+/// Live-store name of whether the running cast has a unit to home on (`bool`), for the reticle.
+const HOMES: &str = "souls.cast.homes";
+/// A cast's start plays this many times its clip's speed (`[live]` `cast_start_speed`): at the
+/// clip's own a first tap left 1.2 to 2.3 s after the press.
+const START_SPEED: f32 = 1.35;
 /// The counter of the tokens of bolts aimed at a unit (no arrow flight of their own).
 const AIMED_COUNT: &str = "souls.cast.aimed_count";
 /// The tokens of bolts aimed at a unit, clear of the arrow tokens (`bolts::ARROW_TOKEN_BASE`).
@@ -542,6 +552,29 @@ pub(super) fn wants_cast() -> bool {
     wants(&slots, benilla_app::live::var(IN_HAND, false))
 }
 
+/// Whether a catalyst is in hand (last frame's).
+pub(super) fn wielded() -> bool {
+    benilla_app::live::var(IN_HAND, false)
+}
+
+/// The skill key asks for the sigil.
+pub(super) fn ask_sigil() {
+    benilla_app::live::set_var(SIGIL_PRESS, true);
+}
+
+/// The running cast for the reticle: how full it is, what it is worth let go now, and whether it
+/// has a unit to home on.
+pub(super) fn charge(now: f32) -> Option<(f32, cast_action::Fill, bool)> {
+    let (part, fill) = cast_action::current().charge(now)?;
+    Some((part, fill, benilla_app::live::var(HOMES, false)))
+}
+
+/// Whether the button of the cast pressed at `pressed` is still held: `down` is the button now,
+/// `let_go` the press of the last cast it was let go on.
+fn holds(down: bool, let_go: f32, pressed: f32) -> bool {
+    down && let_go != pressed
+}
+
 /// Whether the heavy's cast has begun and not left the hand. A wand's shot and a cast from the bar
 /// are not it.
 fn winds(cast: &Cast) -> bool {
@@ -825,6 +858,21 @@ pub(super) fn cast_slots(
         }
     }
 
+    // The sigil: the server lays it and takes its price; here is the motion.
+    if with_var::<bool, _>(SIGIL_PRESS, std::mem::take) && catalyst && !ends {
+        say("SIGIL".to_owned());
+        cast = cast_action::begin(
+            &BLESSING,
+            Mode::Instant,
+            super::bow_art::SIGIL,
+            0.0,
+            1.0,
+            Some(&cast),
+            now,
+        );
+        info!("souls cast: a sigil is laid");
+    }
+
     let cam = camera.single().ok();
     'press: {
         let slots = var(SLOTS, Slots::default());
@@ -979,16 +1027,21 @@ pub(super) fn cast_slots(
             loosed.unwrap_or_else(|| mode_of(false, cast_ms, channel_spell)),
             spell_id,
             cast_ms as f32 / 1000.0,
-            config.live_number("cast_start_speed", 1.0),
+            config.live_number("cast_start_speed", START_SPEED) * super::bow_art::start_boost(now),
             Some(&cast),
             now,
         );
         cast.stock = loosed.is_none();
+        set_var(HOMES, matches!(choice, Target::Unit(_)));
     }
 
     // The body's cast goes on, and says when the spell leaves.
+    let down = var(HEAVY_HELD, false);
+    if !down && cast.mode == Mode::Tap && var(LET_GO, f32::NEG_INFINITY) != cast.pressed {
+        set_var(LET_GO, cast.pressed);
+    }
     let held = match cast.mode {
-        Mode::Tap => var(HEAVY_HELD, false),
+        Mode::Tap => holds(down, var(LET_GO, f32::NEG_INFINITY), cast.pressed),
         Mode::Wand => var(WAND_HELD, false),
         Mode::Channel => channel == cast.spell || !cast.seen,
         Mode::Whole | Mode::Instant => false,
@@ -1078,6 +1131,7 @@ pub(super) fn cast_slots(
                     let flight = feet.distance(player.pos) / speed.max(1.0);
                     bolts::await_spell_bolt_go(entity, spell, now + flight);
                     say(hit_line(token, bolt_cast.guid, flight));
+                    super::ranged::mark_hit(now + flight);
                 }
                 (Goes::Friend, _) => {
                     // A friend gone meanwhile leaves it to the caster.
@@ -1089,6 +1143,9 @@ pub(super) fn cast_slots(
                     say(format!("LAND\t{token}\t{x:.2}\t{y:.2}\t{z:.2}"));
                 }
                 _ => {}
+            }
+            if f32::from(share) == cast_action::PERFECT_SHARE * 1000.0 {
+                super::bow_art::mark_perfect(now);
             }
             info!("souls cast: spell {spell} left: {to:?}, share {share}, held {hold}");
         }

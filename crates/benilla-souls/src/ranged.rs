@@ -101,6 +101,9 @@
 //!   a wand's launch (`bolts::fly_wand_bolt`). [`crosshair`] shows the draw: its ticks close in
 //!   as the draw fills, turn gold at 0.8 of a draw (the roll itself) and bright at a full one,
 //!   from the hip too; and it marks a hit with a cross, red for the head ([`HitMark`]).
+//! - **Arts** (owner, 2026-12-12; [`super::bow_art`]): the weapon skill's key draws a Mighty Shot or
+//!   looses a Barrage. Both are draws of the cycle above: the one is let go for the player once it
+//!   is full, the other begins its next draw itself until its arrows are out. A roll ends them.
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -108,6 +111,7 @@
 //! up (the dodge still rolls); [`super::input`] reads [`SoulsState::ranged`].
 
 use benilla_assets::ModelAnimations;
+use benilla_combat_core::ActionKind;
 use benilla_world::view::WorldCamera;
 use bevy::camera::primitives::Aabb;
 use bevy::math::{Affine3A, Vec3A};
@@ -299,6 +303,10 @@ const SIGHT_LEG_STEPS: usize = 4;
 const RELEASE_GUESS_SECONDS: f32 = 0.12;
 /// Live-store name of the last hit to mark ([`HitMark`]).
 const HIT_MARK: &str = "souls.hit_mark";
+/// Live-store name of when the homing shots and spells in the air arrive (`Vec<f32>`, seconds).
+const HIT_MARKS: &str = "souls.hit_marks";
+/// A perfect release is marked on the reticle for this long, seconds.
+const PERFECT_MARK_SECONDS: f32 = 0.3;
 /// The reticle's ticks: the gap from the centre and their length, degrees of view.
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
@@ -549,9 +557,21 @@ fn headshot(origin: Vec3, dir: Vec3, feet: Vec3, top: Vec3) -> bool {
         && (to - dir * along).length() <= (height * HEAD_RADIUS).max(HEAD_RADIUS_FLOOR_YARDS)
 }
 
+/// When `draw` is whole: the clip run out and the full draw reached. `None` while the clip plays.
+fn whole_at(draw: &BowDraw) -> Option<f32> {
+    draw.ready.map(|ready| ready.max(draw.full_at))
+}
+
+/// Whether `draw` let go at `t` is a perfect release. One let go before it was whole only waited
+/// for its clip.
+fn perfect_at(draw: &BowDraw, t: f32) -> bool {
+    !draw.let_go && whole_at(draw).is_some_and(|whole| super::bow_art::perfect(t, whole))
+}
+
 /// Give up a shot's cycle wherever it is: the state cleared (so the next press draws), the
 /// pose let go and the arrow off the string.
 fn end_draw(commands: &mut Commands, entity: Entity, now: f32) {
+    super::bow_art::clear();
     benilla_app::live::set_var(DRAW, BowDraw::default());
     super::catalyst::wand_drop(now);
     super::bow_motion::with(|bow| bow.give_up(now));
@@ -950,6 +970,54 @@ fn reticle_spread(progress: Option<f32>) -> f32 {
     })
 }
 
+/// A homing shot or spell arrives at `at`: marked on the reticle then.
+pub(super) fn mark_hit(at: f32) {
+    benilla_app::live::with_var::<Vec<f32>, _>(HIT_MARKS, |marks| {
+        marks.push(at);
+        if marks.len() > 16 {
+            marks.remove(0);
+        }
+    });
+}
+
+/// Whether one of the `marks` shows at `t`; the ones past are dropped.
+fn hit_shows(marks: &mut Vec<f32>, t: f32) -> bool {
+    marks.retain(|at| t < at + HIT_MARK_SECONDS);
+    marks.iter().any(|&at| at <= t)
+}
+
+/// The reticle's four ticks, `spread` times their gap at a full draw from the centre, and its dot.
+fn draw_reticle(
+    gizmos: &mut Gizmos,
+    centre: Vec3,
+    axes: [Vec3; 2],
+    spread: f32,
+    ticks: Color,
+    dot: Color,
+) {
+    let gap = RETICLE_YARDS * RETICLE_GAP_DEGREES.to_radians().tan();
+    let tick = RETICLE_YARDS * RETICLE_TICK_DEGREES.to_radians().tan();
+    for axis in axes {
+        for side in [1.0, -1.0] {
+            let from = centre + axis * (side * gap * spread);
+            gizmos.line(from, from + axis * (side * tick), ticks);
+        }
+        // The dot: a short stroke each way through the centre.
+        gizmos.line(
+            centre - axis * (gap * 0.12),
+            centre + axis * (gap * 0.12),
+            dot,
+        );
+    }
+}
+
+/// The reticle's colours: red on an enemy, green while a release is a perfect one, gold once it is
+/// whole.
+const ON_TARGET: Color = Color::srgb(1.0, 0.25, 0.2);
+const PERFECT: Color = Color::srgb(0.5, 1.0, 0.55);
+const WHOLE: Color = Color::srgb(1.0, 0.8, 0.3);
+const PLAIN: Color = Color::srgba(1.0, 1.0, 1.0, 0.85);
+
 /// Whether a shot's cycle runs (its draw or its recovery): the drive turns the body to the
 /// shot while it does.
 pub(super) fn drawing() -> bool {
@@ -997,6 +1065,10 @@ pub(super) fn aim_bodies(
 /// the roll itself ([`BASE_DRAW`]) and bright at a full one. A hit is marked with a cross for a
 /// moment, red for the head ([`HitMark`]). Gizmo lines just in front of the camera (the
 /// `crosshair` `[live]` switch turns it off).
+///
+/// A catalyst's spell has it too (owner, 2026-12-12), while it is cast: the ticks close in over the
+/// cast time, green while letting go is a perfect release, gold past it, orange once it goes
+/// charged, and the dot is red with a unit for it to home on.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn crosshair(
     time: Res<Time>,
@@ -1022,7 +1094,7 @@ pub(super) fn crosshair(
 ) {
     if !souls_on(&view)
         || !config.features.ranged
-        || !souls.ranged
+        || !(souls.ranged || super::catalyst::wielded())
         || !config.live_flag("crosshair", true)
     {
         return;
@@ -1036,11 +1108,13 @@ pub(super) fn crosshair(
     let (right, up) = (*cam.right(), *cam.up());
     // A hit: a cross through the centre, whatever else is drawn.
     let mark = benilla_app::live::var(HIT_MARK, HitMark::default());
-    if mark
+    let arrived = !benilla_app::live::var(HIT_MARKS, Vec::<f32>::new()).is_empty()
+        && benilla_app::live::with_var::<Vec<f32>, _>(HIT_MARKS, |marks| hit_shows(marks, t));
+    let struck = mark
         .at
-        .is_some_and(|at| (at..at + HIT_MARK_SECONDS).contains(&t))
-    {
-        let colour = if mark.head {
+        .is_some_and(|at| (at..at + HIT_MARK_SECONDS).contains(&t));
+    if struck || arrived {
+        let colour = if struck && mark.head {
             Color::srgb(1.0, 0.25, 0.2)
         } else {
             Color::WHITE
@@ -1054,6 +1128,32 @@ pub(super) fn crosshair(
             gizmos.line(centre + arm * 0.35, centre + arm, colour);
             gizmos.line(centre - arm * 0.35, centre - arm, colour);
         }
+    }
+    // A perfect release: a green diamond that opens from the reticle.
+    let perfect = super::bow_art::since_perfect(t) / PERFECT_MARK_SECONDS;
+    if (0.0..1.0).contains(&perfect) {
+        let reach = RETICLE_YARDS * RETICLE_TICK_DEGREES.to_radians().tan() * (1.0 + 2.0 * perfect);
+        let colour = PERFECT.with_alpha(1.0 - perfect);
+        let points = [right, up, -right, -up].map(|axis| centre + axis * reach);
+        for i in 0..4 {
+            gizmos.line(points[i], points[(i + 1) % 4], colour);
+        }
+    }
+    if let Some((part, fill, homes)) = super::catalyst::charge(t) {
+        use super::cast_action::Fill;
+        let ticks = match fill {
+            Fill::Building => PLAIN,
+            Fill::Perfect => PERFECT,
+            Fill::Whole => WHOLE,
+            Fill::Charged => Color::srgb(1.0, 0.5, 0.15),
+        };
+        let dot = if homes { ON_TARGET } else { ticks };
+        let spread = reticle_spread(Some(part));
+        draw_reticle(&mut gizmos, centre, [right, up], spread, ticks, dot);
+        return;
+    }
+    if !souls.ranged {
+        return;
     }
     let aiming = crosshair_aims(&souls, &er);
     let progress = draw_now(t);
@@ -1133,27 +1233,18 @@ pub(super) fn crosshair(
             })
         })
     };
+    let draw = benilla_app::live::var(DRAW, BowDraw::default());
+    let perfect = super::bow_art::current().id == 0 && perfect_at(&draw, t);
     let colour = match progress {
-        _ if on_target => Color::srgb(1.0, 0.25, 0.2),
+        _ if perfect => PERFECT,
+        _ if on_target => ON_TARGET,
         Some(progress) if progress >= 1.0 => Color::srgb(1.0, 0.95, 0.55),
-        Some(progress) if progress >= BASE_DRAW => Color::srgb(1.0, 0.8, 0.3),
-        _ => Color::srgba(1.0, 1.0, 1.0, 0.85),
+        Some(progress) if progress >= BASE_DRAW => WHOLE,
+        _ => PLAIN,
     };
-    let gap = RETICLE_YARDS * RETICLE_GAP_DEGREES.to_radians().tan();
-    let spread = gap * reticle_spread(progress);
-    let tick = RETICLE_YARDS * RETICLE_TICK_DEGREES.to_radians().tan();
-    for axis in [right, up] {
-        for side in [1.0, -1.0] {
-            let from = centre + axis * (side * spread);
-            gizmos.line(from, from + axis * (side * tick), colour);
-        }
-        // The dot: a short stroke each way through the centre.
-        gizmos.line(
-            centre - axis * (gap * 0.12),
-            centre + axis * (gap * 0.12),
-            colour,
-        );
-    }
+    let dot = if on_target { ON_TARGET } else { colour };
+    let spread = reticle_spread(progress);
+    draw_reticle(&mut gizmos, centre, [right, up], spread, colour, dot);
 }
 
 /// The spell that shoots `ranged` (its `(class, subclass)`) for a character of `class`, or `None`
@@ -1277,6 +1368,7 @@ pub(super) fn ranged_stance(
     let Some(spell) = spell.filter(|_| souls.ranged) else {
         bolts::pace_draw(None, 1.0);
         bolts::pace_wand(None, 1.0);
+        super::bow_art::clear();
         return;
     };
     // The dead and the ghosts shoot nothing, and a draw held at the death is given up: its
@@ -1329,6 +1421,9 @@ pub(super) fn ranged_stance(
     let mut drawn: Option<f32> = None;
     // How long after the release the fire clip lets the arrow go, seconds, when that is known.
     let mut release_in: Option<f32> = None;
+    // The Art the shot is of (0 none), and whether it left right at its full draw.
+    let mut loosed_art = 0;
+    let mut perfect = false;
     let cycle = benilla_app::live::var(DRAW, BowDraw::default());
     if !scripted {
         bolts::pace_draw(None, 1.0);
@@ -1346,12 +1441,23 @@ pub(super) fn ranged_stance(
             .player_visible_item_entry(RANGED_SLOT)
             .and_then(|entry| items.template(entry, 0, Ask::Read))
             .map(|template| template.delay_ms);
-        let rate = shot_rate(
+        let own_rate = shot_rate(
             delay_ms,
             store.0.unit_ranged_attack_time(),
             config.live_number("shot_haste_share", 1.0),
         );
+        // A Barrage's draws, and one out of a roll, run faster from their start to their recovery.
+        let boost = if wand {
+            1.0
+        } else {
+            super::bow_art::boost_now()
+        };
+        let rate = own_rate * boost;
         bolts::pace_draw(Some(entity), rate);
+        let offered = super::bow_art::art_of(wielded.ranged, delay_ms);
+        super::bow_art::offer(offered);
+        let skill_key = config.live_key("skill", super::config::SKILL_KEY);
+        let skill_press = offered != 0 && input.key_just_pressed(skill_key);
         // A bow with Elden Ring's clips in the bake shows those.
         let er_bow = (wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW))
             && config.features.retarget
@@ -1367,13 +1473,29 @@ pub(super) fn ranged_stance(
             })
         };
         // A kit action (the roll) took the body. A cast's recovery gives it back from its next-cast
-        // frame.
+        // frame, a roll's from the frame a swing may follow on.
+        let mut rolled_out = false;
         let acting = current_kit(&kit, &profiles)
             .and_then(|kit| super::running_action(kit, &playback))
-            .is_some_and(|(_, action, _)| {
+            .is_some_and(|(_, action, frame)| {
+                if action.kind == ActionKind::Dodge {
+                    rolled_out = action.cancel.light.is_some_and(|from| frame >= from);
+                    return !rolled_out;
+                }
                 !super::cast_action::is_cast_row(&action.name)
                     || !super::cast_action::current().open(t)
             });
+        // An Art the server refused, or a roll took: no more of its shots.
+        let art = super::bow_art::current();
+        if art.refused || (art.id != 0 && acting) {
+            if !art.refused {
+                link.art("end");
+            }
+            end_draw(&mut commands, entity, t);
+            return;
+        }
+        // A Barrage's next arrow, its last one loosed.
+        let volley = art.id == super::bow_art::BARRAGE && cycle.since.is_none() && !wand;
         let mut play = |anim_id: u16| {
             actions.write(ActionAnim {
                 entity,
@@ -1385,7 +1507,13 @@ pub(super) fn ranged_stance(
         let mut draw = cycle;
         // A press in a wand's recovery or an Elden Ring bow's is kept, so a chain of shots runs at
         // its own pace. Any other's is dropped, as the stock clips have to play out.
-        let begins = if wand || er_bow.is_some() {
+        let press = input.just_pressed(light) || skill_press;
+        if press && cycle.since.is_none() {
+            super::bow_art::ask(skill_press);
+        }
+        let begins = if volley {
+            (cycle.loosed.is_none() || t >= cycle.over_at) && !super::catalyst::casting()
+        } else if wand || er_bow.is_some() {
             let idle = draw.since.is_none();
             let recovering = draw.loosed.is_some() && t < draw.over_at;
             let free = idle
@@ -1394,19 +1522,21 @@ pub(super) fn ranged_stance(
                 && t - *last_shot >= pace
                 && !super::catalyst::casting();
             let wished = benilla_app::live::var(SHOT_WISH, None::<f32>);
-            let pressed = idle && input.just_pressed(light);
+            let pressed = idle && press;
             let (begins, wish) = super::input::kept_cast(pressed, free, wished, t);
             if wish != wished {
                 benilla_app::live::set_var(SHOT_WISH, wish);
             }
             begins
         } else {
-            input.just_pressed(light) && t - *last_shot >= pace && !super::catalyst::casting()
+            press && !acting && t - *last_shot >= pace && !super::catalyst::casting()
         };
         // The recovery: over when the driver stops showing the fire clip (it ran out, or a roll
         // or another clip took its place), when it never showed it, or at the deadline.
         if let Some(loosed) = draw.loosed {
-            let over = if wand {
+            let over = if volley {
+                begins
+            } else if wand {
                 acting || t >= draw.over_at
             } else if er_bow.is_some() {
                 // The next draw may begin before a dodge may.
@@ -1483,21 +1613,44 @@ pub(super) fn ranged_stance(
             );
             drawn = Some(1.0);
         } else {
-            let load_secs = clips
+            let load_length = clips
                 .and_then(|(load, ..)| clip_times(anims, load))
-                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length)
-                / rate;
+                .map_or(CLIP_FALLBACK_SECONDS, |(length, _)| length);
+            let load_secs = load_length / rate;
             let Some(since) = draw.since else {
                 if !begins {
                     return;
                 }
-                if playback
-                    .engine
-                    .as_ref()
-                    .is_some_and(|engine| engine.stamina() < cost)
+                if !volley
+                    && playback
+                        .engine
+                        .as_ref()
+                        .is_some_and(|engine| engine.stamina() < cost)
                 {
                     souls.refused_until = t + REFUSAL_FLASH_SECONDS;
                     return;
+                }
+                let art = if volley {
+                    art
+                } else {
+                    super::bow_art::begin(offered)
+                };
+                if art.id != 0 && !volley {
+                    info!("souls ranged: {}", super::bow_art::name(art.id));
+                    link.art(super::bow_art::name(art.id));
+                }
+                let boost = super::bow_art::start_draw(art.id, load_length, own_rate, t);
+                let rate = own_rate * boost;
+                bolts::pace_draw(Some(entity), rate);
+                let load_secs = load_length / rate;
+                // The rest of the roll makes way.
+                if rolled_out {
+                    let now = playback.ticks_at();
+                    if let Some(engine) = playback.engine.as_mut() {
+                        if let Err(error) = engine.release(now) {
+                            warn!("souls ranged: the roll could not be ended: {error}");
+                        }
+                    }
                 }
                 benilla_app::live::set_var(
                     DRAW,
@@ -1542,7 +1695,13 @@ pub(super) fn ranged_stance(
                     draw.ready = Some(t);
                 }
             }
-            draw.let_go |= !input.down(light);
+            // The draw as it stood with the button still held.
+            let held = draw.clone();
+            draw.let_go |= match art.id {
+                super::bow_art::BARRAGE => true,
+                super::bow_art::MIGHTY => t >= draw.full_at && !input.raw_down(skill_key),
+                _ => !input.down(light),
+            };
             if t >= draw.hold_at {
                 if let Some((_, hold, _)) = clips {
                     bolts::hold_draw(&mut commands, entity, hold);
@@ -1555,11 +1714,22 @@ pub(super) fn ranged_stance(
             }
             // Loosed: the fire clip plays whether or not anything is there to hit, its release key
             // takes the arrow off the string and sends the one arrow off, and the recovery runs.
+            loosed_art = art.id;
+            let more = super::bow_art::take() > 0;
+            // The hurry of a Barrage, or of a draw out of a roll, ends with its last arrow.
+            let fire_rate = if more {
+                rate
+            } else {
+                super::bow_art::settle();
+                bolts::pace_draw(Some(entity), own_rate);
+                own_rate
+            };
             let fire_times = clips.and_then(|(.., fire)| clip_times(anims, fire));
             // The arrow leaves at the clip's release key; a clip without one lets it go as it
             // ends (`entities::missile`).
-            release_in = fire_times
-                .map(|(length, release)| release.map_or(length, |at| at.clamp(0.0, length)) / rate);
+            release_in = fire_times.map(|(length, release)| {
+                release.map_or(length, |at| at.clamp(0.0, length)) / fire_rate
+            });
             let (length, release) = fire_times.unwrap_or((CLIP_FALLBACK_SECONDS, None));
             let cancel_from = dodge_cancel_from(
                 length,
@@ -1570,13 +1740,20 @@ pub(super) fn ranged_stance(
                 // Elden Ring's release begins as the arrow leaves.
                 Some(set) => {
                     let leaves = t + release_in.unwrap_or(0.0);
-                    super::bow_motion::with(|bow| bow.loose(leaves));
-                    set.recovery(leaves, rate)
+                    super::bow_motion::with(|bow| bow.loose(leaves, fire_rate));
+                    set.recovery(leaves, fire_rate)
                 }
                 None => (
-                    t + length / rate + PHASE_SLACK_SECONDS,
-                    t + cancel_from / rate,
+                    t + length / fire_rate + PHASE_SLACK_SECONDS,
+                    t + cancel_from / fire_rate,
                 ),
+            };
+            // More of a Barrage to come: the next draw begins as soon as this arrow is gone.
+            let (over_at, cancel_at) = if more {
+                let next = t + release_in.unwrap_or(0.0) + super::bow_art::BARRAGE_GAP_SECONDS;
+                (next, next)
+            } else {
+                (over_at, cancel_at)
             };
             benilla_app::live::set_var(
                 DRAW,
@@ -1595,10 +1772,19 @@ pub(super) fn ranged_stance(
             bolts::shot_sound(&mut commands, entity, bolts::ShotSound::Loose);
             // The strength counts from the press, the draw's own clip included, at the
             // weapon's attack speed (which that clip plays at).
-            drawn = Some(draw_progress(
-                (t - since) * rate,
-                config.live_number("full_draw_seconds", FULL_DRAW_SECONDS),
-            ));
+            drawn = Some(if loosed_art == super::bow_art::BARRAGE {
+                BASE_DRAW
+            } else {
+                draw_progress(
+                    (t - since) * rate,
+                    config.live_number("full_draw_seconds", FULL_DRAW_SECONDS),
+                )
+            });
+            perfect = loosed_art == 0 && perfect_at(&held, t);
+            if perfect {
+                drawn = Some(1.0);
+                super::bow_art::mark_perfect(t);
+            }
         }
     } else if !input.just_pressed(light) || t - *last_shot < pace || super::catalyst::casting() {
         return;
@@ -1689,6 +1875,11 @@ pub(super) fn ranged_stance(
     // press that began the cycle found the stamina for it; by now the fire clip is playing, so
     // the shot goes and takes what is left (refused here, the bow let go and loosed nothing).
     let now = playback.ticks_at();
+    let cost = if loosed_art == super::bow_art::BARRAGE {
+        cost / 2
+    } else {
+        cost
+    };
     if let Some(engine) = playback.engine.as_mut() {
         let stamina = engine.stamina();
         engine.set_stamina(stamina.saturating_sub(cost), now);
@@ -1696,6 +1887,12 @@ pub(super) fn ranged_stance(
     *last_shot = t;
     // What flies: its launch speed and its gravity, and what it looks like.
     let (speed, gravity) = launch(&config, wielded.ranged, store, &items, strength);
+    let (speed, gravity) = if loosed_art == super::bow_art::MIGHTY {
+        let (faster, fall) = super::bow_art::MIGHTY_FLIGHT;
+        (speed * faster, gravity * fall)
+    } else {
+        (speed, gravity)
+    };
     let display = match wielded.ranged {
         Some((_, THROWN)) => bolts::thrown_display(&store.0, &items),
         Some((_, GUN)) => Some(bolts::bullet_display(&store.0, &items)),
@@ -1762,7 +1959,7 @@ pub(super) fn ranged_stance(
         let toward = aim_toward(from, dir, reach, [scenery_at, body_at]);
         let token = loose_toward(&mut commands, toward);
         info!("souls ranged: loosed along the aim, drawn {strength:.2}, {speed:.0} yd/s");
-        link.loose(strength, token);
+        link.loose(strength, token, perfect);
         return;
     }
     // A chosen enemy or the hip's pick, in sight: the arrow homes on the unit.
@@ -1777,15 +1974,9 @@ pub(super) fn ranged_stance(
             // It homes, so it lands: marked on the reticle when its flight is over, which
             // begins when the fire clip lets the arrow go.
             let release = release_in.unwrap_or(RELEASE_GUESS_SECONDS);
-            benilla_app::live::set_var(
-                HIT_MARK,
-                HitMark {
-                    at: Some(t + release + shot_at.distance(centre) / speed),
-                    head: false,
-                },
-            );
+            mark_hit(t + release + shot_at.distance(centre) / speed);
             info!("souls ranged: shot at {guid:#x}, drawn {strength:.2}, {speed:.0} yd/s");
-            link.shot(guid, strength, false, false, speed, release_in);
+            link.shot(guid, strength, false, false, speed, release_in, perfect);
             return;
         }
     }
@@ -1811,7 +2002,7 @@ pub(super) fn ranged_stance(
             "nothing"
         }
     );
-    link.loose(strength, token);
+    link.loose(strength, token, perfect);
 }
 
 /// Put `arrow` in the air: a free slot, else the one whose arrow has been out longest, and a new
@@ -2579,6 +2770,26 @@ mod tests {
         assert!((reticle_spread(Some(0.5)) - (1.0 + RETICLE_SLACK) / 2.0).abs() < 1e-6);
         assert_eq!(reticle_spread(Some(4.0)), 1.0, "held on, it stays closed");
         assert_eq!(reticle_spread(Some(-1.0)), RETICLE_SLACK);
+        // A draw held past its full strength and let go at once is a perfect release; one let go
+        // early, which only waited for its clip, is not.
+        let mut draw = BowDraw {
+            since: Some(0.0),
+            full_at: 1.0,
+            ..default()
+        };
+        assert!(!perfect_at(&draw, 1.0), "its clip still plays");
+        draw.ready = Some(1.4);
+        assert!(!perfect_at(&draw, 1.1) && perfect_at(&draw, 1.5));
+        assert!(!perfect_at(&draw, 1.9));
+        draw.let_go = true;
+        assert!(!perfect_at(&draw, 1.5));
+        // Every hit in the air is marked as it lands, the next cast's too.
+        let mut marks = vec![1.0, 1.5];
+        assert!(!hit_shows(&mut marks, 0.9));
+        assert!(hit_shows(&mut marks, 1.1));
+        assert!(!hit_shows(&mut marks, 1.4) && marks == [1.5]);
+        assert!(hit_shows(&mut marks, 1.5));
+        assert!(!hit_shows(&mut marks, 1.8) && marks.is_empty());
     }
 
     /// A draw's progress is the share of a full draw held, and stays full when held on; each

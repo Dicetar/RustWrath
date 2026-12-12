@@ -983,6 +983,7 @@ local function spend_mana(player, scale)
     player:SetPower(have - cost, W.POWER_MANA)
     return cost, true
 end
+W.spend_mana = spend_mana -- a bow's Arts and the catalysts' sigil are paid for alike
 
 local function refuse(player, A, id, why)
     A.send(player, string.format("SKILL\t%d\tNO\t%s", id, why))

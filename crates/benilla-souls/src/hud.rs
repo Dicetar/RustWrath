@@ -997,17 +997,20 @@ pub(super) fn drive_hud(
         .and_then(|at| project(at.translation() + Vec3::Y * EYE_MARK_HEIGHT_YARDS));
 
     // The weapon skill chip: the held skill's cooldown, its refusal and the mana it needs.
-    let held = benilla_app::weapon_skills::held_skill(kit.off_in_both_hands());
-    let skill = held.filter(|_| on);
+    // A drawn bow's Art or a catalyst's sigil in its place ([`super::bow_art::stand_in`]).
+    let held = benilla_app::weapon_skills::held_skill(kit.off_in_both_hands()).map(|held| held.id);
+    let skill = super::bow_art::stand_in(souls.ranged, held.is_some())
+        .or(held)
+        .filter(|&id| on && id != 0);
     if chips.is_empty() && skill.is_some() {
         spawn_skill_chip(&mut commands);
     }
-    if let Some(skill) = &skill {
+    if let Some(skill) = skill {
         let store = me.single().ok().flatten();
         let (mana, max_mana, level) = super::skill::mana_and_level(store);
         let refused = t - super::skill::refused_at() < super::skill::REFUSAL_FLASH_SECONDS;
         let frame = skill_chip_color(refused, super::skill::mana_short(mana, max_mana, level));
-        let left = cooldown_left(t, super::skill::cooldown(skill.id));
+        let left = cooldown_left(t, super::skill::cooldown(skill));
         for (chip, mut node, mut color, mut visibility) in &mut chips {
             match chip {
                 SkillChip::Frame => {

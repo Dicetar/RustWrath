@@ -67,6 +67,11 @@ pub(super) fn ranged_bank(ranged: Option<(u8, u8)>) -> u8 {
 }
 
 impl BowSet {
+    /// A shortbow's.
+    pub(super) fn quick(&self) -> bool {
+        self.file == SHORTBOW.file
+    }
+
     /// When the next draw and a dodge may begin after an arrow that leaves at `leaves`, the clips
     /// `rate` times their own speed.
     pub(super) fn recovery(&self, leaves: f32, rate: f32) -> (f32, f32) {
@@ -161,10 +166,11 @@ impl BowMotion {
         };
     }
 
-    /// The arrow leaves at `at`.
-    pub(super) fn loose(&mut self, at: f32) {
+    /// The arrow leaves at `at`, and the release plays `rate` times its own speed.
+    pub(super) fn loose(&mut self, at: f32, rate: f32) {
         if let Some(set) = self.set() {
             self.loosed_at = Some(at);
+            self.rate = rate;
             self.ends = at + set.release / (FPS * self.rate.max(0.1));
         }
     }
@@ -255,7 +261,7 @@ mod tests {
         near(top(&bow, 13.8).1, 30.0);
 
         // The arrow leaves at 14 s, on the release's first frame, and the string holds until then.
-        bow.loose(14.0);
+        bow.loose(14.0, 1.0);
         assert_eq!(top(&bow, 13.99).0, 44_036_020);
         let (clip, frame, _) = top(&bow, 14.0);
         assert_eq!((clip, frame), (44_036_000, 0.0));

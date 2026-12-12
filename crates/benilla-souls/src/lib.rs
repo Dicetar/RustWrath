@@ -38,6 +38,7 @@
 //! - [`er_fx`]: the Elden Ring effects, bullets and sounds each kit action's clip cues, from the
 //!   bake in `benilla-config/combat/er_fx/` (`scripts/er_vfx/bake.py`).
 
+mod bow_art;
 mod bow_motion;
 mod cast_action;
 mod cast_motion;
