@@ -69,16 +69,32 @@ function WorldDBQuery(sql)
     return nil
 end
 
+local OUT_ROWS = {} -- guid -> { [spell taken out of a slot] = true }
 function CharDBQuery(sql)
     local guid = sql:match("FROM `rw_spell_slots` WHERE `guid` = (%d+)")
     if guid then
         local r = SLOT_ROWS[tonumber(guid)]
         return r and result({ { r.slots, r.selected, r.spells } }) or nil
     end
+    guid = sql:match("FROM `rw_spell_slots_out` WHERE `guid` = (%d+)")
+    if guid then
+        local rows = {}
+        for spell in pairs(OUT_ROWS[tonumber(guid)] or {}) do rows[#rows + 1] = { spell } end
+        return #rows > 0 and result(rows) or nil
+    end
     return nil
 end
 function CharDBExecute(sql)
     CHAR_SQL[#CHAR_SQL + 1] = sql
+    local out_guid, out_spell = sql:match("REPLACE INTO `rw_spell_slots_out` .- VALUES %((%d+), (%d+)%)")
+    if out_guid then
+        OUT_ROWS[tonumber(out_guid)] = OUT_ROWS[tonumber(out_guid)] or {}
+        OUT_ROWS[tonumber(out_guid)][tonumber(out_spell)] = true
+    end
+    out_guid, out_spell = sql:match("DELETE FROM `rw_spell_slots_out` WHERE `guid` = (%d+) AND `spell` = (%d+)")
+    if out_guid and OUT_ROWS[tonumber(out_guid)] then
+        OUT_ROWS[tonumber(out_guid)][tonumber(out_spell)] = nil
+    end
     local guid, slots, selected, spells = sql:match(
         "REPLACE INTO `rw_spell_slots` %(`guid`, `slots`, `selected`, `spells`%) VALUES %((%d+), (%d+), (%d+), '([%d,]*)'%)")
     if guid then
@@ -794,13 +810,31 @@ addon(30, warlock, 7, "RWCAST", "HELLO", warlock)
 check("a_first_catalyst_memorizes_the_attack_spells",
     last_sent() == "RWCAST\tSLOTS\t2\t1\t1\t348:h,686:h" and SLOT_ROWS[5210].spells == "348,686")
 
-local chosen = player(5211, { gear = { [MAIN] = item(102, 2, 10, 5211, 1) }, spells = known })
-SLOT_ROWS[5211] = { slots = 2, selected = 1, spells = "0,686" }
+-- An empty slot takes an attack spell the caster knows, after what is slotted already, but never one
+-- they took out themselves; a spell put back by hand, or learnt later, is taken again.
+local chosen = player(5211, { gear = { [MAIN] = item(102, 2, 10, 5211, 1) }, spells = { [686] = true },
+    near = { innkeeper } })
+SLOT_ROWS[5211] = { slots = 4, selected = 2, spells = "0,686,0,0" }
 addon(30, chosen, 7, "RWCAST", "HELLO", chosen)
+local before = SLOT_ROWS[5211].spells
+chosen._spells[348] = true
+EVENTS["player:44"](44, chosen, 348)
+local learnt, at = SLOT_ROWS[5211].spells, SLOT_ROWS[5211].selected
+addon(30, chosen, 7, "RWCAST", "SET\t1\t0", chosen)
+C.forget(chosen)
+addon(30, chosen, 7, "RWCAST", "HELLO", chosen)
+local taken_out = SLOT_ROWS[5211].spells
+addon(30, chosen, 7, "RWCAST", "SET\t3\t348", chosen)
+addon(30, chosen, 7, "RWCAST", "SET\t4\t348", chosen)
+local moved = SLOT_ROWS[5211].spells
+addon(30, chosen, 7, "RWCAST", "SET\t4\t133", chosen) -- not known: refused
+check("empty_slots_take_new_attack_spells", before == "0,686,0,0" and learnt == "348,686,0,0" and at == 2)
+check("a_spell_taken_out_stays_out", taken_out == "0,686,0,0" and moved == "0,686,0,348"
+    and SLOT_ROWS[5211].spells == "0,686,0,348" and next(OUT_ROWS[5211] or {}) == nil)
+
 local swordsman = player(5212, { spells = known })
 addon(30, swordsman, 7, "RWCAST", "HELLO", swordsman)
-check("a_chosen_list_and_a_sword_are_left_alone", C.slots(chosen).spells[1] == 0
-    and C.slots(chosen).spells[2] == 686 and C.slots(swordsman).spells[1] == 0)
+check("a_sword_fills_no_slot", C.slots(swordsman).spells[1] == 0)
 
 local warrior = player(5213, { gear = { [MAIN] = item(102, 2, 10, 5213, 1) }, spells = { [6603] = true } })
 local lines = #BROADCASTS

@@ -29,8 +29,9 @@
 //!   other begins inside it. The Load clip plays out before anything is loosed: a tap looses
 //!   at its end, a held button holds the draw. The fire clip then plays out, the arrow leaves
 //!   at its release key, and only when the driver stops showing it may the next draw begin;
-//!   presses in between are dropped. The weapon's attack speed (its own delay over its
-//!   attack time now, [`shot_rate`]) is the rate all three clips play at (`bolts::pace_draw`),
+//!   the last press in between is kept for it ([`SHOT_WISH`]). The weapon's attack speed (its own
+//!   delay over its attack time now, [`shot_rate`]) is the rate all three clips play at
+//!   (`bolts::pace_draw`),
 //!   so haste shortens the whole cycle. Nothing can leave the bow locked: a roll, the stance
 //!   put away or dropped and a lost link clear the cycle, a clip the driver never showed is
 //!   not waited for, and each phase has a deadline off its clip's own length.
@@ -66,14 +67,16 @@
 //!     arrow lands its own shot). The stock spell, when it is cast
 //!     instead, needs a unit: aiming, it takes the one under the crosshair
 //!     ([`crosshair_pick`]).
-//!   - *A lock* (or, with none, the WoW target) is the enemy chosen outright: it comes before
-//!     the hip's assist and is shot wherever the body or the camera look, within the base
-//!     range. The camera and the body stay free under a lock in this stance
-//!     ([`super::drive`]); while a draw is held the body turns to the locked unit.
+//!   - *A lock* is the enemy chosen outright: it comes before the hip's assist and is shot
+//!     wherever the body or the camera look, within the base range. The camera and the body stay
+//!     free under a lock in this stance ([`super::drive`]); while a draw is held the body turns to
+//!     the locked unit.
 //!   - *From the hip* an assist zone at the screen's centre picks ([`hip_pick`]): of the
 //!     enemies in sight within the base range and inside the zone, the one whose aim point is
-//!     nearest the centre. With none, the arrow flies level along the camera's line and
-//!     strikes nothing.
+//!     nearest the centre. With none there, the WoW target; that came before the zone until
+//!     2026-12-12, but the last enemy struck is selected by itself, and every shot went on to it
+//!     wherever the reticle was ([`hip_target`]). With neither, the arrow flies level along the
+//!     camera's line and strikes nothing.
 //! - **Scenery** between the bow and the target takes the arrow ([`bolts::Scenery`]): the
 //!   shot is loosed unguided at the unit it cannot reach, and strikes what is in the way.
 //! - **Stuck arrows** (owner, 2026-12-06): an arrow or a bolt that strikes stays there
@@ -102,8 +105,9 @@
 //!   as the draw fills, turn gold at 0.8 of a draw (the roll itself) and bright at a full one,
 //!   from the hip too; and it marks a hit with a cross, red for the head ([`HitMark`]).
 //! - **Arts** (owner, 2026-12-12; [`super::bow_art`]): the weapon skill's key draws a Mighty Shot or
-//!   looses a Barrage. Both are draws of the cycle above: the one is let go for the player once it
-//!   is full, the other begins its next draw itself until its arrows are out. A roll ends them.
+//!   looses a Barrage (a thrown weapon's is a Flurry). They are draws of the cycle above: the one is
+//!   let go for the player once it is full, the others begin their next draw themselves until their
+//!   shots are out. A roll ends them.
 //! - **Stamina**: each shot costs [`SHOT_POINTS`] kit points, as an Elden Ring bow draw does; with
 //!   too little the shot is refused and the bar flashes.
 //!
@@ -142,7 +146,7 @@ pub(super) const ITEM_CLASS_WEAPON: u8 = 2;
 /// Weapon subclasses (`ItemSubClassWeapon`): bow, gun, thrown, crossbow, wand.
 pub(super) const BOW: u8 = 2;
 pub(super) const GUN: u8 = 3;
-const THROWN: u8 = 16;
+pub(super) const THROWN: u8 = 16;
 pub(super) const CROSSBOW: u8 = 18;
 const WAND: u8 = 19;
 /// `CLASS_HUNTER`.
@@ -306,6 +310,8 @@ const PERFECT_MARK_SECONDS: f32 = 0.3;
 /// The reticle's ticks: the gap from the centre and their length, degrees of view.
 const RETICLE_GAP_DEGREES: f32 = 0.35;
 const RETICLE_TICK_DEGREES: f32 = 0.55;
+/// The bar that marks a shot's fall shows from this many degrees under the centre.
+const FALL_MARK_DEGREES: f32 = 0.2;
 
 /// ESTIMATE: a draw held this long from its press is a full draw (`[live]`
 /// `full_draw_seconds`); the progress sent to the script is the share of it held, and the
@@ -847,6 +853,48 @@ pub(super) fn hip_pick(
         .map(|(_, guid)| guid)
 }
 
+/// The enemy a shot that is not aimed goes to: the `lock`, else the hip's pick ([`hip_pick`]) of those
+/// `sees` finds in sight, else the WoW target `selected`. Each only when it is one of `bodies` (the
+/// enemies within reach). `view` is the camera's place and turn.
+fn hip_target(
+    lock: Option<u64>,
+    selected: Option<u64>,
+    view: Option<(Vec3, Quat)>,
+    zone: Vec2,
+    bodies: &[(u64, Vec3, f32)],
+    sees: impl Fn(Vec3) -> bool,
+) -> Option<u64> {
+    let within = |guid: &u64| bodies.iter().any(|body| body.0 == *guid);
+    if let Some(lock) = lock.filter(within) {
+        return Some(lock);
+    }
+    let mut left = bodies.to_vec();
+    while let Some(guid) =
+        view.and_then(|(origin, rotation)| hip_pick(origin, rotation, zone, left.iter().copied()))
+    {
+        // Only the one at hand is looked for through the scenery, so a crowd costs little.
+        let at = left.iter().position(|body| body.0 == guid)?;
+        let (_, feet, radius) = left.swap_remove(at);
+        if sees(body_centre(feet, radius)) {
+            return Some(guid);
+        }
+    }
+    selected.filter(within)
+}
+
+/// Where the camera's line (from `origin` along `dir`) passes the body whose shot starts at
+/// `shot_at`: a manually aimed shot is sighted from there, not from the camera behind the body.
+fn sight_from(origin: Vec3, dir: Vec3, shot_at: Vec3) -> Vec3 {
+    origin + dir * (shot_at - origin).dot(dir).max(0.0)
+}
+
+/// Where a shot from `from` toward `toward` passes once it is that far out, at `speed` under
+/// `gravity`: under `toward` by its fall.
+fn falls_to(from: Vec3, toward: Vec3, speed: f32, gravity: f32) -> Vec3 {
+    let secs = from.distance(toward) / speed.max(1.0);
+    toward - Vec3::Y * (0.5 * gravity * secs * secs)
+}
+
 /// The unit the crosshair is on: of `bodies` (guid, feet, bounding radius), the one the line
 /// from `origin` along `dir` (unit length) passes nearest by angle, among those it passes within
 /// a body's width plus `assist_degrees` of. None behind the camera.
@@ -1009,12 +1057,9 @@ fn draw_reticle(
             let from = centre + axis * (side * gap * spread);
             gizmos.line(from, from + axis * (side * tick), ticks);
         }
-        // The dot: a short stroke each way through the centre.
-        gizmos.line(
-            centre - axis * (gap * 0.12),
-            centre + axis * (gap * 0.12),
-            dot,
-        );
+        // The dot: a short stroke each way through the centre, longer on an enemy.
+        let arm = gap * if dot == ON_TARGET { 0.35 } else { 0.12 };
+        gizmos.line(centre - axis * arm, centre + axis * arm, dot);
     }
 }
 
@@ -1066,9 +1111,11 @@ pub(super) fn aim_bodies(
 }
 
 /// The reticle at the screen's centre: four ticks and a dot, red when the shot loosed now
-/// would strike an enemy ([`flight_strike`]: its fall and the scenery in its way count). It
-/// is drawn while the crosshair aims, and while a draw is held from the hip. The ticks show the
-/// draw: wide for an undrawn bow, closing in as it fills, gold from the share of a draw that is
+/// would strike an enemy ([`flight_strike`]: its fall and the scenery in its way count), or from
+/// the hip has one to home on ([`hip_target`]). It is drawn while the crosshair aims, and while a
+/// draw is held from the hip. Aiming, a short bar under the centre is where the shot falls to at
+/// the range of what the reticle is on ([`falls_to`]). While a draw is held only the dot is red,
+/// and the ticks show the draw: wide for an undrawn bow, closing in as it fills, gold from the share of a draw that is
 /// the roll itself ([`BASE_DRAW`]) and bright at a full one. A hit is marked with a cross for a
 /// moment, red for the head ([`HitMark`]). Gizmo lines just in front of the camera (the
 /// `crosshair` `[live]` switch turns it off).
@@ -1087,7 +1134,7 @@ pub(super) fn crosshair(
     souls: Res<SoulsState>,
     player: Res<Player>,
     camera: ReticleCamera,
-    aim: (Units, RelationWorld),
+    aim: (Units, RelationWorld, Res<Selection>),
     me: Query<(Entity, &Wielded, &ObjectStore), With<SelfPlayer>>,
     items: Res<Items>,
     scenery: bolts::Scenery,
@@ -1174,27 +1221,32 @@ pub(super) fn crosshair(
     // its own speed and under its own gravity, and stopped by the scenery in its way. Before
     // 2026-12-07 the reticle went red on the unit under the camera's line, which an arrow
     // falls short of at range (some 14 yards at 175) and which may stand behind a wall.
-    let on_target = aiming && {
-        let (units, relations) = aim;
-        let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
-        let reach = config.live_number("shot_range", RANGE_YARDS) * AIM_RANGE_FACTOR;
+    let (units, relations, selection) = aim;
+    let (transforms, attach, poses, fallbacks, mounts, globals) = heads;
+    // The shot starts at the ranged hand, the chest when the body carries no such point,
+    // not at the camera: [`shot_origin`].
+    let hand = me
+        .single()
+        .ok()
+        .map_or(player.pos + Vec3::Y * CHEST_YARDS, |(unit, wielded, _)| {
+            shot_origin(
+                unit,
+                transforms.get(unit).ok(),
+                &attach,
+                &poses,
+                &globals,
+                wielded.ranged,
+                player.pos,
+            )
+        });
+    let base = config.live_number("shot_range", RANGE_YARDS);
+    let on_target = if aiming {
+        let reach = base * AIM_RANGE_FACTOR;
         let thick = config.live_number("shot_body", SHOT_BODY_YARDS);
-        // The shot starts at the ranged hand, the chest when the body carries no such point,
-        // not at the camera: [`shot_origin`].
-        let from =
-            me.single()
-                .ok()
-                .map_or(player.pos + Vec3::Y * CHEST_YARDS, |(unit, wielded, _)| {
-                    shot_origin(
-                        unit,
-                        transforms.get(unit).ok(),
-                        &attach,
-                        &poses,
-                        &globals,
-                        wielded.ranged,
-                        player.pos,
-                    )
-                });
+        // Sighted as [`ranged_stance`] sends it: to a point on the camera's own line. Until
+        // 2026-12-12 it was a line beside that one, through the hand, and the red was off by as
+        // much.
+        let from = sight_from(origin, dir, hand);
         let bodies = aim_bodies(&units, &relations, player.pos, reach);
         let body_at = crosshair_pick(
             origin,
@@ -1217,6 +1269,15 @@ pub(super) fn crosshair(
                 progress.unwrap_or(0.0),
             )
         });
+        // Where it falls to, at the range of what the reticle is on.
+        if (scenery_at.is_some() || body_at.is_some()) && gravity > 0.0 {
+            let to = falls_to(hand, toward, speed, gravity) - origin;
+            let mark = origin + to * (RETICLE_YARDS / to.dot(dir).max(0.01));
+            if mark.distance(centre) > RETICLE_YARDS * FALL_MARK_DEGREES.to_radians().tan() {
+                let arm = right * (RETICLE_YARDS * RETICLE_GAP_DEGREES.to_radians().tan() * 0.6);
+                gizmos.line(mark - arm, mark + arm, PLAIN);
+            }
+        }
         // The bodies as the flight strikes them: upright capsules, feet to overhead anchor.
         let capsules: Vec<(Vec3, f32, f32)> = units
             .iter()
@@ -1233,7 +1294,7 @@ pub(super) fn crosshair(
                 Some((feet, top.y - feet.y, radius))
             })
             .collect();
-        flight_strike(from, toward, speed, gravity, reach, &capsules).is_some_and(|(_, path)| {
+        flight_strike(hand, toward, speed, gravity, reach, &capsules).is_some_and(|(_, path)| {
             path.windows(2).enumerate().all(|(leg, ends)| {
                 let start_slack = if leg == 0 { 0.05 } else { 0.0 };
                 scenery
@@ -1241,12 +1302,26 @@ pub(super) fn crosshair(
                     .is_none()
             })
         })
+    } else {
+        let guid_of = |entity: Entity| units.get(entity).ok().map(|(_, guid, ..)| guid.0);
+        let bodies = aim_bodies(&units, &relations, player.pos, base);
+        let sees = |centre: Vec3| scenery.struck(hand, centre).is_none();
+        hip_target(
+            souls.lock.and_then(guid_of),
+            selection.target.and_then(guid_of),
+            Some((origin, cam.rotation)),
+            hip_zone(&config),
+            &bodies,
+            sees,
+        )
+        .and_then(|guid| bodies.iter().find(|body| body.0 == guid))
+        .is_some_and(|&(_, feet, radius)| sees(body_centre(feet, radius)))
     };
     let draw = benilla_app::live::var(DRAW, BowDraw::default());
     let perfect = super::bow_art::current().id == 0 && perfect_at(&draw, t);
     let colour = match progress {
         _ if perfect => PERFECT,
-        _ if on_target => ON_TARGET,
+        None if on_target => ON_TARGET,
         Some(progress) if progress >= 1.0 => Color::srgb(1.0, 0.95, 0.55),
         Some(progress) if progress >= BASE_DRAW => WHOLE,
         _ => PLAIN,
@@ -1503,8 +1578,8 @@ pub(super) fn ranged_stance(
             end_draw(&mut commands, entity, t);
             return;
         }
-        // A Barrage's next arrow, its last one loosed.
-        let volley = art.id == super::bow_art::BARRAGE && cycle.since.is_none() && !wand;
+        // A volley's next shot, its last one loosed.
+        let volley = super::bow_art::volley(art.id) && cycle.since.is_none() && !wand;
         let mut play = |anim_id: u16| {
             actions.write(ActionAnim {
                 entity,
@@ -1514,17 +1589,18 @@ pub(super) fn ranged_stance(
             });
         };
         let mut draw = cycle;
-        // A press in a wand's recovery or an Elden Ring bow's is kept, so a chain of shots runs at
-        // its own pace. Any other's is dropped, as the stock clips have to play out.
+        // A press in the recovery is kept, so a chain of shots runs at the weapon's own pace. A
+        // wand's recovery and an Elden Ring bow's end at their time, any other's with its clip.
         let press = input.just_pressed(light) || skill_press;
         if press && draw.since.is_none() {
             super::bow_art::ask(skill_press);
         }
         let begins = if volley {
             (draw.loosed.is_none() || t >= draw.over_at) && !super::catalyst::casting()
-        } else if wand || er_bow.is_some() {
+        } else {
             let idle = draw.since.is_none();
-            let recovering = draw.loosed.is_some() && t < draw.over_at;
+            let timed = wand || er_bow.is_some();
+            let recovering = draw.loosed.is_some() && (!timed || t < draw.over_at);
             let free = idle
                 && !recovering
                 && !acting
@@ -1537,8 +1613,6 @@ pub(super) fn ranged_stance(
                 benilla_app::live::set_var(SHOT_WISH, wish);
             }
             begins
-        } else {
-            press && !acting && t - *last_shot >= pace && !super::catalyst::casting()
         };
         // The recovery: over when the driver stops showing the fire clip (it ran out, or a roll
         // or another clip took its place), when it never showed it, or at the deadline.
@@ -1707,7 +1781,7 @@ pub(super) fn ranged_stance(
             // The draw as it stood with the button still held.
             let held = draw.clone();
             draw.let_go |= match art.id {
-                super::bow_art::BARRAGE => true,
+                id if super::bow_art::volley(id) => true,
                 super::bow_art::MIGHTY => t >= draw.full_at && !input.raw_down(skill_key),
                 _ => !input.down(light),
             };
@@ -1725,7 +1799,7 @@ pub(super) fn ranged_stance(
             // takes the arrow off the string and sends the one arrow off, and the recovery runs.
             loosed_art = art.id;
             let more = super::bow_art::take() > 0;
-            // The hurry of a Barrage, or of a draw out of a roll, ends with its last arrow.
+            // The hurry of a volley, or of a draw out of a roll, ends with its last arrow.
             let fire_rate = if more {
                 rate
             } else {
@@ -1757,9 +1831,9 @@ pub(super) fn ranged_stance(
                     t + cancel_from / fire_rate,
                 ),
             };
-            // More of a Barrage to come: the next draw begins as soon as this arrow is gone.
+            // More of a volley to come: the next draw begins as soon as this shot is gone.
             let (over_at, cancel_at) = if more {
-                let next = t + release_in.unwrap_or(0.0) + super::bow_art::BARRAGE_GAP_SECONDS;
+                let next = t + release_in.unwrap_or(0.0) + super::bow_art::VOLLEY_GAP_SECONDS;
                 (next, next)
             } else {
                 (over_at, cancel_at)
@@ -1781,7 +1855,7 @@ pub(super) fn ranged_stance(
             bolts::shot_sound(&mut commands, entity, bolts::ShotSound::Loose);
             // The strength counts from the press, the draw's own clip included, at the
             // weapon's attack speed (which that clip plays at).
-            drawn = Some(if loosed_art == super::bow_art::BARRAGE {
+            drawn = Some(if super::bow_art::volley(loosed_art) {
                 BASE_DRAW
             } else {
                 draw_progress(
@@ -1821,41 +1895,27 @@ pub(super) fn ranged_stance(
     let base = config.live_number("shot_range", RANGE_YARDS);
     let reach = if aimed { base * AIM_RANGE_FACTOR } else { base };
     let bodies = aim_bodies(&units, &relations, player.pos, reach);
-    let within = |entity: Entity| {
-        let guid = units.get(entity).ok()?.1 .0;
-        bodies.iter().any(|body| body.0 == guid).then_some(guid)
-    };
-    // The enemy chosen outright comes before any assist: the lock, else the WoW target. Not
-    // while aiming, where the crosshair aims alone.
-    let chosen = if aimed {
-        None
-    } else {
-        souls
-            .lock
-            .and_then(&within)
-            .or_else(|| selection.target.and_then(&within))
-    };
-    let target = chosen.or_else(|| {
-        let cam = camera?;
-        if aimed {
-            return crosshair_pick(
+    let target = if aimed {
+        // The crosshair aims alone.
+        camera.and_then(|cam| {
+            crosshair_pick(
                 cam.translation(),
                 *cam.forward(),
                 config.live_number("aim_assist", AIM_ASSIST_DEGREES),
                 bodies.iter().copied(),
-            );
-        }
-        // From the hip: the assist zone at the screen's centre, over the enemies in sight.
-        let zone = hip_zone(&config);
-        hip_pick(
-            cam.translation(),
-            cam.rotation(),
-            zone,
-            bodies.iter().copied().filter(|&(_, feet, radius)| {
-                scenery.struck(shot_at, body_centre(feet, radius)).is_none()
-            }),
+            )
+        })
+    } else {
+        let guid_of = |entity: Entity| units.get(entity).ok().map(|(_, guid, ..)| guid.0);
+        hip_target(
+            souls.lock.and_then(guid_of),
+            selection.target.and_then(guid_of),
+            camera.map(|cam| (cam.translation(), cam.rotation())),
+            hip_zone(&config),
+            &bodies,
+            |centre| scenery.struck(shot_at, centre).is_none(),
         )
-    });
+    };
     let Some(strength) = drawn else {
         // The stock spell needs a unit.
         let Some(target) = target else {
@@ -1884,7 +1944,7 @@ pub(super) fn ranged_stance(
     // press that began the cycle found the stamina for it; by now the fire clip is playing, so
     // the shot goes and takes what is left (refused here, the bow let go and loosed nothing).
     let now = playback.ticks_at();
-    let cost = if loosed_art == super::bow_art::BARRAGE {
+    let cost = if super::bow_art::volley(loosed_art) {
         cost / 2
     } else {
         cost
@@ -1954,8 +2014,7 @@ pub(super) fn ranged_stance(
     // way from there.
     if let Some(cam) = camera.filter(|_| aimed) {
         let (origin, dir) = (cam.translation(), *cam.forward());
-        // From where the line passes the body, not from the camera behind it.
-        let from = origin + dir * (shot_at - origin).dot(dir).max(0.0);
+        let from = sight_from(origin, dir, shot_at);
         let far = from + dir * reach;
         let scenery_at = scenery
             .first_hit(from, far, 0.05, 0.0)
@@ -2459,6 +2518,46 @@ mod tests {
         );
         assert_eq!(yaw_dir(0.0), Vec3::NEG_Z);
         assert!((yaw_dir(std::f32::consts::FRAC_PI_2) - Vec3::NEG_X).length() < 1e-6);
+    }
+
+    /// A shot from the hip goes to the lock, else to whom the reticle is on and in sight, and only
+    /// then to the selected enemy: the last one struck is selected by itself (owner, 2026-12-12).
+    #[test]
+    fn a_hip_shot_goes_to_whom_the_reticle_is_on() {
+        let zone = Vec2::new(14_f32.to_radians().tan(), 10_f32.to_radians().tan());
+        let at = |x: f32, z: f32| Vec3::new(x, -AIM_CENTRE_YARDS, z);
+        let bodies = [
+            (1_u64, at(0.5, -20.0), 0.5),
+            (2_u64, at(3.0, -20.0), 0.5),
+            (3_u64, at(30.0, -5.0), 0.5),
+        ];
+        let view = Some((Vec3::ZERO, Quat::IDENTITY));
+        let pick = |lock, selected, sees: &dyn Fn(Vec3) -> bool| {
+            hip_target(lock, selected, view, zone, &bodies, sees)
+        };
+        let clear = |_: Vec3| true;
+        assert_eq!(pick(None, Some(3), &clear), Some(1), "not the selected one");
+        assert_eq!(pick(Some(3), Some(2), &clear), Some(3), "the lock first");
+        assert_eq!(pick(Some(9), Some(3), &clear), Some(1), "a lock too far");
+        // The nearest behind a wall: the next one in the zone, then the selected one.
+        assert_eq!(pick(None, Some(3), &|to| to.x > 1.0), Some(2));
+        assert_eq!(pick(None, Some(3), &|_| false), Some(3));
+        assert_eq!(pick(None, Some(9), &|_| false), None);
+    }
+
+    /// The reticle sights a shot to a point on the camera's own line, and marks its fall under it.
+    #[test]
+    fn an_aimed_shot_is_sighted_on_the_cameras_line() {
+        let (origin, dir) = (Vec3::new(0.0, 2.0, 5.0), Vec3::NEG_Z);
+        let hand = Vec3::new(0.8, 1.2, 0.0);
+        let from = sight_from(origin, dir, hand);
+        assert_eq!(from, Vec3::new(0.0, 2.0, 0.0));
+        let toward = aim_toward(from, dir, 350.0, [Some(40.0), None]);
+        assert!((toward - origin).cross(dir).length() < 1e-4, "{toward}");
+        let gravity = THROWN_FLIGHT.1 * GRAVITY_YARDS;
+        let falls = falls_to(hand, toward, THROWN_FLIGHT.0, gravity);
+        assert!((2.5..3.1).contains(&(toward.y - falls.y)), "{falls}");
+        assert_eq!(falls_to(hand, toward, BULLET_FLIGHT.0, 0.0), toward);
     }
 
     /// The crosshair takes the unit its line passes nearest by angle, within a body's width and

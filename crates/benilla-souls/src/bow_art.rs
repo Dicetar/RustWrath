@@ -5,6 +5,7 @@
 //! - **Mighty Shot** ([`MIGHTY`]): a slow bow's, a crossbow's and a gun's. The key draws, and one
 //!   heavy, flat, fast shot leaves once the draw is full; held on, the key holds it.
 //! - **Barrage** ([`BARRAGE`]): a fast bow's. The key looses a run of quick arrows.
+//! - **Flurry** ([`FLURRY`]): a thrown weapon's. The key throws three, one right after another.
 //! - **Terra Magica** ([`SIGIL`]): a catalyst's whose weapon has no skill of its own (and a drawn
 //!   wand's). A sigil under the caster strengthens the spells cast from on it.
 //!
@@ -18,19 +19,22 @@
 //! - **Out of a roll** a draw and a cast's start run [`ROLL_BOOST`] times as fast.
 
 use super::bow_motion::bow_set;
-use super::ranged::{BOW, CROSSBOW, GUN, ITEM_CLASS_WEAPON};
+use super::ranged::{BOW, CROSSBOW, GUN, ITEM_CLASS_WEAPON, THROWN};
 use benilla_app::live::{set_var, var};
 
 /// The ids the server answers these by, clear of the weapon skills' own.
 pub(super) const MIGHTY: u32 = 9001;
 pub(super) const BARRAGE: u32 = 9002;
 pub(super) const SIGIL: u32 = 9003;
-/// Barrage's arrows (the server's `ARTS.barrage.shots`).
+pub(super) const FLURRY: u32 = 9004;
+/// The shots of a Barrage and a Flurry (the server's `ARTS.barrage.shots`, `ARTS.flurry.shots`).
 const BARRAGE_SHOTS: u32 = 5;
-/// One of Barrage's draws takes this long, and the next begins this long after an arrow leaves,
-/// seconds: past the server's pace for them between the two (`pace_ms`).
+const FLURRY_SHOTS: u32 = 3;
+/// One of their draws takes this long, and the next begins this long after a shot leaves, seconds:
+/// past the server's pace for them between the two (`pace_ms`).
 const BARRAGE_DRAW_SECONDS: f32 = 0.22;
-pub(super) const BARRAGE_GAP_SECONDS: f32 = 0.06;
+const FLURRY_DRAW_SECONDS: f32 = 0.25;
+pub(super) const VOLLEY_GAP_SECONDS: f32 = 0.06;
 /// Mighty Shot's arrow leaves this many times as fast, and falls this share as much.
 pub(super) const MIGHTY_FLIGHT: (f32, f32) = (1.35, 0.35);
 /// How long past its full draw, or its cast time, a release is a perfect one.
@@ -70,8 +74,14 @@ pub(super) fn art_of(ranged: Option<(u8, u8)>, delay_ms: Option<u32>) -> u32 {
     match ranged {
         Some((ITEM_CLASS_WEAPON, BOW)) if bow_set(delay_ms.unwrap_or(u32::MAX)).quick() => BARRAGE,
         Some((ITEM_CLASS_WEAPON, BOW | GUN | CROSSBOW)) => MIGHTY,
+        Some((ITEM_CLASS_WEAPON, THROWN)) => FLURRY,
         _ => 0,
     }
+}
+
+/// Whether the Art `id` looses its shots by itself, one after another.
+pub(super) fn volley(id: u32) -> bool {
+    matches!(id, BARRAGE | FLURRY)
 }
 
 /// What the skill key does in place of the held weapon's own skill: `Some(0)` for nothing, `None`
@@ -103,6 +113,7 @@ pub(super) fn name(id: u32) -> &'static str {
     match id {
         MIGHTY => "mighty",
         BARRAGE => "barrage",
+        FLURRY => "flurry",
         _ => "end",
     }
 }
@@ -123,6 +134,7 @@ pub(super) fn begin(offered: u32) -> Art {
         left: match id {
             0 => 0,
             BARRAGE => BARRAGE_SHOTS,
+            FLURRY => FLURRY_SHOTS,
             _ => 1,
         },
         refused: false,
@@ -164,10 +176,11 @@ pub(super) fn take() -> u32 {
 }
 
 /// How much faster than the weapon's own rate `rate` a draw plays: a load clip of `load_secs` fits
-/// a Barrage's draw; another runs quicker out of a roll.
+/// a volley's draw; another runs quicker out of a roll.
 fn boost(id: u32, load_secs: f32, rate: f32, rolled: bool) -> f32 {
     let boost = match id {
         BARRAGE => load_secs / (BARRAGE_DRAW_SECONDS * rate.max(0.1)),
+        FLURRY => load_secs / (FLURRY_DRAW_SECONDS * rate.max(0.1)),
         _ if rolled => ROLL_BOOST,
         _ => 1.0,
     };
@@ -234,6 +247,11 @@ mod tests {
         assert_eq!(art_of(bow, Some(2900)), MIGHTY);
         assert_eq!(art_of(bow, None), MIGHTY);
         assert_eq!(art_of(Some((ITEM_CLASS_WEAPON, GUN)), Some(1800)), MIGHTY);
+        assert_eq!(
+            art_of(Some((ITEM_CLASS_WEAPON, THROWN)), Some(1800)),
+            FLURRY
+        );
+        assert!(volley(FLURRY) && volley(BARRAGE) && !volley(MIGHTY) && !volley(0));
         assert_eq!(art_of(Some((ITEM_CLASS_WEAPON, 19)), Some(1500)), 0);
         // Never the sword's skill with a bow drawn; a staff's own skill stands.
         assert_eq!(instead(true, BARRAGE, false, true), Some(BARRAGE));
@@ -251,7 +269,9 @@ mod tests {
         let draw = 0.9 / quick;
         assert!((draw - BARRAGE_DRAW_SECONDS).abs() < 1e-3, "{draw}");
         // The server takes one of its shots every 200 ms.
-        assert!(draw + BARRAGE_GAP_SECONDS > 0.2);
+        assert!(draw + VOLLEY_GAP_SECONDS > 0.2);
+        let throw = 0.9 / boost(FLURRY, 0.9, 1.0, false);
+        assert!(throw + VOLLEY_GAP_SECONDS > 0.28, "{throw}");
         // A clip already that short is not slowed.
         assert_eq!(boost(BARRAGE, 0.2, 1.0, false), 1.0);
         assert_eq!(boost(0, 0.9, 1.0, false), 1.0);

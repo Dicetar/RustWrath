@@ -36,6 +36,14 @@ needs server patch S03-02 (a C++ build and a restart).
 | Out of a roll: draw from the roll's cancel frame, draws and cast starts faster | `bow_art` | x1.5 |
 | Cast start | `[live]` `cast_start_speed` | 1.35 (was 1) |
 | A press during a cast is kept for the next one | `input.rs`, `catalyst::holds` | 1 s |
+| Flurry: skill key, thrown weapon | `bow_art.rs`, `ARTS.flurry` | 3 throws, x0.9 damage each, half stamina each |
+| A shot from the hip: lock, then the reticle's enemy, then the selected one (the selected one came second, and the last enemy struck is selected by itself) | `ranged::hip_target` | |
+| The aiming reticle's red is sighted on the camera's own line, as the shot is sent; it was a line beside it | `ranged::sight_from` | |
+| A bar under the aiming reticle: where the shot falls to at that range | `ranged::falls_to` | |
+| Reticle from the hip: the dot is red with an enemy to home on; the ticks keep showing the draw | `ranged::crosshair` | |
+| A press during a gun's, crossbow's or thrown weapon's recovery is kept, as a bow's is | `ranged_stance` | 1 s |
+| Empty spell slots take the attack spells the caster knows; one taken out stays out | `C.fill_empty`, `rw_spell_slots_out` | |
+| The cycle key (`T`) held goes back to the first spell | `catalyst.rs` | 0.45 s |
 
 Arts and the sigil cost mana as a weapon skill does, with no cooldown. Fixed on the way: with a bow
 drawn the skill key played the melee weapon's skill.
@@ -52,4 +60,9 @@ drawn the skill key played the melee weapon's skill.
 3. Tap the heavy again during a cast: the next one follows by itself.
 4. Skill key with a slow bow, a fast bow, and a staff with no skill of its own. A roll ends a Barrage.
 5. Roll, then shoot or cast at once.
-6. The sigil's look: gameobject 182590 may be the wrong size for 5 yd (`K.SIGIL_OBJECT`).
+6. Two enemies side by side, with a bow or a thrown weapon and no lock: the shot takes the one the
+   reticle is on, not the last one hit.
+7. Skill key with a thrown weapon: three quick throws. The stock clips play up to 5 times as fast.
+8. Aim a thrown weapon (right button) at something 40 yd away: the bar under the reticle is where
+   it lands.
+9. The sigil's look: gameobject 182590 may be the wrong size for 5 yd (`K.SIGIL_OBJECT`).
