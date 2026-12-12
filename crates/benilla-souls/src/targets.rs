@@ -164,11 +164,13 @@ pub(super) fn toggle_lock(
         let to = at - player.pos;
         Vec2::new(to.x, to.z).length()
     };
+    // A bow's or a catalyst's lock reaches as their shots do.
+    let reach = super::catalyst::lock_factor(souls.ranged);
     // Keep: the locked unit is still in the world, alive, attackable and in range.
     if let Some(locked) = souls.lock {
         let keep = units.get(locked).is_ok_and(|(_, guid, store, at)| {
             attackable(&relations, guid.0, store)
-                && horizontal(at.translation()) <= LOCK_BREAK_YARDS
+                && horizontal(at.translation()) <= LOCK_BREAK_YARDS * reach
         });
         if !keep {
             souls.lock = None;
@@ -193,7 +195,7 @@ pub(super) fn toggle_lock(
         .and_then(|entity| units.get(entity).ok())
         .filter(|(_, guid, store, at)| {
             attackable(&relations, guid.0, store)
-                && horizontal(at.translation()) <= LOCK_ACQUIRE_YARDS
+                && horizontal(at.translation()) <= LOCK_ACQUIRE_YARDS * reach
         });
     let pick = selected.map(|(entity, ..)| entity).or_else(|| {
         let front = LOCK_FRONT_DEGREES.to_radians();
@@ -201,7 +203,7 @@ pub(super) fn toggle_lock(
             .iter()
             .filter(|(_, guid, store, at)| {
                 let to = at.translation() - player.pos;
-                horizontal(at.translation()) <= LOCK_NEAREST_YARDS
+                horizontal(at.translation()) <= LOCK_NEAREST_YARDS * reach
                     && off_facing(facing, to).abs() <= front
                     && attackable(&relations, guid.0, store)
             })
@@ -297,11 +299,11 @@ pub(super) fn lock_follows_target(
             }
         }
         LockSync::Follow => {
+            let reach = LOCK_ACQUIRE_YARDS * super::catalyst::lock_factor(souls.ranged);
             let follow = select.selection().target.filter(|&entity| {
                 units.get(entity).is_ok_and(|(guid, store, at)| {
                     let to = at.translation() - player.pos;
-                    attackable(&relations, guid.0, store)
-                        && Vec2::new(to.x, to.z).length() <= LOCK_ACQUIRE_YARDS
+                    attackable(&relations, guid.0, store) && Vec2::new(to.x, to.z).length() <= reach
                 })
             });
             if let Some(entity) = follow {

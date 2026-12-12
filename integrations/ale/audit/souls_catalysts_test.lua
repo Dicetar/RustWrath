@@ -9,7 +9,12 @@ function RegisterServerEvent(id, fn) SERVER[id] = fn end
 function RegisterAllCreatureEvent() end
 function RegisterItemEvent(entry, id, fn) ITEMS[entry .. ":" .. id] = fn end
 function RegisterPlayerGossipEvent() end
-function CreateLuaEvent(fn) end
+local TIMERS = {} -- { fn, ms, repeats }, run by hand
+function CreateLuaEvent(fn, ms, repeats) TIMERS[#TIMERS + 1] = { fn = fn, ms = ms, repeats = repeats } end
+local ONLINE = {}
+function GetPlayerByGUID(guid) return ONLINE[tostring(guid)] end
+local SPEEDS = {} -- spell -> missile speed
+function LookupEntry(_, id) return { GetSpeed = function() return SPEEDS[id] or 0 end } end
 function PrintInfo(s) LOG[#LOG + 1] = s end
 function GetCurrTime() return NOW end
 function GetItemTemplate(entry) return entry == 861010 and {} or nil end
@@ -491,7 +496,7 @@ addon(30, plain, 7, "RWCAST", "FREE\t116\t4043309082\t0\t0\t0\t0", plain)
 addon(30, plain, 7, "RWCAST", "HIT\t4043309082\tCreature-77", plain)
 check("a_charged_bolt_hits_harder", #charger._casts == 1 and boosted ~= nil and boosted > 100
     and (other == nil or other < boosted) and (late == nil or late < boosted)
-    and #plain._casts == 1 and C.casts[59].share == 1)
+    and #plain._casts == 1 and C.casts[59][1].share == 1)
 
 -- Tap or hold (2026-12-12): FREE carries the share of the spell its cast earned and how long it
 -- was held; the share scales what it lands, and the hit wears down the creature's stance.
@@ -558,7 +563,7 @@ addon(30, healer, 7, "RWCAST", "LAND\t" .. flame .. "\t130.5\t200\t-9.5", healer
 local put = healer._aof[1]
 local burnt = spell_hit(0, healer, foe, 100, GetSpellInfo(42208))
 loose(healer, 42208, "\t350\t0")
-addon(30, healer, 7, "RWCAST", "LAND\t" .. token .. "\t161\t200\t10", healer)
+addon(30, healer, 7, "RWCAST", "LAND\t" .. token .. "\t400\t200\t10", healer)
 check("friends_and_ground_take_their_spells", on_friend and healed == 500 and on_self and not_on_foe
     and #healer._aof == 1 and put.x == 130.5 and put.y == 200 and put.z == -9.5 and put.id == 42208
     and put.triggered == true and burnt == 35)
@@ -607,6 +612,94 @@ alive = false
 local died = lost("Creature-90")
 check("a_lost_bolt_says_why", ran and died == "" and lost("Creature-91"):find("not there", 1, true))
 RUSTWRATH_SOULS.spend_stance, RUSTWRATH_SOULS.broken_bonus = nil, nil
+
+-- The flight (owner, 2026-12-12: "damage lags and range is too low"): HIT names its target as the
+-- spell leaves the hand, with how long it flies. The core flies a spell that has a speed itself, so
+-- it is cast at once; one with none, or with S03-02, is cast when the flight is over.
+local function fired_since(n)
+    local all = {}
+    for i = n + 1, #TIMERS do all[#all + 1] = TIMERS[i] end
+    return all
+end
+local function shoot(p, spell, ms)
+    token = token + 1
+    addon(30, p, 7, "RWCAST", "FREE\t" .. spell .. "\t" .. token .. "\t0\t0\t0\t1000\t1000", p)
+    local n = #TIMERS
+    addon(30, p, 7, "RWCAST", "HIT\t" .. token .. "\tCreature-77\t" .. ms, p)
+    return fired_since(n)
+end
+SPEEDS[116] = 28
+local flier = plain_caster(65)
+ONLINE["Player-65"] = flier
+local by_core = #shoot(flier, 116, 900) == 0 and #flier._casts == 1
+SPEEDS[116] = 0
+local timers = shoot(flier, 116, 900)
+local waits = #timers == 1 and timers[1].ms == 900 and #flier._casts == 1
+if timers[1] then timers[1].fn() end
+check("the_hit_lands_as_the_bolt_arrives", by_core and waits and #flier._casts == 2)
+flier._alive = false
+timers = shoot(flier, 116, 900)
+flier._alive = true
+timers = shoot(flier, 116, 900)
+flier._alive = false
+if timers[1] then timers[1].fn() end
+check("a_dead_caster_lands_nothing_late", #flier._casts == 2)
+
+-- Two bolts in the air: each lands with its own share, though the second left before the first hit.
+SPEEDS[116] = 28
+local rapid = plain_caster(66)
+NOW = NOW + 20000
+local function quick_shot(share, ms)
+    token = token + 1
+    addon(30, rapid, 7, "RWCAST", "FREE\t116\t" .. token .. "\t0\t0\t0\t" .. share .. "\t0", rapid)
+    addon(30, rapid, 7, "RWCAST", "HIT\t" .. token .. "\tCreature-77\t" .. ms, rapid)
+end
+quick_shot(500, 3000)
+NOW = NOW + 900
+quick_shot(1500, 3000)
+NOW = NOW + 2150 -- 50 ms after the first is due
+local first_hit = spell_hit(0, rapid, foe, 100, FROST)
+NOW = NOW + 900
+local second_hit = spell_hit(0, rapid, foe, 100, FROST)
+check("bolts_in_the_air_keep_their_own_share", first_hit == 50 and second_hit == 150)
+
+-- Reach: the core range-checks even a landing cast, so a hidden aura triples the range round it.
+SPELLS[C.K.REACH_SPELL] = { name = "Catalyst Reach" }
+local archmage = plain_caster(67)
+archmage._auras, archmage._reach_at_cast = {}, {}
+function archmage.AddAura(self, id, target) self._auras[id] = true; return {} end
+function archmage.RemoveAura(self, id) self._auras[id] = nil end
+function archmage.HasAura(self, id) return self._auras[id] == true end
+local searched
+function archmage.GetUnfriendlyUnitsInRange(_, range) searched = range; return { foe } end
+local cast_spell = archmage.CastSpell
+function archmage.CastSpell(self, ...)
+    self._reach_at_cast[#self._reach_at_cast + 1] = self._auras[C.K.REACH_SPELL] == true
+    return cast_spell(self, ...)
+end
+shoot(archmage, 116, 900)
+check("a_landing_cast_reaches_three_times_as_far", archmage._reach_at_cast[1] == true
+    and not archmage._auras[C.K.REACH_SPELL] and searched >= 123)
+
+-- A stock cast (an instant at a unit, a channel) asks for the reach first; it goes when the cast ends.
+ONLINE["Player-67"] = archmage
+local busy = true
+function archmage.IsCasting() return busy end
+local n = #TIMERS
+addon(30, archmage, 7, "RWCAST", "REACH\t116", archmage)
+local given = archmage._auras[C.K.REACH_SPELL] == true
+local poll = fired_since(n)[1]
+NOW = NOW + 5000
+if poll then poll.fn(0) end
+local kept = archmage._auras[C.K.REACH_SPELL] == true
+shoot(archmage, 116, 900)
+local kept_through_a_bolt = archmage._auras[C.K.REACH_SPELL] == true
+busy = false
+if poll then poll.fn(0) end
+local gone = not archmage._auras[C.K.REACH_SPELL]
+addon(30, archmage, 7, "RWCAST", "REACH\t999", archmage)
+check("a_stock_cast_is_lent_the_reach", given and kept and kept_through_a_bolt and gone
+    and not archmage._auras[C.K.REACH_SPELL])
 
 -- A slot follows its spell chain to the top rank known: at HELLO and when a rank is learnt.
 SPELLS[837] = { mask = 0x82, name = "Frostbolt" }

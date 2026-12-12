@@ -422,11 +422,11 @@ const SPELL_AUTO_SHOT: u32 = 75;
 const SPELL_SHOOT: u32 = 3018;
 /// Wand Shoot, the stock wand spell.
 pub const SPELL_WAND_SHOOT: u32 = 5019;
-/// Live-store name of "the Elden Ring effects fly the Souls player's wand and catalyst bolts"
-/// (`bool`; owner, 2026-12-11: the stock wand bolt is "stupid"): `benilla-souls`' `er_fx` sets
-/// it while its bake has the spells' bullets, and flies each bolt as its Elden Ring spell along
-/// the flight here. [`fly_wand_bolt`] and [`fly_spell_bolt`] then fly their missile unseen: it
-/// still lands, hands off and sounds as before.
+/// Live-store name of "the Elden Ring effects fly the Souls player's wand bolts" (`bool`;
+/// owner, 2026-12-11: the stock wand bolt is "stupid"): `benilla-souls`' `er_fx` sets it while its
+/// bake has the spells' bullets, and flies each bolt as its Elden Ring spell along the flight
+/// here. [`fly_wand_bolt`] then flies its missile unseen: it still lands, hands off and sounds as
+/// before. A catalyst's spell ([`fly_spell_bolt`]) keeps its own missile (owner, 2026-12-12).
 pub const ER_FX_BOLTS: &str = "souls.er_fx.bolts";
 /// Live-store name of the bolts flown unseen for the Elden Ring effects (`Vec<QuietImpact>`):
 /// their arrival plays the flinch and rings the impact's sound, and the Elden Ring bullet's own
@@ -980,19 +980,6 @@ pub fn spell_impact_at(commands: &mut Commands, at: Vec3, spell_id: u32) {
         return;
     }
     commands.queue(move |world: &mut World| {
-        // The Elden Ring effects draw the bolt and its hit (owner, 2026-12-11: the stock star
-        // and puffs are "stupid"): only the impact's sound rings.
-        if crate::live::var(ER_FX_BOLTS, false) {
-            if let Some(kit_sound) =
-                crate::creature_anim::spell_visual::spell_impact_sound(world, spell_id)
-            {
-                world.write_message(crate::creature_anim::SpellKitSound::PlayAt {
-                    pos: at,
-                    kit_sound,
-                });
-            }
-            return;
-        }
         let carrier = world
             .spawn((
                 Transform::from_translation(at),
@@ -1077,21 +1064,11 @@ pub fn fly_spell_bolt(
             });
         }
         let (targets, grounds) = aim_lists(aim);
-        // The Elden Ring effects draw it: its model flies unseen, and its arrival rings the
-        // impact's sound alone (their bullet's hit is the look).
-        let unseen = crate::live::var(ER_FX_BOLTS, false);
-        if unseen {
-            let now = world
-                .get_resource::<Time>()
-                .map_or(0.0, |time| time.elapsed_secs());
-            let sound = crate::creature_anim::spell_visual::spell_impact_sound(world, spell_id);
-            note_quiet_impact(shooter, token, now, sound);
-        }
         world.write_message(MissileSpawn {
             caster: shooter,
             // The flight's token: the flight names the impact (the spell's own).
             spell_id: token,
-            path: look.path.filter(|_| !unseen),
+            path: look.path,
             ammo_display_id: None,
             dest_tag: look.dest_tag,
             speed,
@@ -1101,7 +1078,8 @@ pub fn fly_spell_bolt(
             grounds,
             weapon_visual: None,
             missile_sound: look.sound,
-            awaits_release: look.cast_anim.is_some(),
+            // It is asked for as the cast motion lets it go: it waits for no clip.
+            awaits_release: false,
         });
     });
 }

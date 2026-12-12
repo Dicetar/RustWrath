@@ -507,6 +507,12 @@ impl Cast {
         blended(old, layer(&self.shown), self.weight(now), self.cross(now))
     }
 
+    /// [`Self::cue`] for the Elden Ring effects and sounds: a wand's shot alone. A spell shows and
+    /// sounds as itself (owner, 2026-12-12: a Shadow Bolt is not a Glintstone Pebble).
+    pub(super) fn er_cue(&self, now: f32) -> Option<(u32, f32)> {
+        self.cue(now).filter(|_| self.mode == Mode::Wand)
+    }
+
     /// The clip and frame the effects and sounds follow; none while it loops or fades out early.
     pub(super) fn cue(&self, now: f32) -> Option<(u32, f32)> {
         let plays = !self.cut && !matches!(self.stage, Stage::Idle | Stage::Loop);
@@ -855,6 +861,7 @@ mod tests {
         assert_eq!(name(&charged), "Cast417Charged");
         // No row for a wand, a cast from the bar, or no cast.
         let wand = begin(&PEBBLE, Mode::Wand, 5019, 0.4, 1.0, None, 0.0);
+        assert!(wand.er_cue(0.1).is_some());
         let bar = Cast {
             bar: true,
             ..begin(&PEBBLE, Mode::Whole, 116, 2.5, 1.0, None, 0.0)
@@ -880,6 +887,7 @@ mod tests {
                 break;
             }
             assert_eq!(cast.cue(now).is_none(), cast.stage == Stage::Loop);
+            assert_eq!(cast.er_cue(now), None, "a spell has its own effects");
             if pushed && now < 2.5 {
                 assert_eq!(cast.stage, Stage::Loop);
             }
