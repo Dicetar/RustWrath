@@ -1512,7 +1512,7 @@ pub(super) fn ranged_stance(
             super::bow_art::ask(skill_press);
         }
         let begins = if volley {
-            (cycle.loosed.is_none() || t >= cycle.over_at) && !super::catalyst::casting()
+            (draw.loosed.is_none() || t >= draw.over_at) && !super::catalyst::casting()
         } else if wand || er_bow.is_some() {
             let idle = draw.since.is_none();
             let recovering = draw.loosed.is_some() && t < draw.over_at;
