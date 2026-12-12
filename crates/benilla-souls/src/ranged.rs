@@ -854,7 +854,7 @@ pub(super) fn hip_pick(
 /// The unit the crosshair is on: of `bodies` (guid, feet, bounding radius), the one the line
 /// from `origin` along `dir` (unit length) passes nearest by angle, among those it passes within
 /// a body's width plus `assist_degrees` of. None behind the camera.
-fn crosshair_pick(
+pub(super) fn crosshair_pick(
     origin: Vec3,
     dir: Vec3,
     assist_degrees: f32,
