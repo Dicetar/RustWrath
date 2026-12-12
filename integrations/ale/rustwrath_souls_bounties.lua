@@ -27,42 +27,28 @@ local K = {
     -- The towns, by their innkeeper: Stormwind, Goldshire, Kharanos, Ironforge, Dolanaar, Darnassus,
     -- Orgrimmar, Razor Hill, Bloodhoof Village, Thunder Bluff, Brill, Undercity.
     BOARD_INNKEEPERS = { 6740, 295, 1247, 5111, 6735, 6736, 6929, 6928, 6747, 6746, 5688, 6741 },
-    -- Each board stands outside its inn, hand-picked (2026-12-10): 3 yd to the right of the town's
-    -- mailbox by the inn (Darnassus: Sentinel Kyra Starsong's post; Undercity: the guardian's post
-    -- on the inn's level; Dolanaar: outside the inn's northwest door), facing the way the anchor
-    -- faces. Cromi (Dungeon Finder) and Nightfall's rift crystal stand further along the same line;
-    -- their spots ride along so those scripts can read them.
+    -- Each board stands outside its inn, near the mailbox or a guard's post. Measured 2026-12-13 on the
+    -- server's terrain and collision files: z is the real floor, nothing touches or covers the board, its
+    -- poster side (the way `o` points) is open, and no guard's round or rift crystal is on it.
+    -- Do not ground these at runtime: Map:GetHeight finds the terrain under a city's floor.
     BOARD_SPOTS = {
-        { innkeeper = 6740, map = 0, x = -8879.79, y = 650.96, z = 95.99, o = 5.070,
-            cromi = { x = -8883.07, y = 649.73 }, crystal = { x = -8887.28, y = 648.16 } },
-        { innkeeper = 295, map = 0, x = -9453.03, y = 45.32, z = 56.44, o = 1.405,
-            cromi = { x = -9449.58, y = 44.75 }, crystal = { x = -9445.14, y = 44.00 } },
-        { innkeeper = 1247, map = 0, x = -5603.59, y = -510.78, z = 401.57, o = 3.142,
-            cromi = { x = -5603.59, y = -507.28 }, crystal = { x = -5603.59, y = -502.78 } },
-        { innkeeper = 5111, map = 0, x = -4842.79, y = -879.07, z = 501.61, o = 1.649,
-            cromi = { x = -4839.30, y = -878.79 }, crystal = { x = -4834.81, y = -878.44 } },
-        { innkeeper = 6735, map = 1, x = 10116.50, y = 2234.00, z = 1328.00, o = 5.604,
-            cromi = { x = 10114.30, y = 2231.28 }, crystal = { x = 10111.48, y = 2227.77 } },
-        { innkeeper = 6736, map = 1, x = 9809.47, y = 960.79, z = 1308.87, o = 5.690,
-            cromi = { x = 9807.52, y = 957.89 }, crystal = { x = 9805.00, y = 954.16 } },
-        { innkeeper = 6929, map = 1, x = 1655.94, y = -4435.33, z = 17.48, o = 5.585,
-            cromi = { x = 1653.69, y = -4438.01 }, crystal = { x = 1650.80, y = -4441.46 } },
-        { innkeeper = 6928, map = 1, x = 324.99, y = -4708.42, z = 14.68, o = 1.038,
-            cromi = { x = 328.01, y = -4710.20 }, crystal = { x = 331.89, y = -4712.49 } },
-        { innkeeper = 6747, map = 1, x = -2336.85, y = -364.47, z = -8.53, o = 2.670,
-            cromi = { x = -2335.26, y = -361.35 }, crystal = { x = -2333.21, y = -357.34 } },
-        { innkeeper = 6746, map = 1, x = -1266.31, y = 44.50, z = 127.54, o = 4.730,
-            cromi = { x = -1269.81, y = 44.44 }, crystal = { x = -1274.31, y = 44.36 } },
-        { innkeeper = 5688, map = 0, x = 2239.08, y = 257.45, z = 34.01, o = 2.967,
-            cromi = { x = 2239.69, y = 260.90 }, crystal = { x = 2240.47, y = 265.33 } },
-        { innkeeper = 6741, map = 0, x = 1617.95, y = 195.16, z = -43.02, o = 3.630,
-            cromi = { x = 1616.31, y = 198.25 }, crystal = { x = 1614.20, y = 202.22 } },
+        { innkeeper = 6740, map = 0, x = -8878.79, y = 647.96, z = 96.02, o = 5.460 }, -- Stormwind
+        { innkeeper = 295, map = 0, x = -9453.03, y = 45.32, z = 56.89, o = 1.405 }, -- Goldshire
+        { innkeeper = 1247, map = 0, x = -5603.59, y = -510.78, z = 401.50, o = 3.142 }, -- Kharanos
+        { innkeeper = 5111, map = 0, x = -4842.79, y = -879.07, z = 501.66, o = 4.791 }, -- Ironforge
+        { innkeeper = 6735, map = 1, x = 10116.50, y = 2234.00, z = 1327.56, o = 5.604 }, -- Dolanaar
+        { innkeeper = 6736, map = 1, x = 9811.47, y = 960.79, z = 1308.79, o = 5.690 }, -- Darnassus
+        { innkeeper = 6929, map = 1, x = 1655.94, y = -4435.33, z = 17.91, o = 2.443 }, -- Orgrimmar
+        { innkeeper = 6928, map = 1, x = 324.99, y = -4708.42, z = 14.64, o = 1.038 }, -- Razor Hill
+        { innkeeper = 6747, map = 1, x = -2336.85, y = -364.47, z = -8.50, o = 2.670 }, -- Bloodhoof Village
+        { innkeeper = 6746, map = 1, x = -1266.31, y = 44.50, z = 128.17, o = 4.730 }, -- Thunder Bluff
+        { innkeeper = 5688, map = 0, x = 2238.08, y = 260.45, z = 34.12, o = 2.967 }, -- Brill
+        { innkeeper = 6741, map = 0, x = 1617.95, y = 195.16, z = -43.10, o = 3.630 }, -- Undercity
     },
-    BOARD_SAME_YARDS = 6,
-    -- The first boards (saved spawns 3 yd in front of each innkeeper, inside the inns): taken out of
-    -- the world and the world DB at load.
-    OLD_BOARD_GUIDS = { 5714468, 5714469, 5714470, 5714471, 5714472, 5714473, 5714474, 5714475, 5714476,
-        5714477, 5714478, 5714479 },
+    -- A board further than this from its spot on any axis, or turned another way, is an old one: it
+    -- leaves the world and the world DB, and a new one is placed.
+    BOARD_SAME_YARDS = 0.3,
+    BOARD_SAME_TURN = 0.1,
     -- Stock 254 is flagged GO_FLAG_INTERACT_COND (4: the client will not use it without a quest
     -- condition) under faction 84. Cleared on every live board and in its template (for the next start).
     GAMEOBJECT_FLAGS = 9,
@@ -228,10 +214,10 @@ local function make_usable(object)
     end
 end
 
-local function at_a_spot(object)
+local function at_a_spot(map, x, y, z, o)
     for _, board in ipairs(boards) do
-        if board.map == object:GetMapId()
-            and dist2(board.x, board.y, object:GetX(), object:GetY()) <= K.BOARD_SAME_YARDS then
+        if board.map == map and math.abs(board.x - x) < K.BOARD_SAME_YARDS and math.abs(board.y - y) < K.BOARD_SAME_YARDS
+            and math.abs(board.z - z) < K.BOARD_SAME_YARDS and math.cos(board.o - o) > math.cos(K.BOARD_SAME_TURN) then
             return true
         end
     end
@@ -239,7 +225,7 @@ local function at_a_spot(object)
 end
 
 -- Every live gameobject 254, once (a grid that loads again makes a new one): a board at its spot is
--- made usable; any other (the first boards, inside the inns) leaves the world and the world DB.
+-- made usable; any other (an old spot, or turned another way) leaves the world and the world DB.
 local seen_objects = {}
 
 local function on_board_update(_, object)
@@ -248,7 +234,7 @@ local function on_board_update(_, object)
         return
     end
     seen_objects[gk] = true
-    if at_a_spot(object) then
+    if at_a_spot(object:GetMapId(), object:GetX(), object:GetY(), object:GetZ(), object:GetO()) then
         make_usable(object)
     else
         trace("stray wanted board on map %d at %.1f %.1f removed", object:GetMapId(), object:GetX(), object:GetY())
@@ -256,15 +242,20 @@ local function on_board_update(_, object)
     end
 end
 
--- The first boards, inside the inns, out of the world DB guid by guid (live ones go in
--- on_board_update), and the template's flags fixed for objects made after the next start.
+-- Saved boards at no spot, out of the world DB (254 has no stock spawns, so every row is ours; live ones
+-- go in on_board_update), and the template's flags fixed for objects made after the next start.
 local function remove_old_boards()
-    for _, low in ipairs(K.OLD_BOARD_GUIDS) do
-        if WorldDBQuery(string.format("SELECT `guid` FROM `gameobject` WHERE `guid` = %d AND `id` = %d",
-            low, K.BOARD_ENTRY)) then
-            WorldDBExecute(string.format("DELETE FROM `gameobject` WHERE `guid` = %d AND `id` = %d", low, K.BOARD_ENTRY))
-            trace("old wanted board %d deleted", low)
-        end
+    local q = WorldDBQuery(string.format("SELECT `guid`, `map`, `position_x`, `position_y`, `position_z`,"
+        .. " `orientation` FROM `gameobject` WHERE `id` = %d", K.BOARD_ENTRY))
+    if q then
+        repeat
+            local low = q:GetUInt32(0)
+            if not at_a_spot(q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3), q:GetFloat(4), q:GetFloat(5)) then
+                WorldDBExecute(string.format("DELETE FROM `gameobject` WHERE `guid` = %d AND `id` = %d", low,
+                    K.BOARD_ENTRY))
+                trace("old wanted board %d deleted", low)
+            end
+        until not q:NextRow()
     end
     WorldDBExecute(string.format(
         "UPDATE `gameobject_template_addon` SET `flags` = `flags` & ~%d, `faction` = 0 WHERE `entry` = %d",
@@ -277,9 +268,11 @@ local function spawn_boards()
     for _, board in ipairs(boards) do
         if not board.spawned then
             local q = WorldDBQuery(string.format(
-                "SELECT `guid` FROM `gameobject` WHERE `id` = %d AND `map` = %d AND ABS(`position_x` - %f) < %d"
-                    .. " AND ABS(`position_y` - %f) < %d LIMIT 1",
-                K.BOARD_ENTRY, board.map, board.x, K.BOARD_SAME_YARDS, board.y, K.BOARD_SAME_YARDS))
+                "SELECT `guid` FROM `gameobject` WHERE `id` = %d AND `map` = %d AND ABS(`position_x` - %f) < %f"
+                    .. " AND ABS(`position_y` - %f) < %f AND ABS(`position_z` - %f) < %f"
+                    .. " AND ABS(`orientation` - %f) < %f LIMIT 1",
+                K.BOARD_ENTRY, board.map, board.x, K.BOARD_SAME_YARDS, board.y, K.BOARD_SAME_YARDS,
+                board.z, K.BOARD_SAME_YARDS, board.o, K.BOARD_SAME_TURN))
             if q then
                 board.spawned = true
             else
