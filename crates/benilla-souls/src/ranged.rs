@@ -1508,7 +1508,7 @@ pub(super) fn ranged_stance(
         // A press in a wand's recovery or an Elden Ring bow's is kept, so a chain of shots runs at
         // its own pace. Any other's is dropped, as the stock clips have to play out.
         let press = input.just_pressed(light) || skill_press;
-        if press && cycle.since.is_none() {
+        if press && draw.since.is_none() {
             super::bow_art::ask(skill_press);
         }
         let begins = if volley {
