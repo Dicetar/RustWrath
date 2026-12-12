@@ -600,14 +600,14 @@ check("spells_wear_down_stance", costs[1] == 5 and costs[2] == 10 and costs[3] =
 local runaway = plain_caster(64)
 local alive = true
 local far = { GetGUID = function() return "Creature-90" end, IsAlive = function() return alive end }
-function runaway.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and { far } or {} end
-function runaway.GetDistance(self, unit) return 72.4 end
+function runaway.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and range >= 172 and { far } or {} end
+function runaway.GetDistance(self, unit) return 172.4 end
 local function lost(guid)
     local told = #LOG
     loose(runaway, 116, "\t1000\t1000", guid)
     return table.concat(LOG, "\n", told + 1)
 end
-local ran = lost("Creature-90"):find("out of range 72", 1, true)
+local ran = lost("Creature-90"):find("out of range 172", 1, true)
 alive = false
 local died = lost("Creature-90")
 check("a_lost_bolt_says_why", ran and died == "" and lost("Creature-91"):find("not there", 1, true))
@@ -662,6 +662,14 @@ local first_hit = spell_hit(0, rapid, foe, 100, FROST)
 NOW = NOW + 900
 local second_hit = spell_hit(0, rapid, foe, 100, FROST)
 check("bolts_in_the_air_keep_their_own_share", first_hit == 50 and second_hit == 150)
+
+-- A critter is in nobody's list of enemies, yet a bolt takes it (seen live, 2026-12-12: paid for at
+-- 16 yards, nothing landed).
+local hunter = plain_caster(68)
+local rabbit = { GetGUID = function() return "Creature-91" end, IsAlive = function() return true end }
+function hunter.GetCreaturesInRange(self, range, entry, hostile, dead) return dead == 0 and { rabbit } or {} end
+loose(hunter, 116, "\t1000\t1000", "Creature-91")
+check("a_bolt_takes_a_critter", #hunter._casts == 1 and hunter._casts[1].target == rabbit)
 
 -- Reach: the core range-checks even a landing cast, so a hidden aura triples the range round it.
 SPELLS[C.K.REACH_SPELL] = { name = "Catalyst Reach" }

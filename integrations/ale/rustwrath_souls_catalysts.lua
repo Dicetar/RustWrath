@@ -933,6 +933,10 @@ local function land_on_unit(player, bolt, guid, flight)
         units[#units + 1] = player
     else
         units = player:GetUnfriendlyUnitsInRange(K.BOLT_REACH) or {}
+        -- That list leaves critters out; the cast itself says who may be attacked.
+        for _, unit in ipairs(player:GetCreaturesInRange(K.BOLT_REACH, 0, 0, 0) or {}) do
+            units[#units + 1] = unit
+        end
     end
     for _, unit in ipairs(units) do
         if guid_of(unit) == guid and unit:IsAlive() then
