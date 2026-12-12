@@ -27,8 +27,8 @@
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
 
+use benilla_world::live_shared::LiveShared;
 use bevy::ecs::system::{SystemParamFunction, SystemState};
 use bevy::prelude::*;
 
@@ -156,8 +156,24 @@ impl Slot {
     }
 }
 
-/// The store. A static of the first build, so every patch reads the same one.
-static VARS: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
+/// The store: the first build's, which every patch reads ([`share_tables`]).
+static VARS: LiveShared<Option<HashMap<String, Slot>>> = LiveShared::new(None);
+
+/// Connects a live patch to the process-wide tables it must not empty: this store and the world's
+/// parked materials. [`crate::live_pass::feed_pass`] runs it every frame.
+pub(crate) fn share_tables(world: &mut World) {
+    VARS.share(world, join_vars);
+    benilla_world::model_render::lazy::share_parked(world);
+}
+
+/// Adds what a patch stored before it found the store. A value already there wins: the patch, not
+/// seeing it, started over from the default.
+fn join_vars(vars: &mut Option<HashMap<String, Slot>>, early: Option<HashMap<String, Slot>>) {
+    let vars = vars.get_or_insert_with(HashMap::new);
+    for (key, slot) in early.into_iter().flatten() {
+        vars.entry(key).or_insert(slot);
+    }
+}
 
 /// The value under `key` as a `T`, or `None` when there is none or it no longer fits `T`. A
 /// value that does not fit is taken out and forgotten: its bytes are in a shape this code does
@@ -174,8 +190,7 @@ fn stored<'a, T: LiveValue>(vars: &'a mut HashMap<String, Slot>, key: &str) -> O
 
 /// Runs `f` on the store.
 fn with_vars<R>(f: impl FnOnce(&mut HashMap<String, Slot>) -> R) -> R {
-    let mut vars = VARS.lock().unwrap_or_else(PoisonError::into_inner);
-    f(vars.get_or_insert_with(HashMap::new))
+    f(VARS.lock().get_or_insert_with(HashMap::new))
 }
 
 /// The value stored under `key`, or `default` (which is then stored) when nothing fitting is.
@@ -251,6 +266,21 @@ mod tests {
         let spawned = world.query::<&Spawned>().iter(&world).count();
         assert_eq!(spawned, 1, "the spawn was applied");
         assert_eq!(world.resource::<LiveSystems>().0.len(), 2);
+    }
+
+    /// What a patch stored before it found the store joins it, and never replaces a standing value
+    /// with the default the patch started from.
+    #[test]
+    fn a_patchs_early_values_do_not_replace_the_standing_ones() {
+        let mut vars = Some(HashMap::from([("standing".to_string(), Slot::of(4_u32))]));
+        let early = HashMap::from([
+            ("standing".to_string(), Slot::of(0_u32)),
+            ("new".to_string(), Slot::of(7_u32)),
+        ]);
+        join_vars(&mut vars, Some(early));
+        let mut vars = vars.expect("the store stands");
+        assert_eq!(stored::<u32>(&mut vars, "standing").copied(), Some(4));
+        assert_eq!(stored::<u32>(&mut vars, "new").copied(), Some(7));
     }
 
     crate::live_state! {

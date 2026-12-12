@@ -878,6 +878,37 @@ local function natural_rate(player, state)
     return player:GetSpeed(K.MOVE_RUN) / K.BASE_RUN_SPEED
 end
 
+-- Stock 5116 "Concussive Shot", a plain slow: put on and taken off at once it makes the core work
+-- out every speed again from the auras really there (ALE has no UpdateSpeed).
+K.RECOUNT_SPELL = 5116
+
+function RWSouls.recount_speed(player)
+    if not player:HasAura(K.RECOUNT_SPELL) and player:AddAura(K.RECOUNT_SPELL, player) then
+        player:RemoveAura(K.RECOUNT_SPELL)
+    end
+end
+
+-- The rates held for the stance are only good until the core sets its own, which it does whenever
+-- a speed aura comes or goes or the player mounts. A speed off the one we set is therefore the new
+-- natural rate. Without this a roll begun under a slow "restored" the slow after it had ended, and
+-- it stayed until relog (2026-12-12). True when the natural run rate changed. A rogue's Stealth is
+-- left out: its slow is held off on purpose.
+function RWSouls.adopt_core_speed(player, state)
+    local back = player:GetSpeed(K.MOVE_RUN_BACK) / K.BASE_RUN_BACK_SPEED
+    if state.back_rate and state.back_set and math.abs(back - state.back_set) > 0.007 then
+        state.back_rate = nil
+    end
+    if not state.sprint_rate or not state.run_set or rogue_stealth_aura(player) then
+        return false
+    end
+    local run = player:GetSpeed(K.MOVE_RUN) / K.BASE_RUN_SPEED
+    if math.abs(run - state.run_set) <= 0.007 then
+        return false
+    end
+    state.sprint_rate, state.run_set = run, run
+    return true
+end
+
 local function restore_back(player, state)
     if state.back_rate then
         player:SetSpeed(K.MOVE_RUN_BACK, state.back_rate, true)
@@ -911,8 +942,15 @@ local function apply_flight(player, state)
 end
 
 local function restore_speed(player, state)
+    RWSouls.adopt_core_speed(player, state)
     if state.sprint_rate then
         player:SetSpeed(K.MOVE_RUN, state.sprint_rate, true)
+        -- A rate under the plain run was taken under a slow, which may be over by now without the
+        -- speed showing it (the stance's rate can equal the unslowed one): the core settles it.
+        if state.sprint_rate < 0.995 then
+            RWSouls.recount_speed(player)
+            state.back_rate = nil
+        end
         state.sprint_rate = nil
     end
     restore_back(player, state)
@@ -944,16 +982,19 @@ local function apply_speed(player, state)
         return
     end
     apply_flight(player, state)
+    RWSouls.adopt_core_speed(player, state)
     if not state.sprint_rate then
         state.sprint_rate = natural_rate(player, state)
     end
-    player:SetSpeed(K.MOVE_RUN, state.sprint_rate * factor, true)
+    state.run_set = state.sprint_rate * factor
+    player:SetSpeed(K.MOVE_RUN, state.run_set, true)
     -- A roll back carries as fast as one forward; overloaded, walking back is as slow as forward.
     if state.roll or state.overload_slow then
         if not state.back_rate then
             state.back_rate = player:GetSpeed(K.MOVE_RUN_BACK) / K.BASE_RUN_BACK_SPEED
         end
         local back = state.sprint_rate * factor * K.BASE_RUN_SPEED / K.BASE_RUN_BACK_SPEED
+        state.back_set = back
         player:SetSpeed(K.MOVE_RUN_BACK, back, true)
     else
         restore_back(player, state)
@@ -985,12 +1026,9 @@ function RWSouls.keep_overload(player, state)
         end
         return
     end
-    if slow and state.sprint_rate then
-        local want = state.sprint_rate * stance_factor(state) * K.BASE_RUN_SPEED
-        if math.abs(player:GetSpeed(K.MOVE_RUN) - want) > 0.05 then
-            state.sprint_rate = nil
-            apply_speed(player, state)
-        end
+    -- Any stance, not only the walk: a slow or a buff that came or went is worked in at once.
+    if RWSouls.adopt_core_speed(player, state) then
+        apply_speed(player, state)
     end
 end
 
@@ -2710,6 +2748,8 @@ local function on_addon(event, sender, msg_type, prefix, msg, target)
         if fields[2] == "1" then
             if not state then
                 souls[k] = { guid = sender:GetGUID(), hits = 0 }
+                -- The last state may have gone with a stance's speed still on (a teleport).
+                RWSouls.recount_speed(sender)
                 sender:AttackStop()
                 trace("mode on for %s", k)
             end

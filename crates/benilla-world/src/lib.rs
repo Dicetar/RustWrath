@@ -127,6 +127,7 @@ pub mod interior;
 pub mod layout_keys;
 pub mod lighting;
 pub mod liquid;
+pub mod live_shared;
 pub mod log_ring;
 
 /// macOS `Cmd+Q`, re-pointed at the window close so the shutdown systems run.

@@ -77,7 +77,7 @@ local K = {
     AFFIXES = {
         burning = { colour = "FF6020", every_min_ms = 4000, every_max_ms = 6000, radius = 3, ms = 8000,
             max = 3, pct = 0.03, school = 2 },
-        -- 6136 "Chilled": stock slow (aura 33) with melee haste down, 5 s; lifted after slow_ms.
+        -- 6136 "Chilled": stock slow (aura 33) with melee haste down, 5 s; cut to slow_ms.
         frozen = { colour = "80E0FF", slow_spell = 6136, slow_ms = 3000, radius = 8, fuse_ms = 1200,
             root_ms = 2000 },
         storm = { colour = "FFF060", every_min_ms = 9000, every_max_ms = 12000, targets = 2, yards = 20,
@@ -121,6 +121,8 @@ local K = {
     -- (Spell.dbc: apply aura 12, mod stun). Not 5530: in 3.3.5 that is Mace Specialization, an
     -- energize proc with no aura, so the grab never held anyone.
     GRAB_STUN_SPELL = 56,
+    -- The frost ring's root: stock 27868 "Freeze" (aura 26, no break on damage).
+    ROOT_SPELL = 27868,
     GRAB_HOLD_MS = 1500,
     COMBO_CHANCE = 0.35,
     COMBOS = {
@@ -338,32 +340,26 @@ local function clear_looks(p, creature)
     p.looks = nil
 end
 
--- Players held by a frost ring: lifted when the root ends or the script reloads. A second ring
--- while rooted extends the hold; the first ring's timer then finds it not yet due and leaves it.
-local rooted = {} -- pk -> { guid, until_at }
+-- An aura on a player for `ms`, ended by the server itself: its own duration runs out through a
+-- kill, a teleport, a relog or a reload of this script. Never a state undone by a Lua timer, which
+-- can be missed (a root lifted by one held a player until relog, 2026-12-11).
+local function afflict(source, player, spell, ms)
+    local aura = source:AddAura(spell, player)
+    if aura then
+        aura:SetDuration(ms)
+    end
+    return aura
+end
 
+-- Held by a frost ring. A second ring while rooted starts the hold afresh.
 local function root(player, ms, colour)
-    local guid = player:GetGUID()
-    local pk = key(guid)
-    player:SetRooted(true)
-    local until_at = now_ms() + ms
-    if not rooted[pk] or rooted[pk].until_at < until_at then
-        rooted[pk] = { guid = guid, until_at = until_at }
+    if not afflict(player, player, K.ROOT_SPELL, ms) then
+        return
     end
     local S = RUSTWRATH_SFX
     if S and type(S.mark) == "function" then
-        pcall(S.mark, "pc:root:" .. pk, player, colour, ms / 1000)
+        pcall(S.mark, "pc:root:" .. key(player:GetGUID()), player, colour, ms / 1000)
     end
-    CreateLuaEvent(function()
-        local r = rooted[pk]
-        if r and now_ms() >= r.until_at then
-            rooted[pk] = nil
-            local held = GetPlayerByGUID(guid)
-            if held then
-                held:SetRooted(false)
-            end
-        end
-    end, ms, 1)
 end
 
 -- Moveset ---------------------------------------------------------------------------------------
@@ -893,32 +889,16 @@ function H.landed(creature, m, victim, strike, dealt)
     end
     if has_affix(p, "frozen") then
         local A = K.AFFIXES.frozen
-        if creature:AddAura(A.slow_spell, victim) then
-            local chilled = victim:GetGUID()
-            CreateLuaEvent(function()
-                local player = GetPlayerByGUID(chilled)
-                if player then
-                    player:RemoveAura(A.slow_spell)
-                end
-            end, A.slow_ms, 1)
-        end
+        afflict(creature, victim, A.slow_spell, A.slow_ms)
     end
     if strike.special ~= "grab" then
         return
     end
-    local aura = creature:AddAura(K.GRAB_STUN_SPELL, victim)
-    if not aura then
+    if not afflict(creature, victim, K.GRAB_STUN_SPELL, K.GRAB_HOLD_MS) then
         return
     end
     draw(p, ck, "grab", "mark", victim, K.DANGER_COLOUR, K.GRAB_HOLD_MS / 1000)
-    local guid = victim:GetGUID()
-    CreateLuaEvent(function()
-        local player = GetPlayerByGUID(guid)
-        if player then
-            player:RemoveAura(K.GRAB_STUN_SPELL)
-        end
-    end, K.GRAB_HOLD_MS, 1)
-    trace("%s grabs %s", key(creature:GetGUID()), key(guid))
+    trace("%s grabs %s", key(creature:GetGUID()), key(victim:GetGUID()))
 end
 
 -- The victim is out of reach: leap or charge in. True when the creature moved.
@@ -1437,13 +1417,6 @@ end
 
 local function on_close()
     generation = generation + 1
-    for pk, r in pairs(rooted) do
-        rooted[pk] = nil
-        local player = GetPlayerByGUID(r.guid)
-        if player then
-            pcall(player.SetRooted, player, false)
-        end
-    end
     for ck, p in pairs(promoted) do
         local creature = creature_of(p)
         clear_looks(p, creature)

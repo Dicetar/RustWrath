@@ -11,16 +11,18 @@
 //! top of `PostUpdate`, before `AssetEventSystems` and before `VisibilityPropagate` resets the
 //! bits, and reads last frame's visibility; a fresh binding draws on its second frame.
 //!
-//! The parked table is a process-wide mutex beside the store; main world only.
+//! The parked table is process-wide, beside the store, and one for every live patch
+//! ([`share_parked`]); main world only.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
 
 use bevy::asset::{Asset, AssetId};
 use bevy::camera::visibility::ViewVisibility;
 use bevy::prelude::*;
 
 use benilla_assets::materials::WowModelMaterial;
+
+use crate::live_shared::LiveShared;
 
 /// Built values of one asset type whose handles are reserved but not yet in the store.
 pub struct Parked<A: Asset>(HashMap<AssetId<A>, A>);
@@ -118,11 +120,24 @@ impl<A: Asset> Parked<A> {
     }
 }
 
-static PENDING: Mutex<Option<Parked<WowModelMaterial>>> = Mutex::new(None);
+static PENDING: LiveShared<Option<Parked<WowModelMaterial>>> = LiveShared::new(None);
 
 fn with_pending<R>(f: impl FnOnce(&mut Parked<WowModelMaterial>) -> R) -> R {
-    let mut guard = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-    f(guard.get_or_insert_with(Parked::default))
+    f(PENDING.lock().get_or_insert_with(Parked::default))
+}
+
+/// Keeps the parked values through live patches; run every frame ([`LiveShared::share`]). A patch
+/// that opened an empty table lost every material not yet drawn for as long as a cache held its
+/// handle: hair, ears and a staff vanished as their owner walked indoors.
+pub fn share_parked(world: &mut World) {
+    PENDING.share(world, join_parked);
+}
+
+/// Adds what a patch parked before it found the table. Handles are unique, so nothing collides.
+fn join_parked<A: Asset>(table: &mut Option<Parked<A>>, early: Option<Parked<A>>) {
+    if let Some(early) = early {
+        table.get_or_insert_with(Parked::default).0.extend(early.0);
+    }
 }
 
 /// The builder's `Assets::add`: reserves a handle and parks the value until a binding draws.
@@ -215,6 +230,38 @@ mod tests {
         // An id nobody parked and the store lacks: false, nothing inserted.
         let stray = store.reserve_handle();
         assert!(!parked.realize(&mut store, stray.id()));
+    }
+
+    /// A material parked before a live patch is drawn by the patched sweep, as is one the patch
+    /// parked before it found the table. Two statics stand for the one in two builds.
+    #[test]
+    fn a_material_parked_before_a_live_patch_is_realized_after_it() {
+        static BEFORE: LiveShared<Option<Parked<Stub>>> = LiveShared::new(None);
+        static PATCH: LiveShared<Option<Parked<Stub>>> = LiveShared::new(None);
+        fn park(
+            table: &'static LiveShared<Option<Parked<Stub>>>,
+            store: &Assets<Stub>,
+            value: u8,
+        ) -> Handle<Stub> {
+            table
+                .lock()
+                .get_or_insert_with(Parked::default)
+                .defer(store, Stub(value))
+        }
+        let mut world = World::new();
+        let mut store = Assets::<Stub>::default();
+
+        BEFORE.share(&mut world, join_parked);
+        let hair_indoors = park(&BEFORE, &store, 1);
+        let early = park(&PATCH, &store, 2);
+        PATCH.share(&mut world, join_parked);
+
+        let mut table = PATCH.lock();
+        let parked = table.as_mut().expect("the first build's table");
+        let bound = [&hair_indoors, &early].map(|h| (h.id(), Some(true)));
+        parked.realize_visible(&mut store, bound);
+        assert_eq!(store.get(&hair_indoors).map(|s| s.0), Some(1));
+        assert_eq!(store.get(&early).map(|s| s.0), Some(2));
     }
 
     /// A parked value is a live material: writable in place and `holds`-alive before any draw.

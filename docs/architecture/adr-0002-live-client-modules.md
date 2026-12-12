@@ -1285,9 +1285,15 @@ the artifacts Fresh under the old hashes. Recompiling is the ground truth:
   The CRT's TLS symbols now come from `msvcrt.lib`, so the DLL gets its own TLS directory and
   slot. Each patch is linked with `/BASE` just past the exe image, after the patches already
   loaded, and with `/DYNAMICBASE:NO`. A patch whose image would end more than 2 GiB past the exe
-  fails to build and asks for a restart. Two limits follow:
+  fails to build and asks for a restart. Three limits follow:
   - A `thread_local!` in replayed code starts from its initial value in each patch and is not
     shared with the exe's copy. dx does the same on Linux and macOS.
+  - A `static` of a replayed crate does too: the patch links its own definition, and the stub only
+    covers symbols the patch leaves undefined. The table's old contents stay in the old image. On
+    2026-12-12 this lost the materials parked by `model_render::lazy`, and characters lost their
+    hair indoors. `benilla_world::live_shared::LiveShared` finds the first build's copy through
+    the world; the live store and the parked materials use it. The other stateful statics (the
+    server's Souls stats, weapon traits, item data, id counters) still start over.
   - If something else already occupies the chosen base, the loader relocates the DLL and those
     reads fault again.
 
