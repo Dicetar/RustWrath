@@ -844,6 +844,39 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Ok(MultiValue::from_vec(out))
             })?,
         )?;
+
+        // 12340 `Script_IsRaceClassValid`: 1 when `CharBaseInfo` pairs the race list's race with
+        // the class record (`0x004DFFE0`), else nil. No value at all for a class index off the
+        // records; a race index off the list is race 0, which pairs with nothing.
+        g.set(
+            "IsRaceClassValid",
+            lua.create_function(|lua, args: MultiValue| {
+                const USAGE: &str = "Usage: IsRaceClassValid(raceIndex, classIndex)";
+                let race = number_arg(lua, arg(&args, 0), USAGE)?;
+                let class = number_arg(lua, arg(&args, 1), USAGE)?;
+                let m = model(lua);
+                let c = &m.glue.create.catalog;
+                // The class records `GetAvailableClasses` lists, in its order.
+                let mut ids: Vec<_> = c.classes.keys().copied().collect();
+                ids.sort_unstable();
+                let Some(id) = usize::try_from(class.wrapping_sub(1))
+                    .ok()
+                    .and_then(|i| ids.get(i))
+                else {
+                    return Ok(MultiValue::new());
+                };
+                let valid = usize::try_from(race.wrapping_sub(1))
+                    .ok()
+                    .and_then(|i| c.races.get(i))
+                    .and_then(|r| c.class_lists.get(&r.id))
+                    .is_some_and(|list| list.contains(id));
+                Ok(MultiValue::from_vec(vec![if valid {
+                    Value::Number(1.0)
+                } else {
+                    Value::Nil
+                }]))
+            })?,
+        )?;
     }
 
     // `0x471560`: name (`+0x14`) and file string (`+0x38`) for each class of the list, nil, nil

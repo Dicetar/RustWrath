@@ -809,3 +809,36 @@ fn wrath_reset_and_set_selected_race_rehome_invalid_class() {
     assert_eq!(look(&s).race, 10);
     assert_eq!(look(&s).class, 2);
 }
+
+/// `IsRaceClassValid` pairs the race list's race with the class record: 1 or nil, and no value for
+/// a class index off the records. The create screen's class loop stops at the first class without
+/// it, leaving every later button on the whole icon sheet.
+#[test]
+fn wrath_is_race_class_valid_reads_the_races_class_list() {
+    let mut s = UiScript::glue_with_target(crate::script::UiTarget::Wrath335).unwrap();
+    s.set_glue_create_catalog(Rc::new(catalog()));
+    // Human [1, 2, 4], Dwarf [2, 1, 3], Orc [1, 3, 4, 6] over the records 1-4.
+    for (race, class, want) in [
+        (1, 1, true),
+        (1, 3, false),
+        (1, 4, true),
+        (2, 3, true),
+        (3, 2, false),
+        (9, 1, false),
+    ] {
+        let got = s
+            .eval::<bool>(&format!("return IsRaceClassValid({race}, {class}) == 1"))
+            .unwrap();
+        assert_eq!(got, want, "race {race}, class {class}");
+    }
+    assert_eq!(
+        s.eval::<f64>("return select('#', IsRaceClassValid(1, 5))")
+            .unwrap(),
+        0.0
+    );
+    let err = s.run("IsRaceClassValid(1)").unwrap_err().to_string();
+    assert!(
+        err.contains("Usage: IsRaceClassValid(raceIndex, classIndex)"),
+        "{err}"
+    );
+}
