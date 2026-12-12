@@ -7,6 +7,20 @@
 //! leaves its loop early enough for the release to land on the cast's end. Every stage begins at
 //! its own time, not at the frame that noticed it, so a hitch loses nothing and the spell leaves
 //! once.
+//!
+//! The body's action engine runs a row of the kit beside it ([`cast_rows`]): `CastHold` until the
+//! release, then the release's own (`Cast401Quick2`), whose cancel frames say when a swing, a roll
+//! or a step may take over. The row and the cast end together: what takes the row from a cast that
+//! has not released breaks it.
+
+use benilla_combat_core::{cast_name, ActionId};
+use bevy::prelude::*;
+
+use super::{current_kit, souls_on};
+use crate::combat_kit::{PlayerKit, STAMINA_SCALE};
+use crate::combat_mode::CombatModeView;
+use crate::combat_playback::CombatPlaybackState;
+use crate::combat_profiles::CombatProfiles;
 
 use super::cast_motion::{
     clip_id, held_part, loop_frame, motion_of, share_at, tap_share, Beat, Loop, Motion, FPS,
@@ -104,6 +118,8 @@ benilla_app::live_state! {
         pub(super) file: u32,
         pub(super) mode: Mode,
         pub(super) stage: Stage,
+        /// From the action bar or a macro: it has no row and costs no stamina.
+        pub(super) bar: bool,
         /// When the cast began, and its cast time from then, seconds.
         pub(super) pressed: f32,
         pub(super) cast: f32,
@@ -170,6 +186,7 @@ pub(super) fn begin(
         file: motion.file,
         mode,
         stage: Stage::Start,
+        bar: false,
         pressed: now,
         cast,
         start_secs,
@@ -405,6 +422,24 @@ impl Cast {
         self.cut || (self.left && now >= self.since + next - SLACK)
     }
 
+    /// Nothing holds the next cast back: there is none, or it is [`Self::open`].
+    pub(super) fn free(&self, now: f32) -> bool {
+        self.stage == Stage::Idle || self.open(now)
+    }
+
+    /// Its engine row ended before this cast put another in its place. `true` when that breaks the
+    /// cast (a stagger: the spell had not left); one whose spell left only fades into what took
+    /// the row, or into the walk.
+    fn row_gone(&mut self, now: f32) -> bool {
+        if self.winding() {
+            return true;
+        }
+        if self.stage != Stage::Idle {
+            self.finish(now);
+        }
+        false
+    }
+
     /// The motion's weight over the body, its fades in and out.
     fn weight(&self, now: f32) -> f32 {
         if self.stage == Stage::Idle {
@@ -452,6 +487,153 @@ impl Cast {
         let plays = !self.cut && !matches!(self.stage, Stage::Idle | Stage::Loop);
         plays.then(|| (self.shown.clip, self.shown.frame(now)))
     }
+}
+
+/// What a cast costs, kit points: a bow shot's, tap or hold alike (owner, 2026-12-12).
+pub(super) const CAST_POINTS: u32 = 10;
+/// The live-store name of a cast whose row was taken from it (`bool`); the catalyst ends it.
+pub(super) const BROKEN: &str = "souls.cast.broken";
+const ROW: &str = "souls.cast.row";
+
+benilla_app::live_state! {
+    /// The engine row this module put up last: its action (0 none), and the cast (by its press)
+    /// and release step it stands for.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    struct Row {
+        id: u32,
+        pressed: f32,
+        step: u32,
+    }
+}
+
+/// The running cast.
+pub(super) fn current() -> Cast {
+    benilla_app::live::var(CAST, Cast::default())
+}
+
+/// The kit row the cast's stage calls for. None for a wand's shot, a cast from the bar, one ended
+/// early, and no cast.
+pub(super) fn row_name(cast: &Cast) -> Option<String> {
+    if cast.bar || cast.cut || cast.mode == Mode::Wand {
+        return None;
+    }
+    match cast.stage {
+        Stage::Idle => None,
+        Stage::Start | Stage::Loop => Some("CastHold".to_owned()),
+        Stage::Quick | Stage::Charged => cast_name(cast.file, cast.release_step()?),
+    }
+}
+
+/// Whether `name` is a cast's row.
+pub(super) fn is_cast_row(name: &str) -> bool {
+    name.starts_with("Cast")
+}
+
+/// The roll against a running cast row: at once while the spell has not left (it cancels the
+/// cast), then from the next-cast frame. None with no row running.
+pub(super) fn dodge_gate(now: f32) -> Option<bool> {
+    let cast = current();
+    (benilla_app::live::var(ROW, Row::default()).id != 0 && cast.stage != Stage::Idle)
+        .then(|| cast.winding() || cast.open(now))
+}
+
+/// A standing cast thrown ahead holds the body to its aim until the next one may begin.
+pub(super) fn aims(now: f32) -> bool {
+    let cast = current();
+    let thrown = matches!(cast.file, 401 | 402 | 417 | 436);
+    thrown && row_name(&cast).is_some() && !cast.open(now)
+}
+
+/// Keep the engine on the row the cast's stage calls for ([`row_name`]), after
+/// [`super::catalyst::cast_slots`] has stepped the cast. A new cast takes its stamina here. A kit
+/// without the rows (one imported before them) runs the cast with no engine action.
+pub(super) fn cast_rows(
+    time: Res<Time>,
+    view: Res<CombatModeView>,
+    kit: Res<PlayerKit>,
+    profiles: Res<CombatProfiles>,
+    mut playback: ResMut<CombatPlaybackState>,
+) {
+    use benilla_app::live::{set_var, var};
+    let before = var(ROW, Row::default());
+    let mut cast = current();
+    let now = playback.ticks_at();
+    let kit = current_kit(&kit, &profiles);
+    let engine = playback.engine.as_mut().filter(|_| souls_on(&view));
+    let Some(engine) = engine else {
+        if before != Row::default() {
+            set_var(ROW, Row::default());
+        }
+        return;
+    };
+    let ours = before.id != 0 && engine.active() == Some(ActionId(before.id));
+    let fresh = before.pressed != cast.pressed;
+    if before.id != 0 && !ours && !fresh {
+        // Taken: a swing, a roll or a step out of the recovery, a stagger, a new weapon's table.
+        if cast.row_gone(time.elapsed_secs()) {
+            info!("souls cast: the cast of spell {} was broken", cast.spell);
+            set_var(BROKEN, true);
+        } else {
+            set_var(CAST, cast);
+        }
+        set_var(ROW, Row::default());
+        return;
+    }
+    let Some(name) = row_name(&cast) else {
+        // A cast that ran its course leaves the row to run out beside it, with what the engine
+        // holds for after it; one that was ended takes it down.
+        let ran_out = cast.stage == Stage::Idle && cast.left && !cast.cut;
+        if ours && !ran_out {
+            if let Err(error) = engine.release(now) {
+                warn!("souls cast: the cast's row could not be ended: {error}");
+            }
+        }
+        if before != Row::default() {
+            set_var(ROW, Row::default());
+        }
+        return;
+    };
+    let step = cast.release_step().unwrap_or(0);
+    if !fresh && before.step == step {
+        return;
+    }
+    if fresh {
+        let scale = if kit.is_some() {
+            STAMINA_SCALE.unsigned_abs()
+        } else {
+            1
+        };
+        let left = engine.stamina().saturating_sub(CAST_POINTS * scale);
+        engine.set_stamina(left, now);
+    }
+    let row = kit
+        .and_then(|kit| kit.action_named(&name))
+        .map(|row| row.id);
+    // Only its own row makes way for the next stage; a new cast begins in what ran before it.
+    if engine.active().is_some() && (ours || fresh) {
+        if let Err(error) = engine.release(now) {
+            warn!("souls cast: the action before the cast could not be ended: {error}");
+        }
+    }
+    // Not `submit_and_play`: a pose row's stand-in clip is the stock swing.
+    let started = row.filter(|&row| {
+        // The engine starts nothing on an empty bar, and this cast is paid for.
+        if engine.stamina() == 0 {
+            engine.add_stamina(1);
+        }
+        if let Err(error) = engine.submit(row, now) {
+            warn!("souls cast: {name} did not start: {error}");
+        }
+        engine.active() == Some(row)
+    });
+    set_var(
+        ROW,
+        Row {
+            id: started.map_or(0, |row| row.0),
+            pressed: cast.pressed,
+            step,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -605,6 +787,46 @@ mod tests {
         assert_eq!(out.len(), 1);
         near(out[0].0, 1.5);
         assert_eq!(out[0].1, 1000);
+    }
+
+    #[test]
+    fn a_row_cut_short_breaks_the_cast() {
+        let name = |cast: &Cast| row_name(cast).unwrap_or_default();
+        let broken = |mut cast: Cast, now: f32| cast.row_gone(now);
+        let mut steps = Vec::new();
+        // Taken before the spell leaves: broken, in the hold and in the release.
+        let mut cast = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, None, 0.0);
+        assert_eq!(name(&cast), "CastHold");
+        assert!(broken(cast, 0.5));
+        advance(&mut cast, false, 1.0, &mut steps);
+        assert_eq!(name(&cast), "Cast401Quick1");
+        assert!(broken(cast, 1.0));
+        // Taken after it left: the spell is safe, the motion fades and the next cast may begin.
+        advance(&mut cast, false, 1.3, &mut steps);
+        let mut taken = cast;
+        assert!(!taken.row_gone(1.3));
+        assert!(taken.open(1.3));
+        assert_eq!(taken.step(false, 1.5), Step::Done);
+        // It ran out: nothing happens.
+        let mut over = cast;
+        assert!(advance(&mut over, false, 5.0, &mut steps));
+        assert!(!broken(over, 5.0));
+        // A chain's second beat and the charged one have rows of their own.
+        let mut second = begin(&PEBBLE, Mode::Tap, 116, 3.0, 1.0, Some(&cast), 1.6);
+        advance(&mut second, false, 1.6, &mut steps);
+        assert_eq!(name(&second), "Cast401Quick2");
+        let mut charged = begin(&FLAME_SLING, Mode::Tap, 133, 3.5, 1.0, None, 0.0);
+        advance(&mut charged, true, 3.0, &mut steps);
+        assert_eq!(name(&charged), "Cast417Charged");
+        // No row for a wand, a cast from the bar, or no cast.
+        let wand = begin(&PEBBLE, Mode::Wand, 5019, 0.4, 1.0, None, 0.0);
+        let bar = Cast {
+            bar: true,
+            ..begin(&PEBBLE, Mode::Whole, 116, 2.5, 1.0, None, 0.0)
+        };
+        for none in [wand, bar, over, Cast::default()] {
+            assert_eq!(row_name(&none), None);
+        }
     }
 
     #[test]

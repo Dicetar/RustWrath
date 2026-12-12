@@ -65,6 +65,11 @@ const GUARD_COUNTER_SECONDS: f32 = 1.0;
 const DODGE_WISH: &str = "souls.dodge_wish";
 /// ...if that is within this long of the press; after it the press is forgotten.
 const DODGE_WISH_SECONDS: f32 = 0.4;
+/// Live-store name of when a cast was last pressed against a body not free for it yet
+/// (`Option<f32>`, seconds): it begins when the action running lets it ([`kept_cast`]).
+const CAST_WISH: &str = "souls.cast.wish";
+/// ...if that is within this long of the press.
+pub(super) const CAST_WISH_SECONDS: f32 = 1.0;
 /// The bar flashes red this long after a press refused for stamina.
 const REFUSAL_FLASH_SECONDS: f32 = 0.4;
 /// Full poise, authored points (ER's medium-armour range).
@@ -353,6 +358,23 @@ fn late_dodge(
         // Nothing is owed: a press goes at once, and so does one that was waiting when its
         // recovery ended by itself.
         None => (wished.is_some(), false, None),
+    }
+}
+
+/// A cast pressed while the body is busy: a press in a cast's release or recovery, a swing or a
+/// roll waits up to [`CAST_WISH_SECONDS`]. `pressed` is this frame's press, `wished` when an
+/// earlier one was held back, `free` whether the body may begin a cast. Returns whether one begins
+/// now, and the press still waiting.
+fn kept_cast(pressed: bool, free: bool, wished: Option<f32>, t: f32) -> (bool, Option<f32>) {
+    let wished = if pressed {
+        Some(t)
+    } else {
+        wished.filter(|at| t - at <= CAST_WISH_SECONDS)
+    };
+    if free {
+        (wished.is_some(), None)
+    } else {
+        (false, wished)
     }
 }
 
@@ -1003,14 +1025,18 @@ pub(super) fn souls_input(
     // hit when `dodge_cancel_melee` sets it ([`melee_cancel_open`]; unset, the kit's own
     // cancel frame stands and the engine holds the press as before). A dodge pressed before
     // the window waits for it; in it, the dodge ends the rest of the recovery and rolls.
-    let gate = super::ranged::dodge_gate(t).or_else(|| {
-        let (_, action, frame) = running.as_ref()?;
-        melee_cancel_open(
-            action,
-            *frame,
-            config.live_number("dodge_cancel_melee", -1.0),
-        )
-    });
+    // A cast's row has the same two halves ([`super::cast_action::dodge_gate`]): a roll cancels
+    // the cast until the spell leaves, then waits for the next-cast frame.
+    let gate = super::cast_action::dodge_gate(t)
+        .or_else(|| super::ranged::dodge_gate(t))
+        .or_else(|| {
+            let (_, action, frame) = running.as_ref()?;
+            melee_cancel_open(
+                action,
+                *frame,
+                config.live_number("dodge_cancel_melee", -1.0),
+            )
+        });
     let (dodge_press, late_cancel, wish) = late_dodge(
         gate,
         dodge_press,
@@ -1138,11 +1164,44 @@ pub(super) fn souls_input(
             step => Some((stance, step)),
         }
     });
-    // A cast's charge reads the heavy held ([`super::catalyst::HEAVY_HELD`]).
+    // A cast reads the heavy held: let go it is a tap ([`super::catalyst::HEAVY_HELD`]).
     benilla_app::live::set_var(
         super::catalyst::HEAVY_HELD,
         features.heavy && input.held(binds.heavy),
     );
+    // A catalyst in hand and a spell in the selected slot: the heavy casts it
+    // ([`super::catalyst`]), and no kit heavy starts in its place. In a swing, a roll or the last
+    // cast's recovery the press is kept until the body may begin it.
+    let casts =
+        features.heavy && !mounted && !jumping && !dodge_press && super::catalyst::wants_cast();
+    let cast_press = casts && input.just_pressed(binds.heavy);
+    let cast_begins = {
+        let cast = super::cast_action::current();
+        // A press while the cast still waits is that cast's own button, not another.
+        let waits = matches!(
+            cast.stage,
+            super::cast_action::Stage::Start | super::cast_action::Stage::Loop
+        ) && cast.winding();
+        let body_free = running.is_none_or(|(_, action, frame)| {
+            super::cast_action::is_cast_row(&action.name)
+                || action.cancel.heavy.is_some_and(|from| frame >= from)
+        });
+        let free = body_free && cast.free(t) && !super::catalyst::casting();
+        let wished = benilla_app::live::var(CAST_WISH, None::<f32>).filter(|_| casts);
+        let (begins, wish) = kept_cast(cast_press && !waits, free, wished, t);
+        if benilla_app::live::var(CAST_WISH, None::<f32>) != wish {
+            benilla_app::live::set_var(CAST_WISH, wish);
+        }
+        let cost = super::cast_action::CAST_POINTS.saturating_mul(scale);
+        let poor = playback
+            .engine
+            .as_ref()
+            .is_some_and(|engine| engine.stamina() < cost);
+        if begins && poor {
+            souls.refused_until = t + REFUSAL_FLASH_SECONDS;
+        }
+        begins && !poor
+    };
     let request = if mounted {
         None
     } else if let Some(row) = landing {
@@ -1190,8 +1249,10 @@ pub(super) fn souls_input(
         }
     } else if dodge_press {
         rolled = true;
-        // A roll ends the player's own cast ([`super::catalyst`]).
-        benilla_app::live::set_var(super::catalyst::ROLLED, true);
+        // A roll ends the player's own cast ([`super::catalyst`]). On an empty bar there is none.
+        if has_stamina {
+            benilla_app::live::set_var(super::catalyst::ROLLED, true);
+        }
         match kit_now {
             // Under a lock or the ranged aim the drive turns the body to the held direction
             // (`drive::ROLL_YAW`), so any held key is the front roll, in any of eight
@@ -1209,11 +1270,9 @@ pub(super) fn souls_input(
             }
             None => Some(stock_press(Press::Dodge)),
         }
-    } else if features.heavy && input.just_pressed(binds.heavy) && super::catalyst::wants_cast() {
-        // A catalyst in hand and a spell in the selected slot: the heavy casts it
-        // ([`super::catalyst`]). Sent even on a cooldown (the server says so); no kit heavy
-        // starts in its place.
-        benilla_app::live::set_var(super::catalyst::PRESS, true);
+    } else if cast_press || cast_begins {
+        // Sent even on a cooldown: the server says so.
+        benilla_app::live::set_var(super::catalyst::PRESS, cast_begins);
         None
     } else if super::catalyst::casting() {
         // No swing during the player's own cast or channel: only a roll ends it.
@@ -1953,6 +2012,13 @@ mod tests {
             late_dodge(None, false, Some(10.0), 10.1),
             (true, false, None)
         );
+        // A cast is kept in the same way: pressed in a recovery it begins as the body is free,
+        // and a press too old is forgotten.
+        assert_eq!(kept_cast(true, true, None, 10.0), (true, None));
+        assert_eq!(kept_cast(true, false, None, 10.0), (false, Some(10.0)));
+        assert_eq!(kept_cast(false, true, Some(10.0), 10.9), (true, None));
+        assert_eq!(kept_cast(false, true, Some(10.0), 11.1), (false, None));
+        assert_eq!(kept_cast(false, true, None, 10.0), (false, None));
     }
 
     /// The heavy press follows the ER rules: running heavy while sprinting, the guard counter in

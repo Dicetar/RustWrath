@@ -247,7 +247,9 @@ pub(super) fn drive_controller(
     }
     // A draw from the hip turns the body to the camera's line as well: the assist zone is at
     // the screen's centre, and the arrow leaves the way the body faces.
-    if (aiming || drawing) && !locked_on && drive.free_camera {
+    // So does a spell thrown ahead: it leaves along that line too.
+    let casts = super::cast_action::aims(time.elapsed_secs());
+    if (aiming || drawing || casts) && !locked_on && drive.free_camera {
         if let Ok(cam) = cams.single() {
             drive.face = Some(cam.yaw());
             drive.turn_keys_strafe = true;
@@ -267,7 +269,39 @@ pub(super) fn drive_controller(
     let free_turn = FREE_TURN_DEGREES.to_radians();
 
     let running = current_kit(&kit, &profiles).and_then(|kit| running_action(kit, &playback));
-    let Some((instance, action, frame)) = running else {
+    // Under the free camera the turn keys move as well.
+    let movement_held = [
+        Input::MoveForward,
+        Input::MoveBackward,
+        Input::StrafeLeft,
+        Input::StrafeRight,
+    ]
+    .into_iter()
+    .any(|input| bindings.pressed(input))
+        || free_bearing.is_some();
+    let released = movement_held
+        && running.is_some_and(|(_, action, frame)| {
+            action.cancel.movement.is_some_and(|from| frame >= from)
+        });
+    if released {
+        // Elden Ring: moving in the movement cancel ends the recovery outright, so locomotion
+        // plays at once instead of the rest of the swing sliding along the ground.
+        let now = playback.ticks_at();
+        if let Some(engine) = playback.engine.as_mut() {
+            if let Err(error) = engine.release(now) {
+                warn!("souls drive: the movement cancel did not end the action: {error}");
+            }
+        }
+    }
+    // The player's own cast or channel plants the feet, unless the server holds a walking cast
+    // (`WALKCAST 1`, S03-01): then the keys move at a walk (`player::walk`).
+    let planted = super::catalyst::casting() && !super::catalyst::walkcast();
+    // A cast never holds the legs: with the keys held its row asks nothing of the body, which
+    // walks as it would with no action (owner: casting while walking stays). Standing, the clip's
+    // own step moves it, below.
+    let walks = movement_held
+        && running.is_some_and(|(_, action, _)| super::cast_action::is_cast_row(&action.name));
+    let Some((instance, action, frame)) = running.filter(|_| !walks) else {
         souls.drive = DriveTrack::default();
         if let Some(bearing) = free_bearing {
             free_run(&mut drive, bearing, free_turn);
@@ -275,6 +309,9 @@ pub(super) fn drive_controller(
             // A sprint under a lock or an aim leaves the strafe: the body runs where the keys
             // point, and the lock keeps the camera (`cam_yaw` above is untouched).
             free_run(&mut drive, bearing, free_turn);
+        }
+        if walks && planted {
+            drive.axes = Some((0, 0));
         }
         write_drive(&mut player, drive);
         return;
@@ -287,32 +324,16 @@ pub(super) fn drive_controller(
         benilla_app::live::set_var(ROLL_YAW, stance_bearing.filter(|_| roll));
         track = DriveTrack {
             instance: Some(instance),
-            last_motion: action.motion_at(Milli::ZERO),
+            // A cast walked through owes none of the step its clip took meanwhile.
+            last_motion: action.motion_at(if super::cast_action::is_cast_row(&action.name) {
+                frame
+            } else {
+                Milli::ZERO
+            }),
             debt: Vec2::ZERO,
             last_pos: player.pos,
             held_yaw: None,
         };
-    }
-    // Under the free camera the turn keys move as well.
-    let movement_held = [
-        Input::MoveForward,
-        Input::MoveBackward,
-        Input::StrafeLeft,
-        Input::StrafeRight,
-    ]
-    .into_iter()
-    .any(|input| bindings.pressed(input))
-        || free_bearing.is_some();
-    let released = movement_held && action.cancel.movement.is_some_and(|from| frame >= from);
-    if released {
-        // Elden Ring: moving in the movement cancel ends the recovery outright, so locomotion
-        // plays at once instead of the rest of the swing sliding along the ground.
-        let now = playback.ticks_at();
-        if let Some(engine) = playback.engine.as_mut() {
-            if let Err(error) = engine.release(now) {
-                warn!("souls drive: the movement cancel did not end the action: {error}");
-            }
-        }
     }
 
     // Root motion: owed displacement minus what the body moved along the facing.
@@ -409,10 +430,10 @@ pub(super) fn drive_controller(
         }
     }
     souls.drive = track;
-    // The player's own cast or channel plants the feet, unless the server holds a walking cast
-    // (`WALKCAST 1`, S03-01): then the keys move at a walk (`player::walk`).
-    if super::catalyst::casting() && !super::catalyst::walkcast() {
+    if planted {
         drive.axes = Some((0, 0));
+        // What the clip would have stepped is not made up for once the feet are free.
+        souls.drive.debt = Vec2::ZERO;
     }
     write_drive(&mut player, drive);
 }
