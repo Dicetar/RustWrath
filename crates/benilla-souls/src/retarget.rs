@@ -79,7 +79,7 @@ const UPPER_BLEND_SECS: f32 = 0.15;
 /// the torso over the locomotion, 0 to 1 (`f32`). Not a [`Retarget`] field, which would be a new
 /// layout for a value the live store can hold.
 const DRAW_UPPER: &str = "souls.draw_upper";
-/// Live-store name of how far a cast or a draw moves the legs (`f32`, 0 to 1; [`cast_legs`]).
+/// Live-store name of how far a cast or a bow's shot moves the legs (`f32`, 0 to 1; [`cast_legs`]).
 const CAST_LEGS: &str = "souls.cast.legs";
 /// How long the legs take from the cast's own step to the walk under it and back, seconds.
 const LEGS_SECONDS: f32 = 0.18;
@@ -2271,10 +2271,16 @@ pub(super) fn drive_retarget(
         (true, false, false) => Some(1),
         _ => None,
     };
-    let join_hands = both_hands && !shield_both;
+    // A bow's hands hold it and the string, not one hilt.
+    let join_hands = both_hands && !shield_both && !souls.ranged;
     // Stowed, the hands are empty: the common bank.
     let drawn = melee_visible(0) && wielded.and_then(|w| w.armed_main()).is_some();
     let (loco_bank, guard_bank) = match stance.filter(|_| drawn) {
+        // The ranged weapon out: it has no guard of its own.
+        _ if souls.ranged => {
+            let ranged = wielded.and_then(|wielded| wielded.ranged);
+            (super::bow_motion::ranged_bank(ranged), 0)
+        }
         Some([one, two]) => (
             if both_hands { two } else { one },
             if shield && !both_hands { 0 } else { two },
@@ -2311,8 +2317,8 @@ pub(super) fn drive_retarget(
         r.ceremony = [0.0; 2];
     }
 
-    // The ER cast motion, laid over the locomotion below: the clips the bake has for it, each with
-    // its frame and weight.
+    // The ER cast motion or the bow's, laid over the locomotion below: the clips the bake has for
+    // it, each with its frame and weight.
     let airborne = player.airborne();
     let cast_layers = super::cast_action::current().layers(now).map(|layer| {
         let layer = layer.filter(|_| features.retarget)?;
@@ -2321,12 +2327,31 @@ pub(super) fn drive_retarget(
         let (clip, frame) = super::cast_motion::baked(layer.clip, layer.frame, layer.looping, has)?;
         Some((clip, frame, layer.weight))
     });
-    let er_casting = cast_layers.iter().any(Option::is_some);
+    if souls.ranged {
+        let has = |id: u32| {
+            r.clips
+                .as_ref()
+                .is_some_and(|clips| clips.named(id).is_some())
+        };
+        super::bow_motion::set_baked(has);
+    }
+    let bow = super::bow_motion::current();
+    // The bow's own clips show, so WoW's play unseen.
+    let er_bow = souls.ranged && bow.file != 0;
+    let over_layers = if cast_layers.iter().any(Option::is_some) {
+        cast_layers
+    } else {
+        bow.layers(now).map(|layer| {
+            let layer = layer.filter(|_| features.retarget)?;
+            Some((layer.clip, layer.frame, layer.weight))
+        })
+    };
+    let laid = over_layers.iter().any(Option::is_some);
     // The keys walk the legs out from under it; its own step, with no key held, does not.
     let keys = benilla_app::live::var(super::cast_action::KEYS_MOVE, false);
     let legs_walk = airborne || (moving && keys);
     let legs = benilla_app::live::var(CAST_LEGS, 1.0_f32);
-    let legs = if er_casting {
+    let legs = if laid {
         cast_legs(legs_walk, legs, dt)
     } else {
         // Nothing to blend from: the next cast begins with the legs where they belong.
@@ -2396,11 +2421,12 @@ pub(super) fn drive_retarget(
                 // plays, and the stock upper body is laid over it below.
                 let draw = |id: u16| souls.ranged && super::ranged::draw_clip(id);
                 // The ER cast motion stands in for the stock cast clip.
-                let stock_loco = er_casting
+                let stock_loco = laid
                     || driver.is_none_or(|d| {
                         let (base, overlay) = d.playing();
                         overlay.is_none_or(|id| own(id) || draw(id))
-                            && base.is_some_and(|b| stands_in_for(b) || own(b))
+                            && base
+                                .is_some_and(|b| stands_in_for(b) || own(b) || (er_bow && draw(b)))
                     });
                 if !features.retarget_locomotion || !stock_loco {
                     return None;
@@ -2502,6 +2528,7 @@ pub(super) fn drive_retarget(
     // the gait's on the way.
     let draw_over = in_loco
         && souls.ranged
+        && !er_bow
         && driver.is_some_and(|d| d.playing().1.is_some_and(super::ranged::draw_clip));
     let draw_upper = benilla_app::live::with_var::<f32, _>(DRAW_UPPER, |weight| {
         *weight = if draw_over && !was_loco {
@@ -2596,9 +2623,9 @@ pub(super) fn drive_retarget(
                 true,
             );
         }
-        // The ER cast motion, the clip it leaves under the one it plays: the upper body facing as
-        // it stands, and the legs too while no key walks them.
-        for (id, frame, weight) in cast_layers.into_iter().flatten().filter(|_| in_loco) {
+        // The ER cast or bow motion, the clip it leaves under the one it plays: the upper body
+        // facing as it stands, and the legs too while no key walks them.
+        for (id, frame, weight) in over_layers.into_iter().flatten().filter(|_| in_loco) {
             let Some(clip) = clips.named(id) else {
                 continue;
             };

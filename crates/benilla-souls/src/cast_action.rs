@@ -74,9 +74,9 @@ const CHARGED_SHARE: f32 = 1.5;
 /// An instant shows its quick cast from this many frames before the release.
 const INSTANT_LEAD: f32 = 6.0;
 /// The crossfade from one clip of a cast to the next, seconds.
-const CROSS_SECONDS: f32 = 0.15;
+pub(super) const CROSS_SECONDS: f32 = 0.15;
 /// The fade of the whole motion in and out, seconds.
-const FADE_SECONDS: f32 = 0.18;
+pub(super) const FADE_SECONDS: f32 = 0.18;
 
 /// A clip on the body: which, since when, how fast, and its last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -155,9 +155,34 @@ pub(super) const KEYS_MOVE: &str = "souls.cast.keys_move";
 /// The store's name for the running cast.
 pub(super) const CAST: &str = "souls.cast.motion";
 
-fn ease(t: f32) -> f32 {
+pub(super) fn ease(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The clip `new`, `cross` of the way in from `old`, the pair laid over the body with `weight`.
+/// In that order the two blend into each other and fade as one over what is under them.
+pub(super) fn blended(
+    old: Option<Layer>,
+    new: Layer,
+    weight: f32,
+    cross: f32,
+) -> [Option<Layer>; 2] {
+    if weight <= 0.0 {
+        return [None, None];
+    }
+    let old = old.filter(|_| cross < 1.0);
+    // The new one weighs `cross` of the pair.
+    let top = if old.is_some() {
+        weight * cross
+    } else {
+        weight
+    };
+    let old = old.map(|old| Layer {
+        weight: (weight - top) / (1.0 - top),
+        ..old
+    });
+    [old, Some(Layer { weight: top, ..new })]
 }
 
 fn per_mille(part: f32) -> u16 {
@@ -470,31 +495,16 @@ impl Cast {
         ease((now - self.turned) / CROSS_SECONDS)
     }
 
-    /// The clips the body shows: the one fading out, then the current one. Laid in that order,
-    /// the two blend into each other and the pair fades as one over what is under them.
+    /// The clips the body shows: the one fading out, then the current one.
     pub(super) fn layers(&self, now: f32) -> [Option<Layer>; 2] {
-        let weight = self.weight(now);
-        if weight <= 0.0 {
-            return [None, None];
-        }
-        let cross = if self.old.is_some() {
-            self.cross(now)
-        } else {
-            1.0
-        };
-        let layer = |shown: &Shown, weight: f32| Layer {
+        let layer = |shown: &Shown| Layer {
             clip: shown.clip,
             frame: shown.frame(now),
-            weight,
+            weight: 1.0,
             looping: shown.stage == Stage::Loop,
         };
-        // The pair weighs `weight`, the current one `cross` of it.
-        let top = weight * cross;
-        let old = self
-            .old
-            .filter(|_| cross < 1.0)
-            .map(|old| layer(&old, weight * (1.0 - cross) / (1.0 - top)));
-        [old, Some(layer(&self.shown, top))]
+        let old = self.old.as_ref().map(layer);
+        blended(old, layer(&self.shown), self.weight(now), self.cross(now))
     }
 
     /// The clip and frame the effects and sounds follow; none while it loops or fades out early.
