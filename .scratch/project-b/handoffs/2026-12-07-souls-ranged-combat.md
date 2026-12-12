@@ -70,8 +70,8 @@ Added 2026-12-08 and 12-09 (later sessions), none seen in game yet:
   better ammunition (`ranged::draw_lift`, `[live]` `draw_lift`).
 - Bows fly arrows, crossbows arrows (no bolt model exists), guns bullets at 220 yd/s with no
   drop (`bolts::bullet_display`).
-- A bullet or thrown weapon striking scenery bursts in Multi-Shot's impact flash
-  (`bolts::shot_puff_at`, `[live]` `shot_puff_effect`, 0 for none).
+- A bullet or thrown weapon striking scenery shows nothing, only the weapon's own hit sound if
+  it has one: the Multi-Shot flash it burst in was removed (owner, 2026-12-12, "blop").
 - A bow, crossbow or gun shot spends one selected arrow or bullet (script `spend_ammo`,
   `K.SHOT_SPENDS_AMMO`); with none left it still flies unless `K.SHOT_NEEDS_AMMO`.
 - Walking over a stuck arrow in scenery or a dead body picks it up (`[live]`
