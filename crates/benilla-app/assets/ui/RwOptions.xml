@@ -20,8 +20,9 @@
         - Opening: the stock window's OnShow is hooked; it is hidden again at once and this one
           shows. InterfaceOptionsFrame_OpenToCategory (addons' "open my options") selects the
           page here.
-        - A change applies at once, as the stock control applies it. Okay (or Escape) closes and
-          keeps: every page's `okay` runs, as the stock Okay button does. Cancel puts every page
+        - A change applies at once, as the stock control applies it. Okay (or the title bar's X)
+          closes and keeps: every page's `okay` runs, as the stock Okay button does. Cancel, and
+          Escape as in the stock windows (UIParent.lua's ToggleGameMenu), puts every page
           back to what it held when the window opened (the stock pages' own `cancel`, and a
           snapshot of ours, key bindings included), then closes. Defaults asks first, as stock:
           every page the stock window holds, or the shown page.
@@ -2773,6 +2774,24 @@
             cancelling = false
         end)
 
+        -- Escape hides the frames UISpecialFrames names. A frame of its own stands there for the
+        -- window, so Escape can be told from Okay: hidden while the window shows, it is Cancel.
+        local escape = CreateFrame("Frame", "RustWrathOptionsEscape", UIParent)
+        escape:Hide()
+        escape:SetScript("OnHide", function()
+            if frame:IsShown() and not escape.leaving then
+                cancel:GetScript("OnClick")(cancel)
+            end
+        end)
+        if UISpecialFrames then
+            for i = #UISpecialFrames, 1, -1 do
+                if UISpecialFrames[i] == NAME then
+                    table.remove(UISpecialFrames, i)
+                end
+            end
+            table.insert(UISpecialFrames, "RustWrathOptionsEscape")
+        end
+
         local defaults = RW.Button(content, DEFAULTS or "Defaults", "plain", 110)
         defaults:SetPoint("RIGHT", cancel, "LEFT", -8, 0)
         -- A page's own default and refresh: for a stock page, the stock defaults, applied as the
@@ -2902,12 +2921,16 @@
             end
             scale:Refresh()
             frame:Show()
+            escape:Show()
             if first then
                 display(first)
             end
         end
 
         frame:SetScript("OnHide", function()
+            escape.leaving = true
+            escape:Hide()
+            escape.leaving = false
             mark:Hide()
             capture:Off()
             if failed then

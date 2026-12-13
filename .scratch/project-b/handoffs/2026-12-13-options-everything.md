@@ -57,8 +57,13 @@ Not moved: `MacOptionsFrame` (Mac only; the stock menu hides its button on Windo
    the game menu also left a hidden panel in the center slot. Both are older than this pass. The
    stand-ins had defined that global; they no longer do. Second pass: 3 small ones. All fixed.
 
-Deliberately unlike stock: Escape and the title bar's X keep the changes (stock's Escape is Cancel);
-the Cancel button reverts.
+Escape is Cancel, as in the stock windows (a frame of its own stands in `UISpecialFrames` for the
+window, so Escape can be told from Okay). The title bar's X, which stock does not have, keeps.
+
+**Not confirmed on the real engine.** Agents do not run Cargo or the client here, and there is no
+built test program to run, so whether the Gameplay pages (Action Bars among them) show in the list
+is proven only against the stock files in lupa. One command confirms it on the real engine:
+`cargo test -p benilla-app the_options_window`; or `/reload`, Escape > Interface.
 
 Unseen in the client. The Rust test now checks the coverage list; it is data-gated, so CI skips it:
 `cargo test -p benilla-app the_options_window`.
