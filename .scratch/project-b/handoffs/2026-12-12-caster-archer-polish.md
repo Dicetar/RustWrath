@@ -14,6 +14,9 @@ Damage lags and range is too low, increase range of all spells casted from catal
 
 - **Glintstone in every spell's place**: the cast motion's own clip cues (effects and sounds) fired
   for spells too. They are the wand's alone now (`Cast::er_cue`).
+  Since 2026-12-13 (owner: "too bright", a wand shot with the glintstone projectile) the wand has none
+  either: it flies its school's own bolt (`bolts::wand_bolt`), with that spell's precast and impact.
+  `[live]` `er_wand_bolts = true` brings the Elden Ring look back.
 - **Late damage**: the server was told of a hit when the missile arrived, and then flew its own.
   A bolt with a unit is now named at the release with its flight time (`HIT <token> <guid> <ms>`).
 - **Range**: aura 857610 (+200 % range) is worn around a cast, as the core range-checks even
