@@ -1,7 +1,7 @@
 # Dungeon floors and quests on the world map, and Menara's acolytes
 
 Status: landed on main; nothing checked in game
-Verification: not compiled or run locally; the landing push's CI run is the compile check
+Verification: CI 49165566318 (a7969d213): compiles; tests pass; the game-data tests skip there
 Owner: Claude (map floors session), 2026-12-13
 Branch: fix/map-floors-quest-poi
 Issue: none (owner report, 2026-12-13)
