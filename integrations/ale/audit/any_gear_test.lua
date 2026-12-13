@@ -93,7 +93,7 @@ local function epochs()
     return n
 end
 local closed = epochs()
-MASK = -1
+MASK = 4294967295 -- what the server answers for -1
 G.refresh_client_items()
 G.refresh_client_items()
 check("clients_drop_their_saved_items_once_after_the_restart", closed == 0 and epochs() == 1)
@@ -110,7 +110,7 @@ function WorldDBQuery(sql)
 end
 function rw_native_apply(t, entry) APPLIED[#APPLIED + 1] = t .. " " .. entry; return true, {} end
 function GetItemTemplate()
-    return { GetAllowableClass = function() return #APPLIED > 0 and -1 or 1 end,
+    return { GetAllowableClass = function() return #APPLIED > 0 and 4294967295 or 1 end,
         GetRequiredLevel = function() return #APPLIED > 0 and 0 or 38 end }
 end
 local before = #SQL

@@ -56,6 +56,12 @@ local function log(text)
     PrintInfo("[rustwrath_any_gear] " .. text)
 end
 
+-- ALE hands the class mask over unsigned: "every class", -1 in the table, is 4294967295 here.
+local function any_class(item)
+    local mask = item:GetAllowableClass()
+    return mask == -1 or mask == 4294967295
+end
+
 local function learn(player, spell)
     if not player:HasSpell(spell) then
         player:LearnSpell(spell)
@@ -111,7 +117,7 @@ end
 function G.refresh_client_items()
     local q = WorldDBQuery("SELECT `entry` FROM `rw_any_gear_undo` WHERE `entry` > 0 LIMIT 1")
     local item = q and GetItemTemplate(q:GetUInt32(0))
-    if not item or item:GetAllowableClass() ~= -1
+    if not item or not any_class(item)
         or WorldDBQuery("SELECT 1 FROM `rw_any_gear_undo` WHERE `entry` = 0") then
         return false
     end
@@ -141,7 +147,7 @@ function G.free(entry)
     else
         -- The row can be open while the server still holds what it read at its start.
         local item = GetItemTemplate(entry)
-        if item and item:GetRequiredLevel() == 0 and item:GetAllowableClass() == -1 then
+        if item and item:GetRequiredLevel() == 0 and any_class(item) then
             return true
         end
     end
