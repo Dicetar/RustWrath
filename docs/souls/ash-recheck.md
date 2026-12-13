@@ -147,19 +147,33 @@ the previous importer, which skips only the third pieces it has no name for.
 
 2026-12-13, with the owner's go-ahead to build: the client builds (`live_code`), all combat-core and
 souls tests pass, and all 94 kits import with the new importer, third pieces included. Four
-`benilla-world` tests fail that count the liquids and sky parts of the installed game data; nothing
-here touches them. **Nothing was seen in game.**
+`benilla-world` tests fail that count the liquids and sky parts of the installed game data; the
+same four fail with this work's changes to that crate taken out. **Nothing was seen in game.**
 
-Still open:
+Check 8, the effects, done on 2026-12-13: distortion and radial blur (44 Ashes) are drawn; particles
+make their random turns (half of the effects set them); Phantom Slash's knight swings and the Wings of
+the Crucible beat (`fxr/m<id>_<animation>.poses`); all 44 effect models have their texture (14 drew
+white). None of the 546 baked effects has a GPU particle. dx patched the last batch (dc0f47e15) into
+the owner's running client at 14:55 without an error.
 
-- Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch); distortion
-  and radial blur (44 Ashes) are drawn since 2026-12-13 (one restart). All unseen in game. How far a
-  distortion bends is judged, not read: `[live] er_fxr_distortion` and `er_fxr_blur` scale them.
-- Check 8: of what the engine does not draw, the Ashes use no GPU particle (none in the 546 baked
-  effects). Two used an animated model: Phantom Slash's knight now swings and the Wings of the
-  Crucible beat (`fxr/m<id>_<animation>.poses`); all 44 effect models have their texture (14 drew
-  white). Particles make their random turns (half of the effects set them; they flew straight). A legacy tracer (606) is in one effect no Ash plays; wind on particles (732, 734) is not
-  made.
+Open, for the owner's eyes: nothing here was seen in game. How far a distortion bends is judged, not
+read from the files; `[live] er_fxr_distortion` and `er_fxr_blur` scale it. Not made, and too small to
+see: wind on particles (732, 734). A legacy tracer (606) is in one effect that no Ash plays.
+
+The owner's first look in game (2026-12-13) found four more, fixed the same day:
+
+- **Parts of effects stood at odd angles, in most Ashes.** Three causes. The engine turned nodes the
+  wrong way about X and Y (+X lifts an effect's north, +Y swings it left; the evidence is on
+  `euler_zxy`). Effects on a hand or weapon bone kept the direction that bone has in the rest pose;
+  they now turn with the weapon as drawn. The orientation modes of models were numbered wrongly.
+- **Spinning Slash drew loops of wind.** The trail followed blade samples that exist only inside hit
+  windows and jumped between them. It now follows the drawn weapon (`weapon_trail::drawn_blades`).
+- **Thrust trails zigzagged.** The ribbon turned to the camera when the blade moved along itself.
+- **No walking in Unsheathe or Square Off.** The movement keys now walk the body while the key holds
+  the stance; its upper body stays over the walking legs.
+
+A trail with a normal map bends the view behind it, and so do these now, as the distortions do. The
+white ones only bend; drawn plainly they were a pale plate (Vacuum Slice's crescent).
 
 Kept different on purpose, each as its text in the catalogue says: Stamp starts at the cut (its stamp
 strikes nothing), Raptor of the Mists strikes (the game's is a dodge with no blow), and the finishers

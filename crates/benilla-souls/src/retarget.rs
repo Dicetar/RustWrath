@@ -79,6 +79,9 @@ const UPPER_BLEND_SECS: f32 = 0.15;
 /// the torso over the locomotion, 0 to 1 (`f32`). Not a [`Retarget`] field, which would be a new
 /// layout for a value the live store can hold.
 const DRAW_UPPER: &str = "souls.draw_upper";
+/// Live-store name of the stance Ash's clip over the walking legs: its source, its frame and how
+/// far it shows ([`StanceOver`]).
+const STANCE_OVER: &str = "souls.stance_over";
 /// Live-store name of how far a cast or a bow's shot moves the legs (`f32`, 0 to 1; [`cast_legs`]).
 const CAST_LEGS: &str = "souls.cast.legs";
 /// How long the legs take from the cast's own step to the walk under it and back, seconds.
@@ -281,6 +284,16 @@ impl Pose {
         let (x, y) = self.weapon_axes[side]?;
         let face = x.cross(y) * SHAFT_SIGN[side];
         Vec3::new(face.x, 0.0, face.z).try_normalize()
+    }
+}
+
+benilla_app::live_state! {
+    /// A held stance Ash's clip laid over the walking legs.
+    #[derive(Clone, Default)]
+    struct StanceOver {
+        source: String,
+        frame: f32,
+        weight: f32,
     }
 }
 
@@ -2407,13 +2420,27 @@ pub(super) fn drive_retarget(
     // What plays.
     let mut target: Option<(ClipKey, f32, bool, &ErClip)> = None;
     let mut has_action = false;
+    // A stance Ash held while the keys walk: no clip of its own either, its upper body over the
+    // walk's legs.
+    let mut stance_over: Option<(String, f32)> = None;
     r.grounded |= !airborne;
     if on {
         if let Some(clips) = r.clips.as_ref() {
             // A cast's row is no clip of its own here: the cast is laid over the locomotion.
             let running = current_kit(&kit, &profiles)
                 .and_then(|kit| running_action(kit, &playback).map(|run| (kit, run)))
-                .filter(|(_, (_, action, _))| !super::cast_action::is_cast_row(&action.name));
+                .filter(|(_, (_, action, _))| !super::cast_action::is_cast_row(&action.name))
+                .filter(|(kit, (_, action, frame))| {
+                    let walked = features.retarget
+                        && features.retarget_locomotion
+                        && keys
+                        && super::skill::holds(action.id.0)
+                        && clips.clips.contains_key(&action.source);
+                    if walked {
+                        stance_over = Some((action.source.clone(), baked_frame(kit, *frame)));
+                    }
+                    !walked
+                });
             has_action = features.retarget && running.is_some();
             // A running action plays its own clip, or the stock one when it has none here (or the
             // switch is off); locomotion never covers it.
@@ -2468,6 +2495,7 @@ pub(super) fn drive_retarget(
                 let draw = |id: u16| souls.ranged && super::ranged::draw_clip(id);
                 // The ER cast motion stands in for the stock cast clip.
                 let stock_loco = laid
+                    || stance_over.is_some()
                     || driver.is_none_or(|d| {
                         let (base, overlay) = d.playing();
                         overlay.is_none_or(|id| own(id) || draw(id))
@@ -2568,6 +2596,22 @@ pub(super) fn drive_retarget(
         }
     };
     r.guard_upper = approach(r.guard_upper, in_loco && souls.guarding && moving);
+    // The stance is there at once (it comes from its own whole-body clip) and lets go as the guard
+    // does, so the frame between its enter and its hold does not drop the arms.
+    let stance_over = benilla_app::live::with_var::<StanceOver, _>(STANCE_OVER, |over| {
+        match stance_over {
+            _ if !in_loco => over.weight = 0.0,
+            Some((source, frame)) => {
+                *over = StanceOver {
+                    source,
+                    frame,
+                    weight: 1.0,
+                };
+            }
+            None => over.weight = approach(over.weight, false),
+        }
+        (over.weight > 0.0).then(|| over.clone())
+    });
     // The bow's draw (its Load, Hold and fire clips), which the stock driver plays on the torso
     // of a moving body: the stock upper body over the locomotion's legs. Coming from the stock
     // pose (a draw begun standing, whole-body) it is there at once, so the arms never dip into
@@ -2650,6 +2694,21 @@ pub(super) fn drive_retarget(
             map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
             let lower = map.lower_bones(&rig.parents);
             let weight = smoothstep(r.guard_upper);
+            blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, true);
+        }
+        if let Some((over, clip)) = stance_over
+            .as_ref()
+            .and_then(|over| Some((over, clips.clips.get(&over.source)?)))
+        {
+            let mut upper: Vec<Transform> = rig.locals.clone();
+            for b in map.bones(&rig.parents) {
+                upper[b] = r.stock[b];
+            }
+            let mut pose = clips.sample(clip, over.frame, false);
+            pose.both_hands = join_hands;
+            map.pose(&pose, &rig.parents, rig.binds(), &mut upper, !airborne);
+            let lower = map.lower_bones(&rig.parents);
+            let weight = smoothstep(over.weight);
             blend_upper(&mut work, &upper, map, &lower, &rig.parents, weight, true);
         }
         // The draw: the stock upper body, facing as the stock pose has it, over the gait's legs.

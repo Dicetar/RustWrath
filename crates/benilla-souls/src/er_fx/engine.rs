@@ -730,9 +730,15 @@ fn node_timing(config: Option<&Config>) -> (f32, f32) {
 // ---- frames -----------------------------------------------------------------------------------
 
 /// The rotation of (x, y, z) degrees: Z first, then X, then Y (R = Ry·Rx·Rz).
+///
+/// +X lifts the north (+z) and +Y swings it to the left (−x); +Z rolls x toward y. The files say
+/// so: all 19 sprays on ground dummies turned 90 about X go up this way and into the floor the
+/// other; what a hilt's dummy sends along the blade goes to the tip; and the fans of parts set out
+/// left and right of a middle (441000, 441001, 451130) lean outward. A quad's own rotations
+/// (below) turn the same way.
 fn euler_zxy(deg: Vec3) -> Mat3 {
-    Mat3::from_rotation_y(deg.y.to_radians())
-        * Mat3::from_rotation_x(deg.x.to_radians())
+    Mat3::from_rotation_y(-deg.y.to_radians())
+        * Mat3::from_rotation_x(-deg.x.to_radians())
         * Mat3::from_rotation_z(deg.z.to_radians())
 }
 
@@ -1780,12 +1786,17 @@ struct Quad {
     verts: [ErFxVertex; 4],
 }
 
-/// A model's frame for ModelOrientationMode `mode`: 1 turns its north along the particle's way,
-/// 2 is the node's, the rest the effect's own.
-fn model_axes(mode: i32, axes: Mat3, basis: Mat3, way: Vec3) -> Mat3 {
-    match mode {
-        1 => way.try_normalize().map_or(axes, |z| {
-            let up = axes.y_axis;
+/// A model's frame for ModelOrientationMode `mode`: 1 looks the way the camera does, 2 along the
+/// particle's way, 4 away from the camera about the vertical, the rest are the effect's own.
+fn model_axes(
+    mode: i32,
+    axes: Mat3,
+    basis: Mat3,
+    way: Vec3,
+    (ahead, cam_up): (Vec3, Vec3),
+) -> Mat3 {
+    let along = |z: Vec3, up: Vec3| {
+        z.try_normalize().map_or(axes, |z| {
             let y = (up - z * up.dot(z))
                 .try_normalize()
                 .unwrap_or_else(|| z.any_orthonormal_vector());
@@ -1796,8 +1807,12 @@ fn model_axes(mode: i32, axes: Mat3, basis: Mat3, way: Vec3) -> Mat3 {
                 y.cross(z)
             };
             Mat3::from_cols(x, y, z)
-        }),
-        2 => axes,
+        })
+    };
+    match mode {
+        1 => along(ahead, cam_up),
+        2 => along(way, axes.y_axis),
+        4 => along(Vec3::new(ahead.x, 0.0, ahead.z), Vec3::Y),
         _ => basis,
     }
 }
@@ -2018,6 +2033,36 @@ fn warp(
     })
 }
 
+/// One segment of a trail that bends the view behind it, `shift` yards at most, by the normal map
+/// `map`. Its ends are (middle, half its width across, u, opacity). The lane's `fs_warp_map` lets
+/// go toward the rim of a quad's ellipse: the segment lies in the middle of one, so its long
+/// edges fade and its joints do not.
+fn bent_segment(ends: [(Vec3, Vec3, f32, f32); 2], shift: f32, map: AssetId<Image>) -> Quad {
+    let [(a, sa, ua, oa), (b, sb, ub, ob)] = ends;
+    let half = ((sa.length() + sb.length()) * 0.5).max(1e-3);
+    // As long in the ellipse as it is against its width, kept off the rim.
+    let reach = (a.distance(b) * 0.25 / half).clamp(1e-3, 0.15);
+    let center = (a + b) * 0.5;
+    let vert = |at: Vec3, u: f32, x: f32, v: f32, o: f32| ErFxVertex {
+        pos: at.to_array(),
+        uv0: [u, v],
+        uv1: [0.5 + x, v],
+        color: [center.x, center.y, center.z, o.clamp(0.0, 1.0)],
+        p0: [2.0, 0.0, shift / half, 0.0],
+        p1: [0.0; 4],
+    };
+    Quad {
+        depth: 0.0,
+        textures: [map, AssetId::default(), AssetId::default()],
+        verts: [
+            vert(a - sa, ua, -reach, 1.0, oa),
+            vert(b - sb, ub, reach, 1.0, ob),
+            vert(b + sb, ub, reach, 0.0, ob),
+            vert(a + sa, ua, -reach, 0.0, oa),
+        ],
+    }
+}
+
 /// Build this frame's lane data from every instance.
 pub(super) fn draw(
     frame: &mut ErFxFrame,
@@ -2118,8 +2163,9 @@ pub(super) fn draw(
                             over("rotationZ", 0.0, "angularSpeedZ", "angularSpeedMultiplierZ"),
                         ));
                         let way = if p.attached { axes * p.dir } else { p.dir };
-                        let mode = app.int("orientation", 1);
-                        let turned = model_axes(mode, axes, inst.basis, way) * turn;
+                        let mode = app.int("orientation", 2);
+                        let turned =
+                            model_axes(mode, axes, inst.basis, way, (ahead, cam_up)) * turn;
                         let uv = sheet(
                             app.int("columns", 1),
                             app.int("totalFrames", 1),
@@ -2370,6 +2416,13 @@ pub(super) fn draw(
                             * 0.5
                             * YARDS_PER_METRE;
                         let mut color = base_color(app);
+                        // A trail with a normal map is glass: it bends what is behind it and
+                        // tints it by its colour. White tints nothing; drawn it was a pale plate.
+                        let bend = app.value("distortionIntensity", node_age, c, 0.0);
+                        let glass = app.int("normalMap", 0) > 0 && bend > 0.0;
+                        let clear = glass && color[..3].iter().all(|&v| v > 0.9);
+                        let map = texture_name(app.int("normalMap", 0), res, &en.textures)
+                            .filter(|_| glass);
                         // Ended: what is left of it goes out over its fade time.
                         let over = (t - p.born - p.life).max(0.0);
                         let linger = app.float("fadeOutTime", 0.0);
@@ -2408,10 +2461,10 @@ pub(super) fn draw(
                                 .try_normalize()
                                 .unwrap_or(Vec3::Y);
                             // The axis is as long as the frame's: a blade's is the blade's length.
-                            let long = axis.length();
-                            let side = if long < 1e-4 || axis.dot(travel).abs() > 0.95 * long {
+                            // It is kept when the blade moves along itself: a thrust's trail is
+                            // a line.
+                            let side = if axis.length() < 1e-4 {
                                 travel.cross(to_cam).try_normalize().unwrap_or(cam_right)
-                                    * if long < 1e-4 { 1.0 } else { long }
                             } else {
                                 axis
                             };
@@ -2429,6 +2482,16 @@ pub(super) fn draw(
                         for i in 0..n - 1 {
                             let (a, sa, ua, ca) = edge(i);
                             let (b, sb, ub, cb) = edge(i + 1);
+                            if let Some((map, _)) = map {
+                                warps.push(bent_segment(
+                                    [(a, sa, ua, ca[3]), (b, sb, ub, cb[3])],
+                                    bend * DISTORTION_METRES * YARDS_PER_METRE,
+                                    map,
+                                ));
+                            }
+                            if clear {
+                                continue;
+                            }
                             let verts = [
                                 vertex(a - sa, [ua, 1.0], [0.0; 2], [0.0; 2], ca, m),
                                 vertex(b - sb, [ub, 1.0], [0.0; 2], [0.0; 2], cb, m),
@@ -2490,20 +2553,25 @@ pub(super) fn draw(
                 }),
             }
         }
-        // The warps last, a draw each: the lane takes as many off the end as `g1.z` says.
-        frame.globals[6] = warps.len() as f32;
+        // The warps last: the lane takes as many draws off the end as `g1.z` says. A trail's
+        // segments, one after the other with one map, are one draw.
+        let before = frame.draws.len();
         for quad in warps {
             let base = frame.verts.len() as u32;
             let first = frame.indices.len() as u32;
             frame.verts.extend_from_slice(&quad.verts);
             let two = [0, 1, 2, 0, 2, 3].map(|i| base + i);
             frame.indices.extend_from_slice(&two);
-            frame.draws.push(ErFxDraw {
-                first,
-                count: 6,
-                textures: quad.textures,
-            });
+            match frame.draws[before..].last_mut() {
+                Some(d) if d.textures == quad.textures => d.count += 6,
+                _ => frame.draws.push(ErFxDraw {
+                    first,
+                    count: 6,
+                    textures: quad.textures,
+                }),
+            }
         }
+        frame.globals[6] = (frame.draws.len() - before) as f32;
     });
 }
 
@@ -2690,6 +2758,41 @@ mod tests {
         assert_eq!(out.len(), 2 * TRAIL_STEPS + 1);
         assert!((out[TRAIL_STEPS].0 - points[1].0).length() < 1e-5);
         assert_eq!(out.last(), points.last());
+    }
+
+    #[test]
+    fn a_bent_trail_fades_at_its_edges_not_at_its_joints() {
+        let end = |x: f32| (Vec3::X * x, Vec3::Y, x, 0.5);
+        let q = bent_segment([end(0.0), end(9.0)], 0.01, AssetId::default());
+        // Where the lane's ellipse has each corner: at its rim up and down, near its middle along.
+        for v in &q.verts {
+            let place = [v.uv1[0] * 2.0 - 1.0, v.uv1[1] * 2.0 - 1.0];
+            assert!(place[0].abs() <= 0.31 && place[1].abs() > 0.99, "{place:?}");
+            assert_eq!(v.p0[0], 2.0);
+            assert!((v.p0[2] - 0.01).abs() < 1e-6);
+            assert_eq!(v.color[3], 0.5);
+        }
+    }
+
+    #[test]
+    fn a_node_turns_its_north_up_and_left() {
+        let north = |x, y, z| euler_zxy(Vec3::new(x, y, z)) * Vec3::Z;
+        assert!(north(90.0, 0.0, 0.0).abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(north(0.0, 90.0, 0.0).abs_diff_eq(Vec3::NEG_X, 1e-6));
+        let roll = euler_zxy(Vec3::new(0.0, 0.0, 90.0)) * Vec3::X;
+        assert!(roll.abs_diff_eq(Vec3::Y, 1e-6));
+    }
+
+    #[test]
+    fn a_model_stands_along_its_particles_way() {
+        let frame = Mat3::from_cols(Vec3::NEG_X, Vec3::Y, Vec3::Z);
+        let cam = (Vec3::new(0.6, -0.8, 0.0), Vec3::new(0.8, 0.6, 0.0));
+        let of = |mode, way| model_axes(mode, frame, Mat3::IDENTITY, way, cam);
+        // Fired north it has its node's frame; fired up (Spinning Slash's dust) it lies down.
+        assert!(of(2, Vec3::Z).abs_diff_eq(frame, 1e-6));
+        assert!(of(2, Vec3::Y).z_axis.abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(of(1, Vec3::Z).z_axis.abs_diff_eq(cam.0, 1e-6));
+        assert!(of(1, Vec3::Z).determinant() < 0.0);
     }
 
     /// A distortion bends by its normal map and draws nothing without it; a blur pulls to its middle.

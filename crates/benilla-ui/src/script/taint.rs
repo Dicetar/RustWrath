@@ -95,6 +95,22 @@ pub(crate) fn tag_for_load(lua: &Lua, f: &Function) {
     }
 }
 
+/// The context word the function value `f` was made under: its tag ([`tag`]), else the insecure
+/// addon its chunk belongs to, else [`Context::Client`].
+pub(crate) fn of_function(lua: &Lua, f: &Function) -> Context {
+    if let Ok(tags) = lua.named_registry_value::<Table>(REG_FN_CONTEXT) {
+        match tags.raw_get::<Value>(f.clone()) {
+            Ok(Value::Integer(_)) => return Context::Macro,
+            Ok(Value::String(name)) => return Context::Addon(name.to_string_lossy()),
+            _ => {}
+        }
+    }
+    let source = f.info().source;
+    lua.app_data_ref::<Model>()
+        .and_then(|model| addon_of_chunk(&model, source.as_deref()?))
+        .map_or(Context::Client, Context::Addon)
+}
+
 /// The addon a chunk name belongs to: `Interface\AddOns\<Folder>\<file>`, a file chunk's with its
 /// `@` ([`super::addon_chunk_name`]) or an XML document's inline `<Script>` block's without
 /// (`<path>:<Scripts>`, `0x871074`), and only while that addon is registered and insecure, since a

@@ -17,7 +17,8 @@
 //!   where one ends, and their flight and impact effects. They are looks only: the damage is the
 //!   server's.
 //! - **Sounds** are queued to the core's mixer ([`benilla_app::souls::er_sound`]).
-//! - **Spell bolts** ([`fly_bolt`], owner, 2026-12-11): a wand's shot flies as its Elden Ring
+//! - **Spell bolts** ([`fly_bolt`], `[live]` `er_wand_bolts`, off by default since the owner's
+//!   word of 2026-12-13 that they are too bright): a wand's shot flies as its Elden Ring
 //!   spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling, Lightning Spear), riding the
 //!   bolt's own flight so it lands where and when it does; the bolt's WoW model then flies unseen
 //!   ([`bolts::ER_FX_BOLTS`]). Its cast motion (`cast_action::Cast::er_cue`) fires its clip's cues
@@ -161,6 +162,10 @@ const RIDE_WAIT_SECONDS: f32 = 3.0;
 const RIDE_MAX_SECONDS: f32 = 6.0;
 /// The ER cast clips' frame rate.
 const CAST_FPS: f32 = 30.0;
+/// `[live]`: a wand's shot shows as its Elden Ring spell. Off (owner, 2026-12-13: too bright, and
+/// a wand's shot is no Glintstone Pebble), it flies its own school's bolt and its cast motion
+/// fires no Elden Ring cues.
+const WAND_BOLTS_KEY: &str = "er_wand_bolts";
 /// The spell a bolt of no known spell flies as (`scripts/er_vfx/bake.py`, `SPELLS`).
 const DEFAULT_SPELL: &str = "glintstone_pebble";
 
@@ -198,19 +203,26 @@ benilla_app::live_state! {
     }
 }
 
-/// The spell a wand shoots as, by the school of the wand in `store`'s ranged slot (owner's
-/// list, 2026-12-11): fire Flame Sling, nature and holy Lightning Spear, arcane, frost, shadow
-/// and the rest Glintstone Pebble.
+/// The damage school (`School` index) of the wand in `store`'s ranged slot; 0 with none known.
+pub(super) fn wand_school(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) -> u32 {
+    store
+        .player_visible_item_entry(RANGED_SLOT)
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .map_or(0, |template| template.dmg_type)
+}
+
+/// The spell a wand shoots as with [`WAND_BOLTS_KEY`] on, by its school (owner's list,
+/// 2026-12-11): fire Flame Sling, nature and holy Lightning Spear, arcane, frost, shadow and the
+/// rest Glintstone Pebble.
 pub(super) fn wand_spell(
     store: &benilla_protocol::ObjectFields,
     items: &crate::items::Items,
 ) -> &'static str {
-    let school = store
-        .player_visible_item_entry(RANGED_SLOT)
-        .filter(|&entry| entry != 0)
-        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
-        .map_or(0, |template| template.dmg_type);
-    match school {
+    match wand_school(store, items) {
         2 => "flame_sling",
         1 | 3 => "lightning_spear",
         _ => DEFAULT_SPELL,
@@ -336,6 +348,48 @@ struct Body {
     /// The way the blade points, grip to tip (unit): the open window's, else the nearest
     /// window's of the running action, which is how the weapon is held before and after.
     blade_dir: Option<Vec3>,
+    /// The weapon bones (right, left) as the drawn weapons are held: Elden Ring's `R_Weapon` and
+    /// `L_Weapon` axes, in the world ([`weapon_bone`]).
+    weapons: [Option<Mat3>; 2],
+}
+
+/// `R_Weapon`'s and `L_Weapon`'s bind axes in the player's model (c0000.flver). X is the bit; the
+/// right's Y runs to the tip, the left's to the pommel (`retarget`'s `SHAFT_SIGN`).
+const WEAPON_BIND: [Mat3; 2] = [
+    Mat3::from_cols(
+        Vec3::new(-0.7071, -0.7071, -0.0068),
+        Vec3::new(-0.0070, 0.0160, -0.9998),
+        Vec3::new(0.7071, -0.7070, -0.0163),
+    ),
+    Mat3::from_cols(
+        Vec3::new(0.7071, -0.7071, -0.0068),
+        Vec3::new(-0.0070, -0.0160, 0.9998),
+        Vec3::new(-0.7071, -0.7070, -0.0163),
+    ),
+];
+/// Where those bones are in the bind pose, metres.
+const WEAPON_AT: [Vec3; 2] = [
+    Vec3::new(-0.5889, 0.9563, 0.0168),
+    Vec3::new(0.5889, 0.9563, 0.0168),
+];
+
+/// The world axes of the weapon bone of hand `side` (0 right) for a weapon whose shaft runs
+/// `shaft` (grip to tip) and whose bit looks `bit`.
+fn weapon_bone(side: usize, shaft: Vec3, bit: Vec3) -> Option<Mat3> {
+    let shaft = shaft.try_normalize()?;
+    let x = (bit - shaft * bit.dot(shaft)).try_normalize()?;
+    let y = if side == 0 { shaft } else { -shaft };
+    // Left-handed axes, as every frame here has them.
+    Some(Mat3::from_cols(x, y, y.cross(x)))
+}
+
+/// The hand (0 right) whose weapon bone or hand bone `bone` is; the two share their axes.
+fn weapon_side(bone: &str) -> Option<usize> {
+    match bone {
+        "R_Weapon" | "R_Hand" => Some(0),
+        "L_Weapon" | "L_Hand" => Some(1),
+        _ => None,
+    }
 }
 
 /// A load in flight: the worker fills the slot.
@@ -564,16 +618,21 @@ impl Body {
         Mat3::from_cols(-self.right, Vec3::Y, -self.fwd)
     }
 
-    /// The frame of the weapon: its +z along the blade, grip to tip, its +y as near world up as
-    /// that allows; the model's frame when the blade's way is not known.
+    /// The frame of the weapon: its +z along the blade, grip to tip, its +y out of the flat (the
+    /// weapon models' dummies: forward −Y, up −Z); as near world up as the blade's way allows when
+    /// the weapon is not seen, and the model's frame when that way is not known.
     fn blade_basis(&self) -> Mat3 {
+        if let Some(bone) = self.weapons[0] {
+            let (y, z) = (-bone.z_axis, bone.y_axis);
+            return Mat3::from_cols(z.cross(y), y, z);
+        }
         self.blade_dir
             .map_or_else(|| self.model_basis(), |d| frame_along(d, self.fwd))
     }
 
     /// The frame of dummy poly `dmy`: a weapon's is the blade's; a body dummy's is its bind
-    /// orientation (forward its +z, up its +y) turned with the model. A hand's ignores the arm's
-    /// pose: the Elden Ring bones and the WoW model's do not share their axes.
+    /// orientation (forward its +z, up its +y) turned with the model, or with the weapon held for
+    /// one on a hand or a weapon bone.
     fn dummy_basis(&self, dmy: i32, dummies: &HashMap<i32, data::Dummy>) -> Mat3 {
         if dmy >= 10000 {
             return self.blade_basis();
@@ -590,7 +649,11 @@ impl Body {
             .or_else(|| (Vec3::Y - z * z.y).try_normalize())
             .unwrap_or(Vec3::X);
         // In the game's (left-handed) axes x = y × z by components.
-        model * Mat3::from_cols(y.cross(z), y, z)
+        let bind = Mat3::from_cols(y.cross(z), y, z);
+        match weapon_side(&d.bone).and_then(|side| Some((side, self.weapons[side]?))) {
+            Some((side, bone)) => bone * WEAPON_BIND[side].transpose() * bind,
+            None => model * bind,
+        }
     }
 }
 
@@ -681,6 +744,15 @@ impl Body {
         ]
         .iter()
         .any(|part| d.bone.contains(part));
+        // On the weapon as it is held: some sit well up the blade (100, 101).
+        if let Some((side, bone)) =
+            weapon_side(&d.bone).and_then(|side| Some((side, self.weapons[side]?)))
+        {
+            if let Some(hand) = hand(side) {
+                let off = WEAPON_BIND[side].transpose() * (d.pos - WEAPON_AT[side]);
+                return hand + bone * off * YARDS_PER_METRE;
+            }
+        }
         let side = if d.bone.starts_with("R_") {
             Some(0)
         } else if d.bone.starts_with("L_") {
@@ -693,6 +765,32 @@ impl Body {
             _ => self.model(d.pos),
         }
     }
+}
+
+/// How far from the hand a weapon's line may pass and still be the one held.
+const HELD_YARDS: f32 = 0.6;
+
+/// The held one of a unit's drawn weapons (base, tip): the one whose line passes nearest `hand`,
+/// as (grip, tip, bit), the grip where the hand is along it.
+fn held_blade(
+    hand: Vec3,
+    blades: impl Iterator<Item = (Vec3, Vec3, Vec3)>,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    blades
+        .filter_map(|(base, tip, bit)| {
+            let way = (tip - base).try_normalize()?;
+            let grip = base + way * (hand - base).dot(way);
+            // A hand at or past the tip holds it by the base.
+            let grip = if (tip - grip).dot(way) > 0.2 {
+                grip
+            } else {
+                base
+            };
+            let off = grip.distance(hand);
+            (off < HELD_YARDS).then_some((off, (grip, tip, bit)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, ends)| ends)
 }
 
 /// The world point of `unit`'s attachment `attach_id`.
@@ -1404,9 +1502,9 @@ fn set_flies_bolts(on: bool) {
     }
 }
 
-/// Read the bake's spells once for the tables loaded now, and fly the bolts as spells while the
-/// default spell's bullet is there to fly.
-fn keep_spells(tables: &Tables) {
+/// Read the bake's spells once for the tables loaded now, and fly the bolts as spells while that
+/// is `wanted` ([`WAND_BOLTS_KEY`]) and the default spell's bullet is there to fly.
+fn keep_spells(tables: &Tables, wanted: bool) {
     if !benilla_app::live::var(SPELLS_READ, false) {
         let spells = folder()
             .and_then(|dir| std::fs::read_to_string(dir.join("spells.txt")).ok())
@@ -1419,7 +1517,7 @@ fn keep_spells(tables: &Tables) {
     let ready = benilla_app::live::with_var(SPELLS, |spells: &mut Vec<SpellRow>| {
         spell_row(spells, DEFAULT_SPELL).is_some_and(|row| tables.bullets.contains_key(&row.bullet))
     });
-    set_flies_bolts(ready);
+    set_flies_bolts(wanted && ready);
 }
 
 /// The row of spell `name`, else of the default spell.
@@ -1453,11 +1551,13 @@ fn cued(tables: &Tables, clip: u32, frame: f32) -> (u32, f32) {
     }
 }
 
-/// Fire the cues of the ER cast motion playing now (`cast_action::Cast::cue`: a spell's cast or
-/// a wand's shot) as its frame passes them; a new cast starts them over.
+/// Fire the cues of the ER cast motion playing now (`cast_action::Cast::er_cue`: a wand's shot,
+/// while it shows as its Elden Ring spell) as its frame passes them; a new cast starts them over.
 fn cast_cues(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
     let before = benilla_app::live::var(CAST_RUN, CastRun::default());
-    let run = match super::cast_action::current().er_cue(t) {
+    let shows = benilla_app::live::var(bolts::ER_FX_BOLTS, false);
+    let cue = super::cast_action::current().er_cue(t);
+    let run = match cue.filter(|_| shows) {
         Some((clip, frame)) => {
             let (clip, frame) = cued(tables, clip, frame);
             let secs = frame / CAST_FPS;
@@ -1681,7 +1781,7 @@ pub(super) fn step(
         benilla_app::live::set_var(STATE, rt);
         return;
     };
-    keep_spells(&tables);
+    keep_spells(&tables, config.live_flag(WAND_BOLTS_KEY, false));
 
     let (transforms, anchors, poses, globals) = &rig;
     let fwd = yaw_dir(player.facing());
@@ -1699,6 +1799,30 @@ pub(super) fn step(
         }
     }
 
+    // The weapon as it is drawn; the kit's samples below are the Elden Ring body's, in hit windows
+    // only, and stand in for a weapon whose model does not mark its blade.
+    let own: Vec<(Vec3, Vec3, Vec3)> = me.single().map_or_else(
+        |_| Vec::new(),
+        |unit| {
+            benilla_app::weapon_trail::drawn_blades()
+                .into_iter()
+                .filter(|b| b.wearer == unit)
+                .map(|b| (b.base, b.tip, b.bit))
+                .collect()
+        },
+    );
+    let drawn = body
+        .hands
+        .map(|hand| held_blade(hand?, own.iter().copied()));
+    // A weapon held in both hands is the right hand's.
+    let drawn = [
+        drawn[0],
+        drawn[1].filter(|l| drawn[0].is_none_or(|r| r.1 != l.1)),
+    ];
+    for (side, held) in drawn.into_iter().enumerate() {
+        body.weapons[side] = held.and_then(|(grip, tip, bit)| weapon_bone(side, tip - grip, bit));
+    }
+
     // A cast's row plays the clip [`cast_cues`] fires for.
     let running = current_kit(&kit, &profiles)
         .and_then(|kit| running_action(kit, &playback).map(|r| (kit.frame_rate_hz, r)))
@@ -1710,6 +1834,10 @@ pub(super) fn step(
             }
             if let Some((grip, tip)) = blade_near(action, frame) {
                 body.blade_dir = body.turn(tip - grip).try_normalize();
+            }
+            if let Some((grip, tip, _)) = drawn[0] {
+                body.blade = Some((grip, tip));
+                body.blade_dir = (tip - grip).try_normalize();
             }
             let secs = frame.0 as f32 / 1000.0 / f32::from(rate.max(1));
             let from = match rt.run {
@@ -2480,6 +2608,78 @@ mod tests {
         assert_eq!(grip, Vec3::ZERO);
         assert!((tip - Vec3::new(0.0, 1.0, 1.0).normalize()).length() < 1e-4);
         assert!((blade_between(a, b, 1.0).1 - Vec3::Z).length() < 1e-4);
+    }
+
+    #[test]
+    fn the_held_blade_is_the_one_in_the_hand() {
+        let hand = Vec3::new(1.0, 1.0, 0.0);
+        let edge = Vec3::Z;
+        let sword = (Vec3::new(1.0, 1.2, 0.0), Vec3::new(1.0, 2.2, 0.0), edge);
+        let stowed = (Vec3::new(-1.0, 2.0, 0.0), Vec3::new(-1.0, 1.0, 0.0), edge);
+        // The grip is the hand's place on the blade's line, below the blade's base.
+        assert_eq!(
+            held_blade(hand, [stowed, sword].into_iter()),
+            Some((hand, sword.1, edge))
+        );
+        assert_eq!(held_blade(hand, [stowed].into_iter()), None);
+    }
+
+    /// Vacuum Slice's effects hang on dummy 20, whose up runs down the blade: they follow the
+    /// weapon where it points, not where the arm hangs at rest.
+    #[test]
+    fn a_weapon_bones_dummies_turn_with_the_weapon() {
+        let dummy = |bone: &str, pos, fwd, up| data::Dummy {
+            bone: bone.into(),
+            pos,
+            fwd,
+            up,
+        };
+        let mut dummies = HashMap::new();
+        dummies.insert(
+            20,
+            dummy(
+                "R_Weapon",
+                Vec3::new(-0.5883, 0.9563, 0.0228),
+                Vec3::new(0.1054, -0.1054, -0.0024),
+                Vec3::new(0.0005, -0.0012, 0.0733),
+            ),
+        );
+        dummies.insert(
+            100,
+            dummy(
+                "R_Weapon",
+                Vec3::new(-0.5966, 0.9679, -0.7384),
+                Vec3::new(-0.0012, 0.0029, -0.1802),
+                Vec3::new(-0.0546, -0.0546, -0.0005),
+            ),
+        );
+        let fwd = yaw_dir(0.0);
+        let mut body = Body {
+            fwd,
+            right: fwd.cross(Vec3::Y),
+            hands: [Some(Vec3::ZERO); 2],
+            ..default()
+        };
+        // Held as at rest, the weapon's bone says what the model's frame said.
+        let model = body.model_basis();
+        let rest = body.dummy_basis(20, &dummies);
+        let (shaft, bit) = (WEAPON_BIND[0].y_axis, WEAPON_BIND[0].x_axis);
+        body.weapons[0] = weapon_bone(0, model * shaft, model * bit);
+        let held = body.dummy_basis(20, &dummies);
+        assert!(held.abs_diff_eq(rest, 0.01), "{held:?} {rest:?}");
+        // Raised: the dummy's up looks down the blade, and 100 sits up the blade, facing along it.
+        body.weapons[0] = weapon_bone(0, Vec3::Y, Vec3::X);
+        let up = body.dummy_basis(20, &dummies).y_axis;
+        assert!(up.abs_diff_eq(Vec3::NEG_Y, 0.05), "{up}");
+        let way = body.dummy_basis(100, &dummies).z_axis;
+        assert!(way.abs_diff_eq(Vec3::Y, 0.05), "{way}");
+        let at = body.dummy(100, &dummies);
+        assert!(at.y > 0.7 && at.x.abs() < 0.05, "{at}");
+        // Its blade's frame: along the blade, out of the flat, the one handedness all have.
+        let blade = body.blade_basis();
+        assert!(blade.z_axis.abs_diff_eq(Vec3::Y, 1e-5));
+        assert!(blade.y_axis.dot(Vec3::X).abs() < 1e-5);
+        assert!(blade.determinant() < 0.0);
     }
 
     #[test]

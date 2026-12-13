@@ -152,6 +152,7 @@ pub(super) fn drive_controller(
 ) {
     if !souls_on(&view) {
         benilla_app::live::set_var(benilla_app::souls::bolts::SQUARE_BODY, false);
+        benilla_app::live::set_var(benilla_app::souls::server::STANCE_WALK, false);
         if player.souls != SoulsDrive::default() {
             player.souls = SoulsDrive::default();
         }
@@ -297,7 +298,10 @@ pub(super) fn drive_controller(
         || free_bearing.is_some()
         || stance_bearing.is_some();
     benilla_app::live::set_var(super::cast_action::KEYS_MOVE, movement_held);
+    let stance_held = running.is_some_and(|(_, action, _)| super::skill::holds(action.id.0));
+    benilla_app::live::set_var(benilla_app::souls::server::STANCE_WALK, stance_held);
     let released = movement_held
+        && !stance_held
         && running.is_some_and(|(_, action, frame)| {
             action.cancel.movement.is_some_and(|from| frame >= from)
         });
@@ -316,9 +320,11 @@ pub(super) fn drive_controller(
     let planted = super::catalyst::casting() && !super::catalyst::walkcast();
     // A cast never holds the legs: with the keys held its row asks nothing of the body, which
     // walks as it would with no action (owner: casting while walking stays). Standing, the clip's
-    // own step moves it, below.
+    // own step moves it, below. Nor does a stance Ash held: its key keeps the stance, the movement
+    // keys walk.
     let walks = movement_held
-        && running.is_some_and(|(_, action, _)| super::cast_action::is_cast_row(&action.name));
+        && (stance_held
+            || running.is_some_and(|(_, action, _)| super::cast_action::is_cast_row(&action.name)));
     let Some((instance, action, frame)) = running.filter(|_| !walks) else {
         souls.drive = DriveTrack::default();
         if let Some(bearing) = free_bearing {
@@ -342,12 +348,14 @@ pub(super) fn drive_controller(
         benilla_app::live::set_var(ROLL_YAW, stance_bearing.filter(|_| roll));
         track = DriveTrack {
             instance: Some(instance),
-            // A cast walked through owes none of the step its clip took meanwhile.
-            last_motion: action.motion_at(if super::cast_action::is_cast_row(&action.name) {
-                frame
-            } else {
-                Milli::ZERO
-            }),
+            // A cast or a stance walked through owes none of the step its clip took meanwhile.
+            last_motion: action.motion_at(
+                if stance_held || super::cast_action::is_cast_row(&action.name) {
+                    frame
+                } else {
+                    Milli::ZERO
+                },
+            ),
             debt: Vec2::ZERO,
             last_pos: player.pos,
             held_yaw: None,

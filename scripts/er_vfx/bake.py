@@ -708,9 +708,10 @@ def mat_vec(m, v):
 
 
 def euler_zxy(rx, ry, rz):
-    """The rotation of a node's (rx, ry, rz) degrees: Z first, then X, then Y (R = Ry·Rx·Rz)."""
+    """The rotation of a node's (rx, ry, rz) degrees: Z first, then X, then Y (R = Ry·Rx·Rz);
+    +X lifts +z and +Y swings it to -x, as the engine's `euler_zxy` says."""
     import math
-    x, y, z = (math.radians(a) for a in (rx, ry, rz))
+    x, y, z = (math.radians(a) for a in (-rx, -ry, rz))
     cx, sx, cy, sy, cz, sz = math.cos(x), math.sin(x), math.cos(y), math.sin(y), math.cos(z), math.sin(z)
     mx = ((1, 0, 0), (0, cx, -sx), (0, sx, cx))
     my = ((cy, 0, sy), (0, 1, 0), (-sy, 0, cy))

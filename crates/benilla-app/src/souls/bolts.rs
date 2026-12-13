@@ -451,10 +451,11 @@ const SPELL_SHOOT: u32 = 3018;
 /// Wand Shoot, the stock wand spell.
 pub const SPELL_WAND_SHOOT: u32 = 5019;
 /// Live-store name of "the Elden Ring effects fly the Souls player's wand bolts" (`bool`;
-/// owner, 2026-12-11: the stock wand bolt is "stupid"): `benilla-souls`' `er_fx` sets it while its
-/// bake has the spells' bullets, and flies each bolt as its Elden Ring spell along the flight
-/// here. [`fly_wand_bolt`] then flies its missile unseen: it still lands, hands off and sounds as
-/// before. A catalyst's spell ([`fly_spell_bolt`]) keeps its own missile (owner, 2026-12-12).
+/// off unless `[live]` `er_wand_bolts` is on): `benilla-souls`' `er_fx` sets it while its bake has
+/// the spells' bullets, and flies each bolt as its Elden Ring spell along the flight here.
+/// [`fly_wand_bolt`] then flies its missile unseen: it still lands, hands off and sounds as
+/// before. Off, a wand flies its school's own bolt ([`wand_bolt`]; owner, 2026-12-13). A
+/// catalyst's spell ([`fly_spell_bolt`]) keeps its own missile (owner, 2026-12-12).
 pub const ER_FX_BOLTS: &str = "souls.er_fx.bolts";
 /// Live-store name of the bolts flown unseen for the Elden Ring effects (`Vec<QuietImpact>`):
 /// their arrival plays the flinch and rings the impact's sound, and the Elden Ring bullet's own
@@ -1002,25 +1003,9 @@ pub fn fly_spell_bolt(
 ) {
     use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
     commands.queue(move |world: &mut World| {
-        let Some(mut look) =
-            crate::creature_anim::spell_visual::spell_missile_look(world, spell_id)
-        else {
+        let Some(look) = spell_bolt_look(world, spell_id) else {
             return;
         };
-        if look.path.is_none() {
-            // A spell with no missile of its own (Smite, Mind Blast) flies its school's default.
-            let stand_in = default_missile_spells(look.school)
-                .iter()
-                .find_map(|&other| {
-                    crate::creature_anim::spell_visual::spell_missile_look(world, other)
-                        .filter(|other| other.path.is_some())
-                });
-            if let Some(other) = stand_in {
-                look.path = other.path;
-                look.dest_tag = other.dest_tag;
-                look.sound = look.sound.or(other.sound);
-            }
-        }
         if let Some(kit_sound) = look.cast_sound {
             world.write_message(crate::creature_anim::SpellKitSound::Play {
                 entity: shooter,
@@ -1058,6 +1043,29 @@ pub fn fly_spell_bolt(
             awaits_release: false,
         });
     });
+}
+
+/// What a bolt of `spell_id` looks like in flight: its own missile, or its school's default when
+/// it has none (Smite, Mind Blast). `None` with no client data or no visual row.
+fn spell_bolt_look(
+    world: &World,
+    spell_id: u32,
+) -> Option<crate::creature_anim::spell_visual::SpellMissileLook> {
+    use crate::creature_anim::spell_visual::spell_missile_look;
+    let mut look = spell_missile_look(world, spell_id)?;
+    if look.path.is_none() {
+        let stand_in = default_missile_spells(look.school)
+            .iter()
+            .find_map(|&other| {
+                spell_missile_look(world, other).filter(|other| other.path.is_some())
+            });
+        if let Some(other) = stand_in {
+            look.path = other.path;
+            look.dest_tag = other.dest_tag;
+            look.sound = look.sound.or(other.sound);
+        }
+    }
+    Some(look)
 }
 
 /// Why the Souls mode refused a spell cast on the client, before the server heard of it.
@@ -1104,17 +1112,33 @@ fn default_missile_spells(school: u32) -> &'static [u32] {
     }
 }
 
+/// The spell whose bolt a wand of damage `school` (`School` index) shoots: that school's own
+/// (owner, 2026-12-13: a wand's shot is no Glintstone Pebble, and the stock Shoot's star is
+/// "stupid"). A wand of no magic school shoots arcane's.
+pub fn wand_bolt(school: u32) -> u32 {
+    let school = if (1..=6).contains(&school) { school } else { 6 };
+    default_missile_spells(school)[0]
+}
+
+/// Whether `spell_id`, the impact an unguided flight names, is a wand's bolt ([`wand_bolt`]).
+pub fn is_wand_bolt(spell_id: u32) -> bool {
+    (1..=6).any(|school| wand_bolt(school) == spell_id)
+}
+
 /// Cast `shooter`'s wand for the Souls shot (owner, 2026-12-06: a wand's manual aim is
-/// unguided too, which the stock Shoot, a spell at a unit, cannot be): the wand's own cast
-/// clip plays (with `clip`; the Souls cast motion stands in for it) and its own bolt flies at `aim`, `speed` yards a second, as [`fly_arrow`] flies
-/// an arrow, with the same `token`. The look is the wand's `SpellVisual` row, the one the
-/// stock Shoot borrows; a bolt at a unit lands with Shoot's impact. The clip's id goes to
-/// [`WAND_CAST_ANIM`] for the cycle to watch. A wand with no visual row casts nothing seen.
+/// unguided too, which the stock Shoot, a spell at a unit, cannot be): the wand's own launch
+/// sound and cast clip play (the clip with `clip`; the Souls cast motion stands in for it) and
+/// the missile of `bolt` ([`wand_bolt`]) flies at `aim`, `speed` yards a second, as [`fly_arrow`]
+/// flies an arrow, with the same `token`, and lands with `bolt`'s impact. The clip's id goes to
+/// [`WAND_CAST_ANIM`] for the cycle to watch. With no look for `bolt` the wand's own `SpellVisual`
+/// row, the one the stock Shoot borrows, is flown.
 /// The bolt leaves the hand `release_in` seconds after the cast (parked as a [`WandRelease`]),
 /// not at the clip's own release keys; 0 lets it go as the stock queue would.
+#[allow(clippy::too_many_arguments)]
 pub fn fly_wand_bolt(
     commands: &mut Commands,
     shooter: Entity,
+    bolt: u32,
     aim: ArrowAim,
     speed: f32,
     token: u32,
@@ -1150,12 +1174,17 @@ pub fn fly_wand_bolt(
         }
         let (targets, grounds) = aim_lists(aim);
         let held = release_in > 0.0;
-        // Shoot's id resolves the impact kit through the wand's visual; an unguided flight's
-        // token rides here instead, and the flight names the impact.
-        let spell_id = if token == 0 { SPELL_WAND_SHOOT } else { token };
         // The Elden Ring effects draw it: its model flies unseen, and its arrival rings the
         // impact's sound alone (their bullet's hit is the look).
         let unseen = crate::live::var(ER_FX_BOLTS, false);
+        let flown = spell_bolt_look(world, bolt).filter(|flown| !unseen && flown.path.is_some());
+        // The spell names the impact: the bolt's own, else Shoot's through the wand's visual. An
+        // unguided flight's token rides here instead, and the flight names the impact.
+        let spell_id = match (token, &flown) {
+            (0, Some(_)) => bolt,
+            (0, None) => SPELL_WAND_SHOOT,
+            _ => token,
+        };
         if unseen {
             let now = world
                 .get_resource::<Time>()
@@ -1166,19 +1195,32 @@ pub fn fly_wand_bolt(
         let spawn = MissileSpawn {
             caster: shooter,
             spell_id,
-            path: look
-                .as_ref()
-                .and_then(|look| look.model.clone())
-                .filter(|_| !unseen),
+            path: match &flown {
+                Some(flown) => flown.path.clone(),
+                None => look
+                    .as_ref()
+                    .and_then(|look| look.model.clone())
+                    .filter(|_| !unseen),
+            },
             ammo_display_id: None,
-            dest_tag: look.as_ref().and_then(|look| look.dest_tag),
+            dest_tag: match &flown {
+                Some(flown) => flown.dest_tag,
+                None => look.as_ref().and_then(|look| look.dest_tag),
+            },
             speed,
-            school: 0,
+            school: flown.as_ref().map_or(0, |flown| flown.school),
             harmful: true,
             targets,
             grounds,
-            weapon_visual: look.as_ref().map(|look| look.visual),
-            missile_sound: look.as_ref().and_then(|look| look.sound),
+            // The wand's visual would stand in for the bolt's own impact.
+            weapon_visual: look
+                .as_ref()
+                .filter(|_| flown.is_none())
+                .map(|look| look.visual),
+            missile_sound: match &flown {
+                Some(flown) => flown.sound,
+                None => look.as_ref().and_then(|look| look.sound),
+            },
             // Held here, it leaves the hand when it is sent. Else the clip's keys release it;
             // with no cast clip nothing would, so it leaves at once.
             awaits_release: !held && cast.is_some(),
@@ -1630,6 +1672,25 @@ mod tests {
             ..spell([2, 0, 0], [0, 0, 0])
         };
         assert!(!tappable(&missiles), "a channel");
+    }
+
+    /// A wand shoots its own school's bolt: a fire wand a Fireball, a frost one a Frostbolt.
+    #[test]
+    fn a_wand_shoots_its_own_schools_bolt() {
+        for (school, bolt) in [
+            (2, 133),
+            (3, 5176),
+            (4, 116),
+            (5, 686),
+            (6, 7268),
+            (0, 7268),
+        ] {
+            assert_eq!(wand_bolt(school), bolt, "school {school}");
+            assert!(is_wand_bolt(bolt));
+        }
+        for shot in [SPELL_AUTO_SHOT, SPELL_SHOOT, SPELL_WAND_SHOOT, 0] {
+            assert!(!is_wand_bolt(shot), "{shot}");
+        }
     }
 
     #[test]

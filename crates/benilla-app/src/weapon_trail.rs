@@ -53,6 +53,30 @@ const READ_MODULUS: u32 = 0x7f;
 /// `0x811278`: `0x3b5a740e`, the nearest f32 to 1/300, the per-millisecond fade coefficient.
 const FADE_PER_MS: f32 = 0.0033333334;
 
+/// The live variable [`drawn_blades`] reads.
+const BLADES: &str = "weapon_trail.blades";
+
+crate::live_state! {
+    /// A weapon as it was last drawn, in the world.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct DrawnBlade {
+        pub wearer: Entity,
+        /// The way its edge or bit looks (unit): the weapon models' −Y, as
+        /// `benilla-souls`'s `retarget::grip_rotation` holds them.
+        pub bit: Vec3,
+        /// `$WTB`, the blade base.
+        pub base: Vec3,
+        /// `$WTT`, the blade tip.
+        pub tip: Vec3,
+    }
+}
+
+/// The weapons in view whose models mark their blade, as last drawn (both hands', and one put
+/// away on its wearer too).
+pub fn drawn_blades() -> Vec<DrawnBlade> {
+    crate::live::var(BLADES, Vec::new())
+}
+
 /// The type-8 dispatcher arming a unit (`0x60d828`/`0x60d835` write `unit+0xd1c`/`unit+0xd20`),
 /// at every stage of every kit play carrying the proc.
 #[derive(Message, Clone, Copy)]
@@ -291,6 +315,17 @@ fn draw_weapon_trails(
         &benilla_world::model_fade::ParentModel,
     )>,
 ) {
+    let blades: Vec<DrawnBlade> = trails
+        .iter()
+        .filter(|(_, _, _, vis, _)| vis.get())
+        .map(|(_, trail, prop, _, wearer)| DrawnBlade {
+            wearer: wearer.0,
+            bit: prop.rotation() * Vec3::NEG_Y,
+            base: prop.transform_point(trail.bottom),
+            tip: prop.transform_point(trail.top),
+        })
+        .collect();
+    crate::live::set_var(BLADES, blades);
     let Ok(cam) = world_cam.single() else {
         return;
     };

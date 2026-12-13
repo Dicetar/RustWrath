@@ -2979,6 +2979,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(super::wrath_threat::is_threat_warning_enabled)?,
     )?;
 
+    // `GetThreatStatusColor` (`UnitFrame.lua:439`): the threat glow's colour for a status.
+    lua.globals().set(
+        "GetThreatStatusColor",
+        lua.create_function(super::wrath_threat::get_threat_status_color)?,
+    )?;
+
     // `InCombatLockdown` (`GameUI_Scripts.cpp`): 1.0 when protected actions are not allowed, nil
     // otherwise. Project B has no secure/taint lockdown; the player's `in_combat` is the practical
     // lockdown signal (approximation, documented).

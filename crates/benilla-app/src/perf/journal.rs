@@ -267,6 +267,21 @@ struct JournalGpu<'w> {
     device: Option<Res<'w, RenderDevice>>,
 }
 
+/// Whether `fps-journal.on` lies beside the journal: the way to switch it on in a running client
+/// from outside it. The disk is asked every two seconds.
+fn switch_file(now: f32) -> bool {
+    const AT: &str = "perf.journal.switch_at";
+    const ON: &str = "perf.journal.switch_on";
+    if now - crate::live::var(AT, f32::NEG_INFINITY) < 2.0 {
+        return crate::live::var(ON, false);
+    }
+    let on = crate::local_state::fps_journal_path()
+        .is_some_and(|path| path.with_extension("on").exists());
+    crate::live::set_var(AT, now);
+    crate::live::set_var(ON, on);
+    on
+}
+
 /// Pinned to the main thread: [`main_thread_cpu_secs`] reads the calling thread's clock.
 fn journal_fps(
     _pin_to_main_thread: bevy::ecs::system::NonSendMarker,
@@ -282,7 +297,7 @@ fn journal_fps(
     let now = time.elapsed_secs();
     // Read every frame: turning on opens the file and restarts every baseline; turning off
     // drops the partial second.
-    let wanted = journal.env_path.is_some() || setting.0;
+    let wanted = journal.env_path.is_some() || setting.0 || switch_file(now);
     match (wanted, journal.path.is_some()) {
         (false, false) => return,
         (false, true) => {
