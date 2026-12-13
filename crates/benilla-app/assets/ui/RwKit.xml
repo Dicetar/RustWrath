@@ -594,6 +594,9 @@
                 if v < o.min then v = o.min end
                 if v > o.max then v = o.max end
                 v = math.floor(v / step + 0.5) * step
+                -- A range that is no whole number of steps: the rounding must not leave it.
+                if v < o.min then v = o.min end
+                if v > o.max then v = o.max end
                 o.set(v)
                 f:Refresh()
             end
@@ -698,6 +701,20 @@
                     menu:Hide()
                     pick(item.value)
                 end)
+                row.item = item
+                row:SetScript("OnEnter", function()
+                    if row.item and row.item.tip and GameTooltip then
+                        GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                        GameTooltip:SetText(tostring(row.item.label or row.item.value), 1, 1, 1)
+                        GameTooltip:AddLine(row.item.tip, 1, 0.82, 0, 1)
+                        GameTooltip:Show()
+                    end
+                end)
+                row:SetScript("OnLeave", function()
+                    if GameTooltip then
+                        GameTooltip:Hide()
+                    end
+                end)
                 row:Show()
             end
             for i = #items + 1, #menu.rows do
@@ -710,7 +727,7 @@
             menu:Show()
         end
 
-        -- A value box with a gold arrow; a click lists the items. o: items ({value, label}),
+        -- A value box with a gold arrow; a click lists the items. o: items ({value, label, tip}),
         -- get, set, width.
         function RW.Dropdown(parent, o)
             local d = CreateFrame("Button", nil, parent)
@@ -1547,6 +1564,27 @@
             return nil
         end
 
+        -- The game menu (Escape): the kit's title bar in place of the header plate. Its buttons
+        -- keep their stock scripts and are the kit's button art already; they move down by what
+        -- the bar takes.
+        local function game_menu(frame)
+            local title = nil
+            for _, r in ipairs({ frame:GetRegions() }) do
+                if r.GetObjectType and r:GetObjectType() == "FontString"
+                    and r:GetText() == MAIN_MENU then
+                    title = r
+                end
+            end
+            RW.Dress(frame, {})
+            RW.Chrome(frame, { header = GameMenuFrameHeader, title = title })
+            local first = GameMenuButtonOptions
+            if first then
+                first:ClearAllPoints()
+                first:SetPoint("CENTER", frame, "TOP", 0, -46)
+                frame:SetHeight((frame:GetHeight() or 240) + 9)
+            end
+        end
+
         function RW.Repaint(frame)
             if painted[frame] then
                 return false
@@ -1558,7 +1596,13 @@
             if string.find(e, "ui-dialogbox-border", 1, true) then
                 painted[frame] = true
                 pcall(frame.SetBackdrop, frame, nil)
-                RW.Dress(frame, { bar = false })
+                if frame == GameMenuFrame then
+                    if not pcall(game_menu, frame) then
+                        RW.Say("the game menu kept its stock header.")
+                    end
+                else
+                    RW.Dress(frame, { bar = false })
+                end
                 return true
             end
             if string.find(e, "ui-tooltip-border", 1, true) then

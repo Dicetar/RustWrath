@@ -20,15 +20,20 @@
         - Opening: the stock window's OnShow is hooked; it is hidden again at once and this one
           shows. InterfaceOptionsFrame_OpenToCategory (addons' "open my options") selects the
           page here.
-        - A change applies at once, as the stock control applies it. Closing runs every page's
-          `okay`, as the stock Okay button does. There is no Cancel.
+        - A change applies at once, as the stock control applies it. Okay (or Escape) closes and
+          keeps: every page's `okay` runs, as the stock Okay button does. Cancel puts every page
+          back to what it held when the window opened (the stock pages' own `cancel`, and a
+          snapshot of ours, key bindings included), then closes. Defaults asks first, as stock:
+          every page the stock window holds, or the shown page.
         - Our own pages (no stock page behind them) read and write the setting itself:
           System: Display (resolution, window, vsync, multisampling, UI scale, gamma; the
           latched gx* rows apply with Apply or on closing), Graphics, Sound, Key Bindings (every
           binding, two keys each, as the stock window binds). RustWrath: the kit's switches and
           the Gossip window's look; Souls combat (souls.toml's switches, binds and [live]
           settings through the client's bridge, rwSoulsSet / rwSoulsNow, and the stamina bar).
-          Settings the client has no reader for are left out. The stock Video, Sound and Key
+          Every control of the stock windows has a row. One whose setting the client keeps but
+          does not act on says "no effect yet"; one whose setting the client does not have
+          (voice chat) says "not in this client" and is dim. The stock Video, Sound and Key
           Bindings windows open these pages instead; each page has a "Stock window" button.
           RustWrathOptions_AddRow(page, spec) adds another file's row.
         - Fallbacks: rwUi_stock_options = 1 keeps the stock window (at /reload).
@@ -74,20 +79,63 @@
         local list
         local display          -- display(page), below
         local stockButton      -- the bottom row's "Stock page" button, below
-        local resetDefaults    -- puts the Defaults button back from "Sure?", below
+        local resetDefaults    -- closes the Defaults question, below
+        local searchBox        -- the search over the tree, below
 
-        local function pages()
+        -- The stock pages. Stock keeps their list in a local (InterfaceOptionsFrame.lua's
+        -- blizzardCategories), so they are named here, in its order; a page it did not register
+        -- (Battle.net, Languages) has no okay and is left out.
+        local STOCK_PAGES = { "Controls", "Combat", "Display", "Objectives", "Social", "ActionBars",
+            "Names", "CombatText", "StatusText", "UnitFrame", "Buffs", "Battlenet", "Camera",
+            "Mouse", "Features", "Help", "Languages" }
+        -- A page that went to that private list without being stock's own.
+        local strays = {}
+
+        local function stock_pages()
             local out = {}
-            for _, set in ipairs({ INTERFACEOPTIONS_FRAMECATEGORIES, INTERFACEOPTIONS_ADDONCATEGORIES }) do
-                if type(set) == "table" then
-                    for _, p in ipairs(set) do
-                        if type(p) == "table" and p.SetParent then
-                            table.insert(out, p)
-                        end
-                    end
+            for _, name in ipairs(STOCK_PAGES) do
+                local p = _G["InterfaceOptions" .. name .. "Panel"]
+                if type(p) == "table" and p.SetParent and p.name and p.controls and p.okay then
+                    table.insert(out, p)
+                end
+            end
+            for _, p in ipairs(strays) do
+                table.insert(out, p)
+            end
+            return out
+        end
+
+        local function addon_pages()
+            local out = {}
+            for _, p in ipairs(type(INTERFACEOPTIONS_ADDONCATEGORIES) == "table"
+                and INTERFACEOPTIONS_ADDONCATEGORIES or {}) do
+                if type(p) == "table" and p.SetParent then
+                    table.insert(out, p)
                 end
             end
             return out
+        end
+
+        local function pages()
+            local out = stock_pages()
+            for _, p in ipairs(addon_pages()) do
+                table.insert(out, p)
+            end
+            return out
+        end
+
+        if hooksecurefunc and InterfaceOptions_AddCategory then
+            hooksecurefunc("InterfaceOptions_AddCategory", function(p)
+                if type(p) ~= "table" or not p.SetParent or not p.name then
+                    return
+                end
+                for _, have in ipairs(pages()) do
+                    if have == p then
+                        return
+                    end
+                end
+                table.insert(strays, p)
+            end)
         end
 
         local function page_name(p)
@@ -237,14 +285,49 @@
             InterfaceOptionsMousePanelClickMoveStyleDropDown = camera,
         }
 
+        -- Each choice's stock tooltip: the global strings the same functions name, by value.
+        local CAMERA_TIPS = { ["1"] = "CAMERA_SMART", ["4"] = "CAMERA_SMARTER",
+            ["2"] = "CAMERA_ALWAYS", ["0"] = "CAMERA_NEVER" }
+        local function key_tips(what)
+            return { ALT = what .. "_ALT_KEY", CTRL = what .. "_CTRL_KEY",
+                SHIFT = what .. "_SHIFT_KEY", NONE = what .. "_NONE_KEY" }
+        end
+        local TIPS = {
+            InterfaceOptionsControlsPanelAutoLootKeyDropDown = key_tips("AUTO_LOOT"),
+            InterfaceOptionsCombatPanelSelfCastKeyDropDown = key_tips("AUTO_SELF_CAST"),
+            InterfaceOptionsCombatPanelFocusCastKeyDropDown = key_tips("FOCUS_CAST"),
+            InterfaceOptionsCombatPanelTOTDropDown = { ["1"] = "TARGETOFTARGET_RAID",
+                ["2"] = "TARGETOFTARGET_PARTY", ["3"] = "TARGETOFTARGET_SOLO",
+                ["4"] = "TARGETOFTARGET_RAID_AND_PARTY", ["5"] = "TARGETOFTARGET_ALWAYS" },
+            InterfaceOptionsDisplayPanelWorldPVPObjectiveDisplay = {
+                ["1"] = "WORLD_PVP_DISPLAY_ALWAYS", ["2"] = "WORLD_PVP_DISPLAY_DYNAMIC",
+                ["3"] = "WORLD_PVP_DISPLAY_NEVER" },
+            InterfaceOptionsDisplayPanelAggroWarningDisplay = { ["0"] = "AGGRO_WARNING_DISPLAY1",
+                ["1"] = "AGGRO_WARNING_DISPLAY2", ["2"] = "AGGRO_WARNING_DISPLAY3",
+                ["3"] = "AGGRO_WARNING_DISPLAY4" },
+            InterfaceOptionsCombatTextPanelFCTDropDown = { ["1"] = "SCROLL_UP",
+                ["2"] = "SCROLL_DOWN", ["3"] = "SCROLL_ARC" },
+            InterfaceOptionsCameraPanelStyleDropDown = CAMERA_TIPS,
+            InterfaceOptionsMousePanelClickMoveStyleDropDown = CAMERA_TIPS,
+            -- These four are named without the OPTION_TOOLTIP_ start.
+            InterfaceOptionsSocialPanelChatStyle = { im = "OPTION_CHAT_STYLE_IM",
+                classic = "OPTION_CHAT_STYLE_CLASSIC" },
+            InterfaceOptionsSocialPanelConversationMode = {
+                popout = "OPTION_CONVERSATION_MODE_POPOUT",
+                inline = "OPTION_CONVERSATION_MODE_INLINE" },
+        }
+
         local function choices(c)
             local f = CHOICES[(c.GetName and c:GetName()) or ""]
+            local tips = TIPS[(c.GetName and c:GetName()) or ""] or {}
             if not f then
                 error("no list for the dropdown " .. tostring(c.GetName and c:GetName()))
             end
             local out = {}
             for _, pair in ipairs(f()) do
-                table.insert(out, { value = pair[1], label = tostring(pair[2] or pair[1]) })
+                local tip = tips[pair[1]]
+                table.insert(out, { value = pair[1], label = tostring(pair[2] or pair[1]),
+                    tip = tip and (_G["OPTION_TOOLTIP_" .. tip] or _G[tip]) })
             end
             return out
         end
@@ -264,7 +347,16 @@
             return v ~= nil and v ~= false and v ~= 0
         end
 
+        -- A control the stock page hides (a Battle.net one; the chat window click, which only the
+        -- IM chat style has) keeps its row here, dim for as long as it is hidden.
+        local function hidden(c)
+            return c.IsShown ~= nil and not truthy(c:IsShown())
+        end
+
         local function enabled(c, kind)
+            if hidden(c) then
+                return false
+            end
             if kind == "dropdown" then
                 return not c.isDisabled
             end
@@ -333,6 +425,9 @@
                 GameTooltip:SetOwner(r, "ANCHOR_TOPRIGHT")
                 GameTooltip:SetText(r.label:GetText() or "", 1, 0.82, 0)
                 GameTooltip:AddLine(text, 1, 1, 1, 1)
+                if c.tooltipRequirement then
+                    GameTooltip:AddLine(c.tooltipRequirement, 1, 0.1, 0.1, 1)
+                end
                 GameTooltip:Show()
             end)
             r:SetScript("OnLeave", function()
@@ -526,9 +621,11 @@
             function r:Refresh()
                 local on = enabled(c, kind)
                 local text = control_label(c)
-                if text then
-                    r.label:SetText(strip(text))
+                text = strip(text or fallback or "")
+                if hidden(c) then
+                    text = text .. "  (not in use)"
                 end
+                r.label:SetText(text)
                 r.label:SetTextColor(RW.Color(on and "text" or "dim"))
                 ctl:SetAlpha(on and 1 or 0.45)
                 ctl:Refresh()
@@ -562,26 +659,24 @@
                 if not kind then
                     error("no row for the control " .. cname)
                 end
-                if truthy(c:IsShown()) then
-                    local parent = c:GetParent()
-                    if parent ~= page and parent ~= group then
-                        group = parent
-                        local gname = parent and parent.GetName and parent:GetName()
-                        local gl = gname and (_G[gname .. "Label"] or _G[gname .. "Title"])
-                        local text = gl and gl.GetText and gl:GetText()
-                        if text and text ~= "" then
-                            add_header(v, strip(text))
-                        end
-                    elseif parent == page then
-                        group = nil
+                local parent = c:GetParent()
+                if parent ~= page and parent ~= group then
+                    group = parent
+                    local gname = parent and parent.GetName and parent:GetName()
+                    local gl = gname and (_G[gname .. "Label"] or _G[gname .. "Title"])
+                    local text = gl and gl.GetText and gl:GetText()
+                    if text and text ~= "" then
+                        add_header(v, strip(text))
                     end
-                    local short = string.sub(cname, string.len(pname) + 1)
-                    if sections[short] then
-                        add_header(v, sections[short])
-                    end
-                    local indent = (dependent[c] or parent ~= page) and 18 or 0
-                    control_row(v, page, c, kind, indent, (spec.labels or {})[short])
+                elseif parent == page then
+                    group = nil
                 end
+                local short = string.sub(cname, string.len(pname) + 1)
+                if sections[short] then
+                    add_header(v, sections[short])
+                end
+                local indent = (dependent[c] or parent ~= page) and 18 or 0
+                control_row(v, page, c, kind, indent, (spec.labels or {})[short])
             end
             for _, b in ipairs(spec.buttons or {}) do
                 local sb = _G[pname .. b[1]]
@@ -596,8 +691,19 @@
                         end)
                     end)
                     r.control = sb
+                    r.ctl = btn
                     v.byControl[sb] = r
                     tooltip(r, sb)
+                    function r:Refresh()
+                        if b[1] == "ResetTutorials" then
+                            if CanResetTutorials and not CanResetTutorials() then
+                                sb:Disable()
+                            else
+                                sb:Enable()
+                            end
+                        end
+                        btn:SetOn(not sb.IsEnabled or truthy(sb:IsEnabled()))
+                    end
                 end
             end
             if #v.rows == 0 then
@@ -645,7 +751,9 @@
         --   items    { value, label } list, or a function answering one (dropdown)
         --   text, run(), action (button: its text, its click, red when true)
         --   on()     false: the row is dim and does nothing; show(): false: no row at all
-        --   indent   pixels; tag: "apply", "restart" or "reload", shown after the label
+        --   indent   pixels; tag: "apply", "restart", "reload" or "dead", shown after the label
+        --   cvar     the CVar behind the row; full: the row stays, dim, when there is no such CVar
+        --   q        the stock quality slider's name for the row (GraphicsQualityLevels)
         -- A page may instead have build(view, page) to draw itself.
         local ownPages = {}
 
@@ -668,14 +776,54 @@
             return v and true or false
         end
 
-        local TAGS = { apply = "Apply", restart = "next launch", reload = "/reload" }
+        local TAGS = { apply = "Apply", restart = "next launch", reload = "/reload",
+            dead = "no effect yet", absent = "not in this client" }
+
+        -- A full row whose CVar this client does not have.
+        local function absent(s)
+            if not s.full or not s.cvar then
+                return false
+            end
+            local ok, v = pcall(GetCVar, s.cvar)
+            return not ok or v == nil
+        end
+
+        -- Whether a row can be used now.
+        local function active(s)
+            return not absent(s) and yes(s.on, true)
+        end
 
         local function spec_label(s)
             local text = s.label or ""
-            if s.tag then
-                text = text .. "  " .. RW.Hex("dim") .. "(" .. (TAGS[s.tag] or s.tag) .. ")|r"
+            local tag = absent(s) and "absent" or s.tag
+            if tag then
+                text = text .. "  " .. RW.Hex("dim") .. "(" .. (TAGS[tag] or tag) .. ")|r"
             end
             return text
+        end
+
+        -- A row's value now, nil when it has none or cannot be read.
+        local function value_of(s)
+            if not s.get or s.kind == "note" then
+                return nil
+            end
+            local ok, x = pcall(s.get)
+            if ok then
+                return x
+            end
+            return nil
+        end
+
+        -- Write a row's setting. A change to one read only at the start of the client brings the
+        -- stock "restart the game" alert when the window closes.
+        local needRestart = false
+        local cancelling = false
+        local function write(s, x)
+            local before = value_of(s)
+            s.set(x)
+            if s.tag == "restart" and tostring(before) ~= tostring(value_of(s)) then
+                needRestart = true
+            end
         end
 
         local function spec_row(v, P, s)
@@ -690,7 +838,7 @@
             r.control = s
             v.byControl[s] = r
             local function on()
-                return yes(s.on, true)
+                return active(s)
             end
             local function read(fallback)
                 if not s.get then
@@ -706,7 +854,7 @@
                 if not on() then
                     return
                 end
-                own_act(P, s.set, x)
+                own_act(P, write, s, x)
                 v:Refresh()
             end
             local ctl
@@ -760,15 +908,16 @@
                     end
                     return
                 end
-                local active = on()
-                r.label:SetTextColor(RW.Color(active and "text" or "dim"))
+                local can = on()
+                r.label:SetTextColor(RW.Color(can and "text" or "dim"))
                 if ctl then
-                    ctl:SetAlpha(active and 1 or 0.45)
+                    ctl:SetAlpha(can and 1 or 0.45)
                     ctl:Refresh()
                 end
             end
             if s.tip then
-                tooltip(r, { tooltipText = s.tip })
+                tooltip(r, { tooltipText = s.tip,
+                    tooltipRequirement = s.tag == "restart" and OPTION_RESTART_REQUIREMENT or nil })
             end
             return r
         end
@@ -808,14 +957,14 @@
             local P = { own = true, name = name, note = note, specs = specs or {} }
             function P.default()
                 for _, s in ipairs(P.specs) do
-                    if s.default ~= nil and s.set and visible(s) and yes(s.on, true) then
+                    if s.default ~= nil and s.set and visible(s) and not absent(s) then
                         local d = s.default
                         if type(d) == "function" then
                             local ok, x = pcall(d)
                             d = ok and x or nil
                         end
                         if d ~= nil then
-                            own_act(P, s.set, d)
+                            own_act(P, write, s, d)
                         end
                     end
                 end
@@ -823,6 +972,31 @@
             function P.refresh()
                 if P.v then
                     P.v:Refresh()
+                end
+            end
+            -- What the page holds now, for Cancel: each row's value (a Souls row's own text).
+            function P.snapshot()
+                P.held = {}
+                for _, s in ipairs(P.specs) do
+                    if s.raw then
+                        P.held[s] = s.raw() or nil
+                    elseif s.set and not s.derived and visible(s) and not absent(s) then
+                        P.held[s] = value_of(s)
+                    end
+                end
+            end
+            function P.cancel()
+                for _, s in ipairs(P.specs) do
+                    local x = P.held and P.held[s]
+                    if x ~= nil then
+                        if s.raw then
+                            if s.raw() ~= x then
+                                own_act(P, s.putRaw, x)
+                            end
+                        elseif tostring(value_of(s)) ~= tostring(x) then
+                            own_act(P, write, s, x)
+                        end
+                    end
                 end
             end
             table.insert(ownPages, P)
@@ -889,13 +1063,24 @@
         local function cv_choice(name, label, list, tip, extra)
             local items = {}
             for _, pair in ipairs(list) do
-                table.insert(items, { value = norm(pair[1]), label = pair[2] })
+                table.insert(items, { value = norm(pair[1]), label = pair[2], tip = pair[3] })
             end
             return more({ kind = "dropdown", label = label, tip = tip, cvar = name, items = items,
                 get = function() return norm(cvar(name)) end,
                 set = function(x) setcv(name, x) end,
                 default = function() return norm(cvar_default(name)) end,
                 show = function() return cvar(name) ~= nil end }, extra)
+        end
+        local function always()
+            return true
+        end
+        -- The extras of a stock control's row that stays whatever the client has (ALL), and of
+        -- one whose setting the client keeps but does not act on (DEAD).
+        local function ALL(extra)
+            return more({ full = true, show = always }, extra)
+        end
+        local function DEAD(extra)
+            return ALL(more({ tag = "dead" }, extra))
         end
         local function stock_button(which, label)
             return { kind = "button", label = "Open the stock " .. label .. " window",
@@ -908,6 +1093,7 @@
         -- the stock Video window's Okay does it; ours stages them and Apply (or closing this
         -- window) restarts the display.
         local pend = {}
+        local sized = false    -- a resolution was applied since the window opened
         local function staged(name)
             if pend[name] ~= nil then
                 return pend[name]
@@ -922,7 +1108,12 @@
             if next(pend) == nil then
                 return
             end
+            local size = pend.resolution
             pend = {}
+            if size and SetScreenResolution then -- it ignores the size already set
+                sized = true
+                SetScreenResolution(size)
+            end
             if RestartGx then
                 RestartGx()
             end
@@ -960,6 +1151,23 @@
             return out
         end
 
+        -- The rates the client lists, else the ones its gxRefresh accepts.
+        local function refresh_rates()
+            local rates = GetRefreshRates and { GetRefreshRates() } or {}
+            if #rates == 0 or (#rates == 1 and rates[1] == 0) then
+                rates = { 60, 70, 72, 75, 85, 90, 100, 120, 160, 180, 200 }
+            end
+            local out, now, has = {}, norm(cvar("gxRefresh")), false
+            for _, hz in ipairs(rates) do
+                has = has or norm(hz) == now
+                table.insert(out, { value = norm(hz), label = hz .. (HERTZ or " Hz") })
+            end
+            if now and not has then
+                table.insert(out, 1, { value = now, label = now .. (HERTZ or " Hz") })
+            end
+            return out
+        end
+
         local displayPage = own_page(DISPLAY or "Display",
             "The window and the screen. Rows marked (Apply) take effect with the Apply button or "
             .. "when this window closes; (next launch) at the next start of the client.", {
@@ -973,18 +1181,39 @@
                     return GetCurrentResolution()
                 end,
                 set = function(i)
-                    SetScreenResolution(i)
                     pend.resolution = i
+                end,
+                default = function()
+                    local want = cvar_default("gxResolution")
+                    for _, r in ipairs(resolutions()) do
+                        if r.label == want then return r.value end
+                    end
+                    return nil
                 end },
+            { kind = "dropdown", label = REFRESH_RATE or "Refresh", cvar = "gxRefresh", full = true,
+                tag = "dead", tip = "Full screen is borderless at the monitor's own rate, so the "
+                    .. "client has no rate to set.",
+                items = refresh_rates,
+                get = function() return norm(staged("gxRefresh")) end,
+                set = function(x) stage("gxRefresh", x) end,
+                default = function() return norm(cvar_default("gxRefresh")) end },
             gx_check("gxWindow", WINDOWED_MODE or "Windowed mode",
                 "Off: borderless full screen on the window's monitor."),
-            gx_check("gxMaximize", WINDOWED_MAXIMIZED or "Maximized", nil, { indent = 18,
+            gx_check("gxMaximize", WINDOWED_MAXIMIZED or "Maximized", OPTION_TOOLTIP_WINDOWED_MAXIMIZED, { indent = 18,
                 on = function() return staged("gxWindow") == "1" end }),
+            cv_check("windowResizeLock", WINDOW_LOCK or "Disable resize",
+                OPTION_TOOLTIP_WINDOW_LOCK, DEAD({ indent = 18,
+                on = function() return staged("gxWindow") == "1" end })),
             gx_check("gxVSync", VERTICAL_SYNC or "Vertical sync",
                 "Paces frames to the monitor's refresh rate."),
+            gx_check("gxTripleBuffer", TRIPLE_BUFFER or "Triple buffering",
+                OPTION_TOOLTIP_TRIPLE_BUFFER, DEAD()),
+            gx_check("gxCursor", HARDWARE_CURSOR or "Hardware cursor",
+                "The client always draws the system cursor.", DEAD()),
+            gx_check("gxFixLag", FIX_LAG or "Reduce input lag", OPTION_TOOLTIP_FIX_LAG, DEAD()),
             { kind = "button", label = "Apply the display changes", text = "Apply", action = true,
                 on = function() return next(pend) ~= nil end, run = apply_display },
-            { kind = "dropdown", label = MULTISAMPLING or "Multisampling", tag = "restart",
+            { kind = "dropdown", label = MULTISAMPLE or "Multisampling", tag = "restart",
                 tip = "Smooths the edges of the world. The camera reads it once, at the start.",
                 items = multisample_formats,
                 show = function() return #multisample_formats() > 0 end,
@@ -995,15 +1224,35 @@
                 set = function(id)
                     SetMultisampleFormat(id)
                     pend.multisample = id
-                end },
+                end, default = 1 },
             { kind = "header", label = "Interface" },
+            cv_check("useUiScale", USE_UISCALE or "Use UI scale",
+                "The client always uses the UI scale below.", DEAD()),
             cv_slider("uiScale", UI_SCALE or "UI scale", 0.5, 1.5, 0.01,
                 "The size of the whole interface.", { format = "%.2f" }),
-            cv_slider("gamma", GAMMA or "Gamma", 0.3, 2.5, 0.05, "Brightness of the picture.",
-                { format = "%.2f" }),
+            cv_slider("gamma", GAMMA or "Gamma", -0.5, 0.5, 0.05,
+                "Brightness of the picture: further right is brighter.", { format = "%.2f",
+                get = function() return GetGamma() end,
+                set = function(x) SetGamma(x) end, default = 0 }),
+            cv_check("desktopGamma", DESKTOP_GAMMA or "Use desktop gamma",
+                "The client follows the gamma above alone.", DEAD()),
             stock_button("video", VIDEOOPTIONS_MENU or "Video"),
         })
         displayPage.okay = apply_display
+        -- A resolution picked and not applied is only forgotten, and a window resized by hand
+        -- meanwhile keeps its size: Cancel puts back only what Apply changed.
+        local display_snapshot, display_cancel = displayPage.snapshot, displayPage.cancel
+        function displayPage.snapshot()
+            sized = false
+            display_snapshot()
+        end
+        function displayPage.cancel()
+            pend.resolution = nil
+            if not sized and displayPage.held then
+                displayPage.held[displayPage.specs[1]] = nil -- the Resolution row
+            end
+            display_cancel()
+        end
 
         local function world_detail(v)
             if SetWorldDetail then
@@ -1012,10 +1261,116 @@
                 setcv("WorldDetail", v)
             end
         end
-        local graphicsPage = own_page(GRAPHICS_LABEL or "Graphics",
-            "What the world draws. Each row applies at once, except texture filtering.", {
+        -- The stock quality presets (GraphicsQualityLevels: Low, Fair, Good, High, Ultra), over
+        -- the rows below that name their stock control in `q`.
+        local graphicsPage
+        local CUSTOM = 6
+        local function preset(level, s)
+            local all = GraphicsQualityLevels and GraphicsQualityLevels[level]
+            local want = all and all["VideoOptionsEffectsPanel" .. s.q]
+            if type(want) == "number" then
+                if want < s.qmin then want = s.qmin end
+                if want > s.qmax then want = s.qmax end
+            end
+            return want
+        end
+        local function quality_rows()
+            local out = {}
+            for _, s in ipairs(graphicsPage.specs) do
+                if s.q and not absent(s) and not (s.q == "PlayerTexture" and not active(s)) then
+                    table.insert(out, s)
+                end
+            end
+            return out
+        end
+        local function quality()
+            for level = 1, CUSTOM - 1 do
+                local same = GraphicsQualityLevels ~= nil
+                for _, s in ipairs(same and quality_rows() or {}) do
+                    local want, now = preset(level, s), value_of(s)
+                    if type(want) == "boolean" then
+                        same = same and want == (now and true or false)
+                    elseif want ~= nil then
+                        same = same and math.abs((tonumber(now) or -1) - want) < 0.001
+                    end
+                end
+                if same then
+                    return level
+                end
+            end
+            return CUSTOM
+        end
+        local function set_quality(level)
+            if level == CUSTOM then
+                return
+            end
+            for _, s in ipairs(quality_rows()) do
+                local want = preset(level, s)
+                if want ~= nil then
+                    write(s, want)
+                end
+            end
+        end
+        local function quality_names()
+            local out = {}
+            for i, name in ipairs({ "Low", "Fair", "Good", "High", "Ultra", "Custom" }) do
+                table.insert(out, { value = i, label = _G["VIDEO_QUALITY_LABEL" .. i] or name,
+                    tip = _G["VIDEO_QUALITY_SUBTEXT" .. i] })
+            end
+            return out
+        end
+        local function Q(name, min, max, extra)
+            return more({ q = name, qmin = min, qmax = max }, extra)
+        end
+
+        graphicsPage = own_page("Graphics",
+            "What the world draws. Each row applies at once, except where it says otherwise.", {
+            { kind = "dropdown", label = "Video quality", derived = true, items = quality_names,
+                tip = "Sets every row below that the stock quality slider sets; Custom is any "
+                    .. "other mix.",
+                get = quality, set = set_quality },
             cv_slider("farclip", FARCLIP or "View distance", 177, 777, 10,
-                "How far the world is drawn, in yards.", { format = "%d" }),
+                "How far the world is drawn, in yards.",
+                Q("ViewDistance", 177, 777, { format = "%d" })),
+            { kind = "dropdown", label = TERRAIN_MIP or "Terrain blending", tag = "dead",
+                tip = OPTION_TOOLTIP_TERRAIN_TEXTURE,
+                cvar = "shadowLevel", full = true, q = "TerrainDetail", qmin = 0, qmax = 1,
+                items = { { value = 0, label = LOW or "Low" }, { value = 1, label = HIGH or "High" } },
+                on = function() return GetTerrainMip ~= nil end,
+                get = function() return GetTerrainMip() end,
+                set = function(x) SetTerrainMip(x) end, default = 0 },
+            cv_slider("particleDensity", PARTICLE_DENSITY or "Particle density", 0.25, 1, 0.05,
+                OPTION_TOOLTIP_PARTICLE_DENSITY,
+                DEAD(Q("ParticleDensity", 0.25, 1, { format = "%.2f" }))),
+            cv_choice("extShadowQuality", SHADOW_QUALITY or "Shadow quality",
+                { { 0, LOW or "Low" }, { 1, "Fair" }, { 2, "Good" }, { 3, HIGH or "High" },
+                    { 4, "Ultra" } },
+                OPTION_TOOLTIP_SHADOW_QUALITY, DEAD(Q("ShadowQuality", 0, 4))),
+            cv_slider("environmentDetail", ENVIRONMENT_DETAIL or "Environment detail", 0.5, 1.5,
+                0.25, OPTION_TOOLTIP_ENVIRONMENT_DETAIL,
+                DEAD(Q("EnvironmentDetail", 0.5, 1.5, { format = "%.2f" }))),
+            cv_slider("groundEffectDensity", GROUND_DENSITY or "Ground clutter density", 16, 64, 8,
+                OPTION_TOOLTIP_GROUND_DENSITY, DEAD(Q("ClutterDensity", 16, 64))),
+            cv_slider("groundEffectDist", GROUND_RADIUS or "Ground clutter radius", 70, 140, 10,
+                OPTION_TOOLTIP_GROUND_RADIUS, DEAD(Q("ClutterRadius", 70, 140))),
+            -- As the stock slider shows it: 1 is the better texture, which is baseMip 0.
+            cv_choice("baseMip", TEXTURE_DETAIL or "Texture resolution",
+                { { 0, LOW or "Low" }, { 1, HIGH or "High" } }, OPTION_TOOLTIP_TEXTURE_DETAIL,
+                DEAD(Q("TextureResolution", 0, 1, {
+                    get = function() return norm(1 - (tonumber(cvar("baseMip")) or 0)) end,
+                    set = function(x) setcv("baseMip", 1 - (tonumber(x) or 1)) end,
+                    default = function()
+                        return norm(1 - (tonumber(cvar_default("baseMip")) or 0))
+                    end }))),
+            cv_choice("componentTextureLevel", PLAYER_DETAIL or "Player textures",
+                { { 8, LOW or "Low" }, { 9, HIGH or "High" } }, OPTION_TOOLTIP_PLAYER_DETAIL,
+                DEAD(Q("PlayerTexture", 8, 9, { on = function()
+                    return IsPlayerResolutionAvailable ~= nil and IsPlayerResolutionAvailable()
+                end }))),
+            cv_check("specular", TERRAIN_HIGHLIGHTS or "Specular lighting",
+                OPTION_TOOLTIP_TERRAIN_HIGHLIGHTS, DEAD(Q("SpecularLighting"))),
+            cv_check("projectedTextures", PROJECTED_TEXTURES or "Projected textures",
+                OPTION_TOOLTIP_PROJECTED_TEXTURES, DEAD(Q("ProjectedTextures"))),
             { kind = "dropdown", label = "Ground clutter",
                 tip = "Grass and small plants on the ground.",
                 items = { { value = 0, label = LOW or "Low" }, { value = 1, label = "Medium" },
@@ -1028,56 +1383,120 @@
                 set = world_detail, default = 1 },
             cv_choice("weatherDensity", WEATHER_DETAIL or "Weather intensity",
                 { { 0, LOW or "Low" }, { 1, "Fair" }, { 2, "Good" }, { 3, HIGH or "High" } },
-                "Rain, snow and dust."),
+                "Rain, snow and dust.", Q("WeatherIntensity", 0, 3)),
             cv_choice("spellEffectLevel", "Spell detail",
                 { { 0, LOW or "Low" }, { 1, "Medium" }, { 2, HIGH or "High" } },
                 "How many particles spells and effects emit."),
             cv_choice("textureFilteringMode", ANISOTROPIC or "Texture filtering",
                 { { 0, "Bilinear" }, { 1, "Trilinear" }, { 2, "2x Anisotropic" },
                     { 3, "4x Anisotropic" }, { 4, "8x Anisotropic" }, { 5, "16x Anisotropic" } },
-                "Sharpness of textures seen at an angle.", { tag = "restart" }),
+                "Sharpness of textures seen at an angle.",
+                Q("TextureFiltering", 0, 5, { tag = "restart" })),
             { kind = "header", label = "Full-screen effects" },
             cv_check("ffx", "Full-screen effects", "The switch for the two below."),
-            cv_check("ffxGlow", FULL_SCREEN_GLOW or "Full-screen glow", nil, { indent = 18,
-                on = function() return cvar("ffx") == "1" end }),
-            cv_check("ffxDeath", DEATH_EFFECT or "Death effect", nil, { indent = 18,
-                on = function() return cvar("ffx") == "1" end }),
+            cv_check("ffxGlow", FULL_SCREEN_GLOW or "Full-screen glow", OPTION_TOOLTIP_FULL_SCREEN_GLOW,
+                Q("FullScreenGlow", nil, nil, { indent = 18,
+                    on = function() return cvar("ffx") == "1" end })),
+            cv_check("ffxDeath", DEATH_EFFECT or "Death effect", OPTION_TOOLTIP_DEATH_EFFECT,
+                Q("DeathEffect", nil, nil, { indent = 18,
+                    on = function() return cvar("ffx") == "1" end })),
             stock_button("video", VIDEOOPTIONS_MENU or "Video"),
+        })
+
+        -- Stereo: the stock window shows this page only where the video driver offers stereo.
+        local function stereo()
+            return IsStereoVideoAvailable ~= nil and IsStereoVideoAvailable()
+        end
+        local stereoPage = own_page(STEREO_VIDEO_LABEL or "Stereo",
+            STEREO_VIDEO_SUBTEXT or "Stereoscopic (3D) viewing.", {
+            { kind = "note", get = function()
+                return stereo() and "" or "The client draws no stereo picture, so these rows are off."
+            end },
+            gx_check("gxStereoEnabled", ENABLE_STEREO_VIDEO or "Enable stereo video",
+                OPTION_TOOLTIP_ENABLE_STEREO_VIDEO, DEAD({ on = stereo })),
+            cv_slider("gxStereoConvergence", DEPTH_CONVERGENCE or "Screen depth", 0.2, 50, 0.1,
+                OPTION_STEREO_CONVERGENCE, DEAD({ on = stereo })),
+            cv_slider("gxStereoSeparation", EYE_SEPARATION or "Depth amount", 0, 100, 1,
+                OPTION_STEREO_SEPARATION, DEAD({ on = stereo })),
+            gx_check("gxCursor", STEREO_HARDWARE_CURSOR or "Hardware cursor", nil,
+                DEAD({ on = stereo })),
         })
 
         local function sound_on()
             return cvar("Sound_EnableAllSound") ~= "0"
         end
-        local function volume(name, label)
-            return cv_slider(name, label, 0, 1, 0.05, nil,
+        local function volume(name, label, tip)
+            return cv_slider(name, label, 0, 1, 0.05, tip,
                 { scale = 100, format = "%d%%", on = sound_on })
         end
-        local soundPage = own_page(SOUNDOPTIONS_MENU or "Sound",
+        -- A device dropdown's list, from the client's count and names (from index 0).
+        local function devices(count, name)
+            local out = {}
+            local ok, n = pcall(count or function() return 0 end)
+            for i = 0, (ok and tonumber(n) or 0) - 1 do
+                local got, text = pcall(name or tostring, i)
+                table.insert(out, { value = norm(i), label = got and text or tostring(i) })
+            end
+            return out
+        end
+
+        local soundPage = own_page(SOUND_LABEL or "Sound",
             "Every row applies at once.", {
-            cv_check("Sound_EnableAllSound", ENABLE_SOUND or "Enable sound"),
+            cv_check("Sound_EnableAllSound", ENABLE_SOUND or "Enable sound",
+                OPTION_TOOLTIP_ENABLE_SOUND),
             { kind = "header", label = VOLUME or "Volume" },
-            volume("Sound_MasterVolume", MASTER_VOLUME or "Master"),
-            volume("Sound_SFXVolume", SOUND_VOLUME or "Sound effects"),
-            volume("Sound_MusicVolume", MUSIC_VOLUME or "Music"),
-            volume("Sound_AmbienceVolume", AMBIENCE_VOLUME or "Ambience"),
+            volume("Sound_MasterVolume", MASTER_VOLUME or "Master", OPTION_TOOLTIP_MASTER_VOLUME),
+            volume("Sound_SFXVolume", SOUND_VOLUME or "Sound effects", OPTION_TOOLTIP_SOUND_VOLUME),
+            volume("Sound_MusicVolume", MUSIC_VOLUME or "Music", OPTION_TOOLTIP_MUSIC_VOLUME),
+            volume("Sound_AmbienceVolume", AMBIENCE_VOLUME or "Ambience", OPTION_TOOLTIP_AMBIENCE_VOLUME),
             { kind = "header", label = "Playback" },
-            cv_check("Sound_EnableMusic", ENABLE_MUSIC or "Music", nil, { on = sound_on }),
+            cv_check("Sound_EnableSFX", ENABLE_SOUNDFX or "Sound effects",
+                OPTION_TOOLTIP_ENABLE_SOUNDFX, DEAD({ on = sound_on })),
+            cv_check("Sound_EnableMusic", ENABLE_MUSIC or "Music", OPTION_TOOLTIP_ENABLE_MUSIC, { on = sound_on }),
             cv_check("Sound_ZoneMusicNoDelay", ENABLE_MUSIC_LOOPING or "Loop music",
                 "No silence between plays of a zone's music.", { indent = 18,
                 on = function() return sound_on() and cvar("Sound_EnableMusic") == "1" end }),
-            cv_check("Sound_EnableAmbience", ENABLE_AMBIENCE or "Ambient sounds", nil,
+            cv_check("Sound_EnableAmbience", ENABLE_AMBIENCE or "Ambient sounds", OPTION_TOOLTIP_ENABLE_AMBIENCE,
                 { on = sound_on }),
             cv_check("Sound_EnableErrorSpeech", ENABLE_ERROR_SPEECH or "Error speech",
                 "Your character says why an action failed.", { on = sound_on }),
             cv_check("Sound_EnableEmoteSounds", ENABLE_EMOTE_SOUNDS or "Emote sounds",
                 "The voice of a text emote aimed at you.", { on = sound_on }),
+            cv_check("Sound_EnablePetSounds", ENABLE_PET_SOUNDS or "Pet sounds",
+                OPTION_TOOLTIP_ENABLE_PET_SOUNDS, DEAD({ on = sound_on })),
             cv_check("Sound_EnableSoundWhenGameIsInBG", ENABLE_BGSOUND or "Sound in background",
                 "Keep playing while the window is not in front.", { on = sound_on }),
-            cv_check("Sound_EnableReverb", ENABLE_REVERB or "Reverb", nil, { on = sound_on }),
+            cv_check("Sound_EnableReverb", ENABLE_REVERB or "Reverb", OPTION_TOOLTIP_ENABLE_REVERB, { on = sound_on }),
             cv_check("Sound_ListenerAtCharacter", "Hear from the character",
                 "Off: sound is heard from the camera.", { on = sound_on }),
             cv_check("SoundOutputLimiter", "Soften loud overlaps",
                 "Many sounds at once are limited instead of clipping.", { on = sound_on }),
+            cv_check("Sound_EnableSoftwareHRTF", ENABLE_SOFTWARE_HRTF or "Headphone mode",
+                OPTION_TOOLTIP_ENABLE_SOFTWARE_HRTF, DEAD({ on = sound_on })),
+            cv_check("Sound_EnableDSPEffects", ENABLE_DSP_EFFECTS or "Death knight voices",
+                OPTION_TOOLTIP_ENABLE_DSP_EFFECTS, DEAD({ on = sound_on })),
+            cv_choice("Sound_OutputQuality", SOUND_QUALITY or "Sound quality",
+                { { 0, LOW or "Low" }, { 1, "Medium" }, { 2, HIGH or "High" } },
+                OPTION_TOOLTIP_SOUND_QUALITY, DEAD({ on = sound_on })),
+            { kind = "header", label = "Hardware" },
+            cv_choice("Sound_OutputDriverIndex", GAME_SOUND_OUTPUT or "Game sound output", {},
+                "The client plays on the system's default device.", DEAD({ on = sound_on,
+                items = function()
+                    return devices(Sound_GameSystem_GetNumOutputDrivers,
+                        Sound_GameSystem_GetOutputDriverNameByIndex)
+                end,
+                set = function(x)
+                    local before = norm(cvar("Sound_OutputDriverIndex"))
+                    setcv("Sound_OutputDriverIndex", x)
+                    if before ~= norm(x) and Sound_GameSystem_RestartSoundSystem then
+                        Sound_GameSystem_RestartSoundSystem()
+                    end
+                end })),
+            cv_choice("Sound_NumChannels", SOUND_CHANNELS or "Sound channels",
+                { { 32, "32" }, { 64, "64" } }, OPTION_TOOLTIP_SOUND_CHANNELS,
+                DEAD({ on = sound_on })),
+            cv_check("Sound_EnableHardware", ENABLE_HARDWARE or "Use hardware",
+                OPTION_TOOLTIP_ENABLE_HARDWARE, DEAD({ on = sound_on })),
             stock_button("audio", SOUNDOPTIONS_MENU or "Sound"),
         })
 
@@ -1104,6 +1523,9 @@
                 pcall(before.Disarmed, before)
             end
             capture.fn, capture.owner = fn, owner
+            if searchBox then
+                searchBox:ClearFocus() -- or it takes the key
+            end
             capture:EnableKeyboard(true)
             capture:Show()
         end
@@ -1122,11 +1544,204 @@
         local MOUSE = { LeftButton = "BUTTON1", RightButton = "BUTTON2",
             MiddleButton = "BUTTON3" }
 
+        -- Voice: every control of the stock Voice page, which the stock window shows only where
+        -- the server offers voice chat. This client has no voice chat: its rows are dim.
+        local function voice_on()
+            return cvar("EnableVoiceChat") == "1"
+        end
+        local function mic_on()
+            return voice_on() and cvar("EnableMicrophone") == "1"
+        end
+        local function ptt_mode()
+            return voice_on() and norm(cvar("VoiceChatMode")) ~= "1"
+        end
+        local function voice_slider(name, label, min, max, step, tip, on)
+            return cv_slider(name, label, min, max, step, tip,
+                DEAD({ scale = 100, format = "%d%%", on = on or voice_on }))
+        end
+        local function voice_device(name, label, on, count, nameOf, pick, enumerate)
+            return cv_choice(name, label, {}, nil, DEAD({ on = on,
+                items = function() return devices(count, nameOf) end,
+                set = function(x)
+                    if pick and enumerate then
+                        pick(enumerate(tonumber(x)))
+                    end
+                    setcv(name, x)
+                end }))
+        end
+        local voicePage
+        local pttArmed = false
+        local pttOwner = {}
+        function pttOwner:Disarmed()
+            pttArmed = false
+            if voicePage and voicePage.v then voicePage.v:Refresh() end
+        end
+        local function ptt_take(key)
+            if not MODIFIER[key] then
+                if IsShiftKeyDown and IsShiftKeyDown() then key = "SHIFT-" .. key end
+                if IsControlKeyDown and IsControlKeyDown() then key = "CTRL-" .. key end
+                if IsAltKeyDown and IsAltKeyDown() then key = "ALT-" .. key end
+            end
+            setcv("PushToTalkButton", key)
+            capture:Off()
+        end
+        voicePage = own_page(VOICE_LABEL or "Voice", VOICE_SUBTEXT or "Voice chat.", {
+            { kind = "note", get = function()
+                if IsVoiceChatAllowedByServer and IsVoiceChatAllowedByServer() then
+                    return ""
+                end
+                return "This client and server have no voice chat, so these rows are off."
+            end },
+            cv_check("EnableVoiceChat", ENABLE_VOICECHAT or "Enable voice chat",
+                OPTION_TOOLTIP_ENABLE_VOICECHAT, DEAD()),
+            { kind = "header", label = VOICE_TALKING or "Talking" },
+            cv_check("EnableMicrophone", ENABLE_MICROPHONE or "Enable microphone",
+                OPTION_TOOLTIP_ENABLE_MICROPHONE, DEAD({ on = voice_on })),
+            voice_device("Sound_VoiceChatInputDriverIndex", "Microphone", mic_on,
+                Sound_ChatSystem_GetNumInputDrivers, Sound_ChatSystem_GetInputDriverNameByIndex,
+                VoiceSelectCaptureDevice, VoiceEnumerateCaptureDevices),
+            voice_slider("OutboundChatVolume", VOICE_INPUT_VOLUME or "Microphone volume",
+                0.25, 2.5, 0.05, OPTION_TOOLTIP_VOICE_INPUT_VOLUME, mic_on),
+            { kind = "button", label = VOICE_MIC_TEST_RECORD or "Record a sample.", text = "Record",
+                on = function() return mic_on() and VoiceChat_RecordLoopbackSound ~= nil end,
+                run = function() VoiceChat_RecordLoopbackSound(5) end },
+            { kind = "button", label = VOICE_MIC_TEST_PLAY or "Play the recorded sample.",
+                text = "Play",
+                on = function() return mic_on() and VoiceChat_PlayLoopbackSound ~= nil end,
+                run = function() VoiceChat_PlayLoopbackSound() end },
+            { kind = "note", label = "Microphone level", get = function()
+                local level = 0
+                if mic_on() and VoiceChat_GetCurrentMicrophoneSignalLevel then
+                    level = VoiceChat_GetCurrentMicrophoneSignalLevel() or 0
+                end
+                return (VOICE_MICROPHONE_TEST or "Microphone test") .. ": level " .. level
+            end },
+            { kind = "header", label = KEY_BINDING or "Key binding" },
+            cv_choice("VoiceChatMode", VOICE_CHAT_MODE or "Voice chat mode",
+                { { 0, PUSH_TO_TALK or "Push-to-talk", OPTION_TOOLTIP_VOICE_TYPE1 },
+                    { 1, VOICE_ACTIVATED or "Voice activated", OPTION_TOOLTIP_VOICE_TYPE2 } },
+                "How your microphone opens.", DEAD({ on = voice_on,
+                set = function(x)
+                    setcv("VoiceChatMode", x)
+                    if SetSelfMuteState then SetSelfMuteState() end
+                end })),
+            { kind = "button", label = PUSH_TO_TALK or "Push-to-talk", tag = "dead",
+                cvar = "PushToTalkButton", full = true, on = ptt_mode,
+                textFn = function()
+                    if pttArmed then
+                        return RW.Hex("gold") .. "> press <|r"
+                    end
+                    local key = cvar("PushToTalkButton")
+                    if not key or key == "" then
+                        return NOT_BOUND or "Not bound"
+                    end
+                    return GetBindingText and GetBindingText(key, "KEY_") or key
+                end,
+                run = function(button)
+                    if pttArmed then
+                        if button == "LeftButton" or button == "RightButton" then
+                            capture:Off()
+                        else
+                            ptt_take(MOUSE[button] or string.upper(button or ""))
+                        end
+                        return
+                    end
+                    pttArmed = true
+                    capture:On(function(key)
+                        if key == "ESCAPE" then
+                            capture:Off()
+                        elseif key ~= "UNKNOWN" then
+                            ptt_take(key)
+                        end
+                    end, pttOwner)
+                end },
+            cv_check("PushToTalkSound", PUSHTOTALK_SOUND_TEXT or "Push-to-talk sound",
+                OPTION_TOOLTIP_PUSHTOTALK_SOUND, DEAD({ on = ptt_mode })),
+            voice_slider("VoiceActivationSensitivity",
+                VOICE_ACTIVATION_SENSITIVITY or "Activation sensitivity", 0, 1, 0.02,
+                OPTION_TOOLTIP_VOICE_ACTIVATION_SENSITIVITY,
+                function() return voice_on() and not ptt_mode() end),
+            { kind = "header", label = VOICE_LISTENING or "Listening" },
+            voice_device("Sound_VoiceChatOutputDriverIndex", VOICE_CHAT_OUTPUT_DEVICE or "Speakers",
+                voice_on, Sound_ChatSystem_GetNumOutputDrivers,
+                Sound_ChatSystem_GetOutputDriverNameByIndex, VoiceSelectOutputDevice,
+                VoiceEnumerateOutputDevices),
+            voice_slider("InboundChatVolume", VOICE_OUTPUT_VOLUME or "Speaker volume", 0, 1, 0.01,
+                OPTION_TOOLTIP_VOICE_OUTPUT_VOLUME),
+            { kind = "header", label = VOICE_GAME_DUCKING or "Game audio fade" },
+            voice_slider("ChatSoundVolume", SOUND_VOLUME or "Sound", 0, 1, 0.01,
+                OPTION_TOOLTIP_VOICE_SOUND),
+            voice_slider("ChatMusicVolume", MUSIC_VOLUME or "Music", 0, 1, 0.01,
+                OPTION_TOOLTIP_VOICE_MUSIC),
+            voice_slider("ChatAmbienceVolume", AMBIENCE_VOLUME or "Ambience", 0, 1, 0.01,
+                OPTION_TOOLTIP_VOICE_AMBIENCE),
+        })
+
+        -- Battle.net: the stock page registers only where the client has Battle.net; without it
+        -- this one stands in its place under Gameplay, dim.
+        local function bnet_on()
+            return BNFeaturesEnabled ~= nil and BNFeaturesEnabled()
+        end
+        local function toast(name, label, tip)
+            return cv_check(name, label, tip, DEAD({ on = bnet_on }))
+        end
+        local bnetPage = own_page("Battle.net",
+            BATTLENET_OPTIONS_SUBTEXT or "Battle.net notices.", {
+            { kind = "note", get = function()
+                return bnet_on() and "" or "This client has no Battle.net, so these rows are off."
+            end },
+            toast("showToastOnline", SHOW_TOAST_ONLINE_TEXT or "Online friends",
+                OPTION_TOOLTIP_SHOW_TOAST_ONLINE),
+            toast("showToastOffline", SHOW_TOAST_OFFLINE_TEXT or "Offline friends",
+                OPTION_TOOLTIP_SHOW_TOAST_OFFLINE),
+            toast("showToastBroadcast", SHOW_TOAST_BROADCAST_TEXT or "Broadcasts",
+                OPTION_TOOLTIP_SHOW_TOAST_BROADCAST),
+            toast("showToastFriendRequest", SHOW_TOAST_FRIEND_REQUEST_TEXT or "Friend requests",
+                OPTION_TOOLTIP_SHOW_TOAST_FRIEND_REQUEST),
+            toast("showToastConversation", SHOW_TOAST_CONVERSATION_TEXT or "Conversations",
+                OPTION_TOOLTIP_SHOW_TOAST_CONVERSATION),
+            toast("showToastWindow", SHOW_TOAST_WINDOW_TEXT or "Show the toast window",
+                OPTION_TOOLTIP_SHOW_TOAST_WINDOW),
+            cv_slider("toastDuration", TOAST_DURATION_TEXT or "Toast duration", 0, 10, 0.5,
+                OPTION_TOOLTIP_TOAST_DURATION, DEAD({ on = bnet_on })),
+        })
+
+        -- Languages: the stock page registers only where the install has two locales or more;
+        -- this one is always there and lists the ones the client finds.
+        local languagesPage = own_page(LANGUAGES_LABEL or "Languages",
+            LANGUAGES_SUBTEXT or "The language of the game's text and voices.", {
+            { kind = "dropdown", label = "Language", cvar = "locale", full = true, tag = "dead",
+                tip = OPTION_TOOLTIP_LOCALE,
+                items = function()
+                    local out, now, has = {}, cvar("locale"), false
+                    for _, id in ipairs(GetExistingLocales and { GetExistingLocales() } or {}) do
+                        has = has or id == now
+                        table.insert(out, { value = id, label = _G[string.upper(id)] or id })
+                    end
+                    if now and now ~= "" and not has then
+                        table.insert(out, 1, { value = now, label = _G[string.upper(now)] or now })
+                    end
+                    return out
+                end,
+                get = function() return cvar("locale") end,
+                set = function(x) setcv("locale", x) end,
+                default = function() return cvar_default("locale") end },
+            cv_check("useEnglishAudio", USE_ENGLISH_AUDIO or "Use English audio",
+                OPTION_TOOLTIP_USE_ENGLISH_AUDIO, DEAD()),
+        })
+
+        -- The pages one stock window holds: what its Defaults' "All settings" resets.
+        for _, set in ipairs({ { displayPage, graphicsPage, stereoPage }, { soundPage, voicePage } }) do
+            for _, P in ipairs(set) do
+                P.group = set
+            end
+        end
+
         -- Key Bindings: every binding the game lists, two boxes each, as the stock window has.
         local keysPage = own_page(KEY_BINDINGS or "Key Bindings",
-            "Click a box, then press a key or a mouse button (middle, 4, 5, ...). Escape "
-            .. "cancels; right-click a box to clear it. Each change is saved at once.", {})
-        keysPage.confirmDefault = true
+            "Click a box, then press a key, a mouse button (middle, 4, 5, ...) or turn the wheel. "
+            .. "Click the box again to leave it; right-click a box to clear it. Each change is "
+            .. "saved at once.", {})
         local function text_of(name, prefix)
             if GetBindingText then
                 local ok, t = pcall(GetBindingText, name, prefix)
@@ -1155,6 +1770,54 @@
             local set = GetCurrentBindingSet and GetCurrentBindingSet() or 1
             LoadBindings(0)
             SaveBindings(set == 2 and 2 or 1)
+        end
+        -- For Cancel: every binding and the set in use, as they were when the window opened.
+        function keysPage.snapshot()
+            local held = { set = GetCurrentBindingSet and GetCurrentBindingSet() or 1, keys = {} }
+            for i = 1, (GetNumBindings and GetNumBindings() or 0) do
+                local cmd, k1, k2 = GetBinding(i)
+                if cmd and string.sub(cmd, 1, 6) ~= "HEADER" then
+                    table.insert(held.keys, { cmd, k1, k2 })
+                end
+            end
+            held.clicks = {}
+            for i = 1, (GetNumModifiedClickActions and GetNumModifiedClickActions() or 0) do
+                local action = GetModifiedClickAction(i)
+                if action then
+                    table.insert(held.clicks, { action, GetModifiedClick(action) })
+                end
+            end
+            keysPage.heldKeys = held
+        end
+        function keysPage.cancel()
+            local held = keysPage.heldKeys
+            if not held then
+                return
+            end
+            local changed = GetCurrentBindingSet and GetCurrentBindingSet() ~= held.set
+            for _, b in ipairs(held.keys) do
+                local k1, k2 = GetBindingKey(b[1])
+                changed = changed or k1 ~= b[2] or k2 ~= b[3]
+            end
+            for _, c in ipairs(held.clicks) do
+                if GetModifiedClick(c[1]) ~= c[2] then
+                    changed = true
+                    SetModifiedClick(c[1], c[2])
+                end
+            end
+            if not changed then
+                return
+            end
+            for _, b in ipairs(held.keys) do
+                for _, k in ipairs({ GetBindingKey(b[1]) }) do
+                    SetBinding(k, nil)
+                end
+            end
+            for _, b in ipairs(held.keys) do
+                if b[2] then SetBinding(b[2], b[1]) end
+                if b[3] then SetBinding(b[3], b[1]) end
+            end
+            SaveBindings(held.set)
         end
         keysPage.build = function(v)
             v.area:ClearAllPoints()
@@ -1188,6 +1851,28 @@
                     v:Refresh()
                 end)
             charTick:SetPoint("TOPRIGHT", v, "TOPRIGHT", -16 - (charTick:GetWidth() or 0), -74)
+
+            -- The stock window's Unbind Key: clears the box that waits for a key.
+            local unbind = RW.Button(v, UNBIND or "Unbind key", "plain", 120)
+            unbind:SetPoint("TOPRIGHT", v, "TOPRIGHT", -16, -14)
+            unbind:SetOn(false)
+            unbind:SetScript("OnClick", function()
+                if not armed then
+                    return
+                end
+                local k1, k2 = GetBindingKey(armed.cmd)
+                local k = armed.slot == 1 and k1 or k2
+                if armed.slot == 1 and not k1 then k = nil end
+                if k then
+                    SetBinding(k, nil)
+                    save_bindings()
+                    status:SetText(text_of(k, "KEY_") .. " cleared.")
+                else
+                    status:SetText("")
+                end
+                capture:Off()
+                v:Refresh()
+            end)
 
             local function load()
                 local items = {}
@@ -1252,19 +1937,22 @@
             local owner = {}
             function owner:Disarmed()
                 armed = nil
+                unbind:SetOn(false)
                 if list then list:Refresh() end
             end
             local function arm(item, slot)
                 armed = { cmd = item.cmd, slot = slot }
+                unbind:SetOn(true)
                 status:SetText(string.format(BIND_KEY_TO_COMMAND or "Press a key for %s",
                     item.label))
                 capture:On(function(key)
-                    if key == "ESCAPE" then
-                        status:SetText("")
-                        capture:Off()
+                    if MODIFIER[key] then
                         return
                     end
-                    if MODIFIER[key] then
+                    -- As the stock window: the screenshot key takes a picture here.
+                    if GetBindingFromClick and RunBinding
+                        and GetBindingFromClick(key) == "SCREENSHOT" then
+                        RunBinding("SCREENSHOT")
                         return
                     end
                     bind(chord(key))
@@ -1351,6 +2039,20 @@
             })
             list:SetPoint("TOPLEFT", v.area, "TOPLEFT", 0, 0)
             list:SetPoint("BOTTOMRIGHT", v.area, "BOTTOMRIGHT", 0, 0)
+            -- While a box waits for a key the wheel is one, as in the stock window.
+            local scroll = list:GetScript("OnMouseWheel")
+            local function wheel(self, delta)
+                delta = delta or arg1 or 0
+                if armed then
+                    bind(chord(delta > 0 and "MOUSEWHEELUP" or "MOUSEWHEELDOWN"))
+                    capture:Off()
+                    v:Refresh()
+                elseif scroll then
+                    scroll(self, delta)
+                end
+            end
+            list:SetScript("OnMouseWheel", wheel)
+            v:SetScript("OnMouseWheel", function(_, delta) wheel(list, delta) end)
 
             function v:Refresh()
                 list:SetItems(load())
@@ -1440,6 +2142,8 @@
                 end,
                 set = function(on) souls_put(key, on and "true" or "false") end,
                 soulsKey = key, soulsDefault = section == "features" and tostring(default) or "",
+                raw = function() return souls_now() and (souls_get(key) or "") end,
+                putRaw = function(x) souls_put(key, x) end,
             }, extra)
         end
         local function souls_number(name, label, default, min, max, step, tip, extra)
@@ -1449,6 +2153,8 @@
                 get = function() return tonumber(souls_get(key)) or default end,
                 set = function(x) souls_put(key, string.format("%.3g", x)) end,
                 soulsKey = key, soulsDefault = "",
+                raw = function() return souls_now() and (souls_get(key) or "") end,
+                putRaw = function(x) souls_put(key, x) end,
             }, extra)
         end
 
@@ -1474,7 +2180,9 @@
         local function souls_bind(section, name, label, default, kind, tip)
             local key = section .. "." .. name
             local s = { kind = "button", label = label, tip = tip, on = bridged,
-                soulsKey = key, soulsDefault = "" }
+                soulsKey = key, soulsDefault = "",
+                raw = function() return souls_now() and (souls_get(key) or "") end,
+                putRaw = function(x) souls_put(key, x) end }
             local armedHere = false
             local owner = {}
             function owner:Disarmed()
@@ -1790,13 +2498,23 @@
                 end
                 table.insert(tree, { header = title })
                 for _, p in ipairs(set) do
-                    if type(p) == "table" and p.SetParent then
+                    -- The stock Languages page has ours under System.
+                    if type(p) == "table" and p.SetParent
+                        and (p ~= InterfaceOptionsLanguagesPanel
+                            or RW.Load("stock_option_pages", 0) == 1) then
                         table.insert(tree, { page = p, label = page_name(p), sub = p.parent ~= nil })
                     end
                 end
             end
-            group("Gameplay", INTERFACEOPTIONS_FRAMECATEGORIES)
-            group("AddOns", INTERFACEOPTIONS_ADDONCATEGORIES)
+            group("Gameplay", stock_pages())
+            local registered = false
+            for _, p in ipairs(pages()) do
+                registered = registered or p == InterfaceOptionsBattlenetPanel
+            end
+            if not registered then
+                table.insert(tree, { page = bnetPage, label = bnetPage.name })
+            end
+            group("AddOns", addon_pages())
             table.insert(tree, { header = "RustWrath" })
             table.insert(tree, { page = kitPage, label = kitPage.name })
             table.insert(tree, { page = soulsPage, label = soulsPage.name })
@@ -1811,7 +2529,8 @@
                 table.insert(tree, { action = "audio", label = SOUNDOPTIONS_MENU or "Sound" })
                 table.insert(tree, { action = "keys", label = KEY_BINDINGS or "Key Bindings" })
             else
-                for _, P in ipairs({ displayPage, graphicsPage, soundPage, keysPage }) do
+                for _, P in ipairs({ displayPage, graphicsPage, stereoPage, soundPage, voicePage,
+                    keysPage, languagesPage }) do
                     table.insert(tree, { page = P, label = P.name })
                 end
             end
@@ -2026,45 +2745,110 @@
             end
         end)
         search:SetPoint("TOPLEFT", content, "TOPLEFT", 0, -2)
+        searchBox = search
 
         -- The bottom row ---------------------------------------------------------------------
 
-        local close = RW.Button(content, CLOSE or "Close", "action", 110)
+        local close = RW.Button(content, OKAY or "Okay", "action", 110)
         close:SetPoint("BOTTOMRIGHT", content, "BOTTOMRIGHT", 0, 2)
         close:SetScript("OnClick", function() frame:Hide() end)
 
+        -- Cancel: every page back to what it held when the window opened, then close.
+        local cancel = RW.Button(content, CANCEL or "Cancel", "plain", 110)
+        cancel:SetPoint("RIGHT", close, "LEFT", -8, 0)
+        cancel:SetScript("OnClick", function()
+            capture:Off()
+            for _, p in ipairs(pages()) do
+                if type(p.cancel) == "function" then
+                    pcall(p.cancel, p)
+                end
+            end
+            for _, P in ipairs(ownPages) do
+                own_act(P, P.cancel)
+            end
+            needRestart = false
+            InterfaceOptionsFrame.gameRestart = nil
+            cancelling = true
+            frame:Hide()
+            cancelling = false
+        end)
+
         local defaults = RW.Button(content, DEFAULTS or "Defaults", "plain", 110)
-        defaults:SetPoint("RIGHT", close, "LEFT", -8, 0)
-        -- A page that resets much at once (every binding) asks first: a second click within
-        -- four seconds.
-        local armedAt = nil
+        defaults:SetPoint("RIGHT", cancel, "LEFT", -8, 0)
+        -- A page's own default and refresh: for a stock page, the stock defaults, applied as the
+        -- stock Defaults button applies them; then our rows read the controls again.
+        local function reset(page)
+            if type(page.default) == "function" then
+                RW.Guard("Options", nil, page.default, page)
+            end
+            if type(page.refresh) == "function" then
+                RW.Guard("Options", nil, page.refresh, page)
+            end
+        end
+        local function reset_pages(list_)
+            for _, p in ipairs(list_) do
+                reset(p)
+            end
+            if view and not shown.own then
+                act(shown, function() view:Refresh() end)
+            end
+        end
+        local function reset_current()
+            if shown then
+                reset_pages({ shown })
+            end
+        end
+        -- "All settings": the pages the stock window of the shown page holds.
+        local function reset_all()
+            if shown then
+                reset_pages(shown.own and (shown.group or { shown }) or pages())
+            end
+        end
+        if StaticPopupDialogs then
+            StaticPopupDialogs["RW_OPTIONS_DEFAULTS_ALL"] = {
+                text = CONFIRM_RESET_INTERFACE_SETTINGS or "Reset all settings to their defaults, "
+                    .. "or only these?",
+                button1 = ALL_SETTINGS or "All Settings",
+                button3 = CURRENT_SETTINGS or "These Settings",
+                button2 = CANCEL or "Cancel",
+                OnAccept = reset_all, OnAlt = reset_current, OnCancel = function() end,
+                timeout = 0, exclusive = 1, hideOnEscape = 1, whileDead = 1,
+            }
+            -- The Video and Sound windows ask it in their own words.
+            local ask = {}
+            for k, x in pairs(StaticPopupDialogs["RW_OPTIONS_DEFAULTS_ALL"]) do
+                ask[k] = x
+            end
+            ask.text = CONFIRM_RESET_SETTINGS or ask.text
+            ask.showAlert = 1
+            StaticPopupDialogs["RW_OPTIONS_DEFAULTS_GROUP"] = ask
+            StaticPopupDialogs["RW_OPTIONS_DEFAULTS"] = {
+                text = "Reset the %s page to its defaults?",
+                button1 = OKAY or "Okay", button2 = CANCEL or "Cancel",
+                OnAccept = reset_current,
+                timeout = 0, exclusive = 1, hideOnEscape = 1, whileDead = 1,
+            }
+        end
         resetDefaults = function()
-            armedAt = nil
-            defaults:SetLabel(DEFAULTS or "Defaults")
+            if StaticPopup_Hide then
+                StaticPopup_Hide("RW_OPTIONS_DEFAULTS_ALL")
+                StaticPopup_Hide("RW_OPTIONS_DEFAULTS_GROUP")
+                StaticPopup_Hide("RW_OPTIONS_DEFAULTS")
+            end
         end
         defaults:SetScript("OnClick", function()
             if not shown then
                 return
             end
-            if shown.confirmDefault then
-                local now = GetTime and GetTime() or 0
-                if not armedAt or now - armedAt > 4 then
-                    armedAt = now
-                    defaults:SetLabel("Sure?")
-                    return
-                end
-                resetDefaults()
-            end
-            -- The stock page's own default and refresh: the stock defaults, applied as the
-            -- stock Defaults button applies them; then our rows read the controls again.
-            if type(shown.default) == "function" then
-                RW.Guard("Options", nil, shown.default, shown)
-            end
-            if type(shown.refresh) == "function" then
-                RW.Guard("Options", nil, shown.refresh, shown)
-            end
-            if view and not shown.own then
-                act(shown, function() view:Refresh() end)
+            capture:Off()
+            if not StaticPopup_Show or not StaticPopupDialogs then
+                reset_current()
+            elseif not shown.own then
+                StaticPopup_Show("RW_OPTIONS_DEFAULTS_ALL")
+            elseif shown.group then
+                StaticPopup_Show("RW_OPTIONS_DEFAULTS_GROUP")
+            else
+                StaticPopup_Show("RW_OPTIONS_DEFAULTS", page_name(shown))
             end
         end)
 
@@ -2103,6 +2887,11 @@
                     pcall(p.refresh, p)
                 end
             end
+            if not frame:IsShown() then
+                for _, P in ipairs(ownPages) do
+                    own_act(P, P.snapshot)
+                end
+            end
             local first = shown
             if not first then
                 first = InterfaceOptionsFramePanelContainer
@@ -2126,7 +2915,7 @@
             end
             -- As the stock Okay button does: each page keeps what it holds (Display applies
             -- what it staged).
-            for _, p in ipairs(pages()) do
+            for _, p in ipairs(cancelling and {} or pages()) do
                 if type(p.okay) == "function" then
                     pcall(p.okay, p)
                 end
@@ -2136,10 +2925,33 @@
                     own_act(P, P.okay, P)
                 end
             end
+            resetDefaults()
             local to = back
             back = nil
             if to and to.Show then
                 pcall(ShowUIPanel, to)
+            end
+            -- As the stock windows: a setting read at the start of the client changed.
+            if (needRestart or InterfaceOptionsFrame.gameRestart) and StaticPopup_Show then
+                StaticPopup_Show("CLIENT_RESTART_ALERT")
+            end
+            needRestart = false
+            InterfaceOptionsFrame.gameRestart = nil
+        end)
+
+        -- A stock window that gave way to ours: the game menu sets its lastFrame after
+        -- ShowUIPanel, so where ours returns to is taken a frame later.
+        local adopt = CreateFrame("Frame")
+        adopt:Hide()
+        adopt:SetScript("OnUpdate", function(self)
+            self:Hide()
+            local from = self.from
+            self.from = nil
+            if from and from.lastFrame then
+                if frame:IsShown() and not back then
+                    back = from.lastFrame
+                end
+                from.lastFrame = nil
             end
         end)
 
@@ -2151,9 +2963,16 @@
             if ok then
                 -- The stock window would go back to the game menu when it hides; this one does
                 -- that when it closes.
-                back = InterfaceOptionsFrame.lastFrame
+                back = InterfaceOptionsFrame.lastFrame or back
                 InterfaceOptionsFrame.lastFrame = nil
-                InterfaceOptionsFrame:Hide()
+                if HideUIPanel then
+                    HideUIPanel(InterfaceOptionsFrame)
+                end
+                if InterfaceOptionsFrame:IsShown() then
+                    InterfaceOptionsFrame:Hide()
+                end
+                adopt.from = InterfaceOptionsFrame
+                adopt:Show()
                 return
             end
             failed = true
@@ -2181,20 +3000,6 @@
         -- buttons, a binding addon's "open key bindings"), unless the stock pages are switched
         -- on or a "Stock window" button asked for the stock one. The window the stock one would
         -- return to (lastFrame; the game menu for Key Bindings) is where ours returns.
-        local adopt = CreateFrame("Frame")
-        adopt:Hide()
-        adopt:SetScript("OnUpdate", function(self)
-            self:Hide()
-            local from = self.from
-            self.from = nil
-            -- The game menu sets lastFrame after ShowUIPanel: take it a frame later.
-            if from and from.lastFrame then
-                if frame:IsShown() and not back then
-                    back = from.lastFrame
-                end
-                from.lastFrame = nil
-            end
-        end)
         local function redirect(stockFrame, page)
             if not stockFrame or not stockFrame.HookScript or stockFrame.rwRedirected then
                 return
@@ -2289,7 +3094,7 @@
                         elseif ok and x ~= nil then
                             value = " = " .. tostring(x)
                         end
-                        if not yes(s.on, true) then
+                        if not active(s) then
                             value = value .. " (off)"
                         end
                     elseif kind == "check" then
@@ -2305,6 +3110,28 @@
                     table.insert(out, text .. value)
                 else
                     table.insert(out, "[" .. tostring(r.title or "") .. "]")
+                end
+            end
+            return table.concat(out, "\n")
+        end
+
+        -- Every setting our own pages have a row for: "page|cvar or label|kind|range",
+        -- one a line; the range is a slider's min, max and step, or a dropdown's values.
+        function RustWrathOptions_Coverage()
+            local out = {}
+            for _, P in ipairs(ownPages) do
+                for _, s in ipairs(P.specs) do
+                    local range = ""
+                    if s.kind == "slider" then
+                        range = s.min .. "," .. s.max .. "," .. (s.step or 1)
+                    elseif s.kind == "dropdown" then
+                        local items = type(s.items) == "function" and s.items() or s.items or {}
+                        for i, item in ipairs(items) do
+                            range = range .. (i > 1 and "," or "") .. tostring(item.value)
+                        end
+                    end
+                    table.insert(out, P.name .. "|" .. tostring(s.cvar or s.label or "") .. "|"
+                        .. tostring(s.kind) .. "|" .. range)
                 end
             end
             return table.concat(out, "\n")
