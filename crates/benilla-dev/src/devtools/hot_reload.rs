@@ -54,7 +54,7 @@ pub(super) fn poll(
     mut hr: ResMut<HotReload>,
 ) {
     hosted_vm.run(|script| {
-        let (Some(root), Some(script)) = (crate::ui_script::addons::root(), script) else {
+        let Some(script) = script else {
             return;
         };
         let hr = &mut *hr;
@@ -72,6 +72,10 @@ pub(super) fn poll(
         let now = time.elapsed_secs();
         if now >= hr.next_poll {
             hr.next_poll = now + POLL_SECS;
+            // The root is a question to the disk, so only a pass that uses it asks.
+            let Some(root) = crate::ui_script::addons::root() else {
+                return;
+            };
             refresh(hr, script, &root);
         }
         let n = hr.watch.len();
@@ -97,6 +101,12 @@ pub(super) fn poll(
                 _ => {}
             }
         }
+        if changed.is_empty() {
+            return;
+        }
+        let Some(root) = crate::ui_script::addons::root() else {
+            return;
+        };
         for (id, path) in changed {
             let (line, ok) = match id {
                 Some(id) => reload(script, &root, id, &path, hr.ran.get(&path)),
