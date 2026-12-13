@@ -93,6 +93,27 @@ pub(super) fn is_threat_warning_enabled(lua: &Lua, _: MultiValue) -> mlua::Resul
     )
 }
 
+/// The client's colour for each entry status, off the list first (`s_threatStatusColors`,
+/// `Tooltip.cpp`).
+const STATUS_COLORS: [u32; 5] = [0xFF_FFFF, 0xB0_B0B0, 0xFF_FF77, 0xFF_9900, 0xFF_0000];
+
+/// `GetThreatStatusColor(status)` (`Script_GetThreatStatusColor`, `GameUI_Scripts.cpp`,
+/// `0x511fe0`): the red, green and blue of a Lua status (0..3), white for -1. A status past the
+/// table takes 0's, as does a missing one, which reads as the number 0.
+pub(super) fn get_threat_status_color(
+    lua: &Lua,
+    args: MultiValue,
+) -> mlua::Result<(f64, f64, f64)> {
+    let status = super::binding_abi::coerced_number(lua, args.front().cloned()) + 1.0;
+    let color = usize::try_from(status as i64)
+        .ok()
+        .and_then(|status| STATUS_COLORS.get(status))
+        .copied()
+        .unwrap_or(STATUS_COLORS[1]);
+    let part = |shift: u32| f64::from((color >> shift) & 0xFF) / 255.0;
+    Ok((part(16), part(8), part(0)))
+}
+
 /// `UnitDetailedThreatSituation(unit, mob)` (`0x613b40`): `isTanking` (1 or nil), the status
 /// (0..3), the scaled percent, the raw percent and the threat value; nothing when the mob holds
 /// no list or the unit is not on it.
@@ -156,6 +177,26 @@ mod tests {
 
         fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
             None
+        }
+    }
+
+    #[test]
+    fn a_threat_status_has_the_clients_colour() {
+        let s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        let color = |args: &str| {
+            let (r, g, b) = s
+                .eval::<(f64, f64, f64)>(&format!("return GetThreatStatusColor({args})"))
+                .unwrap();
+            [r, g, b].map(|part| (part * 255.0).round() as u8)
+        };
+        assert_eq!(color("0"), [0xB0, 0xB0, 0xB0]);
+        assert_eq!(color("1"), [0xFF, 0xFF, 0x77]);
+        assert_eq!(color("2"), [0xFF, 0x99, 0x00]);
+        assert_eq!(color("3"), [0xFF, 0x00, 0x00]);
+        assert_eq!(color("-1"), [0xFF, 0xFF, 0xFF]);
+        // No status, and those outside the table.
+        for args in ["", "nil", "4", "-5"] {
+            assert_eq!(color(args), [0xB0, 0xB0, 0xB0], "{args}");
         }
     }
 
