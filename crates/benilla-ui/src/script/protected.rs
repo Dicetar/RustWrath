@@ -314,11 +314,12 @@ pub(crate) fn forbid_tainted(lua: &Lua, function: &str) -> bool {
     true
 }
 
-/// `CGGameUI::CanPerformAction(9)`: LFR join and leave are allowed from stock/input code, and
-/// from tainted code only while a binding, button click, or edit-box Enter handler is running.
+/// `CGGameUI::CanPerformAction`: LFR join and leave (9) and the calendar's event create and update
+/// (19) are allowed from stock/input code, and from tainted code only while a binding, button
+/// click, or edit-box Enter handler is running.
 /// A tainted call outside those input events raises the corresponding blocked-action event.
 pub(crate) fn can_perform_action(lua: &Lua, action: u8, function: &str) -> bool {
-    if action != 9 {
+    if !matches!(action, 9 | 19) {
         return true;
     }
     let context = taint::current(lua);

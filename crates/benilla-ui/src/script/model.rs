@@ -146,7 +146,7 @@ pub struct CalendarInviteRow {
     pub inviter: u64,
 }
 
-/// The grid row the stock detail frame selected, resolved against the month it was opened in.
+/// The grid row the detail frame selected, before [`super::wrath_calendar`] held the selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CalendarSelection {
     pub month_offset: i32,
@@ -167,7 +167,8 @@ pub(crate) struct CalendarState {
     /// The grid's displayed month (0-based) and year since 2000; `None` until the stock frame
     /// first asks.
     pub(crate) abs_month: Option<(i32, i32)>,
-    /// The event the detail frame opened.
+    /// Always `None`: it holds its place in a running client's memory, as
+    /// [`CalendarEventState::revision`] does, and can go with any change that needs a restart.
     pub(crate) selected: Option<CalendarSelection>,
 }
 
@@ -186,11 +187,11 @@ pub struct CalendarInviteeState {
     pub text: String,
 }
 
-/// The decoded `SMSG_CALENDAR_SEND_EVENT` detail the stock calendar event window reads. Invite,
-/// status and moderator messages that name the same event update its invite rows.
+/// The calendar event the stock windows show or edit: `SMSG_CALENDAR_SEND_EVENT`'s detail, or a
+/// new event's unsaved fields. [`super::wrath_calendar`] owns it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CalendarEventState {
-    /// 0 when no event is open; the detail getters answer their empty shape then.
+    /// 0 for a new event the server has not stored.
     pub event_id: u64,
     pub title: String,
     pub description: String,
@@ -204,7 +205,7 @@ pub struct CalendarEventState {
     pub flags: u32,
     pub time: u32,
     pub invitees: Vec<CalendarInviteeState>,
-    /// Monotonic revision of this detail; a later message replaces an older one.
+    /// Always 0; see [`CalendarState::selected`].
     pub revision: u64,
 }
 

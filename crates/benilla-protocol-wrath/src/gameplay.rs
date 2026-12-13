@@ -333,6 +333,9 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_CALENDAR_EVENT_UPDATED_ALERT
         | SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT
         | SMSG_CALENDAR_SEND_NUM_PENDING
+        | SMSG_CALENDAR_FILTER_GUILD
+        | SMSG_CALENDAR_ARENA_TEAM
+        | SMSG_CALENDAR_CLEAR_PENDING_ACTION
         | SMSG_INSTANCE_LOCK_WARNING_QUERY
         | SMSG_UPDATE_INSTANCE_ENCOUNTER_UNIT
         | SMSG_RAID_GROUP_ONLY
@@ -3265,6 +3268,11 @@ pub enum ServerEvent {
         guid: u64,
         allow_move: bool,
     },
+    /// `SMSG_CALENDAR_FILTER_GUILD` and `SMSG_CALENDAR_ARENA_TEAM`: the guid and level of each
+    /// player a mass invite found.
+    CalendarMassInvite(Vec<(u64, u8)>),
+    /// `SMSG_CALENDAR_CLEAR_PENDING_ACTION`: the server is done with the player's last action.
+    CalendarClearPendingAction,
 }
 
 /// Which of 12340's three auction pages a list reply belongs to.
@@ -3787,6 +3795,10 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         }
         SMSG_CALENDAR_SEND_NUM_PENDING => calendar::read_send_num_pending(body)
             .map(|pending| ServerEvent::CalendarNumPending { pending }),
+        SMSG_CALENDAR_FILTER_GUILD | SMSG_CALENDAR_ARENA_TEAM => {
+            calendar::read_mass_invite(body).map(ServerEvent::CalendarMassInvite)
+        }
+        SMSG_CALENDAR_CLEAR_PENDING_ACTION => Ok(ServerEvent::CalendarClearPendingAction),
         SMSG_INSTANCE_LOCK_WARNING_QUERY => {
             instance::read_instance_lock_warning_query(body).map(ServerEvent::InstanceLockWarning)
         }

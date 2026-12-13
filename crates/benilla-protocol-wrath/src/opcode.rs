@@ -880,6 +880,8 @@ pub const CMSG_SET_GUILD_BANK_TEXT: u32 = 0x40B; // Opcodes.h:1065
 /// Calendar event messages beyond the list and command result above (`CalendarMgr.cpp:503-685`,
 /// `CalendarHandler.cpp:765-774`). Bodies: [`crate::gameplay::calendar`].
 pub const SMSG_CALENDAR_SEND_EVENT: u16 = 0x437; // Opcodes.h:1109
+pub const SMSG_CALENDAR_FILTER_GUILD: u16 = 0x438; // Opcodes.h:1110
+pub const SMSG_CALENDAR_ARENA_TEAM: u16 = 0x439; // Opcodes.h:1111
 pub const SMSG_CALENDAR_EVENT_INVITE: u16 = 0x43A; // Opcodes.h:1112
 pub const SMSG_CALENDAR_EVENT_INVITE_REMOVED: u16 = 0x43B; // Opcodes.h:1113
 pub const SMSG_CALENDAR_EVENT_STATUS: u16 = 0x43C; // Opcodes.h:1114
@@ -889,6 +891,7 @@ pub const SMSG_CALENDAR_EVENT_REMOVED_ALERT: u16 = 0x443; // Opcodes.h:1121
 pub const SMSG_CALENDAR_EVENT_UPDATED_ALERT: u16 = 0x444; // Opcodes.h:1122
 pub const SMSG_CALENDAR_EVENT_MODERATOR_STATUS_ALERT: u16 = 0x445; // Opcodes.h:1123
 pub const SMSG_CALENDAR_SEND_NUM_PENDING: u16 = 0x448; // Opcodes.h:1126
+pub const SMSG_CALENDAR_CLEAR_PENDING_ACTION: u16 = 0x4BB;
 
 /// Instance binds, resets and the boss frame. Bodies: [`crate::gameplay::instance`].
 pub const SMSG_INSTANCE_LOCK_WARNING_QUERY: u16 = 0x147; // Opcodes.h:357

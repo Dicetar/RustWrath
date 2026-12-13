@@ -367,3 +367,34 @@ pub fn read_send_num_pending(body: &[u8]) -> Result<u32> {
     r.finish()?;
     Ok(pending)
 }
+
+/// `SMSG_CALENDAR_FILTER_GUILD` (`0x438`, `Guild::MassInviteToEvent`) and
+/// `SMSG_CALENDAR_ARENA_TEAM` (`0x439`, `ArenaTeam::MassInviteToEvent`): `u32 count`, then
+/// `packed guid, u8 level` for each player found.
+pub fn read_mass_invite(body: &[u8]) -> Result<Vec<(u64, u8)>> {
+    let mut r = Reader::new(body);
+    let count = bounded_count(
+        r.u32()? as usize,
+        MAX_CALENDAR_EVENT_INVITEES,
+        "calendar mass invite",
+    )?;
+    let mut found = Vec::with_capacity(count);
+    for _ in 0..count {
+        found.push((r.packed_guid()?, r.u8()?));
+    }
+    r.finish()?;
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mass_invite_lists_packed_guids_and_levels() {
+        let body = [2, 0, 0, 0, 0x01, 0x10, 80, 0x03, 0x20, 0x01, 74];
+        assert_eq!(read_mass_invite(&body).unwrap(), [(0x10, 80), (0x120, 74)]);
+        assert!(read_mass_invite(&body[..9]).is_err());
+        assert!(read_mass_invite(&u32::MAX.to_le_bytes()).is_err());
+    }
+}

@@ -74,6 +74,8 @@ pub use wrath_arena_team::{WrathArenaTeamMemberView, WrathArenaTeamNotice, Wrath
 mod wrath_aura;
 mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
+mod wrath_calendar;
+pub use wrath_calendar::CalendarNotice;
 mod wrath_guild_bank;
 mod wrath_outbox;
 mod wrath_spell;
@@ -958,6 +960,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         summon::install_wrath(lua)?;
         trainer::install_wrath(lua)?;
         tradeskill::install_wrath(lua)?;
+        wrath_calendar::install(lua)?;
     }
     Ok(())
 }

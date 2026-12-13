@@ -5,7 +5,7 @@ Verification: CI 49147937174: compiles; tests pass
 Owner: Claude (stock natives session), 2026-12-13
 Branch: fix/missing-stock-natives, landed on main
 Issue: none (follows 2026-12-13-micro-menu-issecurevariable.md)
-Next: play the paths under "Try in game"; the three features under "Left out" that are work of their own
+Next: play the paths under "Try in game"; the two features under "Left out" that are work of their own (the calendar's editing is done, see 2026-12-13-calendar-event-editing.md)
 Reference: wowdecomp-reference, pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a
 
 ## The check
@@ -17,8 +17,8 @@ with the first call's place. Only that list is committed
 
 The test `every_native_the_stock_interface_calls_is_defined_or_left_out_for_a_reason` builds the
 3.3.5a VM and looks every name up. A name that is neither defined nor on `LEFT_OUT` fails it, and so
-does a listed name that has become defined. 364 names were missing before this task, 262 are left
-out now.
+does a listed name that has become defined. 364 names were missing before this task and 262 were left
+out after it; the calendar's 61 have been added since.
 
 Of the 229 names in the earlier note, four are Lua functions of the stock files and never were
 natives: AchievementFrameAchievements_ForceUpdate, ArenaEnemyBackground_SetOpacity,
@@ -137,31 +137,6 @@ MovieRecording_MaxLength, MovieRecording_QueueMovieToCompress,
 MovieRecording_SearchUncompressedMovie, MovieRecording_Toggle, MovieRecording_ToggleGUI,
 MusicPlayer_BackTrack, MusicPlayer_NextTrack, MusicPlayer_PlayPause, MusicPlayer_VolumeDown,
 MusicPlayer_VolumeUp.
-
-### Creating, editing and answering calendar events
-
-Creating, editing and answering calendar events. The calendar reads its events only; a feature of
-its own.
-
-CalendarAddEvent, CalendarCanAddEvent, CalendarCanSendInvite, CalendarContextEventCanComplain,
-CalendarContextEventCanEdit, CalendarContextEventClipboard, CalendarContextEventComplain,
-CalendarContextEventCopy, CalendarContextEventGetCalendarType, CalendarContextEventPaste,
-CalendarContextEventRemove, CalendarContextEventSignUp, CalendarContextGetEventIndex,
-CalendarContextInviteAvailable, CalendarContextInviteDecline, CalendarContextInviteRemove,
-CalendarContextInviteTentative, CalendarContextSelectEvent, CalendarDefaultGuildFilter,
-CalendarEventAvailable, CalendarEventCanEdit, CalendarEventClearAutoApprove,
-CalendarEventClearLocked, CalendarEventClearModerator, CalendarEventDecline,
-CalendarEventGetCalendarType, CalendarEventGetInviteSortCriterion, CalendarEventGetRepeatOptions,
-CalendarEventGetSelectedInvite, CalendarEventGetStatusOptions, CalendarEventGetTextures,
-CalendarEventGetTypes, CalendarEventHasPendingInvite, CalendarEventHaveSettingsChanged,
-CalendarEventInvite, CalendarEventRemoveInvite, CalendarEventSelectInvite,
-CalendarEventSetAutoApprove, CalendarEventSetDate, CalendarEventSetDescription,
-CalendarEventSetLocked, CalendarEventSetModerator, CalendarEventSetRepeatOption,
-CalendarEventSetTextureID, CalendarEventSetTime, CalendarEventSetTitle, CalendarEventSetType,
-CalendarEventSortInvites, CalendarEventTentative, CalendarGetHolidayInfo,
-CalendarGetMaxCreateDate, CalendarGetMinDate, CalendarGetRaidInfo, CalendarIsActionPending,
-CalendarMassInviteArenaTeam, CalendarMassInviteGuild, CalendarNewEvent,
-CalendarNewGuildAnnouncement, CalendarNewGuildEvent, CalendarRemoveEvent, CalendarUpdateEvent.
 
 ### The gem socketing window, with the refund and bind-on-trade warnings it ends
 

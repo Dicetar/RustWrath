@@ -852,6 +852,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// thirteen `GuildControl` checkboxes as [`BANK_REPAIR`] is.
 const GUILD_EVENT: u32 = 0x0010_0000;
 
+/// `CGGuildInfo::CanEditGuildEvent`, for the native and the calendar's guild events.
+pub(super) fn can_edit_guild_event(model: &Model) -> bool {
+    model.guild.in_guild && model.guild.rights & GUILD_EVENT != 0
+}
+
 /// The 3.3.5a guild names: the five by-name verbs lost their `ByName` and grew two checks, and two
 /// reads are new (`GameUI_Scripts.cpp`, `GuildInfo_Scripts.cpp`).
 pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
@@ -884,9 +889,7 @@ pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
         "CanEditGuildEvent",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(binding_abi::flag(
-                model.guild.in_guild && model.guild.rights & GUILD_EVENT != 0,
-            ))
+            Ok(binding_abi::flag(can_edit_guild_event(&model)))
         })?,
     )?;
     // UnitIsInMyGuild("name") (`0x60C550`): a unit's name, or the name given, on our roster.

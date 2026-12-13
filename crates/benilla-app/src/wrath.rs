@@ -3037,6 +3037,12 @@ pub enum WrathCalendarUpdate {
     ModeratorStatusAlert(gameplay::calendar::CalendarEventModeratorStatusAlert),
     /// `SMSG_CALENDAR_SEND_NUM_PENDING`: the player's pending invites.
     NumPending(u32),
+    /// `SMSG_CALENDAR_FILTER_GUILD` and `SMSG_CALENDAR_ARENA_TEAM`: who a mass invite found.
+    MassInvite(Vec<(u64, u8)>),
+    /// `SMSG_CALENDAR_CLEAR_PENDING_ACTION`.
+    ClearPending,
+    /// `SMSG_CALENDAR_COMMAND_RESULT`: the server refused an action.
+    Refused { error: u32, param: Option<String> },
 }
 
 impl WrathCalendarUpdate {
@@ -3065,6 +3071,8 @@ impl WrathCalendarUpdate {
                 Some(Self::ModeratorStatusAlert(*alert))
             }
             WrathGameplayEvent::CalendarNumPending { pending } => Some(Self::NumPending(*pending)),
+            WrathGameplayEvent::CalendarMassInvite(found) => Some(Self::MassInvite(found.clone())),
+            WrathGameplayEvent::CalendarClearPendingAction => Some(Self::ClearPending),
             _ => None,
         }
     }
@@ -3077,15 +3085,18 @@ pub struct WrathCalendarNotice {
     pub serial: u64,
 }
 
-/// The calendar detail owner: the open event's decoded detail, the pending-invite count and the
-/// one-shot notices the UI has not drained yet.
+/// The calendar's messages beyond the snapshot: the pending-invite count and the notices the UI
+/// has not drained yet. The open event itself is the VM's (`benilla_ui`'s `wrath_calendar`), where
+/// the player edits it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WrathCalendarDetail {
-    /// The open event's detail, updated by the invite/status/moderator messages that name it.
+    /// Nothing sets these two: they hold the place they have in a running client's memory, so a
+    /// live patch reads the fields below where they are. They can go with any change that needs a
+    /// restart.
     pub event: Option<Box<gameplay::calendar::CalendarSendEvent>>,
-    /// Monotonic revision of `event`, bumped on every message that changes it.
     pub event_revision: u64,
-    /// `SMSG_CALENDAR_SEND_NUM_PENDING`'s count once the server has said it.
+    /// `SMSG_CALENDAR_SEND_NUM_PENDING`'s count once the server has said it, with the invites that
+    /// came since.
     pub pending: Option<u32>,
     /// Undrained notices, oldest first.
     pub notices: VecDeque<WrathCalendarNotice>,
@@ -3106,118 +3117,17 @@ impl WrathCalendarDetail {
         // `notice_serial` stays monotonic across the clear.
     }
 
-    /// Adopt one decoded calendar message: mutate the open event's detail, then queue the notice
-    /// the UI feed turns into the stock signals.
+    /// Queue one decoded calendar message for the UI feed, and keep the pending count the minimap
+    /// clock shows before the calendar is first opened.
     fn apply(&mut self, update: WrathCalendarUpdate) {
         match &update {
-            WrathCalendarUpdate::Event(detail) => {
-                self.event = Some(detail.clone());
-                self.event_revision = self.event_revision.saturating_add(1);
-            }
-            WrathCalendarUpdate::Invite(invite) => {
-                if let Some(event) = self
-                    .event
-                    .as_mut()
-                    .filter(|event| event.event_id == invite.event_id)
-                {
-                    match event
-                        .invitees
-                        .iter_mut()
-                        .find(|row| row.guid == invite.invitee)
-                    {
-                        Some(row) => {
-                            row.invite_id = invite.invite_id;
-                            row.level = invite.level;
-                            row.status = invite.status;
-                            row.status_time = invite.status_time.unwrap_or(0);
-                        }
-                        None => event
-                            .invitees
-                            .push(gameplay::calendar::CalendarEventInvitee {
-                                guid: invite.invitee,
-                                level: invite.level,
-                                status: invite.status,
-                                rank: 0,
-                                guild_member: false,
-                                invite_id: invite.invite_id,
-                                status_time: invite.status_time.unwrap_or(0),
-                                text: String::new(),
-                            }),
-                    }
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
-            WrathCalendarUpdate::InviteRemoved(removed) => {
-                if let Some(event) = self
-                    .event
-                    .as_mut()
-                    .filter(|event| event.event_id == removed.event_id)
-                {
-                    event.invitees.retain(|row| row.guid != removed.invitee);
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
-            WrathCalendarUpdate::Status(status) => {
-                if let Some(event) = self
-                    .event
-                    .as_mut()
-                    .filter(|event| event.event_id == status.event_id)
-                {
-                    if let Some(row) = event
-                        .invitees
-                        .iter_mut()
-                        .find(|row| row.guid == status.invitee)
-                    {
-                        row.status = status.status;
-                        row.status_time = status.status_time;
-                    }
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
-            WrathCalendarUpdate::ModeratorStatusAlert(alert) => {
-                if let Some(event) = self
-                    .event
-                    .as_mut()
-                    .filter(|event| event.event_id == alert.event_id)
-                {
-                    if let Some(row) = event
-                        .invitees
-                        .iter_mut()
-                        .find(|row| row.guid == alert.invitee)
-                    {
-                        row.rank = alert.rank;
-                    }
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
-            WrathCalendarUpdate::UpdatedAlert(alert) => {
-                if let Some(event) = self
-                    .event
-                    .as_mut()
-                    .filter(|event| event.event_id == alert.event_id)
-                {
-                    event.title = alert.title.clone();
-                    event.description = alert.description.clone();
-                    event.event_type = alert.event_type;
-                    event.repeat = alert.repeat;
-                    event.max_invites = alert.max_invites;
-                    event.flags = alert.flags;
-                    event.time = alert.time;
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
-            WrathCalendarUpdate::RemovedAlert(alert) => {
-                if self
-                    .event
-                    .as_ref()
-                    .is_some_and(|event| event.event_id == alert.event_id)
-                {
-                    self.event = None;
-                    self.event_revision = self.event_revision.saturating_add(1);
-                }
-            }
             WrathCalendarUpdate::NumPending(pending) => self.pending = Some(*pending),
-            WrathCalendarUpdate::InviteAlert(_) | WrathCalendarUpdate::InviteRemovedAlert(_) => {}
+            WrathCalendarUpdate::InviteAlert(alert)
+                if alert.status == 0 && alert.flags & 0x40 == 0 =>
+            {
+                self.pending = Some(self.pending.unwrap_or(0).saturating_add(1));
+            }
+            _ => {}
         }
         self.notice_serial = self.notice_serial.saturating_add(1);
         if self.notices.len() >= WRATH_CALENDAR_NOTICE_CAPACITY {
@@ -7988,6 +7898,8 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarEventUpdatedAlert(_)
         | WrathGameplayEvent::CalendarEventModeratorStatusAlert(_)
         | WrathGameplayEvent::CalendarNumPending { .. }
+        | WrathGameplayEvent::CalendarMassInvite(_)
+        | WrathGameplayEvent::CalendarClearPendingAction
         => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,
@@ -13014,6 +12926,10 @@ fn wrath_net_drain(
                     session_epoch,
                     world_generation,
                 ) {
+                    view.calendar_detail.apply(WrathCalendarUpdate::Refused {
+                        error,
+                        param: param.clone(),
+                    });
                     view.last_calendar_command_result = Some(WrathCalendarCommandResult {
                         command,
                         reserved,
@@ -22080,96 +21996,25 @@ mod tests {
         assert_eq!(view.calendar_revision, 0);
     }
 
-    /// The calendar detail owner keeps the open event's rows through the invite/status/moderator
-    /// messages, queues one notice per message, drops the detail on a scope clear, and never
-    /// rewinds the notice serial.
+    /// The calendar owner queues one notice per message, counts the invites that come before the
+    /// calendar is opened, drops both on a scope clear and never rewinds the notice serial.
     #[test]
-    fn calendar_detail_owns_the_open_event_and_its_notices() {
-        use benilla_protocol_wrath::gameplay::calendar::{
-            CalendarEventInviteAdded, CalendarEventInvitee, CalendarEventRemovedAlert,
-            CalendarEventStatus, CalendarSendEvent,
-        };
-
-        let invitee = |guid: u64, status: u8| CalendarEventInvitee {
-            guid,
-            level: 80,
-            status,
-            rank: 1,
-            guild_member: false,
-            invite_id: guid,
-            status_time: 0,
-            text: String::new(),
-        };
-        let detail = CalendarSendEvent {
-            send_type: 0,
-            creator: 0x0100_0000_0000_0002,
-            event_id: 5,
-            title: "Onyxia".into(),
-            description: "Bring cloaks".into(),
-            event_type: 1,
-            repeat: 0,
-            max_invites: 40,
-            dungeon_id: -1,
-            flags: 0,
-            time: 0x1AA1_6B9E,
-            zone_time: 0x1AA1_6B9E,
-            guild_id: 0,
-            invitees: vec![invitee(0x11, 0)],
-        };
+    fn calendar_messages_queue_one_notice_each() {
+        use benilla_protocol_wrath::gameplay::calendar::CalendarEventInviteAlert;
 
         let mut view = WrathWorldView::default();
         view.calendar_detail
-            .apply(WrathCalendarUpdate::Event(Box::new(detail)));
-        assert_eq!(view.calendar_detail.event.as_ref().unwrap().event_id, 5);
-        assert_eq!(view.calendar_detail.event_revision, 1);
-
-        view.calendar_detail
-            .apply(WrathCalendarUpdate::Invite(CalendarEventInviteAdded {
-                invitee: 0x22,
-                event_id: 5,
-                invite_id: 8,
-                level: 80,
-                status: 1,
-                status_time: Some(0x1AA1_6B9E),
-                invited: true,
-            }));
-        {
-            let event = view.calendar_detail.event.as_ref().unwrap();
-            assert_eq!(event.invitees.len(), 2);
-            assert_eq!(event.invitees[1].status_time, 0x1AA1_6B9E);
-        }
-
-        view.calendar_detail
-            .apply(WrathCalendarUpdate::Status(CalendarEventStatus {
-                invitee: 0x11,
-                event_id: 5,
-                time: 0,
-                flags: 0,
-                status: 2,
-                rank: 1,
-                status_time: 7,
-            }));
-        assert_eq!(
-            view.calendar_detail.event.as_ref().unwrap().invitees[0].status,
-            2
-        );
-
-        view.calendar_detail
             .apply(WrathCalendarUpdate::NumPending(3));
-        assert_eq!(view.calendar_detail.pending, Some(3));
-
         view.calendar_detail
-            .apply(WrathCalendarUpdate::RemovedAlert(
-                CalendarEventRemovedAlert {
-                    unknown: 1,
-                    event_id: 5,
-                    time: 0,
-                },
-            ));
-        assert!(view.calendar_detail.event.is_none());
+            .apply(WrathCalendarUpdate::InviteAlert(Box::new(
+                CalendarEventInviteAlert::default(),
+            )));
+        view.calendar_detail
+            .apply(WrathCalendarUpdate::ClearPending);
+        assert_eq!(view.calendar_detail.pending, Some(4));
         assert_eq!(
             view.calendar_detail.notices.len(),
-            5,
+            3,
             "one notice per message"
         );
 
