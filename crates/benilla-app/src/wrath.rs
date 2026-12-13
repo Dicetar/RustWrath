@@ -4794,6 +4794,19 @@ impl WrathWorldView {
         });
     }
 
+    /// Forget the Dungeon Finder facts that last as long as the character is logged in: the queue
+    /// and the party's dungeon slot. A world transfer keeps them, as the reference does
+    /// (`CGPartyInfo::m_lfgSlot` goes with the group or the login alone), because the server says
+    /// each once: the group list that names the dungeon is sent around the teleport into it, and
+    /// without it the eye menu has no Teleport Out.
+    fn clear_lfg_session(&mut self) {
+        self.lfg_queue_status = None;
+        self.lfg_update_player = None;
+        self.lfg_update_party = None;
+        self.lfg_group_slot = 0;
+        self.lfg_group_status = 0;
+    }
+
     /// Clear every scoped rune/calendar/combat-log/LFG/encounter/threat fact on a session end or
     /// world transfer.
     fn clear_rune_calendar(&mut self) {
@@ -4877,11 +4890,6 @@ impl WrathWorldView {
         self.damage_shield_dropped = 0;
         self.damage_shield_unresolved = 0;
         self.lfg_join_result = None;
-        self.lfg_queue_status = None;
-        self.lfg_update_player = None;
-        self.lfg_update_party = None;
-        self.lfg_group_slot = 0;
-        self.lfg_group_status = 0;
         self.lfg_proposal = None;
         self.lfg_signals.clear();
         self.lfg_signal_serial = 0;
@@ -13433,6 +13441,7 @@ fn wrath_net_drain(
                 view.server_clock = None;
                 view.played_time = None;
                 view.clear_rune_calendar();
+                view.clear_lfg_session();
                 view.last_inventory_failure = None;
                 view.multiclass_replies.clear();
                 view.session_epoch = 0;
@@ -13645,6 +13654,7 @@ fn wrath_net_drain(
         view.server_clock = None;
         view.played_time = None;
         view.clear_rune_calendar();
+        view.clear_lfg_session();
         view.last_inventory_failure = None;
         view.multiclass_replies.clear();
         view.session_epoch = 0;
@@ -13698,6 +13708,11 @@ fn wrath_net_drain(
         view.server_clock = None;
         view.played_time = None;
         view.clear_rune_calendar();
+        // Epoch 0 is a view whose last session ended and was cleared then: what it holds now is
+        // the new session's, whose first group list can be ahead of its first digest.
+        if view.session_epoch != 0 {
+            view.clear_lfg_session();
+        }
         view.last_inventory_failure = None;
         view.multiclass_replies.clear();
         view.last_changes.world_transferred = true;
@@ -21645,6 +21660,33 @@ mod tests {
         view.clear_rune_calendar();
         assert_eq!(view.lfg_signal_serial, 0);
         assert!(view.lfg_signals.is_empty());
+    }
+
+    /// The teleport into the dungeon is a world transfer: the party's dungeon slot and the queue
+    /// outlive it and go with the session.
+    #[test]
+    fn the_lfg_slot_and_queue_outlive_a_world_transfer_and_end_with_the_session() {
+        let mut view = WrathWorldView {
+            lfg_group_slot: 14,
+            lfg_group_status: 2,
+            lfg_update_player: Some(gameplay::wrath_systems::LfgUpdatePlayer {
+                update_type: 5,
+                joined: true,
+                queued: Some(true),
+                no_partial_clear: None,
+                achievements: None,
+                dungeon_ids: vec![258],
+                comment: None,
+            }),
+            ..Default::default()
+        };
+        view.clear_rune_calendar();
+        assert_eq!((view.lfg_group_slot, view.lfg_group_status), (14, 2));
+        assert!(view.lfg_update_player.is_some());
+
+        view.clear_lfg_session();
+        assert_eq!((view.lfg_group_slot, view.lfg_group_status), (0, 0));
+        assert!(view.lfg_update_player.is_none());
     }
 
     /// `SMSG_LFG_ROLE_CHECK_UPDATE` replaces the role-check row set and bumps its own serial;
