@@ -143,11 +143,16 @@ In the client and the kits, which **need a client build and a kit import togethe
   a silence.
 
 Checked: both Lua tests pass; the extract ran over the whole game and all 94 kits import from it with
-the previous importer, which skips only the third pieces it has no name for. **Not checked: the Rust is
-not compiled and its tests are not run; nothing was seen in game.**
+the previous importer, which skips only the third pieces it has no name for.
+
+2026-12-13, with the owner's go-ahead to build: the client builds (`live_code`), all combat-core and
+souls tests pass, and all 94 kits import with the new importer, third pieces included. Four
+`benilla-world` tests fail that count the liquids and sky parts of the installed game data; nothing
+here touches them. **Nothing was seen in game.**
 
 Still open:
 
-- Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch), unseen in
-  game; distortion and radial blur (44 Ashes) are still not drawn.
+- Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch); distortion
+  and radial blur (44 Ashes) are drawn since 2026-12-13 (one restart). All unseen in game. How far a
+  distortion bends is judged, not read: `[live] er_fxr_distortion` and `er_fxr_blur` scale them.
 - The other poses of Wild Strikes' and the stances' finishers, Stamp's own first half, Raptor's dodge.
