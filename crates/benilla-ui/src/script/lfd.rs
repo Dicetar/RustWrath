@@ -26,13 +26,46 @@ use super::Model;
 
 impl super::UiScript {
     /// Push `SMSG_GROUP_LIST`'s LFG tail: the party's Dungeon Finder slot and state byte.
+    ///
+    /// `LFG_UPDATE` when the slot changes (`CGPartyInfo::SetLfgSlot`, `0x0052C0A0`), and when
+    /// `IsInLFGDungeon`'s answer does: the reference knows the new map and difficulty before
+    /// `PLAYER_ENTERING_WORLD`, this host learns them a frame or more after, and the minimap eye
+    /// asks on events alone.
     pub fn set_wrath_lfg_group_slot(&mut self, slot: u32, status: u8) {
-        let mut model = self.model_mut();
-        if model.wrath_lfg.group_slot != slot || model.wrath_lfg.group_status != status {
-            model.wrath_lfg.group_slot = slot;
-            model.wrath_lfg.group_status = status;
+        let now = {
+            let mut model = self.model_mut();
+            if model.wrath_lfg.group_slot != slot || model.wrath_lfg.group_status != status {
+                model.wrath_lfg.group_slot = slot;
+                model.wrath_lfg.group_status = status;
+            }
+            EyeState(slot, in_lfg_dungeon(&model) == Some(true))
+        };
+        let before = self
+            .lua()
+            .app_data_ref::<EyeState>()
+            .map_or(EyeState(0, false), |held| *held);
+        if now != before {
+            self.lua().set_app_data(now);
+            self.fire_event("LFG_UPDATE", Vec::new());
         }
     }
+}
+
+/// The party's dungeon slot and whether we stand in it, as `LFG_UPDATE` last announced them.
+/// App data beside [`Model`], so a live patch moves no field of a running VM.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct EyeState(u32, bool);
+
+/// `IsInLFGDungeon`'s answer (`0x555660`): standing in the party's LFG dungeon at its difficulty,
+/// `None` with no slot or no row for it.
+fn in_lfg_dungeon(model: &Model) -> Option<bool> {
+    let slot = model.wrath_lfg.group_slot;
+    if slot == 0 {
+        return None;
+    }
+    let d = dungeon(model, i64::from(slot & 0x00FF_FFFF))?;
+    let here = model.instance_info.as_ref().map(|i| i.map_id);
+    Some(here == Some(d.map_id) && d.difficulty == model.difficulty.instance)
 }
 
 /// `LFG_TYPE_RANDOM_DUNGEON`.
@@ -749,17 +782,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsInLFGDungeon",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            let slot = model.wrath_lfg.group_slot;
-            if slot == 0 {
-                return Ok(None);
-            }
-            let Some(d) = dungeon(&model, i64::from(slot & 0x00FF_FFFF)) else {
-                return Ok(None);
-            };
-            let here = model.instance_info.as_ref().map(|i| i.map_id);
-            Ok(Some(
-                here == Some(d.map_id) && d.difficulty == model.difficulty.instance,
-            ))
+            Ok(in_lfg_dungeon(&model))
         })?,
     )?;
 
@@ -1067,5 +1090,51 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Random Lich King Dungeon");
         assert!((elapsed - 120.0).abs() < 1e-6, "elapsed {elapsed}");
+    }
+
+    /// The minimap eye asks `IsPartyLFG` and `IsInLFGDungeon` on `LFG_UPDATE`: a lone player's
+    /// shows once the map they stand in is the party's dungeon, whichever fact lands last, and
+    /// goes when they leave it. Repeated pushes of the same state say nothing.
+    #[test]
+    fn a_lone_player_in_the_dungeon_hears_lfg_update_when_the_eye_should_change() {
+        use crate::script::InstanceInfo;
+        let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+        let mut gnomeregan = row(14, "Gnomeregan", 1, 0x2, 0);
+        gnomeregan.map_id = 90;
+        gnomeregan.difficulty = 0;
+        s.set_lfg_dungeons(vec![gnomeregan]);
+        s.run(
+            r#"
+            Heard, Eye = 0, false
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("LFG_UPDATE")
+            f:SetScript("OnEvent", function()
+                Heard = Heard + 1
+                Eye = (IsPartyLFG() and IsInLFGDungeon()) and true or false
+            end)
+            "#,
+        )
+        .unwrap();
+        let eye = |s: &UiScript| s.eval::<(i64, bool)>("return Heard, Eye").unwrap();
+        let on_map = |s: &mut UiScript, map_id: u32| {
+            s.set_instance_info(Some(InstanceInfo {
+                map_id,
+                ..Default::default()
+            }));
+        };
+
+        on_map(&mut s, 0);
+        s.set_wrath_lfg_group_slot(0, 0);
+        assert_eq!(eye(&s), (0, false), "no dungeon, nothing to say");
+        s.set_wrath_lfg_group_slot(14, 0);
+        assert_eq!(eye(&s), (1, false), "the slot, still outside");
+        on_map(&mut s, 90);
+        s.set_wrath_lfg_group_slot(14, 0);
+        assert_eq!(eye(&s), (2, true), "inside: the eye shows");
+        s.set_wrath_lfg_group_slot(14, 2);
+        assert_eq!(eye(&s), (2, true), "the finished dungeon changes neither");
+        on_map(&mut s, 0);
+        s.set_wrath_lfg_group_slot(14, 2);
+        assert_eq!(eye(&s), (3, false), "teleported out");
     }
 }

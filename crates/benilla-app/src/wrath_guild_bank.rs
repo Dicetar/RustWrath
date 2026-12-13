@@ -2,7 +2,9 @@
 //! log (`GuildInfo.cpp:126`) rides the same owner but outlives the vault: the guild frame reads
 //! it with no banker open.
 use benilla_protocol_wrath::{gameplay::guild_bank as wire, opcode};
-use benilla_ui::script::{BankAction, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow};
+use benilla_ui::script::{
+    BankAction, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow, RankBankRights,
+};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +46,47 @@ pub(crate) struct GuildBank {
     /// `CGGuildInfo::m_eventLog`: the last event-log reply, at most 100 rows. Closing the vault
     /// keeps it; a session end or world transfer drops it.
     pub events: Vec<GuildEventRow>,
+}
+
+/// The last roster's ranks, [`RANK_WORDS`] words each, and how many rosters have come.
+const RANK_RIGHTS: &str = "guild.rank_bank_rights";
+const RANK_ROSTERS: &str = "guild.rank_bank_rosters";
+/// A rank's words: copper a day, six tabs' rights, six tabs' stacks a day.
+const RANK_WORDS: usize = 13;
+
+/// Keep the bank half of a roster's ranks (`Packet_SMSG_GUILD_ROSTER`, at most ten): the guild
+/// control window shows and saves it whole.
+pub(crate) fn note_rank_rights(ranks: &[benilla_protocol_wrath::gameplay::social::GuildRankWire]) {
+    let words: Vec<u32> = ranks
+        .iter()
+        .take(10)
+        .flat_map(|rank| {
+            std::iter::once(rank.gold_limit_per_day)
+                .chain(rank.bank_tab_flags)
+                .chain(rank.bank_tab_withdraw_limits)
+        })
+        .collect();
+    crate::live::set_var(RANK_RIGHTS, words);
+    crate::live::with_var(RANK_ROSTERS, |count: &mut u64| *count += 1);
+}
+
+/// The roster count the kept rights came with, 0 for none.
+pub(crate) fn rank_rosters() -> u64 {
+    crate::live::var(RANK_ROSTERS, 0)
+}
+
+/// The kept rights by rank.
+pub(crate) fn rank_rights() -> Vec<RankBankRights> {
+    crate::live::with_var(RANK_RIGHTS, |words: &mut Vec<u32>| {
+        words
+            .chunks_exact(RANK_WORDS)
+            .map(|rank| RankBankRights {
+                money: rank[0] as i32,
+                rights: std::array::from_fn(|tab| rank[1 + tab]),
+                stacks: std::array::from_fn(|tab| rank[7 + tab] as i32),
+            })
+            .collect()
+    })
 }
 
 impl GuildBank {

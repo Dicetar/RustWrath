@@ -33,6 +33,9 @@ reference address.
   UnitIsRaidOfficer, UnitInRange, Get/Set/ClearPartyAssignment, CanChangePlayerDifficulty
 - guild: GuildInvite, GuildUninvite, GuildPromote, GuildDemote, GuildSetLeader, CanEditGuildEvent,
   UnitIsInMyGuild; guild bank money both ways, BuyGuildBankTab, AutoStoreGuildBankItem
+- guild bank items and rights, added by 2026-12-13-guild-bank-items.md: PickupGuildBankItem,
+  SplitGuildBankItem, PickupGuildBankMoney, SetGuildBankTabInfo, Get/SetGuildBankWithdrawLimit,
+  SetGuildBankTabPermissions, SetGuildBankTabWithdraw
 - character: GetManaRegen, GetMaxCombatRatingBonus, GetSpellCritChanceFromIntellect,
   GetUnitManaRegenRateFromSpirit, GetPetSpellBonusDamage, SetCurrentTitle,
   GetInventoryItemDurability, IsEquippedItem, IsDressableItem
@@ -162,15 +165,6 @@ CalendarEventSortInvites, CalendarEventTentative, CalendarGetHolidayInfo,
 CalendarGetMaxCreateDate, CalendarGetMinDate, CalendarGetRaidInfo, CalendarIsActionPending,
 CalendarMassInviteArenaTeam, CalendarMassInviteGuild, CalendarNewEvent,
 CalendarNewGuildAnnouncement, CalendarNewGuildEvent, CalendarRemoveEvent, CalendarUpdateEvent.
-
-### Moving guild bank items and editing rank and tab rights
-
-Moving guild bank items and editing rank and tab rights: the cursor carries no guild bank item
-yet. A feature of its own.
-
-GetGuildBankWithdrawLimit, PickupGuildBankItem, PickupGuildBankMoney, SetGuildBankTabInfo,
-SetGuildBankTabPermissions, SetGuildBankTabWithdraw, SetGuildBankWithdrawLimit,
-SplitGuildBankItem.
 
 ### The channel window's member list
 

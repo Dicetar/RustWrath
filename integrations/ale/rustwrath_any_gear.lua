@@ -10,6 +10,10 @@ Two limits live in tables the server reads only at start, opened by
 Until that start a granted skill works, but the next login drops it and mails the worn gear back;
 the script sees this and says so in chat.
 
+Gear given by a cache or a boss's spoils asks for no level, reputation or class (owner, 2026-12-13):
+`G.free(entry)`, called just before the item is given. An item's requirements belong to its
+template, so every copy of it, a vendor's too, loses them. `rw_free_gear_undo` keeps the old values.
+
 ALE quirk: `Player:SetSkill(id, a, b, c)` calls the core's `SetSkill(id, step = b, value = c,
 maximum = a)`, not the order its own documentation gives.
 ]=]
@@ -118,6 +122,59 @@ function G.refresh_client_items()
     return true
 end
 
+-- Takes the level, reputation and class requirements off an item, in the database and in the running
+-- server; answers whether the server has it so now. Call it outside a map update (a CreateLuaEvent):
+-- the live swap reads the item table again, a few hundred milliseconds, once per item ever.
+function G.free(entry)
+    local q = WorldDBQuery("SELECT `RequiredLevel`, `AllowableClass`, `RequiredReputationFaction`,"
+        .. " `RequiredReputationRank` FROM `item_template` WHERE `entry` = " .. entry)
+    if not q then
+        return false
+    end
+    local level, class, faction, rank = q:GetUInt32(0), q:GetInt32(1), q:GetUInt32(2), q:GetUInt32(3)
+    if level ~= 0 or class ~= -1 or faction ~= 0 or rank ~= 0 then
+        WorldDBQuery(string.format("INSERT IGNORE INTO `rw_free_gear_undo` (`entry`, `RequiredLevel`,"
+            .. " `AllowableClass`, `RequiredReputationFaction`, `RequiredReputationRank`)"
+            .. " VALUES (%d, %d, %d, %d, %d)", entry, level, class, faction, rank))
+        WorldDBQuery("UPDATE `item_template` SET `RequiredLevel` = 0, `AllowableClass` = -1,"
+            .. " `RequiredReputationFaction` = 0, `RequiredReputationRank` = 0 WHERE `entry` = " .. entry)
+    else
+        -- The row can be open while the server still holds what it read at its start.
+        local item = GetItemTemplate(entry)
+        if item and item:GetRequiredLevel() == 0 and item:GetAllowableClass() == -1 then
+            return true
+        end
+    end
+    if type(rw_native_apply) ~= "function" then
+        log("no live item bridge: item " .. entry .. " is free after the next server start")
+        return false
+    end
+    local ok, why = rw_native_apply("item_template", entry)
+    log("item " .. entry .. (ok and " asks for nothing now" or " could not be freed: " .. tostring(why)))
+    return ok and true or false
+end
+
+-- The SQL test for a gear roll between two required levels. A freed item counts at the level it had,
+-- so it can drop again.
+function G.level_filter(low, high)
+    return string.format("(`RequiredLevel` BETWEEN %d AND %d OR `entry` IN (SELECT u.`entry` FROM"
+        .. " `rw_free_gear_undo` u WHERE u.`RequiredLevel` BETWEEN %d AND %d))", low, high, low, high)
+end
+
+-- The piece that dropped before this rule (a Warsong reward that asked for Silverwing reputation).
+local function free_old_drops()
+    local q = WorldDBQuery("SELECT `entry` FROM `item_template` WHERE `name` = 'Protector''s Sword'"
+        .. " AND `RequiredLevel` = 38")
+    if q then
+        repeat
+            G.free(q:GetUInt32(0))
+        until not q:NextRow()
+    end
+end
+
+WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_free_gear_undo` (`entry` INT UNSIGNED NOT NULL PRIMARY KEY,"
+    .. " `RequiredLevel` INT NOT NULL, `AllowableClass` INT NOT NULL,"
+    .. " `RequiredReputationFaction` INT NOT NULL, `RequiredReputationRank` INT NOT NULL)")
 WorldDBQuery("CREATE TABLE IF NOT EXISTS `rw_any_gear_undo` (`entry` INT UNSIGNED NOT NULL PRIMARY KEY,"
     .. " `AllowableClass` INT NOT NULL)")
 
@@ -130,6 +187,10 @@ CreateLuaEvent(function()
     local ok, why = pcall(G.refresh_client_items)
     if not ok then
         log("item refresh failed: " .. tostring(why))
+    end
+    ok, why = pcall(free_old_drops)
+    if not ok then
+        log("freeing the old drops failed: " .. tostring(why))
     end
     for _, player in ipairs(GetPlayersInWorld() or {}) do
         serve(player)

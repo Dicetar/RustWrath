@@ -183,10 +183,11 @@ fn lfr_player_info(player: Option<&super::model::WrathLfrPlayer>) -> Vec<Value> 
 /// - `"merchant"`, 1-based row: a vendor row.
 /// - `"macro"`, 1-based macro index: `GetMacroIndexByID(id) + 1`.
 ///
+/// A guild vault's item answers as an `"item"` and its coins as `"guildbankmoney"`, copper.
+///
 /// An empty cursor returns nothing, which is what `local type = GetCursorInfo()` tests. The
-/// reference's companion (`"companion"`, slot, `"CRITTER"`/`"MOUNT"`) and guild-bank
-/// (`"guildbankmoney"`) arms have no host state here: benilla keeps no companion or guild-bank
-/// collection, and neither can reach the cursor. The equipment-set arm answers `"equipmentset"` and
+/// reference's companion arm (`"companion"`, slot, `"CRITTER"`/`"MOUNT"`) has no host state here:
+/// no companion reaches the cursor. The equipment-set arm answers `"equipmentset"` and
 /// the held set's name (`GameUI_Scripts.cpp:2921-2931`).
 fn cursor_info(lua: &Lua) -> mlua::Result<MultiValue> {
     let model = lua.app_data_ref::<Model>().expect("model app_data");
@@ -252,6 +253,23 @@ fn cursor_info(lua: &Lua) -> mlua::Result<MultiValue> {
                 push(Value::String(lua.create_string("spell")?));
             } else {
                 push(Value::String(lua.create_string(book)?));
+            }
+        }
+        Some(CursorPayload::Merchant(row)) if row.vault().is_some() => {
+            if let Some(super::cursor::VaultHold::Coins(copper)) = row.vault() {
+                push(Value::String(lua.create_string("guildbankmoney")?));
+                push(Value::Number(f64::from(copper)));
+            } else if let Some(template) = model.item_templates.get(&row.item_id) {
+                // A virtual item's link is its template's, as an item off the bar's is.
+                let link = super::item_stats::item_link_for_target(
+                    model.target,
+                    row.item_id,
+                    &template.name,
+                    template.quality,
+                );
+                push(Value::String(lua.create_string("item")?));
+                push(Value::Number(f64::from(row.item_id)));
+                push(Value::String(lua.create_string(&link)?));
             }
         }
         Some(CursorPayload::Merchant(row)) => {

@@ -109,6 +109,7 @@ mod widget_surface;
 mod world_press_hook;
 mod worldframe;
 mod worldmap;
+mod wrath_guild_vault;
 mod wrath_stock_natives;
 mod wrath_stock_verbs;
 

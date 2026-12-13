@@ -820,7 +820,7 @@ pub(crate) fn open_merchant(world: &mut World, vendor: u64, items: Vec<VendorIte
 pub(crate) fn close_tail(script: &mut UiScript) {
     if matches!(
         script.held_cursor().payload(),
-        Some(benilla_ui::script::CursorPayload::Merchant(_))
+        Some(benilla_ui::script::CursorPayload::Merchant(row)) if row.vault().is_none()
     ) {
         script.clear_cursor_payload();
     }

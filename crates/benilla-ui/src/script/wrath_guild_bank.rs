@@ -3,7 +3,10 @@ use mlua::{IntoLuaMulti, Lua, MultiValue, Value};
 
 use super::{
     binding_abi::{self, flag},
-    host, Model, UiScript, WrathScopedCommand,
+    cursor::{self, CursorItem, CursorMerchantItem, CursorPayload, VaultHold},
+    host,
+    tick::verb,
+    Model, UiScript, WrathScopedCommand,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +102,98 @@ pub struct BankItemReading {
     pub link: String,
 }
 
+/// One rank's bank rights as the roster carries them (12340 `GuildRankInfo`): what the guild
+/// control window reads, edits and saves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RankBankRights {
+    /// Copper a day; -1 is the leader's, without limit.
+    pub money: i32,
+    /// Per tab, the view (1), deposit (2) and edit-text (4) bits.
+    pub rights: [u32; 6],
+    /// Per tab, the stacks a day; -1 is without limit.
+    pub stacks: [i32; 6],
+}
+
+/// `CGGuildInfo::m_rankInfo`'s bank half, and the four rank flags past the donor's thirteen as
+/// `GuildControlSetRankFlag` staged them. App data of its own, beside the model, so a live patch
+/// adds it at the next `/reload`.
+#[derive(Default)]
+struct RankStore {
+    /// The roster's count the rows came with, 0 before the first.
+    revision: u64,
+    ranks: Vec<RankBankRights>,
+    staged: [Option<bool>; 4],
+}
+
+/// The rank flags 14 to 17 of 12340's `s_guildRankFlags`: the leader's standing, bank repair,
+/// withdrawing gold and guild events. The stock window shows the last three.
+pub(super) const WRATH_RANK_BITS: [u32; 4] = [0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000];
+
+/// The selected rank's row, 0-based, when the roster has named it.
+fn selected_rank(lua: &Lua) -> Option<usize> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    (model.guild_cells.rank_control.rank as usize).checked_sub(1)
+}
+
+/// The selected rank's bank rights, `None` with no rank selected or before its roster.
+pub(super) fn selected_rights(lua: &Lua) -> Option<RankBankRights> {
+    let rank = selected_rank(lua)?;
+    lua.app_data_ref::<RankStore>()?.ranks.get(rank).copied()
+}
+
+/// Write the selected rank's record, as the setters do: the window's save sends it, and the next
+/// roster overwrites it.
+fn edit_rights(lua: &Lua, edit: impl FnOnce(&mut RankBankRights)) {
+    let Some(rank) = selected_rank(lua) else {
+        return;
+    };
+    if let Some(mut store) = lua.app_data_mut::<RankStore>() {
+        if let Some(row) = store.ranks.get_mut(rank) {
+            edit(row);
+        }
+    }
+}
+
+/// The staged value of flag `14 + index`; `None` while untouched since the rank was loaded.
+pub(super) fn staged_flag(lua: &Lua, index: usize) -> Option<bool> {
+    lua.app_data_ref::<RankStore>()?
+        .staged
+        .get(index)
+        .copied()?
+}
+
+/// Stage flag `14 + index`.
+pub(super) fn stage_flag(lua: &Lua, index: usize, on: bool) {
+    if let Some(mut store) = lua.app_data_mut::<RankStore>() {
+        if let Some(slot) = store.staged.get_mut(index) {
+            *slot = Some(on);
+        }
+    }
+}
+
+/// Loading a rank drops what was staged for the last one.
+pub(super) fn unstage_flags(lua: &Lua) {
+    if let Some(mut store) = lua.app_data_mut::<RankStore>() {
+        store.staged = [None; 4];
+    }
+}
+
 impl UiScript {
+    /// The roster the rank rights held here came with; 0 for none.
+    pub fn rank_bank_revision(&self) -> u64 {
+        self.lua
+            .app_data_ref::<RankStore>()
+            .map_or(0, |store| store.revision)
+    }
+
+    /// Seat a roster's rank rights, over whatever the window had written.
+    pub fn set_rank_bank_rights(&mut self, revision: u64, ranks: Vec<RankBankRights>) {
+        if let Some(mut store) = self.lua.app_data_mut::<RankStore>() {
+            store.revision = revision;
+            store.ranks = ranks;
+        }
+    }
+
     pub fn set_guild_bank(&mut self, snapshot: BankSnapshot) {
         let mut m = self.model_mut();
         let now = m.now;
@@ -180,6 +274,7 @@ fn send(lua: &Lua, action: impl FnOnce(u64) -> BankAction) {
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(RankStore::default());
     let g = lua.globals();
     g.set(
         "GetNumGuildBankTabs",
@@ -262,17 +357,22 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     g.set(
         "GetGuildBankTabPermissions",
-        lua.create_function(|lua, tab: i32| {
-            let m = lua.app_data_ref::<Model>().expect("model");
-            let selected = m.guild_cells.rank_control.rank.checked_sub(1);
-            let (rights, stacks) = if m
-                .guild_bank
-                .permissions
-                .is_some_and(|p| Some(p.rank) == selected)
-            {
-                row(&m.guild_bank, tab)
-            } else {
-                (0, 0)
+        lua.create_function(|lua, tab: Value| {
+            let tab = binding_abi::number_arg(lua, tab, "Usage: GetGuildBankTabPermissions(tab)")?;
+            let (rights, stacks) = match (selected_rights(lua), index(tab, 6)) {
+                (Some(rank), Some(tab)) => {
+                    let tab = usize::from(tab);
+                    (rank.rights[tab] as i32, rank.stacks[tab])
+                }
+                // Before the roster, the player's own rank is known from its permissions.
+                _ => {
+                    let m = lua.app_data_ref::<Model>().expect("model");
+                    let selected = m.guild_cells.rank_control.rank.checked_sub(1);
+                    match m.guild_bank.permissions {
+                        Some(own) if Some(own.rank) == selected => row(&m.guild_bank, tab),
+                        _ => (0, 0),
+                    }
+                }
             };
             Ok((
                 flag(rights & 1 != 0),
@@ -362,7 +462,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .as_ref()
                 .filter(|r| r.icon.is_some())
                 .map_or(0, |r| r.count);
-            Ok((reading.and_then(|r| r.icon), count, Value::Nil))
+            // The seat's lock is the cursor's hold on it.
+            let held = match held_item(lua) {
+                Some(held) => Some((held.tab, held.slot)) == index(tab, 6).zip(index(slot, 98)),
+                None => false,
+            };
+            Ok((reading.and_then(|r| r.icon), count, flag(held)))
         })?,
     )?;
     g.set(
@@ -669,6 +774,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 const CMSG_GUILD_BANK_SWAP_ITEMS: u16 = 0x3E9;
 const CMSG_GUILD_BANK_BUY_TAB: u16 = 0x3EA;
+const CMSG_GUILD_BANK_UPDATE_TAB: u16 = 0x3EB;
 const CMSG_GUILD_BANK_DEPOSIT_MONEY: u16 = 0x3EC;
 const CMSG_GUILD_BANK_WITHDRAW_MONEY: u16 = 0x3ED;
 
@@ -677,9 +783,509 @@ const TAB_COSTS: [u64; 6] = [
     1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000,
 ];
 
+/// The server's "any seat": a right-click deposit names no seat of the tab.
+const ANY_SEAT: u8 = 0xFF;
+/// The tab right to put items in.
+const DEPOSIT: i32 = 2;
+
+/// A vault item on the cursor.
+#[derive(Clone, Copy)]
+struct HeldItem {
+    tab: u8,
+    slot: u8,
+    /// How many of it, 0 for the whole stack.
+    split: u32,
+    item_id: u32,
+}
+
+fn held_item(lua: &Lua) -> Option<HeldItem> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let Some(CursorPayload::Merchant(held)) = &model.cursor else {
+        return None;
+    };
+    match held.vault()? {
+        VaultHold::Item { tab, slot, split } => Some(HeldItem {
+            tab,
+            slot,
+            split,
+            item_id: held.item_id,
+        }),
+        VaultHold::Coins(_) => None,
+    }
+}
+
+/// What a 0-based seat holds: the entry, the stack and the icon.
+fn seat(lua: &Lua, tab: u8, slot: u8) -> Option<(u32, u32, Option<String>)> {
+    let reading = host::with_host(lua, |h| h.guild_bank_item(tab, slot)).flatten()?;
+    let id = super::item_stats::wrath_link_id(&reading.link)?;
+    Some((id, reading.count.max(0) as u32, reading.icon))
+}
+
+/// The entry's stack size, 0 for one that does not stack; `None` while its record is not known.
+fn stack_size(lua: &Lua, item_id: u32) -> Option<u32> {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    model.item_templates.get(&item_id).map(|t| t.stackable)
+}
+
+/// The count a move carries, 0 for the whole stack: a split onto an empty seat is itself, and one
+/// onto the same item fills what room its stack has. Anything else trades places whole.
+fn moved(stackable: u32, item_id: u32, split: u32, stack: u32, dest: Option<(u32, u32)>) -> u32 {
+    match dest {
+        _ if stackable == 0 => 0,
+        None => split,
+        Some((id, held)) if id == item_id => {
+            let carried = if split != 0 { split } else { stack };
+            carried.min(stackable.saturating_sub(held))
+        }
+        Some(_) => 0,
+    }
+}
+
+fn banker(lua: &Lua) -> Option<u64> {
+    lua.app_data_ref::<Model>()
+        .expect("model")
+        .guild_bank
+        .banker
+}
+
+/// Whether the player's rank may put items in the 0-based tab. A vault whose rights have not
+/// answered yet leaves the refusal to the server.
+fn may_deposit(lua: &Lua, tab: u8) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let bank = &model.guild_bank;
+    bank.permissions.is_none() || row(bank, i32::from(tab) + 1).0 & DEPOSIT != 0
+}
+
+/// Whether the player's rank has any withdrawals from the 0-based tab, as [`may_deposit`].
+fn may_withdraw(lua: &Lua, tab: u8) -> bool {
+    let model = lua.app_data_ref::<Model>().expect("model");
+    let bank = &model.guild_bank;
+    bank.permissions.is_none() || row(bank, i32::from(tab) + 1).1 != 0
+}
+
+/// The player's own pack and slot bytes of a Lua bag seat (`CGPlayer_C::GetPackAndSlot`): the
+/// backpack, the bank, the keyring and the doll are the player's own array, pack 255; a bag is the
+/// array seat it sits in.
+fn pack_and_slot(bag: i64, slot: u32) -> Option<(u8, u8)> {
+    const PLAYER: u8 = 0xFF;
+    let seat = u8::try_from(slot.checked_sub(1)?).ok()?;
+    match bag {
+        0 if seat < 16 => Some((PLAYER, 23 + seat)),
+        1..=4 if seat < 36 => Some((18 + bag as u8, seat)),
+        super::char_stats::BANK_CONTAINER if seat < 28 => Some((PLAYER, 39 + seat)),
+        5..=11 if seat < 36 => Some((62 + bag as u8, seat)),
+        super::char_stats::KEYRING_CONTAINER if seat < 32 => Some((PLAYER, 86 + seat)),
+        cursor::EQUIPMENT_BAG => Some((PLAYER, seat)),
+        _ => None,
+    }
+}
+
+/// `CGGuildBankInfo::SwapItems`' refusals of an item of ours, in its order.
+fn deposit_refusal(model: &Model, item: &CursorItem) -> Option<&'static str> {
+    let (bound, flags, duration) = if item.bag == cursor::EQUIPMENT_BAG {
+        let s = model
+            .player_slot_object(item.slot as usize)
+            .filter(|s| s.guid == item.guid)?;
+        (s.already_bound, s.flags, s.field_duration)
+    } else {
+        let s = model
+            .bag_slot(item.bag, item.slot)
+            .filter(|s| s.guid == item.guid)?;
+        (s.already_bound, s.flags, s.field_duration)
+    };
+    let record = model.item_templates.get(&item.item_id)?;
+    /// `BIND_QUEST_ITEM`.
+    const QUEST_BONDING: u32 = 4;
+    /// `ITEM_FLAG_CONJURED`.
+    const CONJURED: u32 = 0x2;
+    /// `ITEM_DFLAG_WRAPPED`, of the item itself.
+    const WRAPPED: u32 = 0x8;
+    if bound {
+        return Some(if record.bonding == QUEST_BONDING {
+            "ERR_GUILD_BANK_QUEST_ITEM"
+        } else {
+            "ERR_GUILD_BANK_BOUND_ITEM"
+        });
+    }
+    if record.flags & CONJURED != 0 || duration != 0 || record.area != 0 || record.map != 0 {
+        return Some("ERR_GUILD_BANK_CONJURED_ITEM");
+    }
+    if flags & WRAPPED != 0 {
+        return Some("ERR_GUILD_BANK_WRAPPED_ITEM");
+    }
+    (item.bag == cursor::EQUIPMENT_BAG && item.slot <= 23).then_some("ERR_GUILD_BANK_EQUIPPED_ITEM")
+}
+
+/// A send's end: `ClearCursor(1,1)`, then the slots repaint.
+fn finish_move(lua: &Lua) {
+    verb(lua, cursor::clear_cursor);
+    verb(lua, |model| {
+        model.raise("GUILDBANKBAGSLOTS_CHANGED", Vec::new());
+    });
+}
+
+/// `CGGuildBankInfo::SwapItems` (`0x5A50C0`): an item of ours into a seat, or into any seat of the
+/// tab. The item's record must be known.
+fn deposit(lua: &Lua, item: &CursorItem, tab: u8, slot: u8) -> mlua::Result<()> {
+    let (Some(banker), Some(stackable)) = (banker(lua), stack_size(lua, item.item_id)) else {
+        return Ok(());
+    };
+    let (refusal, stack) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        let whole = CursorItem {
+            count: None,
+            ..item.clone()
+        };
+        (
+            deposit_refusal(&model, item),
+            cursor::held_count(&model, &whole),
+        )
+    };
+    if let Some(key) = refusal {
+        return super::calls::display_error(lua, key);
+    }
+    if !may_deposit(lua, tab) {
+        return super::calls::display_error(lua, "ERR_GUILD_PERMISSIONS");
+    }
+    let Some((pack, pack_slot)) = pack_and_slot(item.bag, item.slot) else {
+        return Ok(());
+    };
+    let dest = (slot != ANY_SEAT)
+        .then(|| seat(lua, tab, slot))
+        .flatten()
+        .map(|(id, count, _)| (id, count));
+    let split = item.count.unwrap_or(0);
+    let count = moved(stackable, item.item_id, split, stack, dest);
+    let mut body = banker.to_le_bytes().to_vec();
+    body.extend([0, tab, slot]);
+    body.extend(dest.map_or(0, |(id, _)| id).to_le_bytes());
+    body.extend([0, pack, pack_slot, 0]);
+    body.extend(count.to_le_bytes());
+    super::wrath_outbox::send(lua, CMSG_GUILD_BANK_SWAP_ITEMS, body);
+    finish_move(lua);
+    Ok(())
+}
+
+/// `CGGuildBankInfo::SwapBankItems` (`0x5A5410`): the held vault item onto another seat.
+/// Deviation: its own seat puts it back with no message, where 12340 sends a move onto itself,
+/// which the server drops.
+fn move_within(lua: &Lua, held: HeldItem, tab: u8, slot: u8) -> mlua::Result<()> {
+    let Some(banker) = banker(lua) else {
+        return Ok(());
+    };
+    if (held.tab, held.slot) == (tab, slot) {
+        verb(lua, cursor::clear_cursor);
+        return Ok(());
+    }
+    if !may_deposit(lua, tab) {
+        return super::calls::display_error(lua, "ERR_GUILD_PERMISSIONS");
+    }
+    let dest = seat(lua, tab, slot).map(|(id, count, _)| (id, count));
+    let stackable = stack_size(lua, held.item_id).unwrap_or(0);
+    if stackable == 0 && dest.is_some_and(|(id, _)| id == held.item_id) {
+        verb(lua, cursor::clear_cursor);
+        return Ok(());
+    }
+    let refused = !may_withdraw(lua, held.tab) || (dest.is_some() && !may_withdraw(lua, tab));
+    if held.tab != tab && refused {
+        return super::calls::display_error(lua, "ERR_GUILD_PERMISSIONS");
+    }
+    let stack = seat(lua, held.tab, held.slot).map_or(0, |(_, count, _)| count);
+    let count = moved(stackable, held.item_id, held.split, stack, dest);
+    let mut body = banker.to_le_bytes().to_vec();
+    body.extend([1, tab, slot]);
+    body.extend(dest.map_or(0, |(id, _)| id).to_le_bytes());
+    body.extend([held.tab, held.slot]);
+    body.extend(held.item_id.to_le_bytes());
+    body.push(0);
+    body.extend(count.to_le_bytes());
+    super::wrath_outbox::send(lua, CMSG_GUILD_BANK_SWAP_ITEMS, body);
+    finish_move(lua);
+    Ok(())
+}
+
+/// The bag click with a vault item held (12340 `PickupContainerItem`'s virtual-item arm): it goes
+/// into that bag seat. Whether the click was the vault's.
+pub(super) fn withdraw_held(lua: &Lua, bag: i64, slot: u32) -> mlua::Result<bool> {
+    let Some(held) = held_item(lua) else {
+        return Ok(false);
+    };
+    let dest = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        model
+            .bag_slot(bag, slot)
+            .filter(|s| s.item_id != 0)
+            .map(|s| (s.item_id, s.count))
+    };
+    let (Some(banker), Some((pack, pack_slot))) = (banker(lua), pack_and_slot(bag, slot)) else {
+        return Ok(true);
+    };
+    let stackable = stack_size(lua, held.item_id).unwrap_or(0);
+    if stackable == 0 && dest.is_some_and(|(id, _)| id == held.item_id) {
+        verb(lua, cursor::clear_cursor);
+        return Ok(true);
+    }
+    if !may_withdraw(lua, held.tab) {
+        super::calls::display_error(lua, "ERR_GUILD_PERMISSIONS")?;
+        return Ok(true);
+    }
+    let stack = seat(lua, held.tab, held.slot).map_or(0, |(_, count, _)| count);
+    let count = moved(stackable, held.item_id, held.split, stack, dest);
+    let mut body = banker.to_le_bytes().to_vec();
+    body.extend([0, held.tab, held.slot]);
+    body.extend(held.item_id.to_le_bytes());
+    body.extend([0, pack, pack_slot, 1]);
+    body.extend(count.to_le_bytes());
+    super::wrath_outbox::send(lua, CMSG_GUILD_BANK_SWAP_ITEMS, body);
+    verb(lua, cursor::clear_cursor);
+    Ok(true)
+}
+
+/// A bag item used with the vault open (12340 `CGGuildBankInfo::AutoStoreItem`, `0x5A56B0`): it
+/// goes into the shown tab, behind a personal bank or a vendor. Whether the use was the vault's.
+pub(super) fn store_used(lua: &Lua, bag: i64, slot: u32) -> mlua::Result<bool> {
+    let (item, tab) = {
+        let model = lua.app_data_ref::<Model>().expect("model");
+        let vault = model.guild_bank.banker.is_some()
+            && model.bank.is_none()
+            && model.merchant.is_none()
+            && !model.repair_mode;
+        // The bags and the keyring; a bank bag's item is the personal bank's.
+        let ours = bag <= 4 && bag != super::char_stats::BANK_CONTAINER;
+        let item = model
+            .bag_slot(bag, slot)
+            .filter(|s| vault && ours && s.item_id != 0 && !cursor::item_locked(&model, s.guid))
+            .map(|s| s.cursor_item(bag, slot));
+        (item, model.guild_bank_tab)
+    };
+    let (Some(item), Ok(tab)) = (item, u8::try_from(tab)) else {
+        return Ok(false);
+    };
+    deposit(lua, &item, tab, ANY_SEAT)?;
+    Ok(true)
+}
+
+/// Put a seat's item on the cursor, whole or `split` of it: the setter's clear, its
+/// `CURSOR_UPDATE`, then the seat's lock. An armed spell's targeting ends first.
+fn grab(lua: &Lua, tab: u8, slot: u8, split: u32) -> mlua::Result<()> {
+    let Some((item_id, _, icon)) = seat(lua, tab, slot) else {
+        return Ok(());
+    };
+    let targeting = lua.app_data_ref::<Model>().expect("model").spell_targeting;
+    if targeting {
+        super::calls::submit(lua, super::ScriptCall::SpellStopTargeting)?;
+    }
+    cursor::set_cursor(lua, true, |_| {
+        Some(CursorPayload::Merchant(CursorMerchantItem::vault_item(
+            (tab, slot),
+            split,
+            item_id,
+            icon,
+        )))
+    });
+    Ok(())
+}
+
+/// `ScrubString`: no pipes, one line, at most `most` characters.
+pub(super) fn scrubbed(text: &str, most: usize) -> String {
+    text.split(['\r', '\n', '\0'])
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| *c != '|')
+        .take(most)
+        .collect()
+}
+
+/// `CMSG_GUILD_RANK`'s body (12340 `GuildControlSaveRank`, `0x5CB170`): the rank, its rights and
+/// name, then the bank rights whole, since the server stores every one it reads.
+pub(super) fn rank_body(rank: u32, rights: u32, name: &str, bank: &RankBankRights) -> Vec<u8> {
+    let mut body = rank.to_le_bytes().to_vec();
+    body.extend(rights.to_le_bytes());
+    body.extend(name.as_bytes());
+    body.push(0);
+    body.extend(bank.money.to_le_bytes());
+    for (rights, stacks) in bank.rights.iter().zip(bank.stacks) {
+        body.extend(rights.to_le_bytes());
+        body.extend(stacks.to_le_bytes());
+    }
+    body
+}
+
+/// Moving the vault's items, and the rank and tab editing (`GuildBankFrame_Scripts.cpp`,
+/// `GuildInfo_Scripts.cpp`).
+fn install_moves(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // PickupGuildBankItem(tab, slot) (`0x5A6200`): what is held goes into the seat, else the
+    // seat's item goes on the cursor.
+    g.set(
+        "PickupGuildBankItem",
+        lua.create_function(|lua, (tab, slot): (Value, Value)| {
+            const USAGE: &str = "Usage: PickupGuildBankItem(tab, slot)";
+            let tab = index(binding_abi::number_arg(lua, tab, USAGE)?, 6);
+            let slot = index(binding_abi::number_arg(lua, slot, USAGE)?, 98);
+            let (Some(tab), Some(slot)) = (tab, slot) else {
+                return Ok(());
+            };
+            let ours = match &lua.app_data_ref::<Model>().expect("model").cursor {
+                Some(CursorPayload::Item(item)) => Some(item.clone()),
+                _ => None,
+            };
+            if let Some(item) = ours {
+                return deposit(lua, &item, tab, slot);
+            }
+            match held_item(lua) {
+                Some(held) => move_within(lua, held, tab, slot),
+                None => grab(lua, tab, slot, 0),
+            }
+        })?,
+    )?;
+    // SplitGuildBankItem(tab, slot, amount) (`0x5A6600`).
+    g.set(
+        "SplitGuildBankItem",
+        lua.create_function(|lua, (tab, slot, amount): (Value, Value, Value)| {
+            const USAGE: &str = "Usage: SplitGuildBankItem(tab, slot, amount)";
+            let tab = index(binding_abi::number_arg(lua, tab, USAGE)?, 6);
+            let slot = index(binding_abi::number_arg(lua, slot, USAGE)?, 98);
+            let amount = binding_abi::number_arg(lua, amount, USAGE)?;
+            let (Some(tab), Some(slot)) = (tab, slot) else {
+                return Ok(());
+            };
+            if !lua.app_data_ref::<Model>().expect("model").player_control
+                || held_item(lua).is_some_and(|held| (held.tab, held.slot) == (tab, slot))
+            {
+                return Ok(());
+            }
+            let Some((item_id, stack, _)) = seat(lua, tab, slot) else {
+                return Ok(());
+            };
+            let most = stack_size(lua, item_id).unwrap_or(0).min(stack);
+            match u32::try_from(amount) {
+                // All of it is the plain pickup, as a bag's split is.
+                Ok(n) if n == stack => grab(lua, tab, slot, 0),
+                Ok(n) if (1..=most).contains(&n) => grab(lua, tab, slot, n),
+                _ => Ok(()),
+            }
+        })?,
+    )?;
+    // PickupGuildBankMoney(amount): the vault's coins on the cursor, nothing sent until they land.
+    g.set(
+        "PickupGuildBankMoney",
+        lua.create_function(|lua, amount: Value| {
+            let amount =
+                binding_abi::index_arg32(lua, amount, "Usage: PickupGuildBankMoney(amount)")?;
+            let allowed = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                model.player_control && amount != 0 && u64::from(amount) <= model.guild_bank.money
+            };
+            if allowed {
+                cursor::set_cursor(lua, true, |_| {
+                    Some(CursorPayload::Merchant(CursorMerchantItem::vault_coins(
+                        amount,
+                    )))
+                });
+            }
+            Ok(())
+        })?,
+    )?;
+    // SetGuildBankTabInfo(tab, name, iconIndex) (`0x5A6A00`): the icon is the popup's, its file
+    // name alone. An empty name is refused here, as the server drops it.
+    g.set(
+        "SetGuildBankTabInfo",
+        lua.create_function(|lua, (tab, name, icon): (Value, Value, Value)| {
+            const USAGE: &str = "Usage: SetGuildBankTabInfo(tab, name, iconIndex)";
+            let tab = index(binding_abi::number_arg(lua, tab, USAGE)?, 6);
+            let name = binding_abi::text_arg(lua, Some(name))?
+                .ok_or_else(|| mlua::Error::runtime(USAGE))?;
+            let icon = binding_abi::index_arg32(lua, icon, USAGE)?;
+            let name = scrubbed(&name, 15);
+            let tabs = lua
+                .app_data_ref::<Model>()
+                .expect("model")
+                .guild_bank
+                .tabs
+                .len();
+            let (Some(banker), Some(tab), Some(icon)) =
+                (banker(lua), tab, super::macros::item_icon(lua, icon))
+            else {
+                return Ok(());
+            };
+            if name.trim().is_empty() || usize::from(tab) >= tabs {
+                return Ok(());
+            }
+            let icon = icon.rsplit('\\').next().unwrap_or_default();
+            let mut body = banker.to_le_bytes().to_vec();
+            body.push(tab);
+            for text in [name.as_str(), icon] {
+                body.extend(text.as_bytes());
+                body.push(0);
+            }
+            super::wrath_outbox::send(lua, CMSG_GUILD_BANK_UPDATE_TAB, body);
+            Ok(())
+        })?,
+    )?;
+    // SetGuildBankWithdrawLimit(gold) (`0x5CB6A0`) and GetGuildBankWithdrawLimit() (`0x5CB700`).
+    // The record stays copper here, where 12340 leaves gold in it until the next roster.
+    g.set(
+        "SetGuildBankWithdrawLimit",
+        lua.create_function(|lua, gold: Value| {
+            const USAGE: &str = "Usage: Script_SetGuildBankWithdrawLimit(amount)";
+            let gold = binding_abi::number_arg(lua, gold, USAGE)?;
+            let money = gold.max(0).saturating_mul(10_000);
+            edit_rights(lua, |rank| rank.money = money);
+            Ok(())
+        })?,
+    )?;
+    g.set(
+        "GetGuildBankWithdrawLimit",
+        lua.create_function(|lua, ()| {
+            let money = selected_rights(lua).map_or(0, |rank| rank.money);
+            Ok(if money < 0 { money } else { money / 10_000 })
+        })?,
+    )?;
+    // SetGuildBankTabWithdraw(tab, stacks) (`0x5CB760`): at most 100000 a day.
+    g.set(
+        "SetGuildBankTabWithdraw",
+        lua.create_function(|lua, (tab, stacks): (Value, Value)| {
+            const USAGE: &str = "Usage: SetGuildBankTabWithdraw(tab, amount)";
+            let tab = index(binding_abi::number_arg(lua, tab, USAGE)?, 6);
+            let stacks = binding_abi::index_arg32(lua, stacks, USAGE)?.min(100_000);
+            if let Some(tab) = tab {
+                edit_rights(lua, |rank| rank.stacks[usize::from(tab)] = stacks as i32);
+            }
+            Ok(())
+        })?,
+    )?;
+    // SetGuildBankTabPermissions(tab, index, enabled) (`0x5CB470`): view, deposit, edit text.
+    g.set(
+        "SetGuildBankTabPermissions",
+        lua.create_function(
+            |lua, (tab, right, enabled): (Value, Value, Option<Value>)| {
+                const USAGE: &str = "Usage: SetGuildTabPermissions(tab, index, enabled)";
+                let tab = index(binding_abi::number_arg(lua, tab, USAGE)?, 6);
+                let right = index(binding_abi::number_arg(lua, right, USAGE)?, 3);
+                let enabled = binding_abi::bool_or_default(enabled.as_ref(), false);
+                if let (Some(tab), Some(right)) = (tab, right) {
+                    edit_rights(lua, |rank| {
+                        let rights = &mut rank.rights[usize::from(tab)];
+                        if enabled {
+                            *rights |= 1 << right;
+                        } else {
+                            *rights &= !(1 << right);
+                        }
+                    });
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
 /// The vault's money, tab purchase and right-click withdrawal (`GuildBankFrame_Scripts.cpp`). Each
 /// is one message to the banker whose window is open; the server's list answers it.
 pub(super) fn install_verbs(lua: &Lua) -> mlua::Result<()> {
+    install_moves(lua)?;
     let g = lua.globals();
     // DepositGuildBankMoney(copper) (`0x5A5E20`), WithdrawGuildBankMoney(copper) (`0x5A5EF0`).
     for (name, usage, opcode) in [
@@ -758,6 +1364,9 @@ pub(super) fn install_verbs(lua: &Lua) -> mlua::Result<()> {
             let Some(item_id) = super::item_stats::wrath_link_id(&item.link) else {
                 return Ok(());
             };
+            if !may_withdraw(lua, tab) {
+                return super::calls::display_error(lua, "ERR_GUILD_PERMISSIONS");
+            }
             let mut body = banker.to_le_bytes().to_vec();
             body.extend([0, tab, slot]);
             body.extend(item_id.to_le_bytes());
@@ -766,6 +1375,7 @@ pub(super) fn install_verbs(lua: &Lua) -> mlua::Result<()> {
             body.push(1);
             body.extend(0u32.to_le_bytes());
             super::wrath_outbox::send(lua, CMSG_GUILD_BANK_SWAP_ITEMS, body);
+            finish_move(lua);
             Ok(())
         })?,
     )?;

@@ -210,19 +210,6 @@ const LEFT_OUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "Moving guild bank items and editing rank and tab rights: the cursor carries no guild bank item yet. A feature of its own.",
-        &[
-            "GetGuildBankWithdrawLimit",
-            "PickupGuildBankItem",
-            "PickupGuildBankMoney",
-            "SetGuildBankTabInfo",
-            "SetGuildBankTabPermissions",
-            "SetGuildBankTabWithdraw",
-            "SetGuildBankWithdrawLimit",
-            "SplitGuildBankItem",
-        ],
-    ),
-    (
         "The channel window's member list. The channel roster is not kept.",
         &[
             "CollapseChannelHeader",
