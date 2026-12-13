@@ -136,6 +136,11 @@ In the client and the kits, which **need a client build and a kit import togethe
 - Check 1: Flame Slash and Flaming Strike spray fire first, the lunge cut is the second press; Troll's
   Roar roars first, the slam is the second press.
 - Check 11: an Ash that the game lets be cancelled can be.
+- Check 10: the roars shout, in a man's or a woman's voice after the character (`bake.py` reads
+  `vcmain.bnk`; the voices' names are in `WwiseValueToStrParam_Switch_PlayerVoiceType`). Baked into the
+  effects folder; the client part hot-patches. The other cues are silent in the game too: the attack
+  grunt `c100008600` is empty for every voice, `c103463100` (Gravitas) is in no bank, `c100050300` is
+  a silence.
 
 Checked: both Lua tests pass; the extract ran over the whole game and all 94 kits import from it with
 the previous importer, which skips only the third pieces it has no name for. **Not checked: the Rust is
@@ -143,10 +148,6 @@ not compiled and its tests are not run; nothing was seen in game.**
 
 Still open:
 
-- Check 10, the shouts. The voice bank picks by the switch `PlayerVoice` (group 47937584), whose 81
-  values are bare hashes: which are men and which are women is unknown, so none is baked. Only the
-  roars are lost (`c100008300`, 22 cues): the attack grunt `c100008600` is empty for all 81 voices.
-  Gravitas's `c103463100` is in none of the banks read.
 - Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch), unseen in
   game; distortion and radial blur (44 Ashes) are still not drawn.
 - The other poses of Wild Strikes' and the stances' finishers, Stamp's own first half, Raptor's dodge.

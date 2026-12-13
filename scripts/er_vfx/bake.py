@@ -100,6 +100,11 @@ EFFECT_BANKS = [
     "/sfx/sfxbnd_commoneffects_dlc02.ffxbnd.dcx",
 ]
 SOUND_BANKS = ["/enus/cs_main.bnk", "/cs_smain.bnk"]
+# The character's shouts: the bank, the switch that picks the voice, and the voice of each sex,
+# its row of WwiseValueToStrParam_Switch_PlayerVoiceType. Baked as `<event>.m` and `<event>.f`.
+VOICE_BANK = "/enus/vcmain.bnk"
+VOICE_SWITCH = "PlayerVoice"
+VOICES = {"m": "_02_PC_Male_Mature_Neutral", "f": "_12_PC_Female_Mature_Neutral"}
 PLAYER_MODEL = "/chr/c0000.chrbnd.dcx"
 
 # FXR action types (design spec 1.5).
@@ -762,9 +767,23 @@ def bake_sounds(names, out_dir):
         p = game_file(path)
         if p is not None:
             banks.append(wwise.Bank(p.read_bytes()))
+    p = game_file(VOICE_BANK)
+    voice = wwise.Bank(p.read_bytes()) if p is not None else None
     lines, missing = [], set()
     media_needed = {}
     for name in sorted(names):
+        spoken = []
+        for sex, who in VOICES.items() if voice is not None else ():
+            switches = {wwise.fnv1(VOICE_SWITCH): wwise.fnv1(who)}
+            tree = voice.event_tree("Play_" + name, switches)
+            if tree is not None:
+                spoken.append(("%s.%s" % (name, sex), tree))
+        if spoken:
+            lines += spoken
+            for _, tree in spoken:
+                for mid in wwise.media_ids(tree):
+                    media_needed[mid] = None
+            continue
         tree = next((t for t in (b.event_tree("Play_" + name) for b in banks) if t), None)
         if tree is None:
             missing.add(name)
@@ -780,7 +799,7 @@ def bake_sounds(names, out_dir):
         if target.exists():
             have.add(mid)
             continue
-        data = next((b.media[mid] for b in banks if mid in b.media), None)
+        data = next((b.media[mid] for b in banks + [voice] if b is not None and mid in b.media), None)
         if data is None:
             for prefix in ("/wem", "/enus/wem"):
                 try:
