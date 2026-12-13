@@ -426,6 +426,23 @@ pub(crate) fn change_census(world: &mut World) {
     for (n, name) in parts.iter().take(150) {
         text += &format!("{n:>5} {name}\n");
     }
+    // Every archetype's components, one line each in the order they were made, entities first: which
+    // component to stop toggling is a question about the sets, not the counts.
+    let mut sets = String::new();
+    for archetype in world.archetypes().iter() {
+        sets += &format!("{}\t", archetype.len());
+        for &id in archetype.components() {
+            sets += &format!("{} ", id.index());
+        }
+        sets.push('\n');
+    }
+    for (id, name) in (0..world.components().len())
+        .map(ComponentId::new)
+        .filter_map(|id| Some((id, world.components().get_info(id)?.name())))
+    {
+        sets += &format!("#{}\t{name}\n", id.index());
+    }
+    let _ = std::fs::write(file.with_extension("sets.txt"), sets);
     let _ = std::fs::write(file, text);
     (*frames, *counts) = (0, HashMap::new());
 }
