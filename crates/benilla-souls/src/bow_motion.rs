@@ -316,7 +316,7 @@ pub(super) fn nock_arrow(
     else {
         return;
     };
-    // Every playable body has a bone for the arrow alone; a hand is not turned with it.
+    // Every playable body has a bone for the arrow alone; a hand is never turned with it.
     let child = |&parent: &i16| usize::try_from(parent) == Ok(bone);
     let other = |(&id, &(b, _)): (&u16, &(u16, Vec3))| id != ARROW_POINT && usize::from(b) == bone;
     if rig.parents.iter().any(child) || attach.points.iter().any(other) {
