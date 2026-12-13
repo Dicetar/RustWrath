@@ -215,6 +215,7 @@ mod wrath;
 mod wrath_field_map;
 mod wrath_native;
 mod wrath_outbox;
+mod wrath_sockets;
 mod wrath_translate;
 
 // A launcher stamps the build id at compile time and hands it to `benilla_client::run` or

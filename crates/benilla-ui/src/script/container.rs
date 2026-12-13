@@ -361,7 +361,7 @@ fn refund_slot(model: &Model, bag: i64, slot: u32, equipped: bool) -> Option<&Co
 /// `CGPlayer_C::GetPlayedTime()` (`0x6CF440`): the held total advanced by the `GetTime()`
 /// seconds since it was set (`m_playedTime + now - m_playedTimeBase`), 0 while no
 /// `SMSG_PLAYED_TIME` has arrived (`m_playedTime < 0` reads 0).
-fn played_time(model: &Model) -> i64 {
+pub(super) fn played_time(model: &Model) -> i64 {
     let elapsed = if model.wrath_played_total_at > 0.0 {
         (model.now - model.wrath_played_total_at).max(0.0) as i64
     } else {
@@ -372,7 +372,7 @@ fn played_time(model: &Model) -> i64 {
 
 /// The reference's `m_refundTimeLeft + 7200 - GetPlayedTime()`: the seconds of the two-hour
 /// refund window left. Zero or below is expired, which every getter answers with no values.
-fn refund_time_left(model: &Model, data: &super::model::WrathItemRefundData) -> i64 {
+pub(super) fn refund_time_left(model: &Model, data: &super::model::WrathItemRefundData) -> i64 {
     i64::from(data.refund_time_left) + 7200 - played_time(model)
 }
 
@@ -1293,10 +1293,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Integer(0),
                 ]))
             })?,
-        )?;
-        lua.globals().set(
-            "SocketContainerItem",
-            lua.create_function(|_, _: MultiValue| Ok(()))?,
         )?;
     }
 

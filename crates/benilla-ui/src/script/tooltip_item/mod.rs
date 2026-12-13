@@ -21,6 +21,7 @@ pub(in crate::script) mod build;
 mod compare;
 pub(in crate::script) mod names;
 pub(in crate::script) mod render;
+mod sockets;
 
 use build::{build_item, InFlight, ItemBuild};
 use names::quality_color_in_target;
@@ -600,21 +601,13 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // 3.3.5a socket probes. The guild-bank/socket item snapshots are not held by the VM, so the
-    // methods accept their arguments and leave the tooltip as it was; Pawn hooks
-    // `SetExistingSocketGem` and must not see a nil method. The donor surface does not grow.
     if lua
         .app_data_ref::<crate::script::Model>()
         .expect("model")
         .target
         == crate::script::UiTarget::Wrath335
     {
-        for name in ["SetSocketGem", "SetExistingSocketGem"] {
-            m.set(
-                name,
-                lua.create_function(|_, _args: mlua::MultiValue| Ok(()))?,
-            )?;
-        }
+        sockets::install_methods(lua, m)?;
     }
     // GameTooltip:SetInventoryItem(unit, slot [, nameOnly]) -> hasItem, hasCooldown, repairCost
     // (`0x532ee0`), three as `PaperDollFrame.lua:741` reads them; the arity is that consumer's,

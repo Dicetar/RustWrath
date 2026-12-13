@@ -74,6 +74,8 @@ pub use wrath_arena_team::{WrathArenaTeamMemberView, WrathArenaTeamNotice, Wrath
 mod wrath_aura;
 mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
+mod item_socketing;
+pub use item_socketing::{GemEnchant, GemKind, ItemSockets, OwnItemSockets};
 mod wrath_guild_bank;
 mod wrath_outbox;
 mod wrath_spell;
@@ -924,6 +926,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     net_stats::install(lua)?;
     if lua.app_data_ref::<Model>().expect("model").target == UiTarget::Wrath335 {
         wrath_outbox::install(lua);
+        item_socketing::install(lua)?;
         // `UnitCombatLog_C_Scripts.cpp`: the stock combat-log frame's filter and query surface.
         combat_log::install(lua)?;
         wrath_spell::install(lua)?;

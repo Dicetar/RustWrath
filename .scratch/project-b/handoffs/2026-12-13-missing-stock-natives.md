@@ -5,7 +5,7 @@ Verification: CI 49147937174: compiles; tests pass
 Owner: Claude (stock natives session), 2026-12-13
 Branch: fix/missing-stock-natives, landed on main
 Issue: none (follows 2026-12-13-micro-menu-issecurevariable.md)
-Next: play the paths under "Try in game"; the three features under "Left out" that are work of their own
+Next: play the paths under "Try in game"; the features under "Left out" that are work of their own
 Reference: wowdecomp-reference, pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a
 
 ## The check
@@ -17,8 +17,8 @@ with the first call's place. Only that list is committed
 
 The test `every_native_the_stock_interface_calls_is_defined_or_left_out_for_a_reason` builds the
 3.3.5a VM and looks every name up. A name that is neither defined nor on `LEFT_OUT` fails it, and so
-does a listed name that has become defined. 364 names were missing before this task, 262 are left
-out now.
+does a listed name that has become defined. 364 names were missing before this task and 262
+were left out after it; [the socketing window](2026-12-13-item-socketing.md) took 17 off since.
 
 Of the 229 names in the earlier note, four are Lua functions of the stock files and never were
 natives: AchievementFrameAchievements_ForceUpdate, ArenaEnemyBackground_SetOpacity,
@@ -162,16 +162,6 @@ CalendarEventSortInvites, CalendarEventTentative, CalendarGetHolidayInfo,
 CalendarGetMaxCreateDate, CalendarGetMinDate, CalendarGetRaidInfo, CalendarIsActionPending,
 CalendarMassInviteArenaTeam, CalendarMassInviteGuild, CalendarNewEvent,
 CalendarNewGuildAnnouncement, CalendarNewGuildEvent, CalendarRemoveEvent, CalendarUpdateEvent.
-
-### The gem socketing window, with the refund and bind-on-trade warnings it ends
-
-The gem socketing window, with the refund and bind-on-trade warnings it ends. A feature of its
-own.
-
-AcceptSockets, ClickSocketButton, CloseSocketInfo, EndBoundTradeable, EndRefund,
-GetContainerItemGems, GetExistingSocketInfo, GetExistingSocketLink, GetInventoryItemGems,
-GetNewSocketInfo, GetNewSocketLink, GetNumSockets, GetSocketItemBoundTradeable, GetSocketItemInfo,
-GetSocketItemRefundable, GetSocketTypes, SocketInventoryItem.
 
 ### Moving guild bank items and editing rank and tab rights
 

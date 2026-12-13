@@ -733,6 +733,9 @@ pub(super) fn feed_item_stats(
                 .collect()
         };
         for (id, view) in views {
+            if let Some(sockets) = crate::wrath_sockets::of(id) {
+                script.set_item_sockets(id, sockets);
+            }
             script.set_item_template(id, view);
         }
     })

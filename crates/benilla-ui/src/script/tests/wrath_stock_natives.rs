@@ -210,28 +210,6 @@ const LEFT_OUT: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "The gem socketing window, with the refund and bind-on-trade warnings it ends. A feature of its own.",
-        &[
-            "AcceptSockets",
-            "ClickSocketButton",
-            "CloseSocketInfo",
-            "EndBoundTradeable",
-            "EndRefund",
-            "GetContainerItemGems",
-            "GetExistingSocketInfo",
-            "GetExistingSocketLink",
-            "GetInventoryItemGems",
-            "GetNewSocketInfo",
-            "GetNewSocketLink",
-            "GetNumSockets",
-            "GetSocketItemBoundTradeable",
-            "GetSocketItemInfo",
-            "GetSocketItemRefundable",
-            "GetSocketTypes",
-            "SocketInventoryItem",
-        ],
-    ),
-    (
         "Moving guild bank items and editing rank and tab rights: the cursor carries no guild bank item yet. A feature of its own.",
         &[
             "GetGuildBankWithdrawLimit",

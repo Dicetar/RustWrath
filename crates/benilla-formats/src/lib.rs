@@ -59,6 +59,8 @@ pub use lfg_dungeons::{
     load_lfg_dungeon_expansions, load_lfg_dungeon_groups, load_lfg_dungeons, LfgDungeon,
     LfgDungeonExpansion, LfgDungeonGroup,
 };
+mod gems;
+pub use gems::{load_gem_tables, GemTables};
 mod vehicles;
 pub use vehicles::{vehicle_seat_skins, VehicleSeats};
 mod skill_tiers;

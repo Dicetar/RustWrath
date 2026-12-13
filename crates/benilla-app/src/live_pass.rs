@@ -59,6 +59,7 @@ pub(crate) fn add_passes(app: &mut App) {
 pub(crate) fn feed_pass(world: &mut World) {
     // First, so the frame after a patch has the tables again.
     live::share_tables(world);
+    live::run(world, crate::wrath_sockets::feed);
 }
 
 /// Before the player controller, in world.

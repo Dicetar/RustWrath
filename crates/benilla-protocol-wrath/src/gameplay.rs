@@ -5381,14 +5381,43 @@ fn read_creature(b: &[u8]) -> Result<ServerEvent> {
     })
 }
 
+/// The sockets of an item query's answer, beside the [`ItemInfo`] it decodes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemSocketInfo {
+    /// Each socket's colour bits: 1 meta, 2 red, 4 yellow, 8 blue; 0 for no socket.
+    pub colors: [u32; 3],
+    /// The `SpellItemEnchantment` id matching gems grant.
+    pub bonus: u32,
+    /// The `GemProperties` id of a gem, 0 for any other item.
+    pub gem_properties: u32,
+}
+
+/// The entry and sockets of a `SMSG_ITEM_QUERY_SINGLE_RESPONSE` body; `None` for an unknown item
+/// and for a body that ends before them.
+pub fn read_item_sockets(body: &[u8]) -> Option<(u32, ItemSocketInfo)> {
+    let (event, sockets) = read_item(body).ok()?;
+    match event {
+        ServerEvent::ItemInfo {
+            entry,
+            info: Some(_),
+        } => Some((entry, sockets?)),
+        _ => None,
+    }
+}
+
 fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
+    Ok(read_item(b)?.0)
+}
+
+fn read_item(b: &[u8]) -> Result<(ServerEvent, Option<ItemSocketInfo>)> {
     let mut r = Reader::new(b);
     let entry = r.u32()?;
     if entry & 0x8000_0000 != 0 {
-        return Ok(ServerEvent::ItemInfo {
+        let unknown = ServerEvent::ItemInfo {
             entry: entry & 0x7fff_ffff,
             info: None,
-        });
+        };
+        return Ok((unknown, None));
     }
     let class = r.u32()?;
     let subclass = r.u32()?;
@@ -5518,10 +5547,17 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
     let bag_family = r.u32()?;
     // Totem category, three socket pairs, socket bonus and gem properties precede this field.
     // Some captures contain only the prefix through bag family; keep absent fields unknown.
+    let mut sockets = None;
     let required_disenchant_skill = if r.remaining() >= 10 * 4 {
-        for _ in 0..9 {
-            r.u32()?;
+        r.u32()?; // totem category
+        let mut read = ItemSocketInfo::default();
+        for color in &mut read.colors {
+            *color = r.u32()?;
+            r.u32()?; // content
         }
+        read.bonus = r.u32()?;
+        read.gem_properties = r.u32()?;
+        sockets = Some(read);
         Some(r.i32()?)
     } else {
         None
@@ -5534,7 +5570,7 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
         None
     };
 
-    Ok(ServerEvent::ItemInfo {
+    let event = ServerEvent::ItemInfo {
         entry,
         info: Some(ItemInfo {
             class,
@@ -5593,7 +5629,8 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
             required_disenchant_skill,
             item_limit_category,
         }),
-    })
+    };
+    Ok((event, sockets))
 }
 
 fn read_logout_response(b: &[u8]) -> Result<ServerEvent> {
@@ -7787,6 +7824,23 @@ mod tests {
         }
         b.extend_from_slice(&bag_family.to_le_bytes()); // trailing sentinel
         b
+    }
+
+    #[test]
+    fn item_sockets_follow_the_bag_family() {
+        let mut body = build_item_info_payload(40_546, 0, &[], 0);
+        assert_eq!(read_item_sockets(&body), None, "a body that ends early");
+        // Totem category, (colour, content) pairs, bonus, gem properties, disenchant skill.
+        for word in [0u32, 1, 0, 2, 0, 8, 0, 3753, 0, 375] {
+            body.extend_from_slice(&word.to_le_bytes());
+        }
+        let sockets = ItemSocketInfo {
+            colors: [1, 2, 8],
+            bonus: 3753,
+            gem_properties: 0,
+        };
+        assert_eq!(read_item_sockets(&body), Some((40_546, sockets)));
+        assert_eq!(read_item_sockets(&0x8000_0001u32.to_le_bytes()), None);
     }
 
     #[test]

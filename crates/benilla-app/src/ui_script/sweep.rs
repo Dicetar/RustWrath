@@ -157,6 +157,8 @@ fn unsilence(script: Option<NonSend<UiScript>>) {
 fn fire_player_leaving_world(mut hosted_vm: crate::script_calls::HostedVm) {
     hosted_vm.run(|script| {
         if let Some(script) = script {
+            // 3.3.5a's `CGItemSocketInfo::LeaveWorld`: the open item and its gems unlock.
+            script.close_item_socketing();
             script.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
         }
     })
