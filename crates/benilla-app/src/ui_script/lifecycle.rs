@@ -122,6 +122,10 @@ pub(crate) const WRATH_UI_CVARS: &[(&str, &str)] = &[
     ("currencyTokensUnused2", "0"),
     ("currencyTokensBackpack1", "0"),
     ("currencyTokensBackpack2", "0"),
+    // 12340 GameUI_CVar.cpp:660 and :661, the world map's quest list and icons, and its windowed
+    // size. Unregistered, `questPOI` reads as off and the map shows no quest.
+    ("questPOI", "1"),
+    ("miniWorldMap", "0"),
 ];
 
 pub(super) fn register_wrath_cvars(cvars: &mut crate::cvars::Cvars) {

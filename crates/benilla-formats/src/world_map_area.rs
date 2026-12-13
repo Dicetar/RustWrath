@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{f32_at, field_count, parse, str_at, u32_at};
+use crate::dbc::{f32_at, field_count, i32_at, parse, str_at, u32_at};
 use crate::Chain;
 
 const WORLD_MAP_AREA: &str = "DBFilesClient\\WorldMapArea.dbc";
@@ -27,6 +27,11 @@ pub struct WorldMapArea {
     pub loc_right: f32,
     pub loc_top: f32,
     pub loc_bottom: f32,
+    /// 3.3.5's default floor: a `DungeonMap.dbc` row id, -1 where the terrain sheet counts as the
+    /// first level, 0 for none (and in 1.12).
+    pub default_floor: i32,
+    /// 3.3.5's `WorldMapArea` row zooming out leads to, 0 for none (and in 1.12).
+    pub parent_world_map_id: u32,
 }
 
 /// `WorldMapArea.dbc` rows keyed by `ID`, the id `WorldMapOverlay.worldMapAreaId` joins. File order
@@ -135,6 +140,8 @@ fn parse_catalog(bytes: &[u8]) -> Result<WorldMapAreaCatalog> {
                 loc_right,
                 loc_top,
                 loc_bottom,
+                default_floor: i32_at(r, 9).unwrap_or(0),
+                parent_world_map_id: u32_at(r, 10).unwrap_or(0),
             },
         );
     }

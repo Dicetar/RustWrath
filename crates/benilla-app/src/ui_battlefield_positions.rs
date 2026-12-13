@@ -152,9 +152,10 @@ fn feed_battlefield_positions(
         *last_empty.get(script) = Some((true, icon_scale.to_bits()));
 
         let selection = script.world_map_selection();
+        let floors = script.dungeon_floors();
         let project = |x: f32, y: f32| {
             data.as_deref()
-                .and_then(|d| project_on_displayed(d, selection, map, x, y))
+                .and_then(|d| project_on_displayed(d, &floors, selection, map, x, y))
                 .unwrap_or((0.0, 0.0))
         };
         let mut name_landed = false;

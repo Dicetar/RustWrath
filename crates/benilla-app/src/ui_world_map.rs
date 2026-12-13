@@ -8,15 +8,18 @@
 //!   from, pushed when they change.
 //! - [`dev_map_jump`]: Alt+click the map to go there.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::{
-    load_world_map_area_catalog, load_world_map_continent_catalog, load_world_map_overlay_catalog,
-    load_zone_map, WorldMapArea,
+    load_dungeon_map_tables, load_world_map_area_catalog, load_world_map_continent_catalog,
+    load_world_map_overlay_catalog, load_zone_map, WorldMapArea,
 };
 use benilla_ui::script::{
-    UiScript, WorldMapContinentView, WorldMapLandmarkSource, WorldMapLevel, WorldMapOverlayView,
+    DungeonArea, DungeonChunk, DungeonFloor, DungeonFloors, DungeonRegion, UiScript,
+    WorldMapContinentView, WorldMapLandmarkSource, WorldMapLevel, WorldMapOverlayView,
     WorldMapSheetRow, WorldMapZoneView,
 };
 
@@ -287,6 +290,81 @@ pub(crate) fn build_catalog(
 #[derive(Resource)]
 pub(crate) struct WorldMapCatalog(pub(crate) Vec<WorldMapContinentView>);
 
+/// The dungeon floors, built and kept as [`WorldMapCatalog`] is, but a resource of their own: a
+/// client patched while it runs already holds that one, and gains this at its next `/reload`.
+#[derive(Resource)]
+struct DungeonFloorCatalog(Arc<DungeonFloors>);
+
+/// The floor tables off the patch chain; a failed read leaves every map on its own sheet.
+pub(crate) fn build_dungeon_floors(chain: &mut benilla_formats::Chain) -> DungeonFloors {
+    let loaded =
+        load_dungeon_map_tables(chain).and_then(|t| Ok((t, load_world_map_area_catalog(chain)?)));
+    let (tables, wma) = match loaded {
+        Ok(t) => t,
+        Err(e) => {
+            error!("world map: dungeon floors failed to load: {e:#}");
+            return DungeonFloors::default();
+        }
+    };
+    let floors = tables
+        .floors
+        .iter()
+        .map(|f| DungeonFloor {
+            id: f.id,
+            map_id: f.map_id,
+            level: f.floor_index,
+            rect: (f.left, f.right, f.top, f.bottom),
+            parent_wma: f.parent_world_map_id,
+        })
+        .collect();
+    let chunks = tables
+        .chunks
+        .iter()
+        .map(|c| DungeonChunk {
+            map_id: c.map_id,
+            wmo_group: c.wmo_group_id,
+            floor: c.floor,
+            min_z: c.min_z,
+        })
+        .collect();
+    let regions = tables
+        .regions
+        .iter()
+        .map(|r| DungeonRegion {
+            map_id: r.map_id,
+            min: r.min,
+            max: r.max,
+            floor: r.floor,
+        })
+        .collect();
+    let areas = wma
+        .iter()
+        .filter(|(_, a)| a.default_floor > 0 || tables.floors.iter().any(|f| f.map_id == a.map_id))
+        .map(|(id, a)| DungeonArea {
+            wma_id: id,
+            map_id: a.map_id,
+            default_floor: a.default_floor,
+            parent_wma: a.parent_world_map_id,
+            terrain: chain.contains(&format!("Interface\\WorldMap\\{0}\\{0}1.blp", a.name)),
+        })
+        .collect();
+    DungeonFloors::new(floors, chunks, regions, areas)
+}
+
+/// Push the floors beside the catalog, building them once.
+fn seed_dungeon_floors(world: &mut World, script: &mut UiScript) {
+    if !world.contains_resource::<DungeonFloorCatalog>() {
+        let Some(assets) = world.get_resource::<WorldAssets>() else {
+            return;
+        };
+        let built = build_dungeon_floors(&mut assets.chain.lock_recover());
+        world.insert_resource(DungeonFloorCatalog(Arc::new(built)));
+    }
+    if let Some(floors) = world.get_resource::<DungeonFloorCatalog>() {
+        script.set_dungeon_floors(floors.0.clone());
+    }
+}
+
 /// Push the map catalog into the VM before any interface file runs, from
 /// [`crate::ui_script::load_ingame_ui_on_world_entry`]: addons read `GetMapContinents` and
 /// `GetMapZones` at file scope (Astrolabe builds its zone table there), and the reference holds
@@ -318,6 +396,7 @@ pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
                 .collect::<Vec<_>>(),
         );
     }
+    seed_dungeon_floors(world, script);
 }
 
 /// [`build_catalog`] over the app's `Startup` resources; only a bare test world gets `None`.
@@ -473,17 +552,24 @@ fn world_enter_selection(
 
 /// A position's UV on the displayed map (`0x4a7360`), `None` off it, which Lua sees as the
 /// `(0, 0)` hide: the world sheet projects through the position's own continent constants, a
-/// continent or zone through its rect, an instance map through its row's rect (`0x4a73e0`). The
-/// last two require the position's own map (`0x4a7437`; `0x4a7870` passes the unit's).
+/// continent or zone through its rect, an instance map through its row's rect (`0x4a73e0`) or the
+/// displayed floor's. The last two require the position's own map (`0x4a7437`; `0x4a7870` passes
+/// the unit's). Whether the position is on that floor is the caller's question.
 pub(crate) fn project_on_displayed(
     data: &WorldMapUiData,
+    floors: &DungeonFloors,
     selection: (u32, u32, Option<u32>),
     pos_map: u32,
     px: f32,
     py: f32,
 ) -> Option<(f32, f32)> {
     match selection {
-        // The direct cell first: it shares the `(0, 0)` pair with the world sheet.
+        // The direct cell first: it shares the `(0, 0)` pair with the world sheet. The zone cell
+        // is then the displayed floor, 0 on the map's own sheet.
+        (_, floor, Some(_)) if floor != 0 => floors
+            .floor(floor)
+            .filter(|f| f.map_id == pos_map)
+            .map(|f| map_proj::zone_uv(floor_rect(f), px, py)),
         (_, _, Some(id)) => data
             .direct
             .iter()
@@ -507,11 +593,41 @@ pub(crate) fn project_on_displayed(
     }
 }
 
+fn floor_rect(floor: &DungeonFloor) -> ZoneRect {
+    let (left, right, top, bottom) = floor.rect;
+    ZoneRect {
+        left,
+        right,
+        top,
+        bottom,
+    }
+}
+
+/// A body is on what the map shows: any sheet, else the displayed floor when the player stands on
+/// it too or the body's region names it (`GetWorldPosition`, `0x544140`, which looks every body up
+/// under the player's WMO group).
+fn on_displayed_floor(
+    floors: &DungeonFloors,
+    selection: (u32, u32, Option<u32>),
+    player_floor: Option<u32>,
+    pos_map: u32,
+    px: f32,
+    py: f32,
+) -> bool {
+    match selection {
+        (_, floor, Some(_)) if floor != 0 => {
+            player_floor == Some(floor) || floors.region_floor(pos_map, px, py) == Some(floor)
+        }
+        _ => true,
+    }
+}
+
 /// Hand the engine `GetWorldLocMapPosition`'s projection (`0x4a7360`) over a copy of the catalog.
 fn install_world_loc_projector(script: &mut UiScript, data: &WorldMapUiData) {
     let copy = data.clone();
+    let floors = script.dungeon_floors();
     script.set_world_loc_projector(Box::new(move |selection, map, x, y| {
-        project_on_displayed(&copy, selection, map, x, y)
+        project_on_displayed(&copy, &floors, selection, map, x, y)
     }));
 }
 
@@ -574,6 +690,17 @@ fn feed_world_map(
         let top_zone = world.area().and_then(|aid| areas.0.top_zone(aid));
         let player_sel = resolve_player_selection(&data, map.0, top_zone);
 
+        // The floor under the player, which `SetMapToCurrentZone` and the sync below land on.
+        let floors = script.dungeon_floors();
+        let player_floor = floors.floor_at(
+            map.0,
+            world.map_obj_group_area_id(),
+            wow,
+            player_sel.direct,
+            script.player_dungeon_floor(),
+        );
+        script.set_player_dungeon_floor(player_floor);
+
         // `GetWorldLocMapPosition` and the setter's landmark pass project synchronously with the
         // engine's own selection, so the engine holds the projection over its own copy of the
         // catalog.
@@ -599,7 +726,9 @@ fn feed_world_map(
 
         let selection = script.world_map_selection();
         let project = |pos_map: u32, px: f32, py: f32| {
-            project_on_displayed(&data, selection, pos_map, px, py)
+            on_displayed_floor(&floors, selection, player_floor, pos_map, px, py)
+                .then(|| project_on_displayed(&data, &floors, selection, pos_map, px, py))
+                .flatten()
         };
         let uv = project(map.0, wx, wy);
         // The corpse at the query answer's display position, a dungeon corpse at its entrance.
@@ -758,7 +887,12 @@ fn dev_map_jump(
         };
         let (c, z, direct) = script.world_map_selection();
         // An instance map inverts like a zone, through `0x4a7100`'s zone mode.
+        let floors = script.dungeon_floors();
         let (rect, map_id) = match direct {
+            Some(_) if z != 0 => match floors.floor(z) {
+                Some(floor) => (floor_rect(floor), floor.map_id),
+                None => return,
+            },
             Some(id) => match data.direct.iter().find(|d| d.id == id) {
                 Some(d) => (d.rect, d.map_id),
                 None => return,
@@ -1274,22 +1408,29 @@ mod player_zone_tests {
         // The fixture rect is [-1, 1] on both axes, so the origin is its centre.
         let sel = (0, 0, Some(443));
         assert_eq!(
-            project_on_displayed(&d, sel, 489, 0.0, 0.0),
+            project_on_displayed(&d, &DungeonFloors::default(), sel, 489, 0.0, 0.0),
             Some((0.5, 0.5)),
             "a body in the battleground lands on the battleground map"
         );
         assert_eq!(
-            project_on_displayed(&d, sel, 0, 0.0, 0.0),
+            project_on_displayed(&d, &DungeonFloors::default(), sel, 0, 0.0, 0.0),
             None,
             "`0x4a7437`: a body on another map is refused, which is the (0,0) hide sentinel"
         );
         assert_eq!(
-            project_on_displayed(&d, (0, 0, Some(9999)), 489, 0.0, 0.0),
+            project_on_displayed(
+                &d,
+                &DungeonFloors::default(),
+                (0, 0, Some(9999)),
+                489,
+                0.0,
+                0.0
+            ),
             None,
             "an id no row carries resolves to nothing rather than indexing anything"
         );
         assert_eq!(
-            project_on_displayed(&d, (0, 0, None), 489, 0.0, 0.0),
+            project_on_displayed(&d, &DungeonFloors::default(), (0, 0, None), 489, 0.0, 0.0),
             None,
             "the world sheet has no continent for map 489 at all"
         );
@@ -1445,12 +1586,16 @@ mod direct_area_tests {
         );
         let selection = script.world_map_selection();
         assert_eq!(selection, (0, 0, Some(443)));
-        let uv = project_on_displayed(&data, selection, 489, wx, wy).expect("inside the rect");
+        let uv = project_on_displayed(&data, &DungeonFloors::default(), selection, 489, wx, wy)
+            .expect("inside the rect");
         assert!(
             (uv.0 - 0.5).abs() < 1e-5 && (uv.1 - 0.5).abs() < 1e-5,
             "the rect centre is the middle of the battle map, got {uv:?}"
         );
-        assert_eq!(project_on_displayed(&data, selection, 0, wx, wy), None);
+        assert_eq!(
+            project_on_displayed(&data, &DungeonFloors::default(), selection, 0, wx, wy),
+            None
+        );
 
         // A world-state push or an exploration update re-selects, keeping the instance map: the
         // reference re-passes `direct != -1 ? direct : zone` at all five in-place refresh sites.

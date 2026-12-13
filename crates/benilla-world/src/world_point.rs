@@ -245,6 +245,13 @@ impl WorldPoint<'_, '_> {
         self.map_obj_link.0
     }
 
+    /// The `WMOAreaTable` group id of [`Self::map_obj_link`], which the dungeon floors key on
+    /// (`CGGameUI::m_wmoGroupID`).
+    pub fn map_obj_group_area_id(&self) -> Option<u32> {
+        let link = self.map_obj_link()?;
+        self.surface.group_area_id(link.instance, link.group)
+    }
+
     /// `QueryMapObjAreaTable`'s two `WMOAreaTable` flag words for a building: the group's own row
     /// and the whole-WMO row (group `-1`), each by exact key; `None` where no row exists.
     pub fn wmo_area_flags(
