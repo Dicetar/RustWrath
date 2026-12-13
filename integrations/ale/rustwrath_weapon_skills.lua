@@ -206,7 +206,7 @@ W.SKILLS = {
         stance = 1.5, stance_art = true, heavy_mv = 2.0,
         desc = "Draw and cut in one quick, heavy slash with +50% stance damage." },
     [28] = { key = "square-off", name = "Square Off", kind = "common", er_art = 115,
-        groups = set({ "blades-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
         stance_art = true, heavy_mv = 1.7, buff = { ms = 6000, poise_pct = 40 },
         desc = "Square off and cut upward: +80% stance damage, poise up 40% for 6 seconds." },
     [29] = { key = "giant-hunt", name = "Giant Hunt", kind = "common", er_art = 116,
