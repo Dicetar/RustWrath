@@ -297,8 +297,8 @@ W.SKILLS = {
         desc = "Leap and slash down in a burst of lightning: +90% nature to a 4 yard cone." },
     [49] = { key = "carian-grandeur", name = "Carian Grandeur", kind = "named", er_art = 218,
         groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.3,
-        stance = 2, area = { 6, 60 }, element = { school = SCHOOL_ARCANE, share = 1.1 },
-        desc = "Swing a colossal glintstone blade: +110% arcane to a 6 yard cone and double stance damage." },
+        stance = 2, area = { 8, 60 }, element = { school = SCHOOL_ARCANE, share = 1.1 },
+        desc = "Swing a colossal glintstone blade: +110% arcane to an 8 yard cone and double stance damage." },
     [50] = { key = "carian-greatsword", name = "Carian Greatsword", kind = "named", er_art = 219,
         groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.2,
         stance = 1.4, area = { 5, 180 }, element = { school = SCHOOL_ARCANE, share = 0.9 },
@@ -1352,39 +1352,42 @@ end
 -- SMSG_SPELL_GO (no core script or condition uses these ids). `pierce` flies through every unit
 -- in the skill's area (its line or cone), nearest first; otherwise it flies at the player's
 -- target when that is in the area, else the nearest. `range` is for a skill with no area.
+-- `delay_ms`: the press to the clip's own strike, as its TimeAct cues it (the bullet, or the blast
+-- effect of one with no bullet; `er_fx/cues.txt`), so the blow lands when the blade is seen to.
 W.MISSILES = {
-    [36] = { spell = 36507, speed = 20, pierce = true },  -- Glintblade Phalanx: a glaive
-    [37] = { spell = 43613, speed = 40, pierce = true },  -- Ice Spear: a frostbolt missile (Cold Stare)
-    [38] = { spell = 2400, speed = 30 },                  -- Glintstone Pebble: a blue spirit (Transfer Power)
-    [44] = { spell = 45931, speed = 45, pierce = true },  -- Storm Blade: a sonic boom
-    [45] = { spell = 61129, speed = 35, pierce = true },  -- Golden Land: a holy hammer
-    [47] = { spell = 26639, speed = 30, range = 25 },     -- Thunderbolt: a lightning streak
-    [51] = { spell = 45931, speed = 45, pierce = true },  -- Vacuum Slice: a sonic boom
-    [53] = { spell = 61129, speed = 35, pierce = true },  -- Sacred Ring of Light: a holy hammer
-    [54] = { spell = 66425, speed = 10, pierce = true },  -- Blood Blade: a red banish orb
-    [56] = { spell = 36507, speed = 20 },                 -- Spectral Lance: a glaive
-    [100] = { spell = 42142, speed = 20 },                -- Flame Spear: a fire trail (Headless Horseman)
-    [96] = { spell = 26639, speed = 30, pierce = true, range = 10, arc = 30 }, -- Blinkbolt: a lightning streak
+    [36] = { spell = 36507, speed = 20, pierce = true, delay_ms = 1100 },  -- Glintblade Phalanx: a glaive
+    [37] = { spell = 43613, speed = 40, pierce = true, delay_ms = 1233 },  -- Ice Spear: a frostbolt missile (Cold Stare)
+    [38] = { spell = 2400, speed = 30, delay_ms = 800 },                  -- Glintstone Pebble: a blue spirit (Transfer Power)
+    [44] = { spell = 45931, speed = 45, pierce = true, delay_ms = 967 },  -- Storm Blade: a sonic boom
+    [45] = { spell = 61129, speed = 35, pierce = true, delay_ms = 1333 },  -- Golden Land: a holy hammer
+    [47] = { spell = 26639, speed = 30, range = 25, delay_ms = 1233 },     -- Thunderbolt: a lightning streak
+    [51] = { spell = 45931, speed = 45, pierce = true, delay_ms = 1500 },  -- Vacuum Slice: a sonic boom
+    [53] = { spell = 61129, speed = 35, pierce = true, delay_ms = 1433 },  -- Sacred Ring of Light: a holy hammer
+    [54] = { spell = 66425, speed = 10, pierce = true, delay_ms = 1133 },  -- Blood Blade: a red banish orb
+    [56] = { spell = 36507, speed = 20, delay_ms = 1167 },                 -- Spectral Lance: a glaive
+    [100] = { spell = 42142, speed = 20, delay_ms = 1800 },                -- Flame Spear: a fire trail (Headless Horseman)
+    [96] = { spell = 26639, speed = 30, pierce = true, range = 10, arc = 30, delay_ms = 600 }, -- Blinkbolt: a lightning streak
     -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
     -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
-    -- after the press. A skill with no area strikes one unit W.BURST_REACH yards ahead (the
-    -- selection, else the nearest).
-    [39] = { burst = true },    -- Bloody Slash
-    [49] = { burst = true },    -- Carian Grandeur
-    [50] = { burst = true },    -- Carian Greatsword
-    [60] = { burst = true },    -- Hoarfrost Stomp
-    [61] = { burst = true },    -- Storm Stomp
-    [62] = { burst = true },    -- Kick
-    [63] = { burst = true },    -- Lightning Ram
-    [64] = { burst = true },    -- Flame of the Redmanes
+    -- after the press (Ground Slam and Golden Slam end in a fall of no set length: the default).
+    -- A skill with no area strikes one unit W.BURST_REACH yards ahead (the selection, else the
+    -- nearest).
+    [39] = { burst = true, delay_ms = 1000 },    -- Bloody Slash
+    [49] = { burst = true, delay_ms = 3433 },    -- Carian Grandeur
+    [50] = { burst = true, delay_ms = 3567 },    -- Carian Greatsword
+    [60] = { burst = true, delay_ms = 700 },    -- Hoarfrost Stomp
+    [61] = { burst = true, delay_ms = 733 },    -- Storm Stomp
+    [62] = { burst = true, delay_ms = 800 },    -- Kick
+    [63] = { burst = true, delay_ms = 1333 },    -- Lightning Ram
+    [64] = { burst = true, delay_ms = 1000 },    -- Flame of the Redmanes
     [65] = { burst = true },    -- Ground Slam
     [66] = { burst = true },    -- Golden Slam
-    [68] = { burst = true, delay_ms = 1200 }, -- Hoarah Loux's Earthshaker
-    [78] = { burst = true },    -- Beast's Roar
-    [89] = { burst = true },    -- Palm Blast
-    [99] = { burst = true },    -- Divine Beast Frost Stomp
-    [101] = { burst = true },   -- Carian Sovereignty
-    [102] = { burst = true },   -- Shriek of Sorrow
+    [68] = { burst = true, delay_ms = 3733 }, -- Hoarah Loux's Earthshaker
+    [78] = { burst = true, delay_ms = 700 },    -- Beast's Roar
+    [89] = { burst = true, delay_ms = 2333 },    -- Palm Blast
+    [99] = { burst = true, delay_ms = 1433 },    -- Divine Beast Frost Stomp
+    [101] = { burst = true, delay_ms = 2933 },   -- Carian Sovereignty
+    [102] = { burst = true, delay_ms = 467 },   -- Shriek of Sorrow
     [104] = { burst = true },   -- The Poison Flower Blooms Twice
 }
 W.BURST_REACH = { 4, 90 }   -- a burst's area when the skill has none: yards, arc degrees
@@ -1522,7 +1525,7 @@ end
 if type(GetPlayersInWorld) == "function" then
     for _, p in ipairs(GetPlayersInWorld() or {}) do W.clear_vfx(p) end
 end
-W.MISSILE_DELAY_MS = 700     -- the missile leaves this long after the press (the clip's swing)
+W.MISSILE_DELAY_MS = 700     -- how long after the press a missile with no delay_ms leaves
 W.MISSILE_ARC = 90           -- a skill with no area aims inside this arc (degrees)
 W.MISSILE_HALF_WIDTH = 1.5   -- a piercing missile also strikes this far (yards) off its line
 
@@ -1625,7 +1628,7 @@ function W.launch_missile(player, state, id, s)
     trace("%s (%d): %s at %d unit(s)", skill.name, id, m.spell and ("missile " .. m.spell) or "burst", #units)
 end
 
--- Fly the missile W.MISSILE_DELAY_MS after the press, the player found again by guid.
+-- Fly the missile its delay_ms (W.MISSILE_DELAY_MS) after the press, the player found again by guid.
 function W.schedule_missile(player, state, id, s)
     local pguid = player:GetGUID()
     CreateLuaEvent(function()

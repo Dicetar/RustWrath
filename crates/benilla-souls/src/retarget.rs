@@ -657,6 +657,16 @@ fn model_parent(parents: &[i16], work: &[Transform], bone: usize) -> GlobalTrans
     model
 }
 
+/// `bone` in the body's frame.
+pub(super) fn bone_frame(
+    parents: &[i16],
+    work: &[Transform],
+    bone: usize,
+) -> Option<GlobalTransform> {
+    let local = *work.get(bone)?;
+    Some(model_parent(parents, work, bone) * GlobalTransform::from(local))
+}
+
 impl Leg {
     fn build(chain: &[usize], piv: &[Vec3], joints: [J; 4], rest: &Pose, eps: f32) -> Option<Self> {
         let height = piv[*chain.first()?].y;
@@ -2019,9 +2029,14 @@ fn blend_upper(
             scale: work[b].scale,
         };
     }
-    // Parents first: the head is solved over the torso's final rotation.
+    face_bones(work, parents, &mut faced);
+}
+
+/// Turn each bone of `faced` (its depth, itself, its turn in the body's frame) to that turn,
+/// parents first: the head is solved over the torso's final rotation.
+fn face_bones(work: &mut [Transform], parents: &[i16], faced: &mut [(usize, usize, Quat)]) {
     faced.sort_by_key(|&(depth, ..)| depth);
-    for (_, b, want) in faced {
+    for &mut (_, b, want) in faced {
         let parent =
             parent_of(parents, b).map_or(Quat::IDENTITY, |p| model_rotation(parents, work, p));
         let local = (parent.inverse() * want).normalize();
@@ -2029,6 +2044,30 @@ fn blend_upper(
             work[b].rotation = local;
         }
     }
+}
+
+/// Turn the chest `angle` radians about the body's upright, the arms with it; the head stays. The
+/// strafe's twist turns the chest half the way back to the aim and the head all of it, so a bow
+/// drawn on a body turned for a diagonal pointed beside the aim.
+fn turn_chest(work: &mut [Transform], map: &RigMap, parents: &[i16], angle: f32) {
+    let lower = map.lower_bones(parents);
+    let upper: Vec<usize> = map.bones(parents).filter(|b| !lower.contains(b)).collect();
+    let head = map.head_bone();
+    let turn = Quat::from_rotation_y(angle);
+    let mut faced: Vec<(usize, usize, Quat)> = upper
+        .iter()
+        .filter_map(|&b| {
+            let chain = ancestors(parents, b);
+            let topmost = !chain[1..].iter().any(|a| upper.contains(a));
+            let now = model_rotation(parents, work, b);
+            if Some(b) == head {
+                Some((chain.len(), b, now))
+            } else {
+                topmost.then_some((chain.len(), b, turn * now))
+            }
+        })
+        .collect();
+    face_bones(work, parents, &mut faced);
 }
 
 /// `other` laid over the whole body: the upper body by `upper`, facing as it stands
@@ -2052,6 +2091,12 @@ fn blend_body(
         }
     }
     blend_upper(work, other, map, &lower, parents, upper, true);
+}
+
+/// Whether the legs walk under what is laid over them. A cast has a step of its own, which only
+/// the held keys walk out of; a shot has none, so any movement walks (autorun names no key).
+fn legs_walk(airborne: bool, moving: bool, keys: bool, casting: bool) -> bool {
+    airborne || (moving && (keys || !casting))
 }
 
 /// How far a cast moves the legs after `dt` more seconds, from `weight`: not at all once the body
@@ -2338,7 +2383,8 @@ pub(super) fn drive_retarget(
     let bow = super::bow_motion::current();
     // The bow's own clips show, so WoW's play unseen.
     let er_bow = souls.ranged && bow.file != 0;
-    let over_layers = if cast_layers.iter().any(Option::is_some) {
+    let casting = cast_layers.iter().any(Option::is_some);
+    let over_layers = if casting {
         cast_layers
     } else {
         bow.layers(now).map(|layer| {
@@ -2349,7 +2395,7 @@ pub(super) fn drive_retarget(
     let laid = over_layers.iter().any(Option::is_some);
     // The keys walk the legs out from under it; its own step, with no key held, does not.
     let keys = benilla_app::live::var(super::cast_action::KEYS_MOVE, false);
-    let legs_walk = airborne || (moving && keys);
+    let legs_walk = legs_walk(airborne, moving, keys, casting);
     let legs = benilla_app::live::var(CAST_LEGS, 1.0_f32);
     let legs = if laid {
         cast_legs(legs_walk, legs, dt)
@@ -2638,6 +2684,19 @@ pub(super) fn drive_retarget(
             map.pose(&pose, &rig.parents, rig.binds(), &mut over, !airborne);
             let legs = weight * smoothstep(legs);
             blend_body(&mut work, &over, map, &rig.parents, weight, legs);
+        }
+        // All of them face the aim, whichever way the gait has the body turned.
+        let chest = twist.map_or(0.0, BodyTwist::chest_gap);
+        if in_loco && chest.abs() > 1e-3 {
+            let shown = over_layers
+                .iter()
+                .flatten()
+                .fold(draw_upper, |shown, &(_, _, weight)| {
+                    shown + (1.0 - shown) * weight
+                });
+            if shown > 0.0 {
+                turn_chest(&mut work, map, &rig.parents, chest * shown);
+            }
         }
     }
 
@@ -3094,6 +3153,7 @@ pub(super) fn plugin(app: &mut App) {
 /// the pose dump, in that order ([`crate::live::run`]).
 fn pose_pass(world: &mut World) {
     crate::live::run(world, drive_retarget);
+    crate::live::run(world, super::bow_motion::nock_arrow);
     crate::live::run(world, drive_remote_retarget);
     // After both retargets, whose pose carries the soft regions.
     crate::live::run(world, crate::soft_body::drive_soft_bodies);
@@ -3777,6 +3837,23 @@ mod tests {
         let mut standing = gait;
         blend_body(&mut standing, &cast, &map, &parents, 1.0, 1.0);
         assert!(same(&standing, &cast));
+
+        // On a body turned for a diagonal, the chest goes the rest of the way to the aim and the
+        // head, which the twist brings there by itself, stays.
+        let mut turned = cast;
+        turn_chest(&mut turned, &map, &parents, 0.4);
+        let at = |pose: &[Transform], bone| model_rotation(&parents, pose, bone);
+        let chest = Quat::from_rotation_y(0.4) * at(&cast, 1);
+        assert!(at(&turned, 1).angle_between(chest) < 1e-3);
+        assert!(at(&turned, 2).angle_between(at(&cast, 2)) < 1e-3);
+        assert!(same(&turned[..1], &cast[..1]));
+
+        // A shot walks with any movement, a cast only with the keys; both in the air.
+        assert!(legs_walk(false, true, false, false));
+        assert!(!legs_walk(false, true, false, true));
+        assert!(legs_walk(false, true, true, true));
+        assert!(!legs_walk(false, false, true, false));
+        assert!(legs_walk(true, false, false, true));
 
         // The keys: from one to the other in 0.18 s, and back.
         let run = |moving, from: f32, frames| {

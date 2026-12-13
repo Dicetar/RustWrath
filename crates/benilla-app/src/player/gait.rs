@@ -30,9 +30,13 @@ pub(super) fn drive_body_heading(
     } else {
         strafe_body_offset(move_flags_now)
     };
+    let square = crate::live::var(crate::souls::bolts::SQUARE_BODY, false);
     let mut body_turn_step = 0.0_f32;
     if swimming {
         player.model_yaw = player.face_yaw;
+    } else if square {
+        let offset = square_offset(strafe_offset);
+        player.model_yaw = ease_strafe_yaw(player.model_yaw, player.face_yaw, offset, dt);
     } else if strafe_offset != 0.0 {
         player.model_yaw = ease_strafe_yaw(player.model_yaw, player.face_yaw, strafe_offset, dt);
     } else if moving || airborne {
@@ -59,9 +63,30 @@ pub(super) fn drive_body_heading(
     anim_flags
 }
 
+/// The body's offset from the aim while a Souls shot or cast holds it there
+/// ([`crate::souls::bolts::SQUARE_BODY`]): none on a side step, which has a gait of its own; a
+/// diagonal's stays, whose gait is the forward or the backward one.
+fn square_offset(strafe_offset: f32) -> f32 {
+    if strafe_offset.abs() > std::f32::consts::FRAC_PI_4 + 1e-3 {
+        0.0
+    } else {
+        strafe_offset
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_aiming_body_side_steps_square_and_turns_for_a_diagonal() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        assert_eq!(square_offset(0.0), 0.0);
+        assert_eq!(square_offset(FRAC_PI_2), 0.0);
+        assert_eq!(square_offset(-FRAC_PI_2), 0.0);
+        assert_eq!(square_offset(FRAC_PI_4), FRAC_PI_4);
+        assert_eq!(square_offset(-FRAC_PI_4), -FRAC_PI_4);
+    }
 
     #[test]
     fn the_standing_body_sweeps_back_at_the_movers_own_rate() {

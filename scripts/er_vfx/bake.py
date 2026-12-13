@@ -825,16 +825,40 @@ def bake_sounds(names, out_dir):
 
 # --- main ------------------------------------------------------------------------------------
 
+def with_proxied(wanted, fxrs):
+    """`wanted` and every effect its proxies (node 2001, SFXReference 132) name, and those of
+    them no bank has."""
+    seen, missing, todo = set(wanted), set(), list(wanted)
+    while todo:
+        data = fxrs.get(todo.pop())
+        if data is None:
+            continue
+        for node, _, _ in fxr.read(data).root.walk():
+            for action in node.actions if node.type == 2001 else ():
+                fid = action.i1(0) if action.type == 132 else 0
+                if fid <= 0 or fid in seen:
+                    continue
+                seen.add(fid)
+                if fid in fxrs:
+                    todo.append(fid)
+                else:
+                    missing.add(fid)
+    return seen - missing, missing
+
+
 def dump_fxrs(wanted, fxrs, reslists, textures, out_dir):
     """The FXR engine's input (`crates/benilla-souls/src/er_fx/engine.rs`): each wanted effect's
     file as the game has it (`fxr/f<id>.fxr`), its resource list (`fxr/f<id>.res`) and every
     texture the list names (`tex/<name>.dds`), then `fxr/index.txt`, which the client watches.
-    Effects reached through a wanted one's proxies are not followed yet."""
+    The effects a wanted one's proxies name are written too."""
     fxr_dir = out_dir / "fxr"
     fxr_dir.mkdir(parents=True, exist_ok=True)
     tex_dir = out_dir / "tex"
     tex_dir.mkdir(parents=True, exist_ok=True)
     written, names, model_ids = [], set(), set()
+    wanted, missing = with_proxied(wanted, fxrs)
+    if missing:
+        say("  fxr: %d proxied effects not in the banks: %s" % (len(missing), " ".join(map(str, sorted(missing)))))
     for fid in sorted(wanted):
         data = fxrs.get(fid)
         if data is None:

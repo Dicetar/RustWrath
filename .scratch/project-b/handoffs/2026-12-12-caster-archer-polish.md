@@ -48,6 +48,20 @@ needs server patch S03-02 (a C++ build and a restart).
 Arts and the sigil cost mana as a weapon skill does, with no cooldown. Fixed on the way: with a bow
 drawn the skill key played the melee weapon's skill.
 
+## Bow faults after the Elden Ring clips (owner, 2026-12-13)
+
+| Seen | Cause | Now |
+|---|---|---|
+| The nocked arrow points the wrong way | It takes the turn of the HandArrow bone (attachment 35), which WoW sets for its own draw's hand; on the HD bodies it was up to 108 degrees off | `bow_motion::nock_arrow` turns that bone: from the string hand over the bow. Every one of the 40 playable bodies has that bone to itself |
+| The string is not drawn | The driver takes `NockLatch` off a moving shooter every frame | A Souls draw keeps it (`bolts::walks_nocked`), and the hands put it on (`BowMotion::nocked`), whatever becomes of the unseen Load clip |
+| A side step slides on still legs | `KEYS_MOVE` left out A and D (turn keys) on a held line | `drive.rs` counts the line's bearing; under a shot any movement walks (`retarget::legs_walk`). Casts under a lock had the same fault |
+| A side step aims 45 degrees beside the target | The stock strafe turns the body a quarter, and the chest only half the way back | The body stays on its line and side steps (`SQUARE_BODY`, `gait.rs`); on a diagonal it turns an eighth and the chest the rest (`retarget::turn_chest`) |
+| The limbs do not bend in a draw begun on the move | The pull read its time off the whole-body clip, and that one plays on the torso | `ranged_flex::remaining` |
+| A flinch could finish the draw early | Ready when the Load clip was gone | An Elden Ring draw goes by its time alone |
+
+Other players still see WoW's own bow clips. On the old low-poly bodies with no grip bone the bow
+itself is tilted in the hand.
+
 ## Checks
 
 - `souls_shot_test.lua`, `weapon_skills_play_test.lua`: pass. `souls_catalysts_test.py`: 59 pass.
@@ -65,4 +79,6 @@ drawn the skill key played the melee weapon's skill.
 7. Skill key with a thrown weapon: three quick throws. The stock clips play up to 5 times as fast.
 8. Aim a thrown weapon (right button) at something 40 yd away: the bar under the reticle is where
    it lands.
-9. The sigil's look: gameobject 182590 may be the wrong size for 5 yd (`K.SIGIL_OBJECT`).
+9. Draw a bow standing, walking, side stepping and on a diagonal: the arrow lies on the bow, the
+   string follows the hand, the legs step, and the bow stays on the reticle.
+10. The sigil's look: gameobject 182590 may be the wrong size for 5 yd (`K.SIGIL_OBJECT`).

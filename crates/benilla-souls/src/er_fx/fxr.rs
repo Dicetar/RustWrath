@@ -101,6 +101,63 @@ pub struct Node {
 pub struct Fxr {
     pub id: i32,
     pub root: Node,
+    /// Its states, each the conditions that leave it, checked in order; it starts in the first.
+    pub states: Vec<Vec<Condition>>,
+}
+
+/// What a state's condition compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Operand {
+    Literal(f32),
+    /// A value the game supplies, by its id ([`EXTERNAL_END`]).
+    External(i32),
+    /// Seconds in the state.
+    StateTime,
+    #[default]
+    Unknown,
+}
+
+/// The external value that turns 1 when the effect is told to end.
+pub const EXTERNAL_END: i32 = 0;
+
+/// When `left op right` holds, the effect goes to state `to` (-1: it ends).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Condition {
+    /// 0 equal, 1 not equal, 2 less, 3 less or equal.
+    pub op: u8,
+    pub left: Operand,
+    pub right: Operand,
+    pub to: i32,
+}
+
+impl Condition {
+    /// Whether it holds `time` seconds into the state, the effect told to end or not. One that
+    /// reads any other external value never does.
+    pub fn holds(&self, time: f32, told_to_end: bool) -> bool {
+        let value = |o: Operand| match o {
+            Operand::Literal(v) => Some(v),
+            Operand::StateTime => Some(time),
+            Operand::External(EXTERNAL_END) => Some(f32::from(u8::from(told_to_end))),
+            _ => None,
+        };
+        let (Some(a), Some(b)) = (value(self.left), value(self.right)) else {
+            return false;
+        };
+        match self.op {
+            0 => a == b,
+            1 => a != b,
+            2 => a < b,
+            _ => a <= b,
+        }
+    }
+
+    /// The seconds after which it holds by itself, when it waits for a time.
+    pub fn after(&self) -> Option<f32> {
+        match (self.left, self.right) {
+            (Operand::Literal(v), Operand::StateTime) if self.op >= 2 => Some(v),
+            _ => None,
+        }
+    }
 }
 
 // ---- reading ----------------------------------------------------------------------------------
@@ -350,6 +407,42 @@ impl Reader<'_> {
     }
 }
 
+impl Reader<'_> {
+    fn operand(&self, off: usize) -> Result<Operand, String> {
+        let ty = self.u16(off)? as i16;
+        let value = |r: &Self| -> Result<usize, String> { r.at(r.u64(off + 16)?) };
+        Ok(match ty {
+            -4 => Operand::Literal(self.f32(value(self)?)?),
+            -3 => Operand::External(self.i32(value(self)?)?),
+            -1 => Operand::StateTime,
+            _ => Operand::Unknown,
+        })
+    }
+
+    /// The states: 16 bytes each (zero, condition count, pointer), a condition 96.
+    fn states(&self, off: usize, count: usize) -> Result<Vec<Vec<Condition>>, String> {
+        let mut out = Vec::new();
+        for i in 0..count {
+            let n = self.count(off + i * 16 + 4)?;
+            let mut state = Vec::new();
+            if n > 0 {
+                let base = self.at(self.u64(off + i * 16 + 8)?)?;
+                for k in 0..n {
+                    let at = base + k * 96;
+                    state.push(Condition {
+                        op: (self.u16(at)? & 3) as u8,
+                        to: self.i32(at + 8)?,
+                        left: self.operand(at + 16)?,
+                        right: self.operand(at + 56)?,
+                    });
+                }
+            }
+            out.push(state);
+        }
+        Ok(out)
+    }
+}
+
 /// Read an FXR v5 file.
 pub fn read(data: &[u8]) -> Result<Fxr, String> {
     if data.len() < 0x30 || &data[..4] != b"FXR\0" {
@@ -369,9 +462,11 @@ pub fn read(data: &[u8]) -> Result<Fxr, String> {
         data,
         base: states_ptr as i64 - states_off,
     };
+    let count = reader.count(state_list + 4)?;
     Ok(Fxr {
         id,
         root: reader.node(node_off, 0)?,
+        states: reader.states(states_off as usize, count)?,
     })
 }
 
@@ -688,6 +783,29 @@ mod tests {
             assert!((0.5..=1.5).contains(&v));
             assert_eq!(v, p.scalar(0.3, ctx));
         }
+    }
+
+    #[test]
+    fn a_condition_waits_for_its_time_or_for_the_end() {
+        let timed = Condition {
+            op: 3,
+            left: Operand::Literal(1.0),
+            right: Operand::StateTime,
+            to: -1,
+        };
+        assert!(!timed.holds(0.5, true) && timed.holds(1.0, false));
+        assert_eq!(timed.after(), Some(1.0));
+        let told = Condition {
+            right: Operand::External(EXTERNAL_END),
+            ..timed
+        };
+        assert!(!told.holds(9.0, false) && told.holds(0.0, true));
+        assert_eq!(told.after(), None);
+        let other = Condition {
+            right: Operand::External(2200),
+            ..timed
+        };
+        assert!(!other.holds(9.0, true));
     }
 
     #[test]

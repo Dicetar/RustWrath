@@ -151,6 +151,7 @@ pub(super) fn drive_controller(
     framing: Res<super::controls::CameraFraming>,
 ) {
     if !souls_on(&view) {
+        benilla_app::live::set_var(benilla_app::souls::bolts::SQUARE_BODY, false);
         if player.souls != SoulsDrive::default() {
             player.souls = SoulsDrive::default();
         }
@@ -257,6 +258,19 @@ pub(super) fn drive_controller(
             stance_line = Some(cam.yaw());
         }
     }
+    // Aiming, and while a shot or a cast shows, the body stays on its line and side steps, where a
+    // strafe otherwise turns it a quarter and the arms follow only half the way back. Only the
+    // Elden Ring gaits have side steps to walk with.
+    let secs = time.elapsed_secs();
+    let posed = aiming
+        || drawing
+        || super::bow_motion::current().shows(secs)
+        || super::cast_action::current()
+            .layers(secs)
+            .iter()
+            .any(Option::is_some);
+    let gaits = features.retarget && features.retarget_locomotion;
+    benilla_app::live::set_var(benilla_app::souls::bolts::SQUARE_BODY, gaits && posed);
     // Where the held keys point off that line: a sprint runs there and a roll goes there.
     let stance_bearing = stance_line.and_then(|line| run_bearing(&bindings, line));
 
@@ -269,7 +283,9 @@ pub(super) fn drive_controller(
     let free_turn = FREE_TURN_DEGREES.to_radians();
 
     let running = current_kit(&kit, &profiles).and_then(|kit| running_action(kit, &playback));
-    // Under the free camera the turn keys move as well.
+    // Under the free camera, and on a held line (a lock, an aim, a draw), the turn keys move as
+    // well: without the line's bearing a side step with A or D counted as standing, and the body
+    // slid on a cast's planted legs.
     let movement_held = [
         Input::MoveForward,
         Input::MoveBackward,
@@ -278,7 +294,8 @@ pub(super) fn drive_controller(
     ]
     .into_iter()
     .any(|input| bindings.pressed(input))
-        || free_bearing.is_some();
+        || free_bearing.is_some()
+        || stance_bearing.is_some();
     benilla_app::live::set_var(super::cast_action::KEYS_MOVE, movement_held);
     let released = movement_held
         && running.is_some_and(|(_, action, frame)| {

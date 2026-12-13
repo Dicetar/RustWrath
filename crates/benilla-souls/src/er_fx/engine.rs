@@ -9,9 +9,15 @@
 //!
 //! - **Node tree.** Each node's frame is its parent's, moved and turned by its transform
 //!   (StaticNodeTransform 35, RandomNodeTransform 36, its variance per instance) and its motion
-//!   (NodeAcceleration 1, NodeTranslation 15, NodeSpin 34). A node starts after its
-//!   NodeAttributes (128) delay and runs for its duration; a level-of-detail node runs its
-//!   nearest level.
+//!   ([`NODE_MOTION`]: translation, speed, acceleration, spin, random turns). It is attached to
+//!   its parent as its NodeAttributes (128) say: whole, by place only, or left where it started,
+//!   going along by its motion's follow factor. It starts after its delay and runs for its
+//!   duration; a level-of-detail node runs its nearest level.
+//! - **Node emitters** (2202) make copies of their children on an emitter's schedule, each with
+//!   its own clock and frame. **Proxies** (2001) run another effect's tree in their place
+//!   ([`Tree`]).
+//! - **States.** An effect leaves a state by a condition (a time, or being told to end); a node's
+//!   StateConfigMap (199) names the config it runs in each, so an effect has an ending of its own.
 //! - **Emitters** (OneTime 399, Periodic 300, EqualDistance 301) make particles in their
 //!   shape (point, disk, rectangle, sphere, box, cylinder: 400–405) flying in its
 //!   InitialDirection, spread by 500–503, at the ParticleModifier's (131) speed and scale.
@@ -25,8 +31,8 @@
 //! - **Models** (605, 10015): the bake writes the meshes of each wanted `.flver`
 //!   (`fxr/m<id>.mesh`); they are drawn through the same lane, without skeleton or animation.
 //!
-//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): distortion (607), radial blur (608), GPU particles (10000s),
-//! proxies to other effects (2001).
+//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): distortion
+//! (607), radial blur (608), GPU particles (10000s).
 //!
 //! Hot-patching: everything here is live state ([`ENGINE`], declared with `live_state!`) and
 //! function bodies. The state's [`SCHEMA`] is part of its layout: bump it when a type held
@@ -43,23 +49,29 @@ use std::time::SystemTime;
 use benilla_world::particles::er_lane::{ErFxDraw, ErFxFrame, ErFxVertex};
 use bevy::prelude::*;
 
-use super::fxr::{self, Action, Config, Ctx, Fxr, Node};
+use super::fxr::{self, Action, Condition, Config, Ctx, Fxr, Node, Property};
 use super::YARDS_PER_METRE;
 
 /// The engine's state in the live store.
-const ENGINE: &str = "souls.er_fx.engine.3";
+const ENGINE: &str = "souls.er_fx.engine.4";
 /// The mark on a second entry of a texture whose alpha is no mask ([`super::dds::has_mask`]).
 const MASKLESS: &str = "#maskless";
 /// Part of the state's layout: bump it when a type the state holds changes shape.
 // A size change can hide in padding: the number in [`ENGINE`] moves with this one.
-const SCHEMA: usize = 2;
+const SCHEMA: usize = 3;
 const RECHECK_SECONDS: f32 = 3.0;
 const MAX_INSTANCES: usize = 96;
-const MAX_PARTICLES_PER_INSTANCE: usize = 600;
-const MAX_PARTICLES: usize = 4000;
+const MAX_PARTICLES_PER_INSTANCE: usize = 1200;
+const MAX_PARTICLES: usize = 6000;
 const MAX_TRACER_POINTS: usize = 64;
 /// How long an instance whose effect has no duration of its own runs.
 const LOOSE_SECONDS: f32 = 2.0;
+/// Node copies one instance runs at once.
+const MAX_SLOTS: usize = 1536;
+/// How long an effect told to end may take over its own ending.
+const ENDING_SECONDS: f32 = 3.0;
+/// Proxies followed from one effect into the next.
+const MAX_PROXY_DEPTH: usize = 4;
 
 // ---- action types -----------------------------------------------------------------------------
 
@@ -68,9 +80,13 @@ const PARTICLE_ATTRIBUTES: u16 = 129;
 const PARTICLE_MODIFIER: u16 = 131;
 const STATIC_TRANSFORM: u16 = 35;
 const RANDOM_TRANSFORM: u16 = 36;
-const NODE_ACCELERATION: u16 = 1;
-const NODE_TRANSLATION: u16 = 15;
-const NODE_SPIN: u16 = 34;
+/// The node motions: 1 and 106 and 83 accelerate, 15 translates, 34 spins, 120 to 123 have a
+/// speed; 83, 106, 121 and 122 turn at random, and 106 and 122 follow the parent in part.
+const NODE_MOTION: [u16; 10] = [1, 15, 34, 83, 106, 113, 120, 121, 122, 123];
+/// The node motions whose vertical acceleration is along the world's up, not the node's.
+const WORLD_LIFT: [u16; 2] = [106, 122];
+const SFX_REFERENCE: u16 = 132;
+const STATE_CONFIG_MAP: u16 = 199;
 const PERIODIC: u16 = 300;
 const EQUAL_DISTANCE: u16 = 301;
 const SHAPES: [u16; 6] = [400, 401, 402, 403, 404, 405];
@@ -96,7 +112,9 @@ const APPEARANCES: [u16; DRAWN + 1] = [
     TRACER,
     POINT_LIGHT,
 ];
+const NODE_PROXY: u16 = 2001;
 const NODE_LOD: u16 = 2002;
+const NODE_EMITTER: u16 = 2202;
 const BLEND_ADD: i32 = 4;
 /// The share of a lit model's colour the effect lane shows: it has no scene light of its own.
 const LIT: f32 = 0.35;
@@ -108,10 +126,114 @@ const FOLLOWS: [u16; 2] = [65, 105];
 /// The baked effects: each id's tree and resource list.
 #[derive(Default)]
 pub(super) struct Library {
-    fxrs: HashMap<u32, Arc<Fxr>>,
+    fxrs: HashMap<u32, Arc<Tree>>,
     res: HashMap<u32, Vec<String>>,
     /// The effect models (`fxr/m<id>.mesh`), each its parts.
     models: HashMap<u32, Vec<ModelPart>>,
+}
+
+/// An effect's nodes in one list, the root first, the effects its proxies name grown in place.
+#[derive(Default)]
+struct Tree {
+    nodes: Vec<TreeNode>,
+    states: Vec<Vec<Condition>>,
+    /// The longest it runs by itself (seconds), 0 for open-ended.
+    length: f32,
+}
+
+#[derive(Default)]
+struct TreeNode {
+    ty: u16,
+    /// The effect the node is from: its resource list names the textures.
+    fx: u32,
+    configs: Vec<Config>,
+    /// The config each state runs, -1 for none.
+    select: Vec<i32>,
+    children: Vec<usize>,
+    /// A proxy's: how long the effect it names runs before it ends itself.
+    limit: Option<f32>,
+}
+
+impl TreeNode {
+    /// The config it runs in `state`.
+    fn config_in(&self, state: usize) -> Option<usize> {
+        let i = self.select.get(state).copied().unwrap_or(0);
+        usize::try_from(i).ok().filter(|&i| i < self.configs.len())
+    }
+}
+
+/// The seconds after which an effect in its first state ends by itself.
+fn state_limit(states: &[Vec<Condition>]) -> Option<f32> {
+    states
+        .first()?
+        .iter()
+        .filter(|c| c.to < 0)
+        .filter_map(Condition::after)
+        .reduce(f32::min)
+}
+
+impl Tree {
+    fn new(id: u32, all: &HashMap<u32, Fxr>) -> Option<Tree> {
+        let fxr = all.get(&id)?;
+        let mut tree = Tree {
+            states: fxr.states.clone(),
+            ..default()
+        };
+        tree.add(&fxr.root, id, all, 0);
+        let own = tree.length_from(0, 0.0);
+        tree.length = match state_limit(&fxr.states) {
+            Some(limit) if own <= 0.0 || limit < own => limit,
+            _ => own,
+        };
+        Some(tree)
+    }
+
+    fn add(&mut self, node: &Node, fx: u32, all: &HashMap<u32, Fxr>, depth: usize) -> usize {
+        let at = self.nodes.len();
+        let select = node
+            .actions
+            .iter()
+            .find(|a| a.ty == STATE_CONFIG_MAP)
+            .and_then(|a| a.section10.first().cloned())
+            .unwrap_or_default();
+        self.nodes.push(TreeNode {
+            ty: node.ty,
+            fx,
+            configs: node.configs.clone(),
+            select,
+            ..default()
+        });
+        // A level-of-detail node runs its nearest level only.
+        let levels = if node.ty == NODE_LOD { 1 } else { usize::MAX };
+        let mut children: Vec<usize> = Vec::new();
+        for child in node.children.iter().take(levels) {
+            children.push(self.add(child, fx, all, depth));
+        }
+        if node.ty == NODE_PROXY && depth < MAX_PROXY_DEPTH {
+            let named = node
+                .actions
+                .iter()
+                .find(|a| a.ty == SFX_REFERENCE)
+                .and_then(|a| u32::try_from(a.i1(0, 0)).ok());
+            if let Some((id, other)) = named.and_then(|id| Some((id, all.get(&id)?))) {
+                children.push(self.add(&other.root, id, all, depth + 1));
+                self.nodes[at].limit = state_limit(&other.states);
+            }
+        }
+        self.nodes[at].children = children;
+        at
+    }
+
+    fn length_from(&self, at: usize, start: f32) -> f32 {
+        let node = &self.nodes[at];
+        let (delay, duration) = node_timing(node.config_in(0).map(|i| &node.configs[i]));
+        let here = start + delay;
+        let own = if duration > 0.0 { here + duration } else { 0.0 };
+        node.children
+            .iter()
+            .map(|&c| self.length_from(c, here))
+            .fold(own, f32::max)
+    }
 }
 
 /// One mesh of an effect model: model space, metres.
@@ -201,23 +323,45 @@ struct Inst {
     /// The runtime effect it draws (its id), or a preview's own number.
     key: u32,
     fx: u32,
-    fxr: Option<Arc<Fxr>>,
+    tree: Option<Arc<Tree>>,
     born: f32,
-    /// When its anchor ended: no emission after.
+    /// When it is told to end (its anchor went): its states then play its ending.
+    told: Option<f32>,
+    /// When it ended: no emission after.
     ended: Option<f32>,
+    /// The state it is in, and since when.
+    state: usize,
+    state_at: f32,
     pos: Vec3,
     /// World directions of the game's axes (+x, +y up, +z north).
     basis: Mat3,
     seed: u32,
+    /// Its running nodes, the root first, and the numbers of those free to use again.
     slots: Vec<Slot>,
+    free: Vec<u16>,
+    /// Nodes made so far (each one's seed).
+    grown: u32,
     particles: Vec<P>,
-    /// The longest a node of it runs (seconds), 0 for open-ended.
-    length: f32,
 }
 
-/// One config's state in an instance, by its walk order.
+/// One running copy of a node.
 #[derive(Clone, Default)]
 struct Slot {
+    /// Its node in the tree.
+    node: usize,
+    kids: Vec<u16>,
+    seed: u32,
+    /// The config it runs.
+    cfg: usize,
+    /// Made by a node emitter at this time, at this place (metres) and turn in its frame.
+    copy: Option<(f32, Vec3, Mat3)>,
+    /// When a change of state gave it another config: its clock starts there.
+    changed: Option<f32>,
+    /// A node not attached to its parent: the frame it stands in, and the parent's when it was
+    /// last moved along.
+    held: Option<((Vec3, Mat3), (Vec3, Mat3))>,
+    /// Particles made.
+    made: u32,
     next: f32,
     emitted: i32,
     started: bool,
@@ -239,6 +383,8 @@ struct Slot {
 #[derive(Clone, Default)]
 struct P {
     slot: u16,
+    /// The config of its node that made it.
+    cfg: u8,
     /// World position, or its offset in its slot's frame when attached.
     pos: Vec3,
     /// Unit direction (world, or slot frame when attached) and speed (metres a second).
@@ -296,6 +442,7 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
     let dir = fxr_dir(root);
     let stamp = super::modified(&dir.join("index.txt"));
     let mut lib = Library::default();
+    let mut files: HashMap<u32, Fxr> = HashMap::new();
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -323,7 +470,7 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
                 .and_then(|b| fxr::read(&b))
             {
                 Ok(tree) => {
-                    lib.fxrs.insert(id, Arc::new(tree));
+                    files.insert(id, tree);
                 }
                 Err(e) => warn!("er fxr: {}: {e}", path.display()),
             },
@@ -338,6 +485,11 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
                 );
             }
             _ => {}
+        }
+    }
+    for &id in files.keys() {
+        if let Some(tree) = Tree::new(id, &files) {
+            lib.fxrs.insert(id, Arc::new(tree));
         }
     }
     let mut names: Vec<String> = Vec::new();
@@ -451,8 +603,7 @@ pub(super) fn takes(fx: u32) -> bool {
 /// How long effect `fx` runs by its own nodes (seconds), when the engine has it.
 pub(super) fn natural_length(fx: u32) -> Option<f32> {
     benilla_app::live::with_var(ENGINE, |en: &mut Engine| {
-        let tree = en.lib.as_ref()?.fxrs.get(&fx)?.clone();
-        let len = tree_length(&tree.root, 0.0);
+        let len = en.lib.as_ref()?.fxrs.get(&fx)?.length;
         Some(if len > 0.0 {
             len.min(10.0)
         } else {
@@ -485,10 +636,6 @@ pub(super) fn lights() -> Vec<(Vec3, [f32; 3], f32, f32)> {
 
 // ---- time -------------------------------------------------------------------------------------
 
-fn node_config(node: &Node) -> Option<&Config> {
-    node.configs.first()
-}
-
 /// A node's (delay, duration): NodeAttributes' delay and duration (-1 open).
 fn node_timing(config: Option<&Config>) -> (f32, f32) {
     let Some(a) = config.and_then(|c| c.action(NODE_ATTRIBUTES)) else {
@@ -498,16 +645,6 @@ fn node_timing(config: Option<&Config>) -> (f32, f32) {
         a.float("delay", 0.0).max(0.0),
         a.value("duration", 0.0, Ctx::default(), -1.0),
     )
-}
-
-fn tree_length(node: &Node, start: f32) -> f32 {
-    let (delay, duration) = node_timing(node_config(node));
-    let here = start + delay;
-    let own = if duration > 0.0 { here + duration } else { 0.0 };
-    node.children
-        .iter()
-        .map(|c| tree_length(c, here))
-        .fold(own, f32::max)
 }
 
 // ---- frames -----------------------------------------------------------------------------------
@@ -530,8 +667,122 @@ fn mix(a: u32, b: u32) -> u32 {
     (fxr::hash01(a, b) * 16_777_216.0) as u32 ^ b.rotate_left(16) ^ a
 }
 
-/// A node's frame under its parent's: transform, then motion at `age` (seconds since it
-/// started), all in the game's metres, the result in the world.
+/// Whether a property does not change over time.
+fn steady(p: Option<&Property>) -> bool {
+    p.is_none_or(|p| p.function <= fxr::CONSTANT || p.length() <= 0.0)
+}
+
+/// How far `value` (a property by name, times its multiplier) goes in `age` seconds: its
+/// integral, or with `twice` the integral of that (a speed's, an acceleration's way).
+fn gone(a: &Action, value: &str, multiplier: &str, age: f32, c: Ctx, twice: bool) -> f32 {
+    const STEPS: usize = 12;
+    let (p, m) = (a.prop(value), a.prop(multiplier));
+    if age <= 0.0 || p.is_none_or(|p| p.function == fxr::ZERO && p.modifiers.is_empty()) {
+        return 0.0;
+    }
+    let at = |t: f32| {
+        p.map_or(0.0, |p| p.scalar(t, c))
+            * m.map_or(1.0, |m| m.scalar(t, c))
+            * if twice { age - t } else { 1.0 }
+    };
+    if steady(p) && steady(m) {
+        return at(0.0) * age * if twice { 0.5 } else { 1.0 };
+    }
+    let dt = age / STEPS as f32;
+    (0..STEPS).map(|i| at((i as f32 + 0.5) * dt)).sum::<f32>() * dt
+}
+
+/// How far a node motion takes its node along its way in `age` seconds (metres).
+fn along(a: &Action, age: f32, c: Ctx) -> f32 {
+    let speed = a.value("speedZ", 0.0, c, 0.0);
+    let speed = if speed == 0.0 {
+        0.0
+    } else {
+        speed
+            * match a.prop("speedMultiplierZ") {
+                Some(_) => gone(a, "speedMultiplierZ", "", age, c, false),
+                None => age,
+            }
+    };
+    speed + gone(a, "accelerationZ", "accelerationMultiplierZ", age, c, true)
+}
+
+/// Where a node motion takes its node in `age` seconds along a way that turns by up to its
+/// maxTurnAngle at each turnInterval (fiftieths of a second), and the turn it ends with.
+fn wander(a: &Action, age: f32, c: Ctx, seed: u32) -> (Vec3, Mat3) {
+    const MOST: usize = 64;
+    let interval = a.int("turnInterval", 0) as f32 / 50.0;
+    let most = |t: f32| a.value("maxTurnAngle", t, c, 0.0);
+    if interval <= 0.0
+        || a.prop("maxTurnAngle").is_none()
+        || (most(0.0) == 0.0 && steady(a.prop("maxTurnAngle")))
+    {
+        return (Vec3::Z * along(a, age, c), Mat3::IDENTITY);
+    }
+    let turns = ((age / interval) as usize).min(MOST);
+    let (mut pos, mut way, mut before) = (Vec3::ZERO, Quat::IDENTITY, 0.0);
+    for i in 0..=turns {
+        let until = if i == turns {
+            age
+        } else {
+            (i + 1) as f32 * interval
+        };
+        let here = along(a, until, c);
+        pos += way * Vec3::Z * (here - before);
+        before = here;
+        if i < turns {
+            let r = |k: u32| fxr::hash01(seed, 0x5400 + i as u32 * 2 + k);
+            let around = std::f32::consts::TAU * r(0);
+            let axis = Vec3::new(around.cos(), around.sin(), 0.0);
+            let angle = most(until).to_radians() * r(1);
+            way = (way * Quat::from_axis_angle(axis, angle)).normalize();
+        }
+    }
+    (pos, Mat3::from_quat(way))
+}
+
+/// `basis` upright: its up the world's, its north kept level, its handedness kept.
+fn upright(basis: Mat3) -> Mat3 {
+    let north = Vec3::new(basis.z_axis.x, 0.0, basis.z_axis.z)
+        .try_normalize()
+        .unwrap_or(Vec3::Z);
+    let x = if basis.determinant() < 0.0 {
+        north.cross(Vec3::Y)
+    } else {
+        Vec3::Y.cross(north)
+    };
+    Mat3::from_cols(x, Vec3::Y, north)
+}
+
+/// `held`, moved along with its parent as it went from `was` to `now`, by the share `k`.
+fn follow(
+    held: (Vec3, Mat3),
+    was: (Vec3, Mat3),
+    now: (Vec3, Mat3),
+    k: f32,
+    turns: bool,
+) -> (Vec3, Mat3) {
+    if k == 0.0 || was == now {
+        return held;
+    }
+    let (mut pos, mut rot) = held;
+    if turns && was.1.determinant().abs() > 1e-9 {
+        let turn = now.1 * was.1.inverse();
+        // A share of the turn; the whole of it as it is, with any stretch of the frame.
+        let turn = if (k - 1.0).abs() < 1e-3 {
+            turn
+        } else {
+            let q = Quat::from_mat3(&turn).normalize();
+            Mat3::from_quat(Quat::IDENTITY.slerp(q, k.clamp(0.0, 1.0)))
+        };
+        pos = was.0 + turn * (pos - was.0);
+        rot = turn * rot;
+    }
+    (pos + (now.0 - was.0) * k, rot)
+}
+
+/// A node's frame in the frame it is attached to: transform, then motion at `age` (seconds since
+/// it started), all in the game's metres, the result in the world.
 fn node_frame(config: Option<&Config>, parent: (Vec3, Mat3), age: f32, seed: u32) -> (Vec3, Mat3) {
     let (mut pos, mut rot) = parent;
     let Some(config) = config else {
@@ -560,27 +811,25 @@ fn node_frame(config: Option<&Config>, parent: (Vec3, Mat3), age: f32, seed: u32
         pos += rot * offset * YARDS_PER_METRE;
         rot *= euler_zxy(turn);
     }
-    if let Some(a) = config.action(NODE_TRANSLATION) {
-        let v = a.vector("translation", age, c, [0.0; 4]);
-        pos += rot * Vec3::new(v[0], v[1], v[2]) * YARDS_PER_METRE;
-    }
-    if let Some(a) = config.action(NODE_ACCELERATION) {
-        let speed = a.value("speedZ", 0.0, c, 0.0);
-        let acc =
-            a.value("accelerationZ", age, c, 0.0) * a.value("accelerationMultiplierZ", age, c, 1.0);
-        let acc_y = a.value("accelerationY", age, c, 0.0);
-        let along = speed * age + 0.5 * acc * age * age;
-        pos += rot * Vec3::Z * along * YARDS_PER_METRE
-            + Vec3::Y * 0.5 * acc_y * age * age * YARDS_PER_METRE;
-    }
-    if let Some(a) = config.action(NODE_SPIN) {
-        let s = |n: &str, m: &str| a.value(n, age, c, 0.0) * a.value(m, age, c, 1.0) * age;
-        rot *= euler_zxy(Vec3::new(
-            s("angularSpeedX", "angularSpeedMultiplierX"),
-            s("angularSpeedY", "angularSpeedMultiplierY"),
-            s("angularSpeedZ", "angularSpeedMultiplierZ"),
+    let Some(a) = config.any(&NODE_MOTION) else {
+        return (pos, rot);
+    };
+    let v = a.vector("translation", age, c, [0.0; 4]);
+    let (way, turn) = wander(a, age, c, seed);
+    pos += rot * (Vec3::new(v[0], v[1], v[2]) + way) * YARDS_PER_METRE;
+    let lift = gone(a, "accelerationY", "", age, c, true) * YARDS_PER_METRE;
+    pos += if WORLD_LIFT.contains(&a.ty) {
+        Vec3::Y * lift
+    } else {
+        rot * Vec3::Y * lift
+    };
+    let spin = |n: &str, m: &str| gone(a, n, m, age, c, false);
+    rot *= turn
+        * euler_zxy(Vec3::new(
+            spin("angularSpeedX", "angularSpeedMultiplierX"),
+            spin("angularSpeedY", "angularSpeedMultiplierY"),
+            spin("angularSpeedZ", "angularSpeedMultiplierZ"),
         ));
-    }
     (pos, rot)
 }
 
@@ -697,12 +946,11 @@ fn spread(spread: Option<&Action>, dir: Vec3, emitter_age: f32, seed: u32) -> Ve
 }
 
 /// Make one particle of `config` in slot `si`.
-fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32, n: u32) {
-    let slot = &inst.slots[si];
-    let seed = mix(
-        inst.seed,
-        ((si as u32) << 16) | ((slot.emitted as u32) & 0xffff) | (n << 24),
-    );
+fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32) {
+    let slot = &mut inst.slots[si];
+    slot.made = slot.made.wrapping_add(1);
+    let seed = mix(slot.seed, slot.made);
+    let cfg = slot.cfg as u8;
     let c = ctx(seed);
     let shape = config.any(&SHAPES);
     let (local, way) = shape_point(shape, emitter_age, seed, slot.rot);
@@ -756,6 +1004,7 @@ fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32, 
     let axes = slot.rot;
     inst.particles.push(P {
         slot: si as u16,
+        cfg,
         pos,
         dir,
         speed,
@@ -773,32 +1022,103 @@ fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32, 
     });
 }
 
-/// Walk the tree: each config's frame, timing and emission this frame.
+/// Start a copy of tree node `node` and of all under it down to the next node emitter; its slot.
+fn grow(inst: &mut Inst, tree: &Tree, node: usize) -> Option<u16> {
+    if inst.slots.len() - inst.free.len() >= MAX_SLOTS {
+        return None;
+    }
+    inst.grown = inst.grown.wrapping_add(1);
+    let slot = Slot {
+        node,
+        seed: mix(inst.seed, 0x7000 + inst.grown),
+        cfg: tree.nodes[node].config_in(inst.state).unwrap_or(0),
+        end: f32::INFINITY,
+        ..default()
+    };
+    let si = match inst.free.pop() {
+        Some(i) => {
+            inst.slots[i as usize] = slot;
+            i
+        }
+        None => {
+            inst.slots.push(slot);
+            (inst.slots.len() - 1) as u16
+        }
+    };
+    if tree.nodes[node].ty != NODE_EMITTER {
+        let kids: Vec<u16> = tree.nodes[node]
+            .children
+            .iter()
+            .filter_map(|&c| grow(inst, tree, c))
+            .collect();
+        inst.slots[si as usize].kids = kids;
+    }
+    Some(si)
+}
+
+/// Walk the running nodes from slot `si`: each one's frame, timing and emission this frame.
 fn walk(
     inst: &mut Inst,
-    node: &Node,
+    tree: &Tree,
+    si: usize,
     parent: (Vec3, Mat3),
     parent_start: f32,
     parent_end: f32,
-    index: &mut usize,
     t: f32,
 ) {
-    let config = node_config(node);
-    let (delay, duration) = node_timing(config);
-    let start = parent_start + delay;
-    let end = if duration > 0.0 {
-        (start + duration).min(parent_end)
-    } else {
-        parent_end
-    };
-    let si = *index;
-    *index += 1;
-    if inst.slots.len() <= si {
-        inst.slots.resize(si + 1, Slot::default());
+    let node = &tree.nodes[inst.slots[si].node];
+    let runs = node.config_in(inst.state);
+    {
+        let state_at = inst.state_at;
+        let slot = &mut inst.slots[si];
+        if let Some(cfg) = runs.filter(|&cfg| cfg != slot.cfg) {
+            // Another config: its clock and its emitter start over.
+            slot.cfg = cfg;
+            slot.changed = Some(state_at);
+            slot.started = false;
+            slot.emitted = 0;
+        }
     }
-    let node_seed = mix(inst.seed, 0x7000 + si as u32);
+    let config = node.configs.get(inst.slots[si].cfg);
+    let (delay, duration) = node_timing(config);
+    let copy = inst.slots[si].copy;
+    let start = inst.slots[si]
+        .changed
+        .or(copy.map(|c| c.0))
+        .unwrap_or(parent_start)
+        + delay;
+    let end = match (duration > 0.0, copy.is_some()) {
+        // A copy outlives the emitter that made it.
+        (true, true) => start + duration,
+        (true, false) => (start + duration).min(parent_end),
+        (false, _) => parent_end,
+    };
+    let end = node.limit.map_or(end, |limit| end.min(start + limit));
     let age = (t - start).max(0.0);
-    let frame = node_frame(config, parent, age, node_seed);
+    let seed = inst.slots[si].seed;
+    let parent = copy.map_or(parent, |(_, pos, rot)| {
+        (parent.0 + parent.1 * pos * YARDS_PER_METRE, parent.1 * rot)
+    });
+    let attachment = config
+        .and_then(|c| c.action(NODE_ATTRIBUTES))
+        .map_or(1, |a| a.int("attachment", 1));
+    let base = match attachment {
+        0 if t >= start => {
+            let (held, was) = inst.slots[si].held.unwrap_or((parent, parent));
+            let motion = config.and_then(|c| c.any(&NODE_MOTION));
+            let k = motion.map_or(0.0, |m| m.value("followFactor", age, ctx(seed), 0.0));
+            // The file's flag turns the following of the rotation off.
+            let turns = motion.is_some_and(|m| m.int("followRotation", 0) == 0);
+            let held = follow(held, was, parent, k, turns);
+            inst.slots[si].held = Some((held, parent));
+            held
+        }
+        2 => (inst.pos, inst.basis),
+        3 => (parent.0, upright(inst.basis)),
+        4 => (inst.pos, upright(inst.basis)),
+        _ => parent,
+    };
+    let frame = node_frame(config, base, age, seed);
     {
         let slot = &mut inst.slots[si];
         slot.was = (slot.pos, slot.rot);
@@ -808,57 +1128,43 @@ fn walk(
         slot.end = end;
         slot.light = None;
     }
-    let active = t >= start && t < end && inst.ended.is_none_or(|e| t < e);
-    if let Some(config) = config {
-        if active {
+    let active = t >= start
+        && t < end
+        && inst.ended.is_none_or(|e| t < e)
+        && (runs.is_some() || node.configs.is_empty());
+    if let Some(config) = config.filter(|_| active) {
+        if node.ty == NODE_EMITTER {
+            emit_nodes(inst, tree, config, si, t, age);
+        } else {
             emit(inst, config, si, t, age);
-            if let Some(light) = config.action(POINT_LIGHT) {
-                let c = ctx(node_seed);
-                let d = light.vector("diffuseColor", age, c, [1.0; 4]);
-                let m = light.value("diffuseMultiplier", age, c, 1.0);
-                let radius = light.value("radius", age, c, 3.0);
-                inst.slots[si].light = Some(([d[0] * m, d[1] * m, d[2] * m], radius));
-            }
+        }
+        if let Some(light) = config.action(POINT_LIGHT) {
+            let c = ctx(seed);
+            let d = light.vector("diffuseColor", age, c, [1.0; 4]);
+            let m = light.value("diffuseMultiplier", age, c, 1.0);
+            let radius = light.value("radius", age, c, 3.0);
+            inst.slots[si].light = Some(([d[0] * m, d[1] * m, d[2] * m], radius));
         }
     }
-    // A level-of-detail node runs its nearest level only.
-    let children: &[Node] = if node.ty == NODE_LOD {
-        &node.children[..node.children.len().min(1)]
-    } else {
-        &node.children
-    };
-    for child in children {
-        walk(inst, child, frame, start, end, index, t);
+    for i in 0..inst.slots[si].kids.len() {
+        let kid = inst.slots[si].kids[i] as usize;
+        walk(inst, tree, kid, frame, start, end, t);
     }
 }
 
-fn emit(inst: &mut Inst, config: &Config, si: usize, t: f32, age: f32) {
-    if config.any(&APPEARANCES).is_none()
-        || config
-            .action(POINT_LIGHT)
-            .is_some_and(|_| config.any(&APPEARANCES[..DRAWN]).is_none())
-    {
-        return;
-    }
-    if inst.particles.len() >= MAX_PARTICLES_PER_INSTANCE {
-        return;
-    }
-    let c = ctx(mix(inst.seed, si as u32));
-    let live = |inst: &Inst| {
-        inst.particles
-            .iter()
-            .filter(|p| p.slot as usize == si)
-            .count() as i32
-    };
+/// How many `config`'s emitter makes this frame, `age` seconds into its node, with `live` of
+/// them still there.
+fn due(slot: &mut Slot, config: &Config, t: f32, age: f32, live: i32) -> i32 {
+    let c = ctx(slot.seed);
+    let mut count = 0;
     if let Some(e) = config.action(PERIODIC) {
         let interval = e.value("interval", age, c, 1.0).max(1.0 / 120.0);
         let per = e.value("perEmission", age, c, 1.0).round().max(0.0) as i32;
         let total = e.value("totalEmissions", age, c, -1.0).round() as i32;
         let cap = e.value("maxConcurrent", age, c, -1.0).round() as i32;
         let mut guard = 0;
-        while (!inst.slots[si].started || t >= inst.slots[si].next) && guard < 8 {
+        while (!slot.started || t >= slot.next) && guard < 8 {
             guard += 1;
-            let slot = &mut inst.slots[si];
             if total >= 0 && slot.emitted >= total {
                 break;
             }
@@ -867,55 +1173,150 @@ fn emit(inst: &mut Inst, config: &Config, si: usize, t: f32, age: f32) {
                 slot.next = t;
             }
             slot.next += interval;
-            for n in 0..per {
-                if cap > 0 && live(inst) >= cap {
-                    break;
-                }
-                spawn(inst, config, si, t, age, n as u32);
-            }
-            inst.slots[si].emitted += 1;
+            count += if cap > 0 {
+                per.min(cap - live - count).max(0)
+            } else {
+                per
+            };
+            slot.emitted += 1;
         }
     } else if let Some(e) = config.action(EQUAL_DISTANCE) {
         let threshold = e.value("threshold", age, c, 0.1).max(0.01) * YARDS_PER_METRE;
         let total = e.value("totalEmissions", age, c, -1.0).round() as i32;
         let cap = e.value("maxConcurrent", age, c, -1.0).round() as i32;
-        let here = inst.slots[si].pos;
-        let slot = &inst.slots[si];
-        let due = !slot.started || slot.last.distance(here) >= threshold;
-        if due && (total < 0 || slot.emitted < total) && (cap <= 0 || live(inst) < cap) {
-            spawn(inst, config, si, t, age, 0);
-            let slot = &mut inst.slots[si];
+        let due = !slot.started || slot.last.distance(slot.pos) >= threshold;
+        if due && (total < 0 || slot.emitted < total) && (cap <= 0 || live < cap) {
             slot.started = true;
-            slot.last = here;
+            slot.last = slot.pos;
             slot.emitted += 1;
+            count = 1;
         }
-    } else if !inst.slots[si].started {
+    } else if !slot.started {
         // OneTime (399), or none: one emission when the node starts.
-        inst.slots[si].started = true;
-        spawn(inst, config, si, t, age, 0);
-        inst.slots[si].emitted = 1;
+        slot.started = true;
+        slot.emitted = 1;
+        count = 1;
+    }
+    count
+}
+
+fn emit(inst: &mut Inst, config: &Config, si: usize, t: f32, age: f32) {
+    if config.any(&APPEARANCES[..DRAWN]).is_none()
+        || inst.particles.len() >= MAX_PARTICLES_PER_INSTANCE
+    {
+        return;
+    }
+    let live = inst
+        .particles
+        .iter()
+        .filter(|p| p.slot as usize == si)
+        .count() as i32;
+    for _ in 0..due(&mut inst.slots[si], config, t, age, live) {
+        spawn(inst, config, si, t, age);
+    }
+}
+
+/// A node emitter's emission: each makes a copy of every child at a point of the shape, its north
+/// the way the shape fires.
+fn emit_nodes(inst: &mut Inst, tree: &Tree, config: &Config, si: usize, t: f32, age: f32) {
+    let children = &tree.nodes[inst.slots[si].node].children;
+    let live = inst.slots[si].kids.len() / children.len().max(1);
+    for _ in 0..due(&mut inst.slots[si], config, t, age, live as i32) {
+        let slot = &mut inst.slots[si];
+        slot.made = slot.made.wrapping_add(1);
+        let seed = mix(slot.seed, slot.made);
+        let (at, way) = shape_point(config.any(&SHAPES), age, seed, slot.rot);
+        let way = spread(config.any(&SPREADS), way, age, seed);
+        let turn = Mat3::from_quat(Quat::from_rotation_arc(Vec3::Z, way));
+        for &child in children {
+            let Some(kid) = grow(inst, tree, child) else {
+                return;
+            };
+            inst.slots[kid as usize].copy = Some((t, at, turn));
+            inst.slots[si].kids.push(kid);
+        }
+    }
+}
+
+/// Free the node emitters' copies that have run out and have no particle left.
+fn prune(inst: &mut Inst, tree: &Tree, t: f32) {
+    let mut used = vec![false; inst.slots.len()];
+    for p in &inst.particles {
+        used[p.slot as usize] = true;
+    }
+    fn done(slots: &[Slot], used: &[bool], si: usize, t: f32, ended: bool) -> bool {
+        let slot = &slots[si];
+        (ended || t >= slot.end)
+            && !used[si]
+            && slot
+                .kids
+                .iter()
+                .all(|&k| done(slots, used, k as usize, t, ended))
+    }
+    fn release(inst: &mut Inst, si: u16) {
+        let slot = std::mem::take(&mut inst.slots[si as usize]);
+        for kid in slot.kids {
+            release(inst, kid);
+        }
+        inst.free.push(si);
+    }
+    let ended = inst.ended.is_some_and(|e| t >= e);
+    for si in 0..inst.slots.len() {
+        // A freed slot's node is the root's number, which is no emitter.
+        if tree.nodes[inst.slots[si].node].ty != NODE_EMITTER {
+            continue;
+        }
+        let kids = std::mem::take(&mut inst.slots[si].kids);
+        let (over, kept): (Vec<u16>, Vec<u16>) = kids
+            .into_iter()
+            .partition(|&k| done(&inst.slots, &used, k as usize, t, ended));
+        inst.slots[si].kids = kept;
+        for k in over {
+            release(inst, k);
+        }
+    }
+}
+
+/// Move the instance through its effect's states at `t`.
+fn advance(inst: &mut Inst, tree: &Tree, t: f32) {
+    let told = inst.told.filter(|&at| t >= at);
+    for _ in 0..4 {
+        if inst.ended.is_some() {
+            return;
+        }
+        let conditions = tree.states.get(inst.state).map_or(&[][..], |c| c);
+        let time = t - inst.state_at;
+        match conditions.iter().find(|c| c.holds(time, told.is_some())) {
+            Some(c) if c.to < 0 || c.to as usize >= tree.states.len() => inst.ended = Some(t),
+            Some(c) if c.to as usize != inst.state => {
+                inst.state = c.to as usize;
+                inst.state_at = t;
+            }
+            // Told to end, with nothing that ends it: end it here.
+            _ => {
+                if told.is_some_and(|at| {
+                    t - at > ENDING_SECONDS || !conditions.iter().any(|c| c.after().is_some())
+                }) {
+                    inst.ended = Some(t);
+                }
+                return;
+            }
+        }
     }
 }
 
 // ---- motion -----------------------------------------------------------------------------------
 
-/// The configs in walk order, so a particle finds its own.
-fn configs_in_order<'a>(node: &'a Node, out: &mut Vec<Option<&'a Config>>) {
-    out.push(node_config(node));
-    let children: &[Node] = if node.ty == NODE_LOD {
-        &node.children[..node.children.len().min(1)]
-    } else {
-        &node.children
-    };
-    for child in children {
-        configs_in_order(child, out);
-    }
+/// The config that made particle `p`.
+fn config_of<'a>(tree: &'a Tree, slots: &[Slot], p: &P) -> Option<&'a Config> {
+    let slot = slots.get(p.slot as usize)?;
+    tree.nodes.get(slot.node)?.configs.get(p.cfg as usize)
 }
 
-fn move_particles(inst: &mut Inst, configs: &[Option<&Config>], t: f32, dt: f32) {
+fn move_particles(inst: &mut Inst, tree: &Tree, t: f32, dt: f32) {
     let slots = &inst.slots;
     for p in inst.particles.iter_mut() {
-        let Some(Some(config)) = configs.get(p.slot as usize) else {
+        let Some(config) = config_of(tree, slots, p) else {
             continue;
         };
         let age = t - p.born;
@@ -952,7 +1353,8 @@ fn move_particles(inst: &mut Inst, configs: &[Option<&Config>], t: f32, dt: f32)
             let k = m.value("followFactor", age, c, 0.0).clamp(0.0, 1.0);
             if k > 0.0 && p.born < t && slot.was.1 != Mat3::ZERO {
                 let (pos, rot) = slot.was;
-                if m.int("followRotation", 0) != 0 {
+                // The file's flag turns the following of the rotation off.
+                if m.int("followRotation", 0) == 0 {
                     let turn = Quat::from_mat3(&(slot.rot * rot.transpose()));
                     let turn = Quat::IDENTITY.slerp(turn, k);
                     p.pos = pos + turn * (p.pos - pos);
@@ -964,18 +1366,23 @@ fn move_particles(inst: &mut Inst, configs: &[Option<&Config>], t: f32, dt: f32)
         }
     }
     let now = t;
-    inst.particles
-        .retain(|p| now - p.born < p.life + tracer_tail(configs, p));
+    inst.particles.retain(|p| {
+        config_of(tree, slots, p).is_some_and(|c| now - p.born < p.life + tracer_tail(c))
+    });
 }
 
-/// A tracer's particle stays while its trail fades.
-fn tracer_tail(configs: &[Option<&Config>], p: &P) -> f32 {
-    configs
-        .get(p.slot as usize)
-        .copied()
-        .flatten()
-        .and_then(|c| c.action(TRACER))
-        .map_or(0.0, |a| a.float("segmentDuration", 0.5).max(0.0))
+/// A tracer's particle stays while its trail fades: its fade time, or with none until the last
+/// of the trail has gone.
+fn tracer_tail(config: &Config) -> f32 {
+    config.action(TRACER).map_or(0.0, |a| {
+        let trail = a.float("segmentDuration", 0.5).max(0.0);
+        let fade = a.float("fadeOutTime", 0.0);
+        if fade > 0.0 {
+            trail.min(fade)
+        } else {
+            trail
+        }
+    })
 }
 
 /// A particle's world position.
@@ -989,10 +1396,10 @@ fn world_pos(p: &P, slots: &[Slot]) -> Vec3 {
     }
 }
 
-fn record_trails(inst: &mut Inst, configs: &[Option<&Config>], t: f32) {
-    let slots = inst.slots.clone();
+fn record_trails(inst: &mut Inst, tree: &Tree, t: f32) {
+    let slots = &inst.slots;
     for p in inst.particles.iter_mut() {
-        let Some(Some(config)) = configs.get(p.slot as usize) else {
+        let Some(config) = config_of(tree, slots, p) else {
             continue;
         };
         let Some(tracer) = config.action(TRACER) else {
@@ -1001,7 +1408,7 @@ fn record_trails(inst: &mut Inst, configs: &[Option<&Config>], t: f32) {
         let interval = tracer.float("segmentInterval", 0.0).max(1.0 / 60.0);
         let duration = tracer.float("segmentDuration", 0.5).max(0.02);
         if t - p.born < p.life && t >= p.trail_next {
-            let at = world_pos(p, &slots);
+            let at = world_pos(p, slots);
             let axes = slots.get(p.slot as usize).map_or(p.axes, |s| s.rot);
             let width_axis = match tracer.int("orientation", 1) {
                 1 => axes.z_axis,
@@ -1057,7 +1464,7 @@ pub(super) fn step(
                 }
             }
             None if inst.key & PREVIEW_BIT == 0 => {
-                inst.ended.get_or_insert(t);
+                inst.told.get_or_insert(t);
             }
             None => {}
         }
@@ -1073,12 +1480,12 @@ pub(super) fn step(
             en.instances.remove(0);
         }
         en.next_seed = en.next_seed.wrapping_add(0x9e37_79b9);
-        let len = tree_length(&tree.root, 0.0);
         en.instances.push(Inst {
             key: s.key,
             fx: s.fx,
-            fxr: Some(tree.clone()),
+            tree: Some(tree.clone()),
             born: t,
+            state_at: t,
             pos: s.pos,
             basis: if s.basis == Mat3::ZERO {
                 Mat3::IDENTITY
@@ -1086,34 +1493,23 @@ pub(super) fn step(
                 s.basis
             },
             seed: en.next_seed,
-            length: len,
             ..default()
         });
     }
     let mut total = 0;
     for inst in en.instances.iter_mut() {
-        let Some(tree) = inst.fxr.clone() else {
+        let Some(tree) = inst.tree.clone() else {
             continue;
         };
-        // An open-ended effect with no anchor left to end it stops after a while.
-        if inst.ended.is_none() && inst.length <= 0.0 && t - inst.born > 8.0 {
-            inst.ended = Some(t);
+        if inst.slots.is_empty() {
+            grow(inst, &tree, 0);
         }
-        let mut index = 0;
-        let end = f32::INFINITY;
-        walk(
-            inst,
-            &tree.root,
-            (inst.pos, inst.basis),
-            inst.born,
-            end,
-            &mut index,
-            t,
-        );
-        let mut configs = Vec::new();
-        configs_in_order(&tree.root, &mut configs);
-        move_particles(inst, &configs, t, dt);
-        record_trails(inst, &configs, t);
+        advance(inst, &tree, t);
+        let anchor = (inst.pos, inst.basis);
+        walk(inst, &tree, 0, anchor, inst.born, f32::INFINITY, t);
+        move_particles(inst, &tree, t, dt);
+        record_trails(inst, &tree, t);
+        prune(inst, &tree, t);
         total += inst.particles.len();
     }
     // Over the budget: the oldest instances' particles go first.
@@ -1124,9 +1520,11 @@ pub(super) fn step(
         i += 1;
     }
     en.instances.retain(|inst| {
+        let length = inst.tree.as_ref().map_or(0.0, |tree| tree.length);
         let done_emitting =
-            inst.ended.is_some_and(|e| t > e) || (inst.length > 0.0 && t - inst.born > inst.length);
-        !(done_emitting && inst.particles.is_empty())
+            inst.ended.is_some_and(|e| t > e) || (length > 0.0 && t - inst.born > length);
+        // One whose anchor is still there stays, or it would start over.
+        !(done_emitting && inst.told.is_some() && inst.particles.is_empty())
     });
     benilla_app::live::set_var(ENGINE, en);
 }
@@ -1143,17 +1541,16 @@ pub(super) fn play(fx: u32, pos: Vec3, basis: Mat3, t: f32, seconds: f32) -> boo
         };
         en.next_seed = en.next_seed.wrapping_add(0x9e37_79b9);
         let key = PREVIEW_BIT | (en.next_seed >> 1);
-        let len = tree_length(&tree.root, 0.0);
         en.instances.push(Inst {
             key,
             fx,
-            fxr: Some(tree),
+            tree: Some(tree),
             born: t,
-            ended: Some(t + seconds.max(0.1)),
+            state_at: t,
+            told: Some(t + seconds.max(0.1)),
             pos,
             basis,
             seed: en.next_seed,
-            length: len,
             ..default()
         });
         true
@@ -1165,7 +1562,7 @@ pub(super) fn stop_previews(t: f32) {
     benilla_app::live::with_var(ENGINE, |en: &mut Engine| {
         for inst in en.instances.iter_mut() {
             if inst.key & PREVIEW_BIT != 0 {
-                inst.ended = Some(inst.ended.map_or(t, |e| e.min(t)));
+                inst.told = Some(inst.told.map_or(t, |e| e.min(t)));
             }
         }
     });
@@ -1235,18 +1632,21 @@ fn trail_fade(f: f32, start: f32, end: f32) -> f32 {
     ramp(f, start).min(ramp(1.0 - f, end))
 }
 
-/// Pieces each stretch between two of a trail's points is cut into.
+/// The most pieces each stretch between two of a trail's points is cut into, and about how many
+/// a whole trail is.
 const TRAIL_STEPS: usize = 4;
+const TRAIL_PIECES: usize = 40;
 
 /// A trail's points on a smooth curve through them (Catmull-Rom).
 fn smooth_trail(points: &[(Vec3, Vec3, f32)]) -> Vec<(Vec3, Vec3, f32)> {
     let last = points.len().saturating_sub(1);
-    let mut out = Vec::with_capacity(last * TRAIL_STEPS + 1);
+    let steps = (TRAIL_PIECES / last.max(1)).clamp(1, TRAIL_STEPS);
+    let mut out = Vec::with_capacity(last * steps + 1);
     for i in 0..last {
         let p = |k: usize| points[k.min(last)];
         let (a, b, c, d) = (p(i.saturating_sub(1)), p(i), p(i + 1), p(i + 2));
-        for s in 0..TRAIL_STEPS {
-            let x = s as f32 / TRAIL_STEPS as f32;
+        for s in 0..steps {
+            let x = s as f32 / steps as f32;
             let at = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
                 0.5 * (b * 2.0
                     + (c - a) * x
@@ -1433,16 +1833,17 @@ pub(super) fn draw(
         let mut meshes: Vec<Piece> = Vec::new();
         let mut model_verts = 0;
         for inst in &en.instances {
-            let Some(tree) = inst.fxr.as_ref() else {
+            let Some(tree) = inst.tree.as_ref() else {
                 continue;
             };
-            let mut configs = Vec::new();
-            configs_in_order(&tree.root, &mut configs);
-            let res = lib.res.get(&inst.fx);
             for p in &inst.particles {
-                let Some(Some(config)) = configs.get(p.slot as usize) else {
+                let Some(config) = config_of(tree, &inst.slots, p) else {
                     continue;
                 };
+                let res = inst
+                    .slots
+                    .get(p.slot as usize)
+                    .and_then(|s| lib.res.get(&tree.nodes[s.node].fx));
                 let Some(app) = config.any(&APPEARANCES[..DRAWN]) else {
                     continue;
                 };
@@ -1859,6 +2260,168 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn word(v: f32) -> u32 {
+        v.to_bits()
+    }
+
+    fn constant(v: f32) -> Property {
+        Property {
+            function: fxr::CONSTANT,
+            components: 1,
+            keys: vec![fxr::Key {
+                v: [v, 0.0, 0.0, 0.0],
+                ..default()
+            }],
+            ..default()
+        }
+    }
+
+    /// NodeAttributes: a duration and an attachment.
+    fn attributes(duration: f32, attachment: u32) -> Action {
+        Action {
+            ty: NODE_ATTRIBUTES,
+            fields1: vec![word(0.0), 1, attachment, word(0.0)],
+            props1: vec![constant(duration)],
+            ..default()
+        }
+    }
+
+    fn node(ty: u16, actions: Vec<Action>, children: Vec<Node>) -> Node {
+        Node {
+            ty,
+            configs: vec![Config { ty: 0, actions }],
+            children,
+            ..default()
+        }
+    }
+
+    fn tree(root: Node) -> Tree {
+        let fxr = Fxr {
+            id: 1,
+            root,
+            ..default()
+        };
+        Tree::new(1, &HashMap::from([(1, fxr)])).expect("in the map")
+    }
+
+    fn run(inst: &mut Inst, tree: &Tree, t: f32) {
+        if inst.slots.is_empty() {
+            inst.basis = Mat3::IDENTITY;
+            grow(inst, tree, 0);
+        }
+        advance(inst, tree, t);
+        walk(inst, tree, 0, (inst.pos, inst.basis), 0.0, f32::INFINITY, t);
+        prune(inst, tree, t);
+    }
+
+    #[test]
+    fn a_node_emitter_makes_copies_that_run_out() {
+        let every = Action {
+            ty: PERIODIC,
+            fields1: vec![1],
+            props1: vec![constant(0.1), constant(2.0), constant(-1.0), constant(-1.0)],
+            ..default()
+        };
+        let child = node(2200, vec![attributes(0.25, 1)], vec![]);
+        let tree = tree(node(2202, vec![attributes(1.0, 1), every], vec![child]));
+        let mut inst = Inst::default();
+        let mut most = 0;
+        for i in 0..100 {
+            run(&mut inst, &tree, i as f32 * 0.02);
+            most = most.max(inst.slots[0].kids.len());
+        }
+        assert!((4..=8).contains(&most), "{most} at once");
+        assert!(inst.slots[0].kids.is_empty(), "the last ran out");
+        assert!(inst.slots.len() < 12, "slots are used again");
+    }
+
+    #[test]
+    fn a_proxy_runs_the_effect_it_names() {
+        let proxy = Node {
+            ty: NODE_PROXY,
+            actions: vec![Action {
+                ty: SFX_REFERENCE,
+                fields1: vec![2],
+                ..default()
+            }],
+            ..default()
+        };
+        let all = HashMap::from([
+            (
+                1,
+                Fxr {
+                    id: 1,
+                    root: proxy,
+                    ..default()
+                },
+            ),
+            (
+                2,
+                Fxr {
+                    id: 2,
+                    root: node(2200, vec![attributes(0.5, 1)], vec![]),
+                    ..default()
+                },
+            ),
+        ]);
+        let tree = Tree::new(1, &all).expect("in the map");
+        assert_eq!(tree.nodes.len(), 2);
+        assert_eq!(tree.nodes[1].fx, 2);
+        assert_eq!(tree.length, 0.5);
+    }
+
+    #[test]
+    fn a_node_left_where_it_started_goes_along_only_as_it_follows() {
+        let root = |motion: Vec<Action>| {
+            let mut actions = vec![attributes(-1.0, 0)];
+            actions.extend(motion);
+            tree(node(2200, actions, vec![]))
+        };
+        let follows = Action {
+            ty: 106,
+            fields1: vec![0; 4],
+            props1: vec![
+                constant(0.0),
+                constant(0.0),
+                constant(1.0),
+                constant(0.0),
+                constant(0.0),
+                constant(1.0),
+            ],
+            ..default()
+        };
+        for (tree, x) in [(root(vec![]), 0.0), (root(vec![follows]), 3.0)] {
+            let mut inst = Inst::default();
+            run(&mut inst, &tree, 0.0);
+            inst.pos = Vec3::X * 3.0;
+            run(&mut inst, &tree, 0.1);
+            assert!((inst.slots[0].pos.x - x).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn an_effect_told_to_end_plays_its_ending_first() {
+        let mut tree = tree(node(2200, vec![attributes(-1.0, 1)], vec![]));
+        let when = |right: fxr::Operand, at: f32, to: i32| Condition {
+            op: 3,
+            left: fxr::Operand::Literal(at),
+            right,
+            to,
+        };
+        tree.states = vec![
+            vec![when(fxr::Operand::External(fxr::EXTERNAL_END), 1.0, 1)],
+            vec![when(fxr::Operand::StateTime, 0.2, -1)],
+        ];
+        let mut inst = Inst::default();
+        run(&mut inst, &tree, 1.0);
+        assert_eq!((inst.state, inst.ended), (0, None));
+        inst.told = Some(1.5);
+        run(&mut inst, &tree, 1.5);
+        assert_eq!((inst.state, inst.ended), (1, None));
+        run(&mut inst, &tree, 1.8);
+        assert_eq!(inst.ended, Some(1.8));
+    }
 
     #[test]
     fn a_trail_fades_to_nothing_at_both_ends() {

@@ -220,7 +220,11 @@ fn remaining(player: &AnimationPlayer, anims: &ModelAnimations, anim_id: u16) ->
         .clips
         .iter()
         .filter(|c| c.anim_id == anim_id)
-        .find_map(|c| Some((c, player.animation(c.node)?)))?;
+        // On a moving body the clip plays on the torso, as its masked twin.
+        .find_map(|c| {
+            let twin = || player.animation(c.upper_node?);
+            Some((c, player.animation(c.node).or_else(twin)?))
+        })?;
     Some(clip.0.duration - clip.1.seek_time())
 }
 
