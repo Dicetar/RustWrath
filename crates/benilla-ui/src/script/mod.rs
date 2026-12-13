@@ -76,6 +76,8 @@ mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
 mod wrath_calendar;
 pub use wrath_calendar::CalendarNotice;
+mod wrath_calendar_days;
+pub use wrath_calendar_days::{CalendarDays, CalendarHoliday, CalendarLockout, CalendarReset};
 mod item_socketing;
 pub use item_socketing::{GemEnchant, GemKind, ItemSockets, OwnItemSockets};
 mod wrath_guild_bank;

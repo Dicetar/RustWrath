@@ -24,9 +24,10 @@ use super::model::{
     CalendarEventRow, CalendarEventState, CalendarInviteRow, CalendarInviteeState, CalendarState,
     WrathCalendarRequest, WrathScopedCommand,
 };
+use super::wrath_calendar_days::{self, day_rows, DayPart, DayRow, DayStore};
 use super::wrath_natives::{
-    calendar_day_events, calendar_month, calendar_type_string, days_before_year, month_length,
-    month_shape, wow_time_fields,
+    calendar_month, calendar_type_string, days_before_year, month_length, month_shape,
+    wow_time_fields,
 };
 use super::{guild, wrath_outbox, Model, ScriptValue, UiScript};
 
@@ -72,6 +73,9 @@ const EVENT_THROTTLE: f64 = 5.0;
 const INVITE_THROTTLE: f64 = 2.0;
 /// A packed time with every field unset.
 const UNSET: u32 = 0x1FFF_FFFF;
+
+/// The remembered row is a holiday or raid: no id an event can have.
+const NO_EVENT: u64 = u64::MAX;
 
 const TYPES: &[&str] = &[
     "CALENDAR_TYPE_RAID",
@@ -244,7 +248,8 @@ pub(super) struct CalendarStore {
     /// `GetTime` at the last created event and at the last invite.
     last_event: Option<f64>,
     last_invite: Option<f64>,
-    /// The grid row the detail window opened, and the one the context menu is over.
+    /// The grid row the detail window opened, and the one the context menu is over: an event's
+    /// id, or [`NO_EVENT`] for a holiday or raid, which [`DayStore`] then remembers.
     selected: u64,
     context: u64,
     clipboard: Option<Clipboard>,
@@ -286,12 +291,15 @@ enum ErrorArg {
 struct Target {
     row: CalendarEventRow,
     facts: RowFacts,
+    /// Set for a holiday or raid, which is no event.
+    part: Option<DayPart>,
 }
 
 /// The calendar under one native call or one message.
 struct Calendar<'a> {
     model: &'a mut Model,
     store: &'a mut CalendarStore,
+    days: &'a mut DayStore,
     commands: Vec<(u16, Vec<u8>)>,
     out: Vec<Out>,
 }
@@ -304,14 +312,19 @@ fn run<R>(
     if lua.app_data_ref::<CalendarStore>().is_none() {
         lua.set_app_data(CalendarStore::default());
     }
+    if lua.app_data_ref::<DayStore>().is_none() {
+        lua.set_app_data(DayStore::default());
+    }
     let (result, commands, out) = {
         let mut model = lua.app_data_mut::<Model>().expect("model app_data");
         let mut store = lua
             .app_data_mut::<CalendarStore>()
             .expect("calendar app_data");
+        let mut days = lua.app_data_mut::<DayStore>().expect("days app_data");
         let mut calendar = Calendar {
             model: &mut model,
             store: &mut store,
+            days: &mut days,
             commands: Vec::new(),
             out: Vec::new(),
         };
@@ -358,7 +371,7 @@ fn act<R>(lua: &Lua, f: impl FnOnce(&mut Calendar<'_>) -> R) -> R {
 }
 
 /// Minutes since 2000-01-01 of a packed time; `None` with a field unset.
-fn minutes(packed: u32) -> Option<i64> {
+pub(super) fn minutes(packed: u32) -> Option<i64> {
     let (_, _, _, _, hour, minute) = wow_time_fields(packed);
     if hour < 0 || minute < 0 {
         return None;
@@ -367,7 +380,7 @@ fn minutes(packed: u32) -> Option<i64> {
 }
 
 /// Days since 2000-01-01 of a packed time's date.
-fn days(packed: u32) -> Option<i64> {
+pub(super) fn days(packed: u32) -> Option<i64> {
     let (_, month, day, year, _, _) = wow_time_fields(packed);
     if month < 0 || day < 0 || year < 0 {
         return None;
@@ -377,7 +390,7 @@ fn days(packed: u32) -> Option<i64> {
 }
 
 /// The 0-based month and day and the year since 2000 of a day count.
-fn date_of(days: i64) -> (i64, i64, i64) {
+pub(super) fn date_of(days: i64) -> (i64, i64, i64) {
     let mut year = 0;
     while days_before_year(year + 1) <= days && year < 39 {
         year += 1;
@@ -398,7 +411,7 @@ fn date_values(month: i64, day: i64, year: i64) -> (i64, i64, i64, i64) {
 }
 
 /// `WowTime::SetDate`: the packed time on another day, `None` for a day no calendar has.
-fn with_date(packed: u32, month: i64, day: i64, year: i64) -> Option<u32> {
+pub(super) fn with_date(packed: u32, month: i64, day: i64, year: i64) -> Option<u32> {
     if !(0..31).contains(&year) || !(0..month_length(month, year)).contains(&day) {
         return None;
     }
@@ -414,7 +427,7 @@ fn with_date(packed: u32, month: i64, day: i64, year: i64) -> Option<u32> {
 }
 
 /// `WowTime::SetHourAndMinutes`.
-fn with_time(packed: u32, hour: i64, minute: i64) -> Option<u32> {
+pub(super) fn with_time(packed: u32, hour: i64, minute: i64) -> Option<u32> {
     ((0..24).contains(&hour) && (0..60).contains(&minute))
         .then_some((packed & !0x7FF) | ((hour as u32) << 6) | minute as u32)
 }
@@ -508,17 +521,13 @@ pub(super) fn row_facts(
     }
 }
 
-/// [`row_facts`] for a native that only reads the grid.
-pub(super) fn facts_of(
-    lua: &Lua,
-    model: &Model,
-    state: &CalendarState,
-    row: &CalendarEventRow,
-) -> RowFacts {
-    let now = lua
-        .app_data_ref::<CalendarStore>()
-        .and_then(|store| now_minutes(&store, model));
-    row_facts(state, row, own_guid(model), now)
+/// [`day_rows`] for a native that only reads the grid.
+pub(super) fn rows_of(lua: &Lua, offset: i64, day: i64) -> Vec<DayRow> {
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let store = lua.app_data_ref::<CalendarStore>();
+    let now = store.and_then(|store| now_minutes(&store, &model));
+    let days = lua.app_data_ref::<DayStore>();
+    day_rows(&model, days.as_deref(), now, offset, day)
 }
 
 /// The name a grid row shows: who sent it, or the event's creator until that player is named.
@@ -549,12 +558,32 @@ pub(super) fn pending_invites(model: &Model) -> i64 {
 /// The opened row, as `CalendarGetEventIndex` answers it: the month beside the shown one, and the
 /// 0-based day and place in that day.
 pub(super) fn selected_place(lua: &Lua, model: &Model) -> Option<(i64, i64, i64)> {
-    let event_id = lua.app_data_ref::<CalendarStore>()?.selected;
-    place_of(model.calendar.as_ref()?, event_id)
+    let store = lua.app_data_ref::<CalendarStore>()?;
+    let days = lua.app_data_ref::<DayStore>();
+    let days = days.as_deref();
+    let held = days.and_then(|days| days.selected.clone());
+    place_of(
+        model,
+        days,
+        now_minutes(&store, model),
+        store.selected,
+        &held,
+    )
 }
 
-/// `CGCalendar::ComputeEventIndex`: where an event is in the three months the grid reaches.
-fn place_of(state: &CalendarState, event_id: u64) -> Option<(i64, i64, i64)> {
+/// `CGCalendar::ComputeEventIndex`: where a remembered row is in the three months the grid
+/// reaches. `held` is the row of [`NO_EVENT`].
+fn place_of(
+    model: &Model,
+    days: Option<&DayStore>,
+    now: Option<i64>,
+    event_id: u64,
+    held: &Option<(wrath_calendar_days::Identity, u32)>,
+) -> Option<(i64, i64, i64)> {
+    let state = model.calendar.as_ref()?;
+    if event_id == NO_EVENT {
+        return days?.place_of(model, now, held.as_ref()?);
+    }
     if event_id == 0 {
         return None;
     }
@@ -564,13 +593,13 @@ fn place_of(state: &CalendarState, event_id: u64) -> Option<(i64, i64, i64)> {
         let (shown_month, shown_year, _, _) = calendar_month(Some(state), *offset);
         (shown_month, shown_year) == (month, year)
     })?;
-    let index = calendar_day_events(state, offset, usize::try_from(day).ok()?)
+    let index = day_rows(model, days, now, offset, day)
         .iter()
-        .position(|row| row.event_id == event_id)?;
+        .position(|row| row.part.is_none() && row.row.event_id == event_id)?;
     Some((offset, day, index as i64))
 }
 
-fn own_guid(model: &Model) -> u64 {
+pub(super) fn own_guid(model: &Model) -> u64 {
     model.unit("player").map_or(0, |unit| unit.guid)
 }
 
@@ -1712,16 +1741,32 @@ impl Calendar<'_> {
             .find(|row| row.event_id == event_id && event_id != 0)?
             .clone();
         let facts = self.facts(&row);
-        Some(Target { row, facts })
+        Some(Target {
+            row,
+            facts,
+            part: None,
+        })
     }
 
     fn target_at(&self, offset: i64, day: i64, index: i64) -> Option<Target> {
-        let state = self.model.calendar.as_ref()?;
-        let row = calendar_day_events(state, offset, usize::try_from(day).ok()?)
-            .get(usize::try_from(index).ok()?)
-            .map(|row| (*row).clone())?;
-        let facts = self.facts(&row);
-        Some(Target { row, facts })
+        let index = usize::try_from(index).ok()?;
+        let rows = day_rows(self.model, Some(&*self.days), self.now(), offset, day);
+        let DayRow { row, facts, part } = rows.into_iter().nth(index)?;
+        Some(Target { row, facts, part })
+    }
+
+    /// The row the context menu is over.
+    fn context_row(&self) -> Option<Target> {
+        if self.store.context != NO_EVENT {
+            return self.target(self.store.context);
+        }
+        let (offset, day, index) = self.context_place()?;
+        self.target_at(offset, day, index)
+    }
+
+    fn context_place(&self) -> Option<(i64, i64, i64)> {
+        let (event_id, held) = (self.store.context, &self.days.context);
+        place_of(self.model, Some(&*self.days), self.now(), event_id, held)
     }
 
     /// Who may edit, delete or copy a grid row.
@@ -1735,7 +1780,10 @@ impl Calendar<'_> {
 
     /// `CGCalendar::ContextMenuInviteRSVP`.
     fn answer_row(&mut self, target: &Target, status: u8) {
-        if !self.store.pending && !(target.row.flags & GUILD_EVENT != 0 && target.facts.signup) {
+        if target.part.is_none()
+            && !self.store.pending
+            && !(target.row.flags & GUILD_EVENT != 0 && target.facts.signup)
+        {
             self.request_and_wait(WrathCalendarRequest::Rsvp {
                 event_id: target.row.event_id,
                 invite_id: target.facts.invite_id,
@@ -1906,7 +1954,7 @@ fn context_target(
             c.target_at(offset as i64, day as i64 - 1, index as i64 - 1)
         }));
     }
-    act(lua, |c| c.target(c.store.context))
+    act(lua, |c| c.context_row())
         .map(Some)
         .ok_or_else(|| mlua::Error::runtime(usage))
 }
@@ -1914,6 +1962,7 @@ fn context_target(
 /// Register the natives, over the model's calendar.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.set_app_data(CalendarStore::default());
+    wrath_calendar_days::install(lua)?;
     install_reads(lua)?;
     install_edits(lua)?;
     install_invites(lua)?;
@@ -2030,32 +2079,6 @@ fn install_reads(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // CalendarGetHolidayInfo([-1,0,1], monthDay, index): a holiday row's name, description and
-    // picture. The grid holds no holiday rows yet, so this is the reference's answer for a row
-    // that is not one.
-    g.set(
-        "CalendarGetHolidayInfo",
-        lua.create_function(|lua, (offset, day, index): (Value, Value, Value)| {
-            let usage = "Usage: CalendarGetHolidayInfo([-1,0,1], monthDay, index)";
-            for value in [offset, day, index] {
-                number_arg(lua, value, usage)?;
-            }
-            Ok((Value::Nil, Value::Nil, Value::Nil))
-        })?,
-    )?;
-    // CalendarGetRaidInfo([-1,0,1], monthDay, index): a lockout or reset row's raid. No such rows
-    // on the grid yet, as above.
-    g.set(
-        "CalendarGetRaidInfo",
-        lua.create_function(|lua, (offset, day, index): (Value, Value, Value)| {
-            let usage = "Usage: CalendarGetRaidInfo([-1,0,1], monthDay, index)";
-            for value in [offset, day, index] {
-                number_arg(lua, value, usage)?;
-            }
-            Ok((Value::Nil, "", 0, 0, 0, 0, ""))
-        })?,
-    )?;
-
     // CalendarOpenEvent([-1,0,1], monthDay, index): the detail of an event the server holds is
     // asked for and opens with the answer; any other row opens here.
     g.set(
@@ -2071,13 +2094,17 @@ fn install_reads(lua: &Lua) -> mlua::Result<()> {
                     return;
                 };
                 let event_id = target.row.event_id;
-                if target.row.flags & SERVER_KINDS != 0 {
+                if let Some(part) = target.part {
+                    c.store.selected = NO_EVENT;
+                    c.days.selected = Some((part.identity, target.row.time));
+                } else if target.row.flags & SERVER_KINDS != 0 {
                     c.request_and_wait(WrathCalendarRequest::GetEvent { event_id });
+                    return;
                 } else {
                     c.store.selected = event_id;
-                    let kind = calendar_type_string(target.row.flags).to_string();
-                    c.fire("CALENDAR_OPEN_EVENT", vec![ScriptValue::Str(kind)]);
                 }
+                let kind = calendar_type_string(target.row.flags).to_string();
+                c.fire("CALENDAR_OPEN_EVENT", vec![ScriptValue::Str(kind)]);
             });
             Ok(())
         })?,
@@ -2716,7 +2743,15 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
             let index = i64::from(number_arg(lua, index, usage)?) - 1;
             act(lua, |c| {
                 let target = c.target_at(offset, day, index);
-                c.store.context = target.map_or(0, |target| target.row.event_id);
+                c.store.context = match &target {
+                    Some(target) if target.part.is_some() => NO_EVENT,
+                    Some(target) => target.row.event_id,
+                    None => 0,
+                };
+                c.days.context = target.and_then(|target| {
+                    let part = target.part?;
+                    Some((part.identity, target.row.time))
+                });
             });
             Ok(())
         })?,
@@ -2731,13 +2766,11 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CalendarContextGetEventIndex",
         lua.create_function(|lua, ()| {
-            Ok(act(lua, |c| {
-                let state = c.model.calendar.as_ref()?;
-                place_of(state, c.store.context)
-            })
-            .map_or((0, 0, 0), |(offset, day, index)| {
-                (offset, day + 1, index + 1)
-            }))
+            Ok(
+                act(lua, |c| c.context_place()).map_or((0, 0, 0), |(offset, day, index)| {
+                    (offset, day + 1, index + 1)
+                }),
+            )
         })?,
     )?;
 

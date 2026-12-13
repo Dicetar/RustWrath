@@ -30,8 +30,7 @@ Remove them with any change that needs a restart.
 
 ## Not done, or different from the reference
 
-- Holiday, raid lockout and raid reset rows are still not on the grid, so CalendarGetHolidayInfo
-  and CalendarGetRaidInfo answer as the reference does for a row that is not one.
+- Holidays and raids came after it: see 2026-12-13-calendar-holidays-and-raids.md.
 - The selected invite is remembered by player, not invite id: an unsaved event's ids are all 0.
 - An event's window opens before its invitees' names are known; the list is redrawn as they come.
 - An invite to the grid is not filtered by the ignore list.

@@ -212,6 +212,7 @@ mod world_console;
 mod world_state;
 mod world_state_ui;
 mod wrath;
+mod wrath_calendar_days;
 mod wrath_field_map;
 mod wrath_native;
 mod wrath_outbox;

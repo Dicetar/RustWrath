@@ -605,53 +605,20 @@ fn clamp_abs_month(month: i64, year: i64, today_year: i64) -> (i64, i64) {
     ((month % 12).abs(), year)
 }
 
-/// The snapshot grid rows for one day, in the reference's order: events that have an invite row,
-/// are guild events or announcements, or are holiday rows (Calendar.cpp:3253-3290 and the
-/// holiday table), sorted by start time. The reference also inserts multi-day sequences and
-/// raid resets; a snapshot event row carries one start time and this slice places it on that
-/// day.
-pub(super) fn calendar_day_events<'a>(
-    state: &'a super::model::CalendarState,
-    offset: i64,
-    day: usize,
-) -> Vec<&'a super::model::CalendarEventRow> {
-    if !(-1..=1).contains(&offset) || day >= 31 {
-        return Vec::new();
-    }
-    let (month, year, days, _) = calendar_month(Some(state), offset);
-    if day >= days as usize {
-        return Vec::new();
-    }
-    let mut rows: Vec<&super::model::CalendarEventRow> = state
-        .events
-        .iter()
-        .filter(|event| {
-            let (_, event_month, event_day, event_year, _, _) = wow_time_fields(event.time);
-            event_month == month
-                && event_day == day as i64
-                && event_year == year
-                && (event.flags & 0x448 != 0
-                    || state
-                        .invites
-                        .iter()
-                        .any(|invite| invite.event_id == event.event_id))
-        })
-        .collect();
-    rows.sort_by_key(|event| (event.time, event.event_id));
-    rows
-}
-
 /// CalendarGetDayEvent's fifteen values (Calendar_Scripts.cpp:1995-2065) for one grid row, or
-/// the empty shape. The difficulty name belongs to raid lockout rows, which the grid does not
-/// hold, and a snapshot event carries no end time, so those read empty/zero.
+/// the empty shape.
 fn calendar_day_event_values(
     lua: &Lua,
     model: &Model,
-    state: &super::model::CalendarState,
-    event: Option<&super::model::CalendarEventRow>,
+    event: Option<&super::wrath_calendar_days::DayRow>,
 ) -> mlua::Result<MultiValue> {
     let mut out = MultiValue::new();
-    let Some(event) = event else {
+    let Some(super::wrath_calendar_days::DayRow {
+        row: event,
+        facts,
+        part,
+    }) = event
+    else {
         out.push_back(Value::Nil);
         for _ in 0..2 {
             out.push_back(Value::Number(0.0));
@@ -672,7 +639,6 @@ fn calendar_day_event_values(
         return Ok(out);
     };
     let (_, _, _, _, hour, minute) = wow_time_fields(event.time);
-    let facts = super::wrath_calendar::facts_of(lua, model, state, event);
     let role = if facts.creator {
         "CREATOR"
     } else if facts.moderator {
@@ -681,8 +647,28 @@ fn calendar_day_event_values(
         ""
     };
     let status = i64::from(facts.status) + 1;
-    let texture = super::wrath_calendar::row_texture(model, event);
-    let sender = super::wrath_calendar::sender_name(lua, event, &facts);
+    // A holiday or raid is no event: it has no type, and a raid has a difficulty.
+    let (texture, event_type, label, difficulty, difficulty_name, index, length) = match part {
+        Some(part) => (
+            part.texture().to_string(),
+            0.0,
+            part.label(),
+            part.difficulty(),
+            super::wrath_calendar_days::difficulty_name(lua, part),
+            part.index,
+            part.length,
+        ),
+        None => (
+            super::wrath_calendar::row_texture(model, event),
+            f64::from(event.event_type) + 1.0,
+            "",
+            0,
+            String::new(),
+            0,
+            1,
+        ),
+    };
+    let sender = super::wrath_calendar::sender_name(lua, event, facts);
     let signup = if event.flags & 0x400 != 0 && facts.signup {
         2
     } else {
@@ -694,17 +680,17 @@ fn calendar_day_event_values(
     out.push_back(Value::String(
         lua.create_string(calendar_type_string(event.flags))?,
     ));
-    out.push_back(Value::String(lua.create_string("")?)); // sequence label
-    out.push_back(Value::Number(f64::from(event.event_type) + 1.0));
+    out.push_back(Value::String(lua.create_string(label)?));
+    out.push_back(Value::Number(event_type));
     out.push_back(Value::String(lua.create_string(&texture)?));
     out.push_back(Value::String(lua.create_string(role)?));
     out.push_back(Value::Number(status as f64));
     out.push_back(Value::String(lua.create_string(&sender)?));
-    out.push_back(Value::Number(0.0)); // end time
+    out.push_back(Value::Number(difficulty as f64));
     out.push_back(Value::Number(signup as f64));
-    out.push_back(Value::Number(1.0)); // sequence index + 1
-    out.push_back(Value::Number(1.0)); // sequence length
-    out.push_back(Value::String(lua.create_string("")?)); // difficulty
+    out.push_back(Value::Number((index + 1) as f64));
+    out.push_back(Value::Number(length as f64));
+    out.push_back(Value::String(lua.create_string(&difficulty_name)?));
     Ok(out)
 }
 
@@ -3431,13 +3417,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 day,
                 "Usage: CalendarGetNumDayEvents([-1,0,1], monthDay)",
             )? - 1;
-            if day < 0 {
-                return Ok(0);
-            }
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.calendar.as_ref().map_or(0, |calendar| {
-                calendar_day_events(calendar, i64::from(offset), day as usize).len() as i64
-            }))
+            let rows = super::wrath_calendar::rows_of(lua, i64::from(offset), i64::from(day));
+            Ok(rows.len() as i64)
         })?,
     )?;
 
@@ -3451,47 +3432,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let offset = super::binding_abi::number_arg(lua, offset, usage)?;
                 let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
                 let index = super::binding_abi::number_arg(lua, index, usage)? - 1;
+                let rows = super::wrath_calendar::rows_of(lua, i64::from(offset), i64::from(day));
+                let event = usize::try_from(index).ok().and_then(|at| rows.get(at));
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let event = model.calendar.as_ref().and_then(|calendar| {
-                    if day < 0 || index < 0 {
-                        return None;
-                    }
-                    calendar_day_events(calendar, i64::from(offset), day as usize)
-                        .get(index as usize)
-                        .copied()
-                });
-                let empty = super::model::CalendarState::default();
-                let state = model.calendar.as_ref().unwrap_or(&empty);
-                calendar_day_event_values(lua, &model, state, event)
-            },
-        )?,
-    )?;
-
-    // `CalendarGetDayEventSequenceInfo(...)` (`Calendar_Scripts.cpp:671-694`): the row's place in
-    // a multi-day sequence. Snapshot rows are one day, so a row is index 0 of length 1.
-    lua.globals().set(
-        "CalendarGetDayEventSequenceInfo",
-        lua.create_function(
-            |lua,
-             (offset, day, index): (Value, Value, Value)|
-             -> mlua::Result<(i64, i64, String)> {
-                let usage = "Usage: CalendarGetDayEventSequenceInfo([-1.0.1], monthDay, index)";
-                let offset = super::binding_abi::number_arg(lua, offset, usage)?;
-                let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
-                let index = super::binding_abi::number_arg(lua, index, usage)? - 1;
-                let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let found = model.calendar.as_ref().is_some_and(|calendar| {
-                    day >= 0
-                        && index >= 0
-                        && calendar_day_events(calendar, i64::from(offset), day as usize)
-                            .get(index as usize)
-                            .is_some()
-                });
-                Ok(if found {
-                    (0, 1, String::new())
-                } else {
-                    (0, 0, String::new())
-                })
+                calendar_day_event_values(lua, &model, event)
             },
         )?,
     )?;
@@ -3504,18 +3448,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let usage = "Usage: CalendarGetDay([-1,0,1], monthDay)";
             let offset = super::binding_abi::number_arg(lua, offset, usage)?;
             let day = super::binding_abi::number_arg(lua, day, usage)? - 1;
-            if day < 0 {
-                return Ok(0);
-            }
-            let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(model.calendar.as_ref().map_or(0, |calendar| {
-                calendar_day_events(calendar, i64::from(offset), day as usize)
-                    .iter()
-                    .position(|event| {
-                        super::wrath_calendar::facts_of(lua, &model, calendar, event).pending
-                    })
-                    .map_or(0, |index| index as i64 + 1)
-            }))
+            let rows = super::wrath_calendar::rows_of(lua, i64::from(offset), i64::from(day));
+            let waiting = rows.iter().position(|row| row.facts.pending);
+            Ok(waiting.map_or(0, |index| index as i64 + 1))
         })?,
     )?;
 

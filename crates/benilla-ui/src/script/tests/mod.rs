@@ -110,6 +110,7 @@ mod world_press_hook;
 mod worldframe;
 mod worldmap;
 mod wrath_calendar;
+mod wrath_calendar_days;
 mod wrath_guild_vault;
 mod wrath_stock_natives;
 mod wrath_stock_verbs;

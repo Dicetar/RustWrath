@@ -118,6 +118,12 @@ pub(crate) const WRATH_UI_CVARS: &[(&str, &str)] = &[
     ("colorblindMode", "0"),
     // 12340 GameUI_CVar.cpp:534.
     ("enableCombatText", "1"),
+    // 12340 GameUI_CVar.cpp:583-587: the calendar's filter menu.
+    ("calendarShowWeeklyHolidays", "1"),
+    ("calendarShowDarkmoon", "1"),
+    ("calendarShowBattlegrounds", "0"),
+    ("calendarShowLockouts", "1"),
+    ("calendarShowResets", "0"),
     ("currencyTokensUnused1", "0"),
     ("currencyTokensUnused2", "0"),
     ("currencyTokensBackpack1", "0"),

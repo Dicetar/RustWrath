@@ -61,6 +61,8 @@ pub use lfg_dungeons::{
 };
 mod gems;
 pub use gems::{load_gem_tables, GemTables};
+mod holidays;
+pub use holidays::{load_calendar_tables, CalendarTables, Holiday};
 mod vehicles;
 pub use vehicles::{vehicle_seat_skins, VehicleSeats};
 mod skill_tiers;
