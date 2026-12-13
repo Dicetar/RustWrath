@@ -513,6 +513,190 @@ const DROP_HELD: &str = "if RustWrathJunkBag_Drop then RustWrathJunkBag_Drop() e
      if RustWrathCharmTab_Drop then RustWrathCharmTab_Drop() end; \
      if RustWrathCatalystBag_Drop then RustWrathCatalystBag_Drop() end";
 
+// The equipped bags (owner request, 2026-12-13): a row of five icons under the grid, the backpack
+// and the four bag slots, in every view. Each acts as the stock bag bar's button does, through the
+// stock verbs: a bag dragged off its icon comes off, a bag dropped on one is equipped or swapped
+// in, any other item dropped there goes into that bag. Kept in the live store, as the tabs are.
+
+/// The four bag slots as last read, one line each ([`BAG_ROW_VIEW`]).
+const BAG_ROW_LIST: &str = "bags.row_list";
+/// The hovered bag icon's container id, or -1.
+const BAG_ROW_HOVER: &str = "bags.row_hover";
+/// What the hovered icon's tooltip was last built for: its container id and its line.
+const BAG_ROW_TOOLTIP: &str = "bags.row_tooltip";
+const BAG_ROW_HEIGHT: f32 = 38.0;
+const BAG_ROW_ICON: f32 = 30.0;
+/// The footer below the bag row: the purse, the currencies and the opacity bar.
+const FOOTER_HEIGHT: f32 = 24.0;
+const BACKPACK_ICON: &str = "Interface\\Buttons\\Button-Backpack-Up";
+const EMPTY_BAG_ICON: &str = "Interface\\PaperDoll\\UI-PaperDoll-Slot-Bag";
+/// The hovered bag icon's border, and the border of the slots that bag holds.
+const BAG_ROW_LIT: [f32; 4] = [1.0, 0.82, 0.3, 1.0];
+/// `item;quality;locked;texture` of bags 1-4, item 0 for an empty slot.
+const BAG_ROW_VIEW: &str = r#"
+    local out = {}
+    for bag = 1, 4 do
+        local slot = ContainerIDToInventoryID(bag)
+        out[bag] = (GetInventoryItemID("player", slot) or 0) .. ";"
+            .. (GetInventoryItemQuality("player", slot) or 0) .. ";"
+            .. (IsInventoryItemLocked(slot) and 1 or 0) .. ";"
+            .. (GetInventoryItemTexture("player", slot) or "")
+    end
+    return table.concat(out, "\n")
+"#;
+
+/// One equipped bag slot, off its [`BAG_ROW_VIEW`] line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct EquippedBag {
+    item: u32,
+    quality: u32,
+    locked: bool,
+    texture: Option<String>,
+}
+
+fn parse_bag_row(text: &str) -> [EquippedBag; 4] {
+    let mut lines = text.lines();
+    std::array::from_fn(|_| {
+        let mut fields = lines.next().unwrap_or("").splitn(4, ';');
+        let mut number = || {
+            fields
+                .next()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let (item, quality, locked) = (number(), number(), number() != 0);
+        EquippedBag {
+            item,
+            quality,
+            locked,
+            texture: fields
+                .next()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
+        }
+    })
+}
+
+/// The icon of container `bag` (0 the backpack, 1-4 the bag slots) in a panel of `size` whose left
+/// edge and top are `left`, `top`.
+fn bag_icon(left: f32, top: f32, size: Vec2, bag: i64) -> Rect {
+    let x = left + PADDING + bag as f32 * (BAG_ROW_ICON + GAP);
+    let y = top + size.y - PADDING - FOOTER_HEIGHT - BAG_ROW_HEIGHT + GAP;
+    Rect::new(x, y, x + BAG_ROW_ICON, y + BAG_ROW_ICON)
+}
+
+/// The container whose icon holds `cursor`.
+fn bag_icon_at(left: f32, top: f32, size: Vec2, cursor: Vec2) -> Option<i64> {
+    BAG_ORDER
+        .into_iter()
+        .find(|bag| bag_icon(left, top, size, *bag).contains(cursor))
+}
+
+/// The stock verb for the left button on container `bag`'s icon: a release with something on the
+/// cursor puts it there, a press with an empty cursor picks the bag up. A stack a tab's UI layer
+/// holds on its own cursor is put back.
+fn bag_icon_verb(bag: i64, dropping: bool) -> Option<String> {
+    match (bag, dropping) {
+        (0, true) => Some("PutItemInBackpack()".to_string()),
+        (0, false) => None,
+        (_, true) => Some(format!("PutItemInBag(ContainerIDToInventoryID({bag}))")),
+        (_, false) => Some(format!(
+            "if CursorHasItem() then ClearCursor() \
+             else PickupBagFromSlot(ContainerIDToInventoryID({bag})) end"
+        )),
+    }
+}
+
+fn bag_icon_tooltip(bag: i64) -> String {
+    let body = if bag == 0 {
+        "GameTooltip:SetText(BACKPACK_TOOLTIP, 1, 1, 1)".to_string()
+    } else {
+        format!(
+            "if not GameTooltip:SetInventoryItem(\"player\", ContainerIDToInventoryID({bag})) then \
+             GameTooltip:SetText(EQUIP_CONTAINER, 1, 1, 1) end"
+        )
+    };
+    format!("GameTooltip:SetOwner(UIParent, \"ANCHOR_CURSOR\"); {body}; GameTooltip:Show()")
+}
+
+/// A slot's border for an item of `quality`.
+fn quality_color(quality: u32) -> [f32; 4] {
+    let colors = [
+        [0.28, 0.30, 0.30, 1.0],
+        [0.62, 0.62, 0.62, 1.0],
+        [0.20, 0.78, 0.24, 1.0],
+        [0.18, 0.55, 0.88, 1.0],
+        [0.68, 0.35, 0.90, 1.0],
+        [0.95, 0.52, 0.12, 1.0],
+        [0.90, 0.76, 0.20, 1.0],
+    ];
+    colors[quality.min(6) as usize]
+}
+
+/// Draws the row of equipped bags of one panel.
+fn append_bag_row(
+    quads: &mut UiQuads,
+    assets: &mut Option<ResMut<benilla_assets::WorldAssets>>,
+    images: &mut Assets<bevy::image::Image>,
+    left: f32,
+    top: f32,
+    size: Vec2,
+) {
+    let row = parse_bag_row(&crate::live::var(BAG_ROW_LIST, String::new()));
+    let hovered = crate::live::var(BAG_ROW_HOVER, -1_i64);
+    for bag in BAG_ORDER {
+        let rect = bag_icon(left, top, size, bag);
+        let worn = usize::try_from(bag - 1).ok().and_then(|i| row.get(i));
+        let empty = worn.is_some_and(|b| b.item == 0);
+        let border = if hovered == bag {
+            BAG_ROW_LIT
+        } else {
+            quality_color(worn.map_or(0, |b| b.quality))
+        };
+        let inner = Rect::new(
+            rect.min.x + 2.0,
+            rect.min.y + 2.0,
+            rect.max.x - 2.0,
+            rect.max.y - 2.0,
+        );
+        let ground = [0.015, 0.02, 0.025, 1.0];
+        quads
+            .overlays
+            .push(quad(rect, border, native_bag_z(8), None));
+        quads
+            .overlays
+            .push(quad(inner, ground, native_bag_z(9), None));
+        let path = match worn {
+            None => BACKPACK_ICON,
+            Some(_) if empty => EMPTY_BAG_ICON,
+            Some(b) => b
+                .texture
+                .as_deref()
+                .unwrap_or("Interface\\Icons\\INV_Misc_QuestionMark"),
+        };
+        if let Some(handle) = assets
+            .as_deref_mut()
+            .and_then(|a| a.sprite_texture(path, images))
+        {
+            // A bag on the cursor or on its way dims, as a locked bag item does.
+            let dim = if worn.is_some_and(|b| b.locked) {
+                0.45
+            } else if empty {
+                0.6
+            } else {
+                1.0
+            };
+            quads.overlays.push(quad(
+                inner,
+                [dim, dim, dim, 1.0],
+                native_bag_z(10),
+                Some(handle),
+            ));
+        }
+    }
+}
+
 fn grid_rows(count: usize, columns: usize, minimum_rows: usize) -> usize {
     minimum_rows.max(count.div_ceil(columns))
 }
@@ -533,7 +717,8 @@ fn window_size(count: usize, columns: usize, minimum_rows: usize) -> Vec2 {
             + rows as f32 * SLOT
             + rows.saturating_sub(1) as f32 * GAP
             + TITLE_HEIGHT
-            + 24.0,
+            + BAG_ROW_HEIGHT
+            + FOOTER_HEIGHT,
     )
 }
 
@@ -986,6 +1171,8 @@ fn append_native_bag_window(
                 ));
             }
         }
+        append_bag_row(&mut quads, &mut assets, &mut images, left, top, size);
+        let lit_bag = crate::live::var(BAG_ROW_HOVER, -1_i64);
         for (index, cell) in entries.iter().enumerate() {
             let col = index % state.columns;
             let row = index / state.columns;
@@ -995,17 +1182,12 @@ fn append_native_bag_window(
             let item = view.get(&cell.bag).and_then(|b| b.slots.get(&cell.slot));
             // The Junk Bag stack the UI layer has picked up shows dimmed, as a locked bag item does.
             let dim = if held == Some(cell.slot) { 0.45 } else { 1.0 };
-            let quality = item.and_then(|v| v.quality).unwrap_or(0).min(6) as usize;
-            let colors = [
-                [0.28, 0.30, 0.30, 1.0],
-                [0.62, 0.62, 0.62, 1.0],
-                [0.20, 0.78, 0.24, 1.0],
-                [0.18, 0.55, 0.88, 1.0],
-                [0.68, 0.35, 0.90, 1.0],
-                [0.95, 0.52, 0.12, 1.0],
-                [0.90, 0.76, 0.20, 1.0],
-            ];
-            let border = colors[quality];
+            // Hovering a bag's icon lights the slots that bag holds.
+            let border = if shown.is_none() && lit_bag == cell.bag {
+                BAG_ROW_LIT
+            } else {
+                quality_color(item.and_then(|v| v.quality).unwrap_or(0))
+            };
             // The Charms tab's active slots, where charms count, sit on a green ground.
             let ground = if cell.bag == 0 && cell.slot <= active {
                 [0.03, 0.13, 0.05, 1.0]
@@ -1186,6 +1368,7 @@ fn native_bag_hover(
     let shown = open_tab();
     let previous_tab = crate::live::var(JUNK_BUTTON_HOVER, -1_i64);
     let mut tab_hovered = -1_i64;
+    let mut bag_hovered = -1_i64;
     if state.open {
         if !state.loaded {
             load_layout(&mut state);
@@ -1212,6 +1395,11 @@ fn native_bag_hover(
                     let origin = panel_origin(viewport, size, panel, panel_index, state.split);
                     if let Some(tab) = tab_at(origin.x.round(), origin.y.round(), cursor) {
                         tab_hovered = (panel_index * TABS.len() + tab.index()) as i64;
+                        break 'panels;
+                    }
+                    if let Some(bag) = bag_icon_at(origin.x.round(), origin.y.round(), size, cursor)
+                    {
+                        bag_hovered = bag;
                         break 'panels;
                     }
                     let x = cursor.x - origin.x - PADDING;
@@ -1267,6 +1455,26 @@ fn native_bag_hover(
             _ => {}
         }
     }
+    // The bag row's tooltip is rebuilt when the slot's bag changes under the pointer too.
+    let tip = if bag_hovered < 0 {
+        String::new()
+    } else {
+        let row = crate::live::var(BAG_ROW_LIST, String::new());
+        let line = usize::try_from(bag_hovered - 1)
+            .ok()
+            .and_then(|index| row.lines().nth(index))
+            .unwrap_or("");
+        format!("{bag_hovered};{line}")
+    };
+    crate::live::set_var(BAG_ROW_HOVER, bag_hovered);
+    if tip != crate::live::var(BAG_ROW_TOOLTIP, String::new()) {
+        crate::live::set_var(BAG_ROW_TOOLTIP, tip);
+        if bag_hovered >= 0 {
+            run_bag_verb(&mut hosted_vm, &bag_icon_tooltip(bag_hovered));
+        } else if hovered.is_none() && tab_hovered < 0 {
+            run_bag_verb(&mut hosted_vm, "GameTooltip:Hide()");
+        }
+    }
     if previous == hovered && (hovered.is_none() || modifiers == state.hover_modifiers) {
         return;
     }
@@ -1275,11 +1483,13 @@ fn native_bag_hover(
     if let Some(tab) = shown {
         match hovered {
             Some(cell) => tab_call(&mut hosted_vm, tab, "Tooltip", &cell.slot.to_string()),
-            None if previous.is_some() && tab_hovered < 0 => hosted_vm.run(|script| {
-                if let Some(script) = script {
-                    let _ = script.run("GameTooltip:Hide()");
-                }
-            }),
+            None if previous.is_some() && tab_hovered < 0 && bag_hovered < 0 => {
+                hosted_vm.run(|script| {
+                    if let Some(script) = script {
+                        let _ = script.run("GameTooltip:Hide()");
+                    }
+                })
+            }
             None => {}
         }
         return;
@@ -1293,10 +1503,21 @@ fn native_bag_hover(
                         cell.bag, cell.slot
                     ));
                 }
-                None if previous.is_some() && tab_hovered < 0 => {
+                None if previous.is_some() && tab_hovered < 0 && bag_hovered < 0 => {
                     let _ = script.run("GameTooltip:Hide()");
                 }
                 None => {}
+            }
+        }
+    });
+}
+
+/// Runs one of the bag row's calls in the UI's VM.
+fn run_bag_verb(hosted_vm: &mut crate::script_calls::HostedVm<'_, '_>, call: &str) {
+    hosted_vm.run(|script| {
+        if let Some(script) = script {
+            if let Err(error) = script.run(call) {
+                warn!("bag slot action failed: {error}");
             }
         }
     });
@@ -1400,6 +1621,9 @@ fn native_bag_input(
             state.currency = script.wrath_currency_view();
         }
     });
+    let row =
+        hosted_vm.run(|script| script.and_then(|script| script.eval::<String>(BAG_ROW_VIEW).ok()));
+    crate::live::set_var(BAG_ROW_LIST, row.unwrap_or_default());
     let shown = open_tab();
     if let Some(tab) = shown {
         // What the UI layer last heard from the server, for this frame and the next draw.
@@ -1552,6 +1776,16 @@ fn native_bag_input(
             } else if buttons.just_pressed(MouseButton::Left) && !payload_held.0 {
                 panel.dragging = true;
                 panel.drag_offset = cursor - origin;
+            }
+            return;
+        }
+        if let Some(bag) = bag_icon_at(left, top, size, cursor) {
+            // As in the grid: a press picks up, a release with something on the cursor places it.
+            let dropping = buttons.just_released(MouseButton::Left) && payload_held.0;
+            if dropping || (buttons.just_pressed(MouseButton::Left) && !payload_held.0) {
+                if let Some(verb) = bag_icon_verb(bag, dropping) {
+                    run_bag_verb(&mut hosted_vm, &verb);
+                }
             }
             return;
         }
@@ -1915,5 +2149,62 @@ mod tests {
         );
         assert_eq!(super::Tab::Catalysts.api(), "RustWrathCatalystBag");
         assert!(super::DROP_HELD.contains("RustWrathCatalystBag_Drop()"));
+    }
+
+    #[test]
+    fn the_bag_row_sits_between_the_grid_and_the_purse_at_the_fewest_columns() {
+        let (left, top) = (100.0, 200.0);
+        for count in [16, 88] {
+            let size = window_size(count, super::JUNK_MIN_COLS, DEFAULT_ROWS);
+            let rows = grid_rows(count, super::JUNK_MIN_COLS, DEFAULT_ROWS) as f32;
+            let grid_bottom =
+                top + super::TITLE_HEIGHT + super::PADDING + rows * (super::SLOT + super::GAP)
+                    - super::GAP;
+            for bag in super::BAG_ORDER {
+                let icon = super::bag_icon(left, top, size, bag);
+                assert!(icon.min.y >= grid_bottom, "below the last slots");
+                assert!(
+                    icon.max.y <= top + size.y - super::FOOTER_HEIGHT,
+                    "above the purse"
+                );
+                assert!(icon.max.x <= left + size.x - super::PADDING);
+                let middle = (icon.min + icon.max) / 2.0;
+                assert_eq!(super::bag_icon_at(left, top, size, middle), Some(bag));
+            }
+        }
+    }
+
+    #[test]
+    fn the_bag_row_reads_every_slot_and_an_empty_one() {
+        let row = super::parse_bag_row("4496;1;0;Icon\\Small\n0;0;0;\n5571;2;1;Icon5571\n0;0;0;");
+        assert_eq!(
+            (row[0].item, row[0].quality, row[0].locked),
+            (4496, 1, false)
+        );
+        assert_eq!(row[0].texture.as_deref(), Some("Icon\\Small"));
+        assert_eq!(row[1], super::EquippedBag::default());
+        assert!(row[2].locked);
+        assert_eq!(
+            super::parse_bag_row(""),
+            <[super::EquippedBag; 4]>::default()
+        );
+    }
+
+    /// The row's own Lua against the 3.3.5a VM: an empty cursor and no bags is no error.
+    #[test]
+    fn the_bag_rows_calls_run_in_the_wrath_vm() {
+        let s = benilla_ui::script::UiScript::with_target(benilla_ui::script::UiTarget::Wrath335)
+            .unwrap();
+        let row: String = s.eval(super::BAG_ROW_VIEW).unwrap();
+        assert_eq!(row.lines().count(), 4);
+        assert_eq!(super::parse_bag_row(&row)[3], super::EquippedBag::default());
+        for bag in super::BAG_ORDER {
+            for dropping in [false, true] {
+                if let Some(verb) = super::bag_icon_verb(bag, dropping) {
+                    s.run(&verb).unwrap();
+                }
+            }
+        }
+        assert_eq!(super::bag_icon_verb(0, false), None);
     }
 }

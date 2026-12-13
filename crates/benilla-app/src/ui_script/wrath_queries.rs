@@ -240,6 +240,30 @@ impl SpellQueries<'_, '_> {
         }
     }
 
+    /// Word `field` of a held unit's descriptor: a player's from the player block, any other's
+    /// from the raw words.
+    pub(crate) fn unit_field(&self, guid: u64, field: u16) -> Option<u32> {
+        let entity = self.world.as_ref()?.entities.get(&guid)?;
+        entity
+            .player_fields
+            .as_ref()
+            .or(entity.raw_fields.as_ref())?
+            .get(field)
+    }
+
+    /// The vehicle and seat `guid` rides, known for the player alone.
+    pub(crate) fn vehicle_seat(&self, guid: u64) -> Option<(u32, u8)> {
+        self.world
+            .as_ref()?
+            .local_vehicle(guid)
+            .map(|seat| (seat.vehicle_id, seat.seat_index))
+    }
+
+    /// Whether `guid` is the player's.
+    pub(crate) fn is_own(&self, guid: u64) -> bool {
+        guid != 0 && self.world.as_ref().is_some_and(|w| w.player_guid == guid)
+    }
+
     pub(crate) fn power_type(&self, guid: u64) -> Option<u8> {
         let world = self.world.as_ref()?;
         if world.phase != Some(benilla_protocol_wrath::session::Phase::InWorld) {

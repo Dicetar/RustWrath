@@ -214,6 +214,7 @@ mod world_state_ui;
 mod wrath;
 mod wrath_field_map;
 mod wrath_native;
+mod wrath_outbox;
 mod wrath_translate;
 
 // A launcher stamps the build id at compile time and hands it to `benilla_client::run` or
@@ -889,7 +890,7 @@ mod social {
             assert_eq!(*own_flags, 3 | GROUP_MEMBER_ASSISTANT);
             assert_eq!(members.len(), 2);
             assert_eq!(members[0].flags, 2 | GROUP_MEMBER_ASSISTANT);
-            assert_eq!(members[1].flags, 4);
+            assert_eq!(members[1].flags, 4 | 0x20, "the main tank rides bit 5");
             assert_eq!(*leader, 0x10);
             assert_eq!(loot.map(|l| (l.method, l.threshold)), Some((2, 4)));
             // The 3.3.5 difficulty bytes follow the list as their own event.

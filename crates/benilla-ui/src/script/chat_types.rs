@@ -141,7 +141,7 @@ pub(super) fn seed() -> Vec<ChatTypeColor> {
 }
 
 /// `ResetChatColors`: the defaults back first, then the extras from the restored `CHANNEL`.
-fn reset(table: &mut [ChatTypeColor]) {
+pub(super) fn reset(table: &mut [ChatTypeColor]) {
     for (entry, (_, rgb)) in table.iter_mut().zip(DEFAULTS.iter()) {
         entry.rgb = *rgb;
     }

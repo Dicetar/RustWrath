@@ -12,8 +12,8 @@ use super::tick::verb;
 use super::{Model, ScriptValue};
 
 mod bag_verbs;
-mod bar;
-mod doll;
+pub(super) mod bar;
+pub(super) mod doll;
 mod drag;
 pub(crate) mod equip;
 pub(crate) mod money;

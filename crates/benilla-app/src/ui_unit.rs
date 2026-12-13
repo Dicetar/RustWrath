@@ -472,6 +472,23 @@ fn load_combat_ratings(
             Ok((base, per)) => script.set_regen_hp_tables(base, per),
             Err(e) => warn!("ui_unit: health regen game tables unavailable: {e:#}"),
         }
+        use benilla_assets::LockRecover;
+        for name in [
+            "RegenMPPerSpt",
+            "ChanceToSpellCrit",
+            "ChanceToSpellCritBase",
+        ] {
+            let table = benilla_formats::load_game_table(&mut assets.chain.lock_recover(), name);
+            match table {
+                Ok(values) => script.set_game_table(name, values),
+                Err(e) => warn!("ui_unit: gt{name}.dbc unavailable: {e:#}"),
+            }
+        }
+        let skins = benilla_formats::vehicle_seat_skins(&mut assets.chain.lock_recover());
+        match skins {
+            Ok(values) => script.set_game_table("VehicleSeatSkin", values),
+            Err(e) => warn!("ui_unit: vehicle seat skins unavailable: {e:#}"),
+        }
     })
 }
 

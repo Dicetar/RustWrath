@@ -940,8 +940,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 for slot in &mut model.pet_bar.slots {
                     let view = &mut slot.view;
                     if view.packed & super::pet::ACTION_MASK == word & super::pet::ACTION_MASK {
-                        view.packed =
-                            view.packed & !super::pet::AUTOCAST_ON | word & super::pet::AUTOCAST_ON;
+                        view.packed = (view.packed & !super::pet::AUTOCAST_ON)
+                            | (word & super::pet::AUTOCAST_ON);
                         view.autocast_enabled = view.packed & super::pet::AUTOCAST_ON != 0;
                     }
                 }
@@ -1087,6 +1087,196 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    Ok(())
+}
+
+/// `CGPetInfo::SetSpellAutocast(spell, on)`: the pet spell's word, its bar slots and the packet,
+/// when it may autocast and is not already so.
+fn set_pet_autocast(lua: &Lua, spell_id: u32, on: bool) -> mlua::Result<()> {
+    let changed = super::tick::verb(lua, |model| {
+        if !model.pet_bar.actions_usable {
+            return false;
+        }
+        let Some(book) = model
+            .pet_book
+            .slots
+            .iter_mut()
+            .find(|slot| slot.spell_id == spell_id)
+        else {
+            return false;
+        };
+        if !book
+            .autocast
+            .is_some_and(|(allowed, now)| allowed && now != on)
+        {
+            return false;
+        }
+        let word = book.packed ^ super::pet::AUTOCAST_ON;
+        super::pet::set_book_word(book, word);
+        for slot in &mut model.pet_bar.slots {
+            let view = &mut slot.view;
+            if view.packed & super::pet::ACTION_MASK == word & super::pet::ACTION_MASK {
+                view.packed =
+                    (view.packed & !super::pet::AUTOCAST_ON) | (word & super::pet::AUTOCAST_ON);
+                view.autocast_enabled = on;
+            }
+        }
+        true
+    });
+    if changed {
+        super::calls::submit(
+            lua,
+            ScriptCall::Pet(super::PetCall::SpellAutocast(spell_id)),
+        )?;
+        super::tick::verb(lua, |model| model.raise("PET_BAR_UPDATE", Vec::new()));
+    }
+    Ok(())
+}
+
+/// The spell verbs 3.3.5a takes by id (`SpellBookFrame_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // CastSpellByID(spellID [, unit]) (`0x53E060`): a spell of the player's book, else one of the
+    // pet's while its bar answers.
+    g.set(
+        "CastSpellByID",
+        lua.create_function(|lua, (id, unit): (Value, Option<Value>)| {
+            let spell_id = super::binding_abi::index_arg32(
+                lua,
+                id,
+                "Usage: CastSpellByID(spellID[, target])",
+            )?;
+            let Some(on_self) = super::container::wrath_cast_target(lua, unit.as_ref()) else {
+                return Ok(());
+            };
+            if spell_id == 0 {
+                return Ok(());
+            }
+            let (own, pet) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let slots = if model.spell_list.is_empty() {
+                    &model.spellbook.slots
+                } else {
+                    &model.spell_list
+                };
+                (
+                    slots.iter().any(|slot| slot.spell_id == spell_id),
+                    model.pet_bar.actions_usable
+                        && model
+                            .pet_book
+                            .slots
+                            .iter()
+                            .any(|slot| slot.spell_id == spell_id),
+                )
+            };
+            // The totem bar's summon and recall spells are known without a book slot.
+            let own = own
+                || super::host::with_host(lua, |host| host.spell_known(spell_id, false)).flatten()
+                    == Some(true);
+            if own {
+                let may_cast = protected::gate(lua, Tag::CAST);
+                return super::calls::submit(
+                    lua,
+                    ScriptCall::CastSpell {
+                        spell_id,
+                        on_self,
+                        may_cast,
+                    },
+                );
+            }
+            if pet {
+                return super::calls::submit(lua, ScriptCall::CastPetSpell { spell_id, on_self });
+            }
+            Ok(())
+        })?,
+    )?;
+    // IsCurrentSpell(spellID) or (slot, bookType) (`0x541500`): 1 while the spell is in flight or
+    // waits for its target.
+    g.set(
+        "IsCurrentSpell",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            let first = args.front().cloned().unwrap_or(Value::Nil);
+            let id = super::binding_abi::is_number(lua, first.clone()).filter(|_| args.len() == 1);
+            let current = match (id, args.get(1)) {
+                (Some(id), _) => {
+                    let id = super::binding_abi::ftol(id) as u32;
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    let view = &model.cast_view;
+                    id != 0
+                        && ([view.slot, view.targeting, view.auto_repeat].contains(&Some(id))
+                            || model
+                                .spellbook
+                                .slots
+                                .iter()
+                                .chain(&model.spell_list)
+                                .any(|slot| slot.spell_id == id && slot.current))
+                }
+                (None, Some(book)) => {
+                    let (slot, book) = spell_slot_args(first, book.clone(), "IsCurrentSpell")?;
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    book_slot(&model, slot, &book).is_some_and(|slot| slot.current)
+                }
+                (None, None) => {
+                    let Some(name) = super::binding_abi::optional_string(lua, &first) else {
+                        return Err(mlua::Error::runtime("Invalid spell slot in IsCurrentSpell"));
+                    };
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    let slots = if model.spell_list.is_empty() {
+                        &model.spellbook.slots
+                    } else {
+                        &model.spell_list
+                    };
+                    by_name::resolve_named_list(slots, &model.pet_book, name.as_bytes())
+                        .is_some_and(|found| {
+                            slots
+                                .iter()
+                                .any(|slot| slot.spell_id == found.spell_id && slot.current)
+                        })
+                }
+            };
+            Ok(if current {
+                Value::Integer(1)
+            } else {
+                Value::Nil
+            })
+        })?,
+    )?;
+    // EnableSpellAutocast and DisableSpellAutocast (`0x541140`, `0x5411A0`): `/petautocaston` and
+    // `/petautocastoff` pass a name, an addon a slot of the pet's book.
+    for (verb, on) in [
+        ("EnableSpellAutocast", true),
+        ("DisableSpellAutocast", false),
+    ] {
+        g.set(
+            verb,
+            lua.create_function(move |lua, (which, book): (Value, Option<Value>)| {
+                if !protected::gate(lua, Tag::CAST) {
+                    return Ok(());
+                }
+                let spell_id = match book.filter(|book| !matches!(book, Value::Nil)) {
+                    Some(book) => {
+                        let (id, book) = spell_slot_args(which, book, verb)?;
+                        let model = lua.app_data_ref::<Model>().expect("model app_data");
+                        is_pet_book(&book)
+                            .then(|| book_slot(&model, id, &book).map(|slot| slot.spell_id))
+                            .flatten()
+                    }
+                    None => {
+                        let name =
+                            super::binding_abi::optional_string(lua, &which).unwrap_or_default();
+                        let model = lua.app_data_ref::<Model>().expect("model app_data");
+                        by_name::resolve_named_list(&[], &model.pet_book, name.as_bytes())
+                            .filter(|found| found.pet)
+                            .map(|found| found.spell_id)
+                    }
+                };
+                match spell_id.filter(|&id| id != 0) {
+                    Some(id) => set_pet_autocast(lua, id, on),
+                    None => Ok(()),
+                }
+            })?,
+        )?;
+    }
     Ok(())
 }
 

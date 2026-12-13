@@ -443,6 +443,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 },
             )?,
         )?;
+        // JoinPermanentChannel (`0x505270`), `/join`: the chat cache keeps a joined channel.
+        g.set(
+            "JoinPermanentChannel",
+            lua.create_function(
+                |lua, (name, password, frame): (Option<Value>, Option<Value>, Option<Value>)| {
+                    join_channel_from_script(
+                        lua,
+                        name,
+                        password,
+                        frame,
+                        r#"Usage: JoinPermanentChannel("name")"#,
+                    )
+                },
+            )?,
+        )?;
     }
 
     // EnumerateServerChannels() (`0x4a1790`): the `ChatChannels.dbc` Shortcuts in row order, never

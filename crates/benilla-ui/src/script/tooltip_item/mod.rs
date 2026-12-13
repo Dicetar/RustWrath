@@ -84,12 +84,6 @@ fn link_suffix_factor(link: Option<&str>) -> u32 {
         .map_or(0, |l| l.suffix_factor())
 }
 
-fn link_name(link: &str) -> Option<&str> {
-    let start = link.find('[')? + 1;
-    let end = link[start..].find(']')? + start;
-    Some(&link[start..end])
-}
-
 /// Fire `OnTooltipAddMoney(copper)`: the engine computes, FrameXML's `SetTooltipMoney` draws.
 fn fire_add_money(lua: &Lua, h: crate::widget::FrameHandle, copper: i64) {
     let id = {
@@ -152,7 +146,11 @@ fn block_enchant(lua: &Lua, slot: u8, id: i32) -> Option<crate::script::EnchantV
 /// builds both from `0x5d8b00`), its fields and the open gate's p6.
 fn slot_instance(s: &crate::script::ContainerSlot, openable_source: bool) -> render::ItemInstance {
     render::ItemInstance {
-        name: s.link.as_deref().and_then(link_name).map(str::to_string),
+        name: s
+            .link
+            .as_deref()
+            .and_then(super::item_stats::link_name)
+            .map(str::to_string),
         durability: s.durability,
         creator: s.creator.clone(),
         gift_creator: s.gift_creator.clone(),
@@ -438,7 +436,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     .or_else(|| {
                         source_link
                             .as_deref()
-                            .and_then(link_name)
+                            .and_then(super::item_stats::link_name)
                             .map(str::to_owned)
                     })
                     .or_else(|| view.map(|view| view.name.clone()));
@@ -511,7 +509,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     lua,
                     &this,
                     spell,
-                    link_name(&link).map(str::to_string),
+                    super::item_stats::link_name(&link).map(str::to_string),
                     Default::default(),
                 );
             }
@@ -555,7 +553,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             // shows its enchant and its roll's lines, never the placeholder (`0x52cc33`). The name
             // is the link's own, built with the suffix joined (`0x5d8b00`). The block's creator and
             // giver are zeroed (`0x5321ad`, `0x5321b3`), so a link never shows a maker line.
-            let name = link_name(&link).map(str::to_string);
+            let name = super::item_stats::link_name(&link).map(str::to_string);
             let mut enchants: Vec<_> = block_enchant(lua, 0, enchant_id).into_iter().collect();
             if wrath {
                 // 12340 Item.h: socket enchant slots 2..4; property enchant slots 7..11.
@@ -846,7 +844,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             let duration_ms = inst.duration_ms;
             // The template in flight shows the slot's name ([`InFlight`]).
-            let in_flight = match link.as_deref().and_then(link_name) {
+            let in_flight = match link.as_deref().and_then(super::item_stats::link_name) {
                 Some(name) => InFlight::Name(name.to_string(), quality_color(lua, quality)),
                 None => InFlight::Nothing,
             };

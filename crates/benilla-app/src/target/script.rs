@@ -89,6 +89,12 @@ impl ScriptSelect<'_, '_> {
                 }
                 None => info!("TargetLastEnemy: nothing hostile has been targeted yet; no-op"),
             },
+            SelectionRequest::LastFriend => {
+                let guid = crate::live::var(scan::LAST_FRIEND, 0u64);
+                if guid != 0 {
+                    commit.select(guid);
+                }
+            }
         })
     }
 

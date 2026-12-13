@@ -860,6 +860,29 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 },
             )?,
         )?;
+        // `SetOverrideBinding(owner, isPriority, key[, command])` (`0x00563DB0`): the owner's
+        // entry on that key, none with no command.
+        lua.globals().set(
+            "SetOverrideBinding",
+            lua.create_function(
+                |lua, (owner, priority, key, command): (Value, Option<Value>, Value, Option<Value>)| {
+                    let usage = r#"Usage: SetOverrideBinding(owner, isPriority, "KEY"[, "COMMAND"])"#;
+                    let owner = override_owner(lua, owner, usage)?;
+                    let key = super::binding_abi::string_arg(lua, key, usage)?;
+                    let command = command
+                        .as_ref()
+                        .and_then(|value| super::binding_abi::optional_string(lua, value));
+                    let priority = super::binding_abi::bool_or_default(priority.as_ref(), false);
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    model
+                        .keybinds
+                        .overrides
+                        .set(owner, priority, &key, command.as_deref());
+                    model.keybinds.generation += 1;
+                    Ok(())
+                },
+            )?,
+        )?;
         // `ClearOverrideBindings(owner)` (`0x005604F0`): every key's entry for that frame.
         lua.globals().set(
             "ClearOverrideBindings",

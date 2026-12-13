@@ -1397,6 +1397,106 @@ fn click_send_mail_item(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+const CMSG_MAIL_GET_LIST: u16 = 0x23A;
+const CMSG_COMPLAINT: u16 = 0x3C7;
+
+/// The senders reported this session: the second report of one shows only the line.
+#[derive(Default)]
+struct Complained(std::collections::HashSet<u64>);
+
+/// `CGMailInfo::CanComplain(index)`: a player's letter, not returned, not a game master's, and
+/// from neither ourselves nor a friend. Answers its mail id and sender.
+fn complaint_target(lua: &Lua, index: usize) -> Option<(u32, u64)> {
+    let mail_id = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let row = row_at(&model, index)?;
+        let friend = row.sender.as_deref().is_some_and(|sender| {
+            model
+                .social
+                .friends
+                .iter()
+                .any(|f| f.listed && f.name.as_deref() == Some(sender))
+        });
+        if row.message_type != 0 || row.was_returned || row.is_gm || friend {
+            return None;
+        }
+        row.mail_id
+    };
+    let own = lua
+        .app_data_ref::<Model>()
+        .expect("model app_data")
+        .unit_guids
+        .player;
+    super::wrath_outbox::facts(lua, |facts| {
+        facts
+            .mail_senders
+            .iter()
+            .find(|&&(id, sender)| id == mail_id && sender != 0 && sender != own)
+            .copied()
+    })
+}
+
+/// The mail icon's sender list and the spam report (`MailInfo_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    lua.set_app_data(Complained::default());
+    // GetLatestThreeSenders() (`0x56F3A0`): the senders of the mail waiting, up to three.
+    g.set(
+        "GetLatestThreeSenders",
+        lua.create_function(|lua, ()| {
+            let names = super::wrath_outbox::facts(lua, |facts| facts.latest_senders.clone());
+            names
+                .iter()
+                .map(|name| lua.create_string(name).map(Value::String))
+                .collect::<mlua::Result<Vec<Value>>>()
+                .map(MultiValue::from_vec)
+        })?,
+    )?;
+    // CanComplainInboxItem(index) (`0x5713C0`).
+    g.set(
+        "CanComplainInboxItem",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::index_arg(lua, index, "Usage: InboxItemCanComplain(index)")?;
+            Ok(flag(complaint_target(lua, index).is_some()))
+        })?,
+    )?;
+    // ComplainInboxItem(index) (`0x571350`): the report, the letter's close and a fresh list.
+    g.set(
+        "ComplainInboxItem",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::index_arg(lua, index, "Usage: ComplainInboxItem(index)")?;
+            let mailbox = super::wrath_outbox::facts(lua, |facts| facts.mailbox);
+            let (Some(mailbox), Some((mail_id, sender))) = (mailbox, complaint_target(lua, index))
+            else {
+                return Ok(());
+            };
+            let first = lua
+                .app_data_mut::<Complained>()
+                .is_some_and(|mut held| held.0.insert(sender));
+            if !first {
+                if let Some(line) = crate::strings::global(lua, "COMPLAINT_ADDED") {
+                    super::tick::show_chat_line_into(lua, "COMPLAINT_ADDED", line);
+                }
+                return Ok(());
+            }
+            let mut body = vec![0];
+            body.extend(sender.to_le_bytes());
+            body.extend(0u32.to_le_bytes());
+            body.extend(mail_id.to_le_bytes());
+            body.extend(0u32.to_le_bytes());
+            super::wrath_outbox::send(lua, CMSG_COMPLAINT, body);
+            super::tick::fire_event_into(
+                lua,
+                "CLOSE_INBOX_ITEM",
+                vec![super::ScriptValue::Int(index as i64)],
+            );
+            super::wrath_outbox::send(lua, CMSG_MAIL_GET_LIST, mailbox.to_le_bytes().to_vec());
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

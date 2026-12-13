@@ -872,7 +872,7 @@ pub(super) fn raid_guid_at(group: &GroupState, index: u32) -> Option<u64> {
 }
 
 /// A 1-based raid row's subgroup as the roster holds it, the row's `+8` (`0x4ba8ea`, the flags
-/// under 0x7f): a member's from the list's flags, ours, the row after them, from our own
+/// under the subgroup mask): a member's from the list's flags, ours, the row after them, from our own
 /// (`0x5e6e82`). No row, no subgroup.
 pub(super) fn raid_row_subgroup(group: &GroupState, index: u32) -> Option<u8> {
     let row = usize::try_from(index).ok()?.checked_sub(1)?;
@@ -880,8 +880,8 @@ pub(super) fn raid_row_subgroup(group: &GroupState, index: u32) -> Option<u8> {
         return None;
     }
     match group.members.get(row) {
-        Some(m) => Some(m.flags & 0x7f),
-        None => (row == group.members.len()).then_some(group.own_flags & 0x7f),
+        Some(m) => Some(m.flags & GROUP_MEMBER_SUBGROUP),
+        None => (row == group.members.len()).then_some(group.own_flags & GROUP_MEMBER_SUBGROUP),
     }
 }
 
@@ -2750,7 +2750,7 @@ mod tests {
             );
         }
 
-        // Each row's subgroup is its flags under 0x7f, ours our own, the row after the members.
+        // Each row's subgroup is its flags under the subgroup mask, ours our own, the row after the members.
         group.members[1].flags = 0x82;
         group.own_flags = 3;
         let subgroups: Vec<Option<u8>> = (0..=4).map(|i| raid_row_subgroup(&group, i)).collect();
@@ -3241,7 +3241,7 @@ mod tests {
     }
 
     /// `SetRaidSubgroup` (`0x4bb990`) sends nothing for a row already in that subgroup (`0x4bba3c`,
-    /// the row's `+8`, its flags under 0x7f) or whose name the cache lacks, looked up with no
+    /// the row's `+8`, its flags under the subgroup mask) or whose name the cache lacks, looked up with no
     /// callback (`0x4bba5e`-`0x4bba68`); `SwapRaidSubgroup` (`0x4bbb00`) nothing for two rows of one
     /// subgroup (`0x4bbba5`) or for either name missing (`0x4bbbec`-`0x4bbbf7`). The names sent are
     /// the cache's records (`0x4bba9c`, `0x4bbc2b`, `0x4bbc34`).

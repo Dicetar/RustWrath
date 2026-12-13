@@ -568,6 +568,40 @@ fn friend_at(friends: &[FriendInfo], index: u32) -> Option<std::borrow::Cow<'_, 
     })
 }
 
+/// `AddOrRemoveFriend("name" [, notes])` (`0x6B7B70`): `/friend`, which drops a name already on the
+/// list. The notes are not sent: the friend list here carries none.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "AddOrRemoveFriend",
+        lua.create_function(|lua, (name, _notes): (Value, Option<Value>)| {
+            let Some(name) = binding_abi::optional_string(lua, &name) else {
+                return Ok(());
+            };
+            let held = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .social
+                .friends
+                .iter()
+                .any(|friend| {
+                    friend.listed
+                        && friend
+                            .name
+                            .as_deref()
+                            .is_some_and(|held| held.to_lowercase() == name.to_lowercase())
+                });
+            submit(
+                lua,
+                if held {
+                    SocialCall::RemoveFriendName(name)
+                } else {
+                    SocialCall::AddFriend(name)
+                },
+            )
+        })?,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SocialCall, SocialState, WhoInfo};

@@ -273,7 +273,7 @@ pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
 /// events running first; then the app sends `CMSG_USE_ITEM` with bag 255 and the 0-based slot,
 /// dropping an empty slot unsent, or in repair mode a worn item is repaired, locked or not
 /// (`0x4c79c4`).
-pub(super) fn use_inventory_item(lua: &Lua, id: u32, on_self: bool) -> mlua::Result<()> {
+pub(in crate::script) fn use_inventory_item(lua: &Lua, id: u32, on_self: bool) -> mlua::Result<()> {
     verb(lua, clear_cursor);
     // The item's on-use spell casts through `TryCastSpell`, behind the gate's tag 2.
     let may_cast = protected::gate(lua, Tag::CAST);

@@ -73,7 +73,7 @@ pub(crate) fn after_control_pass(world: &mut World) {
 
 /// Drains of what the UI tick asked for.
 pub(crate) fn drain_pass(world: &mut World) {
-    let _ = world;
+    live::run(world, crate::wrath_outbox::bridge);
 }
 
 /// After the frame's game logic.

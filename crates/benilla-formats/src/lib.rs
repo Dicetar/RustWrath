@@ -48,7 +48,7 @@ pub use cinematics::{
 pub use creatures::{
     load_creature_catalog, CreatureCatalog, CreatureModel, FootprintParams, NpcAppearance,
 };
-pub use macro_icons::load_macro_icons;
+pub use macro_icons::{load_macro_icons, load_macro_item_icons};
 mod macro_icons;
 pub use unit_blood::{load_blood_catalog, BloodCatalog};
 mod itemsets;
@@ -60,7 +60,7 @@ pub use lfg_dungeons::{
     LfgDungeonExpansion, LfgDungeonGroup,
 };
 mod vehicles;
-pub use vehicles::VehicleSeats;
+pub use vehicles::{vehicle_seat_skins, VehicleSeats};
 mod skill_tiers;
 pub use gm_survey::{load_gm_survey, GmSurvey};
 pub use skill_tiers::{load_skill_tiers, SkillTiers};

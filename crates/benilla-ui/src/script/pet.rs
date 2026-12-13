@@ -866,6 +866,62 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `UNIT_FIELD_FLAGS` bits that stop a pet's spells: stunned, silenced, pacified.
+const PET_CANNOT_CAST: u32 = 0x0004_0000 | 0x0000_2000 | 0x0002_0000;
+
+/// The pet bar's per-slot tint and the pet menu's Dismiss (`PetInfo_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // GetPetActionSlotUsable(index) (`0x5D5400`): a command while the bar answers; a spell also
+    // while the pet can cast and afford it. An empty slot answers 1. The spells that cast through
+    // a stun, a silence or a pacify are not told apart here and read unusable meanwhile.
+    g.set(
+        "GetPetActionSlotUsable",
+        lua.create_function(|lua, index: Value| {
+            let index =
+                binding_abi::number_arg(lua, index, "Usage: GetPetActionSlotsUsable(index)")?;
+            let (word, usable, pet, can_cast) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let word = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| model.pet_bar.slots.get(i))
+                    .map_or(0, |slot| slot.view.packed);
+                (
+                    word,
+                    model.pet_bar.actions_usable,
+                    model.unit_guids.pet,
+                    model
+                        .unit("pet")
+                        .is_none_or(|pet| pet.flags & PET_CANNOT_CAST == 0),
+                )
+            };
+            if word == 0 {
+                return Ok(binding_abi::flag(true));
+            }
+            let kind = (word >> 24) & 0x3F;
+            let spell = kind == 1 || (8..=0x11).contains(&kind);
+            if !spell || !usable || !can_cast {
+                return Ok(binding_abi::flag(usable && !spell));
+            }
+            let affordable = super::host::with_host(lua, |host| {
+                let spell = host.spell_info(word & 0x00FF_FFFF)?;
+                let cost = spell.cost.unwrap_or(0);
+                if cost <= 0 {
+                    return Some(true);
+                }
+                let kind = u8::try_from(spell.power_type).ok()?;
+                Some(host.unit_power(pet, kind, false)? >= cost as u32)
+            });
+            Ok(binding_abi::flag(affordable.flatten().unwrap_or(true)))
+        })?,
+    )?;
+    // PetCanBeDismissed() (`0x5D3820`): 1 unless the pet's `SummonProperties.dbc` row carries flag
+    // 0x20, a table this client does not load; the server refuses such a pet's dismissal itself.
+    g.set("PetCanBeDismissed", lua.create_function(|_, ()| Ok(1i64))?)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PetActionView, PetStats};

@@ -1478,6 +1478,248 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `GetItemIDByName`'s three spellings of an item argument: an id, a link, or a cached name.
+pub(super) fn wrath_item_arg(lua: &Lua, value: &Value) -> mlua::Result<Option<u32>> {
+    if let Some(number) = lua.coerce_number(value.clone())? {
+        return Ok((1.0..=f64::from(u32::MAX))
+            .contains(&number)
+            .then_some(number as u32));
+    }
+    let Value::String(text) = value else {
+        return Ok(None);
+    };
+    let text = text.to_string_lossy();
+    if let Some(link) = super::item_stats::wrath_link_id(&text) {
+        return Ok(Some(link));
+    }
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let id = model
+        .item_templates
+        .iter()
+        .find(|(_, item)| item.name.eq_ignore_ascii_case(&text))
+        .map(|(&id, _)| id);
+    Ok(id)
+}
+
+/// A float descriptor of `guid`, read through the host.
+fn unit_float(lua: &Lua, guid: u64, field: u16) -> f64 {
+    super::host::with_host(lua, |host| host.unit_field(guid, field))
+        .flatten()
+        .map(f32::from_bits)
+        .filter(|v| v.is_finite())
+        .map_or(0.0, f64::from)
+}
+
+/// `UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER`, the mana word (`Object.h` field table of 12340).
+const POWER_REGEN_MANA: u16 = 40;
+/// `UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER`, the mana word.
+const POWER_REGEN_INTERRUPTED_MANA: u16 = 47;
+/// `PLAYER_PET_SPELL_POWER`.
+const PET_SPELL_POWER: u16 = 1325;
+
+/// When each `SetCurrentTitle` went out: more than ten in a minute are refused (`0x522E30`).
+#[derive(Default)]
+struct TitleSends(Vec<f64>);
+
+/// The slot a paper-doll slot name names, numbered from 1 (`GetInventorySlotInfo`'s table).
+pub(super) fn equipment_slot_named(name: &str) -> Option<u32> {
+    SLOT_INFO
+        .iter()
+        .find(|(slot, _, _)| slot.eq_ignore_ascii_case(name))
+        .and_then(|&(_, id, _)| u32::try_from(id).ok())
+}
+
+/// The character-page reads and the title verb 3.3.5a added (`ScriptEvents_Scripts.cpp`,
+/// `PaperDollInfoFrame_Scripts.cpp`, `GameUI_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    lua.set_app_data(TitleSends::default());
+
+    // GetManaRegen() (`0x612A90`): mana a second out of casting, then while casting. No mana bar
+    // answers 0, 0; the reference pads each with a thousandth.
+    g.set(
+        "GetManaRegen",
+        lua.create_function(|lua, ()| {
+            let guid = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model.unit_guids.player
+            };
+            let mana = guid != 0
+                && super::host::with_host(lua, |host| host.unit_power_type(guid)).flatten()
+                    == Some(0);
+            if !mana {
+                return Ok((0.0, 0.0));
+            }
+            Ok((
+                unit_float(lua, guid, POWER_REGEN_MANA) + 0.001,
+                unit_float(lua, guid, POWER_REGEN_INTERRUPTED_MANA) + 0.001,
+            ))
+        })?,
+    )?;
+    // GetMaxCombatRatingBonus(ratingIndex) (`0x6082C0`): the three resilience ratings cap at 33%,
+    // the rest have no cap, -1.
+    g.set(
+        "GetMaxCombatRatingBonus",
+        lua.create_function(|lua, index: Value| {
+            let index =
+                binding_abi::number_arg(lua, index, "Usage: GetMaxCombatRatingBonus(ratingIndex)")?;
+            match index {
+                15..=17 => Ok(33.000_004),
+                1..=25 => Ok(-1.0),
+                _ => Err(mlua::Error::runtime("ratingIndex is in the range 1 .. 25")),
+            }
+        })?,
+    )?;
+    // GetSpellCritChanceFromIntellect("unit") (`0x60E1B0`): `gtChanceToSpellCrit` at class and
+    // level times intellect, over the class's `gtChanceToSpellCritBase`, in percent.
+    g.set(
+        "GetSpellCritChanceFromIntellect",
+        lua.create_function(|lua, unit: Value| {
+            let token = binding_abi::string_arg(
+                lua,
+                unit,
+                "Usage: GetSpellCritChanceFromIntellect(\"unit\")",
+            )?;
+            let Some((row, class, stats)) = ({
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                super::wrath_natives::own_unit_stats(&model, &token)
+            }) else {
+                return Ok(0.0);
+            };
+            let ratio = super::wrath_outbox::table_value(lua, "ChanceToSpellCrit", row);
+            let base = super::wrath_outbox::table_value(lua, "ChanceToSpellCritBase", class);
+            Ok(match ratio {
+                Some(ratio) if ratio != 0.0 => {
+                    (ratio * f64::from(stats[3]) + base.unwrap_or(0.0)) * 100.0
+                }
+                _ => 0.0,
+            })
+        })?,
+    )?;
+    // GetUnitManaRegenRateFromSpirit("unit") (`0x612A00`): `gtRegenMPPerSpt` at class and level
+    // times spirit and the square root of intellect.
+    g.set(
+        "GetUnitManaRegenRateFromSpirit",
+        lua.create_function(|lua, unit: Value| {
+            let token = binding_abi::string_arg(
+                lua,
+                unit,
+                "Usage: GetUnitManaRegenRateFromSpirit(\"unit\")",
+            )?;
+            let Some((row, _, stats)) = ({
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                super::wrath_natives::own_unit_stats(&model, &token)
+            }) else {
+                return Ok(0.0);
+            };
+            let ratio = super::wrath_outbox::table_value(lua, "RegenMPPerSpt", row).unwrap_or(0.0);
+            Ok(ratio * f64::from(stats[3].max(0)).sqrt() * f64::from(stats[4]) + 0.001)
+        })?,
+    )?;
+    // GetPetSpellBonusDamage() (`0x60E410`): the player's own descriptor word.
+    g.set(
+        "GetPetSpellBonusDamage",
+        lua.create_function(|lua, ()| {
+            let guid = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model.unit_guids.player
+            };
+            let word = super::host::with_host(lua, |host| host.unit_field(guid, PET_SPELL_POWER));
+            Ok(i64::from(word.flatten().unwrap_or(0) as i32))
+        })?,
+    )?;
+    // SetCurrentTitle(titleMaskID) (`0x522E30`): `CMSG_SET_TITLE`; -1 is no title.
+    g.set(
+        "SetCurrentTitle",
+        lua.create_function(|lua, title: Value| {
+            let title = binding_abi::number_arg(lua, title, "Usage: SetCurrentTitle(titleMaskID)")?;
+            if super::protected::forbid_tainted(lua, "SetCurrentTitle") {
+                return Ok(());
+            }
+            let now = super::clock::now(lua);
+            let refused = lua.app_data_mut::<TitleSends>().is_some_and(|mut sends| {
+                sends.0.retain(|at| now - at < 60.0);
+                let full = sends.0.len() >= 10;
+                if !full {
+                    sends.0.push(now);
+                }
+                full
+            });
+            if refused {
+                return super::calls::display_error(lua, "ERR_CLIENT_LOCKED_OUT");
+            }
+            super::wrath_outbox::send(
+                lua,
+                super::wrath_outbox::CMSG_SET_TITLE,
+                title.to_le_bytes().to_vec(),
+            );
+            Ok(())
+        })?,
+    )?;
+    // GetInventoryItemDurability(slot) (`0x5EA170`): current and maximum, or nothing.
+    g.set(
+        "GetInventoryItemDurability",
+        lua.create_function(|lua, slot: Value| {
+            let slot = super::inventory_verbs::inventory_slot_arg(
+                lua,
+                slot,
+                "Usage: GetInventoryItemDurability(slot)",
+            )?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let worn = usize::try_from(slot + 1)
+                .ok()
+                .and_then(|slot| model.inv_slot("player", slot))
+                .and_then(|item| item.durability)
+                .filter(|&(_, max)| max != 0);
+            Ok(match worn {
+                Some((current, max)) => MultiValue::from_vec(vec![
+                    Value::Number(f64::from(current)),
+                    Value::Number(f64::from(max)),
+                ]),
+                None => MultiValue::new(),
+            })
+        })?,
+    )?;
+    // IsEquippedItem(itemID | "name" | "itemlink") (`0x51C690`): 1 while one is worn.
+    g.set(
+        "IsEquippedItem",
+        lua.create_function(|lua, item: Value| {
+            if !matches!(
+                item,
+                Value::String(_) | Value::Integer(_) | Value::Number(_)
+            ) {
+                return Err(mlua::Error::runtime(
+                    "Usage: IsEquippedItem(itemID|\"name\"|\"itemlink\")",
+                ));
+            }
+            let id = wrath_item_arg(lua, &item)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(flag(id.is_some_and(|id| {
+                (1..=19).any(|slot| {
+                    model
+                        .inv_slot("player", slot)
+                        .is_some_and(|worn| worn.item_id == id)
+                })
+            })))
+        })?,
+    )?;
+    // IsDressableItem(itemID | "name" | "itemlink") (`0x517530`): a cached item with an inventory
+    // type. Not built: a recipe, which the reference follows through its learned spell to the item
+    // it makes, answers nil and so opens no dressing room.
+    g.set(
+        "IsDressableItem",
+        lua.create_function(|lua, item: Value| {
+            let id = wrath_item_arg(lua, &item)?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(flag(
+                id.and_then(|id| model.item_templates.get(&id))
+                    .is_some_and(|item| item.inventory_type != 0),
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::inventory_slot_reader_accepts;

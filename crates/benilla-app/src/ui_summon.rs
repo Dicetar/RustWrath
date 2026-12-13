@@ -50,7 +50,7 @@ impl SummonState {
         self.ask = true;
     }
 
-    fn pending(&self) -> Option<u64> {
+    pub(crate) fn pending(&self) -> Option<u64> {
         (self.summoner != 0).then_some(self.summoner)
     }
 

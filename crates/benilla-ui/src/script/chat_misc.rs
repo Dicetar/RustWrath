@@ -176,6 +176,128 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `AUTOCOMPLETE_FLAG_*` (`AutoComplete.lua`).
+const IN_GROUP: u32 = 0x1;
+const IN_GUILD: u32 = 0x2;
+const FRIEND: u32 = 0x4;
+const ONLINE: u32 = 0x20;
+
+/// The names the edit box can complete to with their flags, sorted: the friend list, the guild
+/// roster and the group. Not held: Battle.net friends, and the players only spoken to, whom the
+/// reference also offers (`CGAutoCompleteName::m_list`).
+fn known_names(model: &Model) -> std::collections::BTreeMap<String, u32> {
+    let mut names = std::collections::BTreeMap::<String, u32>::new();
+    let mut note = |name: &str, flags: u32| {
+        if !name.is_empty() {
+            *names.entry(name.to_string()).or_default() |= flags;
+        }
+    };
+    for friend in model.social.friends.iter().filter(|f| f.listed) {
+        let online = if friend.online { ONLINE } else { 0 };
+        note(friend.name.as_deref().unwrap_or(""), FRIEND | online);
+    }
+    for member in &model.guild.roster {
+        let online = if member.online { ONLINE } else { 0 };
+        note(&member.name, IN_GUILD | online);
+    }
+    for member in &model.party.members {
+        note(&member.name, IN_GROUP | ONLINE);
+    }
+    for member in &model.party.raid {
+        let online = if member.online { ONLINE } else { 0 };
+        note(&member.name, IN_GROUP | online);
+    }
+    names
+}
+
+/// Whether `name` continues `text` typed up to character `cursor`: its start matches, and the
+/// characters after the cursor come later in it (`CGAutoCompleteName::NodeMatchesParams`).
+fn completes(name: &str, text: &str, cursor: usize, allow_full: bool) -> bool {
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let text: Vec<char> = text.to_lowercase().chars().collect();
+    if !allow_full && name == text {
+        return false;
+    }
+    let (head, tail) = text.split_at(cursor.min(text.len()));
+    name.starts_with(head)
+        && (tail.is_empty()
+            || name[head.len()..]
+                .windows(tail.len())
+                .any(|part| part == tail))
+}
+
+/// The name completion and the chat-colour option 3.3.5a added.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // GetAutoCompleteResults(text, include, exclude, numReturns [, cursor [, allowFullMatch]])
+    // (`0x57B3A0`).
+    g.set(
+        "GetAutoCompleteResults",
+        lua.create_function(|lua, args: mlua::MultiValue| {
+            const USAGE: &str = "Usage: GetAutoCompleteResults(text, includeBitField, excludeBitField, numReturns[, cursorPosition[, allowFullMatch]])";
+            let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Nil);
+            let text = super::binding_abi::string_arg(lua, arg(0), USAGE)?;
+            let include = super::binding_abi::index_arg32(lua, arg(1), USAGE)?;
+            let exclude = super::binding_abi::index_arg32(lua, arg(2), USAGE)?;
+            let most = super::binding_abi::number_arg(lua, arg(3), USAGE)?;
+            let length = text.chars().count();
+            let cursor = super::binding_abi::is_number(lua, arg(4))
+                .and_then(|n| usize::try_from(super::binding_abi::ftol(n)).ok())
+                .filter(|&n| n <= length)
+                .unwrap_or(length);
+            let allow_full = !matches!(arg(5), Value::Nil | Value::Boolean(false));
+            let found: Vec<String> = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let own = model
+                    .unit("player")
+                    .and_then(|unit| unit.name.clone())
+                    .unwrap_or_default();
+                known_names(&model)
+                    .into_iter()
+                    .filter(|(_, flags)| flags & exclude == 0 && flags & include != 0)
+                    .map(|(name, _)| name)
+                    .filter(|name| *name != own && completes(name, &text, cursor, allow_full))
+                    // `++count == numReturns` after the push: none or fewer is no limit.
+                    .take(usize::try_from(most).ok().filter(|&n| n > 0).unwrap_or(usize::MAX))
+                    .collect()
+            };
+            found
+                .into_iter()
+                .map(|name| lua.create_string(&name).map(Value::String))
+                .collect::<mlua::Result<Vec<Value>>>()
+                .map(mlua::MultiValue::from_vec)
+        })?,
+    )?;
+    // SetChatColorNameByClass(chatType, on) (`0x4FEDC0`): the event carries the choice, which
+    // ChatFrame.lua keeps. The chat cache has no such field, so a relog starts without it.
+    g.set(
+        "SetChatColorNameByClass",
+        lua.create_function(|lua, (kind, on): (Value, Option<Value>)| {
+            let kind = super::binding_abi::string_arg(
+                lua,
+                kind,
+                "Usage: SetChatColorNameByClass(chatType, colorNameByClass)",
+            )?;
+            let on = super::binding_abi::bool_or_default(on.as_ref(), false);
+            let known = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .chat_colors
+                .iter()
+                .any(|color| color.name.eq_ignore_ascii_case(&kind));
+            if known {
+                super::tick::fire_event_into(
+                    lua,
+                    "UPDATE_CHAT_COLOR_NAME_BY_CLASS",
+                    vec![super::ScriptValue::Str(kind), super::ScriptValue::Bool(on)],
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

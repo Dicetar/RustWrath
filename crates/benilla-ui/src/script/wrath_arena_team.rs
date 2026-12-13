@@ -637,8 +637,174 @@ impl super::UiScript {
             model.wrath_arena_teams.notice = notice;
             model.wrath_arena_teams.notice_revision = notice_revision;
         }
+        drop(model);
+        if team_changed || roster_changed {
+            apply_roster_sort(&self.lua);
+        }
         (team_changed, roster_changed, notice_changed)
     }
+}
+
+/// The roster headers clicked, latest first, each with whether it is flipped
+/// (`CGArenaTeamInfo::m_sortOrder`).
+#[derive(Default)]
+struct RosterSort(Vec<(usize, bool)>);
+
+/// The roster's columns in the reference's numbering.
+const ROSTER_COLUMNS: [&str; 7] = [
+    "name",
+    "class",
+    "played",
+    "won",
+    "seasonplayed",
+    "seasonwon",
+    "rating",
+];
+
+/// One column's own first order: the figures from the top, the words from A.
+fn compare_members(
+    column: usize,
+    a: &WrathArenaTeamMemberView,
+    b: &WrathArenaTeamMemberView,
+) -> std::cmp::Ordering {
+    match column {
+        0 => a.name.cmp(&b.name),
+        1 => class_names(a.class_id).0.cmp(class_names(b.class_id).0),
+        2 => b.week_games.cmp(&a.week_games),
+        3 => b.week_wins.cmp(&a.week_wins),
+        4 => b.season_games.cmp(&a.season_games),
+        5 => b.season_wins.cmp(&a.season_wins),
+        _ => b.personal_rating.cmp(&a.personal_rating),
+    }
+}
+
+/// Order each team's members by the headers clicked; the selected row follows its member.
+fn apply_roster_sort(lua: &Lua) {
+    let Some(sort) = lua.app_data_ref::<RosterSort>() else {
+        return;
+    };
+    if sort.0.is_empty() {
+        return;
+    }
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    let teams = &mut model.wrath_arena_teams;
+    for (team, selected) in teams.slots.iter_mut().zip(&mut teams.selected_member) {
+        let Some(team) = team else { continue };
+        let chosen = selected.checked_sub(1).and_then(|i| {
+            visible_members(team, teams.show_offline)
+                .get(i)
+                .map(|m| m.guid)
+        });
+        team.members.sort_by(|a, b| {
+            sort.0
+                .iter()
+                .map(|&(column, flipped)| {
+                    let order = compare_members(column, a, b);
+                    if flipped {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                })
+                .find(|order| order.is_ne())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if let Some(guid) = chosen {
+            *selected = visible_members(team, teams.show_offline)
+                .iter()
+                .position(|m| m.guid == guid)
+                .map_or(0, |i| i + 1);
+        }
+    }
+}
+
+/// The arena team window's sort, its close, and whether the player has a team
+/// (`ArenaTeamInfo_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    lua.set_app_data(RosterSort::default());
+    // SortArenaTeamRoster("type") (`0x5A3490`): an unknown word sorts by name.
+    g.set(
+        "SortArenaTeamRoster",
+        lua.create_function(|lua, kind: Value| {
+            let kind =
+                super::binding_abi::string_arg(lua, kind, "Usgae: SortArenaTeamRoster(\"type\")")?;
+            let column = ROSTER_COLUMNS
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(&kind))
+                .unwrap_or(0);
+            if let Some(mut sort) = lua.app_data_mut::<RosterSort>() {
+                let at = sort.0.iter().position(|&(held, _)| held == column);
+                let flipped = match at {
+                    Some(0) => !sort.0.remove(0).1,
+                    Some(i) => sort.0.remove(i).1,
+                    None => false,
+                };
+                sort.0.insert(0, (column, flipped));
+            }
+            apply_roster_sort(lua);
+            super::tick::fire_event_into(lua, "ARENA_TEAM_ROSTER_UPDATE", Vec::new());
+            Ok(())
+        })?,
+    )?;
+    // CloseArenaTeamRoster() (`0x5A22A0`) is empty in the reference: the window only hides.
+    g.set("CloseArenaTeamRoster", lua.create_function(|_, ()| Ok(()))?)?;
+    // IsInArenaTeam() (`0x5A1FB0`).
+    g.set(
+        "IsInArenaTeam",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model
+                .wrath_arena_teams
+                .slots
+                .iter()
+                .flatten()
+                .any(|team| team.team_id != 0))
+        })?,
+    )?;
+    // SortBGList() (`0x54C9F0`): the random battleground first, then the holiday's, then by
+    // number. The reference's third key, the lowest level each takes, is not held here.
+    g.set(
+        "SortBGList",
+        lua.create_function(|lua, ()| {
+            let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+            model
+                .wrath_battleground_types
+                .sort_by_key(|bg| (bg.id != 32, !bg.is_holiday, bg.id));
+            Ok(true)
+        })?,
+    )?;
+    // RequestBattlegroundInstanceInfo(index) (`0x54E6D0`): `CMSG_BATTLEFIELD_LIST` for one row.
+    g.set(
+        "RequestBattlegroundInstanceInfo",
+        lua.create_function(|lua, index: Value| {
+            let index = super::binding_abi::index_arg32(
+                lua,
+                index,
+                "Usage: RequestBattlegroundInstanceInfo(index)",
+            )?;
+            let (id, no_gain) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let id = model
+                    .wrath_battleground_types
+                    .get(index.wrapping_sub(1) as usize)
+                    .map(|bg| bg.id);
+                // `PLAYER_FLAGS_NO_XP_GAIN`, whose battlegrounds are listed apart.
+                let no_gain = model
+                    .unit("player")
+                    .is_some_and(|unit| (unit.player_flags >> 25) & 1 != 0);
+                (id, no_gain)
+            };
+            if let Some(id) = id {
+                let mut body = id.to_le_bytes().to_vec();
+                // Asked from the PvP window.
+                body.extend([1, u8::from(no_gain)]);
+                super::wrath_outbox::send(lua, super::wrath_outbox::CMSG_BATTLEFIELD_LIST, body);
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

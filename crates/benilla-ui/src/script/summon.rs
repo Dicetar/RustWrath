@@ -95,3 +95,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     Ok(())
 }
+
+/// `CancelSummon()` (`0x5195C0`): 3.3.5a's decline, `CMSG_SUMMON_RESPONSE` with a zero answer.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    const CMSG_SUMMON_RESPONSE: u16 = 0x2AC;
+    lua.globals().set(
+        "CancelSummon",
+        lua.create_function(|lua, ()| {
+            if let Some(summoner) = super::wrath_outbox::facts(lua, |facts| facts.summoner) {
+                let mut body = summoner.to_le_bytes().to_vec();
+                body.push(0);
+                super::wrath_outbox::send(lua, CMSG_SUMMON_RESPONSE, body);
+            }
+            Ok(())
+        })?,
+    )
+}

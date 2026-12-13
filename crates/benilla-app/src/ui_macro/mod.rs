@@ -78,7 +78,12 @@ pub(crate) fn install_icon_source(world: &World, script: &mut UiScript) {
     let chain = world
         .get_resource::<WorldAssets>()
         .map(|assets| assets.chain.clone());
-    script.set_macro_icon_source(icon_source(chain, benilla_formats::wow_data()));
+    script.set_macro_icon_source(icon_source(chain.clone(), benilla_formats::wow_data()));
+    if let Some(chain) = chain {
+        script.set_macro_item_icon_source(Box::new(move || {
+            benilla_formats::load_macro_item_icons(&chain.lock_recover())
+        }));
+    }
 }
 
 /// The icon chooser's lister over `chain` and the `Data` folder `data`.

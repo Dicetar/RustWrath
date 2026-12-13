@@ -402,10 +402,10 @@ impl GroupState {
         // "Held a group" (`0x5e6aa9`): an occupied slot (`0x5e6afb`) or a raid roster (`0x5e6b29`).
         let held = !held_slots.is_empty() || raid_held;
 
-        let own = own_flags & 0x7f;
+        let own = own_flags & feed::GROUP_MEMBER_SUBGROUP;
         let seated: Vec<&GroupMemberEntry> = members
             .iter()
-            .filter(|m| m.flags & 0x7f == own)
+            .filter(|m| m.flags & feed::GROUP_MEMBER_SUBGROUP == own)
             .take(4)
             .collect();
         // Each seat's name lookup, whose callback signals when the answer lands.
@@ -702,14 +702,14 @@ impl GroupState {
     }
 
     /// The `party1..party4` slots: our own subgroup in packet order, at most four (`0x5e6baa`
-    /// compares the flags under `0x7f`), none once an ending emptied them. A slot's member can
+    /// compares the flags' subgroup bits), none once an ending emptied them. A slot's member can
     /// change on any resync.
     pub fn party_slots(&self) -> impl Iterator<Item = &GroupMemberEntry> {
-        let own = self.own_flags & 0x7f;
+        let own = self.own_flags & feed::GROUP_MEMBER_SUBGROUP;
         let emptied = self.slots_emptied;
         self.members
             .iter()
-            .filter(move |m| !emptied && m.flags & 0x7f == own)
+            .filter(move |m| !emptied && m.flags & feed::GROUP_MEMBER_SUBGROUP == own)
             .take(4)
     }
 

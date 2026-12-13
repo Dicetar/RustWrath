@@ -1417,3 +1417,61 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     Ok(())
 }
+
+/// The two directions of an achievement chain (`AchievementInfo_Scripts.cpp`), which the
+/// achievement window walks to fold a series into one row.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // GetNextAchievement(id) (`0x5B3EF0`): the one that supersedes it, and true once earned.
+    g.set(
+        "GetNextAchievement",
+        lua.create_function(|lua, id: Value| {
+            let id = super::binding_abi::number_arg(
+                lua,
+                id,
+                "Usage: GetNextAchievement(achievementID)",
+            )?;
+            let next = catalog(lua).and_then(|catalog| {
+                catalog
+                    .achievements()
+                    .find(|(_, row)| row.supercedes == id)
+                    .map(|(next, _)| next)
+            });
+            let Some(next) = next else {
+                return Ok(mlua::MultiValue::new());
+            };
+            let earned = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .achievements
+                .completed
+                .contains_key(&next);
+            let mut out = vec![Value::Integer(i64::from(next))];
+            if earned {
+                out.push(Value::Boolean(true));
+            }
+            Ok(mlua::MultiValue::from_vec(out))
+        })?,
+    )?;
+    // GetPreviousAchievement(id) (`0x5B1690`): the one it supersedes.
+    g.set(
+        "GetPreviousAchievement",
+        lua.create_function(|lua, id: Value| {
+            let id = super::binding_abi::index_arg32(
+                lua,
+                id,
+                "Usage: GetPreviousAchievement(achievementID)",
+            )?;
+            let previous = catalog(lua)
+                .and_then(|catalog| catalog.achievement(id).map(|row| row.supercedes))
+                .filter(|&previous| previous != 0);
+            Ok(match previous {
+                Some(previous) => {
+                    mlua::MultiValue::from_vec(vec![Value::Integer(i64::from(previous))])
+                }
+                None => mlua::MultiValue::new(),
+            })
+        })?,
+    )?;
+    Ok(())
+}

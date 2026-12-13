@@ -542,6 +542,90 @@ pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The targeting and attack verbs 3.3.5a added to the main table (`GameUI_Scripts.cpp`).
+pub(super) fn install_wrath_targets(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // TargetNearestEnemyPlayer([reverse]) (`0x525B10`), TargetNearestFriendPlayer (`0x525B90`):
+    // the same cyclers over players alone.
+    for (name, mode) in [
+        ("TargetNearestEnemyPlayer", NearestMode::EnemyPlayer),
+        ("TargetNearestFriendPlayer", NearestMode::FriendPlayer),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, reverse: Option<Value>| {
+                if !protected::gate(lua, Tag::TARGET) {
+                    return Ok(());
+                }
+                let reverse = bool_or_default(reverse.as_ref(), false);
+                let may_cast = protected::select_may_cast(lua);
+                push_call(
+                    lua,
+                    ScriptCall::TargetNearest {
+                        mode,
+                        reverse,
+                        may_cast,
+                    },
+                )
+            })?,
+        )?;
+    }
+    // TargetLastFriend() (`0x525E50`): the last unit targeted that could be assisted.
+    g.set(
+        "TargetLastFriend",
+        lua.create_function(|lua, ()| {
+            let may_cast = protected::select_may_cast(lua);
+            push_call(
+                lua,
+                ScriptCall::Select {
+                    request: super::SelectionRequest::LastFriend,
+                    may_cast,
+                },
+            )
+        })?,
+    )?;
+    // StartAttack([unit [, exactMatch]]) (`0x523090`): `/startattack`, which never stops an attack
+    // already running. The swing is the selection's: a unit other than the target is selected
+    // first, where the reference swings at it and leaves the selection to `OnAttackIconPressed`.
+    g.set(
+        "StartAttack",
+        lua.create_function(|lua, (unit, _exact): (Option<Value>, Option<Value>)| {
+            let token = unit.and_then(|unit| super::binding_abi::optional_string(lua, &unit));
+            let (attacking, other) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let other = token.filter(|token| {
+                    !token.is_empty()
+                        && model
+                            .wrath_guid(Some(token), false)
+                            .is_some_and(|guid| guid != 0 && guid != model.unit_guids.target)
+                });
+                (model.cast_view.attacking, other)
+            };
+            if attacking {
+                return Ok(());
+            }
+            let may_cast = protected::select_may_cast(lua);
+            if let Some(token) = other {
+                push_call(
+                    lua,
+                    ScriptCall::Select {
+                        request: super::SelectionRequest::Unit(token),
+                        may_cast,
+                    },
+                )?;
+            }
+            push_call(
+                lua,
+                ScriptCall::AttackTarget {
+                    may_pick: protected::gate(lua, Tag::TARGET),
+                    may_cast,
+                },
+            )
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

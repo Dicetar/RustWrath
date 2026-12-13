@@ -667,6 +667,111 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+const CMSG_GUILD_BANK_SWAP_ITEMS: u16 = 0x3E9;
+const CMSG_GUILD_BANK_BUY_TAB: u16 = 0x3EA;
+const CMSG_GUILD_BANK_DEPOSIT_MONEY: u16 = 0x3EC;
+const CMSG_GUILD_BANK_WITHDRAW_MONEY: u16 = 0x3ED;
+
+/// `s_guildBankTabCosts`, in copper.
+const TAB_COSTS: [u64; 6] = [
+    1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000,
+];
+
+/// The vault's money, tab purchase and right-click withdrawal (`GuildBankFrame_Scripts.cpp`). Each
+/// is one message to the banker whose window is open; the server's list answers it.
+pub(super) fn install_verbs(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // DepositGuildBankMoney(copper) (`0x5A5E20`), WithdrawGuildBankMoney(copper) (`0x5A5EF0`).
+    for (name, usage, opcode) in [
+        (
+            "DepositGuildBankMoney",
+            "Usage: DepositGuildBankMoney(money)",
+            CMSG_GUILD_BANK_DEPOSIT_MONEY,
+        ),
+        (
+            "WithdrawGuildBankMoney",
+            "Usage: WithdrawGuildBankMoney(money)",
+            CMSG_GUILD_BANK_WITHDRAW_MONEY,
+        ),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, money: Value| {
+                let money = super::binding_abi::index_arg32(lua, money, usage)?;
+                let (held, banker) = {
+                    let model = lua.app_data_ref::<Model>().expect("model");
+                    (model.money, model.guild_bank.banker)
+                };
+                if opcode == CMSG_GUILD_BANK_DEPOSIT_MONEY && held < u64::from(money) {
+                    return super::calls::display_error(lua, "ERR_NOT_ENOUGH_MONEY");
+                }
+                if let Some(banker) = banker {
+                    let mut body = banker.to_le_bytes().to_vec();
+                    body.extend(money.to_le_bytes());
+                    super::wrath_outbox::send(lua, opcode, body);
+                }
+                Ok(())
+            })?,
+        )?;
+    }
+    // BuyGuildBankTab() (`0x5A5D30`): the next tab, against the purse and the vault together.
+    g.set(
+        "BuyGuildBankTab",
+        lua.create_function(|lua, ()| {
+            let (tab, funds, banker) = {
+                let model = lua.app_data_ref::<Model>().expect("model");
+                let bank = &model.guild_bank;
+                (bank.tabs.len(), model.money + bank.money, bank.banker)
+            };
+            let (Some(banker), Some(&cost)) = (banker, TAB_COSTS.get(tab)) else {
+                return Ok(());
+            };
+            if cost > funds {
+                return super::calls::display_error(lua, "ERR_BANKSLOT_INSUFFICIENT_FUNDS");
+            }
+            let mut body = banker.to_le_bytes().to_vec();
+            body.push(tab as u8);
+            super::wrath_outbox::send(lua, CMSG_GUILD_BANK_BUY_TAB, body);
+            Ok(())
+        })?,
+    )?;
+    // AutoStoreGuildBankItem(tab, slot) (`0x5A63F0`): the whole stack into the first free bag seat
+    // the server picks.
+    g.set(
+        "AutoStoreGuildBankItem",
+        lua.create_function(|lua, (tab, slot): (Value, Value)| {
+            const USAGE: &str = "Usage: AutoStoreGuildBankItem(tab, slot)";
+            let tab = index(super::binding_abi::number_arg(lua, tab, USAGE)?, 6);
+            let slot = index(super::binding_abi::number_arg(lua, slot, USAGE)?, 98);
+            let (Some(tab), Some(slot)) = (tab, slot) else {
+                return Ok(());
+            };
+            let banker = lua
+                .app_data_ref::<Model>()
+                .expect("model")
+                .guild_bank
+                .banker;
+            let item = super::host::with_host(lua, |host| host.guild_bank_item(tab, slot));
+            let (Some(banker), Some(item)) = (banker, item.flatten()) else {
+                return Ok(());
+            };
+            let Some(item_id) = super::item_stats::wrath_link_id(&item.link) else {
+                return Ok(());
+            };
+            let mut body = banker.to_le_bytes().to_vec();
+            body.extend([0, tab, slot]);
+            body.extend(item_id.to_le_bytes());
+            body.push(1);
+            body.extend(item.count.to_le_bytes());
+            body.push(1);
+            body.extend(0u32.to_le_bytes());
+            super::wrath_outbox::send(lua, CMSG_GUILD_BANK_SWAP_ITEMS, body);
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

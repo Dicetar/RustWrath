@@ -55,6 +55,22 @@ pub(crate) struct PartyCalls<'w, 's> {
     chat: Res<'w, crate::ui_chat::ChatLog>,
 }
 
+impl PartyCalls<'_, '_> {
+    /// The wire's own assignment bits of `guid`'s member flags, ours from our own: 2 main tank, 4
+    /// main assist. The roster packs them at bits 5 and 6 (`wrath_group_member_flags`).
+    pub(crate) fn assignments(&self, guid: u64, own: bool) -> Option<u8> {
+        if !self.group.in_group {
+            return None;
+        }
+        let flags = if own {
+            self.group.own_flags
+        } else {
+            self.group.members.iter().find(|m| m.guid == guid)?.flags
+        };
+        Some((flags >> 4) & 0x06)
+    }
+}
+
 /// The calls that change the group, which the sandbox answers as the server would
 /// ([`super::feed::test_apply_local`]); the rest stay real there: the invites, their answers,
 /// the marks and the ready-check answer.

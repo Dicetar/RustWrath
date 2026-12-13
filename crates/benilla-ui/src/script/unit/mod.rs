@@ -22,6 +22,8 @@ pub enum SelectionRequest {
     AssistByName(String),
     /// `TargetLastEnemy()`: the last attackable unit committed.
     LastEnemy,
+    /// 3.3.5a's `TargetLastFriend()`: the last assistable unit selected.
+    LastFriend,
 }
 
 /// The reference's local player record (`0xc27d80`): a copy of the chosen `SMSG_CHAR_ENUM` row,

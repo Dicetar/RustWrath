@@ -1211,6 +1211,294 @@ fn ready_check_force_close(lua: &Lua) {
     ready_check_tick(lua, now);
 }
 
+/// The longest name a by-name group or guild verb takes (`0x51A6E0`).
+pub(super) const WRATH_NAME_MAX: usize = 48;
+
+/// The two party assignments, as `MSG_PARTY_ASSIGNMENT` numbers them.
+fn assignment_index(name: &str) -> Option<u8> {
+    if name.eq_ignore_ascii_case("MAINTANK") {
+        Some(0)
+    } else if name.eq_ignore_ascii_case("MAINASSIST") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Whether the group holds `guid` in `assignment`: bit 2 is the main tank, bit 4 the main assist
+/// in the group list's member flags, which the host keeps.
+fn holds_assignment(lua: &Lua, guid: u64, assignment: u8) -> bool {
+    super::host::with_host(lua, |host| host.party_assignments(guid))
+        .flatten()
+        .is_some_and(|flags| flags & (2 << assignment) != 0)
+}
+
+/// `SetOrClearAssignment` (`0x52DF40`), in its order: the group, the leader or officer, the
+/// argument, then the member, none named being guid 0.
+fn set_or_clear_assignment(lua: &Lua, args: &MultiValue, set: bool) -> mlua::Result<()> {
+    let verb = if set {
+        "SetPartyAssignment"
+    } else {
+        "ClearPartyAssignment"
+    };
+    if super::protected::forbid_tainted(lua, verb) {
+        return Ok(());
+    }
+    let (grouped, may) = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        let party = &model.party;
+        let own = model.unit_guids.player;
+        (
+            party.members.first().is_some_and(|m| m.guid != 0) || !party.raid.is_empty(),
+            is_party_leader(party) || party.raid.iter().any(|m| m.guid == own && m.rank > 0),
+        )
+    };
+    if !grouped {
+        return display_error(lua, "ERR_NOT_IN_GROUP");
+    }
+    if !may {
+        return display_error(lua, "ERR_NOT_LEADER");
+    }
+    let name = binding_abi::text_arg(lua, args.front().cloned())?.ok_or_else(|| {
+        mlua::Error::runtime(format!(
+            "Usage: {verb}(\"assignment\" [,\"raidmember\"] [,exactMatch])"
+        ))
+    })?;
+    let assignment =
+        assignment_index(&name).ok_or_else(|| mlua::Error::runtime("Invalid Party assignment"))?;
+    let guid = match binding_abi::text_arg(lua, args.get(1).cloned())? {
+        None => 0,
+        Some(member) => {
+            let exact = binding_abi::bool_or_default(args.get(2), false);
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                match model.wrath_group_match(&member, exact) {
+                    Some(guid) => Ok(guid),
+                    // A unit outside the group has its own line.
+                    None if model.wrath_guid(Some(&member), true).is_some()
+                        || model.unit_named(&member).is_some() =>
+                    {
+                        Err("ERR_MEETING_STONE_TARGET_NOT_IN_PARTY")
+                    }
+                    None if member.is_empty() || member.eq_ignore_ascii_case("target") => {
+                        Err("ERR_GENERIC_NO_TARGET")
+                    }
+                    None => Err("ERR_UNIT_NOT_FOUND"),
+                }
+            };
+            match found {
+                Ok(guid) => guid,
+                // 3.3.5a's own line, in no 1.12 message table: the red text, with no sound.
+                Err(key @ "ERR_MEETING_STONE_TARGET_NOT_IN_PARTY") => {
+                    if let Some(line) = global(lua, key) {
+                        super::tick::fire_event_into(
+                            lua,
+                            "UI_ERROR_MESSAGE",
+                            vec![super::ScriptValue::Str(line)],
+                        );
+                    }
+                    return Ok(());
+                }
+                Err(key) => return display_error(lua, key),
+            }
+        }
+    };
+    if player_object(lua) {
+        let mut body = vec![assignment, u8::from(set)];
+        body.extend_from_slice(&guid.to_le_bytes());
+        super::wrath_outbox::send(lua, super::wrath_outbox::MSG_PARTY_ASSIGNMENT, body);
+    }
+    Ok(())
+}
+
+/// The group verbs and getters 3.3.5a renamed or added (`GameUI_Scripts.cpp`,
+/// `PartyFrame_Scripts.cpp`, `ScriptEvents_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+
+    // InviteUnit("name") (`0x51A6E0`): the name as typed, with no token resolved; the server
+    // judges it. A missing name sends nothing, and one past 48 bytes raises.
+    g.set(
+        "InviteUnit",
+        lua.create_function(|lua, args: MultiValue| {
+            match binding_abi::text_arg(lua, args.front().cloned())? {
+                Some(name) if name.len() > WRATH_NAME_MAX => {
+                    Err(mlua::Error::runtime("Name too long"))
+                }
+                Some(name) if player_object(lua) => call(lua, PartyRequest::InviteName(name)),
+                _ => Ok(()),
+            }
+        })?,
+    )?;
+    // UninviteUnit("unit" [, reason]) (`0x51A7A0`): a token, a member's name or, empty, the
+    // target; `CMSG_GROUP_UNINVITE_GUID` with the guid and the Dungeon Finder vote's reason, cut
+    // to 64 characters here.
+    g.set(
+        "UninviteUnit",
+        lua.create_function(|lua, args: MultiValue| {
+            if !player_object(lua) || super::protected::forbid_tainted(lua, "UninviteUnit") {
+                return Ok(());
+            }
+            let token = binding_abi::text_arg(lua, args.front().cloned())?;
+            let reason = binding_abi::text_arg(lua, args.get(1).cloned())?.unwrap_or_default();
+            let guid = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model.wrath_guid(token.as_deref(), true)
+            };
+            let Some(guid) = guid else {
+                return Ok(());
+            };
+            let mut body = guid.to_le_bytes().to_vec();
+            let reason: String = reason.chars().filter(|c| *c != '\0').take(64).collect();
+            body.extend_from_slice(reason.as_bytes());
+            body.push(0);
+            super::wrath_outbox::send(lua, super::wrath_outbox::CMSG_GROUP_UNINVITE_GUID, body);
+            Ok(())
+        })?,
+    )?;
+    // PromoteToLeader("name" [, exactMatch]) (`0x573E10`): the group member a token or name names.
+    g.set(
+        "PromoteToLeader",
+        lua.create_function(|lua, args: MultiValue| {
+            let name = binding_abi::text_arg(lua, args.front().cloned())?
+                .ok_or_else(|| mlua::Error::runtime("Usage: PromoteToLeader(name)"))?;
+            let exact = binding_abi::bool_or_default(args.get(1), false);
+            let guid = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model.wrath_group_match(&name, exact)
+            };
+            match guid {
+                Some(guid) => call(lua, PartyRequest::PromoteGuid(guid)),
+                None => Ok(()),
+            }
+        })?,
+    )?;
+    // GetRealNumPartyMembers() (`0x52C190`) and GetRealNumRaidMembers() (`0x572B80`): the group
+    // outside a battleground. `SMSG_REAL_GROUP_UPDATE`, which tells the two apart inside one, is
+    // not read, so there both answer the group shown.
+    g.set(
+        "GetRealNumPartyMembers",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.party.members.len() as i64)
+        })?,
+    )?;
+    g.set(
+        "GetRealNumRaidMembers",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(model.party.raid.len() as i64)
+        })?,
+    )?;
+    // UnitIsRaidOfficer("unit") (`0x60C8A0`): a raid row of rank 1 or 2.
+    g.set(
+        "UnitIsRaidOfficer",
+        lua.create_function(|lua, unit: Value| {
+            let token = binding_abi::text_arg(lua, Some(unit))?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let guid = model.wrath_guid(token.as_deref(), false);
+            Ok(binding_abi::flag(guid.is_some_and(|guid| {
+                model
+                    .party
+                    .raid
+                    .iter()
+                    .any(|m| m.guid == guid && m.rank > 0)
+            })))
+        })?,
+    )?;
+    // UnitInRange("unit") (`0x612F10`): a group member or pet held within 40 yards.
+    g.set(
+        "UnitInRange",
+        lua.create_function(|lua, unit: Value| {
+            let token = binding_abi::text_arg(lua, Some(unit))?
+                .ok_or_else(|| mlua::Error::runtime("Usage: UnitInRange(\"unit\")"))?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let near = model.wrath_guid(Some(&token), false).is_some_and(|guid| {
+                model.group_member_or_pet(guid)
+                    && (guid == model.unit_guids.player
+                        || model
+                            .unit_reach
+                            .get(&guid)
+                            .is_some_and(|reach| reach.dist_sq <= 40.0 * 40.0))
+            });
+            Ok(binding_abi::flag(near))
+        })?,
+    )?;
+    // GetPartyAssignment("assignment" [, "member"] [, exactMatch]) (`0x52CF60`): 1 or nil for a
+    // named member, else the index of every member who holds it: raid rows in a raid, party slots
+    // outside one.
+    g.set(
+        "GetPartyAssignment",
+        lua.create_function(|lua, args: MultiValue| {
+            let name = binding_abi::text_arg(lua, args.front().cloned())?.ok_or_else(|| {
+                mlua::Error::runtime(
+                    "Usage: GetPartyAssignment(\"assignment\" [,\"raidmember\"] [,exactMatch])",
+                )
+            })?;
+            let assignment = assignment_index(&name).ok_or_else(|| {
+                mlua::Error::runtime("GetPartyAssignment(): Invalid party assignment")
+            })?;
+            if let Some(member) = binding_abi::text_arg(lua, args.get(1).cloned())? {
+                let exact = binding_abi::bool_or_default(args.get(2), false);
+                let guid = {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    model.wrath_group_match(&member, exact)
+                };
+                let Some(guid) = guid else {
+                    chat_error(lua, "ERR_TARGET_NOT_IN_GROUP_S", &[Arg::S(&member)]);
+                    return Ok(MultiValue::new());
+                };
+                let held = holds_assignment(lua, guid, assignment);
+                return Ok(MultiValue::from_vec(vec![binding_abi::flag(held)]));
+            }
+            let rows: Vec<u64> = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                if model.party.raid.is_empty() {
+                    model.party.members.iter().take(4).map(|m| m.guid).collect()
+                } else {
+                    model.party.raid.iter().map(|m| m.guid).collect()
+                }
+            };
+            Ok(MultiValue::from_vec(
+                rows.into_iter()
+                    .enumerate()
+                    .filter(|&(_, guid)| holds_assignment(lua, guid, assignment))
+                    .map(|(i, _)| Value::Number(i as f64 + 1.0))
+                    .collect(),
+            ))
+        })?,
+    )?;
+    // SetPartyAssignment (`0x52E1B0`) and ClearPartyAssignment (`0x52E400`).
+    for (verb, set) in [
+        ("SetPartyAssignment", true),
+        ("ClearPartyAssignment", false),
+    ] {
+        g.set(
+            verb,
+            lua.create_function(move |lua, args: MultiValue| {
+                set_or_clear_assignment(lua, &args, set)
+            })?,
+        )?;
+    }
+    // CanChangePlayerDifficulty() (`0x52D000`): whether this is the raid leader in a raid whose
+    // map switches difficulty in place (`Map.dbc` flag 0x100: Icecrown Citadel and the Ruby
+    // Sanctum), and whether no earlier switch is still cooling down. The cooldown's packet,
+    // `SMSG_CHANGE_PLAYER_DIFFICULTY_RESULT`, is not read, so the second is always true.
+    g.set(
+        "CanChangePlayerDifficulty",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let dynamic = model
+                .instance_info
+                .as_ref()
+                .is_some_and(|i| matches!(i.map_id, 631 | 724));
+            let leads = !model.party.raid.is_empty() && is_party_leader(&model.party);
+            Ok((dynamic && leads, true))
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::script::{PartyMemberInfo, PartyRequest, PartyState, UiScript};

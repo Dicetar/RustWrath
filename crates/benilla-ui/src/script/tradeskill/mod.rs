@@ -75,7 +75,7 @@ pub(crate) fn makeable(reagents: impl Iterator<Item = (u32, u32)>) -> u32 {
 #[cfg(test)]
 mod tests;
 
-pub(super) use api::install;
+pub(super) use api::{install, install_wrath};
 pub(crate) use view::recipe_at;
 
 /// A recipe's difficulty band, computed app-side: gray at or above trivialHigh, green from the

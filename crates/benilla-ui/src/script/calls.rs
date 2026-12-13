@@ -282,6 +282,10 @@ pub enum NearestMode {
     PartyMember,
     /// Mode 4, `TargetNearestRaidMember`: a party or raid member other than us.
     RaidMember,
+    /// 3.3.5a's `TargetNearestEnemyPlayer`: [`Self::Enemy`] over players alone.
+    EnemyPlayer,
+    /// 3.3.5a's `TargetNearestFriendPlayer`: [`Self::Friend`] over players alone.
+    FriendPlayer,
 }
 
 impl ScriptCall {
