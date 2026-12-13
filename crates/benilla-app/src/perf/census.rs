@@ -360,9 +360,14 @@ pub(super) fn mesh_holders(
     ids.clear();
 }
 
-/// `WOW_CHANGE_CENSUS=<file>`: every 1,200 frames, the resources marked changed in at least half of
+/// `WOW_CHANGE_CENSUS=<file>`, or `change-census.on` beside the FPS journal when the client (or a
+/// live patch) starts, writing `change-census.txt` there: every 1,200 frames, the resources marked changed in at least half of
 /// them, most first. A resource written each frame with the value it had defeats every feed that
 /// rebuilds on its change, and no profile names it: the cost shows up in the feeds.
+///
+/// Then the archetypes, which are never freed and which each new query tests one by one: how many,
+/// how many hold an entity, and in how many each component is. A component in about half of a
+/// large count is one that comes and goes on entities of every kind.
 pub(crate) fn change_census(world: &mut World) {
     use bevy::ecs::change_detection::Tick;
     use bevy::ecs::component::ComponentId;
@@ -370,7 +375,15 @@ pub(crate) fn change_census(world: &mut World) {
     const FRAMES: u32 = 1_200;
 
     static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    let file = FILE.get_or_init(|| std::env::var_os("WOW_CHANGE_CENSUS").map(Into::into));
+    let file = FILE.get_or_init(|| {
+        std::env::var_os("WOW_CHANGE_CENSUS")
+            .map(Into::into)
+            .or_else(|| {
+                let beside = crate::local_state::fps_journal_path()?;
+                (beside.with_file_name("change-census.on").exists())
+                    .then(|| beside.with_file_name("change-census.txt"))
+            })
+    });
     let Some(file) = file else { return };
     static TALLY: std::sync::Mutex<Option<(Tick, u32, HashMap<ComponentId, u32>)>> =
         std::sync::Mutex::new(None);
@@ -392,14 +405,28 @@ pub(crate) fn change_census(world: &mut World) {
         .filter_map(|(&id, &n)| Some((n, world.components().get_info(id)?.name().to_string())))
         .collect();
     rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let text: String = rows
-        .iter()
-        .map(|(n, name)| format!("{n:>5} {name}\n"))
+    let mut held = 0;
+    let mut holders: HashMap<ComponentId, u32> = HashMap::new();
+    for archetype in world.archetypes().iter() {
+        held += u32::from(!archetype.is_empty());
+        for &id in archetype.components() {
+            *holders.entry(id).or_default() += 1;
+        }
+    }
+    let mut parts: Vec<(u32, String)> = (holders.into_iter())
+        .filter_map(|(id, n)| Some((n, world.components().get_info(id)?.name().to_string())))
         .collect();
-    let _ = std::fs::write(
-        file,
-        format!("{} archetypes\n{text}", world.archetypes().len()),
-    );
+    parts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut text = String::from("resources changed in at least half of the frames\n");
+    for (n, name) in &rows {
+        text += &format!("{n:>5} {name}\n");
+    }
+    let total = world.archetypes().len();
+    text += &format!("\n{total} archetypes, {held} in use; components by archetypes\n");
+    for (n, name) in parts.iter().take(150) {
+        text += &format!("{n:>5} {name}\n");
+    }
+    let _ = std::fs::write(file, text);
     (*frames, *counts) = (0, HashMap::new());
 }
 

@@ -15105,10 +15105,16 @@ fn apply_world_pass(world: &mut World) {
     if changes.world_transferred {
         // Scope loss is cleanup-first: it does not depend on a following digest, a player guid,
         // or a live phase. No old-scope ECS entity or action may survive into the next Input.
-        let stale: Vec<Entity> = world
-            .query_filtered::<Entity, With<WrathStreamed>>()
-            .iter(world)
-            .collect();
+        // With nothing indexed an earlier pass already swept: the login screen says so every
+        // frame, and building this query there was 13 % of it.
+        let stale: Vec<Entity> = if indexed.is_empty() {
+            Vec::new()
+        } else {
+            world
+                .query_filtered::<Entity, With<WrathStreamed>>()
+                .iter(world)
+                .collect()
+        };
         for entity in stale {
             if let Some(guid) = world.get::<Guid>(entity).map(|g| g.0) {
                 if index.0.get(&guid) == Some(&entity) {
