@@ -32,7 +32,8 @@ local K = {
     -- Whole-pouch bag-family rule: container subclass 1 (soul bag) takes BagFamily 4 items only.
     BAG_FAMILY = 4,
     -- Property enchant slots 7-11: ITEM_FIELD_ENCHANTMENT_1_1 (OBJECT_END 6 + 0x10), slot s at + s*3.
-    FIELD_SLOT_0 = 6 + 0x10, FIRST_SLOT = 7, LAST_SLOT = 11,
+    -- A sixth roll (a five-stat unique's charm slots) goes into slot 0.
+    FIELD_SLOT_0 = 6 + 0x10, FIRST_SLOT = 7, LAST_SLOT = 11, SIXTH_SLOT = 0,
     BAG_SLOT_FIRST = 19, BAG_SLOT_LAST = 22, INVENTORY_SLOT_BAG_0 = 255,
     -- Drops per wanderer tier: { charm kind, chance }, unique chance, pouch chances.
     DROPS = {
@@ -53,7 +54,14 @@ local K = {
     -- message prefix. Owner, 2026-12-11 later: only charms in the active slots (1 to ACTIVE_MAX)
     -- count; drops go into the storage slots (STORE_FIRST on, STORE_SIZE of them), which count
     -- for nothing until a charm is moved into an active slot.
-    TAB_SIZE = 6, ACTIVE_MAX = 12, STORE_FIRST = 13, STORE_SIZE = 36,
+    -- Owner, 2026-12-13: every unique counts, and a unique may add 1-5 charm slots. ACTIVE_MAX is
+    -- what pouches grow the tab to, ACTIVE_TOP what uniques can take it to; each added active slot
+    -- also adds a storage slot. 48 + 72 cells is what the client's bag window shows at its largest.
+    TAB_SIZE = 6, ACTIVE_MAX = 12, ACTIVE_TOP = 48, STORE_FIRST = 101, STORE_SIZE = 36, STORE_LAST = 255,
+    -- Storage started at slot 13 until then: those rows move once (rw_charm_tab_size guid 0 marks it).
+    OLD_STORE_FIRST = 13, LAYOUT = 2,
+    -- How often a unique adds slots, and the weights of 1, 2, 3, 4 and 5.
+    SLOT_CHANCE = 0.5, SLOT_WEIGHTS = { 35, 28, 20, 12, 5 },
     PREFIX = "RWCHARM",
     PLAYER_EVENT_ON_ADDON = 30, -- ALE server event ADDON_EVENT_ON_MESSAGE
 }
@@ -127,13 +135,15 @@ M.STATS = {
     { key = "crit_dmg", text = "+%d%% critical damage", flat = true, unique = true, lo = 2, max = 6, spell = 861066, aura = { 163, ALL_SCHOOLS } },
     { key = "mount_speed", text = "+%d%% mounted speed", flat = true, unique = true, lo = 4, max = 10, spell = 861067, aura = { 32, 0 } },
     { key = "swim_speed", text = "+%d%% swim speed", flat = true, unique = true, lo = 10, max = 30, spell = 861068, aura = { 58, 0 } },
-    { key = "combat_regen", text = "%d%% of health regeneration continues in combat", flat = true, unique = true, lo = 5, max = 15, spell = 861069, aura = { 116, 0 } },
+    { key = "combat_regen", text = "%d%% of health regeneration continues in combat", flat = true, unique = true, lo = 5, max = 15, cap = 100, spell = 861069, aura = { 116, 0 } },
     -- Applied by this script's hooks, no aura.
     { key = "kill_heal", text = "Heals %d%% of your health on a kill", flat = true, unique = true, lo = 1, max = 3 },
     { key = "kill_mana", text = "Restores %d%% of your mana on a kill", flat = true, unique = true, lo = 1, max = 4 },
     { key = "xp_bonus", text = "+%d%% experience from kills", flat = true, unique = true, lo = 3, max = 8 },
     { key = "rep_bonus", text = "+%d%% reputation gains", flat = true, unique = true, lo = 3, max = 8 },
     { key = "gold_find", text = "+%d%% gold from every kill", flat = true, unique = true, lo = 5, max = 15 },
+    -- Rolled by M.roll on top of a unique's own stats (owner, 2026-12-13).
+    { key = "charm_slots", text = "+%d Charm Slots", one = "+1 Charm Slot", flat = true, unique = true, lo = 1, max = 5 },
 }
 
 M.BY_KEY = {}
@@ -173,6 +183,9 @@ end
 
 -- The tooltip text of `value` points of a stat.
 function M.text(s, value)
+    if s.one and value == 1 then
+        return s.one
+    end
     return string.format(s.text, math.abs(value * s.unit))
 end
 
@@ -290,8 +303,27 @@ function M.add_uniques(list)
     return n
 end
 
--- A charm's rolls: a list of { key, value } (at most five: slots 7-11). `kind` is small, large,
--- grand, or a unique's entry.
+-- The charm slots a unique adds: 0 (half of them), or 1-5, the low numbers more often.
+function M.roll_slots(rnd)
+    if rnd() >= K.SLOT_CHANCE then
+        return 0
+    end
+    local total = 0
+    for _, w in ipairs(K.SLOT_WEIGHTS) do
+        total = total + w
+    end
+    local at = rnd(1, total)
+    for n, w in ipairs(K.SLOT_WEIGHTS) do
+        at = at - w
+        if at <= 0 then
+            return n
+        end
+    end
+    return #K.SLOT_WEIGHTS
+end
+
+-- A charm's rolls: a list of { key, value } (at most five, and a unique's charm slots). `kind` is
+-- small, large, grand, or a unique's entry.
 function M.roll(kind, level, rnd)
     rnd = rnd or math.random
     local out = {}
@@ -315,6 +347,10 @@ function M.roll(kind, level, rnd)
             end
             local s = M.BY_KEY[key]
             out[#out + 1] = { key = key, value = M.value(s, level, true, rnd) }
+        end
+        local more = M.roll_slots(rnd)
+        if more > 0 then
+            out[#out + 1] = { key = "charm_slots", value = more }
         end
         return out
     end
@@ -387,7 +423,7 @@ function M.item_sql(it, display)
     else
         class, subclass, inv, family, slots, stack = 15, 4, 0, K.BAG_FAMILY, 0, 1
         maxcount = it.unique and 1 or 0
-        text = it.unique and ("Unique. Only one unique charm counts. " .. CHARM_NOTE) or CHARM_NOTE
+        text = it.unique and ("One of a kind: you can own one of each. " .. CHARM_NOTE) or CHARM_NOTE
     end
     return string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`, `SoundOverrideSubclass`,"
         .. " `name`, `displayid`, `Quality`, `BuyCount`, `BuyPrice`, `SellPrice`, `InventoryType`,"
@@ -569,6 +605,9 @@ local function ensure()
     WorldDBQuery(string.format("UPDATE `item_template` SET `description` = REPLACE(`description`, "
         .. "'Counts only while it sits in a Charm Pouch.', %s) WHERE `entry` BETWEEN 861030 AND 861299",
         sql_text(CHARM_NOTE)))
+    WorldDBQuery("UPDATE `item_template` SET `description` = REPLACE(`description`, "
+        .. "'Unique. Only one unique charm counts.', 'One of a kind: you can own one of each.') "
+        .. "WHERE `entry` BETWEEN 861030 AND 861299")
     local rows, why = ensure_enchants()
     if not rows then
         log("enchant rows not live: %s", tostring(why))
@@ -600,11 +639,20 @@ local function ensure()
         rows, renamed, spells)
 end
 
--- A charm item's rolls, from its slots 7-11: a list of { stat, value }.
+-- The enchant slot of a charm's roll number `i`, or nil past the sixth.
+local function roll_slot(i)
+    local slot = K.FIRST_SLOT + i - 1
+    if slot <= K.LAST_SLOT then
+        return slot
+    end
+    return slot == K.LAST_SLOT + 1 and K.SIXTH_SLOT or nil
+end
+
+-- A charm item's rolls, from its slots 7-11 and 0: a list of { stat, value }.
 function M.rolls_of(item)
     local out = {}
-    for slot = K.FIRST_SLOT, K.LAST_SLOT do
-        local s, v = M.decode(item:GetUInt32Value(K.FIELD_SLOT_0 + slot * 3))
+    for i = 1, 6 do
+        local s, v = M.decode(item:GetUInt32Value(K.FIELD_SLOT_0 + roll_slot(i) * 3))
         if s then
             out[#out + 1] = { stat = s, value = v }
         end
@@ -612,11 +660,11 @@ function M.rolls_of(item)
     return out
 end
 
--- Writes rolls into a new charm's slots 7-11. The item's first save stores them.
+-- Writes rolls into a new charm's slots 7-11 and 0. The item's first save stores them.
 function M.write(item, rolls)
     for i, r in ipairs(rolls) do
-        local slot = K.FIRST_SLOT + i - 1
-        if slot > K.LAST_SLOT then
+        local slot = roll_slot(i)
+        if not slot then
             break
         end
         item:SetUInt32Value(K.FIELD_SLOT_0 + slot * 3, M.enchant_id(r.key, r.value))
@@ -627,9 +675,10 @@ end
 -- Owner, 2026-12-11: charms count in a tab of their own in the bag window, beside the Junk Bag,
 -- not in a bag that takes a bag slot. A charm in the tab is a characters DB row (entry and rolls),
 -- not an item; taking it out makes the item again with the same rolls. The tab has two parts:
--- active slots 1 to size, where charms count (K.TAB_SIZE until a Large or Grand Charm Pouch grows
--- them, never past K.ACTIVE_MAX; they never shrink), and K.STORE_SIZE storage slots from
--- K.STORE_FIRST, where drops land and charms count for nothing. The client's CharmTab.xml draws
+-- active slots 1 to size, where charms count (`base` of them: K.TAB_SIZE until a Large or Grand
+-- Charm Pouch grows them to K.ACTIVE_MAX at most, never shrinking; plus what the active uniques
+-- add), and the storage slots from K.STORE_FIRST (K.STORE_SIZE and one per added active slot),
+-- where drops land and charms count for nothing. The client's CharmTab.xml draws
 -- it from the RWCHARM lines below.
 
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab` (`guid` INT UNSIGNED NOT NULL, "
@@ -638,7 +687,42 @@ CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab` (`guid` INT UNSIGNED NOT 
 CharDBQuery("CREATE TABLE IF NOT EXISTS `rw_charm_tab_size` (`guid` INT UNSIGNED NOT NULL, "
     .. "`size` TINYINT UNSIGNED NOT NULL, PRIMARY KEY (`guid`)) ENGINE=InnoDB")
 
-local TAB = {} -- player guid low -> { size, slots = { [slot] = { entry, rolls = { { key, value } } } } }
+-- The storage rows of the old layout (slots 13-48) move up once. A cut between the two statements is
+-- harmless: the moved rows are out of the first one's range.
+do
+    local q = CharDBQuery("SELECT `size` FROM `rw_charm_tab_size` WHERE `guid` = 0")
+    if not q or q:GetUInt32(0) < K.LAYOUT then
+        CharDBQuery(string.format("UPDATE `rw_charm_tab` SET `slot` = `slot` + %d WHERE `slot` BETWEEN %d AND %d",
+            K.STORE_FIRST - K.OLD_STORE_FIRST, K.OLD_STORE_FIRST, K.OLD_STORE_FIRST + K.STORE_SIZE - 1))
+        CharDBQuery(string.format("REPLACE INTO `rw_charm_tab_size` (`guid`, `size`) VALUES (0, %d)", K.LAYOUT))
+    end
+end
+
+local TAB = {} -- player guid low -> { base, size, store, slots = { [slot] = { entry, rolls = { { key, value } } } } }
+
+-- The tab's active slots from its base: each active charm's charm_slots add theirs, which can bring
+-- further charms in. Counted up from the base, so no charm keeps itself active. Sets size and store.
+function M.measure(t)
+    local size, seen, more = t.base, 0, 0
+    while seen < size do
+        seen = seen + 1
+        local s = t.slots[seen]
+        for _, r in ipairs(s and s.rolls or {}) do
+            if r.key == "charm_slots" then
+                more = more + r.value
+            end
+        end
+        size = math.min(K.ACTIVE_TOP, t.base + more)
+    end
+    t.size = size
+    -- Storage never closes over a charm: it shrinks only as far as its last one.
+    t.store = K.STORE_SIZE + size - t.base
+    for slot in pairs(t.slots) do
+        if slot >= K.STORE_FIRST then
+            t.store = math.max(t.store, slot - K.STORE_FIRST + 1)
+        end
+    end
+end
 
 -- The player's tab, read from the DB on first use.
 function M.tab(player)
@@ -647,10 +731,10 @@ function M.tab(player)
     if t then
         return t
     end
-    t = { size = K.TAB_SIZE, slots = {} }
+    t = { base = K.TAB_SIZE, slots = {} }
     local q = CharDBQuery("SELECT `size` FROM `rw_charm_tab_size` WHERE `guid` = " .. g)
     if q then
-        t.size = math.max(t.size, q:GetUInt32(0))
+        t.base = math.max(t.base, q:GetUInt32(0))
     end
     q = CharDBQuery("SELECT `slot`, `entry`, `rolls` FROM `rw_charm_tab` WHERE `guid` = " .. g)
     if q then
@@ -659,6 +743,7 @@ function M.tab(player)
         until not q:NextRow()
     end
     TAB[g] = t
+    M.settle(player)
     return t
 end
 
@@ -672,17 +757,61 @@ local function tab_write(player, slot)
     end
 end
 
+-- Re-measures the tab after a change. A charm in an active slot that closed moves to a free active
+-- slot, else to storage, which always has room for it. Returns how many went to storage.
+function M.settle(player)
+    local t = TAB[player:GetGUIDLow()]
+    M.measure(t)
+    local stored = 0
+    while true do
+        local from, to
+        for slot = t.size + 1, K.ACTIVE_TOP do
+            if t.slots[slot] then
+                from = slot
+                break
+            end
+        end
+        if not from then
+            break
+        end
+        for slot = 1, t.size do
+            if not t.slots[slot] then
+                to = slot
+                break
+            end
+        end
+        if not to then
+            stored = stored + 1
+            for slot = K.STORE_FIRST, K.STORE_LAST do
+                if not t.slots[slot] then
+                    to = slot
+                    break
+                end
+            end
+        end
+        t.slots[to], t.slots[from] = t.slots[from], nil
+        tab_write(player, to)
+        tab_write(player, from)
+        M.measure(t)
+    end
+    if stored > 0 then
+        player:SendBroadcastMessage(string.format("%sYou have %d active charm slots now: %d charm%s went to storage.",
+            K.TAG, t.size, stored, stored == 1 and "" or "s"))
+    end
+    return stored
+end
+
 -- Whether `slot` is an active slot of tab `t`, or a storage slot.
 function M.is_active(t, slot)
     return slot >= 1 and slot <= t.size
 end
 
-function M.is_store(slot)
-    return slot >= K.STORE_FIRST and slot < K.STORE_FIRST + K.STORE_SIZE
+function M.is_store(t, slot)
+    return slot >= K.STORE_FIRST and slot < K.STORE_FIRST + t.store
 end
 
 local function valid_slot(t, slot)
-    return M.is_active(t, slot) or M.is_store(slot)
+    return M.is_active(t, slot) or M.is_store(t, slot)
 end
 
 -- The first free slot: in storage, or with `active` in the active slots first. Nil when full.
@@ -695,7 +824,7 @@ function M.tab_free(player, active)
             end
         end
     end
-    for slot = K.STORE_FIRST, K.STORE_FIRST + K.STORE_SIZE - 1 do
+    for slot = K.STORE_FIRST, K.STORE_FIRST + t.store - 1 do
         if not t.slots[slot] then
             return slot
         end
@@ -712,19 +841,21 @@ function M.tab_put(player, entry, rolls, active)
     end
     M.tab(player).slots[slot] = { entry = entry, rolls = rolls or {} }
     tab_write(player, slot)
+    M.settle(player)
     return slot
 end
 
--- Grows the tab to `size` slots. Returns true when it grew.
+-- Grows the tab's own slots (its base) to `size`. Returns true when it grew.
 function M.grow_tab(player, size)
     local t = M.tab(player)
     size = math.min(size, K.ACTIVE_MAX)
-    if size <= t.size then
+    if size <= t.base then
         return false
     end
-    t.size = size
+    t.base = size
     CharDBQuery(string.format("REPLACE INTO `rw_charm_tab_size` (`guid`, `size`) VALUES (%d, %d)",
         player:GetGUIDLow(), size))
+    M.settle(player)
     return true
 end
 
@@ -776,12 +907,10 @@ local function item_info(entry)
 end
 
 -- TAB <active slots> <first storage slot> <storage slots>, then ITEM <slot> <entry> <icon item>
--- <quality> <name> <line>... per charm, then END. A second active unique gets a red line (only the
--- first in slot order counts), a stored charm a grey one.
+-- <quality> <name> <line>... per charm, then END. A stored charm gets a grey line.
 function M.send_tab(player)
     local t = M.tab(player)
-    tab_line(player, "TAB\t" .. t.size .. "\t" .. K.STORE_FIRST .. "\t" .. K.STORE_SIZE)
-    local unique_seen = false
+    tab_line(player, "TAB\t" .. t.size .. "\t" .. K.STORE_FIRST .. "\t" .. t.store)
     local slots = {}
     for slot in pairs(t.slots) do
         if valid_slot(t, slot) then
@@ -802,11 +931,6 @@ function M.send_tab(player)
             end
             if not M.is_active(t, slot) then
                 fields[#fields + 1] = "|cff9d9d9dIn storage: counts once you move it to an active slot.|r"
-            elseif UNIQUE_BY_ENTRY[s.entry] then
-                if unique_seen then
-                    fields[#fields + 1] = "|cffff2020A second unique charm: does not count.|r"
-                end
-                unique_seen = true
             end
             tab_line(player, table.concat(fields, "\t"))
         end
@@ -814,30 +938,18 @@ function M.send_tab(player)
     tab_line(player, "END")
 end
 
--- Sums the Charms tab: { [stat key] = points } with "all" spread over the five primary stats, the
--- unique counted (the first in slot order) and the ignored ones.
+-- Sums the Charms tab: { [stat key] = points } with "all" spread over the five primary stats, a
+-- signature of what counted, the counting charms and the capped stats.
 function M.sum(player)
     local charms = M.charms(player)
-    local totals, unique, ignored = {}, nil, {}
+    local totals = {}
     local sig = { "tab" }
     for _, it in ipairs(charms) do
-        local entry = it.entry
-        local counts = true
-        if UNIQUE_BY_ENTRY[entry] then
-            if unique then
-                counts = false
-                ignored[#ignored + 1] = it
-            else
-                unique = it
-            end
-        end
-        sig[#sig + 1] = it.slot .. ":" .. entry .. ":" .. it.text .. (counts and "" or "x")
-        if counts then
-            for _, r in ipairs(it.rolls) do
-                local keys = r.stat.adds or { r.stat.key }
-                for _, k in ipairs(keys) do
-                    totals[k] = (totals[k] or 0) + r.value
-                end
+        sig[#sig + 1] = it.slot .. ":" .. it.entry .. ":" .. it.text
+        for _, r in ipairs(it.rolls) do
+            local keys = r.stat.adds or { r.stat.key }
+            for _, k in ipairs(keys) do
+                totals[k] = (totals[k] or 0) + r.value
             end
         end
     end
@@ -848,7 +960,7 @@ function M.sum(player)
             totals[key], capped[key] = cap, true
         end
     end
-    return totals, table.concat(sig, ","), unique, ignored, charms, capped
+    return totals, table.concat(sig, ","), charms, capped
 end
 
 -- Applying ---------------------------------------------------------------------------------------
@@ -1286,7 +1398,7 @@ local function say(player, text)
 end
 
 function M.report(player)
-    local totals, _, _, ignored, charms, capped = M.sum(player)
+    local totals, _, charms, capped = M.sum(player)
     say(player, string.format("Charms tab: %d of %d active slots hold charms (open your bags, Charms button).",
         #charms, M.tab(player).size))
     for _, it in ipairs(charms) do
@@ -1294,13 +1406,7 @@ function M.report(player)
         for _, r in ipairs(it.rolls) do
             parts[#parts + 1] = M.text(r.stat, r.value)
         end
-        local off = ""
-        for _, x in ipairs(ignored) do
-            if x == it then
-                off = " |cffff2020(a second unique: does not count)|r"
-            end
-        end
-        say(player, string.format("  %s (slot %d): %s%s", name_of(it.entry), it.slot, table.concat(parts, ", "), off))
+        say(player, string.format("  %s (slot %d): %s", name_of(it.entry), it.slot, table.concat(parts, ", ")))
     end
     local parts = {}
     for _, s in ipairs(M.STATS) do
@@ -1405,6 +1511,7 @@ function M.take_out(player, slot)
     player:SaveToDB()
     t.slots[slot] = nil
     tab_write(player, slot)
+    M.settle(player)
     return true
 end
 
@@ -1425,6 +1532,7 @@ function M.put_in(player, bag, slot, to)
     if to and valid_slot(t, to) and not t.slots[to] then
         t.slots[to] = { entry = entry, rolls = M.item_rolls(item) }
         tab_write(player, to)
+        M.settle(player)
     elseif not M.tab_put(player, entry, M.item_rolls(item)) then
         tab_err(player, "Your Charms tab's storage is full.")
         return false
@@ -1443,6 +1551,7 @@ function M.move(player, from, to)
     t.slots[from], t.slots[to] = t.slots[to], t.slots[from]
     tab_write(player, from)
     tab_write(player, to)
+    M.settle(player)
     return true
 end
 

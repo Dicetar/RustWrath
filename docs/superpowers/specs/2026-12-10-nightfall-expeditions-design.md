@@ -144,7 +144,7 @@ Recon that shaped the pick:
 
 ### 4. The timer: a bonus, not a hard fail
 
-- Base 15 minutes from entry; tunable.
+- Base 20 minutes from entry (owner, 2026-12-13; was 15); tunable.
 - **Beaten:** your best tier rises to tier + 1 (+2 if you finish within half the time), you get
   the full cache and a Sigil.
 - **Missed:** the run still ends at the Nightlord and pays the cache at 60 %, with a Sigil but no

@@ -5,7 +5,8 @@ like 100 or more"). Data only; rustwrath_charms.lua makes the items and rolls th
 Each entry is one item (861100-861299, never reuse or renumber an entry: existing charms keep it)
 with up to five stat keys from rustwrath_charms.lua's M.STATS; "attune" is one random attunement.
 A unique rolls each plain stat at the top of the drop's level and each percentage in the top half
-of its range. Only one unique counts in the pouch, and a character holds one of each at most.
+of its range, and half of them add 1-5 charm slots. Every active unique counts; a character holds
+one of each at most.
 
 Install: copy into run\lua_scripts beside rustwrath_charms.lua; it loads in either order.
 ]]

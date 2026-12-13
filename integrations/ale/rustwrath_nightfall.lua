@@ -87,7 +87,7 @@ local K = {
     POINTS = { normal = 1, rare = 4, elite = 10, dungeon_boss = 15 },
     CHANCE = { rare = 0.25, elite = 0.08, boss = 0 },
     MIN_AFFIXES = 1,
-    TIMER_MS = 15 * 60 * 1000,
+    TIMER_MS = 20 * 60 * 1000, -- owner, 2026-12-13 (was 15)
     LONG_NIGHT_MS = 3 * 60 * 1000,
     DEATH_PENALTY_MS = 30 * 1000,
     RESURRECT_MS = 10 * 1000,

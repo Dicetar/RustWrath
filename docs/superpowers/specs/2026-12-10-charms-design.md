@@ -75,7 +75,14 @@ The pouch-as-bag text below is kept as history.
   nothing. With two pouches equipped, only the biggest counts *(my call)*.
 - Drops from wanderer kills: rare a small charm (1 stat), elite a large charm (2 stats), boss a
   grand charm (2 stats and 1 charm-only special), plus a small chance at a unique charm.
-- One unique charm counts at a time, as Annihilus. Each unique is also `maxcount 1`.
+- Every unique charm in an active slot counts (owner, 2026-12-13; it was one at a time). Each unique
+  is still `maxcount 1`: one of each.
+- **Charm slots** (owner, 2026-12-13): half of the uniques that drop also roll +1 to +5 charm slots
+  (weights 35, 28, 20, 12, 5; my call). Each adds an active slot and a storage slot while the unique is
+  active, up to 48 active and 72 storage, which is what the bag window shows at its largest.
+  When slots close, their charms move to free active slots, then to storage; storage never closes
+  over a charm. Storage is numbered from slot 101 since then (from 13 before; moved once at load).
+  The roll is a sixth line, kept in enchant slot 0 while the charm is an item.
 - Readable in game with no client change: the stats are the charm's own enchant lines in the
   tooltip, and `.charms` prints the pouch and its totals.
 - Everything is live ALE Lua: no C++, no restart, no client build.
