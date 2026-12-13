@@ -1270,7 +1270,7 @@ mod tests {
             ..Default::default()
         };
         let flagged = |inst: Option<&ItemInstance>| {
-            render_view_flagged(s.lua(), &tt, &v, BuilderFlags::default(), inst)
+            render_view_flagged(s.lua(), &tt, &v, BuilderFlags::default(), inst, None)
                 .unwrap()
                 .unwrap()
         };

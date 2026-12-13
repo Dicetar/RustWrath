@@ -88,12 +88,7 @@ fn enchant_name(lua: &Lua, enchant: i32) -> Option<String> {
 }
 
 /// The gem lines of `build`, `None` on a client or for an item with no socket facts.
-pub(super) fn lines_of(
-    lua: &Lua,
-    v: &ItemTemplateView,
-    build: &ItemBuild,
-    mark: Option<Mark>,
-) -> Option<SocketLines> {
+pub(super) fn lines_of(lua: &Lua, build: &ItemBuild, mark: Option<Mark>) -> Option<SocketLines> {
     let inst = build.inst.as_ref();
     let object = inst.filter(|i| i.object);
     let guid = object.map_or(0, |i| i.guid);

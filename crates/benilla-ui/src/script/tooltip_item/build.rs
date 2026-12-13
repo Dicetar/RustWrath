@@ -292,7 +292,7 @@ pub(in crate::script) fn build_item(
                     }
                 }
             }
-            let sockets = sockets::lines_of(lua, v, &build, mark);
+            let sockets = sockets::lines_of(lua, &build, mark);
             let preview = (mark == Some(Mark::Preview)).then(|| sockets::preview(v, inst.take()));
             let (v, inst) = match &preview {
                 Some((v, inst)) => (v, Some(inst)),

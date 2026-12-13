@@ -229,7 +229,7 @@ fn placed_gems_swap_with_the_cursor_and_go_with_the_accept() {
     assert_eq!(
         s.eval::<(String, bool, bool)>(
             "local name, _, matches = GetNewSocketInfo(2) \
-             return name, matches == nil, CursorHasItem() == nil"
+             return name, matches == nil, not CursorHasItem()"
         )
         .unwrap(),
         ("Sapphire".to_string(), true, true),
