@@ -730,9 +730,15 @@ fn node_timing(config: Option<&Config>) -> (f32, f32) {
 // ---- frames -----------------------------------------------------------------------------------
 
 /// The rotation of (x, y, z) degrees: Z first, then X, then Y (R = Ry·Rx·Rz).
+///
+/// +X lifts the north (+z) and +Y swings it to the left (−x); +Z rolls x toward y. The files say
+/// so: all 19 sprays on ground dummies turned 90 about X go up this way and into the floor the
+/// other; what a hilt's dummy sends along the blade goes to the tip; and the fans of parts set out
+/// left and right of a middle (441000, 441001, 451130) lean outward. A quad's own rotations
+/// (below) turn the same way.
 fn euler_zxy(deg: Vec3) -> Mat3 {
-    Mat3::from_rotation_y(deg.y.to_radians())
-        * Mat3::from_rotation_x(deg.x.to_radians())
+    Mat3::from_rotation_y(-deg.y.to_radians())
+        * Mat3::from_rotation_x(-deg.x.to_radians())
         * Mat3::from_rotation_z(deg.z.to_radians())
 }
 
@@ -1780,12 +1786,17 @@ struct Quad {
     verts: [ErFxVertex; 4],
 }
 
-/// A model's frame for ModelOrientationMode `mode`: 1 turns its north along the particle's way,
-/// 2 is the node's, the rest the effect's own.
-fn model_axes(mode: i32, axes: Mat3, basis: Mat3, way: Vec3) -> Mat3 {
-    match mode {
-        1 => way.try_normalize().map_or(axes, |z| {
-            let up = axes.y_axis;
+/// A model's frame for ModelOrientationMode `mode`: 1 looks the way the camera does, 2 along the
+/// particle's way, 4 away from the camera about the vertical, the rest are the effect's own.
+fn model_axes(
+    mode: i32,
+    axes: Mat3,
+    basis: Mat3,
+    way: Vec3,
+    (ahead, cam_up): (Vec3, Vec3),
+) -> Mat3 {
+    let along = |z: Vec3, up: Vec3| {
+        z.try_normalize().map_or(axes, |z| {
             let y = (up - z * up.dot(z))
                 .try_normalize()
                 .unwrap_or_else(|| z.any_orthonormal_vector());
@@ -1796,8 +1807,12 @@ fn model_axes(mode: i32, axes: Mat3, basis: Mat3, way: Vec3) -> Mat3 {
                 y.cross(z)
             };
             Mat3::from_cols(x, y, z)
-        }),
-        2 => axes,
+        })
+    };
+    match mode {
+        1 => along(ahead, cam_up),
+        2 => along(way, axes.y_axis),
+        4 => along(Vec3::new(ahead.x, 0.0, ahead.z), Vec3::Y),
         _ => basis,
     }
 }
@@ -2118,8 +2133,9 @@ pub(super) fn draw(
                             over("rotationZ", 0.0, "angularSpeedZ", "angularSpeedMultiplierZ"),
                         ));
                         let way = if p.attached { axes * p.dir } else { p.dir };
-                        let mode = app.int("orientation", 1);
-                        let turned = model_axes(mode, axes, inst.basis, way) * turn;
+                        let mode = app.int("orientation", 2);
+                        let turned =
+                            model_axes(mode, axes, inst.basis, way, (ahead, cam_up)) * turn;
                         let uv = sheet(
                             app.int("columns", 1),
                             app.int("totalFrames", 1),
@@ -2370,6 +2386,14 @@ pub(super) fn draw(
                             * 0.5
                             * YARDS_PER_METRE;
                         let mut color = base_color(app);
+                        // A trail with a normal map is glass: it bends what is behind it and
+                        // tints it by its colour. White tints nothing; drawn it was a pale plate.
+                        if app.int("normalMap", 0) > 0
+                            && app.value("distortionIntensity", node_age, c, 0.0) > 0.0
+                            && color[..3].iter().all(|&v| v > 0.9)
+                        {
+                            continue;
+                        }
                         // Ended: what is left of it goes out over its fade time.
                         let over = (t - p.born - p.life).max(0.0);
                         let linger = app.float("fadeOutTime", 0.0);
@@ -2408,10 +2432,10 @@ pub(super) fn draw(
                                 .try_normalize()
                                 .unwrap_or(Vec3::Y);
                             // The axis is as long as the frame's: a blade's is the blade's length.
-                            let long = axis.length();
-                            let side = if long < 1e-4 || axis.dot(travel).abs() > 0.95 * long {
+                            // It is kept when the blade moves along itself: a thrust's trail is
+                            // a line.
+                            let side = if axis.length() < 1e-4 {
                                 travel.cross(to_cam).try_normalize().unwrap_or(cam_right)
-                                    * if long < 1e-4 { 1.0 } else { long }
                             } else {
                                 axis
                             };
@@ -2690,6 +2714,27 @@ mod tests {
         assert_eq!(out.len(), 2 * TRAIL_STEPS + 1);
         assert!((out[TRAIL_STEPS].0 - points[1].0).length() < 1e-5);
         assert_eq!(out.last(), points.last());
+    }
+
+    #[test]
+    fn a_node_turns_its_north_up_and_left() {
+        let north = |x, y, z| euler_zxy(Vec3::new(x, y, z)) * Vec3::Z;
+        assert!(north(90.0, 0.0, 0.0).abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(north(0.0, 90.0, 0.0).abs_diff_eq(Vec3::NEG_X, 1e-6));
+        let roll = euler_zxy(Vec3::new(0.0, 0.0, 90.0)) * Vec3::X;
+        assert!(roll.abs_diff_eq(Vec3::Y, 1e-6));
+    }
+
+    #[test]
+    fn a_model_stands_along_its_particles_way() {
+        let frame = Mat3::from_cols(Vec3::NEG_X, Vec3::Y, Vec3::Z);
+        let cam = (Vec3::new(0.6, -0.8, 0.0), Vec3::new(0.8, 0.6, 0.0));
+        let of = |mode, way| model_axes(mode, frame, Mat3::IDENTITY, way, cam);
+        // Fired north it has its node's frame; fired up (Spinning Slash's dust) it lies down.
+        assert!(of(2, Vec3::Z).abs_diff_eq(frame, 1e-6));
+        assert!(of(2, Vec3::Y).z_axis.abs_diff_eq(Vec3::Y, 1e-6));
+        assert!(of(1, Vec3::Z).z_axis.abs_diff_eq(cam.0, 1e-6));
+        assert!(of(1, Vec3::Z).determinant() < 0.0);
     }
 
     /// A distortion bends by its normal map and draws nothing without it; a blur pulls to its middle.

@@ -363,6 +363,12 @@ pub(super) fn set_stance(stance: Option<StanceHold>) {
     live::set_var(STANCE, stance);
 }
 
+/// Whether action `id` is the held stance's own clip (its enter or its hold). The keys walk the
+/// body under it, as Elden Ring lets one walk with the sword sheathed or squared off.
+pub(super) fn holds(id: u32) -> bool {
+    stance().is_some_and(|s| id == s.enter || id == s.hold)
+}
+
 /// What the held stance does this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StanceStep {
