@@ -574,8 +574,19 @@ if ($LiveCode) {
     Write-Host 'Live code: dx builds the dev client and starts it here. Save a source file to patch the running client.'
     Write-Host 'Patches reach every linked crate. Still a restart: a new field on a held type, a changed static, a new add_systems or plugin line (docs/agents/live-code.md).'
     # dx.log keeps dx's own trace (which files and crates each patch saw), unlike the TUI.
-    & $dx.Source serve --hot-patch --package benilla --bin benilla --features 'hotpatch,live_code' `
-        --log-to-file (Join-Path $run 'dx.log')
+    # A patch's rustc would take every core from the running game (keep-cores-free.ps1).
+    $guard = $null
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        $guard = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', ('"' + (Join-Path $PSScriptRoot 'live-code\keep-cores-free.ps1') + '"'), '-Root', $PID)
+    }
+    try {
+        & $dx.Source serve --hot-patch --package benilla --bin benilla --features 'hotpatch,live_code' `
+            --log-to-file (Join-Path $run 'dx.log')
+    } finally {
+        if ($guard -and !$guard.HasExited) { Stop-Process -InputObject $guard -ErrorAction SilentlyContinue }
+    }
     exit $LASTEXITCODE
 }
 if ($releaseContext) {
