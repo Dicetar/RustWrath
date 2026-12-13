@@ -1,0 +1,28 @@
+From f55642e7308e741ac6844b19fdacfc7cc0e0d1a8 Mon Sep 17 00:00:00 2001
+From: Dicetar <Dicetar@gmail.com>
+Date: Sun, 13 Dec 2026 19:36:18 +0100
+Subject: [PATCH] S03-03: a resisted school DealDamage reports what it dealt
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/LuaEngine/methods/UnitMethods.h | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/LuaEngine/methods/UnitMethods.h b/src/LuaEngine/methods/UnitMethods.h
+index fa451b8..7877fda 100644
+--- a/src/LuaEngine/methods/UnitMethods.h
++++ b/src/LuaEngine/methods/UnitMethods.h
+@@ -2711,7 +2711,9 @@ namespace LuaUnit
+             uint32 resist = dmgInfo.GetResist();
+             unit->DealDamageMods(target, damage, &absorb);
+             Unit::DealDamage(unit, target, damage, NULL, DIRECT_DAMAGE, schoolmask, NULL, false);
+-            unit->SendAttackStateUpdate(HITINFO_AFFECTS_VICTIM, target, 0, schoolmask, damage, absorb, resist, VICTIMSTATE_HIT, 0);
++            // It takes the whole hit and subtracts the absorb and the resistance itself: handed what
++            // was left, it took them twice, and a hit more than half resisted showed 4294967231.
++            unit->SendAttackStateUpdate(HITINFO_AFFECTS_VICTIM, target, 0, schoolmask, damage + absorb + resist, absorb, resist, VICTIMSTATE_HIT, 0);
+             return 0;
+         }
+ 
+-- 
+2.41.0.windows.3
+

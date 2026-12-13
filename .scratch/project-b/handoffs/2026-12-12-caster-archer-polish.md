@@ -95,5 +95,6 @@ own spell (857611-857616, `strike_spell.wand_row`), cast triggered so the client
 
 Still on the old call, so still wrong when resisted: the elemental parts of a swing
 (`rustwrath_souls.lua`), poison and burst damage (`rustwrath_weapon_skills.lua`), creature bolts
-(`rustwrath_souls_bolts.lua`), boss affixes and two alchemy effects. One server change fixes them all:
-in mod-ale's `UnitMethods.h` pass `damage + absorb + resist`. It needs a server build.
+(`rustwrath_souls_bolts.lua`), boss affixes and two alchemy effects. Server patch S03-03 fixes them
+all. It is written, not built: it waits for the next server build with S03-02
+(`docs/architecture/server-rebuild-1.md`, "Next batch candidates").
