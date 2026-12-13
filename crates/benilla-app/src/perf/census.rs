@@ -360,6 +360,49 @@ pub(super) fn mesh_holders(
     ids.clear();
 }
 
+/// `WOW_CHANGE_CENSUS=<file>`: every 1,200 frames, the resources marked changed in at least half of
+/// them, most first. A resource written each frame with the value it had defeats every feed that
+/// rebuilds on its change, and no profile names it: the cost shows up in the feeds.
+pub(crate) fn change_census(world: &mut World) {
+    use bevy::ecs::change_detection::Tick;
+    use bevy::ecs::component::ComponentId;
+    use std::collections::HashMap;
+    const FRAMES: u32 = 1_200;
+
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::env::var_os("WOW_CHANGE_CENSUS").map(Into::into));
+    let Some(file) = file else { return };
+    static TALLY: std::sync::Mutex<Option<(Tick, u32, HashMap<ComponentId, u32>)>> =
+        std::sync::Mutex::new(None);
+    let Ok(mut tally) = TALLY.lock() else { return };
+    let now = world.change_tick();
+    let (last, frames, counts) = tally.get_or_insert_with(|| (now, 0, HashMap::new()));
+    for (id, data) in world.storages().resources.iter() {
+        if data.get_ticks().is_some_and(|t| t.is_changed(*last, now)) {
+            *counts.entry(id).or_default() += 1;
+        }
+    }
+    *last = now;
+    *frames += 1;
+    if *frames < FRAMES {
+        return;
+    }
+    let mut rows: Vec<(u32, String)> = (counts.iter())
+        .filter(|(_, &n)| n * 2 >= FRAMES)
+        .filter_map(|(&id, &n)| Some((n, world.components().get_info(id)?.name().to_string())))
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let text: String = rows
+        .iter()
+        .map(|(n, name)| format!("{n:>5} {name}\n"))
+        .collect();
+    let _ = std::fs::write(
+        file,
+        format!("{} archetypes\n{text}", world.archetypes().len()),
+    );
+    (*frames, *counts) = (0, HashMap::new());
+}
+
 /// When the one-shot archetype census fires, in seconds of `Time`; `f32::MAX` once spent.
 #[derive(Resource)]
 pub(super) struct ArchCensusAt(pub(super) f32);

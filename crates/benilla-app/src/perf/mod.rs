@@ -49,6 +49,8 @@ use bevy::prelude::*;
 #[cfg(feature = "dev")]
 pub use blend_check::BlendMismatchShared;
 #[cfg(feature = "dev")]
+pub(crate) use census::change_census;
+#[cfg(feature = "dev")]
 pub use clock::{process_cpu_secs, process_faults, system_cpu_ticks, thread_cpu_table};
 #[cfg(feature = "dev")]
 pub use gpu::{GpuMsShared, WgpuCensusShared};

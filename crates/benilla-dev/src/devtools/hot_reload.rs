@@ -13,8 +13,9 @@ use benilla_ui::mlua::{ObjectLike, Table};
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-/// How often each file is checked, and the VM's list of loaded files read again.
-const POLL_SECS: f32 = 0.5;
+/// How often each file is checked, and the VM's list of loaded files read again. Each check opens
+/// the file: at 0.5 s a full addon folder cost 1 % of the main thread.
+const POLL_SECS: f32 = 3.0;
 /// Reloads the profiler panel lists.
 pub(super) const LOG_LINES: usize = 6;
 

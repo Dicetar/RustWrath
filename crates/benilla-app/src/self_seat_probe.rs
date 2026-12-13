@@ -198,11 +198,19 @@ fn now_ms() -> u64 {
 }
 
 /// Observe this frame and append any new lines to `Logs/self-seat.log`.
+///
+/// A few times a second, not each frame: counting the tagged entities builds a query over every
+/// archetype in the world, 1.2 % of the main thread at one a frame.
 pub(crate) fn observe(world: &mut World) {
+    const EVERY_MS: u64 = 250;
+    let now = now_ms();
+    if now.saturating_sub(crate::live::var("self_seat_probe.at", 0_u64)) < EVERY_MS {
+        return;
+    }
+    crate::live::set_var("self_seat_probe.at", now);
     let Some(snap) = snapshot(world) else {
         return;
     };
-    let now = now_ms();
     let lines = {
         let Ok(mut tracker) = TRACKER.lock() else {
             return;

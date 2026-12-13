@@ -14996,9 +14996,56 @@ fn wrath_apply_world(world: &mut World) {
     }
 }
 
+/// The pass of a frame whose drain changed nothing, in the world: only the aura anchors are kept
+/// in step. Whether this frame was one.
+///
+/// The full pass on such a frame rewrote the guid index, our own guid and the map with the values
+/// they had, which marked all three changed: every feed that rebuilds "when an input changed"
+/// rebuilt every frame.
+fn quiet_pass(world: &mut World) -> bool {
+    let reapply = world
+        .get_resource::<crate::wrath_field_map::WrathFieldMap>()
+        .is_some_and(|map| map.reapply);
+    let view = world.resource::<WrathWorldView>();
+    let (me, map) = (view.player_guid, view.map_id);
+    let quiet = !reapply
+        && view.entered_world
+        && me != 0
+        && view.phase == Some(Phase::InWorld)
+        && !view.combo_points_dirty
+        && view.last_changes == WrathChanges::default()
+        && world.get_resource::<SelfGuid>().and_then(|g| g.0) == Some(me)
+        && world.get_resource::<CurrentMap>().map(|m| m.0) == Some(map);
+    if quiet {
+        stamp_view_anchors(world);
+    }
+    quiet
+}
+
+/// Puts the guid index back after a pass took it unmarked, marked changed only when it differs
+/// from `before`.
+fn put_index(world: &mut World, index: GuidIndex, before: &HashMap<u64, Entity>) {
+    let moved = index.0 != *before;
+    let mut held = world.resource_mut::<GuidIndex>();
+    *held.bypass_change_detection() = index;
+    if moved {
+        held.set_changed();
+    }
+}
+
+/// [`stamp_aura_anchors`] over every streamed object, the view read in place.
+fn stamp_view_anchors(world: &mut World) {
+    world.resource_scope(|world, view: Mut<WrathWorldView>| {
+        stamp_aura_anchors(world, &view.entities);
+    });
+}
+
 /// [`wrath_apply_world`]'s projection of the drained digest, each store write logged
 /// ([`log_store_write`]).
 fn apply_world_pass(world: &mut World) {
+    if quiet_pass(world) {
+        return;
+    }
     let (
         mut changes,
         entities,
@@ -15009,10 +15056,26 @@ fn apply_world_pass(world: &mut World) {
         combo_points,
         combo_points_dirty,
     ) = {
+        // A reloaded field table re-projects every streamed object through the update path below,
+        // so it needs them all; any other pass reads the player and the objects that changed.
+        // Copying the whole map each frame was 1 % of the main thread.
+        let all = world
+            .get_resource::<crate::wrath_field_map::WrathFieldMap>()
+            .is_some_and(|map| map.reapply);
         let mut view = world.resource_mut::<WrathWorldView>();
+        let changes = std::mem::take(&mut view.last_changes);
+        let entities: BTreeMap<u64, WrathEntity> = if all {
+            view.entities.clone()
+        } else {
+            (changes.created.iter())
+                .chain(&changes.updated)
+                .chain(std::iter::once(&view.player_guid))
+                .filter_map(|guid| Some((*guid, view.entities.get(guid)?.clone())))
+                .collect()
+        };
         (
-            std::mem::take(&mut view.last_changes),
-            view.entities.clone(),
+            changes,
+            entities,
             view.entered_world,
             view.phase,
             view.player_guid,
@@ -15036,7 +15099,9 @@ fn apply_world_pass(world: &mut World) {
     {
         crate::wrath_field_map::queue_reapply(&mut changes, &entities);
     }
-    let mut index = std::mem::take(&mut *world.resource_mut::<GuidIndex>());
+    // Taken and put back unmarked: a reader's `is_changed` means an object came or went.
+    let mut index = std::mem::take(world.resource_mut::<GuidIndex>().bypass_change_detection());
+    let indexed = index.0.clone();
     if changes.world_transferred {
         // Scope loss is cleanup-first: it does not depend on a following digest, a player guid,
         // or a live phase. No old-scope ECS entity or action may survive into the next Input.
@@ -15102,7 +15167,7 @@ fn apply_world_pass(world: &mut World) {
             anchors.by_guid.clear();
         }
     }
-    *world.resource_mut::<GuidIndex>() = index;
+    put_index(world, index, &indexed);
 
     if player_guid == 0
         || !matches!(
@@ -15122,7 +15187,8 @@ fn apply_world_pass(world: &mut World) {
         }
         return;
     }
-    let mut index = std::mem::take(&mut *world.resource_mut::<GuidIndex>());
+    let mut index = std::mem::take(world.resource_mut::<GuidIndex>().bypass_change_detection());
+    let indexed = index.0.clone();
 
     if !changes.removed.is_empty()
         && world.contains_resource::<crate::items::Items>()
@@ -16021,8 +16087,10 @@ fn apply_world_pass(world: &mut World) {
         }
     }
 
-    world.resource_mut::<SelfGuid>().0 = Some(player_guid);
-    *world.resource_mut::<GuidIndex>() = index;
+    if world.resource::<SelfGuid>().0 != Some(player_guid) {
+        world.resource_mut::<SelfGuid>().0 = Some(player_guid);
+    }
+    put_index(world, index, &indexed);
 
     if !entered && entities.contains_key(&player_guid) {
         let seeded_name = world
@@ -16544,8 +16612,10 @@ fn apply_world_pass(world: &mut World) {
         }
     }
 
-    stamp_aura_anchors(world, &entities);
-    world.insert_resource(CurrentMap(map_id));
+    stamp_view_anchors(world);
+    if world.get_resource::<CurrentMap>().map(|m| m.0) != Some(map_id) {
+        world.insert_resource(CurrentMap(map_id));
+    }
     if !entered {
         if let Some(local) = entities.get(&player_guid).and_then(|e| e.position) {
             let now = world
@@ -16574,7 +16644,7 @@ fn apply_world_pass(world: &mut World) {
         world.resource_mut::<WrathWorldView>().entered_world = true;
         info!(
             "wrath: entered world {map_id}, player {player_guid:#x}, {} entities",
-            entities.len()
+            world.resource::<WrathWorldView>().entities.len()
         );
     }
 }
@@ -24122,6 +24192,49 @@ mod field_audit_tests {
         );
         assert_eq!(world.resource::<crate::target::Hovered>().target, None);
         assert_eq!(world.resource::<crate::target::CombatFlash>().unit, None);
+    }
+
+    /// A frame that brought nothing marks nothing: the feeds rebuild on these three changing.
+    #[test]
+    fn a_pass_without_changes_leaves_the_shared_rows_unmarked() {
+        const PLAYER: u64 = 0x1;
+        const UNIT: u64 = 0xF130_0000_0000_0042;
+        let mut session = audit_session(PLAYER);
+        let create = audit_create_packet(
+            UNIT,
+            benilla_protocol_wrath::updates::type_id::UNIT,
+            Some((1.0, 2.0, 3.0, 0.0)),
+            &[(fields::OBJECT_FIELD_ENTRY, 299)],
+        );
+        let opcode = benilla_protocol_wrath::opcode::SMSG_UPDATE_OBJECT;
+        session.reduce(opcode, &create, 2).expect("reduce unit");
+        let mut world = audit_world();
+        audit_step(&session, &mut world);
+        assert!(world.is_resource_changed::<GuidIndex>(), "the unit came");
+
+        let unmarked = |world: &World| {
+            !world.is_resource_changed::<GuidIndex>()
+                && !world.is_resource_changed::<SelfGuid>()
+                && !world.is_resource_changed::<CurrentMap>()
+        };
+        world.resource_mut::<WrathWorldView>().entered_world = false;
+        world.clear_trackers();
+        apply_world_pass(&mut world);
+        assert!(unmarked(&world), "the full pass with nothing to do");
+
+        let mut view = world.resource_mut::<WrathWorldView>();
+        view.entered_world = true;
+        view.phase = Some(Phase::InWorld);
+        world.clear_trackers();
+        assert!(quiet_pass(&mut world));
+        assert!(unmarked(&world), "the quiet pass");
+
+        world
+            .resource_mut::<WrathWorldView>()
+            .last_changes
+            .updated
+            .push(UNIT);
+        assert!(!quiet_pass(&mut world), "an update is not quiet");
     }
 
     fn audit_session(player_guid: u64) -> SessionState {

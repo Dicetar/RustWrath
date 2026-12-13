@@ -74,8 +74,12 @@ fn resident_home() -> Option<PathBuf> {
 
 /// The project folder a dev build keeps its state in ([`benilla_formats::project_folder`]), through
 /// [`shared_root`].
+///
+/// Resolved once: a few callers ask for a path each frame, and every answer read the disk.
 fn dev_project_root() -> Option<PathBuf> {
-    Some(shared_root(benilla_formats::project_folder()?))
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| Some(shared_root(benilla_formats::project_folder()?)))
+        .clone()
 }
 
 /// `here`, or for a linked worktree its primary checkout, whichever worktree built the binary, so

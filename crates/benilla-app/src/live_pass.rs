@@ -78,6 +78,8 @@ pub(crate) fn drain_pass(world: &mut World) {
 
 /// After the frame's game logic.
 pub(crate) fn post_update_pass(world: &mut World) {
+    #[cfg(feature = "dev")]
+    crate::perf::change_census(world);
     let _ = world;
 }
 
