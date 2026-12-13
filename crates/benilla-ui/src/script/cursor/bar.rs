@@ -374,6 +374,39 @@ fn carried_count(model: &Model, item_id: u32) -> u32 {
         .sum()
 }
 
+/// 12340 `PickupItem(item)` (`0x522FB0`): an item named by id, link or cached name goes on the
+/// cursor as one lifted off the bar does (`SetCursorVirtualItem` with the bar's cursor type), from
+/// no slot. It is no bag item, so only the bar takes it. An item the argument does not name leaves
+/// the cursor clear, as the setter's inner `ClearCursor(1,1)` does.
+pub(in crate::script) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "PickupItem",
+        lua.create_function(|lua, item: Value| {
+            let item = crate::script::char_stats::wrath_item_arg(lua, &item)?;
+            set_cursor(lua, true, |model| {
+                let action = item?;
+                Some(CursorPayload::Action(CursorAction {
+                    src_slot: 0,
+                    kind: ACTION_KIND_ITEM,
+                    action,
+                    texture: model
+                        .item_templates
+                        .get(&action)
+                        .and_then(|item| item.icon.clone()),
+                    count: carried_count(model, action),
+                    consumable: model
+                        .containers
+                        .values()
+                        .flat_map(|bag| bag.slots.values())
+                        .any(|seat| seat.item_id == action && seat.consumable),
+                    state: None,
+                }))
+            });
+            Ok(())
+        })?,
+    )
+}
+
 /// Register `PickupAction` and `PlaceAction` as globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();

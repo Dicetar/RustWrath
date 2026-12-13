@@ -3,8 +3,8 @@
 
 use super::common::wrath_script;
 use crate::script::{
-    BattlefieldScoreRow, BattlefieldScores, CallHost, CallTail, PartyMemberInfo, PartyRequest,
-    PartyState, ScriptCall, UiScript, UnitGuids, UnitState, WrathFacts, WrathPacket,
+    ActionBarCall, BattlefieldScoreRow, BattlefieldScores, CallHost, CallTail, PartyMemberInfo,
+    PartyRequest, PartyState, ScriptCall, UiScript, UnitGuids, UnitState, WrathFacts, WrathPacket,
 };
 
 const ME: u64 = 0x10;
@@ -216,4 +216,21 @@ fn a_name_completes_from_the_group_and_never_to_itself() {
         )
         .unwrap();
     assert_eq!((found.as_str(), whole, own), ("Mate", 0, 0));
+}
+
+#[test]
+fn an_item_picked_up_by_id_goes_on_the_bar() {
+    let mut s = wrath_script();
+    s.keep_calls();
+    s.run("PickupItem(6948) PlaceAction(3)").unwrap();
+    let set = |call: &ScriptCall| match call {
+        ScriptCall::ActionBar(ActionBarCall::Set { id, packed }) => Some((*id, *packed)),
+        _ => None,
+    };
+    let sent: Vec<_> = s.take_script_calls().iter().filter_map(set).collect();
+    assert_eq!(sent, [(3, 0x8000_1B24)], "the hearthstone, by the item tag");
+    // Something that names no item leaves the cursor clear.
+    s.run("PickupItem(6948) PickupItem('No Such Item') PlaceAction(4)")
+        .unwrap();
+    assert_eq!(s.take_script_calls().iter().filter_map(set).count(), 0);
 }

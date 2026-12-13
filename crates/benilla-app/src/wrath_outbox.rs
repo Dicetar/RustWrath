@@ -94,7 +94,8 @@ pub(crate) fn bridge(
     summon: Option<Res<crate::ui_summon::SummonState>>,
     states: Option<Res<crate::world_state::WorldStates>>,
     areas: Option<Res<crate::area::AreaTableRes>>,
-    point: benilla_world::world_point::WorldPoint,
+    // Not `WorldPoint`, whose resources an app with no world lacks.
+    point: Option<Res<benilla_world::terrain_stream::CurrentArea>>,
 ) {
     let (Some(mut script), Some(view)) = (script, view) else {
         return;
@@ -147,12 +148,14 @@ pub(crate) fn bridge(
         }),
         summoner: summon.as_deref().and_then(|summon| summon.pending()),
         quest_reset: clock.and_then(|clock| quest_reset(&view, clock.ui_now)),
-        subzone_pvp_poi: areas.zip(point.area()).is_some_and(|(areas, area)| {
-            areas
-                .0
-                .get(area)
-                .is_some_and(|row| row.flags & AREA_PVP_POI != 0)
-        }),
+        subzone_pvp_poi: areas
+            .zip(point.and_then(|point| point.0))
+            .is_some_and(|(areas, area)| {
+                areas
+                    .0
+                    .get(area)
+                    .is_some_and(|row| row.flags & AREA_PVP_POI != 0)
+            }),
         wintergrasp_queue: states.is_some_and(|states| states.get(WINTERGRASP_QUEUE) != 0),
     });
 }

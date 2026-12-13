@@ -1479,7 +1479,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 }
 
 /// `GetItemIDByName`'s three spellings of an item argument: an id, a link, or a cached name.
-fn wrath_item_arg(lua: &Lua, value: &Value) -> mlua::Result<Option<u32>> {
+pub(super) fn wrath_item_arg(lua: &Lua, value: &Value) -> mlua::Result<Option<u32>> {
     if let Some(number) = lua.coerce_number(value.clone())? {
         return Ok((1.0..=f64::from(u32::MAX))
             .contains(&number)

@@ -16,7 +16,7 @@ with the first call's place. Only that list is committed
 
 The test `every_native_the_stock_interface_calls_is_defined_or_left_out_for_a_reason` builds the
 3.3.5a VM and looks every name up. A name that is neither defined nor on `LEFT_OUT` fails it, and so
-does a listed name that has become defined. 363 names were missing before this task, 262 are left
+does a listed name that has become defined. 364 names were missing before this task, 262 are left
 out now.
 
 Of the 229 names in the earlier note, four are Lua functions of the stock files and never were
@@ -35,7 +35,7 @@ reference address.
 - character: GetManaRegen, GetMaxCombatRatingBonus, GetSpellCritChanceFromIntellect,
   GetUnitManaRegenRateFromSpirit, GetPetSpellBonusDamage, SetCurrentTitle,
   GetInventoryItemDurability, IsEquippedItem, IsDressableItem
-- items and quests: EquipItemByName, UseItemByName, SpellTargetItem, CancelItemTempEnchantment; the
+- items and quests: PickupItem, EquipItemByName, UseItemByName, SpellTargetItem, CancelItemTempEnchantment; the
   quest item button (cooldown, range, use), quest spell links, GetQuestResetTime, quest item drops
 - spells and pet: CastSpellByID, IsCurrentSpell, Enable/DisableSpellAutocast, CancelShapeshiftForm,
   GetPetActionSlotUsable, PetCanBeDismissed

@@ -1853,6 +1853,7 @@ pub(super) fn use_carried_item(
 /// The item verbs 3.3.5a gave names instead of bag seats (`GameUI_Scripts.cpp`,
 /// `Spell_C_Scripts.cpp`).
 pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    cursor::bar::install_wrath(lua)?;
     let g = lua.globals();
     // EquipItemByName(item [, slot]) (`0x51CDB0`): the first match in the bags, else a worn one.
     // With no slot it auto-equips; with one, a number or a paper-doll slot name, it goes there.

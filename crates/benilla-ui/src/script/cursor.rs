@@ -12,7 +12,7 @@ use super::tick::verb;
 use super::{Model, ScriptValue};
 
 mod bag_verbs;
-mod bar;
+pub(super) mod bar;
 pub(super) mod doll;
 mod drag;
 pub(crate) mod equip;
