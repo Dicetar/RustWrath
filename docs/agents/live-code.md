@@ -11,6 +11,10 @@ A patch replaces **function bodies** in every workspace crate the client links: 
 already built: the Bevy schedule, the layout of values that exist, statics, and pointers kept
 from before.
 
+Server data has its own route: a quest fixed in the world DB goes live with
+`rw_native_apply("quest_template", id)`. Never restart the server or use `.reload quest_template`
+for it; see [live quest data](../architecture/live-quest-data.md).
+
 ## What patches, and the form to use
 
 | You want to… | Patch-proof form |

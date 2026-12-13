@@ -7,10 +7,13 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "api.h"
@@ -45,16 +48,24 @@ std::string g_abi;
 // This DLL's own handle (DllMain), for the log file beside it. g_module can point at another DLL.
 HMODULE g_self = nullptr;
 
-// BridgeLab runs worldserver headless, so stderr is lost: every line is also appended to
-// rw_native.log beside this DLL (run/lua_cmodules on BridgeLab).
-void AppendLogFile(std::string const& line)
+// A file beside this DLL (run/lua_cmodules on BridgeLab).
+std::wstring ModuleSibling(wchar_t const* name)
 {
     wchar_t path[MAX_PATH]{};
     DWORD length = g_self ? GetModuleFileNameW(g_self, path, ARRAYSIZE(path)) : 0;
     if (!length || length >= ARRAYSIZE(path))
-        return;
+        return {};
     std::wstring file(path, length);
-    file = file.substr(0, file.find_last_of(L"\\/") + 1) + L"rw_native.log";
+    return file.substr(0, file.find_last_of(L"\\/") + 1) + name;
+}
+
+// BridgeLab runs worldserver headless, so stderr is lost: every line is also appended to
+// rw_native.log beside this DLL.
+void AppendLogFile(std::string const& line)
+{
+    std::wstring file = ModuleSibling(L"rw_native.log");
+    if (file.empty())
+        return;
 
     SYSTEMTIME now{};
     GetLocalTime(&now);
@@ -94,13 +105,63 @@ std::string GuidText(GUID const& guid)
     return text;
 }
 
+// DbgHelp walks the whole PDB for one function or variable name: 0.4-1.5 s each, with the world
+// stopped, once per process and DLL version. The answers are fixed for one build of the server, so
+// they are kept in rw_native.symbols beside this DLL as "<offset in the exe> <name>" lines under a
+// line naming the build. A file for any other build is ignored and replaced.
+class SymbolFile
+{
+public:
+    void Open(std::string const& build, DWORD imageSize)
+    {
+        _known.clear();
+        _path = ModuleSibling(L"rw_native.symbols");
+        std::ifstream file(_path, std::ios::binary);
+        std::string line;
+        bool current = std::getline(file, line) && !file.eof() && line == build;
+        while (current && std::getline(file, line) && !file.eof()) // eof here: a torn last line
+        {
+            char* name = nullptr;
+            DWORD64 offset = std::strtoull(line.c_str(), &name, 16);
+            if (offset && offset < imageSize && *name == ' ')
+                _known.emplace(name + 1, offset);
+        }
+        file.close();
+        if (!current)
+            std::ofstream(_path, std::ios::binary | std::ios::trunc) << build << '\n';
+    }
+
+    DWORD64 Find(char const* name) const
+    {
+        auto itr = _known.find(name);
+        return itr == _known.end() ? 0 : itr->second;
+    }
+
+    void Add(char const* name, DWORD64 offset)
+    {
+        if (_path.empty() || !_known.emplace(name, offset).second)
+            return;
+        char hex[24];
+        std::snprintf(hex, sizeof(hex), "%llx ", static_cast<unsigned long long>(offset));
+        std::ofstream(_path, std::ios::binary | std::ios::app) << std::string(hex) + name + '\n';
+    }
+
+private:
+    std::wstring _path;
+    std::unordered_map<std::string, DWORD64> _known;
+} g_symbols;
+
 FARPROC ResolveSymbol(char const* name)
 {
+    if (DWORD64 offset = g_symbols.Find(name))
+        return reinterpret_cast<FARPROC>(g_imageBase + offset);
+
     SYMBOL_INFO_PACKAGE symbol{};
     symbol.si.SizeOfStruct = sizeof(SYMBOL_INFO);
     symbol.si.MaxNameLen = MAX_SYM_NAME;
     if (!SymFromName(g_process, name, &symbol.si))
         return nullptr;
+    g_symbols.Add(name, symbol.si.Address - g_imageBase);
     return reinterpret_cast<FARPROC>(symbol.si.Address);
 }
 
@@ -224,6 +285,9 @@ bool LoadExecutableSymbols()
     }
     LogLine("verified PDB " + GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge));
     g_abi = GuidText(executablePdbGuid) + ":" + std::to_string(executablePdbAge);
+    g_symbols.Open(g_abi + " " + std::to_string(nt->FileHeader.TimeDateStamp) + " " +
+                       std::to_string(nt->OptionalHeader.SizeOfImage),
+                   nt->OptionalHeader.SizeOfImage);
 
     g_lua.createtable = reinterpret_cast<lua_createtable_fn>(ResolveSymbol({"lua_createtable", "lua_createtable@@"}));
     g_lua.pushstring = reinterpret_cast<lua_pushstring_fn>(ResolveSymbol("lua_pushstring"));
@@ -376,6 +440,7 @@ void RegisterTableHooks(lua_State* state)
     RegisterNamedHook(state, "spell_dbc", "rw_register_spell_dbc");
     RegisterNamedHook(state, "spell_proc", "rw_register_spell_proc");
     RegisterNamedHook(state, "spell_linked_spell", "rw_register_spell_linked_spell");
+    RegisterNamedHook(state, "quest_template", "rw_register_quest_template");
 }
 
 void* Symbol(char const* name)

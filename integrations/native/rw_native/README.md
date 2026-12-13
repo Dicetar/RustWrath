@@ -17,7 +17,7 @@ cmake -S integrations/native/rw_native -B integrations/native/rw_native/build -G
   -DCMAKE_BUILD_TYPE=Release `
   -DAC_SOURCE_DIR=D:/Projects/wow/server/WM_BridgeLab/src/azerothcore `
   -DAC_BUILD_DIR=D:/Projects/wow/server/WM_BridgeLab/build `
-  -DRW_NATIVE_IMPLEMENTATION_VERSION=5
+  -DRW_NATIVE_IMPLEMENTATION_VERSION=8
 cmake --build integrations/native/rw_native/build
 ```
 
@@ -33,8 +33,9 @@ and definitions mirror the deployed `game` target (`build/src/server/game/game.v
    `lua_scripts/?.lua` path is searched before C modules) and the DLL never runs.
 3. ALE auto-reloads (or `.reload ALE`). The bridge adds `lua_cmodules/?.dll` to `package.cpath`
    itself, so `ALE.RequireCPaths` stays empty. The first load in a process stalls the world
-   thread about 11 s (PDB load and symbol/type resolution); later reloads take under 1 s.
-4. The server log shows `[rw_native] bridge loaded; tables: ...` (seven names).
+   thread for 10-25 s while symbols are looked up, or about 1 s when `rw_native.symbols` is there
+   (see "Symbol file"); later reloads take under 1 s.
+4. The server log shows `[rw_native] bridge loaded; tables: ...` (eight names).
    `run/lua_cmodules/rw_native.log` records every loader and upsert line with a time stamp;
    BridgeLab runs headless, so stderr is not visible.
 
@@ -43,6 +44,25 @@ H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane. V
 day, no restart) adds `item_template.refresh_all()`; first use doubled every stack size. Version 7
 (2026-12-05, no restart) adds `spellitemenchantment_dbc.set_required_level`; first use took the
 required level off the 46 T6/T7 enchants.
+
+## Symbol file
+
+DbgHelp needs up to 1.5 s per function name, with the world stopped. From version 8 the answers are
+kept in `rw_native.symbols` beside the DLL. Its first line names the exact server build, so a file
+from another build is ignored and rewritten; deleting it only costs the next load its time. To
+avoid the stall on a running server, load the new DLL once in a copy of the same
+`worldserver.exe` and PDB and install that copy's file together with the DLL.
+
+## Quest link test
+
+`quest_links.h` (which quests a change relinks, and to what) does not need the server:
+
+```powershell
+cl /std:c++20 /EHsc /W4 tests\quest_links_test.cpp
+```
+
+Run `quest_links_test.exe`; it prints `quest links: ok`. It covers named cases and thousands of
+random link changes, each compared with a full recomputation.
 
 ## Server-fed rows (client half)
 
@@ -87,7 +107,7 @@ The implementation exports `version()`, `abi()`, `probe_item_name(25)`, and the
 table sub-tables that are compiled in: `item_template` (H01-03),
 `gameobject_template` and `creature_template_model` (H01-04),
 `spellitemenchantment_dbc` (H01-06), `spell_dbc` (H01-05, insert only) and the `spell_proc` /
-`spell_linked_spell` refreshes for loaded spells (H01-08). Each has
+`spell_linked_spell` refreshes for loaded spells (H01-08), and `quest_template` (v8). Each has
 `upsert(entry)` and `upsert_range(first, last)` returning `true, info` or
 `nil, reason`; see `CONTRACT.md`. `probe_item_name(25)` is the H01-01 acceptance
 probe and reads the stock item 25 name through the verified `ObjectMgr` call.

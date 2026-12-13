@@ -24,6 +24,7 @@ local KNOWN_TABLES = {
     "spellitemenchantment_dbc",
     "spell_proc",
     "spell_linked_spell",
+    "quest_template",
 }
 
 -- The DLLs live in run/lua_cmodules, relative to the worldserver's working directory (the same
@@ -211,6 +212,78 @@ local function live_spell_rows()
     return rows
 end
 
+-- quest_template (DLL v8): a client keeps every quest text it was ever sent, some of them on
+-- disk, so after an apply the server pushes the new quest query answer unasked. Both a RustWrath
+-- and a stock client store it over the old one. The ids are remembered, because a player who was
+-- offline for the change still has the old text saved and gets the new one at login.
+local SMSG_QUEST_QUERY_RESPONSE = 0x5D
+
+WorldDBQuery("CREATE TABLE IF NOT EXISTS rw_native_live_quest (" ..
+    "quest_id INT UNSIGNED NOT NULL PRIMARY KEY)")
+
+local function quest_packet(id)
+    local found, quest = rw_native.quest_template.read(id)
+    if not found or #quest.packet == 0 then
+        return nil
+    end
+    local packet = CreatePacket(SMSG_QUEST_QUERY_RESPONSE, #quest.packet)
+    for i = 1, #quest.packet do
+        packet:WriteUByte(quest.packet:byte(i))
+    end
+    return packet
+end
+
+local function is_bot(player)
+    return player.IsBot ~= nil and player:IsBot()
+end
+
+-- The server already holds the new quests: a failure here must not hide that.
+local function send_quests(ids, players)
+    local sent, err = pcall(function()
+        local packets = {}
+        for _, id in ipairs(ids) do
+            packets[#packets + 1] = quest_packet(id)
+        end
+        for _, player in ipairs(players) do
+            if not is_bot(player) then
+                for _, packet in ipairs(packets) do
+                    player:SendPacket(packet)
+                end
+            end
+        end
+    end)
+    if not sent then
+        PrintInfo("[rw_native] quest text not sent to clients: " .. tostring(err))
+    end
+end
+
+-- `info.quests` is the DLL's list of the quests it applied, "101,102".
+local function announce_quests(info)
+    local ids = {}
+    for id in info.quests:gmatch("%d+") do
+        ids[#ids + 1] = tonumber(id)
+        pcall(WorldDBQuery, "INSERT IGNORE INTO rw_native_live_quest (quest_id) VALUES (" .. id .. ")")
+    end
+    send_quests(ids, GetPlayersInWorld())
+    PrintInfo("[rw_native] quest_template applied: " .. info.quests ..
+        (info.warnings ~= "" and "; warnings: " .. info.warnings or ""))
+end
+
+local function send_live_quests(player)
+    if is_bot(player) or type(rw_native.quest_template) ~= "table" then
+        return 0
+    end
+    local ids = {}
+    local query = WorldDBQuery("SELECT quest_id FROM rw_native_live_quest ORDER BY quest_id")
+    if query then
+        repeat
+            ids[#ids + 1] = query:GetUInt32(0)
+        until not query:NextRow()
+    end
+    send_quests(ids, { player })
+    return #ids
+end
+
 -- Send one table's rows for an id range to a player (a resend, or a row the client asked about
 -- again). Returns how many rows went out.
 function rw_native_send_rows(player, table_name, first, last)
@@ -265,8 +338,9 @@ RegisterPlayerEvent(3, function(_, player)
     send_rows(player, rows)
     local live = live_spell_rows()
     send_rows(player, live)
+    local quests = send_live_quests(player)
     PrintInfo("[rw_native] login: sent " .. #rows .. " enchant and " .. #live ..
-        " live spell rows to " .. player:GetName())
+        " live spell rows and " .. quests .. " changed quests to " .. player:GetName())
 end)
 
 -- The tables this build actually registered.
@@ -300,6 +374,10 @@ function rw_native_apply(table_name, entry)
         return nil, info
     end
 
+    if table_name == "quest_template" then
+        announce_quests(info)
+        return true, info
+    end
     if table_name == "spell_dbc" then
         remember_live_spell(entry)
     end
@@ -311,6 +389,7 @@ end
 -- Apply a contiguous range in one call and tell clients each entry. The DLL re-reads the table
 -- once for the range. Returns true, info | nil, reason; on failure the entries before the failing
 -- one stay loaded (the contract's partial-batch rule) but no notice is sent for them.
+-- quest_template differs: ids without a row are skipped, and a refusal leaves every quest as it was.
 function rw_native_apply_range(table_name, first, last)
     local sub, reason = table_api(table_name)
     if not sub then
@@ -325,6 +404,10 @@ function rw_native_apply_range(table_name, first, last)
         return nil, info
     end
 
+    if table_name == "quest_template" then
+        announce_quests(info)
+        return true, info
+    end
     if table_name == "spell_dbc" then
         for entry = first, last do
             remember_live_spell(entry)

@@ -33,7 +33,7 @@ rw_native.<table>.upsert_range(first, last)
 `rw_native` exists only after the loader has verified the running exe's CodeView record against
 the PDB it resolves symbols from (H01-01). A mismatched PDB means no module, not a partial one.
 
-Seven table names, exactly (`spell_proc` and `spell_linked_spell` were added for H01-08: WM's spell publishing changes those rows for spells that are already loaded):
+Eight table names, exactly (`spell_proc` and `spell_linked_spell` were added for H01-08: WM's spell publishing changes those rows for spells that are already loaded; `quest_template` came with DLL v8):
 
 ```
 item_template
@@ -43,6 +43,7 @@ spell_dbc
 spellitemenchantment_dbc
 spell_proc
 spell_linked_spell
+quest_template
 ```
 
 Both calls **never raise into the caller**. A bad argument, a missing row, a refused replace or a
@@ -411,6 +412,33 @@ matter because a stock client needs a matching DBC patch row for new spells and 
 - **Live acceptance** (H01-08): WM publishes a shell spell's linked-spell and proc rows, the
   refresh runs, and the shell's link and proc behaviour changes in game with no restart; a WM
   rollback removes them the same way.
+
+## Table: quest_template
+
+DLL v8. How and why: [live quest data](../../../docs/architecture/live-quest-data.md).
+
+- **Entry**: a quest id, 1-999999. Loaded or new.
+- **Reads**: the core's `LoadQuests`, the four starter/ender loaders and `LoadQuestAreaTriggers`,
+  run on a scratch copy of the manager. About half a second per call, range or not.
+- **Stores**: the quest's contents, replaced in place (a loaded `Quest` never moves and is never
+  freed); the derived previous-quest, chain, breadcrumb and exclusive-group lists of every quest
+  whose links changed; the quest's givers, enders and area triggers.
+- **Refused**, with every live quest left as it was: no row; `QuestType` above 2;
+  `RewardXPDifficulty` above 9; `RewardFactionValue` outside -9 to 9; a row the core's own checks
+  would blank part of (`run/Errors.log` names the field); a table read that came back incomplete.
+- **Range**: all quests with a row in the range, in one load. Gaps are normal and skipped, and one
+  refused quest refuses the whole range: it is all or nothing, unlike the other tables.
+- **info extra**: `first`, `last`, `count`; `quests` (the ids applied, "101,102"); `relations`
+  (givers and enders added or removed); `relinked` (quests whose links were worked out again);
+  `warnings` ("" when there are none): a linked quest or giver that does not exist, a giver
+  without the quest flag, a quest in `disables`, a pooled quest whose givers were left alone.
+- **`check(entry)`**: everything `upsert` does before its first live write, with the same result
+  shape and `action = "check"`.
+- **`read(entry)`**: what the server holds in memory: the main fields, the derived lists, givers
+  and enders, `address`, and `packet` (the quest query answer sent to clients).
+- **Client**: no `RWNATIVE` notice. The bridge sends every real player the new quest query answer,
+  and repeats it at login for each id in `rw_native_live_quest`. A caller that skips the bridge
+  leaves clients with the old text.
 
 ## Refusal reasons (common shape)
 
