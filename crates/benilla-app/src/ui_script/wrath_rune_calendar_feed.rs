@@ -84,7 +84,7 @@ fn message_text(script: &benilla_ui::script::UiScript, key: &str, name: Option<&
 }
 
 /// One calendar message as the VM's calendar takes it. A guid's name is whatever the name cache
-/// holds now; the VM lists those it still lacks ([`UiScript::calendar_unnamed`]).
+/// holds now; the VM lists those it still lacks (`UiScript::calendar_unnamed`).
 fn calendar_notice(
     update: &WrathCalendarUpdate,
     name: impl Fn(u64) -> Option<String>,
