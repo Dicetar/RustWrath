@@ -941,7 +941,7 @@ pub fn spell_bolt_edge(
                 SpellBoltEdge::Release => CastEventKind::Reap,
                 SpellBoltEdge::Cancel => CastEventKind::Fail,
             },
-            cast_flags: 0,
+            cast_flags: CastEvent::DRAWN_HERE,
             item_cast: false,
             seq,
         });
