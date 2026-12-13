@@ -427,7 +427,14 @@ pub(crate) fn change_census(world: &mut World) {
         text += &format!("{n:>5} {name}\n");
     }
     // Every archetype's components, one line each in the order they were made, entities first: which
-    // component to stop toggling is a question about the sets, not the counts.
+    // component to stop toggling is a question about the sets, not the counts. Megabytes after a
+    // long session, so only while `change-census.sets.on` exists.
+    if !file.with_extension("sets.on").exists() {
+        text += &format!("{} stepped over by queries\n", world.archetypes().unretired());
+        let _ = std::fs::write(file, text);
+        (*frames, *counts) = (0, HashMap::new());
+        return;
+    }
     let mut sets = String::new();
     for archetype in world.archetypes().iter() {
         sets += &format!("{}\t", archetype.len());
