@@ -85,3 +85,15 @@ itself is tilted in the hand.
 9. Draw a bow standing, walking, side stepping and on a diagonal: the arrow lies on the bow, the
    string follows the hand, the legs step, and the bow stays on the reticle.
 10. The sigil's look: gameobject 182590 may be the wrong size for 5 yd (`K.SIGIL_OBJECT`).
+
+## Wand damage numbers (2026-12-13)
+
+A resisted wand bolt showed 4294967231 (-65). ALE's school `DealDamage` (no spell id) passes
+`SendAttackStateUpdate` the damage left after the resistance, and the core takes the resistance off
+again. The health taken is right; the number shown is not. A wand's bolt now lands as its school's
+own spell (857611-857616, `strike_spell.wand_row`), cast triggered so the client plays no cast motion.
+
+Still on the old call, so still wrong when resisted: the elemental parts of a swing
+(`rustwrath_souls.lua`), poison and burst damage (`rustwrath_weapon_skills.lua`), creature bolts
+(`rustwrath_souls_bolts.lua`), boss affixes and two alchemy effects. One server change fixes them all:
+in mod-ale's `UnitMethods.h` pass `damage + absorb + resist`. It needs a server build.
