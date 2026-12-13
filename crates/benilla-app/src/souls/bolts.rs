@@ -89,6 +89,28 @@ pub fn unnock(commands: &mut Commands, entity: Entity) {
     )>();
 }
 
+/// Show (`on`) or take off the arrow nocked on `entity`'s bow, and the string bent to its hand,
+/// where the Elden Ring draw's own hands have it: the stock keys ([`nock`]) come off a clip that
+/// plays unseen, and a flinch or a step in its place loses them. Nothing without a nocked arrow.
+pub fn latch_nock(commands: &mut Commands, entity: Entity, on: bool) {
+    commands.queue(move |world: &mut World| {
+        let Ok(mut unit) = world.get_entity_mut(entity) else {
+            return;
+        };
+        let latched = unit.contains::<crate::creature_anim::NockLatch>();
+        if on && !latched && unit.contains::<crate::creature_anim::NockedAmmo>() {
+            unit.insert(crate::creature_anim::NockLatch);
+        } else if !on && latched {
+            unit.remove::<crate::creature_anim::NockLatch>();
+        }
+    });
+}
+
+/// Live-store name of whether our own body stays on its aim while it strafes (`bool`,
+/// `benilla-souls` writes it, `player::gait` reads it): it side steps, and turns no more than the
+/// eighth of a diagonal, where the stock strafe turns it a quarter.
+pub const SQUARE_BODY: &str = "souls.square_body";
+
 /// Live-store name of the unit whose draw clips the Souls mode paces (`u64`, an entity's bits; 0
 /// for none): [`pace_draw`] writes it, the animation driver reads it.
 pub const DRAW_UNIT: &str = "souls.draw_unit";
@@ -120,6 +142,12 @@ pub fn pace_draw(unit: Option<Entity>, rate: f32) {
 /// Whether `anim` on `entity` is a draw clip the Souls mode paces ([`pace_draw`]).
 pub(crate) fn paces(entity: Entity, anim: u16) -> bool {
     is_shot_clip(anim) && crate::live::var(DRAW_UNIT, 0_u64) == entity.to_bits()
+}
+
+/// Whether a step leaves the arrow on `entity`'s string: a Souls draw walks, where a stock
+/// shooter's step takes the arrow off (`0x60e480`).
+pub(crate) fn walks_nocked(entity: Entity) -> bool {
+    crate::live::var(DRAW_UNIT, 0_u64) == entity.to_bits()
 }
 
 /// The rate `anim` plays at on `entity`: [`pace_draw`]'s for its unit's draw clips, held inside

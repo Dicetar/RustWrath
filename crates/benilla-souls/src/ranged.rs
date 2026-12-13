@@ -1774,7 +1774,9 @@ pub(super) fn ranged_stance(
                 } else {
                     0.0
                 };
-                if (draw.shown && !showing) || t - since >= load_secs + slack {
+                // A flinch in the Load's place does not finish it either.
+                let ran_out = er_bow.is_none() && draw.shown && !showing;
+                if ran_out || t - since >= load_secs + slack {
                     draw.ready = Some(t);
                 }
             }

@@ -1489,8 +1489,12 @@ pub(super) fn drive_animations(
         // Translating or swimming un-nocks too, keeping the ammo and the draw: `0x60e480` arm 0
         // (`0x60e4ac call 0x60f530`) runs on MSG_MOVE_START_{FORWARD, BACKWARD, STRAFE_LEFT,
         // STRAFE_RIGHT, SWIM} (181/182/184/185/202); turning and stopping do not. A level test
-        // matches the start edge, since only the Load clips' `$BWP` re-latches.
-        if mv.flags & (move_flags::ANY_MOVE | move_flags::SWIMMING) != 0 && nock_latched {
+        // matches the start edge, since only the Load clips' `$BWP` re-latches. A Souls draw walks
+        // with its arrow on the string.
+        if mv.flags & (move_flags::ANY_MOVE | move_flags::SWIMMING) != 0
+            && nock_latched
+            && !crate::souls::bolts::walks_nocked(entity)
+        {
             commands.entity(entity).remove::<super::NockLatch>();
         }
     }

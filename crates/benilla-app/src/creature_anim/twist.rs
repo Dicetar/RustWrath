@@ -32,6 +32,11 @@ impl BodyTwist {
         )
     }
 
+    /// How far short of the aim the twist leaves the chest, radians: the spine takes half the gap.
+    pub fn chest_gap(&self) -> f32 {
+        self.yaw_gap - twist_shares(self.yaw_gap).0
+    }
+
     /// The rotation the twist last wrote on `bone`, if it is one of its key bones: a pass before
     /// the twist that finds it there knows the evaluator did not re-key the bone.
     pub fn last_written(&self, bone: usize) -> Option<Quat> {
