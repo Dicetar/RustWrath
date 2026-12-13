@@ -421,6 +421,17 @@ fn active_cells(text: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// The entries a tab list shows with the question mark: their templates are not cached. A tab's
+/// items are server rows, not items the player holds, so nothing else asks the server for them
+/// (`GetItemInfo` only reads the cache).
+fn entries_without_icon(text: &str) -> Vec<u32> {
+    text.lines()
+        .skip(1)
+        .filter(|line| line.ends_with("INV_Misc_QuestionMark"))
+        .filter_map(|line| line.split(';').nth(1)?.trim().parse().ok())
+        .collect()
+}
+
 /// The open tab's list as last listed, and the slot its UI layer has picked up.
 fn open_tab_list() -> (std::collections::HashMap<i64, ContainerState>, Option<u32>) {
     parse_tab_list(
@@ -1190,7 +1201,7 @@ fn append_native_bag_window(
             };
             // The Charms tab's active slots, where charms count, sit on a green ground.
             let ground = if cell.bag == 0 && cell.slot <= active {
-                [0.03, 0.13, 0.05, 1.0]
+                [0.06, 0.34, 0.11, 1.0]
             } else {
                 [0.015, 0.02, 0.025, 1.0]
             };
@@ -1628,12 +1639,17 @@ fn native_bag_input(
     if let Some(tab) = shown {
         // What the UI layer last heard from the server, for this frame and the next draw.
         let api = tab.api();
+        let last = crate::live::var(TAB_LIST, String::new());
         let list = hosted_vm.run(|script| {
-            script.and_then(|script| {
-                script
-                    .eval::<String>(&format!("return {api}_View and {api}_View() or '0'"))
-                    .ok()
-            })
+            let script = script?;
+            let list = script
+                .eval::<String>(&format!("return {api}_View and {api}_View() or '0'"))
+                .ok()?;
+            // Only when the list changed, so an entry the server refuses is not asked every frame.
+            if list != last {
+                script.ask_item_templates(entries_without_icon(&list));
+            }
+            Some(list)
         });
         crate::live::set_var(TAB_LIST, list.unwrap_or_default());
     }
@@ -2135,6 +2151,13 @@ mod tests {
             super::active_cells("24;3"),
             0,
             "the Junk Bag's list has no active cells"
+        );
+        assert_eq!(
+            super::entries_without_icon(
+                "42;0;6\n1;861030;1;2;Interface\\Icons\\INV_Misc_QuestionMark\n2;861031;1;3;IconX"
+            ),
+            [861030],
+            "only the uncached one is asked for"
         );
     }
 
