@@ -1,6 +1,7 @@
 # Natives the stock interface calls and the client lacked
 
-Status: written and landed; CI compiles and tests it; nothing checked in game
+Status: done, landed on main as edaded761; nothing checked in game
+Verification: CI 49147937174: compiles; tests pass
 Owner: Claude (stock natives session), 2026-12-13
 Branch: fix/missing-stock-natives, landed on main
 Issue: none (follows 2026-12-13-micro-menu-issecurevariable.md)
