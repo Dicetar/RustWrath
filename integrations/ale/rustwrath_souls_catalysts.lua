@@ -1262,7 +1262,13 @@ local function start_stone()
         return
     end
     RegisterItemEvent(K.STONE, EV.ITEM_ON_USE, guarded("stone", function(_, player)
-        C.use_stone(player)
+        -- The menu also offers to combine spare stones (rustwrath_stone_combine.lua).
+        local combine = RUSTWRATH_STONE_COMBINE
+        if type(combine) == "table" and type(combine.memory_menu) == "function" then
+            combine.memory_menu(player)
+        else
+            C.use_stone(player)
+        end
         return false -- no cast: the spell only makes the item usable
     end))
     log("Memory Stone ready")

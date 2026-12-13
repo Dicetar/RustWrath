@@ -107,8 +107,10 @@ pub(crate) enum BagEvent {
     Update(i64),
     /// `BAG_CLOSED` (`0x4f92b5`), the rescan's alone.
     Closed(i64),
-    /// `PLAYERBANKSLOTS_CHANGED` with no argument, the inventory watcher's (`0x5ddd69`).
-    BankSlots,
+    /// `PLAYERBANKSLOTS_CHANGED`, the inventory watcher's, with the changed slot's number: 1 to 28
+    /// the bank's own, 29 to 35 its bags (`0x5ddd69`). 1.12 signals it with no argument; 3.3.5
+    /// passes the number (`"%d", slot - 38`), and its `BankFrame_OnEvent` repaints that slot alone.
+    BankSlots(i64),
     /// `BAG_OPEN` (`0x4f9434`, `0x4f9469`), `SMSG_OPEN_CONTAINER`'s ([`BagCache::opens`]).
     Open(i64),
 }
@@ -608,7 +610,7 @@ where
                         run.unlocks.extend(unlock_of(now));
                     }
                     if (39..=68).contains(&seat) {
-                        run.bags.push(BagEvent::BankSlots);
+                        run.bags.push(BagEvent::BankSlots(self.bank_number(seat)));
                     }
                     out.push((at, run));
                 }
@@ -760,6 +762,13 @@ where
         Some(Unlock::Entry(kin(me, &self.lookup, walk, entry)))
     }
 
+    /// The number `PLAYERBANKSLOTS_CHANGED` gives a donor bank seat, 39-68: the flat seat less 38.
+    /// 3.3.5 has four more bank slots than the projection, so its bags start at 29.
+    fn bank_number(&self, seat: u8) -> i64 {
+        let wide = self.inventory.is_some() && seat >= 63;
+        i64::from(seat) - if wide { 34 } else { 38 }
+    }
+
     /// The player-array seat of bag `n`, 1..=11: the typed Wrath owner when present, else the
     /// donor projection's seats. This is the single place the two numbering systems meet.
     fn bag_seat(&self, player: &ObjectFields, n: u8) -> u64 {
@@ -797,7 +806,7 @@ where
                     return None;
                 }
                 let mut run = Run {
-                    bags: vec![BagEvent::BankSlots],
+                    bags: bank_event(addr).into_iter().collect(),
                     ..Run::default()
                 };
                 if new_guid != 0 {
@@ -820,7 +829,11 @@ where
                     notice: Some(ItemNotice::Bag { entries }),
                     ..Run::default()
                 };
-                run.bags = bags.rescan_with(11, seat, &self.lookup);
+                run.bags = bank_event(addr)
+                    .filter(|_| old_guid != new_guid)
+                    .into_iter()
+                    .chain(bags.rescan_with(11, seat, &self.lookup))
+                    .collect();
                 (!run.is_empty()).then_some(run)
             }
             _ => None,
@@ -945,6 +958,47 @@ where
             ..Run::default()
         }
     }
+}
+
+/// 3.3.5's `PLAYERBANKSLOTS_CHANGED` for a typed bank address: 1 to 28 the bank's slots, 29 to 35
+/// its bags (`slot - 38` on the flat seats 39-66 and 67-73).
+fn bank_event(addr: crate::wrath_inventory::InventoryAddr) -> Option<BagEvent> {
+    use crate::wrath_inventory::InventoryAddr;
+    match addr {
+        InventoryAddr::Bank(i) => Some(BagEvent::BankSlots(i64::from(i) + 1)),
+        InventoryAddr::BankBag(i) => Some(BagEvent::BankSlots(i64::from(i) + 29)),
+        _ => None,
+    }
+}
+
+/// 3.3.5's `CGCharacterInfo::UpdateItem` (`0x005E84C0`) bank arm for an item watcher's `notice`:
+/// the event naming the bank slot that holds the item, or that holds its bag (`contained` answers
+/// `ITEM_FIELD_CONTAINED`). The item lane asks as it fires, because the record answers run through
+/// a watcher with no typed owner. The record's own set-up asks too: 3.3.5 reads an icon from
+/// `Item.dbc` at once and this client from the record, so a slot drawn before the record came
+/// stays blank until it hears of it, and the 3.3.5 bank does not listen to `BAG_UPDATE`.
+pub(crate) fn wrath_bank_event(
+    notice: &ItemNotice,
+    inventory: &crate::wrath_inventory::WrathInventory,
+    contained: &dyn Fn(u64) -> Option<u64>,
+) -> Option<BagEvent> {
+    let guid = match *notice {
+        ItemNotice::Record { guid, .. }
+        | ItemNotice::Destroyed { guid, .. }
+        | ItemNotice::StackCount { guid, .. }
+        | ItemNotice::EntryRecord { guid, .. }
+        | ItemNotice::Enchantment { guid, .. }
+        | ItemNotice::Entry {
+            guid,
+            new_cached: true,
+            ..
+        } => guid,
+        _ => return None,
+    };
+    inventory
+        .addr_of(guid)
+        .or_else(|| inventory.addr_of(contained(guid)?))
+        .and_then(bank_event)
 }
 
 /// `UnlockItem` on `guid`, which a zero guid skips (`0x49542d`).
@@ -1541,7 +1595,7 @@ mod tests {
             bag_steps(&runs),
             [
                 (vec![Unlock::Item(POTION)], vec![BagEvent::Raise(Some(0))]),
-                (vec![Unlock::Item(ARROWS)], vec![BagEvent::BankSlots]),
+                (vec![Unlock::Item(ARROWS)], vec![BagEvent::BankSlots(2)]),
                 (vec![Unlock::Item(POTION)], vec![]),
                 (vec![Unlock::Item(POTION)], vec![BagEvent::Update(-2)]),
             ]
@@ -1553,7 +1607,7 @@ mod tests {
             bag_steps(&runs),
             [
                 (vec![], vec![BagEvent::Raise(Some(0))]),
-                (vec![], vec![BagEvent::BankSlots]),
+                (vec![], vec![BagEvent::BankSlots(2)]),
             ]
         );
         // A worn seat runs the inventory watcher alone, which signals nothing.
@@ -1815,7 +1869,7 @@ mod tests {
                 &|_| 0,
             )
             .expect("a changed bank slot runs");
-        assert_eq!(run.bags, [BagEvent::BankSlots]);
+        assert_eq!(run.bags, [BagEvent::BankSlots(25)]);
         assert_eq!(run.unlocks, [Unlock::Item(0xBEEF)]);
         assert!(run.notice.is_none());
     }
@@ -1837,7 +1891,85 @@ mod tests {
             )
             .expect("a changed bank bag runs");
         assert!(matches!(run.notice, Some(ItemNotice::Bag { .. })));
+        assert!(
+            run.bags.contains(&BagEvent::BankSlots(35)),
+            "its own button"
+        );
         assert!(run.bags.contains(&BagEvent::Update(11)));
         assert_eq!(bags.0[10], 0xBEEF);
+    }
+
+    /// 3.3.5 names the bank slot that changed, whatever changed on the item: its record arriving,
+    /// its stack or the item going, and a bank bag's own slot for an item inside it.
+    #[test]
+    fn a_wrath_bank_change_names_its_slot() {
+        use crate::wrath_inventory::{InventoryAddr, WrathFieldWindow, WrathInventory};
+        const BANKED: u64 = 0x4000_0000_0000_0d11;
+        const INNER: u64 = 0x4000_0000_0000_0d12;
+        let mut values = vec![0u32; 2048];
+        let mut delivered = vec![0u64; 32];
+        for (addr, guid) in [
+            (InventoryAddr::Bank(2), BANKED),
+            (InventoryAddr::BankBag(0), BAG),
+            (InventoryAddr::Backpack(0), POTION),
+        ] {
+            let lo = usize::from(addr.field_index());
+            for (i, v) in [(lo, guid as u32), (lo + 1, (guid >> 32) as u32)] {
+                values[i] = v;
+                delivered[i / 64] |= 1 << (i % 64);
+            }
+        }
+        let mut inventory = WrathInventory::default();
+        inventory.apply(&WrathFieldWindow::new(values, delivered), (1, 1));
+        let contained = |guid| (guid == INNER).then_some(BAG);
+        let named = |notice| wrath_bank_event(&notice, &inventory, &contained);
+
+        let entry = POTION_ID;
+        let third = Some(BagEvent::BankSlots(3));
+        assert_eq!(
+            named(ItemNotice::Record {
+                guid: BANKED,
+                entry
+            }),
+            third
+        );
+        assert_eq!(
+            named(ItemNotice::StackCount {
+                guid: BANKED,
+                entry
+            }),
+            third
+        );
+        assert_eq!(
+            named(ItemNotice::Destroyed {
+                guid: BANKED,
+                entry
+            }),
+            third
+        );
+        assert_eq!(
+            named(ItemNotice::StackCount { guid: INNER, entry }),
+            Some(BagEvent::BankSlots(29)),
+            "the bag it is in"
+        );
+        assert_eq!(
+            named(ItemNotice::Record {
+                guid: POTION,
+                entry
+            }),
+            None,
+            "carried, not banked"
+        );
+
+        // The donor seats' numbers, as the seat watcher gives them.
+        let w = World::new();
+        let watch = Watch {
+            inventory: Some(&inventory),
+            ..w.watch()
+        };
+        assert_eq!(
+            [39, 62, 63, 68].map(|seat| watch.bank_number(seat)),
+            [1, 24, 29, 34]
+        );
     }
 }

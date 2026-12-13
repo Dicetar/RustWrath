@@ -268,6 +268,20 @@ while C.use_stone(stoner) do uses = uses + 1 end
 check("stone_adds_until_ten_then_refuses", uses == 8 and C.slots(stoner).count == 10
     and stoner._bag[861010] == 12 and C.use_stone(stoner) == false and stoner._bag[861010] == 12)
 
+-- Using the stone opens the unlock-or-combine menu (rustwrath_stone_combine.lua) and spends
+-- nothing; without that script it unlocks a slot as before.
+for _, t in ipairs(TIMERS) do
+    if t.ms == 1000 and not ITEMS["861010:2"] then t.fn() end
+end
+local opened
+RUSTWRATH_STONE_COMBINE = { memory_menu = function(pl) opened = pl end }
+local menu_user = player(23, { bag = { [861010] = 2 } })
+local stopped = ITEMS["861010:2"](2, menu_user) == false
+check("stone_use_opens_the_menu", stopped and opened == menu_user and menu_user._bag[861010] == 2)
+RUSTWRATH_STONE_COMBINE = nil
+check("stone_use_unlocks_without_the_menu", ITEMS["861010:2"](2, menu_user) == false
+    and menu_user._bag[861010] == 1 and C.slots(menu_user).count == 3)
+
 C.select(fresh, 9)
 local clamped = C.slots(fresh).selected
 C.select(fresh, 2)

@@ -186,7 +186,7 @@ fn fire_run(vm: &mut RunVm, reads: &mut RunReads, run: Run, touch: Option<TradeT
         notice,
         signals,
         unlocks,
-        bags,
+        mut bags,
     } = run;
     let Some(notice) = notice else {
         vm.run(|script| {
@@ -198,6 +198,14 @@ fn fire_run(vm: &mut RunVm, reads: &mut RunReads, run: Run, touch: Option<TradeT
         });
         return;
     };
+    if let Some(inventory) = reads.inventory.as_deref() {
+        let objects = &reads.trade.objects;
+        bags.extend(crate::item_watch::wrath_bank_event(
+            &notice,
+            inventory,
+            &|guid| objects.object(guid)?.item_contained(),
+        ));
+    }
     let rebuild = rebuild_at(&notice);
     vm.run(|script| {
         let Some(script) = script else {
@@ -379,7 +387,7 @@ fn fire_unlocks(script: &mut UiScript, unlocks: Vec<Unlock>) {
 
 /// A run's bag events, each with its number (`"%d"`, `0x835154`).
 fn fire_bags(script: &mut UiScript, bags: &[BagEvent]) {
-    use benilla_ui::script::ScriptValue;
+    use benilla_ui::script::{ScriptValue, UiTarget};
     for &event in bags {
         match event {
             BagEvent::Raise(Some(n)) | BagEvent::Update(n) => {
@@ -388,19 +396,34 @@ fn fire_bags(script: &mut UiScript, bags: &[BagEvent]) {
             // The usable refresh alone, the action feed's ([`ItemLane::bag_raises`]).
             BagEvent::Raise(None) => {}
             BagEvent::Closed(n) => script.fire_event("BAG_CLOSED", vec![ScriptValue::Int(n)]),
-            BagEvent::BankSlots => script.fire_event("PLAYERBANKSLOTS_CHANGED", vec![]),
+            BagEvent::BankSlots(slot) => {
+                let args = match script.target() {
+                    UiTarget::Wrath335 => vec![ScriptValue::Int(slot)],
+                    UiTarget::Vanilla112 => vec![],
+                };
+                script.fire_event("PLAYERBANKSLOTS_CHANGED", args);
+            }
             BagEvent::Open(n) => script.fire_event("BAG_OPEN", vec![ScriptValue::Int(n)]),
         }
     }
 }
 
-/// A run's unit signals, as the field notices fire theirs.
+/// A run's unit signals, as the field notices fire theirs. 1.12's `PLAYERBANKSLOTS_CHANGED` with
+/// `"player"` is not one of 3.3.5's, whose bank compares the argument with a number and raises: it
+/// hears the slot's number from [`crate::item_watch::wrath_bank_event`].
 fn fire_signals(
     script: &mut UiScript,
     sink: &mut crate::ui_action::MessageSink,
     signals: Vec<FieldNotice>,
 ) {
+    let wrath = script.target() == benilla_ui::script::UiTarget::Wrath335;
+    let donor_bank = FieldNotice::Player {
+        id: crate::field_watch::id::PLAYERBANKSLOTS_CHANGED,
+    };
     for signal in signals {
+        if wrath && signal == donor_bank {
+            continue;
+        }
         crate::ui_unit::field_events::fire(script, sink, signal);
     }
 }
@@ -408,6 +431,29 @@ fn fire_signals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The 3.3.5 bank repaints the one slot the event names (`BankFrame.lua:166-172`) and raises
+    /// on a missing number; 1.12's repaints each slot on the bare event.
+    #[test]
+    fn the_bank_event_names_its_slot_in_wrath_alone() {
+        use benilla_ui::script::UiTarget;
+        for (target, heard) in [(UiTarget::Wrath335, "3"), (UiTarget::Vanilla112, "nil")] {
+            let mut s = UiScript::with_target(target).unwrap();
+            s.run(
+                "HEARD = {} local f = CreateFrame('Frame') \
+                 f:RegisterEvent('PLAYERBANKSLOTS_CHANGED') \
+                 f:SetScript('OnEvent', function(self, event, slot) \
+                     table.insert(HEARD, tostring(slot or arg1)) end)",
+            )
+            .unwrap();
+            fire_bags(&mut s, &[BagEvent::BankSlots(3)]);
+            assert_eq!(
+                s.eval::<String>("return table.concat(HEARD, ',')").unwrap(),
+                heard,
+                "{target:?}"
+            );
+        }
+    }
 
     /// A run readied while no in-game interface is up is dropped by the frame, unfired, so the
     /// interface that comes up later never hears it.
