@@ -2150,7 +2150,7 @@ local STONE_SELL_PRICE = 0              -- no stone sells (extraction is free: a
 local MENU_ID, NPC_TEXT = 920720, 1
 local EV_LOGOUT, EV_ITEM_ON_USE, EV_GOSSIP_SELECT = 4, 2, 2
 local SLOT_MAIN, SLOT_OFF = 15, 16
-local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE = 1, 2, 3, 4, 5
+local S_HAND, S_OPTION, S_CONFIRM, S_CANCEL, S_PAGE, S_COMBINE = 1, 2, 3, 4, 5, 6
 -- AzerothCore asserts on more than 32 gossip items (GOSSIP_MAX_MENU_ITEMS); the client scrolls any
 -- number. A page leaves room for its "More" and "Cancel" items.
 local OPTION_PAGE = 30
@@ -2200,13 +2200,17 @@ local function find_stone(player, p)
     return found
 end
 
-local function show_hands(player)
+local function show_hands(player, p)
     player:GossipClearMenu()
     for _, hand in ipairs({ { SLOT_MAIN, "Main hand" }, { SLOT_OFF, "Off hand" } }) do
         local item = hand_weapon(player, hand[1])
         if item then
             player:GossipMenuAddItem(3, string.format("%s: %s", hand[2], item:GetName()), S_HAND, hand[1])
         end
+    end
+    -- Spare common skill stones combine into a named one (rustwrath_stone_combine.lua).
+    if p.entry == COMMON_SKILL and type(RUSTWRATH_STONE_COMBINE) == "table" then
+        player:GossipMenuAddItem(3, RUSTWRATH_STONE_COMBINE.label(player, COMMON_SKILL), S_COMBINE, 0)
     end
     player:GossipMenuAddItem(0, "Close", S_CANCEL, 0)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
@@ -2272,7 +2276,7 @@ function W.open_stone(player, stone)
         end
     end
     PENDING[player:GetGUIDLow()] = p
-    show_hands(player)
+    show_hands(player, p)
 end
 
 local function confirm(player, p)
@@ -2319,7 +2323,14 @@ function W.stone_select(player, sender, intid)
         player:GossipComplete()
         return
     end
-    if sender == S_HAND then
+    if sender == S_COMBINE then
+        PENDING[low] = nil
+        if p.entry == COMMON_SKILL and type(RUSTWRATH_STONE_COMBINE) == "table" then
+            RUSTWRATH_STONE_COMBINE.open(player, COMMON_SKILL)
+        else
+            player:GossipComplete()
+        end
+    elseif sender == S_HAND then
         -- Only the two hands: a forged intid could name any bag slot.
         local weapon, group
         if intid == SLOT_MAIN or intid == SLOT_OFF then weapon, group = hand_weapon(player, intid) end

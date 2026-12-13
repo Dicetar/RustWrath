@@ -20,6 +20,10 @@ The Moveset Stone (item 861000, made and loaded live through the rw_native bridg
 uses up one stone. It drops from elite and promoted creatures and is sold by the weapon merchants
 (every spawned weapon merchant: `creature.zoneId` is unset in this DB, so no city filter).
 
+The Greater Moveset Stone (item 861001) comes only from combining five Moveset Stones
+(rustwrath_stone_combine.lua). Its type list is every type, whatever the weapon's group; the
+weapon keeps its group, so its skill stays valid. Weapons only, no held off-hand items.
+
 The client gets `RWROW weapon_traits <guid> moveset=<key> moves=<slot>:<move>,...` (and any field
 another script adds through `rw_weapon_traits_extra_fields`) at login for everything the player
 holds, on a roll, an equip and a stone change.
@@ -42,7 +46,10 @@ local STONE_DISPLAY = 6851 -- a rough grey gem
 local STONE_SPELL = 18282 -- stock "Dummy Spell": gives the item a use; the script stops the cast
 local STONE_PRICE = 500000 -- 50 gold at a vendor
 -- Not sellable: elites drop it (all dungeon trash is elite), and a sell price would make it a gold farm.
-local STONE_TEXT = "Changes how a wielded weapon swings, and which moves it uses."
+local STONE_TEXT = "Changes how a wielded weapon swings, and which moves it uses. Five combine into a Greater Moveset Stone."
+local GREATER = 861001 -- "Greater Moveset Stone"
+local GREATER_DISPLAY = 37755 -- a Nexus Crystal
+local GREATER_TEXT = "Gives a wielded weapon any moveset, even one of another kind of weapon."
 local MENU_ID = 920710
 local NPC_TEXT = 1
 
@@ -193,6 +200,13 @@ function M.pool(group, name)
     end
     return out
 end
+
+-- Every type, by shown name: what a Greater Moveset Stone offers.
+M.ALL = {}
+for key in pairs(M.NAMES) do
+    M.ALL[#M.ALL + 1] = key
+end
+table.sort(M.ALL, function(a, b) return M.NAMES[a] < M.NAMES[b] end)
 
 -- The type for an item, and whether it is random (ORIGIN_RANDOM) or fixed by the item.
 function M.pick_type(group, name, delay, entry, quality, crafted, random)
@@ -493,9 +507,10 @@ end
 
 -- The stone ------------------------------------------------------------------------------------
 
-local PENDING = {} -- player guid -> { hand, item_guid, group, name, staff, moveset, picks }
+local PENDING = {} -- player guid -> { hand, item_guid, group, name, staff, moveset, picks, greater }
+local GREATER_OPEN = {} -- player guid -> true while the open menu is a Greater Moveset Stone's
 
-local S_HAND, S_TYPE, S_SLOTS, S_SLOT, S_MOVE, S_CONFIRM, S_CANCEL = 1, 2, 3, 4, 5, 6, 7
+local S_HAND, S_TYPE, S_SLOTS, S_SLOT, S_MOVE, S_CONFIRM, S_CANCEL, S_COMBINE = 1, 2, 3, 4, 5, 6, 7, 8
 
 local function hand_item(player, hand)
     return player:GetItemByPos(255, hand)
@@ -505,12 +520,23 @@ local function say(player, text)
     player:SendBroadcastMessage("|cffd0a060Moveset Stone:|r " .. text)
 end
 
-local function show_hands(player)
+-- The types the open stone offers this weapon.
+local function offered(p)
+    return p.greater and M.ALL or M.pool(p.group, p.name)
+end
+
+-- Whether a stone may change this item: a Greater one takes weapons only.
+local function takes(item, greater)
+    local group = M.group(item)
+    return group ~= nil and not (greater and group == "held-offhand")
+end
+
+local function show_hands(player, greater)
     player:GossipClearMenu()
     local any = false
     for _, hand in ipairs({ { SLOT_MAIN, "Main hand" }, { SLOT_OFF, "Off hand" } }) do
         local item = hand_item(player, hand[1])
-        local row = item and M.group(item) and M.ensure(player, item, false)
+        local row = item and takes(item, greater) and M.ensure(player, item, false)
         if row and row.moveset ~= "" then
             any = true
             player:GossipMenuAddItem(3, string.format("%s: %s (%s)", hand[2], item:GetName(),
@@ -519,8 +545,14 @@ local function show_hands(player)
     end
     if not any then
         say(player, "wield the weapon you want to change first.")
+    end
+    local combine = not greater and type(RUSTWRATH_STONE_COMBINE) == "table" and RUSTWRATH_STONE_COMBINE
+    if not any and not combine then
         player:GossipComplete()
         return
+    end
+    if combine then
+        player:GossipMenuAddItem(3, combine.label(player, STONE), S_COMBINE, 0)
     end
     player:GossipMenuAddItem(0, "Close", S_CANCEL, 0)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
@@ -528,7 +560,7 @@ end
 
 local function show_types(player, p)
     player:GossipClearMenu()
-    for i, key in ipairs(M.pool(p.group, p.name)) do
+    for i, key in ipairs(offered(p)) do
         player:GossipMenuAddItem(3, (key == p.moveset and "> " or "") .. M.NAMES[key], S_TYPE, i)
     end
     player:GossipMenuAddItem(0, "Cancel", S_CANCEL, 0)
@@ -544,7 +576,8 @@ local function show_slots(player, p)
             player:GossipMenuAddItem(4, string.format("%s: %s", slot[2], MOVE_NAMES[move] or move), S_SLOT, i)
         end
     end
-    player:GossipMenuAddItem(6, "Confirm (uses one Moveset Stone)", S_CONFIRM, 0)
+    player:GossipMenuAddItem(6, string.format("Confirm (uses one %sMoveset Stone)", p.greater and "Greater " or ""),
+        S_CONFIRM, 0)
     player:GossipMenuAddItem(0, "Cancel", S_CANCEL, 0)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
 end
@@ -561,9 +594,11 @@ local function show_moves(player, p, slot_index)
     player:GossipSendMenu(NPC_TEXT, player, MENU_ID)
 end
 
-function M.open(player)
+-- `greater`: opened by a Greater Moveset Stone.
+function M.open(player, greater)
     PENDING[player:GetGUIDLow()] = nil
-    show_hands(player)
+    GREATER_OPEN[player:GetGUIDLow()] = greater and true or nil
+    show_hands(player, greater)
 end
 
 local function confirm(player, p)
@@ -572,8 +607,9 @@ local function confirm(player, p)
         say(player, "the weapon is no longer in that hand; nothing changed.")
         return
     end
-    if not player:HasItem(STONE, 1) then
-        say(player, "you have no Moveset Stone.")
+    local stone = p.greater and GREATER or STONE
+    if not player:HasItem(stone, 1) then
+        say(player, string.format("you have no %sMoveset Stone.", p.greater and "Greater " or ""))
         return
     end
     local row = M.ensure(player, item, false)
@@ -584,7 +620,7 @@ local function confirm(player, p)
         say(player, "you changed nothing; the stone is kept.")
         return
     end
-    player:RemoveItem(STONE, 1)
+    player:RemoveItem(stone, 1)
     row.moveset = p.moveset
     row.moves = M.format_moves(p.picks)
     row.origin = ORIGIN_STONE
@@ -604,9 +640,19 @@ function M.select(player, sender, intid)
         player:GossipComplete()
         return
     end
+    if sender == S_COMBINE then
+        PENDING[pguid] = nil
+        if type(RUSTWRATH_STONE_COMBINE) == "table" then
+            RUSTWRATH_STONE_COMBINE.open(player, STONE)
+        else
+            player:GossipComplete()
+        end
+        return
+    end
     if sender == S_HAND then
-        local item = hand_item(player, intid)
-        local row = item and M.ensure(player, item, false)
+        local greater = GREATER_OPEN[pguid]
+        local item = (intid == SLOT_MAIN or intid == SLOT_OFF) and hand_item(player, intid) or nil
+        local row = item and takes(item, greater) and M.ensure(player, item, false)
         if not row or row.moveset == "" then
             say(player, "there is no weapon in that hand.")
             player:GossipComplete()
@@ -615,7 +661,7 @@ function M.select(player, sender, intid)
         p = {
             hand = intid, item_guid = item:GetGUIDLow(), group = M.group(item), name = item:GetName(),
             staff = item:GetClass() == ITEM_CLASS_WEAPON and item:GetSubClass() == STAFF,
-            moveset = row.moveset, picks = M.parse_moves(row.moves),
+            moveset = row.moveset, picks = M.parse_moves(row.moves), greater = greater,
         }
         PENDING[pguid] = p
         show_slots(player, p)
@@ -632,7 +678,7 @@ function M.select(player, sender, intid)
             show_slots(player, p)
         end
     elseif sender == S_TYPE then
-        local key = M.pool(p.group, p.name)[intid]
+        local key = offered(p)[intid]
         if key and key ~= p.moveset then
             p.moveset = key
             p.picks = {}
@@ -688,6 +734,30 @@ local function ensure_stone()
         return nil, "the rw_native bridge is not loaded"
     end
     local ok, why = rw_native_apply("item_template", STONE)
+    if not ok then
+        return nil, tostring(why)
+    end
+    return true
+end
+
+-- The Greater Moveset Stone: no vendor, no drop, no price.
+local function ensure_greater()
+    if not WorldDBQuery("SELECT 1 FROM `item_template` WHERE `entry` = " .. GREATER) then
+        WorldDBQuery(string.format("INSERT INTO `item_template` (`entry`, `class`, `subclass`,"
+            .. " `SoundOverrideSubclass`, `name`, `displayid`, `Quality`, `BuyCount`, `BuyPrice`, `SellPrice`,"
+            .. " `InventoryType`, `AllowableClass`, `AllowableRace`, `ItemLevel`, `maxcount`, `stackable`,"
+            .. " `bonding`, `description`, `Material`, `spellid_1`, `spelltrigger_1`, `spellcharges_1`,"
+            .. " `spellcooldown_1`, `spellcategory_1`, `spellcategorycooldown_1`)"
+            .. " VALUES (%d, 0, 8, -1, 'Greater Moveset Stone', %d, 4, 1, 0, 0, 0, -1, -1, 1, 0, 20, 0,"
+            .. " '%s', 4, %d, 0, 0, -1, 0, -1)", GREATER, GREATER_DISPLAY, GREATER_TEXT, STONE_SPELL))
+    end
+    if GetItemTemplate(GREATER) then
+        return true
+    end
+    if type(rw_native_apply) ~= "function" then
+        return nil, "the rw_native bridge is not loaded"
+    end
+    local ok, why = rw_native_apply("item_template", GREATER)
     if not ok then
         return nil, tostring(why)
     end
@@ -754,6 +824,7 @@ function rw_weapon_traits_send(player, item)
 end
 
 M.STONE = STONE
+M.GREATER = GREATER
 M.MENU_ID = MENU_ID
 RUSTWRATH_WEAPON_MOVESETS = M
 
@@ -771,7 +842,10 @@ end
 
 ensure_table()
 RegisterPlayerEvent(EV.LOGIN, guarded("login", function(_, player) M.login(player) end))
-RegisterPlayerEvent(EV.LOGOUT, function(_, player) PENDING[player:GetGUIDLow()] = nil end)
+RegisterPlayerEvent(EV.LOGOUT, function(_, player)
+    PENDING[player:GetGUIDLow()] = nil
+    GREATER_OPEN[player:GetGUIDLow()] = nil
+end)
 RegisterPlayerEvent(EV.LOOT_ITEM, guarded("loot", function(_, player, item) ensure_and_send(player, item, false) end))
 RegisterPlayerEvent(EV.CREATE_ITEM, guarded("create", function(_, player, item) on_create(player, item) end))
 RegisterPlayerEvent(EV.STORE_NEW_ITEM, guarded("store", function(_, player, item) on_store(player, item) end))
@@ -798,13 +872,22 @@ local function start_stone()
         log("loaded without the stone: " .. tostring(stone_why))
         return
     end
-    RegisterItemEvent(STONE, EV.ITEM_ON_USE, function(_, player)
-        local ok, err = pcall(M.open, player)
-        if not ok then
-            log("menu failed: " .. tostring(err))
-        end
-        return false -- no cast: the spell only makes the item usable
-    end)
+    local function on_use(entry, greater)
+        RegisterItemEvent(entry, EV.ITEM_ON_USE, function(_, player)
+            local ok, err = pcall(M.open, player, greater)
+            if not ok then
+                log("menu failed: " .. tostring(err))
+            end
+            return false -- no cast: the spell only makes the item usable
+        end)
+    end
+    on_use(STONE, false)
+    local greater_ok, greater_why = ensure_greater()
+    if greater_ok then
+        on_use(GREATER, true)
+    else
+        log("loaded without the greater stone: " .. tostring(greater_why))
+    end
     log(string.format("loaded; the stone is sold by %d weapon merchants", stock_vendors()))
 end
 

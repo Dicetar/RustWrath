@@ -1,6 +1,6 @@
 # Greater stones: a use for spare Moveset, Common Skill and Memory Stones
 
-Design, 2026-12-13. Status: waiting for the owner's approval.
+Design, 2026-12-13. Approved by the owner ("Yes, build it") and built the same day.
 
 ## Intent
 
