@@ -1183,8 +1183,7 @@ dependencies = [
 [[package]]
 name = "bevy_ecs"
 version = "0.18.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9cf7a3ee41342dd7b5a5d82e200d0e8efb933169247fce853b4ad633d51e87d"
+source = "git+https://github.com/Dicetar/RustWrath?rev=23f4809997d085e0678ffb3667e977758eb2accb#23f4809997d085e0678ffb3667e977758eb2accb"
 dependencies = [
  "arrayvec",
  "bevy_ecs_macros",
@@ -1549,6 +1548,8 @@ dependencies = [
 [[package]]
 name = "bevy_light"
 version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d9d2ac64390a9baacb3c0fa0f5456ac1553959d5a387874c102a09aab8b92cc"
 dependencies = [
  "bevy_app",
  "bevy_asset",

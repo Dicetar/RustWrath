@@ -48,9 +48,11 @@ alsa = { path = "third_party/alsa-0.9" }
 # parry3d 0.26.1, patched so the binned BVH builder clamps a subnormal/zero-range bin index
 # instead of panicking on a valid nearly-flat terrain cluster (`third_party/parry3d/BENILLA.md`).
 parry3d = { path = "third_party/parry3d" }
-# bevy_light 0.18.1, patched to keep one query between frames instead of building it each frame
-# (`third_party/bevy_light/BENILLA.md`).
-bevy_light = { path = "third_party/bevy_light" }
+# bevy_ecs 0.18.1, patched so queries can leave out archetypes no entity is in; a long session made
+# over ten thousand (`third_party/bevy_ecs/BENILLA.md`). Taken from this repository at a commit that
+# holds the folder, not by path: sccache keys a path crate on its checkout, so every worktree would
+# compile all of Bevy again. After a change there, push it and move `rev`.
+bevy_ecs = { git = "https://github.com/Dicetar/RustWrath", rev = "23f4809997d085e0678ffb3667e977758eb2accb" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 [profile.dev.package."*"]
