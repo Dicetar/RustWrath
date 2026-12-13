@@ -527,6 +527,15 @@ pub fn grounded_y(seat_y: f32, floor: Option<f32>, water_floor: Option<f32>, hov
     y
 }
 
+/// Whether a walker `distance2` (yards squared) from the player, `gone2` past its last swept step,
+/// waits before it sweeps again. By ground covered, not by frames, so the height error stays a few
+/// centimetres at any frame rate.
+fn coarse_step(distance2: f32, gone2: f32) -> bool {
+    const NEAR: f32 = 30.0;
+    const STRIDE: f32 = 0.2;
+    distance2 > NEAR * NEAR && gone2 < STRIDE * STRIDE
+}
+
 /// Grounds every [`ground_derived`] body on benilla's world: the 1.12 client zeroes a ground
 /// spline's Δz and takes Z from the world trace, and an idle unit reads grounded too, by an
 /// untraced path. Every probe starts at the body, measured from the seat (the Z the unit's
@@ -558,7 +567,10 @@ pub(in crate::net) fn ground_clamp_creatures(
         Has<crate::net::Embodied>,
         Has<crate::net::RemoteMotion>,
     )>,
+    // `GlobalTransform`: the body query above writes `Transform`.
+    viewer: Query<&GlobalTransform, With<crate::net::SelfPlayer>>,
 ) {
+    let viewer = viewer.single().ok().map(GlobalTransform::translation);
     let cost = clamp_cost_enabled();
     let legacy = clamp_seat_disabled();
     let t0 = cost.then(std::time::Instant::now);
@@ -654,6 +666,20 @@ pub(in crate::net) fn ground_clamp_creatures(
             .as_deref()
             .filter(|c| path.is_some() && c.path == path)
             .map(|c| (c.xz, c.y_written));
+        // Deviation: a walker far from the player keeps its height until it has gone a little
+        // way, then sweeps the whole of it. The swept steps of a crowded zone's walkers were 4 %
+        // of the main thread. The memo stays at the last sweep, so no ground goes untested.
+        if let (Some((pxz, py)), Some(viewer)) = (continuing, viewer) {
+            let on_ground = clamped.as_deref().is_some_and(|c| c.hit);
+            let gone = Vec2::from(xz).distance_squared(Vec2::from(pxz));
+            if on_ground && coarse_step(t.translation.distance_squared(viewer), gone) {
+                held += 1;
+                if t.translation.y != py {
+                    t.translation.y = py;
+                }
+                continue;
+            }
+        }
         cast += 1;
         let (y, hit_ground) = if let Some((pxz, py)) = continuing {
             swept += 1;
@@ -1186,6 +1212,16 @@ mod under_floor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_far_walker_waits_and_only_for_a_short_way() {
+        assert!(coarse_step(50.0 * 50.0, 0.1 * 0.1));
+        assert!(!coarse_step(50.0 * 50.0, 0.3 * 0.3), "went far enough");
+        assert!(
+            !coarse_step(10.0 * 10.0, 0.0),
+            "near the player, every frame"
+        );
+    }
 
     /// A spline `frac` of the way through its ride: 10 s duration, started `frac·10 s` ago.
     fn spline_at(points: Vec<[f32; 3]>, grounded: bool, frac: f32) -> (Spline, Instant) {

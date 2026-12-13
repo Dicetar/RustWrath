@@ -659,6 +659,15 @@ impl CastEvent {
     pub fn triggered(&self) -> bool {
         self.cast_flags & 0x1 != 0
     }
+
+    /// The mark of an edge this client draws itself ([`crate::souls::bolts::spell_bolt_edge`]), in
+    /// `cast_flags`: the wire sets those on a GO alone.
+    pub(crate) const DRAWN_HERE: u16 = 0x8000;
+
+    /// Whether this client drew the edge itself: a look, not a cast the server runs.
+    pub fn drawn_here(&self) -> bool {
+        !matches!(self.kind, CastEventKind::Go) && self.cast_flags & Self::DRAWN_HERE != 0
+    }
 }
 
 /// A cast lifecycle edge on a streamed unit, off the wire.
