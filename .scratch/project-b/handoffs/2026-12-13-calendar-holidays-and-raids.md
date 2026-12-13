@@ -1,7 +1,7 @@
 # Calendar: holidays, raid lockouts and raid resets
 
-Status: source complete, on its way to main; nothing checked in game
-Verification: not run locally (no Cargo by agents); CI pending
+Status: on main as c1966d43f; nothing checked in game
+Verification: CI run 49165566318 (a7969d213) passed, with the eight new tests; clippy and binary tests not run
 Owner: Claude (calendar editing session), 2026-12-13
 Branch: feat/calendar-edit
 Issue: none (left over from 2026-12-13-calendar-event-editing.md)

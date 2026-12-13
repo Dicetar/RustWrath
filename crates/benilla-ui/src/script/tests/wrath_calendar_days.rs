@@ -114,7 +114,7 @@ fn a_yearly_holiday_fills_its_days_from_start_to_end() {
 
 #[test]
 fn january_still_shows_the_holiday_december_began() {
-    let mut s = calendar(CalendarDays {
+    let s = calendar(CalendarDays {
         holidays: vec![holiday(141, "Winter Veil", date(0, 12, 15, 6), &[432])],
         ..Default::default()
     });
@@ -147,7 +147,7 @@ fn a_weekly_holiday_comes_each_week_and_a_looping_one_after_its_stages() {
     // The second stage alone is shown.
     let mut faire = holiday(374, "Faire", date(2026, 11, 8, 0), &[48, 168]);
     faire.sides = [0, 3, 0, 0, 0, 0, 0, 0, 0, 0];
-    let mut s = calendar(CalendarDays {
+    let s = calendar(CalendarDays {
         holidays: vec![fishing, valley, faire],
         ..Default::default()
     });
