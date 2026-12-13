@@ -147,5 +147,6 @@ Still open:
   values are bare hashes: which are men and which are women is unknown, so none is baked. Only the
   roars are lost (`c100008300`, 22 cues): the attack grunt `c100008600` is empty for all 81 voices.
   Gravitas's `c103463100` is in none of the banks read.
-- Check 8, the effects engine's gaps (emitter 2202, proxies, node motions 106/120/83, distortion).
+- Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch), unseen in
+  game; distortion and radial blur (44 Ashes) are still not drawn.
 - The other poses of Wild Strikes' and the stances' finishers, Stamp's own first half, Raptor's dodge.
