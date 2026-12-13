@@ -504,7 +504,9 @@ pub(crate) fn feed(
         }
 
         let (joined, queued, lfg_joined, no_partial_clear, achievements, queued_dungeons, comment) =
-            if let Some(party) = &world.lfg_update_party {
+            // One server state in the reference, so a party queue that ended never hides the
+            // player's own.
+            if let Some(party) = world.lfg_update_party.as_ref().filter(|p| p.joined) {
                 (
                     party.joined,
                     party.queued.unwrap_or(false),
