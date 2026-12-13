@@ -432,7 +432,7 @@ fn the_options_window_replaces_the_stock_one() {
 
     // Our own Sound page: rows that read the sound CVars themselves.
     assert!(
-        s.eval::<bool>("return RustWrathOptions_Show(SOUNDOPTIONS_MENU or 'Sound')")
+        s.eval::<bool>("return RustWrathOptions_Show(SOUND_LABEL or 'Sound')")
             .unwrap(),
         "Sound opens"
     );
