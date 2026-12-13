@@ -19,9 +19,15 @@ Restart needed for: new files/modules, the lane plugin, `ErFxFrame` param in `dr
 Hot afterwards: all of engine.rs/fxr.rs, the WGSL (re-synced by hash), `[live]` keys
 `er_fxr` (on/off), `er_fxr_exposure`, `er_fxr_bloom`, `er_fxr_bloom_threshold`, `er_fxr_white`, `er_fxr_soft`.
 
-## Not verified
-- No Cargo build was run (owner rule); lane/engine/mod.rs edits are uncompiled. WGSL not naga-validated.
-- Nothing seen in game.
+## State (2026-12-13)
+- Compiled and run in the owner's client since 2026-12-12; Storm Blade seen in game once (before
+  its colours and trail were corrected).
+- Added since: node emitters (2202), proxies (2001, grown in place; the bake follows them), every
+  node motion but 46 (camera), node attachment (NodeAttributes slot 2: 0 left where it started,
+  1 parent, 3 place only), and the state machine: an effect ends by its own time condition, or is
+  told to end (external 0) and plays the config its nodes name for that state.
+- `followRotation` (actions 65, 105, 106, 122) is stored inverted: 0 follows. `turnInterval` is in
+  fiftieths of a second.
 
 ## Remaining
 1. Models 605/10015 are drawn (`fxr/m<id>.mesh`, the bind pose, 44 models) since 2026-12-12; left:
@@ -29,7 +35,8 @@ Hot afterwards: all of engine.rs/fxr.rs, the WGSL (re-synced by hash), `[live]` 
    emissive maps, real scene light (a flat `LIT` share stands in).
 2. Distortion 607/608 (needs scene-colour copy).
 3. GPU particle actions (10000-series) — skipped today.
-4. Proxy nodes 2001, NodeEmitter 2202, multi-config state switching (only config 0 runs).
+4. States chosen by an external other than 0 (effect 4080, by body or ground material) stay in the first.
+   Random turns of particles (64, 65, 84, 105) are not made; those of nodes are.
 5. ComponentHermite check against game footage; Hermite is approximated.
 6. Externals (modifier 38/39) default to 0; wire weapon/charge values.
 7. LOD nodes run child 0 only.
