@@ -659,6 +659,18 @@ fn in_hand(wielded: &Wielded, ranged_stance: bool) -> bool {
     }
 }
 
+/// Whether `event` is the server's word on a cast: refused or broken off, started, or gone. The
+/// edges this client draws itself are looks alone. Taken for a cast from the bar, the wand's glow
+/// ([`wand_glow`]) put that cast's motion in the place of the wand's own wind-up, and no shot left
+/// (owner, 2026-12-13: "wand shots is not working at all").
+fn servers_edge(event: &CastEvent) -> bool {
+    !event.drawn_here()
+        && matches!(
+            event.kind,
+            CastEventKind::Fail | CastEventKind::Start | CastEventKind::Go
+        )
+}
+
 /// The slots: read the server, cycle, cast, cancel on a roll, and hold or walk the body.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn cast_slots(
@@ -692,12 +704,7 @@ pub(super) fn cast_slots(
     // every frame): (unit, spell, the edge's kind, triggered).
     let edges: Vec<(Entity, u32, CastEventKind, bool)> = cast_events
         .read()
-        .filter(|event| {
-            matches!(
-                event.kind,
-                CastEventKind::Fail | CastEventKind::Start | CastEventKind::Go
-            )
-        })
+        .filter(|event| servers_edge(event))
         .map(|event| (event.entity, event.spell_id, event.kind, event.triggered()))
         .collect();
     let (self_guid, names, net) = ids;
@@ -1280,6 +1287,25 @@ mod tests {
         );
         assert_eq!(parse("WALKCAST\t1"), Some(Inbound::WalkCast(true)));
         assert_eq!(parse("WALKCAST\t0"), Some(Inbound::WalkCast(false)));
+    }
+
+    /// The glow of a wand's wind-up is no cast of the server's: read as one, it took the wind-up's
+    /// place and the wand never shot.
+    #[test]
+    fn the_wands_glow_is_no_cast() {
+        let mut world = World::new();
+        world.init_resource::<Messages<CastEvent>>();
+        let me = world.spawn_empty().id();
+        wand_glow(&mut world.commands(), me, 686);
+        wand_unglow(&mut world.commands(), me, false);
+        world.flush();
+        let drawn: Vec<CastEvent> = world
+            .resource_mut::<Messages<CastEvent>>()
+            .drain()
+            .collect();
+        let kinds: Vec<CastEventKind> = drawn.iter().map(|event| event.kind).collect();
+        assert_eq!(kinds, [CastEventKind::Start, CastEventKind::Fail]);
+        assert!(!drawn.iter().any(servers_edge));
     }
 
     #[test]
