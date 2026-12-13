@@ -1,9 +1,9 @@
 # The gem socketing window
 
-Status: written and reviewed; not compiled locally (no Cargo); nothing checked in game
-Verification: pending the landing push
+Status: done, landed on main as ceec54474; nothing checked in game
+Verification: CI 49160228851: compiles; tests pass (clippy was not part of that run)
 Owner: Claude (item socketing session), 2026-12-13
-Branch: feat/item-socketing
+Branch: feat/item-socketing, landed on main
 Issue: none (follows 2026-12-13-missing-stock-natives.md)
 Next: play the paths under "Try in game"
 Reference: wowdecomp-reference, pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a
