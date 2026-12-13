@@ -1,11 +1,11 @@
 # Quest data live on the running server
 
-Status: built and tested on a throwaway copy of the server; not yet loaded on BridgeLab
+Status: live on BridgeLab since 2026-12-14 00:21, no restart
 Verification: see "Checks"
 Owner: Claude (live quest data session), 2026-12-13
 Branch: none (worktree quest-live, pushed straight to main)
 Issue: none (owner request, 2026-12-13)
-Next: load rw_native_8 on BridgeLab with the owner's yes, then the live proof
+Next: see one changed quest text in the game client
 
 Design and limits: [live quest data](../../../docs/architecture/live-quest-data.md).
 
@@ -20,4 +20,9 @@ Design and limits: [live quest data](../../../docs/architecture/live-quest-data.
   old quest intact; two new quests added; a range of 202 quests in 813 ms; version 8 dropped into a
   server already running version 7.
 
-Not tested there: a real client receiving the pushed quest text.
+- BridgeLab, with the owner's yes: quest 8325's `SuggestedGroupNum` 0 -> 3 in the DB; memory still
+  said 0; after the apply 3; restored and applied, 0 again. Same address throughout, 375 and
+  390 ms per apply, server still up.
+
+Not tested: a real client showing the pushed quest text. The server sends it without an error.
+Installed with it: `rw_native.symbols`, made on the copy, so the load took under a second.

@@ -43,7 +43,7 @@ Live on BridgeLab since 2026-12-03 (version 5, worldserver pid 21868): the accep
 H01 finish note passed for H01-01, -03, -04, -05 and -06 and WM's H01-08 lane. Version 6 (same
 day, no restart) adds `item_template.refresh_all()`; first use doubled every stack size. Version 7
 (2026-12-05, no restart) adds `spellitemenchantment_dbc.set_required_level`; first use took the
-required level off the 46 T6/T7 enchants.
+required level off the 46 T6/T7 enchants. Version 8 (2026-12-14, no restart) adds `quest_template`.
 
 ## Symbol file
 
