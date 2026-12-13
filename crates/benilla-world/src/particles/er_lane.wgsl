@@ -8,7 +8,8 @@
 //
 // Vertex (`ErFxVertex`): pos, uv0 (main texture), uv1 (second layer), colour (linear HDR,
 // straight alpha), p0, p1 (material slots, the interpreter's to fill):
-//   p0.x  blend: 0 alpha (over), 1 additive; between mixes
+//   p0.x  blend: 0 alpha (over), 1 additive; between mixes. 2 and up is no particle but a warp of
+//         the scene behind it (`fs_warp_map`, which has its own slots)
 //   p0.y  soft-particle distance, metres (0: hard)
 //   p0.z  second layer's weight: 0 off, 1 multiplied into the first
 //   p0.w  alpha clip threshold (alphaFadeThreshold), 0..1
@@ -16,7 +17,8 @@
 //         alpha of their own (1, 2, 4 summed): their brightness is their mask
 //
 // Globals (`ErFxFrame::globals`): g0 = (exposure, bloom strength, bloom threshold, white point),
-// g1 = (soft default, alpha scale, unused, unused), g2, g3 free for interpreter use.
+// g1 = (soft default, alpha scale, how many draws at the end are warps, unused), g2 = (distortion
+// strength, blur strength, unused, unused), g3 free for interpreter use.
 
 struct Globals {
     clip_from_world: mat4x4<f32>,
@@ -110,7 +112,8 @@ fn fs_particle(in: VertexOut) -> @location(0) vec4<f32> {
 
     var c = in.color * texel;
     c.a = c.a * globals.g1.y;
-    if c.a <= in.p0.w {
+    // A warp (`fs_warp_map`) is no particle.
+    if c.a <= in.p0.w || in.p0.x > 1.5 {
         discard;
     }
     // What is left above the threshold is stretched over the whole range.
@@ -130,6 +133,63 @@ fn fs_particle(in: VertexOut) -> @location(0) vec4<f32> {
     // Premultiplied: the blend is One, OneMinusSrcAlpha; additive writes no coverage.
     let additive = clamp(in.p0.x, 0.0, 1.0);
     return vec4<f32>(max(c.rgb, vec3<f32>(0.0)) * a, a * (1.0 - additive));
+}
+
+// How a distortion (FXR 607) or a radial blur (608) moves the scene behind it, added into a buffer
+// `fs_warp` reads: rg a shift, ba the stretch to blur along, in screen uv. The slots of its vertex:
+//   uv0    the normal map's uv (kind 3: the shift's direction); uv1 the place in the quad, 0..1
+//   color  rgb the quad's middle in the world, a the strength
+//   p0     x the kind: 2 by the normal map, 3 a stir (one way, turning), 4 a twist, 5 a radial blur;
+//          y soft distance; z the shift in half quads (4: radians; 5: the share of the way to the
+//          middle)
+//   p1.w   as a particle's
+@fragment
+fn fs_warp_map(in: VertexOut) -> @location(0) vec4<f32> {
+    let kind = i32(round(in.p0.x));
+    let map = textureSample(tex0, samp, in.uv0);
+    let mask = layer(textureSample(tex0, samp, in.uv1), i32(round(in.p1.w)), 1);
+    let q = in.uv1 * 2.0 - 1.0;
+    let r = length(q);
+    // Pixels in half a quad, as it lies on the screen here.
+    let dx = length(vec2<f32>(dpdx(q.x), dpdy(q.x)));
+    let dy = length(vec2<f32>(dpdx(q.y), dpdy(q.y)));
+    let half_px = vec2<f32>(1.0) / max(vec2<f32>(dx, dy), vec2<f32>(1.0e-4));
+
+    let gap = scene_view_depth(in.clip) - in.view_depth;
+    if kind < 2 || gap < 0.0 || r >= 1.0 {
+        discard;
+    }
+    var soft = in.p0.y;
+    if soft <= 0.0 {
+        soft = globals.g1.x;
+    }
+    let near = select(1.0, clamp(gap / max(soft, 1.0e-4), 0.0, 1.0), soft > 0.0);
+    let a = clamp(in.color.a, 0.0, 1.0) * near;
+
+    if kind == 5 {
+        let centre = globals.clip_from_world * vec4<f32>(in.color.rgb, 1.0);
+        if centre.w <= 1.0e-3 {
+            discard;
+        }
+        let ndc = centre.xy / centre.w;
+        let middle = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        let here = in.clip.xy * globals.screen.zw;
+        return vec4<f32>(0.0, 0.0, (middle - here) * in.p0.z * a * mask.a * globals.g2.y);
+    }
+    // Only the ellipse inside the quad bends, and it lets go at its edge.
+    let hold = (1.0 - smoothstep(0.6, 1.0, r)) * a * globals.g2.x;
+    var shift = map.rg * 2.0 - vec2<f32>(1.0);
+    if kind == 3 {
+        shift = in.uv0;
+    }
+    shift *= in.p0.z * hold;
+    if kind == 4 {
+        let turn = in.p0.z * hold * (1.0 - r);
+        let s = sin(turn);
+        let k = cos(turn);
+        shift = vec2<f32>(q.x * k - q.y * s, q.x * s + q.y * k) - q;
+    }
+    return vec4<f32>(shift * half_px * globals.screen.zw, 0.0, 0.0);
 }
 
 #endif
@@ -202,6 +262,25 @@ fn fs_up(in: FullOut) -> @location(0) vec4<f32> {
     c += textureSample(post_src, post_samp, in.uv + texel * vec2<f32>(-1.0, 1.0)).rgb;
     c += textureSample(post_src, post_samp, in.uv + texel * vec2<f32>(1.0, 1.0)).rgb;
     return vec4<f32>(c / 16.0, 1.0);
+}
+
+// The world's frame moved and blurred as the warps say (`fs_warp_map`); outside them, as it was.
+@fragment
+fn fs_warp(in: FullOut) -> @location(0) vec4<f32> {
+    let warp = clamp(
+        textureSampleLevel(post_bloom, post_samp, in.uv, 0.0),
+        vec4<f32>(-0.15),
+        vec4<f32>(0.15),
+    );
+    let at = in.uv + warp.rg;
+    var c = textureSampleLevel(post_src, post_samp, at, 0.0);
+    if dot(warp.ba, warp.ba) > 1.0e-8 {
+        for (var i = 1; i < 12; i++) {
+            c += textureSampleLevel(post_src, post_samp, at + warp.ba * (f32(i) / 11.0), 0.0);
+        }
+        c = c / 12.0;
+    }
+    return c;
 }
 
 // The composite over the world's frame, which holds gamma-encoded colour until FFXGlow's combine

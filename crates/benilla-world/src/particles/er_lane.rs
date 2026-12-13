@@ -7,6 +7,9 @@
 //!   one behind the scene is not drawn (the pass has no depth attachment; it reads the depth).
 //! - Bloom: the bright part of the buffer is downsampled through [`BLOOM_LEVELS`] halvings and
 //!   added back up.
+//! - Warps: distortions and radial blurs do not draw; they move the scene behind them. The last
+//!   `g1.z` draws go into a buffer of shifts, and the world's frame is drawn again through it,
+//!   before the composite.
 //! - Composite: the buffer and its bloom are tone mapped (exposure, a white point) and laid over
 //!   the world's frame, which holds gamma-encoded colour until FFXGlow's combine
 //!   ([`crate::ffx_glow`]) decodes it. It runs after the main transparent pass.
@@ -90,7 +93,7 @@ pub const BLOOM_LEVELS: usize = 5;
 
 /// The lane's shader text. Its body is patchable: a patch with new text re-inserts the shader
 /// ([`sync_shader`]). A change to the text alone needs an edit here for `dx` to rebuild this crate:
-/// text revision 2.
+/// text revision 3.
 pub fn shader_source() -> &'static str {
     include_str!("er_lane.wgsl")
 }
@@ -247,6 +250,26 @@ fn particle_descriptor(
         },
         ..default()
     }
+}
+
+/// The particles' pipeline writing shifts instead, each added to the others'.
+fn warp_descriptor(
+    layout: &BindGroupLayoutDescriptor,
+    textures: &BindGroupLayoutDescriptor,
+    multisampled: bool,
+) -> RenderPipelineDescriptor {
+    let mut out = particle_descriptor(layout, textures, multisampled);
+    out.label = Some("er_fx_warps".into());
+    if let Some(fragment) = out.fragment.as_mut() {
+        fragment.entry_point = Some("fs_warp_map".into());
+        for target in fragment.targets.iter_mut().flatten() {
+            target.blend = Some(BlendState {
+                color: add(BlendFactor::One, BlendFactor::One),
+                alpha: add(BlendFactor::One, BlendFactor::One),
+            });
+        }
+    }
+    out
 }
 
 fn post_descriptor(
@@ -461,7 +484,9 @@ fn prepare_views(
     for (entity, main, target, msaa) in &views {
         let ours = !render.frame.draws.is_empty() && render.frame.cam == Some(main.id());
         if !ours {
-            commands.entity(entity).remove::<ErFxViewTextures>();
+            commands
+                .entity(entity)
+                .remove::<(ErFxViewTextures, ErFxWarp)>();
             continue;
         }
         let size = target.main_texture().size();
@@ -519,6 +544,44 @@ fn prepare_views(
                 Some(premultiplied()),
             ))
         });
+        if warps(&render.frame) > 0 {
+            let map = tex("er_fx_warp", size.width, size.height);
+            // The pipelines are kept beside the multisampled ones, under keys no sample count has.
+            const WRITE: u32 = 1 << 16;
+            const APPLY: u32 = 1 << 17;
+            let layout = if multisampled {
+                pipelines.particle_layout_ms.clone()
+            } else {
+                pipelines.particle_layout.clone()
+            };
+            let images = pipelines.texture_layout.clone();
+            let write = *pipelines
+                .particle_ms
+                .entry(WRITE | samples)
+                .or_insert_with(|| {
+                    pipeline_cache.queue_render_pipeline(warp_descriptor(
+                        &layout,
+                        &images,
+                        multisampled,
+                    ))
+                });
+            let post = pipelines.post_layout.clone();
+            let hdr = u32::from(format == ViewTarget::TEXTURE_FORMAT_HDR);
+            let apply = *pipelines.particle_ms.entry(APPLY | hdr).or_insert_with(|| {
+                pipeline_cache.queue_render_pipeline(post_descriptor(
+                    &post,
+                    "er_fx_warp",
+                    "fs_warp",
+                    format,
+                    None,
+                ))
+            });
+            commands
+                .entity(entity)
+                .insert(ErFxWarp { map, write, apply });
+        } else {
+            commands.entity(entity).remove::<ErFxWarp>();
+        }
         commands.entity(entity).insert(ErFxViewTextures {
             acc,
             mips,
@@ -527,6 +590,19 @@ fn prepare_views(
             multisampled,
         });
     }
+}
+
+/// A view's warp this frame: the buffer of shifts and the two pipelines, when something warps.
+#[derive(Component)]
+struct ErFxWarp {
+    map: CachedTexture,
+    write: CachedRenderPipelineId,
+    apply: CachedRenderPipelineId,
+}
+
+/// How many of the frame's draws, at its end, are warps (`g1.z`).
+fn warps(frame: &ErFxFrame) -> usize {
+    (frame.globals[6].max(0.0) as usize).min(frame.draws.len())
 }
 
 #[derive(Default)]
@@ -538,13 +614,14 @@ impl ViewNode for ErFxNode {
         &'static ViewDepthTexture,
         &'static ExtractedView,
         &'static ErFxViewTextures,
+        Option<&'static ErFxWarp>,
     );
 
     fn run<'w>(
         &self,
         _graph: &mut RenderGraphContext,
         render_context: &mut RenderContext<'w>,
-        (target, depth, view, textures): QueryItem<'w, '_, Self::ViewQuery>,
+        (target, depth, view, textures, warp): QueryItem<'w, '_, Self::ViewQuery>,
         world: &'w World,
     ) -> Result<(), NodeRunError> {
         let render = world.resource::<ErFxRender>();
@@ -605,7 +682,9 @@ impl ViewNode for ErFxNode {
             images.get(id).map(|image| &image.texture_view)
         };
         let mut binds = Vec::with_capacity(render.frame.draws.len());
-        for draw in &render.frame.draws {
+        let mut warp_binds = Vec::new();
+        let first_warp = render.frame.draws.len() - warps(&render.frame);
+        for (i, draw) in render.frame.draws.iter().enumerate() {
             let (Some(t0), Some(t1), Some(t2)) = (
                 view_of(draw.textures[0]),
                 view_of(draw.textures[1]).or(Some(&pipelines.white)),
@@ -613,7 +692,12 @@ impl ViewNode for ErFxNode {
             ) else {
                 continue;
             };
-            binds.push((
+            let into = if i < first_warp {
+                &mut binds
+            } else {
+                &mut warp_binds
+            };
+            into.push((
                 draw,
                 device.create_bind_group(
                     "er_fx_textures",
@@ -648,6 +732,43 @@ impl ViewNode for ErFxNode {
             pass.set_vertex_buffer(0, *vertices.slice(..));
             pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
             for (draw, bind) in &binds {
+                pass.set_bind_group(1, bind, &[]);
+                pass.draw_indexed(draw.first..draw.first + draw.count, 0, 0..1);
+            }
+        }
+
+        // The warps into their buffer of shifts, when their pipelines are ready.
+        let warp = warp.filter(|_| !warp_binds.is_empty()).and_then(|w| {
+            Some((
+                w,
+                cache.get_render_pipeline(w.write)?,
+                cache.get_render_pipeline(w.apply)?,
+            ))
+        });
+        if let Some((warp, write, _)) = warp {
+            let mut pass =
+                render_context
+                    .command_encoder()
+                    .begin_render_pass(&RenderPassDescriptor {
+                        label: Some("er_fx_warps"),
+                        color_attachments: &[Some(RenderPassColorAttachment {
+                            view: &warp.map.default_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Operations {
+                                load: LoadOp::Clear(Default::default()),
+                                store: StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                    });
+            pass.set_pipeline(write);
+            pass.set_bind_group(0, &view_bind, &[]);
+            pass.set_vertex_buffer(0, *vertices.slice(..));
+            pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
+            for (draw, bind) in &warp_binds {
                 pass.set_bind_group(1, bind, &[]);
                 pass.draw_indexed(draw.first..draw.first + draw.count, 0, 0..1);
             }
@@ -721,7 +842,23 @@ impl ViewNode for ErFxNode {
             );
         }
 
-        // 3. The composite over the world's frame.
+        // 3. The world's frame through the warps, into the view's other main texture.
+        if let Some((warp, _, apply)) = warp {
+            let frame = target.post_process_write();
+            let bind = device.create_bind_group(
+                "er_fx_warp",
+                &post_layout,
+                &BindGroupEntries::sequential((
+                    frame.source,
+                    &pipelines.clamp_sampler,
+                    pipelines.globals.as_entire_binding(),
+                    &warp.map.default_view,
+                )),
+            );
+            full("er_fx_warp", apply, &bind, frame.destination, clear);
+        }
+
+        // 4. The composite over the world's frame.
         let composite_bind = device.create_bind_group(
             "er_fx_composite",
             &post_layout,

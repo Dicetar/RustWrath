@@ -137,6 +137,9 @@ const FXR_WHITE_KEY: &str = "er_fxr_white";
 const FXR_WHITE: f32 = 4.0;
 const FXR_SOFT_KEY: &str = "er_fxr_soft";
 const FXR_SOFT: f32 = 0.3;
+/// How strongly effects bend and blur the scene behind them (1 as they are read, 0 not at all).
+const FXR_DISTORTION_KEY: &str = "er_fxr_distortion";
+const FXR_BLUR_KEY: &str = "er_fxr_blur";
 /// `/erfx <clip | effect id | stop> [speed]` from the chat box (`benilla-app`'s chat input
 /// sets it), and the clip it plays ([`PreviewRun`]).
 const PREVIEW_ASK: &str = "souls.er_fx.preview_ask";
@@ -2044,6 +2047,8 @@ pub(super) fn draw(
         globals[2] = n(FXR_THRESHOLD_KEY, FXR_THRESHOLD);
         globals[3] = n(FXR_WHITE_KEY, FXR_WHITE);
         globals[4] = n(FXR_SOFT_KEY, FXR_SOFT) * YARDS_PER_METRE;
+        globals[8] = n(FXR_DISTORTION_KEY, 1.0);
+        globals[9] = n(FXR_BLUR_KEY, 1.0);
         engine::draw(&mut er_frame, cam, view, globals, t);
     }
     let (Some(tables), Ok((cam, view))) = (rt.tables.clone(), cam.single()) else {
