@@ -713,3 +713,40 @@ fn a_handler_an_addons_call_fires_runs_as_its_own_code() {
     assert_eq!(events(&s), ["ADDON_ACTION_FORBIDDEN:Walker"]);
     assert!(s.take_binding_input().is_empty());
 }
+
+/// `issecurevariable([table,] "variable")` (`0x00816DE0`): 1 and nil for the client's variable,
+/// nil and the addon's name for an addon's, in the globals or in a table. AceHook-3.0 calls it
+/// before every hook: without it Bartender4's micro menu module died in `SecureHook`, and the
+/// micro buttons stayed on the stock bar Bartender hides.
+#[test]
+fn issecurevariable_names_the_addon_that_set_a_function() {
+    let mut s = walker_on(UiTarget::Wrath335, AddonSecurity::Insecure);
+    s.run(
+        r##"
+        function UpdateMicroButtons() Updates = (Updates or 0) + 1 end
+        Owner = { client = UpdateMicroButtons, walker = Walker_Go }
+
+        local function is(want, name, ...)
+            local n, secure, taint = select("#", ...), ...
+            assert(n == 2, "two results")
+            assert(secure == want and taint == name, tostring(secure) .. " " .. tostring(taint))
+        end
+        is(1, nil, issecurevariable("UpdateMicroButtons"))
+        is(1, nil, issecurevariable("NoSuchVariable"))
+        is(1, nil, issecurevariable(Owner, "client"))
+        is(1, nil, issecurevariable(CreateFrame("Frame"), "Show"))
+        is(nil, "Walker", issecurevariable("Walker_Go"))
+        is(nil, "Walker", issecurevariable(Owner, "walker"))
+        assert(not pcall(issecurevariable))
+        assert(not pcall(issecurevariable, Owner))
+
+        -- A secure hook leaves the client's function the client's, and runs after it.
+        local seen
+        hooksecurefunc("UpdateMicroButtons", function() seen = Updates end)
+        is(1, nil, issecurevariable("UpdateMicroButtons"))
+        UpdateMicroButtons()
+        assert(seen == 1)
+        "##,
+    )
+    .unwrap();
+}
