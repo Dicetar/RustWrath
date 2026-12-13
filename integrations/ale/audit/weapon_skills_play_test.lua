@@ -207,6 +207,27 @@ local function fresh()
     reset()
 end
 
+-- What a press costs at 900 mana and level 80 (89 for a plain Ash), and its motion value.
+local function cost(id) return math.floor(W.skill_cost(900, 80) * (W.SKILLS[id].cost_scale or 1)) end
+local function mv(id) return W.SKILLS[id].mv end
+local COST1, MV1 = cost(1), mv(1)
+assert(W.skill_cost(900, 80) == 89 and COST1 == math.floor(89 * 20 / 14), "Leaping Strike costs its 20 FP")
+for id, s in ipairs(W.SKILLS) do
+    assert((s.cost_scale or 1) >= W.FP_LEAST or s.parry, "only a parry is near free: " .. id)
+end
+-- Run every timer now pending, and those they start.
+local function run_events()
+    local i = 1
+    while LUA_EVENTS[i] do
+        LUA_EVENTS[i].fn()
+        i = i + 1
+    end
+end
+local function landed(guid)
+    return count(CASTS, function(c) return c.guid == guid end)
+        + count(DEALT, function(d) return d.guid == guid and not d.school end)
+end
+
 -- Exported for W.
 assert(type(RUSTWRATH_SOULS.skill_api) == "table", "skill_api exported")
 for _, name in ipairs({ "send", "weapon_roll", "shares", "cleave_of", "melee_reach",
@@ -222,20 +243,20 @@ send("SKILL_START\t1\tmain")
 assert(last_reply() == "SKILL\t1\tOK\t8000", "free start: " .. tostring(last_reply()))
 assert(POWER0 == 0 and state.skill and state.skill.spent == 0, "nothing spent")
 
--- Costs 89 at max 900, level 80.
+-- Costs its share of mana at max 900, level 80.
 fresh()
 send("SKILL_START\t1\tmain")
 assert(last_reply() == "SKILL\t1\tOK\t8000", "start: " .. tostring(last_reply()))
-assert(POWER0 == 900 - 89, "spent 89: " .. POWER0)
+assert(POWER0 == 900 - COST1, "spent: " .. POWER0)
 assert(state.skill.id == 1 and state.skill.guid == 501 and state.skill.hand == "main"
-    and state.skill.spent == 89 and state.skill.at == NOW and state.skill.hit == false, "state.skill")
+    and state.skill.spent == COST1 and state.skill.at == NOW and state.skill.hit == false, "state.skill")
 
 -- A second start inside the cooldown: NO cooldown, no spend.
 state.skill.hit = true
 NOW = NOW + 4000
 send("SKILL_START\t1\tmain")
 assert(last_reply() == "SKILL\t1\tNO\tcooldown", "cooldown: " .. tostring(last_reply()))
-assert(POWER0 == 900 - 89, "no spend on cooldown")
+assert(POWER0 == 900 - COST1, "no spend on cooldown")
 assert(NOTES[#NOTES] == "Not ready yet", "cooldown notification: " .. tostring(NOTES[#NOTES]))
 
 -- The cooldown survives a weapon swap: another weapon with skill 1 is still cooling down.
@@ -268,14 +289,14 @@ send("SKILL_START\t2\toff")
 assert(last_reply() == "SKILL\t2\tNO\tweapon", "empty off hand")
 SLOTS[16] = weapon(15, 502)
 
--- Leaping Strike: roll 100 x 1.6 x mana_bonus(89); one SKILL_HIT per start.
+-- Leaping Strike: roll 100 x its mv x the mana bonus; one SKILL_HIT per start.
 fresh()
 ROWS[501] = { skill = 1 }
 send("SKILL_START\t1\tmain")
 NOW = NOW + 800
 send("SKILL_HIT\t1\t777\t1")
 assert(#CASTS == 1 and CASTS[1].guid == 777, "one hit lands: " .. #CASTS)
-local want = math.floor(100 * 1.6 * W.mana_bonus(89) + 0.5)
+local want = math.floor(100 * MV1 * W.mana_bonus(COST1) + 0.5)
 assert(CASTS[1].damage == want, "leaping strike " .. want .. ": " .. CASTS[1].damage)
 reset()
 send("SKILL_HIT\t1\t777\t1")
@@ -295,7 +316,7 @@ assert(#CASTS == 0, "past the 3000 ms window")
 fresh()
 send("SKILL_START\t1\tmain\t3")
 assert(state.skill.hits == 3 and state.skill.window_ms == 5000, "three windows announced")
-local third = math.floor(100 * 1.6 / 3 * W.mana_bonus(89) + 0.5)
+local third = math.floor(100 * MV1 / 3 * W.mana_bonus(COST1) + 0.5)
 for n = 1, 3 do
     reset()
     NOW = NOW + 1200
@@ -312,7 +333,13 @@ assert(last_reply() == "SKILL\t1\tNO\tcooldown", "all hits used: not busy, on co
 assert(W.skill_hits("99") == W.MAX_SKILL_HITS and W.skill_hits(nil) == 1 and W.skill_hits("0") == 1,
     "window count clamped")
 
--- Busy: a started skill still waiting for its hit refuses another start.
+-- Busy: only a press doubled inside W.PRESS_GUARD_MS is refused; one that missed holds nothing up.
+fresh()
+ROWS[502] = { skill = 5 }
+send("SKILL_START\t1\tmain")
+NOW = NOW + W.PRESS_GUARD_MS
+send("SKILL_START\t5\toff")
+assert(last_reply():match("^SKILL\t5\tOK"), "after a miss the next Ash goes: " .. tostring(last_reply()))
 fresh()
 ROWS[502] = { skill = 5 }
 send("SKILL_START\t1\tmain")
@@ -321,7 +348,7 @@ assert(last_reply() == "SKILL\t5\tNO\tbusy", "busy: " .. tostring(last_reply()))
 
 -- A two-handed one-hander gets the grip bonus.
 send("SKILL_HIT\t1\t777\t2")
-local want2 = math.floor(100 * 1.6 * W.mana_bonus(89) * 1.15 + 0.5)
+local want2 = math.floor(100 * MV1 * W.mana_bonus(COST1) * 1.15 + 0.5)
 assert(CASTS[1].damage == want2, "grip: " .. want2 .. " vs " .. CASTS[1].damage)
 
 -- SKILL_HIT after swapping the main-hand item (guid changed): lands nothing.
@@ -425,10 +452,12 @@ assert(#CASTS == 1 and CASTS[1].guid == 779, "only the reported unit in reach")
 -- fire, then a 6 s burn at 10 % of that per second.
 fresh()
 ROWS[501] = { skill = 6 }
+LUA_EVENTS = {}
 send("SKILL_START\t6\tmain")
-send("SKILL_HIT\t6\t777,779\t1")
+LUA_EVENTS[1].fn()
+LUA_EVENTS[2].fn()
 assert(#CASTS == 1 and CASTS[1].guid == 777, "the cone hits the front only: " .. #CASTS .. " " .. tostring(CASTS[1] and CASTS[1].guid) .. " " .. tostring(LOG[#LOG]))
-local attack6 = 100 * W.mana_bonus(89)
+local attack6 = 100 * mv(6) * W.mana_bonus(cost(6))
 local fire = find(DEALT, function(d) return d.school == 2 end)
 assert(fire and fire.damage == math.floor(attack6), "fire part: " .. tostring(fire and fire.damage))
 local burn = LUA_EVENTS[#LUA_EVENTS]
@@ -480,7 +509,7 @@ fresh()
 ROWS[501] = { skill = 5 }
 send("SKILL_START\t5\tmain")
 send("SKILL_HIT\t5\t777\t1")
-local want5 = math.floor(100 * 1.4 * W.mana_bonus(89) * 1.15 + 0.5)
+local want5 = math.floor(100 * mv(5) * W.mana_bonus(cost(5)) * 1.15 + 0.5)
 assert(CASTS[1].damage == want5, "lunge counter: " .. want5 .. " vs " .. CASTS[1].damage)
 
 -- Bloodletting adds 3 blood per target.
@@ -554,7 +583,7 @@ local SPECIAL = { skill_cost = 50, skill_cooldown = 25, attune_6 = 10, attune_1 
 RustWrathCharms = { special = function(_, k) return SPECIAL[k] or 0 end }
 send("SKILL_START\t1\tmain")
 assert(last_reply() == "SKILL\t1\tOK\t6000", "charmed cooldown: " .. tostring(last_reply()))
-assert(POWER0 == 900 - 44, "charmed cost 44: " .. POWER0)
+assert(POWER0 == 900 - math.floor(W.skill_cost(900, 80) * W.SKILLS[1].cost_scale * 0.5), "charmed cost: " .. POWER0)
 local _, share6 = W.attune_split(player, 6)
 assert(math.abs(share6 - 0.30) < 1e-9, "fire share ignores attune charms: " .. share6)
 local mult1, share1 = W.attune_split(player, 1)
@@ -565,7 +594,7 @@ local _, share6b = W.attune_split(player, 6)
 assert(math.abs(share6b - 0.30) < 1e-9, "raising charm ignored")
 RustWrathCharms = nil
 
--- Missiles: Ice Spear (37, pierce, a 10 yard line) flies Ice Lance's missile after the press at
+-- Missiles: Ice Spear (37, pierce, a 13 yard line) flies Ice Lance's missile after the press at
 -- every unit in its line and lands on arrival; its SKILL_HIT is ignored. Glintstone Pebble (38,
 -- no pierce) flies at the player's target when that is in its line, else the nearest.
 local MISSILES_CAST = {}
@@ -582,8 +611,9 @@ send("SKILL_START\t37\tmain")
 assert(last_reply():match("^SKILL\t37\tOK"), tostring(last_reply()))
 send("SKILL_HIT\t37\t777\t1")
 assert(#DEALT == 0 and #CASTS == 0, "a missile skill takes no SKILL_HIT")
-local launch = find(LUA_EVENTS, function(e) return e.ms == (W.MISSILES[37].delay_ms or W.MISSILE_DELAY_MS) end)
+local launch = find(LUA_EVENTS, function(e) return e.ms == W.MISSILES[37].delay_ms end)
 assert(launch, "the missile is scheduled after the press")
+assert(find(LUA_EVENTS, function(e) return e.ms == 500 end), "and the thrust before it")
 LUA_EVENTS = {}
 launch.fn()
 assert(#MISSILES_CAST == 2 and MISSILES_CAST[1].spell == W.MISSILES[37].spell and MISSILES_CAST[1].triggered,
@@ -765,6 +795,7 @@ MAXPOWER0 = 0
 ROWS[501] = { skill = 76 }
 send("SKILL_START\t76\tmain\t1")
 assert(last_reply() == "SKILL\t76\tOK\t" .. W.SKILLS[76].cd_ms, "manaless cooldown: " .. tostring(last_reply()))
+NOW = NOW + 500
 send("SKILL_START\t76\tmain\t1")
 assert(last_reply() == "SKILL\t76\tNO\tcooldown", "manaless again at once: " .. tostring(last_reply()))
 MAXPOWER0 = had_max
@@ -795,7 +826,9 @@ do
         i = i + 1
     end
     local hit = {}
-    for _, c in ipairs(CASTS) do hit[#hit + 1] = c.guid end
+    for _, c in ipairs(CASTS) do   -- the cut strikes the near ones too
+        if not hit[c.guid] then hit[c.guid], hit[#hit + 1] = true, c.guid end
+    end
     table.sort(hit)
     assert(table.concat(hit, ",") == "901,902,903", "Vacuum Slice on neutrals: " .. table.concat(hit, ","))
     assert(not W.aimed_target(player, UNITS[1], {}, math.pi, nil), "an all-round burst spares a neutral")
@@ -836,7 +869,7 @@ NOW = NOW + 1000
 send("SKILL_FOLLOW\t1\t2")
 assert(last_reply():match("^SKILL\t1\tOK\t%d+$"), tostring(last_reply()))
 assert(POWER0 < after_start, "the follow-up costs mana again")
-assert(state.skill.hits_left == 2 and math.abs(state.skill.mv_hit - W.SKILLS[1].mv / 2) < 1e-9,
+assert(state.skill.hits_left == 2 and math.abs(state.skill.mv_hit - MV1 / 2) < 1e-9,
     "two windows at half the mv each")
 reset()
 send("SKILL_HIT\t1\t777\t1")
@@ -896,19 +929,158 @@ fresh()
 ROWS[501] = { skill = 23 }
 assert(W.SKILLS[23].follows == 10 and W.SKILLS[11].follows == 10, "the looping Ashes loop")
 send("SKILL_START\t23\tmain\t1")
-local press_cost = 900 - POWER0
 for n = 1, 10 do
     local before = POWER0
     NOW = NOW + 1200
     send("SKILL_FOLLOW\t23\t2")
     assert(last_reply():match("^SKILL\t23\tOK\t"), "loop " .. n .. ": " .. tostring(last_reply()))
-    assert(before - POWER0 == math.floor(press_cost * 0.35), "a loop costs 35 %: " .. (before - POWER0))
+    assert(before - POWER0 == math.floor(W.skill_cost(900, 80) * 0.35), "a loop costs 35 %: " .. (before - POWER0))
     assert(math.abs(state.skill.mv_hit - W.SKILLS[23].mv * 0.6 / 2) < 1e-9, "60 % of the mv over 2 windows")
 end
 NOW = NOW + 1200
 send("SKILL_FOLLOW\t23\t2")
 assert(last_reply() == "SKILL\t23\tNO\tbusy", "an eleventh loop is refused")
 assert(W.SKILLS[1].follows == nil, "a plain Ash follows once")
+
+-- Every play names real pieces: a skill, blows that do something, follow-ups that cost mana.
+for id, p in pairs(W.PLAYS) do
+    local s = W.SKILLS[id]
+    assert(s, "play of " .. id)
+    local function check(part, what)
+        assert(part.mv or part.blows, what .. " of " .. id .. " does nothing")
+        assert(not (W.MISSILES[id] and part.mv), what .. " of " .. id .. ": a pose reports no hit")
+        for _, b in ipairs(part.blows or {}) do
+            assert(b.at > 0 and (b.mv or s.mv) > 0, what .. " of " .. id)
+            assert(not b.fly or W.MISSILES[id], what .. " of " .. id .. " flies nothing")
+        end
+    end
+    if p.press then check({ blows = p.press }, "the press") end
+    if p.tap then check(p.tap, "the tap") end
+    if p.tap2 then check(p.tap2, "the second tap") end
+    for _, f in ipairs(p.follow or {}) do check(f, "a follow-up") end
+    assert(not p.follow or s.follow_cost >= W.FP_LEAST, "a follow-up of " .. id .. " costs mana")
+end
+
+-- Carian Grandeur (49): let go early, the full blow is dropped and the quick one lands, once, free.
+fresh()
+LUA_EVENTS = {}
+ROWS[501] = { skill = 49 }
+send("SKILL_START\t49\tmain\t1")
+local paid49, full = POWER0, find(LUA_EVENTS, function(e) return e.ms == 3433 end)
+NOW = NOW + 1500
+send("SKILL_FOLLOW\t49\t1\ttap\t100")
+assert(POWER0 == paid49, "a tap is free")
+full.fn()
+assert(#LUA_EVENTS == 2 and LUA_EVENTS[2].ms == 633, "the quick blow waits for its clip")
+assert(landed(777) == 0, "the full blow is gone")
+run_events()
+assert(landed(777) == 1, "the quick blow lands: " .. landed(777))
+local quick = CASTS[1].damage
+local n49 = #LUA_EVENTS
+send("SKILL_FOLLOW\t49\t1\ttap2\t0")
+assert(#LUA_EVENTS == n49, "one tap a press")
+send("SKILL_FOLLOW\t49\t1")
+assert(last_reply() == "SKILL\t49\tNO\tbusy", "Carian Grandeur has no follow-up")
+assert(quick == math.floor(100 * 1.05 * W.mana_bonus(cost(49)) + 0.5), "the quick blow's mv: " .. quick)
+-- Another press drops the blows the last one had still to land.
+fresh()
+LUA_EVENTS = {}
+send("SKILL_START\t49\tmain\t1")
+W.cooldowns = {}
+NOW = NOW + 2000
+send("SKILL_START\t49\tmain\t1")
+run_events()
+assert(landed(777) == 1, "one blow, not two: " .. landed(777))
+
+-- Storm Blade (44): the cut and its wind, then each follow-up the same, paid again.
+fresh()
+LUA_EVENTS = {}
+ROWS[501] = { skill = 44 }
+send("SKILL_START\t44\tmain\t1")
+run_events()
+assert(landed(777) == 2 and landed(780) == 0, "the cut and the wind: " .. landed(777))
+assert(count(DEALT, function(d) return d.school end) > 0 or W.SKILLS[44].element == nil, "the wind's element")
+for n = 1, W.SKILLS[44].follows do
+    reset()
+    LUA_EVENTS = {}
+    local before = POWER0
+    NOW = NOW + 1200
+    send("SKILL_FOLLOW\t44\t1\tfollow\t50")
+    assert(last_reply():match("^SKILL\t44\tOK"), "follow-up " .. n .. ": " .. tostring(last_reply()))
+    assert(POWER0 < before, "paid again")
+    assert(LUA_EVENTS[1].ms == (n % 2 == 1 and 733 or 767), "the chain alternates: " .. LUA_EVENTS[1].ms)
+    run_events()
+    assert(landed(777) == 2, "a cut and a wind again")
+end
+send("SKILL_FOLLOW\t44\t1\tfollow\t50")
+assert(last_reply() == "SKILL\t44\tNO\tbusy", "the chain ends")
+
+-- A charge's own ending (Charging Rush, 13) is free once; a plain Ash has none.
+fresh()
+ROWS[501] = { skill = 13 }
+send("SKILL_START\t13\tmain\t1")
+local paid13 = POWER0
+send("SKILL_FOLLOW\t13\t1\tend\t0")
+assert(POWER0 == paid13 and math.abs(state.skill.mv_hit - mv(13) * 0.6) < 1e-9, "the ending is free")
+state.skill.mv_hit = 0
+send("SKILL_FOLLOW\t13\t1\tend\t0")
+assert(state.skill.mv_hit == 0, "and comes once")
+
+-- Seppuku costs a tenth of the player's health, never the last point; Lifesteal Fist gives it back.
+fresh()
+ROWS[501] = { skill = 75 }
+HEALTH = 5000
+send("SKILL_START\t75\tmain\t1")
+assert(HEALTH == 4000, "Seppuku's price: " .. HEALTH)
+fresh()
+HEALTH = 300
+send("SKILL_START\t75\tmain\t1")
+assert(HEALTH == 1, "never the last point: " .. HEALTH)
+fresh()
+ROWS[501] = { skill = 40 }
+HEALTH = 5000
+send("SKILL_START\t40\tmain\t1")
+send("SKILL_HIT\t40\t777\t1")
+assert(HEALTH == 5800, "Lifesteal Fist: " .. HEALTH)
+
+-- A melee cone in front strikes a neutral beast as a swing does; a ring does not.
+do
+    local kept = UNITS
+    local boar = unit(910, 2, 0, { hostile = false, IsInCombat = function() return false end,
+        GetNPCFlags = function() return 0 end, GetCreatureType = function() return 1 end })
+    UNITS, BY_GUID[910] = { boar }, boar
+    fresh()
+    ROWS[501] = { skill = 41 }
+    send("SKILL_START\t41\tmain\t1")
+    send("SKILL_HIT\t41\t\t1")
+    assert(landed(910) == 1, "the cone takes the boar")
+    fresh()
+    ROWS[501] = { skill = 2 }
+    send("SKILL_START\t2\tmain\t1")
+    send("SKILL_HIT\t2\t\t1")
+    assert(landed(910) == 0, "the ring leaves it be")
+    UNITS = kept
+end
+
+-- Gravitas (43) drags what its second blow strikes to the player, but no boss.
+do
+    local jumps = {}
+    local function heavy(guid, boss)
+        return unit(guid, 6, 0, { IsWorldBoss = function() return boss end,
+            IsDungeonBoss = function() return false end, IsRooted = function() return false end,
+            MoveJump = function(_, x, y) jumps[#jumps + 1] = { guid = guid, x = x, y = y } end })
+    end
+    local kept = UNITS
+    UNITS = { heavy(920, false), heavy(921, true) }
+    BY_GUID[920], BY_GUID[921] = UNITS[1], UNITS[2]
+    fresh()
+    LUA_EVENTS = {}
+    ROWS[501] = { skill = 43 }
+    send("SKILL_START\t43\tmain\t1")
+    run_events()
+    assert(#jumps == 1 and jumps[1].guid == 920 and math.abs(jumps[1].x - W.PULL_STOP) < 1e-6, "pulled: " .. #jumps)
+    UNITS = kept
+end
 
 -- A stance Ash (Square Off, 28) strikes light by default and heavy with the 5th field.
 fresh()

@@ -77,7 +77,7 @@ use crate::combat_mode::CombatModeView;
 use crate::combat_playback::CombatPlaybackState;
 use crate::combat_profiles::CombatProfiles;
 use crate::entities::BoneAttach;
-use crate::net::SelfPlayer;
+use crate::net::{ObjectStore, SelfPlayer};
 use crate::player::Player;
 
 /// The live-store flag the server link reads: the effects are loaded and on, so the server's
@@ -85,6 +85,8 @@ use crate::player::Player;
 pub(super) const READY: &str = "souls.er_fx.ready";
 /// The live-store name of the runtime.
 const STATE: &str = "souls.er_fx.state";
+/// Whether the character is a woman: which voice shouts.
+const FEMALE: &str = "souls.er_fx.female";
 /// How often the folder is looked at for a newer bake, seconds.
 const RECHECK_SECONDS: f32 = 3.0;
 /// Caps: particles alive, bullets in flight, effects running, lights lit.
@@ -943,9 +945,19 @@ fn chest_of(unit: Entity, transforms: &Query<&Transform>) -> Option<Vec3> {
         .map(|tf| tf.translation + Vec3::Y * CHEST_YARDS)
 }
 
-/// Play sound event `event` at `pos`.
+/// Play sound event `event` at `pos`. A shout is baked per sex (`<event>.m`, `<event>.f`) and
+/// the character's own is played.
 fn play_event(rt: &mut Runtime, tables: &Tables, event: &str, pos: Vec3, sounds: &Path) {
-    let Some(tree) = tables.sounds.get(event) else {
+    let voice = if benilla_app::live::var(FEMALE, false) {
+        "f"
+    } else {
+        "m"
+    };
+    let Some(tree) = tables
+        .sounds
+        .get(event)
+        .or_else(|| tables.sounds.get(&format!("{event}.{voice}")))
+    else {
         return;
     };
     let mut picks = Vec::new();
@@ -1630,6 +1642,7 @@ pub(super) fn step(
     mut images: ResMut<Assets<Image>>,
     device: Option<Res<RenderDevice>>,
     me: Query<Entity, With<SelfPlayer>>,
+    store: Query<&ObjectStore, With<SelfPlayer>>,
     rig: (
         Query<&Transform>,
         Query<&BoneAttach>,
@@ -1638,6 +1651,10 @@ pub(super) fn step(
     ),
 ) {
     let (t, dt) = (time.elapsed_secs(), time.delta_secs().min(0.1));
+    let female = store
+        .single()
+        .is_ok_and(|store| store.0.unit_gender() == Some(1));
+    benilla_app::live::set_var(FEMALE, female);
     let mut rt: Runtime = benilla_app::live::with_var(STATE, std::mem::take);
     let on = souls_on(&view) && config.live_flag("er_fx", true);
     if !on {

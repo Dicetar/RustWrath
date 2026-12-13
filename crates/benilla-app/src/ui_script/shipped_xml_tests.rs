@@ -432,7 +432,7 @@ fn the_options_window_replaces_the_stock_one() {
 
     // Our own Sound page: rows that read the sound CVars themselves.
     assert!(
-        s.eval::<bool>("return RustWrathOptions_Show(SOUNDOPTIONS_MENU or 'Sound')")
+        s.eval::<bool>("return RustWrathOptions_Show(SOUND_LABEL or 'Sound')")
             .unwrap(),
         "Sound opens"
     );
@@ -443,6 +443,84 @@ fn the_options_window_replaces_the_stock_one() {
     );
 
     // A search over the control labels narrows the list; clearing it is the tree again.
+    // Every stock Video, Sound, Voice, Stereo and Languages control has a row, whatever this client
+    // does with its setting.
+    let coverage = s
+        .eval::<String>("return string.lower(RustWrathOptions_Coverage())")
+        .unwrap();
+    for cvar in [
+        "gxrefresh",
+        "useuiscale",
+        "uiscale",
+        "gxvsync",
+        "gxtriplebuffer",
+        "gxcursor",
+        "gxfixlag",
+        "gxwindow",
+        "gxmaximize",
+        "windowresizelock",
+        "desktopgamma",
+        "gamma",
+        "farclip",
+        "shadowlevel",
+        "particledensity",
+        "extshadowquality",
+        "environmentdetail",
+        "groundeffectdensity",
+        "groundeffectdist",
+        "basemip",
+        "texturefilteringmode",
+        "weatherdensity",
+        "componenttexturelevel",
+        "specular",
+        "ffxglow",
+        "ffxdeath",
+        "projectedtextures",
+        "gxstereoenabled",
+        "gxstereoconvergence",
+        "gxstereoseparation",
+        "sound_enableallsound",
+        "sound_enablesfx",
+        "sound_enableerrorspeech",
+        "sound_enableemotesounds",
+        "sound_enablepetsounds",
+        "sound_enablemusic",
+        "sound_zonemusicnodelay",
+        "sound_enableambience",
+        "sound_enablesoundwhengameisinbg",
+        "sound_enablereverb",
+        "sound_enablesoftwarehrtf",
+        "sound_enabledspeffects",
+        "sound_outputquality",
+        "sound_outputdriverindex",
+        "sound_numchannels",
+        "sound_enablehardware",
+        "sound_mastervolume",
+        "sound_sfxvolume",
+        "sound_musicvolume",
+        "sound_ambiencevolume",
+        "enablevoicechat",
+        "enablemicrophone",
+        "sound_voicechatinputdriverindex",
+        "outboundchatvolume",
+        "voicechatmode",
+        "pushtotalkbutton",
+        "pushtotalksound",
+        "voiceactivationsensitivity",
+        "sound_voicechatoutputdriverindex",
+        "inboundchatvolume",
+        "chatsoundvolume",
+        "chatmusicvolume",
+        "chatambiencevolume",
+        "locale",
+        "useenglishaudio",
+    ] {
+        assert!(
+            coverage.contains(&format!("|{cvar}|")),
+            "no row for {cvar}:\n{coverage}"
+        );
+    }
+
     let rows = s.eval::<i64>("return RustWrathOptions_Search('')").unwrap();
     let hits = s
         .eval::<i64>(

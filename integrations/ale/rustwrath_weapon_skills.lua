@@ -13,7 +13,9 @@ Globals:
                           buff, er_art, ... }
                           stance_art: an Elden Ring stance Ash (held, then a light or heavy
                           strike, heavy_mv); follows / follow_mv: SKILL_FOLLOWs taken (1) and
-                          their motion value (mv)
+                          their motion value (mv); heal_pct: health a full hit gives back;
+                          self_pct: health each press and follow-up costs (never the last point)
+    W.PLAYS[id]                           an Ash's further blows, taps and follow-ups
     W.expected_stat(level), W.attune_split(player, id), W.skill_cost(max_mana, level),
     W.mana_bonus(spent), W.fits(skill_id, group), W.roll_skill(group, named), W.roll_attunement()
     W.STONE_POOLS["skill:<id>" | "attunement:<id>"] = { types = {creature types}, text }
@@ -91,12 +93,12 @@ end
 -- 2026-12-10-ash-of-war-catalogue.md.
 W.SKILLS = {
     [1] = { key = "leaping-strike", name = "Leaping Strike", kind = "common", er_art = 100,
-        groups = set(ALL_MELEE), clip = "JumpHeavy", cd_ms = 8000, mv = 1.6, stance = 1.5,
+        groups = set(ALL_MELEE), clip = "JumpHeavy", cd_ms = 8000, mv = 2.4, stance = 1.5,
         desc = "Leap onto the target with a heavy blow and break its stance." },
     [2] = { key = "whirlwind", name = "Whirlwind", kind = "common", er_art = 103,
         groups = set(BLADES, { "poles", "axe-2h", "blunt-2h" }), clip = "Heavy2Charge",
         cd_ms = 10000, mv = 1.2, stance = 1, area = { 5, 360 },
-        desc = "Spin and strike everything within 5 yards." },
+        desc = "Spin and strike everything within 5 yards. Press again for two more turns." },
     [3] = { key = "bulwark", name = "Bulwark", kind = "common", groups = set(ALL_MELEE),
         clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
         buff = { ms = 6000, guard_pct = -50, poise_pct = 50 },
@@ -108,109 +110,112 @@ W.SKILLS = {
         desc = "For 10 seconds, deal 15% more damage; heavy hits break stance 25% harder." },
     [5] = { key = "lunge", name = "Lunge", kind = "common", er_art = 101,
         groups = set({ "blades-1h", "poles", "dagger" }), clip = "RollAttack", cd_ms = 8000,
-        mv = 1.4, stance = 1, counter = true,
+        mv = 1.9, stance = 1, counter = true,
         desc = "A quick thrust that counts as a counter hit." },
     [6] = { key = "flame-slash", name = "Flame Slash", kind = "named", er_art = 117,
         groups = set(BLADES, AXES), clip = "Heavy1Charge", cd_ms = 12000, mv = 1, stance = 1,
         area = { 4, 90 },
         element = { school = SCHOOL_FIRE, share = 1.0, dot_ms = 6000 },
-        desc = "A fiery sweep: +100% of the roll as fire to a 4 yard cone, then a 6 second burn." },
+        desc = "Spray flame from the weapon: +100% of the roll as fire to a 4 yard cone and a 6 second burn. Press again to lunge through it with a cut." },
     [7] = { key = "frost-lunge", name = "Frost Lunge", kind = "named", er_art = 101,
-        groups = set({ "poles", "blades-1h" }), clip = "RollAttack", cd_ms = 12000, mv = 1,
+        groups = set({ "poles", "blades-1h" }), clip = "RollAttack", cd_ms = 12000, mv = 1.1,
         stance = 1,
         element = { school = SCHOOL_FROST, share = 0.8, slow_pct = 60, slow_ms = 4000 },
         desc = "A freezing thrust: +80% frost and the target is slowed 60% for 4 seconds." },
     [8] = { key = "thunder-leap", name = "Thunder Leap", kind = "named", er_art = 100,
         groups = set(ALL_MELEE),
-        clip = "JumpHeavy", cd_ms = 14000, mv = 1, stance = 1, area = { 6, 360 },
+        clip = "JumpHeavy", cd_ms = 14000, mv = 1.3, stance = 1, area = { 6, 360 },
         element = { school = SCHOOL_NATURE, share = 0.9 },
         desc = "Land in a 6 yard ring of lightning: +90% nature." },
     [9] = { key = "bloodletting", name = "Bloodletting", kind = "named", er_art = 110,
         groups = set(BLADES, { "dagger", "fists" }, AXES), clip = "BackstepAttack",
-        cd_ms = 10000, mv = 1, stance = 1, blood = 3,
-        desc = "Open the wound: +3 blood counter on each target hit." },
+        cd_ms = 10000, mv = 1.7, stance = 1, blood = 3,
+        self_pct = 2,
+        desc = "Cut yourself and slash with your blood: +3 blood counter on each target hit. Press again to keep cutting." },
     [10] = { key = "sacred-blade", name = "Sacred Blade", kind = "named", er_art = 201,
         groups = set(ALL_MELEE),
-        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        clip = "GuardCounter", cd_ms = 30000, mv = 0.65, stance = 1,
+        area = { 5, 120 }, element = { school = SCHOOL_HOLY, share = 1 },
         buff = { ms = 15000, holy_share = 0.20, heal_pct = 2 },
-        desc = "For 15 seconds, +20% of each hit as holy and heal 2% max health per swing." },
+        desc = "A holy cut that sends a wave of light 11 yards ahead. For 15 seconds, +20% of each hit as holy and heal 2% max health per swing." },
     [11] = { key = "venom-sweep", name = "Venom Sweep", kind = "named", er_art = 103,
-        groups = set({ "poles", "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 1,
+        groups = set({ "poles", "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 2,
         stance = 1, area = { 4, 360 }, poison = 3,
         desc = "Sweep within 4 yards, +3 poison counter on each target. Hold to keep sweeping, release to finish." },
     [12] = { key = "earthshaker", name = "Earthshaker", kind = "named", er_art = 212,
         groups = set({ "blunt-2h", "mace-1h", "axe-2h" }), clip = "JumpHeavy", cd_ms = 16000,
-        mv = 1.3, stance = 2.0, area = { 8, 360 },
+        mv = 2.2, stance = 2.0, area = { 8, 360 },
         desc = "Slam an 8 yard ring: stance damage doubled, so it breaks stance hard." },
     [13] = { key = "charging-rush", name = "Charging Rush", kind = "named", er_art = 113,
         groups = set({ "blades-1h", "axe-1h", "mace-1h", "dagger", "held-offhand" }),
         clip = "RunHeavy", cd_ms = 10000, mv = 1.5, stance = 1.75,
-        desc = "Charge into the target with a heavy blow and +75% stance damage." },
+        desc = "Charge into the target with a heavy blow and +75% stance damage. Hold to keep charging, release to finish with a second blow." },
     -- Elden Ring Ashes of War, one each (er_art), from EquipParamGem.
     [14] = { key = "lions-claw", name = "Lion's Claw", kind = "common", er_art = 100,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "JumpHeavy",
-        cd_ms = 10000, mv = 1.7, stance = 2.2,
+        cd_ms = 10000, mv = 2.4, stance = 2.2,
         desc = "Flip forward and slam the target with a heavy blow that breaks stance." },
     [15] = { key = "impaling-thrust", name = "Impaling Thrust", kind = "common", er_art = 101,
         groups = set(BLADES, { "poles", "fists", "dagger" }), clip = "RollAttack", cd_ms = 7000,
-        mv = 1.5, stance = 1.3, counter = true,
+        mv = 1.9, stance = 1.3, counter = true,
         desc = "A quick impaling thrust that counts as a counter hit." },
     [16] = { key = "piercing-fang", name = "Piercing Fang", kind = "common", er_art = 102,
-        groups = set(BLADES, { "poles" }), clip = "RollAttack", cd_ms = 9000, mv = 1.7,
+        groups = set(BLADES, { "poles" }), clip = "RollAttack", cd_ms = 9000, mv = 2.1,
         stance = 1.4, counter = true,
-        desc = "A charged, piercing thrust at 1.7x the roll that counts as a counter hit." },
+        desc = "A charged, piercing thrust that counts as a counter hit." },
     [17] = { key = "spinning-slash", name = "Spinning Slash", kind = "common", er_art = 103,
         groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 9000,
         mv = 1.1, stance = 1.2, area = { 4, 360 },
-        desc = "Spin and slash everything within 4 yards." },
+        desc = "Spin and slash everything within 4 yards. Press again for two more turns." },
     [18] = { key = "charge-forth", name = "Charge Forth", kind = "common", er_art = 105,
-        groups = set({ "blades-2h", "poles" }), clip = "RunHeavy", cd_ms = 10000, mv = 1.6,
+        groups = set({ "blades-2h", "poles" }), clip = "RunHeavy", cd_ms = 10000, mv = 2.85,
         stance = 1.8,
-        desc = "Charge forward with the point leading and +80% stance damage." },
+        desc = "Charge forward with the point leading and +80% stance damage. Tap for a short rush, hold for the full charge." },
     [19] = { key = "stamp-upward-cut", name = "Stamp (Upward Cut)", kind = "common", er_art = 106,
         groups = set(AXES, { "blades-2h", "blunt-2h", "mace-1h" }), clip = "Heavy1Charge",
-        cd_ms = 10000, mv = 1.5, stance = 1.8, buff = { ms = 6000, poise_pct = 60 },
+        cd_ms = 10000, mv = 2.15, stance = 1.8, buff = { ms = 6000, poise_pct = 60 },
         desc = "Stamp into a stance and cut upward: +80% stance damage, poise up 60% for 6 seconds." },
     [20] = { key = "stamp-sweep", name = "Stamp (Sweep)", kind = "common", er_art = 107,
         groups = set(AXES, { "blades-2h", "blunt-2h", "mace-1h" }), clip = "Heavy2Charge",
-        cd_ms = 11000, mv = 1.2, stance = 1.6, area = { 4, 180 },
+        cd_ms = 11000, mv = 2.05, stance = 1.6, area = { 4, 180 },
         buff = { ms = 6000, poise_pct = 60 },
         desc = "Stamp into a stance and sweep everything in a 4 yard half circle, poise up 60% for 6 seconds." },
     [21] = { key = "blood-tax", name = "Blood Tax", kind = "named", er_art = 108,
         groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 10000,
-        mv = 1.2, stance = 1.1, blood = 3,
-        desc = "Twin thrusts that tax the target's blood: +3 blood counter on hit." },
+        mv = 2.85, stance = 1.1, blood = 3,
+        heal_pct = 8,
+        desc = "A string of thrusts that tax the target's blood: +3 blood counter and up to 8% of your health back." },
     [22] = { key = "repeating-thrust", name = "Repeating Thrust", kind = "common", er_art = 109,
         groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 8000,
-        mv = 1.5, stance = 1.1,
-        desc = "A rapid string of thrusts at 1.5x the roll." },
+        mv = 3.3, stance = 1.1,
+        desc = "A rapid string of thrusts." },
     [23] = { key = "wild-strikes", name = "Wild Strikes", kind = "common", er_art = 110,
         groups = set(BLADES, AXES, { "blunt-2h", "mace-1h" }), clip = "BackstepAttack",
-        cd_ms = 9000, mv = 1.4, stance = 1.4, area = { 3, 120 },
+        cd_ms = 9000, mv = 2, stance = 1.4, area = { 3, 120 },
         desc = "Wild swings that strike everything in a 3 yard arc in front. Hold to keep swinging, release to finish." },
     [24] = { key = "spinning-strikes", name = "Spinning Strikes", kind = "common", er_art = 111,
-        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 1.2, stance = 1.2,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 2, stance = 1.2,
         area = { 4, 360 },
         desc = "Spin the polearm and strike everything within 4 yards. Hold to keep spinning, release to finish." },
     [25] = { key = "double-slash", name = "Double Slash", kind = "common", er_art = 112,
         groups = set(BLADES, { "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 7000,
-        mv = 1.4, stance = 1.1, area = { 3, 120 },
-        desc = "Two quick slashes across a 3 yard arc in front." },
+        mv = 1.95, stance = 1.1, area = { 3, 120 },
+        desc = "Two quick slashes across a 3 yard arc in front. Press again for three more, and again for a finisher." },
     [26] = { key = "prelates-charge", name = "Prelate's Charge", kind = "named", er_art = 113,
         groups = set({ "blunt-2h", "axe-2h" }), clip = "RunHeavy", cd_ms = 16000, mv = 1.4,
         stance = 2.2, area = { 4, 90 },
         element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 0.7 },
-        desc = "Charge in a burst of flame: +70% fire to a 4 yard cone, a 5 second burn and heavy stance damage." },
+        desc = "Charge with the weapon scraping flame: +70% fire to a 4 yard cone, a 5 second burn and heavy stance damage. Hold to keep charging, release to slam." },
     [27] = { key = "unsheathe", name = "Unsheathe", kind = "common", er_art = 114,
-        groups = set({ "blades-1h" }), clip = "BackstepAttack", cd_ms = 8000, mv = 1.7,
-        stance = 1.5, stance_art = true, heavy_mv = 2.0,
+        groups = set({ "blades-1h" }), clip = "BackstepAttack", cd_ms = 8000, mv = 1.9,
+        stance = 1.5, stance_art = true, heavy_mv = 2.45,
         desc = "Draw and cut in one quick, heavy slash with +50% stance damage." },
     [28] = { key = "square-off", name = "Square Off", kind = "common", er_art = 115,
-        groups = set({ "blades-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 1.5, stance = 1.8,
-        stance_art = true, heavy_mv = 1.7, buff = { ms = 6000, poise_pct = 40 },
+        groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "Heavy1Charge", cd_ms = 9000, mv = 2, stance = 1.8,
+        stance_art = true, heavy_mv = 2.4, buff = { ms = 6000, poise_pct = 40 },
         desc = "Square off and cut upward: +80% stance damage, poise up 40% for 6 seconds." },
     [29] = { key = "giant-hunt", name = "Giant Hunt", kind = "common", er_art = 116,
-        groups = set({ "blades-2h", "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.6,
+        groups = set({ "blades-2h", "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 2.2,
         stance = 2,
         desc = "Skewer the target and heave it up with double stance damage." },
     [30] = { key = "lorettas-slash", name = "Loretta's Slash", kind = "named", er_art = 118,
@@ -223,118 +228,122 @@ W.SKILLS = {
         desc = "Spring up and slash through a poison mist: +4 poison counter in a 3 yard cone." },
     [32] = { key = "spinning-weapon", name = "Spinning Weapon", kind = "common", er_art = 120,
         groups = set(BLADES, { "poles", "dagger", "axe-1h", "mace-1h" }), clip = "Heavy2Charge",
-        cd_ms = 10000, mv = 1.4, stance = 1.2, area = { 3, 90 },
+        cd_ms = 10000, mv = 4, stance = 1.2, area = { 3, 90 },
         desc = "Whirl the weapon in front for a string of hits in a 3 yard cone." },
     [33] = { key = "storm-assault", name = "Storm Assault", kind = "common", er_art = 122,
-        groups = set({ "blades-2h", "poles" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.2,
+        groups = set({ "blades-2h", "poles" }), clip = "JumpHeavy", cd_ms = 12000, mv = 2.9,
         stance = 1.6, area = { 5, 360 },
         desc = "Leap up on a gust and crash down in a 5 yard ring." },
     [34] = { key = "stormcaller", name = "Stormcaller", kind = "common", er_art = 123,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "Heavy2Charge",
-        cd_ms = 12000, mv = 1.1, stance = 1.4, area = { 5, 360 },
-        desc = "Spin up a whirlwind that strikes everything within 5 yards." },
+        cd_ms = 12000, mv = 2.85, stance = 1.4, area = { 5, 360 },
+        desc = "Spin up a whirlwind that strikes everything within 5 yards three times. Press again to go on." },
     [35] = { key = "sword-dance", name = "Sword Dance", kind = "common", er_art = 124,
         groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "RunHeavy", cd_ms = 9000,
-        mv = 1.5, stance = 1.2,
-        desc = "Dash in with a flurry of slashes at 1.5x the roll." },
+        mv = 2.4, stance = 1.2,
+        desc = "Dash in with a flurry of slashes. Press again for a last one." },
     [36] = { key = "glintblade-phalanx", name = "Glintblade Phalanx", kind = "named", er_art = 200,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 0.9,
-        stance = 1, area = { 8, 60 }, element = { school = SCHOOL_ARCANE, share = 0.8 },
-        desc = "Glintblades fly forward after the strike: +80% arcane to an 8 yard cone." },
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.1,
+        stance = 1, area = { 25, 60 }, element = { school = SCHOOL_ARCANE, share = 0.8 },
+        desc = "Raise glintblades that fly at foes up to 25 yards ahead: +80% arcane. Press again to cut." },
     [37] = { key = "ice-spear", name = "Ice Spear", kind = "named", er_art = 202,
-        groups = set({ "poles" }), clip = "RollAttack", cd_ms = 14000, mv = 1.2, stance = 1.2,
-        area = { 10, 30 },
+        groups = set({ "poles" }), clip = "RollAttack", cd_ms = 14000, mv = 1.3, stance = 1.2,
+        area = { 13, 30 },
         element = { school = SCHOOL_FROST, share = 0.8, slow_ms = 4000, slow_pct = 60 },
-        desc = "Thrust out a spear of ice: +80% frost in a 10 yard line, targets slowed 60% for 4 seconds." },
+        desc = "Thrust, then loose a spear of ice: +80% frost in a 13 yard line, targets slowed 60% for 4 seconds." },
     [38] = { key = "glintstone-pebble", name = "Glintstone Pebble", kind = "named", er_art = 203,
         groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 8000, mv = 0.9,
-        stance = 1, area = { 12, 15 }, element = { school = SCHOOL_ARCANE, share = 1 },
-        desc = "Loose a glintstone pebble: +100% arcane down a 12 yard line." },
+        stance = 1, area = { 15, 15 }, element = { school = SCHOOL_ARCANE, share = 1 },
+        desc = "Loose a glintstone pebble: +100% arcane down a 15 yard line. Press again to lunge after it." },
     [39] = { key = "bloody-slash", name = "Bloody Slash", kind = "named", er_art = 204,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.4,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 3.2,
         stance = 1.3, area = { 5, 90 }, blood = 4,
-        desc = "A blood-soaked slash: 1.4x the roll and +4 blood counter in a 5 yard cone." },
+        self_pct = 5,
+        desc = "Cut yourself for a wide slash of blood: +4 blood counter in a 5 yard cone." },
     [40] = { key = "lifesteal-fist", name = "Lifesteal Fist", kind = "named", er_art = 205,
         groups = set({ "fists" }), clip = "Heavy1Charge", cd_ms = 16000, mv = 1.6, stance = 1.8,
-        desc = "A heavy straight punch at 1.6x the roll with heavy stance damage." },
+        heal_pct = 8,
+        desc = "A heavy straight punch that takes 8% of your health back from the target." },
     [41] = { key = "eruption", name = "Eruption", kind = "named", er_art = 207,
         groups = set({ "blades-2h", "blunt-2h", "axe-2h" }), clip = "JumpHeavy", cd_ms = 16000,
-        mv = 1, stance = 1.8, area = { 6, 90 },
+        mv = 1.95, stance = 1.8, area = { 6, 90 },
         element = { school = SCHOOL_FIRE, dot_ms = 6000, share = 1 },
-        desc = "Slam the ground and erupt lava: +100% fire to a 6 yard cone and a 6 second burn." },
+        desc = "Slam the ground twice; lava erupts in a 6 yard cone: +100% fire and a 6 second burn." },
     [42] = { key = "prayerful-strike", name = "Prayerful Strike", kind = "named", er_art = 208,
         groups = set(AXES, { "blunt-2h", "mace-1h" }), clip = "Heavy1Charge", cd_ms = 14000,
         mv = 1.5, stance = 1.8, element = { school = SCHOOL_HOLY, share = 0.6 },
-        desc = "A two-handed prayerful smash at 1.5x the roll with +60% holy." },
+        heal_pct = 10,
+        desc = "A two-handed prayerful smash with +60% holy that heals you for 10% of your health." },
     [43] = { key = "gravitas", name = "Gravitas", kind = "named", er_art = 209,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
         clip = "JumpHeavy", cd_ms = 16000, mv = 1, stance = 1.4, area = { 6, 360 },
         element = { school = SCHOOL_ARCANE, share = 0.8 },
-        desc = "Plunge the weapon into the ground: +80% arcane gravity in a 6 yard ring." },
+        desc = "Plunge the weapon into the ground: +80% arcane gravity drags everything within 7 yards towards you." },
     [44] = { key = "storm-blade", name = "Storm Blade", kind = "common", er_art = 210,
-        groups = set(BLADES, { "dagger" }), clip = "BackstepAttack", cd_ms = 9000, mv = 1.3,
+        groups = set(BLADES, { "dagger" }), clip = "BackstepAttack", cd_ms = 9000, mv = 1.5,
         stance = 1.3, area = { 17, 30 },
-        desc = "Send a blade of wind down a 17 yard line." },
+        desc = "Cut and send a blade of wind down a 17 yard line. Press again to send another." },
     [45] = { key = "golden-land", name = "Golden Land", kind = "named", er_art = 213,
         groups = set({ "blades-2h", "poles", "blunt-2h", "axe-2h" }), clip = "Heavy1Charge",
-        cd_ms = 16000, mv = 1, stance = 1.6, area = { 8, 45 },
+        cd_ms = 16000, mv = 0.9, stance = 1.6, area = { 8, 45 },
         element = { school = SCHOOL_HOLY, share = 0.9 },
-        desc = "Drive a golden wave along the ground: +90% holy in an 8 yard line." },
+        desc = "Slam twice and drive a golden wave along the ground: +90% holy in an 8 yard line. Press again to follow with a sweep." },
     [46] = { key = "flaming-strike", name = "Flaming Strike", kind = "named", er_art = 214,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "Heavy2Charge", cd_ms = 12000, mv = 1, stance = 1.2, area = { 4, 120 },
         element = { school = SCHOOL_FIRE, dot_ms = 6000, share = 0.9 },
-        desc = "Sweep the weapon through flame: +90% fire to a 4 yard arc and a 6 second burn." },
+        desc = "Spray flame from the weapon: +90% fire to a 4 yard arc and a 6 second burn. Press again to lunge through it with a cut." },
     [47] = { key = "thunderbolt", name = "Thunderbolt", kind = "named", er_art = 216,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "Heavy1Charge", cd_ms = 12000, mv = 0.8, stance = 1,
         element = { school = SCHOOL_NATURE, share = 1.2 },
-        desc = "Call a lightning bolt down on the target: +120% nature." },
+        desc = "Call a lightning bolt down on the target: +120% nature. Press again to call another." },
     [48] = { key = "lightning-slash", name = "Lightning Slash", kind = "named", er_art = 217,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 14000, mv = 1.2, stance = 1.4, area = { 4, 90 },
+        clip = "JumpHeavy", cd_ms = 14000, mv = 1.7, stance = 1.4, area = { 4, 90 },
         element = { school = SCHOOL_NATURE, share = 0.9 },
-        desc = "Leap and slash down in a burst of lightning: +90% nature to a 4 yard cone." },
+        desc = "Leap and slash down; lightning follows the blade: +90% nature to a 4 yard cone." },
     [49] = { key = "carian-grandeur", name = "Carian Grandeur", kind = "named", er_art = 218,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.3,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.9,
         stance = 2, area = { 8, 60 }, element = { school = SCHOOL_ARCANE, share = 1.1 },
-        desc = "Swing a colossal glintstone blade: +110% arcane to an 8 yard cone and double stance damage." },
+        desc = "Raise a colossal glintstone blade: +110% arcane to an 8 yard cone and double stance damage. Tap for a quick swing, hold through two stages for the greatest." },
     [50] = { key = "carian-greatsword", name = "Carian Greatsword", kind = "named", er_art = 219,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.2,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.8,
         stance = 1.4, area = { 5, 180 }, element = { school = SCHOOL_ARCANE, share = 0.9 },
-        desc = "Sweep a glintstone greatblade: +90% arcane to a 5 yard half-circle." },
+        desc = "Sweep a glintstone greatblade: +90% arcane to a 5 yard half-circle. Tap for a quick sweep, hold for the full one." },
     [51] = { key = "vacuum-slice", name = "Vacuum Slice", kind = "common", er_art = 220,
         groups = set(BLADES, AXES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 10000,
-        mv = 1.4, stance = 1.3, area = { 11, 30 },
-        desc = "Cut the air itself: a slash that reaches down an 11 yard line." },
+        mv = 2, stance = 1.3, area = { 11, 30 },
+        desc = "Cut the air itself: a slash that reaches down an 11 yard line, on top of the swing." },
     [52] = { key = "black-flame-tornado", name = "Black Flame Tornado", kind = "named", er_art = 221,
-        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 18000, mv = 0.9, stance = 1.3,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 18000, mv = 0.5, stance = 1.3,
         area = { 5, 360 }, element = { school = SCHOOL_FIRE, dot_ms = 8000, share = 0.9 },
-        desc = "Raise a black flame tornado: +90% fire within 5 yards and an 8 second burn." },
+        desc = "Whirl up a black flame tornado that bursts within 5 yards: +90% fire and an 8 second burn. Tap to burst it early, hold for the full one." },
     [53] = { key = "sacred-ring-of-light", name = "Sacred Ring of Light", kind = "named", er_art = 222,
-        groups = set({ "poles" }), clip = "BackstepAttack", cd_ms = 12000, mv = 0.8, stance = 1,
-        area = { 10, 30 }, element = { school = SCHOOL_HOLY, share = 1 },
-        desc = "Hurl a sacred ring of light: +100% holy down a 10 yard line." },
+        groups = set({ "poles" }), clip = "BackstepAttack", cd_ms = 12000, mv = 0.65, stance = 1,
+        area = { 15, 30 }, element = { school = SCHOOL_HOLY, share = 1 },
+        desc = "Cut and hurl a sacred ring of light: +100% holy down a 15 yard line. Press again to hurl another." },
     [54] = { key = "blood-blade", name = "Blood Blade", kind = "named", er_art = 224,
         groups = set({ "blades-1h", "poles", "dagger" }), clip = "BackstepAttack", cd_ms = 10000,
-        mv = 1.1, stance = 1, area = { 8, 30 }, blood = 3,
-        desc = "Fling a blade of blood: an 8 yard line, +3 blood counter on each target." },
+        mv = 1.15, stance = 1, area = { 11, 30 }, blood = 3,
+        self_pct = 2,
+        desc = "Cut yourself and fling a blade of blood: an 11 yard line, +3 blood counter on each target. Press again to fling another." },
     [55] = { key = "phantom-slash", name = "Phantom Slash", kind = "named", er_art = 225,
-        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 1.5, stance = 1.6,
+        groups = set({ "poles" }), clip = "Heavy2Charge", cd_ms = 14000, mv = 2.6, stance = 1.6,
         area = { 6, 120 },
-        desc = "A phantom warrior sweeps beside you: 1.5x the roll in a 6 yard arc." },
+        desc = "A phantom warrior sweeps beside you in a 6 yard arc. Press again to sweep together once more." },
     [56] = { key = "spectral-lance", name = "Spectral Lance", kind = "named", er_art = 226,
         groups = set({ "poles" }), clip = "RollAttack", cd_ms = 14000, mv = 0.9, stance = 1.2,
-        area = { 12, 20 }, element = { school = SCHOOL_HOLY, share = 1 },
-        desc = "Hurl a spectral lance: +100% holy down a 12 yard line." },
+        area = { 30, 20 }, element = { school = SCHOOL_HOLY, share = 1 },
+        desc = "Hurl a spectral lance: +100% holy down a 30 yard line." },
     [57] = { key = "chilling-mist", name = "Chilling Mist", kind = "named", er_art = 227,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
-        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.9, stance = 1, area = { 5, 60 },
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.95, stance = 1, area = { 5, 60 },
         element = { school = SCHOOL_FROST, share = 0.8, slow_ms = 4000, slow_pct = 60 },
         desc = "Slash through a chilling mist: +80% frost to a 5 yard cone, targets slowed 60% for 4 seconds." },
     [58] = { key = "poisonous-mist", name = "Poisonous Mist", kind = "named", er_art = 228,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "dagger", "mace-1h" }),
-        clip = "Heavy1Charge", cd_ms = 12000, mv = 0.9, stance = 1, area = { 5, 60 }, poison = 4,
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 1.7, stance = 1, area = { 5, 60 }, poison = 4,
         desc = "Slash through a poisonous mist: +4 poison counter in a 5 yard cone." },
     [59] = { key = "parry", name = "Parry", kind = "common", er_art = 302,
         groups = set({ "blades-1h", "fists", "dagger" }), clip = "Parry", cd_ms = 6000,
@@ -342,9 +351,9 @@ W.SKILLS = {
         desc = "Parry the next blow at no mana cost; the riposte after it deals +50% stance damage." },
     [60] = { key = "hoarfrost-stomp", name = "Hoarfrost Stomp", kind = "named", er_art = 501,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 14000, mv = 0.8, stance = 1.4, area = { 6, 60 },
+        clip = "JumpHeavy", cd_ms = 14000, mv = 0.8, stance = 1.4, area = { 10, 60 },
         element = { school = SCHOOL_FROST, share = 1, slow_ms = 4000, slow_pct = 60 },
-        desc = "Stomp out a wave of frost: +100% frost to a 6 yard cone, targets slowed 60% for 4 seconds." },
+        desc = "Stomp out a wave of frost: +100% frost to a 10 yard cone, targets slowed 60% for 4 seconds." },
     [61] = { key = "storm-stomp", name = "Storm Stomp", kind = "common", er_art = 502,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "JumpHeavy", cd_ms = 10000, mv = 0.9, stance = 1.8, area = { 4, 360 },
@@ -357,7 +366,7 @@ W.SKILLS = {
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "RunHeavy", cd_ms = 14000, mv = 1.1, stance = 1.8, area = { 3, 90 },
         element = { school = SCHOOL_NATURE, share = 0.8 },
-        desc = "Ram forward wreathed in lightning: +80% nature to a 3 yard cone." },
+        desc = "Ram forward wreathed in lightning: +80% nature to a 3 yard cone. Press again to roll on." },
     [64] = { key = "flame-of-the-redmanes", name = "Flame of the Redmanes", kind = "named", er_art = 505,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "Heavy1Charge", cd_ms = 14000, mv = 0.8, stance = 1, area = { 6, 60 },
@@ -365,22 +374,22 @@ W.SKILLS = {
         desc = "Breathe a gout of flame: +100% fire to a 6 yard cone and a 6 second burn." },
     [65] = { key = "ground-slam", name = "Ground Slam", kind = "common", er_art = 506,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 14000, mv = 1.3, stance = 2.2, area = { 5, 360 },
-        desc = "Slam the ground and crush everything within 5 yards." },
+        clip = "JumpHeavy", cd_ms = 14000, mv = 2.6, stance = 2.2, area = { 5, 360 },
+        desc = "Leap and crash down, crushing everything within 5 yards." },
     [66] = { key = "golden-slam", name = "Golden Slam", kind = "named", er_art = 507,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 15000, mv = 1.1, stance = 1.8, area = { 6, 60 },
+        clip = "JumpHeavy", cd_ms = 15000, mv = 2, stance = 1.8, area = { 6, 60 },
         element = { school = SCHOOL_HOLY, share = 0.8 },
-        desc = "Slam the ground and burst golden light: +80% holy to a 6 yard cone." },
+        desc = "Leap and crash down in a burst of golden light: +80% holy to a 6 yard cone." },
     [67] = { key = "waves-of-darkness", name = "Waves of Darkness", kind = "named", er_art = 508,
         groups = set({ "blades-2h", "poles", "blunt-2h", "axe-2h" }), clip = "JumpHeavy",
-        cd_ms = 16000, mv = 0.9, stance = 1.4, area = { 6, 360 },
+        cd_ms = 16000, mv = 1.6, stance = 1.4, area = { 6, 360 },
         element = { school = SCHOOL_ARCANE, share = 1 },
         desc = "Slam out waves of darkness: +100% arcane in a 6 yard ring." },
     [68] = { key = "hoarah-louxs-earthshaker", name = "Hoarah Loux's Earthshaker", kind = "named", er_art = 509,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 18000, mv = 1.2, stance = 2.5, area = { 7, 360 },
-        desc = "Hoarah Loux's ground-shaking slam: a 7 yard ring at the highest stance damage." },
+        clip = "JumpHeavy", cd_ms = 18000, mv = 2.2, stance = 2.5, area = { 7, 360 },
+        desc = "Hoarah Loux's ground-shaking slam: a 7 yard ring at the highest stance damage. Press again to shake it once more." },
     [69] = { key = "determination", name = "Determination", kind = "common", er_art = 600,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "GuardCounter", cd_ms = 20000, mv = 0, stance = 1,
@@ -413,12 +422,13 @@ W.SKILLS = {
     [75] = { key = "seppuku", name = "Seppuku", kind = "named", er_art = 606,
         groups = set(BLADES, { "poles" }), clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
         buff = { damage_pct = 20, ms = 20000, stance_pct = 20 },
-        desc = "Cut yourself to coat the blade: for 20 seconds deal 20% more damage and break stance 20% harder." },
+        self_pct = 10,
+        desc = "Cut yourself for 10% of your health to coat the blade: for 20 seconds deal 20% more damage and break stance 20% harder." },
     [76] = { key = "cragblade", name = "Cragblade", kind = "common", er_art = 607,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
+        clip = "GuardCounter", cd_ms = 30000, mv = 1.8, stance = 1,
         buff = { damage_pct = 10, ms = 20000, stance_pct = 40 },
-        desc = "Coat the weapon in rock: for 20 seconds deal 10% more damage and heavy hits break stance 40% harder." },
+        desc = "Strike the ground twice and coat the weapon in rock: for 20 seconds deal 10% more damage and heavy hits break stance 40% harder." },
     [77] = { key = "barbaric-roar", name = "Barbaric Roar", kind = "common", er_art = 650,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "mace-1h" }),
         clip = "GuardCounter", cd_ms = 25000, mv = 0, stance = 1,
@@ -426,12 +436,12 @@ W.SKILLS = {
         desc = "Roar: for 15 seconds deal 15% more damage and heavy hits break stance 20% harder." },
     [78] = { key = "beasts-roar", name = "Beast's Roar", kind = "common", er_art = 652,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "Heavy1Charge", cd_ms = 12000, mv = 1.2, stance = 1.5, area = { 6, 60 },
-        desc = "Roar out a beastly shockwave that strikes a 6 yard cone." },
+        clip = "Heavy1Charge", cd_ms = 12000, mv = 1.9, stance = 1.5, area = { 16, 30 },
+        desc = "Roar out a beastly shockwave that flies 16 yards ahead." },
     [79] = { key = "trolls-roar", name = "Troll's Roar", kind = "common", er_art = 653,
         groups = set({ "blades-2h", "blunt-2h", "axe-2h" }), clip = "Heavy2Charge", cd_ms = 12000,
-        mv = 1.3, stance = 1.6, area = { 5, 120 },
-        desc = "Bellow a troll's roar and swing through a 5 yard arc." },
+        mv = 1.95, stance = 1.6, area = { 5, 360 },
+        desc = "A troll's roar that batters everything within 5 yards. Press again to bring the weapon down." },
     [80] = { key = "braggarts-roar", name = "Braggart's Roar", kind = "common", er_art = 654,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "mace-1h" }),
         clip = "GuardCounter", cd_ms = 30000, mv = 0, stance = 1,
@@ -446,15 +456,15 @@ W.SKILLS = {
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "GuardCounter", cd_ms = 10000, mv = 0, stance = 1,
         buff = { guard_pct = -30, ms = 6000, poise_pct = 40 },
-        desc = "Steady your footing: for 6 seconds poise up 40% and guarding costs 30% less stamina." },
+        desc = "A quick step that slips through blows, in the way you move. For 6 seconds after it poise is up 40% and guarding costs 30% less stamina." },
     [83] = { key = "bloodhounds-step", name = "Bloodhound's Step", kind = "named", er_art = 801,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "GuardCounter", cd_ms = 10000, mv = 0, stance = 1,
         buff = { guard_pct = -40, ms = 6000, poise_pct = 50 },
-        desc = "Ready the hound's step: for 6 seconds poise up 50% and guarding costs 40% less stamina." },
+        desc = "The hound's long step that slips through blows, in the way you move. For 6 seconds after it poise is up 50% and guarding costs 40% less stamina." },
     [84] = { key = "raptor-of-the-mists", name = "Raptor of the Mists", kind = "named", er_art = 802,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 10000, mv = 1.4, stance = 1.5, counter = true,
+        clip = "JumpHeavy", cd_ms = 10000, mv = 2, stance = 1.5, counter = true,
         desc = "Rise like a raptor and strike down: a counter hit with +50% stance damage." },
     [85] = { key = "white-shadows-lure", name = "White Shadow's Lure", kind = "named", er_art = 850,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
@@ -462,44 +472,44 @@ W.SKILLS = {
         buff = { guard_pct = -40, ms = 8000, poise_pct = 40 },
         desc = "Whistle to draw foes in: for 8 seconds poise up 40% and guarding costs 40% less stamina." },
     [86] = { key = "dryleaf-whirlwind", name = "Dryleaf Whirlwind", kind = "named", er_art = 2000,
-        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 1.3, stance = 1.4,
+        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 10000, mv = 3.5, stance = 1.4,
         area = { 4, 360 },
-        desc = "Spinning dryleaf kicks that strike everything within 4 yards. Hold to keep kicking, release to finish." },
+        desc = "Spinning dryleaf kicks that strike everything within 4 yards." },
     [87] = { key = "aspects-of-the-crucible-wings", name = "Aspects of the Crucible: Wings", kind = "named", er_art = 2001,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.6,
+        groups = set(BLADES, { "poles", "dagger" }), clip = "JumpHeavy", cd_ms = 12000, mv = 2.3,
         stance = 1.6, area = { 3, 360 },
         desc = "Sprout crucible wings, leap and dive onto the target and anything within 3 yards." },
     [88] = { key = "spinning-gravity-thrust", name = "Spinning Gravity Thrust", kind = "named", er_art = 4000,
-        groups = set({ "blades-2h" }), clip = "RunHeavy", cd_ms = 14000, mv = 1.3, stance = 1.6,
+        groups = set({ "blades-2h" }), clip = "RunHeavy", cd_ms = 14000, mv = 1.45, stance = 1.6,
         area = { 6, 30 }, element = { school = SCHOOL_ARCANE, share = 0.7 },
-        desc = "A spinning gravity-charged thrust: +70% arcane down a 6 yard line." },
+        desc = "A spinning gravity-charged thrust: +70% arcane down a 6 yard line. Press again to go on." },
     [89] = { key = "palm-blast", name = "Palm Blast", kind = "named", er_art = 4010,
-        groups = set({ "fists" }), clip = "Heavy1Charge", cd_ms = 10000, mv = 1.5, stance = 2,
+        groups = set({ "fists" }), clip = "Heavy1Charge", cd_ms = 10000, mv = 4.2, stance = 2,
         counter = true,
-        desc = "A palm strike at 1.5x the roll with double stance damage that counts as a counter hit." },
+        desc = "A palm strike with double stance damage that counts as a counter hit. Tap for a quick strike, hold for a crushing one." },
     [90] = { key = "raging-beast", name = "Raging Beast", kind = "named", er_art = 4060,
         groups = set({ "fists" }), clip = "BackstepAttack", cd_ms = 12000, mv = 1.5, stance = 1.3,
         blood = 2,
-        desc = "A frenzy of beastly lunges: 1.5x the roll and +2 blood counter." },
+        desc = "A beastly lunge in the way you move: +2 blood counter. Press again to keep clawing." },
     [91] = { key = "savage-claws", name = "Savage Claws", kind = "named", er_art = 4070,
-        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 1.2, stance = 1.2,
+        groups = set({ "fists" }), clip = "Heavy2Charge", cd_ms = 12000, mv = 4.4, stance = 1.2,
         area = { 4, 360 }, blood = 2,
         desc = "Spinning claw swipes within 4 yards, +2 blood counter on each target." },
     [92] = { key = "blind-spot", name = "Blind Spot", kind = "named", er_art = 4090,
         groups = set({ "dagger" }), clip = "RollAttack", cd_ms = 7000, mv = 1.5, stance = 1.2,
         counter = true,
-        desc = "Slip to the target's blind spot and stab: 1.5x the roll, a counter hit." },
+        desc = "Slip to the target's blind spot and stab: a counter hit." },
     [93] = { key = "swift-slash", name = "Swift Slash", kind = "named", er_art = 4100,
-        groups = set({ "dagger" }), clip = "BackstepAttack", cd_ms = 6000, mv = 1.3, stance = 1,
+        groups = set({ "dagger" }), clip = "BackstepAttack", cd_ms = 6000, mv = 2.6, stance = 1,
         counter = true,
-        desc = "A dashing slash at 1.3x the roll that counts as a counter hit." },
+        desc = "A dashing slash that counts as a counter hit. Tap for a short dash, hold for the long one." },
     [94] = { key = "overhead-stance", name = "Overhead Stance", kind = "named", er_art = 4110,
         groups = set({ "blades-2h" }), clip = "Heavy1Charge", cd_ms = 14000, mv = 1.8, stance = 2.2,
-        stance_art = true, heavy_mv = 2.1, buff = { ms = 6000, poise_pct = 80 },
+        stance_art = true, heavy_mv = 2.9, buff = { ms = 6000, poise_pct = 80 },
         desc = "Raise the blade overhead and bring it down: +120% stance damage, poise up 80% for 6 seconds." },
     [95] = { key = "wing-stance", name = "Wing Stance", kind = "named", er_art = 4120,
-        groups = set({ "blades-1h" }), clip = "JumpHeavy", cd_ms = 12000, mv = 1.3, stance = 1.6,
-        stance_art = true, heavy_mv = 1.6, area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
+        groups = set({ "blades-1h" }), clip = "JumpHeavy", cd_ms = 12000, mv = 2.55, stance = 1.6,
+        stance_art = true, heavy_mv = 2.5, area = { 4, 120 }, buff = { ms = 6000, poise_pct = 40 },
         desc = "Spread the blade like a wing and leap in, cutting a 4 yard arc: +60% stance damage, poise up 40% for 6 seconds." },
     [96] = { key = "blinkbolt", name = "Blinkbolt", kind = "named", er_art = 4130,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
@@ -509,25 +519,25 @@ W.SKILLS = {
     [97] = { key = "flame-skewer", name = "Flame Skewer", kind = "named", er_art = 4140,
         groups = set(BLADES, { "poles" }), clip = "RollAttack", cd_ms = 12000, mv = 1.1,
         stance = 1.2, element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 0.8 },
-        desc = "Skewer the target on a burning blade: +80% fire and a 5 second burn." },
+        desc = "Skewer the target on a burning blade: +80% fire and a 5 second burn. Press again to burst it." },
     [98] = { key = "savage-lions-claw", name = "Savage Lion's Claw", kind = "named", er_art = 4150,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "mace-1h" }), clip = "JumpHeavy",
-        cd_ms = 14000, mv = 1.8, stance = 2.4,
-        desc = "Two savage flipping slams in a row at 1.8x the roll that shatter stance." },
+        cd_ms = 14000, mv = 2, stance = 2.4,
+        desc = "A savage flipping slam that shatters stance. Press again for two more." },
     [99] = { key = "divine-beast-frost-stomp", name = "Divine Beast Frost Stomp", kind = "named", er_art = 4160,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
-        clip = "JumpHeavy", cd_ms = 16000, mv = 0.9, stance = 1.6, area = { 7, 360 },
+        clip = "JumpHeavy", cd_ms = 16000, mv = 0.9, stance = 1.6, area = { 15, 70 },
         element = { school = SCHOOL_FROST, share = 1, slow_ms = 5000, slow_pct = 60 },
-        desc = "Stomp a ring of divine frost: +100% frost within 7 yards, targets slowed 60% for 5 seconds." },
+        desc = "Stomp divine frost out in a 15 yard fan: +100% frost, targets slowed 60% for 5 seconds. Tap for a quick stomp, hold for the full one." },
     [100] = { key = "flame-spear", name = "Flame Spear", kind = "named", er_art = 4170,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "RollAttack", cd_ms = 14000, mv = 0.9,
-        stance = 1.2, area = { 12, 20 },
+        groups = set(BLADES, { "poles", "dagger" }), clip = "RollAttack", cd_ms = 14000, mv = 0.7,
+        stance = 1.2, area = { 24, 20 },
         element = { school = SCHOOL_FIRE, dot_ms = 5000, share = 1 },
-        desc = "Hurl a spear of flame: +100% fire down a 12 yard line and a 5 second burn." },
+        desc = "Thrust, then hurl a spear of flame: +100% fire down a 24 yard line and a 5 second burn. Tap for a quick one, hold for the full one." },
     [101] = { key = "carian-sovereignty", name = "Carian Sovereignty", kind = "named", er_art = 4180,
-        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 1.4,
-        stance = 2, area = { 6, 60 }, element = { school = SCHOOL_ARCANE, share = 1 },
-        desc = "A sovereign glintstone slash: 1.4x the roll, +100% arcane to a 6 yard cone and double stance damage." },
+        groups = set(BLADES, { "poles", "dagger" }), clip = "Heavy1Charge", cd_ms = 18000, mv = 2.2,
+        stance = 2, area = { 13, 60 }, element = { school = SCHOOL_ARCANE, share = 1 },
+        desc = "A sovereign glintstone slash: +100% arcane to a 13 yard cone and double stance damage. Tap for a quick slash, hold for the full one. Press again to follow it." },
     [102] = { key = "shriek-of-sorrow", name = "Shriek of Sorrow", kind = "named", er_art = 4190,
         groups = set(BLADES, AXES, { "poles", "blunt-2h", "fists", "dagger", "mace-1h" }),
         clip = "Heavy1Charge", cd_ms = 14000, mv = 0.9, stance = 1.3, area = { 6, 90 },
@@ -553,7 +563,8 @@ W.LOOPS = {
     [11] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Venom Sweep
     [23] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Wild Strikes
     [24] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Spinning Strikes
-    [86] = { follows = 10, cost = 0.35, mv = 0.6 },   -- Dryleaf Whirlwind
+    [13] = { follows = 8, cost = 0.25, mv = 0.6 },    -- Charging Rush
+    [26] = { follows = 8, cost = 0.25, mv = 0.6 },    -- Prelate's Charge
 }
 for id, l in pairs(W.LOOPS) do
     local s = W.SKILLS[id]
@@ -581,6 +592,97 @@ W.SKILL_ARTS = {
     -- play their own clip; W.MISSILES lands them.
     [84] = 122, -- Raptor of the Mists: Storm Assault, the leap and plunge
 }
+
+-- What each Ash's press costs in Elden Ring (FP). The usual 14 is one W.skill_cost; a free one
+-- (Kick) still costs W.FP_LEAST of it: with no cooldowns only mana keeps it from being free damage.
+W.FP_USUAL, W.FP_LEAST = 14, 0.3
+W.FP = {
+    [1] = 20, [2] = 6, [4] = 16, [5] = 9, [6] = 4, [7] = 12, [8] = 20, [9] = 3, [10] = 19, [11] = 10,
+    [12] = 10, [13] = 7, [14] = 20, [15] = 9, [16] = 16, [17] = 6, [18] = 16, [19] = 13, [20] = 13, [21] = 14,
+    [22] = 7, [23] = 10, [24] = 10, [25] = 6, [26] = 7, [27] = 10, [28] = 6, [29] = 16, [30] = 14, [31] = 7,
+    [32] = 12, [33] = 22, [34] = 9, [35] = 6, [36] = 10, [37] = 15, [38] = 8, [39] = 6, [40] = 14, [41] = 14,
+    [42] = 20, [43] = 13, [44] = 10, [45] = 16, [46] = 4, [47] = 10, [48] = 10, [49] = 26, [50] = 16, [51] = 14,
+    [52] = 30, [53] = 9, [54] = 3, [55] = 8, [56] = 9, [57] = 14, [58] = 14, [60] = 10, [61] = 6, [62] = 0,
+    [63] = 5, [64] = 14, [65] = 14, [66] = 22, [67] = 16, [68] = 16, [69] = 10, [70] = 15, [71] = 5, [72] = 40,
+    [73] = 18, [74] = 20, [75] = 4, [76] = 16, [77] = 16, [78] = 10, [79] = 22, [80] = 16, [81] = 9, [82] = 3,
+    [83] = 5, [84] = 12, [85] = 15, [86] = 9, [87] = 22, [88] = 26, [89] = 14, [90] = 7, [91] = 13, [92] = 9,
+    [93] = 16, [94] = 8, [95] = 8, [96] = 8, [97] = 18, [98] = 20, [99] = 18, [100] = 19, [101] = 30, [102] = 19,
+    [103] = 15, [104] = 14,
+}
+for id, fp in pairs(W.FP) do
+    W.SKILLS[id].cost_scale = math.max(W.FP_LEAST, fp / W.FP_USUAL)
+end
+
+-- The pieces of an Ash beyond its press's own windows (docs/souls/ash-recheck.md). The client says
+-- when one starts (SKILL_FOLLOW, its 3rd field naming a tap):
+--   tap, tap2   the key let go inside the press's release window: the quick version, free, in place
+--               of whatever the press had still to land;
+--   follow      the skill key again: each the next of the chain and round again, `follows` in all
+--               (1 unless given), for `fp` of mana.
+-- Each has what the client's hit windows land (`mv`; `plain`: the weapon alone, no element and no
+-- status) and what the server lands itself (`blows`). A blow: `at` ms after the piece starts, `mv`
+-- and `area` (the skill's when absent), `plain`, `fly` (the skill's own W.MISSILES missile, else a
+-- burst), `pull` (drags what it strikes to the player). `press` is the press's blows: in place of a
+-- W.MISSILES row's one at its delay_ms, or on top of a melee Ash's windows (`plain` then).
+local function strike(at, mv, r, arc)
+    return { at = at, mv = mv, area = { r or 5, arc or 120 }, plain = true }
+end
+W.PLAYS = {
+    [2] = { follow = { { mv = 1.8 } }, fp = 12 },
+    [6] = { follow = { { blows = { strike(617, 1.8) } } }, fp = 10 },
+    [9] = { follows = 6, follow = { { mv = 1.7 } }, fp = 3 },
+    [10] = { plain = true, press = { { at = 1767, mv = 0.9, area = { 11, 30 } } } },
+    [12] = { follow = { { mv = 1.4 } }, fp = 5 },
+    [17] = { follow = { { mv = 1.8 } }, fp = 12 },
+    [18] = { tap = { mv = 1.8 } },
+    [25] = { follows = 2, follow = { { mv = 2.85 }, { mv = 1.45 } }, fp = 3 },
+    [34] = { follows = 2, follow = { { mv = 2 }, { mv = 2.2 } }, fp = 11 },
+    [35] = { follow = { { mv = 1.5 } }, fp = 6 },
+    [36] = { follow = { { blows = { strike(700, 1.6) } } }, fp = 4 },
+    [37] = { press = { strike(500, 0.8), { at = 1233, fly = true } } },
+    [38] = { follow = { { blows = { strike(717, 2) } } }, fp = 4 },
+    [41] = { plain = true, press = { { at = 2133, mv = 0.5 } } },
+    [43] = { plain = true, press = { { at = 1667, mv = 1, area = { 7, 360 }, pull = true } } },
+    [44] = { follows = 6, press = { strike(917, 0.65), { at = 967, fly = true } },
+        follow = { { blows = { strike(683, 0.65), { at = 733, fly = true } } },
+            { blows = { strike(717, 0.65), { at = 767, fly = true } } } }, fp = 6 },
+    [45] = { press = { strike(1250, 1), { at = 1333, fly = true }, strike(1850, 0.6) },
+        follow = { { blows = { strike(833, 1.4) } } }, fp = 5 },
+    [46] = { follow = { { blows = { strike(617, 1.8) } } }, fp = 10 },
+    [47] = { follows = 4, follow = { { blows = { { at = 700, fly = true } } } }, fp = 10 },
+    [48] = { plain = true, press = { { at = 2033, mv = 0.75 } } },
+    [49] = { tap = { blows = { { at = 533, mv = 1.05 } } }, tap2 = { blows = { { at = 533, mv = 1.5 } } } },
+    [50] = { tap = { blows = { { at = 533, mv = 1.15 } } } },
+    [51] = { press = { strike(1483, 0.75), { at = 1500, fly = true } } },
+    [52] = { plain = true, press = { { at = 1333, mv = 0.35 }, { at = 4333, mv = 1 } },
+        tap = { mv = 0.5, plain = true, blows = { { at = 1067, mv = 0.9 } } } },
+    [53] = { follows = 6, press = { strike(1317, 0.65), { at = 1433, fly = true } },
+        follow = { { blows = { strike(683, 0.65), { at = 800, fly = true } } },
+            { blows = { strike(883, 0.65), { at = 1000, fly = true } } } }, fp = 9 },
+    [54] = { follows = 6, press = { strike(1117, 0.55), { at = 1133, fly = true } },
+        follow = { { blows = { strike(517, 0.55), { at = 567, fly = true } } },
+            { blows = { strike(617, 0.55), { at = 633, fly = true } } } }, fp = 3 },
+    [55] = { follow = { { mv = 2.6 } }, fp = 8 },
+    [63] = { follow = { { blows = { { at = 167 } } } }, fp = 5 },
+    [67] = { plain = true, press = { { at = 1900, mv = 0.7 } }, follow = { { mv = 1.4, plain = true } }, fp = 5 },
+    [68] = { follow = { { blows = { { at = 1267, mv = 2.5 } } } }, fp = 16 },
+    [79] = { follow = { { blows = { strike(2217, 2.6) } } }, fp = 6 },
+    [88] = { follow = { { mv = 1.3 } }, fp = 12 },
+    [89] = { tap = { blows = { { at = 533, mv = 2.2 } } } },
+    [90] = { follow = { { mv = 2.35 } }, fp = 7 },
+    [93] = { tap = { mv = 2.1 } },
+    [97] = { follow = { { blows = { { at = 633, mv = 0.8, area = { 4, 90 } } } } }, fp = 8 },
+    [98] = { follow = { { mv = 2.25 } }, fp = 10 },
+    [99] = { tap = { blows = { { at = 133, mv = 0.65 } } } },
+    [100] = { press = { strike(1700, 1.2), { at = 1800, fly = true } },
+        tap = { blows = { strike(267, 0.8), { at = 367, mv = 0.55, fly = true } } } },
+    [101] = { follow = { { blows = { { at = 1233, mv = 2 } } } }, fp = 12,
+        tap = { blows = { { at = 600, mv = 1.6, area = { 6, 60 } } } } },
+}
+for id, p in pairs(W.PLAYS) do
+    if p.fp then W.SKILLS[id].follow_cost = math.max(W.FP_LEAST, p.fp / W.FP_USUAL) end
+    W.SKILLS[id].follows = p.follows or W.SKILLS[id].follows
+end
 
 -- The clips the client tries for a skill, first found in its kit wins: the Ash of War, then the
 -- borrowed kit clip. The art is W.SKILL_ARTS's pick, else the skill's own Ash (er_art). A pose or
@@ -884,7 +986,7 @@ W.cooldowns = {}   -- [player guid low][skill id] = ms the skill is ready again 
 W.buffs = {}       -- [player guid low][skill id] = { ends, damage_pct, stance_pct, holy_share, heal_pct }
 W.parries = {}     -- [player guid low] = { at = ms, id = skill } of the last Parry Ash press
 -- Owner 2026-12-10: no skill cooldowns, as in Elden Ring; mana is the only gate (and the hit window
--- the "busy" refusal keeps). cd_ms stays in each row for a later switch back.
+-- a hit keeps). cd_ms stays in each row for a later switch back.
 W.COOLDOWNS = false
 W.PARRY_ASH_MS = 2000   -- a parry this soon after the Ash's press is the Ash's (the row runs ~1.3 s)
 
@@ -903,6 +1005,9 @@ W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the rea
 -- is spread over its swings, so a client claiming more windows gains nothing.
 W.MAX_SKILL_HITS = 8
 W.SKILL_EXTRA_HIT_MS = 1000   -- the hit window grows this much for each window past the first
+W.PRESS_GUARD_MS = 300        -- two presses closer than this are one
+W.TAP_MS = 4200               -- a tap's release comes at most this long after the press
+W.MAX_WAIT_MS = 4000          -- the longest wait for a follow-up's clip a client may name
 W.FOLLOW_WAIT_MS = 2000       -- a follow-up's windows also wait out the rest of the press's clip
 
 -- How many hits a SKILL_START announces: its 4th field, clamped to 1..W.MAX_SKILL_HITS.
@@ -985,6 +1090,17 @@ local function spend_mana(player, scale)
 end
 W.spend_mana = spend_mana -- a bow's Arts and the catalysts' sigil are paid for alike
 
+-- An Ash paid in blood takes `pct` of the player's max health, never the last point of it.
+local function spend_health(player, pct)
+    if not pct then return end
+    local ok, err = pcall(function()
+        local hp = player:GetHealth() or 0
+        local cost = math.floor((player:GetMaxHealth() or 0) * pct / 100)
+        if hp > 1 then player:SetHealth(math.max(1, hp - cost)) end
+    end)
+    if not ok then trace("skill health cost failed: %s", tostring(err)) end
+end
+
 local function refuse(player, A, id, why)
     A.send(player, string.format("SKILL\t%d\tNO\t%s", id, why))
     pcall(function() player:SendNotification(W.NO_TEXT[why]) end)
@@ -1045,8 +1161,9 @@ function W.on_start(player, state, fields)
     if mok and mounted then return refuse(player, A, id, "mounted") end
     local now = now_ms()
     local pending = state.skill
-    if pending and not pending.hit
-        and now - pending.at <= (pending.window_ms or K.SKILL_HIT_WINDOW_MS) then
+    -- A press that missed holds nothing up: the next one takes its place (mana is the gate). Only a
+    -- doubled message is refused.
+    if pending and not pending.hit and now - pending.at < W.PRESS_GUARD_MS then
         return refuse(player, A, id, "busy")
     end
     local low = player:GetGUIDLow()
@@ -1071,6 +1188,7 @@ function W.on_start(player, state, fields)
         trace("%s (%d) started by %d: a parry, %d ms cooldown", skill.name, id, low, cd)
         return
     end
+    spend_health(player, skill.self_pct)
     -- A buff applies at once; a skill with a hit (mv > 0, a stance Ash's strike) also opens its
     -- hit, so a skill can have both.
     if skill.buff then
@@ -1085,55 +1203,97 @@ function W.on_start(player, state, fields)
         state.skill = { id = id, guid = item:GetGUIDLow(), hand = hand, spent = cost, at = now,
             hit = false, hits = hits, hits_left = hits, mv_hit = mv / hits, follows = 0,
             window_ms = K.SKILL_HIT_WINDOW_MS + (hits - 1) * W.SKILL_EXTRA_HIT_MS }
-        if W.MISSILES[id] then
-            -- Nothing to wait for from the client: the missile flies on its own.
-            state.skill.hit = true
-            W.schedule_missile(player, state, id, state.skill)
-        end
+        local s, play = state.skill, W.PLAYS[id]
+        s.plain = play and play.plain
+        -- Nothing to wait for from the client: the missile flies on its own.
+        if W.MISSILES[id] then s.hit = true end
+        W.schedule_blows(player, state, id, s, W.press_blows(id), 0)
     end
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, cd))
     trace("%s (%d) started by %d: %d mana, %d ms cooldown", skill.name, id, low, cost, cd)
 end
 
--- SKILL_FOLLOW <id> <windows>: the follow-up strike of the running skill (Skill<art>Follow), played
--- out of its press, or a loop of a looping Ash (W.LOOPS). Taken while the skill's hit window is
--- open, up to skill.follows (1, more for a loop) times, with the same weapon in that hand and the
--- mana paid again (charm-cut, follow_cost of it for a loop; no new cooldown: a free follow
--- would be free damage for any client). It opens a new segment of `windows` hits at
--- (follow_mv or mv) / windows each; hits of the press not yet reported are dropped.
+-- SKILL_FOLLOW <id> <windows> [piece] [wait]: the running skill goes on to another piece, which
+-- starts `wait` ms from now (the client sends a follow-up when it is pressed and plays it where the
+-- running clip can be cut). It opens a new segment of `windows` hits; hits of the piece before not
+-- yet reported are dropped. Taken while the skill's window is open and the same weapon is in that
+-- hand. The piece:
+--   follow (or none)  the skill key again (W.PLAYS[id].follow, the next of the chain), or a loop
+--                     and finisher of a looping Ash (W.LOOPS): skill.follows of them (1), with the
+--                     mana paid again (charm-cut, follow_cost of it; no new cooldown: a free
+--                     follow would be free damage for any client);
+--   tap, tap2         the key let go early: the quick version takes the place of what the press
+--                     had still to land. Once a press, free;
+--   end               the ending a press runs into by itself (a charge let go). Once a press, free.
 function W.on_follow(player, state, fields)
     local A = souls_api()
     if not A then return end
     local K = A.K
     local id = tonumber(fields[2]) or 0
-    local skill = W.SKILLS[id]
+    local skill, play = W.SKILLS[id], W.PLAYS[id]
     local s = state.skill
     local now = now_ms()
-    if not skill or not s or s.id ~= id or W.MISSILES[id]
-        or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS)
-        or (s.follows or 0) >= (skill.follows or 1) then
+    local piece = (fields[4] == nil or fields[4] == "") and "follow" or fields[4]
+    if not skill or not s or s.id ~= id or now - s.at > (s.window_ms or K.SKILL_HIT_WINDOW_MS) then
         return refuse(player, A, id, "busy")
+    end
+    local free, part = piece ~= "follow", nil
+    if piece == "tap" or piece == "tap2" then
+        part = play and play[piece]
+        if not part or s.tapped or s.follows > 0 or now - s.at > W.TAP_MS then return end
+    elseif piece == "end" then
+        if not W.LOOPS[id] or s.ended or s.follows > 0 then return end
+    elseif piece ~= "follow" then
+        return
+    else
+        local chain = play and play.follow
+        part = chain and chain[s.follows % #chain + 1]
+        if (W.MISSILES[id] and not part) or s.follows >= (skill.follows or 1) then
+            return refuse(player, A, id, "busy")
+        end
     end
     local item, row = hand_item(player, s.hand, K)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         return refuse(player, A, id, "weapon")
     end
-    local cost, paid = spend_mana(player, skill.follow_cost)
-    if not paid then return refuse(player, A, id, "mana") end
+    local cost = s.spent
+    if not free then
+        local paid
+        cost, paid = spend_mana(player, skill.follow_cost)
+        if not paid then return refuse(player, A, id, "mana") end
+        s.follows = s.follows + 1
+        spend_health(player, skill.self_pct)
+    elseif piece == "end" then
+        s.ended = true
+    else
+        s.tapped = true
+        s.token = (s.token or 0) + 1   -- what the press had still to land is gone
+    end
     local windows = W.skill_hits(fields[3])
-    s.follows = (s.follows or 0) + 1
-    s.spent, s.hit, s.hits, s.hits_left = cost, false, windows, windows
-    s.mv_hit = (skill.follow_mv or skill.mv or 0) / windows
+    local wait = math.max(0, math.min(W.MAX_WAIT_MS, tonumber(fields[5]) or 0))
+    local mv
+    if part then
+        mv = part.mv
+        s.plain = part.plain
+    else
+        mv = skill.follow_mv or skill.mv or 0
+        s.plain = nil
+    end
+    s.spent, s.hits, s.hits_left = cost, windows, windows
+    s.hit = W.MISSILES[id] ~= nil or mv == nil
+    s.mv_hit = (mv or 0) / windows
     s.status_on = {}
     -- The follow-up is sent when pressed but plays when the press's clip ends: its windows get
     -- W.FOLLOW_WAIT_MS more for that wait.
+    local blows = part and part.blows
     s.window_ms = (now - s.at) + W.FOLLOW_WAIT_MS + K.SKILL_HIT_WINDOW_MS
-        + (windows - 1) * W.SKILL_EXTRA_HIT_MS
+        + (windows - 1) * W.SKILL_EXTRA_HIT_MS + W.last_blow(blows)
+    W.schedule_blows(player, state, id, s, blows, wait)
     local cds = W.cooldowns[player:GetGUIDLow()]
     local left = math.max(0, ((cds and cds[id]) or now) - now)
     A.send(player, string.format("SKILL\t%d\tOK\t%d", id, left))
-    trace("%s (%d) follow-up by %d: %d mana, %d window(s)", skill.name, id, player:GetGUIDLow(),
-        cost, windows)
+    trace("%s (%d) %s by %d: %d mana, %d window(s), %d blow(s)", skill.name, id, piece,
+        player:GetGUIDLow(), free and 0 or cost, windows, blows and #blows or 0)
 end
 
 -- A burn: `per` of the element's school each tick for the element's dot_ms. Every application is
@@ -1227,7 +1387,8 @@ end
 
 -- Land the skill on `units` (nearest first), each with its cleave share: one hit's worth (`mv`)
 -- at `grip`. SKILL_HIT and the missiles (W.launch_missile) both land here.
-local function land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+-- `plain`: the weapon alone strikes: no element, no status of the skill's own.
+local function land_units(player, state, A, S, skill, s, units, share, mv, grip, now, plain)
     local K = A.K
     local off = s.hand == "off"
     local roll = A.weapon_roll(player, off)
@@ -1236,13 +1397,13 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
     -- A skill's own blood and poison build up once on each unit per strike (the press, a
     -- follow-up), however many windows it has: s.status_on holds the units that took it.
     s.status_on = s.status_on or {}
-    local e = skill.element
+    local e = not plain and skill.element or nil
     local heal = 0
     for i, u in ipairs(units) do
         local k = tostring(u:GetGUID())
-        local fresh = not s.status_on[k]
-        s.status_on[k] = true
-        local as_skill = { stance = skill.stance, element = skill.element,
+        local fresh = not plain and not s.status_on[k]
+        if fresh then s.status_on[k] = true end
+        local as_skill = { stance = skill.stance, element = e,
             blood = fresh and skill.blood or nil, poison = fresh and skill.poison or nil }
         local m = managed[k]
         local riposte = m and m.parried_until and now < m.parried_until or false
@@ -1255,7 +1416,7 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
         local note = K.TRACE and string.format("skill %s on %s: roll %.1f x mv %.2f x grip %.2f x mana %.4f x counter %.2f%s = %.1f",
             skill.key, k, roll, mv, grip, bonus, counter, riposte and " x riposte" or "", attack) or nil
         -- Before the blow: the unit casts its own flash, and a unit the blow kills cannot cast.
-        W.hit_flash(u, skill, fresh)
+        if not plain then W.hit_flash(u, skill, fresh) end
         local _, _, _, healed = S.land_attack(player, state, u, attack, { off = off, procs = true,
             share = share[i], stance_mv = mv, riposte = riposte, note = note, skill = as_skill })
         heal = math.max(heal, tonumber(healed) or 0)
@@ -1267,6 +1428,10 @@ local function land_units(player, state, A, S, skill, s, units, share, mv, grip,
             if e.slow_ms then start_slow(player, u, e.slow_ms) end
         end
     end
+    -- An Ash that drains (Lifesteal Fist) gives its heal_pct back over the press's motion value.
+    if skill.heal_pct and #units > 0 then
+        heal = heal + skill.heal_pct * math.min(1, mv / math.max(0.01, skill.mv or 0))
+    end
     if heal > 0 and A.heal_swing then A.heal_swing(player, heal) end
     A.unhide(player, state, true)
 end
@@ -1275,7 +1440,7 @@ end
 -- evenly over them), inside the window, with the same
 -- weapon still in that hand. Reported units count within the reach (the skill's radius if
 -- larger) plus slack and inside its arc; an area skill adds the unfriendly units in its area
--- itself (W.area_target) and has no target cap. A heal buff (Sacred Blade) heals once per swing.
+-- itself (W.aimed_target: in front it takes neutral beasts as a swing does) and has no target cap. A heal buff (Sacred Blade) heals once per swing.
 function W.on_hit(player, state, fields)
     local A, S = souls_api()
     if not A then return end
@@ -1322,9 +1487,11 @@ function W.on_hit(player, state, fields)
         end
     end
     if area then
+        local sok, sel = pcall(function() return player:GetSelection() end)
+        local want = sok and sel and tostring(sel:GetGUID()) or nil
         for _, u in ipairs(around) do
             local k = tostring(u:GetGUID())
-            if not seen[k] and W.area_target(player, u, foes) and A.centre_distance(player, u) <= radius
+            if not seen[k] and W.aimed_target(player, u, foes, half_arc, want) and A.centre_distance(player, u) <= radius
                 and in_arc(u) then
                 seen[k] = true
                 units[#units + 1] = u
@@ -1339,7 +1506,7 @@ function W.on_hit(player, state, fields)
     end
     local share = A.shares(units, c)
     local grip = (fields[4] == "2" and A.two_handing_one_hander(player, off)) and K.TWO_HAND_BONUS or 1
-    land_units(player, state, A, S, skill, s, units, share, mv, grip, now)
+    land_units(player, state, A, S, skill, s, units, share, mv, grip, now, s.plain)
 end
 
 
@@ -1369,9 +1536,12 @@ W.MISSILES = {
     [96] = { spell = 26639, speed = 30, pierce = true, range = 10, arc = 30, delay_ms = 600 }, -- Blinkbolt: a lightning streak
     -- Bursts (no spell): the Ash's own clip does its damage through bullets (a stomp, a roar, a
     -- glintstone blade), so the server lands it on every unit in the skill's area, `delay_ms`
-    -- after the press (Ground Slam and Golden Slam end in a fall of no set length: the default).
+    -- after the press.
     -- A skill with no area strikes one unit W.BURST_REACH yards ahead (the selection, else the
     -- nearest).
+    [6] = { burst = true, delay_ms = 633 },      -- Flame Slash
+    [46] = { burst = true, delay_ms = 633 },     -- Flaming Strike
+    [79] = { burst = true, delay_ms = 1417 },    -- Troll's Roar
     [39] = { burst = true, delay_ms = 1000 },    -- Bloody Slash
     [49] = { burst = true, delay_ms = 3433 },    -- Carian Grandeur
     [50] = { burst = true, delay_ms = 3567 },    -- Carian Greatsword
@@ -1380,10 +1550,10 @@ W.MISSILES = {
     [62] = { burst = true, delay_ms = 800 },    -- Kick
     [63] = { burst = true, delay_ms = 1333 },    -- Lightning Ram
     [64] = { burst = true, delay_ms = 1000 },    -- Flame of the Redmanes
-    [65] = { burst = true },    -- Ground Slam
-    [66] = { burst = true },    -- Golden Slam
+    [65] = { burst = true, delay_ms = 1767 },    -- Ground Slam: the landing the client cuts to
+    [66] = { burst = true, delay_ms = 2100 },    -- Golden Slam
     [68] = { burst = true, delay_ms = 3733 }, -- Hoarah Loux's Earthshaker
-    [78] = { burst = true, delay_ms = 700 },    -- Beast's Roar
+    [78] = { burst = true, speed = 30, delay_ms = 700 },    -- Beast's Roar: a wave at 30 yards a second
     [89] = { burst = true, delay_ms = 2333 },    -- Palm Blast
     [99] = { burst = true, delay_ms = 1433 },    -- Divine Beast Frost Stomp
     [101] = { burst = true, delay_ms = 2933 },   -- Carian Sovereignty
@@ -1582,19 +1752,55 @@ function W.fly_empty(player, skill, m)
     pcall(function() player:CastSpell(marker, m.spell, true) end)
 end
 
--- Fly skill `id`'s missile now: the same weapon must still be in that hand. Each unit is struck
--- when the missile reaches it (distance / speed).
-function W.launch_missile(player, state, id, s)
+-- The blows a press of skill `id` lands on the server: its W.PLAYS press, else the one blow of its
+-- W.MISSILES row, else none.
+function W.press_blows(id)
+    local play, m = W.PLAYS[id], W.MISSILES[id]
+    if play and play.press then return play.press end
+    return m and { { at = m.delay_ms or W.MISSILE_DELAY_MS, fly = true } } or nil
+end
+
+-- When the last of `blows` lands, 0 with none.
+function W.last_blow(blows)
+    local last = 0
+    for _, b in ipairs(blows or {}) do last = math.max(last, b.at) end
+    return last
+end
+
+-- Drag `u` to the player (Gravitas): a creature only, never a boss or a rooted one.
+W.PULL_SPEED, W.PULL_LIFT, W.PULL_STOP = 16, 4, 3
+function W.pull(player, u)
+    local ok, err = pcall(function()
+        if u:GetTypeId() ~= 3 or not u:IsAlive() then return end
+        if u:IsWorldBoss() or u:IsDungeonBoss() or u:IsRooted() then return end
+        local x, y = player:GetX(), player:GetY()
+        local dx, dy = u:GetX() - x, u:GetY() - y
+        local far = math.sqrt(dx * dx + dy * dy)
+        if far <= W.PULL_STOP + 0.5 then return end
+        u:MoveJump(x + dx / far * W.PULL_STOP, y + dy / far * W.PULL_STOP, player:GetZ(),
+            W.PULL_SPEED, W.PULL_LIFT)
+    end)
+    if not ok then trace("pull failed: %s", tostring(err)) end
+end
+
+-- Land one blow of skill `id` now (`blow`, W.PLAYS; the skill's own W.MISSILES shot when nil): the
+-- same weapon must still be in that hand. Each unit is struck when the missile reaches it
+-- (distance / speed).
+function W.launch_missile(player, state, id, s, blow)
     local A, S = souls_api()
     if not A then return end
-    local skill, m = W.SKILLS[id], W.MISSILES[id]
+    blow = blow or { fly = true }
+    local skill = W.SKILLS[id]
+    local m = blow.fly and W.MISSILES[id] or { burst = true }
+    if blow.area then skill = setmetatable({ area = blow.area }, { __index = skill }) end
+    local mv = blow.mv or skill.mv or 0
     local item, row = hand_item(player, s.hand, A.K)
     if not item or item:GetGUIDLow() ~= s.guid or not row or tonumber(row.skill) ~= id then
         trace("skill %d missile dropped: the weapon changed", id)
         return
     end
     -- A burst shows its effect whether or not anything stands in it.
-    if m.burst then W.play_vfx(player, id) end
+    if m.burst and not blow.plain then W.play_vfx(player, id) end
     local units = W.missile_targets(player, A, skill, m)
     if #units == 0 then
         -- As in Elden Ring, the projectile flies anyway: at a marker at its full range.
@@ -1620,24 +1826,31 @@ function W.launch_missile(player, state, id, s)
             local target = map and map:GetWorldObject(uguid)
             if target and target:IsAlive() then
                 local done, why = pcall(land_units, p, state, A, S, skill, s, { target }, { part },
-                    skill.mv or 0, 1, now_ms())
+                    mv, 1, now_ms(), blow.plain)
                 if not done then trace("missile of %s landed badly: %s", skill.key, tostring(why)) end
+                if blow.pull then W.pull(p, target) end
             end
         end, flight, 1)
     end
     trace("%s (%d): %s at %d unit(s)", skill.name, id, m.spell and ("missile " .. m.spell) or "burst", #units)
 end
 
--- Fly the missile its delay_ms (W.MISSILE_DELAY_MS) after the press, the player found again by guid.
-function W.schedule_missile(player, state, id, s)
-    local pguid = player:GetGUID()
-    CreateLuaEvent(function()
-        local p = GetPlayerByGUID(pguid)
-        if p and p:IsInWorld() and p:IsAlive() then
-            local ok, err = pcall(W.launch_missile, p, state, id, s)
-            if not ok then trace("missile of skill %d failed: %s", id, tostring(err)) end
-        end
-    end, W.MISSILES[id].delay_ms or W.MISSILE_DELAY_MS, 1)
+-- Land `blows` (nil: none) of the running skill `s`, each its `at` after `wait` ms from now, the
+-- player found again by guid. A tap (s.token) or another press drops what has not landed yet.
+function W.schedule_blows(player, state, id, s, blows, wait)
+    if not blows then return end
+    local pguid, token = player:GetGUID(), s.token
+    s.window_ms = math.max(s.window_ms or 0, W.last_blow(blows) + W.FOLLOW_WAIT_MS + 1000)
+    for _, blow in ipairs(blows) do
+        CreateLuaEvent(function()
+            if state.skill ~= s or s.token ~= token then return end
+            local p = GetPlayerByGUID(pguid)
+            if p and p:IsInWorld() and p:IsAlive() then
+                local ok, err = pcall(W.launch_missile, p, state, id, s, blow)
+                if not ok then trace("blow of skill %d failed: %s", id, tostring(err)) end
+            end
+        end, math.max(1, wait + blow.at), 1)
+    end
 end
 
 -- Rolls ------------------------------------------------------------------------------------

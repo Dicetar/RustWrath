@@ -239,6 +239,48 @@ pub(super) fn may_loop(skill_id: u32, running: u32) -> bool {
     active().is_some_and(|skill| loop_allowed(&skill, skill_id, running))
 }
 
+/// Whether the skill in flight runs as `running` and may go on to another of its clips: latched to
+/// that instance, with none sent and not yet running.
+pub(super) fn may_go_on(running: u32) -> Option<ActiveSkill> {
+    active().filter(|skill| {
+        skill.action_id == running && skill.instance_started.is_some() && skill.follow_action == 0
+    })
+}
+
+/// Skill `skill_id` went on to `action` of `windows` striking windows. `pose`: the server lands it,
+/// so it reports no hit. `told`: the server was sent it, and its next reply is the answer.
+pub(super) fn went_on(skill_id: u32, action: u32, windows: u32, pose: bool, told: bool) {
+    if let Some(skill) = active().filter(|skill| skill.skill_id == skill_id) {
+        set_active(Some(ActiveSkill {
+            reported: pose,
+            follow_answered: !told,
+            ..after_follow(skill, action, windows)
+        }));
+    }
+}
+
+/// Live-store name of when the skill key was last pressed for a follow-up (`Option<f32>`, app
+/// seconds): it plays once the running clip may go on to it.
+const WISH: &str = "souls.skill.wish";
+/// A press for a follow-up is kept this long.
+const WISH_SECONDS: f32 = 1.0;
+
+/// Whether a follow-up is asked for at `now`, with the skill key `pressed` this frame.
+pub(super) fn wished(pressed: bool, now: f32) -> bool {
+    if pressed {
+        live::set_var(WISH, Some(now));
+        return true;
+    }
+    live::var(WISH, None::<f32>).is_some_and(|at| (0.0..=WISH_SECONDS).contains(&(now - at)))
+}
+
+/// The follow-up asked for was played, or there is no skill to follow.
+pub(super) fn clear_wish() {
+    if live::var(WISH, None::<f32>).is_some() {
+        live::set_var(WISH, None::<f32>);
+    }
+}
+
 /// `skill` after its follow-up `action` of `windows` striking windows was pressed and sent.
 pub(crate) fn after_follow(skill: ActiveSkill, action: u32, windows: u32) -> ActiveSkill {
     let windows = windows.clamp(1, MAX_HITS);
