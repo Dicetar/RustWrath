@@ -147,8 +147,8 @@ the previous importer, which skips only the third pieces it has no name for.
 
 2026-12-13, with the owner's go-ahead to build: the client builds (`live_code`), all combat-core and
 souls tests pass, and all 94 kits import with the new importer, third pieces included. Four
-`benilla-world` tests fail that count the liquids and sky parts of the installed game data; nothing
-here touches them. **Nothing was seen in game.**
+`benilla-world` tests fail that count the liquids and sky parts of the installed game data; the
+same four fail with this work's changes to that crate taken out. **Nothing was seen in game.**
 
 Still open:
 
