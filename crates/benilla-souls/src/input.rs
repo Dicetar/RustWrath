@@ -443,8 +443,114 @@ fn follow_action(kit: &Kit, running: ActionId) -> Option<ActionId> {
     if art.is_empty() || !art.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    // One with a stretch of its own to start in is [`ash_next`]'s, and so is the ending of a press
+    // nothing cuts short.
+    let cut = &kit.action(running)?.cancel;
+    if cut.light.is_none() && cut.heavy.is_none() && cut.dodge.is_none() {
+        return None;
+    }
     kit.action_named(&format!("{name}Follow"))
+        .filter(|action| action.charge.is_none())
         .map(|action| action.id)
+}
+
+/// Which of its clips an Ash of War goes on to, as the server is told (`SKILL_FOLLOW`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AshPiece {
+    /// The key let go early: the quick version (`Skill<art>Release`).
+    Tap,
+    /// Let go in the second stage (`Skill<art>Release2`).
+    Tap2,
+    /// The next cut of the chain, paid again.
+    Follow,
+    /// The ending the press runs into by itself.
+    End,
+}
+
+impl AshPiece {
+    fn word(self) -> &'static str {
+        match self {
+            AshPiece::Tap => "tap",
+            AshPiece::Tap2 => "tap2",
+            AshPiece::Follow => "follow",
+            AshPiece::End => "end",
+        }
+    }
+}
+
+/// `Skill4180Release` as (`Skill4180`, `Release`); None for any other action.
+fn ash_name(name: &str) -> Option<(&str, &str)> {
+    let digits = name
+        .strip_prefix("Skill")?
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .count();
+    (digits > 0).then(|| name.split_at("Skill".len() + digits))
+}
+
+/// A clip that cannot be cut short goes on this long before its last frame, so a slow frame does
+/// not let it end first.
+const ASH_END_FRAMES: i32 = 2000;
+
+/// What the Ash of War clip `running` at `frame` goes on to now, with the skill key `held` and a
+/// follow-up `wished` for. The clips after a press carry as their `charge` the stretch of the one
+/// before them in which they take over (`scripts/er-skill-arts.py`):
+/// - the quick version (`Release`, `Release2`) when the key is up there;
+/// - the next cut (`Follow`, then `Follow2`, `Follow3` and round again) when it is asked for;
+/// - and a press nothing can cut short ends in its `Follow` by itself (a leap's landing), or while
+///   the key is held in its striking `Hold` loop (Charging Rush).
+fn ash_next(
+    kit: &Kit,
+    running: ActionId,
+    frame: Milli,
+    held: bool,
+    wished: bool,
+) -> Option<(AshPiece, ActionId)> {
+    let action = kit.action(running)?;
+    let (base, piece) = ash_name(&action.name)?;
+    let row = |suffix: &str| kit.action_named(&format!("{base}{suffix}"));
+    if piece.is_empty() && !held {
+        let quick = [("Release", AshPiece::Tap), ("Release2", AshPiece::Tap2)];
+        for (suffix, piece) in quick {
+            let open = |row: &&KitAction| row.charge.is_some_and(|window| in_window(frame, window));
+            if let Some(next) = row(suffix).filter(open) {
+                return Some((piece, next.id));
+            }
+        }
+    }
+    if wished {
+        let next = match piece {
+            "" | "Back" | "Left" | "Right" => Some("Follow"),
+            "Release" | "Release2" => Some("ReleaseFollow"),
+            "Follow" | "Follow3" => Some("Follow2"),
+            "Follow2" => Some("Follow3"),
+            _ => None,
+        };
+        let open = |row: &&KitAction| row.charge.is_some_and(|(from, _)| frame >= from);
+        if let Some(next) = next.and_then(row).filter(open) {
+            return Some((AshPiece::Follow, next.id));
+        }
+    }
+    // A stance (it has an Enter) has its own loop ([`loop_piece`]).
+    let endless = action.cancel.light.is_none()
+        && action.cancel.heavy.is_none()
+        && action.cancel.dodge.is_none();
+    if !endless
+        || !matches!(piece, "" | "Hold")
+        || frame.0 + ASH_END_FRAMES < action.total.0
+        || row("Enter").is_some()
+    {
+        return None;
+    }
+    if let Some(hold) = row("Hold").filter(|hold| held && !hold.hits.is_empty()) {
+        return Some((AshPiece::Follow, hold.id));
+    }
+    let ending = if piece.is_empty() {
+        AshPiece::End
+    } else {
+        AshPiece::Follow
+    };
+    row("Follow").map(|next| (ending, next.id))
 }
 
 /// A stance Ash's actions when the kit has them: `Skill<art>Enter` and `Skill<art>Hold` beside
@@ -488,6 +594,8 @@ fn loop_piece(kit: &Kit, running: ActionId, held: bool) -> Option<ActionId> {
     if art.is_empty() || !art.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
+    // A loop with no Enter is no stance: its press runs into it ([`ash_next`]).
+    kit.action_named(&format!("{base}Enter"))?;
     let hold = kit
         .action_named(&format!("{base}Hold"))
         .filter(|action| !action.hits.is_empty())?;
@@ -1143,6 +1251,24 @@ pub(super) fn souls_input(
     let mut follow_pressed = None;
     let mut air_row = None;
     let (units, relations, mut link) = critical;
+    // The Ash of War in flight goes on to its next clip by itself: let go early, its quick version;
+    // asked for, the next cut; at the end of a leap, its landing ([`ash_next`]).
+    let went_on = !dodge_press
+        && !mounted
+        && link.reporting()
+        && ash_goes_on(
+            &mut playback,
+            kit_now,
+            running.map(|(instance, _, frame)| (instance.id, frame)),
+            &input,
+            config.live_key("skill", super::config::SKILL_KEY),
+            t,
+            &mut link,
+            entity,
+            &profiles,
+            &mut play_seq,
+            &mut actions,
+        );
     let mut crit = None;
     // The ranged stance shoots on light ([`super::ranged`]); only the dodge stays a press.
     let melee = !souls.ranged;
@@ -1205,7 +1331,7 @@ pub(super) fn souls_input(
         }
         begins && !poor
     };
-    let request = if mounted {
+    let request = if mounted || went_on {
         None
     } else if let Some(row) = landing {
         kit_now.and_then(|kit| kit_row(kit, row))
@@ -1637,6 +1763,74 @@ fn release_charge(
     submit_and_play(playback, swing, entity, profiles, play_seq, actions);
 }
 
+/// Take the Ash of War in flight on to its next clip when it is time ([`ash_next`]), and tell the
+/// server. The clip it was in ends here: a quick version gives its cost back first. Whether it
+/// did.
+#[allow(clippy::too_many_arguments)]
+fn ash_goes_on(
+    playback: &mut CombatPlaybackState,
+    kit: Option<&Kit>,
+    running: Option<(ActionId, Milli)>,
+    input: &KeyRead<'_>,
+    key: SoulsKey,
+    t: f32,
+    link: &mut super::server::SoulsLink,
+    entity: Entity,
+    profiles: &CombatProfiles,
+    play_seq: &mut PlaySeq,
+    actions: &mut MessageWriter<ActionAnim>,
+) -> bool {
+    let Some((kit, (id, frame))) = kit.zip(running) else {
+        super::skill::clear_wish();
+        return false;
+    };
+    let Some(skill) = super::skill::may_go_on(id.0) else {
+        return false;
+    };
+    // The server refused the press (it cleared the cooldown), or the skill is unknown: no more.
+    let info = benilla_app::weapon_skills::skill(skill.skill_id);
+    let Some(info) = info.filter(|_| super::skill::cooldown_end(skill.skill_id).is_some()) else {
+        return false;
+    };
+    let wished = super::skill::wished(input.key_just_pressed(key), t);
+    let Some((piece, next)) = ash_next(kit, id, frame, input.raw_down(key), wished) else {
+        return false;
+    };
+    let Some(row) = kit.action(next) else {
+        return false;
+    };
+    let now = playback.ticks_at();
+    let Some(engine) = playback.engine.as_mut() else {
+        return false;
+    };
+    if let Err(error) = engine.release(now) {
+        warn!("souls: the Ash of War could not go on: {error}");
+        return false;
+    }
+    if piece != AshPiece::Follow {
+        let refund = engine.table().get(id).map_or(0, |spec| spec.stamina_cost);
+        let bar = engine.stamina().saturating_add(refund);
+        engine.set_stamina(bar, now);
+    }
+    super::skill::clear_wish();
+    let started = submit_and_play(playback, next, entity, profiles, play_seq, actions)
+        .iter()
+        .any(|event| matches!(event, EngineEvent::Started { id, .. } if *id == next));
+    if !started {
+        super::skill::spend(skill.skill_id);
+        return true;
+    }
+    let hits = (row.hits.len() as u32).clamp(1, super::skill::MAX_HITS);
+    info!("souls: skill {} goes on to {}", skill.skill_id, row.name);
+    // The server lands a leap's blow from the press: its landing is nothing new to it.
+    let told = !(info.pose && piece == AshPiece::End);
+    if told {
+        link.report_skill_piece(skill.skill_id, hits, piece.word());
+    }
+    super::skill::went_on(skill.skill_id, next.0, hits, info.pose, told);
+    true
+}
+
 /// The whole points to add (positive) or take back (negative) for `rose` points regenerated
 /// this frame at `regen` times normal (Vigor times the equip load tier), carrying the fraction
 /// in `owed` to the next frame.
@@ -1853,6 +2047,9 @@ mod tests {
             action(131, "Skill100Follow", ActionKind::MeleeHeavy, None),
             action(132, "Skill117", ActionKind::MeleeHeavy, None),
         ]);
+        for ash in &mut ashes.actions {
+            ash.cancel.heavy = Some(Milli(20_000));
+        }
         assert_eq!(follow_action(&ashes, ActionId(130)), Some(ActionId(131)));
         assert_eq!(
             follow_action(&ashes, ActionId(131)),
@@ -1861,6 +2058,49 @@ mod tests {
         );
         assert_eq!(follow_action(&ashes, ActionId(132)), None, "no follow clip");
         assert_eq!(follow_action(&ashes, ActionId(116)), None, "not an Ash");
+    }
+
+    /// An Ash goes on by itself: let go early into its quick version, asked for into the next cut
+    /// and round again, and at the end of a press nothing cuts short into its ending.
+    #[test]
+    fn an_ash_goes_on_to_its_next_clip() {
+        let row = |id, name: &str, window: Option<(i32, i32)>, cancels: bool| {
+            let mut row = action(id, name, ActionKind::Guard, None);
+            row.charge = window.map(|(from, to)| (Milli(from), Milli(to)));
+            row.cancel.heavy = cancels.then_some(Milli(20_000));
+            row
+        };
+        let mut ashes = kit();
+        ashes.actions.extend([
+            row(200, "Skill218", None, true),
+            row(201, "Skill218Release", Some((5_000, 10_000)), true),
+            row(202, "Skill218Release2", Some((10_000, 15_000)), true),
+            row(210, "Skill210", None, true),
+            row(211, "Skill210Follow", Some((8_000, 12_000)), true),
+            row(212, "Skill210Follow2", Some((8_000, 12_000)), true),
+            row(213, "Skill210Follow3", Some((8_000, 12_000)), true),
+            row(220, "Skill506", None, false),
+            row(221, "Skill506Follow", None, true),
+        ]);
+        let next = |id, frame, held, wished| {
+            ash_next(&ashes, ActionId(id), Milli(frame), held, wished)
+                .map(|(piece, next)| (piece, next.0))
+        };
+        assert_eq!(next(200, 4_000, false, false), None, "not yet");
+        assert_eq!(next(200, 6_000, false, false), Some((AshPiece::Tap, 201)));
+        assert_eq!(next(200, 11_000, false, false), Some((AshPiece::Tap2, 202)));
+        assert_eq!(next(200, 11_000, true, false), None, "held to the full");
+        assert_eq!(next(200, 16_000, false, false), None, "past both");
+        assert_eq!(next(210, 7_000, false, true), None, "asked for too soon");
+        assert_eq!(next(210, 9_000, false, false), None, "not asked for");
+        assert_eq!(next(210, 9_000, false, true), Some((AshPiece::Follow, 211)));
+        assert_eq!(next(211, 9_000, false, true), Some((AshPiece::Follow, 212)));
+        assert_eq!(next(212, 9_000, false, true), Some((AshPiece::Follow, 213)));
+        assert_eq!(next(213, 9_000, false, true), Some((AshPiece::Follow, 212)));
+        assert_eq!(next(220, 9_000, false, true), None, "still in the air");
+        assert_eq!(next(220, 29_000, false, false), Some((AshPiece::End, 221)));
+        assert_eq!(next(221, 29_000, false, false), None, "landed");
+        assert_eq!(next(116, 29_000, false, true), None, "not an Ash");
     }
 
     /// A stance Ash needs both its Enter and Hold clips; its heavy strike is the Follow clip.

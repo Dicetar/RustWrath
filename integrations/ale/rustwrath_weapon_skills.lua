@@ -633,11 +633,9 @@ W.PLAYS = {
     [9] = { follows = 6, follow = { { mv = 1.7 } }, fp = 3 },
     [10] = { plain = true, press = { { at = 1767, mv = 0.9, area = { 11, 30 } } } },
     [12] = { follow = { { mv = 1.4 } }, fp = 5 },
-    [13] = { tap = { mv = 1.2 } },
     [17] = { follow = { { mv = 1.8 } }, fp = 12 },
     [18] = { tap = { mv = 1.8 } },
     [25] = { follows = 2, follow = { { mv = 2.85 }, { mv = 1.45 } }, fp = 3 },
-    [26] = { tap = { mv = 1.1 } },
     [34] = { follows = 2, follow = { { mv = 2 }, { mv = 2.2 } }, fp = 11 },
     [35] = { follow = { { mv = 1.5 } }, fp = 6 },
     [36] = { follow = { { blows = { strike(700, 1.6) } } }, fp = 4 },
@@ -1008,7 +1006,7 @@ W.SKILL_REACH_SLACK = 1.5     -- a reported unit may stand this far past the rea
 W.MAX_SKILL_HITS = 8
 W.SKILL_EXTRA_HIT_MS = 1000   -- the hit window grows this much for each window past the first
 W.PRESS_GUARD_MS = 300        -- two presses closer than this are one
-W.TAP_MS = 3500               -- a tap's release comes at most this long after the press
+W.TAP_MS = 4200               -- a tap's release comes at most this long after the press
 W.MAX_WAIT_MS = 4000          -- the longest wait for a follow-up's clip a client may name
 W.FOLLOW_WAIT_MS = 2000       -- a follow-up's windows also wait out the rest of the press's clip
 

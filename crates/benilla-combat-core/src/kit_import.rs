@@ -732,16 +732,26 @@ fn skill_step<'v>(pattern: &'v Value<'_>) -> Option<(Milli, &'v str, u32, u32)> 
 /// - `Skill<art>Follow` (30510): the strike after the press, or a stance's heavy attack;
 /// - `Skill<art>Enter` (30502) and `Skill<art>Hold` (30501): a stance's enter and hold loop;
 /// - `Skill<art>Back`, `…Left`, `…Right` (30581..30583): a step's other directions;
-/// - `Skill<art>Release` (30505) and `Skill<art>FollowRelease` (30515): release tails, kept for a
-///   table that has them.
+/// - `Skill<art>Release` (30505) and `Skill<art>Release2` (30506): the quick versions the press is
+///   swapped for when the key is let go early;
+/// - `Skill<art>Follow2` and `Skill<art>Follow3` (30520, 30530): the chain after the follow-up;
+/// - `Skill<art>ReleaseFollow` (30516): the follow-up of the quick version;
+/// - `Skill<art>FollowRelease` (30515): a release tail, kept for a table that has it.
+///
+/// Each of these clips has as its `charge` the stretch of the clip before it in which it takes
+/// over.
 pub fn skill_name(art: u32, step: u32) -> Option<String> {
     let suffix = match step {
         30500 => "",
         30501 => "Hold",
         30502 => "Enter",
         30505 => "Release",
+        30506 => "Release2",
         30510 => "Follow",
         30515 => "FollowRelease",
+        30516 => "ReleaseFollow",
+        30520 => "Follow2",
+        30530 => "Follow3",
         30581 => "Back",
         30582 => "Left",
         30583 => "Right",
@@ -1751,6 +1761,13 @@ mod tests {
         assert_eq!(
             skill_name(172, 30515).as_deref(),
             Some("Skill172FollowRelease")
+        );
+        assert_eq!(skill_name(218, 30506).as_deref(), Some("Skill218Release2"));
+        assert_eq!(skill_name(210, 30520).as_deref(), Some("Skill210Follow2"));
+        assert_eq!(skill_name(210, 30530).as_deref(), Some("Skill210Follow3"));
+        assert_eq!(
+            skill_name(4180, 30516).as_deref(),
+            Some("Skill4180ReleaseFollow")
         );
         assert_eq!(skill_name(615, 30501).as_deref(), Some("Skill615Hold"));
         assert_eq!(skill_name(615, 30502).as_deref(), Some("Skill615Enter"));

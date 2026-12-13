@@ -803,6 +803,14 @@ impl SoulsLink {
         self.outbox.push(format!("SKILL_FOLLOW\t{id}\t{windows}"));
     }
 
+    /// Queue that weapon skill `id` went on to another of its clips this frame (`SKILL_FOLLOW` with
+    /// the clip's name: `follow`, `tap`, `tap2` or `end`), one of `windows` striking windows.
+    pub(crate) fn report_skill_piece(&mut self, id: u32, windows: u32, piece: &str) {
+        let windows = windows.max(1);
+        self.outbox
+            .push(format!("SKILL_FOLLOW\t{id}\t{windows}\t{piece}"));
+    }
+
     /// Queue weapon skill `id`'s hit on `guids` (nearest first, `SKILL_HIT`), in place of the
     /// window's `HIT`, with the grip it was swung in. The server lands the skill and answers
     /// nothing.

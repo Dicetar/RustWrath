@@ -84,13 +84,8 @@ def catalogue_arts(path=CATALOGUE):
     return sorted(arts)
 
 
-def missile_arts(path=CATALOGUE):
-    """The arts only projectile skills play (`W.MISSILES`; a skill plays its `W.SKILL_ARTS` pick,
-    else its `er_art`). The server lands their projectile, so their press is the cast that fires
-    it (40000), hit or not: Glintblade Phalanx's blades and Glintstone Pebble's bolt are cued
-    there, and 40010 is the follow-up strike. An art a melee skill also plays keeps the press that
-    hits (Flaming Strike's 214)."""
-    text = path.read_text(encoding="utf-8")
+def skill_arts(text):
+    """skill id -> the art it plays: its `W.SKILL_ARTS` pick, else its `er_art`."""
     own = {
         int(skill): int(art)
         for skill, art in re.findall(
@@ -104,12 +99,32 @@ def missile_arts(path=CATALOGUE):
             for skill, art in re.findall(r"\[(\d+)\]\s*=\s*(\d+)", picks.group(1))
             if int(skill) in own
         )
+    return own
+
+
+def missile_arts(path=CATALOGUE):
+    """The arts only projectile skills play (`W.MISSILES`). The server lands their projectile, so
+    their press is the cast that fires it (40000), hit or not: Glintblade Phalanx's blades and
+    Glintstone Pebble's bolt are cued there, and 40010 is the follow-up strike. An art a melee
+    skill also plays keeps the press that hits."""
+    text = path.read_text(encoding="utf-8")
+    own = skill_arts(text)
     block = re.search(r"W\.MISSILES\s*=\s*\{(.*?)\n\}", text, re.S)
     missiles = set()
     if block:
         missiles = {int(skill) for skill in re.findall(r"\[(\d+)\]\s*=\s*\{", block.group(1))}
     melee = {art for skill, art in own.items() if skill not in missiles}
     return {art for skill, art in own.items() if skill in missiles} - melee
+
+
+def follow_arts(path=CATALOGUE):
+    """The arts whose follow-up the server knows (`W.PLAYS` rows with a `follow`): theirs is
+    written even when its clip has no hit of its own (Thunderbolt's second bolt)."""
+    text = path.read_text(encoding="utf-8")
+    own = skill_arts(text)
+    plays = re.search(r"\nW\.PLAYS\s*=\s*\{(.*?)\n\}", text, re.S)
+    rows = re.findall(r"(?ms)^    \[(\d+)\] = \{(.*?)(?=^    \[|\Z)", plays.group(1)) if plays else ()
+    return {own[int(skill)] for skill, row in rows if "follow =" in row and int(skill) in own}
 
 
 # SwordArtsParam's swordArtsTypeNew (u16): an art's TAE file is a(600 + it), with 40xxx ids
@@ -119,11 +134,17 @@ TYPE_NEW_OFFSET = 0x18
 
 # The table's step ids, and the kit names the importer gives them (`kit_import::skill_name`).
 PRESS, HOLD, ENTER, FOLLOW, BACK, LEFT, RIGHT = 30500, 30501, 30502, 30510, 30581, 30582, 30583
+RELEASE, RELEASE2, FOLLOW2, FOLLOW3, RELEASE_FOLLOW = 30505, 30506, 30520, 30530, 30516
 STEPS = [
     (PRESS, ""),
     (HOLD, "Hold"),
     (ENTER, "Enter"),
+    (RELEASE, "Release"),
+    (RELEASE2, "Release2"),
     (FOLLOW, "Follow"),
+    (FOLLOW2, "Follow2"),
+    (FOLLOW3, "Follow3"),
+    (RELEASE_FOLLOW, "ReleaseFollow"),
     (BACK, "Back"),
     (LEFT, "Left"),
     (RIGHT, "Right"),
@@ -136,8 +157,8 @@ STEPS = [
 #   40070 the heavy one (Square Off, Unsheathe, Wild Strikes, Overhead and Wing Stance).
 # - A step (40080..40083 with no 40000; Quickstep, Bloodhound's Step): forward, back, left, right,
 #   from their root motion.
-# - Else the press is 40000 (Stamp's 40000 has no hit; its strike is 40010), and the follow-up is
-#   the next strike after it: 40010, else 40001, else 40020.
+# - Else the press is 40000 (Stamp's 40000 has no hit; its strike is 40010), and `continuations`
+#   finds what it runs into.
 STANCE = [
     (ENTER, (40050,), False),
     (HOLD, (40051,), False),
@@ -149,16 +170,24 @@ STEP = [
     (BACK, (40081,), False),
     (LEFT, (40082,), False),
     (RIGHT, (40083,), False),
+    (FOLLOW, (40010,), True),
 ]
-STRIKE = [
-    (PRESS, (40000, 40010), True),
-    (FOLLOW, (40010, 40001, 40020), True),
-]
+STRIKE = [(PRESS, (40000, 40010), True)]
 # A projectile Ash's (`missile_arts`): the press is the cast, 40000, with or without a hit.
-MISSILE = [
-    (PRESS, (40000, 40010), False),
-    (FOLLOW, (40010, 40001, 40020), True),
-]
+MISSILE = [(PRESS, (40000, 40010), False)]
+
+# TimeAct events 66 and 67 apply a SpEffect for a stretch of the clip. These say when a clip may go on
+# into another:
+# - 100285: the key let go here swaps the press for 40001, the quick version (Carian Grandeur);
+#   100286, the stretch after it, for 40002 (its second stage).
+# - 100050 to 100053: the next press of the skill goes on to the follow-up.
+# - 100660: the fall of a leap (Ground Slam), looped until the body lands, which plays 40004.
+EVENTS_SPEFFECT = (66, 67)
+SP_RELEASE, SP_RELEASE2, SP_FALL = (100285,), (100286,), (100660,)
+SP_COMBO = (100050, 100051, 100052, 100053)
+# The shortest release window written (frames): Carian Sovereignty's is two, which a slow frame
+# could step over.
+RELEASE_FRAMES = 8.0
 
 # A weapon type's own version of an Ash's clip is the base id + 100 × wepmotionCategory
 # (EquipParamWeapon byte 0xE7) when the TAE has it: 42400 twinblade (24), 44200 fists (42), 45800
@@ -291,13 +320,11 @@ def gather_skills(src):
         src.judge = donor_judge
 
 
-def pick(src, art, file, step, bases, must_hit, weapon, after=None):
-    """(anim id, literal) of the first candidate that plays for the weapon (and hits, if it must).
-    `after` is the press's base id: a follow-up never repeats it."""
+def pick(src, art, file, step, bases, must_hit, weapon):
+    """(base id, anim id, literal) of the first candidate that plays for the weapon (and hits, if
+    it must)."""
     suffixes = dict(STEPS)
     for base in bases:
-        if base == after:
-            continue
         anim_id = typed_anim(src, file, base, weapon["category"])
         if anim_id is None:
             continue
@@ -309,35 +336,111 @@ def pick(src, art, file, step, bases, must_hit, weapon, after=None):
     return None
 
 
+def sp_window(src, file, anim_id, ids):
+    """(from, to) in frames over every stretch the clip applies one of `ids`, or None."""
+    anim = src.anim(file, anim_id)
+    spans = [(extract.frames(e.start), extract.frames(e.end)) for e in (anim.events if anim else ())
+             if e.type in EVENTS_SPEFFECT and e.s32(0) in ids]
+    return (min(a for a, _ in spans), max(b for _, b in spans)) if spans else None
+
+
+def opens_in(literal, window):
+    """`literal` with `window` as its `charge`: the stretch of the clip before it in which it takes
+    over (an Ash's own clips charge nothing)."""
+    charge = "Some((%.1f, %.1f))" % window if window else "None"
+    return re.sub(r"charge: (?:None|Some\(\([^)]*\)\))", lambda _m: "charge: " + charge, literal, count=1)
+
+
+def cut_at(literal, frame):
+    """`literal` ended at `frame`: its length and root motion."""
+    frame = int(round(frame))
+    literal = re.sub(r"total: [\d.]+", "total: %.1f" % frame, literal, count=1)
+    head, motion = literal.rsplit("motion: &[", 1)
+    rows = re.findall(r"\[[^\[\]]*\]", motion)
+    return head + "motion: &[" + ", ".join(rows[: frame + 1]) + "] }"
+
+
+def never_cancels(literal):
+    return all("cancel_%s: NEVER" % kind in literal for kind in ("light", "heavy", "dodge"))
+
+
+def continuations(src, art, file, weapon, press, served):
+    """[(step, anim id, literal)] after `press` (base, anim id, literal): the clips it runs into.
+    `served`: the server knows the follow-up, so a hitless one counts."""
+    out = []
+
+    def add(step, base, must_hit, window):
+        got = pick(src, art, file, step, (base,), must_hit, weapon)
+        if got is not None:
+            out.append((step, got[1], opens_in(got[2], window)))
+        return got
+
+    for step, base, ids in ((RELEASE, 40001, SP_RELEASE), (RELEASE2, 40002, SP_RELEASE2)):
+        window = sp_window(src, file, press[1], ids)
+        if window:
+            add(step, base, False, (window[0], max(window[1], window[0] + RELEASE_FRAMES)))
+    # A press nothing can cut short runs into its ending by itself: Charging Rush's blow (its hold
+    # loop 40003 strikes while the key is down), a leap's landing.
+    if never_cancels(press[2]) and playable(src, file, 40004):
+        add(HOLD, 40003, True, None)
+        add(FOLLOW, 40004, False, None)
+        return out
+    for base in (40010, 40020):
+        if base == press[0]:
+            continue
+        follow = add(FOLLOW, base, not served, sp_window(src, file, press[1], SP_COMBO))
+        if follow is None:
+            continue
+        # The third cut, and on from it back to the second (Storm Blade goes on and on). Where the
+        # second goes nowhere, 40020 is the quick version's own follow-up (Carian Sovereignty).
+        on = sp_window(src, file, follow[1], SP_COMBO)
+        released = next((anim for step, anim, _ in out if step == RELEASE), None)
+        if base == 40010 and released is not None:
+            add(RELEASE_FOLLOW, 40020, not served, sp_window(src, file, released, SP_COMBO))
+        elif base == 40010 and on:
+            third = add(FOLLOW2, 40020, not served, on)
+            again = third and sp_window(src, file, third[1], SP_COMBO)
+            if again:
+                add(FOLLOW3, 40010, not served, again)
+        break
+    return out
+
+
 def gather_steps(src):
     rows = []
     files = art_files(src, param.rows("SwordArtsParam"))
+    served = follow_arts()
     armed = weapons(src)
     for art, (file, layout) in files.items():
-        art_rows = []
-        for index, weapon in enumerate(armed):
-            press = None
-            for step, bases, must_hit in layout:
-                got = pick(src, art, file, step, bases, must_hit, weapon,
-                           after=press if step == FOLLOW else None)
-                if got is None:
-                    continue
-                base, anim_id, literal = got
-                if step == PRESS:
-                    press = base
-                for two_hand in (False, True):
-                    art_rows.append((index, two_hand, art, step, literal, file, anim_id))
-        if not any(row[3] == PRESS for row in art_rows):
+        _step, press_bases, must_hit = next(row for row in layout if row[0] == PRESS)
+        presses = [pick(src, art, file, PRESS, press_bases, must_hit, weapon) for weapon in armed]
+        if not any(presses):
             # No weapon has a press with a hit: a pose or buff Ash. Its press plays with no hit.
-            bases = next(bases for step, bases, _hit in layout if step == PRESS)
-            for index, weapon in enumerate(armed):
-                got = pick(src, art, file, PRESS, bases, False, weapon)
-                if got is not None:
-                    for two_hand in (False, True):
-                        art_rows.append((index, two_hand, art, PRESS, got[2], file, got[1]))
-        rows += art_rows
+            presses = [pick(src, art, file, PRESS, press_bases, False, weapon) for weapon in armed]
+        for index, (weapon, press) in enumerate(zip(armed, presses)):
+            steps = []
+            if press is not None:
+                fall = sp_window(src, file, press[1], SP_FALL)
+                if fall:
+                    press = (press[0], press[1], cut_at(press[2], fall[0]))
+                steps.append((PRESS, press[1], press[2]))
+            if layout is STANCE or layout is STEP:
+                for step, bases, hit in layout:
+                    if step == PRESS or (step == FOLLOW and layout is STEP and art not in served):
+                        continue
+                    got = pick(src, art, file, step, bases, hit, weapon)
+                    if got is None:
+                        continue
+                    literal = got[2]
+                    if step == FOLLOW and layout is STEP and press is not None:
+                        literal = opens_in(literal, sp_window(src, file, press[1], SP_COMBO))
+                    steps.append((step, got[1], literal))
+            elif press is not None:
+                steps += continuations(src, art, file, weapon, press, art in served)
+            for step, anim_id, literal in steps:
+                for two_hand in (False, True):
+                    rows.append((index, two_hand, art, step, literal, file, anim_id))
     return rows
-
 
 
 def gather_casts(src):

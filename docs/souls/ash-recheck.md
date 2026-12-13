@@ -113,3 +113,39 @@ Every Ash costs the same mana. The game's FP runs from 0 (Kick, Parry) through 1
   reaches.
 - Square Off: the owner asked for it on more than one-handed blades (2026-12-13).
 - The live log has no script error from an Ash.
+
+## What was done (2026-12-13)
+
+On the server, live as soon as `rustwrath_weapon_skills.lua` is deployed:
+
+- Check 6: every Ash hits at Elden Ring's motion value, and its mana follows the game's FP cost.
+- Check 3: an Ash with a swing and a projectile, or with several strikes, lands each at its own time
+  (`W.PLAYS`). Black Flame Tornado bursts at the end; the slams land at the landing.
+- Checks 4, 9: reaches of the projectiles and of the frost fan are the game's; Beast's Roar flies.
+- Check 5: the creature you aim at is struck even when neutral.
+- Check 7: Blood Tax, Prayerful Strike and Lifesteal Fist heal; Bloody Slash, Blood Blade and Seppuku
+  cost health; Gravitas pulls (not bosses).
+- Check 11: a missed Ash no longer locks the next; only a 300 ms guard against a double press.
+- Check 12: texts match.
+
+In the client and the kits, which **need a client build and a kit import together**:
+
+- Check 2: a tap releases early (both stages of Carian Grandeur), a hold charges; second and third
+  presses go on through the chain; Ground Slam and Golden Slam land; Charging Rush and Prelate's
+  Charge run while held and finish on release.
+- Check 1: Flame Slash and Flaming Strike spray fire first, the lunge cut is the second press; Troll's
+  Roar roars first, the slam is the second press.
+- Check 11: an Ash that the game lets be cancelled can be.
+
+Checked: both Lua tests pass; the extract ran over the whole game and all 94 kits import from it with
+the previous importer, which skips only the third pieces it has no name for. **Not checked: the Rust is
+not compiled and its tests are not run; nothing was seen in game.**
+
+Still open:
+
+- Check 10, the shouts. The voice bank picks by the switch `PlayerVoice` (group 47937584), whose 81
+  values are bare hashes: which are men and which are women is unknown, so none is baked. Only the
+  roars are lost (`c100008300`, 22 cues): the attack grunt `c100008600` is empty for all 81 voices.
+  Gravitas's `c103463100` is in none of the banks read.
+- Check 8, the effects engine's gaps (emitter 2202, proxies, node motions 106/120/83, distortion).
+- The other poses of Wild Strikes' and the stances' finishers, Stamp's own first half, Raptor's dodge.
