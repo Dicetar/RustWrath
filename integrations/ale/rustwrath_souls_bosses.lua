@@ -1030,6 +1030,26 @@ local function enchant(item, count, tier_rank, level)
     return added
 end
 
+-- The piece asks for no level, reputation or class (rustwrath_any_gear.lua).
+local function free_gear(entry)
+    local G = RUSTWRATH_ANY_GEAR
+    if G and type(G.free) == "function" then
+        local ok, why = pcall(G.free, entry)
+        if not ok then
+            PrintInfo(string.format("[souls bosses] item %d keeps its requirements: %s", entry, tostring(why)))
+        end
+    end
+end
+
+-- The SQL test for a required level, freed items included.
+local function level_filter(low, high)
+    local G = RUSTWRATH_ANY_GEAR
+    if G and type(G.level_filter) == "function" then
+        return G.level_filter(low, high)
+    end
+    return string.format("`RequiredLevel` BETWEEN %d AND %d", low, high)
+end
+
 local function gear_entry(killed)
     local entry = killed:GetEntry()
     local loot = WorldDBQuery(string.format("SELECT `lootid` FROM `creature_template` WHERE `entry` = %d", entry))
@@ -1046,10 +1066,10 @@ local function gear_entry(killed)
     local level = killed:GetLevel()
     local q = WorldDBQuery(string.format(
         "SELECT `entry` FROM `item_template` WHERE `class` IN (2, 4) AND `Quality` = 3"
-            .. " AND `RequiredLevel` BETWEEN %d AND %d AND `ItemLevel` > 0"
+            .. " AND %s AND `ItemLevel` > 0"
             .. " AND `name` NOT LIKE '%%Test%%' AND `name` NOT LIKE '%%Deprecated%%'"
             .. " AND `name` NOT LIKE 'Monster%%' ORDER BY RAND() LIMIT 1",
-        math.max(1, level - 5), math.max(1, level)))
+        level_filter(math.max(1, level - 5), math.max(1, level))))
     return q and q:GetUInt32(0) or nil
 end
 
@@ -1060,6 +1080,7 @@ local function give_gear(player, killed, tier_rank, count, label)
         return
     end
     later(player, function(p)
+        free_gear(entry)
         local item = p:AddItem(entry, 1)
         if not item then
             SendMail("Spoils", "Your bags were full, so the spoils came by mail.", p:GetGUIDLow(), 0,

@@ -45,6 +45,7 @@ mod hyperlink;
 mod index_usage;
 mod input;
 mod is_number_gates;
+mod item_socketing;
 mod keep_rect;
 mod keyboard;
 mod layout_gate;
@@ -109,6 +110,7 @@ mod world_press_hook;
 mod worldframe;
 mod worldmap;
 mod wrath_calendar;
+mod wrath_guild_vault;
 mod wrath_stock_natives;
 mod wrath_stock_verbs;
 

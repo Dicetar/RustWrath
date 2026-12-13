@@ -13,6 +13,7 @@ use crate::strings::{fill, Arg};
 
 use super::build::{note_miss, CacheWait};
 use super::names::*;
+use super::sockets::{self, SocketLines};
 
 /// What a source knows beyond the template: an item object's fields, or a block source's name and
 /// roll. A template source passes `None`.
@@ -213,6 +214,8 @@ pub(super) fn render_view_flagged(
     flags: BuilderFlags,
     // `None`: a template source, with no item object and no instance block.
     inst: Option<&ItemInstance>,
+    // The gem lines of a 3.3.5a item.
+    sockets: Option<&SocketLines>,
 ) -> mlua::Result<Option<bool>> {
     let mut live = false;
     let target = lua.app_data_ref::<Model>().expect("model app_data").target;
@@ -326,7 +329,9 @@ pub(super) fn render_view_flagged(
         .unwrap_or_else(|| v.name.clone());
     // `nameOnly` paints the name white (`0x52b8b3`), else the quality arm colours it (`0x52b8ca`);
     // nothing else recolors it, not even for an unusable item.
-    let name_color = if flags.name_only {
+    let name_color = if sockets.is_some_and(|s| s.destroyed) {
+        GRAY
+    } else if flags.name_only {
         WHITE
     } else {
         quality_color_in_target(target, v.quality)
@@ -641,7 +646,15 @@ pub(super) fn render_view_flagged(
         if no_id_source && !signable && v.random_property != 0 {
             keyed("ITEM_RANDOM_ENCHANT", &[], GREEN, false)?;
         }
+        // 3.3.5a's sockets stand between the enchants of slots 0 and 1 and the rolled ones.
+        let mut socket_lines = sockets.map(|s| s.lines.as_slice()).unwrap_or_default();
         for e in enchant_slots {
+            if e.slot > 1 {
+                sockets::draw(lua, this, std::mem::take(&mut socket_lines))?;
+            }
+            if sockets.is_some_and(|s| s.replaces(e.slot)) {
+                continue;
+            }
             // 12340's `levelOk` (`Tooltip.cpp`): an enchant above the player's level paints its
             // line in slots 0..6 the requirement red (`s_tooltipRedColor`, `ffff2020`) and adds
             // `ENCHANT_ITEM_REQ_LEVEL` after it; the server applies none of it until then.
@@ -684,6 +697,7 @@ pub(super) fn render_view_flagged(
                 )?;
             }
         }
+        sockets::draw(lua, this, socket_lines)?;
         // The proposed enchantment ends the slot arm (`0x52cb72`..`0x52cc2c`), never the
         // placeholder's: `ITEM_PROPOSED_ENCHANT` with the spell's name in green, then
         // `ITEM_ENCHANT_DISCLAIMER` in pure red.
@@ -693,6 +707,19 @@ pub(super) fn render_view_flagged(
         {
             keyed("ITEM_PROPOSED_ENCHANT", &[Arg::S(spell)], GREEN, false)?;
             keyed("ITEM_ENCHANT_DISCLAIMER", &[], ENCHANT_RED, false)?;
+        }
+        if let Some(sockets) = sockets {
+            sockets::draw(lua, this, &sockets.bonus)?;
+            if let Some(text) = &sockets.gem {
+                let have = req.skills.get(&v.required_skill).copied().unwrap_or(0);
+                let met = v.required_skill == 0 || have >= v.required_skill_rank.max(1);
+                let color = if sockets.destroyed {
+                    GRAY
+                } else {
+                    req_color(met)
+                };
+                add((text.clone(), color))?;
+            }
         }
     }
     // A template source has neither an object nor a block: no line (`0x52cca8`).
@@ -992,6 +1019,9 @@ pub(super) fn render_view_flagged(
     } else if v.page_text != 0 || inst.has_text {
         keyed("ITEM_READABLE", &[], GREEN, false)?;
     }
+    if sockets.is_some_and(|s| s.socketable) {
+        keyed("ITEM_SOCKETABLE", &[], GREEN, false)?;
+    }
     Ok(Some(live))
 }
 
@@ -1086,7 +1116,7 @@ pub(super) fn render_view(
     flags: BuilderFlags,
     inst: Option<&ItemInstance>,
 ) -> mlua::Result<()> {
-    render_view_flagged(lua, this, v, flags, inst).map(|_| ())
+    render_view_flagged(lua, this, v, flags, inst, None).map(|_| ())
 }
 
 /// A temporary enchant's name with its countdown (`0x52fa50`): `ITEM_ENCHANT_TIME_LEFT_<unit>`, its
@@ -1137,7 +1167,7 @@ fn add_recipe(
                 product_depth: depth + 1,
                 ..Default::default()
             };
-            render_view_flagged(lua, this, &product, flags, outer)?;
+            render_view_flagged(lua, this, &product, flags, outer, None)?;
         }
     }
     let mut list: Option<String> = None;

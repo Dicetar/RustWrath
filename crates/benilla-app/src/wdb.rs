@@ -89,6 +89,9 @@ fn build() -> u32 {
 /// the 1.12 one, or for a Wrath session [`crate::wrath::decode_saved_answer`].
 fn decode_answer(opcode: u16, body: &[u8]) -> Vec<SessionEvent> {
     if crate::wrath::selected_from_env() {
+        if opcode == Items::ANSWER {
+            crate::wrath_sockets::note(body);
+        }
         return crate::wrath::decode_saved_answer(opcode, body);
     }
     benilla_protocol::messages::parse_server(opcode, body)
@@ -371,7 +374,12 @@ fn keep_answer(In(ev): In<SessionEvent>, mut files: Files) {
         NameCache::ANSWER => files.creatures.keep(body),
         GameObjectTemplates::ANSWER => files.game_objects.keep(body),
         ItemNames::ANSWER => files.item_names.keep(body),
-        Items::ANSWER => files.items.keep(body),
+        Items::ANSWER => {
+            if crate::wrath::selected_from_env() {
+                crate::wrath_sockets::note(&body);
+            }
+            files.items.keep(body);
+        }
         GossipState::ANSWER => files.npc_text.keep(body),
         QuestLog::ANSWER => files.quests.keep(body),
         PageTexts::ANSWER => files.pages.keep(body),

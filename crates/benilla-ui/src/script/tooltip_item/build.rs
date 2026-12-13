@@ -21,7 +21,8 @@ use mlua::{Lua, Table};
 
 use super::names::{GRAY, WHITE};
 use super::render::{self, BuilderFlags, ItemInstance};
-use super::{fire_add_money, view_of};
+use super::{fire_add_money, sockets, view_of};
+use crate::script::item_socketing::Mark;
 use crate::script::object::frame_wrapper;
 use crate::script::tooltip::{append_line, clear, show_or_hide_empty};
 use crate::script::{ItemTemplateView, Model};
@@ -145,19 +146,19 @@ pub(super) fn container_object(model: &Model, guid: u64) -> Option<&crate::scrip
 }
 
 /// An item object the player holds, as the builder reads it live.
-pub(super) struct HeldObject {
-    pub(super) item_id: u32,
+pub(in crate::script) struct HeldObject {
+    pub(in crate::script) item_id: u32,
     /// `None` while the template is in flight.
-    pub(super) quality: Option<u32>,
-    pub(super) count: u32,
-    pub(super) source_link: Option<String>,
+    pub(in crate::script) quality: Option<u32>,
+    pub(in crate::script) count: u32,
+    pub(in crate::script) source_link: Option<String>,
     /// The object with the fields not valid; a setter that sets them says so.
-    pub(super) inst: ItemInstance,
+    pub(in crate::script) inst: ItemInstance,
 }
 
 /// The item object `guid` (`0x52b777` finds it by guid) wherever it is held, a bag slot or a worn
 /// one; none for guid 0.
-pub(super) fn live_object(model: &Model, guid: u64) -> Option<HeldObject> {
+pub(in crate::script) fn live_object(model: &Model, guid: u64) -> Option<HeldObject> {
     if let Some(s) = container_object(model, guid) {
         return Some(HeldObject {
             item_id: s.item_id,
@@ -259,6 +260,7 @@ pub(in crate::script) fn build_item(
     h: FrameHandle,
     build: ItemBuild,
 ) -> mlua::Result<bool> {
+    let mark = crate::script::item_socketing::take_mark(lua, h);
     clear(lua, h);
     // What an earlier render outside a build noted is no miss of this one.
     lua.app_data_mut::<Model>()
@@ -290,7 +292,13 @@ pub(in crate::script) fn build_item(
                     }
                 }
             }
-            match render::render_view_flagged(lua, this, v, build.flags, inst.as_ref())? {
+            let sockets = sockets::lines_of(lua, v, &build, mark);
+            let preview = (mark == Some(Mark::Preview)).then(|| sockets::preview(v, inst.take()));
+            let (v, inst) = match &preview {
+                Some((v, inst)) => (v, Some(inst)),
+                None => (v, inst.as_ref()),
+            };
+            match render::render_view_flagged(lua, this, v, build.flags, inst, sockets.as_ref())? {
                 Some(live) => live,
                 // A petition miss returns before the sell price and the show (`0x52b94e`); the
                 // build is kept for the answer's rebuild.
@@ -443,6 +451,7 @@ pub(in crate::script) fn answer_item_caches(lua: &Lua) -> Vec<mlua::Error> {
             };
             // Nothing kept (`0x52e556`): a clear in between, or a rebuild's own hide.
             let Some(build) = build else { break };
+            crate::script::item_socketing::keep_mark(lua, h);
             let rebuilt = frame_wrapper(lua, id).and_then(|this| build_item(lua, &this, h, build));
             if let Err(e) = rebuilt {
                 errors.push(e);

@@ -59,6 +59,7 @@ pub(crate) fn add_passes(app: &mut App) {
 pub(crate) fn feed_pass(world: &mut World) {
     // First, so the frame after a patch has the tables again.
     live::share_tables(world);
+    live::run(world, crate::wrath_sockets::feed);
 }
 
 /// Before the player controller, in world.
@@ -81,6 +82,31 @@ pub(crate) fn post_update_pass(world: &mut World) {
     #[cfg(feature = "dev")]
     crate::perf::change_census(world);
     retire_archetypes(world);
+    single_thread_schedules(world);
+}
+
+/// Puts the main world's remaining schedules on the single-threaded executor, once. `Update` and
+/// `PostUpdate` start there (`benilla_client::launch`); the multi-threaded one hands each system to
+/// a worker and sleeps until it answers. In the owner's session of 2026-12-13, with other programs
+/// on every core, the small schedules around those two cost 1.4 ms a frame, 0.8 of it asleep.
+///
+/// A schedule that is running is out of `Schedules` and keeps its executor. `WOW_MT_SMALL=1` leaves
+/// them all alone, to measure.
+fn single_thread_schedules(world: &mut World) {
+    const DONE: &str = "live_pass.single_threaded";
+    if live::var(DONE, false) {
+        return;
+    }
+    live::set_var(DONE, true);
+    if std::env::var_os("WOW_MT_SMALL").is_some() {
+        return;
+    }
+    let Some(mut schedules) = world.get_resource_mut::<Schedules>() else {
+        return;
+    };
+    for (_, schedule) in schedules.iter_mut() {
+        schedule.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
+    }
 }
 
 /// Takes the archetypes no entity is in out of the queries once enough were made or revived
@@ -119,6 +145,27 @@ mod tests {
     #[derive(Component)]
     #[component(storage = "SparseSet")]
     struct C;
+
+    /// A schedule that already ran keeps its systems, and their state, on the new executor.
+    #[test]
+    fn a_schedule_that_ran_goes_on_single_threaded() {
+        use bevy::ecs::schedule::ExecutorKind;
+        let mut world = World::new();
+        world.init_resource::<Runs>();
+        let mut schedule = Schedule::new(First);
+        schedule.set_executor_kind(ExecutorKind::MultiThreaded);
+        schedule.add_systems((count, count).chain());
+        world.add_schedule(schedule);
+        world.run_schedule(First);
+        live::set_var("live_pass.single_threaded", false);
+        single_thread_schedules(&mut world);
+        world.run_schedule(First);
+        assert_eq!(world.resource::<Runs>().0, 4);
+        let kinds: Vec<_> = (world.resource::<Schedules>().iter())
+            .map(|(_, schedule)| schedule.get_executor_kind())
+            .collect();
+        assert_eq!(kinds, [ExecutorKind::SingleThreaded]);
+    }
 
     /// Retired archetypes leave the queries and come back with their first entity, for a query
     /// made before, between and after, dense or not.

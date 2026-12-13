@@ -1323,15 +1323,25 @@ pub fn group_assistant_leader(guid: u64, grant: bool) -> Vec<u8> {
 }
 
 /// `CMSG_GUILD_RANK` (`GuildHandler.cpp:323`): `u32 rank_id, u32 rights, cstring rank_name,
-/// u32 money_per_day(0), [u32 tab_flags(0), u32 tab_stacks_per_day(0)] * 6`.
-pub fn guild_rank(rank_id: u32, rights: u32, name: &str) -> Vec<u8> {
+/// u32 money_per_day, [u32 tab_flags, u32 tab_stacks_per_day] * 6`. The server stores every one,
+/// so a save that leaves the bank alone still sends the rank's own `money` and `tabs`.
+pub fn guild_rank(
+    rank_id: u32,
+    rights: u32,
+    name: &str,
+    money: u32,
+    tabs: [(u32, u32); 6],
+) -> Vec<u8> {
     let mut p = Vec::with_capacity(61 + name.len());
     p.extend_from_slice(&rank_id.to_le_bytes());
     p.extend_from_slice(&rights.to_le_bytes());
     p.extend_from_slice(name.as_bytes());
     p.push(0);
-    p.extend_from_slice(&0u32.to_le_bytes()); // withdraw gold limit
-    p.extend_from_slice(&[0u8; 48]); // 6 bank tabs * (u32 flags + u32 stacks)
+    p.extend_from_slice(&money.to_le_bytes());
+    for (flags, stacks) in tabs {
+        p.extend_from_slice(&flags.to_le_bytes());
+        p.extend_from_slice(&stacks.to_le_bytes());
+    }
     p
 }
 
@@ -5393,14 +5403,43 @@ fn read_creature(b: &[u8]) -> Result<ServerEvent> {
     })
 }
 
+/// The sockets of an item query's answer, beside the [`ItemInfo`] it decodes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ItemSocketInfo {
+    /// Each socket's colour bits: 1 meta, 2 red, 4 yellow, 8 blue; 0 for no socket.
+    pub colors: [u32; 3],
+    /// The `SpellItemEnchantment` id matching gems grant.
+    pub bonus: u32,
+    /// The `GemProperties` id of a gem, 0 for any other item.
+    pub gem_properties: u32,
+}
+
+/// The entry and sockets of a `SMSG_ITEM_QUERY_SINGLE_RESPONSE` body; `None` for an unknown item
+/// and for a body that ends before them.
+pub fn read_item_sockets(body: &[u8]) -> Option<(u32, ItemSocketInfo)> {
+    let (event, sockets) = read_item(body).ok()?;
+    match event {
+        ServerEvent::ItemInfo {
+            entry,
+            info: Some(_),
+        } => Some((entry, sockets?)),
+        _ => None,
+    }
+}
+
 fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
+    Ok(read_item(b)?.0)
+}
+
+fn read_item(b: &[u8]) -> Result<(ServerEvent, Option<ItemSocketInfo>)> {
     let mut r = Reader::new(b);
     let entry = r.u32()?;
     if entry & 0x8000_0000 != 0 {
-        return Ok(ServerEvent::ItemInfo {
+        let unknown = ServerEvent::ItemInfo {
             entry: entry & 0x7fff_ffff,
             info: None,
-        });
+        };
+        return Ok((unknown, None));
     }
     let class = r.u32()?;
     let subclass = r.u32()?;
@@ -5530,10 +5569,17 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
     let bag_family = r.u32()?;
     // Totem category, three socket pairs, socket bonus and gem properties precede this field.
     // Some captures contain only the prefix through bag family; keep absent fields unknown.
+    let mut sockets = None;
     let required_disenchant_skill = if r.remaining() >= 10 * 4 {
-        for _ in 0..9 {
-            r.u32()?;
+        r.u32()?; // totem category
+        let mut read = ItemSocketInfo::default();
+        for color in &mut read.colors {
+            *color = r.u32()?;
+            r.u32()?; // content
         }
+        read.bonus = r.u32()?;
+        read.gem_properties = r.u32()?;
+        sockets = Some(read);
         Some(r.i32()?)
     } else {
         None
@@ -5546,7 +5592,7 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
         None
     };
 
-    Ok(ServerEvent::ItemInfo {
+    let event = ServerEvent::ItemInfo {
         entry,
         info: Some(ItemInfo {
             class,
@@ -5605,7 +5651,8 @@ fn read_item_info(b: &[u8]) -> Result<ServerEvent> {
             required_disenchant_skill,
             item_limit_category,
         }),
-    })
+    };
+    Ok((event, sockets))
 }
 
 fn read_logout_response(b: &[u8]) -> Result<ServerEvent> {
@@ -7802,6 +7849,23 @@ mod tests {
     }
 
     #[test]
+    fn item_sockets_follow_the_bag_family() {
+        let mut body = build_item_info_payload(40_546, 0, &[], 0);
+        assert_eq!(read_item_sockets(&body), None, "a body that ends early");
+        // Totem category, (colour, content) pairs, bonus, gem properties, disenchant skill.
+        for word in [0u32, 1, 0, 2, 0, 8, 0, 3753, 0, 375] {
+            body.extend_from_slice(&word.to_le_bytes());
+        }
+        let sockets = ItemSocketInfo {
+            colors: [1, 2, 8],
+            bonus: 3753,
+            gem_properties: 0,
+        };
+        assert_eq!(read_item_sockets(&body), Some((40_546, sockets)));
+        assert_eq!(read_item_sockets(&0x8000_0001u32.to_le_bytes()), None);
+    }
+
+    #[test]
     fn item_info_rejects_oversized_stat_count_without_cursor_desync() {
         // 0 stats: trailing bag_family sentinel must align and parse accurately.
         let zero_stats = build_item_info_payload(25, 0, &[], 0xCAFE_1234);
@@ -8165,8 +8229,9 @@ mod tests {
         assert_eq!(u32::from_le_bytes(le::<4>(&sell[28..32])), 200);
         assert_eq!(u32::from_le_bytes(le::<4>(&sell[32..36])), 720);
 
-        let rank = guild_rank(2, 0xDF, "Officer");
+        let rank = guild_rank(2, 0xDF, "Officer", 7, [(3, 5); 6]);
         assert_eq!(rank.len(), 8 + 8 + 4 + 48);
+        assert_eq!(rank[16..28], [7, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0]);
 
         let pet_buy = petition_buy(0x1122, "Vanguard");
         assert_eq!(u64::from_le_bytes(le::<8>(&pet_buy[0..8])), 0x1122);

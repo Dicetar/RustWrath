@@ -49,6 +49,13 @@ fn ensure_item_icons(lua: &Lua) {
     }
 }
 
+/// The popup's icon `index`, 1-based, listed first if it has not been.
+pub(super) fn item_icon(lua: &Lua, index: u32) -> Option<String> {
+    ensure_item_icons(lua);
+    let index = (index as usize).checked_sub(1)?;
+    lua.app_data_ref::<ItemIcons>()?.icons.get(index).cloned()
+}
+
 /// `GetNumMacroItemIcons()` (`0x567B00`) and `GetMacroItemIconInfo(index)` (`0x567B80`).
 pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();

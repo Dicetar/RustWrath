@@ -147,7 +147,12 @@ fn play_item_gesture_sounds(
     let mut play = |payload: &CursorPayload, gesture: CursorGesture| match payload {
         // Mode 5 takes the item arm: the vendor grab `0x4950f0` is handed the row's
         // `ItemDisplayInfo` id, so it plays the item's own pickup and put-down.
-        CursorPayload::Item(_) | CursorPayload::Merchant(_) => {
+        CursorPayload::Item(_) | CursorPayload::Merchant(_)
+            if !matches!(
+                payload.vault(),
+                Some(benilla_ui::script::VaultHold::Coins(_))
+            ) =>
+        {
             let item_id = match payload {
                 CursorPayload::Item(i) => i.item_id,
                 CursorPayload::Merchant(m) => m.item_id,
@@ -191,9 +196,12 @@ fn play_item_gesture_sounds(
         | CursorPayload::StablePet(_)
         // Mode 2: money pickup and drop both play `LOOTWINDOWCOINSOUND`, never the generic drop
         // kit (`0x494cfe`/`0x49523a`).
-        | CursorPayload::Money(_) => {
+        | CursorPayload::Money(_)
+        // A guild vault's coins, the only ones of these two past the item arm, play it too.
+        | CursorPayload::Item(_)
+        | CursorPayload::Merchant(_) => {
             let kit_id = match (&payload, gesture) {
-                (CursorPayload::Money(_), _) => LOOTWINDOWCOINSOUND,
+                (CursorPayload::Money(_) | CursorPayload::Merchant(_), _) => LOOTWINDOWCOINSOUND,
                 (_, CursorGesture::Gain) => INTERFACESOUND_CURSORGRABOBJECT,
                 (_, CursorGesture::Loss) => INTERFACESOUND_CURSORDROPOBJECT,
             };

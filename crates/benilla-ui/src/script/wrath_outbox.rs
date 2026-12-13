@@ -15,6 +15,8 @@ use super::UiScript;
 
 /// `CMSG_GROUP_UNINVITE_GUID` (`WoW/Source/Net/Types.h`, as every opcode here).
 pub(super) const CMSG_GROUP_UNINVITE_GUID: u16 = 0x076;
+/// `CMSG_GUILD_RANK` (12340 `CMSG_GUILD_SET_RANK_PERMISSIONS`).
+pub(super) const CMSG_GUILD_RANK: u16 = 0x231;
 /// `CMSG_TOGGLE_PVP`.
 pub(super) const CMSG_TOGGLE_PVP: u16 = 0x253;
 /// `CMSG_SET_TITLE`.

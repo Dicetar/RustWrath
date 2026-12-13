@@ -139,6 +139,12 @@ fn put_item(model: &mut Model, dest: Dest) -> bool {
         // (`0x4c7e6f`-`0x4c7eaa`), the item the row names now. Deviation: a row index the list no
         // longer holds buys nothing and drops, where this site reads through a null row
         // (`0x4c7e9a`, `0x4c7ea5`).
+        // A guild vault's item goes to a slot in the bag: the bag's button leaves it held.
+        Some(CursorPayload::Merchant(row))
+            if matches!(row.vault(), Some(super::VaultHold::Item { .. })) =>
+        {
+            false
+        }
         Some(CursorPayload::Merchant(row)) => {
             let entry = model
                 .merchant

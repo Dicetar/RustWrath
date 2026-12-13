@@ -154,6 +154,84 @@ pub struct CursorMerchantItem {
     pub texture: Option<String>,
 }
 
+/// What a guild vault puts on the cursor (12340 `UICURSOR_ITEM` as a virtual item, and the vault
+/// kind of `SetCursorMoney`). It rides [`CursorPayload::Merchant`], the payload that names an item
+/// with no object behind it, which is what 12340 calls a virtual item: `CursorHasItem` is nil for
+/// both. The high row numbers tell it from a vendor's, so the payload a running client holds
+/// keeps its layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultHold {
+    /// The item in a 0-based tab and seat; `split` is how many of it, 0 for the whole stack.
+    Item { tab: u8, slot: u8, split: u32 },
+    /// Copper off the vault's money frame.
+    Coins(u32),
+}
+
+/// The bit no vendor row reaches.
+const VAULT_ROW: u32 = 0x8000_0000;
+/// The row of vault coins, whose seat bits name no seat.
+const VAULT_COINS_ROW: u32 = u32::MAX;
+/// A vault tab's seats: 12340 numbers a virtual item `slot + 98 * tab`.
+const VAULT_SEATS: u32 = 98;
+/// The seat's bits, below the split's.
+const VAULT_SEAT_BITS: u32 = 10;
+
+impl CursorMerchantItem {
+    /// A vault item, its seat and split in the row.
+    pub(crate) fn vault_item(
+        (tab, slot): (u8, u8),
+        split: u32,
+        item_id: u32,
+        texture: Option<String>,
+    ) -> Self {
+        let seat = u32::from(tab) * VAULT_SEATS + u32::from(slot);
+        let most = (VAULT_ROW >> VAULT_SEAT_BITS) - 1;
+        Self {
+            item_id,
+            row: VAULT_ROW | (split.min(most) << VAULT_SEAT_BITS) | seat,
+            texture,
+        }
+    }
+
+    /// Vault coins, the copper in the item's place.
+    pub(crate) fn vault_coins(copper: u32) -> Self {
+        Self {
+            item_id: copper,
+            row: VAULT_COINS_ROW,
+            texture: Some(money::coin_icon(i64::from(copper)).to_string()),
+        }
+    }
+
+    /// The vault's hold, `None` for a vendor row.
+    pub fn vault(&self) -> Option<VaultHold> {
+        if self.row == VAULT_COINS_ROW {
+            return Some(VaultHold::Coins(self.item_id));
+        }
+        let row = self.row.checked_sub(VAULT_ROW)?;
+        let seat = row & ((1 << VAULT_SEAT_BITS) - 1);
+        Some(VaultHold::Item {
+            tab: (seat / VAULT_SEATS) as u8,
+            slot: (seat % VAULT_SEATS) as u8,
+            split: row >> VAULT_SEAT_BITS,
+        })
+    }
+}
+
+impl CursorPayload {
+    /// What of a guild vault this is, if anything.
+    pub fn vault(&self) -> Option<VaultHold> {
+        match self {
+            CursorPayload::Merchant(held) => held.vault(),
+            _ => None,
+        }
+    }
+
+    /// Whether this is vault coins, which a click on an item slot drops as it drops the purse's.
+    pub(crate) fn is_vault_coins(&self) -> bool {
+        matches!(self.vault(), Some(VaultHold::Coins(_)))
+    }
+}
+
 /// A pet held on the cursor from the stable window, mode 10, set by the grab `0x495010`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CursorStablePet {
@@ -441,6 +519,15 @@ fn clear_now(model: &mut Model, how: Clear) {
     if matches!(held, Some(CursorPayload::Money(_))) && how.signal_money {
         money::raise_player_money(model);
     }
+    // A vault item's lock is the cursor's hold on its seat, gone with the data above; vault coins
+    // repaint the vault's money frame.
+    match held.as_ref().and_then(CursorPayload::vault) {
+        Some(VaultHold::Item { .. }) => model.raise("GUILDBANK_ITEM_LOCK_CHANGED", Vec::new()),
+        Some(VaultHold::Coins(_)) if how.signal_money => {
+            model.raise("GUILDBANK_UPDATE_MONEY", Vec::new());
+        }
+        _ => {}
+    }
     if std::mem::take(&mut model.cursor_grid) {
         if matches!(held, Some(CursorPayload::PetAction(_))) {
             model.raise("PET_BAR_HIDEGRID", Vec::new());
@@ -481,6 +568,10 @@ fn put_now(model: &mut Model, payload: CursorPayload) {
         PetGrid,
         /// The money setter.
         Money,
+        /// The money setter with the vault's coins.
+        VaultMoney,
+        /// A vault item: the setter's `CURSOR_UPDATE`, then the seat's lock.
+        VaultItem,
         /// The stable grab.
         Nothing,
     }
@@ -489,7 +580,11 @@ fn put_now(model: &mut Model, payload: CursorPayload) {
             grid: item.bar_placeable,
         },
         CursorPayload::Action(_) => Tail::Update { grid: true },
-        CursorPayload::Merchant(_) => Tail::Update { grid: false },
+        CursorPayload::Merchant(held) => match held.vault() {
+            Some(VaultHold::Item { .. }) => Tail::VaultItem,
+            Some(VaultHold::Coins(_)) => Tail::VaultMoney,
+            None => Tail::Update { grid: false },
+        },
         // 12340's `SetCursorEquipmentSet` (`0x520DC0`) ends as the macro setter does: the grab,
         // `CGActionBar::ShowGrid` and `m_cursorHasAction`.
         CursorPayload::Spell(_) | CursorPayload::Macro(_) | CursorPayload::EquipmentSet(_) => {
@@ -517,6 +612,11 @@ fn put_now(model: &mut Model, payload: CursorPayload) {
             model.cursor_grid = true;
         }
         Tail::Money => money::raise_player_money(model),
+        Tail::VaultMoney => model.raise("GUILDBANK_UPDATE_MONEY", Vec::new()),
+        Tail::VaultItem => {
+            model.raise("CURSOR_UPDATE", Vec::new());
+            model.raise("GUILDBANK_ITEM_LOCK_CHANGED", Vec::new());
+        }
         Tail::Nothing => {}
     }
 }
@@ -675,12 +775,13 @@ fn world_drop(model: &Model) -> (WorldDrop, bool) {
     let preview = matches!(
         payload,
         CursorPayload::Merchant(_) | CursorPayload::Action(_)
-    );
+    ) && !payload.is_vault_coins();
     match (payload, model.world_pick) {
         (_, WorldPick::Object) if preview => (WorldDrop::Clear, false),
         (_, WorldPick::Object) => (WorldDrop::Keep, false),
         (CursorPayload::Item(_), _) => (WorldDrop::Confirm, true),
         (_, WorldPick::Nothing) => (WorldDrop::Clear, true),
+        (_, WorldPick::Terrain) if payload.is_vault_coins() => (WorldDrop::Keep, false),
         (
             CursorPayload::Spell(_)
             | CursorPayload::Action(_)
@@ -986,10 +1087,13 @@ impl super::UiScript {
     /// payload is held, `[0xb4b41c]` set, which is a vendor row (mode 5) or an item action lifted
     /// off the bar (mode 7); any other payload stays held.
     pub fn clear_preview_payload(&mut self) {
-        let preview = matches!(
-            self.model_ref().cursor,
-            Some(CursorPayload::Merchant(_) | CursorPayload::Action(_))
-        );
+        let preview = match &self.model_ref().cursor {
+            Some(CursorPayload::Merchant(held)) => {
+                !matches!(held.vault(), Some(VaultHold::Coins(_)))
+            }
+            Some(CursorPayload::Action(_)) => true,
+            _ => false,
+        };
         if preview {
             self.clear_cursor_payload();
         }

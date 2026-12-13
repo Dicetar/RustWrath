@@ -1860,7 +1860,14 @@ fn native_bag_input(
             || (buttons.just_released(MouseButton::Left) && payload_held.0)
         {
             let verb = if buttons.just_pressed(MouseButton::Right) {
-                format!("UseContainerItem({}, {})", cell.bag, cell.slot)
+                // The stock bag button asks for the sockets first
+                // (`ContainerFrameItemButton_OnModifiedClick`).
+                format!(
+                    "if IsModifiedClick and IsModifiedClick('SOCKETITEM') then \
+                     SocketContainerItem({bag}, {slot}) else UseContainerItem({bag}, {slot}) end",
+                    bag = cell.bag,
+                    slot = cell.slot
+                )
             } else {
                 format!("PickupContainerItem({}, {})", cell.bag, cell.slot)
             };

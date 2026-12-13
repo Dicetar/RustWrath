@@ -11,6 +11,7 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
+use super::wrath_guild_bank::WRATH_RANK_BITS;
 use super::Model;
 
 /// The thirteen rank rights in `GuildControlGetRankFlags`' return order, which is also the
@@ -857,9 +858,109 @@ pub(super) fn can_edit_guild_event(model: &Model) -> bool {
     model.guild.in_guild && model.guild.rights & GUILD_EVENT != 0
 }
 
+/// The longest rank name the server takes, in characters.
+const WRATH_RANK_NAME: usize = 15;
+
+/// 12340's guild control natives over the donor's: seventeen rank flags, the donor's thirteen and
+/// [`WRATH_RANK_BITS`], and a save that carries the rank's bank rights. The donor's save sends
+/// none, which the server would store as no gold and no tabs.
+fn install_wrath_ranks(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // GuildControlSetRank(rank) (`0x5CA260`): the donor's load, with the extra flags unstaged.
+    let load: mlua::Function = g.get("GuildControlSetRank")?;
+    g.set(
+        "GuildControlSetRank",
+        lua.create_function(move |lua, rank: Value| {
+            load.call::<()>(rank)?;
+            super::wrath_guild_bank::unstage_flags(lua);
+            Ok(())
+        })?,
+    )?;
+    // GuildControlGetRankFlags() (`0x5CC3E0`): seventeen, off the roster's rights.
+    g.set(
+        "GuildControlGetRankFlags",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let rights = live_rights(&model, model.guild_cells.rank_control.rank);
+            Ok(MultiValue::from_vec(
+                RANK_RIGHT_BITS
+                    .iter()
+                    .chain(&WRATH_RANK_BITS)
+                    .map(|bit| binding_abi::flag(rights & bit != 0))
+                    .collect(),
+            ))
+        })?,
+    )?;
+    // GuildControlSetRankFlag(index, enabled) (`0x5CA2B0`): 1 to 17.
+    g.set(
+        "GuildControlSetRankFlag",
+        lua.create_function(|lua, (index, enabled): (Value, Option<Value>)| {
+            let index = binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GuildControlSetRankFlag(index, enabled)",
+            )?;
+            let enabled = binding_abi::bool_or_default(enabled.as_ref(), false);
+            let Some(slot) = usize::try_from(index).ok().and_then(|i| i.checked_sub(1)) else {
+                return Ok(());
+            };
+            match slot.checked_sub(RANK_RIGHT_BITS.len()) {
+                Some(extra) => super::wrath_guild_bank::stage_flag(lua, extra, enabled),
+                None => {
+                    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                    model.guild_cells.rank_control.staged[slot] = enabled;
+                }
+            }
+            Ok(())
+        })?,
+    )?;
+    // GuildControlSaveRank(name) (`0x5CB170`): one CMSG_GUILD_RANK with the staged flags over the
+    // roster's rights and the rank's bank rights as the window left them. A rank whose bank rights
+    // have not come with a roster is not saved.
+    g.set(
+        "GuildControlSaveRank",
+        lua.create_function(|lua, name: Value| {
+            let name = binding_abi::text_arg(lua, Some(name))?
+                .ok_or_else(|| mlua::Error::runtime("Usage: GuildControlSaveRank(name)"))?;
+            let name = super::wrath_guild_bank::scrubbed(&name, WRATH_RANK_NAME);
+            let Some(bank) = super::wrath_guild_bank::selected_rights(lua) else {
+                return Ok(());
+            };
+            let (rank, rights) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let edit = model.guild_cells.rank_control;
+                if name.is_empty() || edit.rank as usize > model.guild.ranks.len() {
+                    return Ok(());
+                }
+                let staged = RANK_RIGHT_BITS.iter().zip(edit.staged.map(Some)).chain(
+                    WRATH_RANK_BITS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bit)| (bit, super::wrath_guild_bank::staged_flag(lua, i))),
+                );
+                let rights =
+                    staged.fold(
+                        live_rights(&model, edit.rank),
+                        |rights, (bit, on)| match on {
+                            Some(true) => rights | bit,
+                            Some(false) => rights & !bit,
+                            None => rights,
+                        },
+                    );
+                (edit.rank - 1, rights)
+            };
+            let body = super::wrath_guild_bank::rank_body(rank, rights, &name, &bank);
+            super::wrath_outbox::send(lua, super::wrath_outbox::CMSG_GUILD_RANK, body);
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 /// The 3.3.5a guild names: the five by-name verbs lost their `ByName` and grew two checks, and two
 /// reads are new (`GameUI_Scripts.cpp`, `GuildInfo_Scripts.cpp`).
 pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    install_wrath_ranks(lua)?;
     let g = lua.globals();
     // `0x522A20`, `0x522AF0`, `0x522BC0`, `0x522C90`, `0x522D60`: no name shows
     // ERR_COMMAND_NEEDS_TARGET, and one past 48 bytes raises. Ours shows the line for an empty

@@ -76,11 +76,14 @@ mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
 mod wrath_calendar;
 pub use wrath_calendar::CalendarNotice;
+mod item_socketing;
+pub use item_socketing::{GemEnchant, GemKind, ItemSockets, OwnItemSockets};
 mod wrath_guild_bank;
 mod wrath_outbox;
 mod wrath_spell;
 pub use wrath_guild_bank::{
     BankAction, BankItemReading, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow,
+    RankBankRights,
 };
 mod wrath_threat;
 pub use wrath_aura::WrathAuraView;
@@ -314,7 +317,7 @@ pub use cursor::swap::Swap;
 pub use cursor::{
     CursorAction, CursorEquipmentSet, CursorItem, CursorMacro, CursorMerchantItem, CursorMoney,
     CursorPayload, CursorPetAction, CursorSpell, CursorStablePet, EnchantAnswer, EnchantConfirm,
-    HeldCursor, ItemPick, WorldPick, EQUIPMENT_BAG,
+    HeldCursor, ItemPick, VaultHold, WorldPick, EQUIPMENT_BAG,
 };
 pub use cvar_checks::{
     check_base_mip, check_camera_decay, check_camera_distance_max, check_camera_pitch,
@@ -926,6 +929,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     net_stats::install(lua)?;
     if lua.app_data_ref::<Model>().expect("model").target == UiTarget::Wrath335 {
         wrath_outbox::install(lua);
+        item_socketing::install(lua)?;
         // `UnitCombatLog_C_Scripts.cpp`: the stock combat-log frame's filter and query surface.
         combat_log::install(lua)?;
         wrath_spell::install(lua)?;

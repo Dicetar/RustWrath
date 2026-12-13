@@ -373,8 +373,9 @@ const NOT_YET_ON_A_LANE: &[(Row, &str, &str)] = &[
     (
         Row::Exclusive,
         "::live_pass::feed_pass",
-        "the pass a live patch adds a feed to, with no feed as landed: one added to its body that \
-         takes a handler's queue fires in system order until it moves to a lane",
+        "the pass a live patch adds a feed to: as landed the socketing window's, which compares \
+         the held items' fields and takes no handler's queue. One added to its body that does \
+         fires in system order until it moves to a lane",
     ),
 ];
 
