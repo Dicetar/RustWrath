@@ -122,6 +122,86 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `IsTutorialFlagged(id)` on the acknowledged bank, 0-based.
+fn shown(bank: Option<&[u8]>, id: i32) -> bool {
+    let Ok(id) = usize::try_from(id) else {
+        return false;
+    };
+    bank.and_then(|bank| bank.get(id / 8))
+        .is_some_and(|byte| byte & (1 << (id % 8)) != 0)
+}
+
+/// The tutorial frame's history buttons and the options page's reset (`Tutorial_Scripts.cpp`). The
+/// reference pages through the order tutorials were completed in, its `flaggedTutorials` setting;
+/// the bank holds no order, so ours pages by number.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // CanResetTutorials() (`0x530700`).
+    g.set(
+        "CanResetTutorials",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let any = model
+                .tutorial_bank
+                .as_ref()
+                .is_some_and(|bank| bank.iter().any(|&byte| byte != 0));
+            Ok(flag(any))
+        })?,
+    )?;
+    // IsTutorialFlagged(id) (`0x5307A0`): nothing past the sixty.
+    g.set(
+        "IsTutorialFlagged",
+        lua.create_function(|lua, n: Value| {
+            let id = number_arg(lua, n, "Usage: Trigger(\"tutorial\")")?.wrapping_sub(1);
+            if !(0..TUTORIAL_IDS_MAX).contains(&id) {
+                return Ok(mlua::MultiValue::new());
+            }
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(mlua::MultiValue::from_vec(vec![flag(shown(
+                model.tutorial_bank.as_deref(),
+                id,
+            ))]))
+        })?,
+    )?;
+    // GetNextCompleatedTutorial(id) (`0x5301D0`), GetPrevCompleatedTutorial(id) (`0x530240`):
+    // nothing at either end.
+    for (name, usage, forward) in [
+        (
+            "GetNextCompleatedTutorial",
+            "Usage: GetNextCompleatedTutorial(\"tutorial\")",
+            true,
+        ),
+        (
+            "GetPrevCompleatedTutorial",
+            "Usage: GetPrevCompleatedTutorial(\"tutorial\")",
+            false,
+        ),
+    ] {
+        g.set(
+            name,
+            lua.create_function(move |lua, n: Value| {
+                let id = number_arg(lua, n, usage)?;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let bank = model.tutorial_bank.as_deref();
+                let found = if forward {
+                    (1..=TUTORIAL_IDS_MAX).find(|&other| other > id && shown(bank, other - 1))
+                } else {
+                    (1..=TUTORIAL_IDS_MAX)
+                        .rev()
+                        .find(|&other| other < id && shown(bank, other - 1))
+                };
+                Ok(match found {
+                    Some(other) => {
+                        mlua::MultiValue::from_vec(vec![Value::Integer(i64::from(other))])
+                    }
+                    None => mlua::MultiValue::new(),
+                })
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;

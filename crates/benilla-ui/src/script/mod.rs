@@ -75,6 +75,7 @@ mod wrath_aura;
 mod wrath_barber;
 pub use wrath_barber::{BarberCommand, BarberLook, BarberStyleRow};
 mod wrath_guild_bank;
+mod wrath_outbox;
 mod wrath_spell;
 pub use wrath_guild_bank::{
     BankAction, BankItemReading, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow,
@@ -87,6 +88,7 @@ pub use achievements::{
     AchievementCatalog, AchievementCategoryView, AchievementCriteriaView, AchievementView,
 };
 pub use target::UiTarget;
+pub use wrath_outbox::{WrathFacts, WrathPacket};
 pub use wrath_spell::{SpellInfoView, UnitCastView};
 mod char_name;
 mod class_names;
@@ -921,6 +923,7 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
     worldstate::install(lua)?;
     net_stats::install(lua)?;
     if lua.app_data_ref::<Model>().expect("model").target == UiTarget::Wrath335 {
+        wrath_outbox::install(lua);
         // `UnitCombatLog_C_Scripts.cpp`: the stock combat-log frame's filter and query surface.
         combat_log::install(lua)?;
         wrath_spell::install(lua)?;
@@ -931,6 +934,30 @@ fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         equipment::install(lua)?;
         // The DEATH and RESURRECT dialogs' own 3.3.5 natives (StaticPopup.lua).
         death::install_wrath(lua)?;
+        // The names 3.3.5a added to the owners above.
+        party::install_wrath(lua)?;
+        guild::install_wrath(lua)?;
+        social::install_wrath(lua)?;
+        char_stats::install_wrath(lua)?;
+        container::install_wrath(lua)?;
+        spellbook::install_wrath(lua)?;
+        shapeshift::install_wrath(lua)?;
+        quest_log::install_wrath(lua)?;
+        pet::install_wrath(lua)?;
+        input_verbs::install_wrath_targets(lua)?;
+        wrath_unit::install_verbs(lua)?;
+        wrath_guild_bank::install_verbs(lua)?;
+        wrath_arena_team::install_wrath(lua)?;
+        battlefield_score::install_wrath(lua)?;
+        achievements::install_wrath(lua)?;
+        tutorial::install_wrath(lua)?;
+        macros::install_wrath(lua)?;
+        chat_window::install_wrath(lua)?;
+        chat_misc::install_wrath(lua)?;
+        mail::install_wrath(lua)?;
+        summon::install_wrath(lua)?;
+        trainer::install_wrath(lua)?;
+        tradeskill::install_wrath(lua)?;
     }
     Ok(())
 }

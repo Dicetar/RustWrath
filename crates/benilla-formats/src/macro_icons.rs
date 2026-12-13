@@ -33,6 +33,28 @@ pub fn load_macro_icons(chain: Option<&Chain>, data: Option<&Path>) -> Vec<Strin
     chooser_list(names)
 }
 
+/// 3.3.5a's second list, the archives' item icons (`INV_*`, `IconListArchiveCallback`
+/// `0x565600`), which the guild bank's tab popup offers: sorted and deduplicated as the first, with
+/// the question mark ahead of them.
+pub fn load_macro_item_icons(chain: &Chain) -> Vec<String> {
+    let names = chain
+        .enumerate_archive_files(ICON_DIR)
+        .iter()
+        .filter_map(|name| {
+            let file = &name[ICON_DIR.len()..];
+            icon_stem(file)
+                .filter(|_| {
+                    file.get(..4)
+                        .is_some_and(|start| start.eq_ignore_ascii_case("INV_"))
+                })
+                .map(str::to_string)
+        })
+        .collect();
+    let mut icons = vec![format!("{ICON_DIR}INV_Misc_QuestionMark")];
+    icons.extend(chooser_list(names));
+    icons
+}
+
 /// `0x4f0220` over the listed names, each beginning with the prefix: the part after it, cut at its
 /// last dot, when it passes the name and extension rules.
 fn archive_names(listed: Vec<String>) -> Vec<String> {

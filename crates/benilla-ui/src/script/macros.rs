@@ -19,6 +19,63 @@
 //! character tab where the stock UI's own `macroBase` puts it.
 
 mod bind;
+/// The item icons the guild bank's tab popup offers, listed at the first ask.
+#[derive(Default)]
+struct ItemIcons {
+    source: Option<std::rc::Rc<dyn Fn() -> Vec<String>>>,
+    icons: Vec<String>,
+}
+
+impl super::UiScript {
+    /// What lists the item icons (`Interface\Icons\INV_*`), run once on first use.
+    pub fn set_macro_item_icon_source(&mut self, source: Box<dyn Fn() -> Vec<String>>) {
+        self.lua.set_app_data(ItemIcons {
+            source: Some(source.into()),
+            icons: Vec::new(),
+        });
+    }
+}
+
+fn ensure_item_icons(lua: &Lua) {
+    let source = lua
+        .app_data_ref::<ItemIcons>()
+        .filter(|held| held.icons.is_empty())
+        .and_then(|held| held.source.clone());
+    if let Some(source) = source {
+        let icons = source();
+        if let Some(mut held) = lua.app_data_mut::<ItemIcons>() {
+            held.icons = icons;
+        }
+    }
+}
+
+/// `GetNumMacroItemIcons()` (`0x567B00`) and `GetMacroItemIconInfo(index)` (`0x567B80`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    lua.set_app_data(ItemIcons::default());
+    g.set(
+        "GetNumMacroItemIcons",
+        lua.create_function(|lua, ()| {
+            ensure_item_icons(lua);
+            Ok(lua
+                .app_data_ref::<ItemIcons>()
+                .map_or(0, |held| held.icons.len() as i64))
+        })?,
+    )?;
+    g.set(
+        "GetMacroItemIconInfo",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::index_arg32(lua, index, "Usage: GetMacroItemIconInfo(index)")?;
+            let icon = lua
+                .app_data_ref::<ItemIcons>()
+                .and_then(|held| held.icons.get(index.wrapping_sub(1) as usize).cloned())
+                .unwrap_or_default();
+            Ok(icon)
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod lua_tests;
 #[cfg(test)]

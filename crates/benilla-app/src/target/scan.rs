@@ -68,9 +68,18 @@ pub(crate) enum ScanSide {
     /// Mode 4 (`0x493f15`): not us, then `0x4918e0`, party (`0x4e7f70`) or raid roster
     /// (`0x4baee0`).
     Raid,
+    /// 3.3.5a: [`Self::Enemy`] over players alone.
+    EnemyPlayer,
+    /// 3.3.5a: [`Self::Friend`] over players alone.
+    FriendPlayer,
 }
 
 impl ScanSide {
+    /// Whether the scan is for units to attack.
+    fn is_enemy(self) -> bool {
+        matches!(self, Self::Enemy | Self::EnemyPlayer)
+    }
+
     /// The side a `TargetNearest*` call's mode names.
     pub(crate) fn of(mode: benilla_ui::script::NearestMode) -> Self {
         use benilla_ui::script::NearestMode;
@@ -79,6 +88,8 @@ impl ScanSide {
             NearestMode::Friend => Self::Friend,
             NearestMode::PartyMember => Self::Party,
             NearestMode::RaidMember => Self::Raid,
+            NearestMode::EnemyPlayer => Self::EnemyPlayer,
+            NearestMode::FriendPlayer => Self::FriendPlayer,
         }
     }
 }
@@ -242,9 +253,20 @@ pub(crate) struct TargetScan<'w, 's> {
 impl TargetScan<'_, '_> {
     /// The per-candidate filter (`0x493e40`), the one place [`ScanSide`] forks.
     fn is_valid(&self, side: ScanSide, guid: u64, store: Option<&ObjectStore>) -> bool {
+        // A player's guid has no high word (`HIGHGUID_PLAYER` 0).
+        match side {
+            ScanSide::EnemyPlayer => {
+                return guid >> 48 == 0 && self.is_valid(ScanSide::Enemy, guid, store);
+            }
+            ScanSide::FriendPlayer => {
+                return guid >> 48 == 0 && self.is_valid(ScanSide::Friend, guid, store);
+            }
+            _ => {}
+        }
         let rel = self.relations.get();
         let pair = self.pair(guid, store);
         match side {
+            ScanSide::EnemyPlayer | ScanSide::FriendPlayer => false,
             // Mode 1 (`0x493e73`): the reads-dead triple `0x605f90`, then `CanAttack`.
             ScanSide::Enemy => {
                 if store.is_some_and(|s| s.0.unit_reads_dead()) {
@@ -343,8 +365,8 @@ impl TargetScan<'_, '_> {
                     guid_c.0,
                     tf,
                     match side {
-                        ScanSide::Enemy => "REJECT dead-or-unattackable",
-                        ScanSide::Friend => "REJECT dead-or-unassistable",
+                        ScanSide::Enemy | ScanSide::EnemyPlayer => "REJECT dead-or-unattackable",
+                        ScanSide::Friend | ScanSide::FriendPlayer => "REJECT dead-or-unassistable",
                         ScanSide::Party => "REJECT not-in-party",
                         ScanSide::Raid => "REJECT not-in-party-or-raid",
                     },
@@ -382,7 +404,7 @@ impl TargetScan<'_, '_> {
             }
             let off_center = project(tf.translation + Vec3::Y);
             // Enemy side only: a healer in combat and targeting you would head the CTRL-TAB pool.
-            let cwm = side == ScanSide::Enemy && store.is_some_and(|s| combat_with_me(s, me));
+            let cwm = side.is_enemy() && store.is_some_and(|s| combat_with_me(s, me));
             let score = priority_score(off_center, dist, cwm);
             if trace {
                 let screen = off_center
@@ -756,7 +778,7 @@ pub(super) fn cycle(
         // `Attack 0x5ecb70`'s validation, which a mode-2 pick fails (reaction >= 4 against
         // `CanAttack`'s < 4). A duelling friendly passes `CanAttack`'s duel arm, which reads no
         // reaction, so the reference's `Attack` would re-swing at it; here it gets none.
-        side == ScanSide::Enemy,
+        side.is_enemy(),
         old_latches,
     );
     if out.changed {
@@ -930,6 +952,21 @@ pub struct AttackNearestRequest;
 #[derive(Resource, Default)]
 pub(crate) struct LastEnemy(pub(crate) Option<u64>);
 
+/// The live store's name for the last assistable unit selected, 0 before any.
+pub(super) const LAST_FRIEND: &str = "target.last_friend";
+
+/// `TargetLastFriend`'s memory: a selected unit we can assist, sampled each frame as
+/// [`remember_last_enemy`] samples its own.
+fn remember_last_friend(world: &RelationWorld, store: Option<&ObjectStore>, guid: u64) {
+    let assistable = world
+        .me()
+        .zip(store)
+        .is_some_and(|(me, store)| world.get().can_assist(&me, &world.unit_of(guid, store)));
+    if assistable && crate::live::var(LAST_FRIEND, 0u64) != guid {
+        crate::live::set_var(LAST_FRIEND, guid);
+    }
+}
+
 /// Stamp [`LastEnemy`] behind the five-conjunct gate `0x49372f`–`0x493778`, on the object
 /// `SetSelection` found and lit (`0x4936f3`-`0x493701`, [`Selection::lit`]): one that streams in
 /// later under the selected guid was never selected, so it is never stamped. A hostile selected
@@ -952,6 +989,7 @@ pub(super) fn remember_last_enemy(
     let Some(me) = self_store.iter().next() else {
         return;
     };
+    remember_last_friend(&world, stores.get(entity).ok(), guid);
     // Conjuncts 2 and 3: not dead or a ghost (a ghost's wire health is 1), and not mounted.
     if me.0.is_dead_or_ghost() || me.0.unit_mount_display_id() != 0 {
         return;

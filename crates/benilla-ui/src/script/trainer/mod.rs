@@ -1293,5 +1293,35 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     Ok(())
 }
+/// `GetTrainerServiceItemLink(index)` (`0x596290`): the link of what a profession trainer's recipe
+/// makes, nil for any other service or while the item is not cached.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "GetTrainerServiceItemLink",
+        lua.create_function(|lua, index: Value| {
+            let index =
+                binding_abi::index_arg(lua, index, "Usage: GetTrainerServiceItemLink(index)")?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let item = service(&model, index).and_then(|service| match service.tooltip {
+                TrainerTooltip::Item(id) => Some(id),
+                TrainerTooltip::Spell { .. } => None,
+            });
+            let link = item.and_then(|id| {
+                let item = model.item_templates.get(&id)?;
+                Some(super::item_stats::item_link_for_target(
+                    model.target,
+                    id,
+                    &item.name,
+                    item.quality,
+                ))
+            });
+            Ok(match link {
+                Some(link) => Value::String(lua.create_string(&link)?),
+                None => Value::Nil,
+            })
+        })?,
+    )
+}
+
 #[cfg(test)]
 mod tests;

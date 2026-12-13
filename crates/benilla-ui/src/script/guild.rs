@@ -848,6 +848,73 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The rank right to edit guild calendar events (`GR_RIGHT_MODIFY_GUILD_EVENT`), outside the
+/// thirteen `GuildControl` checkboxes as [`BANK_REPAIR`] is.
+const GUILD_EVENT: u32 = 0x0010_0000;
+
+/// The 3.3.5a guild names: the five by-name verbs lost their `ByName` and grew two checks, and two
+/// reads are new (`GameUI_Scripts.cpp`, `GuildInfo_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // `0x522A20`, `0x522AF0`, `0x522BC0`, `0x522C90`, `0x522D60`: no name shows
+    // ERR_COMMAND_NEEDS_TARGET, and one past 48 bytes raises. Ours shows the line for an empty
+    // name too, which the server would answer with nothing.
+    for (global, make) in [
+        ("GuildInvite", GuildCall::Invite as fn(String) -> _),
+        ("GuildUninvite", GuildCall::Uninvite as fn(String) -> _),
+        ("GuildPromote", GuildCall::Promote as fn(String) -> _),
+        ("GuildDemote", GuildCall::Demote as fn(String) -> _),
+        ("GuildSetLeader", GuildCall::SetLeader as fn(String) -> _),
+    ] {
+        g.set(
+            global,
+            lua.create_function(move |lua, name: Value| {
+                match binding_abi::text_arg(lua, Some(name))? {
+                    Some(name) if name.len() > super::party::WRATH_NAME_MAX => {
+                        Err(mlua::Error::runtime("Name too long"))
+                    }
+                    Some(name) if !name.trim().is_empty() => submit(lua, make(name)),
+                    _ => super::calls::display_error(lua, "ERR_COMMAND_NEEDS_TARGET"),
+                }
+            })?,
+        )?;
+    }
+    // CanEditGuildEvent() (`0x5CC360`).
+    g.set(
+        "CanEditGuildEvent",
+        lua.create_function(|lua, ()| {
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            Ok(binding_abi::flag(
+                model.guild.in_guild && model.guild.rights & GUILD_EVENT != 0,
+            ))
+        })?,
+    )?;
+    // UnitIsInMyGuild("name") (`0x60C550`): a unit's name, or the name given, on our roster.
+    g.set(
+        "UnitIsInMyGuild",
+        lua.create_function(|lua, name: Value| {
+            let name = binding_abi::text_arg(lua, Some(name))?
+                .ok_or_else(|| mlua::Error::runtime("Usage: UnitIsInMyGuild(\"name\")"))?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let wanted = match model.unit_guids.resolve(&name) {
+                Ok(_) => model.unit(&name).and_then(|u| u.name.clone()),
+                Err(()) => None,
+            }
+            .unwrap_or(name)
+            .to_lowercase();
+            Ok(binding_abi::flag(
+                model.guild.in_guild
+                    && model
+                        .guild
+                        .roster
+                        .iter()
+                        .any(|m| m.name.to_lowercase() == wanted),
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

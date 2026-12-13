@@ -598,6 +598,23 @@ impl CallHost for ScriptCallHost<'_, '_> {
         self.appliers.spell_queries().unit_cast(guid, channel)
     }
 
+    fn unit_field(&mut self, guid: u64, field: u16) -> Option<u32> {
+        self.appliers.spell_queries().unit_field(guid, field)
+    }
+
+    fn vehicle_seat(&mut self, guid: u64) -> Option<(u32, u8)> {
+        self.appliers.spell_queries().vehicle_seat(guid)
+    }
+
+    fn party_assignments(&mut self, guid: u64) -> Option<u8> {
+        let own = self.appliers.spell_queries().is_own(guid);
+        self.appliers.party().assignments(guid, own)
+    }
+
+    fn quest_item_drops(&mut self, quest: u32) -> Option<Vec<(u32, u32)>> {
+        Some(crate::wrath_outbox::quest_item_drops(quest))
+    }
+
     fn equipment_item(&mut self, guid: u64) -> Option<benilla_ui::script::EquipmentItemView> {
         self.appliers
             .equipment()

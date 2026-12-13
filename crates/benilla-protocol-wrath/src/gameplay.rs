@@ -2055,6 +2055,9 @@ pub struct QuestObjective {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuestTemplate {
+    /// The four objective quads' third and fourth words: the item the objective's creature drops
+    /// on the way, and its count.
+    pub drop_items: [(u32, u32); 4],
     pub quest_id: u32,
     pub method: u32,
     pub level: u32,
@@ -6292,6 +6295,7 @@ fn read_quest_template(b: &[u8]) -> Result<QuestTemplate> {
         return Err(DecodeError::trailing(b.len() - r.at).into());
     }
     Ok(QuestTemplate {
+        drop_items: std::array::from_fn(|i| (raw[i].2, raw[i].3)),
         quest_id,
         method,
         level,

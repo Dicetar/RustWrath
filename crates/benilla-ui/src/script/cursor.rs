@@ -13,7 +13,7 @@ use super::{Model, ScriptValue};
 
 mod bag_verbs;
 mod bar;
-mod doll;
+pub(super) mod doll;
 mod drag;
 pub(crate) mod equip;
 pub(crate) mod money;

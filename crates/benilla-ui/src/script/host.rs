@@ -132,6 +132,27 @@ pub trait CallHost {
         None
     }
 
+    /// Word `field` of `guid`'s 3.3.5a descriptor, `None` for a unit the client does not hold.
+    fn unit_field(&mut self, _guid: u64, _field: u16) -> Option<u32> {
+        None
+    }
+
+    /// The group member flags of `guid`, ours included: 2 main tank, 4 main assist.
+    fn party_assignments(&mut self, _guid: u64) -> Option<u8> {
+        None
+    }
+
+    /// The vehicle entry and seat `guid` rides. Only the player's own is known.
+    fn vehicle_seat(&mut self, _guid: u64) -> Option<(u32, u8)> {
+        None
+    }
+
+    /// The items a quest's creatures drop on the way to its objectives, id and count
+    /// (`QuestCacheRec::m_itemDrop`).
+    fn quest_item_drops(&mut self, _quest: u32) -> Option<Vec<(u32, u32)>> {
+        None
+    }
+
     /// Apply `call`, with the input events it was made under raised. The host is out of the VM
     /// while this runs, so a call a handler makes meanwhile waits, and applies next, ahead of any
     /// made after this one, or at a signal point the apply reaches ([`UiScript::signal_point`]).

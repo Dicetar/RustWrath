@@ -965,3 +965,38 @@ fn set_inv_slot_filter(model: &mut Model, filter: SetFilter) {
     }
     raise_update(model);
 }
+
+/// `GetTradeSkillRecipeLink(index)` (`0x5DB920`): the recipe's own link, the profession's name
+/// ahead of the spell's.
+pub(in crate::script) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "GetTradeSkillRecipeLink",
+        lua.create_function(|lua, index: Value| {
+            let index = number_arg(lua, index, "Usage: GetTradeSkillRecipeLink(index)")?;
+            let model = lua.app_data_ref::<Model>().expect("model app_data");
+            let link = usize::try_from(index)
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|n| rows(&model).get(n))
+                .and_then(|row| match row {
+                    Row::Header { .. } => None,
+                    Row::Entry(ei) => model
+                        .trade_skill
+                        .as_ref()
+                        .map(|t| (t.line_name.as_str(), &t.recipes[*ei])),
+                })
+                .map(|(line, recipe)| {
+                    let (spell, name) = (recipe.spell_id, &recipe.name);
+                    if line.is_empty() {
+                        format!("|cffffd000|Henchant:{spell}|h[{name}]|h|r")
+                    } else {
+                        format!("|cffffd000|Henchant:{spell}|h[{line}: {name}]|h|r")
+                    }
+                });
+            Ok(match link {
+                Some(link) => MultiValue::from_vec(vec![Value::String(lua.create_string(&link)?)]),
+                None => MultiValue::new(),
+            })
+        })?,
+    )
+}

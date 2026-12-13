@@ -466,6 +466,83 @@ impl Model {
     }
 }
 
+/// The first of `rows` whose name is `name` in any case, else, unless `exact`, the first it
+/// begins. A row with no guid or no cached name is skipped.
+fn named_row<'a>(
+    rows: impl Iterator<Item = (u64, &'a str)> + Clone,
+    name: &str,
+    exact: bool,
+) -> Option<u64> {
+    let wanted = name.to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let pick = |whole: bool| {
+        rows.clone().find(|(guid, held)| {
+            let held = held.to_lowercase();
+            *guid != 0
+                && if whole {
+                    held == wanted
+                } else {
+                    held.starts_with(&wanted)
+                }
+        })
+    };
+    pick(true)
+        .or_else(|| if exact { None } else { pick(false) })
+        .map(|(guid, _)| guid)
+}
+
+/// The 3.3.5a resolvers, whose verbs take a token or a group member's name in one argument.
+impl Model {
+    /// Ourselves, the party's members, then the raid's rows, by guid and cached name.
+    pub(crate) fn group_rows(&self) -> impl Iterator<Item = (u64, &str)> + Clone {
+        let own = self
+            .unit("player")
+            .and_then(|u| u.name.as_deref())
+            .unwrap_or("");
+        std::iter::once((self.unit_guids.player, own))
+            .chain(self.party.members.iter().map(|m| (m.guid, m.name.as_str())))
+            .chain(self.party.raid.iter().map(|m| (m.guid, m.name.as_str())))
+    }
+
+    /// `Script_GetGUIDFromToken` (`0x60ABF0`): a unit token, else the whole name of a group member
+    /// (`Script_GetGUIDFromString`). An empty or missing token is the target when the caller
+    /// passes `defaultToTarget`, else nobody.
+    pub(crate) fn wrath_guid(&self, token: Option<&str>, default_to_target: bool) -> Option<u64> {
+        let token = token.unwrap_or("");
+        if token.is_empty() {
+            return Some(self.unit_guids.target).filter(|&g| default_to_target && g != 0);
+        }
+        match self.unit_guids.resolve(token) {
+            Ok(guid) => guid,
+            Err(()) => named_row(self.group_rows(), token, true),
+        }
+    }
+
+    /// Whether `guid` is ours, a party member's or a raid row's, or one of their pets'
+    /// (`CGPartyInfo::IsMemberOrPet`, `CGRaidInfo::IsPlayerOrPetInRaid`).
+    pub(crate) fn group_member_or_pet(&self, guid: u64) -> bool {
+        let guids = &self.unit_guids;
+        guid != 0
+            && (self.group_rows().any(|(g, _)| g == guid)
+                || guid == guids.pet
+                || guids.party_pets.contains(&guid)
+                || guids.raid_pets.contains(&guid))
+    }
+
+    /// `CGGameUI::ClosestObjectMatch` (`0x520190`) over players in target mode 6, the group verbs'
+    /// search: a token's unit if the group holds it, else the member `name` names, whole or,
+    /// unless `exact`, by its start.
+    pub(crate) fn wrath_group_match(&self, name: &str, exact: bool) -> Option<u64> {
+        match self.wrath_guid(Some(name), true) {
+            Some(guid) => self.group_rows().any(|(g, _)| g == guid).then_some(guid),
+            None if self.unit_guids.resolve(name).is_ok() => None,
+            None => named_row(self.group_rows(), name, exact),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

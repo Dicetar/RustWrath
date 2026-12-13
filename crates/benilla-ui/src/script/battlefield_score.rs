@@ -127,6 +127,8 @@ impl super::UiScript {
         model.battlefield_board.scores = scores;
         model.battlefield_board.names_pending = false;
         model.battlefield_board.rebuild();
+        drop(model);
+        apply_sort(&self.lua);
     }
 
     /// Whether a newer board waits on names the app is still resolving (`[0xb6ebd4]`).
@@ -138,6 +140,7 @@ impl super::UiScript {
     /// rebuild and `UPDATE_BATTLEFIELD_SCORE` at once unless names are pending.
     pub fn reset_battlefield_score_filter(&mut self) {
         let rebuilt = self.model_mut().battlefield_board.set_filter(-1);
+        apply_sort(&self.lua);
         if rebuilt {
             self.fire_event("UPDATE_BATTLEFIELD_SCORE", Vec::new());
         }
@@ -236,8 +239,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !(-1..=1).contains(&f) {
                 return Ok(());
             }
+            let sort = header_clicks(lua);
             super::tick::verb(lua, |model| {
                 if model.battlefield_board.set_filter(f) {
+                    sort_board(&mut model.battlefield_board, &sort);
                     model.raise("UPDATE_BATTLEFIELD_SCORE", Vec::new());
                 }
             });
@@ -330,6 +335,131 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     Ok(())
+}
+
+/// A scoreboard column (`BattlefieldScoreSortCriteria`), its number as the reference's.
+const COLUMN_NAMES: [(&str, u32); 9] = [
+    ("kills", 0),
+    ("deaths", 1),
+    ("cp", 2),
+    ("name", 3),
+    ("class", 4),
+    ("hk", 5),
+    ("damage", 6),
+    ("healing", 7),
+    ("team", 8),
+];
+
+/// The header clicks, latest first, each with whether it is flipped from its own first order.
+#[derive(Default)]
+struct ScoreSort(Vec<(u32, bool)>);
+
+/// One column's own first order between two rows: the figures from the top, the words from A. The
+/// rows carry no damage or healing total, so those two columns leave the next one to decide.
+fn compare_column(
+    column: u32,
+    a: &BattlefieldScoreRow,
+    b: &BattlefieldScoreRow,
+) -> std::cmp::Ordering {
+    match column {
+        0 => b.killing_blows.cmp(&a.killing_blows),
+        1 => b.deaths.cmp(&a.deaths),
+        2 => b.honor_gained.cmp(&a.honor_gained),
+        3 => a.name.cmp(&b.name),
+        4 => a.class.cmp(&b.class),
+        5 => b.honorable_kills.cmp(&a.honorable_kills),
+        8 => b.faction.cmp(&a.faction),
+        9..=16 => {
+            let stat = (column - 9) as usize;
+            b.stats[stat].cmp(&a.stats[stat])
+        }
+        _ => std::cmp::Ordering::Equal,
+    }
+}
+
+fn header_clicks(lua: &Lua) -> Vec<(u32, bool)> {
+    lua.app_data_ref::<ScoreSort>()
+        .map(|sort| sort.0.clone())
+        .unwrap_or_default()
+}
+
+fn apply_sort(lua: &Lua) {
+    let sort = header_clicks(lua);
+    let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+    sort_board(&mut model.battlefield_board, &sort);
+}
+
+/// Order the board by the headers clicked, the stock order deciding what they leave equal.
+fn sort_board(board: &mut ScoreBoard, sort: &[(u32, bool)]) {
+    if sort.is_empty() {
+        return;
+    }
+    let (rows, filter) = (&board.scores.rows, board.filter);
+    board.order.sort_by(|&a, &b| {
+        let (a, b) = (&rows[a], &rows[b]);
+        if filter != -1 && a.faction != b.faction {
+            return (b.faction == filter).cmp(&(a.faction == filter));
+        }
+        sort.iter()
+            .map(|&(column, flipped)| {
+                let order = compare_column(column, a, b);
+                if flipped {
+                    order.reverse()
+                } else {
+                    order
+                }
+            })
+            .find(|order| order.is_ne())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+/// `SortBattlefieldScoreData("type")` (`0x54DE00`): the clicked column decides first, the earlier
+/// clicks after it, and a second click on the same one flips it. An unknown word sorts by kills.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.set_app_data(ScoreSort::default());
+    lua.globals().set(
+        "SortBattlefieldScoreData",
+        lua.create_function(|lua, kind: Value| {
+            let kind = super::binding_abi::string_arg(
+                lua,
+                kind,
+                "Usgae: SortBattlefieldScoreData(\"type\")",
+            )?
+            .to_ascii_lowercase();
+            let column = match kind.strip_prefix("stat") {
+                // `stat1` is column 9.
+                Some(number) => match number.trim().parse::<u32>().unwrap_or(0) {
+                    number @ 0..=8 => number + 8,
+                    _ => return Ok(()),
+                },
+                None => COLUMN_NAMES
+                    .iter()
+                    .find(|(name, _)| *name == kind)
+                    .map_or(0, |&(_, column)| column),
+            };
+            if lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .battlefield_board
+                .names_pending
+            {
+                return Ok(());
+            }
+            if let Some(mut sort) = lua.app_data_mut::<ScoreSort>() {
+                let at = sort.0.iter().position(|&(held, _)| held == column);
+                let flipped = match at {
+                    Some(0) => !sort.0.remove(0).1,
+                    Some(i) => sort.0.remove(i).1,
+                    None => false,
+                };
+                sort.0.insert(0, (column, flipped));
+            }
+            apply_sort(lua);
+            super::tick::fire_event_into(lua, "UPDATE_BATTLEFIELD_SCORE", Vec::new());
+            Ok(())
+        })?,
+    )
 }
 
 #[cfg(test)]

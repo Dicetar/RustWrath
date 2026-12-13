@@ -1707,6 +1707,305 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// Where an item verb of 3.3.5a found its item.
+#[derive(Clone, Copy)]
+enum FoundItem {
+    /// A backpack or bag seat.
+    Bag(i64, u32),
+    /// An equipment slot, numbered from 1.
+    Worn(u32),
+}
+
+/// `CGBag_C::FindItemOfType` and `FindItemByName` over what the player carries: the bags in
+/// order, then, unless `bags_only`, the worn items. A number or a link is matched by its id, any
+/// other text by the name the item shows.
+fn find_carried(model: &Model, id: Option<u32>, name: &str, bags_only: bool) -> Option<FoundItem> {
+    let is_it = |item_id: u32, item_name: Option<&str>| {
+        item_id != 0
+            && match id {
+                Some(id) => item_id == id,
+                None => {
+                    let shown = item_name.or_else(|| {
+                        model
+                            .item_templates
+                            .get(&item_id)
+                            .map(|item| item.name.as_str())
+                    });
+                    shown.is_some_and(|shown| shown.to_lowercase() == name.to_lowercase())
+                }
+            }
+    };
+    let bags = (0..=4).find_map(|bag| {
+        let held = model.containers.get(&bag)?;
+        let mut seats: Vec<u32> = held.slots.keys().copied().collect();
+        seats.sort_unstable();
+        seats.into_iter().find_map(|slot| {
+            let seat = &held.slots[&slot];
+            let shown = seat.link.as_deref().and_then(super::item_stats::link_name);
+            is_it(seat.item_id, shown).then_some(FoundItem::Bag(bag, slot))
+        })
+    });
+    bags.or_else(|| {
+        (!bags_only)
+            .then(|| {
+                (1..=19usize).find(|&slot| {
+                    model
+                        .inv_slot("player", slot)
+                        .is_some_and(|worn| is_it(worn.item_id, worn.name.as_deref()))
+                })
+            })
+            .flatten()
+            .map(|slot| FoundItem::Worn(slot as u32))
+    })
+}
+
+/// An item verb's first argument: the id a number or a link names, and the text otherwise.
+fn named_item_arg(lua: &Lua, value: Option<&Value>) -> mlua::Result<Option<(Option<u32>, String)>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if let Some(number) = lua.coerce_number(value.clone())? {
+        return Ok(Some((
+            Some(binding_abi::ftol(number) as u32),
+            String::new(),
+        )));
+    }
+    Ok(binding_abi::optional_string(lua, value)
+        .map(|text| (super::item_stats::wrath_link_id(&text), text)))
+}
+
+/// Whom a verb's optional unit argument aims at: `Some(true)` ourselves, `Some(false)` the
+/// selection, `None` for nobody or for a unit that is neither. The cast and item calls carry only
+/// those two, so a third unit is refused rather than sent at the selection.
+pub(super) fn wrath_cast_target(lua: &Lua, unit: Option<&Value>) -> Option<bool> {
+    let token = unit.and_then(|unit| binding_abi::optional_string(lua, unit));
+    let model = lua.app_data_ref::<Model>().expect("model app_data");
+    let own = model.unit_guids.player;
+    match token.as_deref().filter(|token| !token.is_empty()) {
+        None => Some(false),
+        Some(token) => match model.wrath_guid(Some(token), true) {
+            Some(guid) if own != 0 && guid == own => Some(true),
+            Some(guid) if guid == model.unit_guids.target => Some(false),
+            _ => None,
+        },
+    }
+}
+
+/// `CGItem_C::UseItem` on a carried item (`0x51CD00`): the use dispatcher alone, with none of
+/// `UseContainerItem`'s bank, trade or vendor arms, so a macro's item is never sold or banked.
+pub(super) fn use_carried_item(
+    lua: &Lua,
+    id: Option<u32>,
+    name: &str,
+    on_self: bool,
+) -> mlua::Result<()> {
+    let found = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        find_carried(&model, id, name, false)
+    };
+    let (bag, slot) = match found {
+        None => return Ok(()),
+        Some(FoundItem::Worn(slot)) => {
+            return cursor::doll::use_inventory_item(lua, slot, on_self);
+        }
+        Some(FoundItem::Bag(bag, slot)) => (bag, slot),
+    };
+    let may_cast = protected::gate(lua, Tag::CAST);
+    let mut call = None;
+    let equip = super::tick::verb(lua, |model| {
+        let s = model
+            .bag_slot(bag, slot)
+            .filter(|s| !cursor::item_locked(model, s.guid))?;
+        let (guid, fork, item_id, use_spell) = (s.guid, s.use_fork, s.item_id, s.use_spell);
+        let (known, item) = (s.item_class.is_some(), s.cursor_item(bag, slot));
+        if fork == UseFork::Equip {
+            return cursor::equip::has_cursor_control(model).then_some(item);
+        }
+        if let Some(key) =
+            super::use_gates::item_use_refusal(model, fork, item_id, use_spell, known)
+        {
+            call = Some(super::ScriptCall::DisplayError(key));
+            return None;
+        }
+        call = Some(super::ScriptCall::UseContainerItem(ContainerUse {
+            bag,
+            slot,
+            guid,
+            arm: UseArm::Item(fork),
+            asks: false,
+            on_self,
+            may_cast,
+        }));
+        if fork == UseFork::WrapPaper {
+            arm_gift_wrap(model, bag, slot);
+        }
+        None
+    });
+    if let Some(call) = call {
+        super::calls::submit(lua, call)?;
+    }
+    match equip {
+        Some(item) => use_equip_arm(lua, bag, slot, item, on_self, may_cast),
+        None => Ok(()),
+    }
+}
+
+/// The item verbs 3.3.5a gave names instead of bag seats (`GameUI_Scripts.cpp`,
+/// `Spell_C_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    // EquipItemByName(item [, slot]) (`0x51CDB0`): the first match in the bags, else a worn one.
+    // With no slot it auto-equips; with one, a number or a paper-doll slot name, it goes there.
+    // A locked item, or one already in that slot, stays.
+    g.set(
+        "EquipItemByName",
+        lua.create_function(|lua, args: MultiValue| {
+            let slot = match args.get(1) {
+                None | Some(Value::Nil) => None,
+                Some(value) => Some(
+                    match lua.coerce_number(value.clone())? {
+                        Some(number) => u32::try_from(binding_abi::ftol(number)).ok(),
+                        None => binding_abi::optional_string(lua, value)
+                            .and_then(|name| super::char_stats::equipment_slot_named(&name)),
+                    }
+                    .filter(|slot| (1..=19).contains(slot))
+                    .ok_or_else(|| {
+                        mlua::Error::runtime("EquipItemByName(): Invalid inventory dstSlot")
+                    })?,
+                ),
+            };
+            let Some((id, name)) = named_item_arg(lua, args.front())? else {
+                return Ok(());
+            };
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                find_carried(&model, id, &name, slot.is_none())
+            };
+            let Some(found) = found else {
+                return Ok(());
+            };
+            let Some(dst_slot) = slot else {
+                let FoundItem::Bag(bag, slot) = found else {
+                    return Ok(());
+                };
+                let may_cast = protected::gate(lua, Tag::CAST);
+                let item = {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    model
+                        .bag_slot(bag, slot)
+                        .filter(|s| !cursor::item_locked(&model, s.guid))
+                        .filter(|_| cursor::equip::has_cursor_control(&model))
+                        .map(|s| s.cursor_item(bag, slot))
+                };
+                return match item {
+                    Some(item) => use_equip_arm(lua, bag, slot, item, false, may_cast),
+                    None => Ok(()),
+                };
+            };
+            super::tick::verb(lua, |model| {
+                let (src_bag, src_slot, guid) = match found {
+                    FoundItem::Bag(bag, slot) => {
+                        (bag, slot, model.bag_slot(bag, slot).map_or(0, |s| s.guid))
+                    }
+                    FoundItem::Worn(slot) => (
+                        cursor::EQUIPMENT_BAG,
+                        slot,
+                        model
+                            .inv_slot("player", slot as usize)
+                            .map_or(0, |s| s.guid),
+                    ),
+                };
+                let there = src_bag == cursor::EQUIPMENT_BAG && src_slot == dst_slot;
+                if !there && !cursor::item_locked(model, guid) {
+                    cursor::swap::swap_and_file(
+                        model,
+                        ContainerMove {
+                            src_bag,
+                            src_slot,
+                            dst_bag: cursor::EQUIPMENT_BAG,
+                            dst_slot,
+                            count: None,
+                        },
+                    );
+                }
+            });
+            super::item_calls::submit_item_calls(lua)
+        })?,
+    )?;
+    // UseItemByName(item [, unit]) (`0x51CD00`).
+    g.set(
+        "UseItemByName",
+        lua.create_function(|lua, args: MultiValue| {
+            let Some((id, name)) = named_item_arg(lua, args.front())? else {
+                return Ok(());
+            };
+            match wrath_cast_target(lua, args.get(1)) {
+                Some(on_self) => use_carried_item(lua, id, &name, on_self),
+                None => Ok(()),
+            }
+        })?,
+    )?;
+    // SpellTargetItem(itemID | "name" | "itemlink") (`0x8007E0`): the spell waiting for an item
+    // takes the first match. A worn match has no pick call here, so only the bags are searched.
+    g.set(
+        "SpellTargetItem",
+        lua.create_function(|lua, item: Value| {
+            let may_cast = protected::gate(lua, Tag::CAST);
+            let armed = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .item_pick_armed;
+            if !may_cast || !armed {
+                return Ok(());
+            }
+            let (id, name) = named_item_arg(lua, Some(&item))?.ok_or_else(|| {
+                mlua::Error::runtime("Usage: SpellTargetItem(itemID|\"name\"|\"itemlink\")")
+            })?;
+            let found = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                find_carried(&model, id, &name, true)
+            };
+            match found {
+                Some(FoundItem::Bag(bag, slot)) => super::calls::submit(
+                    lua,
+                    super::ScriptCall::PickItem(cursor::ItemPick {
+                        bag,
+                        slot,
+                        may_cast,
+                    }),
+                ),
+                _ => Ok(()),
+            }
+        })?,
+    )?;
+    // CancelItemTempEnchantment(1 | 2) (`0x8021D0`): the main or off hand's poison or oil, as
+    // `CMSG_CANCEL_TEMP_ENCHANTMENT` with the 0-based equipment slot.
+    g.set(
+        "CancelItemTempEnchantment",
+        lua.create_function(|lua, slot: Value| {
+            const USAGE: &str = "Usage: CancelItemTempEnchantment(slot)";
+            let hand = binding_abi::number_arg(lua, slot, USAGE)?.wrapping_sub(1) as u32;
+            if hand > 1 {
+                return Err(mlua::Error::runtime(USAGE));
+            }
+            let enchanted = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .weapon_enchants[hand as usize]
+                .is_some();
+            if enchanted {
+                super::wrath_outbox::send(
+                    lua,
+                    super::wrath_outbox::CMSG_CANCEL_TEMP_ENCHANTMENT,
+                    (hand + 15).to_le_bytes().to_vec(),
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod refund_tests {
     use super::{ContainerSlot, ContainerState};

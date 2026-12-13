@@ -162,6 +162,27 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `CancelShapeshiftForm()` (`0x53DE60`): `/cancelform` drops the active form's aura, nothing
+/// else.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    lua.globals().set(
+        "CancelShapeshiftForm",
+        lua.create_function(|lua, ()| {
+            let spell_id = lua
+                .app_data_ref::<Model>()
+                .expect("model app_data")
+                .shapeshift_forms
+                .iter()
+                .find(|form| form.view.active)
+                .map(|form| form.view.spell_id);
+            match spell_id {
+                Some(spell_id) => super::aura::cancel_aura(lua, spell_id),
+                None => Ok(()),
+            }
+        })?,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::ShapeshiftFormView;

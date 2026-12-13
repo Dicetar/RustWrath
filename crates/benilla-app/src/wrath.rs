@@ -7310,6 +7310,7 @@ fn translate_gameplay(
                 .collect(),
         )],
         WrathGameplayEvent::QuestTemplate(t) => {
+            crate::wrath_outbox::note_quest_drops(t.quest_id, &t.drop_items);
             vec![SessionEvent::QuestTemplate(Box::new(QuestTemplate {
                 quest_id: t.quest_id,
                 method: t.method,
@@ -7687,12 +7688,7 @@ fn translate_gameplay(
             vec![SessionEvent::ReceivedMail { seconds }]
         }
         WrathGameplayEvent::NextMailTime { seconds, senders } => {
-            if !senders.is_empty() {
-                debug!(
-                    "wrath: MSG_QUERY_NEXT_MAIL_TIME carries {} recent sender(s), not represented in the 1.12 UI",
-                    senders.len()
-                );
-            }
+            crate::wrath_outbox::note_mail_senders(senders.iter().map(|s| (s.guid, s.time_left)));
             vec![SessionEvent::NextMailTime { seconds }]
         }
         WrathGameplayEvent::AuctionHello(hello) => vec![SessionEvent::AuctionHello {
@@ -8282,8 +8278,11 @@ fn wrath_spline_mode_deferred_reason(mode: gameplay::SplineMode) -> &'static str
 fn wrath_group_member_flags(sub_group: u8, member_flags: u8) -> u8 {
     // 12340 sends `sub_group` (`0..8`) and `flags` (`MEMBER_FLAG_ASSISTANT = 0x01`,
     // `MEMBER_FLAG_MAINTANK = 0x02`, `MEMBER_FLAG_MAINASSIST = 0x04`) in separate bytes, whereas
-    // the group roster packs subgroup in bits 0..2 and assistant in bit 7 (`0x80`).
+    // the group roster packs subgroup in bits 0..2 and assistant in bit 7 (`0x80`). The two
+    // assignments ride bits 5 and 6, which that byte leaves free; `PartyCalls::assignments` reads
+    // them back.
     (sub_group & 0x7)
+        | ((member_flags & 0x06) << 4)
         | if member_flags & 0x81 != 0 {
             benilla_protocol::messages::GROUP_MEMBER_ASSISTANT
         } else {

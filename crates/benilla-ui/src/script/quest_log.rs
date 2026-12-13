@@ -2629,6 +2629,226 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// `CGQuestLog::GetQuestSpecialItem`: the held item log row `index` started from.
+fn special_item(model: &Model, index: u32) -> Option<u32> {
+    model
+        .quest_row_parts(usize::try_from(index).ok()?)
+        .map(|(record, _)| record.src_item_id)
+        .filter(|&id| id != 0 && model.quest_store.held.get(&id).copied().unwrap_or(0) != 0)
+}
+
+/// The watch frame's item button, the reward links and the daily reset of 3.3.5a
+/// (`QuestLog_Scripts.cpp`, `QuestFrame_Scripts.cpp`). The item is the quest's starting item
+/// alone, as `GetQuestLogSpecialItemInfo` answers it.
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+
+    // GetQuestLogSpecialItemCooldown(index) (`0x5E53D0`): start, duration and enable, or nothing.
+    g.set(
+        "GetQuestLogSpecialItemCooldown",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::index_arg32(
+                lua,
+                index,
+                "Usage: GetQuestLogSpecialItemCooldown(index)",
+            )?;
+            let item = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                special_item(&model, index)
+            };
+            let Some(item) = item else {
+                return Ok(MultiValue::new());
+            };
+            let (start, duration, enabled) =
+                super::host::with_host(lua, |host| host.item_cooldown(item))
+                    .flatten()
+                    .unwrap_or((0, 0, false));
+            Ok(MultiValue::from_vec(vec![
+                Value::Number(start as f64 * 0.001),
+                Value::Number(f64::from(duration) * 0.001),
+                Value::Integer(i64::from(enabled)),
+            ]))
+        })?,
+    )?;
+    // IsQuestLogSpecialItemInRange(index) (`0x5E54C0`): 1 or 0 for the item's spell against the
+    // target, nil with no item, no target or a spell without a range.
+    g.set(
+        "IsQuestLogSpecialItemInRange",
+        lua.create_function(|lua, index: Value| {
+            let index = binding_abi::index_arg32(
+                lua,
+                index,
+                "Usage: IsQuestLogSpecialItemInRange(index [,target])",
+            )?;
+            let (item, distance) = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let target = model.unit_guids.target;
+                (
+                    special_item(&model, index),
+                    model.unit_reach.get(&target).map(|r| r.dist_sq.sqrt()),
+                )
+            };
+            let (Some(item), Some(distance)) = (item, distance) else {
+                return Ok(Value::Nil);
+            };
+            let spell = super::host::with_host(lua, |host| {
+                let (_, spell) = host.item_spell(item)?;
+                host.spell_info(spell)
+            });
+            let Some(far) = spell
+                .flatten()
+                .and_then(|s| s.max_range)
+                .filter(|r| *r > 0.0)
+            else {
+                return Ok(Value::Nil);
+            };
+            Ok(Value::Integer(i64::from(distance <= f64::from(far))))
+        })?,
+    )?;
+    // UseQuestLogSpecialItem(index) (`0x5E5640`).
+    g.set(
+        "UseQuestLogSpecialItem",
+        lua.create_function(|lua, index: Value| {
+            let index =
+                binding_abi::index_arg32(lua, index, "Usage: UseQuestLogSpecialItem(index)")?;
+            let item = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                special_item(&model, index)
+            };
+            match item {
+                Some(item) => super::container::use_carried_item(lua, Some(item), "", false),
+                None => Ok(()),
+            }
+        })?,
+    )?;
+    // GetQuestLogSpellLink() (`0x5E4840`) and GetQuestSpellLink() (`0x58DAB0`): the reward spell's
+    // link in the log and in the quest giver's window.
+    for (name, log) in [("GetQuestLogSpellLink", true), ("GetQuestSpellLink", false)] {
+        g.set(
+            name,
+            lua.create_function(move |lua, _: MultiValue| {
+                let spell = {
+                    let model = lua.app_data_ref::<Model>().expect("model app_data");
+                    if log {
+                        model
+                            .selected_quest_record()
+                            .and_then(|record| record.reward_spell.clone())
+                    } else {
+                        model.quest.as_ref().and_then(|q| q.reward_spell.clone())
+                    }
+                };
+                let link = spell.and_then(|spell| {
+                    let name = spell.name?;
+                    Some(format!(
+                        "|cff71d5ff|Hspell:{}|h[{name}]|h|r",
+                        spell.spell_id
+                    ))
+                });
+                Ok(match link {
+                    Some(link) => Value::String(lua.create_string(&link)?),
+                    None => Value::Nil,
+                })
+            })?,
+        )?;
+    }
+    // GetQuestResetTime() (`0x5E6DE0`): the seconds to the daily reset.
+    g.set(
+        "GetQuestResetTime",
+        lua.create_function(|lua, ()| {
+            let now = super::clock::now(lua);
+            let at = super::wrath_outbox::facts(lua, |facts| facts.quest_reset);
+            Ok(at.map_or(0, |at| (at - now).round() as i64))
+        })?,
+    )?;
+    // GetNumQuestItemDrops([index]) (`0x5E4260`) and GetQuestLogItemDrop(drop, index)
+    // (`0x5E6820`): the items a quest's creatures must drop before its objectives can be met,
+    // counted while the player holds none.
+    g.set(
+        "GetNumQuestItemDrops",
+        lua.create_function(|lua, index: Option<Value>| {
+            let number = index.and_then(|v| binding_abi::is_number(lua, v));
+            let quest = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                match number {
+                    Some(n) => usize::try_from(binding_abi::ftol(n))
+                        .ok()
+                        .and_then(|i| model.quest_row(i))
+                        .filter(|row| !row.is_header)
+                        .map(|row| row.quest_id),
+                    None => selected_quest(&mut model),
+                }
+            };
+            Ok(quest.map_or(0, |quest| missing_drops(lua, quest).len() as i64))
+        })?,
+    )?;
+    g.set(
+        "GetQuestLogItemDrop",
+        lua.create_function(|lua, (drop, index): (Value, Option<Value>)| {
+            let drop = number_arg(lua, drop, "Usage: GetQuestLogItemDrop(index)")?;
+            let index = binding_abi::ftol(binding_abi::coerced_number(lua, index));
+            let quest = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|i| model.quest_row(i))
+                    .filter(|row| !row.is_header)
+                    .map(|row| row.quest_id)
+            };
+            let row = quest.and_then(|quest| {
+                let at = usize::try_from(drop).ok()?.checked_sub(1)?;
+                missing_drops(lua, quest).get(at).copied()
+            });
+            let Some((item, count)) = row else {
+                return Ok((Value::Nil, Value::Nil, Value::Nil));
+            };
+            let name = {
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                model
+                    .item_templates
+                    .get(&item)
+                    .map_or_else(|| NAME_PLACEHOLDER.to_string(), |t| t.name.clone())
+            };
+            // None is held, which is what lists the row.
+            let needed = global(lua, "QUEST_ITEMS_NEEDED").unwrap_or_default();
+            let count = i64::from(count);
+            let text = fill(&needed, &[Arg::S(&name), Arg::D(0), Arg::D(count)]);
+            Ok((
+                Value::String(lua.create_string(&text)?),
+                Value::String(lua.create_string("item")?),
+                Value::Nil,
+            ))
+        })?,
+    )?;
+    Ok(())
+}
+
+/// `CountQuestItemDropsNeeded`'s rows: each intermediate item of which the player holds none,
+/// leaving out a single copy of the starting item.
+fn missing_drops(lua: &Lua, quest: u32) -> Vec<(u32, u32)> {
+    let drops = super::host::with_host(lua, |host| host.quest_item_drops(quest))
+        .flatten()
+        .unwrap_or_default();
+    let start = {
+        let model = lua.app_data_ref::<Model>().expect("model app_data");
+        model
+            .quest_store
+            .records
+            .get(&quest)
+            .map_or(0, |record| record.src_item_id)
+    };
+    drops
+        .into_iter()
+        .filter(|&(item, count)| {
+            item != 0
+                && (item != start || count > 1)
+                && super::host::with_host(lua, |host| host.item_count(item, false, false))
+                    .flatten()
+                    .unwrap_or(0)
+                    == 0
+        })
+        .collect()
+}
+
 /// Log fixtures for the engine's tests: records and slots seated as the app seats them.
 #[cfg(test)]
 pub(crate) mod fixture {

@@ -749,6 +749,164 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// One window's saved geometry (`ChatWindowInfo`'s width, height and anchor).
+#[derive(Clone, Default)]
+struct SavedGeometry {
+    size: (f64, f64),
+    anchor: Option<(String, f64, f64)>,
+}
+
+/// The ten windows' geometry. It lives as long as the VM: the chat cache writes the 1.12 record,
+/// which has no such fields, so a relog starts from the stock layout.
+#[derive(Default)]
+struct SavedGeometries([SavedGeometry; 10]);
+
+/// The chat windows' 3.3.5a verbs (`ChatFrame_Scripts.cpp`).
+pub(super) fn install_wrath(lua: &Lua) -> mlua::Result<()> {
+    let g = lua.globals();
+    lua.set_app_data(SavedGeometries::default());
+    let window = |lua: &Lua, index: Value, usage: &'static str| -> mlua::Result<Option<usize>> {
+        let index = binding_abi::index_arg32(lua, index, usage)?.wrapping_sub(1) as usize;
+        Ok((index < 10).then_some(index))
+    };
+    // SetChatWindowSavedDimensions(index, width, height) (`0x4FC9A0`).
+    g.set(
+        "SetChatWindowSavedDimensions",
+        lua.create_function(move |lua, (index, w, h): (Value, Value, Value)| {
+            const USAGE: &str = "Usage: SetChatWindowSavedDimensions(index, width, height)";
+            let index = window(lua, index, USAGE)?;
+            let size = (
+                binding_abi::float_arg(lua, w, USAGE)?,
+                binding_abi::float_arg(lua, h, USAGE)?,
+            );
+            if let (Some(i), Some(mut held)) = (index, lua.app_data_mut::<SavedGeometries>()) {
+                held.0[i].size = size;
+            }
+            Ok(())
+        })?,
+    )?;
+    // GetChatWindowSavedDimensions(index) (`0x4FC020`): nothing until a size was saved, where the
+    // reference answers zeros; the stock restore tests both for truth.
+    g.set(
+        "GetChatWindowSavedDimensions",
+        lua.create_function(move |lua, index: Value| {
+            let index = window(lua, index, "Usage: GetChatWindowSavedDimensions(index)")?;
+            let size = index.and_then(|i| {
+                lua.app_data_ref::<SavedGeometries>()
+                    .map(|held| held.0[i].size)
+            });
+            Ok(match size {
+                Some((w, h)) if w > 0.0 && h > 0.0 => {
+                    MultiValue::from_vec(vec![Value::Number(w), Value::Number(h)])
+                }
+                _ => MultiValue::new(),
+            })
+        })?,
+    )?;
+    // SetChatWindowSavedPosition(index, "point", xOffsetRatio, yOffsetRatio) (`0x4FC890`).
+    g.set(
+        "SetChatWindowSavedPosition",
+        lua.create_function(
+            move |lua, (index, point, x, y): (Value, Value, Value, Value)| {
+                const USAGE: &str =
+                    "Usage: SetChatWindowSavedPosition(index, \"point\", xOffsetRatio, yOffsetRatio)";
+                const POINTS: [&str; 9] = [
+                    "TOPLEFT",
+                    "TOP",
+                    "TOPRIGHT",
+                    "LEFT",
+                    "CENTER",
+                    "RIGHT",
+                    "BOTTOMLEFT",
+                    "BOTTOM",
+                    "BOTTOMRIGHT",
+                ];
+                let index = window(lua, index, USAGE)?;
+                let point = binding_abi::string_arg(lua, point, USAGE)?.to_ascii_uppercase();
+                let x = binding_abi::float_arg(lua, x, USAGE)?;
+                let y = binding_abi::float_arg(lua, y, USAGE)?;
+                let Some(i) = index else {
+                    return Ok(());
+                };
+                if !POINTS.contains(&point.as_str()) {
+                    return Err(mlua::Error::runtime("Unknown Region Point"));
+                }
+                if let Some(mut held) = lua.app_data_mut::<SavedGeometries>() {
+                    held.0[i].anchor = Some((point, x, y));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+    // GetChatWindowSavedPosition(index) (`0x4FBF60`): nothing until one was saved.
+    g.set(
+        "GetChatWindowSavedPosition",
+        lua.create_function(move |lua, index: Value| {
+            let index = window(lua, index, "Usage: GetChatWindowSavedPosition(index)")?;
+            let anchor = index.and_then(|i| {
+                lua.app_data_ref::<SavedGeometries>()
+                    .and_then(|held| held.0[i].anchor.clone())
+            });
+            Ok(match anchor {
+                Some((point, x, y)) => MultiValue::from_vec(vec![
+                    Value::String(lua.create_string(&point)?),
+                    Value::Number(x),
+                    Value::Number(y),
+                ]),
+                None => MultiValue::new(),
+            })
+        })?,
+    )?;
+    // ResetChatWindows() (`0x501F00`): every window's record, the colours, then the events. The
+    // joined zone channels stay with the first window, as the reset gives them back to it.
+    g.set(
+        "ResetChatWindows",
+        lua.create_function(|lua, ()| {
+            let colors = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let model = &mut *model;
+                let zone_channels: Vec<(String, u32)> = model
+                    .chat_window_looks
+                    .iter()
+                    .flat_map(|look| look.channels.iter())
+                    .filter(|(_, id)| *id != 0)
+                    .cloned()
+                    .collect();
+                for (i, look) in model.chat_window_looks.iter_mut().enumerate() {
+                    *look = ChatWindowLook::stock(i);
+                    model.chat_window_changes.insert(i);
+                }
+                if let Some(first) = model.chat_window_looks.first_mut() {
+                    for channel in zone_channels {
+                        if !first.channels.iter().any(|(_, id)| *id == channel.1) {
+                            first.channels.push(channel);
+                        }
+                    }
+                }
+                super::chat_types::reset(&mut model.chat_colors);
+                model.chat_colors_changed = true;
+                model.chat_colors.clone()
+            };
+            if let Some(mut held) = lua.app_data_mut::<SavedGeometries>() {
+                *held = SavedGeometries::default();
+            }
+            super::tick::fire_event_into(lua, "UPDATE_CHAT_WINDOWS", Vec::new());
+            for color in colors {
+                let [r, g, b] = color
+                    .rgb
+                    .map(|c| super::ScriptValue::Number(f64::from(c) / 255.0));
+                super::tick::fire_event_into(
+                    lua,
+                    "UPDATE_CHAT_COLOR",
+                    vec![super::ScriptValue::Str(color.name), r, g, b],
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::script::UiScript;

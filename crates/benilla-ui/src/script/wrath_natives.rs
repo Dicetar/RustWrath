@@ -3039,19 +3039,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|_, ()| Ok((0i64, 0i64)))?,
     )?;
 
-    // `GetChatWindowSavedDimensions`/`GetChatWindowSavedPosition` (`FloatingChatFrame.lua:1128`,
-    // `:1133`, the window restore): the geometry the chat cache holds for a window. benilla's
-    // chat cache carries the 1.12 record, which has no saved geometry, so the stock defaults
-    // stand — the same nil a fresh install's empty record answers.
-    lua.globals().set(
-        "GetChatWindowSavedDimensions",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(mlua::MultiValue::new()))?,
-    )?;
-    lua.globals().set(
-        "GetChatWindowSavedPosition",
-        lua.create_function(|_, _: mlua::MultiValue| Ok(mlua::MultiValue::new()))?,
-    )?;
-
     // `SetChatWindowUninteractable` (`FloatingChatFrame.lua:982`): whether a chat window receives clicks.
     lua.globals().set(
         "SetChatWindowUninteractable",
@@ -5374,6 +5361,25 @@ fn class_id(class_file: &str) -> Option<usize> {
         "DRUID" => 11,
         _ => return None,
     })
+}
+
+/// The player's or a pet's row in a class-by-level game table, its row in a per-class one, and its
+/// five base stats. A pet with no class token takes the warrior row, the class byte pets carry.
+pub(super) fn own_unit_stats(model: &Model, token: &str) -> Option<(usize, usize, [i32; 5])> {
+    let unit = model.unit(token)?;
+    let is_player = model.unit("player").is_some_and(|u| u.guid == unit.guid);
+    let is_pet = model.unit("pet").is_some_and(|p| p.guid == unit.guid);
+    if !is_player && !is_pet {
+        return None;
+    }
+    let class = unit.class_file.as_deref().and_then(class_id).unwrap_or(1) - 1;
+    let level = unit.level.clamp(1, 100) as usize;
+    let stats = if is_player {
+        model.player_combat_stats.as_ref().unwrap_or(&unit.combat)
+    } else {
+        &unit.combat
+    };
+    Some((class * 100 + level - 1, class, stats.stats))
 }
 
 /// `CGUnit_C::GetHealthRegenRateFromSpirit`: spirit up to 50 at `gtOCTRegenHP`, the rest at

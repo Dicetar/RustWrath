@@ -108,6 +108,8 @@ mod widget_surface;
 mod world_press_hook;
 mod worldframe;
 mod worldmap;
+mod wrath_stock_natives;
+mod wrath_stock_verbs;
 
 #[test]
 fn an_instruction_budget_turns_a_runaway_loop_into_an_error() {

@@ -694,6 +694,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
+/// The name a link shows between its brackets.
+pub(super) fn link_name(link: &str) -> Option<&str> {
+    let start = link.find('[')? + 1;
+    let end = link[start..].find(']')? + start;
+    Some(&link[start..end])
+}
+
+/// The item id of a 3.3.5a item link, `None` for any other text.
+pub(super) fn wrath_link_id(text: &str) -> Option<u32> {
+    wrath::ItemLink::parse(text).map(|link| link.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{item_usable, ItemTemplateView, PlayerReqState};
