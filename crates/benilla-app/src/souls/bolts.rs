@@ -1003,7 +1003,7 @@ pub fn fly_spell_bolt(
 ) {
     use crate::creature_anim::{ActionAnim, MissileSpawn, PlaySeq};
     commands.queue(move |world: &mut World| {
-        let Some(look) = bolt_look(world, spell_id) else {
+        let Some(look) = spell_bolt_look(world, spell_id) else {
             return;
         };
         if let Some(kit_sound) = look.cast_sound {
@@ -1047,7 +1047,7 @@ pub fn fly_spell_bolt(
 
 /// What a bolt of `spell_id` looks like in flight: its own missile, or its school's default when
 /// it has none (Smite, Mind Blast). `None` with no client data or no visual row.
-fn bolt_look(
+fn spell_bolt_look(
     world: &World,
     spell_id: u32,
 ) -> Option<crate::creature_anim::spell_visual::SpellMissileLook> {
@@ -1177,7 +1177,7 @@ pub fn fly_wand_bolt(
         // The Elden Ring effects draw it: its model flies unseen, and its arrival rings the
         // impact's sound alone (their bullet's hit is the look).
         let unseen = crate::live::var(ER_FX_BOLTS, false);
-        let flown = bolt_look(world, bolt).filter(|flown| !unseen && flown.path.is_some());
+        let flown = spell_bolt_look(world, bolt).filter(|flown| !unseen && flown.path.is_some());
         // The spell names the impact: the bolt's own, else Shoot's through the wand's visual. An
         // unguided flight's token rides here instead, and the flight names the impact.
         let spell_id = match (token, &flown) {
