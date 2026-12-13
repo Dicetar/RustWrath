@@ -137,7 +137,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetCursorMoney",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(i64::from(cursor_money(&model)))
+            // 12340 answers a guild vault's coins too; `CursorHasMoney` and `DropCursorMoney`
+            // stay the purse's.
+            Ok(i64::from(
+                match model.cursor.as_ref().and_then(CursorPayload::vault) {
+                    Some(super::VaultHold::Coins(copper)) => copper,
+                    _ => cursor_money(&model),
+                },
+            ))
         })?,
     )?;
     g.set(

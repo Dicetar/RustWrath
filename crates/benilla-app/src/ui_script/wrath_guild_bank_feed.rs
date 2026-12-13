@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use benilla_ui::script::{ScriptValue, UiTarget};
+use benilla_ui::script::{CursorPayload, ScriptValue, UiScript, UiTarget, VaultHold};
 use bevy::prelude::*;
 
 use super::VmMemo;
@@ -42,6 +42,11 @@ pub(crate) fn feed(
             return;
         };
         let Some(world) = world else { return };
+        // A roster's ranks go to the guild control window, over what it had written.
+        let rosters = crate::wrath_guild_bank::rank_rosters();
+        if script.rank_bank_revision() != rosters {
+            script.set_rank_bank_rights(rosters, crate::wrath_guild_bank::rank_rights());
+        }
         let (seen, fresh) = memo.get_reset(script);
         let bank = &world.guild_bank;
         let rev = bank.revisions;
@@ -53,6 +58,7 @@ pub(crate) fn feed(
         }
         if fresh || rev != prev {
             script.set_guild_bank(bank.snapshot.clone());
+            drop_lost_hold(script, bank);
         }
         let epoch = items.as_deref().map_or(0, Items::template_epoch);
         let name_generation = names.as_deref().map_or(0, NameCache::generation);
@@ -166,11 +172,35 @@ pub(crate) fn feed(
     });
 }
 
+/// Clear a vault item off the cursor once its seat no longer holds it, moved by another member or
+/// by our own send, and anything of the vault's once it shuts (12340's list reply clears the
+/// cursor when it names the held seat).
+fn drop_lost_hold(script: &mut UiScript, bank: &crate::wrath_guild_bank::GuildBank) {
+    let Some(CursorPayload::Merchant(held)) = script.cursor_payload() else {
+        return;
+    };
+    let lost = match held.vault() {
+        None => false,
+        Some(_) if bank.snapshot.banker.is_none() => true,
+        Some(VaultHold::Coins(_)) => false,
+        Some(VaultHold::Item { tab, slot, .. }) => {
+            bank.slots
+                .get(usize::from(tab))
+                .and_then(|seats| seats.get(&slot))
+                .map(|item| item.item_id)
+                != Some(held.item_id)
+        }
+    };
+    if lost {
+        script.clear_cursor_payload();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::wrath_guild_bank::BankPacket;
-    use benilla_ui::script::{BankAction, UiScript};
+    use benilla_ui::script::BankAction;
 
     #[test]
     fn list_opens_once_and_close_fires_once() {
@@ -207,6 +237,91 @@ mod tests {
                 .eval::<String>("return table.concat(events, ',')")
                 .unwrap(),
             "GUILDBANKFRAME_OPENED,GUILDBANKFRAME_CLOSED"
+        );
+    }
+
+    /// A vault item leaves the cursor when its seat is emptied, not when another seat changes, and
+    /// the vault's coins when it shuts. A roster's bank rights reach the guild control window.
+    #[test]
+    fn the_vaults_hold_goes_with_its_seat_and_its_window() {
+        use benilla_protocol_wrath::gameplay::{guild_bank as wire, social::GuildRankWire};
+        use benilla_ui::script::{BankItemReading, CallHost, CallTail, ScriptCall};
+
+        struct Seats;
+        impl CallHost for Seats {
+            fn apply(&mut self, _: &mut UiScript, _: ScriptCall) -> Option<CallTail> {
+                None
+            }
+            fn guild_bank_item(&mut self, _: u8, _: u8) -> Option<BankItemReading> {
+                Some(BankItemReading {
+                    icon: None,
+                    count: 1,
+                    link: "|cffffffff|Hitem:41:0:0:0:0:0:0:0:80|h[Thing]|h|r".into(),
+                })
+            }
+        }
+        let list = |items: &[(u8, u32)]| {
+            BankPacket::List(Box::new(wire::GuildBankList {
+                money: 500,
+                full_update: true,
+                items: items
+                    .iter()
+                    .map(|&(slot, item_id)| wire::GuildBankItem {
+                        slot,
+                        item_id,
+                        detail: Some(Default::default()),
+                    })
+                    .collect(),
+                ..Default::default()
+            }))
+        };
+        let mut world = World::new();
+        world.insert_non_send_resource(UiScript::with_target(UiTarget::Wrath335).unwrap());
+        world.insert_resource(WrathWorldView::default());
+        let system = world.register_system(feed);
+        let reply = |world: &mut World, packet: BankPacket| {
+            let mut view = world.resource_mut::<WrathWorldView>();
+            view.guild_bank.apply(packet);
+            world.run_system(system).unwrap();
+        };
+        let held = |world: &World| {
+            let script = world.non_send_resource::<UiScript>();
+            script.cursor_payload().and_then(|held| held.vault())
+        };
+        let run = |world: &mut World, lua: &str| {
+            let mut script = world.non_send_resource_mut::<UiScript>();
+            script.hosted(&mut Seats, |s| s.run(lua).unwrap());
+        };
+        world
+            .resource_mut::<WrathWorldView>()
+            .guild_bank
+            .request(BankAction::Activate(17));
+        reply(&mut world, list(&[(0, 41), (1, 41)]));
+        run(&mut world, "PickupGuildBankItem(1, 1)");
+        reply(&mut world, list(&[(0, 41)]));
+        assert!(held(&world).is_some(), "another seat's change leaves it");
+        reply(&mut world, list(&[(1, 41)]));
+        assert_eq!(held(&world), None);
+
+        run(&mut world, "PickupGuildBankMoney(500)");
+        reply(&mut world, list(&[]));
+        assert_eq!(held(&world), Some(VaultHold::Coins(500)));
+        world.resource_mut::<WrathWorldView>().guild_bank.clear();
+        world.run_system(system).unwrap();
+        assert_eq!(held(&world), None);
+
+        crate::wrath_guild_bank::note_rank_rights(&[GuildRankWire {
+            rights: 0,
+            gold_limit_per_day: 20_000,
+            bank_tab_flags: [3; 6],
+            bank_tab_withdraw_limits: [9; 6],
+        }]);
+        world.run_system(system).unwrap();
+        run(
+            &mut world,
+            "GuildControlSetRank(1) local a, b, c, n = GetGuildBankTabPermissions(6) \
+             assert(a == 1 and b == 1 and c == nil and n == 9) \
+             assert(GetGuildBankWithdrawLimit() == 2)",
         );
     }
 

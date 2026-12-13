@@ -79,6 +79,7 @@ mod wrath_outbox;
 mod wrath_spell;
 pub use wrath_guild_bank::{
     BankAction, BankItemReading, BankLogEntry, BankPermissions, BankSnapshot, GuildEventRow,
+    RankBankRights,
 };
 mod wrath_threat;
 pub use wrath_aura::WrathAuraView;
@@ -312,7 +313,7 @@ pub use cursor::swap::Swap;
 pub use cursor::{
     CursorAction, CursorEquipmentSet, CursorItem, CursorMacro, CursorMerchantItem, CursorMoney,
     CursorPayload, CursorPetAction, CursorSpell, CursorStablePet, EnchantAnswer, EnchantConfirm,
-    HeldCursor, ItemPick, WorldPick, EQUIPMENT_BAG,
+    HeldCursor, ItemPick, VaultHold, WorldPick, EQUIPMENT_BAG,
 };
 pub use cvar_checks::{
     check_base_mip, check_camera_decay, check_camera_distance_max, check_camera_pitch,

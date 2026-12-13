@@ -75,7 +75,10 @@ pub(super) fn doll_click(model: &mut Model, id: u32, may_cast: bool) -> DollClic
     let placing = matches!(
         model.cursor,
         Some(CursorPayload::Item(_) | CursorPayload::Merchant(_) | CursorPayload::Action(_))
-    );
+    ) && !model
+        .cursor
+        .as_ref()
+        .is_some_and(CursorPayload::is_vault_coins);
     if !placing && (model.item_pick_armed || model.repair_mode) {
         let usable = model
             .inv_slot("player", id as usize)
@@ -91,7 +94,8 @@ pub(super) fn doll_click(model: &mut Model, id: u32, may_cast: bool) -> DollClic
         }
         return DollClick::Done(false);
     }
-    match model.cursor.clone() {
+    // Vault coins go as the purse's do: the pickup's clear drops them.
+    match model.cursor.clone().filter(|held| !held.is_vault_coins()) {
         None
         | Some(
             CursorPayload::Spell(_)
@@ -167,6 +171,8 @@ pub(super) fn doll_click(model: &mut Model, id: u32, may_cast: bool) -> DollClic
         // the row out of its list the row stays held (`0x4c7916`-`0x4c7931`); of the reference's
         // three drop sites only this one checks the row, the other two (`0x4f9f35`, `0x4c7ea5`)
         // dereference it. A row whose item has changed buys nothing.
+        // A guild vault's item goes to a bag first: the doll leaves it held.
+        Some(CursorPayload::Merchant(held)) if held.vault().is_some() => DollClick::Done(false),
         Some(CursorPayload::Merchant(held)) => {
             let Some(row) = model
                 .merchant

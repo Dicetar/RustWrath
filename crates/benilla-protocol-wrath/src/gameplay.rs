@@ -1320,15 +1320,25 @@ pub fn group_assistant_leader(guid: u64, grant: bool) -> Vec<u8> {
 }
 
 /// `CMSG_GUILD_RANK` (`GuildHandler.cpp:323`): `u32 rank_id, u32 rights, cstring rank_name,
-/// u32 money_per_day(0), [u32 tab_flags(0), u32 tab_stacks_per_day(0)] * 6`.
-pub fn guild_rank(rank_id: u32, rights: u32, name: &str) -> Vec<u8> {
+/// u32 money_per_day, [u32 tab_flags, u32 tab_stacks_per_day] * 6`. The server stores every one,
+/// so a save that leaves the bank alone still sends the rank's own `money` and `tabs`.
+pub fn guild_rank(
+    rank_id: u32,
+    rights: u32,
+    name: &str,
+    money: u32,
+    tabs: [(u32, u32); 6],
+) -> Vec<u8> {
     let mut p = Vec::with_capacity(61 + name.len());
     p.extend_from_slice(&rank_id.to_le_bytes());
     p.extend_from_slice(&rights.to_le_bytes());
     p.extend_from_slice(name.as_bytes());
     p.push(0);
-    p.extend_from_slice(&0u32.to_le_bytes()); // withdraw gold limit
-    p.extend_from_slice(&[0u8; 48]); // 6 bank tabs * (u32 flags + u32 stacks)
+    p.extend_from_slice(&money.to_le_bytes());
+    for (flags, stacks) in tabs {
+        p.extend_from_slice(&flags.to_le_bytes());
+        p.extend_from_slice(&stacks.to_le_bytes());
+    }
     p
 }
 
@@ -8153,8 +8163,9 @@ mod tests {
         assert_eq!(u32::from_le_bytes(le::<4>(&sell[28..32])), 200);
         assert_eq!(u32::from_le_bytes(le::<4>(&sell[32..36])), 720);
 
-        let rank = guild_rank(2, 0xDF, "Officer");
+        let rank = guild_rank(2, 0xDF, "Officer", 7, [(3, 5); 6]);
         assert_eq!(rank.len(), 8 + 8 + 4 + 48);
+        assert_eq!(rank[16..28], [7, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0]);
 
         let pet_buy = petition_buy(0x1122, "Vanguard");
         assert_eq!(u64::from_le_bytes(le::<8>(&pet_buy[0..8])), 0x1122);

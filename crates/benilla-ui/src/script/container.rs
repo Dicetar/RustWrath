@@ -757,7 +757,10 @@ fn pickup_container_item(
     let placing = matches!(
         model.cursor,
         Some(CursorPayload::Item(_) | CursorPayload::Merchant(_) | CursorPayload::Action(_))
-    );
+    ) && !model
+        .cursor
+        .as_ref()
+        .is_some_and(CursorPayload::is_vault_coins);
     if !placing && (model.item_pick_armed || model.repair_mode) {
         let occupied = model
             .containers
@@ -775,7 +778,8 @@ fn pickup_container_item(
         }
         return ContainerClick::Done;
     }
-    match model.cursor.clone() {
+    // Vault coins go as the purse's do: the pickup's clear drops them.
+    match model.cursor.clone().filter(|held| !held.is_vault_coins()) {
         // The lock gate reads the item's own bit (`0x4f9dc4`), the app's or the client's.
         None
         | Some(
@@ -1540,6 +1544,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The item's on-use spell casts through `TryCastSpell`, behind the gate's tag 2.
             let may_cast = protected::gate(lua, Tag::CAST);
             let mut call = None;
+            if super::wrath_guild_bank::store_used(lua, bag, slot)? {
+                return Ok(());
+            }
             let equip = super::tick::verb(lua, |model| {
                 use_cleared(model, bag, slot, on_self, may_cast, &mut call)
             });
@@ -1578,6 +1585,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if !model.bag_resolves(bag) || model.vault_shut(bag) {
                     return Ok(());
                 }
+            }
+            if super::wrath_guild_bank::withdraw_held(lua, bag, slot)? {
+                return Ok(());
             }
             let click = super::tick::verb(lua, |model| {
                 pickup_container_item(model, bag, slot, may_cast)

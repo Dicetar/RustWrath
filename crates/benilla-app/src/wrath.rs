@@ -8683,6 +8683,8 @@ fn wrath_guild_info(
 fn wrath_guild_roster(
     roster: gameplay::social::GuildRosterWire,
 ) -> benilla_protocol::messages::GuildRoster {
+    // The shared roster has no field for the ranks' bank rights.
+    crate::wrath_guild_bank::note_rank_rights(&roster.ranks);
     benilla_protocol::messages::GuildRoster {
         motd: roster.motd,
         info: roster.guild_info,
@@ -10970,10 +10972,21 @@ fn wrath_tap_commands(
                 rank_id,
                 rights,
                 name,
-            } => Some((
-                benilla_protocol_wrath::opcode::CMSG_GUILD_RANK,
-                gameplay::guild_rank(rank_id, rights, &name),
-            )),
+            } => {
+                // The 3.3.5a natives send their own; this is the shared verb's, which names no
+                // bank rights: the roster's go with it, and without them nothing does, since the
+                // server would store zeros.
+                crate::wrath_guild_bank::rank_rights()
+                    .get(rank_id as usize)
+                    .map(|bank| {
+                        let tabs =
+                            std::array::from_fn(|tab| (bank.rights[tab], bank.stacks[tab] as u32));
+                        (
+                            benilla_protocol_wrath::opcode::CMSG_GUILD_RANK,
+                            gameplay::guild_rank(rank_id, rights, &name, bank.money as u32, tabs),
+                        )
+                    })
+            }
             ClientCommand::SaveGuildEmblem { vendor, design } => Some((
                 benilla_protocol_wrath::opcode::CMSG_SAVE_GUILD_EMBLEM,
                 benilla_protocol::messages::save_guild_emblem(vendor, design),
