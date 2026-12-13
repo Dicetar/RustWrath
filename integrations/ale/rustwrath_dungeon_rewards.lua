@@ -177,6 +177,26 @@ local function item_level_cap(level, mode)
     return 1000
 end
 
+-- The piece asks for no level, reputation or class (rustwrath_any_gear.lua).
+local function free_gear(entry)
+    local G = RUSTWRATH_ANY_GEAR
+    if G and type(G.free) == "function" then
+        local ok, why = pcall(G.free, entry)
+        if not ok then
+            log("item %d keeps its requirements: %s", entry, tostring(why))
+        end
+    end
+end
+
+-- The SQL test for a required level, freed items included.
+local function level_filter(low, high)
+    local G = RUSTWRATH_ANY_GEAR
+    if G and type(G.level_filter) == "function" then
+        return G.level_filter(low, high)
+    end
+    return string.format("`RequiredLevel` BETWEEN %d AND %d", low, high)
+end
+
 -- A rare or epic weapon or armour piece the player can use at their level, or nil.
 local function gear_entry(player, quality, mode)
     local level = player:GetLevel()
@@ -184,11 +204,11 @@ local function gear_entry(player, quality, mode)
     local class_mask = math.floor(2 ^ (class - 1))
     local q = WorldDBQuery(string.format(
         "SELECT `entry` FROM `item_template` WHERE %s AND `Quality` = %d"
-            .. " AND `RequiredLevel` BETWEEN %d AND %d AND `ItemLevel` BETWEEN 1 AND %d"
+            .. " AND %s AND `ItemLevel` BETWEEN 1 AND %d"
             .. " AND (`AllowableClass` = -1 OR (`AllowableClass` & %d) <> 0)"
             .. " AND `name` NOT LIKE '%%Test%%' AND `name` NOT LIKE '%%Deprecated%%'"
             .. " AND `name` NOT LIKE 'Monster%%' ORDER BY RAND() LIMIT 1",
-        gear_filter(class, level), quality, math.max(1, level - 4), math.max(1, level),
+        gear_filter(class, level), quality, level_filter(math.max(1, level - 4), math.max(1, level)),
         item_level_cap(level, mode), class_mask))
     return q and q:GetUInt32(0) or nil
 end
@@ -276,6 +296,7 @@ local function pay(player, quest, info)
         local quality = chance(K.EPIC_SHARE[mode] * mult) and 4 or 3
         local entry = gear_entry(player, quality, mode) or (quality == 4 and gear_entry(player, 3, mode))
         if entry then
+            free_gear(entry)
             local piece = player:AddItem(entry, 1)
             if piece then
                 local added = enchant(piece, K.GEAR_ENCHANTS + (souls and 1 or 0), level)

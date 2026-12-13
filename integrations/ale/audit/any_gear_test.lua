@@ -98,4 +98,31 @@ G.refresh_client_items()
 G.refresh_client_items()
 check("clients_drop_their_saved_items_once_after_the_restart", closed == 0 and epochs() == 1)
 
+-- G.free: a reputation item is opened in the database and the running server, once.
+local ROW, APPLIED = { 38, 1, 890, 6 }, {}
+local query = WorldDBQuery
+function WorldDBQuery(sql)
+    if sql:find("^SELECT `RequiredLevel`") then
+        return { GetUInt32 = function(_, i) return ROW[i + 1] end, GetInt32 = function(_, i) return ROW[i + 1] end }
+    end
+    if sql:find("^UPDATE `item_template`") then ROW = { 0, -1, 0, 0 } end
+    return query(sql)
+end
+function rw_native_apply(t, entry) APPLIED[#APPLIED + 1] = t .. " " .. entry; return true, {} end
+function GetItemTemplate()
+    return { GetAllowableClass = function() return #APPLIED > 0 and -1 or 1 end,
+        GetRequiredLevel = function() return #APPLIED > 0 and 0 or 38 end }
+end
+local before = #SQL
+local freed = G.free(19554)
+local saved = SQL[before + 1]
+check("a_cache_drop_asks_for_nothing", freed and APPLIED[1] == "item_template 19554" and ROW[3] == 0)
+check("its_old_requirements_are_kept", saved:find("rw_free_gear_undo") and saved:find("19554, 38, 1, 890, 6", 1, true))
+check("a_free_item_is_not_swapped_again", G.free(19554) and #APPLIED == 1)
+APPLIED = {}
+check("an_open_row_the_server_has_not_read_is_swapped", G.free(19554) and #APPLIED == 1)
+rw_native_apply = nil
+APPLIED = {}
+check("without_the_bridge_it_says_so", G.free(19554) == false)
+
 return table.concat(out, "\n")
