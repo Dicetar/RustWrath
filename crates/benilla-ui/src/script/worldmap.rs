@@ -18,6 +18,7 @@
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
+use super::dungeon_floors::{self, FloorState};
 use super::Model;
 
 /// One zone of a continent; its 1-based position is the Lua zone index.
@@ -247,7 +248,9 @@ pub struct WorldMapState {
     /// The orphan list the reference's catalog builder also fills (`0x4a6130`, `0x4a61c9`): each
     /// `WorldMapArea` row with `areaID != 0` on no continent's map, the three battlegrounds.
     pub direct_areas: Vec<(u32, WorldMapZoneView)>,
-    /// The displayed `(continent, zone)`, `(0, 0)` the world sheet, unless [`Self::direct_area`].
+    /// The displayed `(continent, zone)`, `(0, 0)` the world sheet, unless [`Self::direct_area`]:
+    /// then `(0, floor)`, the `DungeonMap` row id of the displayed floor (3.3.5's fourth cell,
+    /// `m_currentDungeonMap`), 0 on the map's own sheet.
     pub selection: (u32, u32),
     /// An instance map's `WorldMapArea` row id: the reference's third selection cell `[0x845074]`
     /// beside continent `[0x84506c]` (then -2) and zone `[0x845070]`. The setter `0x4a67a0` keeps
@@ -477,6 +480,19 @@ fn direct_row(state: &WorldMapState) -> Option<&WorldMapZoneView> {
         .iter()
         .find(|(row_id, _)| *row_id == id)
         .map(|(_, row)| row)
+        .or_else(|| {
+            let (c, z) = zone_of_wma(state, id)?;
+            state.continents[c as usize - 1].zones.get(z as usize - 1)
+        })
+}
+
+/// The 1-based `(continent, zone)` of a zone's `WorldMapArea` row. A city drawn as floors
+/// (Dalaran) is selected directly and is still its continent's zone to the getters.
+fn zone_of_wma(state: &WorldMapState, id: u32) -> Option<(u32, u32)> {
+    state.continents.iter().enumerate().find_map(|(ci, cont)| {
+        let zi = cont.zones.iter().position(|z| z.wma_id == id)?;
+        Some((ci as u32 + 1, zi as u32 + 1))
+    })
 }
 
 /// The displayed zone's or instance map's row; `0x4a67a0` keys the -2 state's overlays by
@@ -584,8 +600,8 @@ impl super::UiScript {
     }
 
     /// The selection's three cells, which the app reads each frame to project the feed: continent,
-    /// zone, and the direct-area id that overrides them when `Some`. The pair alone reads an
-    /// instance map as the world sheet.
+    /// zone, and the direct-area id that overrides them when `Some`, the zone cell then holding the
+    /// displayed floor. The pair alone reads an instance map as the world sheet.
     pub fn world_map_selection(&self) -> (u32, u32, Option<u32>) {
         let wm = &self.model_ref().worldmap;
         (wm.selection.0, wm.selection.1, wm.direct_area)
@@ -610,8 +626,9 @@ impl super::UiScript {
         zone: u32,
         direct_area: Option<u32>,
     ) {
+        let floors = dungeon_floors::state(self.lua());
         let mut model = self.model_mut();
-        select_resolved(&mut model, continent, zone, direct_area);
+        select_resolved(&mut model, &floors, continent, zone, direct_area);
         model
             .pending_events
             .push(("WORLD_MAP_UPDATE".to_string(), Vec::new()));
@@ -690,8 +707,9 @@ fn fire_world_map_update(lua: &Lua) {
 }
 
 /// Clamps and stores a continent and zone, clearing the direct area: the tail of `SetMapZoom`,
-/// `SetMapToCurrentZone` and `ProcessMapClick`.
-fn select(model: &mut Model, continent: i64, zone: i64) {
+/// `SetMapToCurrentZone` and `ProcessMapClick`. A zone with a default floor (Dalaran) has no sheet
+/// and opens on that floor, directly.
+fn select(model: &mut Model, floors: &FloorState, continent: i64, zone: i64) {
     let c = continent.clamp(0, model.worldmap.continents.len() as i64) as u32;
     let z = if c == 0 {
         0
@@ -699,22 +717,54 @@ fn select(model: &mut Model, continent: i64, zone: i64) {
         let n = model.worldmap.continents[c as usize - 1].zones.len() as i64;
         zone.clamp(0, n) as u32
     };
+    if c != 0 && z != 0 {
+        let wma = model.worldmap.continents[c as usize - 1].zones[z as usize - 1].wma_id;
+        if let Some(floor) = floors.floors.city_floor(wma) {
+            select_direct(model, wma, floor);
+            return;
+        }
+    }
     store_selection(model, (c, z), None);
 }
 
-/// Selects an instance map, `0x4a67a0` with `ecx == -2`: the zone cell goes to -1 (our 0) and the
-/// row id is stored unchecked, as every reader bound-checks it ([`direct_row`]).
-fn select_direct(model: &mut Model, wma_id: u32) {
-    store_selection(model, (0, 0), Some(wma_id));
+/// Selects an instance map, `0x4a67a0` with `ecx == -2`: the zone cell goes to -1 (our 0, or the
+/// floor) and the row id is stored unchecked, as every reader bound-checks it ([`direct_row`]).
+fn select_direct(model: &mut Model, wma_id: u32, floor: u32) {
+    store_selection(model, (0, floor), Some(wma_id));
 }
 
 /// Applies the resolver `0x4a6650`'s answer, the tail of `SetMapToCurrentZone` and of the login
-/// sync (`0x4947ac`).
-fn select_resolved(model: &mut Model, continent: u32, zone: u32, direct_area: Option<u32>) {
-    match direct_area {
-        Some(id) => select_direct(model, id),
-        None => select(model, i64::from(continent), i64::from(zone)),
+/// sync (`0x4947ac`), on the floor the player stands on. In the air over a city drawn as floors the
+/// answer is the zone around it (`0x547170`'s zero-rect leg).
+fn select_resolved(
+    model: &mut Model,
+    floors: &FloorState,
+    continent: u32,
+    zone: u32,
+    direct_area: Option<u32>,
+) {
+    if let Some(id) = direct_area {
+        select_direct(model, id, floors.player.unwrap_or(0));
+        return;
     }
+    let wma = (continent as usize)
+        .checked_sub(1)
+        .and_then(|c| model.worldmap.continents.get(c))
+        .and_then(|cont| cont.zones.get((zone as usize).checked_sub(1)?))
+        .map(|z| z.wma_id)
+        .filter(|&wma| floors.floors.city_floor(wma).is_some());
+    if let Some(wma) = wma {
+        if let Some(floor) = floors.player {
+            select_direct(model, wma, floor);
+            return;
+        }
+        let parent = floors.floors.area(wma).map_or(0, |a| a.parent_wma);
+        if let Some((c, z)) = zone_of_wma(&model.worldmap, parent) {
+            store_selection(model, (c, z), None);
+            return;
+        }
+    }
+    select(model, floors, i64::from(continent), i64::from(zone));
 }
 
 /// The displayed map's `WorldMapArea` row id: the zone's, else the continent's, else the instance
@@ -732,7 +782,7 @@ fn current_wma_id(wm: &WorldMapState) -> Option<u32> {
 }
 
 /// `SetMapByID`'s lookup: the continent, zone or instance map whose `WorldMapArea` row is `id`.
-fn select_by_wma_id(model: &mut Model, id: u32) -> bool {
+fn select_by_wma_id(model: &mut Model, floors: &FloorState, id: u32) -> bool {
     let wm = &model.worldmap;
     let hit = wm.continents.iter().enumerate().find_map(|(ci, cont)| {
         if cont.wma_id == id {
@@ -745,11 +795,20 @@ fn select_by_wma_id(model: &mut Model, id: u32) -> bool {
     });
     let direct = wm.direct_areas.iter().any(|(row, _)| *row == id);
     match hit {
-        Some((c, z)) => select(model, c, z),
-        None if direct => select_direct(model, id),
+        Some((c, z)) => select(model, floors, c, z),
+        None if direct => select_direct(model, id, floors.floors.instance_floor(id)),
         None => return false,
     }
     true
+}
+
+/// The displayed instance map counts its own sheet as its first level.
+fn sheet_is_a_level(model: &Model, floors: &super::DungeonFloors) -> bool {
+    model
+        .worldmap
+        .direct_area
+        .and_then(|id| floors.area(id))
+        .is_some_and(|a| a.default_floor == -1)
 }
 
 /// The 3.3.5a map bindings `WorldMapFrame.lua` reads by `WorldMapArea` id, and the frame-rate and
@@ -767,15 +826,16 @@ fn install_wrath_map_ids(lua: &Lua) -> mlua::Result<()> {
     )?;
     // SetMapByID(mapID): select the continent, zone or instance map of that `WorldMapArea` row and
     // fire `WORLD_MAP_UPDATE`, answering true; an unknown id answers nothing and moves nothing.
-    // Dungeon floors are not modelled (no `DungeonMap.dbc` owner), so a row's default floor is
-    // not applied.
+    // An instance map opens on its sheet or first floor, a city drawn as floors on its default.
     g.set(
         "SetMapByID",
         lua.create_function(|lua, id: Value| -> mlua::Result<MultiValue> {
             let id = binding_abi::number_arg(lua, id, "Usage: SetMapByID(mapID)")?;
+            let floors = dungeon_floors::state(lua);
             let moved = u32::try_from(id).is_ok_and(|id| {
                 select_by_wma_id(
                     &mut lua.app_data_mut::<Model>().expect("model app_data"),
+                    &floors,
                     id,
                 )
             });
@@ -786,27 +846,53 @@ fn install_wrath_map_ids(lua: &Lua) -> mlua::Result<()> {
             Ok(MultiValue::from_vec(vec![Value::Boolean(true)]))
         })?,
     )?;
-    // SetDungeonMapLevel(level): with no dungeon floors modelled every map is single-level, so
-    // after the usage gate there is no floor to move to.
+    // SetDungeonMapLevel(level) (`0x547B80`): the displayed map's floor of that level; where the
+    // terrain sheet is the first level, 1 is the sheet. A level the map lacks moves nothing.
     g.set(
         "SetDungeonMapLevel",
         lua.create_function(|lua, level: Value| {
-            binding_abi::number_arg(lua, level, "Usage: SetDungeonMapLevel(level)")?;
+            let level = binding_abi::number_arg(lua, level, "Usage: SetDungeonMapLevel(level)")?;
+            let floors = dungeon_floors::state(lua).floors;
+            let moved = {
+                let mut model = lua.app_data_mut::<Model>().expect("model app_data");
+                let area = model.worldmap.direct_area.and_then(|id| floors.area(id));
+                let floor = area.and_then(|area| {
+                    let level = u32::try_from(level).ok()?;
+                    floors.select_level(area, level)
+                });
+                if let (Some(area), Some(floor)) = (area, floor) {
+                    select_direct(&mut model, area.wma_id, floor);
+                }
+                floor.is_some()
+            };
+            if moved {
+                fire_world_map_update(lua);
+            }
             Ok(())
         })?,
     )?;
-    // ZoomOut(): one level up, zone to continent and continent (or instance map) to the world
-    // sheet, then `WORLD_MAP_UPDATE`.
+    // ZoomOut(): one level up, zone to continent, a map with a parent row (a dungeon's floor, its
+    // sheet) to the zone around it, and the rest to the world sheet, then `WORLD_MAP_UPDATE`.
     g.set(
         "ZoomOut",
         lua.create_function(|lua, ()| {
+            let floors = dungeon_floors::state(lua);
             {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let (c, z) = model.worldmap.selection;
-                if model.worldmap.direct_area.is_none() && c != 0 && z != 0 {
-                    select(&mut model, i64::from(c), 0);
-                } else {
-                    select(&mut model, 0, 0);
+                let parent = model
+                    .worldmap
+                    .direct_area
+                    .and_then(|id| floors.floors.parent(id, z))
+                    .and_then(|wma| zone_of_wma(&model.worldmap, wma));
+                match (model.worldmap.direct_area, parent) {
+                    (Some(_), Some((c, z))) => {
+                        select(&mut model, &floors, i64::from(c), i64::from(z));
+                    }
+                    (None, _) if c != 0 && z != 0 => {
+                        select(&mut model, &floors, i64::from(c), 0);
+                    }
+                    _ => select(&mut model, &floors, 0, 0),
                 }
             }
             fire_world_map_update(lua);
@@ -901,14 +987,16 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetCurrentMapContinent() / GetCurrentMapZone(): each cell plus one (`0x4a7ed0`, `0x4a7f00`),
-    // so an instance map answers -1 and 0.
+    // so an instance map answers -1 and 0. 3.3.5 answers a directly selected city (Dalaran) as the
+    // zone it is (`0x544D40`, `0x544E80`).
     g.set(
         "GetCurrentMapContinent",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(match model.worldmap.direct_area {
-                Some(_) => -1i64,
-                None => i64::from(model.worldmap.selection.0),
+            let wm = &model.worldmap;
+            Ok(match wm.direct_area {
+                Some(id) => zone_of_wma(wm, id).map_or(-1i64, |(c, _)| i64::from(c)),
+                None => i64::from(wm.selection.0),
             })
         })?,
     )?;
@@ -916,7 +1004,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetCurrentMapZone",
         lua.create_function(|lua, ()| {
             let model = lua.app_data_ref::<Model>().expect("model app_data");
-            Ok(i64::from(model.worldmap.selection.1))
+            let wm = &model.worldmap;
+            Ok(match wm.direct_area {
+                Some(id) => zone_of_wma(wm, id).map_or(0i64, |(_, z)| i64::from(z)),
+                None => i64::from(wm.selection.1),
+            })
         })?,
     )?;
 
@@ -948,30 +1040,58 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             "InitWorldMapPing",
             lua.create_function(|_, _owner: Value| Ok(()))?,
         )?;
-        // 3.3.5's `WorldMapFrame_Update` reads these before it paints the detail tiles. 1.12 has
-        // no dungeon floor selector and no terrain-map mode; a zero level and no zoom keep the
-        // stock update on its ordinary zone path.
+        // 3.3.5's `WorldMapFrame_Update` picks the detail tiles by these two: level N paints
+        // `<Map>N_1..12`, level 0 the map's own sheet. Where that sheet counts as the first level
+        // (Ulduar), the levels are one up and the stock Lua takes the one off.
+        // GetCurrentMapDungeonLevel() (`0x544FC0`) → the displayed floor's level, 0 on a sheet.
         g.set(
             "GetCurrentMapDungeonLevel",
-            lua.create_function(|_, ()| Ok(0i64))?,
+            lua.create_function(|lua, ()| {
+                let floors = dungeon_floors::state(lua).floors;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let level = dungeon_floors::displayed(&model, &floors).map_or(0, |f| f.level);
+                Ok(i64::from(level) + i64::from(sheet_is_a_level(&model, &floors)))
+            })?,
         )?;
         g.set(
             "DungeonUsesTerrainMap",
-            lua.create_function(|_, ()| Ok(false))?,
+            lua.create_function(|lua, ()| {
+                let floors = dungeon_floors::state(lua).floors;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                Ok(sheet_is_a_level(&model, &floors))
+            })?,
         )?;
+        // IsZoomOutAvailable() (`0x545050`): not on an instance map's sheet with no row around it.
         g.set(
             "IsZoomOutAvailable",
-            lua.create_function(|_, ()| Ok(false))?,
+            lua.create_function(|lua, ()| {
+                let floors = dungeon_floors::state(lua).floors;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                let Some(id) = model.worldmap.direct_area else {
+                    return Ok(true);
+                };
+                Ok(dungeon_floors::displayed(&model, &floors).is_some()
+                    || floors
+                        .area(id)
+                        .is_some_and(|a| a.default_floor == -1 || a.parent_wma != 0))
+            })?,
         )?;
         // Wrath's debug-zone-map hook: false, so the stock UI never exposes a debug map.
         // `QuestMapUpdateAllQuests` is the quest POI store's (`script/quest_poi.rs`).
         g.set("HasDebugZoneMap", lua.create_function(|_, ()| Ok(false))?)?;
-        // Dungeon floor count and battlefield vehicle count: benilla has no dungeon-map floors
-        // and no battlefield vehicles, so the stock maps see zero of each.
+        // GetNumDungeonMapLevels() → the levels `WorldMapLevelDropDown` lists; 0 hides it.
         g.set(
             "GetNumDungeonMapLevels",
-            lua.create_function(|_, ()| Ok(0i64))?,
+            lua.create_function(|lua, ()| {
+                let floors = dungeon_floors::state(lua).floors;
+                let model = lua.app_data_ref::<Model>().expect("model app_data");
+                Ok(model
+                    .worldmap
+                    .direct_area
+                    .map_or(0, |id| floors.level_count(id) as i64))
+            })?,
         )?;
+        // No battlefield vehicles are fed, so the stock maps see zero.
         g.set(
             "GetNumBattlefieldVehicles",
             lua.create_function(|_, ()| Ok(0i64))?,
@@ -993,8 +1113,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let z = lua
                 .coerce_number(z)?
                 .map_or(0, |n| i64::from(binding_abi::ftol(n)));
+            let floors = dungeon_floors::state(lua);
             select(
                 &mut lua.app_data_mut::<Model>().expect("model app_data"),
+                &floors,
                 c,
                 z,
             );
@@ -1008,11 +1130,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetMapToCurrentZone",
         lua.create_function(|lua, ()| {
+            let floors = dungeon_floors::state(lua);
             {
                 let mut model = lua.app_data_mut::<Model>().expect("model app_data");
                 let (c, z) = model.worldmap.player_zone.unwrap_or((0, 0));
                 let direct = model.worldmap.player_direct_area;
-                select_resolved(&mut model, c, z, direct);
+                select_resolved(&mut model, &floors, c, z, direct);
             }
             fire_world_map_update(lua);
             Ok(())
@@ -1135,8 +1258,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             // Only a hit reaches the setter (`0x4a75bd`, `0x4a7608`).
             if let Some((c, z)) = target {
+                let floors = dungeon_floors::state(lua);
                 select(
                     &mut lua.app_data_mut::<Model>().expect("model app_data"),
+                    &floors,
                     c,
                     z,
                 );

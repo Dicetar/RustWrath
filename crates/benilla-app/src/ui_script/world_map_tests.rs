@@ -1035,7 +1035,7 @@ fn wrath_map_timer_globals_answer_quietly() {
         0
     );
     assert!(!s.eval::<bool>("return DungeonUsesTerrainMap()").unwrap());
-    assert!(!s.eval::<bool>("return IsZoomOutAvailable()").unwrap());
+    assert!(s.eval::<bool>("return IsZoomOutAvailable()").unwrap());
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
@@ -1092,6 +1092,10 @@ fn the_wrath_map_opens_with_its_controls_and_no_script_errors() {
     );
     // The load's own raises are reported; what the test holds to is the open's.
     eprintln!("load errors: {:#?}", s.take_errors());
+    // The map's VARIABLES_LOADED leg lists quests only under this (WorldMapFrame.lua:188).
+    assert!(s
+        .eval::<bool>("return GetCVarBool('questPOI') and true or false")
+        .unwrap());
     s.set_world_map_catalog(vec![WorldMapContinentView {
         name: "Eastern Kingdoms".into(),
         map_file: "Azeroth".into(),

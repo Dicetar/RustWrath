@@ -904,3 +904,67 @@ fn world_loc_map_position_projects_through_the_host() {
         );
     }
 }
+
+/// A dungeon drawn in floors paints the floor the player stands on, not the sheet it does not
+/// ship: the levels the stock `WorldMapFrame_Update` and the level dropdown read, and the way out.
+#[test]
+fn a_dungeon_opens_on_the_players_floor_and_steps_through_its_levels() {
+    use crate::script::{DungeonArea, DungeonChunk, DungeonFloor, DungeonFloors, UiTarget};
+    let mut s = UiScript::with_target(UiTarget::Wrath335).unwrap();
+    push_catalog(&mut s);
+    s.set_world_map_direct_areas(vec![(
+        763,
+        WorldMapZoneView {
+            name: "Scholomance".into(),
+            area_id: 2057,
+            wma_id: 763,
+            map_file: "Scholomance".into(),
+            ..Default::default()
+        },
+    )]);
+    let floor = |id, level| DungeonFloor {
+        id,
+        map_id: 289,
+        level,
+        ..Default::default()
+    };
+    let chunk = |wmo_group, floor, min_z| DungeonChunk {
+        map_id: 289,
+        wmo_group,
+        floor,
+        min_z,
+    };
+    let floors = std::sync::Arc::new(DungeonFloors::new(
+        vec![floor(151, 1), floor(152, 2)],
+        vec![chunk(40, 152, -200.0), chunk(40, 151, 100.0)],
+        Vec::new(),
+        vec![DungeonArea {
+            wma_id: 763,
+            map_id: 289,
+            ..Default::default()
+        }],
+    ));
+    // The group spans both floors, the height deciding; off every mapped group the floor stays.
+    let at = |group, z, last| floors.floor_at(289, group, [0.0, 0.0, z], Some(763), last);
+    assert_eq!(at(Some(40), 120.0, None), Some(151));
+    assert_eq!(at(Some(40), 60.0, None), Some(152));
+    assert_eq!(at(None, 60.0, Some(152)), Some(152));
+    assert_eq!(at(None, 60.0, None), Some(151));
+
+    s.set_dungeon_floors(floors);
+    s.set_player_dungeon_floor(Some(152));
+    s.set_world_map_player_direct_area(Some(763));
+    s.run("SetMapToCurrentZone()").unwrap();
+    let state = |s: &UiScript| {
+        s.eval::<(String, i64, i64)>(
+            "local file = GetMapInfo() return file, GetCurrentMapDungeonLevel(), \
+             GetNumDungeonMapLevels()",
+        )
+        .unwrap()
+    };
+    assert_eq!(state(&s), ("Scholomance".into(), 2, 2));
+    s.run("SetDungeonMapLevel(1)").unwrap();
+    assert_eq!(state(&s), ("Scholomance".into(), 1, 2));
+    s.run("SetDungeonMapLevel(3)").unwrap();
+    assert_eq!(state(&s), ("Scholomance".into(), 1, 2), "no third floor");
+}

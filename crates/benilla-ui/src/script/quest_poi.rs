@@ -11,15 +11,17 @@
 //! and projects inside it ([`super::model::WorldLocFn`]), and a blob flagged `4` only on the
 //! `WorldMapArea` it names.
 //!
-//! Unsupported: dungeon floors (no `DungeonMap.dbc` owner, so a blob's floor is not tested), and
-//! the blob fill/border pixels (`WorldMapBlobFrame:DrawQuestBlob` records the drawn quests and
-//! the hover test answers from them, but no renderer paints the areas yet).
+//! While the map shows a dungeon floor, only that floor's blobs are on it.
+//!
+//! Unsupported: the blob fill/border pixels (`WorldMapBlobFrame:DrawQuestBlob` records the drawn
+//! quests and the hover test answers from them, but no renderer paints the areas yet).
 
 use std::collections::{HashMap, HashSet};
 
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
+use super::dungeon_floors::{self, DungeonFloor};
 use super::Model;
 
 /// One area of a quest's POI, as `SMSG_QUEST_POI_QUERY_RESPONSE` carries it.
@@ -112,10 +114,24 @@ pub(crate) fn project_on_map(model: &Model, map: u32, x: f32, y: f32) -> Option<
         .then_some(uv)
 }
 
-/// A blob shown on the displayed map: on its map and inside it, and a `flags & 4` blob only on the
-/// area it names.
-pub(crate) fn blob_on_map(model: &Model, wma: u32, blob: &QuestPoiBlobView) -> Option<(f32, f32)> {
-    if blob.flags & 4 != 0 && blob.world_map_area_id != wma {
+/// A blob is admitted by the displayed floor: any on a sheet, else only that floor's own
+/// (`IsPOIVisibleOnDungeonMap`, `0x5E0180`).
+pub(crate) fn blob_on_floor(floor: Option<&DungeonFloor>, blob: &QuestPoiBlobView) -> bool {
+    floor.is_none_or(|f| f.map_id == blob.map_id && f.level == blob.floor)
+}
+
+/// A blob shown on the displayed map: on its map and inside it, on the displayed floor if it is
+/// one, and on a sheet a `flags & 4` blob only on the area it names.
+fn blob_on_map(
+    model: &Model,
+    floor: Option<&DungeonFloor>,
+    wma: u32,
+    blob: &QuestPoiBlobView,
+) -> Option<(f32, f32)> {
+    if !blob_on_floor(floor, blob) {
+        return None;
+    }
+    if floor.is_none() && blob.flags & 4 != 0 && blob.world_map_area_id != wma {
         return None;
     }
     let (x, y) = blob.center()?;
@@ -125,7 +141,7 @@ pub(crate) fn blob_on_map(model: &Model, wma: u32, blob: &QuestPoiBlobView) -> O
 /// `QuestMapUpdateAllQuests`: the log quests with a live blob on the displayed map, in the
 /// reference's three passes: complete or objective-less quests, then watched ones in watch order,
 /// then the rest in log order. Stored for `QuestPOIGetQuestIDByVisibleIndex`.
-fn update_all_quests(model: &mut Model) -> usize {
+fn update_all_quests(model: &mut Model, floor: Option<&DungeonFloor>) -> usize {
     let Some((wma, _)) = displayed_area(model) else {
         model.quest_poi.visible.clear();
         return 0;
@@ -141,7 +157,7 @@ fn update_all_quests(model: &mut Model) -> usize {
         let mask = model.poi_objective_mask(row.quest_id);
         let on_map = blobs
             .iter()
-            .any(|b| blob_live(mask, b) && blob_on_map(model, wma, b).is_some());
+            .any(|b| blob_live(mask, b) && blob_on_map(model, floor, wma, b).is_some());
         if on_map {
             shown.push((row.quest_id, n + 1, mask));
         }
@@ -168,7 +184,7 @@ fn update_all_quests(model: &mut Model) -> usize {
 
 /// `UpdatePOIIcons`: each log quest's icon at its best live blob on the displayed map, the least
 /// priority first, then the one nearest the player.
-fn update_icons(model: &mut Model) {
+fn update_icons(model: &mut Model, floor: Option<&DungeonFloor>) {
     let mut icons = HashMap::new();
     if let Some((wma, _)) = displayed_area(model) {
         let player = model.worldmap.player_uv;
@@ -180,7 +196,7 @@ fn update_icons(model: &mut Model) {
             let best = blobs
                 .iter()
                 .filter(|b| blob_live(mask, b))
-                .filter_map(|b| blob_on_map(model, wma, b).map(|uv| (b, uv)))
+                .filter_map(|b| blob_on_map(model, floor, wma, b).map(|uv| (b, uv)))
                 .min_by(|(a, ua), (b, ub)| {
                     let dist = |uv: &(f32, f32)| {
                         player.map_or(0.0, |p| (uv.0 - p.0).powi(2) + (uv.1 - p.1).powi(2))
@@ -251,13 +267,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // QuestMapUpdateAllQuests() → the visible count; 0 off zone and instance maps.
     g.set(
         "QuestMapUpdateAllQuests",
-        lua.create_function(move |lua, ()| Ok(update_all_quests(&mut model_mut(lua)) as i64))?,
+        lua.create_function(move |lua, ()| {
+            let floors = dungeon_floors::state(lua).floors;
+            let mut model = model_mut(lua);
+            let floor = dungeon_floors::displayed(&model, &floors);
+            Ok(update_all_quests(&mut model, floor.as_ref()) as i64)
+        })?,
     )?;
     // QuestPOIUpdateIcons(): re-seat every quest's icon on the displayed map.
     g.set(
         "QuestPOIUpdateIcons",
         lua.create_function(move |lua, ()| {
-            update_icons(&mut model_mut(lua));
+            let floors = dungeon_floors::state(lua).floors;
+            let mut model = model_mut(lua);
+            let floor = dungeon_floors::displayed(&model, &floors);
+            update_icons(&mut model, floor.as_ref());
             Ok(())
         })?,
     )?;

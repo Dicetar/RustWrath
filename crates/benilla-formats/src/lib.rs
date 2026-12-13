@@ -358,6 +358,10 @@ mod minimap_translate;
 pub use minimap_translate::{load_minimap_translate, MinimapTranslate};
 mod world_map_area;
 pub use world_map_area::{load_world_map_area_catalog, WorldMapArea, WorldMapAreaCatalog};
+mod dungeon_map;
+pub use dungeon_map::{
+    load_dungeon_map_tables, DungeonMapChunk, DungeonMapFloor, DungeonMapRegion, DungeonMapTables,
+};
 mod world_map_overlay;
 pub use world_map_overlay::{
     load_world_map_overlay_catalog, WorldMapOverlay, WorldMapOverlayCatalog,

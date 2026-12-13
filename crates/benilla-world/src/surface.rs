@@ -61,6 +61,13 @@ impl SurfaceUnderfoot<'_, '_> {
         }
     }
 
+    /// A placed building's group id (`WMOAreaTable.WMOGroupID`), `None` while it is not loaded.
+    pub(crate) fn group_area_id(&self, instance: Entity, group: usize) -> Option<u32> {
+        let inst = self.instances.get(instance).ok()?;
+        let model = self.wmos.get(&inst.handle)?;
+        model.group_nav.get(group).map(|g| g.area_table_id)
+    }
+
     /// The MCNK `areaId` under `pos` (Bevy space), without the WMO claim that the player's own
     /// [`crate::terrain_stream::CurrentArea`] includes.
     pub fn area_id_under(&self, pos: Vec3) -> Option<u32> {

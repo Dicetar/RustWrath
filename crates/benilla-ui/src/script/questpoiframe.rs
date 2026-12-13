@@ -15,8 +15,9 @@
 use mlua::{Lua, Table, Value};
 
 use super::binding_abi::{self, flag_or_default};
+use super::dungeon_floors::{self, DungeonFloor};
 use super::object::frame_handle_of;
-use super::quest_poi::{blob_live, project_on_map};
+use super::quest_poi::{blob_live, blob_on_floor, project_on_map};
 use super::{Model, UiTarget};
 
 use crate::widget::{KindState, QuestPoiState};
@@ -70,7 +71,13 @@ fn inside(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
 
 /// `UpdateMouseOverPOI`: the first drawn quest with a live blob under map UV `(x, y)`, and the
 /// objectives of its blobs that hold it, at most four. Nothing off `0..=1` or with no area shown.
-fn mouse_over(model: &Model, drawn: &[u32], x: f32, y: f32) -> (u32, Vec<i32>) {
+fn mouse_over(
+    model: &Model,
+    floor: Option<&DungeonFloor>,
+    drawn: &[u32],
+    x: f32,
+    y: f32,
+) -> (u32, Vec<i32>) {
     if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
         return (0, Vec::new());
     }
@@ -81,7 +88,7 @@ fn mouse_over(model: &Model, drawn: &[u32], x: f32, y: f32) -> (u32, Vec<i32>) {
         let mask = model.poi_objective_mask(quest);
         let mut objectives = Vec::new();
         for blob in blobs.iter().filter(|b| blob_live(mask, b)) {
-            if blob.points.len() < 3 {
+            if blob.points.len() < 3 || !blob_on_floor(floor, blob) {
                 continue;
             }
             let poly: Option<Vec<(f32, f32)>> = blob
@@ -219,8 +226,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let (x, y) = (num(lua, x) as f32, num(lua, y) as f32);
             let drawn = with_poi(lua, &this, |st| st.drawn.clone())?;
             let (quest, objectives, index) = {
+                let floors = dungeon_floors::state(lua).floors;
                 let model = lua.app_data_ref::<Model>().expect("model app_data");
-                let (quest, objectives) = mouse_over(&model, &drawn, x, y);
+                let floor = dungeon_floors::displayed(&model, &floors);
+                let (quest, objectives) = mouse_over(&model, floor.as_ref(), &drawn, x, y);
                 let index = model.quest_log_index_of(quest);
                 (quest, objectives, index)
             };
