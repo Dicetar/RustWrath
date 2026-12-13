@@ -155,4 +155,12 @@ Still open:
 - Check 8: node emitters (2202), proxies and node motions landed in 72d4ae6d8 (hot-patch); distortion
   and radial blur (44 Ashes) are drawn since 2026-12-13 (one restart). All unseen in game. How far a
   distortion bends is judged, not read: `[live] er_fxr_distortion` and `er_fxr_blur` scale them.
-- The other poses of Wild Strikes' and the stances' finishers, Stamp's own first half, Raptor's dodge.
+- Check 8: of what the engine does not draw, the Ashes use no GPU particle (none in the 546 baked
+  effects). Two used an animated model: Phantom Slash's knight now swings and the Wings of the
+  Crucible beat (`fxr/m<id>_<animation>.poses`); all 44 effect models have their texture (14 drew
+  white). Particles make their random turns (half of the effects set them; they flew straight). A legacy tracer (606) is in one effect no Ash plays; wind on particles (732, 734) is not
+  made.
+
+Kept different on purpose, each as its text in the catalogue says: Stamp starts at the cut (its stamp
+strikes nothing), Raptor of the Mists strikes (the game's is a dodge with no blow), and the finishers
+of Wild Strikes and the stances play one of the game's several poses for the same blows.

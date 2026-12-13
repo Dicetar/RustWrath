@@ -31,16 +31,17 @@ Hot afterwards: all of engine.rs/fxr.rs, the WGSL (re-synced by hash), `[live]` 
 
 ## Remaining
 1. Models 605/10015 are drawn (`fxr/m<id>.mesh`, the bind pose, 44 models) since 2026-12-12; left:
-   animations (`anibnd`), textures not named `_a` (those parts draw white), the specular and
-   emissive maps, real scene light (a flat `LIT` share stands in).
+   the specular and emissive maps, real scene light (a flat `LIT` share stands in).
+   Animations since 2026-12-13: the bake skins each animated model (88730, 88880) to its clip and
+   writes its vertices 15 times a second (`m<id>_<animation>.poses`); a texture the model does not
+   name comes from its material file (`.matbin`).
 2. Distortion (607) and radial blur (608) are drawn since 2026-12-13 (needs ONE client restart: the
    render node changed): `engine::warp` makes a quad for each, the lane adds their shifts into a
    buffer (`fs_warp_map`) and draws the world's frame through it (`fs_warp`) before the composite.
    A guess to check in game: how far one unit of `intensity` bends (`DISTORTION_METRES`); the
    `[live]` keys `er_fxr_distortion` and `er_fxr_blur` scale both. Ellipsoids are drawn as a disc.
-3. GPU particle actions (10000-series) — skipped today.
+3. GPU particle actions (10000-series) — skipped; no effect baked so far has one.
 4. States chosen by an external other than 0 (effect 4080, by body or ground material) stay in the first.
-   Random turns of particles (64, 65, 84, 105) are not made; those of nodes are.
 5. ComponentHermite check against game footage; Hermite is approximated.
 6. Externals (modifier 38/39) default to 0; wire weapon/charge values.
 7. LOD nodes run child 0 only.
