@@ -23,7 +23,7 @@ index b0a1007..1d8b3a4 100644
  
              let entropy_app_exe = Self::make_entropy_path(&main_exe);
 diff --git a/src/build/link.rs b/src/build/link.rs
-index e3edd5c..36e2130 100644
+index e3edd5c..5932269 100644
 --- a/src/build/link.rs
 +++ b/src/build/link.rs
 @@ -146,7 +146,22 @@ impl BuildRequest {
@@ -209,7 +209,18 @@ index e3edd5c..36e2130 100644
                          p.file_name().unwrap().to_string_lossy(),
                          p.metadata().map(|m| m.len()).unwrap_or_default(),
                          p.metadata()
-@@ -884,7 +1007,7 @@ impl BuildRequest {
+@@ -846,7 +969,9 @@ impl BuildRequest {
+         // Check if we already have a cached object file
+         let out_ar_path = exe.with_file_name(format!("libdeps-{hash_id}.a",));
+         let out_rlibs_list = exe.with_file_name(format!("rlibs-{hash_id}.txt"));
+-        let mut archive_has_contents = out_ar_path.exists();
++        // RustWrath patch: the list is written once a link succeeded. An archive without one is left
++        // from a failed link: linked without the compiler's rlibs it names, it fails every time.
++        let mut archive_has_contents = out_ar_path.exists() && out_rlibs_list.exists();
+ 
+         // Use the rlibs list if it exists
+         let mut compiler_rlibs = std::fs::read_to_string(&out_rlibs_list)
+@@ -884,7 +1009,7 @@ impl BuildRequest {
                  let rlib_contents = std::fs::read(rlib)?;
                  let mut reader = ar::Archive::new(std::io::Cursor::new(rlib_contents));
                  let mut keep_linker_rlib = false;
@@ -218,7 +229,7 @@ index e3edd5c..36e2130 100644
                      let name = std::str::from_utf8(object_file.header().identifier()).unwrap();
                      if name.ends_with(".rmeta") {
                          continue;
-@@ -909,8 +1032,12 @@ impl BuildRequest {
+@@ -909,8 +1034,12 @@ impl BuildRequest {
                      }
  
                      archive_has_contents = true;
