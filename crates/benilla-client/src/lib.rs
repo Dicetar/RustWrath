@@ -305,6 +305,9 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.edit_schedule(bevy::render::ExtractSchedule, |s| {
                 s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
+                // The switch makes a new executor, whose default applies the extract commands here,
+                // with the main thread waiting; bevy_render leaves them to the render thread.
+                s.set_apply_final_deferred(false);
             });
             println!(
                 "executor: ExtractSchedule -> single-threaded (the default; WOW_MT_EXTRACT=1 for MT)"
