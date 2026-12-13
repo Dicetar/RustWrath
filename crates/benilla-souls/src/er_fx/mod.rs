@@ -17,7 +17,8 @@
 //!   where one ends, and their flight and impact effects. They are looks only: the damage is the
 //!   server's.
 //! - **Sounds** are queued to the core's mixer ([`benilla_app::souls::er_sound`]).
-//! - **Spell bolts** ([`fly_bolt`], owner, 2026-12-11): a wand's shot flies as its Elden Ring
+//! - **Spell bolts** ([`fly_bolt`], `[live]` `er_wand_bolts`, off by default since the owner's
+//!   word of 2026-12-13 that they are too bright): a wand's shot flies as its Elden Ring
 //!   spell's bullet (`spells.txt`: Glintstone Pebble, Flame Sling, Lightning Spear), riding the
 //!   bolt's own flight so it lands where and when it does; the bolt's WoW model then flies unseen
 //!   ([`bolts::ER_FX_BOLTS`]). Its cast motion (`cast_action::Cast::er_cue`) fires its clip's cues
@@ -161,6 +162,10 @@ const RIDE_WAIT_SECONDS: f32 = 3.0;
 const RIDE_MAX_SECONDS: f32 = 6.0;
 /// The ER cast clips' frame rate.
 const CAST_FPS: f32 = 30.0;
+/// `[live]`: a wand's shot shows as its Elden Ring spell. Off (owner, 2026-12-13: too bright, and
+/// a wand's shot is no Glintstone Pebble), it flies its own school's bolt and its cast motion
+/// fires no Elden Ring cues.
+const WAND_BOLTS_KEY: &str = "er_wand_bolts";
 /// The spell a bolt of no known spell flies as (`scripts/er_vfx/bake.py`, `SPELLS`).
 const DEFAULT_SPELL: &str = "glintstone_pebble";
 
@@ -198,19 +203,26 @@ benilla_app::live_state! {
     }
 }
 
-/// The spell a wand shoots as, by the school of the wand in `store`'s ranged slot (owner's
-/// list, 2026-12-11): fire Flame Sling, nature and holy Lightning Spear, arcane, frost, shadow
-/// and the rest Glintstone Pebble.
+/// The damage school (`School` index) of the wand in `store`'s ranged slot; 0 with none known.
+pub(super) fn wand_school(
+    store: &benilla_protocol::ObjectFields,
+    items: &crate::items::Items,
+) -> u32 {
+    store
+        .player_visible_item_entry(RANGED_SLOT)
+        .filter(|&entry| entry != 0)
+        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
+        .map_or(0, |template| template.dmg_type)
+}
+
+/// The spell a wand shoots as with [`WAND_BOLTS_KEY`] on, by its school (owner's list,
+/// 2026-12-11): fire Flame Sling, nature and holy Lightning Spear, arcane, frost, shadow and the
+/// rest Glintstone Pebble.
 pub(super) fn wand_spell(
     store: &benilla_protocol::ObjectFields,
     items: &crate::items::Items,
 ) -> &'static str {
-    let school = store
-        .player_visible_item_entry(RANGED_SLOT)
-        .filter(|&entry| entry != 0)
-        .and_then(|entry| items.template(entry, 0, crate::query_cache::Ask::Read))
-        .map_or(0, |template| template.dmg_type);
-    match school {
+    match wand_school(store, items) {
         2 => "flame_sling",
         1 | 3 => "lightning_spear",
         _ => DEFAULT_SPELL,
@@ -1404,9 +1416,9 @@ fn set_flies_bolts(on: bool) {
     }
 }
 
-/// Read the bake's spells once for the tables loaded now, and fly the bolts as spells while the
-/// default spell's bullet is there to fly.
-fn keep_spells(tables: &Tables) {
+/// Read the bake's spells once for the tables loaded now, and fly the bolts as spells while that
+/// is `wanted` ([`WAND_BOLTS_KEY`]) and the default spell's bullet is there to fly.
+fn keep_spells(tables: &Tables, wanted: bool) {
     if !benilla_app::live::var(SPELLS_READ, false) {
         let spells = folder()
             .and_then(|dir| std::fs::read_to_string(dir.join("spells.txt")).ok())
@@ -1419,7 +1431,7 @@ fn keep_spells(tables: &Tables) {
     let ready = benilla_app::live::with_var(SPELLS, |spells: &mut Vec<SpellRow>| {
         spell_row(spells, DEFAULT_SPELL).is_some_and(|row| tables.bullets.contains_key(&row.bullet))
     });
-    set_flies_bolts(ready);
+    set_flies_bolts(wanted && ready);
 }
 
 /// The row of spell `name`, else of the default spell.
@@ -1453,11 +1465,13 @@ fn cued(tables: &Tables, clip: u32, frame: f32) -> (u32, f32) {
     }
 }
 
-/// Fire the cues of the ER cast motion playing now (`cast_action::Cast::cue`: a spell's cast or
-/// a wand's shot) as its frame passes them; a new cast starts them over.
+/// Fire the cues of the ER cast motion playing now (`cast_action::Cast::er_cue`: a wand's shot,
+/// while it shows as its Elden Ring spell) as its frame passes them; a new cast starts them over.
 fn cast_cues(rt: &mut Runtime, tables: &Tables, body: &Body, sounds: &Path, t: f32) {
     let before = benilla_app::live::var(CAST_RUN, CastRun::default());
-    let run = match super::cast_action::current().er_cue(t) {
+    let shows = benilla_app::live::var(bolts::ER_FX_BOLTS, false);
+    let cue = super::cast_action::current().er_cue(t);
+    let run = match cue.filter(|_| shows) {
         Some((clip, frame)) => {
             let (clip, frame) = cued(tables, clip, frame);
             let secs = frame / CAST_FPS;
@@ -1681,7 +1695,7 @@ pub(super) fn step(
         benilla_app::live::set_var(STATE, rt);
         return;
     };
-    keep_spells(&tables);
+    keep_spells(&tables, config.live_flag(WAND_BOLTS_KEY, false));
 
     let (transforms, anchors, poses, globals) = &rig;
     let fwd = yaw_dir(player.facing());

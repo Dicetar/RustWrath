@@ -295,6 +295,32 @@ pub(super) fn wand_windup(now: f32, windup: f32) {
     benilla_app::live::set_var(cast_action::CAST, cast);
 }
 
+/// The live-store name of the spell whose precast glows at the wand (`u32`, 0 none).
+const WAND_GLOW: &str = "souls.cast.wand_glow";
+
+/// Show the precast of `bolt`, the spell whose bolt the wand will shoot, at the hand while the shot
+/// winds up, as a catalyst's cast shows its spell's. [`wand_unglow`] ends it.
+pub(super) fn wand_glow(commands: &mut Commands, entity: Entity, bolt: u32) {
+    wand_unglow(commands, entity, false);
+    benilla_app::live::set_var(WAND_GLOW, bolt);
+    bolts::spell_bolt_edge(commands, entity, bolt, bolts::SpellBoltEdge::Start);
+}
+
+/// End the wind-up's glow, if one shows: the shot was `loosed`, or given up.
+pub(super) fn wand_unglow(commands: &mut Commands, entity: Entity, loosed: bool) {
+    let bolt = benilla_app::live::var(WAND_GLOW, 0_u32);
+    if bolt == 0 {
+        return;
+    }
+    benilla_app::live::set_var(WAND_GLOW, 0_u32);
+    let edge = if loosed {
+        bolts::SpellBoltEdge::Release
+    } else {
+        bolts::SpellBoltEdge::Cancel
+    };
+    bolts::spell_bolt_edge(commands, entity, bolt, edge);
+}
+
 /// Whether the wand's shot is begun and not yet loosed, nor dropped by a roll.
 pub(super) fn wand_winding() -> bool {
     let cast = cast_action::current();

@@ -576,6 +576,7 @@ fn end_draw(commands: &mut Commands, entity: Entity, now: f32) {
     super::bow_art::clear();
     benilla_app::live::set_var(DRAW, BowDraw::default());
     super::catalyst::wand_drop(now);
+    super::catalyst::wand_unglow(commands, entity, false);
     super::bow_motion::with(|bow| bow.give_up(now));
     bolts::release_draw(commands, entity);
     bolts::unnock(commands, entity);
@@ -1468,6 +1469,11 @@ pub(super) fn ranged_stance(
     let t = time.elapsed_secs();
     let level = store.0.unit_level().unwrap_or(1);
     let wand = wielded.ranged == Some((ITEM_CLASS_WEAPON, WAND));
+    let wand_bolt = bolts::wand_bolt(super::er_fx::wand_school(&store.0, &items));
+    if !wand {
+        // Put away mid-wind-up: its glow goes with it.
+        super::catalyst::wand_unglow(&mut commands, entity, false);
+    }
     // A wand's bolt follows Intelligence against the level's: this share of its speed.
     let wand_scale = wand_speed(
         store.0.unit_stat(STAT_INTELLECT).unwrap_or(0),
@@ -1668,6 +1674,10 @@ pub(super) fn ranged_stance(
                     },
                 );
                 super::catalyst::wand_windup(t, windup);
+                // Its bolt's glow at the hand; the Elden Ring cast motion's cues have their own.
+                if !benilla_app::live::var(bolts::ER_FX_BOLTS, false) {
+                    super::catalyst::wand_glow(&mut commands, entity, wand_bolt);
+                }
                 return;
             };
             // A bow's draw held when the wand took its place, or a wind-up a roll ended: given up.
@@ -1684,6 +1694,7 @@ pub(super) fn ranged_stance(
                 end_draw(&mut commands, entity, t);
                 return;
             };
+            super::catalyst::wand_unglow(&mut commands, entity, true);
             release_in = Some(release);
             benilla_app::live::set_var(
                 DRAW,
@@ -1969,15 +1980,17 @@ pub(super) fn ranged_stance(
         Some((_, GUN)) => Some(bolts::bullet_display(&store.0, &items)),
         _ => Some(bolts::arrow_display(&store.0, &items)),
     };
-    // A wand casts its own bolt with its own clip; everything else flies its ammunition.
+    // A wand casts its school's bolt; everything else flies its ammunition.
     let fly = |commands: &mut Commands, aim: bolts::ArrowAim, token: u32| {
         if wand {
-            // Its Elden Ring spell's bullet rides the bolt, whose own model then flies unseen.
+            // With `er_wand_bolts` on, its Elden Ring spell's bullet rides the bolt, whose own
+            // model then flies unseen.
             let spell = super::er_fx::wand_spell(&store.0, &items);
             super::er_fx::fly_bolt(spell, aim, token, speed, release_in.unwrap_or(0.0));
             bolts::fly_wand_bolt(
                 commands,
                 entity,
+                wand_bolt,
                 aim,
                 speed,
                 token,
@@ -1996,14 +2009,15 @@ pub(super) fn ranged_stance(
     benilla_app::live::set_var(bolts::ARROW_STICKS, sticks);
     // An unguided flight toward a point, for at most the reach ([`arrow_flight`] flies it).
     let loose_toward = |commands: &mut Commands, toward: Vec3| {
-        // It lands with the stock shot's impact: the weapon's own hit sound.
+        // It lands with the stock shot's impact, the weapon's own hit sound; a wand's with its
+        // bolt's.
         let token = claim_arrow(bolts::Arrow {
             born: t,
             toward,
             speed,
             gravity,
             reach,
-            impact: spell,
+            impact: if wand { wand_bolt } else { spell },
             sticks,
             ..default()
         });
@@ -2209,8 +2223,13 @@ pub(super) fn arrow_flight(
                     arrow.at = point;
                     arrow.landed = Some(t);
                     arrow.hit = true;
-                    // A spell bolt plays its spell's impact there; a shot rings its weapon's hit.
-                    let spell_bolt = super::catalyst::spell_bolt(arrow.token);
+                    // A spell bolt, a catalyst's or a wand's, plays its spell's impact there; a
+                    // shot rings its weapon's hit. (With `er_wand_bolts` on, the Elden Ring
+                    // bullet's hit is the look.)
+                    let er_bolts = benilla_app::live::var(bolts::ER_FX_BOLTS, false);
+                    let wands =
+                        Some(arrow.impact).filter(|&spell| !er_bolts && bolts::is_wand_bolt(spell));
+                    let spell_bolt = super::catalyst::spell_bolt(arrow.token).or(wands);
                     if let Some(spell) = spell_bolt {
                         bolts::spell_impact_at(&mut commands, point, spell);
                     }
