@@ -124,7 +124,8 @@ in the boss announcement ("A hulking **burning** X prowls nearby.") and as the a
 - **Warded** needs damage taken: the builder may use a stock absorb aura sized to the shield, or,
   if none fits, raise the stance to double and make the creature immune for up to 12 s (the
   stance break ends it). *Builder's call.*
-- Loot: each affix adds a 50 % chance of one extra rare catalyst on the kill. (Catalysts have no
+- Loot: affixes added a 50 % chance each of one extra rare catalyst until 2026-12-12; they no longer
+  do (the loot rules are in promoted-creatures.md). (Catalysts have no
   element, so "a matching catalyst" would be arbitrary; owner was told this.)
 
 ## 4. Bounties (wanted board in towns)
@@ -243,8 +244,13 @@ Builder's calls made while building:
   - *2026-12-10:* the boards moved out of the inns to hand-picked spots per town
     (`K.BOARD_SPOTS`, exported as `RUSTWRATH_SOULS_BOUNTIES.BOARD_SPOTS`): 3 yd to the right of
     the inn's mailbox, by a guard post in Darnassus and Undercity, and outside the northwest door in
-    Dolanaar. Each spot carries places for Cromi (Dungeon Finder) and Nightfall's rift crystal along
-    the same line. The first in-inn boards were deleted, and any 254 away from a spot is removed.
+    Dolanaar. The first in-inn boards were
+    deleted, and any 254 away from a spot is removed.
+  - *2026-12-13:* all twelve measured on the server's terrain and collision files. Stormwind's stood in
+    a planter's edge, Darnassus's in a bench and Brill's on a guard's round: moved 2-3 yd. Ironforge's
+    and Orgrimmar's had the poster to a wall: turned round. The rest are set on the real floor. A saved
+    board at another height or facing counts as old and is replaced. Cromi's and the crystal's spots
+    live in their own scripts (`rustwrath_dungeon_rewards.lua`, `rustwrath_nightfall.lua`).
   - The towns are Stormwind, Goldshire, Kharanos, Ironforge, Dolanaar, Darnassus, Orgrimmar,
     Razor Hill, Bloodhoof Village, Thunder Bluff, Brill and Undercity. There is no board for
     Outland or Northrend, so above about level 66 a board has nothing to post and says so.

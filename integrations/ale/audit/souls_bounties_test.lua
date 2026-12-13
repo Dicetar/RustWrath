@@ -39,8 +39,11 @@ end
 local WQ = {}
 function WorldDBQuery(sql)
     WQ[#WQ + 1] = sql
-    if sql:find("WHERE `guid` = 5714468 AND") then
-        return result({ { 5714468 } }) -- one old board still saved inside its inn
+    if sql:find("SELECT `guid`, `map`, `position_x`", 1, true) then
+        -- Saved boards: the one sunk in Stormwind's planter, Ironforge's turned to the wall, and
+        -- Kharanos's at its spot.
+        return result({ { 5714552, 0, -8879.79, 650.96, 95.99, 5.070 }, { 5714555, 0, -4842.79, -879.07, 501.61, 1.649 },
+            { 5714554, 0, -5603.59, -510.78, 401.57, 3.142 } })
     elseif sql:find("FROM `gameobject`") then
         return nil
     elseif sql:find("JOIN `creature_template`") and sql:find("BETWEEN 75 AND", 1, true) then
@@ -140,23 +143,28 @@ local goldshire
 for _, s in ipairs(SPAWNS) do if s[3] == 0 and math.abs(s[5] - -9453.03) < 0.01 then goldshire = s end end
 assert(goldshire and goldshire[2] == K.BOARD_ENTRY and math.abs(goldshire[6] - 45.32) < 0.01 and goldshire[9] == true,
     "Goldshire's board at its spot, saved")
-assert(B.BOARD_SPOTS == K.BOARD_SPOTS and B.BOARD_SPOTS[1].cromi and B.BOARD_SPOTS[1].crystal, "spots exported")
--- The first boards inside the inns are deleted from the world DB guid by guid; the template is fixed.
-local deleted, fixed = false, false
+assert(goldshire[7] == 56.89, "on the measured floor")
+assert(B.BOARD_SPOTS == K.BOARD_SPOTS, "spots exported")
+-- Saved boards at no spot (moved, sunk or turned another way) are deleted from the world DB, one at
+-- its spot stays; the template is fixed.
+local deleted, fixed = {}, false
 for _, s in ipairs(WX) do
-    if s:find("DELETE FROM `gameobject` WHERE `guid` = 5714468 AND `id` = 254", 1, true) then deleted = true end
+    local low = s:match("DELETE FROM `gameobject` WHERE `guid` = (%d+) AND `id` = 254")
+    if low then deleted[#deleted + 1] = low end
     if s:find("UPDATE `gameobject_template_addon`", 1, true) and s:find("`faction` = 0", 1, true) then fixed = true end
 end
-assert(deleted and fixed, "old board deleted, template fixed")
+assert(table.concat(deleted, ",") == "5714552,5714555" and fixed, "old boards deleted, template fixed")
 -- Live: a board at its spot loses the interact-condition flag (why it did nothing when clicked); one
 -- anywhere else (still standing inside an inn) leaves the world and the DB. Each object once.
 local update = GO_EVENTS[K.BOARD_ENTRY .. ":1"]
-local function live_board(guid, x, y)
+local function live_board(guid, x, y, z, o_)
     local o = object({ flags = 4, faction = 84, removed = false, checks = 0 })
     o.GetGUID = function() return guid end
     o.GetMapId = function() return 0 end
     o.GetX = function() return x end
     o.GetY = function() return y end
+    o.GetZ = function() return z end
+    o.GetO = function() return o_ end
     o.HasFlag = function(self, i, f) self.checks = self.checks + 1; return i == 9 and self.flags % (2 * f) >= f end
     o.RemoveFlag = function(self, i, f) if i == 9 then self.flags = self.flags - f end end
     o.GetUInt32Value = function(self, i) if i == 15 then return self.faction end end
@@ -164,12 +172,17 @@ local function live_board(guid, x, y)
     o.RemoveFromWorld = function(self, del) self.removed = del end
     return o
 end
-local good = live_board(9101, -9453.03, 45.32)
-local stray = live_board(9102, -9462.7, 16.2 + 3)
+local good = live_board(9101, -9453.03, 45.32, 56.89, 1.405)
+local stray = live_board(9102, -9462.7, 16.2 + 3, 56.89, 1.405)
+local sunk = live_board(9103, -9453.03, 45.32, 56.44, 1.405)
+local turned = live_board(9104, -4842.79, -879.07, 501.66, 1.649)
 update(1, good, 50)
 update(1, stray, 50)
+update(1, sunk, 50)
+update(1, turned, 50)
 assert(good.flags == 0 and good.faction == 0 and good.removed == false, "the board outside is usable")
 assert(stray.removed == true, "the board inside the inn is removed with its row")
+assert(sunk.removed == true and turned.removed == true, "so are a sunk one and one facing the wall")
 update(1, good, 50)
 assert(good.checks == 1, "each object is looked at once")
 

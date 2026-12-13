@@ -355,32 +355,39 @@ end
 
 -- Cromi (mod-instance-reset's NPC, creature 300000, free per InstanceReset.conf) stands outside the
 -- inns of Stormwind, Orgrimmar and Dalaran, so locks can be reset without a GM. In Stormwind and
--- Orgrimmar she stands beside the wanted board on the street (rustwrath_souls_bounties.lua
--- BOARD_SPOTS, which lists the same Cromi spots, with the Nightfall crystal on the board's other
--- side). Each spot is spawned once and saved; a Cromi already within CROMI_SAME_YARDS is left alone,
--- and a map that is not loaded yet is tried again on the next pass. Any other Cromi (the first ones,
--- inside the inns) leaves the world DB and, when its grid is loaded, the world.
+-- Orgrimmar she stands near the wanted board (rustwrath_souls_bounties.lua BOARD_SPOTS) and the rift
+-- crystal (rustwrath_nightfall.lua OBELISK_SPOTS); keep her clear of both. Measured 2026-12-13 on the
+-- server's terrain and collision files: z is the real floor, no wall within 2 yd, no guard's round
+-- within 2 yd, `o` faces the open street. Each spot is spawned once and saved; a map that is not
+-- loaded yet is tried again on the next pass. A saved Cromi further than CROMI_SAME_YARDS from her
+-- spot on any axis, or turned another way, is an old one: she leaves the world DB and, when her grid
+-- is loaded, the world.
 local CROMI = 300000
-local CROMI_SAME_YARDS = 3
+local CROMI_SAME_YARDS = 0.3
+local CROMI_SAME_TURN = 0.1
 local CROMI_GONE_S = 30 * 24 * 3600
 local SPAWN_CREATURE = 1
 local CREATURE_EVENT_ON_ADD = 36
 local CREATURE_EVENT_ON_AIUPDATE = 7
 local CROMI_SPOTS = {
-    { map = 0, x = -8883.07, y = 649.73, z = 95.99, o = 5.070 },  -- Stormwind, Trade District street
-    { map = 1, x = 1653.69, y = -4438.01, z = 17.48, o = 5.585 }, -- Orgrimmar, Valley of Strength
-    { map = 571, x = 5812.5, y = 638.2, z = 647.8, o = 0.0 },     -- Dalaran, street west of the Lounge
+    { map = 0, x = -8875.79, y = 648.96, z = 96.03, o = 5.300 },  -- Stormwind, Trade District street
+    { map = 1, x = 1653.94, y = -4438.33, z = 18.36, o = 2.000 }, -- Orgrimmar, Valley of Strength
+    { map = 571, x = 5811.50, y = 640.20, z = 647.53, o = 3.700 }, -- Dalaran, street west of the Lounge
 }
 
-local function at_cromi_spot(map, x, y)
+local function cromi_spot(map, x, y, z, o)
     for _, spot in ipairs(CROMI_SPOTS) do
         if spot.map == map and math.abs(spot.x - x) < CROMI_SAME_YARDS
-            and math.abs(spot.y - y) < CROMI_SAME_YARDS then
-            return true
+            and math.abs(spot.y - y) < CROMI_SAME_YARDS and math.abs(spot.z - z) < CROMI_SAME_YARDS
+            and math.cos(spot.o - o) > math.cos(CROMI_SAME_TURN) then
+            return spot
         end
     end
-    return false
 end
+
+-- The spawn ids of the Cromis at their spots. A live one is judged by this, not by where she stands:
+-- she turns to whoever talks to her. Nobody is judged before the first pass has filled it.
+local cromi_kept, cromi_kept_ready = {}, false
 
 -- A saved creature despawned with a month's respawn delay; its row is gone, so after a restart it
 -- does not come back at all.
@@ -410,27 +417,20 @@ end
 WorldDBExecute(string.format("UPDATE `creature_template_model` SET `CreatureDisplayID` = %d"
     .. " WHERE `CreatureID` = %d AND `CreatureDisplayID` = %d", CROMI_DISPLAY, CROMI, CROMI_STANDIN_DISPLAY))
 
-local function remove_stray_cromi()
-    local q = WorldDBQuery(string.format(
-        "SELECT `guid`, `map`, `position_x`, `position_y` FROM `creature` WHERE `id1` = %d", CROMI))
+local function read_saved_cromis()
+    local q = WorldDBQuery(string.format("SELECT `guid`, `map`, `position_x`, `position_y`, `position_z`,"
+        .. " `orientation` FROM `creature` WHERE `id1` = %d", CROMI))
     if not q then
         return
     end
     repeat
         local low, map, x, y = q:GetUInt32(0), q:GetUInt32(1), q:GetFloat(2), q:GetFloat(3)
-        if at_cromi_spot(map, x, y) then
-            local m = GetMapById(map, 0)
-            local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
-            if creature then
-                dress_cromi(creature)
-            end
-        else
+        local spot = cromi_spot(map, x, y, q:GetFloat(4), q:GetFloat(5))
+        if spot and (not spot.placed or cromi_kept[low]) then
+            spot.placed = true
+            cromi_kept[low] = true
+        elseif not cromi_kept[low] then
             WorldDBExecute(string.format("DELETE FROM `creature` WHERE `guid` = %d AND `id1` = %d", low, CROMI))
-            local m = GetMapById(map, 0)
-            local creature = m and m:GetWorldObject(GetUnitGUID(low, CROMI))
-            if creature then
-                despawn_cromi(creature)
-            end
             log("old Cromi %d on map %d at %.1f %.1f removed", low, map, x, y)
         end
     until not q:NextRow()
@@ -438,20 +438,21 @@ end
 
 -- Every live Cromi is judged on its first AI update, whatever its guid: one in the world before this
 -- script loaded (the old inn spawns, which respawn from memory every 5 minutes until a restart) as
--- well as one whose grid loads later. At a spot she is dressed; anywhere else she is despawned for a
+-- well as one whose grid loads later. A kept one is dressed; any other is despawned for a
 -- month. A respawn is a new add and is judged again.
 local cromi_judged = {}
 local function judge_cromi(creature)
     local key = tostring(creature:GetGUID())
-    if cromi_judged[key] then
+    if not cromi_kept_ready or cromi_judged[key] then
         return
     end
     cromi_judged[key] = true
-    local map, x, y = creature:GetMapId(), creature:GetX(), creature:GetY()
-    if at_cromi_spot(map, x, y) then
+    local low = creature:GetDBTableGUIDLow()
+    if cromi_kept[low] then
         dress_cromi(creature)
     else
-        log("stray Cromi (spawn %d) on map %d at %.1f %.1f despawned", creature:GetDBTableGUIDLow(), map, x, y)
+        log("stray Cromi (spawn %d) on map %d at %.1f %.1f despawned", low, creature:GetMapId(), creature:GetX(),
+            creature:GetY())
         despawn_cromi(creature)
     end
 end
@@ -505,26 +506,21 @@ RegisterCreatureEvent(CROMI, CREATURE_EVENT_ON_AIUPDATE, function(_, creature)
 end)
 
 local function place_cromi()
-    remove_stray_cromi()
+    read_saved_cromis()
     local left = 0
     for _, spot in ipairs(CROMI_SPOTS) do
         if not spot.placed then
-            local q = WorldDBQuery(string.format("SELECT `guid` FROM `creature` WHERE `id1` = %d AND `map` = %d"
-                .. " AND ABS(`position_x` - %f) < %d AND ABS(`position_y` - %f) < %d LIMIT 1", CROMI,
-                spot.map, spot.x, CROMI_SAME_YARDS, spot.y, CROMI_SAME_YARDS))
-            if q then
+            local ok, creature = pcall(PerformIngameSpawn, SPAWN_CREATURE, CROMI, spot.map, 0,
+                spot.x, spot.y, spot.z, spot.o, true)
+            if ok and creature then
                 spot.placed = true
-            else
-                local ok, creature = pcall(PerformIngameSpawn, SPAWN_CREATURE, CROMI, spot.map, 0,
-                    spot.x, spot.y, spot.z, spot.o, true)
-                if ok and creature then
-                    spot.placed = true
-                    log("Cromi placed on map %d at %.1f %.1f %.1f", spot.map, spot.x, spot.y, spot.z)
-                end
+                cromi_kept[creature:GetDBTableGUIDLow()] = true
+                log("Cromi placed on map %d at %.1f %.1f %.1f", spot.map, spot.x, spot.y, spot.z)
             end
             if not spot.placed then left = left + 1 end
         end
     end
+    cromi_kept_ready = true
     return left
 end
 
