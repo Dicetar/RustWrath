@@ -48,9 +48,6 @@ alsa = { path = "third_party/alsa-0.9" }
 # parry3d 0.26.1, patched so the binned BVH builder clamps a subnormal/zero-range bin index
 # instead of panicking on a valid nearly-flat terrain cluster (`third_party/parry3d/BENILLA.md`).
 parry3d = { path = "third_party/parry3d" }
-# bevy_light 0.18.1, patched to keep one query between frames instead of building it each frame
-# (`third_party/bevy_light/BENILLA.md`).
-bevy_light = { path = "third_party/bevy_light" }
 
 # Dependencies at opt-level 3 in dev: at opt-level 0, avian/parry collision drops a run to <1 fps.
 [profile.dev.package."*"]
@@ -80,29 +77,6 @@ opt-level = 0
 
 [profile.dev.package.benilla-client]
 opt-level = 0
-
-# The live-code client: dx builds under this name, and takes the definition from here instead of
-# its own bare `inherits = "dev"`. The owner plays on it, so it is optimised like a release; what
-# stays from dev is the incremental build and the line tables a patch needs.
-# No debug assertions: they ran checks inside every Bevy query and turned on wgpu's validation.
-[profile.desktop-dev]
-inherits = "dev"
-opt-level = 3
-debug-assertions = false
-overflow-checks = false
-
-[profile.desktop-dev.package.benilla-dev]
-opt-level = 2
-
-# These three are inert without debug assertions: no patch would reach the client.
-[profile.desktop-dev.package.subsecond]
-debug-assertions = true
-
-[profile.desktop-dev.package.dioxus-devtools]
-debug-assertions = true
-
-[profile.desktop-dev.package.dioxus-cli-config]
-debug-assertions = true
 
 # The shipping build (`--profile ship`): fat LTO measures -1.0 cpu_ms (-5 %) against `release`,
 # which stays the measured profile because fat LTO's link time would tax every iteration.

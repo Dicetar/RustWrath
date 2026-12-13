@@ -562,7 +562,6 @@ dependencies = [
  "bevy",
  "image",
  "serde",
- "sha1",
 ]
 
 [[package]]
@@ -1549,6 +1548,8 @@ dependencies = [
 [[package]]
 name = "bevy_light"
 version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d9d2ac64390a9baacb3c0fa0f5456ac1553959d5a387874c102a09aab8b92cc"
 dependencies = [
  "bevy_app",
  "bevy_asset",
