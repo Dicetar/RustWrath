@@ -701,6 +701,20 @@
                     menu:Hide()
                     pick(item.value)
                 end)
+                row.item = item
+                row:SetScript("OnEnter", function()
+                    if row.item and row.item.tip and GameTooltip then
+                        GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+                        GameTooltip:SetText(tostring(row.item.label or row.item.value), 1, 1, 1)
+                        GameTooltip:AddLine(row.item.tip, 1, 0.82, 0, 1)
+                        GameTooltip:Show()
+                    end
+                end)
+                row:SetScript("OnLeave", function()
+                    if GameTooltip then
+                        GameTooltip:Hide()
+                    end
+                end)
                 row:Show()
             end
             for i = #items + 1, #menu.rows do
@@ -713,7 +727,7 @@
             menu:Show()
         end
 
-        -- A value box with a gold arrow; a click lists the items. o: items ({value, label}),
+        -- A value box with a gold arrow; a click lists the items. o: items ({value, label, tip}),
         -- get, set, width.
         function RW.Dropdown(parent, o)
             local d = CreateFrame("Button", nil, parent)

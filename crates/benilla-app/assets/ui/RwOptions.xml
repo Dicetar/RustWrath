@@ -84,7 +84,7 @@
 
         -- The stock pages. Stock keeps their list in a local (InterfaceOptionsFrame.lua's
         -- blizzardCategories), so they are named here, in its order; a page it did not register
-        -- (Battle.net, Languages) has no name and is left out.
+        -- (Battle.net, Languages) has no okay and is left out.
         local STOCK_PAGES = { "Controls", "Combat", "Display", "Objectives", "Social", "ActionBars",
             "Names", "CombatText", "StatusText", "UnitFrame", "Buffs", "Battlenet", "Camera",
             "Mouse", "Features", "Help", "Languages" }
@@ -95,7 +95,7 @@
             local out = {}
             for _, name in ipairs(STOCK_PAGES) do
                 local p = _G["InterfaceOptions" .. name .. "Panel"]
-                if type(p) == "table" and p.SetParent and p.name and p.controls then
+                if type(p) == "table" and p.SetParent and p.name and p.controls and p.okay then
                     table.insert(out, p)
                 end
             end
@@ -285,14 +285,49 @@
             InterfaceOptionsMousePanelClickMoveStyleDropDown = camera,
         }
 
+        -- Each choice's stock tooltip: the global strings the same functions name, by value.
+        local CAMERA_TIPS = { ["1"] = "CAMERA_SMART", ["4"] = "CAMERA_SMARTER",
+            ["2"] = "CAMERA_ALWAYS", ["0"] = "CAMERA_NEVER" }
+        local function key_tips(what)
+            return { ALT = what .. "_ALT_KEY", CTRL = what .. "_CTRL_KEY",
+                SHIFT = what .. "_SHIFT_KEY", NONE = what .. "_NONE_KEY" }
+        end
+        local TIPS = {
+            InterfaceOptionsControlsPanelAutoLootKeyDropDown = key_tips("AUTO_LOOT"),
+            InterfaceOptionsCombatPanelSelfCastKeyDropDown = key_tips("AUTO_SELF_CAST"),
+            InterfaceOptionsCombatPanelFocusCastKeyDropDown = key_tips("FOCUS_CAST"),
+            InterfaceOptionsCombatPanelTOTDropDown = { ["1"] = "TARGETOFTARGET_RAID",
+                ["2"] = "TARGETOFTARGET_PARTY", ["3"] = "TARGETOFTARGET_SOLO",
+                ["4"] = "TARGETOFTARGET_RAID_AND_PARTY", ["5"] = "TARGETOFTARGET_ALWAYS" },
+            InterfaceOptionsDisplayPanelWorldPVPObjectiveDisplay = {
+                ["1"] = "WORLD_PVP_DISPLAY_ALWAYS", ["2"] = "WORLD_PVP_DISPLAY_DYNAMIC",
+                ["3"] = "WORLD_PVP_DISPLAY_NEVER" },
+            InterfaceOptionsDisplayPanelAggroWarningDisplay = { ["0"] = "AGGRO_WARNING_DISPLAY1",
+                ["1"] = "AGGRO_WARNING_DISPLAY2", ["2"] = "AGGRO_WARNING_DISPLAY3",
+                ["3"] = "AGGRO_WARNING_DISPLAY4" },
+            InterfaceOptionsCombatTextPanelFCTDropDown = { ["1"] = "SCROLL_UP",
+                ["2"] = "SCROLL_DOWN", ["3"] = "SCROLL_ARC" },
+            InterfaceOptionsCameraPanelStyleDropDown = CAMERA_TIPS,
+            InterfaceOptionsMousePanelClickMoveStyleDropDown = CAMERA_TIPS,
+            -- These four are named without the OPTION_TOOLTIP_ start.
+            InterfaceOptionsSocialPanelChatStyle = { im = "OPTION_CHAT_STYLE_IM",
+                classic = "OPTION_CHAT_STYLE_CLASSIC" },
+            InterfaceOptionsSocialPanelConversationMode = {
+                popout = "OPTION_CONVERSATION_MODE_POPOUT",
+                inline = "OPTION_CONVERSATION_MODE_INLINE" },
+        }
+
         local function choices(c)
             local f = CHOICES[(c.GetName and c:GetName()) or ""]
+            local tips = TIPS[(c.GetName and c:GetName()) or ""] or {}
             if not f then
                 error("no list for the dropdown " .. tostring(c.GetName and c:GetName()))
             end
             local out = {}
             for _, pair in ipairs(f()) do
-                table.insert(out, { value = pair[1], label = tostring(pair[2] or pair[1]) })
+                local tip = tips[pair[1]]
+                table.insert(out, { value = pair[1], label = tostring(pair[2] or pair[1]),
+                    tip = tip and (_G["OPTION_TOOLTIP_" .. tip] or _G[tip]) })
             end
             return out
         end
@@ -390,6 +425,9 @@
                 GameTooltip:SetOwner(r, "ANCHOR_TOPRIGHT")
                 GameTooltip:SetText(r.label:GetText() or "", 1, 0.82, 0)
                 GameTooltip:AddLine(text, 1, 1, 1, 1)
+                if c.tooltipRequirement then
+                    GameTooltip:AddLine(c.tooltipRequirement, 1, 0.1, 0.1, 1)
+                end
                 GameTooltip:Show()
             end)
             r:SetScript("OnLeave", function()
@@ -878,7 +916,8 @@
                 end
             end
             if s.tip then
-                tooltip(r, { tooltipText = s.tip })
+                tooltip(r, { tooltipText = s.tip,
+                    tooltipRequirement = s.tag == "restart" and OPTION_RESTART_REQUIREMENT or nil })
             end
             return r
         end
@@ -1024,7 +1063,7 @@
         local function cv_choice(name, label, list, tip, extra)
             local items = {}
             for _, pair in ipairs(list) do
-                table.insert(items, { value = norm(pair[1]), label = pair[2] })
+                table.insert(items, { value = norm(pair[1]), label = pair[2], tip = pair[3] })
             end
             return more({ kind = "dropdown", label = label, tip = tip, cvar = name, items = items,
                 get = function() return norm(cvar(name)) end,
@@ -1054,6 +1093,7 @@
         -- the stock Video window's Okay does it; ours stages them and Apply (or closing this
         -- window) restarts the display.
         local pend = {}
+        local sized = false    -- a resolution was applied since the window opened
         local function staged(name)
             if pend[name] ~= nil then
                 return pend[name]
@@ -1070,7 +1110,8 @@
             end
             local size = pend.resolution
             pend = {}
-            if size and SetScreenResolution and size ~= GetCurrentResolution() then
+            if size and SetScreenResolution then -- it ignores the size already set
+                sized = true
                 SetScreenResolution(size)
             end
             if RestartGx then
@@ -1190,7 +1231,7 @@
             cv_slider("uiScale", UI_SCALE or "UI scale", 0.5, 1.5, 0.01,
                 "The size of the whole interface.", { format = "%.2f" }),
             cv_slider("gamma", GAMMA or "Gamma", -0.5, 0.5, 0.05,
-                OPTION_TOOLTIP_GAMMA or "Brightness of the picture.", { format = "%.2f",
+                "Brightness of the picture: further right is brighter.", { format = "%.2f",
                 get = function() return GetGamma() end,
                 set = function(x) SetGamma(x) end, default = 0 }),
             cv_check("desktopGamma", DESKTOP_GAMMA or "Use desktop gamma",
@@ -1198,6 +1239,20 @@
             stock_button("video", VIDEOOPTIONS_MENU or "Video"),
         })
         displayPage.okay = apply_display
+        -- A resolution picked and not applied is only forgotten, and a window resized by hand
+        -- meanwhile keeps its size: Cancel puts back only what Apply changed.
+        local display_snapshot, display_cancel = displayPage.snapshot, displayPage.cancel
+        function displayPage.snapshot()
+            sized = false
+            display_snapshot()
+        end
+        function displayPage.cancel()
+            pend.resolution = nil
+            if not sized and displayPage.held then
+                displayPage.held[displayPage.specs[1]] = nil -- the Resolution row
+            end
+            display_cancel()
+        end
 
         local function world_detail(v)
             if SetWorldDetail then
@@ -1259,7 +1314,8 @@
         local function quality_names()
             local out = {}
             for i, name in ipairs({ "Low", "Fair", "Good", "High", "Ultra", "Custom" }) do
-                table.insert(out, { value = i, label = _G["VIDEO_QUALITY_LABEL" .. i] or name })
+                table.insert(out, { value = i, label = _G["VIDEO_QUALITY_LABEL" .. i] or name,
+                    tip = _G["VIDEO_QUALITY_SUBTEXT" .. i] })
             end
             return out
         end
@@ -1562,8 +1618,9 @@
             end },
             { kind = "header", label = KEY_BINDING or "Key binding" },
             cv_choice("VoiceChatMode", VOICE_CHAT_MODE or "Voice chat mode",
-                { { 0, PUSH_TO_TALK or "Push-to-talk" }, { 1, VOICE_ACTIVATED or "Voice activated" } },
-                OPTION_TOOLTIP_VOICE_TYPE1, DEAD({ on = voice_on,
+                { { 0, PUSH_TO_TALK or "Push-to-talk", OPTION_TOOLTIP_VOICE_TYPE1 },
+                    { 1, VOICE_ACTIVATED or "Voice activated", OPTION_TOOLTIP_VOICE_TYPE2 } },
+                "How your microphone opens.", DEAD({ on = voice_on,
                 set = function(x)
                     setcv("VoiceChatMode", x)
                     if SetSelfMuteState then SetSelfMuteState() end
@@ -2830,8 +2887,10 @@
                     pcall(p.refresh, p)
                 end
             end
-            for _, P in ipairs(ownPages) do
-                own_act(P, P.snapshot)
+            if not frame:IsShown() then
+                for _, P in ipairs(ownPages) do
+                    own_act(P, P.snapshot)
+                end
             end
             local first = shown
             if not first then

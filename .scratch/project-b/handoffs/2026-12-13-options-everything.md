@@ -25,7 +25,7 @@ options system: the Interface, Video, Sound and Key Bindings windows and the gam
   the chat style.
 - Cancel (everything back to what the window opened with, key bindings and their set included);
   Defaults asks first, All Settings (the pages the stock window holds) or These Settings; Unbind
-  Key; the "restart the game" alert; the screenshot key while binding.
+  Key; the "restart the game" alert; the screenshot key and the wheel while binding.
 - The game menu has the kit's title bar.
 - `RW.Slider` (kit): rounding to the step no longer leaves the range (View distance at its maximum
   asked for 780 and the client refused it).
@@ -39,3 +39,26 @@ Not moved: `MacOptionsFrame` (Mac only; the stock menu hides its button on Windo
 `GameMenuButtonRatings` (hidden in stock).
 
 `/reload` shows it; no Rust outside a test changed.
+
+## The three checks
+
+1. **Coverage, by machine.** Every named control in the stock `InterfaceOptionsPanels.xml`,
+   `VideoOptionsPanels.xml` and `AudioOptionsPanels.xml` against our rows: 218 controls, 0 missing.
+   Ranges against the stock `*Options` tables: 8 differ on purpose (finer volume, gamma and
+   particle steps, a wider UI scale, view distance and particle density kept to what the client
+   accepts). Every global the window reads exists in the stock files or the client.
+2. **Behaviour**, in lupa over the real stock panel code and strings: the five presets, staged
+   display rows, Okay, Cancel (stock controls, our rows, bindings and their set, the resolution),
+   Defaults (these / all), Unbind, the wheel as a key, the restart alert, gamma's direction, controls
+   stock hides, 39 per-choice tooltips against the stock source.
+3. **An independent reviewer**, twice. First pass, 18 findings, the worst one real and missed by 1
+   and 2: stock keeps its page list in a local, so `INTERFACEOPTIONS_FRAMECATEGORIES` never existed
+   and the tree had **no Gameplay pages** in the real client (Action Bars among them); opening from
+   the game menu also left a hidden panel in the center slot. Both are older than this pass. The
+   stand-ins had defined that global; they no longer do. Second pass: 3 small ones. All fixed.
+
+Deliberately unlike stock: Escape and the title bar's X keep the changes (stock's Escape is Cancel);
+the Cancel button reverts.
+
+Unseen in the client. The Rust test now checks the coverage list; it is data-gated, so CI skips it:
+`cargo test -p benilla-app the_options_window`.
