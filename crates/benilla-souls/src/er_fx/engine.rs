@@ -2033,6 +2033,36 @@ fn warp(
     })
 }
 
+/// One segment of a trail that bends the view behind it, `shift` yards at most, by the normal map
+/// `map`. Its ends are (middle, half its width across, u, opacity). The lane's `fs_warp_map` lets
+/// go toward the rim of a quad's ellipse: the segment lies in the middle of one, so its long
+/// edges fade and its joints do not.
+fn bent_segment(ends: [(Vec3, Vec3, f32, f32); 2], shift: f32, map: AssetId<Image>) -> Quad {
+    let [(a, sa, ua, oa), (b, sb, ub, ob)] = ends;
+    let half = ((sa.length() + sb.length()) * 0.5).max(1e-3);
+    // As long in the ellipse as it is against its width, kept off the rim.
+    let reach = (a.distance(b) * 0.25 / half).clamp(1e-3, 0.15);
+    let center = (a + b) * 0.5;
+    let vert = |at: Vec3, u: f32, x: f32, v: f32, o: f32| ErFxVertex {
+        pos: at.to_array(),
+        uv0: [u, v],
+        uv1: [0.5 + x, v],
+        color: [center.x, center.y, center.z, o.clamp(0.0, 1.0)],
+        p0: [2.0, 0.0, shift / half, 0.0],
+        p1: [0.0; 4],
+    };
+    Quad {
+        depth: 0.0,
+        textures: [map, AssetId::default(), AssetId::default()],
+        verts: [
+            vert(a - sa, ua, -reach, 1.0, oa),
+            vert(b - sb, ub, reach, 1.0, ob),
+            vert(b + sb, ub, reach, 0.0, ob),
+            vert(a + sa, ua, -reach, 0.0, oa),
+        ],
+    }
+}
+
 /// Build this frame's lane data from every instance.
 pub(super) fn draw(
     frame: &mut ErFxFrame,
@@ -2388,12 +2418,11 @@ pub(super) fn draw(
                         let mut color = base_color(app);
                         // A trail with a normal map is glass: it bends what is behind it and
                         // tints it by its colour. White tints nothing; drawn it was a pale plate.
-                        if app.int("normalMap", 0) > 0
-                            && app.value("distortionIntensity", node_age, c, 0.0) > 0.0
-                            && color[..3].iter().all(|&v| v > 0.9)
-                        {
-                            continue;
-                        }
+                        let bend = app.value("distortionIntensity", node_age, c, 0.0);
+                        let glass = app.int("normalMap", 0) > 0 && bend > 0.0;
+                        let clear = glass && color[..3].iter().all(|&v| v > 0.9);
+                        let map = texture_name(app.int("normalMap", 0), res, &en.textures)
+                            .filter(|_| glass);
                         // Ended: what is left of it goes out over its fade time.
                         let over = (t - p.born - p.life).max(0.0);
                         let linger = app.float("fadeOutTime", 0.0);
@@ -2453,6 +2482,16 @@ pub(super) fn draw(
                         for i in 0..n - 1 {
                             let (a, sa, ua, ca) = edge(i);
                             let (b, sb, ub, cb) = edge(i + 1);
+                            if let Some((map, _)) = map {
+                                warps.push(bent_segment(
+                                    [(a, sa, ua, ca[3]), (b, sb, ub, cb[3])],
+                                    bend * DISTORTION_METRES * YARDS_PER_METRE,
+                                    map,
+                                ));
+                            }
+                            if clear {
+                                continue;
+                            }
                             let verts = [
                                 vertex(a - sa, [ua, 1.0], [0.0; 2], [0.0; 2], ca, m),
                                 vertex(b - sb, [ub, 1.0], [0.0; 2], [0.0; 2], cb, m),
@@ -2514,20 +2553,25 @@ pub(super) fn draw(
                 }),
             }
         }
-        // The warps last, a draw each: the lane takes as many off the end as `g1.z` says.
-        frame.globals[6] = warps.len() as f32;
+        // The warps last: the lane takes as many draws off the end as `g1.z` says. A trail's
+        // segments, one after the other with one map, are one draw.
+        let before = frame.draws.len();
         for quad in warps {
             let base = frame.verts.len() as u32;
             let first = frame.indices.len() as u32;
             frame.verts.extend_from_slice(&quad.verts);
             let two = [0, 1, 2, 0, 2, 3].map(|i| base + i);
             frame.indices.extend_from_slice(&two);
-            frame.draws.push(ErFxDraw {
-                first,
-                count: 6,
-                textures: quad.textures,
-            });
+            match frame.draws[before..].last_mut() {
+                Some(d) if d.textures == quad.textures => d.count += 6,
+                _ => frame.draws.push(ErFxDraw {
+                    first,
+                    count: 6,
+                    textures: quad.textures,
+                }),
+            }
         }
+        frame.globals[6] = (frame.draws.len() - before) as f32;
     });
 }
 
@@ -2714,6 +2758,20 @@ mod tests {
         assert_eq!(out.len(), 2 * TRAIL_STEPS + 1);
         assert!((out[TRAIL_STEPS].0 - points[1].0).length() < 1e-5);
         assert_eq!(out.last(), points.last());
+    }
+
+    #[test]
+    fn a_bent_trail_fades_at_its_edges_not_at_its_joints() {
+        let end = |x: f32| (Vec3::X * x, Vec3::Y, x, 0.5);
+        let q = bent_segment([end(0.0), end(9.0)], 0.01, AssetId::default());
+        // Where the lane's ellipse has each corner: at its rim up and down, near its middle along.
+        for v in &q.verts {
+            let place = [v.uv1[0] * 2.0 - 1.0, v.uv1[1] * 2.0 - 1.0];
+            assert!(place[0].abs() <= 0.31 && place[1].abs() > 0.99, "{place:?}");
+            assert_eq!(v.p0[0], 2.0);
+            assert!((v.p0[2] - 0.01).abs() < 1e-6);
+            assert_eq!(v.color[3], 0.5);
+        }
     }
 
     #[test]

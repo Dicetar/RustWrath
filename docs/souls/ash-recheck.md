@@ -172,8 +172,8 @@ The owner's first look in game (2026-12-13) found four more, fixed the same day:
 - **No walking in Unsheathe or Square Off.** The movement keys now walk the body while the key holds
   the stance; its upper body stays over the walking legs.
 
-A trail with a normal map bends the view behind it in Elden Ring. That bending is not drawn yet; the
-white ones are left out, because drawn plainly they were a pale plate (Vacuum Slice's crescent).
+A trail with a normal map bends the view behind it, and so do these now, as the distortions do. The
+white ones only bend; drawn plainly they were a pale plate (Vacuum Slice's crescent).
 
 Kept different on purpose, each as its text in the catalogue says: Stamp starts at the cut (its stamp
 strikes nothing), Raptor of the Mists strikes (the game's is a dodge with no blow), and the finishers
