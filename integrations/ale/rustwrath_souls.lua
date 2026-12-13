@@ -1642,6 +1642,22 @@ RUSTWRATH_SOULS.strike_spell.shot_row = {
     Name_Lang_enUS = "'Souls Shot'",
     DefenseType = "3", -- SPELL_DAMAGE_CLASS_RANGED: ranged procs
 }
+-- A wand's bolt lands as its school's spell: wand_spell + school (1 holy to 6 arcane). ALE's
+-- school DealDamage reports a hit's number with the resisted part taken off twice (its
+-- SendAttackStateUpdate takes the whole hit and is handed what is left), so a resisted bolt showed
+-- too little, and one more than half resisted showed 4294967231 (owner, 2026-12-13). The health it
+-- took was right. The spell path takes the resistance once and reports what landed.
+RUSTWRATH_SOULS.strike_spell.wand_spell = 857610
+RUSTWRATH_SOULS.strike_spell.wand_ready = {} -- by school
+function RUSTWRATH_SOULS.strike_spell.wand_row(school)
+    return {
+        Name_Lang_enUS = "'Souls Wand'",
+        SchoolMask = string.format("%d", 2 ^ school),
+        DefenseType = "3", -- SPELL_DAMAGE_CLASS_RANGED: ranged procs and crit chance
+        -- ALWAYS_HIT, IGNORE_CASTER_MODIFIERS: the roll is whole, no spell power comes on top.
+        AttributesEx3 = tostring(0x00040000 + 0x20000000),
+    }
+end
 RUSTWRATH_SOULS.strike_spell.row = {
     Name_Lang_enUS = "'Souls Strike'",
     Description_Lang_enUS = "''",
@@ -1727,6 +1743,10 @@ function RUSTWRATH_SOULS.strike_spell.ensure()
     -- Not styled as a ranged spell for the client: that would play the bow's cast clips on the
     -- shooter when the arrow lands. The client flies the arrow and plays the draw itself.
     S.shot_ready = S.ready and ensure_strike_row(S.shot_spell, S.shot_row, "shots")
+    for school = 1, 6 do
+        S.wand_ready[school] = S.ready
+            and ensure_strike_row(S.wand_spell + school, S.wand_row(school), "wand bolts")
+    end
 end
 
 -- Whether the core itself rolls a strike spell's crit. It does only for a spell that was in
@@ -2440,11 +2460,6 @@ local function land_shot(player, state, shot)
             send(player, "SNEAK\t" .. shot.key)
         end
         local damage = math.max(1, math.floor(roll + 0.5))
-        local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
-        local crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
-        if crit then
-            damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
-        end
         local school = RUSTWRATH_SOULS.wand_school(weapon:GetEntry())
         -- The S01 server's DealDamage deals a spell id's damage and runs its procs: the wand's
         -- own Shoot (item_template spellid_1) makes the bolt proc what a stock Shoot procs. An
@@ -2453,6 +2468,16 @@ local function land_shot(player, state, shot)
         if not (type(spell) == "number" and spell > 0) then
             spell = nil
         end
+        local bolt = not spell and S.wand_ready[school] and S.wand_spell + school or nil
+        -- The script's own crit, unless the core rolls the bolt's (strike_spell.core_crits).
+        local crit = false
+        if not (bolt and S.core_crits(bolt)) then
+            local chance = player:GetFloatValue(K.PLAYER_RANGED_CRIT_PERCENTAGE)
+            crit = type(chance) == "number" and chance > 0 and math.random() * 100 < chance
+            if crit then
+                damage = math.floor(damage * K.STRIKE_CRIT_MULTIPLIER + 0.5)
+            end
+        end
         trace("wand bolt %s lands%s%s, school %d%s, roll %.1f%s -> %d", shot.key,
             shot.head and ", headshot" or "", sneak and ", sneak attack" or "", school,
             spell and string.format(", Shoot %d", spell) or "", roll,
@@ -2460,7 +2485,19 @@ local function land_shot(player, state, shot)
         if spell then
             player:DealDamage(unit, damage, false, school, spell)
         else
-            player:DealDamage(unit, damage, false, school)
+            -- Triggered: it lands whatever the player is at, and the client, which plays a cast
+            -- motion for a magic spell of its own, leaves a triggered one alone. A bolt wholly
+            -- resisted or absorbed deals 0, so nothing lands it a second time.
+            local ok, err = false, "no spell"
+            if bolt then
+                ok, err = pcall(function()
+                    player:CastCustomSpell(unit, bolt, true, damage)
+                end)
+            end
+            if not ok then
+                trace("wand bolt on %s lands as raw damage: %s", shot.key, tostring(err))
+                player:DealDamage(unit, damage, false, school)
+            end
         end
         RUSTWRATH_SOULS.spend_stance(player, unit, K.WAND_STANCE * (shot.head and K.SHOT_HEAD or 1))
         unhide(player, state, true)
