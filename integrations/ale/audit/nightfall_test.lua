@@ -44,7 +44,17 @@ function CharDBExecute(sql) CX[#CX + 1] = sql end
 local function cx(pattern)
     for _, s in ipairs(CX) do if s:find(pattern) then return s end end
 end
+local ITEM_ROWS = {} -- entry -> { quality, required level, gear, conditional }
+local TEMPLATE_LEVEL = 15
 function WorldDBQuery(sql)
+    local item = sql:match("FROM `item_template` WHERE `entry` = (%d+)")
+    if item then
+        return ITEM_ROWS[tonumber(item)] and result({ ITEM_ROWS[tonumber(item)] }) or nil
+    elseif sql:find("SELECT `maxlevel`") then
+        return result({ { TEMPLATE_LEVEL } })
+    elseif sql:find("creature_classlevelstats") then
+        return result({ { sql:find("`level` = 15") and 100 or 1000 } })
+    end
     if sql:find("FROM `gameobject` WHERE `id`") then
         -- Goldshire's crystal is saved at its spot; every other spot is empty
         return sql:find("%-9452") and result({ { 78 } }) or nil
@@ -93,6 +103,9 @@ local function make_creature(guid, entry, level, opts)
         GetRank = function(s) return s.rank end, GetCreatureType = function() return 7 end,
         GetNPCFlags = function() return 0 end,
         DespawnOrUnsummon = function(s) s.despawned = true end,
+        SetLevel = function(s, v) s.level = v; s.leveled = (s.leveled or 0) + 1 end,
+        GetMapId = function(s) return s.map end, GetInstanceId = function(s) return s.inst end,
+        GetLoot = function(s) return s.loot end,
     } })
     WORLD[guid] = c
     return c
@@ -192,7 +205,8 @@ RUSTWRATH_SOULS_BOSSES = {
     killed = function(ck) return KILLED[ck] end,
     promote = function(c, t, o) PROMOTES[#PROMOTES + 1] = { c = c, t = t, o = o } end,
     give_catalyst = function(p, r) p.cats = (p.cats or 0) + 1 end,
-    give_gear = function(p, k, r, n) p.gear = n end,
+    give_gear = function(p, k, r, n, _, level) p.gear, p.gear_level = n, level end,
+    random_gear = function(level, quality) return quality < 4 and 9000 + quality or nil end,
 }
 RustWrathCharms = { give_charm = function(p, kind) p.charm = kind; return true end }
 
@@ -238,8 +252,21 @@ local nb, beat = N.climb(3, 3, 400000, 900000); assert(nb == 5 and beat, "fast c
 nb, beat = N.climb(3, 3, 600000, 900000); assert(nb == 4 and beat, "clear climbs 1")
 nb, beat = N.climb(5, 2, 1000000, 900000); assert(nb == 5 and not beat, "missed: no climb")
 nb = N.climb(9, 2, 100000, 900000); assert(nb == 9, "never falls")
-assert(N.pick_dungeon(80).min >= 76, "a level-80 dungeon")
-assert(N.pick_dungeon(20).max <= 32, "a level-20 dungeon")
+-- The draw: half of the player's level, half any other, never the last one, always one on Heroic.
+for _, level in ipairs({ 11, 20, 45, 80 }) do
+    local near, last = 0, nil
+    for i = 1, 400 do
+        local heroic = i % 2 == 0
+        local d = N.pick_dungeon(level, nil, heroic, last)
+        assert(d.map ~= last, "never twice in a row")
+        assert(not heroic or d.map < K.FIRST_HEROIC_MAP, "Heroic: one without a Heroic mode")
+        if not heroic and N.in_band(d, level) then near = near + 1 end
+        last = d.map
+    end
+    -- At 11 one dungeon fits, and it never comes twice in a row: fewer than half.
+    assert(near > (level == 11 and 30 or 65) and near < 135, "about half at level " .. level .. ": " .. near)
+end
+for _ = 1, 50 do assert(not N.in_band(N.pick_dungeon(80, nil, true), 80), "Heroic at 80: a far-off one") end
 assert(N.gear_affixes(20) == 5 and N.nightlord_affixes(1) == 1, "caps")
 local f = N.mod_factors({ curses = { "heavy_night" }, blessings = { "ember_heart", "steady_feet" } })
 assert(math.abs(f.regen - 0.875) < 1e-9 and math.abs(f.poise - 1.3) < 1e-9, "modifier factors")
@@ -563,9 +590,53 @@ local opens = 0
 for _, it in ipairs(shopper.menu) do if it.intid > K.OPEN then opens = opens + 1 end end
 assert(opens == 3, "tiers 1, 3 and 2 offered: " .. opens)
 PL_GOSSIP[K.MENU .. ":2"](2, shopper, nil, nil, K.OPEN + 3)
+local function page(p)
+    local out = {}
+    for _, it in ipairs(p.menu) do out[#out + 1] = it.text end
+    return table.concat(out, "|")
+end
+local function pick(p, intid) PL_GOSSIP[K.MENU .. ":2"](2, p, nil, nil, intid) end
+local function place(p) return page(p):match("The rift leads to: ([^.]+)%.") end
 local confirm = false
 for _, it in ipairs(shopper.menu) do if it.intid == K.PAGE_CONFIRM then confirm = true end end
 assert(confirm, "a confirm page")
+local first_page, first_place = page(shopper), place(shopper)
+assert(first_place, "the place is named before confirming: " .. first_page)
+for _ = 1, 10 do
+    pick(shopper, K.PAGE_BACK)
+    GO_GOSSIP[K.OBELISK .. ":1"](1, shopper, {})
+    pick(shopper, K.OPEN + 3)
+    assert(page(shopper) == first_page, "asking again rolls nothing new")
+end
+pick(shopper, K.OPEN + 2)
+assert(place(shopper) == first_place, "the same place at another tier")
+-- No Sigil: refused, and the offer stands.
+pick(shopper, K.PAGE_CONFIRM)
+assert(shopper.map == 0, "not in")
+pick(shopper, K.OPEN + 3)
+assert(page(shopper) == first_page, "a refusal rolls nothing new")
+-- Heroic while the page is open: the other place is shown before anything is paid.
+shopper.items[K.SIGIL] = 1
+shopper.heroic = true
+local heroic_place
+for _ = 1, 3 do
+    shopper.heroic = true
+    pick(shopper, K.PAGE_CONFIRM)
+    heroic_place = heroic_place or place(shopper)
+    assert(shopper.map == 0 and shopper.items[K.SIGIL] == 1 and place(shopper) == heroic_place, "shown, not paid")
+    shopper.heroic = nil
+    pick(shopper, K.PAGE_CONFIRM)
+    assert(shopper.map == 0 and page(shopper) == first_page, "and back again")
+end
+pick(shopper, K.PAGE_CONFIRM)
+assert(shopper.map ~= 0 and shopper.items[K.SIGIL] == 0, "in")
+assert(N.offer(shopper, 3).dungeon.name ~= first_place, "a used offer is gone, and the next place is another")
+local kept = N.offer(shopper, 3)
+assert(N.offer(shopper, 3) == kept, "kept")
+EVENTS.p4(4, shopper)
+assert(N.offer(shopper, 3) ~= kept, "a logout forgets it")
+EVENTS.p42(42, shopper, "nightfall leave")
+shopper.map = 0
 
 -- 15. The way in. Requirements never stop a run, and the game-master flag never stays on.
 local T1 = { tier = 1, curses = {}, blessings = {} }
@@ -635,17 +706,102 @@ TICKS[1]()
 assert(rs.state == "running", "in")
 EVENTS.p42(42, slow, "nightfall leave")
 
--- Heroic: a Normal copy only comes from a dungeon without a Heroic mode; with none, nothing is paid.
-local h70 = make_player(48, { level = 70 })
+-- Heroic: only a dungeon without a Heroic mode gives a Normal copy, and there is always one.
+local h70 = make_player(48, { level = 70, instance = 48 })
 h70.heroic = true
-local coin = h70.money
-local none, advice = N.open(h70, T1)
-assert(not none and advice:find("Dungeon Difficulty") and h70.money == coin, "told how to switch, nothing paid")
 GO_GOSSIP[K.OBELISK .. ":1"](1, h70, {})
-for _, it in ipairs(h70.menu) do assert(it.intid < K.OPEN, "no tier is offered on Heroic at 70") end
-for _ = 1, 50 do assert(N.pick_dungeon(60, nil, true).map < K.FIRST_HEROIC_MAP, "a classic dungeon on Heroic at 60") end
-h70.heroic = nil
-assert(N.open(h70, T1), "Normal: in")
+assert(page(h70):find("Open tier 1", 1, true), "tiers are offered on Heroic at 70")
+local rh = assert(N.open(h70, { tier = 1, curses = {}, blessings = {}, dungeon = K.DUNGEONS[#K.DUNGEONS] }))
+assert(rh.map < K.FIRST_HEROIC_MAP, "a place with a Heroic mode is drawn again")
 PrintInfo = quiet2
+
+-- 16. A far-off dungeon: the creatures scaling skips, and the loot.
+local function gm_open(low, level, map, opts)
+    local p = make_player(low, { level = level, gm = true, instance = low })
+    EVENTS.p42(42, p, "nightfall open 1 " .. map)
+    TICKS[1]()
+    local r = assert(N.runs[map .. ":" .. low], "open at map " .. map)
+    return p, r
+end
+-- The mock has one creature list for every map, so no earlier run may still be ticking.
+for _, list in ipairs({ N.runs, N.pending }) do
+    for _, r in pairs(list) do N.end_run(r) end
+end
+local away, keeper = make_creature(7001, 40446, 80), make_creature(7002, 4625, 15)
+ALIVE[#ALIVE + 1] = away
+local p62, r62 = gm_open(60, 62, 547)
+assert(away.despawned, "the level 80 guest is sent away at 62")
+assert(N.loot_level(r62) == nil, "62 in the Slave Pens: its own loot")
+away.despawned = nil
+EVENTS.p42(42, p62, "nightfall leave")
+ALIVE[#ALIVE + 1] = keeper
+local p80, r80 = gm_open(61, 80, 47)
+assert(not away.despawned, "not at 80")
+assert(keeper.level == 80 and keeper.leveled == 1 and keeper.max >= 10000, "raised with its health: " .. keeper.max)
+local raised = keeper.max
+TICKS[1]()
+assert(keeper.leveled == 1 and keeper.max == raised, "once")
+assert(N.loot_level(r80) == 80, "80 in Razorfen Kraul: loot for 80")
+table.remove(ALIVE) table.remove(ALIVE)
+
+-- { quality, required level, gear, conditional }
+ITEM_ROWS = { [1] = { 2, 22, 1, 0 }, [2] = { 1, 0, 0, 0 }, [3] = { 3, 25, 1, 0 }, [4] = { 3, 78, 1, 0 },
+    [5] = { 1, 0, 0, 1 }, [6] = { 4, 30, 1, 0 }, [7] = { 2, 20, 0, 0 } }
+local CORPSE = 7100
+local function corpse(run, list, quest, money)
+    CORPSE = CORPSE + 1
+    local c = make_creature(CORPSE, 500, 80)
+    c.map, c.inst, c.alive = run.map, run.instance, false
+    local l = { items = {}, money = money or 900, left = #list + 1 }
+    for i, it in ipairs(list) do l.items[i] = { id = it[1], count = it[2] or 1 } end
+    setmetatable(l, { __index = {
+        GetItems = function(s)
+            local out = {}
+            for i, it in ipairs(s.items) do out[i] = { id = it.id, count = it.count, is_looted = false } end
+            return out
+        end,
+        GetQuestItems = function() return quest or {} end,
+        GetMoney = function(s) return s.money end, SetMoney = function(s, m) s.money = m end,
+        GetUnlootedCount = function(s) return s.left end, SetUnlootedCount = function(s, n) s.left = n end,
+        RemoveItem = function(s, id)
+            for i = #s.items, 1, -1 do if s.items[i].id == id then table.remove(s.items, i) end end
+        end,
+        AddItem = function(s, id, n, _, _, _, _, stack)
+            assert(stack == false, "never stacked")
+            s.items[#s.items + 1] = { id = id, count = n }
+            s.left = s.left + 1
+        end,
+    } })
+    c.loot = l
+    EVENTS.p7(7, p80, c)
+    local out = {}
+    for i, it in ipairs(l.items) do out[i] = it.id .. "x" .. it.count end
+    return table.concat(out, " "), l, c
+end
+local text, l, dead = corpse(r80, { { 2, 3 }, { 1 }, { 7 }, { 3 }, { 2, 4 }, { 4 } })
+assert(text == "2x3 1x1 7x1 3x1 2x4 4x1", "a cloth pile on both sides can't be moved: " .. text)
+text, l, dead = corpse(r80, { { 7 }, { 1 }, { 2, 3 }, { 3 }, { 4 }, { 2, 4 } })
+assert(text == "7x1 9002x1 2x3 9003x1 4x1 2x4", "swapped in place, all else as it was: " .. text)
+assert(l.left == 7, "as many left to loot: " .. l.left)
+assert(l.money == math.floor(900 * (80 / 15) ^ 2), "coins for 80: " .. l.money)
+EVENTS.p58(58, p80, dead)
+assert(l.money == math.floor(900 * (80 / 15) ^ 2) and N.fit_corpse(dead) == 80, "once per corpse")
+assert(corpse(r80, { { 1 }, { 5 }, { 3 } }) == "1x1 5x1 9003x1", "gear before a conditional drop stays")
+assert(corpse(r80, { { 1 }, { 1 } }) == "9002x1 9002x1", "two of a kind")
+assert(corpse(r80, { { 1 }, { 3 } }, { { id = 1 } }) == "1x1 9003x1", "quest loot of the same kind is safe")
+assert(corpse(r80, { { 6 }, { 1 } }) == "6x1 9002x1", "no fitting piece: the old one stays")
+local _, poor = corpse(r80, {}, nil, 0)
+assert(poor.money == 0, "no coins stay none")
+EVENTS.p42(42, p80, "nightfall leave")
+assert(corpse(r80, { { 1 } }) == "1x1", "no run, no change")
+local _, rin = gm_open(62, 30, 47)
+local same, sl = corpse(rin, { { 1 } })
+assert(same == "1x1" and sl.money == 900, "in the band nothing changes")
+-- The cache: gear for the player's level only far from it.
+for _, case in ipairs({ { 63, 80, 47, 80 }, { 64, 30, 47, nil } }) do
+    local p, r = gm_open(case[1], case[2], case[3])
+    N.finish(r, make_creature(7300 + case[1], 500, 80), NOW)
+    assert(p.gear and p.gear_level == case[4], "cache gear level at " .. case[2] .. ": " .. tostring(p.gear_level))
+end
 
 print("nightfall_test: ok")

@@ -1,6 +1,7 @@
 # Nightfall worlds: every dungeon, sealed zones, generated dungeons
 
-Status: draft for the owner's approval. Nothing here is built.
+Status: approved by the owner, 2026-12-13. Step 1 (any dungeon at any level, with loot to match) is
+built: [plan](../plans/2026-12-13-nightfall-every-dungeon.md). It is not yet tried in game. The rest is not built.
 Builds on [Nightfall expeditions](2026-12-10-nightfall-expeditions-design.md), which stays the run
 itself: crystal, price, curses, meter, Nightlord, cache, tiers. This document adds where a run can
 take you.
@@ -75,7 +76,8 @@ loop fresh.
   config says so). A dungeon whose average level is within 5 below to 3 above the player is left
   as it is. Two traps:
   - It leaves alone any creature whose own level is outside 85-115 % of the dungeon's level range.
-    The run brings those to the player's level range itself.
+    Measured, that is three kinds in the whole pool: the run raises Razorfen Kraul's two Ward Keepers,
+    sends the Slave Pens' level 80 quest guest away below level 78, and leaves Gundrak's level 1 vipers.
   - Its level sum is a byte and can wrap when a low player enters a high dungeon with a wide level
     spread; those then come out 1 above the player. That is acceptable.
 - **Heroic parties:** the Classic dungeons have no Heroic mode and now fit every level, so there is
@@ -105,7 +107,9 @@ loop fresh.
   - The Tyrant's, the Nightlord's and the cache's gear also come for the player's level. Today
     `give_gear` takes an item from the killed creature's own loot table first, so it needs a small
     option for a level; its extra enchants stay as they are.
-  - Quest items and crafting materials stay.
+  - Quest items and crafting materials stay. So do grey and white gear, and gear listed before a drop
+    that only some players may see (a script can't put such a drop back).
+  - Chests are not changed, only corpses.
   - This is new work, not a call to something that exists.
 
 ## The shared base for parts 2 and 3: our own maps

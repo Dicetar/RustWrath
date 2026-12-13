@@ -301,6 +301,18 @@ assert(#corpse("rare", 5, { NO, NO, 0.21 }).items == 0, "four in five times none
 -- An escort's corpse stays as it is.
 c = corpse("minion", 5, {})
 assert(c.money == 5 and #c.items == 0, "an escort's corpse is not enriched")
+-- An expedition far from the player's level: the extras and the Tyrant's gear are for that level.
+local old_night = RUSTWRATH_NIGHTFALL
+local fitted = 0
+RUSTWRATH_NIGHTFALL = { fit_corpse = function() fitted = fitted + 1; return 70 end }
+BAG[6003], QUERIES = nil, {}
+c = corpse("boss", 5, { 0.1, NO, NO, NO })
+assert(fitted == 1 and c.items[1] == 6002, "a green of the player's level, not the creature's own")
+local asked = false
+for _, q in ipairs(QUERIES) do asked = asked or q:find("BETWEEN 65 AND 70", 1, true) ~= nil end
+assert(asked, "for level 70")
+assert(BAG[6003] == 1, "the Tyrant's gear too: a blue for the level")
+RUSTWRATH_NIGHTFALL = old_night
 LOOT_ROWS, creature.GetLoot = nil, nil
 -- A stone found in the corpse is never doubled.
 local stone = make_item(K.ENCHANTING_STONE, 0, 2)

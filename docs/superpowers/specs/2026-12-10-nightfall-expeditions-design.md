@@ -92,7 +92,8 @@ Recon that shaped the pick:
 
 ### 2. The dungeon
 
-- A random normal 5-man dungeon is picked from a pool that fits the opener's level. Each
+- A random normal 5-man dungeon is picked: half the time one of the opener's level, half the time any
+  other of the pool, never the last one again ([since 2026-12-13](2026-12-13-nightfall-worlds-design.md)). Each
   dungeon's entry point comes from the world DB's `areatrigger_teleport`.
 - Before teleporting, each member's save for that map is cleared (`Player:UnbindInstance`), so
   every run is a fresh copy.
@@ -280,7 +281,8 @@ shape in the bosses file, the modifier set within section 5's limits, and the me
   The server asks only inside the teleport call and never a game master, so `enter` sets that flag for
   the call alone. Walking in normally keeps every requirement.
 - Dungeon difficulty is the exception: the copy takes the party's setting and ALE cannot change it.
-  On Heroic only the dungeons without a Heroic mode are drawn. When none fits the level (64 and up)
-  the crystal says how to switch and takes no price.
+  On Heroic only the dungeons without a Heroic mode are drawn; scaled, they fit every level.
+- The crystal names the place before you confirm. The offer stays the same until a run opens or you log
+  out, whatever you reopen; switching the party's difficulty shows a second place, also fixed.
 - A refused teleport refunds at once and is logged. A slow loading screen no longer counts as leaving.
 - When a run ends, a ghost of the run released outside is raised and taken back too.

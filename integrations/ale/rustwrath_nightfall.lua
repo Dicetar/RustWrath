@@ -5,8 +5,10 @@ Design: docs/superpowers/specs/2026-12-10-nightfall-expeditions-design.md.
 
 An Unstable Rift Crystal (stock gameobject 180601, no quests, no scripts) stands beside each Souls
 wanted board. A Souls player opens an expedition there: tier 1 for gold, higher tiers for a
-Nightfall Sigil (item 861300). The run rolls curses and blessings, clears the party's save for a
-random normal dungeon of their level, and teleports them in. Kills fill a Nightfall meter; at 100 a
+Nightfall Sigil (item 861300). The crystal rolls curses, blessings and a normal dungeon (half the
+time one of the player's level, half the time any other) and shows them. Entering clears the party's
+save for it and teleports them in. AutoBalance brings the creatures to their level, this script the
+loot. Kills fill a Nightfall meter; at 100 a
 Nightlord (a forced Tyrant) rises near the opener. Killing it pays every real player a cache and a
 Sigil; beating the timer climbs their best tier. 60 s later everyone goes back to the crystal.
 
@@ -15,7 +17,8 @@ only sets, per instance, the rules they read from this table:
   RUSTWRATH_NIGHTFALL.rules[map:instance]   promotion chances, affix floor, health multiplier
   RUSTWRATH_NIGHTFALL.damage[map:instance]  multiplier on a creature's Souls strike weight
   RUSTWRATH_NIGHTFALL.base_health[ck]       a creature's own max health before the run scaled it
-and answers their hooks: on_promoted_kill (the Sigil drop), on_bounty_paid (a Sigil per bounty).
+and answers their hooks: on_promoted_kill (the Sigil drop), on_bounty_paid (a Sigil per bounty),
+fit_corpse (loot for the player's level).
 
 A run lives in memory and in `rw_nightfall_run` (characters DB) until it ends. Whatever is left in
 that table at load was cut short by a reload or a restart: its price is mailed back.
@@ -74,6 +77,9 @@ local K = {
     -- Events.
     PLAYER_EVENT_ON_COMMAND = 42,
     ALE_EVENT_ON_LUA_STATE_CLOSE = 16,
+    PLAYER_EVENT_ON_LOGOUT = 4,
+    PLAYER_EVENT_ON_KILL_CREATURE = 7,
+    PLAYER_EVENT_ON_PET_KILL = 58,
     MAIL_STATIONERY_DEFAULT = 41,
     -- The run.
     TICK_MS = 2000,
@@ -105,6 +111,7 @@ local K = {
     -- Prices and drops.
     GOLD_PER_LEVEL2 = 20, -- tier 1 costs level * level * this copper, rounded up to silver (80: 12g 80s)
     OBELISK_RETRY_MS = 30000,
+    LOOT_BELOW = 5, -- in a far-off dungeon, gear asks for at most this many levels below the player's
     SIGIL_DROP = { elite = 0.03, boss = 0.15 },
     MOD_REFRESH_MS = 5000,
     SKIP_TYPES = { [8] = true, [11] = true, [12] = true }, -- critter, totem, non-combat pet
@@ -161,6 +168,16 @@ K.DUNGEONS = {
     { map = 658, min = 80, max = 80, name = "the Pit of Saron" },
 }
 K.BAND_BELOW, K.BAND_ABOVE = 2, 3
+K.BAND_SHARE = 0.5 -- this share of draws is a dungeon of the player's level, the rest any other
+
+-- The hostile spawns of these dungeons that AutoBalance never levels, their own level being outside
+-- 85-115 % of the dungeon's. (Gundrak's level 1 pit vipers are the third kind, and meant so.) Not a
+-- level test: until scaling has run, every creature of a far-off dungeon looks out of range.
+K.UNSCALED = {
+    [4625] = "raise", -- Death's Head Ward Keeper, level 15, Razorfen Kraul
+    [40446] = "away", -- Skar'this the Summoner, a level 80 quest guest in the Slave Pens
+}
+K.AWAY_BELOW = 78
 local IN_POOL = {}
 for _, d in ipairs(K.DUNGEONS) do
     IN_POOL[d.map] = d
@@ -190,7 +207,9 @@ K.MOD_NAMES = { "regen", "guard", "poise" }
 local runs = {}     -- map:instance -> run
 local pending = {}  -- opener low -> run on its way in
 local member_of = {} -- member low -> run (pending or running)
-local offers = {}   -- player low -> { tier, curses, blessings } shown on the confirm page
+local offers = {}   -- player low -> the offer shown on the confirm page
+local rolled = {}   -- player low -> { [heroic] = { dungeon, tiers = { [tier] = offer } } }, until used
+local last_map = {} -- player low -> the map of the last run opened
 local best_cache = {} -- player low -> best tier
 local ours = {}     -- player low .. name -> the modifier value this script last set
 local obelisks = {}
@@ -318,7 +337,6 @@ function N.mod_factors(mods)
     return f
 end
 
--- The dungeon for a level: one whose band holds it, else the nearest band.
 -- The lowest level the night opens to: the first pool dungeon's band.
 function N.min_level()
     local low
@@ -328,31 +346,49 @@ function N.min_level()
     return math.max(1, (low or 1) - K.BAND_BELOW)
 end
 
--- `heroic`: the party is set to Heroic, so only dungeons without a Heroic mode give a Normal copy
--- (nil when none fits the level).
-function N.pick_dungeon(level, rnd, heroic)
+function N.in_band(d, level)
+    return level >= d.min - K.BAND_BELOW and level <= d.max + K.BAND_ABOVE
+end
+
+-- Half the draws are a dungeon of the player's level, half any other, never `last` again at once.
+-- `heroic`: the party is set to Heroic, and no script can change a copy's difficulty, so only
+-- dungeons without a Heroic mode; scaled, those fit every level.
+function N.pick_dungeon(level, rnd, heroic, last)
     rnd = rnd or math.random
-    local fits = {}
+    local near, far = {}, {}
     for _, d in ipairs(K.DUNGEONS) do
-        if level >= d.min - K.BAND_BELOW and level <= d.max + K.BAND_ABOVE
-            and not (heroic and d.map >= K.FIRST_HEROIC_MAP) then
-            fits[#fits + 1] = d
+        if d.map ~= last and not (heroic and d.map >= K.FIRST_HEROIC_MAP) then
+            local list = N.in_band(d, level) and near or far
+            list[#list + 1] = d
         end
     end
-    if #fits == 0 and heroic then
-        return nil
+    local list = (#far == 0 or (#near > 0 and rnd() < K.BAND_SHARE)) and near or far
+    return list[rnd(1, #list)]
+end
+
+local function is_heroic(player)
+    return player:GetDifficulty(false) ~= 0
+end
+
+-- What the crystal offers `player` at `tier`: rolled once, the same until a run opens or they log out.
+-- One place for all tiers; a second one for Heroic, so switching back and forth rolls nothing new.
+function N.offer(player, tier)
+    local low, heroic = player:GetGUIDLow(), is_heroic(player)
+    rolled[low] = rolled[low] or {}
+    local r = rolled[low][heroic]
+    if not r then
+        r = { dungeon = N.pick_dungeon(player:GetLevel(), nil, heroic, last_map[low]), tiers = {} }
+        rolled[low][heroic] = r
     end
-    if #fits == 0 then
-        local best, gap
-        for _, d in ipairs(K.DUNGEONS) do
-            local g = level < d.min and d.min - level or level - d.max
-            if not gap or g < gap then
-                best, gap = d, g
-            end
-        end
-        return best
+    if not r.tiers[tier] then
+        local mods = N.roll_modifiers(tier)
+        r.tiers[tier] = { tier = tier, curses = mods.curses, blessings = mods.blessings, dungeon = r.dungeon }
     end
-    return fits[rnd(1, #fits)]
+    return r.tiers[tier]
+end
+
+local function forget_offers(low)
+    offers[low], rolled[low] = nil, nil
 end
 
 local function mod_text(mods)
@@ -698,16 +734,6 @@ local function enter(p, door, dungeon)
     return true
 end
 
--- A copy takes the party's difficulty and no script can set it: the advice for a party on Heroic whose
--- level has only dungeons with a Heroic mode, or nil when the way is free.
-local function heroic_bar(player)
-    if player:GetDifficulty(false) == 0 or N.pick_dungeon(player:GetLevel(), nil, true) then
-        return nil
-    end
-    return "your dungeon difficulty is Heroic. Right-click your portrait, Dungeon Difficulty, 5 Player"
-        .. (player:GetGroup() and " (the group's leader sets it)" or "")
-end
-
 -- Everyone in the dungeon, and a ghost of the run released outside (its corpse lies in a copy about
 -- to be let go), is raised and taken back to where the run was opened.
 local function send_back(run)
@@ -837,14 +863,14 @@ function N.open(opener, offer, free)
             return nil, p:GetName() .. " is already on an expedition"
         end
     end
-    local bar = heroic_bar(opener)
-    if bar then
-        return nil, bar
+    local dungeon = offer.dungeon
+    if not dungeon or (is_heroic(opener) and dungeon.map >= K.FIRST_HEROIC_MAP) then
+        dungeon = N.pick_dungeon(opener:GetLevel(), nil, is_heroic(opener), last_map[low])
     end
-    local dungeon = N.pick_dungeon(opener:GetLevel(), nil, opener:GetDifficulty(false) ~= 0)
-    local door = dungeon and entrance(dungeon.map)
+    local door = entrance(dungeon.map)
     if not door then
-        return nil, "no road leads to a dungeon for your level"
+        forget_offers(low)
+        return nil, "no road leads to " .. dungeon.name
     end
     local paid, gold = "free", 0
     if not free then
@@ -866,7 +892,8 @@ function N.open(opener, offer, free)
     local run = { opener = low, tier = tier, curses = offer.curses, blessings = offer.blessings,
         map = dungeon.map, dungeon = dungeon.name, door = door, members = {}, paid = paid, gold = gold,
         meter = 0, told = {}, warned = {}, counted = {}, scaled = {}, dead = {}, penalty = 0,
-        asked_at = now_ms(), state = "pending", killed_entries = {} }
+        asked_at = now_ms(), state = "pending", killed_entries = {},
+        place = dungeon, level = opener:GetLevel(), fitted = {} }
     local leader = opener:GetGroup() and opener:GetGroup():GetLeaderGUID()
     for _, p in ipairs(party) do
         local plow = p:GetGUIDLow()
@@ -881,6 +908,8 @@ function N.open(opener, offer, free)
         lp:UnbindInstance(dungeon.map, 0)
     end
     pending[low] = run
+    last_map[low] = dungeon.map
+    forget_offers(low)
     trace("run of %d opened: tier %d, %s (map %d), %d members, %s", low, tier, dungeon.name, dungeon.map,
         #party, mod_text(offer))
     local taken = string.format("The rift takes you to %s.", dungeon.name)
@@ -984,6 +1013,40 @@ local function scale(run, creature)
     end
 end
 
+local base_hp = {}
+local function base_health(level)
+    if not base_hp[level] then
+        local q = WorldDBQuery(string.format("SELECT `%s` FROM `creature_classlevelstats` WHERE `class` = 1"
+            .. " AND `level` = %d", level > 70 and "basehp2" or level > 60 and "basehp1" or "basehp0", level))
+        base_hp[level] = q and q:GetUInt32(0) or 0
+    end
+    return base_hp[level]
+end
+
+-- A creature AutoBalance leaves at its own level. True when it was sent away.
+local function fit_unscaled(run, creature)
+    local how = K.UNSCALED[creature:GetEntry()]
+    if not how or creature:IsInCombat() then
+        return false
+    end
+    local level, own = N.run_level(run), creature:GetLevel()
+    if how == "away" then
+        if level < K.AWAY_BELOW then
+            creature:DespawnOrUnsummon(0)
+            return true
+        end
+    elseif own < level - K.LOOT_BELOW then
+        local from, to = base_health(own), base_health(level)
+        if from > 0 and to > 0 then
+            local max = math.floor(creature:GetMaxHealth() * to / from)
+            creature:SetLevel(level)
+            creature:SetMaxHealth(max)
+            creature:SetHealth(max)
+        end
+    end
+    return false
+end
+
 local function heal(player, share)
     local max = player:GetMaxHealth()
     player:SetHealth(math.min(max, player:GetHealth() + math.floor(max * share)))
@@ -1053,6 +1116,145 @@ local function add_points(run, n)
     end
 end
 
+-- Loot for the player's level --------------------------------------------------------------------
+
+-- The party's highest real player; the opener's level when none is in the world.
+function N.run_level(run)
+    local level
+    for _, o in ipairs(online(run)) do
+        if not o.m.bot then
+            level = math.max(level or 0, o.player:GetLevel())
+        end
+    end
+    return level or run.level
+end
+
+-- The level loot is brought to, or nil where the dungeon's own fits.
+function N.loot_level(run)
+    local level = N.run_level(run)
+    return not N.in_band(run.place, level) and level or nil
+end
+
+-- What the corpse needs to know of an item, kept: whether it is gear to swap, and whether its drop has
+-- a condition (shown to some players only).
+local item_info = {}
+local function info_of(entry)
+    local i = item_info[entry]
+    if not i then
+        local q = WorldDBQuery(string.format("SELECT `Quality`, `RequiredLevel`, (`class` IN (2, 4)"
+            .. " AND `Quality` BETWEEN 2 AND 4 AND `InventoryType` NOT IN (0, 4, 19) AND `bonding` < 4"
+            .. " AND `startquest` = 0), EXISTS (SELECT 1 FROM `conditions` c"
+            .. " WHERE c.`SourceTypeOrReferenceId` IN (1, 10) AND c.`SourceEntry` = %d)"
+            .. " FROM `item_template` WHERE `entry` = %d", entry, entry))
+        i = q and { quality = q:GetUInt32(0), level = q:GetUInt32(1), gear = q:GetUInt32(2) == 1,
+            conditional = q:GetUInt32(3) == 1 } or { conditional = true }
+        item_info[entry] = i
+    end
+    return i
+end
+
+local own_level = {}
+local function template_level(entry)
+    if not own_level[entry] then
+        local q = WorldDBQuery("SELECT `maxlevel` FROM `creature_template` WHERE `entry` = " .. entry)
+        own_level[entry] = q and q:GetUInt32(0) or 0
+    end
+    return own_level[entry]
+end
+
+-- Gear on the corpse becomes gear of the same quality for `level`. The server finds group-only and
+-- free-for-all loot by its place in the list, so from the first swapped item on everything is taken
+-- out and put back in order. A drop with a condition would lose it that way: gear before one stays.
+local function fit_items(loot, level, random_gear)
+    local items = loot:GetItems() or {}
+    local from
+    for i = #items, 1, -1 do
+        local it = items[i]
+        local info = info_of(it.id)
+        if info.conditional or it.is_looted then
+            break
+        end
+        if info.gear and (info.level > level or info.level < level - K.LOOT_BELOW) then
+            it.new = random_gear(level, info.quality)
+            from = it.new and i or from
+        end
+    end
+    if not from then
+        return 0
+    end
+    -- Taking one out takes every one of its kind, quest loot included: start after the last such pair.
+    local elsewhere = {}
+    for _, it in ipairs(loot:GetQuestItems() or {}) do
+        elsewhere[it.id] = true
+    end
+    for i = 1, from - 1 do
+        elsewhere[items[i].id] = true
+    end
+    for i = from, #items do
+        if elsewhere[items[i].id] then
+            for k = from, i do
+                elsewhere[items[k].id] = true
+            end
+            from = i + 1
+        end
+    end
+    local left, swapped = loot:GetUnlootedCount(), 0
+    for i = from, #items do
+        loot:RemoveItem(items[i].id)
+    end
+    for i = from, #items do
+        local it = items[i]
+        if it.new then
+            swapped = swapped + 1
+            loot:AddItem(it.new, 1, 1, 100, 1, false, false)
+        else
+            loot:AddItem(it.id, it.count, it.count, 100, 1, false, false)
+        end
+    end
+    loot:SetUnlootedCount(left)
+    return swapped
+end
+
+-- The corpse of a creature slain in a far-off dungeon: its gear and coins for the party's level.
+-- Returns that level, or nil when the corpse is as it should be. Once per corpse: the bosses script
+-- asks before it adds a promoted creature's spoils, and this script's own kill event may come first.
+function N.fit_corpse(creature)
+    local run = runs[run_key(creature:GetMapId(), creature:GetInstanceId())]
+    if not run then
+        return nil
+    end
+    local ck = key(creature:GetGUID())
+    if run.fitted[ck] ~= nil then
+        return run.fitted[ck] or nil
+    end
+    local level = N.loot_level(run)
+    run.fitted[ck] = level or false
+    local B = RUSTWRATH_SOULS_BOSSES
+    local loot = level and creature:GetLoot()
+    if not loot then
+        return level
+    end
+    local ok, done = pcall(function()
+        local gold, own = loot:GetMoney(), template_level(creature:GetEntry())
+        if gold > 0 and own > 0 then
+            loot:SetMoney(math.max(1, math.floor(gold * (level / own) ^ 2)))
+        end
+        return B and type(B.random_gear) == "function" and fit_items(loot, level, B.random_gear) or 0
+    end)
+    if not ok then
+        trace("loot of %s not fitted: %s", ck, tostring(done))
+    elseif done > 0 then
+        trace("loot of %s: %d pieces for level %d", ck, done, level)
+    end
+    return level
+end
+
+local function on_kill(_, _, killed)
+    if killed then
+        N.fit_corpse(killed)
+    end
+end
+
 -- The cache --------------------------------------------------------------------------------------
 
 local function pay_cache(run, player, nightlord, beaten)
@@ -1086,7 +1288,8 @@ local function pay_cache(run, player, nightlord, beaten)
         end
     end
     if B and type(B.give_gear) == "function" and nightlord then
-        B.give_gear(player, nightlord, 3, N.gear_affixes(run.tier), "The Nightfall Cache")
+        B.give_gear(player, nightlord, 3, N.gear_affixes(run.tier), "The Nightfall Cache",
+            N.loot_level(run) and level or nil)
     end
     give_sigil(player, 1, "Nightfall")
     parts[#parts + 1] = "a Nightfall Sigil"
@@ -1159,8 +1362,11 @@ local function tend_creatures(run, player)
     local watchful = has(run.curses, "watchful")
     local S = RUSTWRATH_SOULS
     for _, c in ipairs(player:GetCreaturesInRange(K.SCAN_YARDS, 0, 1, 1) or {}) do
-        scale(run, c)
-        if watchful and S and type(S.modify) == "function" then
+        local gone = fit_unscaled(run, c)
+        if not gone then
+            scale(run, c)
+        end
+        if watchful and not gone and S and type(S.modify) == "function" then
             S.modify(c, "sight", 1.5, K.MOD_REFRESH_MS)
         end
     end
@@ -1332,8 +1538,6 @@ local function show_menu(player)
         elseif run then
             player:GossipMenuAddItem(0, string.format("Abandon your expedition (tier %d, %s).", run.tier, run.dungeon),
                 0, K.PAGE_ABANDON)
-        elseif heroic_bar(player) then
-            player:GossipMenuAddItem(0, "The rift is shut: " .. heroic_bar(player) .. ".", 0, K.PAGE_NOP)
         else
             player:GossipMenuAddItem(0, string.format("Open tier 1 (%s).", money_text(N.gold_cost(player:GetLevel()))),
                 0, K.OPEN + 1)
@@ -1350,6 +1554,9 @@ local function show_offer(player, offer)
     player:GossipClearMenu()
     player:GossipMenuAddItem(0, string.format("Tier %d: creatures %d %% tougher, %d %% harder blows.", offer.tier,
         math.floor((N.health_mult(offer.tier) - 1) * 100 + 0.5), math.floor((N.damage_mult(offer.tier) - 1) * 100 + 0.5)),
+        0, K.PAGE_NOP)
+    player:GossipMenuAddItem(0, "The rift leads to: " .. offer.dungeon.name .. "."
+        .. (N.in_band(offer.dungeon, player:GetLevel()) and "" or " Its creatures and spoils will be of your level."),
         0, K.PAGE_NOP)
     for _, k in ipairs(offer.curses) do
         player:GossipMenuAddItem(0, "|cffa00000Curse:|r " .. K.CURSES[k].name .. ": " .. K.CURSES[k].text .. ".", 0, K.PAGE_NOP)
@@ -1396,7 +1603,11 @@ local function on_select(_, player, _, _, intid)
     elseif intid == K.PAGE_CONFIRM then
         local offer = offers[low]
         offers[low] = nil
-        if offer then
+        -- The difficulty changed while the page was open: another place, so it is shown first.
+        if offer and N.offer(player, offer.tier) ~= offer then
+            offers[low] = N.offer(player, offer.tier)
+            show_offer(player, offers[low])
+        elseif offer then
             local run, why = N.open(player, offer)
             if not run and why then
                 say(player, "The rift will not open: " .. why .. ".")
@@ -1405,8 +1616,7 @@ local function on_select(_, player, _, _, intid)
     elseif intid > K.OPEN then
         local tier = intid - K.OPEN
         if tier <= N.best(low) then
-            local mods = N.roll_modifiers(tier)
-            offers[low] = { tier = tier, curses = mods.curses, blessings = mods.blessings }
+            offers[low] = N.offer(player, tier)
             show_offer(player, offers[low])
         end
     end
@@ -1458,7 +1668,8 @@ local function on_command(_, player, command)
     elseif words[2] == "open" and player:IsGM() then
         local tier = math.max(1, tonumber(words[3]) or 1)
         local mods = N.roll_modifiers(tier)
-        local ok, why = N.open(player, { tier = tier, curses = mods.curses, blessings = mods.blessings }, true)
+        local ok, why = N.open(player, { tier = tier, curses = mods.curses, blessings = mods.blessings,
+            dungeon = IN_POOL[tonumber(words[4]) or 0] }, true)
         if not ok and why then
             say(player, "Not opened: " .. why .. ".")
         end
@@ -1509,5 +1720,10 @@ RegisterGameObjectGossipEvent(K.OBELISK, K.GOSSIP_EVENT_ON_HELLO, on_hello)
 RegisterPlayerGossipEvent(K.MENU, K.GOSSIP_EVENT_ON_SELECT, on_select)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_COMMAND, on_command)
 RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILLED_BY_CREATURE, on_killed)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_KILL_CREATURE, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_PET_KILL, on_kill)
+RegisterPlayerEvent(K.PLAYER_EVENT_ON_LOGOUT, function(_, player)
+    forget_offers(player:GetGUIDLow())
+end)
 RegisterServerEvent(K.ALE_EVENT_ON_LUA_STATE_CLOSE, on_close)
 PrintInfo(string.format("[nightfall] loaded: %d dungeons, %d cut-short runs refunded", #K.DUNGEONS, refunded))

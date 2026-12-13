@@ -1050,7 +1050,13 @@ local function level_filter(low, high)
     return string.format("`RequiredLevel` BETWEEN %d AND %d", low, high)
 end
 
-local function gear_entry(killed)
+-- Set below; also used for a level other than the creature's own.
+local random_gear
+
+local function gear_entry(killed, for_level)
+    if for_level then
+        return random_gear(for_level, 3)
+    end
     local entry = killed:GetEntry()
     local loot = WorldDBQuery(string.format("SELECT `lootid` FROM `creature_template` WHERE `entry` = %d", entry))
     local lootid = loot and loot:GetUInt32(0) or 0
@@ -1074,8 +1080,9 @@ local function gear_entry(killed)
 end
 
 -- `count` extra enchants (K.GEAR_AFFIXES when nil); `label` names the spoils in the message.
-local function give_gear(player, killed, tier_rank, count, label)
-    local entry = gear_entry(killed)
+-- `for_level`: a piece for that level instead of one from the creature's own table.
+local function give_gear(player, killed, tier_rank, count, label, for_level)
+    local entry = gear_entry(killed, for_level)
     if not entry then
         return
     end
@@ -1147,9 +1154,10 @@ local function loot_table(name, id, depth)
     return out
 end
 
--- A random green (2) or blue (3) weapon or armour of about `level`: only stock bind-on-equip ones,
--- so no quest reward. Blues start at level 15 or so; below, a green.
-local function random_gear(level, quality)
+-- A random weapon or armour of `quality` (2 green to 4 epic) for about `level`: only stock
+-- bind-on-equip ones, so no quest reward. Where a quality has none (blues start at level 15 or so,
+-- epics at 35), the next one down.
+function random_gear(level, quality)
     local q = WorldDBQuery(string.format(
         "SELECT `entry` FROM `item_template` WHERE `class` IN (2, 4) AND `Quality` = %d AND `bonding` = 2"
             .. " AND `InventoryType` > 0 AND `SellPrice` > 0 AND `entry` < 56807"
@@ -1160,7 +1168,7 @@ local function random_gear(level, quality)
     if q then
         return q:GetUInt32(0)
     end
-    return quality > 2 and random_gear(level, 2) or nil
+    return quality > 2 and random_gear(level, quality - 1) or nil
 end
 
 -- One item of `quality` the creature can drop, by its own odds; else one of its level.
@@ -1188,7 +1196,10 @@ local function enrich(killer, killed, tier)
     if not loot then
         return
     end
-    local level = killed:GetLevel()
+    -- An expedition far from the player's level: the corpse is fitted to it, and so is what is added.
+    local N = RUSTWRATH_NIGHTFALL
+    local for_level = N and type(N.fit_corpse) == "function" and N.fit_corpse(killed) or nil
+    local level = for_level or killed:GetLevel()
     local was_empty = loot:IsLooted()
     local gold = loot:GetMoney()
     local own = math.max(K.MONEY_FLOOR * level * level + K.MONEY_PER_LEVEL * level,
@@ -1221,7 +1232,7 @@ local function enrich(killer, killed, tier)
         local base = math.max(total, K.QUALITY_FLOOR[quality])
         local extra = math.min(1, base * rich.quality) - math.min(1, total)
         if extra > 0 and math.random() < extra then
-            add(pick_item(list, quality, total, level))
+            add(pick_item(list, quality, for_level and 0 or total, level))
         end
     end
     if math.random() < K.GEAR_CHANCE then
@@ -1232,6 +1243,7 @@ local function enrich(killer, killed, tier)
     end
     trace("%s corpse of %d (level %d): money %d -> %d, items added: %s", tier, entry, level, gold, money,
         #added > 0 and table.concat(added, ", ") or "none")
+    return for_level
 end
 
 local function on_kill(_, killer, killed)
@@ -1266,7 +1278,7 @@ local function on_kill(_, killer, killed)
         end)
     end
     if p.tier == "boss" then
-        give_gear(killer, killed, tier.rank)
+        give_gear(killer, killed, tier.rank, nil, nil, rich_ok and rich_err or nil)
     end
     local stones = K.STONES[p.tier] or 0
     if stones > 0 and math.random() < K.STONE_CHANCE then
@@ -1654,8 +1666,10 @@ H.promoted = promoted
 -- For rustwrath_souls_bounties.lua: a posting's affixes, a bounty's catalyst.
 H.roll_affixes = roll_affixes
 H.give_catalyst = give_catalyst
--- For rustwrath_nightfall.lua's cache: give_gear(player, killed, tier_rank, count, label).
+-- For rustwrath_nightfall.lua: give_gear(player, killed, tier_rank, count, label, for_level) for its
+-- cache, random_gear(level, quality) for the corpses of a far-off dungeon.
 H.give_gear = give_gear
+H.random_gear = random_gear
 -- What a creature killed by a player was: { promoted = tier, bounty = spawn id or nil }, or nil.
 function H.killed(ck)
     return spoils[ck]
