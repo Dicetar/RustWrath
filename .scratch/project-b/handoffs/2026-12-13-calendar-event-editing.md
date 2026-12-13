@@ -1,9 +1,9 @@
 # Calendar: create, edit, invite to and delete events
 
-Status: source complete, on its way to main; nothing checked in game
-Verification: not run locally (no Cargo by agents); CI pending
+Status: done, landed on main as fd3692d86; nothing checked in game
+Verification: CI 49160228851 (at 4526a9d82, which contains it): compiles; library tests pass; clippy not run
 Owner: Claude (calendar editing session), 2026-12-13
-Branch: feat/calendar-edit
+Branch: feat/calendar-edit, landed on main
 Issue: none (the calendar group of 2026-12-13-missing-stock-natives.md)
 Next: play the paths under "Try in game"
 Reference: wowdecomp-reference, pin e67b6ffef23655dc7da061cb2d36b7963f6ef71a
