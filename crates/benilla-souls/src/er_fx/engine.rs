@@ -29,7 +29,8 @@
 //!   age, the emitter's, or none), curves and modifiers included.
 //!
 //! - **Models** (605, 10015): the bake writes the meshes of each wanted `.flver`
-//!   (`fxr/m<id>.mesh`); they are drawn through the same lane, without skeleton or animation.
+//!   (`fxr/m<id>.mesh`) and, for one the effect animates, its vertices at each step of the
+//!   animation (`fxr/m<id>_<animation>.poses`); they are drawn through the same lane.
 //!
 //! - **Warps** ([`warp`]): distortion (607) and radial blur (608) move the scene behind them.
 //!
@@ -55,12 +56,12 @@ use super::fxr::{self, Action, Condition, Config, Ctx, Fxr, Node, Property};
 use super::YARDS_PER_METRE;
 
 /// The engine's state in the live store.
-const ENGINE: &str = "souls.er_fx.engine.4";
+const ENGINE: &str = "souls.er_fx.engine.5";
 /// The mark on a second entry of a texture whose alpha is no mask ([`super::dds::has_mask`]).
 const MASKLESS: &str = "#maskless";
 /// Part of the state's layout: bump it when a type the state holds changes shape.
 // A size change can hide in padding: the number in [`ENGINE`] moves with this one.
-const SCHEMA: usize = 3;
+const SCHEMA: usize = 4;
 const RECHECK_SECONDS: f32 = 3.0;
 const MAX_INSTANCES: usize = 96;
 const MAX_PARTICLES_PER_INSTANCE: usize = 1200;
@@ -140,6 +141,8 @@ pub(super) struct Library {
     res: HashMap<u32, Vec<String>>,
     /// The effect models (`fxr/m<id>.mesh`), each its parts.
     models: HashMap<u32, Vec<ModelPart>>,
+    /// A model's animations (`fxr/m<id>_<animation>.poses`).
+    poses: HashMap<(u32, i32), Poses>,
 }
 
 /// An effect's nodes in one list, the root first, the effects its proxies name grown in place.
@@ -319,6 +322,57 @@ fn read_model(data: &[u8]) -> Result<Vec<ModelPart>, String> {
     Ok(parts)
 }
 
+/// A model's animation: where every vertex of its parts, in their order, is at evenly spaced steps
+/// from its start to its end.
+struct Poses {
+    seconds: f32,
+    /// The vertices of one step.
+    verts: usize,
+    at: Vec<Vec3>,
+}
+
+impl Poses {
+    /// The two steps around `age` seconds in, as the index of each one's first vertex, and how far
+    /// it is from the first to the second.
+    fn steps(&self, age: f32, loops: bool) -> (usize, usize, f32) {
+        let last = (self.at.len() / self.verts).saturating_sub(1);
+        let age = if loops {
+            age.rem_euclid(self.seconds)
+        } else {
+            age.clamp(0.0, self.seconds)
+        };
+        let along = age / self.seconds * last as f32;
+        let from = (along.floor() as usize).min(last);
+        let to = (from + 1).min(last);
+        (from * self.verts, to * self.verts, along - from as f32)
+    }
+}
+
+/// Read a `.poses` the bake wrote: "ERP1", the steps, the vertices of each, the length in seconds,
+/// then the positions.
+fn read_poses(data: &[u8]) -> Result<Poses, String> {
+    if data.get(..4) != Some(b"ERP1".as_slice()) {
+        return Err("not a pose file".into());
+    }
+    let mut at = 4;
+    let steps = word(data, &mut at)? as usize;
+    let verts = word(data, &mut at)? as usize;
+    let seconds = f32::from_bits(word(data, &mut at)?);
+    let rest = &data[at..];
+    if steps == 0 || verts == 0 || seconds <= 0.0 || rest.len() != steps * verts * 12 {
+        return Err(format!("{steps} steps of {verts} vertices do not fit"));
+    }
+    let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    Ok(Poses {
+        seconds,
+        verts,
+        at: rest
+            .chunks_exact(12)
+            .map(|b| Vec3::new(number(b), number(&b[4..]), number(&b[8..])))
+            .collect(),
+    })
+}
+
 struct LoadedLib {
     lib: Library,
     images: Vec<(String, Image)>,
@@ -459,6 +513,22 @@ fn load(root: &Path) -> Result<LoadedLib, String> {
         let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
+        let posed = stem.strip_prefix('m').and_then(|n| n.split_once('_'));
+        if let Some((model, animation)) = posed {
+            let (Ok(model), Ok(animation)) = (model.parse(), animation.parse()) else {
+                continue;
+            };
+            match std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| read_poses(&b))
+            {
+                Ok(poses) => {
+                    lib.poses.insert((model, animation), poses);
+                }
+                Err(e) => warn!("er fxr: {}: {e}", path.display()),
+            }
+            continue;
+        }
         if let Some(id) = stem.strip_prefix('m').and_then(|n| n.parse::<u32>().ok()) {
             match std::fs::read(&path)
                 .map_err(|e| e.to_string())
@@ -1323,6 +1393,32 @@ fn config_of<'a>(tree: &'a Tree, slots: &[Slot], p: &P) -> Option<&'a Config> {
     tree.nodes.get(slot.node)?.configs.get(p.cfg as usize)
 }
 
+/// A particle's way after the random turns it makes between ages `before` and `age`: one of up to
+/// maxTurnAngle, to any side, at each turnInterval (fiftieths of a second).
+fn turned(a: &Action, dir: Vec3, (before, age): (f32, f32), c: Ctx, seed: u32) -> Vec3 {
+    // A long frame's turns past these are left out: the way is random by then.
+    const MOST: u32 = 16;
+    let interval = a.int("turnInterval", 0) as f32 / 50.0;
+    if interval <= 0.0 || a.prop("maxTurnAngle").is_none() {
+        return dir;
+    }
+    let count = |age: f32| (age.max(0.0) / interval) as u32;
+    let (from, to) = (count(before), count(age));
+    let mut dir = dir;
+    for i in from..to.min(from + MOST) {
+        let most = a.value("maxTurnAngle", (i + 1) as f32 * interval, c, 0.0);
+        if most == 0.0 || dir == Vec3::ZERO {
+            continue;
+        }
+        let r = |k: u32| fxr::hash01(seed, 0x5500 + i * 2 + k);
+        let (u, v) = dir.any_orthonormal_pair();
+        let (sin, cos) = (std::f32::consts::TAU * r(0)).sin_cos();
+        let angle = most.to_radians() * r(1);
+        dir = (Quat::from_axis_angle(u * cos + v * sin, angle) * dir).normalize();
+    }
+    dir
+}
+
 fn move_particles(inst: &mut Inst, tree: &Tree, t: f32, dt: f32) {
     let slots = &inst.slots;
     for p in inst.particles.iter_mut() {
@@ -1331,6 +1427,9 @@ fn move_particles(inst: &mut Inst, tree: &Tree, t: f32, dt: f32) {
         };
         let age = t - p.born;
         let c = ctx(p.seed);
+        if let Some(m) = config.any(&PARTICLE_MOTION) {
+            p.dir = turned(m, p.dir, (age - dt, age), c, p.seed);
+        }
         // ParticleSpeed and its kin set a speed over the particle's age (added to the
         // modifier's launch speed); the acceleration kinds change the speed it has.
         let (gravity, accel, set) = match config.any(&PARTICLE_MOTION) {
@@ -2029,7 +2128,21 @@ pub(super) fn draw(
                         );
                         let su = over("offsetU", age, "speedU", "speedMultiplierU");
                         let sv = over("offsetV", age, "speedV", "speedMultiplierV");
+                        // Its animation's pose now, when it has one for these very vertices.
+                        let all: usize = parts.iter().map(|part| part.verts.len()).sum();
+                        let pose = lib
+                            .poses
+                            .get(&(id, app.int("animation", 0)))
+                            .filter(|poses| app.int("anibnd", 0) > 0 && poses.verts == all)
+                            .map(|poses| {
+                                let age = age * app.float("animationSpeed", 1.0);
+                                let loops = app.int("loopAnimation", 1) != 0;
+                                (poses, poses.steps(age, loops))
+                            });
+                        let mut before = 0;
                         for part in parts {
+                            let first = before;
+                            before += part.verts.len();
                             model_verts += part.verts.len();
                             if model_verts > MAX_MODEL_VERTS {
                                 break;
@@ -2046,9 +2159,14 @@ pub(super) fn draw(
                             let verts = part
                                 .verts
                                 .iter()
-                                .map(|v| {
+                                .enumerate()
+                                .map(|(i, v)| {
+                                    let pos = pose.map_or(v.pos, |(poses, (from, to, f))| {
+                                        let i = first + i;
+                                        poses.at[from + i].lerp(poses.at[to + i], f)
+                                    });
                                     vertex(
-                                        at + turned * (v.pos * size),
+                                        at + turned * (pos * size),
                                         [
                                             uv[0] + (uv[2] - uv[0]) * v.uv[0] + su,
                                             uv[1] + (uv[3] - uv[1]) * v.uv[1] + sv,
@@ -2612,5 +2730,43 @@ mod tests {
         };
         assert_eq!(run(&bend, true).expect("it bends").textures[0], image);
         assert!(run(&bend, false).is_none());
+    }
+
+    #[test]
+    fn a_models_poses_run_from_the_first_step_to_the_last() {
+        let mut data = b"ERP1".to_vec();
+        for w in [3, 1, word(2.0)] {
+            data.extend(w.to_le_bytes());
+        }
+        for x in [0.0f32, 1.0, 5.0] {
+            for v in [x, 0.0, 0.0] {
+                data.extend(v.to_le_bytes());
+            }
+        }
+        let poses = read_poses(&data).expect("it reads");
+        assert_eq!(poses.at[2], Vec3::X * 5.0);
+        assert_eq!(poses.steps(0.5, false), (0, 1, 0.5));
+        assert_eq!(poses.steps(9.0, false), (2, 2, 0.0));
+        assert_eq!(poses.steps(2.5, true), (0, 1, 0.5));
+        assert!(read_poses(&data[..data.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn a_particle_turns_at_each_interval_and_no_further_than_it_may() {
+        // ParticleSpeedRandomTurns: a turn each 0.1 s, of 30 degrees at most.
+        let a = Action {
+            ty: 64,
+            fields1: vec![0, 5],
+            props1: vec![constant(0.0), constant(1.0), constant(1.0), constant(30.0)],
+            ..default()
+        };
+        let go = |from: f32, to: f32| turned(&a, Vec3::Z, (from, to), ctx(9), 9);
+        assert_eq!(go(0.01, 0.09), Vec3::Z);
+        let once = go(0.09, 0.11);
+        assert!(once != Vec3::Z && once.is_normalized());
+        assert!(once.angle_between(Vec3::Z) <= 30f32.to_radians() + 1e-4);
+        // The same turns whatever the frames they fall in.
+        let again = turned(&a, once, (0.11, 0.21), ctx(9), 9);
+        assert!((go(0.0, 0.21) - again).length() < 1e-5);
     }
 }

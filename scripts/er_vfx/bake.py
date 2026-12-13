@@ -23,6 +23,7 @@ top of each file and in the client reader, `crates/benilla-souls/src/er_fx/data.
 Environment: ER_FILES, ER_GAME_DIR (Oodle), ER_DONOR, ER_UXM, ER_PARAMDEX (see unpack.py and
 paramdef.py for the defaults).
 """
+import math
 import os
 import re
 import struct
@@ -39,6 +40,7 @@ DONOR = Path(os.environ.get("ER_DONOR", r"D:/Projects/wow/reference/elden-ring-c
 sys.path.insert(0, str(DONOR / "tools"))
 
 import erfmt  # noqa: E402  (the donor's)
+import hkanim  # noqa: E402  (the donor's)
 import tae  # noqa: E402  (the donor's)
 
 import fxr  # noqa: E402
@@ -315,7 +317,35 @@ def load_models(wanted):
     return out
 
 
-def flver_parts(d):
+# The game's material files (`.matbin`), where most of its models' textures are named.
+MATERIALS = (
+    "/material/allmaterial.matbinbnd.dcx",
+    "/material/allmaterial_dlc01.matbinbnd.dcx",
+    "/material/allmaterial_dlc02.matbinbnd.dcx",
+)
+
+
+def material_textures():
+    """Material name -> the stem of its first colour texture (`_a`)."""
+    out = {}
+    for bank in MATERIALS:
+        path = game_file(bank)
+        if path is None:
+            continue
+        for _, name, data in erfmt.open_bnd(path):
+            if "\\sfx\\" not in name.lower():
+                continue
+            # Its strings are UTF-16, at even or odd offsets.
+            for start in (0, 1):
+                text = data[start:].decode("utf-16le", "ignore")
+                found = re.search(r"([\w\[\]-]+_a)\.(?:tif|tga|dds)", text, re.I)
+                if found:
+                    out.setdefault(PureWindowsPath(name).stem.lower(), found.group(1).lower())
+                    break
+    return out
+
+
+def flver_parts(d, materials=None):
     """The meshes of an effect model (FLVER2): (diffuse texture stem, adds, vertices as
     (x, y, z, u, v, r, g, b, a), triangle list). Skeletons are ignored: the bind pose."""
     def ints(off, n):
@@ -346,6 +376,8 @@ def flver_parts(d):
             if not texture and stem.endswith("_a"):
                 texture = stem
         adds = "_add" in text(mtd).lower()
+        if not texture and materials:
+            texture = materials.get(PureWindowsPath(text(mtd)).stem.lower(), "")
         face_count, face_off, buf_count, buf_off = ints(base + 0x20, 4)
         _, layout, stride, count, _, _, _, start = ints(vbs + ints(buf_off, buf_count)[0] * 0x20, 8)
         members, _, _, member_off = ints(layouts + layout * 0x10, 4)
@@ -395,6 +427,203 @@ def write_model(path, parts):
             out += struct.pack("<9f", *v)
         out += struct.pack("<%dI" % len(tris), *tris)
     path.write_bytes(out)
+
+
+def load_model_animations(wanted):
+    """Model id -> {file name: bytes} of its animation binder (`s<id>.anibnd`), for the ids `wanted`
+    (an appearance's `anibnd` field; 0 is none)."""
+    out = {}
+    for bank in EFFECT_BANKS:
+        path = game_file(bank)
+        if path is None:
+            continue
+        for _, name, data in erfmt.open_bnd(path):
+            m = re.search(r"\\s(\d+)\.anibnd$", name.lower())
+            if m and int(m.group(1)) in wanted:
+                files = {PureWindowsPath(n).name.lower(): d for _, n, d in erfmt.bnd4(data)}
+                out.setdefault(int(m.group(1)), files)
+    return out
+
+
+def _turn(q, v):
+    """The vector `v` turned by the quaternion `q` (xyzw)."""
+    x, y, z, w = q
+    tx, ty, tz = 2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])
+    return (
+        v[0] + w * tx + y * tz - z * ty,
+        v[1] + w * ty + z * tx - x * tz,
+        v[2] + w * tz + x * ty - y * tx,
+    )
+
+
+def _times(a, b):
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    )
+
+
+def _placed(local, parents):
+    """Model-space (position, rotation) of every bone from its parent-space one."""
+    out = []
+    for j, (pos, rot) in enumerate(local):
+        parent = parents[j]
+        if parent >= 0:
+            at, turn = out[parent]
+            pos = tuple(a + b for a, b in zip(at, _turn(turn, pos)))
+            rot = _times(turn, rot)
+        out.append((tuple(pos), tuple(rot)))
+    return out
+
+
+def _skeleton(data):
+    """`hkanim.skeleton` for an effect model's: its own name is not among the strings."""
+    try:
+        return hkanim.skeleton(data)
+    except AssertionError:
+        tag = hkanim.Tagfile(data)
+        strings = []
+        for _, off, count in tag.items:
+            raw = data[tag.data0 + off:tag.data0 + off + count]
+            if raw.endswith(b"\0") and re.fullmatch(rb"[\x20-\x7e]+\0", raw):
+                strings.append(raw[:-1].decode())
+        for (_, off_a, n), (_, off_b, nb), (_, off_c, nc) in zip(tag.items, tag.items[1:], tag.items[2:]):
+            if n > 8 and n == nb == nc and off_c - off_b == n * 16 and off_b - off_a >= n * 2:
+                break
+        parents = list(struct.unpack_from("<%dh" % n, data, tag.data0 + off_a))
+        pose = []
+        for j in range(n):
+            f = struct.unpack_from("<8f", data, tag.data0 + off_c + j * 48)
+            pose.append((f[:3], f[4:8]))
+        if len(strings) < n:
+            raise ValueError("%d names for %d bones" % (len(strings), n))
+        return strings[-n:], parents, pose
+
+
+def flver_skin(d):
+    """An effect model's vertices in the order `flver_parts` gives them, as (position, ((bone name,
+    weight), ...)), and its bones' bind (position, rotation) in model space by name."""
+    def ints(off, n):
+        return struct.unpack_from("<%di" % n, d, off)
+
+    data_off, = ints(0x0C, 1)
+    dummy_n, mat_n, bone_n, mesh_n, vb_n = ints(0x14, 5)
+    face_n, layout_n, _ = ints(0x50, 3)
+    bones_at = 0x80 + dummy_n * 0x40 + mat_n * 0x20
+    meshes = bones_at + bone_n * 0x80
+    vbs = meshes + mesh_n * 0x30 + face_n * 0x20
+    layouts = vbs + vb_n * 0x20
+    names, parents, local = [], [], []
+    for b in range(bone_n):
+        o = bones_at + b * 0x80
+        end = name_off = ints(o + 12, 1)[0]
+        while d[end:end + 2] != b"\0\0":
+            end += 2
+        names.append(d[name_off:end].decode("utf-16le"))
+        parents.append(struct.unpack_from("<h", d, o + 28)[0])
+        rx, ry, rz = (a * 0.5 for a in struct.unpack_from("<3f", d, o + 16))
+        # Turned about x, then z, then y.
+        turn = _times((0, math.sin(ry), 0, math.cos(ry)),
+                      _times((0, 0, math.sin(rz), math.cos(rz)), (math.sin(rx), 0, 0, math.cos(rx))))
+        local.append((struct.unpack_from("<3f", d, o), turn))
+    bind = {}
+    for name, place in zip(names, _placed(local, parents)):
+        bind.setdefault(name, place)
+    verts = []
+    for i in range(mesh_n):
+        buf_count, buf_off = ints(meshes + i * 0x30 + 0x28, 2)
+        _, layout, stride, count, _, _, _, start = ints(vbs + ints(buf_off, buf_count)[0] * 0x20, 8)
+        members, _, _, member_off = ints(layouts + layout * 0x10, 4)
+        at = {}
+        for k in range(members):
+            _, off, kind, semantic, _ = ints(member_off + k * 20, 5)
+            at.setdefault(semantic, (off, kind))
+        for v in range(count):
+            o = data_off + start + v * stride
+            joints = struct.unpack_from("<4B", d, o + at[2][0])
+            weights = [w / 255.0 for w in struct.unpack_from("<4B", d, o + at[1][0])]
+            held = tuple((names[j], w) for j, w in zip(joints, weights) if w > 0)
+            verts.append((struct.unpack_from("<3f", d, o + at[0][0]), held))
+    return verts, bind
+
+
+# A model's poses a second: the client goes smoothly from one to the next.
+POSE_RATE = 15.0
+
+
+def model_poses(flver, skeleton, animation):
+    """The model's vertices at every 1/`POSE_RATE` s of `animation` (the last at its end), each a
+    flat list of positions, and the animation's length in seconds."""
+    verts, bind = flver_skin(flver)
+    names, parents, rest = _skeleton(skeleton)
+    index = {name: j for j, name in enumerate(names)}
+    back = {}
+    for name in {n for _, held in verts for n, _ in held}:
+        pos, rot = bind[name]
+        undo = (-rot[0], -rot[1], -rot[2], rot[3])
+        back[name] = (undo, _turn(undo, tuple(-c for c in pos)))
+    missing = sorted(n for n in back if n not in index)
+    if missing:
+        raise ValueError("bones not in the skeleton: %s" % " ".join(missing[:5]))
+    # Each vertex in its bones' own frames, once.
+    local = []
+    for pos, held in verts:
+        total = sum(w for _, w in held) or 1.0
+        local.append([
+            (index[n], w / total, tuple(a + b for a, b in zip(_turn(back[n][0], pos), back[n][1])))
+            for n, w in held
+        ])
+
+    def posed(pose):
+        placed = _placed(pose, parents)
+        out = []
+        for held in local:
+            x = y = z = 0.0
+            for j, w, v in held:
+                at, turn = placed[j]
+                r = _turn(turn, v)
+                x += w * (at[0] + r[0])
+                y += w * (at[1] + r[1])
+                z += w * (at[2] + r[2])
+            out += (x, y, z)
+        return out
+
+    clip = hkanim.Animation(animation)
+    steps = max(1, math.ceil(clip.duration * POSE_RATE))
+    frames = []
+    for k in range(steps + 1):
+        pose = list(rest)
+        for bone, place in zip(clip.bones, clip.sample_seconds(clip.duration * k / steps)):
+            pose[bone] = place
+        frames.append(posed(pose))
+    return frames, clip.duration
+
+
+def write_poses(path, frames, seconds):
+    """`fxr/m<id>_<animation>.poses`, as `engine.rs` `read_poses` reads it."""
+    out = bytearray(b"ERP1" + struct.pack("<IIf", len(frames), len(frames[0]) // 3, seconds))
+    for frame in frames:
+        out += struct.pack("<%df" % len(frame), *frame)
+    path.write_bytes(out)
+
+
+def animated_models(data):
+    """(model, animation binder, animation) of every model appearance of an effect that has one."""
+    out = set()
+    for node, _, _ in fxr.read(data).root.walk():
+        for config in node.configs:
+            for action in config.actions:
+                # RichModel and Model: where the binder, the animation and the model are.
+                if action.type == 10015:
+                    binder, animation = action.i1(10), action.i1(11)
+                    model = action.p1(0).at(0.0)[0] if action.p1(0) else 0
+                    if binder > 0:
+                        out.add((int(round(model)), binder, animation))
+    return out
 
 
 def tpf_textures(data):
@@ -894,11 +1123,23 @@ def dump_fxrs(wanted, fxrs, reslists, textures, out_dir):
                 model_ids.add(int(m.group(1)))
         written.append(fid)
     models = load_models(model_ids)
+    materials = material_textures()
     for mid, data in sorted(models.items()):
-        parts = flver_parts(data)
+        parts = flver_parts(data, materials)
         write_model(fxr_dir / ("m%d.mesh" % mid), parts)
         names.update(p[0] for p in parts if p[0] in textures)
     say("  fxr: %d of %d models" % (len(models), len(model_ids)))
+    moving = set().union(*(animated_models(fxrs[f]) for f in written)) if written else set()
+    binders = load_model_animations({b for _, b, _ in moving})
+    for mid, binder, animation in sorted(moving):
+        files = binders.get(binder, {})
+        skeleton = files.get("s%d_skeleton.hkx" % binder)
+        clip = files.get("s%d_a000_%06d.hkx" % (binder, animation))
+        if mid not in models or skeleton is None or clip is None:
+            say("  fxr: model %d has no animation %d" % (mid, animation))
+            continue
+        write_poses(fxr_dir / ("m%d_%d.poses" % (mid, animation)), *model_poses(models[mid], skeleton, clip))
+    say("  fxr: %d animations" % len(moving))
     for name in sorted(names):
         (tex_dir / (name + ".dds")).write_bytes(textures[name])
     header = "# GENERATED by scripts/er_vfx/bake.py from the owner's Elden Ring files. Do not commit.\n"
