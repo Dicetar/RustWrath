@@ -2,13 +2,19 @@
 //! and the release (design `docs/superpowers/specs/2026-12-12-er-ranged-casting-design.md`).
 //!
 //! [`super::ranged`] runs the shot and says when each part begins; WoW's own Load, Hold and fire
-//! clips play on unseen and drive the string, the nocked arrow and the key the arrow leaves on.
+//! clips play on unseen and drive the bow's limbs and the key the arrow leaves on. The arrow is put
+//! on the string by these clips' hands, and laid over the bow ([`nock_arrow`]).
 //! [`super::retarget`] lays [`BowMotion::layers`] over the body. Without these clips in the bake,
 //! or with `[live]` `er_bow` off, the bow is WoW's as before.
+
+use benilla_world::rig_anim::RigPose;
+use bevy::prelude::*;
 
 use super::cast_action::{blended, ease, Layer, CROSS_SECONDS, FADE_SECONDS};
 use super::cast_motion::{clip_id, FPS};
 use super::ranged::{BOW, CROSSBOW, GUN, ITEM_CLASS_WEAPON};
+use crate::entities::BoneAttach;
+use crate::net::SelfPlayer;
 
 /// One bow's clips: its clip file, the draw's and the release's length, and the frames of the
 /// release the next draw and a dodge may begin on.
@@ -16,6 +22,8 @@ use super::ranged::{BOW, CROSSBOW, GUN, ITEM_CLASS_WEAPON};
 pub(super) struct BowSet {
     pub(super) file: u32,
     draw: f32,
+    /// The frame by which either draw has the arrow hand at the string.
+    nock: f32,
     release: f32,
     light: f32,
     dodge: f32,
@@ -24,6 +32,7 @@ pub(super) struct BowSet {
 const LONGBOW: BowSet = BowSet {
     file: 44,
     draw: 30.0,
+    nock: 10.0,
     release: 50.0,
     light: 20.0,
     dodge: 26.0,
@@ -31,6 +40,7 @@ const LONGBOW: BowSet = BowSet {
 const SHORTBOW: BowSet = BowSet {
     file: 51,
     draw: 22.0,
+    nock: 8.0,
     release: 35.0,
     light: 13.0,
     dodge: 21.0,
@@ -180,6 +190,28 @@ impl BowMotion {
         self.ends = self.ends.min(now + FADE_SECONDS);
     }
 
+    /// Whether it shows at `now`.
+    pub(super) fn shows(&self, now: f32) -> bool {
+        self.set().is_some() && self.drawn_at.is_some() && now < self.ends
+    }
+
+    /// Whether the arrow is on the string at `now`, as far as the hands say: on from the moment
+    /// the hand has brought it there, and off a moment after the release, whose own key takes it
+    /// off in time. `None` leaves it as it is.
+    fn nocked(&self, now: f32) -> Option<bool> {
+        let set = self.set().filter(|_| self.shows(now))?;
+        let drawn = self.drawn_at?;
+        match self.loosed_at {
+            Some(at) => (now >= at + LATE_RELEASE_SECONDS).then_some(false),
+            // Given up: the shot has taken it off already.
+            None if self.ends < f32::MAX => None,
+            None => {
+                let pull = (now - drawn) / (self.ready_at - drawn).max(0.001);
+                (pull * set.draw >= set.nock).then_some(true)
+            }
+        }
+    }
+
     /// The clips to lay over the body, in order.
     pub(super) fn layers(&self, now: f32) -> [Option<Layer>; 2] {
         let (Some(set), Some(drawn)) = (self.set(), self.drawn_at.filter(|_| now < self.ends))
@@ -226,9 +258,122 @@ impl BowMotion {
     }
 }
 
+/// The release's key is this late at most, seconds, before the arrow is taken off regardless.
+const LATE_RELEASE_SECONDS: f32 = 0.1;
+
+/// The HandArrow and LeftHand attachments: the arrow's nock, and the bow's grip.
+const ARROW_POINT: u16 = 35;
+const BOW_POINT: u16 = 2;
+/// Where the arrow lies on the bow, off its grip: above it and on its left, yards. ESTIMATE.
+const REST_UP: f32 = 0.07;
+const REST_LEFT: f32 = 0.03;
+/// The nock this near the rest, yards, the arrow lies along the bow's own line; this far, it runs
+/// from the one to the other. Near, the hand is beside the string and not behind it.
+const REST_NEAR: f32 = 0.25;
+const REST_FAR: f32 = 0.5;
+
+/// The turn of a nocked arrow in the body's frame: its nock at `nock`, over the bow held at
+/// `grip` and turned `bow` (the limbs along its Z, the string toward its +Y).
+fn arrow_turn(nock: Vec3, grip: Vec3, bow: Quat) -> Option<Quat> {
+    let rest = grip + bow * Vec3::new(-REST_LEFT, 0.0, -REST_UP);
+    let to = rest - nock;
+    let far = ease((to.length() - REST_NEAR) / (REST_FAR - REST_NEAR));
+    let ahead = (bow * Vec3::NEG_Y).lerp(to.normalize_or_zero(), far);
+    // The arrow's model lies along its -Z, the nock at its origin.
+    let back = -ahead.try_normalize()?;
+    let right = Vec3::Y.cross(back).try_normalize()?;
+    let axes = Mat3::from_cols(right, back.cross(right), back);
+    Some(Quat::from_mat3(&axes))
+}
+
+/// Keep the arrow on the string while Elden Ring's hands have it there, and lay it over the bow:
+/// WoW's arrow points the way its own draw turns the hand, and Elden Ring's hand is turned
+/// another way. Runs on the posed body, before the rig is composed ([`super::retarget`]).
+pub(super) fn nock_arrow(
+    time: Res<Time>,
+    souls: Res<super::SoulsState>,
+    mut me: Query<(Entity, &mut RigPose, &BoneAttach), With<SelfPlayer>>,
+    mut commands: Commands,
+) {
+    let motion = current();
+    let now = time.elapsed_secs();
+    if !souls.ranged || !motion.shows(now) {
+        return;
+    }
+    let Ok((entity, mut rig, attach)) = me.single_mut() else {
+        return;
+    };
+    if let Some(on) = motion.nocked(now) {
+        benilla_app::souls::bolts::latch_nock(&mut commands, entity, on);
+    }
+    let frame = |bone: usize| super::retarget::bone_frame(&rig.parents, &rig.locals, bone);
+    let point = |id: u16| {
+        let &(bone, offset) = attach.points.get(&id)?;
+        let frame = frame(usize::from(bone))?;
+        Some((usize::from(bone), frame, frame.transform_point(offset)))
+    };
+    let (Some((bone, _, nock)), Some((_, bow, grip))) = (point(ARROW_POINT), point(BOW_POINT))
+    else {
+        return;
+    };
+    // Every playable body has a bone for the arrow alone; a hand is not turned with it.
+    let child = |&parent: &i16| usize::try_from(parent) == Ok(bone);
+    let other = |(&id, &(b, _)): (&u16, &(u16, Vec3))| id != ARROW_POINT && usize::from(b) == bone;
+    if rig.parents.iter().any(child) || attach.points.iter().any(other) {
+        return;
+    }
+    let parent = rig
+        .parents
+        .get(bone)
+        .and_then(|&parent| usize::try_from(parent).ok())
+        .and_then(frame)
+        .map_or(Quat::IDENTITY, |frame| frame.rotation());
+    let Some(turn) = arrow_turn(nock, grip, bow.rotation()) else {
+        return;
+    };
+    let local = (parent.inverse() * turn).normalize();
+    if local.is_finite() && rig.locals[bone].rotation != local {
+        rig.locals[bone].rotation = local;
+        rig.pose_dirty = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nocked_arrow_lies_over_the_bow() {
+        // A bow held upright ahead of the body, the string on the body's side (+Z).
+        let axes = Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::NEG_Y);
+        let bow = Quat::from_mat3(&axes);
+        let grip = Vec3::new(0.0, 1.4, -0.7);
+        let flies = |nock: Vec3| arrow_turn(nock, grip, bow).expect("a turn") * Vec3::NEG_Z;
+        // Drawn: from the string hand over the rest.
+        let nock = Vec3::new(0.05, 1.5, 0.1);
+        let rest = grip + Vec3::new(-REST_LEFT, REST_UP, 0.0);
+        assert!(flies(nock).dot((rest - nock).normalize()) > 0.999);
+        // At the nock, the hand beside the grip: along the bow's own line, not across it.
+        assert!(flies(grip + Vec3::new(0.12, 0.1, 0.02)).dot(Vec3::NEG_Z) > 0.999);
+    }
+
+    #[test]
+    fn the_arrow_is_on_the_string_from_the_nock_to_the_release() {
+        let mut bow = BowMotion::default();
+        bow.arm(Some(&LONGBOW));
+        assert_eq!(bow.nocked(10.0), None);
+        bow.draw(10.0, 11.0, 1.0);
+        assert_eq!(bow.nocked(10.2), None);
+        assert_eq!(bow.nocked(10.4), Some(true));
+        assert_eq!(bow.nocked(15.0), Some(true));
+        bow.loose(16.0, 1.0);
+        assert_eq!(bow.nocked(16.05), None);
+        assert_eq!(bow.nocked(16.2), Some(false));
+        // Given up, the shot's own cancel takes it off, and nothing puts it back.
+        bow.draw(17.0, 18.0, 1.0);
+        bow.give_up(17.9);
+        assert_eq!(bow.nocked(17.95), None);
+    }
 
     #[test]
     fn a_bow_draws_holds_and_chains() {
