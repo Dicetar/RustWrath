@@ -85,8 +85,8 @@ local player = object({
     HasAura = function(_, id) return AURAS[id] ~= nil end,
     RemoveAura = function(_, id) AURAS[id] = nil end,
     GetPlayersInRange = function() return {} end, GetCurrentSpell = function() return nil end,
-    CastCustomSpell = function(_, target, spell, _, damage)
-        CASTS[#CASTS + 1] = { spell = spell, damage = damage }
+    CastCustomSpell = function(_, target, spell, triggered, damage)
+        CASTS[#CASTS + 1] = { spell = spell, damage = damage, triggered = triggered }
         EVENTS.p66(66, _G.__player, target, damage) -- the core's damage event marks it landed
     end,
     DealDamage = function(_, _, damage) RAW[#RAW + 1] = damage end,
@@ -316,7 +316,9 @@ do
     RUSTWRATH_WEAPON_SKILLS = nil
     while #CASTS > at do table.remove(CASTS) end -- keeps the indices below
 end
--- A wand's bolt lands as the wand's own roll in the wand's own school: no shot spell, no draw.
+-- A wand's bolt lands as the wand's own roll in the wand's own school: no shot spell, no draw. It is
+-- cast as that school's spell, whose number the core reports right; DealDamage's takes the resisted
+-- part off twice (owner, 2026-12-13: a resisted bolt showed 4294967231).
 local SCHOOLS = {}
 player.DealDamage = function(_, _, damage, _, school)
     RAW[#RAW + 1] = damage
@@ -333,14 +335,36 @@ SLOTS[17] = weapon(19)
 NOW = NOW + 5000
 local raw = #RAW
 msg("SHOT\t777\t0\t0\t1")
-assert(land() == 1 and #CASTS == n + 6, "a wand's bolt is not the shot spell")
-assert(#RAW == raw + 1 and RAW[raw + 1] == 300 and SCHOOLS[#SCHOOLS] == 2,
-    "the wand's own roll (K.WAND_DAMAGE, no draw) in its school, fire: " .. tostring(RAW[raw + 1]) .. " "
-    .. tostring(SCHOOLS[#SCHOOLS]))
+assert(land() == 1 and #CASTS == n + 7 and #RAW == raw, "a wand's bolt is one cast, and no raw damage")
+assert(CASTS[n + 7].spell == 857612 and CASTS[n + 7].damage == 300,
+    "the wand's own roll (K.WAND_DAMAGE, no draw) in its school, fire: " .. CASTS[n + 7].damage .. " "
+    .. CASTS[n + 7].spell)
+assert(CASTS[n + 7].triggered == true, "triggered: the client takes it for no cast by hand")
 NOW = NOW + 5000
 msg("LOOSE\t0")
 msg("ARROW\t777\t1")
-assert(#RAW == raw + 2 and RAW[raw + 2] == 450, "an unguided bolt on the head: " .. tostring(RAW[raw + 2]))
+assert(#CASTS == n + 8 and CASTS[n + 8].damage == 450, "an unguided bolt on the head: " .. CASTS[#CASTS].damage)
+-- With that spell not loaded, or its cast an error, the bolt still lands, once, in its school.
+local ready = RUSTWRATH_SOULS.strike_spell.wand_ready
+RUSTWRATH_SOULS.strike_spell.wand_ready = {}
+NOW = NOW + 5000
+msg("SHOT\t777\t0\t0\t1")
+assert(land() == 1 and #CASTS == n + 8 and #RAW == raw + 1 and RAW[raw + 1] == 300 and SCHOOLS[#SCHOOLS] == 2,
+    "no spell: raw damage in its school")
+RUSTWRATH_SOULS.strike_spell.wand_ready = ready
+local cast_custom = player.CastCustomSpell
+player.CastCustomSpell = function() error("refused") end
+NOW = NOW + 5000
+msg("SHOT\t777\t0\t0\t1")
+assert(land() == 1 and #RAW == raw + 2 and RAW[raw + 2] == 300, "a failed cast: raw damage")
+player.CastCustomSpell = cast_custom
+-- Each school's row: its own mask, ranged like the shot's, and no spell power on top.
+for school = 1, 6 do
+    local row = RUSTWRATH_SOULS.strike_spell.wand_row(school)
+    assert(row.SchoolMask == ({ "2", "4", "8", "16", "32", "64" })[school], "school " .. school .. ": " .. row.SchoolMask)
+    assert(row.DefenseType == "3" and tonumber(row.AttributesEx3) == 0x20040000, "row " .. school)
+end
+while #CASTS > n + 6 do table.remove(CASTS) end -- keeps the indices below
 WorldDBQuery = stock_query
 SLOTS[17] = weapon(2)
 NOW = NOW + 5000
@@ -645,8 +669,8 @@ assert(#POWERS == 2, "and earns the script's rage again")
 player.SoulsMeleeHit = function(_, target, damage, crit) return true end
 
 -- The wand on the S01 build asks DealDamage for the wand's own Shoot spell (item spell 1), so
--- the bolt procs what a stock Shoot procs; before the build, and with no spell, it stays the
--- school-only form.
+-- the bolt procs what a stock Shoot procs; before the build, and with no spell, it is the
+-- school's own wand spell.
 local CALLS = {}
 player.DealDamage = function(_, _, damage, _, school, spell)
     CALLS[#CALLS + 1] = { damage = damage, school = school, spell = spell }
@@ -666,13 +690,13 @@ assert(#CALLS == 1 and CALLS[1].damage == 300 and CALLS[1].school == 2 and CALLS
 ALE_RUSTWRATH_S01 = nil
 NOW = NOW + 6000
 msg("SHOT\t777\t0\t0\t1")
-assert(land() == 1 and CALLS[2] and CALLS[2].school == 2 and CALLS[2].spell == nil,
-    "an older server keeps the school-only form")
+assert(land() == 1 and #CALLS == 1 and CASTS[#CASTS].spell == 857612 and CASTS[#CASTS].damage == 300,
+    "an older server casts the school's wand spell")
 ALE_RUSTWRATH_S01 = 1
 wand.GetSpellId = function() return 0 end
 NOW = NOW + 6000
 msg("SHOT\t777\t0\t0\t1")
-assert(land() == 1 and CALLS[3] and CALLS[3].spell == nil, "a wand with no spell stays school-only")
+assert(land() == 1 and #CALLS == 1 and CASTS[#CASTS].spell == 857612, "a wand with no Shoot casts it too")
 ALE_RUSTWRATH_S01 = nil
 SLOTS[17] = weapon(2)
 
