@@ -33,7 +33,11 @@ Hot afterwards: all of engine.rs/fxr.rs, the WGSL (re-synced by hash), `[live]` 
 1. Models 605/10015 are drawn (`fxr/m<id>.mesh`, the bind pose, 44 models) since 2026-12-12; left:
    animations (`anibnd`), textures not named `_a` (those parts draw white), the specular and
    emissive maps, real scene light (a flat `LIT` share stands in).
-2. Distortion 607/608 (needs scene-colour copy).
+2. Distortion (607) and radial blur (608) are drawn since 2026-12-13 (needs ONE client restart: the
+   render node changed): `engine::warp` makes a quad for each, the lane adds their shifts into a
+   buffer (`fs_warp_map`) and draws the world's frame through it (`fs_warp`) before the composite.
+   A guess to check in game: how far one unit of `intensity` bends (`DISTORTION_METRES`); the
+   `[live]` keys `er_fxr_distortion` and `er_fxr_blur` scale both. Ellipsoids are drawn as a disc.
 3. GPU particle actions (10000-series) — skipped today.
 4. States chosen by an external other than 0 (effect 4080, by body or ground material) stay in the first.
    Random turns of particles (64, 65, 84, 105) are not made; those of nodes are.

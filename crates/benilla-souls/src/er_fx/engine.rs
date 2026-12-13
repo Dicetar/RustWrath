@@ -31,8 +31,10 @@
 //! - **Models** (605, 10015): the bake writes the meshes of each wanted `.flver`
 //!   (`fxr/m<id>.mesh`); they are drawn through the same lane, without skeleton or animation.
 //!
-//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): distortion
-//! (607), radial blur (608), GPU particles (10000s).
+//! - **Warps** ([`warp`]): distortion (607) and radial blur (608) move the scene behind them.
+//!
+//! Not drawn yet (see `docs/superpowers/specs/2026-12-11-er-fxr-engine-plan.md`): GPU particles
+//! (10000s).
 //!
 //! Hot-patching: everything here is live state ([`ENGINE`], declared with `live_state!`) and
 //! function bodies. The state's [`SCHEMA`] is part of its layout: bump it when a type held
@@ -100,8 +102,10 @@ const TRACER: u16 = 10012;
 const POINT_LIGHT: u16 = 609;
 const MODEL: u16 = 605;
 const RICH_MODEL: u16 = 10015;
+const DISTORTION: u16 = 607;
+const RADIAL_BLUR: u16 = 608;
 /// The kinds that make particles: all but the light, which is last.
-const DRAWN: usize = 7;
+const DRAWN: usize = 9;
 const APPEARANCES: [u16; DRAWN + 1] = [
     MODEL,
     RICH_MODEL,
@@ -110,6 +114,8 @@ const APPEARANCES: [u16; DRAWN + 1] = [
     BILLBOARD,
     MULTI_BILLBOARD,
     TRACER,
+    DISTORTION,
+    RADIAL_BLUR,
     POINT_LIGHT,
 ];
 const NODE_PROXY: u16 = 2001;
@@ -118,6 +124,10 @@ const NODE_EMITTER: u16 = 2202;
 const BLEND_ADD: i32 = 4;
 /// The share of a lit model's colour the effect lane shows: it has no scene light of its own.
 const LIT: f32 = 0.35;
+/// How far a distortion's `intensity` moves the scene, metres for each 1 of it. The files do not
+/// say what it counts (the real effects set 1 to 50), so this is a judgement by eye;
+/// `[live] er_fxr_distortion` scales it.
+const DISTORTION_METRES: f32 = 0.004;
 /// The motions with a follow factor.
 const FOLLOWS: [u16; 2] = [65, 105];
 
@@ -982,7 +992,7 @@ fn spawn(inst: &mut Inst, config: &Config, si: usize, t: f32, emitter_age: f32) 
         }
         None => (Vec3::ONE, [1.0; 4]),
     };
-    if let Some(app) = config.action(BILLBOARD) {
+    if let Some(app) = config.any(&[BILLBOARD, DISTORTION]) {
         let vx = app.float("scaleVariationX", 1.0);
         let vy = app.float("scaleVariationY", 1.0);
         let r = |i: u32| fxr::hash01(seed, 0x5300 + i);
@@ -1813,6 +1823,102 @@ fn facing(mode: i32, axes: Mat3, cam_right: Vec3, cam_up: Vec3, to_cam: Vec3) ->
     }
 }
 
+/// The quad that moves the scene behind it for a distortion (607) or a radial blur (608) at its
+/// ages (its own, its node's); the lane's `fs_warp_map` says what each slot is. `None` when it
+/// moves nothing now.
+fn warp(
+    app: &Action,
+    p: &P,
+    c: Ctx,
+    (age, node_age): (f32, f32),
+    (at, axes): (Vec3, Mat3),
+    (cam_right, cam_up, to_cam): (Vec3, Vec3, Vec3),
+    tex: impl Fn(i32) -> Option<(AssetId<Image>, bool)>,
+) -> Option<Quad> {
+    let blur = app.ty == RADIAL_BLUR;
+    let (x, y) = if blur {
+        ("width", "height")
+    } else {
+        ("sizeX", "sizeY")
+    };
+    let w = app.value(x, age, c, 1.0);
+    let h = if app.int("uniformScale", 0) != 0 {
+        w
+    } else {
+        app.value(y, age, c, 1.0)
+    };
+    let (w, h) = (
+        w * p.scale.x * 0.5 * YARDS_PER_METRE,
+        h * p.scale.y * 0.5 * YARDS_PER_METRE,
+    );
+    let strength = app.vector("color", age, c, [1.0; 4])[3]
+        * app.value("alphaMultiplier", node_age, c, 1.0)
+        * p.tint[3];
+    if strength <= 0.002 || w.abs() < 1e-3 || h.abs() < 1e-3 {
+        return None;
+    }
+    // What the shader does, how much of it, and the map or mask it reads.
+    let (kind, amount, texture) = if blur {
+        let mask = tex(app.value("mask", 0.0, c, 0.0).round() as i32);
+        let radius = app.value("blurRadius", age, c, 0.5);
+        (5.0, radius, mask.unwrap_or_default())
+    } else {
+        let metres = app.value("intensity", age, c, 1.0) * DISTORTION_METRES;
+        let share = metres * YARDS_PER_METRE / w.abs().min(h.abs());
+        match app.int("mode", 1) {
+            0 => (3.0, share, default()),
+            2 => (4.0, share, default()),
+            _ => (2.0, share, tex(app.int("normalMap", 0))?),
+        }
+    };
+    if amount.abs() < 1e-5 {
+        return None;
+    }
+    let offset = Vec3::new(
+        app.value("offsetX", age, c, 0.0),
+        app.value("offsetY", age, c, 0.0),
+        app.value("offsetZ", age, c, 0.0),
+    );
+    let center = at + axes * offset * YARDS_PER_METRE;
+    // A solid shape (a half or whole ellipsoid) is drawn as its outline, the same from all sides.
+    let (right, up) = if blur || app.int("shape", 0) != 0 {
+        (cam_right, cam_up)
+    } else {
+        facing(app.int("orientation", 1), axes, cam_right, cam_up, to_cam)
+    };
+    let slide = |axis: &str| {
+        app.value(&format!("normalMapOffset{axis}"), 0.0, c, 0.0)
+            + app.value(&format!("normalMapSpeed{axis}"), age, c, 0.0) * age
+    };
+    let (su, sv) = (slide("U"), slide("V"));
+    let ku = app.value("normalMapScaleU", node_age, c, 1.0);
+    let kv = app.value("normalMapScaleV", node_age, c, 1.0);
+    let stir = app.value("stirSpeed", age, c, 60.0) * age;
+    let (sin, cos) = stir.to_radians().sin_cos();
+    let corners: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let verts = corners.map(|(sx, sy)| {
+        let place = [(sx + 1.0) * 0.5, (1.0 - sy) * 0.5];
+        let map = if kind == 3.0 {
+            [cos, sin]
+        } else {
+            [place[0] * ku + su, place[1] * kv + sv]
+        };
+        ErFxVertex {
+            pos: (center + right * sx * w + up * sy * h).to_array(),
+            uv0: map,
+            uv1: place,
+            color: [center.x, center.y, center.z, strength.min(1.0)],
+            p0: [kind, 0.0, amount, 0.0],
+            p1: [0.0, 0.0, 0.0, maskless([texture.1, false, false])],
+        }
+    });
+    Some(Quad {
+        depth: 0.0,
+        textures: [texture.0, AssetId::default(), AssetId::default()],
+        verts,
+    })
+}
+
 /// Build this frame's lane data from every instance.
 pub(super) fn draw(
     frame: &mut ErFxFrame,
@@ -1831,6 +1937,7 @@ pub(super) fn draw(
         let ahead = view.forward().as_vec3();
         let mut quads: Vec<Quad> = Vec::new();
         let mut meshes: Vec<Piece> = Vec::new();
+        let mut warps: Vec<Quad> = Vec::new();
         let mut model_verts = 0;
         for inst in &en.instances {
             let Some(tree) = inst.tree.as_ref() else {
@@ -1874,6 +1981,17 @@ pub(super) fn draw(
                 };
                 let depth = (at - cam_pos).dot(ahead);
                 match app.ty {
+                    DISTORTION | RADIAL_BLUR if alive => {
+                        warps.extend(warp(
+                            app,
+                            p,
+                            c,
+                            (age, node_age),
+                            (at, axes),
+                            (cam_right, cam_up, to_cam),
+                            |id| texture_name(id, res, &en.textures),
+                        ));
+                    }
                     MODEL | RICH_MODEL if alive => {
                         let id = app.value("model", 0.0, c, 0.0).round() as u32;
                         let Some(parts) = lib.models.get(&id) else {
@@ -2212,7 +2330,7 @@ pub(super) fn draw(
         }
         let mut pieces = meshes;
         pieces.extend(quads.into_iter().map(Piece::Quad));
-        if pieces.is_empty() {
+        if pieces.is_empty() && warps.is_empty() {
             return;
         }
         // Back to front, then runs of one texture set become one draw.
@@ -2253,6 +2371,20 @@ pub(super) fn draw(
                     textures,
                 }),
             }
+        }
+        // The warps last, a draw each: the lane takes as many off the end as `g1.z` says.
+        frame.globals[6] = warps.len() as f32;
+        for quad in warps {
+            let base = frame.verts.len() as u32;
+            let first = frame.indices.len() as u32;
+            frame.verts.extend_from_slice(&quad.verts);
+            let two = [0, 1, 2, 0, 2, 3].map(|i| base + i);
+            frame.indices.extend_from_slice(&two);
+            frame.draws.push(ErFxDraw {
+                first,
+                count: 6,
+                textures: quad.textures,
+            });
         }
     });
 }
@@ -2440,5 +2572,45 @@ mod tests {
         assert_eq!(out.len(), 2 * TRAIL_STEPS + 1);
         assert!((out[TRAIL_STEPS].0 - points[1].0).length() < 1e-5);
         assert_eq!(out.last(), points.last());
+    }
+
+    /// A distortion bends by its normal map and draws nothing without it; a blur pulls to its middle.
+    #[test]
+    fn a_warp_carries_its_middle_and_its_strength() {
+        let p = P {
+            scale: Vec3::ONE,
+            tint: [1.0, 1.0, 1.0, 0.5],
+            ..default()
+        };
+        let at = Vec3::new(3.0, 4.0, 5.0);
+        let image = AssetId::<Image>::invalid();
+        let run = |app: &Action, found: bool| {
+            let way = (Vec3::X, Vec3::Y, Vec3::Z);
+            let tex = |_| found.then_some((image, false));
+            warp(app, &p, ctx(1), (0.0, 0.0), (at, Mat3::IDENTITY), way, tex)
+        };
+        // The layout's first ten properties, the size 2 and the blur 0.15.
+        let mut props1: Vec<Property> = (0..10).map(|_| constant(0.0)).collect();
+        props1[5] = constant(2.0);
+        props1[7] = constant(1.0);
+        props1[9] = constant(0.15);
+        let blur = Action {
+            ty: RADIAL_BLUR,
+            fields1: vec![1],
+            props1,
+            ..default()
+        };
+        let quad = run(&blur, true).expect("it blurs");
+        assert_eq!(quad.verts[0].color, [3.0, 4.0, 5.0, 0.5]);
+        assert_eq!(quad.verts[0].p0, [5.0, 0.0, 0.15, 0.0]);
+        let across = Vec3::from(quad.verts[1].pos) - Vec3::from(quad.verts[0].pos);
+        assert!((across - Vec3::X * 2.0 * YARDS_PER_METRE).length() < 1e-4);
+        let bend = Action {
+            ty: DISTORTION,
+            fields1: vec![1],
+            ..default()
+        };
+        assert_eq!(run(&bend, true).expect("it bends").textures[0], image);
+        assert!(run(&bend, false).is_none());
     }
 }
