@@ -39,6 +39,8 @@ pub const CAST_INBOX: &str = "souls.cast.inbox";
 /// runs on a server that holds a walking cast (`catalyst::cast_slots` writes it every frame). The
 /// player's gait is walk for as long as it is set (`player::walk`).
 pub const FORCE_WALK: &str = "souls.cast.force_walk";
+/// The same for a stance Ash held (Square Off, Unsheathe): written by the Souls drive every frame.
+pub const STANCE_WALK: &str = "souls.skill.stance_walk";
 
 /// Take an inbound addon text if it is the link's or an effect line: `true` when it was (the
 /// chat log skips it). A catalyst line is copied for the cast module and passed on (`false`):

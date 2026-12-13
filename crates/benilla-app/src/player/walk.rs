@@ -24,7 +24,7 @@ pub(super) fn toggle_refused(dead: bool, rooted: bool, on_spline: bool) -> bool 
     dead || rooted || on_spline
 }
 
-use crate::souls::server::FORCE_WALK;
+use crate::souls::server::{FORCE_WALK, STANCE_WALK};
 
 /// Whether the walk now in force was put on by [`FORCE_WALK`] (so it is taken off again), in the
 /// live store.
@@ -50,7 +50,7 @@ pub(super) fn update(
     body: &BodyQuery,
     binds: &crate::bindings::BindingsState,
 ) {
-    let force = crate::live::var(FORCE_WALK, false);
+    let force = crate::live::var(FORCE_WALK, false) || crate::live::var(STANCE_WALK, false);
     let forced = crate::live::var(WALK_FORCED, false);
     let (walking, now_forced) = forced_gait(player.walking, force, forced);
     if walking != player.walking {

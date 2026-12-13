@@ -694,6 +694,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         ))
     })?;
     lua.globals().set("issecure", issecure)?;
+    lua.globals()
+        .set("issecurevariable", lua.create_function(issecurevariable)?)?;
 
     lua.load(
         r#"
@@ -708,6 +710,37 @@ end
     .set_name("benilla:wrath-secure-natives")
     .exec()?;
     Ok(())
+}
+
+/// `issecurevariable([table,] "variable")` (`0x00816DE0`): 1 and nil for a variable the client set,
+/// nil and the tainting addon's name for one an addon did. A first argument that is no table means
+/// the globals; the field is read through the table's metatable, as `lua_gettable` reads it.
+/// AceHook-3.0 calls it before every hook it makes.
+///
+/// The host keeps a context on functions alone ([`super::taint`]), so an addon's string, number or
+/// table reads as the client's.
+fn issecurevariable(lua: &Lua, args: MultiValue) -> mlua::Result<(Option<f64>, Option<String>)> {
+    let (table, name) = match args.front() {
+        Some(Value::Table(table)) => (table.clone(), args.get(1)),
+        first => (lua.globals(), first),
+    };
+    let Some(name @ (Value::String(_) | Value::Integer(_) | Value::Number(_))) = name else {
+        return Err(mlua::Error::runtime(
+            "Usage: issecurevariable([table,] \"variable\")",
+        ));
+    };
+    // `lua_tostring`: a number names the string key it prints as.
+    let key = lua.coerce_string(name.clone())?;
+    let context = match table.get::<Value>(key)? {
+        Value::Function(f) => super::taint::of_function(lua, &f),
+        _ => super::taint::Context::Client,
+    };
+    Ok(match context {
+        super::taint::Context::Client => (Some(1.0), None),
+        // A `/script` line's context word is the empty string (`taint.rs`).
+        super::taint::Context::Macro => (None, Some(String::new())),
+        super::taint::Context::Addon(addon) => (None, Some(addon)),
+    })
 }
 
 #[cfg(test)]

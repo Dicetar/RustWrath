@@ -206,7 +206,7 @@ pub mod video;
 mod vm_pass;
 mod vplates;
 mod wdb;
-mod weapon_trail;
+pub mod weapon_trail;
 mod world_backdrop;
 mod world_console;
 mod world_state;

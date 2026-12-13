@@ -160,6 +160,21 @@ Open, for the owner's eyes: nothing here was seen in game. How far a distortion 
 read from the files; `[live] er_fxr_distortion` and `er_fxr_blur` scale it. Not made, and too small to
 see: wind on particles (732, 734). A legacy tracer (606) is in one effect that no Ash plays.
 
+The owner's first look in game (2026-12-13) found four more, fixed the same day:
+
+- **Parts of effects stood at odd angles, in most Ashes.** Three causes. The engine turned nodes the
+  wrong way about X and Y (+X lifts an effect's north, +Y swings it left; the evidence is on
+  `euler_zxy`). Effects on a hand or weapon bone kept the direction that bone has in the rest pose;
+  they now turn with the weapon as drawn. The orientation modes of models were numbered wrongly.
+- **Spinning Slash drew loops of wind.** The trail followed blade samples that exist only inside hit
+  windows and jumped between them. It now follows the drawn weapon (`weapon_trail::drawn_blades`).
+- **Thrust trails zigzagged.** The ribbon turned to the camera when the blade moved along itself.
+- **No walking in Unsheathe or Square Off.** The movement keys now walk the body while the key holds
+  the stance; its upper body stays over the walking legs.
+
+A trail with a normal map bends the view behind it, and so do these now, as the distortions do. The
+white ones only bend; drawn plainly they were a pale plate (Vacuum Slice's crescent).
+
 Kept different on purpose, each as its text in the catalogue says: Stamp starts at the cut (its stamp
 strikes nothing), Raptor of the Mists strikes (the game's is a dodge with no blow), and the finishers
 of Wild Strikes and the stances play one of the game's several poses for the same blows.
