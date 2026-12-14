@@ -49,7 +49,7 @@ use bevy::prelude::*;
 #[cfg(feature = "dev")]
 pub use blend_check::BlendMismatchShared;
 #[cfg(feature = "dev")]
-pub(crate) use census::change_census;
+pub(crate) use census::{change_census, paint_census, paint_census_on};
 #[cfg(feature = "dev")]
 pub use clock::{process_cpu_secs, process_faults, system_cpu_ticks, thread_cpu_table};
 #[cfg(feature = "dev")]

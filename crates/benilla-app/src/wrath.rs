@@ -13791,6 +13791,10 @@ fn refresh_cast_interruptibility(
     let (Some(known), Some(spells)) = (known, spells) else {
         return;
     };
+    // Only the casts in view are written, and most frames have none.
+    if view.casts.is_empty() {
+        return;
+    }
     let mut interrupt_mask = 0u32;
     let mut silence_mask = 0u32;
     let mut interrupt_special_mask = 0u32;

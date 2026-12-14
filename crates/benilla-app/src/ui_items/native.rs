@@ -1349,6 +1349,9 @@ fn digit_segments(ch: char) -> [bool; 7] {
     }
 }
 
+/// `NUM_CONTAINER_FRAMES` is 12 in the stock files; one more covers the 13-frame builds.
+const STOCK_BAG_FRAMES: usize = 13;
+
 fn close_stock_bag_frames(
     state: Res<NativeBagWindow>,
     mut hosted_vm: crate::script_calls::HostedVm,
@@ -1360,7 +1363,12 @@ fn close_stock_bag_frames(
         if let Some(script) = script {
             // The ordinary binding dispatch follows native input in this frame. Keep its stock
             // ContainerFrame presentation suppressed while the replacement window is open.
-            let _ = script.run("CloseAllBags()");
+            // Only when one is up: the call costs a chunk compile and a walk of every bag frame.
+            let shown =
+                (1..=STOCK_BAG_FRAMES).any(|i| script.is_shown(&format!("ContainerFrame{i}")));
+            if shown {
+                let _ = script.run("CloseAllBags()");
+            }
         }
     });
 }
@@ -1592,7 +1600,12 @@ fn native_bag_input(
         });
     }
     // `/junk` or `/charms`: open the window on that tab, or back on the bags.
-    let asked = TABS.into_iter().find(|tab| {
+    // Asked on every fourth frame: each ask compiles a chunk, and a typed command can wait 60 ms.
+    let due = crate::live::with_var("native_bag.request_poll", |n: &mut u32| {
+        *n = n.wrapping_add(1);
+        *n % 4 == 1
+    });
+    let asked = TABS.into_iter().filter(|_| due).find(|tab| {
         let api = tab.api();
         hosted_vm.run(|script| {
             script.is_some_and(|script| {

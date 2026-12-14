@@ -247,6 +247,23 @@ struct Alignment {
     source: Vec<Option<usize>>,
     /// Old entries nothing reuses; the splice cannot undo their side effects.
     dropped: Vec<usize>,
+    /// Texts that differ from last frame's in alpha alone, a fading chat line, as
+    /// `(new index, old index)`: their links stand where they stood.
+    faded: Vec<(usize, usize)>,
+}
+
+/// Whether two entries are one text at two alphas.
+fn only_faded(
+    was: &benilla_ui::script::ExtractedQuad,
+    now: &benilla_ui::script::ExtractedQuad,
+) -> bool {
+    matches!(now.content, QuadContent::Text { .. })
+        && was.target == now.target
+        && was.rect == now.rect
+        && was.clip == now.clip
+        && was.scale == now.scale
+        && was.rotation == now.rotation
+        && was.content == now.content
 }
 
 /// A merge over `z`, a packed [`benilla_ui::order::ZKey`] that an insertion does not shift, but in
@@ -260,6 +277,7 @@ fn align_entries(
 ) -> Alignment {
     let mut source: Vec<Option<usize>> = Vec::with_capacity(now.len());
     let mut kept = vec![false; was.len()];
+    let mut faded = Vec::new();
     let (mut i, mut j) = (0usize, 0usize);
     while j < now.len() {
         let Some(w) = was.get(i) else {
@@ -273,6 +291,9 @@ fn align_entries(
                 let same = *w == now[j];
                 source.push(same.then_some(i));
                 kept[i] = same;
+                if !same && only_faded(w, &now[j]) {
+                    faded.push((j, i));
+                }
                 i += 1;
                 j += 1;
             }
@@ -290,7 +311,11 @@ fn align_entries(
         .enumerate()
         .filter_map(|(i, k)| (!k).then_some(i))
         .collect();
-    Alignment { source, dropped }
+    Alignment {
+        source,
+        dropped,
+        faded,
+    }
 }
 
 /// Entry `i`'s quad range under `spans` (the [`GateInputs::spans`] encoding).
@@ -308,9 +333,13 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         | QuadContent::ModelPane { .. }
         | QuadContent::ColorWheel
         | QuadContent::ColorValue { .. } => true,
-        // Region text only: a message line's link spans replace the whole set, and a line losing
-        // its link would leave a stale rect while the tripwire's scratch stays empty.
-        QuadContent::Text { .. } => matches!(eq.target, benilla_ui::order::ZTarget::Region(_)),
+        // With a link, region text only: a message line's link spans replace the whole set, and a
+        // line losing its link would leave a stale rect while the tripwire's scratch stays empty.
+        // A line with no link has no part in the set.
+        QuadContent::Text { text, .. } => {
+            matches!(eq.target, benilla_ui::order::ZTarget::Region(_))
+                || !text.as_deref().is_some_and(|t| t.contains("|H"))
+        }
         QuadContent::Texture {
             portrait_unit: None,
             ..
@@ -762,6 +791,7 @@ pub(super) fn paint_script(
             && booths.images.0 == prev.portraits
             && extracted == prev.extracted;
         if settled {
+            crate::perf::paint_census("settled");
             drop(extract_span);
             let us_cmp = lap();
             if cost_on {
@@ -811,6 +841,9 @@ pub(super) fn paint_script(
         'splice: {
             macro_rules! no_splice {
                 ($($arg:tt)*) => {{
+                    if crate::perf::paint_census_on() {
+                        crate::perf::paint_census(&format!($($arg)*));
+                    }
                     if gate_log_enabled() {
                         eprintln!("[ui-splice] miss: {}", format_args!($($arg)*));
                     }
@@ -862,11 +895,19 @@ pub(super) fn paint_script(
             if changed.is_empty() && align.dropped.is_empty() {
                 no_splice!("no entry differs (a comparison razor slipped)");
             }
+            // A line that only faded moves no link, so it splices whatever it holds.
+            let fades = |j: usize| align.faded.iter().any(|&(now, _)| now == j);
+            let faded_from = |i: usize| align.faded.iter().any(|&(_, was)| was == i);
             // Departing entries too: the splice cannot un-park a departing minimap slot.
             if let Some(eq) = changed
                 .iter()
+                .filter(|&&j| !fades(j))
                 .map(|&j| &extracted[j])
-                .chain(align.dropped.iter().map(|&i| &prev.extracted[i]))
+                .chain(
+                    (align.dropped.iter())
+                        .filter(|&&i| !faded_from(i))
+                        .map(|&i| &prev.extracted[i]),
+                )
                 .find(|eq| !splice_simple(eq))
             {
                 no_splice!(
@@ -880,6 +921,8 @@ pub(super) fn paint_script(
             let mut scratch: Vec<UiQuad> = Vec::new();
             let mut scratch_ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(changed.len());
             let mut scratch_links = Vec::new();
+            // A faded line's links, which last frame's set already holds.
+            let mut held_links = Vec::new();
             let mut scratch_slot = None;
             for &j in &changed {
                 let at = scratch.len();
@@ -896,7 +939,11 @@ pub(super) fn paint_script(
                     text_ui.as_ref(),
                     capture.is_some(),
                     &mut scratch,
-                    &mut scratch_links,
+                    if fades(j) {
+                        &mut held_links
+                    } else {
+                        &mut scratch_links
+                    },
                     &mut scratch_slot,
                 );
                 scratch_ranges.push(at..scratch.len());
@@ -967,6 +1014,7 @@ pub(super) fn paint_script(
             if dirtied {
                 quads.dirty = true;
             }
+            crate::perf::paint_census("spliced");
             prev.extracted = extracted;
             if splice_verify_enabled() {
                 verify_splice(
@@ -1913,7 +1961,55 @@ mod clip_plumb_tests {
 mod align_tests {
     use benilla_ui::script::{ExtractedQuad, QuadContent, UiScript};
 
-    use super::align_entries;
+    use super::{align_entries, splice_simple};
+
+    /// Two messages of a chat frame, the first with a link.
+    fn chat_lines() -> Vec<ExtractedQuad> {
+        let mut script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"
+            local chat = CreateFrame("ScrollingMessageFrame", "Chat")
+            chat:SetPoint("TOPLEFT", 0, 0)
+            chat:SetWidth(300); chat:SetHeight(100)
+            chat:AddMessage("|Hitem:2000:0:0:0|h[Another Helm]|h dropped", 1, 1, 1)
+            chat:AddMessage("You hit the wolf", 1, 1, 1)
+        "#,
+            )
+            .unwrap();
+        script.resolve();
+        script.extract()
+    }
+
+    fn line(list: &[ExtractedQuad], part: &str) -> usize {
+        list.iter()
+            .position(|e| {
+                matches!(&e.content, QuadContent::Text { text: Some(t), .. } if t.contains(part))
+            })
+            .expect("the chat line is drawn")
+    }
+
+    /// Alpha alone is a fade; a line that also moved took its links along.
+    #[test]
+    fn a_fading_line_is_told_from_a_moved_one() {
+        let was = chat_lines();
+        let at = line(&was, "Another Helm");
+        let mut now = was.clone();
+        now[at].alpha *= 0.5;
+        let a = align_entries(&was, &now);
+        assert_eq!(a.faded, vec![(at, at)]);
+        assert_eq!(a.source[at], None, "a faded line still converts");
+
+        now[at].rect.as_mut().expect("a placed line").left += 1.0;
+        assert!(align_entries(&was, &now).faded.is_empty());
+    }
+
+    #[test]
+    fn only_a_line_with_a_link_blocks_the_splice() {
+        let list = chat_lines();
+        assert!(!splice_simple(&list[line(&list, "Another Helm")]));
+        assert!(splice_simple(&list[line(&list, "the wolf")]));
+    }
 
     /// Four regions across two frames: a z-sorted list with genuine keys.
     fn entries() -> Vec<ExtractedQuad> {
@@ -2403,6 +2499,41 @@ mod extract_gate_tests {
             marker:SetAllPoints()  -- templateless Lua region: no implicit anchor
         "#,
         );
+        reference.update();
+        assert!(
+            app.world().resource::<UiQuads>().quads
+                == reference.world().resource::<UiQuads>().quads,
+            "spliced output equals the full conversion of the same model"
+        );
+    }
+
+    /// A chat line with a link, fading, converts alone and draws what a full conversion draws.
+    #[test]
+    fn a_fading_chat_line_splices() {
+        const CHAT: &str = r#"
+            chat = CreateFrame("ScrollingMessageFrame", "Chat")
+            chat:SetPoint("TOPLEFT", 0, 0)
+            chat:SetWidth(300); chat:SetHeight(100)
+            chat:AddMessage("|Hitem:2000:0:0:0|h[Another Helm]|h dropped", 1, 1, 1)
+        "#;
+        let mut app = app_from_script(CHAT);
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("chat:SetAlpha(0.5)")
+            .unwrap();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::ui_script::UiFrameCost>()
+                .spliced
+                > 0,
+            "the faded line converts alone"
+        );
+        let mut reference = app_from_script(&format!("{CHAT} chat:SetAlpha(0.5)"));
         reference.update();
         assert!(
             app.world().resource::<UiQuads>().quads

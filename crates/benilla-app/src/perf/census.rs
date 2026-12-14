@@ -457,6 +457,55 @@ pub(crate) fn change_census(world: &mut World) {
     (*frames, *counts) = (0, HashMap::new());
 }
 
+/// Where [`paint_census`] writes; `None` unless `paint-census.on` lies beside the fps journal.
+fn paint_census_file() -> Option<&'static std::path::PathBuf> {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let beside = crate::local_state::fps_journal_path()?;
+        (beside.with_file_name("paint-census.on").exists())
+            .then(|| beside.with_file_name("paint-census.txt"))
+    })
+    .as_ref()
+}
+
+/// Whether [`paint_census`] counts, for a caller with a reason to format.
+pub(crate) fn paint_census_on() -> bool {
+    paint_census_file().is_some()
+}
+
+/// Counts how each frame's interface was drawn: left alone, spliced, or converted in full and why.
+/// Every 1,200 frames the counts are added to `paint-census.txt`.
+pub(crate) fn paint_census(how: &str) {
+    use std::collections::HashMap;
+    use std::io::Write;
+    const FRAMES: u32 = 1_200;
+    static TALLY: std::sync::Mutex<Option<HashMap<String, u32>>> = std::sync::Mutex::new(None);
+
+    let Some(file) = paint_census_file() else {
+        return;
+    };
+    let Ok(mut tally) = TALLY.lock() else { return };
+    let counts = tally.get_or_insert_with(HashMap::new);
+    *counts.entry(how.to_string()).or_default() += 1;
+    let frames: u32 = counts.values().sum();
+    if frames < FRAMES {
+        return;
+    }
+    let mut rows: Vec<(String, u32)> = counts.drain().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut text = format!("{frames} frames\n");
+    for (how, n) in rows.iter().take(12) {
+        text += &format!("{n:>5} {how}\n");
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+    {
+        let _ = out.write_all(text.as_bytes());
+    }
+}
+
 /// When the one-shot archetype census fires, in seconds of `Time`; `f32::MAX` once spent.
 #[derive(Resource)]
 pub(super) struct ArchCensusAt(pub(super) f32);

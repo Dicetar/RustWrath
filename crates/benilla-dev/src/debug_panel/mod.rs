@@ -56,8 +56,16 @@ pub(crate) fn overlay_text(ui: &mut egui::Ui) {
 
 /// Strip Tab from egui's input: it is bound to `TargetNearestEnemy`, and egui would take it as
 /// focus navigation and grab the keyboard. Bevy's `ButtonInput<KeyCode>` still sees it.
+///
+/// Only a pass takes the events, and the closed panel runs none ([`gate_egui_lane`]), so every key
+/// and mouse move of the session would pile up here and be walked each frame. No single frame
+/// brings `EVENTS_KEPT`; a longer list is that pile, stale for any pass to come.
 fn strip_egui_tab_focus(mut inputs: Query<&mut EguiInput>) {
+    const EVENTS_KEPT: usize = 256;
     for mut input in &mut inputs {
+        if input.events.len() > EVENTS_KEPT {
+            input.events = Vec::new();
+        }
         input.events.retain(|e| {
             !matches!(
                 e,
