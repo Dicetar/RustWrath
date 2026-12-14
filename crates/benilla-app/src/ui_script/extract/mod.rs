@@ -332,6 +332,8 @@ fn splice_simple(eq: &benilla_ui::script::ExtractedQuad) -> bool {
         // At most one quad and one idempotent tile request.
         | QuadContent::ModelPane { .. }
         | QuadContent::ColorWheel
+        // One quad, its wipe in the corner colours; a running cooldown moves it every frame.
+        | QuadContent::Cooldown { .. }
         | QuadContent::ColorValue { .. } => true,
         // With a link, region text only: a message line's link spans replace the whole set, and a
         // line losing its link would leave a stale rect while the tripwire's scratch stays empty.
@@ -876,8 +878,10 @@ pub(super) fn paint_script(
                 no_splice!("span table stale");
             }
             let align = align_entries(&prev.extracted, &extracted);
-            // A window opening moves many entries, which the full conversion serves.
-            const SPLICE_MAX: usize = 64;
+            // A window opening moves many entries, which the full conversion serves. An entry that
+            // changed in place counts twice, changed and dropped: a scroll of forty floating combat
+            // or unit-frame entries is eighty.
+            const SPLICE_MAX: usize = 256;
             let changed: Vec<usize> = align
                 .source
                 .iter()
@@ -2534,6 +2538,89 @@ mod extract_gate_tests {
             "the faded line converts alone"
         );
         let mut reference = app_from_script(&format!("{CHAT} chat:SetAlpha(0.5)"));
+        reference.update();
+        assert!(
+            app.world().resource::<UiQuads>().quads
+                == reference.world().resource::<UiQuads>().quads,
+            "spliced output equals the full conversion of the same model"
+        );
+    }
+
+    /// A cooldown's wipe moves every frame it runs, so it must not cost a full conversion.
+    #[test]
+    fn a_running_cooldown_splices() {
+        // Only the Wrath target has the widget.
+        let script = UiScript::with_target(benilla_ui::script::UiTarget::Wrath335).unwrap();
+        script
+            .run(
+                r#"
+            cd = CreateFrame("Cooldown", "Wipe")
+            cd:SetPoint("TOPLEFT", 0, 0)
+            cd:SetWidth(40); cd:SetHeight(40)
+            cd:SetCooldown(1000, 1000)
+        "#,
+            )
+            .unwrap();
+        let mut app = app_over(script);
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("cd:SetAlpha(0.5)")
+            .unwrap();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<crate::ui_script::UiFrameCost>()
+                .spliced
+                > 0,
+            "the wipe converts alone"
+        );
+        let quads = &app.world().resource::<UiQuads>().quads;
+        let wipe = quads.iter().find(|q| q.sweep).expect("the wipe is drawn");
+        assert_eq!(
+            wipe.corner_colors.expect("the wipe's encoding")[0][3],
+            127.0 / 255.0,
+            "the spliced wipe carries the new alpha, a byte in the model"
+        );
+    }
+
+    /// A hundred entries changed in place (two hundred against the bound) still convert alone.
+    #[test]
+    fn a_hundred_changed_entries_splice_and_match_the_full_conversion() {
+        const GRID: &str = r#"
+            grid = CreateFrame("Frame", "Grid")
+            grid:SetPoint("TOPLEFT", 0, 0)
+            grid:SetWidth(200); grid:SetHeight(200)
+            cells = {}
+            for i = 1, 100 do
+                local t = grid:CreateTexture(nil, "ARTWORK")
+                t:SetTexture(1, 0, 0)
+                t:SetWidth(2); t:SetHeight(2)
+                t:SetPoint("TOPLEFT", i * 2, 0)
+                cells[i] = t
+            end
+        "#;
+        const RECOLOUR: &str = "for i = 1, 100 do cells[i]:SetTexture(0, 0, i / 100) end";
+        let mut app = app_from_script(GRID);
+        app.world_mut()
+            .resource_mut::<crate::ui_script::UiCostWanted>()
+            .0 = true;
+        app.update();
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run(RECOLOUR)
+            .unwrap();
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<crate::ui_script::UiFrameCost>()
+                .spliced,
+            100
+        );
+        let mut reference = app_from_script(&format!("{GRID} {RECOLOUR}"));
         reference.update();
         assert!(
             app.world().resource::<UiQuads>().quads
