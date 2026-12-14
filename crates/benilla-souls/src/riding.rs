@@ -64,7 +64,7 @@ pub(super) enum Press {
 }
 
 /// The kit row `press` starts, or the running chain's next one. `None` in a kit imported before the
-/// horseback swings.
+/// horseback swings. The fists have no light one in Elden Ring: theirs is the quick heavy.
 pub(super) fn swing(kit: &Kit, running: Option<ActionId>, press: Press) -> Option<ActionId> {
     let named = |name: &str| kit.action_named(name).map(|action| action.id);
     let chain = |prefix: &str| {
@@ -76,8 +76,8 @@ pub(super) fn swing(kit: &Kit, running: Option<ActionId>, press: Press) -> Optio
     };
     let heavy = |name: &str| named(&format!("{name}Charge")).or_else(|| named(name));
     match press {
-        Press::Light => chain("RideLight"),
-        Press::Left => chain("RideLeft"),
+        Press::Light => chain("RideLight").or_else(|| named("RideHeavy")),
+        Press::Left => chain("RideLeft").or_else(|| named("RideLeftHeavy")),
         Press::Heavy { right: true } => heavy("RideHeavy"),
         Press::Heavy { right: false } => heavy("RideLeftHeavy"),
     }

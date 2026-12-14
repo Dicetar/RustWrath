@@ -1214,6 +1214,7 @@ pub(super) fn souls_input(
                                     &mut playback,
                                     instance.id,
                                     swing,
+                                    super::riding::side(&action.name).is_some(),
                                     entity,
                                     &profiles,
                                     &mut play_seq,
@@ -1801,11 +1802,14 @@ fn stagger(
 }
 
 /// Swap the running charged heavy `charged` for `swing`: interrupt it (an attack yields until its
-/// first hit, and the charge window is before it), refund its cost, and submit the swing.
+/// first hit, and the charge window is before it), refund its cost, and submit the swing. A rider's
+/// weapon is `dragged` through the charge and strikes as it goes, so that one is let go of at any
+/// time.
 fn release_charge(
     playback: &mut CombatPlaybackState,
     charged: ActionId,
     swing: ActionId,
+    dragged: bool,
     entity: Entity,
     profiles: &CombatProfiles,
     play_seq: &mut PlaySeq,
@@ -1815,7 +1819,12 @@ fn release_charge(
     let Some(engine) = playback.engine.as_mut() else {
         return;
     };
-    match engine.interrupt(now) {
+    let ended = if dragged {
+        engine.release(now)
+    } else {
+        engine.interrupt(now)
+    };
+    match ended {
         Ok(_) if engine.active().is_none() => {
             let refund = engine
                 .table()
@@ -1985,6 +1994,39 @@ mod tests {
                 action(119, "GuardCounter", ActionKind::MeleeHeavy, None),
             ],
         }
+    }
+
+    /// A rider's light chain goes round its side; a weapon without one (the fists) swings its quick
+    /// heavy, and a kit without horseback rows swings nothing.
+    #[test]
+    fn a_rider_swings_what_the_kit_has() {
+        use crate::riding::{swing, Press};
+        let mut kit = kit();
+        let heavy = Press::Heavy { right: false };
+        for press in [Press::Light, Press::Left, heavy] {
+            assert_eq!(swing(&kit, None, press), None);
+        }
+        for (id, name) in [
+            (201, "RideHeavyCharge"),
+            (202, "RideHeavy"),
+            (203, "RideLeftHeavyCharge"),
+            (204, "RideLeftHeavy"),
+        ] {
+            kit.actions
+                .push(action(id, name, ActionKind::MeleeHeavy, None));
+        }
+        assert_eq!(swing(&kit, None, Press::Light), Some(ActionId(202)));
+        assert_eq!(swing(&kit, None, Press::Left), Some(ActionId(204)));
+        assert_eq!(swing(&kit, None, heavy), Some(ActionId(203)));
+        let mut first = action(205, "RideLight1", ActionKind::MeleeLight, None);
+        first.next_light = Some(ActionId(206));
+        kit.actions.push(first);
+        kit.actions
+            .push(action(206, "RideLight2", ActionKind::MeleeLight, None));
+        assert_eq!(swing(&kit, None, Press::Light), Some(ActionId(205)));
+        let on = Some(ActionId(205));
+        assert_eq!(swing(&kit, on, Press::Light), Some(ActionId(206)));
+        assert_eq!(swing(&kit, on, Press::Left), Some(ActionId(204)));
     }
 
     /// A skill plays the first of its listed clips the kit has: the Ash of War when the kit was
