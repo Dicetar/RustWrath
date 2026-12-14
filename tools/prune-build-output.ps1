@@ -59,8 +59,8 @@ foreach ($root in $WorktreeRoots) {
     }
 }
 
-$busy = Get-Process dx, cargo, rustc, lld-link, link -ErrorAction SilentlyContinue
-$busy += Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'benilla*' }
+# By name only: listing every process can make a running game's anticheat close it.
+$busy = @(Get-Process -Name 'dx', 'cargo', 'rustc', 'lld-link', 'link', 'benilla*' -ErrorAction SilentlyContinue)
 if ($busy) {
     Write-Host "primary target left alone: $(@($busy.ProcessName | Select-Object -Unique) -join ', ') running"
 } elseif (Test-Path -LiteralPath $PrimaryTarget) {
