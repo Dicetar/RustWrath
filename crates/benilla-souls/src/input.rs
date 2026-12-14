@@ -1329,12 +1329,11 @@ pub(super) fn souls_input(
     // A catalyst in hand and a spell in the selected slot: the heavy casts it
     // ([`super::catalyst`]), and no kit heavy starts in its place. In a swing, a roll or the last
     // cast, wherever that is, the press is kept until the body may begin it.
-    let casts =
-        features.heavy
-            && (!mounted || riding)
-            && !jumping
-            && !dodge_press
-            && super::catalyst::wants_cast();
+    let casts = features.heavy
+        && (!mounted || riding)
+        && !jumping
+        && !dodge_press
+        && super::catalyst::wants_cast();
     let cast_press = casts && input.just_pressed(binds.heavy);
     let cast_begins = {
         let cast = super::cast_action::current();
@@ -1365,8 +1364,8 @@ pub(super) fn souls_input(
         // down the left (`[live]` `ride_heavy_right` the right), the guard bind or the left hand's
         // a light down the left. The stance, the bow's own, shoots ([`super::ranged`]).
         let heavy = features.heavy && input.just_pressed(binds.heavy);
-        let left = input.just_pressed(binds.guard)
-            || (input.just_pressed(binds.left) && !left_on_sprint);
+        let left =
+            input.just_pressed(binds.guard) || (input.just_pressed(binds.left) && !left_on_sprint);
         let press = if input.just_pressed(binds.light) {
             Some(super::riding::Press::Light)
         } else if heavy {

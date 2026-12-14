@@ -14,6 +14,7 @@
 //! A thin blue mana line sits under the stamina bar while the player has mana (every class has it on
 //! a server with mod-rustwrath's mana feature; weapon skills spend it): [`mana_fraction`].
 //!
+//! Riding, the mount's health runs beside the load meter to the bar's right end ([`MountBar`]).
 //! A short equip load meter sits under the mana line at the bar's left end ([`LoadMeter`]): the
 //! share of capacity carried, teal while light, sand medium, orange heavy, red overloaded, with
 //! ticks at 30 % and 70 %.
@@ -253,6 +254,100 @@ pub(super) fn drive_load_meter(
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// The mount's health, beside the load meter under the mana line: a dark track and its fill.
+/// Spawned lazily by [`drive_mount_bar`], as the load meter is.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum MountBar {
+    Track,
+    Fill,
+}
+
+/// The mount bar's gap to the load meter, px; it runs to the stamina bar's right end.
+const MOUNT_GAP: f32 = 6.0;
+/// Below this share the mount is about to throw its rider: the bar turns red.
+const MOUNT_LOW: f32 = 0.3;
+
+/// The mount's health: shown while the server keeps one and we ride.
+pub(super) fn drive_mount_bar(
+    view: Res<CombatModeView>,
+    config: Res<SoulsConfig>,
+    me: Query<(), With<SelfPlayer>>,
+    mut commands: Commands,
+    mut bar: Query<(&MountBar, &mut Node, &mut BackgroundColor, &mut Visibility)>,
+) {
+    let on = souls_on(&view) && config.features.hud && me.single().is_ok();
+    let health = super::riding::mount_health().filter(|_| on);
+    if bar.is_empty() {
+        if health.is_some() {
+            commands
+                .spawn((
+                    MountBar::Track,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
+                    GlobalZIndex(900),
+                    Visibility::Hidden,
+                ))
+                .with_children(|track| {
+                    track.spawn((
+                        MountBar::Fill,
+                        Node {
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        BackgroundColor(Color::NONE),
+                        Visibility::Inherited,
+                    ));
+                });
+        }
+        return;
+    }
+    let place = benilla_app::live::var(PLACE, StaminaPlace::STOCK);
+    let left = LOAD_WIDTH + MOUNT_GAP;
+    for (part, mut node, mut color, mut visibility) in &mut bar {
+        match part {
+            MountBar::Track => {
+                let want = if health.is_some() {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                };
+                if *visibility != want {
+                    *visibility = want;
+                }
+                set_anchored(
+                    &mut node,
+                    &place,
+                    [
+                        left - BAR_WIDTH / 2.0,
+                        MANA_DY - LOAD_GAP - LOAD_HEIGHT,
+                        BAR_WIDTH - left,
+                        LOAD_HEIGHT,
+                    ],
+                );
+            }
+            MountBar::Fill => {
+                let Some(health) = health else { continue };
+                let width = Val::Percent(health.clamp(0.0, 1.0) * 100.0);
+                if node.width != width {
+                    node.width = width;
+                }
+                let want = if health <= MOUNT_LOW {
+                    Color::srgb(0.9, 0.15, 0.1)
+                } else {
+                    Color::srgb(0.72, 0.5, 0.28)
+                };
+                if color.0 != want {
+                    color.0 = want;
+                }
+            }
         }
     }
 }

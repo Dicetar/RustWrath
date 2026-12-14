@@ -39,6 +39,8 @@
 //! - **Alchemy.** `AURA <regen|guard|poise> <percent> <ms>` sets a brew's modifier of our stamina
 //!   regen, guarded-hit stamina cost or full poise for a while ([`SoulsLink::aura`]); the input
 //!   system applies them.
+//! - **Mount.** `MOUNT <health> <max>`: the ridden mount's own health, for the HUD
+//!   ([`super::riding::mount_health`]).
 //! - **Equip load.** `LOAD <score> <percent> <tier>` ([`LoadTier`], [`equip_load`]): the score
 //!   picks the roll's rows and distance (`combat_kit::roll_load`), the tier its pace
 //!   ([`ROLL_SPEED`]), the stamina regen's share and, overloaded, refuses the roll and the
@@ -552,6 +554,11 @@ fn parse(body: &str) -> Option<Inbound> {
         },
         "REFUSED" => Inbound::Refused(next().unwrap_or("").to_owned()),
         "POISEBREAK" => Inbound::PoiseBreak,
+        "MOUNT" => {
+            // Kept in the live store for the HUD, not an event of the link's.
+            super::riding::set_mount(next()?.parse().ok()?, next()?.parse().ok()?);
+            return None;
+        }
         "SKILL" => Inbound::Skill {
             id: next()?.parse().ok()?,
             reply: match next()? {

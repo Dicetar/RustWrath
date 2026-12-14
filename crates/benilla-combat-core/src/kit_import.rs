@@ -363,8 +363,7 @@ pub fn import_kit(
     // them changes its id.
     if parser.has_fn("ride") {
         for (arm, line) in parser.arms("ride", |pattern| {
-            cast_step(pattern)
-                .is_some_and(|(index, _)| usize::try_from(index) == Ok(weapon_index))
+            cast_step(pattern).is_some_and(|(index, _)| usize::try_from(index) == Ok(weapon_index))
         })? {
             let Arm::Taken(pattern, def) = arm else {
                 continue;

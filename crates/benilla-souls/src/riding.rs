@@ -10,6 +10,10 @@ use benilla_combat_core::{ActionId, Kit};
 
 /// Live-store name of riding a ground mount, or a flyer that stands on the ground (`bool`).
 const RIDING: &str = "souls.riding";
+/// Live-store names of the mount's health and its most as the server last sent them (`u32`; 0 most:
+/// no mount).
+const MOUNT_HEALTH: &str = "souls.mount.health";
+const MOUNT_MAX: &str = "souls.mount.max";
 /// ESTIMATE: how far the rider leans out past the blade's own reach, yards (`[live]` `ride_reach`).
 pub(super) const REACH_YARDS: f32 = 1.5;
 /// A unit this close is under the mount: the swing meets it whichever side it counts as.
@@ -33,6 +37,18 @@ pub(super) fn set_riding(now: bool) {
     if riding() != now {
         benilla_app::live::set_var(RIDING, now);
     }
+}
+
+/// The server's `MOUNT <health> <max>`.
+pub(super) fn set_mount(health: u32, max: u32) {
+    benilla_app::live::set_var(MOUNT_HEALTH, health.min(max));
+    benilla_app::live::set_var(MOUNT_MAX, max);
+}
+
+/// The share of the mount's health that is left, while there is one to lose and it can be lost.
+pub(super) fn mount_health() -> Option<f32> {
+    let max = benilla_app::live::var(MOUNT_MAX, 0_u32);
+    (max > 0 && riding()).then(|| benilla_app::live::var(MOUNT_HEALTH, 0_u32) as f32 / max as f32)
 }
 
 /// What a press asks of a rider.
@@ -151,6 +167,9 @@ mod tests {
             angle = next;
         }
         assert!((angle - limit).abs() < 1e-4, "{angle}");
-        assert!(chest(limit, -3.0, 1.0 / 60.0) > 0.0, "no jump to the other side");
+        assert!(
+            chest(limit, -3.0, 1.0 / 60.0) > 0.0,
+            "no jump to the other side"
+        );
     }
 }

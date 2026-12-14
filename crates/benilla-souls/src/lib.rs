@@ -167,6 +167,7 @@ fn combat_pass(world: &mut World) {
     live::run(world, targets::hold_clip);
     live::run(world, hud::drive_hud);
     live::run(world, hud::drive_load_meter);
+    live::run(world, hud::drive_mount_bar);
     // The stamina bar's place and size: the interface's CVars, then the quads moved to them.
     hud::read_stamina_place(world);
     live::run(world, hud::place_stamina);

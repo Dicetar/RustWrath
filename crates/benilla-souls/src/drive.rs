@@ -339,9 +339,8 @@ pub(super) fn drive_controller(
     let walks = riding
         || (movement_held
             && (stance_held
-                || running.is_some_and(|(_, action, _)| {
-                    super::cast_action::is_cast_row(&action.name)
-                })));
+                || running
+                    .is_some_and(|(_, action, _)| super::cast_action::is_cast_row(&action.name))));
     let Some((instance, action, frame)) = running.filter(|_| !walks) else {
         souls.drive = DriveTrack::default();
         if let Some(bearing) = free_bearing {
