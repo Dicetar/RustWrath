@@ -1411,7 +1411,8 @@ pub(super) fn ranged_stance(
         return;
     };
     let spell = shot_spell(wielded.ranged, store.0.unit_class());
-    let mounted = store.0.unit_mount_display_id() != 0;
+    // From the saddle of a ground mount it shoots as on foot.
+    let mounted = store.0.unit_mount_display_id() != 0 && !super::riding::riding();
     let usable = souls_on(&view) && config.features.ranged && spell.is_some() && !mounted;
     if !usable {
         benilla_app::live::set_var(AIMING, false);

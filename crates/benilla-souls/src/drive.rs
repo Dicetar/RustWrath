@@ -26,6 +26,9 @@
 //!   runs or rolls that way, the camera staying on the target (owner, 2026-12-06: "roll and
 //!   sprint must be always in the pressed movement direction"). The same under the ranged
 //!   stance's aim.
+//! - **Riding** ([`super::riding`]). A swing, a shot or a cast in the saddle asks nothing of the
+//!   mount: no root motion, no turn lock and no turn to the aim or the lock. It goes where the
+//!   movement keys point, and the rider's chest turns instead ([`super::retarget`]).
 //! - **Free camera** ([`super::ErControls`]). The camera orbits on its own and movement is
 //!   camera-relative: the held keys name a bearing off the camera, the body turns toward it (fast,
 //!   not instantly) and runs forward. An action's first frames snap the facing to that bearing, so
@@ -162,6 +165,7 @@ pub(super) fn drive_controller(
         return;
     }
     let features = config.features;
+    let riding = super::riding::riding();
     // Unit collision, with the ER controls only: the attackable bodies near us, for the mover
     // and for the lunge's stop below.
     let collide = features.unit_collision && er.active();
@@ -213,17 +217,22 @@ pub(super) fn drive_controller(
             let to = target.translation() - player.pos;
             if to.x * to.x + to.z * to.z > 0.01 {
                 let bearing = yaw_toward(to);
-                drive.face = Some(bearing);
+                // Riding, the lock holds the camera alone.
+                if !riding {
+                    drive.face = Some(bearing);
+                }
                 if drive.free_camera && lock_steers {
                     drive.cam_yaw = Some(bearing);
                 }
             }
-            drive.turn_keys_strafe = true;
-            locked_on = true;
-            stance_line = match cams.single() {
-                Ok(cam) if drive.free_camera => Some(cam.yaw()),
-                _ => drive.face,
-            };
+            if !riding {
+                drive.turn_keys_strafe = true;
+                locked_on = true;
+                stance_line = match cams.single() {
+                    Ok(cam) if drive.free_camera => Some(cam.yaw()),
+                    _ => drive.face,
+                };
+            }
         }
     }
     // The ranged stance's aim (the guard bind held, `ranged::AIMING`): without a lock the body
@@ -251,7 +260,7 @@ pub(super) fn drive_controller(
     // the screen's centre, and the arrow leaves the way the body faces.
     // So does a spell thrown ahead: it leaves along that line too.
     let casts = super::cast_action::aims(time.elapsed_secs());
-    if (aiming || drawing || casts) && !locked_on && drive.free_camera {
+    if (aiming || drawing || casts) && !riding && !locked_on && drive.free_camera {
         if let Ok(cam) = cams.single() {
             drive.face = Some(cam.yaw());
             drive.turn_keys_strafe = true;
@@ -271,7 +280,10 @@ pub(super) fn drive_controller(
             .iter()
             .any(Option::is_some);
     let gaits = features.retarget && features.retarget_locomotion;
-    benilla_app::live::set_var(benilla_app::souls::bolts::SQUARE_BODY, gaits && posed);
+    benilla_app::live::set_var(
+        benilla_app::souls::bolts::SQUARE_BODY,
+        gaits && posed && !riding,
+    );
     // Where the held keys point off that line: a sprint runs there and a roll goes there.
     let stance_bearing = stance_line.and_then(|line| run_bearing(&bindings, line));
 
@@ -302,6 +314,7 @@ pub(super) fn drive_controller(
     benilla_app::live::set_var(benilla_app::souls::server::STANCE_WALK, stance_held);
     let released = movement_held
         && !stance_held
+        && !riding
         && running.is_some_and(|(_, action, frame)| {
             action.cancel.movement.is_some_and(|from| frame >= from)
         });
@@ -317,14 +330,18 @@ pub(super) fn drive_controller(
     }
     // The player's own cast or channel plants the feet, unless the server holds a walking cast
     // (`WALKCAST 1`, S03-01): then the keys move at a walk (`player::walk`).
-    let planted = super::catalyst::casting() && !super::catalyst::walkcast();
+    let planted = super::catalyst::plants(riding) && !super::catalyst::walkcast();
     // A cast never holds the legs: with the keys held its row asks nothing of the body, which
     // walks as it would with no action (owner: casting while walking stays). Standing, the clip's
     // own step moves it, below. Nor does a stance Ash held: its key keeps the stance, the movement
     // keys walk.
-    let walks = movement_held
-        && (stance_held
-            || running.is_some_and(|(_, action, _)| super::cast_action::is_cast_row(&action.name)));
+    // Nor does anything done in the saddle hold the mount.
+    let walks = riding
+        || (movement_held
+            && (stance_held
+                || running.is_some_and(|(_, action, _)| {
+                    super::cast_action::is_cast_row(&action.name)
+                })));
     let Some((instance, action, frame)) = running.filter(|_| !walks) else {
         souls.drive = DriveTrack::default();
         if let Some(bearing) = free_bearing {

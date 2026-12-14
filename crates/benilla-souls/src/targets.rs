@@ -464,7 +464,15 @@ pub(super) fn resolve_hits(
         if !window_reached(hit.from, hit.to, track.last_frame, frame) {
             continue;
         }
-        let (reach, arc) = hit_shape(hit);
+        let (mut reach, arc) = hit_shape(hit);
+        // From the saddle the rider leans out, and the swing has a side ([`super::riding`]). The
+        // height is counted from the ground under the mount, so a tall one reaches it too.
+        let side = super::riding::side(&action.name);
+        if side.is_some() {
+            reach += config
+                .live_number("ride_reach", super::riding::REACH_YARDS)
+                .clamp(0.0, 6.0);
+        }
         // This window's struck units, for the server: (distance, guid).
         let mut struck: Vec<(f32, u64)> = Vec::new();
         for (entity, guid, store, at) in &units {
@@ -474,9 +482,14 @@ pub(super) fn resolve_hits(
             let to = at.translation() - player.pos;
             let distance =
                 Vec2::new(to.x, to.z).length() - store.0.unit_combat_reach().clamp(0.0, 3.0) * 0.5;
+            let off = off_facing(yaw, to);
+            let in_arc = match side {
+                Some(side) => super::riding::struck(side, off, distance),
+                None => off.abs() <= arc,
+            };
             if distance > reach
                 || to.y.abs() > HIT_HEIGHT_YARDS
-                || off_facing(yaw, to).abs() > arc
+                || !in_arc
                 || !attackable(&relations, guid.0, store)
             {
                 continue;

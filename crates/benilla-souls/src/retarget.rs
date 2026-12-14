@@ -86,6 +86,11 @@ const STANCE_OVER: &str = "souls.stance_over";
 const CAST_LEGS: &str = "souls.cast.legs";
 /// How long the legs take from the cast's own step to the walk under it and back, seconds.
 const LEGS_SECONDS: f32 = 0.18;
+/// The clip id that stands for a rider's own seated pose under a shot or a cast: no clip of the
+/// bake, the stock pose is kept.
+const SEATED: u32 = u32::MAX;
+/// Live-store name of how far a rider's waist is turned to the aim (`f32`, radians, left positive).
+const RIDE_CHEST: &str = "souls.ride_chest";
 /// `Item.dbc`: armour class, its shield subclass.
 const ITEM_CLASS_ARMOR: u8 = 4;
 const ARMOR_SUBCLASS_SHIELD: u8 = 6;
@@ -2063,18 +2068,24 @@ fn face_bones(work: &mut [Transform], parents: &[i16], faced: &mut [(usize, usiz
 /// strafe's twist turns the chest half the way back to the aim and the head all of it, so a bow
 /// drawn on a body turned for a diagonal pointed beside the aim.
 fn turn_chest(work: &mut [Transform], map: &RigMap, parents: &[i16], angle: f32) {
+    turn_upper(work, map, parents, angle, 0.0);
+}
+
+/// [`turn_chest`] with the `head` turned too, by its own angle: a rider's waist turns and the head
+/// goes with it.
+fn turn_upper(work: &mut [Transform], map: &RigMap, parents: &[i16], chest: f32, head: f32) {
     let lower = map.lower_bones(parents);
     let upper: Vec<usize> = map.bones(parents).filter(|b| !lower.contains(b)).collect();
-    let head = map.head_bone();
-    let turn = Quat::from_rotation_y(angle);
+    let head_bone = map.head_bone();
+    let (turn, head_turn) = (Quat::from_rotation_y(chest), Quat::from_rotation_y(head));
     let mut faced: Vec<(usize, usize, Quat)> = upper
         .iter()
         .filter_map(|&b| {
             let chain = ancestors(parents, b);
             let topmost = !chain[1..].iter().any(|a| upper.contains(a));
             let now = model_rotation(parents, work, b);
-            if Some(b) == head {
-                Some((chain.len(), b, now))
+            if Some(b) == head_bone {
+                Some((chain.len(), b, head_turn * now))
             } else {
                 topmost.then_some((chain.len(), b, turn * now))
             }
@@ -2253,6 +2264,7 @@ pub(super) fn drive_retarget(
     playback: Res<CombatPlaybackState>,
     souls: Res<SoulsState>,
     player: Res<crate::player::Player>,
+    cams: Query<&crate::player::camera::FlyCam>,
     mut retarget: ResMut<Retarget>,
     mut me: Query<
         (
@@ -2273,6 +2285,8 @@ pub(super) fn drive_retarget(
 ) {
     let features = config.features;
     let on = souls_on(&view) && (features.retarget || features.retarget_locomotion);
+    // In the saddle everything is the upper body's, over the stock seated pose.
+    let riding = super::riding::riding();
     let r = &mut *retarget;
     if on && !r.was_on {
         r.request_load();
@@ -2330,7 +2344,8 @@ pub(super) fn drive_retarget(
         _ => None,
     };
     // A bow's hands hold it and the string, not one hilt.
-    let join_hands = both_hands && !shield_both && !souls.ranged;
+    // A rider swings with one hand and keeps the other on the reins.
+    let join_hands = both_hands && !shield_both && !souls.ranged && !riding;
     // Stowed, the hands are empty: the common bank.
     let drawn = melee_visible(0) && wielded.and_then(|w| w.armed_main()).is_some();
     let (loco_bank, guard_bank) = match stance.filter(|_| drawn) {
@@ -2378,6 +2393,7 @@ pub(super) fn drive_retarget(
     // The ER cast motion or the bow's, laid over the locomotion below: the clips the bake has for
     // it, each with its frame and weight.
     let airborne = player.airborne();
+    let aims = super::cast_action::aims(now);
     let cast_layers = super::cast_action::current().layers(now).map(|layer| {
         let layer = layer.filter(|_| features.retarget)?;
         let clips = r.clips.as_ref()?;
@@ -2417,6 +2433,31 @@ pub(super) fn drive_retarget(
         f32::from(u8::from(!legs_walk))
     };
     benilla_app::live::set_var(CAST_LEGS, legs);
+    let legs = if riding { 0.0 } else { legs };
+    // How far a shot or a cast shows over what is under it.
+    let laid_share = over_layers
+        .iter()
+        .flatten()
+        .fold(0.0_f32, |shown, &(_, _, weight)| {
+            shown + (1.0 - shown) * weight
+        });
+    // The mount keeps its own line, so a rider's waist turns to the aim.
+    let ride_chest = benilla_app::live::with_var::<f32, _>(RIDE_CHEST, |angle| {
+        let ahead = body.rotation * Vec3::NEG_Z;
+        let gap = cams
+            .single()
+            .ok()
+            .filter(|_| riding && laid && (souls.ranged || aims))
+            .map_or(0.0, |cam| {
+                crate::creature_anim::wrap_pi(cam.yaw() - super::drive::yaw_toward(ahead))
+            });
+        *angle = if riding {
+            super::riding::chest(*angle, gap, dt)
+        } else {
+            0.0
+        };
+        *angle
+    });
     // What plays.
     let mut target: Option<(ClipKey, f32, bool, &ErClip)> = None;
     let mut has_action = false;
@@ -2487,6 +2528,12 @@ pub(super) fn drive_retarget(
                 if running.is_some() {
                     return None;
                 }
+                if riding {
+                    // The seat is the stock pose's: there is something to write only under a shot
+                    // or a cast.
+                    let clip = clips.named(IDLE).filter(|_| laid)?;
+                    return Some((ClipKey::Loco(0, SEATED), 0.0, true, clip));
+                }
                 // The stock driver may still be finishing the clip of an action that already
                 // ended (its own swing or dodge): locomotion covers that, not another one-shot.
                 let own = |id: u16| profiles.anims.values().any(|&anim| anim == id);
@@ -2523,6 +2570,10 @@ pub(super) fn drive_retarget(
                 Some((ClipKey::Loco(bank, id), frame, true, clip))
             });
         }
+    }
+    if riding {
+        // The mount does the moving: no swing is cut short by it.
+        r.carry = None;
     }
     let key = target.map(|(k, ..)| k);
     let in_loco = matches!(key, Some(ClipKey::Loco(..)));
@@ -2651,7 +2702,19 @@ pub(super) fn drive_retarget(
         pose.shield_guard = shield_guard.filter(|_| matches!(key, ClipKey::Loco(_, GUARD)));
         pose.both_hands = join_hands;
         r.sampled = Some(pose);
-        map.pose(&pose, &rig.parents, rig.binds(), &mut work, !airborne);
+        if !riding {
+            map.pose(&pose, &rig.parents, rig.binds(), &mut work, !airborne);
+        } else if matches!(key, ClipKey::Action(..)) {
+            // The horseback swing: its upper body, leaning as it was made to, on the legs that
+            // hold the saddle.
+            let mut upper: Vec<Transform> = rig.locals.clone();
+            for b in map.bones(&rig.parents) {
+                upper[b] = r.stock[b];
+            }
+            map.pose(&pose, &rig.parents, rig.binds(), &mut upper, false);
+            let lower = map.lower_bones(&rig.parents);
+            blend_upper(&mut work, &upper, map, &lower, &rig.parents, 1.0, true);
+        }
         // Moving cut the last action short: its upper body settles over the running legs.
         let carried = r
             .carry
@@ -2746,7 +2809,12 @@ pub(super) fn drive_retarget(
         }
         // All of them face the aim, whichever way the gait has the body turned.
         let chest = twist.map_or(0.0, BodyTwist::chest_gap);
-        if in_loco && chest.abs() > 1e-3 {
+        if riding {
+            let turn = ride_chest * laid_share;
+            if in_loco && turn.abs() > 1e-3 {
+                turn_upper(&mut work, map, &rig.parents, turn, turn);
+            }
+        } else if in_loco && chest.abs() > 1e-3 {
             let shown = over_layers
                 .iter()
                 .flatten()
@@ -2799,7 +2867,9 @@ pub(super) fn drive_retarget(
         [0.; 2]
     };
     // The draw's hands hold the bow and the string where the stock pose has them.
-    let grip_weights = if in_loco {
+    let grip_weights = if in_loco && riding {
+        [laid_share; 2]
+    } else if in_loco {
         grip_weights.map(|w| w * (1. - draw_upper))
     } else {
         grip_weights
@@ -3122,7 +3192,22 @@ fn drive_remote_retarget(
                 let gait = matches!(key, RemoteClip::Gait(_));
                 if let Some(clips) = clips {
                     let pose = clips.sample(clip, frame, gait);
-                    map.pose(&pose, &rig.parents, rig.binds(), &mut work, !pose_airborne);
+                    let seated = !gait && running.is_some_and(|a| super::riding::clip(&a.source));
+                    if seated {
+                        // A rider's swing is the upper body's; the legs hold the saddle.
+                        upper.clone_from(&rig.locals);
+                        for b in map.bones(&rig.parents) {
+                            upper[b] = state.stock[b];
+                        }
+                        map.pose(&pose, &rig.parents, rig.binds(), &mut upper, false);
+                        if state.lower.is_empty() {
+                            state.lower = map.lower_bones(&rig.parents);
+                        }
+                        let lower = &state.lower;
+                        blend_upper(&mut work, &upper, map, lower, &rig.parents, 1.0, true);
+                    } else {
+                        map.pose(&pose, &rig.parents, rig.binds(), &mut work, !pose_airborne);
+                    }
                 }
                 let minimum = if gait {
                     MIN_LOCO_BLEND_SECS

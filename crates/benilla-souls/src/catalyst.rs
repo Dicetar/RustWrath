@@ -645,6 +645,16 @@ pub(super) fn casting() -> bool {
         || winds(&cast_action::current())
 }
 
+/// Whether the player's own cast holds the feet: on foot any cast, `riding` only one the server
+/// runs itself (a cast from the bar), which movement would break.
+pub(super) fn plants(riding: bool) -> bool {
+    if riding {
+        benilla_app::live::var(CASTING, false)
+    } else {
+        casting()
+    }
+}
+
 /// Whether the server holds a walking cast.
 pub(super) fn walkcast() -> bool {
     benilla_app::live::var(WALKCAST, false)
@@ -866,7 +876,8 @@ pub(super) fn cast_slots(
     let health = store.0.unit_health().unwrap_or(1);
     let ends = cast_ends(
         catalyst || cast.bar,
-        store.0.unit_mount_display_id() != 0 && !cast.bar,
+        // From the saddle it goes on; a flyer in the air casts nothing.
+        store.0.unit_mount_display_id() != 0 && !cast.bar && !super::riding::riding(),
         health != 0 && !store.0.player_is_ghost(),
         broken,
         rolled,

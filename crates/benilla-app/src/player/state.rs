@@ -674,6 +674,11 @@ impl Player {
         self.airborne_since.is_some()
     }
 
+    /// Whether the body is a flyer in the air (a flying mount or form that has taken off).
+    pub fn in_flight(&self) -> bool {
+        self.flying
+    }
+
     /// The body's velocity in Bevy axes, which the movement hotpatch frame reports.
     #[cfg(feature = "hotpatch")]
     pub(crate) fn velocity(&self) -> Vec3 {

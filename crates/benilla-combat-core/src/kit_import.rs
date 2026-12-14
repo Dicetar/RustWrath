@@ -359,6 +359,38 @@ pub fn import_kit(
         drafts.push(cast_hold());
         drafts.append(&mut casts);
     }
+    // `fn ride`: the horseback swings, the same for both grips, after the casts so nothing before
+    // them changes its id.
+    if parser.has_fn("ride") {
+        for (arm, line) in parser.arms("ride", |pattern| {
+            cast_step(pattern)
+                .is_some_and(|(index, _)| usize::try_from(index) == Ok(weapon_index))
+        })? {
+            let Arm::Taken(pattern, def) = arm else {
+                continue;
+            };
+            let Some((_, clip)) = cast_step(&pattern) else {
+                continue;
+            };
+            let Some(name) = ride_name(clip) else {
+                report.skipped.push((
+                    format!("Ride{clip}"),
+                    "a horseback clip the client has no name for",
+                ));
+                continue;
+            };
+            drafts.push(Draft {
+                name: name.to_string(),
+                kind: if name.contains("Heavy") {
+                    ActionKind::MeleeHeavy
+                } else {
+                    ActionKind::MeleeLight
+                },
+                cost: None,
+                def: parser.action_def(&def, line)?,
+            });
+        }
+    }
     // The parry plays the Parry Ash's own clip (art 302's press, this weapon type's version where
     // the TAE has one), keeping its authored timing, window and cost.
     if let Some(clip) = drafts
@@ -491,7 +523,9 @@ fn continuations(
             "RunLight" | "RollAttack" | "BackstepAttack" | "CrouchAttack" => id_of("Light2"),
             _ => chain("Light")
                 .or_else(|| chain("LeftLight"))
-                .or_else(|| chain("PairedLight")),
+                .or_else(|| chain("PairedLight"))
+                .or_else(|| chain("RideLight"))
+                .or_else(|| chain("RideLeft")),
         }
     };
     let next_heavy = match name {
@@ -711,6 +745,26 @@ pub fn cast_name(file: u32, step: u32) -> Option<String> {
         10 => Some(format!("Cast{file}Charged")),
         _ => None,
     }
+}
+
+/// The kit action name of a horseback swing, by its clip's id in the weapon type's own file:
+/// 038000 to 038020 the light chain down the right side, 038100 the heavy dragged alongside and
+/// 038110 the swing it is let go into; 0390xx and 0391xx the same down the left. `None` for any
+/// other clip.
+pub fn ride_name(clip: u32) -> Option<&'static str> {
+    Some(match clip {
+        38000 => "RideLight1",
+        38010 => "RideLight2",
+        38020 => "RideLight3",
+        38100 => "RideHeavyCharge",
+        38110 => "RideHeavy",
+        39000 => "RideLeft1",
+        39010 => "RideLeft2",
+        39020 => "RideLeft3",
+        39100 => "RideLeftHeavyCharge",
+        39110 => "RideLeftHeavy",
+        _ => return None,
+    })
 }
 
 /// The `(weapon, two_hand, art, step)` of a `fn skill` pattern; `art` and `step` are whole numbers.
@@ -1746,6 +1800,77 @@ mod tests {
             let (plain, _) = import_kit(&without, Some(CONSTANTS), &options).expect("import");
             assert!(!plain.actions.iter().any(|a| a.name.starts_with("Cast")));
             assert_eq!(kit.actions.len(), plain.actions.len() + 4);
+            for action in &plain.actions {
+                let same = kit.action_named(&action.name).map(|same| same.id);
+                assert_eq!(same, Some(action.id), "{} keeps its id", action.name);
+            }
+        }
+    }
+
+    #[test]
+    fn ride_rows_come_last_and_chain() {
+        let without = sample_with_skills();
+        let mut text = without.clone();
+        let def = |source: &str, charge: &str| {
+            format!(
+                "ActionDef {{ name: \"Ride\", source: \"{source}\", total: 45.0, input_from: 9.0, \
+                 input_dodge_from: 9.0, cancel_light: 19.0, cancel_heavy: 22.0, cancel_dodge: 28.0, \
+                 cancel_jump: 28.0, cancel_guard: 28.0, cancel_move: 29.0, cancel_left: 19.0, \
+                 iframes: (0.0, 0.0), jump_frames: false, stamina: 9.0, hits: &[Hit {{ from: 12.0, to: 15.0, \
+                 mv: 1.10, guard_damage: 1.00, stamina: 9.0, stop: 0.050, radius: 0.10, \
+                 blade: &[[-0.200, 0.100, -0.300, -0.800, 0.200, -1.000]] }}], charge: {charge}, \
+                 no_turn: &[], turn: &[], motion: &[[0.000, 0.000, 0.000]] }}"
+            )
+        };
+        text.push_str(
+            "\n// BEGIN rides: GENERATED.\n#[rustfmt::skip]\n#[allow(dead_code)]\n\
+             pub fn ride(weapon: usize, clip: u32) -> Option<ActionDef> {\n    Some(match (weapon, clip) {\n",
+        );
+        let index = {
+            let (_, report) = import_kit(&without, Some(CONSTANTS), &options()).expect("import");
+            report.weapon_index
+        };
+        for (weapon, clip, charge) in [
+            (index, 38000, "None"),
+            (index, 38010, "None"),
+            (index, 39000, "None"),
+            (index, 39010, "None"),
+            (index, 39100, "Some((15.0, 50.0))"),
+            (index, 39110, "None"),
+            (index, 38900, "None"),
+            (index + 1, 38020, "None"),
+        ] {
+            let def = def(&format!("a023_0{clip}"), charge);
+            text.push_str(&format!("        ({weapon}, {clip}) => {def},\n"));
+        }
+        text.push_str("        _ => return None,\n    })\n}\n// END rides\n");
+
+        for two_handed in [false, true] {
+            let options = ImportOptions {
+                two_handed,
+                ..options()
+            };
+            let (kit, report) = import_kit(&text, Some(CONSTANTS), &options).expect("import");
+            let row = |name: &str| {
+                kit.action_named(name)
+                    .unwrap_or_else(|| panic!("{name}, two hands {two_handed}"))
+            };
+            // The chain goes round, and the two sides do not mix.
+            assert_eq!(row("RideLight1").next_light, Some(row("RideLight2").id));
+            assert_eq!(row("RideLight2").next_light, Some(row("RideLight1").id));
+            assert_eq!(row("RideLeft2").next_light, Some(row("RideLeft1").id));
+            assert_eq!(row("RideLight1").kind, ActionKind::MeleeLight);
+            let heavy = row("RideLeftHeavyCharge");
+            assert_eq!(heavy.kind, ActionKind::MeleeHeavy);
+            assert_eq!(heavy.source, "a023_039100");
+            assert!(heavy.charge.is_some());
+            assert_eq!(heavy.next_light, None);
+            assert_eq!(row("RideLeftHeavy").next_light, None);
+            assert!(kit.action_named("RideLight3").is_none(), "another weapon's");
+            assert!(report.skipped.iter().any(|(name, _)| name == "Ride38900"));
+            // Every other action keeps its id.
+            let (plain, _) = import_kit(&without, Some(CONSTANTS), &options).expect("import");
+            assert_eq!(kit.actions.len(), plain.actions.len() + 6);
             for action in &plain.actions {
                 let same = kit.action_named(&action.name).map(|same| same.id);
                 assert_eq!(same, Some(action.id), "{} keeps its id", action.name);

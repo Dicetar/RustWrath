@@ -51,6 +51,7 @@ mod hud;
 mod input;
 mod ranged;
 mod retarget;
+mod riding;
 mod server;
 mod sfx;
 mod skill;

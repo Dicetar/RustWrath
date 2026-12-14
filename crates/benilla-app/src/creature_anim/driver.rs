@@ -785,8 +785,9 @@ pub(super) fn drive_animations(
             let cur = committed.cur.unwrap_or(0);
             // Deviation: a mounted draw is refused at the setter, because our rider track never
             // replays the reference's per-play force-stow (`0x5fdf80`); the result is the same.
+            // Our own rider in Souls mode fights from the saddle, weapon in hand.
             if req.state != cur
-                && !(mounted && req.state != 0)
+                && !(mounted && req.state != 0 && !(is_self && souls_mode))
                 && !setter_refuses(req.state, fields, classes)
             {
                 debug!(
@@ -1433,10 +1434,12 @@ pub(super) fn drive_animations(
         // would undo a masked stow against the base gait. A mounted unit still drawn (the byte
         // adopt skips the request's mounted refusal) forces once, as our rider track never plays.
         // Each force is a setter call (`0x611cf0`), so its class test applies.
+        // In Souls mode mounting does not stow our own weapons: the rider fights with them.
+        let mount_stows = mounted && !(is_self && souls_mode);
         if played_oneshot.is_some()
             || hold_played.is_some()
             || base_played
-            || (mounted && committed.cur.unwrap_or(0) != 0)
+            || (mount_stows && committed.cur.unwrap_or(0) != 0)
         {
             let cur = committed.cur.unwrap_or(0);
             let anim = played_oneshot
@@ -1444,12 +1447,18 @@ pub(super) fn drive_animations(
                 .or_else(|| drv.active_anim())
                 .unwrap_or(STAND);
             let flags = catalog.map_or(0, |cat| cat.weapon_flags(anim));
-            if let Some(forced) =
-                select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
-            {
+            if let Some(forced) = select::reconcile_sheath(
+                cur,
+                anim,
+                flags,
+                engaged,
+                is_self,
+                sheath_byte,
+                mount_stows,
+            ) {
                 // Souls mode: the player alone sheathes and draws (the toggle key); a played
-                // clip never stows our weapons. Mounting still does.
-                let forced = if is_self && souls_mode && forced == 0 && !mounted {
+                // clip never stows our weapons, nor does mounting.
+                let forced = if is_self && souls_mode && forced == 0 {
                     cur
                 } else {
                     forced

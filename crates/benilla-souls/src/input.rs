@@ -845,6 +845,7 @@ pub(super) fn souls_input(
         if benilla_app::live::var(SPRINT_ARMED, false) {
             benilla_app::live::set_var(SPRINT_ARMED, false);
         }
+        super::riding::set_riding(false);
         return;
     }
     let (keys, mouse, capture, bindings, er) = raw;
@@ -859,13 +860,14 @@ pub(super) fn souls_input(
     let kit_now = current_kit(&kit, &profiles);
     // Dual wielding, the guard bind swings the left hand instead (Elden Ring's left-hand button).
     let dual = kit.dual_wielding();
-    // Mounted, the body rides: no swing, roll, guard, sprint or crouch. A kit action would pose
-    // the rider standing in the saddle, and the server refuses a mounted swing
-    // (`Unit::Attack`).
+    // Mounted, the body rides: no roll, guard or crouch. On the ground it fights from the saddle
+    // with the horseback swings, the shots and the casts ([`super::riding`]); in the air not at all.
     let mounted = critical
         .1
         .me_store()
         .is_some_and(|store| store.0.unit_mount_display_id() != 0);
+    let riding = mounted && !player.in_flight();
+    super::riding::set_riding(riding);
     // Mounted, the sprint is a toggle (`[live]` `sprint_key`, Mouse5; owner, 2026-12-11: "Mouse5
     // must toggle sprint ONLY THEN MOUNTED"); on foot it is the dodge key's hold, and Mouse5 is the
     // left hand's. `[live]` `sprint_hold` keeps the hold mounted too.
@@ -1042,8 +1044,8 @@ pub(super) fn souls_input(
     }
     // A direction change through neutral (or a frame of no keys) keeps the sprint.
     let moving_now = moving || t - souls.last_moving_at < SPRINT_NEUTRAL_GRACE_SECONDS;
-    // The player's own cast ends a sprint too ([`super::catalyst`]).
-    let cast_now = super::catalyst::casting();
+    // The player's own cast ends a sprint too ([`super::catalyst`]); a mount runs on under it.
+    let cast_now = super::catalyst::plants(riding);
     let mut toggled_off = false;
     let sprint_wanted = if sprint_hold {
         // Off the mount the toggle goes down with it.
@@ -1123,7 +1125,10 @@ pub(super) fn souls_input(
     }
     // With the sprint on its own toggle the dodge key has no hold to wait for: it rolls on the
     // press.
-    let dodge_press = if features.sprint && sprint_hold {
+    let dodge_press = if mounted {
+        // Nobody rolls in the saddle: the key is the mount's jump.
+        false
+    } else if features.sprint && sprint_hold {
         dodge_released && souls.dodge_down_at.is_some() && !souls.dodge_sprinted
     } else {
         input.just_pressed(binds.dodge)
@@ -1132,7 +1137,25 @@ pub(super) fn souls_input(
         souls.dodge_down_at = None;
     }
 
-    let running = kit_now.and_then(|kit| running_action(kit, &playback));
+    // Thrown from the saddle, or into it, in the middle of a swing: it ends there. A swing of the
+    // one has no pose and no reach in the other.
+    let mut running = kit_now.and_then(|kit| running_action(kit, &playback));
+    let out_of_place = running.is_some_and(|(_, action, _)| {
+        let on_foot = !action.hits.is_empty() || action.kind == ActionKind::Dodge;
+        match super::riding::side(&action.name) {
+            Some(_) => !riding,
+            None => mounted && on_foot,
+        }
+    });
+    if out_of_place {
+        if let Some(engine) = playback.engine.as_mut() {
+            if let Err(error) = engine.release(now) {
+                warn!("souls: the swing could not end with the ride: {error}");
+            }
+        }
+        running = None;
+        souls.charge = None;
+    }
     // The late-recovery dodge cancel (owner, 2026-12-06). A shot's recovery has a window after
     // the arrow's release (`ranged::dodge_gate`), and a swing's recovery one after its last
     // hit when `dodge_cancel_melee` sets it ([`melee_cancel_open`]; unset, the kit's own
@@ -1307,7 +1330,11 @@ pub(super) fn souls_input(
     // ([`super::catalyst`]), and no kit heavy starts in its place. In a swing, a roll or the last
     // cast, wherever that is, the press is kept until the body may begin it.
     let casts =
-        features.heavy && !mounted && !jumping && !dodge_press && super::catalyst::wants_cast();
+        features.heavy
+            && (!mounted || riding)
+            && !jumping
+            && !dodge_press
+            && super::catalyst::wants_cast();
     let cast_press = casts && input.just_pressed(binds.heavy);
     let cast_begins = {
         let cast = super::cast_action::current();
@@ -1331,8 +1358,48 @@ pub(super) fn souls_input(
         }
         begins && !poor
     };
-    let request = if mounted || went_on {
+    let request = if went_on || (mounted && !riding) {
         None
+    } else if riding {
+        // From the saddle: the casts as on foot, the light swings down the right side, the heavy
+        // down the left (`[live]` `ride_heavy_right` the right), the guard bind or the left hand's
+        // a light down the left. The stance, the bow's own, shoots ([`super::ranged`]).
+        let heavy = features.heavy && input.just_pressed(binds.heavy);
+        let left = input.just_pressed(binds.guard)
+            || (input.just_pressed(binds.left) && !left_on_sprint);
+        let press = if input.just_pressed(binds.light) {
+            Some(super::riding::Press::Light)
+        } else if heavy {
+            Some(super::riding::Press::Heavy {
+                right: config.live_flag("ride_heavy_right", false),
+            })
+        } else {
+            left.then_some(super::riding::Press::Left)
+        };
+        if cast_press || cast_begins {
+            benilla_app::live::set_var(super::catalyst::PRESS, cast_begins);
+            None
+        } else if super::catalyst::casting() || !melee {
+            None
+        } else if let (Some(press), Some(kit)) = (press, kit_now) {
+            let chosen = super::riding::swing(kit, active, press);
+            if chosen.is_none() {
+                info!("souls: the kit has no horseback swings");
+            }
+            let chosen = chosen.map(|id| {
+                if features.charge {
+                    id
+                } else {
+                    uncharged(kit, id).unwrap_or(id)
+                }
+            });
+            if matches!(press, super::riding::Press::Heavy { .. }) {
+                heavy_pressed = chosen;
+            }
+            chosen
+        } else {
+            None
+        }
     } else if let Some(row) = landing {
         kit_now.and_then(|kit| kit_row(kit, row))
     } else if jumping {
@@ -1600,8 +1667,11 @@ pub(super) fn souls_input(
             {
                 info!("souls: {name}");
             }
-            souls.sprinting = false;
-            souls.sprint_ended_at = None;
+            // The mount runs on under a swing.
+            if !riding {
+                souls.sprinting = false;
+                souls.sprint_ended_at = None;
+            }
             // A roll keeps the crouch with `stealth_moves`, for a little more stamina. A swing
             // keeps it too (owner, 2026-12-06: hiding lasts through the wind-up and the swing,
             // and a swing that strikes nothing or is cut short leaves it): standing up here
