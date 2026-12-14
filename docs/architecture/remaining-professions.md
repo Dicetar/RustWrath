@@ -57,6 +57,8 @@ One hand-written recipe per craft does not scale. The client's `Spell.dbc` (reag
 station) and the world DB's `trainer_spell` (rank) already hold every stock recipe; both were read
 for this plan. A script turns them into a Lua data file, and one formula sets difficulty, quality
 and durability from the recipe's rank, with a hand-written override where a recipe needs it.
+The generated file is game data, so only the script and the overrides are committed; the file
+itself is made locally and lives in the server's `lua_scripts` folder.
 
 - **Recipe Book** (phase 2 of `crafting-synthesis.md`): rank brackets, search, favourites, and a
   check mark for pieces made before.
