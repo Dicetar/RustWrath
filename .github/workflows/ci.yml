@@ -92,9 +92,10 @@ jobs:
         timeout-minutes: 3
         run: cargo test ${{ steps.changed.outputs.lib_args }} --lib --no-fail-fast
       # Keep Cargo's default target selection for packages without a library, including test=false.
+      # No `--timings`: a package with no test target builds nothing, and Cargo fails the report.
       - name: binary-test-build
         if: steps.changed.outputs.bin_args != ''
-        run: cargo test ${{ steps.changed.outputs.bin_args }} --no-run --timings
+        run: cargo test ${{ steps.changed.outputs.bin_args }} --no-run
       - name: binary-test
         if: steps.changed.outputs.bin_args != ''
         timeout-minutes: 3
