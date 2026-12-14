@@ -68,6 +68,8 @@ Server -> client
                                 the stamina bar flashes
   LOAD <score> <percent> <tier> the equip load (RWSouls.equip_load): the older roll score, the
                                 share of capacity carried and light|medium|heavy|overloaded
+  MOUNT <health> <max>          the ridden mount's own health (RUSTWRATH_SOULS.ride); 0 0 when
+                                there is none any more
   POISEBREAK                    the server's poise buffer broke
   SKILL <id> OK <cooldown ms>   a SKILL_START was accepted: mana spent, cooldown started
   SKILL <id> NO <mana|cooldown|weapon|busy>   refused (with a notification line); nothing spent
@@ -134,6 +136,16 @@ K.EMOTE_STATE_NONE = 0
 K.EMOTE_STATE_STUN = 64
 
 K.TICK_MS = 100
+-- Fighting from the saddle (docs/superpowers/specs/2026-12-14-mounted-combat-design.md). ESTIMATE,
+-- all of them.
+K.RIDE_SPRINT_DAMAGE = 1.3      -- a swing that lands at a mounted sprint
+K.RIDE_SPRINT_STANCE = 1.5      -- and the stance it wears down
+K.MOUNT_HEALTH_SHARE = 0.5      -- the mount's health, of the rider's most
+K.MOUNT_QUIET_MS = 8000         -- unhurt this long, it recovers...
+K.MOUNT_RECOVERY = 0.1          -- ...this share of its health a second
+K.MOUNT_SEND_MS = 500           -- a recovering mount's health goes out this often
+K.THROWN_SPELL = 5164           -- stock "Knockdown": a stun and its animation, nothing else
+K.THROWN_MS = 2000
 K.SPRINT_RATE = 1.4             -- ESTIMATE: ER's sprint over its run
 K.CROUCH_RATE = 0.5             -- ESTIMATE: ER's crouch walk over its run
 K.STEALTH_SPRINT_RATE = 1.0     -- a crouched sprint (the client's stealth_moves) is no faster than a run
@@ -1795,8 +1807,9 @@ function RUSTWRATH_SOULS.strike_spell.deliver(player, unit, damage, procs, off)
         -- training dummy) is given it back in on_damage_dealt.
         local landing = { key = key(unit:GetGUID()), landed = false, damage = damage }
         S.delivering = landing
+        -- Triggered from the saddle: the core refuses a rider any other cast.
         local ok, err = pcall(function()
-            player:CastCustomSpell(unit, spell, false, damage)
+            player:CastCustomSpell(unit, spell, player:IsMounted() == true, damage)
         end)
         RUSTWRATH_SOULS.strike_spell.delivering = nil
         if landing.landed then
@@ -1905,6 +1918,7 @@ end
 --   native     a main-hand swing through the S01 `SoulsMeleeHit`; refused, it lands the old way
 --   share      this unit's cleave share
 --   stance_mv  the motion value the stance damage scales with
+--   charge     the stance damage's bonus for a swing at a mounted sprint, or nil
 --   riposte    the hit is a riposte (stance damage x K.RIPOSTE_MULTIPLIER); it takes the
 --              creature's riposte window, which closes here, before anything is dealt
 --   note       the trace line's head (on_hit's roll breakdown), or nil
@@ -2010,7 +2024,7 @@ local function land_attack(player, state, unit, attack, opts)
         end
     end
     if m then
-        local cost = K.STANCE_PER_MOTION * stance_mv * cleave
+        local cost = K.STANCE_PER_MOTION * stance_mv * cleave * (opts.charge or 1)
             * (opts.riposte and K.RIPOSTE_MULTIPLIER or 1) * (skill and skill.stance or 1) * ash_parry
         if buff and (stance_mv > 1 or skill) then
             cost = cost * (1 + (tonumber(buff.stance_pct) or 0) / 100)
@@ -2145,6 +2159,8 @@ local function on_hit(player, state, fields)
     -- Elden Ring's per-hit damage on top: the grip, a counter hit on a creature mid-windup, a
     -- riposte, then the victim's armour through the defense curve (heavy hits lose less of it).
     local roll = bash and shield_roll(player) or weapon_roll(player, off)
+    -- Speed matters from the saddle: at a sprint the mount's weight is behind the blow.
+    local charge = state.sprint and player:IsMounted() == true
     local dealt, critical, native_dealt, heal_pct = 0, false, 0, 0
     local hidden = state.hidden
     for i, unit in ipairs(units) do
@@ -2158,7 +2174,7 @@ local function on_hit(player, state, fields)
             base = roll * strike.pct + strike.flat
         end
         local attack = base * mv * grip * counter * (riposte and K.RIPOSTE_MULTIPLIER or 1)
-            * (sneak and K.SNEAK_MULTIPLIER or 1)
+            * (sneak and K.SNEAK_MULTIPLIER or 1) * (charge and K.RIDE_SPRINT_DAMAGE or 1)
         if riposte then
             attack = attack * (1 + RUSTWRATH_SOULS.bonus(player, "riposte_damage") / 100)
         end
@@ -2172,12 +2188,13 @@ local function on_hit(player, state, fields)
         local note = K.TRACE and string.format("hit %s%s: roll %.1f%s x mv %.2f x grip %.2f x counter %.2f%s = %.1f",
             key(unit:GetGUID()), off and " (off hand)" or (bash and " (shield bash)" or ""), roll,
             base ~= roll and string.format(" -> %.1f strike", base) or "", mv, grip,
-            counter, riposte and " x riposte" or "", attack) or nil
+            counter, (riposte and " x riposte" or "") .. (charge and " x charge" or ""), attack) or nil
         -- A swing a queued strike rode already procced through the strike's own cast, and a
         -- shield bash is no weapon swing: both land raw, with no weapon procs.
         local landed_damage, crit, landed_native, healed = land_attack(player, state, unit, attack, {
             off = off, bash = bash, procs = not native and not strike and not bash, native = native,
             share = share[i], stance_mv = mv, riposte = riposte, note = note,
+            charge = charge and K.RIDE_SPRINT_STANCE or nil,
         })
         dealt = dealt + landed_damage
         native_dealt = native_dealt + landed_native
@@ -2533,7 +2550,7 @@ local function land_shot(player, state, shot)
     if S.shot_ready and not player:IsCasting() then
         S.delivering = landing
         local ok, err = pcall(function()
-            player:CastCustomSpell(unit, S.shot_spell, false, damage)
+            player:CastCustomSpell(unit, S.shot_spell, player:IsMounted() == true, damage)
         end)
         RUSTWRATH_SOULS.strike_spell.delivering = nil
         if not landing.landed then
@@ -2548,7 +2565,7 @@ local function land_shot(player, state, shot)
     unhide(player, state, true)
 end
 
--- Whether `player` may loose a shot now: on foot, a bow, gun, thrown weapon or crossbow in the
+-- Whether `player` may loose a shot now: not in the air on a flyer, a bow, gun, thrown weapon or crossbow in the
 -- ranged slot, and K.SHOT_PACE of the weapon's attack time since the last shot. Returns the
 -- time when they may, else nil (the refusal is traced).
 local function may_shoot(player, state)
@@ -2556,8 +2573,8 @@ local function may_shoot(player, state)
         trace("shot refused: dead")
         return nil
     end
-    if player:IsMounted() then
-        trace("shot refused: mounted")
+    if player:IsMounted() and player:IsFlying() then
+        trace("shot refused: flying")
         return nil
     end
     local weapon = player:GetEquippedItemBySlot(K.SLOT_RANGED)
@@ -3437,6 +3454,69 @@ local function adopt(creature, now)
     trace("adopted %s (entry %d, level %d, stance %d)", ck, creature:GetEntry(), creature:GetLevel(), stance)
 end
 
+-- The ridden mount's health. The core has none (a mount is a look and a speed on its rider), so it
+-- is kept here: a share of the rider's most, worn by whatever the rider loses (seen each tick, so a
+-- blow, a spell and a fall alike), back after a quiet while. Empty, the mount throws its rider, who
+-- lies down for K.THROWN_MS. In the air and on a taxi it takes nothing: nobody is thrown out of the
+-- sky. state.ride = { hp, max, seen (the rider's health last tick), hurt_at, sent, sent_at }.
+RUSTWRATH_SOULS.ride = {}
+
+function RUSTWRATH_SOULS.ride.send(player, ride, now)
+    local text = string.format("MOUNT\t%d\t%d", math.ceil(ride.hp), ride.max)
+    if text ~= ride.sent then
+        ride.sent, ride.sent_at = text, now
+        send(player, text)
+    end
+end
+
+function RUSTWRATH_SOULS.ride.throw(player)
+    trace("the mount throws %s", key(player:GetGUID()))
+    player:Dismount()
+    local aura = player:AddAura(K.THROWN_SPELL, player)
+    if aura then
+        aura:SetDuration(K.THROWN_MS)
+    else
+        trace("no knockdown for the thrown: spell %d gave no aura", K.THROWN_SPELL)
+    end
+end
+
+function RUSTWRATH_SOULS.ride.tick(player, state, now)
+    local ride = state.ride
+    local rides = player:IsMounted() and player:IsAlive() and not player:IsTaxi()
+    if not rides then
+        if ride then
+            state.ride = nil
+            send(player, "MOUNT\t0\t0")
+        end
+        return
+    end
+    local health = player:GetHealth() or 0
+    if not ride then
+        local max = math.max(1, math.floor((player:GetMaxHealth() or 1) * K.MOUNT_HEALTH_SHARE))
+        ride = { hp = max, max = max, seen = health, hurt_at = 0 }
+        state.ride = ride
+    end
+    local lost = ride.seen - health
+    ride.seen = health
+    if lost > 0 and not player:IsFlying() then
+        ride.hp = math.max(0, ride.hp - lost)
+        ride.hurt_at = now
+        RUSTWRATH_SOULS.ride.send(player, ride, now)
+        if ride.hp <= 0 then
+            state.ride = nil
+            send(player, "MOUNT\t0\t0")
+            RUSTWRATH_SOULS.ride.throw(player)
+        end
+        return
+    end
+    if ride.hp < ride.max and now - ride.hurt_at >= K.MOUNT_QUIET_MS then
+        ride.hp = math.min(ride.max, ride.hp + ride.max * K.MOUNT_RECOVERY * K.TICK_MS / 1000)
+    end
+    if not ride.sent or ride.hp >= ride.max or now - ride.sent_at >= K.MOUNT_SEND_MS then
+        RUSTWRATH_SOULS.ride.send(player, ride, now)
+    end
+end
+
 local function tick()
     local now = now_ms()
     RUSTWRATH_SOULS.prune_mods(now)
@@ -3456,6 +3536,10 @@ local function tick()
             RWSouls.keep_overload(player, state)
             stealth_tick(player, state, now)
             RWSouls.refresh_stamina(player)
+            local ok, err = pcall(RUSTWRATH_SOULS.ride.tick, player, state, now)
+            if not ok then
+                trace("the mount's health failed: %s", tostring(err))
+            end
         end
         if player and souls[k] and player:IsInCombat() then
             -- Hostile and neutral alike (0): a neutral creature fights back once struck.
