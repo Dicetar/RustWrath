@@ -360,6 +360,9 @@ pub fn decoder_family(opcode: u16) -> DecoderFamily {
         | SMSG_CALENDAR_COMMAND_RESULT
         | SMSG_UPDATE_COMBO_POINTS
         | SMSG_INSTANCE_DIFFICULTY
+        | SMSG_FEATURE_SYSTEM_STATUS
+        | SMSG_SEND_UNLEARN_SPELLS
+        | SMSG_LEARNED_DANCE_MOVES
         | MSG_SET_DUNGEON_DIFFICULTY_SERVER
         | MSG_SET_RAID_DIFFICULTY_SERVER
         | SMSG_TOTEM_CREATED
@@ -1739,6 +1742,89 @@ pub fn move_time_skipped(guid: u64, lag_ms: u32) -> Vec<u8> {
     let mut p = pack_guid(guid);
     p.extend_from_slice(&lag_ms.to_le_bytes());
     p
+}
+
+#[allow(clippy::too_many_arguments)]
+fn client_movement_packet(
+    guid: u64,
+    flags: u32,
+    time_ms: u32,
+    pos: [f32; 3],
+    orientation: f32,
+    pitch: f32,
+    fall_time: u32,
+    jump: Option<(f32, f32, f32, f32)>,
+    transport: Option<(u64, [f32; 3], f32, u32)>,
+) -> Vec<u8> {
+    let mut p = pack_guid(guid);
+    write_movement_info(
+        &mut p,
+        flags,
+        time_ms,
+        pos,
+        orientation,
+        pitch,
+        fall_time,
+        jump,
+        transport,
+    );
+    p
+}
+
+/// `CMSG_MOVE_FALL_RESET` (`MovementHandler.cpp:344` `HandleMovementOpcodes`; client
+/// `Unit_C.cpp:2357`): `packed_guid, MovementInfo`. The server applies the pose and returns
+/// without rebroadcasting the packet.
+#[allow(clippy::too_many_arguments)]
+pub fn move_fall_reset(
+    guid: u64,
+    flags: u32,
+    time_ms: u32,
+    pos: [f32; 3],
+    orientation: f32,
+    pitch: f32,
+    fall_time: u32,
+    jump: Option<(f32, f32, f32, f32)>,
+    transport: Option<(u64, [f32; 3], f32, u32)>,
+) -> Vec<u8> {
+    client_movement_packet(
+        guid,
+        flags,
+        time_ms,
+        pos,
+        orientation,
+        pitch,
+        fall_time,
+        jump,
+        transport,
+    )
+}
+
+/// `CMSG_MOVE_CHNG_TRANSPORT` (`MovementHandler.cpp:344` `HandleMovementOpcodes`):
+/// `packed_guid, MovementInfo`. Like `CMSG_MOVE_FALL_RESET`, the server applies the pose and
+/// returns without rebroadcasting.
+#[allow(clippy::too_many_arguments)]
+pub fn move_chng_transport(
+    guid: u64,
+    flags: u32,
+    time_ms: u32,
+    pos: [f32; 3],
+    orientation: f32,
+    pitch: f32,
+    fall_time: u32,
+    jump: Option<(f32, f32, f32, f32)>,
+    transport: Option<(u64, [f32; 3], f32, u32)>,
+) -> Vec<u8> {
+    client_movement_packet(
+        guid,
+        flags,
+        time_ms,
+        pos,
+        orientation,
+        pitch,
+        fall_time,
+        jump,
+        transport,
+    )
 }
 
 /// WMC1 v3 (`MulticlassProtocol.h`): 4-byte magic `"WMC1"`, version `3`, 28-byte request on
@@ -3162,6 +3248,12 @@ pub enum ServerEvent {
     ComboPoints(wrath_systems::ComboPointsUpdate),
     /// `SMSG_INSTANCE_DIFFICULTY` (`0x33B`): the instance's difficulty and the dynamic one.
     InstanceDifficulty(wrath_systems::InstanceDifficulty),
+    /// `SMSG_FEATURE_SYSTEM_STATUS` (`0x3C9`): complaint and voice-chat status bytes.
+    FeatureSystemStatus(wrath_systems::FeatureSystemStatus),
+    /// `SMSG_SEND_UNLEARN_SPELLS` (`0x41E`): spell ids the client should forget.
+    SendUnlearnSpells(Vec<u32>),
+    /// `SMSG_LEARNED_DANCE_MOVES` (`0x455`): learned dance-move lock mask.
+    LearnedDanceMoves(u64),
     /// The server's `MSG_SET_DUNGEON_DIFFICULTY` (`0x329`): a dungeon difficulty and which cells.
     DungeonDifficultySet(wrath_systems::DifficultySet),
     /// The server's `MSG_SET_RAID_DIFFICULTY` (`0x4EB`), shaped as the dungeon one.
@@ -3886,6 +3978,15 @@ pub fn parse(opcode: u16, body: &[u8]) -> Option<Result<ServerEvent>> {
         }
         SMSG_INSTANCE_DIFFICULTY => {
             wrath_systems::read_instance_difficulty(body).map(ServerEvent::InstanceDifficulty)
+        }
+        SMSG_FEATURE_SYSTEM_STATUS => {
+            wrath_systems::read_feature_system_status(body).map(ServerEvent::FeatureSystemStatus)
+        }
+        SMSG_SEND_UNLEARN_SPELLS => {
+            wrath_systems::read_send_unlearn_spells(body).map(ServerEvent::SendUnlearnSpells)
+        }
+        SMSG_LEARNED_DANCE_MOVES => {
+            wrath_systems::read_learned_dance_moves(body).map(ServerEvent::LearnedDanceMoves)
         }
         MSG_SET_DUNGEON_DIFFICULTY_SERVER => {
             wrath_systems::read_difficulty_set(body).map(ServerEvent::DungeonDifficultySet)
@@ -8396,6 +8497,89 @@ mod tests {
                 allow_move: false
             }
         );
+    }
+
+    /// Ticket 04 pass 2: the remaining login-burst decoders are wired through `parse` and
+    /// classified under the Wrath systems family.
+    #[test]
+    fn pass2_login_burst_decoders_dispatch_through_parse() {
+        use crate::opcode::*;
+        assert_eq!(
+            parse(SMSG_FEATURE_SYSTEM_STATUS, &[2, 0]).unwrap().unwrap(),
+            ServerEvent::FeatureSystemStatus(wrath_systems::FeatureSystemStatus {
+                complaints_status: 2,
+                voice_chat_status: 0,
+            })
+        );
+        let mut spells = 1u32.to_le_bytes().to_vec();
+        spells.extend_from_slice(&133u32.to_le_bytes());
+        assert_eq!(
+            parse(SMSG_SEND_UNLEARN_SPELLS, &spells).unwrap().unwrap(),
+            ServerEvent::SendUnlearnSpells(vec![133])
+        );
+        assert_eq!(
+            parse(SMSG_LEARNED_DANCE_MOVES, &5u64.to_le_bytes())
+                .unwrap()
+                .unwrap(),
+            ServerEvent::LearnedDanceMoves(5)
+        );
+        assert_eq!(
+            decoder_family(SMSG_FEATURE_SYSTEM_STATUS),
+            DecoderFamily::WrathSystems
+        );
+        assert_eq!(
+            decoder_family(SMSG_SEND_UNLEARN_SPELLS),
+            DecoderFamily::WrathSystems
+        );
+        assert_eq!(
+            decoder_family(SMSG_LEARNED_DANCE_MOVES),
+            DecoderFamily::WrathSystems
+        );
+    }
+
+    /// Ticket 04 pass 2: `CMSG_MOVE_FALL_RESET` and `CMSG_MOVE_CHNG_TRANSPORT` are
+    /// `packed_guid, MovementInfo` (`HandleMovementOpcodes`); the transport tail keeps its
+    /// seat byte and fall time at the writer's offsets.
+    #[test]
+    fn fall_reset_and_transport_change_match_the_movement_layout() {
+        use crate::opcode::*;
+        let reset = move_fall_reset(7, 0, 1234, [1.0, 2.0, 3.0], 0.5, 0.0, 250, None, None);
+        assert_eq!(&reset[..2], &[0x01, 0x07]);
+        assert_eq!(u32::from_le_bytes(reset[2..6].try_into().unwrap()), 0);
+        assert_eq!(u16::from_le_bytes(reset[6..8].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(reset[8..12].try_into().unwrap()), 1234);
+        assert_eq!(f32::from_le_bytes(reset[12..16].try_into().unwrap()), 1.0);
+        assert_eq!(f32::from_le_bytes(reset[16..20].try_into().unwrap()), 2.0);
+        assert_eq!(f32::from_le_bytes(reset[20..24].try_into().unwrap()), 3.0);
+        assert_eq!(f32::from_le_bytes(reset[24..28].try_into().unwrap()), 0.5);
+        assert_eq!(u32::from_le_bytes(reset[28..32].try_into().unwrap()), 250);
+        assert_eq!(reset.len(), 32);
+
+        let moved = move_chng_transport(
+            7,
+            0x0000_0200,
+            1234,
+            [1.0, 2.0, 3.0],
+            0.5,
+            0.0,
+            0,
+            None,
+            Some((0x42, [4.0, 5.0, 6.0], 0.25, 77)),
+        );
+        assert_eq!(
+            u32::from_le_bytes(moved[2..6].try_into().unwrap()),
+            0x0000_0200
+        );
+        assert_eq!(&moved[28..30], &[0x01, 0x42]);
+        assert_eq!(f32::from_le_bytes(moved[30..34].try_into().unwrap()), 4.0);
+        assert_eq!(f32::from_le_bytes(moved[42..46].try_into().unwrap()), 0.25);
+        assert_eq!(u32::from_le_bytes(moved[46..50].try_into().unwrap()), 77);
+        assert_eq!(moved[50], 0xFF);
+        assert_eq!(u32::from_le_bytes(moved[51..55].try_into().unwrap()), 0);
+        assert_eq!(moved.len(), 55);
+
+        assert_eq!(CMSG_MOVE_FALL_RESET, 0x2CA);
+        assert_eq!(CMSG_MOVE_CHNG_TRANSPORT, 0x38D);
     }
 
     #[test]

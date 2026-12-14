@@ -7887,9 +7887,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::ThreatRemove(_)
         | WrathGameplayEvent::ThreatClear { .. } => Vec::new(),
         // Decoded, but no app owner consumes these yet: arena team, boss frames, realm firsts,
-        // and the barber shop. The calendar detail and alerts translate to no `SessionEvent`
-        // either: their owner is `WrathCalendarDetail`, and they reach the UI through
-        // `WrathFeedEvent::CalendarUpdate`.
+        // the barber shop, and the pass-2 login-burst feature/dance/unlearn notices. The calendar
+        // detail and alerts translate to no `SessionEvent` either: their owner is
+        // `WrathCalendarDetail`, and they reach the UI through `WrathFeedEvent::CalendarUpdate`.
         WrathGameplayEvent::ArenaTeamQueryResponse(_)
         | WrathGameplayEvent::ArenaTeamRoster(_)
         | WrathGameplayEvent::ArenaTeamStats(_)
@@ -7908,6 +7908,9 @@ fn translate_gameplay(
         | WrathGameplayEvent::CalendarNumPending { .. }
         | WrathGameplayEvent::CalendarMassInvite(_)
         | WrathGameplayEvent::CalendarClearPendingAction
+        | WrathGameplayEvent::FeatureSystemStatus(_)
+        | WrathGameplayEvent::SendUnlearnSpells(_)
+        | WrathGameplayEvent::LearnedDanceMoves(_)
         => Vec::new(),
         WrathGameplayEvent::MirrorTimerStart {
             kind,

@@ -98,10 +98,21 @@ Implication for Project B extension allocation: any new fork opcode must avoid 0
 - [x] addon-message channel handling (LANG_ADDON): an inbound `CMSG_MESSAGECHAT` with language
   `0xFFFFFFFF` fires `CHAT_MSG_ADDON` (`crates/benilla-app/src/ui_chat/net.rs`,
   `crates/benilla-ui/src/script/addon_message.rs`); the receiver round-trip is owner-run.
-- [ ] Decoders/fixtures for SMSG_FEATURE_SYSTEM_STATUS, SMSG_SEND_UNLEARN_SPELLS,
-  SMSG_LEARNED_DANCE_MOVES, CMSG_MOVE_FALL_RESET and CMSG_MOVE_CHNG_TRANSPORT. None is needed for
-  the route (an undecoded login-burst message is ignored), but capture them before claiming the
-  family.
+
+**2026-12-14.** The remaining pass-2 decoders and fixtures are in source; the compile probe and
+captures stay owner-run. None of these messages is required by the route, and the client does not
+send the two movement opcodes yet, so they are codec coverage without a route consumer.
+
+- [x] Decoders/fixtures for SMSG_FEATURE_SYSTEM_STATUS, SMSG_SEND_UNLEARN_SPELLS,
+  SMSG_LEARNED_DANCE_MOVES, CMSG_MOVE_FALL_RESET and CMSG_MOVE_CHNG_TRANSPORT:
+  `read_feature_system_status`, `read_send_unlearn_spells` and `read_learned_dance_moves`
+  in `crates/benilla-protocol-wrath/src/gameplay/wrath_systems.rs` (wired through `parse` and
+  `decoder_family`), `move_fall_reset` and `move_chng_transport` in
+  `crates/benilla-protocol-wrath/src/gameplay.rs`, and the fixtures
+  `login_burst_status_unlearn_and_dance_decode_their_bodies`,
+  `pass2_login_burst_decoders_dispatch_through_parse` and
+  `fall_reset_and_transport_change_match_the_movement_layout`. The three SMSG events are
+  decoded but have no app consumer yet (ignored in `translate_gameplay`).
 - [ ] Full AfterAddToMap send list (conditional messages) once captures exist.
 - [ ] Owner-run compile probe of `wow_world_messages` 0.3 for the messages with no local decoder,
   and a live capture for the movement acks (`CMSG_MOVE_TIME_SKIPPED`,

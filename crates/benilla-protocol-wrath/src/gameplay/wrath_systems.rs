@@ -1686,6 +1686,52 @@ pub fn read_instance_difficulty(body: &[u8]) -> Result<InstanceDifficulty> {
     Ok(update)
 }
 
+/// `SMSG_FEATURE_SYSTEM_STATUS` (`0x3C9`, `CharacterHandler.cpp:818` / `:1140`; client
+/// `Player_C.cpp:9771` `Packet_Group_9`): `u8 complaints_status, u8 voice_chat_status`.
+/// AzerothCore sends `2` (complaint enabled with auto-ignore) and `0` (voice chat disabled).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeatureSystemStatus {
+    pub complaints_status: u8,
+    pub voice_chat_status: u8,
+}
+
+pub fn read_feature_system_status(body: &[u8]) -> Result<FeatureSystemStatus> {
+    let mut r = Reader::new(body);
+    let status = FeatureSystemStatus {
+        complaints_status: r.u8()?,
+        voice_chat_status: r.u8()?,
+    };
+    finish(&r)?;
+    Ok(status)
+}
+
+/// `SMSG_SEND_UNLEARN_SPELLS` (`0x41E`, `Player.cpp:11693`; client `Player_C.cpp:5773`
+/// `Packet_SMSG_SEND_UNLEARN_SPELLS`): `u32 count, u32 spell_id[count]`. AzerothCore's initial
+/// login burst sends `count = 0`.
+pub fn read_send_unlearn_spells(body: &[u8]) -> Result<Vec<u32>> {
+    let mut r = Reader::new(body);
+    let count = r.u32()? as usize;
+    if count > r.remaining() / 4 {
+        return Err(DecodeError::invalid_count("unlearn spell count exceeds packet").into());
+    }
+    let mut spells = Vec::with_capacity(count);
+    for _ in 0..count {
+        spells.push(r.u32()?);
+    }
+    finish(&r)?;
+    Ok(spells)
+}
+
+/// `SMSG_LEARNED_DANCE_MOVES` (`0x455`, `CharacterHandler.cpp:856` / `:1156`; client
+/// `DanceStudio.cpp:112` `Packet_SMSG_LEARNED_DANCE_MOVES`): one `u64` lock mask.
+/// AzerothCore writes two `u32` zero words, the little-endian form of the same mask.
+pub fn read_learned_dance_moves(body: &[u8]) -> Result<u64> {
+    let mut r = Reader::new(body);
+    let mask = r.u64()?;
+    finish(&r)?;
+    Ok(mask)
+}
+
 /// The server's `MSG_SET_DUNGEON_DIFFICULTY` (`0x329`) and `MSG_SET_RAID_DIFFICULTY` (`0x4EB`)
 /// (`WorldPackets::Instance::SetDungeonDifficulty::Write` / `SetRaidDifficulty::Write`,
 /// `InstancePackets.cpp:35`, `:56`; client `GameUI.cpp:6671`, `:6796`): `u32 difficulty,
@@ -3163,5 +3209,38 @@ mod tests {
             }
         );
         assert!(read_instance_difficulty(&body[..7]).is_err());
+    }
+
+    /// Ticket 04 pass 2 fixtures: the remaining login-burst messages decode their exact
+    /// AzerothCore bodies and refuse short, oversized or trailing frames.
+    #[test]
+    fn login_burst_status_unlearn_and_dance_decode_their_bodies() {
+        let status = [2u8, 0];
+        assert_eq!(
+            read_feature_system_status(&status).unwrap(),
+            FeatureSystemStatus {
+                complaints_status: 2,
+                voice_chat_status: 0,
+            }
+        );
+        assert!(read_feature_system_status(&status[..1]).is_err());
+        assert!(read_feature_system_status(&[2, 0, 0]).is_err());
+
+        assert!(read_send_unlearn_spells(&u32b(0)).unwrap().is_empty());
+        let mut spells = u32b(2);
+        spells.extend(u32b(133));
+        spells.extend(u32b(116));
+        assert_eq!(read_send_unlearn_spells(&spells).unwrap(), vec![133, 116]);
+        assert!(read_send_unlearn_spells(&u32b(2)).is_err());
+        assert!(read_send_unlearn_spells(&spells[..11]).is_err());
+        assert!(read_send_unlearn_spells(&u32b(u32::MAX)).is_err());
+        let mut trailing = spells.clone();
+        trailing.push(0);
+        assert!(read_send_unlearn_spells(&trailing).is_err());
+
+        let mask = 0x0100_0000_0000_0002u64;
+        assert_eq!(read_learned_dance_moves(&mask.to_le_bytes()).unwrap(), mask);
+        assert!(read_learned_dance_moves(&[0u8; 7]).is_err());
+        assert!(read_learned_dance_moves(&[0u8; 9]).is_err());
     }
 }
