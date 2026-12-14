@@ -186,47 +186,33 @@ where
     if open_tab() == Some(Tab::Charms) {
         return result;
     }
-    result.sort_by(|a, b| {
-        let slot = |cell: &BagSlot| {
-            bags.get(&cell.bag)
-                .and_then(|bag| bag.slots.get(&cell.slot))
-        };
-        let ai = slot(a).and_then(&template);
-        let bi = slot(b).and_then(&template);
-        let empty = ai.is_none().cmp(&bi.is_none());
-        if empty != std::cmp::Ordering::Equal {
-            return empty;
-        }
-        let primary = match sort {
-            SortMode::Slot => std::cmp::Ordering::Equal,
-            SortMode::Price => bi
-                .as_ref()
-                .map_or(0, |v| v.sell_price)
-                .cmp(&ai.as_ref().map_or(0, |v| v.sell_price)),
-            SortMode::Name => ai
-                .as_ref()
-                .map_or("", |v| v.name.as_str())
-                .cmp(bi.as_ref().map_or("", |v| v.name.as_str())),
-            SortMode::Weight => bi
-                .as_ref()
-                .map_or(0_u64, |v| {
-                    u64::from(slot(b).map_or(0, |s| s.count)) * u64::from(v.item_level)
-                })
-                .cmp(&ai.as_ref().map_or(0_u64, |v| {
-                    u64::from(slot(a).map_or(0, |s| s.count)) * u64::from(v.item_level)
-                })),
-            SortMode::Category => (
-                ai.as_ref().map_or(u32::MAX, |v| v.class),
-                ai.as_ref().map_or(u32::MAX, |v| v.subclass),
-            )
-                .cmp(&(
-                    bi.as_ref().map_or(u32::MAX, |v| v.class),
-                    bi.as_ref().map_or(u32::MAX, |v| v.subclass),
-                )),
+    // Each slot is read once: the window asks for this order up to three times a frame, and a
+    // comparison that read its templates copied both names every time.
+    let mut keyed: Vec<(BagSlot, u32, Option<SortData>)> = result
+        .drain(..)
+        .map(|cell| {
+            let slot = bags
+                .get(&cell.bag)
+                .and_then(|bag| bag.slots.get(&cell.slot));
+            (cell, slot.map_or(0, |s| s.count), slot.and_then(&template))
+        })
+        .collect();
+    let weight = |count: u32, v: &SortData| u64::from(count) * u64::from(v.item_level);
+    keyed.sort_by(|(a, a_count, ai), (b, b_count, bi)| {
+        let primary = match (ai, bi) {
+            (Some(x), Some(y)) => match sort {
+                SortMode::Slot => std::cmp::Ordering::Equal,
+                SortMode::Price => y.sell_price.cmp(&x.sell_price),
+                SortMode::Name => x.name.cmp(&y.name),
+                SortMode::Weight => weight(*b_count, y).cmp(&weight(*a_count, x)),
+                SortMode::Category => (x.class, x.subclass).cmp(&(y.class, y.subclass)),
+            },
+            // Empty slots, and items not known yet, go last.
+            _ => ai.is_none().cmp(&bi.is_none()),
         };
         primary.then_with(|| (a.bag, a.slot).cmp(&(b.bag, b.slot)))
     });
-    result
+    keyed.into_iter().map(|(cell, ..)| cell).collect()
 }
 
 fn template_data(items: &Items, slot: &ContainerSlot) -> Option<SortData> {
