@@ -147,6 +147,11 @@ assert(#TIMERS == 1, "shot from the saddle: " .. tostring(LOG[#LOG]))
 TIMERS[1].fn()
 assert(#CASTS == 5 and CASTS[5].triggered and #RAW == 0, "it lands as the shot spell")
 TIMERS = {}
+-- Not from a flight master's taxi.
+W.taxi = true
+msg("SHOT\t777\t1000\t0\t1")
+assert(#TIMERS == 0, "no shot from a taxi")
+W.taxi = false
 RUSTWRATH_SOULS.spend_stance = spend
 W.fight = false
 
@@ -157,6 +162,11 @@ assert(hp == 500 and max == 500, "a fresh mount: " .. tostring(hp))
 W.hp = 800
 tick()
 assert(mount_line() == 300, "what the rider loses the mount loses: " .. tostring(mount_line()))
+-- Souls mode off and on again in the fight mends nothing.
+msg("MODE\t0")
+msg("MODE\t1\t1")
+tick()
+assert(mount_line() == 300, "off and on: " .. tostring(mount_line()))
 W.hp = 1000 -- healed: the mount is not
 tick(5)
 assert(mount_line() == 300, "a heal is the rider's")

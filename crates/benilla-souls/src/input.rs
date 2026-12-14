@@ -50,6 +50,8 @@ const SPRINT_NEUTRAL_GRACE_SECONDS: f32 = 0.2;
 /// held, so stopping only pauses it; a second press, a cast, running out of stamina or leaving
 /// the mode puts it down.
 const SPRINT_ARMED: &str = "souls.sprint_armed";
+/// `UNIT_FIELD_FLAGS`: carried by a flight master's taxi.
+const UNIT_FLAG_TAXI: u32 = 0x0010_0000;
 /// A light or heavy press this long after the sprint ends (Space let go to click) is still the
 /// running attack, so it does not need both held at once.
 const RUN_ATTACK_GRACE_SECONDS: f32 = 0.3;
@@ -862,11 +864,10 @@ pub(super) fn souls_input(
     let dual = kit.dual_wielding();
     // Mounted, the body rides: no roll, guard or crouch. On the ground it fights from the saddle
     // with the horseback swings, the shots and the casts ([`super::riding`]); in the air not at all.
-    let mounted = critical
-        .1
-        .me_store()
-        .is_some_and(|store| store.0.unit_mount_display_id() != 0);
-    let riding = mounted && !player.in_flight();
+    let me_store = critical.1.me_store();
+    let mounted = me_store.is_some_and(|store| store.0.unit_mount_display_id() != 0);
+    let taxi = me_store.is_some_and(|store| store.0.unit_flags() & UNIT_FLAG_TAXI != 0);
+    let riding = mounted && !taxi && !player.in_flight();
     super::riding::set_riding(riding);
     // Mounted, the sprint is a toggle (`[live]` `sprint_key`, Mouse5; owner, 2026-12-11: "Mouse5
     // must toggle sprint ONLY THEN MOUNTED"); on foot it is the dodge key's hold, and Mouse5 is the

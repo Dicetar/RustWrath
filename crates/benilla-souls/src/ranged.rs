@@ -1548,7 +1548,9 @@ pub(super) fn ranged_stance(
         let offered = super::bow_art::art_of(wielded.ranged, delay_ms);
         super::bow_art::offer(offered);
         let skill_key = config.live_key("skill", super::config::SKILL_KEY);
-        let skill_press = offered != 0 && input.key_just_pressed(skill_key);
+        // The server looses no Art from the saddle.
+        let skill_press =
+            offered != 0 && !super::riding::riding() && input.key_just_pressed(skill_key);
         // A bow with Elden Ring's clips in the bake shows those.
         let er_bow = (wielded.ranged == Some((ITEM_CLASS_WEAPON, BOW))
             && config.features.retarget

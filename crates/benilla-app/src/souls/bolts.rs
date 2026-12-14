@@ -1079,6 +1079,8 @@ pub enum CastRefusal {
     OutOfRange,
     /// A ground spell with no place on the ground in sight.
     NoGround,
+    /// One of the server's own casts, which it takes from nobody in the saddle.
+    Mounted,
 }
 
 /// Show `why` as the stock client shows a refused cast: the red error line and its sound.
@@ -1088,6 +1090,7 @@ pub fn show_cast_refusal(commands: &mut Commands, why: CastRefusal) {
         CastRefusal::NoPower(power_type) => crate::ui_action::no_power_key(power_type),
         CastRefusal::OutOfRange => "SPELL_FAILED_OUT_OF_RANGE",
         CastRefusal::NoGround => "SPELL_FAILED_LINE_OF_SIGHT",
+        CastRefusal::Mounted => "SPELL_FAILED_NOT_MOUNTED",
     };
     commands.queue(move |world: &mut World| {
         if let Some(errors) = world.get_resource::<crate::ui_action::UiErrorKeys>() {

@@ -33,5 +33,11 @@ casts, and a mount that can be lost. Design: `docs/superpowers/specs/2026-12-14-
 
 ## Known limits
 
+- Spells the server casts itself (instants and channels on a unit, buffs, heals without a tappable
+  cast time) are refused from the saddle with the stock error line: the core takes no mounted cast.
+  Bolts, thrown spells, the wand and the bow go.
+- Guns, crossbows and thrown weapons shoot, but the waist does not turn to the aim: they have no
+  Elden Ring clips. Ranged Arts (the skill key with a bow) stay on foot.
+- Nothing works from a flight master's taxi.
 - Another player's rider still shows stowed weapons while it swings.
 - The numbers (reach, arcs, waist, mount health, sprint bonus) are estimates and need play.

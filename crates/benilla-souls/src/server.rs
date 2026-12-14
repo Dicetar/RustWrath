@@ -1043,6 +1043,7 @@ pub(super) fn drive_link(
             // The equip load is forgotten with the link: the roll plays at its authored pace
             // until a server sends `LOAD` again.
             benilla_app::live::set_var(ROLL_SPEED, 1000_u32);
+            super::riding::set_mount(0, 0);
         }
         let wanted: Vec<Entity> = Vec::new();
         if mute.0 != wanted {
@@ -1095,6 +1096,7 @@ pub(super) fn drive_link(
                 if !server_on {
                     // The server dropped us (a reload): announce again now.
                     link.announced_at = None;
+                    super::riding::set_mount(0, 0);
                 }
             }
             Inbound::Peer { player, sprint } => {

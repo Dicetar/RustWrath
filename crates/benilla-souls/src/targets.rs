@@ -553,7 +553,9 @@ pub(super) fn resolve_hits(
                 }
                 super::skill::SkillReport::Nothing => {}
                 super::skill::SkillReport::Plain => {
-                    link.report_hit(hit.motion_value.0, &guids, kit.two_handing(), hand);
+                    // A rider swings with one hand, whatever the grip on foot.
+                    let both = kit.two_handing() && side.is_none();
+                    link.report_hit(hit.motion_value.0, &guids, both, hand);
                 }
             }
         }

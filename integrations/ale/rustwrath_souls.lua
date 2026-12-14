@@ -2573,7 +2573,7 @@ local function may_shoot(player, state)
         trace("shot refused: dead")
         return nil
     end
-    if player:IsMounted() and player:IsFlying() then
+    if player:IsMounted() and (player:IsFlying() or player:IsTaxi()) then
         trace("shot refused: flying")
         return nil
     end
@@ -3459,7 +3459,8 @@ end
 -- blow, a spell and a fall alike), back after a quiet while. Empty, the mount throws its rider, who
 -- lies down for K.THROWN_MS. In the air and on a taxi it takes nothing: nobody is thrown out of the
 -- sky. state.ride = { hp, max, seen (the rider's health last tick), hurt_at, sent, sent_at }.
-RUSTWRATH_SOULS.ride = {}
+-- ride.kept holds it past the mode: off and on again in a fight mends no mount.
+RUSTWRATH_SOULS.ride = { kept = {} }
 
 function RUSTWRATH_SOULS.ride.send(player, ride, now)
     local text = string.format("MOUNT\t%d\t%d", math.ceil(ride.hp), ride.max)
@@ -3482,19 +3483,25 @@ end
 
 function RUSTWRATH_SOULS.ride.tick(player, state, now)
     local ride = state.ride
+    local kept, k = RUSTWRATH_SOULS.ride.kept, key(player:GetGUID())
     local rides = player:IsMounted() and player:IsAlive() and not player:IsTaxi()
     if not rides then
         if ride then
             state.ride = nil
             send(player, "MOUNT\t0\t0")
         end
+        kept[k] = nil
         return
     end
     local health = player:GetHealth() or 0
     if not ride then
         local max = math.max(1, math.floor((player:GetMaxHealth() or 1) * K.MOUNT_HEALTH_SHARE))
         ride = { hp = max, max = max, seen = health, hurt_at = 0 }
-        state.ride = ride
+        local old = kept[k]
+        if old and now - old.hurt_at < K.MOUNT_QUIET_MS + 1000 / K.MOUNT_RECOVERY then
+            ride.hp, ride.hurt_at = math.min(old.hp, max), old.hurt_at
+        end
+        state.ride, kept[k] = ride, ride
     end
     local lost = ride.seen - health
     ride.seen = health
@@ -3503,7 +3510,7 @@ function RUSTWRATH_SOULS.ride.tick(player, state, now)
         ride.hurt_at = now
         RUSTWRATH_SOULS.ride.send(player, ride, now)
         if ride.hp <= 0 then
-            state.ride = nil
+            state.ride, kept[k] = nil, nil
             send(player, "MOUNT\t0\t0")
             RUSTWRATH_SOULS.ride.throw(player)
         end

@@ -1036,6 +1036,14 @@ pub(super) fn cast_slots(
             cast_ms,
             choice == Target::None,
         );
+        // A spell this client does not loose goes to the server as a cast, and the server refuses a
+        // mounted one: say so now, before the motion and its stamina.
+        if loosed.is_none() && super::riding::riding() {
+            info!("souls cast: spell {spell_id} is not cast from the saddle");
+            bolts::show_cast_refusal(&mut commands, bolts::CastRefusal::Mounted);
+            souls.refused_until = now + REFUSAL_FLASH_SECONDS;
+            break 'press;
+        }
         let spot = if choice == Target::Ground {
             place
         } else {
@@ -1265,7 +1273,8 @@ pub(super) fn cast_slots(
     set_var(cast_action::CAST, cast);
     set_var(
         FORCE_WALK,
-        (holding || pressed || winds(&cast)) && walkcast(),
+        // The mount keeps its pace under a cast.
+        (holding || pressed || winds(&cast)) && walkcast() && !super::riding::riding(),
     );
 }
 
