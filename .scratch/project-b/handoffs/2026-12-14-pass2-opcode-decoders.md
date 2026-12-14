@@ -30,7 +30,7 @@ AfterAddToMap list open until captures exist.
   `HandleMovementOpcodes` in `MovementHandler.cpp:344` and client `Unit_C.cpp:2357`).
   The client does not send either movement opcode yet, and no app owner consumes the three
   login-burst notices yet; `translate_gameplay` maps them to the existing no-consumer group.
-- Tests added (source only, unrun locally): `login_burst_status_unlearn_and_dance_decode_their_bodies`,
+- Tests added: `login_burst_status_unlearn_and_dance_decode_their_bodies`,
   `pass2_login_burst_decoders_dispatch_through_parse`, and
   `fall_reset_and_transport_change_match_the_movement_layout`.
 - `docs/baseline/opcode-ledger-v0.md` §5: checked the decoders/fixtures box and recorded the
@@ -43,9 +43,13 @@ AfterAddToMap list open until captures exist.
 - Read every changed line against the existing `ServerEvent`, `parse`, `decoder_family`,
   `translate_gameplay` and `write_movement_info` code; confirmed only the exhaustive
   `translate_gameplay` match needed the new arms (`wrath_native.rs` has a wildcard).
-- `rustfmt --edition 2021 --check` on both changed Rust files passed after formatting.
-- Not compiled and not run: no Cargo, rustc, client, server or database command. CI: pending the
-  final push.
+- `rustfmt --edition 2021 --check` on all changed Rust files passed after formatting.
+- Not compiled and not run locally: no Cargo, rustc, client, server or database command.
+- CI 49406664909: compiles; tests pass. benilla-app 7094 passed, 52 ignored;
+  benilla-protocol-wrath 191 passed, 1 ignored. All three new fixtures passed
+  (`fall_reset_and_transport_change_match_the_movement_layout`,
+  `pass2_login_burst_decoders_dispatch_through_parse`,
+  `login_burst_status_unlearn_and_dance_decode_their_bodies`).
 
 ## What is left
 
