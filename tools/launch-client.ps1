@@ -187,18 +187,24 @@ if ($LiveCode -and $BuildLatest) {
 function Test-OwnBuildOrClient([string]$Root) {
     $own = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
     $target = $own + 'target\'
-    $all = @{}
-    foreach ($q in Get-CimInstance Win32_Process) { $all[[int]$q.ProcessId] = $q }
+    # Only our own programs are opened, by name and then by id: a game's anticheat may close it
+    # when something reads every process on the machine.
+    $detail = { param($id) Get-CimInstance Win32_Process -Filter "ProcessId=$([int]$id)" }
+    $mine = @(Get-Process -Name 'dx', 'benilla*', 'cargo' -ErrorAction SilentlyContinue |
+        ForEach-Object { & $detail $_.Id } | Where-Object { $_ })
     $fromAnalyzer = {
         param($proc)
+        $analyzers = @(Get-Process -Name 'rust-analyzer*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
         $at = $proc
         for ($i = 0; $i -lt 6 -and $at; $i++) {
-            if ($at.Name -like 'rust-analyzer*') { return $true }
-            $at = $all[[int]$at.ParentProcessId]
+            if ([int]$at.ParentProcessId -in $analyzers) { return $true }
+            # rustup's cargo starts the real one, so the parent may be another cargo.
+            $parent = [int]$at.ParentProcessId
+            $at = $mine | Where-Object { [int]$_.ProcessId -eq $parent } | Select-Object -First 1
         }
         return $false
     }
-    foreach ($p in $all.Values) {
+    foreach ($p in $mine) {
         if ($p.Name -eq 'dx.exe') { return $true }
         if ($p.Name -like 'benilla*') {
             if ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($own, [StringComparison]::OrdinalIgnoreCase)) { return $true }

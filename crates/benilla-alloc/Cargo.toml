@@ -1,0 +1,12 @@
+[package]
+name = "benilla-alloc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The client's allocator (mimalloc), alone in a crate no edit touches so a live-code patch keeps using the running client's heap"
+
+[lints]
+workspace = true
+
+[dependencies]
+mimalloc = { version = "0.1.52", default-features = false }

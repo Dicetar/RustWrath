@@ -25,6 +25,7 @@ live_code = ["benilla-client/live_code"]
 [dependencies]
 # `default-features = false`, or `--no-default-features` here still builds benilla-client with `dev`.
 benilla-client = { path = "../benilla-client", default-features = false }
+benilla-alloc = { path = "../benilla-alloc" }
 
 [build-dependencies]
 benilla-buildstamp = { path = "../benilla-buildstamp" }
