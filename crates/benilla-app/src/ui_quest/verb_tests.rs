@@ -57,9 +57,34 @@ fn wrath_autocomplete_can_turn_in_without_accepting_or_entering_the_log() {
     );
 }
 
-/// The packets these verbs send, by their debug text; the record and name queries aside.
+/// The packets these verbs send, by their debug text; the record and name queries aside. A tracked
+/// command reads as the packet the Wrath session writes for it.
 fn verb_packet(c: &ClientCommand) -> Option<String> {
-    let text = format!("{c:?}");
+    let text = match c {
+        ClientCommand::QuestgiverRequestRewardTracked { receipt } => {
+            let (npc, quest) = (receipt.npc, receipt.quest);
+            format!(
+                "{:?}",
+                ClientCommand::QuestgiverRequestReward { npc, quest }
+            )
+        }
+        ClientCommand::QuestgiverChooseRewardTracked { receipt, choice } => {
+            let (npc, quest, choice) = (receipt.npc, receipt.quest, *choice);
+            format!(
+                "{:?}",
+                ClientCommand::QuestgiverChooseReward { npc, quest, choice }
+            )
+        }
+        ClientCommand::QuestgiverSelectTracked { receipt, complete } => {
+            let (npc, quest) = (receipt.npc, receipt.quest);
+            if *complete {
+                format!("{:?}", ClientCommand::QuestgiverComplete { npc, quest })
+            } else {
+                format!("{:?}", ClientCommand::QuestgiverQuery { npc, quest })
+            }
+        }
+        c => format!("{c:?}"),
+    };
     [
         "Questgiver",
         "GossipHello",
