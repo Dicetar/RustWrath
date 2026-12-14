@@ -1,5 +1,12 @@
 # 18 — Inventory the complete stock replacement gate
 
+**F10 source continuation (2026-12-10):** `fix/26-quest-auto-lifecycle` covers the
+slot-free auto-complete command path with a focused hosted-VM case and queues fixed
+reward-item lines via quest/item caches for completion without a panel. Three new Rust
+cases are unrun; rustfmt only. Auto-reward inventory/XP/money remain server-authoritative.
+F10 stays PARTIAL: owner auto-complete/auto-reward, chain/reconnect and reward checks
+remain open, alongside cache-miss chain teardown and honor/talent/arena message source gaps.
+
 **Local source slice (2026-12-10, F16 / issue 12):** `fix/12-unit-watch-host` replaces
 the secure unit-watch no-ops with registration/query/unregister and visibility or
 `state-unitexists` updates on the stock polling/refresh cadence. Four new embedded-Lua
